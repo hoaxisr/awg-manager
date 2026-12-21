@@ -11,6 +11,10 @@ describe('initialDiagnosticsTab', () => {
 		expect(initialDiagnosticsTab('dns')).toBe('dns');
 	});
 
+	it('вкладки keendns больше нет — журнал', () => {
+		expect(initialDiagnosticsTab('keendns')).toBe('logs');
+	});
+
 	it('без параметра — журнал', () => {
 		expect(initialDiagnosticsTab(null)).toBe('logs');
 	});

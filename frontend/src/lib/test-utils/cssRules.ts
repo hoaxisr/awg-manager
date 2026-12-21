@@ -71,6 +71,20 @@ export function phoneGrid(source: string, row: Element): PhoneGrid {
 		if (!cells.has(name)) throw new Error(`grid area ${name} has no cell in the row`);
 	}
 
-	const hidden = rules.filter((r) => /display:\s*none/.test(r.body)).flatMap((r) => inRow(r.selector));
-	return { areas, cells, hidden };
+	return { areas, cells, hidden: phoneHidden(source, row) };
+}
+
+/**
+ * Элементы строки, которые телефонный блок скрывает. В отличие от `phoneGrid`
+ * не требует ячеек под все области сетки: у таблиц без колонок «Тип»/«Состояние»
+ * этих ячеек нет.
+ */
+export function phoneHidden(source: string, row: Element): Element[] {
+	const rules = [...phoneBlock(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((r) => ({
+		selector: r[1].trim(),
+		body: r[2],
+	}));
+	return rules
+		.filter((r) => /display:\s*none/.test(r.body))
+		.flatMap((r) => [row, ...row.querySelectorAll('*')].filter((e) => e.matches(liveSelector(r.selector))));
 }

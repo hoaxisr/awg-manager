@@ -544,6 +544,8 @@ func (h *ManagedServerHandler) Subtree(w http.ResponseWriter, r *http.Request) {
 			h.PeerConf(w, r, id, pubkey)
 		case "toggle":
 			h.TogglePeer(w, r, id, pubkey)
+		case "traffic-reset":
+			h.ResetPeerTraffic(w, r, id, pubkey)
 		default:
 			response.Error(w, "unknown path", "UNKNOWN_PATH")
 		}

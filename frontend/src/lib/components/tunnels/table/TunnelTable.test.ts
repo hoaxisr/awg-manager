@@ -1,8 +1,15 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import tableSource from './TunnelTable.svelte?raw';
+import { phoneBlock, phoneGrid, ruleFor } from '$lib/test-utils/cssRules';
+import { copyToClipboard } from '$lib/utils/clipboard';
+import { notifications } from '$lib/stores/notifications';
+import { m } from '$lib/i18n';
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import TunnelTable from './TunnelTable.svelte';
 import type { TunnelColumn, TunnelRowView } from './types';
+
+vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard: vi.fn(async () => true) }));
 
 const columns: TunnelColumn[] = [
 	{ id: 'type', label: 'Тип', sortKey: 'type' },
@@ -53,7 +60,7 @@ describe('TunnelTable', () => {
 		expect(screen.getByText('AmneziaWG 2.0')).toBeTruthy();
 		expect(screen.getByText('nl.example:51820')).toBeTruthy();
 		expect(screen.getByText('Подключён')).toBeTruthy();
-		expect(screen.getByText('↓ 12 Мбит/с ↑ 1 Мбит/с')).toBeTruthy();
+		expect(document.querySelector('td.col-traffic')!.textContent).toBe('↓\u00a012\u00a0Мбит/с ↑\u00a01\u00a0Мбит/с');
 	});
 
 	it('переключатель вызывает onchange и уважает disabled', async () => {
@@ -126,6 +133,16 @@ describe('TunnelTable', () => {
 		expect(l1.join(' ')).toContain('Подключён');
 		expect(l2.join(' ')).toContain('AmneziaWG 2.0');
 		expect(l2.join(' ').replace(/\u00a0/g, ' ')).toContain('↓ 12 Мбит/с');
+	});
+
+	// Стенд 390 px: «↓ 0 бит/с ↑ 0 бит/с» рвалось внутри значения («бит/» | «с»):
+	// перенос возможен только между значениями.
+	it('скорость: каждое значение не рвётся, перенос только между ↓ и ↑', () => {
+		mount([row({ traffic: '↓ 0 бит/с ↑ 0 бит/с' })]);
+		const parts = [...document.querySelectorAll('td.col-traffic .rate-part')];
+		expect(parts.map((p) => p.textContent)).toEqual(['↓\u00a00\u00a0бит/с', '↑\u00a00\u00a0бит/с']);
+		expect(ruleFor(tableSource, '.rate-part', parts[0])).toMatch(/white-space:\s*nowrap/);
+		expect(document.querySelector('td.col-traffic')!.textContent).toBe('↓\u00a00\u00a0бит/с ↑\u00a00\u00a0бит/с');
 	});
 
 	it('клик по заголовку с sortKey вызывает onsort(sortKey)', async () => {
@@ -224,5 +241,138 @@ describe('TunnelTable', () => {
 	it('состояние: без своей подсказки title = подпись (на телефоне она обрезается)', () => {
 		const { container } = mount([row()]);
 		expect(container.querySelector('td.col-state')?.getAttribute('title')).toBe('Подключён');
+	});
+
+	describe('серверные таблицы', () => {
+		beforeEach(() => vi.mocked(copyToClipboard).mockClear());
+
+		it('nameLabel заменяет заголовок «Имя»', () => {
+			mount([row()], { nameLabel: 'Сервер' });
+			const heads = screen.getAllByRole('columnheader').map((h) => h.textContent?.trim());
+			expect(heads).toContain('Сервер');
+			expect(heads).not.toContain(m.tunnels_col_name());
+		});
+
+		it('без nameLabel заголовок прежний', () => {
+			mount([row()]);
+			expect(screen.getAllByRole('columnheader').map((h) => h.textContent?.trim())).toContain(m.tunnels_col_name());
+		});
+
+		it('activity: точка с текстом для чтения с экрана, не только цвет', () => {
+			mount([row({ key: 'on', activity: 'online' }), row({ key: 'off', name: 'B', activity: 'offline' })]);
+			expect(screen.getByRole('img', { name: m.tunnels_activity_online() })).toBeTruthy();
+			expect(screen.getByRole('img', { name: m.tunnels_activity_offline() })).toBeTruthy();
+		});
+
+		it('без activity точки нет', () => {
+			mount([row()]);
+			expect(screen.queryByRole('img', { name: m.tunnels_activity_online() })).toBeNull();
+			expect(screen.queryByRole('img', { name: m.tunnels_activity_offline() })).toBeNull();
+		});
+
+		it('copy: кнопка копирует значение через copyToClipboard', async () => {
+			mount([row({ copy: '10.0.0.2' })]);
+			await fireEvent.click(screen.getByRole('button', { name: new RegExp(m.common_copy()) }));
+			expect(copyToClipboard).toHaveBeenCalledWith('10.0.0.2');
+		});
+
+		it('copy: успех и сбой показывают уведомление', async () => {
+			const ok = vi.spyOn(notifications, 'success');
+			const fail = vi.spyOn(notifications, 'error');
+			mount([row({ copy: '10.0.0.2' })]);
+			const btn = () => screen.getByRole('button', { name: new RegExp(m.common_copy()) });
+			await fireEvent.click(btn());
+			await vi.waitFor(() => expect(ok).toHaveBeenCalledWith(m.common_copied()));
+			vi.mocked(copyToClipboard).mockResolvedValueOnce(false);
+			await fireEvent.click(btn());
+			await vi.waitFor(() => expect(fail).toHaveBeenCalledWith(m.tunnels_copy_failed()));
+		});
+
+		it('copy-кнопка со своим классом, не .eye', () => {
+			mount([row({ copy: '10.0.0.2' })]);
+			const btn = screen.getByRole('button', { name: new RegExp(m.common_copy()) });
+			expect(btn.classList.contains('copy-btn')).toBe(true);
+			expect(btn.classList.contains('eye')).toBe(false);
+		});
+
+		it('телефон: длинное имя сжимается, точка и кнопка копирования не сжимаются', () => {
+			mount([row({ activity: 'online', copy: 'x', name: 'очень-длинное-имя-сервера.example.com', onopen: undefined })]);
+			const phone = phoneBlock(tableSource);
+			const nameTd = document.querySelector('td.col-name')!;
+			expect(ruleFor(phone, 'tbody tr .col-name', nameTd)).toMatch(/display:\s*flex/);
+			expect(ruleFor(phone, '.name-text', document.querySelector('.name-text'))).toMatch(/min-width:\s*0/);
+			expect(ruleFor(phone, '.activity', document.querySelector('.activity'))).toMatch(/flex:\s*none/);
+			expect(ruleFor(phone, '.copy-btn', document.querySelector('.copy-btn'))).toMatch(/flex:\s*none/);
+		});
+
+		it('без copy кнопки копирования нет', () => {
+			mount([row()]);
+			expect(screen.queryByRole('button', { name: new RegExp(m.common_copy()) })).toBeNull();
+		});
+
+		it('строка без type и state рисуется, ячейки пустые', () => {
+			const bare = { key: 'x', name: 'Bare' } as TunnelRowView;
+			mount([bare]);
+			expect(screen.getByText('Bare')).toBeTruthy();
+			expect(document.querySelector('td.col-type')?.textContent?.trim()).toBe('');
+			expect(document.querySelector('td.col-state')?.textContent?.trim()).toBe('');
+		});
+
+		it('phone:true колонка на телефоне отдельной строкой, остальные текстовые скрыты', () => {
+			render(TunnelTable, {
+				props: {
+					columns: [
+						...columns,
+						{ id: 'text', key: 'ip', label: 'IP', phone: true },
+						{ id: 'text', key: 'other', label: 'Прочее' },
+					],
+					rows: [row({ cells: { ip: '10.0.0.2', other: 'z' } })],
+					ariaLabel: 'Серверы',
+				},
+			});
+			const tr = document.querySelector('tbody tr')!;
+			const [ipTd, otherTd] = Array.from(tr.querySelectorAll('td.col-text'));
+			const grid = phoneGrid(tableSource, tr);
+			expect(grid.hidden).toContain(otherTd);
+			expect(grid.hidden).not.toContain(ipTd);
+			const rule = ruleFor(phoneBlock(tableSource), '.col-phone', ipTd);
+			expect(rule).toMatch(/grid-column:\s*2\s*\/\s*4/);
+			expect(rule).toMatch(/white-space:\s*nowrap/);
+			expect(rule).toMatch(/text-overflow:\s*ellipsis/);
+		});
+
+		it('phone:true у колонки server: адрес виден на телефоне', () => {
+			render(TunnelTable, {
+				props: {
+					columns: [...columns.filter((c) => c.id !== 'server'), { id: 'server', label: 'Сервер', phone: true }],
+					rows: [row()],
+					ariaLabel: 'Серверы',
+				},
+			});
+			const tr = document.querySelector('tbody tr')!;
+			const td = tr.querySelector('td.col-server')!;
+			expect(phoneGrid(tableSource, tr).hidden).not.toContain(td);
+			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/grid-column/);
+		});
+
+		it('phone:true у колонки node: узел виден на телефоне', () => {
+			render(TunnelTable, {
+				props: {
+					columns: [...columns, { id: 'node', label: 'Узел', phone: true }],
+					rows: [row({ node: 'ams-1' })],
+					ariaLabel: 'Серверы',
+				},
+			});
+			const tr = document.querySelector('tbody tr')!;
+			const td = tr.querySelector('td.col-node')!;
+			expect(phoneGrid(tableSource, tr).hidden).not.toContain(td);
+			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/grid-column/);
+		});
+
+		it('без phone колонка скрыта, как раньше', () => {
+			mount([row({ cells: { servers: '24' } })], { columns: [...columns, { id: 'text', key: 'servers', label: 'С' }] });
+			const tr = document.querySelector('tbody tr')!;
+			expect(phoneGrid(tableSource, tr).hidden).toContain(tr.querySelector('td.col-text'));
+		});
 	});
 });

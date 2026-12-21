@@ -18,6 +18,11 @@ import (
 var (
 	ErrOperationInProgress = errors.New("operation_in_progress")
 	ErrTransactionFailed   = errors.New("transaction_failed")
+	// ErrRollbackFailed: files and workers may not match the in-memory config.
+	ErrRollbackFailed = errors.New("rollback_failed")
+	// ErrJournalPending: a previous transaction's journal is still on disk;
+	// starting a new one would overwrite it and orphan its backups.
+	ErrJournalPending = errors.New("transaction_journal_pending")
 )
 
 type FilePayload struct {
@@ -36,6 +41,19 @@ type ProcessLifecycleHook interface {
 type TransactionCoordinator struct {
 	mu      sync.Mutex
 	baseDir string // e.g. /opt/etc/awg-manager/tproxy
+	// syncDir fsyncs the journal directory; nil = fsyncDir. Tests inject failures.
+	syncDir func(dir string) error
+	// removeJournal unlinks the journal; nil = os.Remove. Tests inject failures.
+	removeJournal func(path string) error
+	// warn reports problems that do not fail the operation; nil = silent.
+	warn func(msg string)
+}
+
+func (tc *TransactionCoordinator) unlinkJournal() error {
+	if tc.removeJournal != nil {
+		return tc.removeJournal(tc.manifestPath())
+	}
+	return os.Remove(tc.manifestPath())
 }
 
 func NewTransactionCoordinator(baseDir string) *TransactionCoordinator {
@@ -141,6 +159,9 @@ func (tc *TransactionCoordinator) writeManifestAtomic(manifest *TransactionManif
 		return fmt.Errorf("write manifest: %w", err)
 	}
 	// fsync каталога у AtomicWritePerm best-effort; здесь его отказ — ошибка.
+	if tc.syncDir != nil {
+		return tc.syncDir(tc.baseDir)
+	}
 	return fsyncDir(tc.baseDir)
 }
 
@@ -161,6 +182,10 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 		return fmt.Errorf("create base dir: %w", err)
 	}
 	_ = os.Chmod(tc.baseDir, 0700)
+
+	if err := tc.dropSettledJournalLocked(); err != nil {
+		return err
+	}
 
 	stagingDir := filepath.Join(tc.baseDir, "staging."+txID)
 	backupDir := filepath.Join(tc.baseDir, "backup."+txID)
@@ -250,6 +275,9 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 	// 3. Write manifest in "staged" phase
 	manifest.Phase = PhaseStaged
 	if err := tc.writeManifestAtomic(manifest); err != nil {
+		// The rename may have landed before fsync failed: targets are untouched,
+		// so a "staged" journal is safe to drop and must not block the next run.
+		_ = os.Remove(tc.manifestPath())
 		_ = os.RemoveAll(stagingDir)
 		_ = os.RemoveAll(backupDir)
 		return fmt.Errorf("write staged manifest: %w", err)
@@ -271,7 +299,7 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 	if err := tc.writeManifestAtomic(manifest); err != nil {
 		rbErr := tc.performRollbackLocked(manifest, hook)
 		if rbErr != nil {
-			return fmt.Errorf("write applying manifest failed (%w) and rollback failed: %v", err, rbErr)
+			return fmt.Errorf("write applying manifest failed (%w) and rollback failed: %w", err, rbErr)
 		}
 		return fmt.Errorf("write applying manifest failed: %w (rolled back successfully)", err)
 	}
@@ -283,7 +311,7 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 		if err := copyFileAtomic(mf.StagingPath, mf.TargetPath, mf.Mode, mf.UID, mf.GID); err != nil {
 			rbErr := tc.performRollbackLocked(manifest, hook)
 			if rbErr != nil {
-				return fmt.Errorf("apply target file %s failed (%w) and rollback failed: %v", mf.TargetPath, err, rbErr)
+				return fmt.Errorf("apply target file %s failed (%w) and rollback failed: %w", mf.TargetPath, err, rbErr)
 			}
 			return fmt.Errorf("apply target file %s failed: %w (rolled back successfully)", mf.TargetPath, err)
 		}
@@ -295,27 +323,36 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 		if err := hook.ApplyWorkers(cfg); err != nil {
 			rbErr := tc.performRollbackLocked(manifest, hook)
 			if rbErr != nil {
-				return fmt.Errorf("apply workers failed (%w) and rollback failed: %v", err, rbErr)
+				return fmt.Errorf("apply workers failed (%w) and rollback failed: %w", err, rbErr)
 			}
 			return fmt.Errorf("apply workers failed: %w (rolled back successfully)", err)
 		}
 		if err := hook.CheckReadiness(cfg); err != nil {
 			rbErr := tc.performRollbackLocked(manifest, hook)
 			if rbErr != nil {
-				return fmt.Errorf("workers readiness check failed (%w) and rollback failed: %v", err, rbErr)
+				return fmt.Errorf("workers readiness check failed (%w) and rollback failed: %w", err, rbErr)
 			}
 			return fmt.Errorf("workers readiness check failed: %w (rolled back successfully)", err)
 		}
 	}
 
-	// 8. Transition manifest to "committed"
+	// 8. Transition manifest to "committed". Without it the caller keeps the old
+	// config, so files and workers must not stay on the new one: roll back.
 	manifest.Phase = PhaseCommitted
 	if err := tc.writeManifestAtomic(manifest); err != nil {
-		return fmt.Errorf("write committed manifest: %w", err)
+		rbErr := tc.performRollbackLocked(manifest, hook)
+		if rbErr != nil {
+			return fmt.Errorf("write committed manifest failed (%w) and rollback failed: %w", err, rbErr)
+		}
+		return fmt.Errorf("write committed manifest failed: %w (rolled back successfully)", err)
 	}
 
-	// 9. Unlink journal and fsync baseDir
-	_ = os.Remove(tc.manifestPath())
+	// 9. Unlink journal and fsync baseDir. The change is committed either way;
+	// a journal left behind is dropped by the next transaction's
+	// dropSettledJournalLocked or by StartupReconcile.
+	if err := tc.unlinkJournal(); err != nil && !os.IsNotExist(err) && tc.warn != nil {
+		tc.warn(fmt.Sprintf("remove committed journal %s: %v", txID, err))
+	}
 	_ = fsyncDir(tc.baseDir)
 
 	// 10. Clean up staging and backup
@@ -328,21 +365,27 @@ func (tc *TransactionCoordinator) ExecuteTransaction(
 
 // performRollbackLocked restores previous files and worker states without destroying backup on failure.
 func (tc *TransactionCoordinator) performRollbackLocked(manifest *TransactionManifest, hook ProcessLifecycleHook) error {
+	var rollbackErrs []error
+
+	// The journal mark is not a precondition: a failed manifest write is often
+	// why we are rolling back at all, and the journal left on disk ("applying"
+	// or "committed" with backups kept) is still handled by StartupReconcile.
+	// Restore anyway; the error keeps manifest and backups for that retry.
 	manifest.Phase = PhaseRollingBack
 	if err := tc.writeManifestAtomic(manifest); err != nil {
-		return fmt.Errorf("set rollback phase in manifest: %w", err)
+		rollbackErrs = append(rollbackErrs, fmt.Errorf("set rollback phase in manifest: %w", err))
 	}
-
-	var rollbackErrs []error
 
 	for _, mf := range manifest.Files {
 		targetDir := filepath.Dir(mf.TargetPath)
 		if mf.ExistedBefore {
-			if _, err := os.Stat(mf.BackupPath); err != nil {
+			bi, err := os.Stat(mf.BackupPath)
+			if err != nil {
 				rollbackErrs = append(rollbackErrs, fmt.Errorf("backup file missing for %s: %w", mf.TargetPath, err))
 				continue
 			}
-			if err := copyFileAtomic(mf.BackupPath, mf.TargetPath, mf.Mode, mf.UID, mf.GID); err != nil {
+			// The backup keeps the original mode; mf.Mode is the new file's.
+			if err := copyFileAtomic(mf.BackupPath, mf.TargetPath, bi.Mode().Perm(), mf.UID, mf.GID); err != nil {
 				rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback restore %s: %w", mf.TargetPath, err))
 				continue
 			}
@@ -373,12 +416,14 @@ func (tc *TransactionCoordinator) performRollbackLocked(manifest *TransactionMan
 
 	if len(rollbackErrs) > 0 {
 		// DO NOT delete manifest or backup! Leave in PhaseRollingBack so subsequent StartupReconcile can retry
-		return fmt.Errorf("rollback encountered %d errors: %w", len(rollbackErrs), errors.Join(rollbackErrs...))
+		return fmt.Errorf("%w: %d errors: %w", ErrRollbackFailed, len(rollbackErrs), errors.Join(rollbackErrs...))
 	}
 
 	// Rollback fully verified and successful: clean up journal and staging/backup
-	if err := os.Remove(tc.manifestPath()); err != nil && !os.IsNotExist(err) {
-		rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback remove manifest: %w", err))
+	if err := tc.unlinkJournal(); err != nil && !os.IsNotExist(err) {
+		// The journal still points at the backups: keep them, or the next
+		// reconcile finds the journal without its backups and cannot finish.
+		return fmt.Errorf("%w: cleanup: rollback remove manifest: %w", ErrRollbackFailed, err)
 	}
 	if err := fsyncDir(tc.baseDir); err != nil {
 		rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback fsync base dir after manifest removal: %w", err))
@@ -394,9 +439,34 @@ func (tc *TransactionCoordinator) performRollbackLocked(manifest *TransactionMan
 	}
 
 	if len(rollbackErrs) > 0 {
-		return fmt.Errorf("rollback cleanup encountered %d errors: %w", len(rollbackErrs), errors.Join(rollbackErrs...))
+		return fmt.Errorf("%w: cleanup, %d errors: %w", ErrRollbackFailed, len(rollbackErrs), errors.Join(rollbackErrs...))
 	}
 
+	return nil
+}
+
+// dropSettledJournalLocked: a journal left by an earlier transaction blocks a
+// new one, unless it needs no rollback — "staged" (targets untouched) or
+// "committed" with uniform targets (only its unlink failed). Those are cleaned
+// up the way StartupReconcile does; anything else is ErrJournalPending.
+func (tc *TransactionCoordinator) dropSettledJournalLocked() error {
+	raw, err := os.ReadFile(tc.manifestPath())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read manifest: %w", err)
+	}
+	var m TransactionManifest
+	if json.Unmarshal(raw, &m) != nil || (m.Phase != PhaseStaged && m.Phase != PhaseCommitted) {
+		return ErrJournalPending
+	}
+	if err := tc.reconcileLocked(nil); err != nil {
+		return fmt.Errorf("%w: %v", ErrJournalPending, err)
+	}
+	if _, err := os.Lstat(tc.manifestPath()); !os.IsNotExist(err) {
+		return ErrJournalPending
+	}
 	return nil
 }
 
@@ -404,7 +474,10 @@ func (tc *TransactionCoordinator) performRollbackLocked(manifest *TransactionMan
 func (tc *TransactionCoordinator) StartupReconcile(hook ProcessLifecycleHook) error {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
+	return tc.reconcileLocked(hook)
+}
 
+func (tc *TransactionCoordinator) reconcileLocked(hook ProcessLifecycleHook) error {
 	manifestData, err := os.ReadFile(tc.manifestPath())
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -437,7 +510,13 @@ func (tc *TransactionCoordinator) StartupReconcile(hook ProcessLifecycleHook) er
 		return tc.performRollbackLocked(&manifest, hook)
 
 	case PhaseCommitted:
-		// Target files already accepted: remove journal and residual directories, do NOT rollback
+		// The mark can land while its fsync fails; the runtime then rolls back,
+		// possibly only in part. Accept only all-new or all-old targets; a mix
+		// keeps journal and backups and leaves the service in recovery.
+		if !targetsUniform(&manifest) {
+			return fmt.Errorf("committed transaction %s left a mix of old and new files", manifest.TxID)
+		}
+		// Target files are consistent: remove journal and residual directories, do NOT rollback
 		_ = os.Remove(tc.manifestPath())
 		_ = os.RemoveAll(filepath.Join(tc.baseDir, "staging."+manifest.TxID))
 		_ = os.RemoveAll(filepath.Join(tc.baseDir, "backup."+manifest.TxID))
@@ -447,6 +526,26 @@ func (tc *TransactionCoordinator) StartupReconcile(hook ProcessLifecycleHook) er
 	default:
 		return fmt.Errorf("unknown transaction phase: %s", manifest.Phase)
 	}
+}
+
+// targetsUniform reports whether every target holds its new content, or every
+// target is back to its old state (old hash, or absent if it did not exist).
+func targetsUniform(m *TransactionManifest) bool {
+	allNew, allOld := true, true
+	for _, mf := range m.Files {
+		h, err := fileSHA256(mf.TargetPath)
+		if err != nil && !os.IsNotExist(err) {
+			return false
+		}
+		exists := err == nil
+		if !exists || h != mf.Sha256New {
+			allNew = false
+		}
+		if mf.ExistedBefore != exists || (exists && h != mf.Sha256Old) {
+			allOld = false
+		}
+	}
+	return allNew || allOld
 }
 
 func (tc *TransactionCoordinator) cleanupOrphanStagingDirs() {

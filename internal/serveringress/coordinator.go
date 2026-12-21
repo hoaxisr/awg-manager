@@ -1165,14 +1165,17 @@ func (c *Coordinator) topologyForTelegramConfig(cfg tgwebproxy.Config) IngressTo
 // ApplyXrayConfig translates a VLESS server configuration into a desired topology and atomically applies it.
 
 func (c *Coordinator) ApplyXrayConfig(ctx context.Context, cfg vlessserver.Config) error {
-	if len(cfg.Endpoints) > 0 {
-		vlessserver.NormalizeEndpoints(&cfg)
-	}
 	txID := fmt.Sprintf("ing-%d-%d", time.Now().UnixNano(), os.Getpid())
 	return c.withIngressLock(txID, func() error {
 		if c.recoveryFlagged() {
 			return ErrRecoveryRequired
 		}
+		// Кандидат заменяет конфиг целиком: без поля endpoints список бы стёрся.
+		var stored []vlessserver.EndpointConfig
+		if c.xraySvc != nil {
+			stored = c.xraySvc.GetConfig().Endpoints
+		}
+		vlessserver.ResolveEndpoints(&cfg, stored)
 		desired := c.topologyForXrayConfig(cfg)
 		return c.applyLocked(ctx, txID, desired, &cfg, nil)
 	})

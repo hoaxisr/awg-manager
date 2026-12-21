@@ -1,385 +1,185 @@
 <script lang="ts">
+	// Окно «Выход в интернет» VLESS: напрямую или через туннель, доступ в LAN.
+	// Черновик — с момента открытия; «Сохранить» пишет только изменённое
+	// (выход и LAN — отдельно) поверх свежего конфига.
 	import { untrack } from 'svelte';
-	import { api } from '$lib/api/client';
-	import { m } from '$lib/i18n';
+	import { m, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
-	import { Button, Modal } from '$lib/components/ui';
+	import { Button, Dropdown, EditorShell, Input, RadioGroup, Toggle, type DropdownOption } from '$lib/components/ui';
 	import type { XrayConfig } from '$lib/types';
 	import type { EgressOption } from '$lib/types/serverWizard';
 	import { EXTERNAL_ACCESS_LABELS, cleanTunnelDisplayName, unavailableSuffix } from './external-access/connectionLabels';
-	import { AlertTriangle } from 'lucide-svelte';
+	import { writeVlessConfig } from './vless/vlessData';
 
-	// Окно «Куда направлять интернет»: форма выхода VLESS, заполняется из конфига при открытии.
 	interface Props {
-		open: boolean;
-		config: XrayConfig | null;
+		config: XrayConfig;
 		tunnelInterfaces: EgressOption[];
 		hasLegacySocksEgress: boolean;
 		currentEgressUnavailable: boolean;
-		/** Новый конфиг после сохранения; владелец перечитывает данные. */
-		onsaved: (c: XrayConfig) => Promise<void> | void;
+		onclose: () => void;
+		onsaved: () => void;
 	}
 
-	let {
-		open = $bindable(false),
-		config,
-		tunnelInterfaces,
-		hasLegacySocksEgress,
-		currentEgressUnavailable,
-		onsaved,
-	}: Props = $props();
+	let { config, tunnelInterfaces, hasLegacySocksEgress, currentEgressUnavailable, onclose, onsaved }: Props = $props();
 
-	let egressMode = $state<'direct' | 'interface' | 'socks'>('direct');
-	let egressInterface = $state('');
-	let egressSocksPort = $state(1099);
-	let egressAllowLan = $state(false);
-	let customEgressIface = $state(false);
-	let egressSaving = $state(false);
-	// Намеренно не $state: защёлка «форма уже заполнена для этого открытия»
-	// читается и пишется только внутри эффекта ниже; реактивная заставила бы
-	// эффект перезапускаться от собственной записи.
-	let syncedForOpen = false;
-
-	$effect(() => {
-		if (open) {
-			if (!syncedForOpen) {
-				syncedForOpen = true;
-				untrack(() => syncEgressFromConfig(config));
-			}
-		} else {
-			syncedForOpen = false;
-		}
-	});
-
-	function syncEgressFromConfig(c: XrayConfig | null) {
-		if (!c) return;
-		egressAllowLan = Boolean(c.allow_lan);
-		const mode =
-			c.outbound_mode ||
-			(c.outbound_socks_port > 0 ? 'socks' : c.outbound_interface ? 'interface' : 'direct');
-		if (mode === 'socks') {
-			egressMode = 'socks';
-			egressSocksPort = c.outbound_socks_port > 0 ? c.outbound_socks_port : 1099;
-			egressInterface = '';
-		} else if (mode === 'interface' || mode === 'outbound') {
-			egressMode = 'interface';
-			egressInterface = c.outbound_interface || '';
-			if (egressInterface && tunnelInterfaces.length > 0) {
-				customEgressIface = !tunnelInterfaces.some((t) => t.iface === egressInterface);
-			}
-		} else {
-			egressMode = 'direct';
-			egressInterface = '';
-		}
+	type Mode = 'direct' | 'interface' | 'socks';
+	interface Egress {
+		mode: Mode;
+		iface: string;
+		socksPort: number;
+		allowLan: boolean;
 	}
 
-	function selectEgressMode(mode: 'direct' | 'interface' | 'socks') {
-		egressMode = mode;
-		if (mode === 'interface' && !egressInterface && tunnelInterfaces.length > 0) {
-			egressInterface = tunnelInterfaces[0].iface || '';
-			customEgressIface = false;
-		}
-		if (mode === 'socks' && (!egressSocksPort || egressSocksPort <= 0)) {
-			egressSocksPort = 1099;
-		}
+	const CUSTOM = '__custom__';
+
+	function fromConfig(c: XrayConfig): Egress {
+		const raw = c.outbound_mode || (c.outbound_socks_port > 0 ? 'socks' : c.outbound_interface ? 'interface' : 'direct');
+		const mode: Mode = raw === 'socks' ? 'socks' : raw === 'interface' || raw === 'outbound' ? 'interface' : 'direct';
+		return {
+			mode,
+			iface: mode === 'interface' ? c.outbound_interface || '' : '',
+			socksPort: mode === 'socks' ? (c.outbound_socks_port > 0 ? c.outbound_socks_port : 1099) : 0,
+			allowLan: Boolean(c.allow_lan),
+		};
 	}
 
-	async function saveEgress() {
-		if (!config) return;
-		if (egressMode === 'interface' && !egressInterface.trim()) {
-			notifications.error(m.servers_xray_egress_pick_tunnel());
+	const saved = untrack(() => fromConfig(config));
+	const savedIface = saved.iface;
+	let draft = $state<Egress>({ ...saved });
+	let custom = $state(untrack(() => Boolean(saved.iface) && !tunnelInterfaces.some((t) => t.iface === saved.iface)));
+
+	const egressChanged = $derived(
+		draft.mode !== saved.mode || draft.iface.trim() !== saved.iface || draft.socksPort !== saved.socksPort,
+	);
+	const lanChanged = $derived(draft.allowLan !== saved.allowLan);
+	const dirty = $derived(egressChanged || lanChanged);
+
+	const modeOptions = $derived([
+		{ value: 'direct' as Mode, label: EXTERNAL_ACCESS_LABELS.egressDirect },
+		{ value: 'interface' as Mode, label: EXTERNAL_ACCESS_LABELS.egressTunnel },
+	]);
+
+	// Недоступный туннель остаётся в списке — с причиной под названием.
+	const tunnelOptions = $derived<DropdownOption[]>([
+		...tunnelInterfaces.map((t) => ({
+			value: t.iface || t.id,
+			label: `${cleanTunnelDisplayName(t.name)}${t.available ? '' : unavailableSuffix()}`,
+			description: t.available
+				? t.degraded_msg
+				: t.unavailable_reason || t.degraded_msg || m.servers_ext_wiz_s4_opt_unavailable(),
+		})),
+		{ value: CUSTOM, label: m.servers_xray_egress_custom_iface() },
+	]);
+
+	function selectMode(mode: Mode): void {
+		draft.mode = mode;
+		if (mode === 'interface' && !draft.iface && tunnelInterfaces.length > 0) {
+			draft.iface = tunnelInterfaces[0].iface || '';
+			custom = false;
+		}
+		if (mode !== 'socks') draft.socksPort = 0;
+	}
+
+	let busy = $state(false);
+	let saveError = $state<UiText>('');
+	let ifaceError = $state<UiText>('');
+
+	async function save(): Promise<void> {
+		if (busy) return;
+		saveError = ifaceError = '';
+		if (!dirty) {
+			onclose();
 			return;
 		}
-		egressSaving = true;
+		if (draft.mode === 'interface' && !draft.iface.trim()) {
+			ifaceError = () => m.servers_xray_egress_pick_tunnel();
+			return;
+		}
+		const patch: Partial<XrayConfig> = {};
+		if (egressChanged) {
+			patch.outbound_mode = draft.mode;
+			patch.outbound_interface = draft.mode === 'interface' ? draft.iface.trim() : '';
+			patch.outbound_socks_port = draft.mode === 'socks' ? draft.socksPort || 1099 : 0;
+		}
+		if (lanChanged) patch.allow_lan = draft.allowLan;
+		busy = true;
 		try {
-			const payload: Partial<XrayConfig> = {
-				...config,
-				outbound_mode: egressMode,
-				outbound_interface: egressMode === 'interface' ? egressInterface.trim() : '',
-				outbound_socks_port: egressMode === 'socks' ? (egressSocksPort || 1099) : 0,
-				allow_lan: egressAllowLan,
-			};
-			const saved = await api.updateXrayServerConfig(payload);
+			await writeVlessConfig(patch);
 			notifications.success(m.servers_xray_egress_saved());
-			open = false;
-			await onsaved(saved);
+			onsaved();
+			onclose();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_egress_save_failed());
+			const error = e instanceof Error ? e.message : m.servers_xray_egress_save_failed();
+			saveError = () => m.servers_vless_save_failed({ error });
 		} finally {
-			egressSaving = false;
+			busy = false;
 		}
 	}
 </script>
 
-<Modal bind:open title={m.servers_xray_egress_title()} onclose={() => (open = false)} size="md">
-	<div class="egress-modal-body">
-		<p class="field-hint" style="margin-bottom: 4px;">
-			{m.servers_xray_egress_intro()}
+<EditorShell title={m.servers_xray_egress_title()} description={m.servers_xray_egress_intro()} {dirty} locked={busy} {onclose}>
+	{#if hasLegacySocksEgress && draft.mode === 'socks'}
+		<p class="field-callout-warn">
+			{EXTERNAL_ACCESS_LABELS.egressLegacyWarning}. {m.servers_xray_egress_legacy_desc()}
 		</p>
+	{/if}
 
-		{#if hasLegacySocksEgress}
-			<div class="alert-banner warning" style="margin-bottom: 4px;">
-				<AlertTriangle size={16} class="banner-icon banner-icon-warn" />
-				<div class="banner-content">
-					<div class="banner-title">{EXTERNAL_ACCESS_LABELS.egressLegacyWarning}</div>
-					<div class="banner-desc">
-						{m.servers_xray_egress_legacy_desc()}
-					</div>
-				</div>
-			</div>
+	<RadioGroup
+		label={m.servers_vless_egress_mode()}
+		help={`${EXTERNAL_ACCESS_LABELS.egressDirect} — ${m.servers_xray_egress_direct_desc()}. ${EXTERNAL_ACCESS_LABELS.egressTunnel} — ${m.servers_xray_egress_tunnel_desc()}.`}
+		name="vless-egress-mode"
+		value={draft.mode}
+		options={modeOptions}
+		onchange={selectMode}
+	/>
+
+	{#if draft.mode === 'interface'}
+		<Dropdown
+			label={m.servers_vless_egress_tunnel()}
+			placeholder={m.servers_xray_egress_pick_tunnel_placeholder()}
+			value={custom ? CUSTOM : draft.iface}
+			options={tunnelOptions}
+			error={custom || tunnelInterfaces.length === 0 ? undefined : uiText(ifaceError) || undefined}
+			fullWidth
+			onchange={(v) => {
+				if (v === CUSTOM) {
+					custom = true;
+				} else {
+					custom = false;
+					draft.iface = v;
+				}
+			}}
+		/>
+		{#if currentEgressUnavailable && draft.iface === savedIface}
+			<p class="field-callout-warn">{m.servers_xray_egress_current_unavailable()}</p>
 		{/if}
-
-		<div class="preset-tabs">
-			<button
-				type="button"
-				class="preset-tab"
-				class:active={egressMode === 'direct'}
-				onclick={() => selectEgressMode('direct')}
-			>
-				<div class="preset-name">{EXTERNAL_ACCESS_LABELS.egressDirect}</div>
-				<div class="preset-desc">{m.servers_xray_egress_direct_desc()}</div>
-			</button>
-			<button
-				type="button"
-				class="preset-tab"
-				class:active={egressMode === 'interface'}
-				onclick={() => selectEgressMode('interface')}
-			>
-				<div class="preset-name">{EXTERNAL_ACCESS_LABELS.egressTunnel}</div>
-				<div class="preset-desc">{m.servers_xray_egress_tunnel_desc()}</div>
-			</button>
-		</div>
-
-		{#if egressMode === 'interface'}
-			<div class="egress-detail-box">
-				<label class="form-field">
-					<span class="field-label">{m.servers_xray_egress_pick_tunnel_label()}</span>
-					<select
-						class="select-input"
-						value={customEgressIface ? '__custom__' : egressInterface}
-						onchange={(e) => {
-							const val = (e.currentTarget as HTMLSelectElement).value;
-							if (val === '__custom__') {
-								customEgressIface = true;
-							} else {
-								customEgressIface = false;
-								egressInterface = val;
-							}
-						}}
-					>
-						<option value="" disabled>{m.servers_xray_egress_pick_tunnel_placeholder()}</option>
-						{#each tunnelInterfaces as opt (opt.id)}
-							<option value={opt.iface}>
-								{cleanTunnelDisplayName(opt.name)}{opt.available ? '' : unavailableSuffix()}
-							</option>
-						{/each}
-						<option value="__custom__">{m.servers_xray_egress_custom_iface()}</option>
-					</select>
-				</label>
-
-				{#if currentEgressUnavailable && egressInterface === config?.outbound_interface}
-					<div class="field-warn">
-						{m.servers_xray_egress_current_unavailable()}
-					</div>
-				{/if}
-
-				{#if customEgressIface || tunnelInterfaces.length === 0}
-					<label class="form-field" style="margin-top: 8px;">
-						<span class="field-label">{m.servers_xray_egress_iface_label()}</span>
-						<input
-							type="text"
-							bind:value={egressInterface}
-							placeholder={m.servers_xray_egress_iface_placeholder()}
-							class="text-input font-mono"
-						/>
-					</label>
-				{/if}
-			</div>
+		{#if custom || tunnelInterfaces.length === 0}
+			<Input
+				label={m.servers_vless_egress_iface()}
+				id="vless-egress-iface"
+				placeholder={m.servers_xray_egress_iface_placeholder()}
+				spellcheck={false}
+				autocomplete="off"
+				error={uiText(ifaceError) || undefined}
+				fullWidth
+				bind:value={draft.iface}
+			/>
 		{/if}
+	{/if}
 
-		<label class="lan-access-toggle">
-			<input type="checkbox" class="checkbox-input" bind:checked={egressAllowLan} />
-			<div class="lan-access-text">
-				<span class="lan-access-title">{m.servers_xray_lan_title()}</span>
-				<span class="lan-access-desc">{m.servers_xray_lan_desc()}</span>
-			</div>
-		</label>
-	</div>
+	<Toggle
+		label={m.servers_xray_lan_title()}
+		help={m.servers_xray_lan_desc()}
+		checked={draft.allowLan}
+		onchange={(v) => (draft.allowLan = v)}
+	/>
 
-	{#snippet actions()}
-		<Button variant="secondary" onclick={() => (open = false)}>{m.common_cancel()}</Button>
-		<Button variant="primary" onclick={saveEgress} disabled={egressSaving}>
-			{egressSaving ? m.common_saving() : m.common_save()}
-		</Button>
+	{#if saveError}
+		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
+	{/if}
+
+	{#snippet actions(cancel)}
+		<Button variant="primary" onclick={save} loading={busy}>{m.common_save()}</Button>
+		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
-</Modal>
-
-<style>
-	.egress-modal-body {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-	}
-
-	.form-field {
-		display: flex;
-		flex-direction: column;
-		justify-content: space-between;
-		gap: 4px;
-	}
-
-	.field-label {
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--color-text-primary);
-	}
-
-	.text-input,
-	.select-input {
-		background: var(--color-bg-primary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		padding: 7px 10px;
-		font-size: 13px;
-		color: var(--color-text-primary);
-		outline: none;
-	}
-	.text-input:focus,
-	.select-input:focus {
-		border-color: var(--color-accent);
-	}
-
-	.field-hint {
-		font-size: 11.5px;
-		color: var(--color-text-muted);
-		margin: 0;
-	}
-
-	.field-warn {
-		font-size: 12px;
-		color: var(--color-warning);
-		margin-top: 6px;
-	}
-
-	.alert-banner {
-		display: flex;
-		align-items: flex-start;
-		gap: 10px;
-		padding: 10px 14px;
-		border-radius: var(--radius-sm);
-		font-size: 12.5px;
-	}
-	.alert-banner.warning {
-		background: var(--color-warning-tint);
-		border: 1px solid var(--color-warning-border);
-		color: var(--color-text-primary);
-	}
-	.banner-content {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		flex: 1;
-	}
-	.banner-title {
-		font-weight: 600;
-	}
-	.banner-desc {
-		color: var(--color-text-muted);
-		font-size: 12px;
-		line-height: 1.4;
-	}
-
-	.font-mono {
-		font-family: var(--font-mono);
-	}
-
-	.preset-tabs {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 8px;
-	}
-
-	.preset-tab {
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		padding: 8px 10px;
-		text-align: left;
-		cursor: pointer;
-		transition: all var(--t-fast) ease;
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-	}
-	.preset-tab:disabled {
-		cursor: default;
-		opacity: 0.6;
-	}
-	.preset-tab:hover:not(:disabled) {
-		border-color: var(--color-accent);
-	}
-	.preset-tab.active {
-		border-color: var(--color-accent);
-		background: var(--color-accent-tint, rgba(99, 102, 241, 0.08));
-	}
-
-	.preset-name {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--color-text-primary);
-	}
-
-	.preset-desc {
-		font-size: 11px;
-		color: var(--color-text-muted);
-		line-height: 1.35;
-	}
-
-	.egress-detail-box {
-		padding-top: 8px;
-		border-top: 1px solid var(--color-border);
-	}
-
-	.lan-access-toggle {
-		display: flex;
-		align-items: flex-start;
-		gap: 10px;
-		margin-top: 10px;
-		padding: 10px 12px;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		cursor: pointer;
-	}
-
-	.lan-access-text {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.lan-access-title {
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--color-text-primary);
-	}
-
-	.lan-access-desc {
-		font-size: 11.5px;
-		color: var(--color-text-muted);
-		line-height: 1.35;
-	}
-
-	.checkbox-input {
-		width: 16px;
-		height: 16px;
-		accent-color: var(--color-accent);
-		cursor: pointer;
-	}
-
-	@media (max-width: 640px) {
-		.preset-tabs {
-			grid-template-columns: 1fr;
-		}
-	}
-</style>
+</EditorShell>

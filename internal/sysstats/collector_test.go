@@ -200,6 +200,12 @@ func TestWiFiTempsDoNotBlockTick(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("tick blocked by slow wifiTemps")
 	}
+	// Горутина могла ещё не дойти до вызова: ждём первый, потом проверяем,
+	// что второго не было.
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("calls while first is running = %d, want 1", got)
 	}

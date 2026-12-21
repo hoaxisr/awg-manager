@@ -4,9 +4,11 @@ import { m } from '$lib/i18n';
 import { api } from '$lib/api/client';
 import { notifications } from '$lib/stores/notifications';
 import type { PreflightResponse, ServerPlanRecord, WizardPlanRequest } from '$lib/types/serverWizard';
-import type { TgWebProxyConfig, XrayConfig } from '$lib/types';
+import type { TgWebProxyConfig, TgWebProxyStatus, XrayConfig, XrayStatus } from '$lib/types';
 import type { XrayRealityState } from '$lib/types/xray';
 import ExternalAccessWizard from '../ExternalAccessWizard.svelte';
+import connectionSource from '../ExtWizardStepConnection.svelte?raw';
+import { ruleFor } from '$lib/test-utils/cssRules';
 
 vi.mock('$lib/api/client', () => ({
 	api: {
@@ -216,5 +218,206 @@ describe('ExternalAccessWizard', () => {
 		await new Promise((r) => setTimeout(r, 0));
 		expect(button(m.common_apply())).toBeNull();
 		expect(api.createWizardPlan).not.toHaveBeenCalled();
+	});
+
+	// Отказ «нужно восстановление» приходит кодом — показываем свой текст, не английский.
+	it('применение в восстановлении — переведённое сообщение по коду ответа', async () => {
+		const raw = 'system in recovery_required state: manual intervention required';
+		vi.mocked(api.applyWizardPlan).mockRejectedValueOnce(
+			Object.assign(new Error(raw), { status: 503, body: { error: true, message: raw, code: 'RECOVERY_REQUIRED' } })
+		);
+		mount();
+		await toReview();
+		await fireEvent.click(button(m.common_apply())!);
+		await waitFor(() => expect(notifications.error).toHaveBeenCalledWith(m.servers_ext_wiz_err_recovery()));
+	});
+
+	// Мутация: снять в realityStep2Valid условие «сайт — IP, SNI пуст».
+	it('Reality с сайтом-IP без SNI — «Далее» недоступна, пока SNI не указан', async () => {
+		vi.mocked(api.getXrayReality).mockResolvedValue({
+			settings: { enabled: true, port: 2053, transport: 'tcp', dest: '203.0.113.5:443', server_names: [], public_key: 'PBK', short_ids: ['ab'], fingerprint: 'chrome', public_host: '198.51.100.7' },
+			runtime: { running: true, active_conns: 0 }, server_enabled: true, clients_count: 0, wan_port_open: true,
+			network: { public_host: '198.51.100.7', white_ip: true, gray_ip: false }, dest_presets: [], port_candidates: [], suggested_port: 2053,
+		} as unknown as XrayRealityState);
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'xray', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: { enabled: true, public_domain: '', endpoints: [], clients: [] } as unknown as XrayConfig,
+					xrayStatus: null, xrayTuning: null, tgConfig: null, tgStatus: null, dispatcherConfig: null,
+				},
+			},
+		});
+		await next();
+		await next();
+		const sni = await screen.findByLabelText<HTMLInputElement>(/^SNI \(serverName\)/);
+		expect(screen.getByText(m.servers_xray_reality_sni_required_ip())).toBeTruthy();
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+		await fireEvent.input(sni, { target: { value: 'www.example.com' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(false));
+	});
+
+	// Сервис в восстановлении: отказ виден на первом шаге, дальше не пускает.
+	// «Далее» с loading тоже недоступна: сначала дождаться конца загрузки,
+	// иначе тест прошёл бы и без запрета по восстановлению.
+	const settled = () => waitFor(() => expect(button(m.proxy_wizard_next())?.getAttribute('aria-busy')).not.toBe('true'));
+
+	it('Telegram в восстановлении — сообщение на первом шаге, «Далее» недоступна', async () => {
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'tgwebproxy', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: null, xrayStatus: null, xrayTuning: null, tgConfig: tgConfig(),
+					tgStatus: { installed: true, running: false, recovery_required: true } as unknown as TgWebProxyStatus,
+					dispatcherConfig: null,
+				},
+			},
+		});
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'Telegram' }));
+		await settled();
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('VLESS в восстановлении — сообщение на первом шаге, «Далее» недоступна', async () => {
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'xray', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: { enabled: true, public_domain: 'v.example.com', endpoints: [], clients: [] } as unknown as XrayConfig,
+					xrayStatus: { installed: true, running: false, recovery_required: true } as XrayStatus,
+					xrayTuning: null, tgConfig: null, tgStatus: null, dispatcherConfig: null,
+				},
+			},
+		});
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'VLESS' }));
+		await settled();
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('координатор в восстановлении — сообщение на первом шаге, «Далее» недоступна', async () => {
+		vi.mocked(api.getWizardCapabilities).mockResolvedValue({
+			egress_options: [], recovery_required: true,
+		} as unknown as Awaited<ReturnType<typeof api.getWizardCapabilities>>);
+		mount();
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_err_recovery());
+		await settled();
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('«отключить другой сервис» при другом в восстановлении — запрет на первом шаге', async () => {
+		render(ExternalAccessWizard, {
+			props: {
+				open: true, initialKind: 'xray', onclose: vi.fn(),
+				initialInput: {
+					xrayConfig: { enabled: true, public_domain: 'v.example.com', endpoints: [], clients: [] } as unknown as XrayConfig,
+					xrayStatus: { installed: true, running: true } as XrayStatus,
+					xrayTuning: null, tgConfig: tgConfig(),
+					tgStatus: { installed: true, running: true, recovery_required: true } as unknown as TgWebProxyStatus,
+					dispatcherConfig: null,
+				},
+			},
+		});
+		// Настроены оба — мастер открыт на «оба»; выбираем только VLESS.
+		await settled();
+		await fireEvent.click(screen.getByRole('button', { name: (n) => n.includes(m.servers_ext_wiz_s1_vless_title()) }));
+		await settled();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(false);
+		await fireEvent.click(screen.getByRole('checkbox'));
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_recovery_service({ service: 'Telegram' }));
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	const xrayInput = () => ({
+		xrayConfig: { enabled: true, public_domain: 'v.example.com', public_port: 443, endpoints: [], clients: [] } as unknown as XrayConfig,
+		xrayStatus: null, xrayTuning: null, tgConfig: null, tgStatus: null, dispatcherConfig: null,
+	});
+
+	it('очищенный публичный порт — поле пустое, «Укажите порт», «Далее» недоступна', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_ext_wiz_s3_advanced() }));
+		const port = screen.getByLabelText<HTMLInputElement>(m.servers_ext_wiz_s3_public_port());
+		expect(port.value).toBe('443');
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(false);
+		await fireEvent.input(port, { target: { value: '' } });
+		expect(port.value).toBe('');
+		expect(screen.getByText(m.servers_port_required())).toBeTruthy();
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(true));
+	});
+
+	it('карточка «Reality параллельно»: щелчок по тексту включает её', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await fireEvent.click(await screen.findByRole('button', { name: m.servers_ext_wiz_s2_change_scheme() }));
+		const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: m.servers_ext_wiz_s2_reality_also() });
+		expect(toggle.checked).toBe(false);
+		const title = screen.getByText(m.servers_ext_wiz_s2_reality_also());
+		expect(ruleFor(connectionSource, '.reality-opt-body', title.closest('.reality-opt-body'))).toMatch(/cursor:\s*pointer/);
+		await fireEvent.click(title);
+		await waitFor(() => expect(toggle.checked).toBe(true));
+	});
+
+	it('публичный порт 0 — ошибка диапазона; свёрнутый блок — причина под переключателем', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		const toggle = screen.getByRole('button', { name: m.servers_ext_wiz_s3_advanced() });
+		await fireEvent.click(toggle);
+		const port = screen.getByLabelText<HTMLInputElement>(m.servers_ext_wiz_s3_public_port());
+		await fireEvent.input(port, { target: { value: '0' } });
+		expect(screen.getByText(m.servers_port_range({ min: '1', max: '65535' }))).toBeTruthy();
+		await fireEvent.input(port, { target: { value: '' } });
+		await fireEvent.click(toggle);
+		expect(screen.getByRole('alert').textContent).toContain(m.servers_port_required());
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	it('MTProto на порту диспетчера — текст про диспетчер (поле видно)', async () => {
+		mount(tgConfig({ direct_port: 9009 }));
+		await next();
+		await next();
+		expect(await screen.findByText(m.servers_ext_wiz_s3_direct_port_dispatcher({ port: 9009 }))).toBeTruthy();
+	});
+
+	it('MTProto на порту диспетчера, блок свёрнут — тот же текст под переключателем', async () => {
+		mount(tgConfig({ scenario: 'dual', public_hostname: 'tg.example.com', direct_port: 9009 }));
+		await next();
+		await next();
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.servers_ext_wiz_s3_direct_port_dispatcher({ port: 9009 }));
+	});
+
+	it('публичный порт 70000 — «Далее» недоступна, свёрнутый блок называет диапазон', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		const toggle = screen.getByRole('button', { name: m.servers_ext_wiz_s3_advanced() });
+		await fireEvent.click(toggle);
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_ext_wiz_s3_public_port()), { target: { value: '70000' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(true));
+		await fireEvent.click(toggle);
+		expect(screen.getByRole('alert').textContent).toContain(m.servers_port_range({ min: '1', max: '65535' }));
+	});
+
+	it('порт источника: негодный закрывает «Далее», пустой — нет (порт диспетчера)', async () => {
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await next();
+		await next();
+		await settled();
+		const origin = screen.getByLabelText<HTMLInputElement>(m.servers_wizard_result_param_port());
+		expect(button(m.proxy_wizard_next())?.disabled).toBe(false);
+		await fireEvent.input(origin, { target: { value: '70000' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(true));
+		await fireEvent.input(origin, { target: { value: '' } });
+		await waitFor(() => expect(button(m.proxy_wizard_next())?.disabled).toBe(false));
 	});
 });

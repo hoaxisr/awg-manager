@@ -309,6 +309,17 @@ export function egressEntriesFrom(options: EgressOption[], currentUpstream?: str
 	return list;
 }
 
+/**
+ * Возможности мастера не прочитались: список неизвестен, а не пуст. Текущий
+ * выход не помечаем недоступным (неизвестно ≠ недоступно), как прежняя карточка.
+ */
+export function fallbackEgressEntries(currentUpstream?: string): EgressEntry[] {
+	const list: EgressEntry[] = [{ value: 'direct', name: '', available: true }];
+	const cur = (currentUpstream || '').trim();
+	if (cur && cur !== 'direct') list.push({ value: cur, name: cur, available: true, current: true });
+	return list;
+}
+
 /** Подписи выходов на текущем языке. */
 export function egressChoices(entries: EgressEntry[]): EgressChoice[] {
 	return entries.map((e) => ({
@@ -384,4 +395,52 @@ export function egressUnavailable(config: TgWebProxyConfig | null, options: Egre
 		return enabled.every((u) => (u.type === 'socks5' ? !(u.address || '').trim() : deviceDown(u.device)));
 	}
 	return deviceDown(config?.upstream_device);
+}
+
+/**
+ * Домены веб-подключения для правки: пресет и режим каждого выведены; без
+ * доменов — один из public_hostname, как раньше показывало окно настроек.
+ */
+export function editableEndpoints(cfg: TgWebProxyConfig): WebProxyEndpoint[] {
+	const list = cfg.endpoints ?? [];
+	if (list.length === 0) {
+		const isCDN =
+			cfg.scenario === 'cdn_http' ||
+			cfg.scenario === 'dual' ||
+			(cfg.public_hostname || '').includes('edge') ||
+			(cfg.public_hostname || '').includes('cdn');
+		const ep: WebProxyEndpoint = {
+			id: 'ep-1',
+			hostname: cfg.public_hostname || '',
+			listen_port: 8084,
+			admin_port: 8086,
+			description: 'Основной домен', // данные на роутере, не зависят от языка UI
+			is_cdn: isCDN,
+			enabled: true,
+		};
+		ep.preset = inferEndpointPreset(ep, cfg);
+		ep.carrier_mode = cfg.carrier_mode || getPresetMeta(ep.preset).carrier_mode;
+		return [ep];
+	}
+	return list.map((ep) => {
+		const meta = getPresetMeta(inferEndpointPreset(ep, cfg));
+		// Описания у домена может не быть вовсе (omitempty): «нет» и «пусто» — одно и то же.
+		return {
+			...ep,
+			description: ep.description ?? '',
+			preset: meta.id,
+			is_cdn: meta.is_cdn,
+			carrier_mode: ep.carrier_mode || meta.carrier_mode,
+		};
+	});
+}
+
+/**
+ * Текст ошибки для пользователя. Отказ «нужно восстановление» бэкенд помечает
+ * кодом RECOVERY_REQUIRED (текст у него английский) — показываем свой.
+ */
+export function tgErrorText(e: unknown, fallback: string): string {
+	if (!(e instanceof Error)) return fallback;
+	const code = (e as { body?: { code?: unknown } }).body?.code;
+	return code === 'RECOVERY_REQUIRED' ? m.servers_tg_recovery_error() : e.message;
 }

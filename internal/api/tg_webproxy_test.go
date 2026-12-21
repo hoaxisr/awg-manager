@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/auth"
+	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
@@ -914,5 +915,185 @@ func TestTgWebProxy_UpdateConfig_EmptyDirectHostClears(t *testing.T) {
 	put(`{"direct_host":""}`)
 	if got := svc.GetConfig(); got.DirectHost != "" || got.TlsDomain != "www.example.org" {
 		t.Fatalf("адрес не снят: %+v", got)
+	}
+}
+
+// Recovery is reported by code, not by the English message text: the client
+// shows its own localized message. A leftover journal makes the save itself
+// fail with ErrJournalPending (and puts the service into recovery); later calls
+// get ErrRecoveryRequired. Both must carry RECOVERY_REQUIRED.
+func TestTgWebProxy_RecoveryErrorsCarryCode(t *testing.T) {
+	handler, _, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	token := getValidCSRFToken(t, handler, sessionToken)
+	if err := os.WriteFile(filepath.Join(tempDir, "tproxy", "transaction.json"), []byte(`{"txid":"A","phase":"applying"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	send := func(method, path, body string, h func(http.ResponseWriter, *http.Request)) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://192.168.10.1:2222"+path, bytes.NewReader([]byte(body)))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", token)
+		w := httptest.NewRecorder()
+		h(w, req)
+		return w
+	}
+	check := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		var res struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &res)
+		if w.Code != http.StatusServiceUnavailable || res.Code != "RECOVERY_REQUIRED" {
+			t.Errorf("%s: want 503 RECOVERY_REQUIRED, got %d %s", name, w.Code, w.Body.String())
+		}
+	}
+
+	check("update (journal pending)", send(http.MethodPut, "/api/servers/tgwebproxy", `{"tls_domain":"www.example.org"}`, handler.UpdateConfig))
+	check("update (recovery)", send(http.MethodPut, "/api/servers/tgwebproxy", `{"tls_domain":"www.example.net"}`, handler.UpdateConfig))
+	check("action", send(http.MethodPost, "/api/servers/tgwebproxy/action", `{"action":"stop"}`, handler.Action))
+	check("reveal", send(http.MethodPost, "/api/servers/tgwebproxy/reveal", `{}`, handler.RevealSecret))
+}
+
+// headerProbe отмечает, было ли событие в шине к моменту записи ответа.
+type headerProbe struct {
+	http.ResponseWriter
+	ch       <-chan events.Event
+	pendingN int
+}
+
+func (p *headerProbe) WriteHeader(code int) {
+	p.pendingN = len(p.ch)
+	p.ResponseWriter.WriteHeader(code)
+}
+
+// Отказ «нужно восстановление» меняет состояние на странице (плашка
+// восстановления): подсказка servers.ingress уходит до ответа, иначе
+// страница узнала бы о восстановлении только со следующей правкой.
+func TestTgWebProxy_RecoveryPublishesIngressBeforeReply(t *testing.T) {
+	handler, _, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	bus := events.NewBus()
+	handler.SetEventBus(bus)
+	_, ch, unsub := bus.Subscribe()
+	defer unsub()
+	token := getValidCSRFToken(t, handler, sessionToken)
+	if err := os.WriteFile(filepath.Join(tempDir, "tproxy", "transaction.json"), []byte(`{"txid":"A","phase":"applying"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	send := func(method, path, body string, h func(http.ResponseWriter, *http.Request)) *headerProbe {
+		req := httptest.NewRequest(method, "http://192.168.10.1:2222"+path, bytes.NewReader([]byte(body)))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", token)
+		p := &headerProbe{ResponseWriter: httptest.NewRecorder(), ch: ch}
+		h(p, req)
+		return p
+	}
+	expectIngress := func(name string, p *headerProbe) {
+		t.Helper()
+		if code := p.ResponseWriter.(*httptest.ResponseRecorder).Code; code != http.StatusServiceUnavailable {
+			t.Fatalf("%s: want 503, got %d", name, code)
+		}
+		if p.pendingN == 0 {
+			t.Fatalf("%s: к ответу подсказки servers.ingress не было", name)
+		}
+		ev := <-ch
+		data, _ := ev.Data.(events.ResourceInvalidatedEvent)
+		if ev.Type != events.EventResourceInvalidated || data.Resource != events.ResourceServersIngress {
+			t.Fatalf("%s: event = %+v", name, ev)
+		}
+	}
+	expectIngress("update (journal pending)", send(http.MethodPut, "/api/servers/tgwebproxy", `{"tls_domain":"www.example.org"}`, handler.UpdateConfig))
+	// Дальше сервис уже в восстановлении: отказ ничего не меняет, подсказка не нужна.
+	for _, c := range []struct {
+		name, path, body string
+		h                func(http.ResponseWriter, *http.Request)
+	}{
+		{"action", "/api/servers/tgwebproxy/action", `{"action":"stop"}`, handler.Action},
+		{"reveal", "/api/servers/tgwebproxy/reveal", `{}`, handler.RevealSecret},
+	} {
+		name, p := c.name, send(http.MethodPost, c.path, c.body, c.h)
+		if code := p.ResponseWriter.(*httptest.ResponseRecorder).Code; code != http.StatusServiceUnavailable {
+			t.Fatalf("%s: want 503, got %d", name, code)
+		}
+		if n := len(ch); n != 0 {
+			t.Fatalf("%s: plain recovery refusal published %d events", name, n)
+		}
+	}
+}
+
+// «Повторить восстановление»: та же сверка журнала, что на старте. Помогла —
+// восстановление снято, подсказка ушла; не помогла — 503 RECOVERY_REQUIRED.
+func TestTgWebProxy_RetryRecovery(t *testing.T) {
+	handler, svc, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	bus := events.NewBus()
+	handler.SetEventBus(bus)
+	_, ch, unsub := bus.Subscribe()
+	defer unsub()
+	token := getValidCSRFToken(t, handler, sessionToken)
+	journal := filepath.Join(tempDir, "tproxy", "transaction.json")
+	send := func(method, path, body string, h func(http.ResponseWriter, *http.Request), csrf string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://192.168.10.1:2222"+path, bytes.NewReader([]byte(body)))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", csrf)
+		w := httptest.NewRecorder()
+		h(w, req)
+		return w
+	}
+	retry := func(csrf string) *httptest.ResponseRecorder {
+		return send(http.MethodPost, "/api/servers/tgwebproxy/retry-recovery", ``, handler.RetryRecovery, csrf)
+	}
+	drain := func() {
+		for len(ch) > 0 {
+			<-ch
+		}
+	}
+
+	if w := retry("bad"); w.Code != http.StatusForbidden {
+		t.Fatalf("no CSRF: want 403, got %d", w.Code)
+	}
+
+	// Испорченный журнал: сверка не помогает.
+	if err := os.WriteFile(journal, []byte(`{`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	send(http.MethodPut, "/api/servers/tgwebproxy", `{"tls_domain":"www.example.org"}`, handler.UpdateConfig, token)
+	if !svc.GetStatus().RecoveryRequired {
+		t.Fatal("precondition: not in recovery")
+	}
+	drain()
+	w := retry(token)
+	var res struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	if w.Code != http.StatusServiceUnavailable || res.Code != "RECOVERY_REQUIRED" {
+		t.Fatalf("failed retry: want 503 RECOVERY_REQUIRED, got %d %s", w.Code, w.Body.String())
+	}
+	if !svc.GetStatus().RecoveryRequired {
+		t.Fatal("failed retry cleared recovery")
+	}
+
+	// Журнал без изменённых файлов: сверка откатывает и убирает его.
+	if err := os.WriteFile(journal, []byte(`{"txid":"A","phase":"applying"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	drain()
+	if w := retry(token); w.Code != http.StatusOK {
+		t.Fatalf("retry: want 200, got %d %s", w.Code, w.Body.String())
+	}
+	if svc.GetStatus().RecoveryRequired {
+		t.Fatal("recovery not cleared")
+	}
+	if len(ch) == 0 {
+		t.Fatal("no servers.ingress hint after retry")
+	}
+	ev := <-ch
+	if data, _ := ev.Data.(events.ResourceInvalidatedEvent); data.Resource != events.ResourceServersIngress {
+		t.Fatalf("event = %+v", ev)
 	}
 }

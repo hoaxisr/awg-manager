@@ -182,13 +182,19 @@ export class CoreClient {
 			if (response.status === 503) {
 				if (contentType.includes('application/json')) {
 					let message: string = m.api_service_unavailable();
+					let body: ApiResponse<unknown> | undefined;
 					try {
-						const body = (await response.json()) as ApiResponse<unknown>;
-						if (body.message) message = body.message;
+						body = (await response.json()) as ApiResponse<unknown>;
+						if (body?.message) message = body.message;
 					} catch {
 						// keep default
 					}
-					throw new Error(message);
+					// status и тело — как у прочих отказов: вызывающие различают
+					// причину по body.code (например, RECOVERY_REQUIRED), а не по тексту.
+					const err: Error & { status?: number; body?: unknown } = new Error(message);
+					err.status = 503;
+					err.body = body;
+					throw err;
 				}
 				// Non-JSON 503 — страница шлюза (nginx), разметку не показываем.
 				throw new ApiGatewayError(m.api_gateway_503(), 503);

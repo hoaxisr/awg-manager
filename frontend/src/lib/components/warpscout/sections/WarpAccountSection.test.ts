@@ -205,13 +205,13 @@ describe('WarpAccountSection', () => {
 		const input = await screen.findByLabelText(m.warpscout_acct_ipv4());
 		await fireEvent.input(input, { target: { value: '172.16.0.9' } });
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
-		expect(await screen.findByText(m.freevpn_discard_title())).toBeTruthy();
+		expect(await screen.findByText(m.editor_discard_title())).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: m.routing_page_stay() }));
-		expect(screen.queryByText(m.freevpn_discard_title())).toBeNull();
+		expect(screen.queryByText(m.editor_discard_title())).toBeNull();
 		expect(screen.getByLabelText<HTMLInputElement>(m.warpscout_acct_ipv4()).value).toBe('172.16.0.9');
 
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
-		await fireEvent.click(await screen.findByRole('button', { name: m.freevpn_discard_confirm() }));
+		await fireEvent.click(await screen.findByRole('button', { name: m.editor_discard_confirm() }));
 		await waitFor(() => expect(screen.queryByLabelText(m.warpscout_acct_ipv4())).toBeNull());
 		expect(api.warpscoutSetAddress).not.toHaveBeenCalled();
 	});
@@ -260,7 +260,7 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(link(m.freevpn_acct_change_address()));
 		await screen.findByLabelText(m.warpscout_acct_ipv4());
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
-		expect(screen.queryByText(m.freevpn_discard_title())).toBeNull();
+		expect(screen.queryByText(m.editor_discard_title())).toBeNull();
 		await waitFor(() => expect(screen.queryByLabelText(m.warpscout_acct_ipv4())).toBeNull());
 	});
 
@@ -437,7 +437,7 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(link(m.freevpn_acct_change_address()));
 		await fireEvent.input(await screen.findByLabelText(m.warpscout_acct_ipv4()), { target: { value: '172.16.0.9' } });
 		await fireEvent.keyDown(document, { key: 'Escape' });
-		expect(await screen.findByText(m.freevpn_discard_title())).toBeTruthy();
+		expect(await screen.findByText(m.editor_discard_title())).toBeTruthy();
 		expect(screen.queryByLabelText(m.warpscout_acct_ipv4())).not.toBeNull();
 	});
 
@@ -446,10 +446,10 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(link(m.freevpn_acct_license_link()));
 		await fireEvent.input(await screen.findByLabelText(m.warpscout_license_label()), { target: { value: 'k' } });
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
-		await screen.findByText(m.freevpn_discard_title());
+		await screen.findByText(m.editor_discard_title());
 		await fireEvent.keyDown(document, { key: 'Escape' });
 		// Esc снял только верхнее окно: вопроса нет, окно ключа и введённое на месте.
-		await waitFor(() => expect(screen.queryByText(m.freevpn_discard_title())).toBeNull());
+		await waitFor(() => expect(screen.queryByText(m.editor_discard_title())).toBeNull());
 		expect(screen.getByLabelText<HTMLInputElement>(m.warpscout_license_label()).value).toBe('k');
 	});
 
@@ -458,7 +458,7 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(link(m.freevpn_acct_license_link()));
 		await fireEvent.input(await screen.findByLabelText(m.warpscout_license_label()), { target: { value: 'k' } });
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
-		await fireEvent.click(await screen.findByRole('button', { name: m.freevpn_discard_confirm() }));
+		await fireEvent.click(await screen.findByRole('button', { name: m.editor_discard_confirm() }));
 		await waitFor(() => expect(screen.queryByLabelText(m.warpscout_license_label())).toBeNull());
 		expect(api.warpscoutLicense).not.toHaveBeenCalled();
 	});
@@ -468,7 +468,7 @@ describe('WarpAccountSection', () => {
 		await fireEvent.click(link(m.freevpn_acct_alt_link()));
 		await fireEvent.input(await screen.findByRole('textbox'), { target: { value: '[Interface]' } });
 		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
-		await fireEvent.click(await screen.findByRole('button', { name: m.freevpn_discard_confirm() }));
+		await fireEvent.click(await screen.findByRole('button', { name: m.editor_discard_confirm() }));
 		await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
 		expect(api.warpscoutImportAccount).not.toHaveBeenCalled();
 	});
@@ -481,7 +481,7 @@ describe('WarpAccountSection', () => {
 		await screen.findByText(m.warpscout_confirm_import_title());
 		await fireEvent.keyDown(document, { key: 'Escape' });
 		expect(screen.queryByRole('textbox')).not.toBeNull();
-		expect(screen.queryByText(m.freevpn_discard_title())).toBeNull();
+		expect(screen.queryByText(m.editor_discard_title())).toBeNull();
 	});
 
 	it('disables the drawer links while an account request is running', async () => {

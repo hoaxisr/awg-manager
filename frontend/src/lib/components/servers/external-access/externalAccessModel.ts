@@ -178,9 +178,12 @@ export const RESERVED_MTPROTO_DIRECT_PORTS = new Set([
 	1099, 2222, 2398, 3553, 8084, 8085, 8086, 9007, 9008, 9009, 51820,
 ]);
 
-export function isValidMtprotoDirectPort(port: number | string): boolean {
+/** dispatcherPort — текущий порт диспетчера: его пользователь может сменить с 9009. */
+export function isValidMtprotoDirectPort(port: number | string, dispatcherPort?: number): boolean {
 	const n = Number(port);
-	return Number.isInteger(n) && n >= 1024 && n <= 65535 && !RESERVED_MTPROTO_DIRECT_PORTS.has(n);
+	return (
+		Number.isInteger(n) && n >= 1024 && n <= 65535 && !RESERVED_MTPROTO_DIRECT_PORTS.has(n) && n !== dispatcherPort
+	);
 }
 
 export type DirectWanState = 'unused' | 'no_host' | 'bad_port' | 'opens';
@@ -348,6 +351,7 @@ export function buildExternalAccessSummary(input: ExternalAccessInput): External
 	const tSt = input.tgStatus ?? null;
 	const dCfg = input.dispatcherConfig ?? null;
 	const egressOpts = input.egressOptions ?? [];
+	const port = xCfg?.dispatcher_port || 9009;
 
 	const tunnelInterfaces = egressOpts.filter(
 		(o) => o.kind === 'interface' && o.iface && o.iface !== 'direct'
@@ -481,13 +485,13 @@ export function buildExternalAccessSummary(input: ExternalAccessInput): External
 			existing.source = 'merged';
 			existing.xrayPath = effectivePath;
 			if (!existing.routeXray || !existing.enabled) {
-				const w = m.servers_ext_model_vless_route_off({ domain: dom });
+				const w = m.servers_ext_model_vless_route_off({ domain: dom, port });
 				existing.warning = w;
 				warnings.push(w);
 			}
 		} else {
 			const w = hasExplicitTable
-				? m.servers_ext_model_vless_route_missing({ domain: dom })
+				? m.servers_ext_model_vless_route_missing({ domain: dom, port })
 				: undefined;
 			if (w) warnings.push(w);
 			routeMap.set(dom, {
@@ -513,13 +517,13 @@ export function buildExternalAccessSummary(input: ExternalAccessInput): External
 			existing.source = 'merged';
 			existing.tgCarrier = formatTelegramCarrierLabel(tgCarrierByDomain.get(dom) || primaryCarrier);
 			if (!existing.routeTelegram || !existing.enabled) {
-				const w = m.servers_ext_model_tg_route_off({ domain: dom });
+				const w = m.servers_ext_model_tg_route_off({ domain: dom, port });
 				existing.warning = w;
 				warnings.push(w);
 			}
 		} else {
 			const w = hasExplicitTable
-				? m.servers_ext_model_tg_route_missing({ domain: dom })
+				? m.servers_ext_model_tg_route_missing({ domain: dom, port })
 				: undefined;
 			if (w) warnings.push(w);
 			routeMap.set(dom, {

@@ -23,6 +23,29 @@ describe('RadioGroup', () => {
 		expect(onchange).toHaveBeenCalledWith('b');
 	});
 
+	it('per-option help: own «?» after the option, outside its label', () => {
+		render(RadioGroup, {
+			label: 'Pick', name: 'pick', value: 'a', onchange: vi.fn(),
+			options: [{ value: 'a', label: 'Alpha', help: 'About alpha' }, { value: 'b', label: 'Beta' }],
+		});
+		const hint = screen.getByRole('button', { name: (n) => n.includes('Alpha') });
+		expect(hint.closest('label')).toBeNull();
+		const alpha = screen.getByLabelText<HTMLInputElement>('Alpha');
+		expect(document.getElementById(alpha.getAttribute('aria-describedby') ?? '')?.textContent).toBe('About alpha');
+		expect(screen.getByLabelText('Beta').hasAttribute('aria-describedby')).toBe(false);
+		expect(screen.queryByRole('button', { name: (n) => n.includes('Beta') })).toBeNull();
+	});
+
+	it('per-option help id does not carry the raw value (spaces would split describedby)', () => {
+		render(RadioGroup, {
+			label: 'Pick', name: 'pick', value: 'a b', onchange: vi.fn(),
+			options: [{ value: 'a b', label: 'Alpha', help: 'About alpha' }],
+		});
+		const ref = screen.getByLabelText<HTMLInputElement>('Alpha').getAttribute('aria-describedby') ?? '';
+		expect(ref).not.toMatch(/\s/);
+		expect(document.getElementById(ref)?.textContent).toBe('About alpha');
+	});
+
 	it('names the group by its visible caption, not a duplicate aria-label', () => {
 		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
 		const group = screen.getByRole('radiogroup', { name: 'Pick' });
@@ -59,5 +82,16 @@ describe('RadioGroup', () => {
 		const rule = ruleFor(phoneBlock(radioSource), '.radios', screen.getByRole('radiogroup'));
 		expect(rule).toMatch(/flex-direction:\s*column/);
 		expect(rule).toMatch(/align-items:\s*flex-start/);
+		const opts = screen.getByLabelText('Alpha').closest('.radios-options');
+		expect(ruleFor(phoneBlock(radioSource), '.radios-options', opts)).toMatch(/flex-direction:\s*column/);
+	});
+
+	it('options wrap as one block: in a narrow column they go under the caption, not one by one beside it', () => {
+		render(RadioGroup, { label: 'Pick', name: 'pick', value: 'a', options, onchange: vi.fn() });
+		const opts = screen.getByLabelText('Alpha').closest('.radios-options');
+		expect(ruleFor(radioSource, '.radios-options', opts)).toMatch(/flex-wrap:\s*wrap/);
+		for (const l of ['Beta', 'Gamma']) expect(screen.getByLabelText(l).closest('.radios-options')).toBe(opts);
+		expect(opts!.contains(screen.getByText('Pick'))).toBe(false);
+		expect(opts!.parentElement).toBe(screen.getByRole('radiogroup'));
 	});
 });

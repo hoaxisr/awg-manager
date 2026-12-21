@@ -717,7 +717,7 @@ describe('WarpSearchSection', () => {
 				target: { value: 'My WARP' },
 			});
 			await fireEvent.click(within(drawer()).getByRole('button', { name: m.common_cancel() }));
-			await fireEvent.click(await screen.findByRole('button', { name: m.freevpn_discard_confirm() }));
+			await fireEvent.click(await screen.findByRole('button', { name: m.editor_discard_confirm() }));
 			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 			expect(api.warpscoutApply).not.toHaveBeenCalled();
 		});

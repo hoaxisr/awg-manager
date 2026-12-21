@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Шаг 1 мастера внешнего доступа: что подключаем (VLESS / Telegram / оба).
 	import { m } from '$lib/i18n';
+	import { Toggle } from '$lib/components/ui';
 	import type { WizardKind } from '$lib/types/serverWizard';
 	import type { ExternalAccessWizardDraft } from './externalAccessModel';
 	import { Shield, Send, Layers, AlertTriangle, RefreshCw } from 'lucide-svelte';
@@ -106,12 +107,7 @@
 				<div class="other-service-title">
 					{m.servers_ext_wiz_s1_other_on({ service: otherServiceLabel })}
 				</div>
-				<label class="checkbox-row">
-					<input type="checkbox" bind:checked={draft.disableOtherService} />
-					<span>
-						{m.servers_ext_wiz_s1_other_disable({ service: otherServiceLabel })}
-					</span>
-				</label>
+				<Toggle size="sm" label={m.servers_ext_wiz_s1_other_disable({ service: otherServiceLabel })} checked={draft.disableOtherService} onchange={(on) => (draft.disableOtherService = on)} />
 			</div>
 		</div>
 	{/if}

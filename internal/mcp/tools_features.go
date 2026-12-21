@@ -68,7 +68,7 @@ func registerFeatureTools(s *mcp.Server, d Deps) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "get_keendns_cloud",
-		Description: "The \"Keenetic cloud through a tunnel\" setting (Tools → KeenDNS): whether the router's OWN cloud traffic — remote access by KeenDNS name in cloud mode, the mobile app, firmware updates — is sent through a tunnel, which one, and whether it goes there now. " +
+		Description: "The \"Keenetic cloud through a tunnel\" setting (Servers → External access): whether the router's OWN cloud traffic — remote access by KeenDNS name in cloud mode, the mobile app, firmware updates — is sent through a tunnel, which one, and whether it goes there now. " +
 			"It does not concern the devices of the network and works with either routing engine.",
 		Annotations: readOnly("KeenDNS cloud through a tunnel"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, KeenDNSCloud, error) {

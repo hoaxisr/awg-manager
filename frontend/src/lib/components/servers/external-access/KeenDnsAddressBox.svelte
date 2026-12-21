@@ -4,6 +4,7 @@
 	// Один блок на обе схемы подключения: прямую ('direct') и через внешний сервис ('ext').
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
+	import { Input } from '$lib/components/ui';
 	import type { KeenDNSDiscovery, KeenDNSPublication } from '$lib/types/serverWizard';
 	import type { validateKeenDNSLabelClient } from './externalAccessModel';
 	import { AlertTriangle, Globe, Sparkles } from 'lucide-svelte';
@@ -42,7 +43,6 @@
 		manual,
 	}: Props = $props();
 
-	const inputId = $derived(variant === 'direct' ? 'kd-label-direct' : 'kd-label-ext');
 </script>
 
 <div class="origin-box">
@@ -85,31 +85,21 @@
 		{#if keendnsAvailable && keendnsInfo}
 			<div class="keendns-creator">
 				<div class="keendns-base-row">
-					<span class="field-label">{m.servers_ext_wiz_kd_base_domain()}</span>
+					<span class="step-label">{m.servers_ext_wiz_kd_base_domain()}</span>
 					<code class="base-domain-pill">{keendnsInfo.domain}</code>
 				</div>
 
-				<div class="field-block">
-					<label class="field-label" for={inputId}>
-						{variant === 'direct' ? m.servers_ext_wiz_kd_label_direct() : m.servers_ext_wiz_kd_label_ext()}
-					</label>
-					<div class="keendns-input-group">
-						<input
-							id={inputId}
-							type="text"
-							class="text-input mono"
-							bind:value={label}
-							oninput={onsync}
-							placeholder="connect"
-						/>
-						<span class="keendns-suffix mono">.{keendnsInfo.domain}</span>
-					</div>
-					{#if validation.error}
-						<span class="field-error">{validation.error}</span>
-					{:else if labelConflict}
-						<span class="field-error">{labelConflict}</span>
-					{/if}
-				</div>
+				<Input
+					label={variant === 'direct' ? m.servers_ext_wiz_kd_label_direct() : m.servers_ext_wiz_kd_label_ext()}
+					spellcheck={false}
+					error={validation.error || labelConflict || undefined}
+					fullWidth
+					bind:value={label}
+					oninput={() => onsync()}
+					placeholder="connect"
+				>
+					{#snippet suffix()}<span class="kd-suffix" title=".{keendnsInfo?.domain}">.{keendnsInfo?.domain}</span>{/snippet}
+				</Input>
 
 				{#if !validation.error && !labelConflict}
 					<div class="keendns-preview-box">
@@ -195,29 +185,24 @@
 		color: var(--color-accent);
 	}
 
-	.keendns-input-group {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		flex-wrap: nowrap;
-		width: 100%;
-		min-width: 0;
-	}
-
-	.keendns-input-group .text-input {
-		flex: 1 1 120px;
-		min-width: 96px;
-		width: auto;
-	}
-
-	.keendns-suffix {
-		font-size: 13px;
-		color: var(--color-text-secondary);
+	/* Длинный базовый домен: суффикс в одну строку внутри поля 40px, лишнее —
+	   многоточием (полностью — в title и в строке «Базовый домен» выше). */
+	.keendns-creator :global(.affix.suffix) {
 		flex: 0 1 auto;
-		white-space: nowrap;
+		min-width: 0;
+		max-width: 60%;
+	}
+
+	.kd-suffix {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		max-width: 65%;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+	}
+
+	.keendns-creator :global(.input-control) {
+		min-width: 6rem;
 	}
 
 	.keendns-preview-box {
@@ -285,11 +270,6 @@
 		gap: 8px;
 	}
 
-	.field-error {
-		font-size: 11.5px;
-		color: var(--color-error);
-	}
-
 	.pills-row {
 		display: flex;
 		gap: 6px;
@@ -326,12 +306,4 @@
 		font-weight: 600;
 	}
 
-	@media (max-width: 480px) {
-		.keendns-input-group {
-			flex-wrap: wrap;
-		}
-		.keendns-suffix {
-			max-width: 100%;
-		}
-	}
 </style>

@@ -18,6 +18,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/auth"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 )
@@ -216,8 +217,8 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 	if err := h.withIngressLock("update-config", func() error {
 		return update(body.Config)
 	}); err != nil {
-		if errors.Is(err, tgwebproxy.ErrRecoveryRequired) || errors.Is(err, serveringress.ErrRecoveryRequired) {
-			WriteError(w, http.StatusServiceUnavailable, err.Error())
+		if isTgRecovery(err) {
+			h.writeTgRecovery(w, err)
 			return
 		}
 		if errors.Is(err, tgwebproxy.ErrOperationInProgress) {
@@ -294,7 +295,7 @@ func (h *TgWebProxyHandler) RevealSecret(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		writeRevealError(w, err)
+		h.writeRevealError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -324,10 +325,35 @@ func (h *TgWebProxyHandler) allowReveal(limitKey string) bool {
 	return true
 }
 
-func writeRevealError(w http.ResponseWriter, err error) {
+// codeRecoveryRequired: changes are blocked until a reset. A code, not the
+// message text: the client shows its own localized message.
+const codeRecoveryRequired = "RECOVERY_REQUIRED"
+
+// isTgRecovery: the service refuses changes until a reset (ErrRecoveryRequired,
+// also via the ingress coordinator), or this very call has just put it there
+// (failed rollback, pending journal).
+func isTgRecovery(err error) bool {
+	return errors.Is(err, tgwebproxy.ErrRecoveryRequired) ||
+		errors.Is(err, serveringress.ErrRecoveryRequired) ||
+		errors.Is(err, tgwebproxy.ErrRollbackFailed) ||
+		errors.Is(err, tgwebproxy.ErrJournalPending)
+}
+
+// writeTgRecovery: если отказ сам перевёл сервис в восстановление (сбой
+// отката, журнал), подсказка servers.ingress уходит до ответа, чтобы страница
+// показала плашку сразу. Обычный отказ уже в восстановлении ничего не меняет —
+// без подсказки, иначе каждое чтение (reveal) перечитывало бы все вкладки.
+func (h *TgWebProxyHandler) writeTgRecovery(w http.ResponseWriter, err error) {
+	if errors.Is(err, tgwebproxy.ErrRollbackFailed) || errors.Is(err, tgwebproxy.ErrJournalPending) {
+		h.publishIngress("tg-recovery")
+	}
+	response.ErrorWithStatus(w, http.StatusServiceUnavailable, err.Error(), codeRecoveryRequired)
+}
+
+func (h *TgWebProxyHandler) writeRevealError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, tgwebproxy.ErrRecoveryRequired):
-		WriteError(w, http.StatusServiceUnavailable, err.Error())
+	case isTgRecovery(err):
+		h.writeTgRecovery(w, err)
 	case errors.Is(err, tgwebproxy.ErrUserNotFound):
 		WriteError(w, http.StatusNotFound, err.Error())
 	default:
@@ -412,8 +438,8 @@ func (h *TgWebProxyHandler) Action(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		if errors.Is(err, tgwebproxy.ErrRecoveryRequired) || errors.Is(err, serveringress.ErrRecoveryRequired) {
-			WriteError(w, http.StatusServiceUnavailable, err.Error())
+		if isTgRecovery(err) {
+			h.writeTgRecovery(w, err)
 			return
 		}
 		if errors.Is(err, tgwebproxy.ErrOperationInProgress) {
@@ -432,6 +458,36 @@ func (h *TgWebProxyHandler) Action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.publishIngress("tg-action")
+	WriteJSON(w, http.StatusOK, h.svc.GetStatus())
+}
+
+// RetryRecovery handles POST /api/servers/tgwebproxy/retry-recovery: the
+// non-destructive way out of recovery — the startup journal reconcile, run
+// again in process. Recovery stays if it does not help.
+func (h *TgWebProxyHandler) RetryRecovery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if h.svc == nil {
+		WriteError(w, http.StatusServiceUnavailable, "tgwebproxy service not available")
+		return
+	}
+	if !h.checkCSRF(r) {
+		WriteError(w, http.StatusForbidden, "CSRF_INVALID: missing or invalid csrf token")
+		return
+	}
+	err := h.withIngressLock("retry-recovery", h.svc.RetryRecovery)
+	// Снят флаг или сменилась причина — страница перечитывает в обоих случаях.
+	h.publishIngress("tg-recovery-retry")
+	if err != nil {
+		if isTgRecovery(err) {
+			response.ErrorWithStatus(w, http.StatusServiceUnavailable, err.Error(), codeRecoveryRequired)
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	WriteJSON(w, http.StatusOK, h.svc.GetStatus())
 }
 

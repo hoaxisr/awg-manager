@@ -3452,6 +3452,7 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /managed-servers/{id}/nat": v.lazy(() => api_ServersAllResponse),
 	"POST /managed-servers/{id}/peers": v.lazy(() => api_ManagedPeerResponse),
 	"POST /managed-servers/{id}/peers/{pubkey}/toggle": v.lazy(() => api_ServersAllResponse),
+	"POST /managed-servers/{id}/peers/{pubkey}/traffic-reset": v.lazy(() => api_ServersAllResponse),
 	"POST /managed-servers/{id}/policy": v.lazy(() => api_ServersAllResponse),
 	"POST /managed-servers/{id}/restart": v.lazy(() => api_APIEnvelope),
 	"POST /managed/import": v.lazy(() => api_ManagedServerImportEnvelope),

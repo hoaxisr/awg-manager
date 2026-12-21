@@ -1,29 +1,42 @@
 <script lang="ts">
+	// Вышестоящие каналы Telegram: direct через интерфейс или SOCKS5, вес и
+	// включение. Правит черновик владельца (bind:upstreams); сохраняет владелец.
 	import { m } from '$lib/i18n';
 	import type { TelegramUpstream } from '$lib/types';
-	import { Button, IconButton, Toggle } from '$lib/components/ui';
-	import { Plus, Trash2 } from 'lucide-svelte';
+	import { Dropdown, Input, Toggle, type DropdownOption } from '$lib/components/ui';
+	import type { EgressChoice } from './telegram-proxy/tgProxyModel';
 
 	interface Props {
 		upstreams: TelegramUpstream[];
-		egressOptions: { value: string; label: string; available: boolean }[];
+		egressOptions: EgressChoice[];
+		disabled?: boolean;
 	}
 
-	let { upstreams = $bindable([]), egressOptions }: Props = $props();
+	let { upstreams = $bindable([]), egressOptions, disabled = false }: Props = $props();
 
-	let customDeviceIds = $state<Record<string, boolean>>({});
+	const CUSTOM = '__custom__';
+	type Kind = TelegramUpstream['type'];
 
-	function hasKnownEgressOption(dev?: string): boolean {
-		const clean = (dev || '').trim();
-		if (!clean || clean === 'direct') return true;
-		return egressOptions.some((o) => o.value === clean);
+	// Строки, где интерфейс вводят руками, даже если введённое есть в списке.
+	let customIds = $state<Record<string, boolean>>({});
+
+	const typeOptions = $derived<DropdownOption<Kind>[]>([
+		{ value: 'direct', label: m.tg_upstreams_type_direct() },
+		{ value: 'socks5', label: m.tg_upstreams_type_socks5() },
+	]);
+	const ifaceOptions = $derived<DropdownOption[]>([
+		...egressOptions.map((o) => ({ value: o.value, label: o.label })),
+		{ value: CUSTOM, label: m.tg_upstreams_iface_custom() },
+	]);
+
+	function known(dev?: string): boolean {
+		const d = (dev || '').trim();
+		return !d || d === 'direct' || egressOptions.some((o) => o.value === d);
 	}
 
-	function isCustomDeviceRow(u: TelegramUpstream): boolean {
-		return Boolean(customDeviceIds[u.id]) || !hasKnownEgressOption(u.device);
-	}
+	const isCustom = (u: TelegramUpstream) => Boolean(customIds[u.id]) || !known(u.device);
 
-	function addUpstream() {
+	function add(): void {
 		upstreams = [
 			...upstreams,
 			{
@@ -36,284 +49,168 @@
 		];
 	}
 
-	function removeUpstream(idx: number) {
-		if (upstreams.length <= 1) return;
-		upstreams = upstreams.filter((_, i) => i !== idx);
+	function remove(idx: number): void {
+		if (upstreams.length > 1) upstreams = upstreams.filter((_, i) => i !== idx);
 	}
 
-	function switchType(u: TelegramUpstream, nextType: 'direct' | 'socks5') {
-		u.type = nextType;
-		if (nextType === 'direct') {
-			u.device = u.device || 'direct';
+	// Адрес SOCKS5 не подставляем: пустое поле с примером в placeholder,
+	// пустой адрес не пройдёт проверку перед сохранением.
+	function setType(u: TelegramUpstream, next: Kind): void {
+		u.type = next;
+		if (next === 'direct') u.device = u.device || 'direct';
+	}
+
+	function setIface(u: TelegramUpstream, v: string): void {
+		if (v === CUSTOM) {
+			customIds = { ...customIds, [u.id]: true };
+			if (!u.device || u.device === 'direct') u.device = '';
 		} else {
-			u.address = u.address || '127.0.0.1:1099';
+			u.device = v;
 		}
+	}
+
+	function backToList(u: TelegramUpstream): void {
+		customIds = { ...customIds, [u.id]: false };
+		if (!known(u.device)) u.device = egressOptions[0]?.value || 'direct';
+	}
+
+	function setWeight(u: TelegramUpstream, v: string): void {
+		const n = Number(v);
+		u.weight = Number.isFinite(n) && n >= 1 ? Math.min(65535, Math.floor(n)) : 1;
 	}
 </script>
 
-<div class="upstreams-editor">
-	<div class="upstreams-head">
-		<div class="upstreams-head-text">
-			<span class="upstreams-title">{m.tg_upstreams_title()}</span>
-			<span class="upstreams-hint">{m.tg_upstreams_hint()}</span>
+<p class="kv-desc">{m.tg_upstreams_hint()}</p>
+
+{#each upstreams as u, idx (u.id || idx)}
+	<div class="upstream" class:off={!u.enabled}>
+		<div class="upstream-head">
+			<Toggle
+				size="sm"
+				checked={u.enabled}
+				{disabled}
+				ariaLabel={m.tg_upstreams_enabled()}
+				onchange={(v) => (u.enabled = v)}
+			/>
+			<b>{m.tg_upstreams_row({ n: idx + 1 })}</b>
+			{#if upstreams.length > 1}
+				<button type="button" class="kv-link kv-link-danger" {disabled} onclick={() => remove(idx)}>
+					{m.tg_upstreams_remove_aria()}
+				</button>
+			{/if}
 		</div>
-		<Button variant="secondary" size="sm" onclick={addUpstream}>
-			<Plus size={13} class="mr-1" />
-			{m.tg_upstreams_add()}
-		</Button>
-	</div>
-
-	<div class="upstreams-list">
-		{#each upstreams as u, idx (u.id || idx)}
-			<div class="upstream-row" class:disabled={!u.enabled}>
-				<div class="upstream-top">
-					<Toggle
-						checked={u.enabled}
-						onchange={(v) => {
-							u.enabled = v;
-						}}
-					/>
-
-					<select
-						aria-label={m.tg_upstreams_title()}
-						value={u.type}
-						onchange={(e) =>
-							switchType(
-								u,
-								(e.currentTarget as HTMLSelectElement).value === 'socks5'
-									? 'socks5'
-									: 'direct',
-							)}
-						class="select-input type-select"
-					>
-						<option value="direct">{m.tg_upstreams_type_direct()}</option>
-						<option value="socks5">{m.tg_upstreams_type_socks5()}</option>
-					</select>
-
-					<label class="weight-wrap">
-						<span class="weight-label">{m.tg_upstreams_weight_label()}:</span>
-						<input
-							type="number"
-							min="1"
-							max="65535"
-							value={u.weight || 1}
-							oninput={(e) => {
-								const parsed = Number((e.currentTarget as HTMLInputElement).value);
-								u.weight = Number.isFinite(parsed) && parsed >= 1 ? Math.min(65535, Math.floor(parsed)) : 1;
-							}}
-							class="text-input weight-input font-mono"
-						/>
-					</label>
-
-					<IconButton
-						variant="danger"
-						ariaLabel={m.tg_upstreams_remove_aria()}
-						title={m.tg_upstreams_remove_aria()}
-						disabled={upstreams.length <= 1}
-						onclick={() => removeUpstream(idx)}
-					>
-						<Trash2 size={14} />
-					</IconButton>
-				</div>
-
-				{#if u.type === 'socks5'}
-					<div class="upstream-fields-socks">
-						<input
-							type="text"
-							aria-label={m.tg_upstreams_socks_addr_label()}
-							bind:value={u.address}
-							class="text-input font-mono addr-input"
-							placeholder={m.tg_upstreams_socks_addr_placeholder()}
-						/>
-						<input
-							type="text"
-							bind:value={u.username}
-							class="text-input cred-input"
-							placeholder={m.tg_upstreams_socks_user_placeholder()}
-						/>
-						<input
-							type="password"
-							bind:value={u.password}
-							class="text-input cred-input"
-							autocomplete="new-password"
-							placeholder={u.password_set
-								? m.tg_upstreams_socks_pass_saved_placeholder()
-								: m.tg_upstreams_socks_pass_placeholder()}
-						/>
-					</div>
-				{:else}
-					<div class="upstream-fields-direct">
-						{#if !isCustomDeviceRow(u)}
-							<select
-								aria-label={m.tg_upstreams_iface_label()}
-								value={u.device || 'direct'}
-								onchange={(e) => {
-									const val = (e.currentTarget as HTMLSelectElement).value;
-									if (val === '__custom__') {
-										customDeviceIds = { ...customDeviceIds, [u.id]: true };
-										if (!u.device || u.device === 'direct') {
-											u.device = '';
-										}
-									} else {
-										u.device = val;
-									}
-								}}
-								class="select-input iface-select"
-							>
-								{#each egressOptions as opt (opt.value)}
-									<option value={opt.value}>{opt.label}</option>
-								{/each}
-								<option value="__custom__">{m.tg_upstreams_iface_custom()}</option>
-							</select>
-						{:else}
-							<div class="iface-custom-row">
-								<input
-									type="text"
-									aria-label={m.tg_upstreams_iface_label()}
-									bind:value={u.device}
-									class="text-input font-mono iface-select"
-									placeholder="nwg1"
-								/>
-								<Button
-									variant="secondary"
-									size="sm"
-									onclick={() => {
-										customDeviceIds = { ...customDeviceIds, [u.id]: false };
-										if (!hasKnownEgressOption(u.device)) {
-											u.device = egressOptions[0]?.value || 'direct';
-										}
-									}}
-								>
-									{m.tg_upstreams_iface_list()}
-								</Button>
-							</div>
-						{/if}
-					</div>
-				{/if}
+		<div class="upstream-grid">
+			<Dropdown
+				label={m.tg_upstreams_type_label()}
+				value={u.type}
+				options={typeOptions}
+				{disabled}
+				fullWidth
+				onchange={(v) => setType(u, v)}
+			/>
+			<Input
+				label={m.tg_upstreams_weight_label()}
+				type="number"
+				min="1"
+				max="65535"
+				value={String(u.weight || 1)}
+				{disabled}
+				fullWidth
+				oninput={(v) => setWeight(u, v)}
+			/>
+		</div>
+		{#if u.type === 'socks5'}
+			<Input
+				label={m.tg_upstreams_socks_addr_label()}
+				placeholder={m.tg_upstreams_socks_addr_placeholder()}
+				spellcheck={false}
+				{disabled}
+				fullWidth
+				value={u.address ?? ''}
+				oninput={(v) => (u.address = v)}
+			/>
+			<div class="upstream-grid">
+				<Input
+					label={m.tg_upstreams_socks_user_label()}
+					placeholder={m.tg_upstreams_socks_user_placeholder()}
+					autocomplete="off"
+					{disabled}
+					fullWidth
+					value={u.username ?? ''}
+					oninput={(v) => (u.username = v)}
+				/>
+				<Input
+					label={m.tg_upstreams_socks_pass_label()}
+					type="password"
+					autocomplete="new-password"
+					placeholder={u.password_set ? m.tg_upstreams_socks_pass_saved_placeholder() : m.tg_upstreams_socks_pass_placeholder()}
+					{disabled}
+					fullWidth
+					value={u.password ?? ''}
+					oninput={(v) => (u.password = v)}
+				/>
 			</div>
-		{/each}
+		{:else if isCustom(u)}
+			<Input
+				label={m.tg_upstreams_iface_label()}
+				placeholder="nwg1"
+				spellcheck={false}
+				{disabled}
+				fullWidth
+				value={u.device ?? ''}
+				oninput={(v) => (u.device = v)}
+			/>
+			<button type="button" class="kv-link upstream-back" {disabled} onclick={() => backToList(u)}>
+				{m.tg_upstreams_iface_list()}
+			</button>
+		{:else}
+			<Dropdown
+				label={m.tg_upstreams_iface_label()}
+				value={u.device || 'direct'}
+				options={ifaceOptions}
+				{disabled}
+				fullWidth
+				onchange={(v) => setIface(u, v)}
+			/>
+		{/if}
 	</div>
-</div>
+{/each}
+
+<button type="button" class="kv-link upstream-add" {disabled} onclick={add}>{m.tg_upstreams_add()}</button>
 
 <style>
-	.upstreams-editor {
+	.upstream {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 12px;
+		padding-top: 12px;
+		border-top: 1px solid var(--color-border);
 	}
-
-	.upstreams-head {
+	.upstream.off {
+		opacity: 0.7;
+	}
+	.upstream-head {
 		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
+		align-items: center;
 		gap: 10px;
-		flex-wrap: wrap;
 	}
-
-	.upstreams-head-text {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
+	.upstream-head b {
 		flex: 1;
-		min-width: 180px;
-	}
-
-	.upstreams-title {
-		font-size: 12px;
 		font-weight: 600;
 		color: var(--color-text-primary);
 	}
-
-	.upstreams-hint {
-		font-size: 11px;
-		color: var(--color-text-muted);
-		line-height: 1.35;
-	}
-
-	.upstreams-list {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.upstream-row {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		padding: 8px 10px;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-	}
-
-	.upstream-row.disabled {
-		opacity: 0.65;
-	}
-
-	.upstream-top {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex-wrap: wrap;
-	}
-
-	.type-select {
-		flex: 1;
-		min-width: 145px;
-	}
-
-	.weight-wrap {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	.weight-label {
-		font-size: 11.5px;
-		color: var(--color-text-muted);
-	}
-
-	.weight-input {
-		width: 68px;
-		text-align: right;
-	}
-
-	.upstream-fields-direct,
-	.iface-custom-row {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	.iface-select {
-		flex: 1;
-		min-width: 0;
-	}
-
-	.upstream-fields-socks {
+	.upstream-grid {
 		display: grid;
-		grid-template-columns: 1.4fr 1fr 1fr;
-		gap: 6px;
+		grid-template-columns: 2fr 1fr;
+		gap: 12px;
 	}
-
-	.text-input,
-	.select-input {
-		background: var(--color-bg-primary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		padding: 5px 8px;
-		font-size: 12.5px;
-		color: var(--color-text-primary);
-		min-width: 0;
+	.upstream-back,
+	.upstream-add {
+		align-self: flex-start;
 	}
-
-	.font-mono {
-		font-family: var(--font-mono);
-	}
-
-	@media (max-width: 600px) {
-		.upstream-fields-socks {
-			grid-template-columns: 1fr;
+	@media (max-width: 760px) {
+		.upstream-grid {
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 </style>

@@ -20,6 +20,12 @@ describe('/diagnostics load', () => {
 		expect(isRedirect(e) && { status: e.status, location: e.location }).toEqual({ status: 307, location: '/free-vpn' });
 	});
 
+	// «Облако через туннель» переехало на «Внешний доступ».
+	it('?tab=keendns — 307 на /servers/external', () => {
+		const e = run('/diagnostics?tab=keendns');
+		expect(isRedirect(e) && { status: e.status, location: e.location }).toEqual({ status: 307, location: '/servers/external' });
+	});
+
 	it('прочие вкладки и пустой адрес — без переезда', () => {
 		expect(run('/diagnostics?tab=checks')).toBeUndefined();
 		expect(run('/diagnostics')).toBeUndefined();

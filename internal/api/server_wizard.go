@@ -318,7 +318,8 @@ func (h *ServerWizardHandler) Apply(w http.ResponseWriter, r *http.Request, kind
 		case errors.Is(err, serverwizard.ErrOperationInProgress):
 			WriteError(w, http.StatusConflict, serverwizard.ErrCodeOperationInProgress+": another configuration apply is in progress")
 		case errors.Is(err, serverwizard.ErrRecoveryRequired):
-			WriteError(w, http.StatusServiceUnavailable, serverwizard.ErrCodeRecoveryRequired+": coordinator requires recovery")
+			// Код, а не текст: клиент показывает своё сообщение.
+			response.ErrorWithStatus(w, http.StatusServiceUnavailable, err.Error(), serverwizard.ErrCodeRecoveryRequired)
 		default:
 			WriteError(w, http.StatusInternalServerError, "failed to start apply job: "+err.Error())
 		}

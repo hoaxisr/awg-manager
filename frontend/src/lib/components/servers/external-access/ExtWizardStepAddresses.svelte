@@ -1,12 +1,14 @@
 <script lang="ts">
 	// Шаг 3 мастера внешнего доступа: адрес подключения, KeenDNS, порты и Reality.
 	import { m } from '$lib/i18n';
-	import { Button } from '$lib/components/ui';
+	import { Button, Dropdown, Input, Toggle } from '$lib/components/ui';
 	import type { KeenDNSDiscovery, KeenDNSPublication } from '$lib/types/serverWizard';
 	import type { XrayRealityState, XrayRealityTransport } from '$lib/types/xray';
 	import type { ExternalAccessWizardDraft, validateKeenDNSLabelClient } from './externalAccessModel';
 	import KeenDnsAddressBox from './KeenDnsAddressBox.svelte';
 	import RealityFields from '../reality/RealityFields.svelte';
+	import PortField from '../PortField.svelte';
+	import { isValidPort } from '../portValidation';
 	import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-svelte';
 
 	type KeenDNSMode = 'manual' | 'existing' | 'create';
@@ -100,7 +102,36 @@
 		{ domain: 'www.apple.com', label: 'Apple (www.apple.com)' },
 		{ domain: 'dl.google.com', label: 'Google Downloads (dl.google.com)' },
 	];
+	const directPortError = $derived(
+		draft.directPort === draft.dispatcherPort
+			? m.servers_ext_wiz_s3_direct_port_dispatcher({ port: draft.dispatcherPort })
+			: m.servers_ext_wiz_s3_direct_port_invalid(),
+	);
+	const cloudHostError = $derived(m.servers_ext_wiz_s3_cloud_host_error({ domain: effectiveDirectHost || draft.directHost.trim() }));
+	const tlsOptions = $derived([
+		...TLS_SNI_PRESETS.map((p) => ({ value: p.domain, label: p.label })),
+		{ value: '__custom__', label: m.servers_ext_wiz_s3_tls_custom() },
+	]);
 </script>
+
+{#snippet tlsField()}
+	<Dropdown
+		label={m.servers_ext_wiz_s3_tls_domain()}
+		options={tlsOptions}
+		value={draft.tlsPreset}
+		onchange={(v) => (draft.tlsPreset = v)}
+		fullWidth
+	/>
+	{#if draft.tlsPreset === '__custom__'}
+		<Input
+			ariaLabel={m.servers_ext_wiz_s3_tls_custom()}
+			spellcheck={false}
+			fullWidth
+			bind:value={draft.customTlsDomain}
+			placeholder="example.com"
+		/>
+	{/if}
+{/snippet}
 
 <div class="step-section">
 	<h3 class="step-heading">{m.servers_ext_wiz_s3_heading()}</h3>
@@ -112,6 +143,7 @@
 		<div class="origin-box">
 			<RealityFields
 				rs={realityState}
+				dispatcherPort={draft.dispatcherPort}
 				bind:port={realityPort}
 				bind:transport={realityTransport}
 				bind:dest={realityDest}
@@ -163,31 +195,23 @@
 				{/if}
 			</div>
 			<div class="field-block">
-				<label class="field-label" for="wiz-direct-host-only">
-					{m.servers_ext_wiz_s3_tg_direct_host_label()}
-				</label>
-				<input
-					id="wiz-direct-host-only"
-					type="text"
-					class="text-input mono"
-					class:input-error={isDirectHostCloudKeenDNS}
+				<Input
+					label={m.servers_ext_wiz_s3_tg_direct_host_label()}
+					help={m.servers_ext_wiz_s3_tg_direct_only_hint()}
+					error={isDirectHostCloudKeenDNS ? cloudHostError : undefined}
+					spellcheck={false}
+					fullWidth
 					bind:value={draft.directHost}
 					placeholder={detectedMtprotoDirectDomain || detectedMtprotoWhiteIP || m.servers_ext_wiz_s3_tg_direct_host_ph()}
 				/>
 				{#if isDirectHostCloudKeenDNS}
-					<div class="cloud-host-error-box">
-						<AlertTriangle size={14} class="icon-error-soft" />
-						<div class="dual-cgnat-warn-body">
-							<span>{m.servers_ext_wiz_s3_cloud_host_error({ domain: effectiveDirectHost || draft.directHost.trim() })}</span>
-							{#if onswitchtowebbridge}
-								<div>
-									<Button variant="primary" size="sm" onclick={onswitchtowebbridge}>
-										{m.servers_ext_wiz_s2_tg_switch_web()}
-									</Button>
-								</div>
-							{/if}
+					{#if onswitchtowebbridge}
+						<div>
+							<Button variant="primary" size="sm" onclick={onswitchtowebbridge}>
+								{m.servers_ext_wiz_s2_tg_switch_web()}
+							</Button>
 						</div>
-					</div>
+					{/if}
 				{:else if keenDNSBaseDomain && !keenDNSBaseIsDirect}
 					<div class="scheme-warn-note" style="margin-top: 2px;">
 						<AlertTriangle size={14} />
@@ -196,53 +220,20 @@
 						</span>
 					</div>
 				{/if}
-				<span class="field-hint">
-					{m.servers_ext_wiz_s3_tg_direct_only_hint()}
-				</span>
 			</div>
 
 			<div class="form-grid-2">
 				<div class="field-block">
-					<label class="field-label" for="wiz-tls-preset-only">
-						{m.servers_ext_wiz_s3_tls_domain()}
-					</label>
-					<select id="wiz-tls-preset-only" class="select-input" bind:value={draft.tlsPreset}>
-						{#each TLS_SNI_PRESETS as p (p.domain)}
-							<option value={p.domain}>{p.label}</option>
-						{/each}
-						<option value="__custom__">{m.servers_ext_wiz_s3_tls_custom()}</option>
-					</select>
-					{#if draft.tlsPreset === '__custom__'}
-						<input
-							type="text"
-							class="text-input mono"
-							style="margin-top: 6px;"
-							bind:value={draft.customTlsDomain}
-							placeholder="example.com"
-						/>
-					{/if}
+					{@render tlsField()}
 				</div>
 
-				<div class="field-block">
-					<label class="field-label" for="wiz-direct-port-only">
-						{m.servers_ext_wiz_s3_tg_only_port_label()}
-					</label>
-					<input
-						id="wiz-direct-port-only"
-						type="number"
-						min="1024"
-						max="65535"
-						class="text-input mono"
-						class:input-error={isDirectPortInvalid}
-						bind:value={draft.directPort}
-					/>
-					{#if isDirectPortInvalid}
-						<span class="field-error">{m.servers_ext_wiz_s3_direct_port_invalid()}</span>
-					{/if}
-					<span class="field-hint">
-						{m.servers_ext_wiz_s3_tg_only_port_hint()}
-					</span>
-				</div>
+				<PortField
+					label={m.servers_ext_wiz_s3_tg_only_port_label()}
+					help={m.servers_ext_wiz_s3_tg_only_port_hint()}
+					min="1024"
+					error={isDirectPortInvalid && draft.directPort ? directPortError : undefined}
+					bind:value={draft.directPort}
+				/>
 			</div>
 		</div>
 	{:else}
@@ -267,21 +258,14 @@
 			onsync={onsynckeendns}
 		>
 			{#snippet manual()}
-				<div class="field-block">
-					<label class="field-label" for="wiz-direct-pub-domain">
-						{m.servers_ext_wiz_s3_phone_addr()}
-					</label>
-					<input
-						id="wiz-direct-pub-domain"
-						type="text"
-						class="text-input mono"
-						bind:value={draft.publicDomain}
-						placeholder="connect.example.keenetic.pro"
-					/>
-					<span class="field-hint">
-						{m.servers_ext_wiz_s3_phone_addr_hint()}
-					</span>
-				</div>
+				<Input
+					label={m.servers_ext_wiz_s3_phone_addr()}
+					help={m.servers_ext_wiz_s3_phone_addr_hint()}
+					spellcheck={false}
+					fullWidth
+					bind:value={draft.publicDomain}
+					placeholder="connect.example.keenetic.pro"
+				/>
 			{/snippet}
 		</KeenDnsAddressBox>
 	{:else}
@@ -291,42 +275,32 @@
 		</p>
 
 		{#if wantXray || wantTgWeb}
-			<div class="field-block">
-				<label class="field-label" for="wiz-pub-domain">
-					{m.servers_ext_wiz_s3_ext_phone_addr()}
-				</label>
-				<input
-					id="wiz-pub-domain"
-					type="text"
-					class="text-input mono"
-					bind:value={draft.publicDomain}
-					placeholder="access.example.com"
-				/>
-				<span class="field-hint">
-					{m.servers_ext_wiz_s3_ext_phone_addr_hint()}
-				</span>
-			</div>
+			<Input
+				label={m.servers_ext_wiz_s3_ext_phone_addr()}
+				help={m.servers_ext_wiz_s3_ext_phone_addr_hint()}
+				spellcheck={false}
+				fullWidth
+				bind:value={draft.publicDomain}
+				placeholder="access.example.com"
+			/>
 		{/if}
 
 		{#if draft.selectedKind === 'both' && wantTgWeb}
-			<label class="checkbox-row">
-				<input type="checkbox" bind:checked={draft.useSeparateTgDomain} />
-				<span>{m.servers_ext_wiz_s3_separate_tg()}</span>
-			</label>
+			<Toggle
+				size="sm"
+				label={m.servers_ext_wiz_s3_separate_tg()}
+				checked={draft.useSeparateTgDomain}
+				onchange={(on) => (draft.useSeparateTgDomain = on)}
+			/>
 
 			{#if draft.useSeparateTgDomain}
-				<div class="field-block">
-					<label class="field-label" for="wiz-tg-domain">
-						{m.servers_ext_wiz_s3_tg_domain()}
-					</label>
-					<input
-						id="wiz-tg-domain"
-						type="text"
-						class="text-input mono"
-						bind:value={draft.tgPublicDomain}
-						placeholder="tg.example.com"
-					/>
-				</div>
+				<Input
+					label={m.servers_ext_wiz_s3_tg_domain()}
+					spellcheck={false}
+					fullWidth
+					bind:value={draft.tgPublicDomain}
+					placeholder="tg.example.com"
+				/>
 			{/if}
 		{/if}
 
@@ -346,36 +320,30 @@
 		>
 			{#snippet manual()}
 				<div class="form-grid-3">
-					<div class="field-block">
-						<label class="field-label" for="wiz-origin-host">{m.servers_ext_wiz_s3_router_addr()}</label>
-						<input
-							id="wiz-origin-host"
-							type="text"
-							class="text-input mono"
-							bind:value={draft.originHost}
-							placeholder={m.servers_ext_wiz_s3_router_addr_ph()}
-						/>
-					</div>
-					<div class="field-block">
-						<label class="field-label" for="wiz-origin-scheme">{m.servers_ext_wiz_s3_protocol()}</label>
-						<select
-							id="wiz-origin-scheme"
-							class="select-input mono"
-							bind:value={draft.originScheme}
-						>
-							<option value="http">HTTP</option>
-							<option value="https">HTTPS</option>
-						</select>
-					</div>
-					<div class="field-block">
-						<label class="field-label" for="wiz-origin-port">{m.servers_wizard_result_param_port()}</label>
-						<input
-							id="wiz-origin-port"
-							type="number"
-							class="text-input mono"
-							bind:value={draft.originPort}
-						/>
-					</div>
+					<Input
+						label={m.servers_ext_wiz_s3_router_addr()}
+						spellcheck={false}
+						fullWidth
+						bind:value={draft.originHost}
+						placeholder={m.servers_ext_wiz_s3_router_addr_ph()}
+					/>
+					<Dropdown
+						label={m.servers_ext_wiz_s3_protocol()}
+						options={[
+							{ value: 'http', label: 'HTTP' },
+							{ value: 'https', label: 'HTTPS' },
+						]}
+						value={draft.originScheme}
+						onchange={(v) => (draft.originScheme = v as 'http' | 'https')}
+						fullWidth
+					/>
+					<!-- Пустой порт источника — порт диспетчера (так решает бэкенд). -->
+					<PortField
+						label={m.servers_wizard_result_param_port()}
+						required={false}
+						placeholder={String(draft.dispatcherPort)}
+						bind:value={draft.originPort}
+					/>
 				</div>
 			{/snippet}
 		</KeenDnsAddressBox>
@@ -425,33 +393,25 @@
 				{/if}
 			</div>
 			<div class="field-block">
-				<label class="field-label" for="wiz-direct-host">
-					{m.servers_ext_wiz_s3_direct_host()}
-				</label>
-				<input
-					id="wiz-direct-host"
-					type="text"
-					class="text-input mono"
-					class:input-error={isDirectHostCloudKeenDNS}
+				<Input
+					label={m.servers_ext_wiz_s3_direct_host()}
+					help={mustSetDirectHost ? m.servers_ext_wiz_s3_tg_direct_only_hint() : m.servers_ext_wiz_s3_direct_host_hint()}
+					error={isDirectHostCloudKeenDNS ? cloudHostError : undefined}
+					spellcheck={false}
+					fullWidth
 					bind:value={draft.directHost}
 					placeholder={detectedMtprotoDirectDomain ||
 						detectedMtprotoWhiteIP ||
 						(mustSetDirectHost ? m.servers_ext_wiz_s3_tg_direct_host_ph() : effectiveDirectHost)}
 				/>
 				{#if isDirectHostCloudKeenDNS}
-					<div class="cloud-host-error-box">
-						<AlertTriangle size={14} class="icon-error-soft" />
-						<div class="dual-cgnat-warn-body">
-							<span>{m.servers_ext_wiz_s3_cloud_host_error({ domain: effectiveDirectHost || draft.directHost.trim() })}</span>
-							{#if onswitchtowebonly}
-								<div>
-									<Button variant="secondary" size="sm" onclick={onswitchtowebonly}>
-										{m.servers_ext_wiz_s3_disable_mtproto_btn()}
-									</Button>
-								</div>
-							{/if}
+					{#if onswitchtowebonly}
+						<div>
+							<Button variant="secondary" size="sm" onclick={onswitchtowebonly}>
+								{m.servers_ext_wiz_s3_disable_mtproto_btn()}
+							</Button>
 						</div>
-					</div>
+					{/if}
 				{:else if keenDNSBaseDomain && !keenDNSBaseIsDirect}
 					<div class="scheme-warn-note" style="margin-top: 2px;">
 						<AlertTriangle size={14} />
@@ -460,30 +420,10 @@
 						</span>
 					</div>
 				{/if}
-				<span class="field-hint">
-					{mustSetDirectHost ? m.servers_ext_wiz_s3_tg_direct_only_hint() : m.servers_ext_wiz_s3_direct_host_hint()}
-				</span>
 			</div>
 
 			<div class="field-block">
-				<label class="field-label" for="wiz-tls-preset">
-					{m.servers_ext_wiz_s3_tls_domain()}
-				</label>
-				<select id="wiz-tls-preset" class="select-input" bind:value={draft.tlsPreset}>
-					{#each TLS_SNI_PRESETS as p (p.domain)}
-						<option value={p.domain}>{p.label}</option>
-					{/each}
-					<option value="__custom__">{m.servers_ext_wiz_s3_tls_custom()}</option>
-				</select>
-				{#if draft.tlsPreset === '__custom__'}
-					<input
-						type="text"
-						class="text-input mono"
-						style="margin-top: 6px;"
-						bind:value={draft.customTlsDomain}
-						placeholder="example.com"
-					/>
-				{/if}
+				{@render tlsField()}
 			</div>
 		</div>
 	{/if}
@@ -500,9 +440,15 @@
 		{/if}
 		<span>{m.servers_ext_wiz_s3_advanced()}</span>
 	</button>
+	<!-- Поля свёрнутого блока не видны — причина, по которой «Далее» закрыта, здесь. -->
 	{#if !showAdvancedAddresses && wantTgDirect && isDirectPortInvalid}
 		<span class="field-error" role="alert">
-			{m.servers_ext_wiz_s3_direct_port()} {m.servers_ext_wiz_s3_direct_port_invalid()}
+			{m.servers_ext_wiz_s3_direct_port()}: {directPortError}
+		</span>
+	{/if}
+	{#if !showAdvancedAddresses && wantXray && !isRealityOnly && !isValidPort(draft.publicPort)}
+		<span class="field-error" role="alert">
+			{m.servers_ext_wiz_s3_public_port()}: {draft.publicPort ? m.servers_port_range({ min: '1', max: '65535' }) : m.servers_port_required()}
 		</span>
 	{/if}
 
@@ -510,43 +456,18 @@
 		<div class="advanced-box">
 			{#if wantXray}
 				<div class="form-grid-2">
-					<div class="field-block">
-						<label class="field-label" for="wiz-xray-path">{m.servers_ext_wiz_s3_vless_path()}</label>
-						<input
-							id="wiz-xray-path"
-							type="text"
-							class="text-input mono"
-							bind:value={draft.path}
-						/>
-					</div>
-					<div class="field-block">
-						<label class="field-label" for="wiz-pub-port">{m.servers_ext_wiz_s3_public_port()}</label>
-						<input
-							id="wiz-pub-port"
-							type="number"
-							class="text-input mono"
-							bind:value={draft.publicPort}
-						/>
-					</div>
+					<Input label={m.servers_ext_wiz_s3_vless_path()} spellcheck={false} fullWidth bind:value={draft.path} />
+					<PortField label={m.servers_ext_wiz_s3_public_port()} bind:value={draft.publicPort} />
 				</div>
 			{/if}
 			{#if wantTgDirect}
 				<div class="form-grid-2">
-					<div class="field-block">
-						<label class="field-label" for="wiz-direct-port">{m.servers_ext_wiz_s3_direct_port()}</label>
-						<input
-							id="wiz-direct-port"
-							type="number"
-							min="1024"
-							max="65535"
-							class="text-input mono"
-							class:input-error={isDirectPortInvalid}
-							bind:value={draft.directPort}
-						/>
-						{#if isDirectPortInvalid}
-							<span class="field-error">{m.servers_ext_wiz_s3_direct_port_invalid()}</span>
-						{/if}
-					</div>
+					<PortField
+						label={m.servers_ext_wiz_s3_direct_port()}
+						min="1024"
+						error={isDirectPortInvalid && draft.directPort ? directPortError : undefined}
+						bind:value={draft.directPort}
+					/>
 				</div>
 			{/if}
 		</div>
@@ -557,6 +478,7 @@
 			<div class="origin-title">{m.servers_ext_wiz_s3_reality_parallel()}</div>
 			<RealityFields
 				rs={realityState}
+				dispatcherPort={draft.dispatcherPort}
 				bind:port={realityPort}
 				bind:transport={realityTransport}
 				bind:dest={realityDest}
@@ -640,38 +562,10 @@
 		font-weight: 600;
 	}
 
-	:global(.ext-wizard .text-input.input-error) {
-		border-color: var(--color-error-border);
-	}
-
-	:global(.ext-wizard .text-input.input-error:focus) {
-		border-color: var(--color-error);
-	}
-
 	.field-error {
 		font-size: 11.5px;
 		color: var(--color-error);
 		line-height: 1.4;
-	}
-
-	.cloud-host-error-box {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		margin-top: 4px;
-		padding: 9px 11px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-error-border);
-		background: var(--color-error-tint);
-		font-size: 12px;
-		line-height: 1.45;
-		color: var(--color-text-primary);
-	}
-
-	:global(.icon-error-soft) {
-		color: var(--color-error);
-		flex-shrink: 0;
-		margin-top: 2px;
 	}
 
 	.scheme-warn-note {

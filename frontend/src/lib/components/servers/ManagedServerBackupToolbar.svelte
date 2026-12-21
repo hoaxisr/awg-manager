@@ -119,7 +119,7 @@
 	<Download size={14} strokeWidth={2} aria-hidden="true" />
 {/snippet}
 
-<div class="backup-toolbar" class:importOnly={!showExport}>
+<div class="backup-toolbar">
 	{#if showExport}
 		<Button
 			variant="secondary"
@@ -196,30 +196,6 @@
 	.backup-toolbar {
 		display: flex;
 		gap: 0.5rem;
-	}
-	@media (max-width: 768px) {
-		.backup-toolbar {
-			flex: 1 0 100%;
-			display: grid;
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			gap: 0.5rem;
-			width: 100%;
-			min-width: 0;
-		}
-
-		.backup-toolbar.importOnly {
-			justify-self: stretch;
-		}
-
-		.backup-toolbar :global(.btn) {
-			width: 100%;
-			min-width: 0;
-			justify-content: center;
-		}
-
-		.backup-toolbar.importOnly :global(.btn) {
-			grid-column: 2;
-		}
 	}
 	.warn-box {
 		margin-top: 0.75rem;

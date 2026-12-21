@@ -5,12 +5,6 @@ import { m } from '$lib/i18n';
 // Подписи «Внешнего доступа». Геттеры, а не строки: текст вычисляется при
 // обращении и поэтому следует за выбранным языком.
 export const EXTERNAL_ACCESS_LABELS = {
-	get sectionTitle() {
-		return m.servers_ext_lbl_section_title();
-	},
-	get sectionSubtitle() {
-		return m.servers_ext_lbl_section_subtitle();
-	},
 	vlessTitle: 'VLESS',
 	get vlessService() {
 		return m.servers_ext_lbl_vless_service();
@@ -41,12 +35,6 @@ export const EXTERNAL_ACCESS_LABELS = {
 	},
 	get dispatcherRailTitle() {
 		return m.servers_ext_lbl_dispatcher_rail_title();
-	},
-	get dispatcherSubtitle() {
-		return m.servers_ext_lbl_dispatcher_subtitle();
-	},
-	get wizardButton() {
-		return m.servers_ext_lbl_wizard_button();
 	},
 	get statusRunning() {
 		return m.servers_ext_lbl_status_running();

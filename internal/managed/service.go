@@ -56,6 +56,8 @@ type ManagedServerService interface {
 	UpdatePeer(ctx context.Context, id, pubkey string, req UpdatePeerRequest) error
 	DeletePeer(ctx context.Context, id, pubkey string) error
 	TogglePeer(ctx context.Context, id, pubkey string, enabled bool) error
+	// ResetPeerTraffic обнуляет накопленный в памяти итог трафика пира.
+	ResetPeerTraffic(ctx context.Context, id, pubkey string) error
 
 	// Config generation
 	GenerateConf(ctx context.Context, id, pubkey, endpointHost string) (string, error)
@@ -113,6 +115,8 @@ type Service struct {
 	// supportsASC3 — ASC прошивки знает параметры 3.x (сервер 3.1, #688);
 	// продакшен — ndmsinfo.SupportsWireguardASC3, тесты подменяют.
 	supportsASC3 func() bool
+	// traffic — накопленный трафик пиров (см. peerTraffic).
+	traffic peerTraffic
 }
 
 // keyGenerator produces WireGuard key material for a new peer.

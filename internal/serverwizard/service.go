@@ -319,6 +319,7 @@ func (s *WizardService) GetCapabilities(ctx context.Context, kind string) Wizard
 
 // Preflight runs readiness checks and captures current state fingerprint.
 func (s *WizardService) Preflight(ctx context.Context, req WizardPlanRequest) PreflightResponse {
+	req = s.withDispatcherPort(req)
 	resp := s.preflight.Run(ctx, req)
 	resp.Fingerprint = s.fingerprint.Compute(ctx)
 	return resp
@@ -326,6 +327,7 @@ func (s *WizardService) Preflight(ctx context.Context, req WizardPlanRequest) Pr
 
 // Plan builds a dry-run change plan and saves it server-side with fingerprint and TTL.
 func (s *WizardService) Plan(ctx context.Context, sessionID string, req WizardPlanRequest) (*ServerPlanRecord, error) {
+	req = s.withDispatcherPort(req)
 	// 1. Build desired configuration first (normalizes, validates strict matrix, resolves egress)
 	desired, err := BuildDesiredConfig(ctx, s.egress, req)
 	if err != nil {
@@ -637,6 +639,12 @@ func (s *WizardService) Apply(ctx context.Context, sessionID, planID string) (st
 	if err != nil {
 		return "", err
 	}
+	// Сервис в восстановлении правки не примет: отказ сразу, а не задание,
+	// которое упадёт на записи.
+	if s.recoveryRequired(rec.Kind, rec.Desired.DisableOtherService) {
+		_ = s.planStore.Release(rec.PlanID, jobID)
+		return "", ErrRecoveryRequired
+	}
 
 	// 2. Create async job with reserved jobID
 	jobCtx, cancelFn := context.WithCancel(context.Background())
@@ -646,6 +654,31 @@ func (s *WizardService) Apply(ctx context.Context, sessionID, planID string) (st
 	go s.executeApplyJob(jobCtx, job.ID, rec)
 
 	return job.ID, nil
+}
+
+// recoveryRequired: координатор или затронутый планом сервис ждут сброса.
+// «Отключить другой сервис» тоже его затрагивает — план пишет его конфиг.
+func (s *WizardService) recoveryRequired(kind string, disableOther bool) bool {
+	if s.coord != nil {
+		if need, _ := s.coord.IsRecoveryRequired(); need {
+			return true
+		}
+	}
+	touchesXray := kind == "xray" || kind == "both" || (kind == "tgwebproxy" && disableOther)
+	touchesTg := kind == "tgwebproxy" || kind == "both" || (kind == "xray" && disableOther)
+	if touchesXray && s.xray != nil && s.xray.GetStatus().RecoveryRequired {
+		return true
+	}
+	return touchesTg && s.tg != nil && s.tg.GetStatus().RecoveryRequired
+}
+
+// withDispatcherPort: запрос без порта диспетчера берёт текущий из настроек
+// VLESS (порт правится пользователем), а не 9009 по умолчанию.
+func (s *WizardService) withDispatcherPort(req WizardPlanRequest) WizardPlanRequest {
+	if req.DispatcherPort <= 0 && s.xray != nil {
+		req.DispatcherPort = s.xray.GetConfig().DispatcherPort
+	}
+	return req
 }
 
 func (s *WizardService) executeApplyJob(ctx context.Context, jobID string, rec *ServerPlanRecord) {

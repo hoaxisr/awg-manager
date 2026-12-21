@@ -89,6 +89,14 @@ describe('router-style field frame', () => {
 		vi.unstubAllGlobals();
 	});
 
+	it('Dropdown: placeholder stays on one line with an ellipsis', () => {
+		const { container } = render(Dropdown, { placeholder: '— Выберите туннель —', options: [{ value: 'a', label: 'A' }] });
+		const rule = ruleFor(dropdownSource, '.trigger-placeholder', container.querySelector('.trigger-placeholder'));
+		expect(rule).toMatch(/white-space:\s*nowrap/);
+		expect(rule).toMatch(/overflow:\s*hidden/);
+		expect(rule).toMatch(/text-overflow:\s*ellipsis/);
+	});
+
 	it('Dropdown without a label is a plain framed field', () => {
 		const { container } = render(Dropdown, { options: [{ value: 'a', label: 'A' }] });
 		expect(container.querySelector('.field-label')).toBeNull();

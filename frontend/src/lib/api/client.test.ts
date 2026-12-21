@@ -150,6 +150,16 @@ describe('ApiClient gateway/HTML error classification', () => {
 		expect((err as ApiGatewayError).message).not.toContain('<');
 	});
 
+	it('JSON 503 keeps status and body (code) like other errors', async () => {
+		const body = { error: true, message: 'recovery_required: …', code: 'RECOVERY_REQUIRED' };
+		mockResponse(503, JSON.stringify(body), 'application/json');
+		const err = (await catchFrom(api.singboxRouterStagingApply())) as Error & { status?: number; body?: unknown };
+		expect(err).not.toBeInstanceOf(ApiGatewayError);
+		expect(err.status).toBe(503);
+		expect(err.body).toEqual(body);
+		expect(err.message).toBe(body.message);
+	});
+
 	it('classifies non-JSON 503 as ApiGatewayError, keeps JSON 503 message intact', async () => {
 		mockResponse(503, '<html><body>503</body></html>', 'text/html');
 		const gw = await catchFrom(api.singboxRouterStagingApply());

@@ -67,6 +67,11 @@ export function buildServerPeerDropdownOptions(
 
 export const hostIP = (raw: string) => raw.replace(/\/\d+$/, '');
 
+/** Срезает только host-маску /32. Прочие маски и голый ip не трогает. */
+export function stripHostMask(ip: string): string {
+	return ip.endsWith('/32') ? ip.slice(0, -'/32'.length) : ip;
+}
+
 /**
  * Tunnel IP системного пира (CIDR): из записи (`tunnelIP`) у своих; эвристика
  * «первый /32 в allowedIPs» — только у чужих. С сетями за клиентом (#713) в

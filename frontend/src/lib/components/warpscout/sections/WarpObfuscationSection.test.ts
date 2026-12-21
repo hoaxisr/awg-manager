@@ -172,16 +172,16 @@ describe('WarpObfuscationSection', () => {
 		await fireEvent.click(btn(m.freevpn_obf_configure()));
 		await fireEvent.click(btn(m.common_cancel()));
 		await waitFor(() => expect(dialog()).toBeNull());
-		expect(screen.queryByText(m.freevpn_discard_message())).toBeNull();
+		expect(screen.queryByText(m.editor_discard_message())).toBeNull();
 
 		await fireEvent.click(btn(m.freevpn_obf_configure()));
 		const jc = screen.getByLabelText('Jc');
 		await fireEvent.input(jc, { target: { value: '9' } });
 		await fireEvent.click(btn(m.common_cancel()));
-		expect(screen.getByText(m.freevpn_discard_message())).toBeTruthy();
+		expect(screen.getByText(m.editor_discard_message())).toBeTruthy();
 		expect(dialog()).not.toBeNull();
 
-		await fireEvent.click(btn(m.freevpn_discard_confirm()));
+		await fireEvent.click(btn(m.editor_discard_confirm()));
 		await waitFor(() => expect(dialog()).toBeNull());
 		expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
 		// Сводка показывает сохранённое, правка не просочилась.
@@ -207,7 +207,7 @@ describe('WarpObfuscationSection', () => {
 		await tick();
 		expect(saveBtn().disabled).toBe(true);
 		await fireEvent.click(btn(m.common_cancel()));
-		expect(screen.queryByText(m.freevpn_discard_message())).toBeNull();
+		expect(screen.queryByText(m.editor_discard_message())).toBeNull();
 		await waitFor(() => expect(dialog()).toBeNull());
 	});
 

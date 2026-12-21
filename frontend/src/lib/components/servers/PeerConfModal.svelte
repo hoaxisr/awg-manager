@@ -106,7 +106,7 @@
 	}
 </script>
 
-<Modal {open} title={m.servers_conf_title()} size="md" {onclose}>
+<Modal {open} title={m.servers_conf_title()} description={m.servers_wg_conf_desc()} variant="editor" width="560px" {onclose}>
 	{#if loading}
 		<div class="loading">{m.tunnels_loading()}</div>
 	{:else if conf}
@@ -123,38 +123,38 @@
 	{/if}
 
 	{#snippet actions()}
-		<Button variant="ghost" size="md" onclick={toggleQR} disabled={!conf} loading={qrGenerating}>
-			{showQR ? m.servers_conf_show_conf() : m.servers_conf_show_qr()}
+		<Button variant="primary" onclick={downloadConf} disabled={!conf}>
+			{m.servers_confgen_download()}
 		</Button>
-		<Button variant="ghost" size="md" onclick={copyConf} disabled={!conf}>
+		<Button variant="secondary" onclick={copyConf} disabled={!conf}>
 			{m.common_copy()}
 		</Button>
-		<Button variant="primary" size="md" onclick={downloadConf} disabled={!conf}>
-			{m.servers_confgen_download()}
+		<Button variant="secondary" onclick={toggleQR} disabled={!conf} loading={qrGenerating}>
+			{showQR ? m.servers_conf_show_conf() : m.servers_conf_show_qr()}
 		</Button>
 	{/snippet}
 </Modal>
 
 <style>
 	.conf-preview {
-		background: var(--bg-primary);
-		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 1rem;
-		font-size: 0.75rem;
-		font-family: var(--font-mono, monospace);
-		white-space: pre-wrap;
-		word-break: break-all;
+		margin: 0;
+		padding: 12px;
 		max-height: 400px;
 		overflow-y: auto;
-		color: var(--text-primary);
-		margin: 0;
+		border-radius: 8px;
+		background: var(--color-bg-tertiary);
+		font-family: var(--font-mono);
+		font-size: 12px;
+		line-height: 1.5;
+		white-space: pre-wrap;
+		word-break: break-all;
+		color: var(--color-text-primary);
 	}
 
 	.loading {
 		padding: 2rem;
 		text-align: center;
-		color: var(--text-muted);
+		color: var(--color-text-muted);
 	}
 
 	.qr-container {
@@ -185,7 +185,7 @@
 	}
 
 	.qr-hint {
-		font-size: 0.75rem;
-		color: var(--text-muted);
+		font-size: 13px;
+		color: var(--color-text-muted);
 	}
 </style>
