@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -67,10 +68,35 @@ pub(in crate::tunnel) enum Notice {
 }
 
 pub(in crate::tunnel) struct TaskHandle {
-    pub events: mpsc::UnboundedSender<Event>,
+    /// Только через `send`: счёт `pending` не обходится (приёмка задачи 17).
+    events: mpsc::UnboundedSender<Event>,
+    /// События в очереди и разбираемое: задача не простаивает.
+    pending: Arc<AtomicUsize>,
     pub mem: watch::Receiver<Mem>,
     /// Снятие задачи по границе остановки ядра (супервизор).
     pub abort: tokio::task::AbortHandle,
+}
+
+impl TaskHandle {
+    /// `false` — задача кончилась.
+    pub fn send(&self, ev: Event) -> bool {
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        let sent = self.events.send(ev).is_ok();
+        if !sent {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    #[cfg(test)]
+    pub fn is_closed(&self) -> bool {
+        self.events.is_closed()
+    }
+
+    /// Память для наблюдения: с признаком «задача не простаивает».
+    pub fn observed_mem(&self) -> Mem {
+        Mem { busy: self.pending.load(Ordering::SeqCst) > 0, ..self.mem.borrow().clone() }
+    }
 }
 
 impl Reason {
@@ -108,9 +134,21 @@ pub(in crate::tunnel) fn spawn(
 ) -> TaskHandle {
     let (events, rx) = mpsc::unbounded_channel();
     let (mem_tx, mem) = watch::channel(Mem::default());
-    let task = Task { id, w, wan, notify, mem: mem_tx, window: Window::default(), settle_at: None, on_cmd: None, rev: 0 };
+    let pending = Arc::new(AtomicUsize::new(0));
+    let task = Task {
+        id,
+        w,
+        wan,
+        notify,
+        mem: mem_tx,
+        pending: pending.clone(),
+        window: Window::default(),
+        settle_at: None,
+        on_cmd: None,
+        rev: 0,
+    };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
-    TaskHandle { events, mem, abort }
+    TaskHandle { events, pending, mem, abort }
 }
 
 struct Task {
@@ -119,6 +157,8 @@ struct Task {
     wan: Arc<std::sync::Mutex<WanModel>>,
     notify: mpsc::UnboundedSender<Notice>,
     mem: watch::Sender<Mem>,
+    /// Счёт `TaskHandle::send`: минус один на каждое разобранное событие из очереди.
+    pending: Arc<AtomicUsize>,
     window: Window,
     /// Срок и поколение отложенной пробы — одно ожидание: новое поколение делает прежнее
     /// устаревшим.
@@ -155,6 +195,8 @@ impl Task {
                 (Some((_, g)), next_ev) => {
                     self.settle_at = None;
                     next = next_ev;
+                    // Проба — тоже шаг: на её время задача не простаивает.
+                    self.pending.fetch_add(1, Ordering::SeqCst);
                     Event::Settle(g)
                 }
                 (None, Some(ev)) => ev,
@@ -177,6 +219,7 @@ impl Task {
                         },
                         g = due => {
                             self.settle_at = None;
+                            self.pending.fetch_add(1, Ordering::SeqCst);
                             Event::Settle(g)
                         }
                     }
@@ -194,10 +237,14 @@ impl Task {
                         next = Some(more);
                         break;
                     }
+                    // Слитое `World` разобрано вместе с этим.
+                    self.pending.fetch_sub(1, Ordering::SeqCst);
                 }
             }
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
-            if self.handle(ev, &t).await.is_break() {
+            let flow = self.handle(ev, &t).await;
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+            if flow.is_break() {
                 return;
             }
         }
@@ -261,15 +308,15 @@ impl Task {
             self.rev = t.intent_rev();
             self.settle_at = Some((now + OWN_WINDOW, g));
         }
-        self.show_stopping();
+        self.show_unconfirmed();
     }
 
-    /// Неподтверждённая наша остановка — в память для наблюдения (приёмка задачи 17).
-    fn show_stopping(&mut self) {
-        let s = self.window.stopping();
+    /// Неподтверждённая наша команда — в память для наблюдения (приёмка задачи 17).
+    fn show_unconfirmed(&mut self) {
+        let u = self.window.unconfirmed();
         self.mem.send_if_modified(|m| {
-            let changed = m.stopping != s;
-            m.stopping = s;
+            let changed = m.unconfirmed != u;
+            m.unconfirmed = u;
             changed
         });
     }
@@ -801,7 +848,7 @@ impl Task {
         }
         let running = h.level == "running";
         let verdict = self.window.conf_hook(running, t.enabled(), Instant::now());
-        self.show_stopping();
+        self.show_unconfirmed();
         match verdict {
             // Встречный хук (строки 6–7) — факт, по которому решится выключение не нами.
             HookVerdict::Absorbed if !running => self.rev = t.intent_rev(),
@@ -838,7 +885,7 @@ impl Task {
         };
         let enabled = t.enabled();
         let settled = self.window.settle(g, enabled, probe);
-        self.show_stopping();
+        self.show_unconfirmed();
         match settled {
             Settled::Stale | Settled::Unknown | Settled::Own | Settled::Seen => {}
             Settled::Agreed => self.applied(enabled),
@@ -1053,7 +1100,7 @@ mod tests {
         }
 
         fn ev(&self, e: Event) {
-            self.h.as_ref().unwrap().events.send(e).unwrap();
+            assert!(self.h.as_ref().unwrap().send(e));
         }
 
         /// Все события до этого места разобраны.
@@ -1064,7 +1111,7 @@ mod tests {
         }
 
         fn mem(&self) -> Mem {
-            self.h.as_ref().unwrap().mem.borrow().clone()
+            self.h.as_ref().unwrap().observed_mem()
         }
 
         fn reason(&self) -> Option<Reason> {
@@ -1899,11 +1946,11 @@ mod tests {
         let second = spawn(other, x.w.clone(), x.wan.clone(), tx);
         let sync2 = || async {
             let (t, r) = oneshot::channel();
-            second.events.send(Event::Probe(t)).unwrap();
+            assert!(second.send(Event::Probe(t)));
             r.await.unwrap();
         };
         x.ev(Event::Enable);
-        second.events.send(Event::Enable).unwrap();
+        assert!(second.send(Event::Enable));
         x.sync().await;
         sync2().await;
         assert!(matches!(second.mem.borrow().reason, Some(Reason::Dns(_))));
@@ -1914,7 +1961,7 @@ mod tests {
             x.w.ndms.ifaces().apply(h);
             for _ in 0..3 {
                 x.ev(Event::World);
-                second.events.send(Event::World).unwrap();
+                assert!(second.send(Event::World));
                 x.sync().await;
                 sync2().await;
             }
@@ -2428,8 +2475,8 @@ mod tests {
 
     // Приёмка задачи 17: сразу после нашего «Стоп» карта ещё `running` (NDMS применяет
     // `up:false` ~2 с) — это не подъём не нами. После подтверждения подъём не нами — снова
-    // `External`. Мутации: наблюдение без `stopping` → красный; `stopping` не снят
-    // подтверждением → красный.
+    // `External`. Мутации: наблюдение без `unconfirmed` → красный; `unconfirmed` не снят
+    // подтверждением → красный; без счёта событий в очереди → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_observe_own_unconfirmed_stop_not_external() {
         for be in [Be::K, Be::N] {
@@ -2437,6 +2484,8 @@ mod tests {
             x.settled().await;
             x.intent(false).await;
             x.ev(Event::Disable);
+            // Стенд: GET сразу после 204 `stop` — задача событие ещё не разобрала.
+            assert_eq!(x.observed().await, State::Stopped, "{be:?}");
             x.sync().await;
             assert_eq!(x.ups(), [true, false], "{be:?}");
             // NDMS ещё не применил `up:false`: список показывает `running`.

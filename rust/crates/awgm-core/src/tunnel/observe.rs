@@ -46,9 +46,13 @@ pub struct Mem {
     pub reason: Option<Reason>,
     pub active_wan: Option<String>,
     pub endpoint: Option<SocketAddr>,
-    /// Наша команда `down` ушла и не подтверждена — до конца своего окна. Карта до
+    /// Наша команда `up`/`down` ушла и не подтверждена — до конца своего окна. Карта до
     /// применения NDMS (~2 с, стенд 5.02.C.2) ещё `running`: это не подъём не нами.
-    pub stopping: Option<Instant>,
+    pub unconfirmed: Option<Instant>,
+    /// Задача не простаивает: событие в очереди или шаг идёт (ставит `TaskHandle`, не
+    /// задача). Пока так — решает намерение: «Стоп» записан до того, как задача его
+    /// разобрала (стенд: GET сразу после 204 показывал `external`).
+    pub busy: bool,
 }
 
 /// Административное состояние (ревью C1): без слоя `link` и без рукопожатия. kernel —
@@ -71,7 +75,7 @@ pub async fn observe(w: &World, t: &Tunnel, mem: &Mem) -> Observed {
             let running = iface.is_some_and(|i| i.conf == "running");
             if t.enabled() && admin_up(t, iface, &dev) {
                 if handshake.is_some_and(fresh) { State::Running } else { State::Starting }
-            } else if !t.enabled() && running && mem.stopping.is_none_or(|u| Instant::now() >= u) {
+            } else if !t.enabled() && running && !mem.busy && mem.unconfirmed.is_none_or(|u| Instant::now() >= u) {
                 // Устройство не спрашивается (ревью N6): после нашего «Стоп» у kernel оно
                 // `tun`, и поднятая не нами запись иначе не была бы видна.
                 State::External

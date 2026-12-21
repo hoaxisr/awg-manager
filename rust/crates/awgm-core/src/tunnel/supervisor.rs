@@ -415,7 +415,7 @@ impl Tunnels {
             .flat_map(|t| t.values())
             .map(|h| {
                 let (tx, rx) = oneshot::channel();
-                let _ = h.events.send(Event::Probe(tx));
+                let _ = h.send(Event::Probe(tx));
                 rx
             })
             .collect();
@@ -477,7 +477,7 @@ impl Inner {
         let g = lock(&self.tasks);
         let tasks = g.as_ref().ok_or(TunnelError::Closed)?;
         if let Some(h) = tasks.get(id) {
-            let _ = h.events.send(ev);
+            let _ = h.send(ev);
         }
         Ok(())
     }
@@ -486,13 +486,13 @@ impl Inner {
     fn send_where(&self, pick: impl Fn(&Mem) -> bool, ev: impl Fn() -> Event) {
         if let Some(tasks) = lock(&self.tasks).as_ref() {
             for h in tasks.values().filter(|h| pick(&h.mem.borrow())) {
-                let _ = h.events.send(ev());
+                let _ = h.send(ev());
             }
         }
     }
 
     fn mem(&self, id: &TunnelId) -> Mem {
-        lock(&self.tasks).as_ref().and_then(|t| t.get(id)).map(|h| h.mem.borrow().clone()).unwrap_or_default()
+        lock(&self.tasks).as_ref().and_then(|t| t.get(id)).map(TaskHandle::observed_mem).unwrap_or_default()
     }
 
     fn admin_up(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> bool {
@@ -1528,7 +1528,7 @@ mod tests {
         // карте осталась от кончившейся задачи (удаление посреди перезагрузки).
         x.owned(B, record::remove).await;
         x.t().x.send(&id(B), Event::World).unwrap();
-        let closed = || lock(&x.t().x.tasks).as_ref().unwrap()[&id(B)].events.is_closed();
+        let closed = || lock(&x.t().x.tasks).as_ref().unwrap()[&id(B)].is_closed();
         until(closed).await;
         let l = Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into());
         x.owned(B, move |d, id| {

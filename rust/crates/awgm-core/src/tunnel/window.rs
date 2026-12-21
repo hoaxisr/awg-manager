@@ -79,9 +79,9 @@ impl Window {
         Some(self.next())
     }
 
-    /// Конец окна неподтверждённой команды `down` в силе.
-    pub fn stopping(&self) -> Option<Instant> {
-        self.cmd.filter(|c| !c.up && !c.confirmed && !c.gone).and(self.until)
+    /// Конец окна неподтверждённой команды в силе.
+    pub fn unconfirmed(&self) -> Option<Instant> {
+        self.cmd.filter(|c| !c.confirmed && !c.gone).and(self.until)
     }
 
     pub fn busy(&self, now: Instant) -> bool {
