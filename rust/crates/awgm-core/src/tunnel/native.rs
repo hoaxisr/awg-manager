@@ -340,6 +340,10 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     // После последней проверки, способной отказать без команд (B10).
     let hold = w.ndms.saver().hold_for_removal().await;
     teardown(op, &own, false).await?;
+    // Порядок B9: `ip global` (ставим при создании) — до `no interface`. Без него снос
+    // поднятой давал E «L3Base: unable to find WireguardN» (стенд 21.12); снятие
+    // отсутствующего тихое (стенд 5.02.C.2, задача 2).
+    op.write(&own.no_ip_global(), tolerate_none).await?;
     op.mark();
     w.ndms.remove(own.id(), &hold).await?;
     drop(hold);
@@ -801,6 +805,10 @@ mod tests {
         }
         json!({"ip": {"name-server": v}})
     }
+    fn no_global_b() -> Value {
+        json!({"parse": format!("interface {N} no ip global")})
+    }
+
     fn remove_b() -> Value {
         iface_b(json!({"no": true}))
     }
@@ -1162,7 +1170,7 @@ mod tests {
     async fn tunnels_i6_native_remove_stopped_no_name_server() {
         let x = linked(tun_with(|c| c.interface.dns = vec![ip("1.1.1.1")]), LABEL, "disabled").await;
         assert_eq!(remove(&x.w, &x.id).await.result, Ok(()));
-        assert_eq!(x.posts(), vec![remove_b()]);
+        assert_eq!(x.posts(), vec![no_global_b(), remove_b()]);
         assert!(x.rec.lines().is_empty());
     }
 
@@ -1181,7 +1189,9 @@ mod tests {
         let slow = SAVE_WINDOW + Duration::from_secs(1);
         x.f.rule(&s(ns_b("1.1.1.1", true)), Reply::Delay(slow, Box::new(Reply::Ok)));
         assert_eq!(remove(&x.w, &x.id).await.result, Ok(()));
-        assert_eq!(x.posts(), vec![up_b(false), ns_b("1.1.1.1", true), remove_b()]);
+        // Порядок B9 (стенд 21.12): `down` → `no ip global` → `no interface`. Мутация: без
+        // `no ip global` / после `no interface` → красный.
+        assert_eq!(x.posts(), vec![up_b(false), ns_b("1.1.1.1", true), no_global_b(), remove_b()]);
         assert!(x.t().link().is_none() && x.t().dns_set().is_empty());
         let sent = x.f.requests().into_iter().find(|r| r.body == remove_b()).unwrap().at;
         tokio::time::sleep(Duration::from_secs(60)).await;
