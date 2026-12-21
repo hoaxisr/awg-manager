@@ -115,25 +115,27 @@ type NDMSInterfaceQuery interface {
 // package to keep deviceproxy independent of singbox at the type
 // level. The adapter translates.
 type ExternalSpec struct {
-	Enabled     bool
-	ListenAddr  string
-	Port        int
-	Auth        AuthSpec
-	SelectedTag string
-	AWGTags     []string
-	SBTags      []string
+	Enabled         bool
+	ListenAddr      string
+	Port            int
+	Auth            AuthSpec
+	SelectedTag     string
+	UseGeneralRules bool
+	AWGTags         []string
+	SBTags          []string
 }
 
 // ExternalInstanceSpec mirrors singbox.DeviceProxyInstanceSpec.
 type ExternalInstanceSpec struct {
-	ID          string
-	Enabled     bool
-	ListenAddr  string
-	Port        int
-	Auth        AuthSpec
-	SelectedTag string
-	AWGTags     []string
-	SBTags      []string
+	ID              string
+	Enabled         bool
+	ListenAddr      string
+	Port            int
+	Auth            AuthSpec
+	SelectedTag     string
+	UseGeneralRules bool
+	AWGTags         []string
+	SBTags          []string
 }
 
 // TunnelInboundPortsFn returns the set of listen_ports currently used
@@ -281,14 +283,15 @@ func (s *Service) buildInstanceSpec(ctx context.Context, in Instance) (ExternalI
 	}
 
 	return ExternalInstanceSpec{
-		ID:          in.ID,
-		Enabled:     base.Enabled,
-		ListenAddr:  base.ListenAddr,
-		Port:        base.Port,
-		Auth:        base.Auth,
-		SelectedTag: base.SelectedTag,
-		AWGTags:     append([]string(nil), base.AWGTags...),
-		SBTags:      append([]string(nil), base.SBTags...),
+		ID:              in.ID,
+		Enabled:         base.Enabled,
+		ListenAddr:      base.ListenAddr,
+		Port:            base.Port,
+		Auth:            base.Auth,
+		SelectedTag:     base.SelectedTag,
+		UseGeneralRules: base.UseGeneralRules,
+		AWGTags:         append([]string(nil), base.AWGTags...),
+		SBTags:          append([]string(nil), base.SBTags...),
 	}, nil
 }
 
@@ -529,15 +532,23 @@ func (s *Service) ForceApply(ctx context.Context) error {
 
 	cfg := s.d.Store.Get()
 
-	if cfg.Enabled && s.d.Singbox != nil {
+	selectorLive := false
+	if cfg.Enabled && s.d.Singbox != nil && !isGeneralRulesOutbound(cfg.SelectedOutbound) {
 		active, err := s.d.Singbox.GetSelectorActive(ctx, "device-proxy-selector")
 		if err != nil {
-			return fmt.Errorf("force apply read active selector: %w", err)
-		}
-		if active != "" && active != cfg.SelectedOutbound {
-			cfg.SelectedOutbound = active
-			if err := s.d.Store.Save(cfg); err != nil {
-				return fmt.Errorf("force apply persist active selector: %w", err)
+			if !s.d.Singbox.IsRunning() {
+				return fmt.Errorf("force apply read active selector: %w", err)
+			}
+			// Running but selector is absent (e.g. transitioning rules→fixed
+			// while the live config still has no selector): the full apply
+			// below recreates it with the persisted default.
+		} else {
+			selectorLive = true
+			if active != "" && active != cfg.SelectedOutbound {
+				cfg.SelectedOutbound = active
+				if err := s.d.Store.Save(cfg); err != nil {
+					return fmt.Errorf("force apply persist active selector: %w", err)
+				}
 			}
 		}
 	}
@@ -552,7 +563,7 @@ func (s *Service) ForceApply(ctx context.Context) error {
 			return fmt.Errorf("force apply: %w", err)
 		}
 
-		if cfg.Enabled && cfg.SelectedOutbound != "" {
+		if selectorLive && cfg.Enabled && cfg.SelectedOutbound != "" && !isGeneralRulesOutbound(cfg.SelectedOutbound) {
 			if err := s.d.Singbox.SetSelectorDefault(ctx, "device-proxy-selector", cfg.SelectedOutbound); err != nil {
 				return fmt.Errorf("force apply selector: %w", err)
 			}
@@ -597,6 +608,10 @@ func (s *Service) buildSpec(ctx context.Context, instanceID string, cfg Config) 
 		Auth:        cfg.Auth,
 		SelectedTag: cfg.SelectedOutbound,
 	}
+	if isGeneralRulesOutbound(cfg.SelectedOutbound) {
+		spec.SelectedTag = ""
+		spec.UseGeneralRules = true
+	}
 	if cfg.ListenAll {
 		spec.ListenAddr = "0.0.0.0"
 	} else {
@@ -608,6 +623,14 @@ func (s *Service) buildSpec(ctx context.Context, instanceID string, cfg Config) 
 			return spec, fmt.Errorf("resolve listen interface %q: %w", cfg.ListenInterface, err)
 		}
 		spec.ListenAddr = addr
+	}
+
+	if spec.UseGeneralRules {
+		// Селектор не эмитится: трафик идёт по общим правилам маршрутизации
+		// (20-router.json + route.final). Члены селектора и деградация не
+		// нужны — выходим до collectSelectorMembers (дорого на MIPS).
+		delete(s.lastDegradedWarn, instanceID)
+		return spec, nil
 	}
 
 	sbTags, awgTags, routerInfos, avail := s.collectSelectorMembers(ctx, s.routerOutbounds, s.d.Singbox)
@@ -647,7 +670,7 @@ func (s *Service) buildSpec(ctx context.Context, instanceID string, cfg Config) 
 // present among the emitted selector members. "" и "direct" эмитимы всегда
 // (direct — встроенный член каждого селектора).
 func selectedTagEmittable(selected string, sbTags, awgTags []string) bool {
-	if selected == "" || selected == "direct" {
+	if selected == "" || selected == "direct" || isGeneralRulesOutbound(selected) {
 		return true
 	}
 	for _, t := range sbTags {
@@ -777,7 +800,7 @@ type OutboundDegradation struct {
 // unknown tags are left alone — there is no definition to recover intent
 // from (Reconcile disables such instances; prune protects the daemon).
 func degradationFor(selected string, sbTags, awgTags []string, routerInfos []RouterOutboundInfo, avail map[string]bool) *OutboundDegradation {
-	if avail == nil || selected == "" || selected == "direct" {
+	if avail == nil || selected == "" || selected == "direct" || isGeneralRulesOutbound(selected) {
 		return nil
 	}
 	members := map[string]bool{"direct": true}
@@ -851,7 +874,7 @@ func (s *Service) runtimeDegradation(ctx context.Context, selected string) *Outb
 	// невозможна (direct — встроенный член каждого селектора), а runtime-
 	// endpoint'ы UI опрашивает постоянно — гонять оракул слотов и каталоги
 	// (туннели/подписки/роутер/awg) на каждый poll дорого на MIPS-роутерах.
-	if selected == "" || selected == "direct" {
+	if selected == "" || selected == "direct" || isGeneralRulesOutbound(selected) {
 		return nil
 	}
 	s.mu.Lock()
@@ -1164,7 +1187,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 
 	for i := range snap.Instances {
 		in := &snap.Instances[i]
-		if !in.Enabled || in.SelectedOutbound == "" {
+		if !in.Enabled || in.SelectedOutbound == "" || isGeneralRulesOutbound(in.SelectedOutbound) {
 			continue
 		}
 		if _, ok := availableByTag[in.SelectedOutbound]; ok {
@@ -1308,7 +1331,7 @@ func (s *Service) SubscribeBus(ctx context.Context) func() {
 // Used by tunnel/subscription delete flows to refuse deletions that would
 // orphan an explicit proxy choice.
 func (s *Service) HasSelectorReference(tag string) bool {
-	if tag == "" {
+	if tag == "" || isGeneralRulesOutbound(tag) {
 		return false
 	}
 

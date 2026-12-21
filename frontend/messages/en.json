@@ -5946,6 +5946,7 @@
 	"device_proxy_listen_label": "Available on",
 	"device_proxy_listen_hint": "All interfaces or a specific bridge",
 	"device_proxy_default_out_label": "Route by default to",
+	"device_proxy_default_out_rules": "By general rules",
 	"device_proxy_default_out_hint": "Applied when sing-box starts",
 	"device_proxy_auth_label": "Password protection",
 	"device_proxy_auth_hint": "Require a username and password to connect",

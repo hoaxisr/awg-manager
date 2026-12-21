@@ -5,7 +5,7 @@ import {
 	outboundName,
 	outboundNowTag,
 } from './deviceProxyOutboundLabel';
-import type { DeviceProxyRuntime } from '$lib/types';
+import { GENERAL_RULES_OUTBOUND, type DeviceProxyRuntime } from '$lib/types';
 
 function rt(partial: Partial<DeviceProxyRuntime> = {}): DeviceProxyRuntime {
 	return { alive: false, activeTag: '', defaultTag: '', ...partial };
@@ -108,5 +108,28 @@ describe('outboundOptionLabel / outboundDisplayLabel', () => {
 		expect(outboundDisplayLabel('ghost-tag', list)).toBe('ghost-tag');
 		expect(outboundDisplayLabel('awg-sys-Wireguard1', [])).toBe('awg-sys-Wireguard1');
 		expect(outboundDisplayLabel('', list)).toBe('');
+	});
+
+	it('«по общим правилам» резолвится в локализованную подпись', () => {
+		expect(outboundDisplayLabel(GENERAL_RULES_OUTBOUND, list)).toBe('По общим правилам');
+		expect(outboundDisplayLabel(GENERAL_RULES_OUTBOUND, [])).toBe('По общим правилам');
+	});
+});
+
+describe('GENERAL_RULES_OUTBOUND', () => {
+	it('outboundName хранит сырой sentinel, а «сейчас:» сравнивает с ним activeTag', () => {
+		expect(outboundName({ selectedOutbound: GENERAL_RULES_OUTBOUND })).toBe(GENERAL_RULES_OUTBOUND);
+		expect(
+			outboundNowTag({
+				selectedOutbound: GENERAL_RULES_OUTBOUND,
+				runtime: rt({ alive: true, activeTag: 'vpn-old', defaultTag: GENERAL_RULES_OUTBOUND }),
+			}),
+		).toBe('vpn-old');
+		expect(
+			outboundNowTag({
+				selectedOutbound: GENERAL_RULES_OUTBOUND,
+				runtime: rt({ alive: true, activeTag: '', defaultTag: GENERAL_RULES_OUTBOUND }),
+			}),
+		).toBeNull();
 	});
 });

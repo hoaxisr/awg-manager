@@ -6314,6 +6314,7 @@
 	"device_proxy_listen_label": "Доступен на",
 	"device_proxy_listen_hint": "Все интерфейсы или конкретный мост",
 	"device_proxy_default_out_label": "По умолчанию направлять в",
+	"device_proxy_default_out_rules": "По общим правилам",
 	"device_proxy_default_out_hint": "Применяется при запуске sing-box",
 	"device_proxy_auth_label": "Защита паролем",
 	"device_proxy_auth_hint": "Требовать логин и пароль при подключении",

@@ -5,6 +5,16 @@
 // or directly out WAN. See docs/superpowers/specs/2026-04-24-device-proxy-design.md.
 package deviceproxy
 
+// GeneralRulesOutbound is the sentinel value for Config.SelectedOutbound /
+// Instance.SelectedOutbound meaning the device-proxy inbound has no dedicated
+// selector: its traffic falls through to the general sing-box routing rules
+// (20-router.json + route.final).
+const GeneralRulesOutbound = "__rules__"
+
+func isGeneralRulesOutbound(tag string) bool {
+	return tag == GeneralRulesOutbound
+}
+
 // Config is the single persisted record describing the user-facing
 // proxy server. Exactly one Config exists per router; a nil/missing
 // storage file is treated as a disabled zero-value Config.
