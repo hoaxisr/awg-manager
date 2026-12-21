@@ -46,6 +46,7 @@ enum Cmd {
     Hook(Hook),
     Dirty,
     Snapshot(Duration, Reply),
+    Current(oneshot::Sender<Map>),
     Confirm(Reply),
     Listed(u64, Result<Listed, RciError>),
     Hold(oneshot::Sender<()>),
@@ -79,6 +80,7 @@ pub fn spawn(rci: Rci, sysfs: PathBuf) -> Ifaces {
                 Cmd::Hook(h) => st.hook(h),
                 Cmd::Dirty => st.mark_dirty(),
                 Cmd::Snapshot(max_age, reply) => st.snapshot(max_age, reply),
+                Cmd::Current(reply) => drop(reply.send(st.map.clone())),
                 Cmd::Confirm(reply) => st.confirm(reply),
                 Cmd::Listed(seq, res) => st.listed(seq, res),
                 Cmd::Hold(reply) => st.hold(reply),
@@ -112,6 +114,15 @@ impl Ifaces {
     /// Карта «грязная» или старше `max_age` — один полный список, иначе текущая карта.
     pub async fn snapshot(&self, max_age: Duration) -> Result<Map, RciError> {
         self.ask(|r| Cmd::Snapshot(max_age, r)).await
+    }
+
+    /// Карта как есть, без списка, даже «грязная» (финальное ревью I2): модели WAN
+    /// супервизора хватает хуков — список на каждую пачку хуков при грязной карте (своя
+    /// запись, хук в полёте) давал бы GET на пачку во время шторма (B14).
+    pub async fn current(&self) -> Result<Map, RciError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmds.send(Cmd::Current(tx)).map_err(|_| RciError::Closed)?;
+        rx.await.map_err(|_| RciError::Closed)
     }
 
     /// Всегда свежий полный список (rci B12): перед решением о записи.
@@ -175,6 +186,10 @@ struct State {
     /// id, чьё имя принёс хук во время текущего полёта: список, снятый до хука, их ещё не
     /// видит — `listed` их имена не выбрасывает. Новый набор на каждый полёт.
     hooked: HashSet<String>,
+    /// Хуки слоёв и адреса, пришедшие во время текущего полёта: `listed` накладывает их на
+    /// карту списка по порядку (финальное ревью I2) — список, снятый до хука, иначе затёр
+    /// бы правку, а «грязно» на каждый такой хук давало бы новый список на каждую пачку.
+    replay: Vec<Hook>,
     /// Номер следующего полёта.
     next: u64,
     /// Номер последнего применённого списка (0 — ещё не было).
@@ -208,6 +223,7 @@ impl Default for State {
             holds: 0,
             held: Vec::new(),
             hooked: HashSet::new(),
+            replay: Vec::new(),
         }
     }
 }
@@ -223,13 +239,14 @@ impl State {
     }
 
     fn hook(&mut self, h: Hook) {
-        // Список в воздухе мог быть снят до события хука и при применении затрёт правку
-        // старыми данными: следующий snapshot спросит ещё один список (по причине, не по таймеру).
+        // Список в воздухе мог быть снят до события хука: правка слоя или адреса
+        // накладывается на него заново (`replay`), существование — «грязно» ниже.
         if self.flying.is_some() {
-            self.mark_dirty();
-            if h.kind == HookKind::IfDestroyed {
+            match h.kind {
                 // Мьютекс не держится через await ни здесь, ни в полёте — паники под ним нет.
-                self.gone.lock().unwrap_or_else(PoisonError::into_inner).insert(h.id.clone());
+                HookKind::IfDestroyed => drop(self.gone.lock().unwrap_or_else(PoisonError::into_inner).insert(h.id.clone())),
+                HookKind::IfLayerChanged | HookKind::IfIpChanged => self.replay.push(h.clone()),
+                HookKind::IfCreated => {}
             }
         }
         // Имя ядра из хука (B17): годное по той же проверке, что ответ резолвера, —
@@ -251,15 +268,11 @@ impl State {
                 self.names.remove(&h.id);
                 self.mark_dirty();
             }
-            HookKind::IfLayerChanged => self.edit(&h.id, |i| match h.layer.as_str() {
-                "conf" => i.conf = h.level.clone(),
-                "link" => i.link_up = h.level == "running",
-                "ctrl" => i.state = if h.level == "running" { "up" } else { "down" }.into(),
-                "ipv4" => i.ipv4 = h.level.clone(),
-                _ => {}
-            }),
-            HookKind::IfIpChanged if !h.address.is_empty() => self.edit(&h.id, |i| i.address = h.address.clone()),
-            HookKind::IfIpChanged => {}
+            HookKind::IfLayerChanged | HookKind::IfIpChanged => {
+                if self.map.contains_key(&h.id) {
+                    fields(&mut self.map, &h);
+                }
+            }
         }
     }
 
@@ -309,6 +322,7 @@ impl State {
         self.flying = Some(seq);
         self.gone = Gone::default();
         self.hooked.clear();
+        self.replay.clear();
         Some((seq, self.names.keys().cloned().collect(), self.gone.clone()))
     }
 
@@ -335,9 +349,15 @@ impl State {
             for (id, i) in &mut map {
                 i.resolved = self.names.get(id).cloned().flatten();
             }
+            let mut map = Arc::new(map);
+            for h in std::mem::take(&mut self.replay) {
+                if map.contains_key(&h.id) {
+                    fields(&mut map, &h);
+                }
+            }
             self.applied = seq;
             self.listed_at = Some(at);
-            self.map = Arc::new(map);
+            self.map = map;
             self.map.clone()
         });
         // Сбой: `applied` не сдвинут — карта остаётся «грязной»; ждущие этого полёта
@@ -351,6 +371,24 @@ impl State {
                 Err(e) => Err(dup(e)),
             });
         }
+    }
+}
+
+/// Поля записи из хука слоя или адреса; id обязан быть в карте (проверяет вызывающий —
+/// неизвестный id карта игнорирует: запись кладёт только список).
+fn fields(map: &mut Map, h: &Hook) {
+    // Ключ есть (проверено вызывающим).
+    let i = Arc::make_mut(map).get_mut(&h.id).expect("known id");
+    match h.kind {
+        HookKind::IfLayerChanged => match h.layer.as_str() {
+            "conf" => i.conf = h.level.clone(),
+            "link" => i.link_up = h.level == "running",
+            "ctrl" => i.state = if h.level == "running" { "up" } else { "down" }.into(),
+            "ipv4" => i.ipv4 = h.level.clone(),
+            _ => {}
+        },
+        HookKind::IfIpChanged if !h.address.is_empty() => i.address = h.address.clone(),
+        HookKind::IfIpChanged | HookKind::IfCreated | HookKind::IfDestroyed => {}
     }
 }
 
@@ -800,8 +838,11 @@ mod tests {
         assert_eq!(f.gets(), 1);
     }
 
+    // Финальное ревью I2: хук слоя во время списка накладывается на его карту, а не делает
+    // её «грязной». Мутации: без наложения → `link_up` из списка (false), красный; «грязно»
+    // как прежде → второй список, красный.
     #[tokio::test]
-    async fn rci_b14_hook_during_list_marks_dirty() {
+    async fn rci_b14_hook_during_list_replayed_no_second_list() {
         let f = fake(one_iface()).await;
         let d = TmpDir::new("ifaces");
         let ifs = f.ifaces(&d);
@@ -813,12 +854,17 @@ mod tests {
         let mut gets = f.gets.clone();
         tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
         ifs.apply(layer("Wireguard3", "link", "running"));
+        ifs.apply(hook(HookKind::IfIpChanged, "Wireguard3", "", "", "10.9.9.9"));
         f.hold.send_replace(false);
-        first.await.unwrap().unwrap();
-        ifs.snapshot(Duration::MAX).await.unwrap();
-        assert_eq!(f.gets(), 2, "хук во время списка — ещё один список");
-        ifs.snapshot(Duration::MAX).await.unwrap();
-        assert_eq!(f.gets(), 2, "ровно один");
+        let m = first.await.unwrap().unwrap();
+        assert!(m["Wireguard3"].link_up && m["Wireguard3"].address == "10.9.9.9", "{:?}", m["Wireguard3"]);
+        let m = ifs.snapshot(Duration::MAX).await.unwrap();
+        assert!(m["Wireguard3"].link_up);
+        assert_eq!(f.gets(), 1, "хук слоя во время списка — без второго списка");
+        // `current` — карта как есть, без списка и при «грязной».
+        ifs.mark_dirty();
+        assert!(ifs.current().await.unwrap()["Wireguard3"].link_up);
+        assert_eq!(f.gets(), 1);
     }
 
     // Go Snapshot_JoinerSurvivesLeaderCancel / JoinersAfterLeaderCancel_OneList: первый

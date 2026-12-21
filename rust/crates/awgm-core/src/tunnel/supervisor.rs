@@ -21,7 +21,7 @@ use super::task::{self, Event, Notice, TaskHandle};
 use super::wan::{WanChange, WanModel};
 use super::world::World;
 use crate::data::CoreData;
-use crate::ndms::hooks::Hook;
+use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
 use crate::store::UpdateError;
 use crate::sys::netdev;
@@ -626,13 +626,18 @@ impl Boot {
         }
     }
 
-    /// Пачка хуков (Q2) в порядке приёмника. Карта — `snapshot(MAX)`, одна на пачку: хуки
-    /// списков не порождают (B14).
+    /// Пачка хуков (Q2) в порядке приёмника. Карта — одна на пачку и без списка: её ведут
+    /// хуки (B14, финальное ревью I2) — «грязная» от своей записи карта иначе давала бы GET
+    /// на каждую пачку шторма. Список — только по хуку существования в пачке: запись
+    /// нового интерфейса (WAN) кладёт только он.
     async fn hooks(&mut self, x: &Inner, batch: Vec<Hook>) {
         if !self.started {
             return self.try_start(x).await;
         }
-        if let Ok(map) = x.w.ndms.ifaces().snapshot(Duration::MAX).await {
+        let exist = batch.iter().any(|h| matches!(h.kind, HookKind::IfCreated | HookKind::IfDestroyed));
+        let ifaces = x.w.ndms.ifaces();
+        let map = if exist { ifaces.snapshot(Duration::MAX).await } else { ifaces.current().await };
+        if let Ok(map) = map {
             let changes = x.update_wan(&map);
             // Переход WAN внутри срока его перезапускает; поднятого не осталось — ждём `Up`.
             if !changes.is_empty() && !self.waiting.is_empty() {
@@ -665,7 +670,7 @@ mod tests {
     use super::*;
     use crate::ndms::Firmware;
     use crate::ndms::firmware::Release;
-    use crate::ndms::hooks::{HOOKS_CAP, HookKind};
+    use crate::ndms::hooks::HOOKS_CAP;
     use crate::sys::exec::{AWG, Cmd, ExecError, INSMOD, Output, RMMOD, Recorder, Reply as Run, Runner, WG};
     use std::future::Future;
     use std::pin::Pin;
@@ -1574,8 +1579,31 @@ mod tests {
             x.hooks.try_send(h).unwrap();
         }
         x.sync().await;
-        assert_eq!(x.f.gets("/rci/show/interface"), 2, "{:?}", x.f.requests());
+        // Супервизор карту не спрашивает (финальное ревью I2); один список — повтор `Ndms`
+        // задачи по `World`.
+        assert_eq!(x.f.gets("/rci/show/interface"), 1, "{:?}", x.f.requests());
         assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Финальное ревью I2: карта «грязная» от своей записи — пачки хуков чужих слоёв списков
+    // не порождают; хук существования — один список. Мутация: `snapshot` на каждую пачку →
+    // GET на пачку, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i2_hook_storm_dirty_map_no_list_per_batch() {
+        let mut x = sx().await;
+        x.go();
+        x.sync().await;
+        x.w.ndms.ifaces().mark_dirty();
+        let gets = x.f.gets("/rci/show/interface");
+        for i in 0..5 {
+            x.hook(layer("Bridge0", "br0", "link", if i % 2 == 0 { "pending" } else { "running" })).await;
+            x.sync().await;
+        }
+        assert_eq!(x.f.gets("/rci/show/interface"), gets);
+        let created = Hook { kind: HookKind::IfCreated, ..layer("UsbLte0", "usb0", "", "") };
+        x.hook(created).await;
+        x.sync().await;
+        assert_eq!(x.f.gets("/rci/show/interface"), gets + 1);
     }
 
     // Ревью M1: приём закрыт — стоящий в очереди `Enable` не разбирается. Мутация: без
