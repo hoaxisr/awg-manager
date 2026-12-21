@@ -236,4 +236,20 @@ mod tests {
     fn testutil_spool_file_name_matches_core() {
         assert_eq!(awgm_devkit::SPOOL_FILE, crate::ndms::hooks::SPOOL_FILE);
     }
+
+    // Мутация: сменить фразу `Reply::Created` в devkit → красный.
+    #[tokio::test]
+    async fn testutil_fake_created_phrase_accepted_by_core() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let f = FakeNdms::start(awgm_devkit::KN1810).await;
+        f.rule("mk", Reply::Created("OpkgTun3"));
+        let body = serde_json::json!({"interface":{"mk":{}}}).to_string();
+        let mut s = tokio::net::TcpStream::connect(f.addr()).await.unwrap();
+        s.write_all(format!("POST /rci/ HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let r: serde_json::Value = serde_json::from_str(out.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(crate::ndms::write::created(&r, "OpkgTun3"), "{r}");
+    }
 }
