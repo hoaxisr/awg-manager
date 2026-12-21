@@ -53,9 +53,39 @@ fn walk(v: &Value, f: &mut impl FnMut(&serde_json::Map<String, Value>)) {
     }
 }
 
-/// Нетерпимые отказы; ответ терпим, только если терпим каждый (B1).
+/// Нетерпимые отказы; ответ терпим, только если терпим каждый (B1). Текст идёт в причину
+/// туннеля и в журнал — ключи из него вырезаны (`redact_keys`).
 fn intolerable(resp: &Value, tolerate: Tolerate) -> Vec<String> {
-    status_errors(resp).into_iter().filter(|m| !tolerate(m)).collect()
+    status_errors(resp).into_iter().filter(|m| !tolerate(m)).map(|m| redact_keys(&m)).collect()
+}
+
+/// Ключ WireGuard в base64: 32 байта — 43 знака и `=`.
+const KEY_B64_BODY: usize = 43;
+
+/// Текст ответа NDMS без похожего на ключ WireGuard: NDMS может повторить в сообщении
+/// присланное значение, а причина туннеля видна в API и журнале (финальное ревью,
+/// declined#1). Похожее — ровно 43 знака `[A-Za-z0-9+/]` подряд и `=` за ними; заменяется
+/// на `<ключ>`. Публичный ключ вырезается тоже: отличить его от приватного по тексту нельзя.
+pub(crate) fn redact_keys(s: &str) -> String {
+    let body = |c: char| c.is_ascii_alphanumeric() || c == '+' || c == '/';
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find(body) {
+        out.push_str(&rest[..start]);
+        let run = &rest[start..];
+        let end = run.find(|c| !body(c)).unwrap_or(run.len());
+        let after = &run[end..];
+        // `==` — уже не 32 байта.
+        if end == KEY_B64_BODY && after.starts_with('=') && !after[1..].starts_with('=') {
+            out.push_str("<ключ>");
+            rest = &after[1..];
+        } else {
+            out.push_str(&run[..end]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(crate) async fn post_checked(rci: &Rci, body: &Value, tolerate: Tolerate) -> Result<Value, WriteError> {
@@ -132,7 +162,7 @@ pub(crate) fn messages(resp: &Value) -> Vec<String> {
     let mut out = Vec::new();
     walk(resp, &mut |o| {
         if let Some(m) = o.get("message").and_then(Value::as_str) {
-            out.push(m.to_owned());
+            out.push(redact_keys(m));
         }
     });
     out
@@ -302,5 +332,22 @@ mod tests {
         let journal = json!({"status":[{"status":"message","message":"Network::Interface::Repository: \"Wireguard1\" interface created."}]});
         assert!(created(&journal, "Wireguard1"));
         assert!(created(&json!([{}, journal]), "Wireguard1"));
+    }
+
+    // Финальное ревью (declined#1): ключ из текста NDMS не попадает ни в ошибку записи, ни
+    // в `NotCreated`. Мутация: без `redact_keys` в `intolerable` / `messages` → красный.
+    #[test]
+    fn rci_reply_text_key_redacted() {
+        const K: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+        assert_eq!(redact_keys(&format!("bad key \"{K}\": invalid")), "bad key \"<ключ>\": invalid");
+        assert_eq!(redact_keys(&format!("key={K}")), "key=<ключ>");
+        // Не ключ: короче, длиннее, без `=` в конце, адрес и путь — как есть.
+        for t in ["abc=", "10.0.0.1/32", &format!("A{K}"), &K.replace('=', "A"), &format!("{K}="), "Wireguard2"] {
+            assert_eq!(redact_keys(t), t);
+        }
+        let resp = json!({"status": "error", "message": format!("unable to set private key {K}")});
+        let f = intolerable(&resp, tolerate_none);
+        assert_eq!(f, vec!["unable to set private key <ключ>"]);
+        assert!(!messages(&resp)[0].contains(K));
     }
 }
