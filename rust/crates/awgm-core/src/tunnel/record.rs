@@ -357,7 +357,8 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, now: u64) -> Resu
     if d.tunnels.0.contains_key(&id) {
         return Err(RecordError::Exists(id));
     }
-    let TunnelCreate { name, backend, default_route, wan, interface, peer } = c;
+    let TunnelCreate { name, backend, default_route, wan, interface, mut peer } = c;
+    peer.allowed_ips = networks(&peer.allowed_ips);
     let t = Tunnel {
         name: name.trim().to_owned(),
         enabled: false,
@@ -403,7 +404,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
                 Some(k) => Some(k.to_owned()),
             },
             endpoint: endpoint.clone(),
-            allowed_ips: allowed_ips.clone(),
+            allowed_ips: networks(allowed_ips),
             persistent_keepalive: persistent_keepalive.clone(),
         },
     };
@@ -617,6 +618,25 @@ fn is_hostname(s: &str) -> bool {
 }
 
 /// `адрес/префикс`.
+/// allowedIps — адресом сети, IPv6 — каноничным текстом (ревью приёмки задачи 17): NDMS
+/// и дамп ядра держат сеть, и запись сравнивается с ними без лишних снятий. Не префикс —
+/// как есть: отвергнет `check`.
+fn networks(list: &[String]) -> Vec<String> {
+    list.iter()
+        .map(|s| {
+            let net = s.split_once('/').filter(|_| is_prefix(s)).and_then(|(a, p)| {
+                let p: u32 = p.parse().ok()?;
+                let ip = match a.parse::<IpAddr>().ok()? {
+                    IpAddr::V4(v) => IpAddr::V4(Ipv4Addr::from(u32::from(v) & u32::MAX.checked_shl(32 - p).unwrap_or(0))),
+                    IpAddr::V6(v) => IpAddr::V6(Ipv6Addr::from(u128::from(v) & u128::MAX.checked_shl(128 - p).unwrap_or(0))),
+                };
+                Some(format!("{ip}/{p}"))
+            });
+            net.unwrap_or_else(|| s.clone())
+        })
+        .collect()
+}
+
 fn is_prefix(s: &str) -> bool {
     let Some((a, p)) = s.split_once('/') else { return false };
     let max = match a.parse::<IpAddr>() {
@@ -768,6 +788,29 @@ mod tests {
         set_creating(d, i, Some("OpkgTun4".into())).unwrap();
         set_dns(d, i, vec!["10.0.0.1".parse().unwrap()]).unwrap();
         set_stale(d, i, true).unwrap();
+    }
+
+    // Приёмка задачи 17: allowedIps — адрес сети и каноничный IPv6 при приёме записи
+    // (создание и правка): запись, NDMS и дамп ядра сравниваются равными. Мутация: без
+    // нормализации → красный.
+    #[test]
+    fn tunnels_record_allowed_ips_normalised() {
+        let i = id("t-aaaaaa");
+        let mut d = CoreData::default();
+        let mut c = new("x");
+        c.peer.allowed_ips = vec!["10.0.0.2/24".into(), "fd00:0250::1/64".into(), "0.0.0.0/0".into()];
+        create(&mut d, i.clone(), c, 7).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().peer().allowed_ips, ["10.0.0.0/24", "fd00:250::/64", "0.0.0.0/0"]);
+        let p = d.tunnels.get(&i).unwrap().peer().clone();
+        let pe = PeerEdit {
+            public_key: p.public_key,
+            preshared_key: None,
+            endpoint: p.endpoint,
+            allowed_ips: vec!["192.168.77.1/16".into(), "fd00:0250::/64".into(), "10.1.2.3/32".into()],
+            persistent_keepalive: None,
+        };
+        edit(&mut d, &i, TunnelEdit { peer: Some(pe), ..TunnelEdit::default() }).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().peer().allowed_ips, ["192.168.0.0/16", "fd00:250::/64", "10.1.2.3/32"]);
     }
 
     // Мутация: edited сбрасывает `owned`/`enabled` → красный.

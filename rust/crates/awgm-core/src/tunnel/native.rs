@@ -440,7 +440,7 @@ async fn reapply_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     // Устройства нет (запись выключена) — дампа нет, снимать по нему нечего.
     let live = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await.ok().and_then(Result::ok);
     let allowed = allowed_ips(&p.allowed_ips);
-    let mut cmds = Vec::new();
+    let (mut cmds, mut gone) = (Vec::new(), Vec::new());
     for s in live.iter().flatten() {
         let k = forms::base64(&s.public_key);
         if k != p.public_key {
@@ -448,9 +448,10 @@ async fn reapply_steps(op: &mut Op<'_>) -> Result<(), Reason> {
             continue;
         }
         // `allow-ips` инкрементальное: сети пира в устройстве (их ставит NDMS), которых нет
-        // в записи, — снять (приёмка задачи 17). Дампа нет — снимать по нему нечего.
-        let gone = s.allowed_ips.iter().filter_map(|(a, n)| ndms_net(&format!("{a}/{n}"))).filter(|a| !allowed.contains(a));
-        cmds.extend(gone.map(|a| own.peer(own::peer_allow_no(&k, &a))));
+        // в записи, — снять (приёмка задачи 17), после полного пира (как в правке). Дампа
+        // нет — снимать по нему нечего.
+        let nets = s.allowed_ips.iter().filter_map(|(a, n)| ndms_net(&format!("{a}/{n}"))).filter(|a| !allowed.contains(a));
+        gone.extend(nets.map(|a| own.peer(own::peer_allow_no(&k, &a))));
     }
     cmds.push(own.set_description(&link::description(t.name(), op.id)));
     cmds.extend(addresses(&own, t));
@@ -463,6 +464,7 @@ async fn reapply_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let dns = Dns::plan(&own, t, &mut cmds, true);
     let psk = p.preshared_key.as_deref().map_or(Psk::Remove, Psk::Set);
     cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref())));
+    cmds.extend(gone);
     let r = op.batch(&cmds, None).await;
     dns.save(op, t, &r).await?;
     r?;
@@ -532,13 +534,16 @@ fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>)
     let mut cmds = Vec::new();
     if swapped {
         cmds.push(own.peer(own::peer_no(&op.public_key)));
-    } else {
+    }
+    cmds.push(own.peer(full));
+    if !swapped {
         // `allow-ips` инкрементальное: снятые правкой сети — своими командами (приёмка
-        // задачи 17). У нового ключа снимать нечего — старый пир уходит целиком.
+        // задачи 17), после полного пира: отвергнут он — работающий пир не теряет прежние
+        // сети (снятых в новом наборе нет). У нового ключа снимать нечего — старый пир
+        // уходит целиком.
         let gone = allowed_ips(&op.allowed_ips).into_iter().filter(|a| !allowed.contains(a));
         cmds.extend(gone.map(|a| own.peer(own::peer_allow_no(&p.public_key, &a))));
     }
-    cmds.push(own.peer(full));
     if swapped {
         cmds.push(own.peer(own::peer_connect(&p.public_key, via_of(t))));
     }
@@ -941,14 +946,14 @@ mod tests {
         c["interface"][N]["wireguard"]["peer"][0]["allow-ips"].as_array().is_some_and(|a| a.iter().any(|e| e["no"] == true))
     }
 
-    /// Снятия `allow-ips` в батче правки и что они — до полного пира.
+    /// Снятия `allow-ips` в батче правки и что они — после полного пира.
     fn allow_removals(x: &Fx) -> Vec<Value> {
         let posts = x.posts();
         let b = posts.last().and_then(Value::as_array).cloned().unwrap_or_else(|| panic!("{posts:?}"));
         let full = b.iter().position(|c| c.to_string().contains("keepalive-interval")).expect("полного пира нет");
         let gone: Vec<(usize, Value)> =
             b.iter().cloned().enumerate().filter(|(_, c)| is_allow_no(c)).collect();
-        assert!(gone.iter().all(|(i, _)| *i < full), "{b:?}");
+        assert!(gone.iter().all(|(i, _)| *i > full), "{b:?}");
         gone.into_iter().map(|(_, c)| c).collect()
     }
 
@@ -978,6 +983,21 @@ mod tests {
         assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
         let b = x.posts().last().and_then(Value::as_array).cloned().unwrap();
         assert!(!b.iter().any(is_allow_no), "{b:?}");
+    }
+
+    // Ревью приёмки: полный пир отвергнут — сети пира не сняты (работающий пир не теряет
+    // прежние). Фейк отвечает на батч поэлементно: снятие после отказа не применяется.
+    // Мутация: снятия до полного пира → красный.
+    #[tokio::test]
+    async fn tunnels_edit_full_peer_rejected_keeps_old_allow_ips() {
+        let x = linked(tun_with(|c| c.peer.allowed_ips = vec!["10.250.250.0/24".into()]), LABEL, "running").await;
+        x.f.rule("keepalive-interval", Reply::Status("bad allow-ips"));
+        let old = x.edit(|p| p.allowed_ips = vec!["10.250.250.0/25".into()]).await;
+        assert!(apply_edit(&x.w, &x.id, &old).await.result.is_err());
+        let posts = x.posts();
+        let b = posts.last().and_then(Value::as_array).cloned().unwrap();
+        let full = b.iter().position(|c| c.to_string().contains("keepalive-interval")).unwrap();
+        assert!(b[..full].iter().all(|c| !is_allow_no(c)), "{b:?}");
     }
 
     #[tokio::test]
@@ -1358,7 +1378,7 @@ mod tests {
         assert_eq!(r.result, Ok(()));
         let b = x.posts()[0].clone();
         let want = peer_b(json!({"key": KEY, "allow-ips": [{"address": "10.0.0.0", "mask": "255.0.0.0"}], "keepalive-interval": {"no": true}}));
-        assert_eq!(b, json!([allow_no_b("0.0.0.0", "0.0.0.0"), want]));
+        assert_eq!(b, json!([want, allow_no_b("0.0.0.0", "0.0.0.0")]));
     }
 
     // Мутация: без `clear_ipv6` при снятии последнего IPv6 → красный.

@@ -3528,7 +3528,25 @@ mod tests {
         let no = |a: &str, m: &str| text.matches(&format!(r#"{{"address":"{a}","mask":"{m}","no":true}}"#)).count();
         assert_eq!((no("10.250.250.0", "255.255.255.128"), no("fd00:250::", "64"), no("0.0.0.0", "0.0.0.0")), (1, 1, 0), "{text}");
         let (gone, full) = (text.find(r#""no":true}]"#).unwrap(), text.find("keepalive-interval").unwrap());
-        assert!(gone < full, "{text}");
+        assert!(gone > full, "{text}");
+        assert!(!x.t().stale());
+    }
+
+    // Ревью приёмки: дамп равен нормализованной записи — снимать нечего. Мутация: запись
+    // без нормализации → снятие сети записи, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_reapply_dump_equal_to_record_no_allow_ips_removal() {
+        let mut x = fx(Be::N, "running", None, |c| c.peer.allowed_ips = vec!["10.250.250.7/24".into(), "fd00:0250::/64".into()]).await;
+        x.stale(true).await;
+        let live = ["10.250.250.0/24", "fd00:250::/64"]
+            .map(|s| s.split_once('/').map(|(a, p)| (a.parse().unwrap(), p.parse().unwrap())).unwrap());
+        x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: None, last_handshake: None, rx: 0, tx: 0, allowed_ips: live.to_vec() }]);
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let text = x.batch_text();
+        assert!(text.contains("keepalive-interval"), "{text}");
+        assert!(!text.contains(r#""no":true}]"#), "{text}");
         assert!(!x.t().stale());
     }
 
