@@ -59,6 +59,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "awgm-core"
 version = "3.0.0"
 dependencies = [
+ "awgm-store",
  "axum",
  "http-body-util",
  "hyper",
@@ -96,6 +97,16 @@ dependencies = [
  "libc",
  "sha2",
  "tar",
+]
+
+[[package]]
+name = "awgm-store"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

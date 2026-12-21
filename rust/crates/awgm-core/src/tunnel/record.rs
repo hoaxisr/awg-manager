@@ -782,7 +782,7 @@ mod tests {
     async fn storage_b5_create_refuses_existing_id() {
         let dir = TmpDir::new("t3-b5");
         let p = dir.join("core.json");
-        let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA).unwrap();
+        let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
         h.update(|d| create(d, id("t-aaaaaa"), new("first"), 1)).await.unwrap();
         let before = std::fs::read(&p).unwrap();
         let r = h.update(|d| create(d, id("t-aaaaaa"), new("second"), 2)).await;
@@ -858,7 +858,7 @@ mod tests {
         for link_first in [true, false] {
             let dir = TmpDir::new("t3-b3");
             let p = dir.join("core.json");
-            let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA).unwrap();
+            let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
             let i = id("t-aaaaaa");
             h.update(move |d| create(d, i, new("x"), 1)).await.unwrap();
             let i = id("t-aaaaaa");
@@ -908,7 +908,7 @@ mod tests {
         let mut d = with(&["t-aaaaaa", "t-bbbbbb"]);
         owned_all(&mut d, &id("t-bbbbbb"));
         std::fs::write(&p, json(&d)).unwrap();
-        let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA).unwrap();
+        let h = store::load::<CoreData>(p.clone(), CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
         assert_eq!(*h.get(), d);
         // Пустой `owned` не пишется; заполненный — пишется.
         let v: serde_json::Value = serde_json::from_slice(&json(&d)).unwrap();
@@ -920,7 +920,7 @@ mod tests {
         let mut v = v;
         v["tunnels"]["t-aaaaaa"]["bogusField"] = serde_json::json!(1);
         std::fs::write(&p, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
-        let r = store::load::<CoreData>(p.clone(), CORE_SCHEMA);
+        let r = store::load::<CoreData>(p.clone(), CORE_SCHEMA, |m| crate::log::warn(m));
         assert!(matches!(&r, Err(StoreError::Parse { msg, .. }) if msg.contains("bogusField")), "{:?}", r.err());
     }
 

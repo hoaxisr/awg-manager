@@ -4,12 +4,12 @@ mod data;
 mod http;
 mod log;
 mod ndms;
-mod store;
 mod sys;
 #[cfg(test)]
 mod testutil;
 mod tunnel;
 
+use awgm_store as store;
 use std::future::IntoFuture;
 use std::io::Read;
 use std::net::SocketAddr;
@@ -182,7 +182,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Чтение core.json и components.xml — блокирующее, но до того, как рантайм занят
     // работой: задач ещё нет, ждать некому.
     // Битый или чужой файл — отказ старта до NDMS, файл не трогаем (ADR-0011).
-    let store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA).map_err(|e| e.to_string())?;
+    let store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).map_err(|e| e.to_string())?;
     create_data_dir(&a.data_dir)?;
     let rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
     // Токен — только ядру и только на ≥ 5.02 (Р1, решает Token по версии).
@@ -308,7 +308,7 @@ pub(crate) async fn serve_with(
 #[cfg(test)]
 pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
     TunnelEnv {
-        store: store::load::<CoreData>(dir.join(CORE_FILE), CORE_SCHEMA).unwrap(),
+        store: store::load::<CoreData>(dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).unwrap(),
         proc: dir.join("proc"),
         kmod: Kmod::new(dir.join("modules"), dir.join("sys_module"), None),
         release: None,

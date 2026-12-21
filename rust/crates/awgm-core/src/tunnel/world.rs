@@ -84,7 +84,7 @@ pub(crate) async fn test_world(
         let _running = running;
         std::future::pending::<()>().await
     });
-    let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA).unwrap();
+    let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
     let rec = Arc::new(crate::sys::exec::Recorder::default().with_sysfs(&sysfs));
     let dns = Arc::new(super::route::FakeResolve::default());
     let wg = Arc::new(crate::sys::wgnl::FakeWg::default());
