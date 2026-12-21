@@ -60,6 +60,7 @@ struct St {
 
 /// Сокет `run_dir/core.sock`: каталог 0700 (и существующий — его раньше создаёт читатель
 /// spool с другими правами), старый файл снимается, сокет 0600 (MODULES.md §8).
+#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
 pub fn bind(run_dir: &Path) -> Result<UnixListener, String> {
     let path = run_dir.join(CORE_SOCK_FILE);
     let len = path.as_os_str().len();
@@ -79,6 +80,7 @@ pub fn bind(run_dir: &Path) -> Result<UnixListener, String> {
     Ok(l)
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
 pub fn router(s: CoreSock) -> Router {
     let st = St { s: Arc::new(s), creating: Arc::default() };
     Router::new()
@@ -96,6 +98,7 @@ pub fn router(s: CoreSock) -> Router {
         .with_state(st)
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
 pub async fn serve(l: UnixListener, r: Router, stop: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
     axum::serve(l, r.into_make_service_with_connect_info::<Peer>()).with_graceful_shutdown(stop).await
 }
@@ -168,6 +171,8 @@ fn guest_error(e: GuestError) -> ApiError {
         GuestError::Timeout => ApiError::new(Code::NdmsTimeout, "NDMS не ответил: запись могла примениться"),
         GuestError::Unavailable(m) => ApiError::new(Code::Unavailable, m),
         GuestError::Internal(m) => ApiError::new(Code::Internal, m),
+        GuestError::Exists(id) => ApiError::new(Code::Conflict, format!("интерфейс с этим ownId уже есть: {id}"))
+            .with_details(serde_json::json!({ "id": id })),
     }
 }
 
@@ -455,15 +460,14 @@ mod tests {
         f.posts().into_iter().filter(|p| !p.to_string().contains("system-name") && !p.to_string().contains("configuration")).collect()
     }
 
-    /// Ждать условия; часы теста — приостановленные или настоящие, сон — шаг проверки, не срок.
-    async fn until(mut cond: impl FnMut() -> bool) {
-        tokio::time::timeout(Duration::from_secs(120), async {
-            while !cond() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("не дождались");
+    /// Ожидание с потолком (часы тестов создания приостановлены — потолок не настенный).
+    async fn within<T>(f: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(120), f).await.expect("не дождались")
+    }
+
+    /// Списков интерфейсов принято больше `n`.
+    async fn lists_over(f: &FakeNdms, n: usize) {
+        within(f.wait_reqs(|r| r.iter().filter(|q| q.method == "GET" && q.path.starts_with("/rci/show/interface")).count() > n)).await;
     }
 
     fn err(v: &Value) -> &str {
@@ -584,7 +588,7 @@ mod tests {
     }
 
     // Мутация: убрать фильтр собственного имени → следующим придёт `module.changed` hello, красный.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn coresock_events_connected_viewers_then_bus() {
         let c = cx().await;
         let mut ev = c.core("hello").events().await.unwrap();
@@ -601,7 +605,7 @@ mod tests {
 
     // Мутация: подписчик без закрытия при переполнении (отбрасывать событие) → после 64
     // событий поток ждёт, а не переподключается: срок, красный.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn coresock_events_overflow_closes_stream() {
         let c = cx().await;
         let mut ev = c.core("hello").events().await.unwrap();
@@ -702,18 +706,18 @@ mod tests {
         let req = format!("POST /ndms/interfaces HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\ncontent-length: {}\r\n\r\n{body}", body.len());
         s.write_all(req.as_bytes()).await.unwrap();
         let f = &c.f;
-        until(|| f.posts().contains(&forms::create("Wireguard1"))).await;
+        within(f.wait_post(&forms::create("Wireguard1"))).await;
         drop(s);
         let label = forms::describe("Wireguard1", "srv [awgm:hello/srv-1]");
-        until(|| f.posts().contains(&label)).await;
+        within(f.wait_post(&label)).await;
         // Снятие: обрыв во время свежего списка, до удержания и POST `no`.
         f.list_delay(Duration::from_secs(1));
         let gets = f.gets("/rci/show/interface");
         let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
         s.write_all(b"DELETE /ndms/interfaces/Wireguard1 HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\n\r\n").await.unwrap();
-        until(|| f.gets("/rci/show/interface") > gets).await;
+        lists_over(f, gets).await;
         drop(s);
-        until(|| f.posts().contains(&forms::remove("Wireguard1"))).await;
+        within(f.wait_post(&forms::remove("Wireguard1"))).await;
         // Запись: обрыв во время свежего списка (метки нет в карте — own-only идёт в список).
         f.set_iface("Wireguard7", json!({"description": "[awgm:hello/w]"}));
         let up = json!({"interface": {"Wireguard7": {"up": true}}});
@@ -722,9 +726,9 @@ mod tests {
         let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
         let req = format!("POST /ndms/write HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\ncontent-length: {}\r\n\r\n{body}", body.len());
         s.write_all(req.as_bytes()).await.unwrap();
-        until(|| f.gets("/rci/show/interface") > gets).await;
+        lists_over(f, gets).await;
         drop(s);
-        until(|| f.posts().contains(&up)).await;
+        within(f.wait_post(&up)).await;
     }
 
     // Одно создание на модуль: второе параллельное — 409, без POST; после конца первого —
@@ -740,7 +744,7 @@ mod tests {
             async move { core.ndms_create_iface(&req).await }
         });
         let f = &c.f;
-        until(|| f.posts().contains(&forms::create("Wireguard1"))).await;
+        within(f.wait_post(&forms::create("Wireguard1"))).await;
         match core.ndms_create_iface(&req).await {
             Err(CoreError::Api { status: 409, body }) => assert_eq!(body.code, "conflict"),
             other => panic!("{other:?}"),
@@ -750,6 +754,23 @@ mod tests {
         c.f.clear_rules();
         c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Status("boom"));
         assert!(matches!(core.ndms_create_iface(&req).await, Err(CoreError::Api { status: 502, .. })));
+    }
+
+    // Повтор создания после обрыва: интерфейс с меткой модуля и тем же `ownId` уже есть —
+    // 409 с его id, POST нет; тот же `ownId` у другого модуля не мешает. Мутация: без
+    // проверки метки в свежем списке → POST создания, красный.
+    #[tokio::test]
+    async fn coresock_create_retry_same_own_id_conflict() {
+        let c = cx().await;
+        c.f.set_iface("Wireguard3", json!({"description": "srv [awgm:hello/srv-1]"}));
+        c.f.set_iface("Wireguard4", json!({"description": "[awgm:other/srv-2]"}));
+        let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-1", "description": "srv"})).await;
+        assert_eq!((s, err(&v), v["details"]["id"].as_str()), (409, "conflict", Some("Wireguard3")), "{v}");
+        assert_eq!(cmds(&c.f), Vec::<Value>::new());
+        c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Status("boom"));
+        let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-2", "description": ""})).await;
+        assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+        assert_eq!(cmds(&c.f), vec![forms::create("Wireguard1")]);
     }
 
     // Мутация: `Created` без метки / 200 вместо 201 → красный.

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 /// Список интерфейсов KN-1810 (`show/interface/`) — фикстура ядра.
@@ -140,6 +141,8 @@ struct FakeState {
 pub struct FakeNdms {
     addr: SocketAddr,
     st: Arc<Mutex<FakeState>>,
+    /// Будится каждым принятым запросом (`wait_reqs`).
+    seen: Arc<Notify>,
 }
 
 /// Тип записи по началу id (`OpkgTun3` → `OpkgTun`), как в образцах фикстуры.
@@ -238,14 +241,34 @@ impl FakeNdms {
         let st = Arc::new(Mutex::new(FakeState { list, ..FakeState::default() }));
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let shared = st.clone();
+        let (shared, seen) = (st.clone(), Arc::new(Notify::new()));
+        let notify = seen.clone();
         tokio::spawn(async move {
             loop {
                 let (s, _) = l.accept().await.unwrap();
-                tokio::spawn(serve_conn(s, shared.clone()));
+                tokio::spawn(serve_conn(s, shared.clone(), notify.clone()));
             }
         });
-        FakeNdms { addr, st }
+        FakeNdms { addr, st, seen }
+    }
+
+    /// Ждать, пока принятые запросы удовлетворят `cond`: проверка — на каждом новом запросе,
+    /// без опроса. Срок — у вызывающего.
+    pub async fn wait_reqs(&self, cond: impl Fn(&[Req]) -> bool) {
+        loop {
+            let mut n = std::pin::pin!(self.seen.notified());
+            // До проверки: запрос между проверкой и ожиданием не потеряется.
+            n.as_mut().enable();
+            if cond(&self.st.lock().unwrap().reqs) {
+                return;
+            }
+            n.await;
+        }
+    }
+
+    /// Ждать POST с этим телом.
+    pub async fn wait_post(&self, body: &Value) {
+        self.wait_reqs(|r| r.iter().any(|q| q.method == "POST" && q.body == *body)).await;
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -318,7 +341,7 @@ fn http_of(r: &Reply) -> Option<String> {
     }
 }
 
-async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>) {
+async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notify>) {
     while let Some((head, body)) = read_req(&mut s).await {
         let mut line = head.lines().next().unwrap().split_whitespace();
         let (method, path) = (line.next().unwrap().to_uppercase(), line.next().unwrap().to_owned());
@@ -326,6 +349,7 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>) {
         let (wait, text) = {
             let mut g = st.lock().unwrap();
             g.reqs.push(Req { method: method.clone(), path: path.clone(), body: body.clone(), at: Instant::now() });
+            seen.notify_waiters();
             if method == "GET" {
                 let rule = g.get_rules.iter().find(|(p, _)| path.starts_with(p.as_str()));
                 if let Some((_, r)) = rule {
@@ -438,6 +462,23 @@ mod tests {
         let (_, b) = call(f.addr(), "GET", "/rci/show/interface/", "").await;
         let Value::Object(m) = serde_json::from_str(&b).unwrap() else { panic!("список — не объект: {b}") };
         m.into_values().map(|e| (e["id"].as_str().unwrap().to_owned(), e)).collect()
+    }
+
+    // Мутация: без `notify_waiters` при записи запроса → ожидание не просыпается, срок, красный.
+    #[tokio::test]
+    async fn wait_reqs_wakes_on_request() {
+        let f = FakeNdms::start(KN1810).await;
+        let addr = f.addr();
+        let body = json!({"interface": {"X": {}}});
+        let sent = body.clone();
+        tokio::spawn(async move { post_to(addr, sent).await });
+        tokio::time::timeout(Duration::from_secs(10), f.wait_post(&body)).await.expect("не разбужено");
+        // Уже принятый — без ожидания.
+        tokio::time::timeout(Duration::from_secs(10), f.wait_reqs(|r| r.len() == 1)).await.unwrap();
+    }
+
+    async fn post_to(addr: SocketAddr, v: Value) {
+        call(addr, "POST", "/rci/", &v.to_string()).await;
     }
 
     #[tokio::test]

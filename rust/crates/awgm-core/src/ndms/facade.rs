@@ -136,6 +136,9 @@ pub enum GuestError {
     Unavailable(String),
     /// 500 `internal`: ответ NDMS не разобран.
     Internal(String),
+    /// 409 `conflict`: интерфейс с меткой этого модуля и `ownId` уже есть (повтор создания
+    /// после обрыва) — его id.
+    Exists(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -385,6 +388,11 @@ impl Ndms {
         let _unit = self.changed().map_err(guest_write)?;
         let n = Ndms { held: true, ..self.clone() };
         let listed = n.ifaces.confirm_all().await.map_err(guest_rci)?;
+        // Повтор после обрыва: созданный прошлым запросом интерфейс модуль узнаёт из отказа,
+        // а не получает второй с той же меткой.
+        if let Some(i) = listed.values().find(|i| owner_of(&i.description).is_some_and(|(m, o)| m == *module && o == *own)) {
+            return Err(GuestError::Exists(i.id.clone()));
+        }
         let devs = crate::sys::netdev::names(&self.sysfs).map_err(|e| GuestError::Internal(format!("{}: {e}", self.sysfs.display())))?;
         let id = link::guest_free(class, &listed, taken, &|d| devs.iter().any(|x| x == d));
         let hooks = n.post_create(&id).await.map_err(|e| match e {
@@ -1307,12 +1315,7 @@ mod tests {
     }
 
     async fn first_post(f: &FakeNdms) {
-        within(async {
-            while f.posts().is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await;
+        within(f.wait_reqs(|r| r.iter().any(|q| q.method == "POST"))).await;
     }
 
     /// Порядок хуков создания OpkgTunN на стенде 5.02.C.2: ctrl running, ctrl disabled,
@@ -1848,7 +1851,7 @@ mod tests {
             n.create_guest(&granted(), &hello(), IfaceClass::Wireguard, &own_id("srv-1"), &desc, &no_taken).await
         });
         let body = forms::create(id);
-        until(async || c.f.posts().contains(&body)).await;
+        within(c.f.wait_post(&body)).await;
         c.sp.push(&hk(HookKind::IfCreated, id, kernel));
         within(task).await.unwrap()
     }
@@ -1965,7 +1968,7 @@ mod tests {
         let n = c.r.ndms.clone();
         let guest = tokio::spawn(async move { n.create_guest(&granted(), &hello(), IfaceClass::Wireguard, &own_id("srv-1"), "srv", &no_taken).await });
         let body = forms::create("Wireguard1");
-        until(async || c.f.posts().contains(&body)).await;
+        within(c.f.wait_post(&body)).await;
         let sd = tokio::spawn(c.r.shutdown());
         assert_eq!(guest.await.unwrap().unwrap().kernel(), "nwg1");
         // Без `within`: граница сохранения без шины (`SAVE_FALLBACK`) длиннее его потолка.

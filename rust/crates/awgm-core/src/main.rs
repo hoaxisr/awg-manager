@@ -1,7 +1,6 @@
 mod apiclient;
 mod bus;
 mod cli;
-#[cfg_attr(not(test), expect(dead_code, reason = "сервер core.sock подключается к `serve` в задаче 10"))]
 mod coresock;
 mod data;
 mod grant;
@@ -350,10 +349,10 @@ mod tests {
         out
     }
 
-    // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4), у сервера
-    // core.sock целиком (подключается к `serve` в задаче 10) и у частей, чьи потребители —
-    // надзор модулей (задача 9): `tap` шины, `Tunnels::is_up`, каталог модуля. Мутация: вернуть
-    // метку на `tunnel/mod.rs` → красный.
+    // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4), у входов
+    // сервера core.sock (`bind`, `router`, `serve` — подключаются к `serve` в задаче 10) и у
+    // частей, чьи потребители — надзор модулей (задача 9): `tap` шины, `Tunnels::is_up`,
+    // каталог модуля. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
@@ -362,7 +361,9 @@ mod tests {
         found.sort();
         let mut want = [
             ("bus.rs", "pub fn tap("),
-            ("main.rs", "mod coresock;"),
+            ("coresock.rs", "pub fn bind("),
+            ("coresock.rs", "pub fn router("),
+            ("coresock.rs", "pub async fn serve("),
             ("module/mod.rs", "pub dir: PathBuf,"),
             ("ndms/save.rs", "pub fn status("),
             ("tunnel/supervisor.rs", "pub async fn is_up("),
