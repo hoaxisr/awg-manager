@@ -61,6 +61,9 @@ impl std::error::Error for CoreGone {}
 /// кадр без разделителя длиннее предела — поток сломан, а не повод копить память.
 pub const FRAME_MAX: usize = 4096;
 
+/// Кадр SSE длиннее `FRAME_MAX`.
+struct Oversized;
+
 /// Открытый `GET /events`.
 pub struct Events {
     core: Core,
@@ -166,9 +169,12 @@ impl Core {
     }
 }
 
-/// Аргумент, подставляемый в путь: `?`, `#`, пробелы и управляющие символы сменили бы смысл
+/// Аргумент, подставляемый в путь: пустой, `?`, `#`, пробелы и управляющие символы сменили бы смысл
 /// запроса — отказ без запроса. Остальное сверяет ядро.
 fn path_arg(s: &str) -> Result<&str, CoreError> {
+    if s.is_empty() {
+        return Err(CoreError::Transport("пустой аргумент пути".into()));
+    }
     match s.chars().find(|c| matches!(c, '?' | '#') || c.is_whitespace() || c.is_control()) {
         Some(c) => Err(CoreError::Transport(format!("{s:?}: символ {c:?} в пути недопустим"))),
         None => Ok(s),
@@ -182,12 +188,10 @@ impl Events {
     pub async fn next(&mut self) -> Result<CoreEvent, CoreGone> {
         let mut reconnected = false;
         loop {
-            if let Some(e) = self.take() {
-                return Ok(e);
-            }
-            // В буфере после `take` — только незаконченный кадр.
-            let broken = self.buf.len() > FRAME_MAX
-                || match self.body.frame().await {
+            let broken = match self.take() {
+                Ok(Some(e)) => return Ok(e),
+                Err(Oversized) => true,
+                Ok(None) => match self.body.frame().await {
                     Some(Ok(f)) => {
                         if let Ok(d) = f.into_data() {
                             self.buf.extend_from_slice(&d);
@@ -195,7 +199,8 @@ impl Events {
                         false
                     }
                     Some(Err(_)) | None => true,
-                };
+                },
+            };
             if broken {
                 if reconnected {
                     return Err(CoreGone);
@@ -206,17 +211,22 @@ impl Events {
         }
     }
 
-    /// Первое известное событие из полных кадров буфера; разобранные кадры снимаются.
+    /// Первое известное событие из полных кадров буфера; разобранные кадры снимаются. Кадр
+    /// длиннее `FRAME_MAX` — полный или незаконченный — `Oversized`.
     /// Разделитель — `\n\n`: так пишет ядро (`\r\n` не принимается; CARRY задачам 8/10).
-    fn take(&mut self) -> Option<CoreEvent> {
+    fn take(&mut self) -> Result<Option<CoreEvent>, Oversized> {
         loop {
             let from = self.seen.saturating_sub(1);
             let Some(i) = self.buf[from..].windows(2).position(|w| w == b"\n\n") else {
                 self.seen = self.buf.len();
-                return None;
+                return if self.buf.len() > FRAME_MAX { Err(Oversized) } else { Ok(None) };
             };
+            let end = from + i + 2;
+            if end > FRAME_MAX {
+                return Err(Oversized);
+            }
             self.seen = 0;
-            let frame: Vec<u8> = self.buf.drain(..from + i + 2).collect();
+            let frame: Vec<u8> = self.buf.drain(..end).collect();
             let frame = String::from_utf8_lossy(&frame);
             let (mut name, mut data) = (None, Vec::new());
             for line in frame.lines() {
@@ -228,7 +238,7 @@ impl Events {
             }
             let Some(name) = name else { continue };
             match CoreEvent::parse(name, &data.join("\n")) {
-                Some(Ok(e)) => return Some(e),
+                Some(Ok(e)) => return Ok(Some(e)),
                 Some(Err(why)) => crate::log::warn(format!("событие ядра {name} пропущено: {why}")),
                 None => {}
             }
@@ -465,11 +475,40 @@ mod tests {
         assert_eq!(count(&fake, "GET", "/events"), 2);
     }
 
+    // Предел — на кадр, а не на кусок. Мутация: проверять длину буфера до снятия полных
+    // кадров → красный.
+    #[tokio::test]
+    async fn events_many_small_frames_in_one_chunk_not_oversized() {
+        let (_s, fake, core) = setup().await;
+        let mut ev = core.events().await.unwrap();
+        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        let e = CoreEvent::TunnelChanged { id: "t-aaaaaa".parse().unwrap() };
+        let frame = format!("event: {}\ndata: {}\n\n", e.name(), e.data());
+        let n = FRAME_MAX / frame.len() + 2;
+        fake.emit_raw(&frame.repeat(n));
+        for _ in 0..n {
+            assert_eq!(ev.next().await, Ok(e.clone()));
+        }
+        assert_eq!(count(&fake, "GET", "/events"), 1);
+    }
+
+    // Полный кадр длиннее предела — так же обрыв, как незаконченный. Мутация: проверять только
+    // незаконченный кадр → придёт `Viewers`, красный.
+    #[tokio::test]
+    async fn events_complete_oversized_frame_is_broken_stream() {
+        let (_s, fake, core) = setup().await;
+        let mut ev = core.events().await.unwrap();
+        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        fake.emit_raw(&format!("event: viewers\ndata: {{\"present\":true,\"pad\":\"{}\"}}\n\n", "x".repeat(FRAME_MAX)));
+        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        assert_eq!(count(&fake, "GET", "/events"), 2);
+    }
+
     // Мутация: снять проверку → запрос уходит (запись в фейке), красный.
     #[tokio::test]
     async fn path_args_rejected_before_request() {
         let (_s, fake, core) = setup().await;
-        for bad in ["a?b", "a#b", "a b", "a\tb", "a\u{1}b", "a\nb"] {
+        for bad in ["", "a?b", "a#b", "a b", "a\tb", "a\u{1}b", "a\nb"] {
             assert!(matches!(core.ndms_rci(bad).await, Err(CoreError::Transport(_))), "{bad:?}");
             assert!(matches!(core.ndms_delete_iface(bad).await, Err(CoreError::Transport(_))), "{bad:?}");
         }

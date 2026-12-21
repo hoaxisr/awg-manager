@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::name::ModuleName;
 use crate::tunnel::TunnelId;
 
-/// Имена всех вариантов `CoreEvent` (полноту держит `core_event_sse_roundtrip`).
+/// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
 pub const NAMES: [&str; 6] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers"];
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
@@ -143,10 +143,8 @@ mod tests {
         ];
         for (e, name, data) in all {
             assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
-            assert!(NAMES.contains(&e.name()), "{e:?}");
             assert_eq!(CoreEvent::parse(e.name(), &e.data().to_string()), Some(Ok(e)));
         }
-        assert_eq!(NAMES.len(), 6);
         assert_eq!(CoreEvent::parse("nope", "{}"), None);
         assert!(matches!(CoreEvent::parse("viewers", "not json"), Some(Err(_))));
         assert!(matches!(CoreEvent::parse("viewers", r#"{"present":1}"#), Some(Err(_))));
@@ -161,6 +159,40 @@ mod tests {
         for (s, j) in states {
             assert_eq!(serde_json::to_value(s).unwrap(), json!(j));
         }
+    }
+
+    /// Образцы событий. Проверка `match` строится из того же списка: новый вариант без образца
+    /// — ошибка компиляции «non-exhaustive», а не забытое имя в `NAMES`.
+    macro_rules! samples {
+        ($($v:ident => $s:expr),* $(,)?) => {{
+            let all = vec![$($s),*];
+            for e in &all {
+                match e {
+                    $(CoreEvent::$v { .. } => {})*
+                }
+            }
+            $(assert!(matches!($s, CoreEvent::$v { .. }), stringify!($v));)*
+            all
+        }};
+    }
+
+    // Мутация: убрать имя из `NAMES` → красный; новый вариант без образца не компилируется.
+    #[test]
+    fn names_cover_all_variants() {
+        let all = samples! {
+            Connected => CoreEvent::Connected { core_version: "3.0.0".into(), instance_id: "x".into() },
+            TunnelChanged => CoreEvent::TunnelChanged { id: "t-abcdef".parse().unwrap() },
+            TunnelDeleted => CoreEvent::TunnelDeleted { id: "t-abcdef".parse().unwrap() },
+            IfaceChanged => CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfCreated },
+            ModuleChanged => CoreEvent::ModuleChanged { name: "firc".parse().unwrap(), state: ModuleState::Running },
+            Viewers => CoreEvent::Viewers { present: true },
+        };
+        let mut names: Vec<&str> = all.iter().map(|e| e.name()).collect();
+        names.sort();
+        names.dedup();
+        let mut want = NAMES.to_vec();
+        want.sort();
+        assert_eq!(names, want);
     }
 
     // Мутация: снять `deny_unknown_fields` у `Publish` → смешанные формы разбираются, красный.
