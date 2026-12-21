@@ -33,6 +33,9 @@ pub struct Observed {
     pub handshake: Option<u64>,
     pub rx: u64,
     pub tx: u64,
+    /// Правка не применена (`stale` записи): видна и после того, как причину снял
+    /// следующий удачный шаг.
+    pub stale: bool,
 }
 
 /// Память задачи, видимая наружу: последняя причина отказа и наблюдаемое шагом.
@@ -72,7 +75,7 @@ pub async fn observe(w: &World, _id: &TunnelId, t: &Tunnel, mem: &Mem) -> Observ
             }
         }
     };
-    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx }
+    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx, stale: t.stale() }
 }
 
 fn fresh(hs: u64) -> bool {

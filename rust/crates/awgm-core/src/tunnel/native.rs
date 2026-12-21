@@ -411,8 +411,9 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
 /// настройки из хранилища, без прежней записи — NDMS мог принять батч частично. Ключи пиров
 /// устройства, кроме ключа записи, снимаются: остаток неприменённой смены ключа; ключей
 /// нет в дампе — `peer no` не шлётся (отсутствующий не снимаем). Endpoint и `connect` —
-/// за стартом/перенацеливанием. PSK записи нет — прежний не снимается: снятие
-/// отсутствующего на стенде не проверено, его отказ держал бы `stale` вечно.
+/// за стартом/перенацеливанием. Запись — правда: PSK в ней нет — снятие `{"no":true}`.
+/// Дамп `WgRead` PSK не отдаёт, поэтому снятие шлётся и пиру без PSK; ответ NDMS на снятие
+/// отсутствующего на стенде не снят (CARRY стенда) — отказ держал бы `stale`.
 pub async fn reapply(w: &World, id: &TunnelId) -> Report<()> {
     let mut op = Op::new(w, id);
     let r = reapply_steps(&mut op).await;
@@ -446,7 +447,7 @@ async fn reapply_steps(op: &mut Op<'_>) -> Result<(), Reason> {
         None => own.no_asc(),
     });
     let dns = Dns::plan(&own, t, &mut cmds, true);
-    let psk = p.preshared_key.as_deref().map_or(Psk::Keep, Psk::Set);
+    let psk = p.preshared_key.as_deref().map_or(Psk::Remove, Psk::Set);
     let allowed = allowed_ips(&p.allowed_ips);
     cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref())));
     let r = op.batch(&cmds, None).await;

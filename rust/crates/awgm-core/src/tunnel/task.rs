@@ -3349,6 +3349,35 @@ mod tests {
         assert!(!x.batch_text().contains(r#"=","no":true}"#), "{}", x.batch_text());
     }
 
+    // Запись — правда: PSK в ней нет — снятие в полном применении. Мутация: `Keep` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_reapply_removes_psk_absent_in_record() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.stale(true).await;
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert!(x.batch_text().contains(r#""preshared-key":{"no":true}"#), "{}", x.batch_text());
+    }
+
+    // `stale` виден в наблюдении и после того, как причину снял удачный стоп. Мутация: флаг
+    // не из записи → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_observe_shows_stale_after_reason_cleared() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.adopted().await;
+        x.f.rule("description", Reply::Status("nope"));
+        x.edit(x.rename()).await;
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert_eq!(x.ups(), [false]);
+        assert_eq!(x.reason(), None);
+        let o = observe(&x.w, &x.id, &x.t(), &x.mem()).await;
+        assert!(o.stale);
+        assert_eq!(o.state, State::Stopped);
+    }
+
     // I2 (Р16): постановку маршрута по умолчанию у выключенного делает старт; снятие —
     // всегда. Мутация: постановка и у выключенного → POST, красный.
     #[tokio::test(start_paused = true)]
