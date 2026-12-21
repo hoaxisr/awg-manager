@@ -342,7 +342,7 @@ impl Ndms {
         if !addressed.is_empty() {
             let map = self.ifaces.snapshot(Duration::MAX).await.map_err(guest_rci)?;
             if let Some(id) = addressed.iter().find(|id| !map.contains_key(*id)) {
-                return Err(GuestError::Invalid(format!("интерфейса {id} нет")));
+                return Err(GuestError::Invalid(format!("интерфейса {id:?} нет")));
             }
         }
         let tolerate: Vec<String> = tolerate.iter().map(|t| t.to_lowercase()).collect();
@@ -463,7 +463,8 @@ fn guest_write(e: WriteError) -> GuestError {
 /// отказы до сюда не доходят (`Ok`), сбой транспорта — не отказ NDMS.
 fn warn_rejected<T>(r: Result<T, WriteError>) -> Result<T, WriteError> {
     if let Err(e @ (WriteError::Status { .. } | WriteError::Batch { .. })) = &r {
-        crate::log::warn(format_args!("запись отклонена: {e}"));
+        // Текст NDMS может повторить присланное модулем — без управляющих символов.
+        crate::log::warn(format_args!("запись отклонена: {}", write::escape(&e.to_string())));
     }
     r
 }
@@ -1658,6 +1659,15 @@ mod tests {
             vec![json!({"interface":{"Wireguard9":{"up":true}}})],
             vec![json!({"interface":{"wireguard":{"import":"…","name":"","filename":"x"}}})],
             vec![],
+            // Раунд 2 ревью: строгая форма.
+            vec![json!([{"show":{"interface":{}}}])],
+            vec![json!({"interface":[{"Wireguard2":{"no":true}}]})],
+            vec![json!({"interface":{"Wireguard2":[{"no":true}]}})],
+            vec![json!({"interface ":{"Wireguard2":{"no":true}}})],
+            vec![json!({" show":{"interface":{}}})],
+            vec![json!({"interface":{"Wireguard2":{"no ":true}}})],
+            vec![json!({"parse":"no\u{b}interface Wireguard2"})],
+            vec![json!({"no":{"interface":{"Wireguard2":{}}}})],
         ];
         for cmds in refused {
             match gw(&c, &cmds, &[]).await {
@@ -1666,6 +1676,12 @@ mod tests {
             }
         }
         assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
+        // Присланный модулем id в тексте ошибки — в кавычках и экранированным (управляющие
+        // символы в ключе отказаны раньше, формой).
+        match gw(&c, &[json!({"interface":{"X\"Y":{"up":true}}})], &[]).await {
+            Err(GuestError::Invalid(m)) => assert!(m.contains(r#""X\"Y""#), "{m}"),
+            other => panic!("{other:?}"),
+        }
         let sent = [
             ok,
             json!({"interface":{"Wireguard2":{"wireguard":{"peer":[{"no":true,"key":"K"}]}}}}),
@@ -1786,6 +1802,18 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!crate::log::take_lines().iter().any(|l| l.contains(K)));
+    }
+
+    // Мутация: без `escape` в `warn_rejected` → перевод строки в журнале, красный.
+    #[tokio::test]
+    async fn guest_rejected_log_line_escaped() {
+        let c = chan_wg2().await;
+        crate::log::take_lines();
+        c.f.rule("x-cmd", Reply::Status("bad\nW [core] fake"));
+        assert!(matches!(gw(&c, &[json!({"ip":{"x-cmd":{}}})], &[]).await, Err(GuestError::Rejected(_))));
+        let lines = crate::log::take_lines();
+        assert!(lines.iter().any(|l| l.contains(r"bad\nW [core] fake")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains('\n')), "{lines:?}");
     }
 
     /// `create_guest` в задаче; хук `ifcreated` — когда у фейка появится POST создания `id`.

@@ -16,8 +16,15 @@ const LABEL_OPEN: &str = "[awgm:";
 /// - `show` верхним ключом команды и `parse` с первым токеном `show` (чтение мимо В4);
 /// - снос интерфейса: ключ `no` прямо у объекта интерфейса (на любой глубине самого объекта
 ///   `interface`; `no` глубже — снятие пира — не отказ) или `parse` `no interface …` (П15);
-/// - `parse` не строкой, с переводом строки или с кавычкой `"` (токены не делятся надёжно).
+/// - `parse` не строкой, с управляющим символом кроме `\t` или с кавычкой `"` (токены не
+///   делятся надёжно).
+///
+/// Сначала — форма (`shape`, ревью задачи 6, раунд 2): что не разобрать однозначно, не
+/// уходит вовсе (fail-closed), а не ищется по чёрному списку.
 pub fn refuse(cmds: &[Value]) -> Option<String> {
+    if let Some(why) = cmds.iter().find_map(shape) {
+        return Some(why);
+    }
     let mut why = None;
     for c in cmds {
         if strings(c, &mut |t| t.contains(LABEL_OPEN)) {
@@ -26,7 +33,7 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
         if let Value::Object(top) = c
             && let Some(k) = top.keys().find(|k| cmd(k, "show"))
         {
-            return Some(format!("{k}: чтение — GET /ndms/rci"));
+            return Some(format!("{k:?}: чтение — GET /ndms/rci"));
         }
         walk(c, &mut |o| {
             if why.is_some() {
@@ -37,7 +44,7 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
                     && let Value::Object(ifs) = v
                     && let Some(id) = ifs.iter().find(|(_, v)| v.as_object().is_some_and(|o| o.keys().any(|k| cmd(k, "no")))).map(|(id, _)| id)
                 {
-                    why = Some(format!("снос интерфейса {id} — только DELETE /ndms/interfaces"));
+                    why = Some(format!("снос интерфейса {id:?} — только DELETE /ndms/interfaces"));
                     return;
                 }
                 if cmd(k, "parse") {
@@ -52,15 +59,51 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
     why
 }
 
+/// Форма одной команды: объект; ключи на любой глубине непусты, без пробельных и
+/// управляющих символов (NDMS мог бы отрезать их — `"interface "` стал бы `interface`);
+/// значение ключа интерфейса — объект, значения его id — не массивы; ключ `no` (любое
+/// начало слова) на верхнем уровне — нет.
+fn shape(c: &Value) -> Option<String> {
+    let Value::Object(top) = c else { return Some("cmds: элемент — не объект".to_owned()) };
+    if let Some(k) = top.keys().find(|k| cmd(k, "no")) {
+        return Some(format!("{k:?} верхним ключом запрещён"));
+    }
+    shape_in(c)
+}
+
+fn shape_in(v: &Value) -> Option<String> {
+    match v {
+        Value::Array(a) => a.iter().find_map(shape_in),
+        Value::Object(o) => o.iter().find_map(|(k, c)| {
+            if k.is_empty() || k.chars().any(|ch| ch.is_ascii_whitespace() || ch.is_control()) {
+                return Some(format!("ключ {k:?}: пустой, с пробелом или управляющим символом"));
+            }
+            if cmd(k, "interface") {
+                let Value::Object(ifs) = c else { return Some(format!("{k:?}: нужен объект интерфейсов")) };
+                if let Some(id) = ifs.iter().find(|(_, v)| v.is_array()).map(|(id, _)| id) {
+                    return Some(format!("интерфейс {id:?}: массив вместо объекта"));
+                }
+            }
+            shape_in(c)
+        }),
+        _ => None,
+    }
+}
+
+/// Токены строки `parse`: разделители NDMS — пробел и табуляция (П15).
+fn tokens(p: &str) -> impl Iterator<Item = &str> {
+    p.split([' ', '\t']).filter(|t| !t.is_empty())
+}
+
 fn parse_refused(v: &Value) -> Option<String> {
     let Value::String(p) = v else { return Some("parse: нужна строка".to_owned()) };
-    if p.contains(['\n', '\r']) {
-        return Some("parse: перевод строки запрещён".to_owned());
+    if p.chars().any(|c| c.is_control() && c != '\t') {
+        return Some("parse: управляющие символы (кроме табуляции) запрещены".to_owned());
     }
     if p.contains('"') {
         return Some("parse: кавычки запрещены".to_owned());
     }
-    let t: Vec<&str> = p.split_ascii_whitespace().collect();
+    let t: Vec<&str> = tokens(p).collect();
     if t.first().is_some_and(|w| cmd(w, "show")) {
         return Some("parse show: чтение — GET /ndms/rci".to_owned());
     }
@@ -101,7 +144,7 @@ pub fn interfaces_addressed(cmds: &[Value]) -> Vec<String> {
                 if cmd(k, "parse")
                     && let Value::String(p) = v
                 {
-                    let mut t = p.split_ascii_whitespace();
+                    let mut t = tokens(p);
                     if t.next().is_some_and(|w| cmd(w, "interface"))
                         && let Some(id) = t.next()
                     {
@@ -178,6 +221,19 @@ mod tests {
             json!({"Interface":{"Wireguard2":{"No":true}}}),
             json!({"interface":{"Wireguard2":{"n":{}}}}),
             json!({"parse":"interface \"Wireguard2\" up"}),
+            // Раунд 2: форма.
+            json!({"interface":[{"Wireguard2":{"no":true}}]}),
+            json!({"interface":{"Wireguard2":[{"no":true}]}}),
+            json!({"interface ":{"Wireguard2":{"no":true}}}),
+            json!({" show":{"interface":{}}}),
+            json!({"interface":{"Wireguard2":{"no ":true}}}),
+            json!({"x":{"":1}}),
+            json!({"parse":"no\u{b}interface Wireguard2"}),
+            json!({"parse":"ip x\u{c}"}),
+            json!({"no":{"interface":{"Wireguard2":{}}}}),
+            json!({"N":true}),
+            json!([{"show":{"interface":{}}}]),
+            json!("x"),
         ] {
             assert!(refuse(&[json!({}), c.clone()]).is_some(), "{c}");
         }
@@ -189,6 +245,8 @@ mod tests {
             json!({"parse":"no"}),
             json!({"x":{"show":1}}),
             json!({"interface":{"Wireguard2":{"description":"awgm: x"}}}),
+            json!({"parse":"interface\tWireguard2 up"}),
+            json!({"interface":{"Wireguard2":{"up":true,"mtu":1420}}}),
         ] {
             assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");
         }
