@@ -226,11 +226,14 @@ impl Modules {
         Ok(())
     }
 
-    /// `POST /blocked`: ожидание зависимости регистрируется сейчас (П7), состояние зависимости
-    /// читает владелец.
+    /// `POST /blocked`: ожидание зависимости регистрируется сейчас (П7) и сделано к возврату:
+    /// модуль выходит с 69 сразу после 204, и выход не должен обогнать регистрацию.
+    /// Состояние зависимости читает владелец.
     pub async fn blocked(&self, name: &ModuleName, dep: Dep) {
-        if let Some(tx) = self.find(name.as_str()).and_then(|i| self.x.txs[i].as_ref()) {
-            let _ = tx.send(Cmd::Blocked(dep));
+        let Some(tx) = self.find(name.as_str()).and_then(|i| self.x.txs[i].as_ref()) else { return };
+        let (ack, done) = oneshot::channel();
+        if tx.send(Cmd::Blocked(dep, ack)).is_ok() {
+            let _ = done.await;
         }
     }
 
@@ -243,6 +246,15 @@ impl Modules {
                 let _ = done.await;
             }
         }
+    }
+
+    /// Владелец `name` не берёт событий, пока отправитель не отпущен (или брошен).
+    #[cfg(test)]
+    pub(crate) fn hold(&self, name: &str) -> oneshot::Sender<()> {
+        let (tx, rx) = oneshot::channel();
+        let i = self.find(name).unwrap();
+        let _ = self.x.txs[i].as_ref().unwrap().send(Cmd::Hold(rx));
+        tx
     }
 
     /// Реестр без процессов: манифесты и заданные pid. Тесты `coresock_*`.

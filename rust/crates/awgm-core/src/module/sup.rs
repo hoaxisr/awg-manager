@@ -44,12 +44,14 @@ pub const STDERR_LINE_MAX: usize = 4096;
 
 pub(crate) enum Cmd {
     Ready(oneshot::Sender<()>),
-    Blocked(Dep),
+    Blocked(Dep, oneshot::Sender<()>),
     Start(oneshot::Sender<Result<(), ActionError>>),
     Reset(oneshot::Sender<Result<(), ActionError>>),
     Shutdown,
     #[cfg(test)]
     Sync(oneshot::Sender<()>),
+    #[cfg(test)]
+    Hold(oneshot::Receiver<()>),
 }
 
 /// Почему модуль в `waiting`.
@@ -155,6 +157,13 @@ impl Run {
     }
 }
 
+fn push_tail(tail: &mut std::collections::VecDeque<String>, line: String) {
+    if tail.len() == STDERR_TAIL {
+        tail.pop_front();
+    }
+    tail.push_back(line);
+}
+
 /// Байты строки — текст с заменой не-UTF-8; замена может удлинить строку, граница — по
 /// символу.
 fn text(b: Vec<u8>) -> String {
@@ -213,9 +222,13 @@ pub(crate) struct Owner {
     wait: Option<Wait>,
     /// Проверки «туннель поднят» в полёте: итог — в цикл владельца.
     checks: JoinSet<(Dep, bool)>,
+    /// Текст последней строки `E ` этого запуска — причина выхода с 78.
+    last_e: Option<String>,
     closing: bool,
     #[cfg(test)]
     syncs: Vec<oneshot::Sender<()>>,
+    #[cfg(test)]
+    hold: Option<oneshot::Receiver<()>>,
 }
 
 async fn next_run(run: &mut Option<Run>) -> RunEv {
@@ -246,15 +259,22 @@ impl Owner {
             run: None,
             wait: None,
             checks: JoinSet::new(),
+            last_e: None,
             closing: false,
             #[cfg(test)]
             syncs: Vec::new(),
+            #[cfg(test)]
+            hold: None,
         }
     }
 
     pub(crate) async fn run(mut self) {
         self.begin();
         while !(self.closing && self.run.is_none()) {
+            #[cfg(test)]
+            if let Some(h) = self.hold.take() {
+                let _ = h.await;
+            }
             tokio::select! {
                 // Все `Modules` брошены без `shutdown` — то же, что остановка.
                 cmd = self.rx.recv(), if !self.closing => self.on_cmd(cmd.unwrap_or(Cmd::Shutdown)),
@@ -355,10 +375,27 @@ impl Owner {
     }
 
     fn launch(&mut self) {
+        self.launch_after(None);
+    }
+
+    /// `crash` — перезапуск после падения: хвост упавшего запуска остаётся (за ним — строка-
+    /// разделитель), иначе хвост начинается заново. Граница хвоста общая — `STDERR_TAIL`.
+    fn launch_after(&mut self, crash: Option<&str>) {
         self.wait = None;
-        lock(&self.slot().sh).tail.clear();
+        self.last_e = None;
+        {
+            let mut s = lock(&self.slot().sh);
+            match crash {
+                Some(how) => push_tail(&mut s.tail, format!("--- перезапуск после падения ({how}) ---")),
+                None => s.tail.clear(),
+            }
+        }
         match self.spawn_proc() {
             Ok(run) => {
+                // Окно «процесс запущен, pid ещё не в реестре»: на однопоточном рантайме ядра его
+                // нет (между `spawn` и этой строкой нет `await`, обработчик `core.sock` не
+                // вклинится); на многопоточном — микросекунды, и первый запрос модуля в них
+                // получил бы 403 «запрос не от процесса модуля».
                 lock(&self.slot().sh).pid = Some(run.pid);
                 self.run = Some(run);
                 self.set(ModuleState::Starting, None);
@@ -419,7 +456,10 @@ impl Owner {
                 self.on_ready();
                 let _ = ack.send(());
             }
-            Cmd::Blocked(dep) => self.on_blocked(dep),
+            Cmd::Blocked(dep, ack) => {
+                self.on_blocked(dep);
+                let _ = ack.send(());
+            }
             Cmd::Start(reply) => {
                 let r = self.start();
                 let _ = reply.send(r);
@@ -432,6 +472,8 @@ impl Owner {
                 self.closing = true;
                 self.stop(Why::Shutdown);
             }
+            #[cfg(test)]
+            Cmd::Hold(h) => self.hold = Some(h),
             #[cfg(test)]
             Cmd::Sync(ack) => {
                 while let Ok(e) = self.tap.try_recv() {
@@ -592,20 +634,17 @@ impl Owner {
     }
 
     /// Строка stderr: уровень по префиксу (без него — `I`), метка модуля, хвост в памяти.
-    fn line(&self, text: String) {
+    fn line(&mut self, text: String) {
         let name = self.name();
         if let Some(t) = text.strip_prefix("E ") {
             log::error(format_args!("[{name}] {t}"));
+            self.last_e = Some(t.to_owned());
         } else if let Some(t) = text.strip_prefix("W ") {
             log::warn(format_args!("[{name}] {t}"));
         } else {
             log::info(format_args!("[{name}] {}", text.strip_prefix("I ").unwrap_or(&text)));
         }
-        let mut s = lock(&self.slot().sh);
-        if s.tail.len() == STDERR_TAIL {
-            s.tail.pop_front();
-        }
-        s.tail.push_back(text);
+        push_tail(&mut lock(&self.slot().sh).tail, text);
     }
 
     fn on_exit(&mut self) {
@@ -632,8 +671,8 @@ impl Owner {
         if is(exit::OK) {
             self.set(ModuleState::Stopped, None);
         } else if is(exit::CONFIG) {
-            let last_e = lock(&self.slot().sh).tail.iter().rev().find_map(|l| l.strip_prefix("E ").map(str::to_owned));
-            self.failed(last_e.unwrap_or_else(|| format!("код {}", exit::CONFIG)));
+            let why = self.last_e.take().unwrap_or_else(|| format!("код {}", exit::CONFIG));
+            self.failed(why);
         } else if is(exit::BLOCKED) {
             // В10: без `/blocked` ждать нечего.
             match r.blocked {
@@ -656,7 +695,7 @@ impl Owner {
             if r.ready {
                 // Один немедленный перезапуск; новый запуск — без `ready`.
                 log::warn(format_args!("модуль {}: упал после готовности ({how}), перезапуск", self.name()));
-                self.launch();
+                self.launch_after(Some(&how));
             } else {
                 self.failed(how);
             }
@@ -771,6 +810,15 @@ mod tests {
             }
         }
 
+        /// Следующая смена — `want`; иначе падение с причиной и хвостом stderr.
+        async fn expect(&mut self, name: &str, want: ModuleState) {
+            let got = self.next(name).await;
+            if got != want {
+                let i = self.info(name);
+                panic!("{name}: {got:?} вместо {want:?}; причина {:?}; хвост {:?}", i.reason, i.stderr_tail);
+            }
+        }
+
         fn count(&self, name: &str) -> usize {
             std::fs::read_to_string(self.d.join(name).join("count")).map_or(0, |s| s.lines().count())
         }
@@ -862,8 +910,8 @@ mod tests {
             vec![module(d, "hello", r#"env > "$AWGM_RUN_DIR/env""#)]
         })
         .await;
-        assert_eq!(x.next("hello").await, Starting);
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
         let d = &x.d;
         let run = d.join("run/mod-hello");
         let s = |p: PathBuf| p.display().to_string();
@@ -894,11 +942,11 @@ mod tests {
     #[tokio::test]
     async fn module_pid_registered_while_alive() {
         let mut x = mx(|d| vec![module(d, "hello", &format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#))]).await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let pid = x.up("hello").await;
         assert_eq!(x.m.pid("hello"), Some(pid));
         x.say("hello", "0").await;
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Stopped).await;
         assert_eq!(x.m.pid("hello"), None);
         assert!(!alive(pid));
         x.fin().await;
@@ -932,12 +980,12 @@ mod tests {
     #[tokio::test]
     async fn module_ready_moves_to_running() {
         let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         assert_eq!(x.m.ready(&"hello".parse().unwrap(), "0.0.0").await, Err(ReadyError::VersionMismatch));
         assert_eq!(x.m.state("hello"), Some(Starting));
         x.ready("hello").await;
         assert_eq!(x.m.state("hello"), Some(Running));
-        assert_eq!(x.next("hello").await, Running);
+        x.expect("hello", Running).await;
         x.fin().await;
     }
 
@@ -953,15 +1001,15 @@ exit "$c""#;
             vec![m]
         })
         .await;
-        assert_eq!(x.next("hello").await, Starting);
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
         assert_eq!(x.count("hello"), 1);
         let cases = [("78", "порт 443 занят"), ("69", "код 69 без /blocked"), ("75", "модуль потерял поток событий")];
         for (n, (code, reason)) in cases.into_iter().enumerate() {
             std::fs::write(x.d.join("hello/code"), code).unwrap();
             x.m.start("hello").await.unwrap();
-            assert_eq!(x.next("hello").await, Starting, "{code}");
-            assert_eq!(x.next("hello").await, Failed, "{code}");
+            x.expect("hello", Starting).await;
+            x.expect("hello", Failed).await;
             assert_eq!(x.reason("hello"), reason);
             assert_eq!(x.count("hello"), n + 2, "{code}: второй запуск");
         }
@@ -973,26 +1021,26 @@ exit "$c""#;
     #[tokio::test]
     async fn module_crash_after_ready_restarts_once() {
         let mut x = mx(|d| vec![module(d, "hello", UP_SLEEP)]).await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let p1 = x.up("hello").await;
         x.ready("hello").await;
-        assert_eq!(x.next("hello").await, Running);
+        x.expect("hello", Running).await;
         kill(p1, libc::SIGKILL);
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let p2 = x.up("hello").await;
         assert_eq!(x.count("hello"), 2);
         kill(p2, libc::SIGKILL);
-        assert_eq!(x.next("hello").await, Failed);
+        x.expect("hello", Failed).await;
         assert_eq!(x.reason("hello"), "сигнал 9");
         assert_eq!(x.count("hello"), 2);
         // `ready` нового запуска возвращает кредит.
         x.m.start("hello").await.unwrap();
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let p3 = x.up("hello").await;
         x.ready("hello").await;
-        assert_eq!(x.next("hello").await, Running);
+        x.expect("hello", Running).await;
         kill(p3, libc::SIGKILL);
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.up("hello").await;
         assert_eq!(x.count("hello"), 4);
         x.fin().await;
@@ -1002,8 +1050,8 @@ exit "$c""#;
     #[tokio::test]
     async fn module_crash_before_ready_fails() {
         let mut x = mx(|d| vec![module(d, "hello", "exit 1")]).await;
-        assert_eq!(x.next("hello").await, Starting);
-        assert_eq!(x.next("hello").await, Failed);
+        x.expect("hello", Starting).await;
+        x.expect("hello", Failed).await;
         assert_eq!(x.reason("hello"), "код 1");
         assert_eq!(x.count("hello"), 1);
         x.fin().await;
@@ -1014,7 +1062,7 @@ exit "$c""#;
     #[tokio::test(start_paused = true)]
     async fn module_ready_bound_60s() {
         let mut x = mx(|d| vec![module(d, "hello", "exec sleep 1000")]).await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let t0 = Instant::now();
         let pid = x.m.pid("hello").unwrap();
         crate::log::take_lines();
@@ -1023,7 +1071,7 @@ exit "$c""#;
         tokio::task::yield_now().await;
         assert!(!crate::log::take_lines().iter().any(|l| l.contains("не готов")));
         tokio::time::advance(Duration::from_millis(1)).await;
-        assert_eq!(x.next("hello").await, Failed);
+        x.expect("hello", Failed).await;
         assert_eq!(t0.elapsed(), READY_BOUND);
         assert_eq!(x.reason("hello"), "не готов за 60 с");
         assert!(!alive(pid));
@@ -1044,10 +1092,10 @@ while :; do wait; done"#;
             vec![m]
         })
         .await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         // Сразу: иначе `READY_BOUND` истечёт на автопереводе часов.
         x.ready("hello").await;
-        assert_eq!(x.next("hello").await, Running);
+        x.expect("hello", Running).await;
         let kid = x.up("hello").await;
         let pid = x.m.pid("hello").unwrap();
         // Чтение `term` держит часы до SIGTERM; к его приходу владелец уже взвёл границу.
@@ -1062,7 +1110,7 @@ while :; do wait; done"#;
         drop(h);
         assert!(!alive(pid));
         wait_dead(kid).await;
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Stopped).await;
     }
 
     // Review Focus 1, П5. Мутация: группе SIGKILL только по границе → ребёнок жив,
@@ -1074,19 +1122,19 @@ echo $! > "$AWGM_MODULE_DIR/up"
 [ -e "$AWGM_MODULE_DIR/stay" ] && while :; do wait; done
 exit 0"#;
         let mut x = mx(|d| vec![module(d, "hello", body)]).await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let kid = x.up("hello").await;
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Stopped).await;
         wait_dead(kid).await;
         // Упавший после `ready` модуль — то же.
         std::fs::write(x.d.join("hello/stay"), "").unwrap();
         x.m.start("hello").await.unwrap();
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let kid = x.up("hello").await;
         x.ready("hello").await;
-        assert_eq!(x.next("hello").await, Running);
+        x.expect("hello", Running).await;
         kill(x.m.pid("hello").unwrap(), libc::SIGKILL);
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.up("hello").await;
         wait_dead(kid).await;
         x.fin().await;
@@ -1138,10 +1186,10 @@ exit 0"#;
         let mut x = mx_on(f, d, Some(seed), p, mods).await;
         let changed = |n: &str, h| CoreEvent::IfaceChanged { id: n.into(), hook: h };
 
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.blocked("hello", DepKind::Iface, "Wireguard2").await;
         x.say("hello", "69").await;
-        assert_eq!(x.next("hello").await, Waiting);
+        x.expect("hello", Waiting).await;
         let i = x.info("hello");
         assert_eq!(i.waiting_for, Some(Dep { kind: DepKind::Iface, id: "Wireguard2".into() }));
         assert!(i.startable);
@@ -1149,22 +1197,22 @@ exit 0"#;
         x.m.sync().await;
         assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 1));
         x.publish(changed("Wireguard2", HookName::IfLayerChanged));
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
 
         x.blocked("hello", DepKind::Module, "ro").await;
         x.say("hello", "69").await;
-        assert_eq!(x.next("hello").await, Waiting);
+        x.expect("hello", Waiting).await;
         x.publish(CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: Stopped });
         x.publish(CoreEvent::ModuleChanged { name: "other".parse().unwrap(), state: Running });
         x.m.sync().await;
         assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 2));
         x.publish(CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: Running });
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
 
         // Туннель выключен (интерфейс поднят).
         x.blocked("hello", DepKind::Tunnel, A).await;
         x.say("hello", "69").await;
-        assert_eq!(x.next("hello").await, Waiting);
+        x.expect("hello", Waiting).await;
         x.publish(CoreEvent::TunnelChanged { id: id.clone() });
         x.publish(CoreEvent::TunnelChanged { id: "t-zzzzzz".parse().unwrap() });
         x.publish(CoreEvent::TunnelDeleted { id: id.clone() });
@@ -1181,9 +1229,9 @@ exit 0"#;
         conf(&x, "running");
         assert_eq!(x.t.view(&id).await.unwrap().observed.state, State::Starting);
         x.publish(CoreEvent::TunnelChanged { id: id.clone() });
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.say("hello", "0").await;
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Stopped).await;
         assert_eq!(x.count("hello"), 4);
         x.fin().await;
     }
@@ -1192,15 +1240,15 @@ exit 0"#;
     #[tokio::test]
     async fn module_blocked_dependency_already_running_starts_at_exit() {
         let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD), module(d, "ro", WAIT_CMD)]).await;
-        assert_eq!(x.next("ro").await, Starting);
+        x.expect("ro", Starting).await;
         x.ready("ro").await;
-        assert_eq!(x.next("ro").await, Running);
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("ro", Running).await;
+        x.expect("hello", Starting).await;
         x.blocked("hello", DepKind::Module, "ro").await;
         x.say("hello", "69").await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.say("hello", "0").await;
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Stopped).await;
         assert_eq!(x.count("hello"), 2);
         x.fin().await;
     }
@@ -1217,22 +1265,22 @@ exit 0"#;
             ]
         })
         .await;
-        assert_eq!(x.next("base").await, Starting);
-        assert_eq!(x.next("user").await, Waiting);
+        x.expect("base", Starting).await;
+        x.expect("user", Waiting).await;
         let i = x.info("user");
         assert_eq!(i.state, Waiting);
         assert_eq!(i.waiting_for, Some(Dep { kind: DepKind::Module, id: "base".into() }));
         assert!(!i.startable);
         assert_eq!(x.m.start("user").await, Err(ActionError::Conflict(Waiting)));
         assert_eq!(x.count("user"), 0);
-        assert_eq!(x.next("lost").await, Failed);
+        x.expect("lost", Failed).await;
         assert_eq!(x.reason("lost"), "нет модуля nosuch");
         x.ready("base").await;
-        assert_eq!(x.next("base").await, Running);
-        assert_eq!(x.next("user").await, Starting);
+        x.expect("base", Running).await;
+        x.expect("user", Starting).await;
         // Счётчик записан до чтения `cmd`: после ответа на `say`.
         x.say("user", "0").await;
-        assert_eq!(x.next("user").await, Stopped);
+        x.expect("user", Stopped).await;
         assert_eq!(x.count("user"), 1);
         x.fin().await;
     }
@@ -1251,7 +1299,7 @@ exit 0"#;
         let mods = vec![module(&d, name, "exit 0")];
         let p = Paths { run, data: d.join("data") };
         let mut x = mx_on(FakeNdms::start(KN1810).await, d, None, p, mods).await;
-        assert_eq!(x.next(name).await, Failed);
+        x.expect(name, Failed).await;
         let r = x.reason(name);
         assert!(r.contains(&sock.display().to_string()) && r.contains("108"), "{r}");
         assert_eq!(x.count(name), 0);
@@ -1262,12 +1310,12 @@ exit 0"#;
     #[tokio::test]
     async fn module_socket_file_removed_after_crash() {
         let mut x = mx(|d| vec![module(d, "hello", &format!(r#": > "$AWGM_MODULE_SOCK"; {UP_SLEEP}"#))]).await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         let pid = x.up("hello").await;
         let sock = x.m.sock("hello").unwrap();
         assert!(sock.exists());
         kill(pid, libc::SIGKILL);
-        assert_eq!(x.next("hello").await, Failed);
+        x.expect("hello", Failed).await;
         assert!(!sock.exists());
         x.fin().await;
     }
@@ -1276,8 +1324,8 @@ exit 0"#;
     #[tokio::test]
     async fn module_actions_after_shutdown_closed() {
         let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
-        assert_eq!(x.next("hello").await, Starting);
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
         let f = x.d.join("data/hello.json");
         std::fs::write(&f, "{}").unwrap();
         let m = x.m.clone();
@@ -1292,7 +1340,7 @@ exit 0"#;
     #[tokio::test]
     async fn module_outdated_never_started() {
         let mut x = mx(|d| vec![edit(module(d, "hello", "exit 0"), |m| m.version = "0.0.1".into())]).await;
-        assert_eq!(x.next("hello").await, Outdated);
+        x.expect("hello", Outdated).await;
         assert_eq!(x.count("hello"), 0);
         assert_eq!(x.m.start("hello").await, Err(ActionError::Conflict(Outdated)));
         assert_eq!(x.m.reset("hello").await, Ok(()));
@@ -1304,9 +1352,9 @@ exit 0"#;
     #[tokio::test]
     async fn module_reset_deletes_only_own_file_when_stopped() {
         let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.say("hello", "1").await;
-        assert_eq!(x.next("hello").await, Failed);
+        x.expect("hello", Failed).await;
         let data = x.d.join("data");
         let own = data.join("hello.json");
         for f in ["hello.json", "other.json", "amneziawg.ko"] {
@@ -1318,17 +1366,17 @@ exit 0"#;
         x.m.reset("hello").await.unwrap();
         // В `Waiting` — тоже.
         x.m.start("hello").await.unwrap();
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.blocked("hello", DepKind::Iface, "Wireguard9").await;
         x.say("hello", "69").await;
-        assert_eq!(x.next("hello").await, Waiting);
+        x.expect("hello", Waiting).await;
         std::fs::write(&own, "x").unwrap();
         x.m.reset("hello").await.unwrap();
         assert!(!own.exists());
         assert_eq!(x.m.state("hello"), Some(Waiting));
         // В `Running` — нет.
         x.m.start("hello").await.unwrap();
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         x.ready("hello").await;
         std::fs::write(&own, "x").unwrap();
         assert_eq!(x.m.reset("hello").await, Err(ActionError::Conflict(Running)));
@@ -1347,8 +1395,8 @@ exit 0"#;
 i=0; while [ $i -lt 60 ]; do echo "I n$i" >&2; i=$((i+1)); done"#;
         let mut x = mx(|d| vec![module(d, "hello", body)]).await;
         crate::log::take_lines();
-        assert_eq!(x.next("hello").await, Starting);
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
         let lines = journal();
         assert_eq!(lines[..4], ["E [hello] a", "W [hello] b", "I [hello] c", "I [hello] d"]);
         assert_eq!(lines.len(), 64);
@@ -1365,8 +1413,8 @@ i=0; while [ $i -lt 60 ]; do echo "I n$i" >&2; i=$((i+1)); done"#;
 printf '\n\377\376\nE конец\n' >&2"#;
         let mut x = mx(|d| vec![module(d, "hello", body)]).await;
         crate::log::take_lines();
-        assert_eq!(x.next("hello").await, Starting);
-        assert_eq!(x.next("hello").await, Stopped);
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
         let lines = journal();
         assert_eq!(lines.len(), 3, "{:?}", lines.iter().map(|l| l.len()).collect::<Vec<_>>());
         assert_eq!(lines[0], format!("I [hello] {}", "a".repeat(STDERR_LINE_MAX)));
@@ -1380,7 +1428,7 @@ printf '\n\377\376\nE конец\n' >&2"#;
     #[tokio::test]
     async fn module_missing_binary_fails_with_text() {
         let mut x = mx(|d| vec![edit(module(d, "hello", "exit 0"), |m| m.bin = "nope".into())]).await;
-        assert_eq!(x.next("hello").await, Failed);
+        x.expect("hello", Failed).await;
         let r = x.reason("hello");
         assert!(r.contains(&x.d.join("hello/nope").display().to_string()), "{r}");
         x.fin().await;
@@ -1394,8 +1442,77 @@ printf '\n\377\376\nE конец\n' >&2"#;
             vec![module(d, "hello", "exit 0")]
         })
         .await;
-        assert_eq!(x.next("hello").await, Starting);
+        x.expect("hello", Starting).await;
         assert_eq!(mode(&x.d.join("data")), 0o700);
+        x.fin().await;
+    }
+
+    /// Выход с 69 сразу после 204 на `/blocked`. Владелец удержан (`hold`): если `blocked`
+    /// вернулся, не дождавшись регистрации, модуль выходит, SIGCHLD доходит до драйвера, и
+    /// после отпуска команда и SIGCHLD готовы вместе — `select!` берёт их в случайном порядке,
+    /// за 16 кругов хотя бы один `Failed` «код 69 без /blocked» (пропуск ~2^-16). С
+    /// подтверждением `blocked` ждёт отпуска, выход — после него. Мутация: `blocked` не ждёт
+    /// подтверждения → красный.
+    #[tokio::test]
+    async fn module_blocked_acked_before_exit() {
+        let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
+        x.expect("hello", Starting).await;
+        for i in 0..16 {
+            let dep = format!("Wireguard{i}");
+            let pid = x.m.pid("hello").unwrap();
+            let release = x.m.hold("hello");
+            tokio::task::yield_now().await;
+            let (m, d) = (x.m.clone(), Dep { kind: DepKind::Iface, id: dep.clone() });
+            let b = tokio::spawn(async move { m.blocked(&"hello".parse().unwrap(), d).await });
+            tokio::task::yield_now().await;
+            let exit69 = || {
+                std::fs::write(x.d.join("hello/cmd"), "69\n").unwrap();
+                // SAFETY: `siginfo_t` — POD; WNOWAIT ждёт выхода, не подбирая (подберёт владелец).
+                unsafe {
+                    let mut info: libc::siginfo_t = std::mem::zeroed();
+                    assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT), 0);
+                }
+            };
+            let early = b.is_finished();
+            if early {
+                exit69();
+                // Драйвер успевает отметить SIGCHLD до отпуска владельца.
+                tokio::task::yield_now().await;
+            }
+            release.send(()).unwrap();
+            b.await.unwrap();
+            if !early {
+                exit69();
+            }
+            x.expect("hello", Waiting).await;
+            x.publish(CoreEvent::IfaceChanged { id: dep, hook: HookName::IfCreated });
+            x.expect("hello", Starting).await;
+        }
+        x.fin().await;
+    }
+
+    // Упал после `ready`, перезапуск тоже упал: в хвосте оба запуска, между ними разделитель;
+    // ручной запуск начинает хвост заново. Мутация: чистить хвост и при перезапуске → красный.
+    #[tokio::test]
+    async fn module_failed_restart_keeps_previous_tail() {
+        let body = format!(r#"echo "E запуск $(cat "$AWGM_MODULE_DIR/count" | wc -l)" >&2; {UP_SLEEP}"#);
+        let mut x = mx(|d| vec![module(d, "hello", &body)]).await;
+        x.expect("hello", Starting).await;
+        let p1 = x.up("hello").await;
+        x.ready("hello").await;
+        x.expect("hello", Running).await;
+        kill(p1, libc::SIGKILL);
+        x.expect("hello", Starting).await;
+        let p2 = x.up("hello").await;
+        kill(p2, libc::SIGKILL);
+        x.expect("hello", Failed).await;
+        assert_eq!(x.info("hello").stderr_tail, ["E запуск 1", "--- перезапуск после падения (сигнал 9) ---", "E запуск 2"]);
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Starting).await;
+        let p3 = x.up("hello").await;
+        kill(p3, libc::SIGKILL);
+        x.expect("hello", Failed).await;
+        assert_eq!(x.info("hello").stderr_tail, ["E запуск 3"]);
         x.fin().await;
     }
 }
