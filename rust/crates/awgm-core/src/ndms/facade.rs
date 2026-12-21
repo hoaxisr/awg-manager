@@ -2122,13 +2122,18 @@ mod tests {
             () = std::future::ready(()) => {}
         }
         assert_eq!(gw2(&n, &[json!({"ip":{"a":{}}})]).await, Err(GuestError::Unavailable("ядро останавливается".into())));
-        // Нет соединения: порт без слушателя.
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead = l.local_addr().unwrap();
-        drop(l);
+        // Нет соединения: порт занят сокетом без `listen` до конца теста — подключение
+        // отвергается, а параллельный тест не займёт номер своим фейком (с отпущенным портом
+        // так и было: ответ приходил от чужого `FakeNdms`).
+        let hold = tokio::net::TcpSocket::new_v4().unwrap();
+        hold.set_reuseaddr(false).unwrap();
+        hold.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let dead = hold.local_addr().unwrap();
         let d = Dirs::new();
         let r = within(start(d.cfg(dead))).await.unwrap().0;
-        assert!(matches!(r.ndms.read_guest(&granted(), &hello(), "show/version").await, Err(GuestError::Unavailable(_))));
+        let got = r.ndms.read_guest(&granted(), &hello(), "show/version").await;
+        assert!(matches!(got, Err(GuestError::Unavailable(_))), "{dead}: {got:?}");
+        drop(hold);
     }
 
     async fn gw2(n: &Ndms, cmds: &[Value]) -> Result<Vec<Value>, GuestError> {
