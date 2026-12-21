@@ -1,0 +1,6 @@
+[package]
+name = "awgm-mod-firc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
