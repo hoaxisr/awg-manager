@@ -1,0 +1,1458 @@
+use std::error::Error;
+use std::fmt::{self, Write as _};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+/// Seconds a UDP flow through the TUN may stay silent.
+///
+/// AWG Manager's value for sing-box is `5m0s`
+/// (`internal/singbox/router/service_lifecycle.go`); shoes' own default is 120.
+const UDP_IDLE_TIMEOUT_SECS: u32 = 300;
+
+/// Rule source group that limits Fake DNS to names the rules send somewhere.
+const FAKE_DNS_GROUP: &str = "awgm-fake";
+
+/// Names that hold a synthetic address at a time; shoes' own default.
+const FAKE_DNS_ENTRIES: u64 = 65_536;
+
+/// A reserved name that no client asks for, always present in the group.
+///
+/// shoes refuses a group without domain conditions, and the module cannot tell
+/// whether a rule-set file lists names or only addresses.
+const FAKE_DNS_PLACEHOLDER: &str = "awgm-fake.invalid";
+
+/// Name of the TUN entry in the controller. Tags have no dot, so it cannot
+/// collide with one; the name shoes would generate, `tun-<n>`, could.
+const TUN_NAME: &str = "awgm.tun";
+
+/// Names the controller keeps for itself.
+const RESERVED_TAGS: [&str; 3] = ["DIRECT", "REJECT", "GLOBAL"];
+
+/// Everything the module wants shoes to do, in the module's own terms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineConfig {
+    pub tun: Tun,
+    pub controller: Controller,
+    pub dns: Dns,
+    pub tunnels: Vec<Tunnel>,
+    /// Ordered: the first matching rule decides, as in sing-box.
+    pub rules: Vec<Rule>,
+    /// Where a flow goes when no rule matches.
+    pub fallback: Target,
+}
+
+/// The capture device. The host (NDMS `OpkgTunN`) owns its address, MTU and
+/// link state; shoes only opens it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tun {
+    /// Kernel interface name, e.g. `opkgtun0`.
+    pub device: String,
+    /// The MTU the host gave the interface.
+    pub mtu: u16,
+}
+
+/// The Clash controller, on a unix socket in the module's run directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Controller {
+    pub socket: PathBuf,
+    pub secret: Secret,
+}
+
+/// The controller secret. It has no `Display`, and `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The value, for the `Authorization: Bearer` header and the config file.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dns {
+    /// Real upstream resolvers: `udp://`, `tcp://`, `tls://`, `https://`, `h3://`.
+    pub servers: Vec<String>,
+    /// Ordered: the first matching rewrite answers, as in sing-box.
+    pub rewrites: Vec<Rewrite>,
+    pub fake_ip: Option<FakeIp>,
+}
+
+/// A static answer for a name: an exact name, `*.suffix` for the suffix itself
+/// and everything below it, or one `*` inside a label (`node*.example.com`) for
+/// any characters of that label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rewrite {
+    pub pattern: String,
+    pub addresses: Vec<IpAddr>,
+}
+
+/// Synthetic address pools. The host routes exactly these ranges to the TUN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeIp {
+    pub ipv4_range: String,
+    pub ipv6_range: Option<String>,
+}
+
+/// An outbound through a tunnel interface that already exists in the system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tunnel {
+    /// The tunnel's tag; it is the client's name in the Clash controller.
+    pub tag: String,
+    /// Kernel interface to bind outgoing sockets to, e.g. `opkgtun3`.
+    pub interface: String,
+}
+
+/// One routing rule. Filled kinds of condition must all hold (`sources`, the
+/// destination, `quic`); inside the destination any entry is enough.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Rule {
+    /// Client addresses, as CIDRs or single addresses.
+    pub sources: Vec<String>,
+    /// Exact destination names.
+    pub domains: Vec<String>,
+    /// Destination names with everything below them.
+    pub domain_suffixes: Vec<String>,
+    /// Destination addresses, as CIDRs or single addresses.
+    pub ip_cidrs: Vec<String>,
+    pub rule_sets: Vec<RuleSet>,
+    /// Only QUIC flows (first datagram is a client Initial).
+    pub quic: bool,
+    pub target: Target,
+}
+
+/// A local sing-box rule-set file.
+///
+/// shoes reads it at start and on reload only. A changed list has to come under
+/// a new path: the configuration then differs and is reloaded, and until the
+/// reload a restart still finds the old list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSet {
+    pub path: PathBuf,
+    pub format: RuleSetFormat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSetFormat {
+    /// Binary `.srs`.
+    Binary,
+    /// Source `.json`.
+    Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Target {
+    /// Out through the host's own routing.
+    #[default]
+    Direct,
+    Block,
+    /// Out through the tunnel with this tag.
+    Tunnel(String),
+}
+
+/// Why a configuration cannot be rendered. `rule` is a zero-based index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    InvalidInterface {
+        value: String,
+    },
+    InvalidPath {
+        path: PathBuf,
+    },
+    InvalidSecret,
+    NoDnsServers,
+    InvalidDnsServer {
+        value: String,
+    },
+    InvalidRewritePattern {
+        pattern: String,
+    },
+    RewriteWithoutAddresses {
+        pattern: String,
+    },
+    /// shoes rejects `0.0.0.0` and `::` as static answers.
+    RewriteToUnspecified {
+        pattern: String,
+    },
+    /// The later pattern would win in shoes although the earlier one is first.
+    RewriteOrder {
+        earlier: String,
+        later: String,
+    },
+    InvalidFakeRange {
+        value: String,
+    },
+    InvalidTunnelTag {
+        tag: String,
+    },
+    DuplicateTunnelTag {
+        tag: String,
+    },
+    EmptyRule {
+        rule: usize,
+    },
+    UnknownTunnel {
+        tag: String,
+    },
+    InvalidCidr {
+        rule: usize,
+        value: String,
+    },
+    InvalidDomain {
+        rule: usize,
+        value: String,
+    },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInterface { value } => write!(f, "{value:?} is not an interface name"),
+            Self::InvalidPath { path } => {
+                write!(f, "{} is not an absolute UTF-8 path", path.display())
+            }
+            Self::InvalidSecret => {
+                write!(
+                    f,
+                    "the controller secret is empty or has control characters"
+                )
+            }
+            Self::NoDnsServers => write!(f, "no DNS server is set"),
+            Self::InvalidDnsServer { value } => write!(f, "{value:?} is not a DNS server URL"),
+            Self::InvalidRewritePattern { pattern } => {
+                write!(f, "{pattern:?} is not a name or a pattern with one *")
+            }
+            Self::RewriteWithoutAddresses { pattern } => {
+                write!(f, "the rewrite of {pattern:?} has no address")
+            }
+            Self::RewriteToUnspecified { pattern } => {
+                write!(
+                    f,
+                    "the rewrite of {pattern:?} points to an unspecified address"
+                )
+            }
+            Self::RewriteOrder { earlier, later } => write!(
+                f,
+                "rewrites {earlier:?} and {later:?} overlap and shoes would prefer the later one"
+            ),
+            Self::InvalidFakeRange { value } => write!(f, "{value:?} is not a Fake DNS range"),
+            Self::InvalidTunnelTag { tag } => write!(f, "{tag:?} is not a tunnel tag"),
+            Self::DuplicateTunnelTag { tag } => write!(f, "tunnel tag {tag:?} is used twice"),
+            Self::EmptyRule { rule } => write!(f, "rule {rule} has no condition"),
+            Self::UnknownTunnel { tag } => write!(f, "there is no tunnel {tag:?}"),
+            Self::InvalidCidr { rule, value } => {
+                write!(f, "rule {rule}: {value:?} is not an address or a CIDR")
+            }
+            Self::InvalidDomain { rule, value } => {
+                write!(f, "rule {rule}: {value:?} is not a domain name")
+            }
+        }
+    }
+}
+
+impl Error for ConfigError {}
+
+/// How a new configuration reaches a running shoes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apply {
+    /// Nothing differs: no write, no signal.
+    Unchanged,
+    /// Write the file and send SIGHUP.
+    Reload,
+    /// shoes cannot change this on reload: stop and start it.
+    Restart,
+}
+
+/// Decides how to get from the running configuration to the wanted one.
+///
+/// shoes changes the controller and the Fake DNS pools only on a restart, and a
+/// pool belongs to its TUN device by name. Everything else this module emits is
+/// applied by a reload, during which the host-configured device stays open.
+pub fn apply_kind(running: &EngineConfig, wanted: &EngineConfig) -> Apply {
+    if running == wanted {
+        Apply::Unchanged
+    } else if running.controller != wanted.controller
+        || running.dns.fake_ip != wanted.dns.fake_ip
+        || running.tun.device != wanted.tun.device
+    {
+        Apply::Restart
+    } else {
+        Apply::Reload
+    }
+}
+
+/// Checks the configuration and renders it as shoes YAML.
+///
+/// The result holds the controller secret: write it only to a 0600 file in the
+/// module's run directory (0700) and never log it.
+pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
+    let device = interface(&config.tun.device)?;
+    let socket = absolute(&config.controller.socket)?;
+    let secret = config.controller.secret.expose();
+    if secret.is_empty() || secret.chars().any(char::is_control) {
+        return Err(ConfigError::InvalidSecret);
+    }
+
+    let mut tags: Vec<&str> = Vec::new();
+    let mut groups = String::new();
+    for tunnel in &config.tunnels {
+        let tag = tunnel.tag.as_str();
+        let valid = (1..=32).contains(&tag.len())
+            && tag
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            && !RESERVED_TAGS.contains(&tag);
+        if !valid {
+            return Err(ConfigError::InvalidTunnelTag {
+                tag: tag.to_owned(),
+            });
+        }
+        if tags.contains(&tag) {
+            return Err(ConfigError::DuplicateTunnelTag {
+                tag: tag.to_owned(),
+            });
+        }
+        tags.push(tag);
+        // A client and its group share one controller namespace, so the
+        // group cannot carry the tag itself. A tag has no dot: no collision.
+        write!(
+            groups,
+            "- client_group: {group}\n  client_chains:\n    - chain:\n        - name: {name}\n          bind_interface: {bind}\n          protocol: {{type: direct}}\n\n",
+            group = quoted(&group_name(tag)),
+            name = quoted(tag),
+            bind = quoted(interface(&tunnel.interface)?),
+        )
+        .expect("writing to a String");
+    }
+
+    let mut rules = String::new();
+    let mut fake_names: Vec<String> = Vec::new();
+    for (index, rule) in config.rules.iter().enumerate() {
+        let names = name_leaves(index, rule)?;
+        let mut destination = names.clone();
+        if !rule.ip_cidrs.is_empty() {
+            destination.push(leaf("ip_cidr", &cidrs(index, &rule.ip_cidrs)?));
+        }
+        let mut all = Vec::new();
+        if !rule.sources.is_empty() {
+            all.push(leaf("source_ip_cidr", &cidrs(index, &rule.sources)?));
+        }
+        if !destination.is_empty() {
+            all.push(combined("any", destination));
+        }
+        if rule.quic {
+            all.push("{protocol: quic}".to_owned());
+        }
+        if all.is_empty() {
+            return Err(ConfigError::EmptyRule { rule: index });
+        }
+        policy(&mut rules, &combined("all", all), &rule.target, &tags)?;
+        // sing-box does not resolve a name to try it against addresses; shoes
+        // does, and a failed lookup would drop the flow.
+        if !rule.ip_cidrs.is_empty() || !rule.rule_sets.is_empty() {
+            rules.push_str("      no_resolve: true\n");
+        }
+        // A name that goes direct needs no synthetic address: it resolves to
+        // its real one and the host forwards it without the TUN.
+        if rule.target != Target::Direct {
+            for name in names {
+                if !fake_names.contains(&name) {
+                    fake_names.push(name);
+                }
+            }
+        }
+    }
+    policy(
+        &mut rules,
+        "{any_destination: true}",
+        &config.fallback,
+        &tags,
+    )?;
+
+    let dns = dns(&config.dns)?;
+
+    let mut out = String::new();
+    write!(
+        out,
+        "- clash_api_path: {}\n  secret: {}\n\n{groups}",
+        quoted(socket),
+        quoted(secret)
+    )
+    .expect("writing to a String");
+    if config.dns.fake_ip.is_some() {
+        writeln!(
+            out,
+            "- rule_source_group: {FAKE_DNS_GROUP}\n  rules:\n    - {}",
+            leaf("domain", &[FAKE_DNS_PLACEHOLDER.to_owned()])
+        )
+        .expect("String");
+        for name in &fake_names {
+            writeln!(out, "    - {name}").expect("String");
+        }
+        out.push('\n');
+    }
+    write!(
+        out,
+        "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  sniff: true\n  dns_hijack: true\n{dns}  rules:\n{rules}",
+        quoted(device),
+        config.tun.mtu,
+    )
+    .expect("writing to a String");
+    Ok(out)
+}
+
+fn group_name(tag: &str) -> String {
+    format!("via.{tag}")
+}
+
+/// Appends one policy: a condition and where its flows go.
+fn policy(
+    out: &mut String,
+    conditions: &str,
+    target: &Target,
+    tags: &[&str],
+) -> Result<(), ConfigError> {
+    writeln!(out, "    - conditions: {conditions}").expect("writing to a String");
+    match target {
+        Target::Direct => out.push_str("      client_chain: {protocol: {type: direct}}\n"),
+        Target::Block => out.push_str("      action: block\n"),
+        Target::Tunnel(tag) => {
+            if !tags.contains(&tag.as_str()) {
+                return Err(ConfigError::UnknownTunnel { tag: tag.clone() });
+            }
+            writeln!(out, "      client_chain: {}", quoted(&group_name(tag))).expect("String");
+        }
+    }
+    Ok(())
+}
+
+/// The rule's conditions on the destination name, one flow mapping each.
+fn name_leaves(index: usize, rule: &Rule) -> Result<Vec<String>, ConfigError> {
+    let mut leaves = Vec::new();
+    for (key, values) in [
+        ("domain", &rule.domains),
+        ("domain_suffix", &rule.domain_suffixes),
+    ] {
+        if values.is_empty() {
+            continue;
+        }
+        let names = values
+            .iter()
+            .map(|value| {
+                domain(value).ok_or_else(|| ConfigError::InvalidDomain {
+                    rule: index,
+                    value: value.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        leaves.push(leaf(key, &names));
+    }
+    for set in &rule.rule_sets {
+        let format = match set.format {
+            RuleSetFormat::Binary => "srs",
+            RuleSetFormat::Source => "singbox_json",
+        };
+        leaves.push(format!(
+            "{{path: {}, format: {format}}}",
+            quoted(absolute(&set.path)?)
+        ));
+    }
+    Ok(leaves)
+}
+
+fn cidrs(index: usize, values: &[String]) -> Result<Vec<String>, ConfigError> {
+    values
+        .iter()
+        .map(|value| {
+            cidr(value).ok_or_else(|| ConfigError::InvalidCidr {
+                rule: index,
+                value: value.clone(),
+            })
+        })
+        .collect()
+}
+
+/// `{key: ["a", "b"]}`.
+fn leaf(key: &str, values: &[String]) -> String {
+    let values: Vec<String> = values.iter().map(|value| quoted(value)).collect();
+    format!("{{{key}: [{}]}}", values.join(", "))
+}
+
+/// One expression as is; several under `all` or `any`.
+fn combined(operator: &str, mut parts: Vec<String>) -> String {
+    if parts.len() == 1 {
+        parts.remove(0)
+    } else {
+        format!("{{{operator}: [{}]}}", parts.join(", "))
+    }
+}
+
+/// The TUN entry's `dns` block.
+fn dns(dns: &Dns) -> Result<String, ConfigError> {
+    if dns.servers.is_empty() {
+        return Err(ConfigError::NoDnsServers);
+    }
+    let mut servers = Vec::new();
+    for server in &dns.servers {
+        let valid = ["udp://", "tcp://", "tls://", "https://", "h3://"]
+            .iter()
+            .any(|scheme| {
+                server.strip_prefix(scheme).is_some_and(|rest| {
+                    !rest.is_empty()
+                        && rest
+                            .chars()
+                            .all(|c| !c.is_control() && !c.is_whitespace() && c != '"')
+                })
+            });
+        if !valid {
+            return Err(ConfigError::InvalidDnsServer {
+                value: server.clone(),
+            });
+        }
+        servers.push(quoted(server));
+    }
+    let mut out = format!("  dns:\n    servers: [{}]\n", servers.join(", "));
+
+    let hosts = hosts(&dns.rewrites)?;
+    if !hosts.is_empty() {
+        out.push_str("    hosts:\n");
+        for (name, addresses) in hosts {
+            let addresses: Vec<String> = addresses
+                .iter()
+                .map(|address| quoted(&address.to_string()))
+                .collect();
+            writeln!(out, "      {}: [{}]", quoted(&name), addresses.join(", ")).expect("String");
+        }
+    }
+
+    if let Some(fake) = &dns.fake_ip {
+        let range = |value: &str, v4: bool| match cidr(value) {
+            Some(range) if range.contains(':') != v4 => Ok(range),
+            _ => Err(ConfigError::InvalidFakeRange {
+                value: value.to_owned(),
+            }),
+        };
+        let ipv4 = range(&fake.ipv4_range, true)?;
+        // shoes refuses more names than the pool has addresses, less the two
+        // lowest and the broadcast one.
+        let entries = ipv4
+            .rsplit_once('/')
+            .and_then(|(_, prefix)| prefix.parse::<u32>().ok())
+            .map(|prefix| {
+                (1u64 << (32 - prefix))
+                    .saturating_sub(3)
+                    .min(FAKE_DNS_ENTRIES)
+            })
+            .filter(|entries| *entries > 0)
+            .ok_or_else(|| ConfigError::InvalidFakeRange {
+                value: fake.ipv4_range.clone(),
+            })?;
+        let ipv6 = fake
+            .ipv6_range
+            .as_deref()
+            .map(|value| range(value, false))
+            .transpose()?;
+        writeln!(out, "    fake_ip:\n      ipv4_range: {}", quoted(&ipv4)).expect("String");
+        if let Some(ipv6) = ipv6 {
+            writeln!(out, "      ipv6_range: {}", quoted(&ipv6)).expect("String");
+        }
+        // Forwarding the family without a pool would hand out the real address
+        // and let the client go around the tunnel.
+        writeln!(
+            out,
+            "      max_entries: {entries}\n      missing_family: nodata\n      only_rule_source_group: {FAKE_DNS_GROUP}"
+        )
+        .expect("String");
+    }
+    Ok(out)
+}
+
+enum Pattern {
+    Exact(String),
+    /// `*.suffix`: the suffix and everything below it.
+    Subtree(String),
+    /// One `*` inside a label, kept as written.
+    InLabel(String),
+}
+
+impl Pattern {
+    fn parse(value: &str) -> Option<Self> {
+        if let Some(suffix) = value.strip_prefix("*.") {
+            return domain(suffix).map(Self::Subtree);
+        }
+        let Some((before, after)) = value.split_once('*') else {
+            return domain(value).map(Self::Exact);
+        };
+        // A letter in place of the `*` leaves the rest to the name rules; a
+        // second `*` is not a letter. The last label has to be literal.
+        let name = domain(&format!("{before}a{after}"))?;
+        let after = after.strip_suffix('.').unwrap_or(after);
+        after.contains('.').then(|| {
+            Self::InLabel(format!(
+                "{}*{}",
+                &name[..before.len()],
+                &name[before.len() + 1..]
+            ))
+        })
+    }
+
+    /// The key of the wildcard in a shoes `hosts` map.
+    fn key(&self) -> String {
+        match self {
+            Self::Exact(text) | Self::InLabel(text) => text.clone(),
+            Self::Subtree(suffix) => format!("*.{suffix}"),
+        }
+    }
+
+    /// True when every name `later` matches is matched by `self` too.
+    fn covers(&self, later: &Self) -> bool {
+        match (self, later) {
+            (Self::Exact(own), Self::Exact(name)) => own == name,
+            (Self::Subtree(suffix), Self::Exact(name) | Self::Subtree(name)) => {
+                within(name, suffix)
+            }
+            // The labels after the one with `*` are the literal ones.
+            (Self::Subtree(suffix), Self::InLabel(text)) => text
+                .split_once('*')
+                .and_then(|(_, after)| after.split_once('.'))
+                .is_some_and(|(_, tail)| within(tail, suffix)),
+            // `*` stands for any characters but a dot, another `*` included.
+            (Self::InLabel(own), Self::Exact(text) | Self::InLabel(text)) => own
+                .split_once('*')
+                .and_then(|(before, after)| text.strip_prefix(before)?.strip_suffix(after))
+                .is_some_and(|rest| !rest.contains('.')),
+            (Self::Exact(_), _) | (Self::InLabel(_), Self::Subtree(_)) => false,
+        }
+    }
+
+    /// True when some name is matched by both wildcards. The bare name of a
+    /// subtree does not count: it has a key of its own.
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Subtree(a), Self::Subtree(b)) => within(a, b) || within(b, a),
+            (Self::Subtree(suffix), Self::InLabel(text))
+            | (Self::InLabel(text), Self::Subtree(suffix)) => {
+                text.split('.').count() > suffix.split('.').count() && labels_meet(text, suffix)
+            }
+            (Self::InLabel(a), Self::InLabel(b)) => {
+                a.split('.').count() == b.split('.').count() && labels_meet(a, b)
+            }
+            (Self::Exact(_), _) | (_, Self::Exact(_)) => false,
+        }
+    }
+}
+
+/// True when `name` is `suffix` or lies below it.
+fn within(name: &str, suffix: &str) -> bool {
+    name.strip_suffix(suffix)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// Compares labels from the right, as many as both have.
+fn labels_meet(a: &str, b: &str) -> bool {
+    a.rsplit('.')
+        .zip(b.rsplit('.'))
+        .all(|(a, b)| match (a.split_once('*'), b.split_once('*')) {
+            (None, None) => a == b,
+            (Some(pattern), None) => label_matches(pattern, b),
+            (None, Some(pattern)) => label_matches(pattern, a),
+            (Some((before, after)), Some((other_before, other_after))) => {
+                (before.starts_with(other_before) || other_before.starts_with(before))
+                    && (after.ends_with(other_after) || other_after.ends_with(after))
+            }
+        })
+}
+
+fn label_matches((before, after): (&str, &str), label: &str) -> bool {
+    label
+        .strip_prefix(before)
+        .is_some_and(|rest| rest.ends_with(after))
+}
+
+/// Translates ordered first-match rewrites into a shoes `hosts` map.
+///
+/// Two differences from sing-box are bridged here. A sing-box `*.x` also
+/// answers for `x`, a shoes `*.x` does not, so both keys are written. And
+/// sing-box takes the first matching entry while shoes prefers an exact name,
+/// then the longest wildcard, then the one that sorts first. An entry that an
+/// earlier one covers entirely is left out: sing-box would never reach it. When
+/// two wildcards only share some names and shoes would prefer the later one,
+/// the map cannot express the order and the rewrites are refused.
+fn hosts(rewrites: &[Rewrite]) -> Result<Vec<(String, Vec<IpAddr>)>, ConfigError> {
+    let mut earlier: Vec<Pattern> = Vec::new();
+    let mut out: Vec<(String, Vec<IpAddr>)> = Vec::new();
+    for rewrite in rewrites {
+        let pattern = rewrite.pattern.clone();
+        let Some(parsed) = Pattern::parse(&pattern) else {
+            return Err(ConfigError::InvalidRewritePattern { pattern });
+        };
+        if rewrite.addresses.is_empty() {
+            return Err(ConfigError::RewriteWithoutAddresses { pattern });
+        }
+        let addresses: Vec<IpAddr> = rewrite.addresses.iter().map(IpAddr::to_canonical).collect();
+        if addresses.iter().any(IpAddr::is_unspecified) {
+            return Err(ConfigError::RewriteToUnspecified { pattern });
+        }
+        if earlier.iter().any(|entry| entry.covers(&parsed)) {
+            continue;
+        }
+        let key = parsed.key();
+        for entry in &earlier {
+            let own = entry.key();
+            let first = own.len() > key.len() || (own.len() == key.len() && own < key);
+            if entry.overlaps(&parsed) && !first {
+                return Err(ConfigError::RewriteOrder {
+                    earlier: own,
+                    later: key,
+                });
+            }
+        }
+        if let Pattern::Subtree(suffix) = &parsed {
+            let bare = Pattern::Exact(suffix.clone());
+            if !earlier.iter().any(|entry| entry.covers(&bare)) {
+                out.push((suffix.clone(), addresses.clone()));
+            }
+        }
+        out.push((key, addresses));
+        earlier.push(parsed);
+    }
+    Ok(out)
+}
+
+/// A kernel interface name: 1 to 15 bytes (`IFNAMSIZ` less the NUL).
+fn interface(value: &str) -> Result<&str, ConfigError> {
+    let valid = (1..=15).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    if valid {
+        Ok(value)
+    } else {
+        Err(ConfigError::InvalidInterface {
+            value: value.to_owned(),
+        })
+    }
+}
+
+fn absolute(path: &Path) -> Result<&str, ConfigError> {
+    path.to_str()
+        .filter(|_| path.is_absolute())
+        .ok_or_else(|| ConfigError::InvalidPath {
+            path: path.to_path_buf(),
+        })
+}
+
+/// Lowercases a domain name and drops one root dot; `None` when it is not a
+/// name shoes accepts (ASCII labels of 1 to 63 bytes, 253 in total).
+fn domain(value: &str) -> Option<String> {
+    let name = value
+        .strip_suffix('.')
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    let valid = (1..=253).contains(&name.len())
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        });
+    valid.then_some(name)
+}
+
+/// Normalizes an address or a CIDR to `address/prefix`. `None` also for an
+/// IPv4-mapped IPv6 address: shoes compares those as IPv4 and refuses the
+/// mapped spelling.
+fn cidr(value: &str) -> Option<String> {
+    let (address, prefix) = match value.split_once('/') {
+        Some((address, prefix)) => (address, Some(prefix)),
+        None => (value, None),
+    };
+    let address: IpAddr = address.parse().ok()?;
+    if address.to_canonical() != address {
+        return None;
+    }
+    let width = if address.is_ipv4() { 32 } else { 128 };
+    let prefix = match prefix {
+        Some(prefix) if prefix.bytes().all(|byte| byte.is_ascii_digit()) => prefix
+            .parse::<u8>()
+            .ok()
+            .filter(|prefix| *prefix <= width)?,
+        Some(_) => return None,
+        None => width,
+    };
+    Some(format!("{address}/{prefix}"))
+}
+
+/// A YAML double-quoted scalar.
+fn quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => write!(out, "\\u{:04x}", c as u32).expect("String"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn addresses(values: &[&str]) -> Vec<IpAddr> {
+        values
+            .iter()
+            .map(|value| value.parse().expect("an address"))
+            .collect()
+    }
+
+    fn rewrite(pattern: &str, to: &[&str]) -> Rewrite {
+        Rewrite {
+            pattern: pattern.to_owned(),
+            addresses: addresses(to),
+        }
+    }
+
+    /// The smallest configuration that renders.
+    fn minimal() -> EngineConfig {
+        EngineConfig {
+            tun: Tun {
+                device: "opkgtun0".to_owned(),
+                mtu: 1500,
+            },
+            controller: Controller {
+                socket: PathBuf::from("/var/run/awgm-core/mod-shoes/clash.sock"),
+                secret: Secret::new("controller-secret"),
+            },
+            dns: Dns {
+                servers: strings(&["udp://192.168.1.1"]),
+                rewrites: Vec::new(),
+                fake_ip: None,
+            },
+            tunnels: Vec::new(),
+            rules: Vec::new(),
+            fallback: Target::Direct,
+        }
+    }
+
+    /// A configuration that uses every part of the model. `dir` holds the
+    /// rule-set file and the controller socket.
+    pub(crate) fn full(dir: &Path) -> EngineConfig {
+        let mut config = minimal();
+        config.controller.socket = dir.join("clash.sock");
+        config.dns.rewrites = vec![
+            rewrite("*.lan.example", &["192.168.1.1", "fd00::1"]),
+            rewrite("nas.example", &["192.168.1.10"]),
+            rewrite("node*.example", &["192.168.1.11"]),
+        ];
+        config.dns.fake_ip = Some(FakeIp {
+            ipv4_range: "198.18.0.0/15".to_owned(),
+            ipv6_range: Some("fc00::/18".to_owned()),
+        });
+        config.tunnels = vec![
+            Tunnel {
+                tag: "t-7f3k2q".to_owned(),
+                interface: "opkgtun3".to_owned(),
+            },
+            Tunnel {
+                tag: "t-work".to_owned(),
+                interface: "nwg2".to_owned(),
+            },
+        ];
+        config.rules = vec![
+            Rule {
+                quic: true,
+                target: Target::Block,
+                ..Rule::default()
+            },
+            Rule {
+                domains: strings(&["Direct.Example."]),
+                target: Target::Direct,
+                ..Rule::default()
+            },
+            Rule {
+                sources: strings(&["192.168.1.50", "192.168.1.64/26"]),
+                domain_suffixes: strings(&["example.com"]),
+                ip_cidrs: strings(&["203.0.113.0/24", "2001:db8::/32"]),
+                rule_sets: vec![RuleSet {
+                    path: dir.join("set.json"),
+                    format: RuleSetFormat::Source,
+                }],
+                target: Target::Tunnel("t-7f3k2q".to_owned()),
+                ..Rule::default()
+            },
+            Rule {
+                domain_suffixes: strings(&["example.com", "example.org"]),
+                target: Target::Tunnel("t-work".to_owned()),
+                ..Rule::default()
+            },
+        ];
+        config
+    }
+
+    fn error(config: &EngineConfig) -> ConfigError {
+        render(config).expect_err("the configuration is refused")
+    }
+
+    // B13, B18: the minimal file is the controller entry and the TUN entry;
+    // the host owns the device, UDP flows idle for 300 s, names are sniffed.
+    #[test]
+    fn b13_b18_minimal_file() {
+        assert_eq!(
+            render(&minimal()).expect("renders"),
+            "- clash_api_path: \"/var/run/awgm-core/mod-shoes/clash.sock\"\n\
+             \x20 secret: \"controller-secret\"\n\
+             \n\
+             - device_name: \"opkgtun0\"\n\
+             \x20 name: awgm.tun\n\
+             \x20 external_configuration: true\n\
+             \x20 mtu: 1500\n\
+             \x20 udp_idle_timeout_secs: 300\n\
+             \x20 sniff: true\n\
+             \x20 dns_hijack: true\n\
+             \x20 dns:\n\
+             \x20   servers: [\"udp://192.168.1.1\"]\n\
+             \x20 rules:\n\
+             \x20   - conditions: {any_destination: true}\n\
+             \x20     client_chain: {protocol: {type: direct}}\n"
+        );
+    }
+
+    // B14-B17: the whole model in one file, byte for byte.
+    #[test]
+    fn b14_b17_full_file() {
+        let expected = r#"- clash_api_path: "/run/x/clash.sock"
+  secret: "controller-secret"
+
+- client_group: "via.t-7f3k2q"
+  client_chains:
+    - chain:
+        - name: "t-7f3k2q"
+          bind_interface: "opkgtun3"
+          protocol: {type: direct}
+
+- client_group: "via.t-work"
+  client_chains:
+    - chain:
+        - name: "t-work"
+          bind_interface: "nwg2"
+          protocol: {type: direct}
+
+- rule_source_group: awgm-fake
+  rules:
+    - {domain: ["awgm-fake.invalid"]}
+    - {domain_suffix: ["example.com"]}
+    - {path: "/run/x/set.json", format: singbox_json}
+    - {domain_suffix: ["example.com", "example.org"]}
+
+- device_name: "opkgtun0"
+  name: awgm.tun
+  external_configuration: true
+  mtu: 1500
+  udp_idle_timeout_secs: 300
+  sniff: true
+  dns_hijack: true
+  dns:
+    servers: ["udp://192.168.1.1"]
+    hosts:
+      "lan.example": ["192.168.1.1", "fd00::1"]
+      "*.lan.example": ["192.168.1.1", "fd00::1"]
+      "nas.example": ["192.168.1.10"]
+      "node*.example": ["192.168.1.11"]
+    fake_ip:
+      ipv4_range: "198.18.0.0/15"
+      ipv6_range: "fc00::/18"
+      max_entries: 65536
+      missing_family: nodata
+      only_rule_source_group: awgm-fake
+  rules:
+    - conditions: {protocol: quic}
+      action: block
+    - conditions: {domain: ["direct.example"]}
+      client_chain: {protocol: {type: direct}}
+    - conditions: {all: [{source_ip_cidr: ["192.168.1.50/32", "192.168.1.64/26"]}, {any: [{domain_suffix: ["example.com"]}, {path: "/run/x/set.json", format: singbox_json}, {ip_cidr: ["203.0.113.0/24", "2001:db8::/32"]}]}]}
+      client_chain: "via.t-7f3k2q"
+      no_resolve: true
+    - conditions: {domain_suffix: ["example.com", "example.org"]}
+      client_chain: "via.t-work"
+    - conditions: {any_destination: true}
+      client_chain: {protocol: {type: direct}}
+"#;
+        assert_eq!(
+            render(&full(Path::new("/run/x"))).expect("renders"),
+            expected
+        );
+    }
+
+    // B15: the fallback target is the last policy, whatever it is.
+    #[test]
+    fn b15_fallback_block_and_tunnel() {
+        let mut config = minimal();
+        config.fallback = Target::Block;
+        let yaml = render(&config).expect("renders");
+        assert!(yaml.ends_with("    - conditions: {any_destination: true}\n      action: block\n"));
+
+        config.tunnels = vec![Tunnel {
+            tag: "t1".to_owned(),
+            interface: "nwg0".to_owned(),
+        }];
+        config.fallback = Target::Tunnel("t1".to_owned());
+        let yaml = render(&config).expect("renders");
+        assert!(yaml.ends_with(
+            "    - conditions: {any_destination: true}\n      client_chain: \"via.t1\"\n"
+        ));
+    }
+
+    // B16: only names that a rule sends somewhere other than direct get a
+    // synthetic address; the group is valid without any, and a family without
+    // a pool gets no real address.
+    #[test]
+    fn b16_fake_dns_covers_only_diverted_names() {
+        let mut config = minimal();
+        config.dns.fake_ip = Some(FakeIp {
+            ipv4_range: "198.18.0.0/15".to_owned(),
+            ipv6_range: None,
+        });
+        config.rules = vec![Rule {
+            domains: strings(&["direct.example"]),
+            ..Rule::default()
+        }];
+        let yaml = render(&config).expect("renders");
+        assert!(yaml.contains(
+            "- rule_source_group: awgm-fake\n  rules:\n    - {domain: [\"awgm-fake.invalid\"]}\n\n"
+        ));
+        assert!(yaml.contains(
+            "    fake_ip:\n      ipv4_range: \"198.18.0.0/15\"\n      max_entries: 65536\n      missing_family: nodata\n      only_rule_source_group: awgm-fake\n"
+        ));
+
+        config.rules[0].target = Target::Block;
+        let yaml = render(&config).expect("renders");
+        assert!(yaml.contains(
+            "    - {domain: [\"awgm-fake.invalid\"]}\n    - {domain: [\"direct.example\"]}\n\n"
+        ));
+
+        config.dns.fake_ip = None;
+        let yaml = render(&config).expect("renders");
+        assert!(!yaml.contains("fake"), "{yaml}");
+        assert!(yaml.contains("  dns_hijack: true\n"), "{yaml}");
+    }
+
+    // B16: the number of names fits a small pool; a pool without room for one
+    // is refused.
+    #[test]
+    fn b16_fake_dns_entries_fit_the_pool() {
+        let with = |range: &str| {
+            let mut config = minimal();
+            config.dns.fake_ip = Some(FakeIp {
+                ipv4_range: range.to_owned(),
+                ipv6_range: None,
+            });
+            render(&config)
+        };
+        for (range, entries) in [
+            ("10.128.0.0/9", 65_536),
+            ("198.20.0.0/16", 65_533),
+            ("198.51.100.0/24", 253),
+            ("198.51.100.0/30", 1),
+        ] {
+            let yaml = with(range).expect("renders");
+            assert!(
+                yaml.contains(&format!("      max_entries: {entries}\n")),
+                "{yaml}"
+            );
+        }
+        for range in ["198.51.100.0/31", "198.51.100.1"] {
+            assert_eq!(
+                with(range),
+                Err(ConfigError::InvalidFakeRange {
+                    value: range.to_owned()
+                })
+            );
+        }
+    }
+
+    // B15: a rule that looks at addresses does not make shoes resolve names.
+    #[test]
+    fn b15_address_rules_do_not_resolve() {
+        let mut config = minimal();
+        config.rules = vec![Rule {
+            ip_cidrs: strings(&["203.0.113.7"]),
+            target: Target::Block,
+            ..Rule::default()
+        }];
+        let yaml = render(&config).expect("renders");
+        assert!(yaml.contains(
+            "    - conditions: {ip_cidr: [\"203.0.113.7/32\"]}\n      action: block\n      no_resolve: true\n"
+        ));
+    }
+
+    fn hosts_of(rewrites: Vec<Rewrite>) -> Vec<(String, Vec<IpAddr>)> {
+        hosts(&rewrites).expect("the rewrites translate")
+    }
+
+    fn host(name: &str, to: &[&str]) -> (String, Vec<IpAddr>) {
+        (name.to_owned(), addresses(to))
+    }
+
+    // B17: `*.x` answers for `x` too in sing-box, so both keys are written.
+    #[test]
+    fn b17_subtree_pattern_covers_the_bare_name() {
+        assert_eq!(
+            hosts_of(vec![rewrite("*.Example.com.", &["192.0.2.1"])]),
+            [
+                host("example.com", &["192.0.2.1"]),
+                host("*.example.com", &["192.0.2.1"])
+            ]
+        );
+    }
+
+    // B17: the first matching rewrite wins. shoes prefers an exact name and
+    // then the longest wildcard, so an entry hidden by an earlier one is left
+    // out, and an earlier exact name keeps its own answer.
+    #[test]
+    fn b17_first_match_order_is_kept() {
+        assert_eq!(
+            hosts_of(vec![
+                rewrite("a.example.com", &["192.0.2.1"]),
+                rewrite("*.example.com", &["192.0.2.2"]),
+                // Hidden by `*.example.com`: exact, the suffix itself, a subtree.
+                rewrite("b.example.com", &["192.0.2.3"]),
+                rewrite("example.com", &["192.0.2.4"]),
+                rewrite("*.c.example.com", &["192.0.2.5"]),
+                // Hidden by the first entry.
+                rewrite("a.example.com", &["192.0.2.6"]),
+                // Not hidden: another tree whose name only ends the same way.
+                rewrite("notexample.com", &["192.0.2.7"]),
+                // An exact name first, then its subtree: the name keeps its answer.
+                rewrite("d.example.net", &["192.0.2.8"]),
+                rewrite("*.d.example.net", &["192.0.2.9"]),
+            ]),
+            [
+                host("a.example.com", &["192.0.2.1"]),
+                host("example.com", &["192.0.2.2"]),
+                host("*.example.com", &["192.0.2.2"]),
+                host("notexample.com", &["192.0.2.7"]),
+                host("d.example.net", &["192.0.2.8"]),
+                host("*.d.example.net", &["192.0.2.9"]),
+            ]
+        );
+    }
+
+    // B17: a narrower subtree before a wider one stays: shoes picks the longer
+    // wildcard, which is the earlier entry.
+    #[test]
+    fn b17_narrow_subtree_before_wide_one() {
+        assert_eq!(
+            hosts_of(vec![
+                rewrite("*.a.example.com", &["192.0.2.1"]),
+                rewrite("*.example.com", &["192.0.2.2"]),
+            ]),
+            [
+                host("a.example.com", &["192.0.2.1"]),
+                host("*.a.example.com", &["192.0.2.1"]),
+                host("example.com", &["192.0.2.2"]),
+                host("*.example.com", &["192.0.2.2"]),
+            ]
+        );
+    }
+
+    // B17: `*` inside a label is passed on as is and takes part in the order.
+    #[test]
+    fn b17_star_inside_a_label() {
+        assert_eq!(
+            hosts_of(vec![
+                rewrite("Node*.example.com.", &["192.0.2.1"]),
+                // Hidden: matched by the first entry.
+                rewrite("node7.example.com", &["192.0.2.2"]),
+                rewrite("node1*.example.com", &["192.0.2.3"]),
+                // Not hidden: `*` does not span labels.
+                rewrite("a.node7.example.com", &["192.0.2.4"]),
+                // The bare name belongs to the first entry, the rest does not.
+                rewrite("*.node8.example.com", &["192.0.2.5"]),
+                rewrite("*.example.com", &["192.0.2.6"]),
+                // Hidden by the subtree before it.
+                rewrite("*x.example.com", &["192.0.2.7"]),
+            ]),
+            [
+                host("node*.example.com", &["192.0.2.1"]),
+                host("a.node7.example.com", &["192.0.2.4"]),
+                host("*.node8.example.com", &["192.0.2.5"]),
+                host("example.com", &["192.0.2.6"]),
+                host("*.example.com", &["192.0.2.6"]),
+            ]
+        );
+    }
+
+    // B17: when shoes would answer from the later of two overlapping wildcards,
+    // the rewrites are refused; the other order and disjoint ones are fine.
+    #[test]
+    fn b17_order_shoes_cannot_keep_is_refused() {
+        let translate = |first: &str, second: &str| {
+            hosts(&[
+                rewrite(first, &["192.0.2.1"]),
+                rewrite(second, &["192.0.2.2"]),
+            ])
+        };
+        for (first, second) in [
+            ("a*.example.com", "*bcd.example.com"),
+            ("x.*.example.com", "*.long.example.com"),
+            // Equal length: shoes takes the one that sorts first.
+            ("b*.example.com", "*c.example.com"),
+        ] {
+            assert_eq!(
+                translate(first, second),
+                Err(ConfigError::RewriteOrder {
+                    earlier: first.to_owned(),
+                    later: second.to_owned(),
+                })
+            );
+            assert!(translate(second, first).is_ok(), "{second} {first}");
+        }
+        for (first, second) in [
+            ("a*.example.com", "bcd*.example.com"),
+            ("a*.example.com", "*.bcd.example.com"),
+            ("a*.example.com", "*bcd.example.net"),
+        ] {
+            assert!(translate(first, second).is_ok(), "{first} {second}");
+        }
+    }
+
+    // B17: an IPv4-mapped address answers A queries, as in the Go module.
+    #[test]
+    fn b17_mapped_address_becomes_ipv4() {
+        assert_eq!(
+            hosts_of(vec![rewrite("x.example", &["::ffff:192.0.2.1"])]),
+            [host("x.example", &["192.0.2.1"])]
+        );
+    }
+
+    // B17: rewrites shoes cannot express are refused, not altered.
+    #[test]
+    fn b17_refused_rewrites() {
+        let with = |rewrite: Rewrite| {
+            let mut config = minimal();
+            config.dns.rewrites = vec![rewrite];
+            error(&config)
+        };
+        for pattern in [
+            "", "*", "*.", "node*", "a*.b*.c", "*.b*.c", ".nas.lan", "a b.c",
+        ] {
+            assert_eq!(
+                with(rewrite(pattern, &["192.0.2.1"])),
+                ConfigError::InvalidRewritePattern {
+                    pattern: pattern.to_owned()
+                }
+            );
+        }
+        assert_eq!(
+            with(rewrite("example.com", &[])),
+            ConfigError::RewriteWithoutAddresses {
+                pattern: "example.com".to_owned()
+            }
+        );
+        for unspecified in ["0.0.0.0", "::", "::ffff:0.0.0.0"] {
+            assert_eq!(
+                with(rewrite("ads.example", &["192.0.2.1", unspecified])),
+                ConfigError::RewriteToUnspecified {
+                    pattern: "ads.example".to_owned()
+                }
+            );
+        }
+    }
+
+    // B19: every invalid part refuses the whole configuration and names itself.
+    #[test]
+    fn b19_invalid_parts_are_refused() {
+        let edit = |change: fn(&mut EngineConfig)| {
+            let mut config = full(Path::new("/run/x"));
+            change(&mut config);
+            error(&config)
+        };
+        let invalid_interface = |value: &str| ConfigError::InvalidInterface {
+            value: value.to_owned(),
+        };
+
+        assert_eq!(edit(|c| c.tun.device.clear()), invalid_interface(""));
+        assert_eq!(
+            edit(|c| c.tun.device = "sixteen-chars-xx".to_owned()),
+            invalid_interface("sixteen-chars-xx")
+        );
+        assert_eq!(
+            edit(|c| c.tunnels[0].interface = "a b".to_owned()),
+            invalid_interface("a b")
+        );
+        assert_eq!(
+            edit(|c| c.controller.socket = PathBuf::from("clash.sock")),
+            ConfigError::InvalidPath {
+                path: PathBuf::from("clash.sock")
+            }
+        );
+        assert_eq!(
+            edit(|c| c.rules[2].rule_sets[0].path = PathBuf::from("lists/set.json")),
+            ConfigError::InvalidPath {
+                path: PathBuf::from("lists/set.json")
+            }
+        );
+        assert_eq!(
+            edit(|c| c.controller.secret = Secret::new("")),
+            ConfigError::InvalidSecret
+        );
+        assert_eq!(
+            edit(|c| c.controller.secret = Secret::new("a\nb")),
+            ConfigError::InvalidSecret
+        );
+        assert_eq!(edit(|c| c.dns.servers.clear()), ConfigError::NoDnsServers);
+        for server in ["192.168.1.1", "udp://", "system", "tls://a b"] {
+            let mut config = minimal();
+            config.dns.servers = strings(&[server]);
+            assert_eq!(
+                error(&config),
+                ConfigError::InvalidDnsServer {
+                    value: server.to_owned()
+                }
+            );
+        }
+        assert_eq!(
+            edit(|c| c.dns.fake_ip.as_mut().expect("set").ipv4_range = "fc00::/18".to_owned()),
+            ConfigError::InvalidFakeRange {
+                value: "fc00::/18".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.dns.fake_ip.as_mut().expect("set").ipv6_range =
+                Some("198.18.0.0/15".to_owned())),
+            ConfigError::InvalidFakeRange {
+                value: "198.18.0.0/15".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.tunnels[1].tag = "has.dot".to_owned()),
+            ConfigError::InvalidTunnelTag {
+                tag: "has.dot".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.tunnels[1].tag = "DIRECT".to_owned()),
+            ConfigError::InvalidTunnelTag {
+                tag: "DIRECT".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.rules[2].sources[0] = "::ffff:192.0.2.1".to_owned()),
+            ConfigError::InvalidCidr {
+                rule: 2,
+                value: "::ffff:192.0.2.1".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.tunnels[1].tag = "t-7f3k2q".to_owned()),
+            ConfigError::DuplicateTunnelTag {
+                tag: "t-7f3k2q".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.rules[1] = Rule::default()),
+            ConfigError::EmptyRule { rule: 1 }
+        );
+        assert_eq!(
+            edit(|c| c.rules[3].target = Target::Tunnel("gone".to_owned())),
+            ConfigError::UnknownTunnel {
+                tag: "gone".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.fallback = Target::Tunnel("gone".to_owned())),
+            ConfigError::UnknownTunnel {
+                tag: "gone".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.rules[2].sources[1] = "192.168.1.64/33".to_owned()),
+            ConfigError::InvalidCidr {
+                rule: 2,
+                value: "192.168.1.64/33".to_owned()
+            }
+        );
+        assert_eq!(
+            edit(|c| c.rules[2].ip_cidrs[0] = "example.com".to_owned()),
+            ConfigError::InvalidCidr {
+                rule: 2,
+                value: "example.com".to_owned()
+            }
+        );
+        for name in ["*.example.com", ".example.com", "a..b", "exa mple.com", ""] {
+            let mut config = full(Path::new("/run/x"));
+            config.rules[3].domain_suffixes[0] = name.to_owned();
+            assert_eq!(
+                error(&config),
+                ConfigError::InvalidDomain {
+                    rule: 3,
+                    value: name.to_owned()
+                }
+            );
+        }
+    }
+
+    // B18: a secret with YAML metacharacters stays one scalar.
+    #[test]
+    fn b18_secret_is_quoted() {
+        let mut config = minimal();
+        config.controller.secret = Secret::new(r#"a"b\c: #d"#);
+        let yaml = render(&config).expect("renders");
+        assert!(yaml.contains("  secret: \"a\\\"b\\\\c: #d\"\n"), "{yaml}");
+    }
+
+    // B20: the secret does not show in Debug output of the model.
+    #[test]
+    fn b20_debug_hides_the_secret() {
+        let debug = format!("{:?}", minimal());
+        assert!(!debug.contains("controller-secret"), "{debug}");
+        assert!(debug.contains("Secret(***)"), "{debug}");
+    }
+
+    // B10: equal configurations need nothing; the controller, the Fake DNS
+    // pools and the device need a restart, anything else a reload.
+    #[test]
+    fn b10_apply_kind() {
+        let running = full(Path::new("/run/x"));
+        assert_eq!(apply_kind(&running, &running.clone()), Apply::Unchanged);
+
+        let mut wanted = running.clone();
+        wanted.rules.pop();
+        assert_eq!(apply_kind(&running, &wanted), Apply::Reload);
+        wanted = running.clone();
+        wanted.tun.mtu = 1400;
+        assert_eq!(apply_kind(&running, &wanted), Apply::Reload);
+
+        wanted = running.clone();
+        wanted.controller.secret = Secret::new("another");
+        assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
+        wanted.rules.pop();
+        assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
+
+        wanted = running.clone();
+        wanted.dns.fake_ip = None;
+        assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
+        wanted = running.clone();
+        wanted.tun.device = "opkgtun1".to_owned();
+        assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
+    }
+}
