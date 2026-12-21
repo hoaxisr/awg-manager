@@ -449,9 +449,8 @@ impl Ndms {
 
     /// `GET /ndms/rci/<path>` (В4): путь — белым списком, тело как есть, без кэша.
     pub async fn read_guest(&self, _g: &Granted<NdmsRead>, module: &ModuleName, path: &str) -> Result<Value, GuestError> {
-        if let Some(id) = guest::read_allowed(path).map_err(GuestError::Invalid)? {
-            self.own_only(module, &[id.to_owned()]).await?;
-        }
+        let ids: Vec<String> = guest::read_allowed(path).map_err(GuestError::Invalid)?.into_iter().map(str::to_owned).collect();
+        self.own_only(module, &ids).await?;
         self.rci.get(path).await.map_err(guest_rci)
     }
 }
@@ -1687,6 +1686,9 @@ mod tests {
             vec![json!({"interface":{"Wireguard2":{"no ":true}}})],
             vec![json!({"parse":"no\u{b}interface Wireguard2"})],
             vec![json!({"no":{"interface":{"Wireguard2":{}}}})],
+            // Раунд 4: описание своего интерфейса пишет только ядро.
+            vec![json!({"interface":{"Wireguard2":{"descr":"x"}}})],
+            vec![json!({"parse":"interface Wireguard2 description x"})],
         ];
         for cmds in refused {
             match gw(&c, &cmds, &[]).await {
@@ -2025,7 +2027,7 @@ mod tests {
         let c = chan_foreign().await;
         for id in ["Wireguard3", "Wireguard4", "Wireguard5"] {
             for cmds in [
-                vec![json!({"interface":{id:{"description":"x"}}})],
+                vec![json!({"interface":{id:{"up":true}}})],
                 vec![json!({"interface":{"Wireguard2":{"up":true}}}), json!({"int":{id:{"down":true}}})],
                 vec![json!({"parse":format!("interface {id} down")})],
             ] {
@@ -2056,18 +2058,20 @@ mod tests {
         let c = chan_foreign().await;
         c.f.get_rule("/rci/show/r", Reply::Raw("{}"));
         let read = async |p: &str| c.r.ndms.read_guest(&granted(), &hello(), p).await.map(|_| ());
-        for p in ["show/rc/interface/Wireguard3", "show/running-config/interface/Wireguard4/x", "show/rc/int/Wireguard5"] {
+        for p in ["show/rc/interface/Wireguard3", "show/running-config/interface/Wireguard4/x", "show/rc/int/Wireguard5", "interface/Wireguard3", "In/Wireguard4/ip", "interface/Wireguard2/interface/Wireguard3"] {
             assert_eq!(read(p).await, Err(GuestError::NotOwned), "{p}");
         }
         assert!(matches!(read("show/rc/interface/Wireguard9").await, Err(GuestError::Invalid(_))));
-        for p in ["show/rc", "show/running-config", "show/rc/ip/route", "show/run"] {
+        for p in ["show/rc", "show/running-config", "show/rc/ip/route", "show/run", "interface", "int"] {
             assert!(matches!(read(p).await, Err(GuestError::Invalid(_))), "{p}");
         }
-        let rc = || c.f.requests().into_iter().filter(|r| r.path.starts_with("/rci/show/r")).count();
+        let rc = || c.f.requests().into_iter().filter(|r| !r.path.starts_with("/rci/show/interface")).count();
         assert_eq!(rc(), 0);
+        c.f.get_rule("/rci/interface/", Reply::Raw("{}"));
         assert_eq!(read("show/rc/interface/Wireguard2").await, Ok(()));
         assert_eq!(read("show/running-config/interface/Wireguard2/wireguard").await, Ok(()));
-        assert_eq!(rc(), 2);
+        assert_eq!(read("interface/Wireguard2").await, Ok(()));
+        assert_eq!(rc(), 3);
     }
 
     // Мутация: `Http` → `Timeout` → красный.

@@ -47,6 +47,14 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
                     why = Some(format!("снос интерфейса {id:?} — только DELETE /ndms/interfaces"));
                     return;
                 }
+                // Описание интерфейса пишет только ядро: в нём метка владельца (решение 21.12).
+                if cmd(k, "interface")
+                    && let Value::Object(ifs) = v
+                    && let Some(id) = ifs.iter().find(|(_, v)| v.as_object().is_some_and(|o| o.keys().any(|k| cmd(k, "description")))).map(|(id, _)| id)
+                {
+                    why = Some(format!("описание интерфейса {id:?} пишет только ядро"));
+                    return;
+                }
                 if cmd(k, "parse") {
                     why = parse_refused(v);
                     if why.is_some() {
@@ -107,6 +115,9 @@ fn parse_refused(v: &Value) -> Option<String> {
     if t.first().is_some_and(|w| cmd(w, "show")) {
         return Some("parse show: чтение — GET /ndms/rci".to_owned());
     }
+    if t.first().is_some_and(|w| cmd(w, "interface")) && t.get(2).is_some_and(|w| cmd(w, "description")) {
+        return Some("parse: описание интерфейса пишет только ядро".to_owned());
+    }
     if t.first().is_some_and(|w| cmd(w, "no")) && t.get(1).is_some_and(|w| cmd(w, "interface")) {
         return Some("parse: снос интерфейса — только DELETE /ndms/interfaces".to_owned());
     }
@@ -165,11 +176,12 @@ fn cmd(w: &str, word: &str) -> bool {
 
 /// Путь `GET /ndms/rci/<path>` (В4): белый список — непустой, сегменты из
 /// `[A-Za-z0-9_.-]`, не `.` и не `..`; закрыт `show/interface` целиком (с именем и без).
-/// Конфигурация (`show/rc`, `show/running-config`) — только `…/interface/<имя>[/…]`:
-/// `Ok(Some(имя))`, владельца проверяет вызывающий (решение владельца 21.12 — модуль читает
-/// конфигурацию только своих интерфейсов). Сегменты-команды сверяются как начало слова
-/// (П15): сокращение пути RCI на GET не проверено — строгая форма покрывает оба ответа.
-pub fn read_allowed(path: &str) -> Result<Option<&str>, String> {
+/// Конфигурация (`show/rc`, `show/running-config`) — только `…/interface/<имя>[/…]`.
+/// Сегмент-интерфейс на любой позиции требует имени следом; имена — в ответе, владельца
+/// проверяет вызывающий (решение владельца 21.12 — модуль читает только свои интерфейсы).
+/// Сегменты-команды сверяются как начало слова (П15): сокращение пути RCI на GET не
+/// проверено — строгая форма покрывает оба ответа.
+pub fn read_allowed(path: &str) -> Result<Vec<&str>, String> {
     if path.is_empty() {
         return Err("пустой путь".to_owned());
     }
@@ -183,14 +195,21 @@ pub fn read_allowed(path: &str) -> Result<Option<&str>, String> {
         if at(1, "interface") {
             return Err("список интерфейсов через RCI закрыт: GET /ndms/interfaces".to_owned());
         }
-        if at(1, "rc") || at(1, "running-config") {
-            return match segs.get(3) {
-                Some(id) if at(2, "interface") => Ok(Some(id)),
-                _ => Err("конфигурация — только своего интерфейса, путь …/interface/<имя>".to_owned()),
-            };
+        if (at(1, "rc") || at(1, "running-config")) && !at(2, "interface") {
+            return Err("конфигурация — только своего интерфейса, путь …/interface/<имя>".to_owned());
         }
     }
-    Ok(None)
+    let mut ids = Vec::new();
+    let mut i = 0;
+    while i < segs.len() {
+        if cmd(segs[i], "interface") {
+            let Some(id) = segs.get(i + 1) else { return Err("интерфейс без имени".to_owned()) };
+            ids.push(*id);
+            i += 1;
+        }
+        i += 1;
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -213,6 +232,12 @@ mod tests {
             // I1: подделка метки — значением, ключом, в `parse`.
             json!({"interface":{"OpkgTun0":{"description":"x [awgm:t-aaaaaa]"}}}),
             json!({"parse":"interface OpkgTun0 description x [awgm:hello/a]"}),
+            // Раунд 4: описание пишет только ядро.
+            json!({"interface":{"Wireguard2":{"description":"x"}}}),
+            json!({"In":{"Wireguard2":{"DESC":"x"}}}),
+            json!({"interface":{"Wireguard2":{"d":"x"}}}),
+            json!({"parse":"interface Wireguard2 description x"}),
+            json!({"parse":"int\tWireguard2  De x"}),
             json!({"x":{"[awgm:k":1}}),
             // I3: чтение мимо В4, сокращения ключей, `parse` не строкой и с кавычками.
             json!({"show":{"interface":{}}}),
@@ -248,7 +273,8 @@ mod tests {
             json!({"parse":"no ip route 1.2.3.4 Wireguard2"}),
             json!({"parse":"no"}),
             json!({"x":{"show":1}}),
-            json!({"interface":{"Wireguard2":{"description":"awgm: x"}}}),
+            json!({"interface":{"Wireguard2":{"down":true,"wireguard":{"peer":[{"key":"K","description":"p"}]}}}}),
+            json!({"parse":"interface Wireguard2 down description"}),
             json!({"parse":"interface\tWireguard2 up"}),
             json!({"interface":{"Wireguard2":{"up":true,"mtu":1420}}}),
         ] {
@@ -277,10 +303,14 @@ mod tests {
             assert!(read_allowed(p).is_err(), "{p:?}");
         }
         for p in ["show/version", "show/ip/route", "show/system.x_y-1"] {
-            assert_eq!(read_allowed(p), Ok(None), "{p:?}");
+            assert_eq!(read_allowed(p), Ok(vec![]), "{p:?}");
         }
-        for p in ["show/rc/interface/Wireguard2/wireguard/peer", "Sh/RC/int/Wireguard2", "show/running-config/interface/Wireguard2", "show/run/in/Wireguard2"] {
-            assert_eq!(read_allowed(p), Ok(Some("Wireguard2")), "{p:?}");
+        for p in ["show/rc/interface/Wireguard2/wireguard/peer", "Sh/RC/int/Wireguard2", "show/running-config/interface/Wireguard2", "show/run/in/Wireguard2", "interface/Wireguard2", "I/Wireguard2/ip", "ip/x/interface/Wireguard2"] {
+            assert_eq!(read_allowed(p), Ok(vec!["Wireguard2"]), "{p:?}");
+        }
+        assert_eq!(read_allowed("interface/Wireguard2/inter/Wireguard3"), Ok(vec!["Wireguard2", "Wireguard3"]));
+        for p in ["interface", "Int", "ip/interface", "interface/Wireguard2/i"] {
+            assert!(read_allowed(p).is_err(), "{p:?}");
         }
     }
 }
