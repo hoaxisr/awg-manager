@@ -12,7 +12,7 @@ use crate::lines::for_each_line;
 /// The options themselves (`external_configuration`, `source_ip_cidr`,
 /// `only_rule_source_group`, `udp_idle_timeout_secs`) landed on a branch that
 /// still reports 0.3.8, so the number is a lower bound and not a proof: the
-/// proof is `shoes check` accepting the rendered configuration.
+/// proof is [`crate::LaunchSpec::check`] accepting the rendered configuration.
 pub const MINIMUM_VERSION: Version = Version {
     major: 0,
     minor: 3,

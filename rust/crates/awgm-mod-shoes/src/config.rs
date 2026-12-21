@@ -294,7 +294,7 @@ pub fn apply_kind(running: &EngineConfig, wanted: &EngineConfig) -> Apply {
 /// Checks the configuration and renders it as shoes YAML.
 ///
 /// The result holds the controller secret: write it only to a 0600 file in the
-/// module's run directory (0700) and never log it.
+/// module's run directory ([`crate::ConfigFile`]) and never log it.
 pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     let device = interface(&config.tun.device)?;
     let socket = absolute(&config.controller.socket)?;

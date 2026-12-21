@@ -3,6 +3,7 @@
 mod config;
 mod engine;
 mod lines;
+mod process;
 #[cfg(test)]
 mod testdir;
 
@@ -11,3 +12,7 @@ pub use config::{
     RuleSetFormat, Secret, Target, Tun, Tunnel, apply_kind, render,
 };
 pub use engine::{DetectError, EngineInfo, MINIMUM_VERSION, UnsupportedReason, Version, detect};
+pub use process::{
+    CheckError, ConfigFile, Host, LaunchRefused, LaunchSpec, ShoesProcess, ShutdownError,
+    SignalError, SpawnError, WaitError,
+};
