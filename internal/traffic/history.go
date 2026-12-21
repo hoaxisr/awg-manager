@@ -189,8 +189,11 @@ func (h *History) prune() {
 			i++
 		}
 		if i == len(th.points) {
-			// All expired — remove tunnel entry entirely.
-			delete(h.tunnels, id)
+			if th.lastTime < cutoff {
+				delete(h.tunnels, id)
+			} else {
+				th.points = nil
+			}
 		} else if i > 0 {
 			th.points = th.points[i:]
 		}
