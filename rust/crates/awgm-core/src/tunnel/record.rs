@@ -4,141 +4,47 @@
 //! компилятор (storage B3, B12).
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use awgm_proto::tunnel::{ID_ALPHABET, ID_LEN, ID_PREFIX, TunnelIdError};
+pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
+use serde::{Deserialize, Serialize};
 
 use super::link::Link;
 use crate::data::CoreData;
 
-const ID_PREFIX: &str = "t-";
-const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-const ID_LEN: usize = 6;
 /// Длиннее NDMS не примет описание (tunnels B2).
 const NAME_MAX: usize = 256;
 const MTU: std::ops::RangeInclusive<u16> = 576..=1500;
 
-/// ID туннеля: `t-` и 6 символов base32 (30 бит).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TunnelId(String);
-
-impl TunnelId {
-    /// Розыгрыш из 4 байт `rand` (старшие 30 бит); занятый — новый розыгрыш.
-    ///
-    /// Допущение: ADR-0010 «ID никогда не переиспользуется» держится вероятностью — сверка
-    /// только с живыми записями, совпадение с удалённым — 2⁻³⁰ на розыгрыш; списка
-    /// удалённых ID не ведём.
-    pub fn generate(rand: &mut dyn Read, taken: &dyn Fn(&TunnelId) -> bool) -> io::Result<TunnelId> {
-        loop {
-            let mut b = [0u8; 4];
-            rand.read_exact(&mut b)?;
-            let mut v = u32::from_be_bytes(b) >> 2;
-            let mut s = [0u8; ID_LEN];
-            for c in s.iter_mut().rev() {
-                *c = ID_ALPHABET[(v & 31) as usize];
-                v >>= 5;
-            }
-            // Символы — из ASCII-алфавита: from_utf8_lossy ничего не заменит.
-            let id = TunnelId(format!("{ID_PREFIX}{}", String::from_utf8_lossy(&s)));
-            if !taken(&id) {
-                return Ok(id);
-            }
+/// Розыгрыш id из 4 байт `rand` (старшие 30 бит); занятый — новый розыгрыш.
+///
+/// Допущение: ADR-0010 «ID никогда не переиспользуется» держится вероятностью — сверка
+/// только с живыми записями, совпадение с удалённым — 2⁻³⁰ на розыгрыш; списка
+/// удалённых ID не ведём.
+pub fn generate_id(rand: &mut dyn Read, taken: &dyn Fn(&TunnelId) -> bool) -> io::Result<TunnelId> {
+    loop {
+        let mut b = [0u8; 4];
+        rand.read_exact(&mut b)?;
+        let mut v = u32::from_be_bytes(b) >> 2;
+        let mut s = [0u8; ID_LEN];
+        for c in s.iter_mut().rev() {
+            *c = ID_ALPHABET[(v & 31) as usize];
+            v >>= 5;
+        }
+        // Символы — из ASCII-алфавита формата: from_utf8_lossy ничего не заменит, разбор не откажет.
+        let id = format!("{ID_PREFIX}{}", String::from_utf8_lossy(&s)).parse().expect("id из алфавита формата");
+        if !taken(&id) {
+            return Ok(id);
         }
     }
 }
 
-impl FromStr for TunnelId {
-    type Err = RecordError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.strip_prefix(ID_PREFIX) {
-            Some(r) if r.len() == ID_LEN && r.bytes().all(|c| ID_ALPHABET.contains(&c)) => Ok(TunnelId(s.to_owned())),
-            _ => Err(RecordError::Invalid(format!("id туннеля {s:?}"))),
-        }
+impl From<TunnelIdError> for RecordError {
+    fn from(e: TunnelIdError) -> RecordError {
+        RecordError::Invalid(e.to_string())
     }
-}
-
-impl fmt::Display for TunnelId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Serialize for TunnelId {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for TunnelId {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Backend {
-    Kernel,
-    NativeWg,
-}
-
-/// Через что идёт туннель. `Iface` — id NDMS (Q12).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WanRef {
-    Auto,
-    Iface(String),
-    Tunnel(TunnelId),
-}
-
-/// Параметры AmneziaWG; имена JSON — как `storage.AWGObfuscation` Go 2.x.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AwgParams {
-    pub qlen: u32,
-    pub jc: u32,
-    pub jmin: u32,
-    pub jmax: u32,
-    pub s1: u32,
-    pub s2: u32,
-    pub s3: u32,
-    pub s4: u32,
-    pub h1: String,
-    pub h2: String,
-    pub h3: String,
-    pub h4: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i1: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i2: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i3: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i4: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i5: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub header_protection_key: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub content_padding_addition: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub rekey_after_time: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub rekey_timeout: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub reject_after_time: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub keepalive_timeout: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub max_handshake_attempts: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub random_trailers: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub disable_cookies: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1056,15 +962,15 @@ mod tests {
     #[test]
     fn tunnels_id_format_and_generate() {
         let mut zero: &[u8] = &[0, 0, 0, 0];
-        assert_eq!(TunnelId::generate(&mut zero, &|_| false).unwrap(), id("t-aaaaaa"));
+        assert_eq!(generate_id(&mut zero, &|_| false).unwrap(), id("t-aaaaaa"));
         let mut two: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 4];
-        let g = TunnelId::generate(&mut two, &|t| *t == id("t-aaaaaa")).unwrap();
+        let g = generate_id(&mut two, &|t| *t == id("t-aaaaaa")).unwrap();
         assert_eq!(g, id("t-aaaaab"));
         let mut ones: &[u8] = &[0xff; 4];
-        assert_eq!(TunnelId::generate(&mut ones, &|_| false).unwrap().to_string(), "t-777777");
+        assert_eq!(generate_id(&mut ones, &|_| false).unwrap().to_string(), "t-777777");
         // Байты кончились — ошибка чтения, а не зацикливание.
         let mut short: &[u8] = &[0, 0, 0, 0];
-        assert!(TunnelId::generate(&mut short, &|_| true).is_err());
+        assert!(generate_id(&mut short, &|_| true).is_err());
         for s in ["awg0", "t-AAAAAA", "t-aaaaa", "t-aaaaaaa", "t-aaaaa1", "x-aaaaaa", ""] {
             assert!(s.parse::<TunnelId>().is_err(), "{s:?}");
         }
@@ -1136,5 +1042,18 @@ mod tests {
         set_enabled(&mut d, &i, false).unwrap();
         assert!(enabled_proof(&d, &i).is_none());
         assert!(enabled_proof(&d, &id("t-zzzzzz")).is_none());
+    }
+
+    // `core.json`, записанный тестом `http_tunnels_crud_roundtrip` до переезда типов в
+    // awgm-proto (после PUT, до DELETE): разбирается и сериализуется теми же байтами (F11).
+    // Мутация: сменить `rename_all` у `WanRef` → отказ загрузки, красный.
+    #[tokio::test]
+    async fn core_json_bytes_unchanged_after_type_move() {
+        const P3: &[u8] = include_bytes!("testdata/core-p3.json");
+        let dir = TmpDir::new("t4-p3");
+        let p = dir.join("core.json");
+        std::fs::write(&p, P3).unwrap();
+        let h = store::load::<CoreData>(p, CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
+        assert_eq!(serde_json::to_vec_pretty(&*h.get()).unwrap(), P3);
     }
 }

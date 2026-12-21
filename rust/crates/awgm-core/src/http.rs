@@ -2,20 +2,18 @@
 //! только через `Tunnels`; секретов (`privateKey`, `presharedKey`) в ответах нет (Р2):
 //! структуры ответа их полей не имеют.
 
-use std::net::{IpAddr, SocketAddr};
-
 use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::tunnel::observe::State as TunnelState;
-use crate::tunnel::record::{AwgParams, Backend, RecordError, TunnelCreate, TunnelEdit, TunnelId, WanRef};
+use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
 pub fn router(t: Tunnels) -> Router {
@@ -82,88 +80,39 @@ fn id(s: &str) -> Result<TunnelId, ApiError> {
     s.parse().map_err(|_| ApiError::new(Code::NotFound, format!("туннеля {s} нет")))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TunnelOut<'a> {
-    id: &'a TunnelId,
-    name: &'a str,
-    enabled: bool,
-    backend: Backend,
-    default_route: bool,
-    wan: &'a WanRef,
-    interface: InterfaceOut<'a>,
-    peer: PeerOut<'a>,
-    link: Option<LinkOut<'a>>,
-    state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    active_wan: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    endpoint: Option<SocketAddr>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    handshake: Option<u64>,
-    rx: u64,
-    tx: u64,
-    /// Правка не применена (CARRY задачи 16).
-    stale: bool,
-}
-
-/// `AwgInterface` без `privateKey`; поля — как у тела правки (Р21).
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InterfaceOut<'a> {
-    addresses: &'a [String],
-    mtu: u16,
-    dns: &'a [IpAddr],
-    awg: &'a AwgParams,
-}
-
-/// `AwgPeer` без `presharedKey`.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PeerOut<'a> {
-    public_key: &'a str,
-    endpoint: &'a str,
-    allowed_ips: &'a [String],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    persistent_keepalive: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct LinkOut<'a> {
-    ndms: &'a str,
-    kernel: &'a str,
-}
-
-fn out(v: &TunnelView) -> TunnelOut<'_> {
+fn out(v: &TunnelView) -> proto::Tunnel {
     let (t, o) = (&v.tunnel, &v.observed);
     let (i, p) = (t.interface(), t.peer());
     let (state, reason) = match &o.state {
-        TunnelState::Stopped => ("stopped", None),
-        TunnelState::Starting => ("starting", None),
-        TunnelState::Running => ("running", None),
-        TunnelState::External => ("external", None),
-        TunnelState::Error(r) => ("error", Some(r.to_string())),
+        TunnelState::Stopped => (proto::TunnelState::Stopped, None),
+        TunnelState::Starting => (proto::TunnelState::Starting, None),
+        TunnelState::Running => (proto::TunnelState::Running, None),
+        TunnelState::External => (proto::TunnelState::External, None),
+        TunnelState::Error(r) => (proto::TunnelState::Error, Some(r.to_string())),
     };
-    TunnelOut {
-        id: &v.id,
-        name: t.name(),
+    proto::Tunnel {
+        id: v.id.clone(),
+        name: t.name().to_owned(),
         enabled: t.enabled(),
         backend: t.backend(),
         default_route: t.default_route(),
-        wan: t.wan(),
-        interface: InterfaceOut { addresses: &i.addresses, mtu: i.mtu, dns: &i.dns, awg: &i.awg },
-        peer: PeerOut {
-            public_key: &p.public_key,
-            endpoint: &p.endpoint,
-            allowed_ips: &p.allowed_ips,
-            persistent_keepalive: p.persistent_keepalive.as_deref(),
+        wan: t.wan().clone(),
+        interface: proto::TunnelInterface {
+            addresses: i.addresses.clone(),
+            mtu: i.mtu,
+            dns: i.dns.clone(),
+            awg: i.awg.clone(),
         },
-        link: t.link().map(|l| LinkOut { ndms: l.ndms(), kernel: l.kernel() }),
+        peer: proto::TunnelPeer {
+            public_key: p.public_key.clone(),
+            endpoint: p.endpoint.clone(),
+            allowed_ips: p.allowed_ips.clone(),
+            persistent_keepalive: p.persistent_keepalive.clone(),
+        },
+        link: t.link().map(|l| proto::TunnelLink { ndms: l.ndms().to_owned(), kernel: l.kernel().to_owned() }),
         state,
         reason,
-        active_wan: o.active_wan.as_deref(),
+        active_wan: o.active_wan.clone(),
         endpoint: o.endpoint,
         handshake: o.handshake,
         rx: o.rx,
@@ -322,7 +271,7 @@ mod tests {
         assert!(v["message"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
     }
 
-    // Р2. Мутация: поле `privateKey` в `InterfaceOut` (или `presharedKey` в `PeerOut`) →
+    // Р2. Мутация: поле `privateKey` в `proto::TunnelInterface` (или `presharedKey` в `TunnelPeer`) →
     // ключ в теле, красный.
     #[tokio::test]
     async fn http_tunnels_secrets_never_returned() {

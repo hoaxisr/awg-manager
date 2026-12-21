@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::name::ModuleName;
+use crate::tunnel::TunnelId;
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,11 +13,10 @@ use crate::name::ModuleName;
 pub enum CoreEvent {
     #[serde(rename = "connected", rename_all = "camelCase")]
     Connected { core_version: String, instance_id: String },
-    // id — строкой до задачи 4: тогда тип переедет в awgm-proto (F6).
     #[serde(rename = "tunnel.changed")]
-    TunnelChanged { id: String },
+    TunnelChanged { id: TunnelId },
     #[serde(rename = "tunnel.deleted")]
-    TunnelDeleted { id: String },
+    TunnelDeleted { id: TunnelId },
     #[serde(rename = "iface.changed")]
     IfaceChanged { id: String, hook: HookName },
     #[serde(rename = "module.changed")]
@@ -120,8 +120,8 @@ mod tests {
     fn core_event_sse_roundtrip() {
         let all = [
             (CoreEvent::Connected { core_version: "3.0.0".into(), instance_id: "x".into() }, "connected", json!({"coreVersion":"3.0.0","instanceId":"x"})),
-            (CoreEvent::TunnelChanged { id: "t-abcdef".into() }, "tunnel.changed", json!({"id":"t-abcdef"})),
-            (CoreEvent::TunnelDeleted { id: "t-abcdef".into() }, "tunnel.deleted", json!({"id":"t-abcdef"})),
+            (CoreEvent::TunnelChanged { id: "t-abcdef".parse().unwrap() }, "tunnel.changed", json!({"id":"t-abcdef"})),
+            (CoreEvent::TunnelDeleted { id: "t-abcdef".parse().unwrap() }, "tunnel.deleted", json!({"id":"t-abcdef"})),
             (CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: HookName::IfCreated }, "iface.changed", json!({"id":"Wireguard2","hook":"ifcreated"})),
             (CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfDestroyed }, "iface.changed", json!({"id":"W","hook":"ifdestroyed"})),
             (CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfLayerChanged }, "iface.changed", json!({"id":"W","hook":"iflayerchanged"})),

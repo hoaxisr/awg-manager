@@ -156,7 +156,7 @@ impl Tunnels {
             let mut rand = lock(&self.x.rand);
             // Подходящего варианта `Reason` нет; ближайший — `Kernel`: источник — ядро
             // (`/dev/urandom`), а не NDMS, хранилище или DNS.
-            TunnelId::generate(&mut **rand, &|id| snap.tunnels.get(id).is_some())
+            record::generate_id(&mut **rand, &|id| snap.tunnels.get(id).is_some())
                 .map_err(|e| TunnelError::Failed(Reason::Kernel(format!("случайный id: {e}"))))?
         };
         let (rid, release, now) = (id.clone(), self.x.w.release.clone(), (self.x.now)());

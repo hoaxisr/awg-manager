@@ -9,6 +9,7 @@ pub mod log;
 pub mod manifest;
 pub mod name;
 pub mod ndms;
+pub mod tunnel;
 
 use name::ModuleName;
 
