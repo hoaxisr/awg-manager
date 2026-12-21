@@ -3,7 +3,7 @@
 Go source (reference): `internal/singbox`, `internal/singbox/router`,
 `internal/singbox/dnsrewrite`. Executor: `shoes`, an external Rust proxy; its
 behaviour below was read from its source at `6d999799` (branch `awg-manager`),
-the controller's (B21-B30) at `85cc3f1c`.
+the controller's (B21-B30) at `85cc3f1c`, groups (B31) at `2b25c66c`.
 Status: under decision. B1-B31 cover the library part and follow the agreed
 scope; anything that depends on an open question has no code.
 
@@ -192,17 +192,32 @@ tunnel interfaces that already exist, and never passes through the module itself
   waiting read. The client does not reconnect: Go's 3 s pause is dropped. The
   owner opens a new stream when shoes has started.
 
-- **B31 - 2.x features that shoes lacks.** Source: shoes source, checked live. What
-  becomes of each is Q11.
-  - Fallback groups (the first working member in order). A url-test group takes
-    the fastest member and is no substitute. A configuration with a Fallback
-    group is refused with that reason.
-  - Clearing desync state (`/desync`): 404.
-  - The bandwidth test (`POST /proxies/<tag>/bandwidth`): 404. 2.x shows it only
-    when the binary lists `bandwidth-test-v1`, which shoes does not.
+- **B31 - Groups and 2.x features.** Source: shoes `src/config/types/groups.rs`,
+  `src/control/url_test.rs`, checked live. shoes has selector, url-test, load
+  balancing and fallback groups. A fallback group (`type: fallback`) takes `url`,
+  `interval` (whole seconds), `timeout` (ms) and `lazy`, and sends new connections
+  through the first member, in order, whose latest check succeeded. When every
+  member is down it keeps the last one used. The controller shows it as
+  `Fallback` with `now`, `all` and `history`; selecting a member is refused (400).
+  `tolerance`, `default`, `interrupt_exist_connections` and `bandwidth_test` are
+  refused by `shoes check`. Two differences from awg-manager's sing-box fork
+  remain (Q11):
+  - Open connections stay on their member when the choice changes; the fork
+    closes them. After a failure they wait for their own timeout, and after the
+    first member returns they stay on the later one until they end.
+  - There is no choice ranked by bandwidth.
 
-  Other groups (selector, url-test, load balancing) exist in shoes, but this
-  module does not set them up yet (Q14). They are refused too.
+  With `lazy: true`, shoes' default, a group stops checking after one interval
+  without new connections, so a quiet group left on a later member learns that the
+  first one is back only with the next connection. A generator must emit
+  `lazy: false`.
+
+  shoes lacks two other 2.x features (Q11): clearing desync state (`/desync`) and
+  the bandwidth test (`POST /proxies/<tag>/bandwidth`), both 404. 2.x shows the
+  test only when the binary lists `bandwidth-test-v1`, which shoes does not.
+
+  This module sets up no groups yet (Q14): a configuration with one, of any kind,
+  is refused.
 
 ## Start, stop, removal
 
@@ -297,19 +312,21 @@ None in this part. `public`: none.
 - **Q11 - 2.x features missing from shoes.** With sing-box gone, what shoes lacks
   (B31) is missing from the product. To decide for each: add it to shoes or drop it
   from the panel.
-  - Fallback groups: a Fallback group type is planned in shoes. Recommendation: add.
-    Decision: - .
-  - Desync and the bandwidth test: they exist only in the sing-box fork, and the
-    user proposes not to carry them over. Recommendation: drop both from the panel.
-    Decision: - .
+  - Desync, the bandwidth test and the bandwidth-ranked fallback: they exist only in
+    the sing-box fork, and the user proposes not to carry them over.
+    Recommendation: drop them from the panel. Decision: - .
+  - Closing open connections when a fallback group changes its choice: 2.x always
+    does it. Options: (a) accept that they stay; (b) add it to shoes, closing them
+    only when their member fails, not when the first member returns.
+    Recommendation: (b), because after a failure they hang until their own
+    timeout. Decision: - .
 
   Until then the panel has to learn what is absent. `capabilities` in the manifest
   is a closed list of rights towards the core and has no form for it. Options: (a)
   engine features in the manifest; (b) in this module's own API; (c) nothing: the
-  3.0 panel has no controls for dropped features, and a Fallback group gets the
-  refusal of B31. Recommendation: (c) if desync and the bandwidth test are dropped,
-  because only Fallback is left and it is temporary; otherwise (b), because features
-  follow the version of the binary. Decision: - .
+  3.0 panel has no controls for dropped features. Recommendation: (c) if the
+  bandwidth features and desync are dropped, because nothing optional is left;
+  otherwise (b), because features follow the version of the binary. Decision: - .
 - **Q12 - Traffic history with the panel closed.** Go reads the stream all the time
   and feeds the speed graphs even when nobody watches (`traffic.go`). With Q9 the
   graph is empty when the panel opens. Options: (a) accept; (b) keep the stream
@@ -322,9 +339,9 @@ None in this part. `public`: none.
   such a group. Decision: - .
 - **Q14 - Groups.** Selecting (B26) and group tests (B25) need groups in the
   configuration, and the agreed scope has none: only `via.<tag>` exist, which
-  shoes does not let select. To agree: which kinds (Fallback depends on Q11), the
-  url-test address, interval and tolerance, and whether a selection survives a
-  restart. Decision: - .
+  shoes does not let select. To agree: which kinds (all four exist in shoes, B31),
+  the check address, interval and, for url-test, tolerance, and whether a selection
+  survives a restart. Fallback groups also depend on Q11. Decision: - .
 
 ## Go tests
 

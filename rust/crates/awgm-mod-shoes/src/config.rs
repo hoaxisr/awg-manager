@@ -131,8 +131,7 @@ pub enum GroupKind {
     Selector,
     UrlTest,
     LoadBalance,
-    /// The first member that works, in order. shoes has no such group, and its
-    /// url-test is no substitute: it takes the fastest member.
+    /// The first member that works, in order.
     Fallback,
 }
 
@@ -272,18 +271,12 @@ impl fmt::Display for ConfigError {
             Self::InvalidFakeRange { value } => write!(f, "{value:?} is not a Fake DNS range"),
             Self::InvalidTunnelTag { tag } => write!(f, "{tag:?} is not a tunnel tag"),
             Self::DuplicateTunnelTag { tag } => write!(f, "tunnel tag {tag:?} is used twice"),
-            Self::UnsupportedGroup { tag, kind } => match kind {
-                GroupKind::Fallback => write!(
+            Self::UnsupportedGroup { tag, kind } => {
+                write!(
                     f,
-                    "group {tag:?}: shoes has no fallback groups, which take the first working member in order"
-                ),
-                GroupKind::Selector | GroupKind::UrlTest | GroupKind::LoadBalance => {
-                    write!(
-                        f,
-                        "group {tag:?}: the shoes module does not set up groups yet"
-                    )
-                }
-            },
+                    "group {tag:?} ({kind:?}): the shoes module does not set up groups yet"
+                )
+            }
             Self::EmptyRule { rule } => write!(f, "rule {rule} has no condition"),
             Self::UnknownTunnel { tag } => write!(f, "there is no tunnel {tag:?}"),
             Self::InvalidCidr { rule, value } => {
@@ -1514,18 +1507,15 @@ pub(crate) mod tests {
             }];
             error(&config).to_string()
         };
-        assert_eq!(
-            refused(GroupKind::Fallback),
-            "group \"g-1\": shoes has no fallback groups, which take the first working member in order"
-        );
-        for kind in [
-            GroupKind::Selector,
-            GroupKind::UrlTest,
-            GroupKind::LoadBalance,
+        for (kind, name) in [
+            (GroupKind::Selector, "Selector"),
+            (GroupKind::UrlTest, "UrlTest"),
+            (GroupKind::LoadBalance, "LoadBalance"),
+            (GroupKind::Fallback, "Fallback"),
         ] {
             assert_eq!(
                 refused(kind),
-                "group \"g-1\": the shoes module does not set up groups yet"
+                format!("group \"g-1\" ({name}): the shoes module does not set up groups yet")
             );
         }
     }
