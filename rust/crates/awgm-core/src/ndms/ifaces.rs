@@ -44,6 +44,8 @@ type Reply = oneshot::Sender<Result<Map, RciError>>;
 
 enum Cmd {
     Hook(Hook),
+    /// Только тесты: своя запись карту не грязнит (П1), снаружи «грязно» дают хуки.
+    #[cfg(test)]
     Dirty,
     Snapshot(Duration, Reply),
     Current(oneshot::Sender<Map>),
@@ -78,6 +80,7 @@ pub fn spawn(rci: Rci, sysfs: PathBuf) -> Ifaces {
         while let Some(cmd) = rx.recv().await {
             match cmd {
                 Cmd::Hook(h) => st.hook(h),
+                #[cfg(test)]
                 Cmd::Dirty => st.mark_dirty(),
                 Cmd::Snapshot(max_age, reply) => st.snapshot(max_age, reply),
                 Cmd::Current(reply) => drop(reply.send(st.map.clone())),
@@ -107,6 +110,7 @@ impl Ifaces {
         let _ = self.cmds.send(Cmd::Hook(h));
     }
 
+    #[cfg(test)]
     pub fn mark_dirty(&self) {
         let _ = self.cmds.send(Cmd::Dirty);
     }

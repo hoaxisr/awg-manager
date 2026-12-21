@@ -213,16 +213,20 @@ fn warn_rejected<T>(r: Result<T, WriteError>) -> Result<T, WriteError> {
     r
 }
 
-/// Заказ сохранения и «грязно» на любом исходе записи (rci B2, F1018): отказ NDMS,
-/// таймаут и обрыв (`Lost`) не значат «не применено». Через `Drop`, чтобы покрыть и
-/// отменённый вызов: брошенный future мог уже отправить POST. Цена: запись, отменённая
-/// до отправки, тоже заказывает сохранение — одна запись флеша без изменений.
+/// Заказ сохранения на любом исходе записи (rci B2, F1018): отказ NDMS, таймаут и обрыв
+/// (`Lost`) не значат «не применено». Через `Drop`, чтобы покрыть и отменённый вызов:
+/// брошенный future мог уже отправить POST. Цена: запись, отменённая до отправки, тоже
+/// заказывает сохранение — одна запись флеша без изменений.
+///
+/// Отступление от B2 («сброс кэшей»), решение владельца 21.12 (П1): своя запись карту
+/// интерфейсов грязной не делает — её ведут хуки (уровни, адреса; появление и снос — через
+/// `ifcreated`/`ifdestroyed`), а решения о записи берут свежий список (`confirm`, B12).
+/// Цена: поле без хука (описание) в карте устаревает до следующего списка.
 struct Changed<'a>(&'a Ndms);
 
 impl Drop for Changed<'_> {
     fn drop(&mut self) {
         self.0.saver.request();
-        self.0.ifaces.mark_dirty();
     }
 }
 
@@ -550,11 +554,12 @@ mod tests {
         within(n.saver().status().wait_for(|s| *s == SaveStatus::Pending)).await.unwrap();
     }
 
-    /// «Грязно»: следующий `snapshot(MAX)` делает ещё один GET.
-    async fn dirty(n: &Ndms, f: &Fake) {
+    /// П1 (решение владельца 21.12): после своей записи карта не грязная — следующий
+    /// `snapshot(MAX)` без GET. Мутация: `mark_dirty` в `Changed::drop` → красный.
+    async fn map_kept(n: &Ndms, f: &Fake) {
         let before = f.gets();
         within(n.ifaces().snapshot(Duration::MAX)).await.unwrap();
-        assert_eq!(f.gets(), before + 1, "snapshot после записи не спросил список");
+        assert_eq!(f.gets(), before, "snapshot после своей записи спросил список");
     }
 
     async fn started(f: &Fake, d: &Dirs) -> Running {
@@ -564,7 +569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rci_b2_write_success_requests_save_and_dirty() {
+    async fn rci_b2_write_success_requests_save_map_kept() {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
         // Карта чистая и свежая: без записи snapshot списка не спрашивает.
@@ -573,12 +578,12 @@ mod tests {
         assert_eq!(*r.ndms.saver().status().borrow(), SaveStatus::Idle);
         r.ndms.write(&json!({"interface":{"OpkgTun14":{}}}), tolerate_none).await.unwrap();
         pending(&r.ndms).await;
-        dirty(&r.ndms, &f).await;
+        map_kept(&r.ndms, &f).await;
     }
 
     // Мутация: заказ только на Ok → Pending не наступает, красный.
     #[tokio::test]
-    async fn rci_b2_write_status_error_requests_save_and_dirty() {
+    async fn rci_b2_write_status_error_requests_save_map_kept() {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
         f.set(Mode::StatusError);
@@ -587,12 +592,12 @@ mod tests {
             other => panic!("{other:?}"),
         }
         pending(&r.ndms).await;
-        dirty(&r.ndms, &f).await;
+        map_kept(&r.ndms, &f).await;
     }
 
     // Мутация: заказ только при ответе (`?` до заказа) → красный.
     #[tokio::test]
-    async fn rci_b2_write_transport_timeout_requests_save_and_dirty() {
+    async fn rci_b2_write_transport_timeout_requests_save_map_kept() {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
         f.set(Mode::Silent);
@@ -602,11 +607,11 @@ mod tests {
         }
         pending(&r.ndms).await;
         f.set(Mode::Ok);
-        dirty(&r.ndms, &f).await;
+        map_kept(&r.ndms, &f).await;
     }
 
     #[tokio::test]
-    async fn rci_b2_write_lost_requests_save_and_dirty() {
+    async fn rci_b2_write_lost_requests_save_map_kept() {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
         f.set(Mode::HangUp);
@@ -615,7 +620,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         pending(&r.ndms).await;
-        dirty(&r.ndms, &f).await;
+        map_kept(&r.ndms, &f).await;
     }
 
     #[tokio::test]
@@ -628,7 +633,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         pending(&r.ndms).await;
-        dirty(&r.ndms, &f).await;
+        map_kept(&r.ndms, &f).await;
     }
 
     // Решение владельца 20.12: отказ NDMS на записи — одна W-строка фасада с текстом NDMS;
@@ -671,9 +676,9 @@ mod tests {
         assert!(w[0].contains("[0] boom; [2] bang"), "{w:?}");
     }
 
-    // Отменённая запись могла уйти в NDMS: заказ и «грязно» — и на отмене.
+    // Отменённая запись могла уйти в NDMS: заказ — и на отмене.
     #[tokio::test]
-    async fn rci_b2_cancelled_write_requests_save_and_dirty() {
+    async fn rci_b2_cancelled_write_requests_save_map_kept() {
         let (f, d) = (fake().await, Dirs::new());
         let r = started(&f, &d).await;
         f.set(Mode::Silent);
@@ -682,7 +687,7 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(50), w).await.is_err());
         pending(&r.ndms).await;
         f.set(Mode::Ok);
-        dirty(&r.ndms, &f).await;
+        map_kept(&r.ndms, &f).await;
     }
 
     // Мутация: скрипты до списка (или читатель после) → красный.
@@ -1270,7 +1275,8 @@ mod tests {
     async fn tunnels_b9_facade_hold_lists_is_list_barrier() {
         let c = chan().await;
         let hold = c.r.ndms.hold_lists().await;
-        c.r.ndms.write(&json!({"interface":{"OpkgTun10":{"up":false}}}), tolerate_none).await.unwrap();
+        // Своя запись карту не грязнит (П1) — список нужен по иной причине.
+        c.r.ndms.ifaces().mark_dirty();
         assert!(tokio::time::timeout(Duration::from_millis(200), c.r.ndms.ifaces().snapshot(Duration::MAX)).await.is_err());
         assert!(list_gets(&c.f).is_empty());
         drop(hold);

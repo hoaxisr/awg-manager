@@ -146,6 +146,7 @@ pub(in crate::tunnel) fn spawn(
         pending: pending.clone(),
         window: Window::default(),
         settle_at: None,
+        settle_by_hooks: false,
         on_cmd: None,
         rev: 0,
     };
@@ -165,6 +166,9 @@ struct Task {
     /// Срок и поколение отложенной пробы — одно ожидание: новое поколение делает прежнее
     /// устаревшим.
     settle_at: Option<(Instant, u64)>,
+    /// Ожидание — встречного хука (`CONF_SETTLE`): решают хуки, списка нет (решение
+    /// владельца 21.12); иначе — конец своего окна.
+    settle_by_hooks: bool,
     /// Причина `Ndms` — обрыв самой команды `up` (`true`) / `down` (`false`): хук или проба
     /// с её уровнем её снимает. Отказ другого элемента шага — `None` (ревью T7).
     on_cmd: Option<bool>,
@@ -309,6 +313,7 @@ impl Task {
         if let Some(g) = self.window.stepped(sent, now) {
             self.rev = t.intent_rev();
             self.settle_at = Some((now + OWN_WINDOW, g));
+            self.settle_by_hooks = false;
         }
         self.show_unconfirmed();
     }
@@ -432,7 +437,14 @@ impl Task {
         }
         // Предпроверка — по карте хуков (B14: хуки не превращаются в списки; грязная карта —
         // один общий список). Свежая проверка записи — у бэкенда в точке записи (rci B8).
-        let map = match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
+        // Своя запись карту не грязнит (П1): пока эхо нашей `up`/`down` не пришло, уровень в
+        // карте прежний — тогда свежий список (быстрые «Стоп»→«Старт»).
+        let map = if self.window.unconfirmed().is_some() {
+            self.w.ndms.ifaces().confirm_all().await
+        } else {
+            self.w.ndms.ifaces().snapshot(Duration::MAX).await
+        };
+        let map = match map {
             Ok(m) => m,
             // Наблюдению поднятого карта не досталась — он работает как работал.
             Err(_) if !trigger => return,
@@ -924,6 +936,7 @@ impl Task {
             HookVerdict::SettleAfter(d, g) => {
                 self.rev = t.intent_rev();
                 self.settle_at = Some((Instant::now() + d, g));
+                self.settle_by_hooks = true;
             }
         }
     }
@@ -935,7 +948,11 @@ impl Task {
         crate::log::warn(format_args!("туннель {}: интерфейс {ndms} поднят не нами, намерение «выключен» не меняется", self.id));
     }
 
-    /// Проба своего интерфейса на поколение окна — свежий список (rci B12).
+    /// Проба своего интерфейса на поколение окна. Встречный хук — по карте, которую ведут
+    /// хуки: решает, не пришёл ли за `CONF_SETTLE` хук обратно (решение владельца 21.12;
+    /// цена — потерянный встречный хук даёт неверное намерение, хуки идут через spool).
+    /// Конец своего окна — свежий список (rci B12), и только пока наша `up`/`down` не
+    /// подтверждена хуком (П2): подтверждённой проверять нечего.
     async fn settle(&mut self, g: u64, t: &Tunnel) {
         if self.window.stale(g) {
             return;
@@ -943,7 +960,16 @@ impl Task {
         // Записи нет (или `link` уже снят) — пробы нет вовсе: снос не нами разбирает B21, и
         // строка 2 не должна затирать его причину (ревью I2).
         let Some(ndms) = t.link().map(|l| l.ndms().to_owned()) else { return };
-        let probe = match self.w.ndms.ifaces().confirm(&ndms).await {
+        let read = if self.settle_by_hooks {
+            // Карта хуков; список — только если она грязная (хук существования) или ещё не
+            // снята.
+            self.w.ndms.ifaces().snapshot(Duration::MAX).await.map(|m| m.get(&ndms).cloned())
+        } else if self.window.unconfirmed().is_some() {
+            self.w.ndms.ifaces().confirm(&ndms).await
+        } else {
+            return;
+        };
+        let probe = match read {
             Ok(Some(i)) => Some(i.conf == "running"),
             Ok(None) => return,
             Err(e) => {
@@ -1329,6 +1355,8 @@ mod tests {
             self.go();
             self.ev(Event::Enable);
             self.sync().await;
+            // Карту ведут хуки (П1): эхо нашего `up`, как от NDMS.
+            self.hooks(self.be.burst(11..=11, 110..=110), true).await;
             assert_eq!(self.reason(), None);
             assert!(self.notice_up());
             // Адрес — из отчёта бэкенда (`Started::Up`), у обоих.
@@ -2427,7 +2455,8 @@ mod tests {
             x.disabled_burst().await;
             tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
             x.sync().await;
-            assert_eq!(x.gets(), gets + 1, "{be:?}");
+            // Решают хуки — без списка (решение владельца 21.12).
+            assert_eq!(x.gets(), gets, "{be:?}");
             assert!(!x.t().enabled(), "{be:?}");
             assert!(Instant::now() < t0 + OWN_WINDOW);
             assert_eq!(x.posts().len(), posts);
@@ -2892,10 +2921,12 @@ mod tests {
         assert!(logged("W ", NOT_US_UP).is_empty());
     }
 
-    // Подъём, найденный только пробой конца своего окна (хук потерян), — не доказательство
-    // включения не нами (решение 21.12 (б), п. 3): одна W, намерение прежнее.
+    // Подъём без хука (хук потерян) — не доказательство включения не нами (решение 21.12
+    // (б), п. 3): намерение прежнее, команд нет. Пробы конца окна у подтверждённой
+    // остановки нет (П2), списка — тоже. Мутация: проба в конце окна при подтверждённой
+    // команде → GET, красный.
     #[tokio::test(start_paused = true)]
-    async fn tunnels_r5_window_probe_raise_without_hook_only_w() {
+    async fn tunnels_r5_raise_without_hook_no_probe_intent_kept() {
         let mut x = fx(Be::N, "running", None, |_| {}).await;
         x.go();
         x.intent(false).await;
@@ -2904,21 +2935,25 @@ mod tests {
         x.disabled_burst().await;
         crate::log::take_lines();
         x.conf("running");
+        let gets = x.gets();
         x.after_window().await;
         x.ev(Event::World);
         x.sync().await;
-        assert_eq!(logged("W ", NOT_US_UP).len(), 1);
+        assert_eq!(x.gets(), gets);
+        assert!(logged("I ", NOT_US_ENABLE).is_empty());
         assert_eq!(x.ups(), [false]);
         assert!(!x.t().enabled());
     }
 
-    // Мутация: проба сразу (без `CONF_SETTLE`) / без пробы → красный.
+    // Мутация: проба сразу (без `CONF_SETTLE`) / без пробы / проба свежим списком → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_c1_external_disable_settles_to_intent_off() {
         for be in [Be::K, Be::N] {
             for dirty in [false, true] {
                 let mut x = fx(be, "running", Some("amneziawg"), |_| {}).await;
                 x.go();
+                // Карта снята, как после старта ядра.
+                x.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
                 if dirty {
                     x.w.ndms.ifaces().mark_dirty();
                 }
@@ -2933,9 +2968,11 @@ mod tests {
                 assert!(x.t().enabled());
                 tokio::time::sleep_until(at + CONF_SETTLE + Duration::from_millis(100)).await;
                 x.sync().await;
+                // Решают хуки (решение владельца 21.12): список — только у грязной карты.
                 let new: Vec<Req> = x.f.requests()[reqs..].to_vec();
-                assert_eq!(new.len(), 1, "{be:?} dirty={dirty}: {new:?}");
-                assert_eq!(new[0].method, "GET");
+                // nativewg: грязную карту снимает ещё страж endpoint на хуках пачки.
+                assert!(new.len() <= usize::from(dirty), "{be:?} dirty={dirty}: {new:?}");
+                assert!(new.iter().all(|r| r.method == "GET"));
                 assert!(!x.t().enabled(), "{be:?} dirty={dirty}");
                 assert_eq!(logged("I ", NOT_US_DOWN).len(), 1);
                 assert_eq!(x.sent(), (0, 0));
@@ -2964,12 +3001,14 @@ mod tests {
         x.converge().await;
         let t0 = Instant::now();
         let gets = x.gets();
+        // Наш `up` подтверждён: отскок решают хуки, без списка — ни в окне, ни в его конце
+        // (П2, решение владельца 21.12).
         x.hooks(cap(23..=27, "Wireguard2", Be::N), true).await;
         tokio::time::sleep_until(t0 + OWN_WINDOW - Duration::from_secs(1)).await;
         x.sync().await;
         assert_eq!(x.gets(), gets);
         x.after_window().await;
-        assert_eq!(x.gets(), gets + 1);
+        assert_eq!(x.gets(), gets);
         assert!(x.t().enabled());
         assert_eq!(x.reason(), None);
     }
@@ -3205,10 +3244,11 @@ mod tests {
     }
 
     // I2: запись снесена не нами во время ожидания пробы — пробы нет, причина B21 и
-    // намерение остаются. Мутация: `Ok(None)` / нет `link` → строка 2 → красный.
+    // намерение остаются. Мутация: `Ok(None)` / нет `link` → строка 2 → красный. Снос без
+    // хука не разбирается вовсе: встречные факты решают хуки (решение владельца 21.12).
     #[tokio::test(start_paused = true)]
     async fn tunnels_i2_destroyed_before_settle_keeps_removed_externally() {
-        for hooked in [true, false] {
+        for hooked in [true] {
             let mut x = fx(Be::N, "running", None, |_| {}).await;
             x.go();
             crate::log::take_lines();

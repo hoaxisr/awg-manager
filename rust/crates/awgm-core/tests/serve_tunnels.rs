@@ -367,15 +367,16 @@ fn native_up(name: &str) -> (Dir, Fake, Serve, String) {
     let id = s.ok(&["POST", "/api/tunnels", &create_body("nativewg")])["id"].as_str().unwrap().to_owned();
     // Импорт принят — NDMS шлёт хук `ifcreated` с именем ядра.
     wait_for(&s, "импорт", || f.writes().iter().any(|c| c["interface"]["wireguard"].get("import").is_some()));
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(root.join("var/run/awgm-core/hooks/ndm-hooks"))
-        .unwrap()
-        .write_all(b"type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=&address=&t=0.00\n")
-        .unwrap();
+    let hook = |line: &[u8]| {
+        std::fs::OpenOptions::new().append(true).open(root.join("var/run/awgm-core/hooks/ndm-hooks")).unwrap().write_all(line).unwrap()
+    };
+    hook(b"type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=&address=&t=0.00\n");
     wait_for(&s, "link", || s.get(&id)["link"]["ndms"] == "Wireguard2");
     s.ok(&["POST", &format!("/api/tunnels/{id}/start")]);
     wait_for(&s, "up", || f.writes().iter().any(|c| c.to_string().contains(r#""up":true"#)));
+    // Своя запись карту не грязнит (П1): уровень приносит хук, как от NDMS.
+    hook(b"type=iflayerchanged&id=Wireguard2&system_name=nwg2&layer=conf&level=running&address=&t=0.00\n");
+    wait_for(&s, "starting", || s.get(&id)["state"] == "starting");
     (d, f, s, id)
 }
 
