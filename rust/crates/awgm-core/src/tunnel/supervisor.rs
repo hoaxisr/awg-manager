@@ -141,6 +141,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Tunnels {
     /// Запись (выключенная) и задача; `Created` — nativewg сразу делает запись NDMS (Р13).
     pub async fn create(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
+        let me = self.clone();
+        detached(async move { me.create_body(c).await }).await
+    }
+
+    async fn create_body(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
         self.x.open()?;
         let id = {
             let snap = self.x.w.store.get();
@@ -199,6 +204,11 @@ impl Tunnels {
     /// `deleted` — после записи. Р24: запись NDMS переименована пользователем — туннель
     /// забывается без команд в NDMS.
     pub async fn delete(&self, id: &TunnelId) -> Result<(), TunnelError> {
+        let (me, id) = (self.clone(), id.clone());
+        detached(async move { me.delete_body(&id).await }).await
+    }
+
+    async fn delete_body(&self, id: &TunnelId) -> Result<(), TunnelError> {
         self.x.open()?;
         // Тот же отказ, что даст удаление записи, — на копии, до сноса.
         record::remove(&mut CoreData::clone(&self.x.w.store.get()), id).map_err(TunnelError::Record)?;
@@ -294,6 +304,11 @@ impl Tunnels {
     /// трогается (остановленные поднимаются обратно): выгрузка под живым устройством не
     /// пройдёт, а туннель с отказом `KmodLoaded` не поднял бы (CARRY задачи 16).
     pub async fn kmod_reload(&self) -> Result<(), TunnelError> {
+        let me = self.clone();
+        detached(async move { me.kmod_reload_body().await }).await
+    }
+
+    async fn kmod_reload_body(&self) -> Result<(), TunnelError> {
         self.x.open()?;
         let map = self.x.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| TunnelError::Failed(Reason::Ndms(e.to_string())))?;
         let snap = self.x.w.store.get();
@@ -364,6 +379,18 @@ impl Tunnels {
         for p in probes {
             let _ = p.await;
         }
+    }
+}
+
+/// Тело вызова — в своей задаче, вызывающий только ждёт её: отмена вызова (разрыв HTTP)
+/// не рвёт снос, забывание записи, уборку `deleting` и подъём после `Suspend`.
+async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, TunnelError>> + Send + 'static) -> Result<T, TunnelError> {
+    match tokio::spawn(f).await {
+        Ok(r) => r,
+        // Паника тела — паника вызова, как без задачи.
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Отмена — только при остановке рантайма.
+        Err(_) => Err(TunnelError::Closed),
     }
 }
 
@@ -489,7 +516,8 @@ async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices:
                         Err(_) => break,
                     }
                 }
-                if !batch.is_empty() {
+                // С `Stop` в пачке список не спрашивается: остановку не держит медленный NDMS.
+                if !batch.is_empty() && !stop {
                     boot.hooks(&x, batch).await;
                 }
                 #[cfg(test)]
@@ -1404,6 +1432,39 @@ mod tests {
         x.sync().await;
         assert_eq!(logged("W ", "поднят не нами").len(), 1);
         assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Отмена вызова `delete` посреди сноса не рвёт удаление: запись забыта, `deleting`
+    // пуст. Мутация: тело без своей задачи → запись остаётся, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_cancelled_delete_still_forgets() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        x.f.rule("\"no\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+        x.go();
+        x.sync().await;
+        let cut = tokio::time::timeout(Duration::from_millis(100), x.t().delete(&id(A))).await;
+        assert!(cut.is_err(), "вызов не отменён");
+        assert!(x.posts().iter().any(|p| p.to_string().contains("\"no\":true")), "{:?}", x.posts());
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(x.rec_of(A).is_none());
+        assert!(lock(&x.t().x.deleting).is_empty());
+        assert_eq!(x.t().delete(&id(A)).await, Err(TunnelError::Record(RecordError::NotFound(id(A)))));
+    }
+
+    // `Stop` в пачке — список не спрашивается. Мутация: снимок и с `Stop` → GET, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_stop_in_batch_skips_list() {
+        let mut x = sx().await;
+        x.go();
+        x.sync().await;
+        x.f.list_delay(Duration::from_secs(30));
+        x.w.ndms.ifaces().mark_dirty();
+        x.f.clear();
+        let t = x.t.take().unwrap();
+        t.x.msgs.send(Msg::Hook(layer("Bridge0", "br0", "link", "running"))).unwrap();
+        t.shutdown().await;
+        assert_eq!(x.f.gets("/rci/show/interface"), 0, "{:?}", x.f.requests());
     }
 
     // Ревью M6: второе удаление того же id, пока идёт первое, — `NotFound`. Мутация: без
