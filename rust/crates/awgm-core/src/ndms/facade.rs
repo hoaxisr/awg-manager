@@ -26,6 +26,8 @@ use crate::tunnel::link;
 /// предела (RemovalHold, задача 7): забытое удержание не должно вешать остановку навсегда.
 /// 60 с покрывают паузу после сноса (5 с) и полёт до потолка события (30 с) с запасом на
 /// медленный ответ POST; дольше — NDMS не отвечает, и сохранение всё равно не состоится.
+/// Потолок `create_guest` в полёте — до ≈380–560 с (5–7 запросов RCI по 45+30 с) только при
+/// мёртвом NDMS; граница его не ждёт, остановка уходит без `flush` (решение 21.12).
 pub const SHUTDOWN_FLUSH_BOUND: Duration = Duration::from_secs(60);
 
 /// Срок ожидания хука `ifcreated` созданной записи (rci B6). Вышел — один полный список,
@@ -337,14 +339,7 @@ impl Ndms {
         if let Some(why) = guest::refuse(cmds) {
             return Err(GuestError::Invalid(why));
         }
-        // В5: обращение к отсутствующему интерфейсу могло бы его создать (rci B8).
-        let addressed = guest::interfaces_addressed(cmds);
-        if !addressed.is_empty() {
-            let map = self.ifaces.snapshot(Duration::MAX).await.map_err(guest_rci)?;
-            if let Some(id) = addressed.iter().find(|id| !map.contains_key(*id)) {
-                return Err(GuestError::Invalid(format!("интерфейса {id:?} нет")));
-            }
-        }
+        self.own_only(module, &guest::interfaces_addressed(cmds)).await?;
         let tolerate: Vec<String> = tolerate.iter().map(|t| t.to_lowercase()).collect();
         let tol = |m: &str| {
             let m = m.to_lowercase();
@@ -409,6 +404,28 @@ impl Ndms {
         Ok(Created { id, kernel })
     }
 
+    /// Модуль пишет и читает конфигурацию только своих интерфейсов — с меткой
+    /// ` [awgm:<модуль>/…]` (решение владельца 21.12; как own-only у `tunnels.write`).
+    /// Отсутствующий — Invalid (В5: запись могла бы его создать, rci B8), чужой или без
+    /// метки — NotOwned. Сначала карта как есть; отказ — только по свежему списку (rci
+    /// B12): метку пишет `create_guest`, хука на смену описания нет, и карта может её не
+    /// знать. Разрешение по карте без списка: снятую в веб-морде метку карта узнает со
+    /// следующим списком — принято, как и В5 по той же карте.
+    async fn own_only(&self, module: &ModuleName, ids: &[String]) -> Result<(), GuestError> {
+        let foreign = |map: &ifaces::Map| {
+            ids.iter().find(|id| map.get(id.as_str()).is_none_or(|i| owner_of(&i.description).is_none_or(|(m, _)| m != *module))).cloned()
+        };
+        if ids.is_empty() || foreign(&self.ifaces.snapshot(Duration::MAX).await.map_err(guest_rci)?).is_none() {
+            return Ok(());
+        }
+        let map = self.ifaces.confirm_all().await.map_err(guest_rci)?;
+        match foreign(&map) {
+            None => Ok(()),
+            Some(id) if !map.contains_key(&id) => Err(GuestError::Invalid(format!("интерфейса {id:?} нет"))),
+            Some(_) => Err(GuestError::NotOwned),
+        }
+    }
+
     /// Снос записи модуля, созданной без метки (П8, ревью I2): под удержанием сохранения.
     async fn discard_guest(&self, module: &ModuleName, id: &str) {
         let hold = self.saver.hold_for_removal().await;
@@ -431,8 +448,10 @@ impl Ndms {
     }
 
     /// `GET /ndms/rci/<path>` (В4): путь — белым списком, тело как есть, без кэша.
-    pub async fn read_guest(&self, _g: &Granted<NdmsRead>, path: &str) -> Result<Value, GuestError> {
-        guest::read_allowed(path).map_err(GuestError::Invalid)?;
+    pub async fn read_guest(&self, _g: &Granted<NdmsRead>, module: &ModuleName, path: &str) -> Result<Value, GuestError> {
+        if let Some(id) = guest::read_allowed(path).map_err(GuestError::Invalid)? {
+            self.own_only(module, &[id.to_owned()]).await?;
+        }
         self.rci.get(path).await.map_err(guest_rci)
     }
 }
@@ -1612,10 +1631,10 @@ mod tests {
         s.parse().unwrap()
     }
 
-    /// Канал на KN1810 с записью `Wireguard2` (у фикстуры есть `Wireguard0`).
+    /// Канал на KN1810 с записью `Wireguard2` модуля `hello` (у фикстуры есть `Wireguard0`).
     async fn chan_wg2() -> Chan {
         let f = FakeNdms::start(KN1810).await;
-        f.set_iface("Wireguard2", json!({}));
+        f.set_iface("Wireguard2", json!({"description":"srv [awgm:hello/srv-1]"}));
         chan_on(f).await
     }
 
@@ -1732,7 +1751,7 @@ mod tests {
         }
         assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
         for p in ["sho/interface", "show/rc/interface", "SH/rc/int/"] {
-            assert!(matches!(c.r.ndms.read_guest(&granted(), p).await, Err(GuestError::Invalid(_))), "{p}");
+            assert!(matches!(c.r.ndms.read_guest(&granted(), &hello(), p).await, Err(GuestError::Invalid(_))), "{p}");
         }
         assert!(c.f.requests().is_empty());
     }
@@ -1972,11 +1991,11 @@ mod tests {
     // В4. Мутация: чёрный список вместо белого → `show/a b` уходит, красный.
     #[tokio::test]
     async fn guest_read_rules() {
-        let c = chan().await;
+        let c = chan_foreign().await;
         const PEER: &str = r#"{"peer":[{"key":"x"}]}"#;
         c.f.get_rule("/rci/show/rc/interface/Wireguard2/wireguard/peer", Reply::Raw(PEER));
         c.f.get_rule("/rci/show/version", Reply::Raw(r#"{"release":"5.02"}"#));
-        let read = async |p: &str| c.r.ndms.read_guest(&granted(), p).await;
+        let read = async |p: &str| c.r.ndms.read_guest(&granted(), &hello(), p).await;
         for p in ["show/interface", "show/interface/", "Show/Interface/Wireguard2", "show/../x", "show/a b", "show/x?y=1", ""] {
             assert!(matches!(read(p).await, Err(GuestError::Invalid(_))), "{p:?}");
         }
@@ -1984,7 +2003,71 @@ mod tests {
         assert_eq!(read("show/rc/interface/Wireguard2/wireguard/peer").await.unwrap(), serde_json::from_str::<Value>(PEER).unwrap());
         assert_eq!(read("show/version").await.unwrap(), json!({"release":"5.02"}));
         let paths: Vec<String> = c.f.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect();
+        let paths: Vec<&String> = paths.iter().filter(|p| !p.starts_with("GET /rci/show/interface")).collect();
         assert_eq!(paths, ["GET /rci/show/rc/interface/wireguard2/wireguard/peer", "GET /rci/show/version"]);
+    }
+
+    /// Канал: `Wireguard2` модуля `hello`, `Wireguard3` другого модуля, `Wireguard4` туннеля
+    /// ядра, `Wireguard5` без метки.
+    async fn chan_foreign() -> Chan {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("Wireguard2", json!({"description":"srv [awgm:hello/srv-1]"}));
+        f.set_iface("Wireguard3", json!({"description":"x [awgm:other/x]"}));
+        f.set_iface("Wireguard4", json!({"description":"t [awgm:t-abc123]"}));
+        f.set_iface("Wireguard5", json!({"description":"plain"}));
+        chan_on(f).await
+    }
+
+    // Решение владельца 21.12: запись — только в свои интерфейсы. Мутация: без проверки
+    // владельца → чужой POST ушёл, красный.
+    #[tokio::test]
+    async fn guest_write_own_only() {
+        let c = chan_foreign().await;
+        for id in ["Wireguard3", "Wireguard4", "Wireguard5"] {
+            for cmds in [
+                vec![json!({"interface":{id:{"description":"x"}}})],
+                vec![json!({"interface":{"Wireguard2":{"up":true}}}), json!({"int":{id:{"down":true}}})],
+                vec![json!({"parse":format!("interface {id} down")})],
+            ] {
+                assert_eq!(gw(&c, &cmds, &[]).await, Err(GuestError::NotOwned), "{cmds:?}");
+            }
+        }
+        assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
+        gw(&c, &[json!({"interface":{"Wireguard2":{"up":true}}})], &[]).await.unwrap();
+        gw(&c, &[json!({"parse":"interface Wireguard2 down"})], &[]).await.unwrap();
+        assert_eq!(c.f.posts().len(), 2, "{:?}", c.f.posts());
+    }
+
+    // Метка записана после списка (так пишет её `create_guest`): карта её не знает, отказ
+    // проверяется свежим списком. Мутация: отказ по карте без списка → красный.
+    #[tokio::test]
+    async fn guest_own_only_refusal_by_fresh_list() {
+        let c = chan_foreign().await;
+        assert_eq!(gw(&c, &[json!({"interface":{"Wireguard5":{"up":true}}})], &[]).await, Err(GuestError::NotOwned));
+        c.f.set_iface("Wireguard5", json!({"description":"plain [awgm:hello/p]"}));
+        gw(&c, &[json!({"interface":{"Wireguard5":{"up":true}}})], &[]).await.unwrap();
+        assert_eq!(c.r.ndms.read_guest(&granted(), &hello(), "show/rc/interface/Wireguard5").await.map(|_| ()), Ok(()));
+    }
+
+    // Решение владельца 21.12: конфигурация — только своих интерфейсов. Мутация: без
+    // проверки владельца у чтения → чужая конфигурация прочитана, красный.
+    #[tokio::test]
+    async fn guest_read_rc_own_only() {
+        let c = chan_foreign().await;
+        c.f.get_rule("/rci/show/r", Reply::Raw("{}"));
+        let read = async |p: &str| c.r.ndms.read_guest(&granted(), &hello(), p).await.map(|_| ());
+        for p in ["show/rc/interface/Wireguard3", "show/running-config/interface/Wireguard4/x", "show/rc/int/Wireguard5"] {
+            assert_eq!(read(p).await, Err(GuestError::NotOwned), "{p}");
+        }
+        assert!(matches!(read("show/rc/interface/Wireguard9").await, Err(GuestError::Invalid(_))));
+        for p in ["show/rc", "show/running-config", "show/rc/ip/route", "show/run"] {
+            assert!(matches!(read(p).await, Err(GuestError::Invalid(_))), "{p}");
+        }
+        let rc = || c.f.requests().into_iter().filter(|r| r.path.starts_with("/rci/show/r")).count();
+        assert_eq!(rc(), 0);
+        assert_eq!(read("show/rc/interface/Wireguard2").await, Ok(()));
+        assert_eq!(read("show/running-config/interface/Wireguard2/wireguard").await, Ok(()));
+        assert_eq!(rc(), 2);
     }
 
     // Мутация: `Http` → `Timeout` → красный.
@@ -2015,7 +2098,7 @@ mod tests {
         drop(l);
         let d = Dirs::new();
         let r = within(start(d.cfg(dead))).await.unwrap().0;
-        assert!(matches!(r.ndms.read_guest(&granted(), "show/version").await, Err(GuestError::Unavailable(_))));
+        assert!(matches!(r.ndms.read_guest(&granted(), &hello(), "show/version").await, Err(GuestError::Unavailable(_))));
     }
 
     async fn gw2(n: &Ndms, cmds: &[Value]) -> Result<Vec<Value>, GuestError> {

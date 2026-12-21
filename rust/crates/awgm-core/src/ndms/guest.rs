@@ -164,11 +164,12 @@ fn cmd(w: &str, word: &str) -> bool {
 }
 
 /// Путь `GET /ndms/rci/<path>` (В4): белый список — непустой, сегменты из
-/// `[A-Za-z0-9_.-]`, не `.` и не `..`; закрыты `show/interface` целиком (с именем и без) и
-/// `show/rc/interface` без имени — В4 открывает только конфигурацию одного интерфейса.
-/// Сегменты-команды сверяются как начало слова (П15): сокращение пути RCI на GET не
-/// проверено — строгая форма покрывает оба ответа.
-pub fn read_allowed(path: &str) -> Result<(), String> {
+/// `[A-Za-z0-9_.-]`, не `.` и не `..`; закрыт `show/interface` целиком (с именем и без).
+/// Конфигурация (`show/rc`, `show/running-config`) — только `…/interface/<имя>[/…]`:
+/// `Ok(Some(имя))`, владельца проверяет вызывающий (решение владельца 21.12 — модуль читает
+/// конфигурацию только своих интерфейсов). Сегменты-команды сверяются как начало слова
+/// (П15): сокращение пути RCI на GET не проверено — строгая форма покрывает оба ответа.
+pub fn read_allowed(path: &str) -> Result<Option<&str>, String> {
     if path.is_empty() {
         return Err("пустой путь".to_owned());
     }
@@ -182,11 +183,14 @@ pub fn read_allowed(path: &str) -> Result<(), String> {
         if at(1, "interface") {
             return Err("список интерфейсов через RCI закрыт: GET /ndms/interfaces".to_owned());
         }
-        if at(1, "rc") && at(2, "interface") && segs.len() < 4 {
-            return Err("конфигурация интерфейсов — только по имени интерфейса".to_owned());
+        if at(1, "rc") || at(1, "running-config") {
+            return match segs.get(3) {
+                Some(id) if at(2, "interface") => Ok(Some(id)),
+                _ => Err("конфигурация — только своего интерфейса, путь …/interface/<имя>".to_owned()),
+            };
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -269,11 +273,14 @@ mod tests {
     // Мутация: чёрный список вместо белого → `show/a b` пропущен, красный.
     #[test]
     fn guest_read_allowed_rules() {
-        for p in ["show/interface", "show/interface/", "Show/Interface/Wireguard2", "show/int", "show/../x", "show/./x", "show/a b", "show/x?y=1", "", "/show/version", "show//version", "sho/interface", "SH/Int/x", "show/rc/interface", "show/rc/interface/", "s/r/i"] {
+        for p in ["show/interface", "show/interface/", "Show/Interface/Wireguard2", "show/int", "show/../x", "show/./x", "show/a b", "show/x?y=1", "", "/show/version", "show//version", "sho/interface", "SH/Int/x", "show/rc/interface", "show/rc/interface/", "s/r/i", "show/rc", "show/rc/ip/route", "show/running-config", "show/run/interface", "show/R"] {
             assert!(read_allowed(p).is_err(), "{p:?}");
         }
-        for p in ["show/rc/interface/Wireguard2/wireguard/peer", "show/version", "show/ip/route", "show/system.x_y-1"] {
-            assert_eq!(read_allowed(p), Ok(()), "{p:?}");
+        for p in ["show/version", "show/ip/route", "show/system.x_y-1"] {
+            assert_eq!(read_allowed(p), Ok(None), "{p:?}");
+        }
+        for p in ["show/rc/interface/Wireguard2/wireguard/peer", "Sh/RC/int/Wireguard2", "show/running-config/interface/Wireguard2", "show/run/in/Wireguard2"] {
+            assert_eq!(read_allowed(p), Ok(Some("Wireguard2")), "{p:?}");
         }
     }
 }
