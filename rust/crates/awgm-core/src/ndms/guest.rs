@@ -7,7 +7,7 @@ use super::write::walk;
 
 /// Начало метки владельца: модульную метку пишет только ядро (`create_guest`), туннельную —
 /// только туннель ядра.
-const LABEL_OPEN: &str = "[awgm:";
+pub(super) const LABEL_OPEN: &str = "[awgm:";
 
 /// Отказ payload'у `POST /ndms/write` — строго, на границе доверия к модулю (ревью задачи 6):
 /// NDMS принимает сокращения команд и ключей (П15), поэтому ключ — «команда», если он любое
@@ -50,7 +50,7 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
                 // Описание интерфейса пишет только ядро: в нём метка владельца (решение 21.12).
                 if cmd(k, "interface")
                     && let Value::Object(ifs) = v
-                    && let Some(id) = ifs.iter().find(|(_, v)| v.as_object().is_some_and(|o| o.keys().any(|k| cmd(k, "description")))).map(|(id, _)| id)
+                    && let Some(id) = ifs.iter().find(|(_, v)| v.as_object().is_some_and(|o| o.iter().any(|(k, v)| cmd(k, "description") || (cmd(k, "parse") && v.as_str().is_some_and(|p| sets_description(&tokens(p).collect::<Vec<_>>())))))).map(|(id, _)| id)
                 {
                     why = Some(format!("описание интерфейса {id:?} пишет только ядро"));
                     return;
@@ -103,19 +103,28 @@ fn tokens(p: &str) -> impl Iterator<Item = &str> {
     p.split([' ', '\t']).filter(|t| !t.is_empty())
 }
 
+/// Токены (после имени интерфейса) задают описание: `description` в любом сокращении,
+/// перед ним — сколько угодно `no` (`no description` тоже пишет описание).
+fn sets_description(t: &[&str]) -> bool {
+    t.iter().find(|w| !cmd(w, "no")).is_some_and(|w| cmd(w, "description"))
+}
+
+/// Символы строки `parse` — белый список (раунд 5): кавычки, `\`, `[`, неразрывный пробел,
+/// управляющие и прочее, что делит токены иначе, чем `tokens`, не уходит.
+fn parse_char_ok(c: char) -> bool {
+    c.is_ascii_alphanumeric() || " \t./:_,@+=-".contains(c)
+}
+
 fn parse_refused(v: &Value) -> Option<String> {
     let Value::String(p) = v else { return Some("parse: нужна строка".to_owned()) };
-    if p.chars().any(|c| c.is_control() && c != '\t') {
-        return Some("parse: управляющие символы (кроме табуляции) запрещены".to_owned());
-    }
-    if p.contains('"') {
-        return Some("parse: кавычки запрещены".to_owned());
+    if let Some(c) = p.chars().find(|c| !parse_char_ok(*c)) {
+        return Some(format!("parse: символ {c:?} вне [A-Za-z0-9 \\t./:_,@+=-]"));
     }
     let t: Vec<&str> = tokens(p).collect();
     if t.first().is_some_and(|w| cmd(w, "show")) {
         return Some("parse show: чтение — GET /ndms/rci".to_owned());
     }
-    if t.first().is_some_and(|w| cmd(w, "interface")) && t.get(2).is_some_and(|w| cmd(w, "description")) {
+    if t.first().is_some_and(|w| cmd(w, "interface")) && t.len() > 2 && sets_description(&t[2..]) {
         return Some("parse: описание интерфейса пишет только ядро".to_owned());
     }
     if t.first().is_some_and(|w| cmd(w, "no")) && t.get(1).is_some_and(|w| cmd(w, "interface")) {
@@ -238,6 +247,16 @@ mod tests {
             json!({"interface":{"Wireguard2":{"d":"x"}}}),
             json!({"parse":"interface Wireguard2 description x"}),
             json!({"parse":"int\tWireguard2  De x"}),
+            // Раунд 5: `no description`, вложенный `parse`, белый список символов.
+            json!({"parse":"interface Wireguard2 no description"}),
+            json!({"parse":"int Wireguard2 n de"}),
+            json!({"interface":{"Wireguard2":{"parse":"description x"}}}),
+            json!({"interface":{"Wireguard2":{"parse":"no no desc"}}}),
+            json!({"parse":"ip route 1.2.3.4 'x'"}),
+            json!({"parse":"ip route 1.2.3.4 x\\y"}),
+            json!({"parse":"ip route\u{a0}1.2.3.4"}),
+            json!({"parse":"ip [x]"}),
+            json!({"parse":"ip x;y"}),
             json!({"x":{"[awgm:k":1}}),
             // I3: чтение мимо В4, сокращения ключей, `parse` не строкой и с кавычками.
             json!({"show":{"interface":{}}}),
@@ -276,6 +295,10 @@ mod tests {
             json!({"interface":{"Wireguard2":{"down":true,"wireguard":{"peer":[{"key":"K","description":"p"}]}}}}),
             json!({"parse":"interface Wireguard2 down description"}),
             json!({"parse":"interface\tWireguard2 up"}),
+            json!({"parse":"interface Wireguard2 no ip global"}),
+            json!({"interface":{"Wireguard2":{"parse":"no ip global"}}}),
+            json!({"parse":"ip route 1.2.3.4/32 Wireguard2 auto"}),
+            json!({"parse":"ip host a_b.example.com 10.0.0.1, x@y +1 k=v"}),
             json!({"interface":{"Wireguard2":{"up":true,"mtu":1420}}}),
         ] {
             assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");

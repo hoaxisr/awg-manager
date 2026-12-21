@@ -312,7 +312,7 @@ impl Ndms {
             // Отказ NDMS уже в журнале (`warn_rejected`).
             Err(WriteError::Status { .. } | WriteError::Batch { .. }) => false,
             Err(e) => {
-                crate::log::warn(format_args!("ndms: снос неподтверждённой {name}: {e}"));
+                crate::log::warn(format_args!("ndms: снос неподтверждённой {name}: {}", write::escape(&e.to_string())));
                 false
             }
         };
@@ -374,6 +374,10 @@ impl Ndms {
         description: &str,
         taken: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<Created, GuestError> {
+        // Метку и строку журнала задаёт ядро: в тексте модуля их не подделать (раунд 5).
+        if description.contains(guest::LABEL_OPEN) || description.chars().any(char::is_control) {
+            return Err(GuestError::Invalid("описание: управляющие символы и «[awgm:» запрещены".to_owned()));
+        }
         let label = labeled(description, module, own)
             .ok_or_else(|| GuestError::Invalid(format!("описание с меткой длиннее {DESCRIPTION_MAX} байт")))?;
         let _flight = self.creation_flight().await;
@@ -430,7 +434,7 @@ impl Ndms {
     async fn discard_guest(&self, module: &ModuleName, id: &str) {
         let hold = self.saver.hold_for_removal().await;
         if let Err(r) = self.remove(id, &hold).await {
-            crate::log::warn(format_args!("[{module}] {id} без метки не снесена: {r}"));
+            crate::log::warn(format_args!("[{module}] {id} без метки не снесена: {}", write::escape(&r.to_string())));
         }
     }
 
@@ -1900,6 +1904,23 @@ mod tests {
         assert!(cmds(&c.f).contains(&json!({"interface":{"Wireguard2":{"no":true}}})), "{:?}", cmds(&c.f));
     }
 
+    // Раунд 5: отказ сноса в журнале — без управляющих символов. Мутация: `{r}` без
+    // `escape` в `discard_guest` → перевод строки в журнале, красный.
+    #[tokio::test]
+    async fn guest_discard_log_escaped() {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("Wireguard1", json!({}));
+        f.rule(&forms::create("Wireguard2").to_string(), Reply::Created("Wireguard2"));
+        f.rule("description", Reply::Status("boom"));
+        f.rule(r#""no":true"#, Reply::Status("gone\nW [core] fake"));
+        let c = chan_on(f).await;
+        crate::log::take_lines();
+        assert!(create_hooked(&c, "Wireguard2", "nwg2", "srv").await.is_err());
+        let lines = crate::log::take_lines();
+        assert!(lines.iter().any(|l| l.contains("без метки не снесена")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains('\n')), "{lines:?}");
+    }
+
     // Review Focus 5. Импорт ждёт подтверждения под замком (хука нет — `CREATE_CONFIRM` по
     // приостановленным часам, затем список и снос): создание модуля идёт только после, и его
     // `ifcreated` не может уйти в кредит импорта. Мутация: `create_guest` без
@@ -1961,9 +1982,12 @@ mod tests {
     #[tokio::test]
     async fn guest_create_description_over_256_is_invalid() {
         let c = chan().await;
-        match create_wg(&c, &"x".repeat(250)).await {
-            Err(GuestError::Invalid(_)) => {}
-            other => panic!("{other:?}"),
+        // Раунд 5: подделка метки и управляющие символы. Мутация: без проверки → POST, красный.
+        for d in ["x".repeat(250), "x [awgm:other/x]".to_owned(), "a\nb".to_owned(), "a\u{1b}b".to_owned()] {
+            match create_wg(&c, &d).await {
+                Err(GuestError::Invalid(_)) => {}
+                other => panic!("{d:?}: {other:?}"),
+            }
         }
         assert!(c.f.requests().is_empty(), "{:?}", c.f.requests());
     }
