@@ -241,40 +241,9 @@ fn sync_dir(path: &Path, warn: Warn) {
 mod tests {
     use super::*;
     use serde::{Deserialize, Serialize};
-    use std::ops::Deref;
+    use awgm_devkit::TmpDir;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// Временный каталог теста, удаляется при Drop (харнесс ядра сюда не тянется).
-    struct TmpDir(PathBuf);
-
-    impl TmpDir {
-        fn new(name: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let d = std::env::temp_dir().join(format!(
-                "awgm-store-{}-{}-{name}",
-                std::process::id(),
-                SEQ.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&d);
-            std::fs::create_dir_all(&d).unwrap();
-            TmpDir(d)
-        }
-    }
-
-    impl Deref for TmpDir {
-        type Target = Path;
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TmpDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     /// Тестам предупреждения не нужны: сбой fsync каталога без рута не воспроизвести.
     fn no_warn(_: &dyn std::fmt::Display) {}

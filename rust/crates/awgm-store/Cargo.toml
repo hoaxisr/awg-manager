@@ -10,4 +10,5 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [dev-dependencies]
+awgm-devkit = { path = "../awgm-devkit" }
 tokio = { version = "1", features = ["macros", "test-util"] }
