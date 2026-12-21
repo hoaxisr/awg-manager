@@ -285,10 +285,11 @@ impl Error for ReadyError {
 /// - `spawn` передаёт исключительное владение `Child` и read-end readiness-FD,
 ///   но не ждёт готовности демона;
 /// - `wait_ready` потребляет владение и возвращает его только при готовности;
-///   при любом неуспехе readiness-FD закрывается, процессу best-effort
-///   посылается SIGTERM, а если он не завершился сразу, его перехватывает
-///   временный фоновый reaper. `wait_ready` не ждёт teardown и не блокируется
-///   на процессе, игнорирующем SIGTERM;
+///   повторный `wait_ready` после готовности безопасен и сразу возвращает
+///   владение. При любом неуспехе readiness-FD закрывается, процессу
+///   best-effort посылается SIGTERM, а если он не завершился сразу, его
+///   перехватывает временный фоновый reaper. `wait_ready` не ждёт teardown и
+///   не блокируется на процессе, игнорирующем SIGTERM;
 /// - после успешного `wait_ready` владелец обязан завершить владение через
 ///   `wait` или `shutdown`: они потребляют значение, дожидаются процесса и
 ///   перехватывают его; `terminate` только посылает SIGTERM;
@@ -380,17 +381,20 @@ impl FircdProcess {
     /// Событийно дожидается готовности `fircd` до переданного срока.
     ///
     /// Потребляет владение: при успехе возвращает его обратно, а read-end
-    /// readiness-FD уже закрыт. При ошибке различает ранний выход, закрытие FD
+    /// readiness-FD уже закрыт. Повторный вызов после готовности безопасен и
+    /// сразу возвращает владение. Сообщение читается до EOF в пределах
+    /// исходного срока: ровно один байт `'1'` до EOF — готовность, иной байт
+    /// или лишние байты после `'1'` — ошибка протокола, EOF без байта —
+    /// закрытие без готовности. При ошибке различает ранний выход, закрытие FD
     /// без байта, нарушение протокола, таймаут и ошибку ввода-вывода; процесс
     /// при этом останавливается неблокирующе (SIGTERM, неблокирующие
     /// `try_wait`, при необходимости фоновый reaper) и перехватывается без
     /// бесконечного ожидания. Основное ожидание — событие `poll(2)` с
     /// оставшимся временем; таймерных повторов и опроса сокета/логов нет.
     pub fn wait_ready(mut self, deadline: Instant) -> Result<Self, ReadyError> {
-        let ready = self
-            .ready
-            .take()
-            .expect("FircdProcess владеет readiness-FD до wait_ready");
+        let Some(ready) = self.ready.take() else {
+            return Ok(self);
+        };
         let outcome = await_ready(ready.as_raw_fd(), deadline);
         drop(ready);
         match outcome {
@@ -563,7 +567,32 @@ fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
     libc::c_int::try_from(millis).unwrap_or(libc::c_int::MAX)
 }
 
+#[derive(Default)]
+struct ReadyMessage {
+    saw_ready: bool,
+}
+
+impl ReadyMessage {
+    fn observe(&mut self, bytes: &[u8]) -> Option<ReadyOutcome> {
+        if !self.saw_ready && bytes == b"1" {
+            self.saw_ready = true;
+            None
+        } else {
+            Some(ReadyOutcome::Protocol)
+        }
+    }
+
+    fn finish(&self) -> ReadyOutcome {
+        if self.saw_ready {
+            ReadyOutcome::Ready
+        } else {
+            ReadyOutcome::Closed
+        }
+    }
+}
+
 fn await_ready(fd: RawFd, deadline: Instant) -> ReadyOutcome {
+    let mut message = ReadyMessage::default();
     loop {
         let now = Instant::now();
         if now >= deadline {
@@ -595,7 +624,7 @@ fn await_ready(fd: RawFd, deadline: Instant) -> ReadyOutcome {
             return ReadyOutcome::Io(io::Error::from_raw_os_error(libc::EBADF));
         }
         let mut buffer = [0u8; 2];
-        loop {
+        let read = loop {
             // SAFETY: buffer — валидная записываемая память длины 2.
             let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
             if read < 0 {
@@ -605,50 +634,13 @@ fn await_ready(fd: RawFd, deadline: Instant) -> ReadyOutcome {
                 }
                 return ReadyOutcome::Io(error);
             }
-            if read == 0 {
-                return ReadyOutcome::Closed;
-            }
-            if read == 1 && buffer[0] == b'1' {
-                // Проверяем без ожидания, не пришёл ли лишний байт отдельной
-                // записью; writer может быть уже закрыт (POLLHUP без POLLIN).
-                let mut check = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                let extra = loop {
-                    // SAFETY: poll получает валидный pollfd и нулевой таймаут.
-                    let ready = unsafe { libc::poll(&mut check, 1, 0) };
-                    if ready < 0 {
-                        let error = io::Error::last_os_error();
-                        if error.kind() == io::ErrorKind::Interrupted {
-                            continue;
-                        }
-                        return ReadyOutcome::Io(error);
-                    }
-                    break ready;
-                };
-                if extra > 0 && check.revents & libc::POLLIN != 0 {
-                    let mut byte = [0u8; 1];
-                    loop {
-                        // SAFETY: byte — валидная записываемая память длины 1.
-                        let n = unsafe { libc::read(fd, byte.as_mut_ptr().cast(), byte.len()) };
-                        if n < 0 {
-                            let error = io::Error::last_os_error();
-                            if error.kind() == io::ErrorKind::Interrupted {
-                                continue;
-                            }
-                            return ReadyOutcome::Io(error);
-                        }
-                        if n > 0 {
-                            return ReadyOutcome::Protocol;
-                        }
-                        break;
-                    }
-                }
-                return ReadyOutcome::Ready;
-            }
-            return ReadyOutcome::Protocol;
+            break read as usize;
+        };
+        if read == 0 {
+            return message.finish();
+        }
+        if let Some(outcome) = message.observe(&buffer[..read]) {
+            return outcome;
         }
     }
 }
@@ -1065,19 +1057,82 @@ done
         assert_reaped(pid);
     }
 
-    // B35: байт готовности принимается сразу, не дожидаясь EOF до deadline.
+    // B35: после '1' wait_ready ждёт EOF до исходного deadline.
     #[test]
-    fn b35_wait_ready_does_not_require_eof_after_byte() {
+    fn b35_wait_ready_requires_eof_after_ready_byte_until_deadline() {
         let dir = TempDir::new();
+        let armed = dir.fifo("armed");
         let script = dir.ready_script(
             "ready-open.sh",
-            "eval \"printf '1' >&$ready_fd\"\nexec /bin/sleep 30",
+            &format!(
+                "trap '' TERM\neval \"printf '1' >&$ready_fd\"\nprintf x > '{}'\nexec /bin/sleep 30",
+                armed.display()
+            ),
         );
         let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
+        let _guard = KillGuard::new(pid);
+        read_byte(&armed);
+        let error = process
+            .wait_ready(Instant::now() + Duration::from_millis(200))
+            .expect_err("EOF не получен");
+        assert!(
+            matches!(error, ReadyError::Timeout { exit: None }),
+            "ожидался Timeout без статуса: {error}"
+        );
+        // SAFETY: kill с сигналом 0 проверяет существование процесса.
+        assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, 0) });
+    }
+
+    // B35: протокол читается до EOF; лишний байт отдельным чтением после '1' — ошибка.
+    #[test]
+    fn b35_ready_message_requires_single_one_then_eof() {
+        let mut message = ReadyMessage::default();
+        assert!(message.observe(b"1").is_none());
+        assert!(matches!(
+            message.observe(b"2"),
+            Some(ReadyOutcome::Protocol)
+        ));
+        assert!(matches!(
+            ReadyMessage::default().finish(),
+            ReadyOutcome::Closed
+        ));
+
+        let mut message = ReadyMessage::default();
+        assert!(message.observe(b"1").is_none());
+        assert!(matches!(message.finish(), ReadyOutcome::Ready));
+
+        for bytes in [
+            b"2".as_slice(),
+            b"11".as_slice(),
+            b"12".as_slice(),
+            b"1\0".as_slice(),
+        ] {
+            assert!(
+                matches!(
+                    ReadyMessage::default().observe(bytes),
+                    Some(ReadyOutcome::Protocol)
+                ),
+                "{bytes:?}"
+            );
+        }
+    }
+
+    // B35: повторный wait_ready после готовности не паникует.
+    #[test]
+    fn b35_wait_ready_repeat_after_ready_is_safe() {
+        let dir = TempDir::new();
+        let script = dir.ready_script(
+            "ready-repeat.sh",
+            "eval \"printf '1' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
+        );
+        let process = spawn_process(&dir, &script).expect("запуск");
+        let pid = process.id();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let process = process.wait_ready(deadline).expect("готовая служба");
         let process = process
-            .wait_ready(Instant::now() + Duration::from_secs(30))
-            .expect("байт готовности получен");
+            .wait_ready(deadline)
+            .expect("повторный wait_ready после готовности безопасен");
         assert!(process.ready.is_none());
         assert_eq!(
             process.shutdown().expect("остановка").signal(),
