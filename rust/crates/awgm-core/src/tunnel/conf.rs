@@ -101,8 +101,10 @@ pub fn asc(p: &AwgParams) -> Option<Value> {
     Some(v)
 }
 
-/// Проверки записи, какой она станет: зовёт супервизор до `store.update` — мутаторы
-/// записи чистые и версии прошивки не знают.
+/// Проверки записи, какой она станет: зовёт супервизор внутри мутатора `store.update`
+/// после `record::create`/`record::edit` — проверяется ровно ложащаяся на диск запись.
+/// Функция чистая; версию прошивки супервизор берёт до правки (мутаторы `record` её не
+/// знают).
 pub fn check(t: &Tunnel, release: Option<&Release>) -> Result<(), String> {
     let p = &t.interface().awg;
     match t.backend() {

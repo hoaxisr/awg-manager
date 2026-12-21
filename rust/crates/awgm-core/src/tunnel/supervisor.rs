@@ -94,6 +94,8 @@ struct Inner {
     rand: Mutex<Box<dyn Read + Send>>,
     now: fn() -> u64,
     deleted: broadcast::Sender<TunnelId>,
+    /// Удаления в полёте.
+    deleting: Mutex<BTreeSet<TunnelId>>,
     /// Читатель приёмника хуков и цикл супервизора.
     jobs: Mutex<Option<(JoinHandle<()>, JoinHandle<()>)>>,
 }
@@ -121,6 +123,7 @@ pub fn spawn(w: World, hooks: mpsc::Receiver<Hook>, rand: Box<dyn Read + Send>, 
         rand: Mutex::new(rand),
         now,
         deleted: broadcast::channel(DELETED_CAP).0,
+        deleting: Mutex::new(BTreeSet::new()),
         jobs: Mutex::new(None),
     });
     let reader = tokio::spawn(read_hooks(hooks, msgs));
@@ -142,6 +145,8 @@ impl Tunnels {
         let id = {
             let snap = self.x.w.store.get();
             let mut rand = lock(&self.x.rand);
+            // Подходящего варианта `Reason` нет; ближайший — `Kernel`: источник — ядро
+            // (`/dev/urandom`), а не NDMS, хранилище или DNS.
             TunnelId::generate(&mut **rand, &|id| snap.tunnels.get(id).is_some())
                 .map_err(|e| TunnelError::Failed(Reason::Kernel(format!("случайный id: {e}"))))?
         };
@@ -197,6 +202,17 @@ impl Tunnels {
         self.x.open()?;
         // Тот же отказ, что даст удаление записи, — на копии, до сноса.
         record::remove(&mut CoreData::clone(&self.x.w.store.get()), id).map_err(TunnelError::Record)?;
+        // Второе удаление того же id, пока идёт первое, — записи для него уже нет: иначе
+        // его `Delete` застал бы кончившуюся задачу и вернул `Closed`.
+        if !lock(&self.x.deleting).insert(id.clone()) {
+            return Err(TunnelError::Record(RecordError::NotFound(id.clone())));
+        }
+        let r = self.delete_steps(id).await;
+        lock(&self.x.deleting).remove(id);
+        r
+    }
+
+    async fn delete_steps(&self, id: &TunnelId) -> Result<(), TunnelError> {
         let (tx, rx) = oneshot::channel();
         self.x.send(id, Event::Delete(tx))?;
         match rx.await.map_err(|_| TunnelError::Closed)? {
@@ -204,9 +220,13 @@ impl Tunnels {
             // туннель остался бы без неё до рестарта ядра.
             Ok(()) => self.forget(id).await.inspect_err(|_| drop(self.x.add_task(id))),
             Err(Reason::Foreign(n)) => {
+                let dns: Vec<String> =
+                    self.x.w.store.get().tunnels.get(id).map(|t| t.dns_set().iter().map(ToString::to_string).collect()).unwrap_or_default();
                 self.unset_route(id).await?;
                 self.forget(id).await?;
-                crate::log::warn(format_args!("туннель {id}: запись {n} оставлена пользователю"));
+                // Серверы имён на чужой записи не снимаем (F517) — пользователю их список.
+                let dns = if dns.is_empty() { String::new() } else { format!("; серверы имён остались: {}", dns.join(", ")) };
+                crate::log::warn(format_args!("туннель {id}: запись {n} оставлена пользователю{dns}"));
                 Ok(())
             }
             Err(r) => Err(TunnelError::Failed(r)),
@@ -278,15 +298,19 @@ impl Tunnels {
         let map = self.x.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| TunnelError::Failed(Reason::Ndms(e.to_string())))?;
         let snap = self.x.w.store.get();
         let kernel: Vec<&TunnelId> = snap.tunnels.iter().filter(|(_, t)| t.backend() == Backend::Kernel).map(|(id, _)| id).collect();
+        // От первого `Suspend` до цикла `KmodLoaded` возврата нет: иначе остановленные
+        // остались бы без повода подняться.
         let mut replies = Vec::new();
         for id in kernel.iter().filter(|id| snap.tunnels.get(id).is_some_and(|t| self.x.admin_up(t, &map))) {
             let (tx, rx) = oneshot::channel();
-            self.x.send(id, Event::Suspend(tx))?;
-            replies.push(rx);
+            if self.x.send(id, Event::Suspend(tx)).is_ok() {
+                replies.push(rx);
+            }
         }
         let mut failed = None;
         for rx in replies {
-            if let Err(r) = rx.await.map_err(|_| TunnelError::Closed)? {
+            // Ответ брошен — задачи нет (запись удалена, остановка): останавливать нечего.
+            if let Ok(Err(r)) = rx.await {
                 failed.get_or_insert(r);
             }
         }
@@ -297,7 +321,7 @@ impl Tunnels {
         // И при отказе: модуль мог остаться на месте — туннели поднимаются, если он есть.
         // Только kernel: у nativewg `KmodLoaded` — повод старта лежащего (ревью T6).
         for id in kernel {
-            self.x.send(id, Event::KmodLoaded)?;
+            let _ = self.x.send(id, Event::KmodLoaded);
         }
         reloaded
     }
@@ -305,7 +329,8 @@ impl Tunnels {
     /// B23: приём событий закрыт, идущие шаги дожидаются, задачи кончаются. Команд
     /// остановки нет, модуль не выгружается.
     pub async fn shutdown(self) {
-        let tasks = lock(&self.x.tasks).take();
+        // Отправители бросаются сразу: задача не разбирает и уже стоящее в очереди.
+        let mems: Vec<_> = lock(&self.x.tasks).take().into_iter().flat_map(BTreeMap::into_values).map(|h| h.mem).collect();
         let _ = self.x.msgs.send(Msg::Stop);
         let jobs = lock(&self.x.jobs).take();
         if let Some((reader, main)) = jobs {
@@ -314,8 +339,7 @@ impl Tunnels {
             reader.abort();
             let _ = main.await;
         }
-        for TaskHandle { events, mut mem } in tasks.into_iter().flat_map(BTreeMap::into_values) {
-            drop(events);
+        for mut mem in mems {
             // Отправитель `mem` живёт в задаче: его закрытие — конец задачи.
             while mem.changed().await.is_ok() {}
         }
@@ -445,14 +469,37 @@ async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices:
         // Ветви — только приём; разбор (с вызовами NDMS) идёт после выбора, не отменяется.
         tokio::select! {
             biased;
-            m = msgs.recv() => match m {
-                Some(Msg::Hook(h)) => boot.hook(&x, h).await,
+            m = msgs.recv() => {
+                // Пачка: всё, что уже в очереди, — один список и одна модель на пачку, а не
+                // на хук: при «грязной» карте и медленном NDMS очередь иначе росла бы.
+                let mut batch = Vec::new();
                 #[cfg(test)]
-                Some(Msg::Probe(reply)) => {
+                let mut probes = Vec::new();
+                let mut stop = false;
+                let mut next = m;
+                loop {
+                    match next {
+                        Some(Msg::Hook(h)) => batch.push(h),
+                        #[cfg(test)]
+                        Some(Msg::Probe(reply)) => probes.push(reply),
+                        Some(Msg::Stop) | None => stop = true,
+                    }
+                    match msgs.try_recv() {
+                        Ok(m) => next = Some(m),
+                        Err(_) => break,
+                    }
+                }
+                if !batch.is_empty() {
+                    boot.hooks(&x, batch).await;
+                }
+                #[cfg(test)]
+                for reply in probes {
                     let _ = reply.send(());
                 }
-                Some(Msg::Stop) | None => return,
-            },
+                if stop {
+                    return;
+                }
+            }
             Some(n) = notices.recv() => x.notice(n),
             () = stable => boot.stable(&x),
         }
@@ -471,9 +518,9 @@ impl Boot {
         let snap = x.w.store.get();
         for (id, t) in snap.tunnels.iter() {
             // Поднятый — приём без перезапуска (B23). Без WAN — `Boot` сразу: задача встаёт
-            // в `WanDown`, повтор по `Wan(Up)`. Выключенным `Boot` тоже нужен: Р5 (W
-            // «поднят не нами») и полное применение неприменённой правки (`stale`).
-            if !gateway || x.admin_up(t, &map) {
+            // в `WanDown`, повтор по `Wan(Up)`. Выключенным — сразу: шлюз им не нужен, а
+            // `Boot` нужен ради Р5 (W «поднят не нами») и полного применения `stale`.
+            if !gateway || !t.enabled() || x.admin_up(t, &map) {
                 let _ = x.send(id, Event::Boot);
             } else {
                 self.waiting.push(id.clone());
@@ -484,9 +531,9 @@ impl Boot {
         }
     }
 
-    /// Хук (Q2): по одному, в порядке приёмника. Карта — `snapshot(MAX)`: хуки списков
-    /// не порождают (B14).
-    async fn hook(&mut self, x: &Inner, h: Hook) {
+    /// Пачка хуков (Q2) в порядке приёмника. Карта — `snapshot(MAX)`, одна на пачку: хуки
+    /// списков не порождают (B14).
+    async fn hooks(&mut self, x: &Inner, batch: Vec<Hook>) {
         if !self.started {
             return self.try_start(x).await;
         }
@@ -501,10 +548,12 @@ impl Boot {
             }
         }
         let snap = x.w.store.get();
-        if let Some((id, _)) = snap.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.ndms() == h.id)) {
-            let _ = x.send(id, Event::Hook(h));
+        for h in batch {
+            if let Some((id, _)) = snap.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.ndms() == h.id)) {
+                let _ = x.send(id, Event::Hook(h));
+            }
         }
-        // Р27: любой хук — повод для причин `Dns`/`Ndms`, остальным не нужен.
+        // Р27: любой хук — повод для причин `Dns`/`Ndms`, остальным не нужен; один на пачку.
         x.send_where(|m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))), || Event::World);
     }
 
@@ -522,7 +571,9 @@ mod tests {
     use crate::ndms::Firmware;
     use crate::ndms::firmware::Release;
     use crate::ndms::hooks::{HOOKS_CAP, HookKind};
-    use crate::sys::exec::{AWG, INSMOD, RMMOD, Recorder, Reply as Run, WG};
+    use crate::sys::exec::{AWG, Cmd, ExecError, INSMOD, Output, RMMOD, Recorder, Reply as Run, Runner, WG};
+    use std::future::Future;
+    use std::pin::Pin;
     use crate::sys::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir, hookcap};
     use crate::tunnel::link::{self, Link};
@@ -890,7 +941,8 @@ mod tests {
         x.iface("OpkgTun3", "Home VPN", "running");
         x.owned(A, |d, id| {
             let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false };
-            record::set_endpoint_route(d, id, Some(r))
+            record::set_endpoint_route(d, id, Some(r))?;
+            record::set_dns(d, id, vec!["192.0.2.53".parse().unwrap()])
         })
         .await;
         x.go();
@@ -906,7 +958,10 @@ mod tests {
         assert!(has(&lines, "route del 192.0.2.1/32 dev ppp0"), "{lines:?}");
         assert!(x.rec_of(A).is_none());
         assert_eq!(sub.try_recv().unwrap(), id(A));
-        assert_eq!(logged("W ", "оставлена пользователю").len(), 1);
+        let w = logged("W ", "оставлена пользователю");
+        assert_eq!(w.len(), 1);
+        // Ревью M2: свои серверы имён на чужой записи не снимаются — их список пользователю.
+        assert!(w[0].contains("192.0.2.53"), "{w:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1194,18 +1249,62 @@ mod tests {
         }
     }
 
-    // Мутация: `KmodLoaded` до выгрузки / без ожидания ответов `Suspend` → `link add` до
-    // `rmmod`, красный.
+    /// Runner теста: `rmmod` ждёт ворот (`reached` — дошёл до них), прочее — Recorder.
+    struct Gated {
+        rec: Arc<Recorder>,
+        gate: Mutex<Option<oneshot::Receiver<()>>>,
+        reached: Arc<tokio::sync::Notify>,
+    }
+
+    impl Runner for Gated {
+        fn run<'a>(&'a self, cmd: &'a Cmd) -> Pin<Box<dyn Future<Output = Result<Output, ExecError>> + Send + 'a>> {
+            Box::pin(async move {
+                if cmd.program == RMMOD {
+                    let gate = self.gate.lock().unwrap().take();
+                    if let Some(g) = gate {
+                        self.reached.notify_one();
+                        let _ = g.await;
+                    }
+                }
+                self.rec.run(cmd).await
+            })
+        }
+    }
+
+    // Ревью I3: пока `rmmod` держат ворота, доставлены хуки остановки, прошло своё окно,
+    // пришли хук-повод `World` и правка (`Edited`) — `link add` нет. Мутации: `KmodLoaded` между ответами
+    // `Suspend` и `reload`; стоп без причины `NoModule` (task.rs); `Suspend` без ожидания
+    // ответов; `KmodLoaded` и nativewg → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_q11_reload_suspends_kernel_only_then_restarts() {
         let mut x = sx().await;
         x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
         x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
         x.kmod_files("1.0.2", "1.0.1");
+        let (open, gate) = oneshot::channel();
+        let reached = Arc::new(tokio::sync::Notify::new());
+        x.w.run = Arc::new(Gated { rec: x.rec.clone(), gate: Mutex::new(Some(gate)), reached: reached.clone() });
         x.go();
         x.sync().await;
         x.reset();
-        x.t().kmod_reload().await.unwrap();
+        let t = x.t().clone();
+        let job = tokio::spawn(async move { t.kmod_reload().await });
+        reached.notified().await;
+        // К выгрузке остановка уже закончена: ответы `Suspend` дождались.
+        assert!(has(&x.lines(), "link del dev opkgtun3"), "{:?}", x.lines());
+        for (_, h) in hookcap(114..=117, Some(("OpkgTun0", "OpkgTun3", "opkgtun3"))) {
+            x.hook(h).await;
+        }
+        x.sync().await;
+        tokio::time::sleep(OWN_WINDOW + Duration::from_secs(1)).await;
+        x.hook(layer("Bridge0", "br0", "link", "running")).await;
+        // Правка — повод старта у туннеля без причины; у `NoModule` — нет (таблица причин).
+        x.t().edit(&id(A), TunnelEdit { name: Some("renamed".into()), ..TunnelEdit::default() }).await.unwrap();
+        x.sync().await;
+        let lines = x.lines();
+        assert!(!has(&lines, "link add") && !has(&lines, RMMOD), "{lines:?}");
+        open.send(()).unwrap();
+        job.await.unwrap().unwrap();
         x.sync().await;
         let lines = x.lines();
         let at = |s: &str| lines.iter().position(|l| l.contains(s)).unwrap_or_else(|| panic!("{s}: {lines:?}"));
@@ -1217,6 +1316,111 @@ mod tests {
         assert!(!x.posts().iter().any(|p| p.to_string().contains("Wireguard2")), "{:?}", x.posts());
         assert!(x.rec_of(A).unwrap().enabled() && x.rec_of(B).unwrap().enabled());
         assert!(!matches!(x.state(A).await, State::Error(_)), "{:?}", x.state(A).await);
+    }
+
+    // Ревью I2: задача кончилась (ответ `Suspend` брошен) — «туннеля нет», перезагрузка идёт
+    // дальше, остальные поднимаются. Мутация: брошенный ответ — возврат `Closed` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_q11_reload_survives_gone_task() {
+        let mut x = sx().await;
+        x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
+        x.add(B, Backend::Kernel, 4, "running", Some("amneziawg"), |_| {}).await;
+        x.kmod_files("1.0.2", "1.0.1");
+        x.go();
+        x.sync().await;
+        // Запись B снята — задача кончается на следующем событии; запись вернули, ручка в
+        // карте осталась от кончившейся задачи (удаление посреди перезагрузки).
+        x.owned(B, record::remove).await;
+        x.t().x.send(&id(B), Event::World).unwrap();
+        let closed = || lock(&x.t().x.tasks).as_ref().unwrap()[&id(B)].events.is_closed();
+        until(closed).await;
+        let l = Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into());
+        x.owned(B, move |d, id| {
+            record::create(d, id.clone(), sample("tun"), 1)?;
+            record::set_enabled(d, id, true)?;
+            record::set_link(d, id, Some(l))
+        })
+        .await;
+        x.reset();
+        x.t().kmod_reload().await.unwrap();
+        x.sync().await;
+        let lines = x.lines();
+        assert!(has(&lines, RMMOD) && has(&lines, INSMOD), "{lines:?}");
+        assert!(has(&lines, "link add dev opkgtun3"), "{lines:?}");
+        assert!(!matches!(x.state(A).await, State::Error(_)), "{:?}", x.state(A).await);
+    }
+
+    // Ревью I1, M7/M8: пачка хуков при «грязной» карте и отказе списка — один список у
+    // супервизора и один повтор задачи с причиной `Ndms`. Мутация: снимок на каждый хук →
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i1_hook_batch_one_list() {
+        let mut x = sx().await;
+        x.add(A, Backend::Kernel, 3, "disabled", None, |_| {}).await;
+        x.go();
+        x.sync().await;
+        x.f.rule("", Reply::FailList);
+        x.w.ndms.ifaces().mark_dirty();
+        tokio::time::sleep(GATEWAY_STABLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(matches!(x.t().x.mem(&id(A)).reason, Some(Reason::Ndms(_))), "{:?}", x.t().x.mem(&id(A)));
+        x.reset();
+        for i in 0..10 {
+            let h = layer("Bridge0", "br0", "link", if i % 2 == 0 { "pending" } else { "running" });
+            x.w.ndms.ifaces().apply(h.clone());
+            x.hooks.try_send(h).unwrap();
+        }
+        x.sync().await;
+        assert_eq!(x.f.gets("/rci/show/interface"), 2, "{:?}", x.f.requests());
+        assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Ревью M1: приём закрыт — стоящий в очереди `Enable` не разбирается. Мутация: без
+    // проверки `is_closed` в задаче → `up:true`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_m1_shutdown_drops_queued_events() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        x.go();
+        x.sync().await;
+        x.reset();
+        x.t().set_enabled(&id(A), true).await.unwrap();
+        x.t.take().unwrap().shutdown().await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());
+        assert!(x.rec_of(A).unwrap().enabled());
+    }
+
+    // Ревью M5: выключенным `Boot` — сразу, без срока шлюза. Мутация: выключенные ждут срок
+    // → W нет на нулевой секунде, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_m5_disabled_boot_immediately() {
+        let mut x = sx().await;
+        x.add(A, Backend::Kernel, 3, "running", Some("tun"), |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        crate::log::take_lines();
+        x.go();
+        x.sync().await;
+        assert_eq!(logged("W ", "поднят не нами").len(), 1);
+        assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Ревью M6: второе удаление того же id, пока идёт первое, — `NotFound`. Мутация: без
+    // учёта удалений в полёте → `Closed`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_m6_second_concurrent_delete_not_found() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        x.f.rule("\"no\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+        x.go();
+        x.sync().await;
+        let t = x.t().clone();
+        let first = tokio::spawn(async move { t.delete(&id(A)).await });
+        until(|| x.posts().iter().any(|p| p.to_string().contains("\"no\":true"))).await;
+        assert_eq!(x.t().delete(&id(A)).await, Err(TunnelError::Record(RecordError::NotFound(id(A)))));
+        first.await.unwrap().unwrap();
+        assert!(x.rec_of(A).is_none());
     }
 
     #[tokio::test(start_paused = true)]

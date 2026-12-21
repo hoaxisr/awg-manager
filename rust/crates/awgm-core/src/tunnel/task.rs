@@ -180,6 +180,11 @@ impl Task {
                     }
                 }
             };
+            // Приём закрыт (`shutdown` бросил все отправители, B23): стоящее в очереди не
+            // разбирается — `is_closed` верен и при непустом буфере (tokio: tx_count == 0).
+            if rx.is_closed() {
+                return;
+            }
             // Р23: подряд стоящие в очереди `World` — одно.
             if matches!(ev, Event::World) {
                 while let Ok(more) = rx.try_recv() {
