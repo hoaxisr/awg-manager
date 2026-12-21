@@ -60,6 +60,7 @@ name = "awgm-core"
 version = "3.0.0"
 dependencies = [
  "awgm-devkit",
+ "awgm-proto",
  "awgm-store",
  "axum",
  "http-body-util",
@@ -106,6 +107,14 @@ dependencies = [
  "libc",
  "sha2",
  "tar",
+]
+
+[[package]]
+name = "awgm-proto"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -4,6 +4,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use awgm_proto::error::{Code, ErrorBody};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -26,57 +27,59 @@ pub fn router(t: Tunnels) -> Router {
         .route("/api/tunnels/{id}/stop", post(stop))
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
-        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "нет такого пути") })
+        .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async {
-            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "метод не поддерживается")
+            ApiError::new(Code::MethodNotAllowed, "метод не поддерживается")
         })
         .with_state(t)
 }
 
-/// Ошибка API (ADR-0008).
+/// Ошибка API (ADR-0008): статус выводится из кода контракта.
 #[derive(Debug)]
 struct ApiError {
-    status: StatusCode,
-    code: &'static str,
+    code: Code,
     message: String,
+    details: Option<serde_json::Value>,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> ApiError {
-        ApiError { status, code, message: message.into() }
+    fn new(code: Code, message: impl Into<String>) -> ApiError {
+        ApiError { code, message: message.into(), details: None }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(serde_json::json!({ "code": self.code, "message": self.message }))).into_response()
+        // Статусы таблицы `Code::status` — все из стандартного диапазона 100..=999.
+        let status = StatusCode::from_u16(self.code.status()).expect("status of Code is valid");
+        let mut body = ErrorBody::new(self.code, self.message);
+        body.details = self.details;
+        (status, Json(body)).into_response()
     }
 }
 
 impl From<TunnelError> for ApiError {
     fn from(e: TunnelError) -> ApiError {
-        let (status, code) = match &e {
-            TunnelError::Record(RecordError::NotFound(_)) => (StatusCode::NOT_FOUND, "not_found"),
-            TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. }) => (StatusCode::CONFLICT, "conflict"),
-            TunnelError::Record(RecordError::UnknownParent(_) | RecordError::Cycle(_) | RecordError::Invalid(_)) => {
-                (StatusCode::BAD_REQUEST, "invalid_body")
-            }
-            TunnelError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
-            TunnelError::Failed(_) | TunnelError::Closed => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        let code = match &e {
+            TunnelError::Record(RecordError::NotFound(_)) => Code::NotFound,
+            TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. }) => Code::Conflict,
+            TunnelError::Record(RecordError::UnknownParent(_) | RecordError::Cycle(_) | RecordError::Invalid(_)) => Code::InvalidBody,
+            TunnelError::Store(_) => Code::Internal,
+            TunnelError::Failed(_) | TunnelError::Closed => Code::Unavailable,
         };
-        ApiError::new(status, code, e.to_string())
+        ApiError::new(code, e.to_string())
     }
 }
 
 /// Тело разбирается здесь, а не экстрактором `Json`: отказ — в формате ADR-0008, с текстом
 /// serde (у неизвестного поля — его имя), и без требования `Content-Type`.
 fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
-    serde_json::from_slice(b).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_body", e.to_string()))
+    serde_json::from_slice(b).map_err(|e| ApiError::new(Code::InvalidBody, e.to_string()))
 }
 
 /// Негодный id — такого туннеля нет.
 fn id(s: &str) -> Result<TunnelId, ApiError> {
-    s.parse().map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", format!("туннеля {s} нет")))
+    s.parse().map_err(|_| ApiError::new(Code::NotFound, format!("туннеля {s} нет")))
 }
 
 #[derive(Serialize)]

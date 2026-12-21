@@ -23,8 +23,6 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-/// По User-Agent наш запрос узнаётся в `show authentication session` роутера.
-const USER_AGENT: &str = concat!("awgm-core/", env!("AWGM_VERSION"));
 /// Отказ прошивки 5.01.C.9: loopback :79 закрыт, RCI доступен только через SCGI-сокет.
 const LOOPBACK_CLOSED: &str = "0x1867";
 
@@ -115,19 +113,20 @@ struct Call {
 }
 
 impl Call {
-    fn build(&self, addr: SocketAddr, token: Option<&str>) -> Request<Full<Bytes>> {
+    fn build(&self, addr: SocketAddr, ua: &str, token: Option<&str>) -> Request<Full<Bytes>> {
         let mut b = Request::builder()
             .method(self.method.clone())
             .uri(self.uri.clone())
             .header(header::HOST, addr.to_string())
-            .header(header::USER_AGENT, USER_AGENT);
+            .header(header::USER_AGENT, ua);
         if self.method == Method::POST {
             b = b.header(header::CONTENT_TYPE, "application/json");
         }
         if let Some(t) = token {
             b = b.header(TOKEN_HEADER, t);
         }
-        // Метод, Uri и значения заголовков уже валидны по типу или постоянны, токен — только
+        // Метод, Uri и значения заголовков уже валидны по типу или постоянны (User-Agent — из
+        // VERSION, его проверяет тест транспорта), токен — только
         // [A-Za-z0-9] (token::parse_generated): сборка не отказывает.
         b.body(Full::new(self.body.clone())).expect("valid request parts")
     }
@@ -144,6 +143,8 @@ pub struct Rci {
 pub fn spawn(cfg: RciConfig) -> Rci {
     let (jobs, mut rx) = mpsc::unbounded_channel::<Req>();
     let queue_timeout = cfg.queue_timeout;
+    // По User-Agent наш запрос узнаётся в `show authentication session` роутера.
+    let ua = format!("awgm-core/{}", awgm_proto::VERSION);
     tokio::spawn(async move {
         let mut conn: Option<Conn> = None;
         let mut use_scgi = false;
@@ -158,7 +159,7 @@ pub fn spawn(cfg: RciConfig) -> Rci {
             if use_scgi {
                 deadline = Instant::now() + cfg.timeout;
                 // По SCGI токен не шлётся (`AUTH_ALLOWED=1`), выпускать его незачем.
-                r = scgi_by(deadline, &cfg.scgi_socket, &call).await;
+                r = scgi_by(deadline, &cfg.scgi_socket, &ua, &call).await;
             } else {
                 // Выпуск токена — вне срока запроса: срок запроса не обрывает выпуск посередине,
                 // между `generate` и снятием прежних токенов (у каждого вызова ndmc свой
@@ -167,7 +168,7 @@ pub fn spawn(cfg: RciConfig) -> Rci {
                 // следующий в очереди получает Stage::Queue — принято.
                 let sent = token.current().await.map(str::to_owned);
                 deadline = Instant::now() + cfg.timeout;
-                r = exchange_by(deadline, cfg.addr, &mut conn, &call, sent.as_deref()).await;
+                r = exchange_by(deadline, cfg.addr, &mut conn, &ua, &call, sent.as_deref()).await;
                 if r.as_ref().is_err_and(token::rejects_token) {
                     let t = Instant::now();
                     let fresh = token.rejected().await.map(str::to_owned);
@@ -176,7 +177,7 @@ pub fn spawn(cfg: RciConfig) -> Rci {
                     // Отказ по токену отбит до исполнения команды — ответ получен, поэтому повтор
                     // допустим и для POST (это не Р5). Токена не было и не появилось — повторять незачем.
                     if sent.is_some() || fresh.is_some() {
-                        r = exchange_by(deadline, cfg.addr, &mut conn, &call, fresh.as_deref()).await;
+                        r = exchange_by(deadline, cfg.addr, &mut conn, &ua, &call, fresh.as_deref()).await;
                     }
                 }
                 // Тот же довод: 403 0x1867 отбит до исполнения, повтор по SCGI допустим для POST.
@@ -185,7 +186,7 @@ pub fn spawn(cfg: RciConfig) -> Rci {
                 if r.as_ref().is_err_and(is_loopback_closed) {
                     use_scgi = true;
                     conn = None;
-                    r = scgi_by(deadline, &cfg.scgi_socket, &call).await;
+                    r = scgi_by(deadline, &cfg.scgi_socket, &ua, &call).await;
                 }
             }
             let _ = reply.send(r);
@@ -237,11 +238,11 @@ fn is_loopback_closed(e: &RciError) -> bool {
     matches!(e, RciError::Http { status: 403, detail: Some(d), .. } if d.contains(LOOPBACK_CLOSED))
 }
 
-async fn scgi_by(deadline: Instant, path: &Path, req: &Call) -> Result<Value, RciError> {
+async fn scgi_by(deadline: Instant, path: &Path, ua: &str, req: &Call) -> Result<Value, RciError> {
     let op = || req.op.clone();
     let uri = req.uri.path_and_query().map_or("/", |p| p.as_str());
     let content_type = if req.method == Method::POST { "application/json" } else { "" };
-    let fut = scgi::request(path, req.method.as_str(), uri, content_type, USER_AGENT, &req.body);
+    let fut = scgi::request(path, req.method.as_str(), uri, content_type, ua, &req.body);
     let reply = match tokio::time::timeout_at(deadline, fut).await {
         Err(_) => return Err(RciError::Timeout { op: op(), stage: Stage::Reply }),
         Ok(Ok(r)) => r,
@@ -291,10 +292,11 @@ async fn exchange_by(
     deadline: Instant,
     addr: SocketAddr,
     conn: &mut Option<Conn>,
+    ua: &str,
     req: &Call,
     token: Option<&str>,
 ) -> Result<Value, RciError> {
-    match tokio::time::timeout_at(deadline, exchange(addr, conn, req, token)).await {
+    match tokio::time::timeout_at(deadline, exchange(addr, conn, ua, req, token)).await {
         Ok(r) => r,
         Err(_) => {
             // Опоздавший ответ не должен достаться следующему запросу: соединение закрываем.
@@ -310,10 +312,11 @@ async fn exchange_by(
 async fn exchange(
     addr: SocketAddr,
     conn: &mut Option<Conn>,
+    ua: &str,
     req: &Call,
     token: Option<&str>,
 ) -> Result<Value, RciError> {
-    let (status, detail, body) = match attempt(addr, conn, req.build(addr, token)).await {
+    let (status, detail, body) = match attempt(addr, conn, req.build(addr, ua, token)).await {
         Ok(r) => r,
         Err(Fail::Other(e)) => return Err(e),
         // Р5: отправленный POST не повторяется никогда — команда могла примениться.
@@ -321,7 +324,7 @@ async fn exchange(
         // Неотправленный запрос или оборванный GET — одна повторная отправка на новом соединении, сразу.
         Err(Fail::Unsent | Fail::Dropped) => {
             *conn = None;
-            match attempt(addr, conn, req.build(addr, token)).await {
+            match attempt(addr, conn, req.build(addr, ua, token)).await {
                 Ok(r) => r,
                 Err(Fail::Other(e)) => return Err(e),
                 Err(Fail::Dropped) => return Err(RciError::Lost { op: req.op.clone() }),

@@ -1,0 +1,123 @@
+//! Коды ошибок контракта (MODULES.md §0): тело `{"code","message","details"?}`, HTTP-статус
+//! выводится из кода.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    NotFound,
+    InvalidBody,
+    Conflict,
+    Unavailable,
+    Forbidden,
+    Internal,
+    MethodNotAllowed,
+    CapabilityMissing,
+    NotOwned,
+    NdmsRejected,
+    NdmsTimeout,
+    UnknownResource,
+    VersionMismatch,
+    ModuleUnavailable,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::NotFound => "not_found",
+            Code::InvalidBody => "invalid_body",
+            Code::Conflict => "conflict",
+            Code::Unavailable => "unavailable",
+            Code::Forbidden => "forbidden",
+            Code::Internal => "internal",
+            Code::MethodNotAllowed => "method_not_allowed",
+            Code::CapabilityMissing => "capability_missing",
+            Code::NotOwned => "not_owned",
+            Code::NdmsRejected => "ndms_rejected",
+            Code::NdmsTimeout => "ndms_timeout",
+            Code::UnknownResource => "unknown_resource",
+            Code::VersionMismatch => "version_mismatch",
+            Code::ModuleUnavailable => "module_unavailable",
+        }
+    }
+
+    pub fn status(self) -> u16 {
+        match self {
+            Code::NotFound => 404,
+            Code::InvalidBody | Code::UnknownResource => 400,
+            Code::Conflict | Code::VersionMismatch => 409,
+            Code::Unavailable | Code::ModuleUnavailable => 503,
+            Code::Forbidden | Code::CapabilityMissing | Code::NotOwned => 403,
+            Code::Internal => 500,
+            Code::MethodNotAllowed => 405,
+            Code::NdmsRejected => 502,
+            Code::NdmsTimeout => 504,
+        }
+    }
+}
+
+/// Тело ошибки. `code` — строка, а не `Code`: доменные коды модуля (`servers.peer_exists`)
+/// идут тем же телом.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+}
+
+impl ErrorBody {
+    pub fn new(code: Code, message: impl Into<String>) -> ErrorBody {
+        ErrorBody { code: code.as_str().to_owned(), message: message.into(), details: None }
+    }
+
+    pub fn with_details(mut self, details: Value) -> ErrorBody {
+        self.details = Some(details);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Мутация: поменять местами два статуса → красный.
+    #[test]
+    fn code_status_table() {
+        let table = [
+            (Code::NotFound, 404, "not_found"),
+            (Code::InvalidBody, 400, "invalid_body"),
+            (Code::Conflict, 409, "conflict"),
+            (Code::Unavailable, 503, "unavailable"),
+            (Code::Forbidden, 403, "forbidden"),
+            (Code::Internal, 500, "internal"),
+            (Code::MethodNotAllowed, 405, "method_not_allowed"),
+            (Code::CapabilityMissing, 403, "capability_missing"),
+            (Code::NotOwned, 403, "not_owned"),
+            (Code::NdmsRejected, 502, "ndms_rejected"),
+            (Code::NdmsTimeout, 504, "ndms_timeout"),
+            (Code::UnknownResource, 400, "unknown_resource"),
+            (Code::VersionMismatch, 409, "version_mismatch"),
+            (Code::ModuleUnavailable, 503, "module_unavailable"),
+        ];
+        for (code, status, s) in table {
+            assert_eq!((code.status(), code.as_str()), (status, s), "{code:?}");
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(s));
+        }
+    }
+
+    // Мутация: снять `skip_serializing_if` → `"details":null`, красный.
+    #[test]
+    fn error_body_omits_empty_details() {
+        let b = ErrorBody::new(Code::NotFound, "нет");
+        assert_eq!(serde_json::to_string(&b).unwrap(), r#"{"code":"not_found","message":"нет"}"#);
+        let b = b.with_details(json!({"capability": "ndms.write"}));
+        assert_eq!(
+            serde_json::to_string(&b).unwrap(),
+            r#"{"code":"not_found","message":"нет","details":{"capability":"ndms.write"}}"#
+        );
+    }
+}

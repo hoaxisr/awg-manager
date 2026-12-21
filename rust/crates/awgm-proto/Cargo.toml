@@ -1,0 +1,12 @@
+[package]
+name = "awgm-proto"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[features]
+# Харнесс тестов модулей: `cfg(test)` чужого крейта не действует.
+testkit = []

@@ -37,8 +37,8 @@ use tunnel::route::SysResolve;
 use tunnel::supervisor;
 use tunnel::world::World;
 
-/// Версия выпуска из файла VERSION (через build.rs или AWGM_VERSION сборщика).
-pub(crate) const VERSION: &str = env!("AWGM_VERSION");
+/// Версия выпуска — одна на ядро и модули (`awgm-proto`).
+pub(crate) use awgm_proto::VERSION;
 
 /// Каталог данных по умолчанию — общий с Go 2.x (global-constraints): на стенде — `--data-dir`.
 const DATA_DIR: &str = "/opt/etc/awg-manager";

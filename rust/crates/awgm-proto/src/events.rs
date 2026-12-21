@@ -1,0 +1,182 @@
+//! События (MODULES.md §2): ядро → модуль — SSE `event: <имя>\ndata: <json>`; модуль → ядро —
+//! `POST /events`; а также тела `POST /ready` и `POST /blocked` (§4).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::name::ModuleName;
+
+/// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", content = "data")]
+pub enum CoreEvent {
+    #[serde(rename = "connected", rename_all = "camelCase")]
+    Connected { core_version: String, instance_id: String },
+    // id — строкой до задачи 4: тогда тип переедет в awgm-proto (F6).
+    #[serde(rename = "tunnel.changed")]
+    TunnelChanged { id: String },
+    #[serde(rename = "tunnel.deleted")]
+    TunnelDeleted { id: String },
+    #[serde(rename = "iface.changed")]
+    IfaceChanged { id: String, hook: HookName },
+    #[serde(rename = "module.changed")]
+    ModuleChanged { name: ModuleName, state: ModuleState },
+    #[serde(rename = "viewers")]
+    Viewers { present: bool },
+}
+
+impl CoreEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            CoreEvent::Connected { .. } => "connected",
+            CoreEvent::TunnelChanged { .. } => "tunnel.changed",
+            CoreEvent::TunnelDeleted { .. } => "tunnel.deleted",
+            CoreEvent::IfaceChanged { .. } => "iface.changed",
+            CoreEvent::ModuleChanged { .. } => "module.changed",
+            CoreEvent::Viewers { .. } => "viewers",
+        }
+    }
+
+    pub fn data(&self) -> Value {
+        // Поля — строки, bool и enum без данных: сериализация не отказывает.
+        let mut v = serde_json::to_value(self).expect("CoreEvent сериализуется");
+        v["data"].take()
+    }
+
+    /// Разбор пары SSE `event`/`data`; незнакомое имя или негодное тело — `None`.
+    pub fn parse(name: &str, data: &str) -> Option<CoreEvent> {
+        let data: Value = serde_json::from_str(data).ok()?;
+        serde_json::from_value(serde_json::json!({ "event": name, "data": data })).ok()
+    }
+}
+
+/// Хук NDMS, по которому пришло `iface.changed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HookName {
+    IfCreated,
+    IfDestroyed,
+    IfLayerChanged,
+    IfIpChanged,
+}
+
+/// Состояние модуля (MODULES.md §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModuleState {
+    Stopped,
+    Starting,
+    Running,
+    Waiting,
+    Failed,
+    Outdated,
+}
+
+/// Тело `POST /events`: инвалидация либо поток данных, смешанная форма — отказ. У untagged
+/// serde имени лишнего поля не называет (известное ограничение, F7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Publish {
+    Invalidate { resource: String, reason: String },
+    Stream { stream: String, data: Value },
+}
+
+/// Тело `POST /ready`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Ready {
+    pub version: String,
+}
+
+/// Тело `POST /blocked`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Blocked {
+    pub dep: Dep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Dep {
+    pub kind: DepKind,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DepKind {
+    Iface,
+    Tunnel,
+    Module,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Мутация: снять `rename_all` у `Connected` → красный.
+    #[test]
+    fn core_event_sse_roundtrip() {
+        let all = [
+            (CoreEvent::Connected { core_version: "3.0.0".into(), instance_id: "x".into() }, "connected", json!({"coreVersion":"3.0.0","instanceId":"x"})),
+            (CoreEvent::TunnelChanged { id: "t-abcdef".into() }, "tunnel.changed", json!({"id":"t-abcdef"})),
+            (CoreEvent::TunnelDeleted { id: "t-abcdef".into() }, "tunnel.deleted", json!({"id":"t-abcdef"})),
+            (CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: HookName::IfCreated }, "iface.changed", json!({"id":"Wireguard2","hook":"ifcreated"})),
+            (CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfDestroyed }, "iface.changed", json!({"id":"W","hook":"ifdestroyed"})),
+            (CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfLayerChanged }, "iface.changed", json!({"id":"W","hook":"iflayerchanged"})),
+            (CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfIpChanged }, "iface.changed", json!({"id":"W","hook":"ifipchanged"})),
+            (
+                CoreEvent::ModuleChanged { name: "firc".parse().unwrap(), state: ModuleState::Running },
+                "module.changed",
+                json!({"name":"firc","state":"running"}),
+            ),
+            (CoreEvent::Viewers { present: true }, "viewers", json!({"present":true})),
+        ];
+        for (e, name, data) in all {
+            assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
+            assert_eq!(CoreEvent::parse(e.name(), &e.data().to_string()), Some(e));
+        }
+        assert_eq!(CoreEvent::parse("nope", "{}"), None);
+        assert_eq!(CoreEvent::parse("viewers", "not json"), None);
+        let states = [
+            (ModuleState::Stopped, "stopped"),
+            (ModuleState::Starting, "starting"),
+            (ModuleState::Running, "running"),
+            (ModuleState::Waiting, "waiting"),
+            (ModuleState::Failed, "failed"),
+            (ModuleState::Outdated, "outdated"),
+        ];
+        for (s, j) in states {
+            assert_eq!(serde_json::to_value(s).unwrap(), json!(j));
+        }
+    }
+
+    // Мутация: снять `deny_unknown_fields` у `Publish` → смешанные формы разбираются, красный.
+    #[test]
+    fn publish_rejects_mixed_and_unknown() {
+        let p = |s: &str| serde_json::from_str::<Publish>(s);
+        assert_eq!(p(r#"{"resource":"a.b","reason":"r"}"#).unwrap(), Publish::Invalidate { resource: "a.b".into(), reason: "r".into() });
+        assert_eq!(p(r#"{"stream":"a.s","data":{}}"#).unwrap(), Publish::Stream { stream: "a.s".into(), data: json!({}) });
+        for bad in [r#"{"resource":"a.b","stream":"a.s"}"#, r#"{"resource":"a.b","reason":"r","x":1}"#, r#"{"stream":"a.s","data":{},"reason":"r"}"#] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+    }
+
+    // F7: лишнее поле запроса — отказ с его именем.
+    #[test]
+    fn requests_deny_unknown_fields() {
+        assert_eq!(serde_json::from_str::<Ready>(r#"{"version":"3.0.0"}"#).unwrap(), Ready { version: "3.0.0".into() });
+        let e = serde_json::from_str::<Ready>(r#"{"version":"3.0.0","x":1}"#).unwrap_err();
+        assert!(e.to_string().contains('x'), "{e}");
+        let b: Blocked = serde_json::from_str(r#"{"dep":{"kind":"iface","id":"Wireguard2"}}"#).unwrap();
+        assert_eq!(b, Blocked { dep: Dep { kind: DepKind::Iface, id: "Wireguard2".into() } });
+        for (k, s) in [(DepKind::Tunnel, "tunnel"), (DepKind::Module, "module")] {
+            assert_eq!(serde_json::to_value(k).unwrap(), json!(s));
+        }
+        let e = serde_json::from_str::<Blocked>(r#"{"dep":{"kind":"iface","id":"W","why":1}}"#).unwrap_err();
+        assert!(e.to_string().contains("why"), "{e}");
+        let e = serde_json::from_str::<Blocked>(r#"{"dep":{"kind":"iface","id":"W"},"extra":1}"#).unwrap_err();
+        assert!(e.to_string().contains("extra"), "{e}");
+    }
+}

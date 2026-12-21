@@ -125,6 +125,13 @@ mod tests {
         }
     }
 
+    // Метка интерфейса модуля (`awgm_proto::ndms::labeled`) туннелю ядра не принадлежит.
+    // Мутация: `TunnelId::from_str` принимает любую строку → `Some`, красный.
+    #[test]
+    fn tunnels_module_label_is_not_tunnel_owner() {
+        assert_eq!(owner("x [awgm:hello/srv-1]"), None);
+    }
+
     // Мутация: без проверки устройства → OpkgTun1, красный.
     #[test]
     fn tunnels_adr10_free_opkgtun_skips_listed_and_live_devices() {
