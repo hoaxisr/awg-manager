@@ -313,10 +313,10 @@ impl FircdProcess {
     /// готовности, поэтому память не зависит от его объёма, а pipe не может
     /// переполниться. Readiness-FD создаётся отдельным pipe: write-end
     /// передаётся как `--ready-fd`, в родителе остаётся только read-end.
-    /// Родительский write-end закрывается сразу после spawn, а CLOEXEC
-    /// снимается только в дочернем процессе перед exec. Новая сессия и группа
-    /// процессов не создаются. Успешный возврат означает только запуск
-    /// процесса, не готовность демона.
+    /// Родительский write-end закрывается сразу после spawn, а в дочернем
+    /// процессе write-end переносится на fd 3 (>= 3) и CLOEXEC снимается
+    /// только с него. Новая сессия и группа процессов не создаются. Успешный
+    /// возврат означает только запуск процесса, не готовность демона.
     pub fn spawn(spec: LaunchSpec) -> Result<Self, SpawnError> {
         let executable = spec.executable.clone();
         let (read_fd, write_fd) = create_ready_pipe().map_err(|source| SpawnError {
@@ -331,23 +331,32 @@ impl FircdProcess {
             .arg("--output-floor")
             .arg("error")
             .arg("--ready-fd")
-            .arg(ready_fd.to_string())
+            .arg("3")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // SAFETY: замыкание выполняется в ребёнке между fork и exec; оно
-        // вызывает только async-signal-safe fcntl, не аллоцирует и не трогает
-        // группу процессов. CLOEXEC снимается только у readiness-FD.
+        // вызывает только async-signal-safe dup2/fcntl/close, не аллоцирует и
+        // не трогает группу процессов. Readiness-FD переносится на fd 3,
+        // чтобы не зависеть от числа открытых fd в родителе; CLOEXEC на нём
+        // снимается только в ребёнке.
         unsafe {
             command.pre_exec(move || {
-                let flags = libc::fcntl(ready_fd, libc::F_GETFD);
-                if flags < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if flags & libc::FD_CLOEXEC != 0
-                    && libc::fcntl(ready_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
-                {
-                    return Err(io::Error::last_os_error());
+                if ready_fd == 3 {
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    if flags < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if flags & libc::FD_CLOEXEC != 0
+                        && libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                } else {
+                    if libc::dup2(ready_fd, 3) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let _ = libc::close(ready_fd);
                 }
                 Ok(())
             });
@@ -665,8 +674,11 @@ mod tests {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
     const READY_VERSION: &str = "0.9.3";
     const READY_FD_ARG: &str = "ready_fd=
@@ -699,6 +711,9 @@ done
         }
 
         fn script(&self, name: &str, body: &str) -> PathBuf {
+            let _guard = SPAWN_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let path = self.path.join(name);
             fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("скрипт записывается");
             let mut permissions = fs::metadata(&path).expect("метаданные").permissions();
@@ -756,6 +771,13 @@ done
             },
         )
         .expect("версия разрешена")
+    }
+
+    fn spawn_process(dir: &TempDir, script: &Path) -> Result<FircdProcess, SpawnError> {
+        let _guard = SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        FircdProcess::spawn(spec(dir, script))
     }
 
     fn read_byte(path: &Path) {
@@ -840,7 +862,7 @@ done
     fn b35_wait_returns_exit_code_and_reaps() {
         let dir = TempDir::new();
         let script = dir.script("exit42.sh", "exit 42");
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let status = process.wait().expect("ожидание");
         assert_eq!(status.code(), Some(42));
@@ -857,7 +879,7 @@ done
              dd if=/dev/zero bs=1024 count=256 of=/dev/stderr 2>/dev/null\n\
              exit 42",
         );
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let status = process.wait().expect("ожидание");
         assert_eq!(status.code(), Some(42));
@@ -869,7 +891,7 @@ done
     fn b35_wait_reports_signal_exit() {
         let dir = TempDir::new();
         let script = dir.script("signal.sh", "kill -KILL $$");
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let status = process.wait().expect("ожидание");
         assert_eq!(status.signal(), Some(libc::SIGKILL));
@@ -886,7 +908,7 @@ done
             "sleep.sh",
             &format!("printf x > '{}'\nexec /bin/sleep 30", ready.display()),
         );
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         read_byte(&ready);
         let status = process.shutdown().expect("остановка");
@@ -906,7 +928,7 @@ done
                 ready.display()
             ),
         );
-        let mut process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let mut process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         read_byte(&ready);
         process.terminate().expect("SIGTERM");
@@ -920,7 +942,7 @@ done
     fn b35_spawn_error_reports_executable() {
         let dir = TempDir::new();
         let missing = dir.path.join("missing-fircd");
-        let process = FircdProcess::spawn(spec(&dir, &missing));
+        let process = spawn_process(&dir, &missing);
         let error = process.expect_err("запуск должен упасть");
         assert_eq!(error.executable(), missing);
 
@@ -931,7 +953,7 @@ done
             .permissions();
         permissions.set_mode(0o644);
         fs::set_permissions(&not_executable, permissions).expect("права файла");
-        let process = FircdProcess::spawn(spec(&dir, &not_executable));
+        let process = spawn_process(&dir, &not_executable);
         let error = process.expect_err("запуск без execute должен упасть");
         assert_eq!(error.executable(), not_executable);
     }
@@ -951,7 +973,7 @@ done
                 ready.display()
             ),
         );
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         read_byte(&ready);
         let text = fs::read_to_string(&pids).expect("pid-файл");
         let ids: Vec<libc::pid_t> = text
@@ -988,7 +1010,7 @@ done
             "reap.sh",
             &format!("printf x > '{}'\nexec /bin/sleep 30", ready.display()),
         );
-        let mut process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let mut process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         read_byte(&ready);
         let child = process
@@ -1017,7 +1039,7 @@ done
                 ready.display()
             ),
         );
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         read_byte(&ready);
         // Ребёнок заблокирован на записи в terminated до чтения ниже; значит,
         // Drop обязан вернуться, не дожидаясь его завершения.
@@ -1033,7 +1055,7 @@ done
             "ready.sh",
             "eval \"printf '1' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
         );
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let deadline = Instant::now() + Duration::from_secs(30);
         let process = process.wait_ready(deadline).expect("готовая служба");
@@ -1051,7 +1073,7 @@ done
             "ready-open.sh",
             "eval \"printf '1' >&$ready_fd\"\nexec /bin/sleep 30",
         );
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let process = process
             .wait_ready(Instant::now() + Duration::from_secs(30))
@@ -1075,7 +1097,7 @@ done
                     "trap '' TERM\neval \"printf '{bytes}' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30"
                 ),
             );
-            let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+            let process = spawn_process(&dir, &script).expect("запуск");
             let pid = process.id();
             let _guard = KillGuard::new(pid);
             let error = process
@@ -1096,13 +1118,18 @@ done
     #[test]
     fn b35_wait_ready_closed_fd_reports_closed_without_blocking() {
         let dir = TempDir::new();
+        let armed = dir.fifo("armed");
         let script = dir.ready_script(
             "close.sh",
-            "trap '' TERM\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
+            &format!(
+                "trap '' TERM\nprintf x > '{}'\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
+                armed.display()
+            ),
         );
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let _guard = KillGuard::new(pid);
+        read_byte(&armed);
         let error = process
             .wait_ready(Instant::now() + Duration::from_secs(30))
             .expect_err("готовность не сообщена");
@@ -1118,10 +1145,18 @@ done
     #[test]
     fn b35_wait_ready_timeout_is_nonblocking() {
         let dir = TempDir::new();
-        let script = dir.ready_script("timeout.sh", "trap '' TERM\nexec /bin/sleep 30");
-        let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+        let armed = dir.fifo("armed");
+        let script = dir.ready_script(
+            "timeout.sh",
+            &format!(
+                "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
+                armed.display()
+            ),
+        );
+        let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let _guard = KillGuard::new(pid);
+        read_byte(&armed);
         let past = Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now);
@@ -1148,7 +1183,7 @@ done
         ] {
             let dir = TempDir::new();
             let script = dir.script(name, body);
-            let process = FircdProcess::spawn(spec(&dir, &script)).expect("запуск");
+            let process = spawn_process(&dir, &script).expect("запуск");
             let pid = process.id();
             // Делаем гонку EOF/выхода наблюдаемой: ребёнок уже завершился, но
             // ещё не перехвачен, как при раннем выходе до вызова wait_ready.
