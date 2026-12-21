@@ -103,6 +103,12 @@ pub enum Reply {
     FailList,
     /// Тело ответа дословно; список не меняется.
     Raw(&'static str),
+    /// HTTP-статус и заголовок `X-Detail` (код ошибки ndm), тело пустое. У батча — ответ на
+    /// весь запрос.
+    Http { status: u16, detail: &'static str },
+    /// Тело 200 как есть, без разбора JSON (не-JSON, не массив на батч). У батча — ответ на
+    /// весь запрос.
+    Body(&'static str),
 }
 
 /// Запрос, принятый фейком. Путь — в нижнем регистре: так его отдаёт `read_req`.
@@ -120,6 +126,8 @@ struct FakeState {
     /// Записи списка по ключу фикстуры (ключ ≠ `id`: у портов он «0», «1»).
     list: serde_json::Map<String, Value>,
     rules: Vec<(String, Reply)>,
+    /// Ответы на GET по началу пути (`get_rule`), путь — в нижнем регистре.
+    get_rules: Vec<(String, Reply)>,
     /// Задержка ответа на GET списка интерфейсов.
     list_delay: Duration,
 }
@@ -211,7 +219,7 @@ fn reply_json(r: &Reply) -> Option<Value> {
             json!({"interface": {"wireguard": {"import": {"created": created, "intersects": intersects}}}})
         }
         Reply::Raw(t) => serde_json::from_str(t).unwrap(),
-        Reply::Transport => return None,
+        Reply::Transport | Reply::Http { .. } | Reply::Body(_) => return None,
         Reply::Delay(_, r) => return reply_json(r),
     })
 }
@@ -273,8 +281,17 @@ impl FakeNdms {
         self.st.lock().unwrap().list_delay = d;
     }
 
+    /// Ответ на GET, чей путь начинается с `path_prefix` (без учёта регистра: фейк пишет
+    /// путь в нижнем регистре); первое совпавшее правило. Без правила GET отдаёт список
+    /// интерфейсов. `Raw` и `Body` — тело дословно.
+    pub fn get_rule(&self, path_prefix: &str, reply: Reply) {
+        self.st.lock().unwrap().get_rules.push((path_prefix.to_lowercase(), reply));
+    }
+
     pub fn clear_rules(&self) {
-        self.st.lock().unwrap().rules.clear();
+        let mut st = self.st.lock().unwrap();
+        st.rules.clear();
+        st.get_rules.clear();
     }
 
     /// Правка записи списка (создаёт, если id нет): `patch` вливается в JSON записи.
@@ -290,19 +307,33 @@ impl FakeNdms {
     }
 }
 
+/// Ответ на запрос целиком: HTTP-текст или обрыв (`None`).
+fn http_of(r: &Reply) -> Option<String> {
+    match r {
+        Reply::Transport => None,
+        Reply::Http { status, detail } => Some(resp(&format!("{status} Error"), &format!("x-detail: {detail}\r\n"), "")),
+        Reply::Body(t) | Reply::Raw(t) => Some(resp("200 OK", "", t)),
+        Reply::Delay(_, r) => http_of(r),
+        r => Some(resp("200 OK", "", &reply_json(r).unwrap_or_default().to_string())),
+    }
+}
+
 async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>) {
     while let Some((head, body)) = read_req(&mut s).await {
         let mut line = head.lines().next().unwrap().split_whitespace();
         let (method, path) = (line.next().unwrap().to_uppercase(), line.next().unwrap().to_owned());
         let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap() };
-        let text = {
+        let (wait, text) = {
             let mut g = st.lock().unwrap();
             g.reqs.push(Req { method: method.clone(), path: path.clone(), body: body.clone(), at: Instant::now() });
             if method == "GET" {
-                if g.rules.iter().any(|(_, r)| matches!(r, Reply::FailList)) && path.starts_with("/rci/show/interface") {
-                    Some((Duration::ZERO, None))
+                let rule = g.get_rules.iter().find(|(p, _)| path.starts_with(p.as_str()));
+                if let Some((_, r)) = rule {
+                    (delay_of(r), http_of(r))
+                } else if g.rules.iter().any(|(_, r)| matches!(r, Reply::FailList)) && path.starts_with("/rci/show/interface") {
+                    (Duration::ZERO, Some(resp("500 Internal Server Error", "", "")))
                 } else {
-                    Some((g.list_delay, Some(Value::Object(g.list.clone()).to_string())))
+                    (g.list_delay, Some(resp("200 OK", "", &Value::Object(g.list.clone()).to_string())))
                 }
             } else {
                 let cmds: Vec<Value> = match &body {
@@ -311,24 +342,25 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>) {
                 };
                 let mut out = Vec::new();
                 let mut wait = Duration::ZERO;
-                let mut cut = false;
+                // Обрыв, `Http` или `Body` у любой команды — ответ на весь запрос.
+                let mut whole = None;
                 for c in &cmds {
                     let r = g.rule_for(c);
                     wait = wait.max(delay_of(&r));
                     match reply_json(&r) {
                         Some(j) => out.push(j),
-                        None => cut = true,
+                        None => whole = whole.or(Some(http_of(&r))),
                     }
                     g.apply(c, &r);
                 }
-                if cut {
-                    None
-                } else {
-                    Some((wait, Some(if body.is_array() { Value::Array(out) } else { out.remove(0) }.to_string())))
-                }
+                let text = match whole {
+                    Some(t) => t,
+                    None => Some(resp("200 OK", "", &if body.is_array() { Value::Array(out) } else { out.remove(0) }.to_string())),
+                };
+                (wait, text)
             }
         };
-        let Some((wait, text)) = text else {
+        let Some(text) = text else {
             // shutdown, а не drop: EOF сразу (implementer-common).
             let _ = s.shutdown().await;
             return;
@@ -336,12 +368,7 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>) {
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
-        // `None` — GET списка при правиле `FailList`.
-        let r = match text {
-            Some(t) => resp("200 OK", "", &t),
-            None => resp("500 Internal Server Error", "", ""),
-        };
-        s.write_all(r.as_bytes()).await.unwrap();
+        s.write_all(text.as_bytes()).await.unwrap();
     }
 }
 
@@ -499,5 +526,35 @@ mod tests {
         assert_eq!(r["interface"]["wireguard"]["import"]["created"], "Wireguard5");
         assert_eq!(r["interface"]["wireguard"]["import"]["intersects"], "Wireguard1");
         assert!(list(&f).await.contains_key("Wireguard5"));
+    }
+
+    // Мутация: правило на любой GET → список интерфейсов не отдаётся, красный.
+    #[tokio::test]
+    async fn fake_get_rule_answers_by_path() {
+        let f = FakeNdms::start(KN1810).await;
+        f.get_rule("/rci/show/Version", Reply::Raw(r#"{"release":"5.02"}"#));
+        f.get_rule("/rci/show/raw", Reply::Body("не json"));
+        assert_eq!(call(f.addr(), "GET", "/rci/show/version", "").await.1, r#"{"release":"5.02"}"#);
+        assert_eq!(call(f.addr(), "GET", "/rci/show/raw/x", "").await.1, "не json");
+        assert!(list(&f).await.contains_key("OpkgTun10"));
+    }
+
+    #[tokio::test]
+    async fn fake_http_and_body_replies() {
+        let f = FakeNdms::start(KN1810).await;
+        f.rule("deny", Reply::Http { status: 403, detail: "0x2312" });
+        f.rule("junk", Reply::Body("[не json"));
+        let mut s = TcpStream::connect(f.addr()).await.unwrap();
+        let body = json!({"deny":1}).to_string();
+        s.write_all(format!("POST /rci/ HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        s.shutdown().await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 403 "), "{out}");
+        assert!(out.contains("x-detail: 0x2312\r\n"), "{out}");
+        // Батч: `Body` у одного элемента — ответ на весь запрос.
+        let (st, b) = call(f.addr(), "POST", "/rci/", &json!([{"a":1},{"junk":1}]).to_string()).await;
+        assert!(st.contains("200"), "{st}");
+        assert_eq!(b, "[не json");
     }
 }

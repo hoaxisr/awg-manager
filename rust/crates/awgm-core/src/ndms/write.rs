@@ -22,6 +22,9 @@ pub enum WriteError {
     Batch { failures: Vec<(usize, String)>, results: Vec<Value> },
     #[error("ndms: форма ответа: {msg}")]
     Shape { msg: String },
+    /// Канал останавливается (`Running::shutdown`): запись не отправлена.
+    #[error("ndms: ядро останавливается")]
+    Closed,
 }
 
 /// Все объекты, у которых `status` — `"error"` (без учёта регистра), скаляром или
@@ -41,8 +44,8 @@ pub fn status_errors(resp: &Value) -> Vec<String> {
     out
 }
 
-/// Обход всех объектов дерева ответа на любой глубине.
-fn walk(v: &Value, f: &mut impl FnMut(&serde_json::Map<String, Value>)) {
+/// Обход всех объектов дерева на любой глубине.
+pub(super) fn walk(v: &Value, f: &mut impl FnMut(&serde_json::Map<String, Value>)) {
     match v {
         Value::Object(o) => {
             f(o);
@@ -128,8 +131,9 @@ pub(crate) async fn post_batch_checked(
 /// Строка журнала отправки (приёмка, задача 17): пути листьев через запятую, без значений —
 /// в телах ключи и пароли. Значение — только у булевых листьев (`…up=true`), у листа
 /// `interface` (id интерфейса лежит значением в формах маршрута и сервера имён) и у `parse`
-/// (текст команды) — если в нём нет `key`/`preshared`: сегодня секретов в формах `parse` нет,
-/// но форма с ключом не должна молча утечь в журнал. Элементы массива — под путём массива.
+/// (текст команды) — если в нём нет ни одного слова `awgm_proto::ndms::SECRET_KEYS` (без
+/// учёта регистра): `parse` пишут и модули, форма с секретом не должна утечь в журнал.
+/// Элементы массива — под путём массива.
 pub(crate) fn post_line(cmds: &[Value]) -> String {
     let mut out = Vec::new();
     cmds.iter().for_each(|c| leaves(c, "", "", &mut out));
@@ -153,7 +157,7 @@ fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<String>) {
 
 fn secret_words(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
-    s.contains("key") || s.contains("preshared")
+    awgm_proto::ndms::SECRET_KEYS.iter().any(|k| s.contains(k))
 }
 
 /// Все `message` ответа на любой глубине — текст для `NotCreated` (у импорта — `status[]`

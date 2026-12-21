@@ -2,6 +2,7 @@ mod apiclient;
 mod bus;
 mod cli;
 mod data;
+mod grant;
 mod http;
 mod log;
 mod ndms;
@@ -347,8 +348,8 @@ mod tests {
     }
 
     // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4) и у частей
-    // P4a, чьи потребители — core.sock и надзор модулей (задачи 8, 9): поштучно в шине и
-    // `Tunnels::is_up`. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
+    // P4a, чьи потребители — core.sock и надзор модулей (задачи 8, 9): поштучно в шине,
+    // `Tunnels::is_up`, правах модуля и ручках NDMS модулей. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
@@ -364,6 +365,9 @@ mod tests {
             ("bus.rs", "pub fn tap("),
             ("bus.rs", "pub fn viewers("),
             ("bus.rs", "pub async fn recv("),
+            ("grant.rs", "pub struct TunnelsRead;"),
+            ("grant.rs", "impl<C: Cap> Granted<C> {"),
+            ("ndms/facade.rs", "impl Ndms {"),
             ("ndms/save.rs", "pub fn status("),
             ("tunnel/supervisor.rs", "pub async fn is_up("),
         ];

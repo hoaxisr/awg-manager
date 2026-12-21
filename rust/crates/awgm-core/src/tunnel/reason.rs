@@ -34,7 +34,7 @@ pub enum Reason {
 impl From<WriteError> for Reason {
     fn from(e: WriteError) -> Reason {
         match e {
-            WriteError::Transport(_) => Reason::Ndms(e.to_string()),
+            WriteError::Transport(_) | WriteError::Closed => Reason::Ndms(e.to_string()),
             WriteError::Status { .. } | WriteError::Batch { .. } | WriteError::Shape { .. } => Reason::Rejected(e.to_string()),
         }
     }

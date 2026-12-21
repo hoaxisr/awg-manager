@@ -55,6 +55,12 @@ pub fn tun_holder(proc: &Path, dev: &str) -> Option<u32> {
     None
 }
 
+/// Имена устройств из перечня sysfs (`/sys/class/net` — tmpfs ядра, не флеш). Не-UTF-8 имя
+/// пропускается: имена, которые мы сверяем (`opkgtun<N>`), — ASCII.
+pub fn names(sysfs: &Path) -> std::io::Result<Vec<String>> {
+    Ok(std::fs::read_dir(sysfs)?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +72,17 @@ mod tests {
         for (f, body) in files {
             std::fs::write(d.join(name).join(f), body).unwrap();
         }
+    }
+
+    #[test]
+    fn netdev_names_lists_sysfs() {
+        let d = TmpDir::new("netdev-names");
+        dev(&d, "opkgtun3", &[]);
+        dev(&d, "eth0", &[]);
+        let mut n = names(&d).unwrap();
+        n.sort();
+        assert_eq!(n, ["eth0", "opkgtun3"]);
+        assert!(names(&d.join("none")).is_err());
     }
 
     #[test]

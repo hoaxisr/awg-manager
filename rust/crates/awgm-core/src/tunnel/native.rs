@@ -168,7 +168,12 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool) -> 
     let ep = ep.filter(SocketAddr::is_ipv4).unwrap_or_else(placeholder);
     op.mark();
     let file = format!("{}.conf", op.id);
-    let created = match w.ndms.import_wireguard(conf::import(t, ep).as_bytes(), &file, link::nativewg_name).await {
+    // Замок создания (В3) — на время импорта: модуль, создающий `WireguardN` в тот же миг,
+    // не отдаст свою запись в кредит импорта (П5).
+    let flight = w.ndms.creation_flight().await;
+    let imported = w.ndms.import_wireguard(conf::import(t, ep).as_bytes(), &file, link::nativewg_name, &flight).await;
+    drop(flight);
+    let created = match imported {
         Ok(c) => c,
         Err(e) => return Err(import_failed(op, e)),
     };
@@ -217,6 +222,7 @@ fn import_failed(op: &Op<'_>, e: CreateError) -> Reason {
         }
         CreateError::Write(e) => Reason::from(e),
         CreateError::NotCreated { messages } => Reason::Rejected(messages.join("; ")),
+        e @ CreateError::NoFreeIndex => Reason::Rejected(e.to_string()),
         e @ CreateError::Unconfirmed { removed: true, .. } => Reason::Ndms(e.to_string()),
         e @ CreateError::Unconfirmed { removed: false, .. } => {
             crate::log::error(format_args!("туннель {}: запись осталась в NDMS: {e}", op.id));
