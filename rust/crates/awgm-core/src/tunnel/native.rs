@@ -168,7 +168,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool) -> 
     let ep = ep.filter(SocketAddr::is_ipv4).unwrap_or_else(placeholder);
     op.mark();
     let file = format!("{}.conf", op.id);
-    let created = match w.ndms.import_wireguard(conf::import(t, ep).as_bytes(), &file).await {
+    let created = match w.ndms.import_wireguard(conf::import(t, ep).as_bytes(), &file, link::nativewg_name).await {
         Ok(c) => c,
         Err(e) => return Err(import_failed(op, e)),
     };

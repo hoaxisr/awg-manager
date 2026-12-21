@@ -51,6 +51,11 @@ pub fn description(name: &str, id: &TunnelId) -> String {
     format!("{}{label}", &name[..end])
 }
 
+/// Имя, которое даёт импорт nativewg: только WireguardN (П5, кредит импорта).
+pub fn nativewg_name(id: &str) -> bool {
+    id.starts_with("Wireguard")
+}
+
 /// Владелец записи NDMS по описанию. Метка — только в самом конце: импорт и чужая правка
 /// пишут произвольный текст, метка в середине — не наша (tunnels B1).
 pub fn owner(description: &str) -> Option<TunnelId> {

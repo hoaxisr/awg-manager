@@ -39,10 +39,13 @@ pub struct Ndms {
 /// насосом. Хук наблюдатель не поглощает: оригинал идёт дальше в приёмник `start` (Р10).
 type Watchers = Arc<Mutex<Watch>>;
 
+/// Имя, которое может дать импорт (`import_wireguard`).
+type OwnName = fn(&str) -> bool;
+
 #[derive(Default)]
 struct Watch {
-    /// (id, хук уже засчитан импорту, приёмник).
-    list: Vec<(Option<String>, bool, mpsc::UnboundedSender<Hook>)>,
+    /// (id, чьё имя импорт может засчитать себе — `None` после первого засчитанного, приёмник).
+    list: Vec<(Option<String>, Option<OwnName>, mpsc::UnboundedSender<Hook>)>,
     /// Записи, чей `ifcreated` пришёл в полёте импорта (`None`-наблюдатель, первый хук на
     /// импорт): свои до `set_link` (П5). Снимает `ifdestroyed`. Цена: чужая запись,
     /// созданная в тот же миг раньше своей, сочтётся своей — WAN без неё до следующего списка.
@@ -128,7 +131,7 @@ impl Ndms {
     /// То же — у `import_wireguard`.
     pub async fn create(&self, name: &str) -> Result<Created, CreateError> {
         // До POST: хук может прийти раньше ответа.
-        let hooks = self.watch_created(Some(name));
+        let hooks = self.watch_created(Some(name), None);
         let resp = self.write(&forms::create(name), tolerate_none).await.map_err(CreateError::Write)?;
         if !write::created(&resp, name) {
             return Err(CreateError::NotCreated { messages: write::messages(&resp) });
@@ -137,9 +140,11 @@ impl Ndms {
     }
 
     /// Импорт `.conf` (rci B7): имя записи выбирает NDMS (`created` ответа), дальше — как
-    /// `create`. В журнал — только путь: в теле приватный ключ.
-    pub async fn import_wireguard(&self, conf: &[u8], filename: &str) -> Result<Created, CreateError> {
-        let hooks = self.watch_created(None);
+    /// `create`. В журнал — только путь: в теле приватный ключ. `own` — имя, которое может
+    /// дать импорт (ADR-0010: разбор имён — у `tunnel::link`): чужой тип в полёте импорта
+    /// своим не засчитывается.
+    pub async fn import_wireguard(&self, conf: &[u8], filename: &str, own: OwnName) -> Result<Created, CreateError> {
+        let hooks = self.watch_created(None, Some(own));
         let body = forms::import(&forms::base64(conf), filename);
         let resp = self
             .send(&body, tolerate_none, "ndms: POST interface.wireguard.import".to_owned())
@@ -169,11 +174,11 @@ impl Ndms {
         self.watchers.lock().unwrap_or_else(PoisonError::into_inner).imported.contains(id)
     }
 
-    fn watch_created(&self, id: Option<&str>) -> mpsc::UnboundedReceiver<Hook> {
+    fn watch_created(&self, id: Option<&str>, own: Option<OwnName>) -> mpsc::UnboundedReceiver<Hook> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut w = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
         w.list.retain(|(_, _, tx)| !tx.is_closed());
-        w.list.push((id.map(str::to_owned), false, tx));
+        w.list.push((id.map(str::to_owned), own, tx));
         rx
     }
 
@@ -316,8 +321,8 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
                 HookKind::IfCreated => {
                     let mut w = pump_watchers.lock().unwrap_or_else(PoisonError::into_inner);
                     w.list.retain(|(_, _, tx)| !tx.is_closed());
-                    if let Some((_, spent, _)) = w.list.iter_mut().find(|(id, spent, _)| id.is_none() && !*spent) {
-                        *spent = true;
+                    if let Some((_, own, _)) = w.list.iter_mut().find(|(_, own, _)| own.is_some_and(|f| f(&h.id))) {
+                        *own = None;
                         w.imported.insert(h.id.clone());
                         pump.apply_imported(h.clone());
                     } else {
@@ -1109,7 +1114,7 @@ mod tests {
         let c = chan().await;
         c.f.rule("import", Reply::Imported { created: "Wireguard2", intersects: "" });
         let n = c.r.ndms.clone();
-        let task = tokio::spawn(async move { n.import_wireguard(b"[Interface]\n", "a.conf").await });
+        let task = tokio::spawn(async move { n.import_wireguard(b"[Interface]\n", "a.conf", wg).await });
         first_post(&c.f).await;
         c.sp.push(&hk(HookKind::IfCreated, "Wireguard2", "nwg2"));
         let created = within(task).await.unwrap().unwrap();
@@ -1119,10 +1124,30 @@ mod tests {
             "import",
             Reply::Raw(r#"{"interface":{"wireguard":{"import":{"created":"","intersects":"","status":[{"status":"message","message":"no peers"}]}}}}"#),
         );
-        match c.r.ndms.import_wireguard(b"[Interface]\n", "b.conf").await {
+        match c.r.ndms.import_wireguard(b"[Interface]\n", "b.conf", wg).await {
             Err(CreateError::NotCreated { messages }) => assert_eq!(messages, vec!["no peers"]),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn wg(id: &str) -> bool {
+        id.starts_with("Wireguard")
+    }
+
+    // П5: засчитать импорту можно только WireguardN — чужой UsbLte0, появившийся в полёте
+    // импорта, остаётся чужим (обычный путь, «грязно»). Мутация: без проверки `own` →
+    // кредит уходит UsbLte0, красный.
+    #[tokio::test]
+    async fn rci_import_credit_only_wireguard() {
+        let c = chan().await;
+        c.f.rule("import", Reply::Imported { created: "Wireguard2", intersects: "" });
+        let n = c.r.ndms.clone();
+        let task = tokio::spawn(async move { n.import_wireguard(b"[Interface]\n", "a.conf", wg).await });
+        first_post(&c.f).await;
+        c.sp.push(&hk(HookKind::IfCreated, "UsbLte0", "usb0"));
+        c.sp.push(&hk(HookKind::IfCreated, "Wireguard2", "nwg2"));
+        within(task).await.unwrap().unwrap();
+        assert_eq!((c.r.ndms.imported("UsbLte0"), c.r.ndms.imported("Wireguard2")), (false, true));
     }
 
     #[tokio::test]
@@ -1281,7 +1306,7 @@ mod tests {
         n.write(&json!({"parse":"interface Wireguard2 wireguard peer AAA= preshared-key SECRETPSK"}), tolerate_none).await.unwrap();
         c.f.rule("import", Reply::Raw(r#"{"interface":{"wireguard":{"import":{"created":""}}}}"#));
         let conf = b"[Interface]\nPrivateKey = SECRETCONF\n";
-        n.import_wireguard(conf, "s.conf").await.unwrap_err();
+        n.import_wireguard(conf, "s.conf", wg).await.unwrap_err();
         let all = crate::log::take_lines();
         let posts: Vec<&str> = all.iter().map(String::as_str).filter(|l| l.starts_with("I ndms: POST ")).collect();
         assert_eq!(
