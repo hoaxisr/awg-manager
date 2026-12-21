@@ -1,7 +1,7 @@
 # Модуль `mcp` — описание поведения
 
 Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/api/mcp_keys.go`,
-`internal/server/server_routes.go` (`registerMcpRoutes`) — справочник. Статус: на решении.
+`internal/server/server_routes.go` (`registerMcpRoutes`) — справочник. Статус: принято.
 
 ## Назначение
 
@@ -33,6 +33,9 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   `TestKeyMiddleware_OAuthDiscoveryIsNotAFailedKey`.
 - **B7** — сессий MCP нет: каждый запрос самостоятелен, в ответ приходит обычный JSON. Источник:
   `internal/mcp/server.go:78`.
+- **B37** — запрос с заголовком `Origin` получает 403 `forbidden`, даже с верным ключом: так приходит
+  чужая страница, а не клиент MCP. Строки в журнале об этом нет. Поведение новое: Go такой запрос
+  принимает (Q6).
 - **B8** — вызов инструмента длится не дольше 60 с, затем обрывается с отказом, где сказано, что
   изменение могло примениться. Источник срока: `internal/server/server_routes.go:1234`. Текст про
   изменение новый (§1 контракта: после тайм-аута перечитать, а не повторять).
@@ -41,8 +44,8 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - **B10** — каждый вызов инструмента пишет в журнал одну строку `I`: имя настоящего инструмента, имя
   ключа, область, исход, миллисекунды. Ни ключа, ни аргументов в ней нет. Источник:
   `server_routes.go:1488`.
-- **B11** — отказ по ключу пишет строку `W` без присланного значения. Источник: `auth.go`,
-  `KeyMiddleware`. Как часто её писать, решает Q3.
+- **B11** — на серию отказов по ключу в журнале одна строка `W`, без присланного значения. Серию
+  заканчивает успешный вход. Источник: `auth.go`, `KeyMiddleware`; в Go строку ограничивает время (Q3).
 
 ### Ключи
 
@@ -102,7 +105,8 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   `compact.go:405`.
 - **B34** — инструкции сервера объясняют, что перечислены не все инструменты. Источник: `compact.go:96`.
 - **B35** — если у двух инструментов одно имя или имя занято служебным, каталог не собирается, а в ошибке
-  это имя названо. Поведение новое: в Go все инструменты в одном бинаре. Что делает модуль дальше — Q5.
+  это имя названо. Поведение новое: в Go все инструменты в одном бинаре. В выпуске такого
+  не бывает: уникальность имён проверяет тест сборки по всем `mcp.json` (Q5).
 - **B36** — ответ `tools/list` занимает не больше 16 КиБ. Источник: `internal/mcp/compact_test.go:22`.
 
 ## Старт, остановка, удаление
@@ -135,7 +139,10 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 
 ## Что нужно от ядра
 
-- Права: `tunnels.read` — инструменты туннелей; остальное — Q1, Q2, Q4.
+- Права: `tunnels.read` — инструменты туннелей; `tunnels.write` — их запись (Q4). Ещё два права, имён
+  которых в контракте пока нет: вызов других модулей (Q2) и чтение журнала ядра (Q7).
+- Прокси не срезает `Authorization` на путях `public` (Q1). Путь `/api/m/mcp/rpc` публичен вместе со всем,
+  что под ним: иначе до модуля не дойдут запросы из B5 и B6.
 - Формы RCI: нет.
 - Вне своих каталогов: ничего.
 - Исполнители: нет.
@@ -154,44 +161,51 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - Ленивая сборка сервера (`lazyHandler`): неиспользуемый модуль не ставят.
 - Ключ в base64url: теперь hex, чтобы не брать лишнюю зависимость. Для клиента это непрозрачная строка.
 - `resource_metadata` в `WWW-Authenticate`: указывал на документ, которого нет.
+- Блокировка по IP после неудачных ключей (`auth.go:133`): ключ содержит 256 случайных бит, перебирать
+  его бессмысленно (Q3).
+- Ресурс `awgm://openapi` (`server.go:59`): аргументы инструментов даёт `describe_tool` (Q8).
 
 ## Спорные места
 
 - **Q1** — ключ не доходит до модуля. Где: `MODULES.md` §4 — прокси срезает `Authorization`. Чем грозит:
   MCP в модуле невозможен. Варианты: (а) на путях `public` заголовок не срезается; (б) ключи проверяет
-  ядро. Рекомендация: (а) — ядро не узнаёт о чужих ключах. Решение: — .
+  ядро. Рекомендация: (а) — ядро не узнаёт о чужих ключах. Решение: (а).
 - **Q2** — инструменты других модулей. Где: `MODULES.md` §0 — запросов модуль → модуль нет. Чем грозит:
   MCP видит только туннели, без маршрутизации, sing-box и серверов. Варианты: (а) право `modules.call`:
   `GET /modules` и `POST /modules/{имя}/mcp/{инструмент}` на `core.sock` — ядро передаёт вызов владельцу
   с именем и областью ключа, снаружи этот префикс закрыт; инструменты владелец описывает в `mcp.json`,
   файл назван в манифесте полем `mcp`; (б) MCP в ядре рукописным слоем без `rmcp`: в прототипе около
   42 КБ, но протокол придётся вести самим; (в) только туннели. Рекомендация: (а) — проверка, маскирование и события
-  остаются у владельца. Решение: — .
+  остаются у владельца. Решение: запросы модуль → модуль через ядро разрешены, и не только для MCP: это
+  нужно всем модулям. Пути и имя права задаст контракт.
 - **Q3** — перебор ключей. Где: `auth.go:22`, `auth.go:133`. Go считает неудачи по IP клиента и на время
   блокирует, а отказы через обратный прокси пишет в журнал раз в минуту. Модуль адреса клиента не видит,
   и оба правила — по времени. Варианты: (а) без блокировки: ключ — 256 случайных бит, перебор
   бессмыслен; журнал — одна строка `W` на серию отказов, до следующего успешного входа; (б) ядро
-  передаёт адрес клиента заголовком, блокировка как в Go. Рекомендация: (а). Решение: — .
+  передаёт адрес клиента заголовком, блокировка как в Go. Рекомендация: (а). Решение: (а).
 - **Q4** — запись туннелей. Где: `MODULES.md` §1 — «Туннели модуль только читает». Чем грозит: нет
   `control_tunnel`, `create_tunnel`, `replace_tunnel_config`, `update_tunnel_settings`. Варианты: (а) право
-  `tunnels.write` и те же ручки, что у публичного API; (б) только чтение. Рекомендация: (а). Решение: — .
+  `tunnels.write` и те же ручки, что у публичного API; (б) только чтение. Рекомендация: (а). Решение: (а).
 - **Q5** — одинаковые имена инструментов у разных модулей (B35). Варианты: (а) уникальность проверяет
   тест сборки по всем `mcp.json`; (б) имя получает префикс модуля. Рекомендация: (а) — модули выходят
-  общим выпуском, а имена инструментов 2.x сохраняются. Решение: — .
+  общим выпуском, а имена инструментов 2.x сохраняются. Решение: (а).
 - **Q6** — запрос с заголовком `Origin`. Go его принимает. Клиенты MCP — не страницы браузера, `Origin`
-  означает чужую страницу. Варианты: (а) 403; (б) принимать. Рекомендация: (а). Решение: — .
+  означает чужую страницу. Варианты: (а) 403; (б) принимать. Рекомендация: (а). Решение: (а).
 - **Q7** — журнал и диагностика ядра (`get_logs`, `get_system_status`): на `core.sock` ручек нет, «настройки
   ядра модулю не отдаются». Варианты: (а) право на чтение журнала, уже маскированного; (б) этих
-  инструментов нет. Рекомендация: (а) — без журнала агент не объяснит отказ. Решение: — .
+  инструментов нет. Рекомендация: (а) — без журнала агент не объяснит отказ. Решение: (а),
+  ядро даёт ручку для журнала.
 - **Q8** — ресурс `awgm://openapi` (`server.go:59`): вся схема API одним документом. В 3.0 схема — по
   фрагменту у модуля. Варианты: (а) не переносить; (б) отдавать фрагменты. Рекомендация: (а) —
-  аргументы даёт `describe_tool`. Решение: — .
+  аргументы даёт `describe_tool`. Решение: (а).
 - **Q9** — адрес: в Go `/mcp`, здесь `/api/m/mcp/rpc`; настройки клиентов придётся править. Варианты:
   (а) новый адрес; (б) ядро отдаёт `/mcp` этому модулю. Рекомендация: (а) — ключи всё равно новые.
-  Решение: — .
+  Решение: (а).
 
-Код, который упирается в Q1–Q9, не написан: адрес MCP и транспорт, API ключей, вызов инструментов.
-Не выяснено: какие версии протокола нужны клиентам; заводит ли `rmcp` в этом режиме свои таймеры;
+Не написано, потому что в дереве ещё нет `core.sock`, `awgm-proto` и `awgm-store`: сокет модуля и транспорт
+MCP, API ключей, вызов инструментов, манифест.
+Не выяснено: какая ручка даст данные для `get_system_status` (решение по Q7 — о журнале);
+какие версии протокола нужны клиентам; заводит ли `rmcp` в этом режиме свои таймеры;
 сколько памяти модуль занимает на mipsel (прототип на arm64 — 1,4 МБ RSS в простое).
 
 ## Учёт Go-тестов
@@ -206,21 +220,21 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestMcpKeys_MutationsPublishInvalidation` | с кодом адреса и API: B19 |
 | `TestMcpKeys_CreateReadOnlyKey` | перенесён: B13 |
 | `TestMcpKeys_CreateDefaultsToFullAccess` | с кодом адреса и API: B18 |
-| `TestKeyMiddleware_LoopbackSkipsThrottle` | на решении: Q3 |
-| `TestKeyMiddleware_LanClientStillThrottled` | на решении: Q3 |
-| `TestKeyMiddleware_Matrix` | с кодом адреса и API: B1, B2, B4 |
+| `TestKeyMiddleware_LoopbackSkipsThrottle` | не нужен: блокировки нет (Q3) |
+| `TestKeyMiddleware_LanClientStillThrottled` | не нужен: блокировки нет (Q3) |
+| `TestKeyMiddleware_Matrix` | перенесён: B1, B2, B4 (код ответа — с адресом) |
 | `TestKeyMiddleware_EnabledNil` | не нужен: `enabled` всегда есть |
 | `TestKeyMiddleware_VerifyNil` | не нужен: проверка всегда есть |
 | `TestKeyMiddleware_DuplicateAuthorizationHeaders` | перенесён: B3 |
 | `TestKeyMiddleware_TouchCalledOnce` | с кодом адреса и API: B20 |
-| `TestKeyMiddleware_ThrottleSlotReleasedBeforeHandler` | на решении: Q3 |
-| `TestKeyMiddleware_Throttle` | на решении: Q3 |
-| `TestKeyMiddleware_LogsBlockTransitionAndThrottledRequests` | на решении: Q3 |
-| `TestKeyMiddleware_SamplesRejectionsFromLoopback` | на решении: Q3 |
+| `TestKeyMiddleware_ThrottleSlotReleasedBeforeHandler` | не нужен: блокировки нет (Q3) |
+| `TestKeyMiddleware_Throttle` | не нужен: блокировки нет (Q3) |
+| `TestKeyMiddleware_LogsBlockTransitionAndThrottledRequests` | не нужен: блокировки нет (Q3) |
+| `TestKeyMiddleware_SamplesRejectionsFromLoopback` | перенесён: B11 |
 | `TestKeyMiddleware_ForwardedProtoInMetadataURL` | не нужен: `resource_metadata` отброшен |
 | `TestKeyFromContext_Absent` | не нужен: ключ — аргумент, а не контекст |
-| `TestKeyMiddleware_OAuthDiscoveryIsNotAFailedKey` | с кодом адреса и API: B6 |
-| `TestKeyMiddleware_OAuthDiscoveryWhenDisabled` | с кодом адреса и API: B1, B6 |
+| `TestKeyMiddleware_OAuthDiscoveryIsNotAFailedKey` | перенесён: B6 (код ответа — с адресом) |
+| `TestKeyMiddleware_OAuthDiscoveryWhenDisabled` | перенесён: B1, B6 (код ответа — с адресом) |
 | `TestCompact_CoreToolsFollowTheEngine` | перенесён: B25 (список задаёт вызывающий) |
 | `TestCompact_ListsCoreAndMetaToolsWithinBudget` | с первым набором инструментов: B36 |
 | `TestCompact_EveryToolIsIndexedUnderExactlyOneTier` | перенесён: B26, B27 |
@@ -238,7 +252,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestScope_UnknownToolIsTreatedAsAWrite` | перенесён: B27 (нет аннотации) |
 | `TestScope_ReadOnlySetMatchesTheAnnotations` | не нужен: область выводится из аннотации, второго списка нет |
 | `TestScope_ReadOnlyKeyCannotExportCredentials` | перенесён: B22 |
-| `TestScope_ReadOnlyKeyGetsMaskedLogsOnly` | на решении: Q7 (B24) |
+| `TestScope_ReadOnlyKeyGetsMaskedLogsOnly` | с ручкой журнала ядра: B24 |
 | `TestScope_ReadOnlyKeyGetsDiagnosticsWithoutRestart` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
 | `TestScope_ReadOnlyKeyAndSubscriptions` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
 | `TestScope_ReadOnlyKeyAndSingboxEdits` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
@@ -250,9 +264,9 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestScope_ReadOnlyKeyReadsSingboxConnections` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
 | `TestScope_ReadOnlyKeyAndAccessPolicies` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
 | `TestServer_ListsToolsWithAnnotations` | с первым набором инструментов: B27 |
-| `TestServer_GetSystemStatus` | на решении: Q7 |
+| `TestServer_GetSystemStatus` | не решено: ручки ядра для него нет |
 | `TestServer_ToolErrorIsNotProtocolError` | с кодом адреса и API: B23 |
-| `TestServer_OpenAPIResource` | на решении: Q8 |
+| `TestServer_OpenAPIResource` | не нужен: ресурс отброшен (Q8) |
 | `TestCallDeadline_BoundsHangingTool` | с кодом адреса и API: B8 |
 | `TestCallDeadline_ShutdownCancelsInFlightCalls` | с кодом адреса и API: B9 |
 | `TestCallDeadline_LeavesOtherMethodsAlone` | с кодом адреса и API: B8 |
