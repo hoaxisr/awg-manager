@@ -989,8 +989,14 @@ impl Task {
             Ok(m) => m,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
         };
+        let iface = t.link().and_then(|l| map.get(l.ndms()));
+        // Карта (её ведут хуки) уже `disabled`: выключили после пробы — команд нет, решит
+        // более новый хук (Р25), иначе приём послал бы `up:true` (ре-ревью).
+        if iface.is_some_and(|i| i.conf != "running") {
+            return;
+        }
         let dev = self.dev(&t);
-        let up = admin_up(&t, t.link().and_then(|l| map.get(l.ndms())), &dev);
+        let up = admin_up(&t, iface, &dev);
         self.start(&t, &map, dev, up, false, false).await;
     }
 
@@ -2811,6 +2817,60 @@ mod tests {
             let want = if last_up { [State::Starting, State::Running] } else { [State::Stopped, State::Stopped] };
             assert!(want.contains(&x.observed().await), "last_up={last_up}");
         }
+    }
+
+    // Ре-ревью: наш `up` подтверждён, затем отскок NDMS `disabled`→`running` дольше
+    // `CONF_SETTLE` — самоизлечение двумя I-строками: «выключен не нами», затем «включён не
+    // нами»; от нас только первый `up`. Мутация: без приёма включения → `enabled == false`.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_bounce_longer_than_settle_self_heals() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.settled().await;
+        assert_eq!(x.ups(), [true]);
+        crate::log::take_lines();
+        x.disabled_burst().await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(2)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        assert_eq!(logged("I ", NOT_US_DOWN).len(), 1);
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1);
+        assert_eq!(x.ups(), [true], "{:?}", x.posts());
+    }
+
+    // Ре-ревью: выключили между пробой включения и приёмом (хук уже в карте) — приём не
+    // шлёт ничего, решает более новый хук: намерение «выключен». Мутация: приём по карте
+    // `disabled` → `up:true`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_external_enable_aborts_when_map_disabled() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        crate::log::take_lines();
+        let t0 = Instant::now();
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        // Проба в полёте 2 с, её ответ уже снят (`running`); во время полёта интерфейс
+        // выключили, а хук существования пометил карту грязной — приём видит свежий список.
+        x.f.list_delay(Duration::from_secs(2));
+        tokio::time::sleep_until(t0 + CONF_SETTLE + Duration::from_millis(500)).await;
+        let down = cap(20..=23, "Wireguard2", Be::N);
+        x.conf("disabled");
+        x.w.ndms.ifaces().apply(Hook { kind: HookKind::IfCreated, id: "Other0".into(), system_name: "other0".into(), layer: String::new(), level: String::new(), address: String::new() });
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        x.sync().await;
+        assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1, "проба не включила");
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        x.f.list_delay(Duration::ZERO);
+        for (_, h) in down {
+            x.ev(Event::Hook(h));
+        }
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
     }
 
     // Встречный подъём, а через секунды снова `disabled` (отскок) — проба видит `disabled`,
