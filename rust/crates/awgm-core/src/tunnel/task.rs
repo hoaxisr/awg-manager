@@ -3,7 +3,7 @@
 //! таймера повтора нет.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::ops::ControlFlow;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use super::kernel::{self, StartMode, Started, WanDev};
 use super::native;
 use super::observe::{Mem, admin_up};
 use super::reason::Reason;
-use super::record::{self, Backend, Tunnel, TunnelId, WanRef};
+use super::record::{Backend, Tunnel, TunnelId, WanRef};
 use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::world::{Report, Sent, World};
@@ -174,7 +174,7 @@ impl Task {
             }
             Event::Created | Event::Settle(_) => {}
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
-                self.destroyed(&h.id).await;
+                self.destroyed(t, &h.id).await;
             }
             ev => self.step(&ev, t).await,
         }
@@ -222,9 +222,16 @@ impl Task {
             // `stop` по свежему списку (rci B8): по карте с потерянным хуком нужный стоп
             // пропустился бы. Гасить нечего — команд нет, причина снимается.
             if matches!(ev, Event::Disable) || retry {
-                let r = self.stop(t).await;
-                // Отказ — причина; намерение не меняется (F1020).
-                self.set_reason(r.err());
+                match self.stop(t).await {
+                    // Запись чужая (переименована, Р24) — команд не было; выключенному
+                    // туннелю это не ошибка: W, состояние `Stopped`.
+                    Err(Reason::Foreign(n)) => {
+                        crate::log::warn(format_args!("туннель {}: запись {n} не наша — остановка без команд", self.id));
+                        self.set_reason(None);
+                    }
+                    // Отказ — причина; намерение не меняется (F1020).
+                    r => self.set_reason(r.err()),
+                }
             }
             return;
         }
@@ -235,8 +242,9 @@ impl Task {
         if !trigger {
             return;
         }
-        // Решение о записи — по свежему списку (rci B8), а не по карте хуков.
-        let map = match self.w.ndms.ifaces().confirm_all().await {
+        // Предпроверка — по карте хуков (B14: хуки не превращаются в списки; грязная карта —
+        // один общий список). Свежая проверка записи — у бэкенда в точке записи (rci B8).
+        let map = match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
             Ok(m) => m,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
         };
@@ -290,7 +298,7 @@ impl Task {
                     Err(e) => return self.set_reason(Some(Reason::Dns(e))),
                 };
                 let r = native::retarget(&self.w, &self.id, ep, via_of(t)).await;
-                Report { result: r.result.map(|()| Started::Up), sent: r.sent }
+                Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }
             }
             Backend::NativeWg => native::start(&self.w, &self.id, via_of(t)).await,
         };
@@ -300,22 +308,25 @@ impl Task {
     async fn started(&mut self, t: &Tunnel, report: Report<Started>, wan_id: Option<String>) {
         self.stepped(report.sent);
         match report.result {
-            Ok(Started::Up) => {
-                let endpoint = self.endpoint(t);
+            Ok(Started::Up(ep)) => {
                 self.mem.send_modify(|m| {
                     m.reason = None;
                     m.active_wan = wan_id;
-                    m.endpoint = endpoint;
+                    // `None` — приём работающего без DNS: живёт на прежнем адресе.
+                    if ep.is_some() {
+                        m.endpoint = ep;
+                    }
                 });
                 let _ = self.notify.send(Notice::Up(self.id.clone()));
             }
             Ok(Started::Withdrawn) => self.set_reason(None),
             Err(r) => {
-                // Батч старта nativewg: отвергнут элемент до `up`, а `up` принят — запись
-                // поднята недонастроенной; гасится (CARRY задачи 11). У kernel `up` — после
-                // всех настроек, его оборванный или поздний отказ (маршрут, Р16) не гасится.
+                // Батч старта nativewg: отвергнут элемент до `up` либо ответа нет, а `up` мог
+                // примениться — запись могла подняться недонастроенной; гасится (CARRY
+                // задачи 11). У kernel `up` — после всех настроек, его поздний отказ (маршрут,
+                // Р16) не гасится.
                 if t.backend() == Backend::NativeWg
-                    && matches!(r, Reason::Rejected(_))
+                    && matches!(r, Reason::Rejected(_) | Reason::Ndms(_))
                     && report.sent.updown == Some(true)
                     && let Err(e) = self.stop(t).await
                 {
@@ -324,16 +335,6 @@ impl Task {
                 self.set_reason(Some(r));
             }
         }
-    }
-
-    /// Адрес endpoint, на котором поднят: kernel — IP маршрута до endpoint и порт записи.
-    /// nativewg адреса, отправленного в NDMS, не сообщает — неизвестен (повторный резолв
-    /// мог бы дать другой IP).
-    fn endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
-        let snap = self.w.store.get();
-        let ip = snap.tunnels.get(&self.id)?.endpoint_route()?.ip;
-        let port = t.peer().endpoint.rsplit_once(':')?.1.parse().ok()?;
-        (t.backend() == Backend::Kernel).then_some(SocketAddr::new(ip, port))
     }
 
     /// Имя устройства родителя, если он поднят (`admin_up` по его записи, карте и
@@ -363,15 +364,18 @@ impl Task {
         None
     }
 
-    /// B21: свой интерфейс снесён не нами — свежая проверка; записи нет → `link` снят, причина
-    /// `RemovedExternally`, пересоздания нет. Список не прочитан — ничего.
-    async fn destroyed(&mut self, ndms: &str) {
+    /// B21: свой интерфейс снесён не нами — свежая проверка; записи нет → своё (маршрут,
+    /// серверы имён, живое устройство kernel) убирает бэкенд, затем `link` снят; причина
+    /// `RemovedExternally`, пересоздания нет, намерение прежнее. Список не прочитан — ничего.
+    async fn destroyed(&mut self, t: &Tunnel, ndms: &str) {
         let Ok(None) = self.w.ndms.ifaces().confirm(ndms).await else { return };
-        let id = self.id.clone();
-        if let Err(e) = self.w.store.update(move |d| record::set_link(d, &id, None)).await {
-            crate::log::warn(format_args!("туннель {}: link не снят: {e}", self.id));
-        }
-        self.set_reason(Some(Reason::RemovedExternally));
+        let r = match t.backend() {
+            Backend::Kernel => kernel::forget_link(&self.w, &self.id).await,
+            Backend::NativeWg => native::forget_link(&self.w, &self.id).await,
+        };
+        self.stepped(r.sent);
+        // Уборка не прошла — `link` на месте, остаток снимет следующий `stop`.
+        self.set_reason(Some(r.result.err().unwrap_or(Reason::RemovedExternally)));
     }
 }
 
@@ -396,7 +400,7 @@ mod tests {
     use crate::testutil::{FakeNdms, Reply, TmpDir, hookcap};
     use crate::tunnel::link::Link;
     use crate::tunnel::observe::{State, observe};
-    use crate::tunnel::record::{EndpointRoute, RecordError, TunnelCreate, sample};
+    use crate::tunnel::record::{self, EndpointRoute, RecordError, TunnelCreate, sample};
     use crate::tunnel::route::FakeResolve;
     use crate::tunnel::world::test_world;
     use serde_json::{Value, json};
@@ -634,6 +638,8 @@ mod tests {
             self.sync().await;
             assert_eq!(self.reason(), None);
             assert!(self.notice_up());
+            // Адрес — из отчёта бэкенда (`Started::Up`), у обоих.
+            assert_eq!(self.mem().endpoint, Some("192.0.2.1:51820".parse().unwrap()));
         }
     }
 
@@ -1301,6 +1307,147 @@ mod tests {
         assert_eq!(rx.await.unwrap(), Ok(()));
         until(|| x.closed()).await;
         assert!(x.posts().iter().any(|p| p == &json!({"interface": {"Wireguard2": {"no": true}}})), "{:?}", x.posts());
+    }
+
+    // Ревью I1 (B14): предпроверки задачи — по карте, хуки и `World` в списки не
+    // превращаются. Мутация: `confirm_all` вместо `snapshot` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b14_prechecks_read_map_not_list() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            x.dns(&[]);
+            x.go();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert!(matches!(x.reason(), Some(Reason::Dns(_))));
+            let gets = x.f.gets("/rci/show/interface");
+            for (n, (_, h)) in be.burst(12..=18, 111..=113).into_iter().enumerate() {
+                x.ev(Event::Hook(h));
+                x.ev(Event::World);
+                if n % 2 == 0 {
+                    x.sync().await;
+                }
+            }
+            x.sync().await;
+            assert!(x.dns_calls() > 3, "{be:?}: повторов не было");
+            assert_eq!(x.f.gets("/rci/show/interface"), gets, "{be:?}");
+        }
+    }
+
+    fn own_route() -> EndpointRoute {
+        EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false }
+    }
+
+    async fn leftovers(x: &Fx) {
+        x.owned(|d, id| {
+            record::set_endpoint_route(d, id, Some(own_route()))?;
+            record::set_dns(d, id, vec!["1.1.1.1".parse().unwrap()])
+        })
+        .await;
+    }
+
+    // Ревью I2: `link` нет (потерян), а маршрут и серверы имён в `owned` — `Disable` и
+    // `Delete` их снимают; тот же IP другим туннелем в другое устройство потом ставится.
+    // Мутация: `stop`/`remove` при `link == None` без `release` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i2_link_none_stop_and_delete_release_own() {
+        let del = format!("{IP} route del 192.0.2.1/32 dev ppp0 proto boot");
+        for disable in [true, false] {
+            let mut x = fx(Be::K, "disabled", None, |_| {}).await;
+            x.owned(|d, id| record::set_link(d, id, None)).await;
+            leftovers(&x).await;
+            x.go();
+            if disable {
+                x.intent(false).await;
+                x.ev(Event::Disable);
+                x.sync().await;
+            } else {
+                let (tx, rx) = oneshot::channel();
+                x.ev(Event::Delete(tx));
+                assert_eq!(rx.await.unwrap(), Ok(()));
+            }
+            assert_eq!(x.lines(), [del.as_str()], "disable={disable}");
+            assert_eq!(x.posts(), Vec::<Value>::new());
+            assert!(x.t().endpoint_route().is_none() && x.t().dns_set().is_empty());
+            // Другой туннель к тому же IP через другое устройство — без `Conflict`.
+            let snap = x.w.store.get();
+            let held: Vec<&EndpointRoute> = snap.tunnels.iter().filter_map(|(_, t)| t.endpoint_route()).collect();
+            let r = route::set(&*x.w.run, "192.0.2.1".parse().unwrap(), "ISP2", "eth9", None, "opkgtun4", &held).await;
+            assert!(r.is_ok(), "{r:?}");
+        }
+        // nativewg без `link`: набор серверов имён забывается, команд нет.
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.owned(|d, id| {
+            record::set_link(d, id, None)?;
+            record::set_dns(d, id, vec!["1.1.1.1".parse().unwrap()])
+        })
+        .await;
+        x.go();
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert_eq!(x.sent(), (0, 0));
+        assert!(x.t().dns_set().is_empty());
+    }
+
+    // B21 (решение ревью): своё убирается до снятия `link`, в NDMS — ни одной команды,
+    // намерение прежнее. Мутация: только `set_link(None)` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b21_destroy_releases_own_before_link() {
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        leftovers(&x).await;
+        x.go();
+        x.f.drop_iface(Be::K.ndms());
+        x.ev(Event::Hook(Hook {
+            kind: HookKind::IfDestroyed,
+            id: Be::K.ndms().into(),
+            system_name: Be::K.kernel().into(),
+            layer: String::new(),
+            level: String::new(),
+            address: String::new(),
+        }));
+        x.sync().await;
+        let lines = x.lines();
+        assert!(has(&lines, "route del 192.0.2.1/32 dev ppp0") && has(&lines, "link del dev opkgtun3"), "{lines:?}");
+        assert!(!has(&lines, "tuntap"), "{lines:?}");
+        assert_eq!(x.posts(), Vec::<Value>::new());
+        let t = x.t();
+        assert!(t.link().is_none() && t.endpoint_route().is_none() && t.dns_set().is_empty());
+        assert!(t.enabled());
+        assert_eq!(x.reason(), Some(Reason::RemovedExternally));
+    }
+
+    // Решение ревью: `Disable` по чужой записи — без команд, `Stopped`, одна W. Мутация:
+    // `Foreign` как обычный отказ → `Error`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_disable_foreign_record_is_stopped_with_w() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.iface(Be::N.ndms(), "Home VPN", "disabled");
+        x.go();
+        x.intent(false).await;
+        crate::log::take_lines();
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert_eq!(x.sent(), (0, 0));
+        assert_eq!(x.reason(), None);
+        assert_eq!(x.observed().await, State::Stopped);
+        let w: Vec<String> = crate::log::take_lines().into_iter().filter(|l| l.starts_with("W ") && l.contains("не наша")).collect();
+        assert_eq!(w.len(), 1, "{w:?}");
+    }
+
+    // Решение ревью: батч старта без ответа (`up` мог примениться) — тоже гасится.
+    // Мутация: только `Rejected` → серверы имён остаются, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_partial_start_batch_no_reply_is_stopped() {
+        let mut x = fx(Be::N, "disabled", None, |c| c.interface.dns = vec!["1.1.1.1".parse().unwrap()]).await;
+        x.f.rule("\"up\":true", Reply::Transport);
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        let ns_no = json!({"ip": {"name-server": {"address": "1.1.1.1", "interface": "Wireguard2", "no": true}}});
+        assert!(x.posts().contains(&ns_no), "{:?}", x.posts());
+        assert!(x.t().dns_set().is_empty());
     }
 
     // CARRY задачи 11: батч старта отвергнут до `up`, а `up` принят — запись гасится,

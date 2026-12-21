@@ -32,7 +32,9 @@ pub enum StartMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Started {
-    Up,
+    /// Поднят на этом адресе endpoint; `None` — адрес не узнан (приём работающего при
+    /// отказе DNS: живёт на прежнем, отправленного нами здесь нет).
+    Up(Option<SocketAddr>),
     /// Намерение сменилось до `up` — шаг откатан (ревью C2).
     Withdrawn,
 }
@@ -217,7 +219,7 @@ async fn start_steps(
             // не причина, команд нет.
             if mode == StartMode::Adopt && admin_up(op, t).await {
                 crate::log::warn(format_args!("туннель {}: DNS при приёме работающего: {e}", op.id));
-                return Ok(Started::Up);
+                return Ok(Started::Up(None));
             }
             return Err(Reason::Dns(e));
         }
@@ -226,7 +228,7 @@ async fn start_steps(
     let Claimed { own, dev, created_now } = claim(op, t).await?;
     if mode == StartMode::Adopt && op.kind(&dev) == DevKind::Amneziawg && own.iface().conf == "running" {
         // Приём работающего (ревью N3): ни `down`, ни `up`, ни одного POST.
-        return adopt_running(op, t, &dev, ep, wan, parent).await.map(|()| Started::Up);
+        return adopt_running(op, t, &dev, ep, wan, parent).await.map(|()| Started::Up(Some(ep)));
     }
     // 3–9; отказ — откат.
     let mut global = false;
@@ -250,7 +252,7 @@ async fn start_steps(
             op.write(&own.default_route6(false), tolerate_none).await?;
         }
     }
-    Ok(Started::Up)
+    Ok(Started::Up(Some(ep)))
 }
 
 /// Устройство amneziawg и `conf running` у доказанно нашей записи. Только чтение.
@@ -668,20 +670,41 @@ async fn teardown(op: &mut Op<'_>, k: &str, own: Option<&OwnedIface>) -> Result<
     }
     // Записи нет — tun ей не нужен: живой занял бы номер (B3).
     swap(op, k, own.is_some()).await?;
+    release(op, own).await
+}
+
+/// Своё вне записи NDMS: маршрут до endpoint и серверы имён (`owned`). Остаток держал бы
+/// адрес endpoint чужим туннелям (`Conflict`) и после потери `link`.
+async fn release(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     if let Some(r) = tunnel(&snap, op.id)?.endpoint_route() {
         let others: Vec<&EndpointRoute> =
             snap.tunnels.iter().filter(|(i, _)| *i != op.id).filter_map(|(_, t)| t.endpoint_route()).collect();
-        route::unset(&*op, r, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
+        route::unset(op, r, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
         op.save(|d, id| record::set_endpoint_route(d, id, None)).await?;
     }
     drop_dns(op, own).await
 }
 
+/// Запись NDMS снесена не нами (B21): своё в ядре и `owned` убирается, затем `link`
+/// снимается. В NDMS — ни одной команды.
+pub async fn forget_link(w: &World, id: &TunnelId) -> Report<()> {
+    let mut op = Op::new(w, id);
+    let r = forget_steps(&mut op).await;
+    op.report(r)
+}
+
+async fn forget_steps(op: &mut Op<'_>) -> Result<(), Reason> {
+    let snap = op.w.store.get();
+    let Some(l) = tunnel(&snap, op.id)?.link() else { return release(op, None).await };
+    teardown(op, l.kernel(), None).await?;
+    op.save(|d, id| record::set_link(d, id, None)).await
+}
+
 async fn stop_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     let t = tunnel(&snap, op.id)?;
-    let Some(l) = t.link() else { return Ok(()) };
+    let Some(l) = t.link() else { return release(op, None).await };
     let own = match confirm(op.w, l.ndms()).await? {
         Some(i) => Some(prove_link(op, i, l)?),
         None => None,
@@ -694,6 +717,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     let Some(l) = t.link() else {
+        release(op, None).await?;
         return match t.creating() {
             Some(n) => remove_creating(op, n).await,
             None => Ok(()),
@@ -1017,7 +1041,7 @@ mod tests {
             c.interface.dns = vec!["1.1.1.1".parse().unwrap()];
         }))
         .await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         assert_eq!(r.sent, Sent { any: true, updown: Some(true) });
         let n = "OpkgTun0";
         assert_eq!(
@@ -1048,7 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn tunnels_b4_device_before_ndms_settings() {
         let (x, r) = cold(tun_with(|_| {})).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         let rb = x.ribbon();
         let at = |l: &str| rb.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}: {rb:#?}"));
         assert!(at(&ip("link add dev opkgtun0 type amneziawg")) < at(&s(batch_b("OpkgTun0", &[]))));
@@ -1091,7 +1115,7 @@ mod tests {
         let x = linked(tun_with(|_| {}), LABEL, "running", Some("amneziawg")).await;
         x.owned(|d, id| record::set_endpoint_route(d, id, Some(route("192.0.2.1")))).await;
         let r = x.start(StartMode::Adopt).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert_eq!(r.result, Ok(Started::Up(Some("192.0.2.1:51820".parse().unwrap()))));
         assert_eq!(r.sent.updown, None);
         assert!(x.posts().is_empty(), "{:?}", x.posts());
         assert_eq!(x.lines(), vec![awg("syncconf opkgtun3 /dev/stdin"), ip("address replace 10.0.0.2/32 dev opkgtun3")]);
@@ -1099,7 +1123,7 @@ mod tests {
         let x = linked(tun_with(|c| c.peer.endpoint = "vpn.invalid:51820".into()), LABEL, "running", Some("amneziawg")).await;
         crate::log::take_lines();
         let r = x.start(StartMode::Adopt).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert_eq!(r.result, Ok(Started::Up(None)));
         assert_eq!(r.sent, Sent::default());
         assert!(x.posts().is_empty() && x.lines().is_empty());
         assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("DNS")));
@@ -1162,7 +1186,7 @@ mod tests {
     async fn tunnels_b1_foreign_record_gets_no_command() {
         let x = linked(tun_with(|_| {}), "Home VPN", "running", None).await;
         let foreign = Err(Reason::Foreign("OpkgTun3".into()));
-        assert_eq!(x.start(StartMode::Cold).await.result, foreign.clone().map(|()| Started::Up));
+        assert_eq!(x.start(StartMode::Cold).await.result.map(drop), foreign.clone());
         assert_eq!(super::stop(&x.w, &x.id).await.result, foreign);
         assert_eq!(super::remove(&x.w, &x.id).await.result, foreign);
         assert!(x.posts().iter().all(|p| !p.to_string().contains("OpkgTun3")), "{:?}", x.posts());
@@ -1175,7 +1199,7 @@ mod tests {
         let x = linked(tun_with(|_| {}), "Home VPN", "disabled", Some("amneziawg")).await;
         x.gw();
         let r = x.start(StartMode::Cold).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         assert!(x.posts().contains(&up_b("OpkgTun3", true)));
     }
 
@@ -1196,7 +1220,7 @@ mod tests {
         };
         let (r, creating) = tokio::join!(x.start(StartMode::Cold), seen);
         assert_eq!(creating, json!("OpkgTun0"));
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         assert_eq!(x.t().creating(), None);
     }
 
@@ -1222,7 +1246,7 @@ mod tests {
             (x, r)
         }
         let (x, r) = resume("").await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         let posts = x.posts();
         assert!(!posts.contains(&create_b("OpkgTun3")), "{posts:?}");
         assert!(posts.contains(&describe_b("OpkgTun3")), "{posts:?}");
@@ -1245,7 +1269,7 @@ mod tests {
         x.seed(tun_with(|_| {}), Some(("OpkgTun3", "opkgtun3"))).await;
         x.dev("opkgtun3", "amneziawg");
         let (r, ()) = tokio::join!(x.start(StartMode::Cold), x.ndms_creates("OpkgTun3", "opkgtun3"));
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         let rb = x.ribbon();
         let at = |l: &str| rb.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}: {rb:#?}"));
         assert!(at(&ip("link del dev opkgtun3")) < at(&s(create_b("OpkgTun3"))));
@@ -1267,7 +1291,7 @@ mod tests {
     async fn tunnels_b5_address_replace_and_no_ipv6_to_ndms() {
         let x = linked(tun_with(|c| c.interface.addresses.push("fd00::2/128".into())), LABEL, "disabled", None).await;
         x.gw();
-        assert_eq!(x.start(StartMode::Cold).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(StartMode::Cold).await.result, Ok(Started::Up(Some(_)))));
         let lines = x.lines();
         for a in ["10.0.0.2/32", "fd00::2/128"] {
             assert!(lines.contains(&ip(&format!("address replace {a} dev opkgtun3"))), "{lines:?}");
@@ -1281,14 +1305,14 @@ mod tests {
     async fn tunnels_b6_cold_recreates_live_device_adopt_syncs() {
         let x = linked(tun_with(|_| {}), LABEL, "disabled", Some("amneziawg")).await;
         x.gw();
-        assert_eq!(x.start(StartMode::Cold).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(StartMode::Cold).await.result, Ok(Started::Up(Some(_)))));
         let l = x.lines();
         for c in [ip("link del dev opkgtun3"), ip("link add dev opkgtun3 type amneziawg"), awg("setconf opkgtun3 /dev/stdin")] {
             assert!(l.contains(&c), "{c}: {l:?}");
         }
         let x = linked(tun_with(|_| {}), LABEL, "disabled", Some("amneziawg")).await;
         x.gw();
-        assert_eq!(x.start(StartMode::Adopt).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(StartMode::Adopt).await.result, Ok(Started::Up(Some(_)))));
         let l = x.lines();
         assert!(l.iter().all(|c| !c.contains("link del") && !c.contains("link add")), "{l:?}");
         assert!(l.contains(&awg("syncconf opkgtun3 /dev/stdin")), "{l:?}");
@@ -1298,7 +1322,7 @@ mod tests {
     async fn tunnels_b8_setconf_via_stdin_no_key_in_argv() {
         let x = linked(tun_with(|_| {}), LABEL, "disabled", None).await;
         x.gw();
-        assert_eq!(x.start(StartMode::Cold).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(StartMode::Cold).await.result, Ok(Started::Up(Some(_)))));
         let calls = x.rec.calls();
         let (_, args, stdin) = calls.iter().find(|(p, ..)| *p == AWG).unwrap();
         assert_eq!(args, &["setconf", "opkgtun3", "/dev/stdin"]);
@@ -1611,7 +1635,7 @@ mod tests {
         x.dev("opkgtun3", "tun");
         x.f.clear();
         let r = x.start(StartMode::Cold).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         assert!(!x.posts().contains(&create_b("OpkgTun3")), "{:?}", x.posts());
         assert!(x.posts().contains(&describe_b("OpkgTun3")), "{:?}", x.posts());
         assert_eq!(x.t().link().map(|l| l.ndms().to_owned()), Some("OpkgTun3".into()));
@@ -1637,7 +1661,7 @@ mod tests {
         assert!(crashed.is_none(), "{crashed:?}");
         x.f.clear_rules();
         x.f.clear();
-        assert_eq!(x.start(StartMode::Cold).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(StartMode::Cold).await.result, Ok(Started::Up(Some(_)))));
         assert!(!x.posts().contains(&create_b("OpkgTun0")), "{:?}", x.posts());
         let t = x.t();
         assert_eq!((t.link().map(|l| l.ndms().to_owned()), t.creating()), (Some("OpkgTun0".into()), None));

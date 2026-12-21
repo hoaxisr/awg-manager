@@ -41,6 +41,18 @@ pub async fn stop(w: &World, id: &TunnelId) -> Report<()> {
     op.report(r)
 }
 
+/// Запись NDMS снесена не нами (B21): серверы имён ушли с ней — набор забывается, затем
+/// снимается `link`. Команд нет.
+pub async fn forget_link(w: &World, id: &TunnelId) -> Report<()> {
+    let op = Op::new(w, id);
+    let r = async {
+        drop_dns(&op, None).await?;
+        op.save(|d, id| record::set_link(d, id, None)).await
+    }
+    .await;
+    op.report(r)
+}
+
 /// Снос записи. Отчёт — и при отказе: упавший снос уже мог послать `down`.
 pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
     let mut op = Op::new(w, id);
@@ -218,8 +230,8 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
     if record::enabled_proof(&w.store.get(), op.id).is_none() {
         return Ok(Started::Withdrawn);
     }
-    // `link` нет — запись создаёт только команда пользователя «Запустить» (таблица причин
-    // задачи 12); сюда без неё не приходят.
+    // `link` нет — запись создаётся здесь, при любом поводе старта (`Enable`, повтор
+    // причины по таблице задачи 12 и т. д.).
     ensure_steps(op, Some(ep)).await?;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
@@ -259,7 +271,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
     if ep.is_ipv6() {
         wg_endpoint(op, l.kernel(), key, ep).await?;
     }
-    Ok(Started::Up)
+    Ok(Started::Up(Some(ep)))
 }
 
 /// Первый IPv4 и первый IPv6 записи.
@@ -278,7 +290,8 @@ async fn wg_endpoint(op: &Op<'_>, k: &str, key: &str, ep: SocketAddr) -> Result<
 
 async fn stop_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let snap = op.w.store.get();
-    let Some(l) = tunnel(&snap, op.id)?.link() else { return Ok(()) };
+    // Записи нет — серверы имён ушли вместе с ней; набор — забыть.
+    let Some(l) = tunnel(&snap, op.id)?.link() else { return drop_dns(op, None).await };
     match claim(op, l).await? {
         Some(own) => teardown(op, &own).await,
         // Записи нет — её серверы имён ушли вместе с ней.
@@ -298,7 +311,7 @@ async fn teardown(op: &mut Op<'_>, own: &OwnedIface) -> Result<(), Reason> {
 async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let w = op.w;
     let snap = w.store.get();
-    let Some(l) = tunnel(&snap, op.id)?.link() else { return Ok(()) };
+    let Some(l) = tunnel(&snap, op.id)?.link() else { return drop_dns(op, None).await };
     // Записи нет — `no interface` не шлём: по отсутствующей он даёт E в журнале роутера.
     let Some(own) = claim(op, l).await? else {
         drop_dns(op, None).await?;
@@ -738,7 +751,7 @@ mod tests {
         let mut x = fresh(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into())).await;
         x.dns(&[("vpn.example.com", Ok(vec![ip("192.0.2.7")]))]);
         let r = x.start(None).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         for p in x.f.posts() {
             assert!(!p.to_string().contains("example.com"), "{p}");
         }
@@ -765,7 +778,7 @@ mod tests {
     async fn tunnels_b12_v6_endpoint_placeholder_then_wg_set() {
         let x = linked(tun_with(|c| c.peer.endpoint = "[2001:db8::1]:51820".into()), LABEL, "disabled").await;
         let r = x.start(None).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         assert!(start_batch(&x).contains(&peer_b(json!({"key": KEY, "endpoint": {"address": "127.0.0.1:1"}}))));
         assert_eq!(x.rec.lines(), vec![format!("{WG} set {K} peer {KEY} endpoint [2001:db8::1]:51820")]);
         // Отказ `wg set` — `Kernel`.
@@ -782,7 +795,7 @@ mod tests {
     #[tokio::test]
     async fn tunnels_b13_start_sends_no_key_and_no_peer_create() {
         let x = linked(tun_with(|c| c.peer.preshared_key = Some(PSK.into())), LABEL, "disabled").await;
-        assert_eq!(x.start(None).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
         let b = Value::Array(start_batch(&x)).to_string();
         for bad in ["private-key", "allow-ips", "preshared-key"] {
             assert!(!b.contains(bad), "{bad}: {b}");
@@ -822,10 +835,10 @@ mod tests {
     #[tokio::test]
     async fn tunnels_b27_start_connect_via_bound_wan_or_true() {
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-        assert_eq!(x.start(Some("PPPoE0")).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(Some("PPPoE0")).await.result, Ok(Started::Up(Some(_)))));
         assert!(start_batch(&x).contains(&peer_b(json!({"key": KEY, "connect": {"via": "PPPoE0"}}))));
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-        assert_eq!(x.start(None).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
         assert!(start_batch(&x).contains(&peer_b(json!({"key": KEY, "connect": true}))));
     }
 
@@ -839,7 +852,7 @@ mod tests {
         });
         let x = linked(c, LABEL, "disabled").await;
         let r = x.start(None).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         let asc = json!({"jc":4,"jmin":40,"jmax":70,"s1":0,"s2":0,"h1":"1","h2":"2","h3":"3","h4":"4"});
         let want = vec![
             iface_b(json!({"wireguard": {"asc": asc}})),
@@ -854,7 +867,7 @@ mod tests {
         assert_eq!(x.t().dns_set(), [ip("1.1.1.1")]);
         // Без обфускации — `no asc` первым (снятие отсутствующего тихо, стенд 5.02.C.2).
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-        assert_eq!(x.start(None).await.result, Ok(Started::Up));
+        assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
         let b = start_batch(&x);
         assert_eq!(b[0], json!({"parse": format!("interface {N} no wireguard asc")}));
         assert_eq!(b.last(), Some(&up_b(true)));
@@ -891,7 +904,7 @@ mod tests {
     async fn tunnels_i11_start_without_link_recreates_by_import() {
         let x = fresh(tun_with(|_| {})).await;
         let r = x.start(None).await;
-        assert_eq!(r.result, Ok(Started::Up));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
         let posts = x.posts();
         assert_eq!(posts.len(), 3, "{posts:?}");
         assert!(is_import(&posts[0]));
@@ -1011,7 +1024,7 @@ mod tests {
         for desc in ["Home VPN", "tun [awgm:t-bbbbbb]"] {
             let x = linked(tun_with(|_| {}), desc, "running").await;
             let foreign = Err(Reason::Foreign(N.into()));
-            assert_eq!(x.start(None).await.result, foreign.clone().map(|()| Started::Up));
+            assert_eq!(x.start(None).await.result.map(drop), foreign.clone());
             assert_eq!(stop(&x.w, &x.id).await.result, foreign);
             assert_eq!(remove(&x.w, &x.id).await.result, foreign);
             let old = x.edit(|p| p.public_key = NEW_KEY.into()).await;
