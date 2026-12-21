@@ -99,6 +99,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-shoes"
+version = "3.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
