@@ -897,6 +897,7 @@ impl Task {
             HookVerdict::Absorbed if !running => self.rev = t.intent_rev(),
             HookVerdict::Nothing | HookVerdict::Absorbed => {}
             HookVerdict::Confirmed => self.applied(running),
+            // Встречный хук вне окна (выключение или подъём) — факт для пробы.
             HookVerdict::SettleAfter(d, g) => {
                 self.rev = t.intent_rev();
                 self.settle_at = Some((Instant::now() + d, g));
@@ -905,7 +906,9 @@ impl Task {
         }
     }
 
-    /// Р5: поднятый не нами при намерении «выключен» — одна W, ни команд, ни правки намерения.
+    /// Р5: поднятый не нами при намерении «выключен», не доказанный встречным подъёмом вне
+    /// своего окна (старт ядра, подъём в своём окне — F1023, найденный только пробой) — одна
+    /// W, ни команд, ни правки намерения. Доказанный — `external_enable`.
     fn external_up(&self, ndms: &str) {
         crate::log::warn(format_args!("туннель {}: интерфейс {ndms} поднят не нами, намерение «выключен» не меняется", self.id));
     }
@@ -938,8 +941,35 @@ impl Task {
                 self.set_reason(Some(Reason::Ndms(what.into())));
             }
             Settled::ExternalDown => self.external_down(&ndms).await,
+            Settled::ExternalEnable => self.external_enable(&ndms).await,
             Settled::ExternalUp => self.external_up(&ndms),
         }
+    }
+
+    /// Включён не нами (решение владельца 21.12, пересмотр Р5; Go `decide.go` #183): намерение
+    /// «включён», затем приём — своё (маршрут, DNS, `syncconf`) без второго `up`. У kernel
+    /// над `tun` (после нашего «Стоп») приёма нет: устройство amneziawg ставится холодным
+    /// стартом, а он по B9 гасит и поднимает запись.
+    async fn external_enable(&mut self, ndms: &str) {
+        let (id, rev) = (self.id.clone(), self.rev);
+        match self.w.store.update(move |d| record::enable_external(d, &id, rev)).await {
+            // Намерение сменили после факта (или уже включено) — их решение сильнее (I3).
+            Ok(Changed::Unchanged) => return,
+            Ok(Changed::Written) => {
+                crate::log::info(format_args!("туннель {}: интерфейс {ndms} включён не нами — намерение «включён»", self.id));
+            }
+            Err(e) => {
+                return crate::log::warn(format_args!("туннель {}: намерение «включён» не записано: {e}", self.id));
+            }
+        }
+        let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
+        let map = match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
+            Ok(m) => m,
+            Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
+        };
+        let dev = self.dev(&t);
+        let up = admin_up(&t, t.link().and_then(|l| map.get(l.ndms())), &dev);
+        self.start(&t, &map, dev, up, false, false).await;
     }
 
     /// Р25: выключен не нами — намерение «выключен», команд нет (у kernel устройство,
@@ -2228,6 +2258,7 @@ mod tests {
 
     const NOT_US_UP: &str = "поднят не нами";
     const NOT_US_DOWN: &str = "выключен не нами";
+    const NOT_US_ENABLE: &str = "включён не нами";
 
     impl Fx {
         /// Сведён и подтверждён: `Enable`, хук `conf running`, конец окна (`Settle`: `Agreed`).
@@ -2376,13 +2407,14 @@ mod tests {
         }
     }
 
-    // Мутация: строка 1 `conf_hook` и для ушедшей команды → W нет, красный.
+    // Решение владельца 21.12: выключен не нами (или нашим «Стоп» без команд), затем
+    // включён не нами вне своего окна — намерение «включён», второго `up` нет. Мутация:
+    // строка 1 `conf_hook` и для ушедшей команды → встречного подъёма нет, красный.
     #[tokio::test(start_paused = true)]
-    async fn tunnels_t3_external_up_after_external_down_logs_w() {
+    async fn tunnels_t3_external_up_after_external_down_enables() {
         for via_stop in [false, true] {
             let mut x = fx(Be::N, "disabled", None, |_| {}).await;
             x.settled().await;
-            let posts = x.posts().len();
             x.disabled_burst().await;
             if via_stop {
                 // «Стоп» по уже выключенной: `down` не уходит.
@@ -2395,12 +2427,13 @@ mod tests {
             assert!(!x.t().enabled(), "via_stop={via_stop}");
             crate::log::take_lines();
             x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-            x.after_window().await;
-            x.ev(Event::World);
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
             x.sync().await;
-            assert_eq!(logged("W ", NOT_US_UP).len(), 1, "via_stop={via_stop}");
-            assert_eq!(x.observed().await, State::External);
-            assert_eq!(x.posts().len(), posts, "via_stop={via_stop}: {:?}", x.posts());
+            assert!(x.t().enabled(), "via_stop={via_stop}");
+            assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1, "via_stop={via_stop}");
+            assert!(logged("W ", NOT_US_UP).is_empty());
+            assert_eq!(x.ups(), [true], "via_stop={via_stop}: {:?}", x.posts());
+            assert_ne!(x.observed().await, State::External);
         }
     }
 
@@ -2615,33 +2648,61 @@ mod tests {
         }
     }
 
-    // Мутация: `ExternalUp` без W → красный.
+    // Решение владельца 21.12 (пересмотр Р5, Go #183): включён не нами вне своего окна и
+    // через `CONF_SETTLE` всё ещё `running` — намерение «включён» и приём своего без
+    // второго `up`. kernel над `tun` (после нашего «Стоп») — холодный старт: подмена
+    // устройства по B9 гасит и поднимает запись. Мутации: `ExternalEnable` без действия /
+    // без записи намерения / старт холодным у amneziawg → красный.
     #[tokio::test(start_paused = true)]
-    async fn tunnels_r5_external_up_outside_window_no_action_one_w() {
-        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
-        x.intent(false).await;
-        x.go();
-        crate::log::take_lines();
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        x.after_window().await;
-        assert_eq!(x.sent(), (0, 0));
-        assert!(!x.t().enabled());
-        assert_eq!(logged("W ", NOT_US_UP).len(), 1);
-        assert_eq!(x.observed().await, State::External);
+    async fn tunnels_r5_external_enable_outside_window_adopts() {
+        for (be, dev) in [(Be::N, None), (Be::K, Some("amneziawg")), (Be::K, Some("tun"))] {
+            let mut x = fx(be, "disabled", dev, |_| {}).await;
+            x.intent(false).await;
+            x.go();
+            crate::log::take_lines();
+            x.hooks(be.burst(11..=18, 110..=113), true).await;
+            assert!(!x.t().enabled(), "{be:?}");
+            assert_eq!(x.sent(), (0, 0), "{be:?}");
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            x.sync().await;
+            assert!(x.t().enabled(), "{be:?} {dev:?}");
+            assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1, "{be:?}");
+            assert!(logged("W ", NOT_US_UP).is_empty(), "{be:?}");
+            assert_eq!(x.reason(), None, "{be:?} {dev:?}");
+            match dev {
+                Some("tun") => assert_eq!(x.ups(), [false, true], "{:?}", x.posts()),
+                _ => assert!(x.ups().is_empty(), "{be:?}: {:?}", x.posts()),
+            }
+            if dev == Some("amneziawg") {
+                assert!(has(&x.lines(), "syncconf"), "{:?}", x.lines());
+            }
+            assert_ne!(x.observed().await, State::External, "{be:?}");
+        }
     }
 
+    // Встречный подъём, а через секунды снова `disabled` (отскок) — проба видит `disabled`,
+    // намерение прежнее, W нет. Мутация: `ExternalEnable` до пробы вместе с подъёмом, не
+    // снятым отскоком → красный (каждая по отдельности — `tunnels_window_truth_table`).
     #[tokio::test(start_paused = true)]
-    async fn tunnels_r5_each_external_up_logs_once() {
+    async fn tunnels_r5_external_raise_bounce_keeps_intent_off() {
         let mut x = fx(Be::N, "disabled", None, |_| {}).await;
         x.intent(false).await;
         x.go();
         crate::log::take_lines();
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        x.hooks(cap(11..=11, "Wireguard2", Be::N), true).await;
         x.hooks(cap(20..=23, "Wireguard2", Be::N), true).await;
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        assert_eq!(logged("W ", NOT_US_UP).len(), 2);
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        assert_eq!(x.sent(), (0, 0));
+        assert!(logged("I ", NOT_US_ENABLE).is_empty());
+        assert!(logged("W ", NOT_US_UP).is_empty());
+    }
 
-        // Подъём с потерянным хуком находит `Settle` в конце окна нашей остановки.
+    // Подъём, найденный только пробой конца своего окна (хук потерян), — не доказательство
+    // включения не нами (F1023): одна W, намерение прежнее.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r5_window_probe_raise_without_hook_only_w() {
         let mut x = fx(Be::N, "running", None, |_| {}).await;
         x.go();
         x.intent(false).await;
@@ -2655,6 +2716,7 @@ mod tests {
         x.sync().await;
         assert_eq!(logged("W ", NOT_US_UP).len(), 1);
         assert_eq!(x.ups(), [false]);
+        assert!(!x.t().enabled());
     }
 
     // Мутация: проба сразу (без `CONF_SETTLE`) / без пробы → красный.
@@ -2994,6 +3056,22 @@ mod tests {
         x.sync().await;
         assert!(x.t().enabled());
         assert!(logged("I ", NOT_US_DOWN).is_empty());
+    }
+
+    // То же для включения не нами: «Выключить» между встречным подъёмом и пробой сильнее.
+    // Мутация: запись без сверки `intent_rev` → `enabled == true`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i3_disable_after_raise_not_overwritten() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        crate::log::take_lines();
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        x.intent(false).await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        assert!(logged("I ", NOT_US_ENABLE).is_empty());
     }
 
     // M5: проба, чей срок наступил, идёт раньше очереди и под непрерывным потоком событий:

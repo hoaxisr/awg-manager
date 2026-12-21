@@ -449,6 +449,16 @@ pub fn disable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(),
     set_enabled(d, id, false)
 }
 
+/// Включение не нами (решение владельца 21.12, симметрично `disable_external`): намерение
+/// ставится, только если оно выключено и не менялось с `rev`.
+pub fn enable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), RecordError> {
+    let t = record(&d.tunnels, id)?;
+    if t.enabled || t.intent_rev != rev {
+        return Ok(());
+    }
+    set_enabled(d, id, true)
+}
+
 /// Единственный отказ удаления — дети (ADR-0010).
 pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
     record(&d.tunnels, id)?;

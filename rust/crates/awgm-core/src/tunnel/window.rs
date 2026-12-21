@@ -6,7 +6,13 @@
 //! **Подтверждена** — её уровень пришёл хуком `conf` или показан пробой. **Ушла** — после
 //! подтверждения хук `conf` против намерения: интерфейс покинул заданное командой состояние.
 //! «В силе» — есть и не ушла. Без `cmd`: **встречный хук** — `conf disabled` при включённом
-//! намерении; **W выдана** — подъём не нами уже отмечен в журнале.
+//! намерении; **встречный подъём** — `conf running` при выключенном вне своего окна; **W
+//! выдана** — подъём не нами уже отмечен в журнале.
+//!
+//! Включение не нами (решение владельца 21.12, пересмотр Р5; Go `decide.go` #183) —
+//! симметрично Р25: встречный подъём вне своего окна и проба через `CONF_SETTLE` всё ещё
+//! `running` → намерение «включён». Подъём в своём окне (после нашего «Стоп» NDMS мог
+//! поднять запись сам, F1023) и найденный только пробой — по-прежнему W и `external`.
 
 use std::time::Duration;
 
@@ -15,8 +21,9 @@ use tokio::time::Instant;
 use super::task::OWN_WINDOW;
 use super::world::Sent;
 
-/// Пауза от хука `conf disabled` вне своего окна до пробы: NDMS после такого хука сам
-/// поднимает интерфейс обратно (B20, стенд: строки 23 → 27 захвата — 3 с).
+/// Пауза от встречного хука `conf` вне своего окна до пробы: NDMS после `conf disabled`
+/// сам поднимает интерфейс обратно (B20, стенд: строки 23 → 27 захвата — 3 с); та же
+/// пауза — и для встречного подъёма (решение владельца 21.12).
 pub const CONF_SETTLE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +39,7 @@ pub struct Window {
     until: Option<Instant>,
     cmd: Option<Cmd>,
     counter: bool,
+    counter_up: bool,
     warned: bool,
 }
 
@@ -56,6 +64,8 @@ pub enum Settled {
     Own,
     NotApplied,
     ExternalDown,
+    /// Встречный подъём устоял — намерение «включён».
+    ExternalEnable,
     ExternalUp,
     /// Подъём не нами уже отмечен.
     Seen,
@@ -74,7 +84,9 @@ impl Window {
         self.until = Some(now + OWN_WINDOW);
         if let Some(up) = sent.updown {
             self.cmd = Some(Cmd { up, confirmed: false, gone: false });
+            // Наш `up`/`down` после встречного хука — решение пользователя сильнее.
             self.counter = false;
+            self.counter_up = false;
         }
         Some(self.next())
     }
@@ -108,6 +120,7 @@ impl Window {
         if running {
             self.counter = false;
         } else {
+            self.counter_up = false;
             self.warned = false;
         }
     }
@@ -140,6 +153,11 @@ impl Window {
                 // 3.
                 Some(c) => c.gone = true,
                 None => {}
+            }
+            // Вне своего окна — встречный подъём: решит проба через срок.
+            if !busy {
+                self.counter_up = true;
+                return HookVerdict::SettleAfter(CONF_SETTLE, self.next());
             }
             self.warned = true;
             return HookVerdict::ExternalUp;
@@ -200,6 +218,10 @@ impl Window {
         }
         // 8.
         self.cmd = None;
+        if self.counter_up {
+            self.counter_up = false;
+            return Settled::ExternalEnable;
+        }
         let first = !self.warned;
         self.warned = true;
         if first { Settled::ExternalUp } else { Settled::Seen }
@@ -221,8 +243,8 @@ mod tests {
     const UPDOWN: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
     /// Все состояния памяти: `cmd` (нет / `up` / `down`) × подтверждена × ушла (только у
-    /// подтверждённой) × встречный хук × W выдана.
-    fn states() -> Vec<(Option<Cmd>, bool, bool)> {
+    /// подтверждённой) × встречный хук × встречный подъём × W выдана.
+    fn states() -> Vec<(Option<Cmd>, bool, bool, bool)> {
         let mut cmds = vec![None];
         for up in [true, false] {
             for (confirmed, gone) in [(false, false), (true, false), (true, true)] {
@@ -232,17 +254,19 @@ mod tests {
         let mut out = Vec::new();
         for cmd in cmds {
             for counter in [false, true] {
-                for warned in [false, true] {
-                    out.push((cmd, counter, warned));
+                for counter_up in [false, true] {
+                    for warned in [false, true] {
+                        out.push((cmd, counter, counter_up, warned));
+                    }
                 }
             }
         }
         out
     }
 
-    fn window(cmd: Option<Cmd>, counter: bool, warned: bool, busy: bool, now: Instant) -> Window {
+    fn window(cmd: Option<Cmd>, counter: bool, counter_up: bool, warned: bool, busy: bool, now: Instant) -> Window {
         let until = if busy { now + Duration::from_secs(1) } else { now - Duration::from_secs(1) };
-        Window { generation: 7, until: Some(until), cmd, counter, warned }
+        Window { generation: 7, until: Some(until), cmd, counter, counter_up, warned }
     }
 
     /// Номер строки таблицы `conf_hook` брифа — по её условиям, сверху вниз.
@@ -261,7 +285,7 @@ mod tests {
 
     /// Номер строки таблицы `settle` (с отступлением в строке 6: `cmd` нет и нет
     /// встречного хука — `Unknown`, строка «6u»).
-    fn settle_row(cmd: Option<Cmd>, counter: bool, enabled: bool, probe: Option<bool>) -> &'static str {
+    fn settle_row(cmd: Option<Cmd>, counter: bool, counter_up: bool, enabled: bool, probe: Option<bool>) -> &'static str {
         let in_force = cmd.filter(|c| !c.gone);
         let settled = cmd.is_none_or(|c| c.confirmed);
         match probe {
@@ -272,6 +296,7 @@ mod tests {
             Some(_) if enabled && !settled => "7",
             Some(_) if enabled && cmd.is_none() && !counter => "6u",
             Some(_) if enabled => "6",
+            Some(_) if settled && counter_up => "8e",
             Some(_) if settled => "8",
             Some(_) => "9",
         }
@@ -284,50 +309,60 @@ mod tests {
         let now = Instant::now();
         let mut rows_hook = std::collections::BTreeSet::new();
         let mut rows_settle = std::collections::BTreeSet::new();
-        for (cmd, counter, warned) in states() {
+        for (cmd, counter, counter_up, warned) in states() {
             for enabled in [false, true] {
                 for busy in [false, true] {
                     for running in [false, true] {
-                        let mut w = window(cmd, counter, warned, busy, now);
+                        let mut w = window(cmd, counter, counter_up, warned, busy, now);
                         let v = w.conf_hook(running, enabled, now);
                         let row = hook_row(cmd, running, enabled, busy);
                         rows_hook.insert(row);
-                        let ctx = format!("hook row {row}: {cmd:?} counter={counter} warned={warned} en={enabled} busy={busy} run={running}");
+                        let ctx = format!("hook row {row}: {cmd:?} counter={counter} counter_up={counter_up} warned={warned} en={enabled} busy={busy} run={running}");
                         // Память после строки.
                         let mut c = cmd;
-                        let (mut ctr, mut wrn) = (counter, warned);
-                        let seen = |ctr: &mut bool, wrn: &mut bool| {
+                        let (mut ctr, mut ctr_up, mut wrn) = (counter, counter_up, warned);
+                        let seen = |ctr: &mut bool, ctr_up: &mut bool, wrn: &mut bool| {
                             if running {
                                 *ctr = false;
                             } else {
+                                *ctr_up = false;
                                 *wrn = false;
+                            }
+                        };
+                        // Подъём (строки 3, 5): вне окна — встречный, проба через срок; в
+                        // окне — W.
+                        let raised = |wrn: &mut bool, ctr_up: &mut bool| {
+                            if busy {
+                                *wrn = true;
+                                HookVerdict::ExternalUp
+                            } else {
+                                *ctr_up = true;
+                                HookVerdict::SettleAfter(CONF_SETTLE, 8)
                             }
                         };
                         let want = match row {
                             1 => {
                                 let first = !cmd.unwrap().confirmed;
                                 c.as_mut().unwrap().confirmed = true;
-                                seen(&mut ctr, &mut wrn);
+                                seen(&mut ctr, &mut ctr_up, &mut wrn);
                                 if first { HookVerdict::Confirmed } else { HookVerdict::Nothing }
                             }
                             2 => {
-                                seen(&mut ctr, &mut wrn);
+                                seen(&mut ctr, &mut ctr_up, &mut wrn);
                                 HookVerdict::Nothing
                             }
                             3 => {
                                 if let Some(c) = c.as_mut() {
                                     c.gone = true;
                                 }
-                                wrn = true;
-                                HookVerdict::ExternalUp
+                                raised(&mut wrn, &mut ctr_up)
                             }
                             4 => HookVerdict::Absorbed,
                             5 => {
                                 let c = c.as_mut().unwrap();
                                 c.confirmed = true;
                                 c.gone = true;
-                                wrn = true;
-                                HookVerdict::ExternalUp
+                                raised(&mut wrn, &mut ctr_up)
                             }
                             6 | 7 => {
                                 ctr = true;
@@ -339,19 +374,20 @@ mod tests {
                             _ => unreachable!("{ctx}"),
                         };
                         assert_eq!(v, want, "{ctx}");
-                        assert_eq!((w.cmd, w.counter, w.warned), (c, ctr, wrn), "{ctx}");
-                        assert_eq!(w.generation, if row == 7 { 8 } else { 7 }, "{ctx}");
+                        assert_eq!((w.cmd, w.counter, w.counter_up, w.warned), (c, ctr, ctr_up, wrn), "{ctx}");
+                        let next = row == 7 || (matches!(row, 3 | 5) && !busy);
+                        assert_eq!(w.generation, if next { 8 } else { 7 }, "{ctx}");
                     }
                     for probe in [None, Some(false), Some(true)] {
                         // Окно на пробу не влияет.
-                        let mut w = window(cmd, counter, warned, busy, now);
+                        let mut w = window(cmd, counter, counter_up, warned, busy, now);
                         assert_eq!(w.settle(6, enabled, probe), Settled::Stale);
-                        assert_eq!((w.cmd, w.counter, w.warned), (cmd, counter, warned));
+                        assert_eq!((w.cmd, w.counter, w.counter_up, w.warned), (cmd, counter, counter_up, warned));
                         let v = w.settle(7, enabled, probe);
-                        let row = settle_row(cmd, counter, enabled, probe);
+                        let row = settle_row(cmd, counter, counter_up, enabled, probe);
                         rows_settle.insert(row);
-                        let ctx = format!("settle row {row}: {cmd:?} counter={counter} warned={warned} en={enabled} probe={probe:?}");
-                        let (mut c, mut ctr, mut wrn) = (cmd, counter, warned);
+                        let ctx = format!("settle row {row}: {cmd:?} counter={counter} counter_up={counter_up} warned={warned} en={enabled} probe={probe:?}");
+                        let (mut c, mut ctr, mut ctr_up, mut wrn) = (cmd, counter, counter_up, warned);
                         let want = match row {
                             "2" | "6" => {
                                 c = None;
@@ -367,6 +403,7 @@ mod tests {
                                 if p {
                                     ctr = false;
                                 } else {
+                                    ctr_up = false;
                                     wrn = false;
                                 }
                                 Settled::Agreed
@@ -376,6 +413,11 @@ mod tests {
                                 Settled::Own
                             }
                             "7" | "9" => Settled::NotApplied,
+                            "8e" => {
+                                c = None;
+                                ctr_up = false;
+                                Settled::ExternalEnable
+                            }
                             "8" => {
                                 c = None;
                                 wrn = true;
@@ -384,14 +426,14 @@ mod tests {
                             _ => unreachable!("{ctx}"),
                         };
                         assert_eq!(v, want, "{ctx}");
-                        assert_eq!((w.cmd, w.counter, w.warned), (c, ctr, wrn), "{ctx}");
+                        assert_eq!((w.cmd, w.counter, w.counter_up, w.warned), (c, ctr, ctr_up, wrn), "{ctx}");
                     }
                 }
             }
         }
         // Каждая строка таблиц достижима.
         assert_eq!(rows_hook.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(rows_settle.into_iter().collect::<Vec<_>>(), ["2", "3", "4", "5", "6", "6u", "7", "8", "9"]);
+        assert_eq!(rows_settle.into_iter().collect::<Vec<_>>(), ["2", "3", "4", "5", "6", "6u", "7", "8", "8e", "9"]);
     }
 
     // `stepped`: окно и поколение — на каждый шаг с командами; `cmd` — только по `updown`.
@@ -399,13 +441,13 @@ mod tests {
     fn tunnels_window_stepped() {
         let now = Instant::now();
         for updown in UPDOWN {
-            let mut w = Window { counter: true, ..Window::default() };
+            let mut w = Window { counter: true, counter_up: true, ..Window::default() };
             assert_eq!(w.stepped(Sent { any: false, updown, lost: false }, now), None);
-            assert!(!w.busy(now) && w.counter);
+            assert!(!w.busy(now) && w.counter && w.counter_up);
             assert_eq!(w.stepped(Sent { any: true, updown, lost: false }, now), Some(1));
             assert!(w.busy(now) && !w.busy(now + OWN_WINDOW));
             assert_eq!(w.cmd, updown.map(|up| Cmd { up, confirmed: false, gone: false }));
-            assert_eq!(w.counter, updown.is_none());
+            assert_eq!((w.counter, w.counter_up), (updown.is_none(), updown.is_none()));
             assert_eq!(w.stepped(Sent { any: true, updown: None, lost: false }, now), Some(2));
             assert!(w.stale(1) && !w.stale(2));
         }
