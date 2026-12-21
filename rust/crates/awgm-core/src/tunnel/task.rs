@@ -2528,6 +2528,22 @@ mod tests {
         }
     }
 
+    // Финальное ревью (minor): «Старт» записан, шаг в полёте — `Starting`, не `Stopped`.
+    // Мутация: без ветки `enabled && busy` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_observe_start_in_flight_is_starting() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(2), Box::new(Reply::Ok)));
+            x.go();
+            x.ev(Event::Enable);
+            assert_eq!(x.observed().await, State::Starting, "{be:?}");
+            until(|| x.ups() == [true]).await;
+            assert_eq!(x.observed().await, State::Starting, "{be:?}");
+            x.sync().await;
+        }
+    }
+
     // Мутация: `ExternalUp` без W → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_r5_external_up_outside_window_no_action_one_w() {

@@ -1,6 +1,7 @@
 //! Состояние туннеля — наблюдение в момент запроса (global-constraints: без кэшей): карта
 //! NDMS, устройство ядра, рукопожатие. Ни одной записи в NDMS.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -63,18 +64,30 @@ pub fn admin_up(t: &Tunnel, iface: Option<&Iface>, dev: &DevKind) -> bool {
 }
 
 /// Карта — `snapshot(Duration::MAX)`: её ведут хуки, отдельного списка на запрос нет.
+#[cfg(test)]
 pub async fn observe(w: &World, t: &Tunnel, mem: &Mem) -> Observed {
+    let map = w.ndms.ifaces().snapshot(Duration::MAX).await.ok();
+    observe_on(w, t, mem, map.as_deref()).await
+}
+
+/// Наблюдение по уже снятой карте (`None` — NDMS не ответил): один снимок на запрос
+/// списка туннелей, а не на туннель — иначе при зависшем ndm GET ждал бы N × 30 с
+/// (финальное ревью I3).
+pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<String, Iface>>) -> Observed {
     let (handshake, rx, tx) = counters(w, t).await;
-    let state = match (w.ndms.ifaces().snapshot(Duration::MAX).await, &mem.reason) {
+    let state = match (map, &mem.reason) {
         // Р19: вычисляется на каждый запрос, в `mem` не попадает.
-        (Err(_), _) => State::Error(Reason::Ndms("NDMS не отвечает".into())),
-        (Ok(_), Some(r)) => State::Error(r.clone()),
-        (Ok(map), None) => {
+        (None, _) => State::Error(Reason::Ndms("NDMS не отвечает".into())),
+        (Some(_), Some(r)) => State::Error(r.clone()),
+        (Some(map), None) => {
             let iface = t.link().and_then(|l| map.get(l.ndms()));
             let dev = t.link().map_or(DevKind::Absent, |l| netdev::kind(&w.sysfs, l.kernel()));
             let running = iface.is_some_and(|i| i.conf == "running");
             if t.enabled() && admin_up(t, iface, &dev) {
                 if handshake.is_some_and(fresh) { State::Running } else { State::Starting }
+            } else if t.enabled() && mem.busy {
+                // «Старт» записан, шаг ещё идёт (финальное ревью, minor): не `Stopped`.
+                State::Starting
             } else if !t.enabled() && running && !mem.busy && mem.unconfirmed.is_none_or(|u| Instant::now() >= u) {
                 // Устройство не спрашивается (ревью N6): после нашего «Стоп» у kernel оно
                 // `tun`, и поднятая не нами запись иначе не была бы видна.

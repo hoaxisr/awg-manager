@@ -13,7 +13,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
 use super::conf;
-use super::observe::{Mem, Observed, admin_up, observe};
+use super::observe::{Mem, Observed, admin_up, observe_on};
 use super::reason::Reason;
 use super::record::{self, Backend, EndpointRoute, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId, WanRef};
 use super::route;
@@ -279,25 +279,32 @@ impl Tunnels {
         Ok(())
     }
 
-    /// Состояние — наблюдение на каждый вызов.
+    /// Состояние — наблюдение на каждый вызов; карта — одна на вызов (финальное ревью I3).
     pub async fn list(&self) -> Vec<TunnelView> {
+        let map = self.map().await;
         let snap = self.x.w.store.get();
         let mut out = Vec::with_capacity(snap.tunnels.len());
         for (id, t) in snap.tunnels.iter() {
-            out.push(self.observed(id, t).await);
+            out.push(self.observed(id, t, map.as_deref()).await);
         }
         out
     }
 
     pub async fn view(&self, id: &TunnelId) -> Option<TunnelView> {
+        let map = self.map().await;
         let snap = self.x.w.store.get();
         let t = snap.tunnels.get(id)?;
-        Some(self.observed(id, t).await)
+        Some(self.observed(id, t, map.as_deref()).await)
     }
 
-    async fn observed(&self, id: &TunnelId, t: &Tunnel) -> TunnelView {
+    /// Карта наблюдения: `snapshot(MAX)` — её ведут хуки; `None` — NDMS не ответил.
+    async fn map(&self) -> Option<Arc<BTreeMap<String, Iface>>> {
+        self.x.w.ndms.ifaces().snapshot(Duration::MAX).await.ok()
+    }
+
+    async fn observed(&self, id: &TunnelId, t: &Tunnel, map: Option<&BTreeMap<String, Iface>>) -> TunnelView {
         let mem = self.x.mem(id);
-        TunnelView { id: id.clone(), tunnel: t.clone(), observed: observe(&self.x.w, t, &mem).await }
+        TunnelView { id: id.clone(), tunnel: t.clone(), observed: observe_on(&self.x.w, t, &mem, map).await }
     }
 
     pub fn kmod(&self) -> KmodStatus {
@@ -1665,6 +1672,28 @@ mod tests {
             s,
             KmodStatus { loaded: true, loaded_version: Some("1.0.1".into()), disk_version: Some("1.0.2".into()), restart_needed: true }
         );
+    }
+
+    // Финальное ревью I3: NDMS не отвечает — список туннелей спрашивает карту один раз, а не
+    // на каждый туннель. Мутация: снимок на туннель → три GET, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i3_list_one_snapshot_for_all() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+        x.add(B, Backend::NativeWg, 3, "disabled", None, |_| {}).await;
+        x.add("t-cccccc", Backend::NativeWg, 4, "disabled", None, |_| {}).await;
+        for id in [A, B, "t-cccccc"] {
+            x.owned(id, |d, id| record::set_enabled(d, id, false)).await;
+        }
+        x.go();
+        x.sync().await;
+        x.f.rule("", Reply::FailList);
+        x.w.ndms.ifaces().mark_dirty();
+        let gets = x.f.gets("/rci/show/interface");
+        let all = x.t().list().await;
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|v| matches!(v.observed.state, State::Error(Reason::Ndms(_)))), "{all:?}");
+        assert_eq!(x.f.gets("/rci/show/interface"), gets + 1);
     }
 
     #[tokio::test(start_paused = true)]
