@@ -24,8 +24,9 @@ pub struct OwnedIface {
 pub enum Claim<'a> {
     /// `amneziawg` — устройство ядра `link.kernel()` сейчас amneziawg.
     Link { link: &'a Link, amneziawg: bool },
-    /// `owned.creating`: создание прервалось до записи `link` (Р22).
-    Creating(&'a str),
+    /// `owned.creating`: создание прервалось до записи `link` (Р22). `held` — устройство
+    /// ядра записи — `tun` с живым держателем.
+    Creating { name: &'a str, held: bool },
     /// id из ответа фасада этой же операции.
     Created(&'a str),
 }
@@ -44,8 +45,14 @@ pub fn prove(iface: Iface, id: &TunnelId, claim: Claim<'_>) -> Result<OwnedIface
                     None => link.backend() == Backend::Kernel && amneziawg,
                 }
         }
-        // Описание пустое — запись только что создана и ещё не помечена (Р22).
-        Claim::Creating(n) => iface.id == n && (iface.description.is_empty() || labelled()),
+        // Своя метка — наша. Без метки — только пустая, как её оставляет создание (Р22):
+        // без описания, не поднята, без адреса, устройство не держит процесс. Иначе её
+        // настроил кто-то другой — номер совпал, а запись чужая (финальное ревью I5).
+        Claim::Creating { name, held } => {
+            iface.id == name
+                && (labelled()
+                    || (iface.description.is_empty() && iface.conf != "running" && iface.address.is_empty() && !held))
+        }
         Claim::Created(n) => iface.id == n,
     };
     if ours { Ok(OwnedIface { iface }) } else { Err(Reason::Foreign(iface.id)) }
@@ -374,17 +381,39 @@ mod tests {
         assert_eq!(ok(iface("Wireguard3", ""), Claim::Created("Wireguard2")), Err(Reason::Foreign("Wireguard3".into())));
     }
 
-    // Мутация: без проверки описания / без проверки id → красный.
+    // Мутация: без проверки описания / без проверки id → красный. Финальное ревью I5:
+    // запись без метки — только пустая. Мутации: без `conf` / адреса / держателя → красный.
     #[test]
     fn tunnels_r22_creating_claim_needs_empty_or_own_description() {
         let me = tid("t-aaaaaa");
-        let c = Claim::Creating("OpkgTun3");
-        assert!(prove(iface("OpkgTun3", ""), &me, c).is_ok());
-        assert!(prove(iface("OpkgTun3", "x [awgm:t-aaaaaa]"), &me, c).is_ok());
+        // Пустая, как её оставляет создание: не поднята, без адреса.
+        let blank = |id: &str, d: &str| {
+            let mut i = iface(id, d);
+            i.conf = "disabled".into();
+            i.address.clear();
+            i
+        };
+        let c = Claim::Creating { name: "OpkgTun3", held: false };
+        assert!(prove(blank("OpkgTun3", ""), &me, c).is_ok());
+        assert!(prove(blank("OpkgTun3", "x [awgm:t-aaaaaa]"), &me, c).is_ok());
         for d in ["Home VPN", "x [awgm:t-bbbbbb]"] {
-            assert_eq!(prove(iface("OpkgTun3", d), &me, c).unwrap_err(), Reason::Foreign("OpkgTun3".into()), "{d:?}");
+            assert_eq!(prove(blank("OpkgTun3", d), &me, c).unwrap_err(), Reason::Foreign("OpkgTun3".into()), "{d:?}");
         }
-        assert_eq!(prove(iface("OpkgTun4", ""), &me, c).unwrap_err(), Reason::Foreign("OpkgTun4".into()));
+        assert_eq!(prove(blank("OpkgTun4", ""), &me, c).unwrap_err(), Reason::Foreign("OpkgTun4".into()));
+        let foreign = Err(Reason::Foreign("OpkgTun3".into()));
+        let ok = |i: Iface, c| prove(i, &me, c).map(|o| o.id().to_owned());
+        let mut running = blank("OpkgTun3", "");
+        running.conf = "running".into();
+        let mut addressed = blank("OpkgTun3", "");
+        addressed.address = "10.8.0.2".into();
+        assert_eq!(ok(running, c), foreign);
+        assert_eq!(ok(addressed, c), foreign);
+        assert_eq!(ok(blank("OpkgTun3", ""), Claim::Creating { name: "OpkgTun3", held: true }), foreign);
+        // Своя метка — наша и поднятая (прерванный старт после описания).
+        let mut labelled = blank("OpkgTun3", "x [awgm:t-aaaaaa]");
+        labelled.conf = "running".into();
+        labelled.address = "10.8.0.2".into();
+        assert_eq!(ok(labelled, Claim::Creating { name: "OpkgTun3", held: true }), Ok("OpkgTun3".into()));
     }
 
     fn enabled_proof() -> EnabledProof {

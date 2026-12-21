@@ -308,7 +308,7 @@ async fn claim(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
                 op.save(|d, id| record::set_creating(d, id, None)).await?;
                 create_free(op, t).await
             }
-            Some(iface) => match own::prove(iface, op.id, Claim::Creating(n)) {
+            Some(iface) => match own::prove(iface.clone(), op.id, Claim::Creating { name: n, held: held(op, &iface) }) {
                 Err(e) => {
                     op.save(|d, id| record::set_creating(d, id, None)).await?;
                     Err(e)
@@ -330,6 +330,11 @@ async fn claim(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
         },
         (None, None) => create_free(op, t).await,
     }
+}
+
+/// Устройство ядра записи — `tun` с живым держателем (чужой процесс, F500).
+fn held(op: &Op<'_>, iface: &Iface) -> bool {
+    op.w.ndms.ifaces().kernel_name(iface).is_some_and(|k| op.kind(&k) == DevKind::Tun && netdev::tun_holder(&op.w.proc, &k).is_some())
 }
 
 /// Младший свободный `OpkgTun` по свежему списку (rci B8): список не прочитан — номер не
@@ -747,7 +752,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
 async fn remove_creating(op: &Op<'_>, n: &str) -> Result<(), Reason> {
     let w = op.w;
     if let Some(iface) = confirm(w, n).await?
-        && let Ok(own) = own::prove(iface, op.id, Claim::Creating(n))
+        && let Ok(own) = own::prove(iface.clone(), op.id, Claim::Creating { name: n, held: held(op, &iface) })
     {
         let hold = w.ndms.saver().hold_for_removal().await;
         op.mark();
@@ -1690,6 +1695,13 @@ mod tests {
         assert_eq!(x.t().creating(), None);
         // Чужая — ни одной команды, забыть.
         let x = with_creating(Some("Home VPN")).await;
+        assert_eq!(super::remove(&x.w, &x.id).await.result, Ok(()));
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        assert_eq!(x.t().creating(), None);
+        // Финальное ревью I5: без метки, но поднята и с адресом — настроена не нами; как
+        // чужая. Мутация: проверка «пустая» только по описанию → снос, красный.
+        let x = with_creating(Some("")).await;
+        x.f.set_iface("OpkgTun3", json!({"address": "10.8.0.2", "conf-layer": "running", "state": "up"}));
         assert_eq!(super::remove(&x.w, &x.id).await.result, Ok(()));
         assert!(x.posts().is_empty(), "{:?}", x.posts());
         assert_eq!(x.t().creating(), None);
