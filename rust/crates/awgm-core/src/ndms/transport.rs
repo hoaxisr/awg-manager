@@ -250,7 +250,7 @@ async fn scgi_by(deadline: Instant, path: &Path, req: &Call) -> Result<Value, Rc
         Ok(Err(scgi::Failure::Bad(msg))) => return Err(RciError::Body { op: op(), msg }),
     };
     if !(200..300).contains(&reply.status) {
-        return Err(RciError::Http { op: op(), status: reply.status, detail: reply.detail });
+        return Err(RciError::Http { op: op(), status: reply.status, detail: reply.detail.as_deref().map(super::write::redact_keys) });
     }
     serde_json::from_slice(&reply.body).map_err(|e| RciError::Body { op: op(), msg: e.to_string() })
 }
@@ -333,7 +333,8 @@ async fn exchange(
         }
     };
     if !status.is_success() {
-        return Err(RciError::Http { op: req.op.clone(), status: status.as_u16(), detail });
+        // Текст ndm идёт в причину и журнал — ключи вырезаются (ре-ревью, как в `write`).
+        return Err(RciError::Http { op: req.op.clone(), status: status.as_u16(), detail: detail.as_deref().map(super::write::redact_keys) });
     }
     serde_json::from_slice(&body).map_err(|e| RciError::Body { op: req.op.clone(), msg: e.to_string() })
 }
@@ -735,6 +736,20 @@ pub(in crate::ndms) mod tests {
         let (_d, path, _) = scgi_fake("Status: 500 Oops\r\nX-Detail: 0x7777\r\n\r\n").await;
         let e = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) }).get("a/").await.unwrap_err();
         assert!(matches!(&e, RciError::Http { status: 500, detail: Some(d), .. } if d == "0x7777"), "{e:?}");
+    }
+
+    // Ре-ревью: `X-Detail` с ключом — ключ вырезан на обоих путях. Мутация: без
+    // `redact_keys` на HTTP / на SCGI → красный.
+    #[tokio::test]
+    async fn rci_http_detail_key_redacted() {
+        const K: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+        let (addr, _) = serve(|_| resp("403 Forbidden", &format!("x-detail: 0x1234, bad key {K}\r\n"), "")).await;
+        let e = spawn(cfg(addr)).get("show/version/").await.unwrap_err();
+        assert!(matches!(&e, RciError::Http { detail: Some(d), .. } if d == "0x1234, bad key <ключ>"), "{e:?}");
+        let (addr, _) = serve(|_| resp("403 Forbidden", "x-detail: 0x1867\r\n", "")).await;
+        let (_d, path, _) = scgi_fake(format!("Status: 500 Oops\r\nX-Detail: bad key {K}\r\n\r\n").leak()).await;
+        let e = spawn(RciConfig { scgi_socket: path.clone(), ..cfg(addr) }).get("a/").await.unwrap_err();
+        assert!(matches!(&e, RciError::Http { detail: Some(d), .. } if d == "bad key <ключ>"), "{e:?}");
     }
 
     #[tokio::test]
