@@ -2416,15 +2416,14 @@ mod tests {
             }
             let (posts, gets) = (x.posts().len(), x.gets());
             tokio::time::sleep(Duration::from_secs(10)).await;
+            // Окно без `up`/`down` ничего не ждёт (стенд 21.12 08:41): выключение — факт не
+            // от нас, проба через `CONF_SETTLE`, а не в конце окна.
             x.disabled_burst().await;
-            tokio::time::sleep_until(t0 + OWN_WINDOW - Duration::from_secs(1)).await;
-            x.sync().await;
-            assert_eq!(x.gets(), gets, "{be:?}");
-            assert!(x.t().enabled());
-            tokio::time::sleep_until(t0 + OWN_WINDOW + Duration::from_secs(1)).await;
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
             x.sync().await;
             assert_eq!(x.gets(), gets + 1, "{be:?}");
             assert!(!x.t().enabled(), "{be:?}");
+            assert!(Instant::now() < t0 + OWN_WINDOW);
             assert_eq!(x.posts().len(), posts);
         }
     }
@@ -2757,6 +2756,61 @@ mod tests {
         assert!(!x.t().enabled());
         assert!(logged("I ", NOT_US_ENABLE).is_empty());
         assert_eq!(x.ups(), [true, false], "{:?}", x.posts());
+    }
+
+    // Стенд 21.12 08:41: «Стоп» подтверждён → `up` из ndmc принят (включение не нами) →
+    // через 10 с `down` из ndmc — намерение «выключен» (Р25), хотя окно приёма ещё идёт.
+    // Мутация: поглощение `disabled` в окне без неподтверждённой команды → `enabled`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_stand_external_up_then_down_after_our_stop() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.settled().await;
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        x.disabled_burst().await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert!(!x.posts().is_empty());
+        crate::log::take_lines();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        x.disabled_burst().await;
+        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        assert_eq!(logged("I ", NOT_US_DOWN).len(), 1);
+        assert_eq!(x.observed().await, State::Stopped);
+    }
+
+    // Стенд 21.12 08:41: серия `up`/`down` из ndmc в 45 с после нашего «Стоп» — итог по
+    // последнему хуку после пробы. Мутация: как выше → итог `enabled`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_stand_toggle_burst_follows_last_hook() {
+        for last_up in [false, true] {
+            let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+            x.settled().await;
+            x.intent(false).await;
+            x.ev(Event::Disable);
+            x.sync().await;
+            x.disabled_burst().await;
+            let n = if last_up { 3 } else { 4 };
+            for i in 0..n {
+                tokio::time::sleep(Duration::from_secs(7)).await;
+                if i % 2 == 0 {
+                    x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
+                } else {
+                    x.disabled_burst().await;
+                }
+            }
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            x.sync().await;
+            assert_eq!(x.t().enabled(), last_up, "last_up={last_up}");
+            let want = if last_up { [State::Starting, State::Running] } else { [State::Stopped, State::Stopped] };
+            assert!(want.contains(&x.observed().await), "last_up={last_up}");
+        }
     }
 
     // Встречный подъём, а через секунды снова `disabled` (отскок) — проба видит `disabled`,
@@ -3759,8 +3813,9 @@ mod tests {
         assert_eq!(x.lines(), [guard]);
     }
 
-    // CARRY задачи 13 (t2): окно правки имени — без `up`/`down` — тоже разбирается пробой.
-    // Мутация: поколение только при `updown` → выключение в веб-морде не разобрано, красный.
+    // CARRY задачи 13 (t2): выключение в веб-морде в окне правки имени — без `up`/`down` —
+    // разбирается пробой через `CONF_SETTLE` (стенд 21.12 08:41). Мутация: поглощение в
+    // любом своём окне → проба только в конце окна, красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_t2_window_after_name_edit_still_settles() {
         for be in [Be::K, Be::N] {
@@ -3772,12 +3827,10 @@ mod tests {
             assert!(x.posts()[posts - 1].to_string().contains("renamed"), "{be:?}: {:?}", x.posts());
             tokio::time::sleep(Duration::from_secs(10)).await;
             x.disabled_burst().await;
-            tokio::time::sleep_until(t0 + OWN_WINDOW - Duration::from_secs(1)).await;
-            x.sync().await;
-            assert!(x.t().enabled(), "{be:?}");
-            tokio::time::sleep_until(t0 + OWN_WINDOW + Duration::from_secs(1)).await;
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
             x.sync().await;
             assert!(!x.t().enabled(), "{be:?}");
+            assert!(Instant::now() < t0 + OWN_WINDOW);
             assert_eq!(x.posts().len(), posts, "{be:?}");
         }
     }
