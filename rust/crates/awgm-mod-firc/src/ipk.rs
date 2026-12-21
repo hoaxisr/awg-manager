@@ -115,7 +115,7 @@ fn limit_exceeded() -> io::Error {
 ///
 /// Ровно достигнутый предел допустим, если поток на нём заканчивается; лишний
 /// байт — ошибка. Так `tar` не может бесконечно распаковывать данные до нужного
-/// члена или раздувать работу на gzip-бомбе.
+/// члена или чрезмерно расходовать ресурсы на сильно сжатом потоке.
 struct BoundedReader<R> {
     inner: R,
     remaining: u64,
@@ -624,9 +624,9 @@ mod tests {
         assert_eq!(data.len(), 16);
     }
 
-    // B34: gzip-бомба во внешнем архиве до control.tar.gz ограничена суммарным пределом.
+    // B34: чрезмерное расширение внешнего архива до control.tar.gz ограничено пределом.
     #[test]
-    fn b34_rejects_outer_decompression_bomb_before_control() {
+    fn b34_rejects_outer_oversized_expansion_before_control() {
         let control_tgz = tar_gz(&[("control", b"Version: 9.9.9\n")]);
         let package = tar_gz_with_builder(|builder| {
             let huge = OUTER_DECOMPRESSED_LIMIT + 1024;
@@ -643,7 +643,7 @@ mod tests {
                 )
                 .expect("control.tar.gz добавляется");
         });
-        let file = TempFile::with_bytes("outer-bomb.ipk", &package);
+        let file = TempFile::with_bytes("outer-large.ipk", &package);
         let error = version_from_ipk(&file.path).expect_err("нужен отказ лимита");
         assert!(
             matches!(error, IpkError::InvalidArchive { ref message, .. }
@@ -652,9 +652,9 @@ mod tests {
         );
     }
 
-    // B34: gzip-бомба во вложенном control.tar.gz ограничена суммарным пределом.
+    // B34: чрезмерное расширение вложенного control.tar.gz ограничено пределом.
     #[test]
-    fn b34_rejects_inner_decompression_bomb_before_control() {
+    fn b34_rejects_inner_oversized_expansion_before_control() {
         let control_tgz = tar_gz_with_builder(|builder| {
             let huge = INNER_DECOMPRESSED_LIMIT + 1024;
             let mut data_header = header(huge, EntryType::Regular);
@@ -668,7 +668,7 @@ mod tests {
                 .expect("control добавляется");
         });
         let package = tar_gz(&[("./control.tar.gz", &control_tgz)]);
-        let file = TempFile::with_bytes("inner-bomb.ipk", &package);
+        let file = TempFile::with_bytes("inner-large.ipk", &package);
         let error = version_from_ipk(&file.path).expect_err("нужен отказ лимита");
         assert!(
             matches!(error, IpkError::InvalidArchive { ref message, .. }
