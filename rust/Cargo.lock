@@ -93,6 +93,7 @@ name = "awgm-mod-firc"
 version = "3.0.0"
 dependencies = [
  "flate2",
+ "libc",
  "sha2",
  "tar",
 ]
