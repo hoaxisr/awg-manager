@@ -1,0 +1,350 @@
+# Модуль `mcp` — описание поведения
+
+Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/api/mcp_keys.go`,
+`internal/server/server_routes.go` (`registerMcpRoutes`) — справочник. Статус: на решении.
+
+## Назначение
+
+ИИ-агент (Claude, Cursor и т.п.) подключается к роутеру по протоколу MCP и управляет туннелями и
+маршрутизацией теми же действиями, что и панель. Доступ — по отдельным ключам, которые владелец
+выпускает и отзывает в панели; ключ бывает полным или «только чтение».
+
+Почему модуль, а не часть ядра: `rmcp` увеличивает ядро для mipsel с 2 298 576 до 3 543 988 байт при
+бюджете 3 145 728. Отдельный бинарь-прототип с `rmcp` и двумя инструментами — 2 232 420 байт (mipsel).
+Замер — прототип от 2026-12-21, на роутере не запускался.
+
+## Поведение
+
+### Адрес MCP
+
+- **B1** — модуль по умолчанию выключен. Выключен — адрес MCP отвечает 404 `not_found`, без подсказки,
+  что он существует. Источник: `internal/mcp/auth.go:106`, `TestMcpEnabled_DefaultFalse`.
+- **B2** — включён — нужен ключ MCP. Сессия панели его не заменяет, настройка входа в панель не влияет.
+  Источник: `TestMcpEndpoint_UnauthorizedWithoutValidKey`.
+- **B3** — ключ берётся из единственного заголовка `Authorization: Bearer <ключ>`; схема — без учёта
+  регистра. Нет заголовка, их два, другая схема, пустой ключ — как неверный ключ. Источник:
+  `auth.go:194`.
+- **B4** — неверный ключ — 401 и `WWW-Authenticate: Bearer`; до инструментов запрос не доходит.
+  Источник: `auth.go:176`.
+- **B5** — тот же адрес со слэшем на конце ведёт себя так же. Источник:
+  `TestMcpEndpoint_TrailingSlashIsGuarded`.
+- **B6** — запрос без ключа к `…/.well-known/…` под адресом MCP — 404, не попытка входа: строки об
+  отказе в журнале нет. Источник: `auth.go:231`, `TestKeyMiddleware_OAuthDiscoveryIsNotAFailedKey`.
+- **B7** — сессий MCP нет: каждый запрос самостоятелен, ответ — обычный JSON. Источник:
+  `internal/mcp/server.go:78`.
+- **B8** — вызов инструмента длится не дольше 60 с; дальше — отказ, в котором сказано, что изменение
+  могло примениться. Срок — `internal/server/server_routes.go:1234`; текст про изменение — новое (§1
+  контракта: после тайм-аута перечитать, а не повторять).
+- **B9** — остановка модуля обрывает идущие вызовы. Источник: `server.go:100`,
+  `TestCallDeadline_ShutdownCancelsInFlightCalls`.
+- **B10** — на вызов инструмента — одна строка `I`: имя настоящего инструмента, имя ключа, область,
+  исход, миллисекунды. Ни ключа, ни аргументов в ней нет. Источник: `server_routes.go:1488`.
+- **B11** — отказ по ключу — строка `W` без присланного значения. Источник: `auth.go`,
+  `KeyMiddleware`. Частота — Q3.
+
+### Ключи
+
+- **B12** — имя ключа: пробелы по краям срезаются, 1–64 символа, без управляющих. Негодное — 400
+  `mcp.invalid_name`, файл не меняется. Источник: `internal/storage/mcp_keys.go:262`.
+- **B13** — ключ — `awgm_` и 32 случайных байта; открытый текст виден один раз, в ответе на создание.
+  В файле — только SHA-256. Источник: `mcp_keys.go:346`, `TestMcpKeyStore_PlaintextNeverPersisted`.
+- **B14** — список — в порядке создания; ни ключа, ни хэша в нём нет. Источник: `mcp_keys.go:327`.
+- **B15** — отзыв удаляет ровно названный ключ, следующий запрос с ним — 401. Неизвестный id — 404
+  `not_found`, файл не меняется. Источник: `mcp_keys.go:386`.
+- **B16** — файл не записался — 500 `internal`, ключи прежние: новый не действует, отзываемый действует.
+  Источник: `TestMcpKeyStore_CreateRollsBackOnSaveFailure`, `…_RevokeRollsBackOnSaveFailure`.
+- **B17** — присланный ключ сверяется по SHA-256. Источник: `mcp_keys.go:411`.
+- **B18** — `readOnly` при создании не указан — ключ полный (`TestMcpKeys_CreateDefaultsToFullAccess`).
+  В файле поле обязательно: его потеря — отказ загрузки, а не полный доступ.
+- **B19** — после создания и отзыва публикуется `mcp.keys`, после смены настройки — `mcp.settings`.
+  Источник: `TestMcpKeys_MutationsPublishInvalidation`.
+- **B20** — время последнего вызова ключа видно в списке; хранится только в памяти (§5 контракта).
+
+### Область ключа
+
+- **B21** — ключу «только чтение» отказано в любом инструменте, который не помечен как чтение; до
+  запуска, с текстом «ничего не изменено». Источник: `internal/mcp/scope.go:100`.
+- **B22** — ему же отказано в чтениях, отдающих приватные ключи и пароли; причина в тексте своя.
+  Источник: `scope.go:120`.
+- **B23** — отказ по области — результат инструмента с `isError`, а не ошибка протокола: модель видит
+  причину. Источник: там же.
+- **B24** — опасный аргумент у читающего инструмента (немаскированный журнал) отказывает его владелец:
+  область ключа приходит к нему с вызовом. Источник: `TestScope_ReadOnlyKeyGetsMaskedLogsOnly`.
+
+### Каталог
+
+- **B25** — `tools/list` — частые инструменты в заданном порядке (без схемы ответа), затем
+  `describe_tool`, `call_read_tool`, `call_change_tool`, `call_sensitive_tool`. Инструмент
+  неустановленного модуля в списке отсутствует. Источник: `internal/mcp/compact.go:130`.
+- **B26** — имя каждого инструмента — в описании ровно одного `call_*`, по алфавиту. Источник:
+  `TestCompact_EveryToolIsIndexedUnderExactlyOneTier`.
+- **B27** — чтение — `call_read_tool`; обратимая запись — `call_change_tool`; необратимая, выдача
+  секретов, отсутствие аннотации — `call_sensitive_tool`. Источник: `compact.go:104`.
+- **B28** — `describe_tool` отдаёт описание, схему аргументов и нужный `call_*` для 1–8 имён;
+  неизвестные имена — отдельным списком. Источник: `compact.go:341`.
+- **B29** — вызов через чужой `call_*` отказан в обе стороны, в тексте — правильный. Источник:
+  `compact.go:391`.
+- **B30** — негодное тело `call_*`, неизвестное имя, `arguments` не объект — отказ, ничего не запущено.
+  Источник: `TestCompact_BadProxyRequestsAreRefused`.
+- **B31** — инструмент вне списка вызывается и своим именем. Источник:
+  `TestCompact_UnlistedToolIsStillCallableByName`.
+- **B32** — срок, область ключа и журнал видят имя настоящего инструмента, а не `call_*`. Источник:
+  `TestMcpEndpoint_ReadOnlyKeyThroughCompactProxies`.
+- **B33** — владелец отверг аргументы (400 `invalid_body`) — к отказу приложена схема аргументов.
+  Источник: `compact.go:405`.
+- **B34** — инструкции сервера объясняют, что перечислены не все инструменты. Источник: `compact.go:96`.
+- **B35** — два инструмента с одним именем, или имя служебного — каталог не собирается, имя названо.
+  Новое: в Go все инструменты в одном бинаре. Что делает модуль дальше — Q5.
+- **B36** — `tools/list` — не больше 16 КиБ. Источник: `internal/mcp/compact_test.go:22`.
+
+## Старт, остановка, удаление
+
+- Старт: по §4 контракта. В системе модуль ничего не создаёт, приводить нечего. Каталог собирается
+  после `connected` и заново — по `module.changed`.
+- Остановка: B9; снимать нечего.
+- Удаление модуля: дополнительно ничего.
+- Коды выхода: 78 — файл данных не читается, битый или новее; 75 — поток событий ядра не
+  восстановился. 69 — нет: без других модулей каталог просто короче.
+
+## Данные
+
+- Файл данных, `schema` 1: `enabled` (`false`); `keys[]` — `id`, `name`, `hash`, `createdAt`
+  (unix-время, с), `readOnly`.
+- `owned`: нет.
+- Только в памяти: время последнего вызова ключа, каталог.
+- Секреты: открытый текст ключа — в ответе на создание (действие «Создать ключ»), больше нигде.
+
+## API и события
+
+- `GET /api/m/mcp/settings` → `{"enabled"}`; `PUT` — то же тело, 204.
+- `GET /api/m/mcp/keys` → массив `{"id","name","createdAt","readOnly","lastUsedAt"?}`.
+- `POST /api/m/mcp/keys` `{"name","readOnly"?}` → 201, запись и `key` — открытый текст.
+- `DELETE /api/m/mcp/keys/{id}` → 204.
+- `POST /api/m/mcp/rpc` — адрес MCP.
+- Доменные коды: `mcp.invalid_name`.
+- `resources`: `mcp.keys`, `mcp.settings` (B19). `streams`: нет.
+- `public`: `/api/m/mcp/rpc` — у агента нет сессии панели; вместо неё ключ (B2).
+
+## Что нужно от ядра
+
+- Права: `tunnels.read` — инструменты туннелей; остальное — Q1, Q2, Q4.
+- Формы RCI: нет.
+- Вне своих каталогов: ничего.
+- Исполнители: нет.
+- Клиенты MCP ищут OAuth по `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`,
+  `/.well-known/openid-configuration` в корне сайта: ядро отвечает на них JSON 404, а не страницей
+  панели (`server_routes.go:1533`).
+
+## Отбрасывается (совместимость, legacy)
+
+- `mcp_keys.json` версий 1 и 2, выбор версии при записи (`mcp_keys.go`, `fileVersionFor`): ключи 2.x в
+  3.0 не переносятся, их выпускают заново.
+- Карантин битого файла и восстановление из `.bak` (`mcp_keys.go`, `restoreLocked`): §5 — битый файл
+  не трогаем.
+- Запись времени последнего вызова на флеш раз в час (`mcp_keys.go:460`): §5 — наблюдаемое только в
+  памяти. После перезапуска модуля время пустое.
+- Ленивая сборка сервера (`lazyHandler`): неиспользуемый модуль не ставят.
+- Ключ в base64url: стал hex, лишняя зависимость не нужна; для клиента это непрозрачная строка.
+- `resource_metadata` в `WWW-Authenticate`: указывал на документ, которого нет.
+
+## Спорные места
+
+- **Q1** — ключ не доходит до модуля. Где: `MODULES.md` §4 — прокси срезает `Authorization`. Чем грозит:
+  MCP в модуле невозможен. Варианты: (а) на путях `public` заголовок не срезается; (б) ключи проверяет
+  ядро. Рекомендация: (а) — ядро не узнаёт о чужих ключах. Решение: — .
+- **Q2** — инструменты других модулей. Где: `MODULES.md` §0 — запросов модуль → модуль нет. Чем грозит:
+  MCP видит только туннели, без маршрутизации, sing-box и серверов. Варианты: (а) право `modules.call`:
+  `GET /modules` и `POST /modules/{имя}/mcp/{инструмент}` на `core.sock` — ядро передаёт вызов владельцу
+  с именем и областью ключа, снаружи этот префикс закрыт; инструменты владелец описывает в `mcp.json`,
+  файл назван в манифесте полем `mcp`; (б) MCP в ядре рукописным слоем без `rmcp`: в прототипе около
+  42 КБ, но протокол придётся вести самим; (в) только туннели. Рекомендация: (а) — проверка, маскирование и события
+  остаются у владельца. Решение: — .
+- **Q3** — перебор ключей. Где: `auth.go:22`, `auth.go:133`. Go считает неудачи по IP клиента и на время
+  блокирует, а отказы через обратный прокси пишет в журнал раз в минуту. Модуль адреса клиента не видит,
+  и оба правила — по времени. Варианты: (а) без блокировки: ключ — 256 случайных бит, перебор
+  бессмыслен; журнал — одна строка `W` на серию отказов, до следующего успешного входа; (б) ядро
+  передаёт адрес клиента заголовком, блокировка как в Go. Рекомендация: (а). Решение: — .
+- **Q4** — запись туннелей. Где: `MODULES.md` §1 — «Туннели модуль только читает». Чем грозит: нет
+  `control_tunnel`, `create_tunnel`, `replace_tunnel_config`, `update_tunnel_settings`. Варианты: (а) право
+  `tunnels.write` и те же ручки, что у публичного API; (б) только чтение. Рекомендация: (а). Решение: — .
+- **Q5** — одинаковые имена инструментов у разных модулей (B35). Варианты: (а) уникальность проверяет
+  тест сборки по всем `mcp.json`; (б) имя получает префикс модуля. Рекомендация: (а) — модули выходят
+  общим выпуском, а имена инструментов 2.x сохраняются. Решение: — .
+- **Q6** — запрос с заголовком `Origin`. Go его принимает. Клиенты MCP — не страницы браузера, `Origin`
+  означает чужую страницу. Варианты: (а) 403; (б) принимать. Рекомендация: (а). Решение: — .
+- **Q7** — журнал и диагностика ядра (`get_logs`, `get_system_status`): на `core.sock` ручек нет, «настройки
+  ядра модулю не отдаются». Варианты: (а) право на чтение журнала, уже маскированного; (б) этих
+  инструментов нет. Рекомендация: (а) — без журнала агент не объяснит отказ. Решение: — .
+- **Q8** — ресурс `awgm://openapi` (`server.go:59`): вся схема API одним документом. В 3.0 схема — по
+  фрагменту у модуля. Варианты: (а) не переносить; (б) отдавать фрагменты. Рекомендация: (а) —
+  аргументы даёт `describe_tool`. Решение: — .
+- **Q9** — адрес: в Go `/mcp`, здесь `/api/m/mcp/rpc`; настройки клиентов придётся править. Варианты:
+  (а) новый адрес; (б) ядро отдаёт `/mcp` этому модулю. Рекомендация: (а) — ключи всё равно новые.
+  Решение: — .
+
+Код, который упирается в Q1–Q9, не написан: адрес MCP и транспорт, API ключей, вызов инструментов.
+Не выяснено: какие версии протокола нужны клиентам; заводит ли `rmcp` в этом режиме свои таймеры;
+сколько памяти модуль занимает на mipsel (прототип на arm64 — 1,4 МБ RSS в простое).
+
+## Учёт Go-тестов
+
+Тесты самого MCP — построчно:
+
+| Go-тест | Итог |
+|---|---|
+| `TestMcpKeys_CreateListRevoke` | с кодом адреса и API: B13–B15 |
+| `TestMcpKeys_Validation` | перенесён: B12 (код ответа — с API) |
+| `TestMcpKeys_StorageErrorsSurfaceAs500` | с кодом адреса и API: B16 |
+| `TestMcpKeys_MutationsPublishInvalidation` | с кодом адреса и API: B19 |
+| `TestMcpKeys_CreateReadOnlyKey` | перенесён: B13 |
+| `TestMcpKeys_CreateDefaultsToFullAccess` | с кодом адреса и API: B18 |
+| `TestKeyMiddleware_LoopbackSkipsThrottle` | на решении: Q3 |
+| `TestKeyMiddleware_LanClientStillThrottled` | на решении: Q3 |
+| `TestKeyMiddleware_Matrix` | с кодом адреса и API: B1, B2, B4 |
+| `TestKeyMiddleware_EnabledNil` | не нужен: `enabled` всегда есть |
+| `TestKeyMiddleware_VerifyNil` | не нужен: проверка всегда есть |
+| `TestKeyMiddleware_DuplicateAuthorizationHeaders` | перенесён: B3 |
+| `TestKeyMiddleware_TouchCalledOnce` | с кодом адреса и API: B20 |
+| `TestKeyMiddleware_ThrottleSlotReleasedBeforeHandler` | на решении: Q3 |
+| `TestKeyMiddleware_Throttle` | на решении: Q3 |
+| `TestKeyMiddleware_LogsBlockTransitionAndThrottledRequests` | на решении: Q3 |
+| `TestKeyMiddleware_SamplesRejectionsFromLoopback` | на решении: Q3 |
+| `TestKeyMiddleware_ForwardedProtoInMetadataURL` | не нужен: `resource_metadata` отброшен |
+| `TestKeyFromContext_Absent` | не нужен: ключ — аргумент, а не контекст |
+| `TestKeyMiddleware_OAuthDiscoveryIsNotAFailedKey` | с кодом адреса и API: B6 |
+| `TestKeyMiddleware_OAuthDiscoveryWhenDisabled` | с кодом адреса и API: B1, B6 |
+| `TestCompact_CoreToolsFollowTheEngine` | перенесён: B25 (список задаёт вызывающий) |
+| `TestCompact_ListsCoreAndMetaToolsWithinBudget` | с первым набором инструментов: B36 |
+| `TestCompact_EveryToolIsIndexedUnderExactlyOneTier` | перенесён: B26, B27 |
+| `TestCompact_ProxiedCallRunsTheRealTool` | перенесён: B29 |
+| `TestCompact_WrongTierIsRefusedAndNothingRuns` | перенесён: B29 |
+| `TestCompact_ReadOnlyKeyStillCannotWriteThroughTheProxies` | перенесён: B32 |
+| `TestCompact_DescribeToolReturnsInputSchemaAndTier` | перенесён: B28 |
+| `TestCompact_ValidationFailureReturnsTheInputSchema` | с кодом адреса и API: B33 |
+| `TestCompact_BadProxyRequestsAreRefused` | перенесён: B30 |
+| `TestCompact_UnlistedToolIsStillCallableByName` | перенесён: B31 |
+| `TestCompact_InstructionsExplainTheCatalogue` | перенесён: B34 |
+| `TestScope_ReadOnlyKeyCannotWrite` | перенесён: B21 |
+| `TestScope_ReadOnlyKeyChangesNothing` | перенесён: B21 |
+| `TestScope_FullKeyIsUnaffected` | перенесён: B29, B31 |
+| `TestScope_UnknownToolIsTreatedAsAWrite` | перенесён: B27 (нет аннотации) |
+| `TestScope_ReadOnlySetMatchesTheAnnotations` | не нужен: область выводится из аннотации, второго списка нет |
+| `TestScope_ReadOnlyKeyCannotExportCredentials` | перенесён: B22 |
+| `TestScope_ReadOnlyKeyGetsMaskedLogsOnly` | на решении: Q7 (B24) |
+| `TestScope_ReadOnlyKeyGetsDiagnosticsWithoutRestart` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyAndSubscriptions` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyAndSingboxEdits` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyReadsTheRouterSetup` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyAndRuleEdits` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyAndRoutingTargets` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyAndSingboxManagement` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyAndTunnelSettings` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyReadsSingboxConnections` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestScope_ReadOnlyKeyAndAccessPolicies` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
+| `TestServer_ListsToolsWithAnnotations` | с первым набором инструментов: B27 |
+| `TestServer_GetSystemStatus` | на решении: Q7 |
+| `TestServer_ToolErrorIsNotProtocolError` | с кодом адреса и API: B23 |
+| `TestServer_OpenAPIResource` | на решении: Q8 |
+| `TestCallDeadline_BoundsHangingTool` | с кодом адреса и API: B8 |
+| `TestCallDeadline_ShutdownCancelsInFlightCalls` | с кодом адреса и API: B9 |
+| `TestCallDeadline_LeavesOtherMethodsAlone` | с кодом адреса и API: B8 |
+| `TestServer_PointsAtSubscriptions` | у владельца: sing-box |
+| `TestRegisterMcpRoutes_SkippedWithoutKeyStore` | не нужен: хранилище есть всегда |
+| `TestRegisterMcpRoutes_RegistersKeyManagement` | с кодом адреса и API: B12–B15 |
+| `TestMcpEndpoint_NotFoundWhenDisabled` | с кодом адреса и API: B1 |
+| `TestMcpEndpoint_UnauthorizedWithoutValidKey` | с кодом адреса и API: B2, B4 |
+| `TestMcpEndpoint_TrailingSlashIsGuarded` | с кодом адреса и API: B5 |
+| `TestSkipSlowRequestLogCoversMcp` | не нужен: журнала медленных запросов в ядре нет |
+| `TestOAuthProtectedResourceMetadataIs404` | в ядре: «Что нужно от ядра» |
+| `TestOAuthDiscoveryVariantsAre404` | в ядре: «Что нужно от ядра» |
+| `TestOAuthProtectedResourceMetadataHidesHintWhenMcpDisabled` | не нужен: ответ ядра один и подсказки не несёт |
+| `TestMcpEndpoint_LazyServerAnswersToolsList` | с кодом адреса и API: B25 |
+| `TestMcpEndpoint_ReadOnlyKeyThroughCompactProxies` | перенесён: B32 |
+| `TestLazyHandler_BuildsOnceOnFirstRequest` | не нужен: ленивой сборки нет |
+| `TestRegisterMcpRoutes_DisabledDoesNotBuildServer` | не нужен: ленивой сборки нет |
+| `TestLazyHandler_RetriesAfterPanickedBuild` | не нужен: ленивой сборки нет |
+| `TestMcpKeyStore_QuarantineFailurePreservesBackup` | не нужен: карантина и копии нет (§5) |
+| `TestMcpKeyStore_CreateVerifyRevoke` | перенесён: B13, B15, B17 |
+| `TestMcpKeyStore_ListHidesHashAndPersists` | перенесён: B14 (запись — `awgm-store`) |
+| `TestMcpKeyStore_CreateRejectsBadName` | перенесён: B12 |
+| `TestMcpKeyStore_CreateBadNameWrapsSentinel` | перенесён: B12 (`NameError`) |
+| `TestMcpKeyStore_CreateSaveFailureDoesNotWrapInvalidName` | с кодом адреса и API: B16 |
+| `TestMcpKeyStore_PlaintextNeverPersisted` | перенесён: B13 |
+| `TestMcpKeyStore_CreateRollsBackOnSaveFailure` | с кодом адреса и API: B16 |
+| `TestMcpKeyStore_RevokeRollsBackOnSaveFailure` | с кодом адреса и API: B16 |
+| `TestMcpKeyStore_TouchThrottled` | не нужен: время вызова на диск не пишется (B20) |
+| `TestMcpKeyStore_NewerFileVersionIsReadOnly` | в `awgm-store`: отказ загрузки (78) или значения по умолчанию |
+| `TestMcpKeyStore_CorruptFileRestoresFromBackup` | не нужен: карантина и копии нет (§5) |
+| `TestMcpKeyStore_CorruptFileWithoutBackupIsEmptyAndWritable` | не нужен: карантина и копии нет (§5) |
+| `TestMcpKeyStore_UnloadedStoreRefusesWrites` | не нужен: без загруженного файла модуль не работает |
+| `TestMcpKeyStore_NameValidationRunsBeforeReadOnlyCheck` | не нужен: без загруженного файла модуль не работает |
+| `TestMcpKeyStore_LoadMissingFileIsEmpty` | в `awgm-store`: отказ загрузки (78) или значения по умолчанию |
+| `TestMcpKeyStore_UnreadableFileMakesStoreReadOnly` | в `awgm-store`: отказ загрузки (78) или значения по умолчанию |
+| `TestMcpKeyStore_BackupIsTheCurrentMembership` | не нужен: карантина и копии нет (§5) |
+| `TestMcpKeyStore_RestoreDoesNotResurrectRevokedKey` | не нужен: карантина и копии нет (§5) |
+| `TestMcpKeyStore_MissingMainWithBackupRestores` | не нужен: карантина и копии нет (§5) |
+| `TestMcpKeyStore_TouchDoesNotHoldTheLockAcrossTheWrite` | не нужен: время вызова на диск не пишется (B20) |
+| `TestMcpKeyStore_TouchDoesNotResurrectRevokedKey` | не нужен: время вызова на диск не пишется (B20) |
+| `TestMcpKeyStore_TouchDoesNotEraseNewKey` | не нужен: время вызова на диск не пишется (B20) |
+| `TestMcpKeyStore_ReadOnlyScopeSurvivesAReload` | перенесён: B18 |
+| `TestMcpKeyStore_KeysWrittenBeforeScopesStayFull` | не нужен: формат 2.x; в 3.0 — наоборот, B18 |
+| `TestMcpKeyStore_ScopedKeysAreWrittenAsANewerFileVersion` | не нужен: версии формата 2.x |
+| `TestMcpKeyStore_FileVersionStaysOldWithoutScopedKeys` | не нужен: версии формата 2.x |
+| `TestMcpEnabled_DefaultFalse` | перенесён: B1 |
+| `TestMcpEnabled_PatchRoundTrip` | с кодом адреса и API: `PUT /settings` |
+
+Тесты отдельных инструментов (341) здесь по файлам: инструмент переезжает к модулю-владельцу, построчный
+учёт — в его описании. Без него описание владельца не готово.
+
+| Файл | Тестов | Итог |
+|---|---|---|
+| `internal/mcp/localdeps/access_policies_test.go` | 7 | к владельцу инструментов |
+| `internal/mcp/localdeps/dns_rewrites_test.go` | 3 | к владельцу инструментов |
+| `internal/mcp/localdeps/features_test.go` | 2 | к владельцу инструментов |
+| `internal/mcp/localdeps/firc_test.go` | 32 | к владельцу инструментов |
+| `internal/mcp/localdeps/geodata_test.go` | 1 | к владельцу инструментов |
+| `internal/mcp/localdeps/localdeps_test.go` | 62 | к владельцу инструментов |
+| `internal/mcp/localdeps/router_engine_test.go` | 5 | к владельцу инструментов |
+| `internal/mcp/localdeps/routes_targets_test.go` | 1 | к владельцу инструментов |
+| `internal/mcp/localdeps/sanitize_test.go` | 5 | к владельцу инструментов |
+| `internal/mcp/localdeps/singbox_edits_test.go` | 10 | к владельцу инструментов |
+| `internal/mcp/localdeps/singbox_explain_test.go` | 5 | к владельцу инструментов |
+| `internal/mcp/localdeps/singbox_groups_test.go` | 34 | к владельцу инструментов |
+| `internal/mcp/localdeps/singbox_manage_test.go` | 7 | к владельцу инструментов |
+| `internal/mcp/localdeps/singbox_reads_test.go` | 8 | к владельцу инструментов |
+| `internal/mcp/localdeps/singbox_rules_test.go` | 5 | к владельцу инструментов |
+| `internal/mcp/localdeps/tunnel_settings_test.go` | 3 | к владельцу инструментов |
+| `internal/mcp/localdeps/wg_servers_test.go` | 6 | к владельцу инструментов |
+| `internal/mcp/tools_checkip_test.go` | 3 | к владельцу инструментов |
+| `internal/mcp/tools_dns_rewrites_test.go` | 5 | к владельцу инструментов |
+| `internal/mcp/tools_explain_internal_test.go` | 1 | к владельцу инструментов |
+| `internal/mcp/tools_explain_test.go` | 7 | к владельцу инструментов |
+| `internal/mcp/tools_features_test.go` | 3 | к владельцу инструментов |
+| `internal/mcp/tools_firc_reads_test.go` | 18 | к владельцу инструментов |
+| `internal/mcp/tools_firc_rules_test.go` | 10 | к владельцу инструментов |
+| `internal/mcp/tools_firc_test.go` | 1 | к владельцу инструментов |
+| `internal/mcp/tools_geodata_test.go` | 2 | к владельцу инструментов |
+| `internal/mcp/tools_observe_test.go` | 8 | к владельцу инструментов |
+| `internal/mcp/tools_peers_test.go` | 10 | к владельцу инструментов |
+| `internal/mcp/tools_policies_test.go` | 2 | к владельцу инструментов |
+| `internal/mcp/tools_router_engine_test.go` | 4 | к владельцу инструментов |
+| `internal/mcp/tools_router_test.go` | 11 | к владельцу инструментов |
+| `internal/mcp/tools_routes_targets_test.go` | 1 | к владельцу инструментов |
+| `internal/mcp/tools_routing_enable_test.go` | 3 | к владельцу инструментов |
+| `internal/mcp/tools_rules_test.go` | 5 | к владельцу инструментов |
+| `internal/mcp/tools_singbox_edits_test.go` | 8 | к владельцу инструментов |
+| `internal/mcp/tools_singbox_manage_test.go` | 3 | к владельцу инструментов |
+| `internal/mcp/tools_singbox_observe_test.go` | 2 | к владельцу инструментов |
+| `internal/mcp/tools_singbox_reads_test.go` | 4 | к владельцу инструментов |
+| `internal/mcp/tools_singbox_test.go` | 11 | к владельцу инструментов |
+| `internal/mcp/tools_subscriptions_test.go` | 10 | к владельцу инструментов |
+| `internal/mcp/tools_system_test.go` | 1 | к владельцу инструментов |
+| `internal/mcp/tools_test.go` | 9 | к владельцу инструментов |
+| `internal/mcp/tools_tunnel_settings_test.go` | 1 | к владельцу инструментов |
+| `internal/mcp/tools_wg_servers_test.go` | 2 | к владельцу инструментов |
+| `cmd/mcp-dev/main_test.go` | 2 | не нужен: фейк зависимостей Go |
+| `internal/mcp/mcptest/fake_test.go` | 5 | не нужен: фейк зависимостей Go |
+| `cmd/mcp-dev/leak_test.go` | 1 | не нужен: проверка утечки горутин |
+| `internal/mcp/leak_test.go` | 1 | не нужен: проверка утечки горутин |
+| `internal/mcp/localdeps/leak_test.go` | 1 | не нужен: проверка утечки горутин |
+| `internal/mcp/mcptest/leak_test.go` | 1 | не нужен: проверка утечки горутин |
