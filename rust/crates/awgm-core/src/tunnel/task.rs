@@ -438,12 +438,16 @@ impl Task {
         // Предпроверка — по карте хуков (B14: хуки не превращаются в списки; грязная карта —
         // один общий список). Свежая проверка записи — у бэкенда в точке записи (rci B8).
         // Своя запись карту не грязнит (П1): пока эхо нашей `up`/`down` не пришло, уровень в
-        // карте прежний — тогда свежий список (быстрые «Стоп»→«Старт»).
-        let map = if self.window.unconfirmed().is_some() {
-            self.w.ndms.ifaces().confirm_all().await
-        } else {
-            self.w.ndms.ifaces().snapshot(Duration::MAX).await
-        };
+        // карте прежний — тогда свежий список (быстрые «Стоп»→«Старт»). Карта уже в
+        // направлении команды — прежним уровень быть не может: так `down` батча настроек
+        // только что импортированной записи (в карте `disabled`, П5) эха не даёт и списка
+        // не стоит.
+        let mut map = self.w.ndms.ifaces().snapshot(Duration::MAX).await;
+        if let Some(up) = self.window.unconfirmed_up()
+            && map.as_ref().map_or(true, |m| t.link().and_then(|l| m.get(l.ndms())).map(|i| i.conf == "running") != Some(up))
+        {
+            map = self.w.ndms.ifaces().confirm_all().await;
+        }
         let map = match map {
             Ok(m) => m,
             // Наблюдению поднятого карта не досталась — он работает как работал.

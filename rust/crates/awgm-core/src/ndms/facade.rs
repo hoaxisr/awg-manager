@@ -312,7 +312,6 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
         while let Some(h) = rx.recv().await {
             // «После применения»: команды владельцу карты идут одной очередью — вызов
             // карты, сделанный получившим хук, встаёт за этим хуком.
-            pump.apply(h.clone());
             match h.kind {
                 HookKind::IfCreated => {
                     let mut w = pump_watchers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -320,15 +319,19 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
                     if let Some((_, spent, _)) = w.list.iter_mut().find(|(id, spent, _)| id.is_none() && !*spent) {
                         *spent = true;
                         w.imported.insert(h.id.clone());
+                        pump.apply_imported(h.clone());
+                    } else {
+                        pump.apply(h.clone());
                     }
                     for (_, _, tx) in w.list.iter().filter(|(id, _, _)| id.as_ref().is_none_or(|id| *id == h.id)) {
                         let _ = tx.send(h.clone());
                     }
                 }
                 HookKind::IfDestroyed => {
+                    pump.apply(h.clone());
                     pump_watchers.lock().unwrap_or_else(PoisonError::into_inner).imported.remove(&h.id);
                 }
-                _ => {}
+                _ => pump.apply(h.clone()),
             }
             if let Some(tx) = &out
                 && tx.send(h).await.is_err()

@@ -66,6 +66,7 @@ type Reply = oneshot::Sender<Result<Map, RciError>>;
 
 enum Cmd {
     Hook(Hook),
+    Imported(Hook),
     /// Только тесты: своя запись карту не грязнит (П1), снаружи «грязно» дают хуки.
     #[cfg(test)]
     Dirty,
@@ -102,6 +103,7 @@ pub fn spawn(rci: Rci, sysfs: PathBuf) -> Ifaces {
         while let Some(cmd) = rx.recv().await {
             match cmd {
                 Cmd::Hook(h) => st.hook(h),
+                Cmd::Imported(h) => st.imported(h),
                 #[cfg(test)]
                 Cmd::Dirty => st.mark_dirty(),
                 Cmd::Snapshot(max_age, reply) => st.snapshot(max_age, reply),
@@ -130,6 +132,11 @@ impl Ifaces {
     pub fn apply(&self, h: Hook) {
         // Владелец завершается только вместе с последним `Ifaces` — отказа отправки нет.
         let _ = self.cmds.send(Cmd::Hook(h));
+    }
+
+    /// `ifcreated` своего импорта nativewg (П5): см. `State::imported`.
+    pub fn apply_imported(&self, h: Hook) {
+        let _ = self.cmds.send(Cmd::Imported(h));
     }
 
     #[cfg(test)]
@@ -306,6 +313,21 @@ impl State {
                     fields(&mut self.map, &h);
                 }
             }
+        }
+    }
+
+    /// Своя запись импорта (П5): id и имя ядра из хука, тип — Wireguard; запись кладётся
+    /// сама, без «грязно» — список ради своей записи не нужен. Остальное (описание, уровень)
+    /// дописывают хуки и следующий список. В полёте или без годного имени — как чужая:
+    /// полёт мог снять список до появления записи (B14), имя без хука спросит резолвер (B17).
+    fn imported(&mut self, h: Hook) {
+        match valid_kernel_name(&h.id, &h.system_name) {
+            Some(k) if self.flying.is_none() => {
+                self.names.insert(h.id.clone(), Some(k.to_owned()));
+                let i = Iface::created(&h.id, "Wireguard", k);
+                Arc::make_mut(&mut self.map).entry(h.id.clone()).or_insert(i);
+            }
+            _ => self.hook(h),
         }
     }
 

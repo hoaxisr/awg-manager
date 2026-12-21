@@ -101,6 +101,11 @@ impl Window {
         self.cmd.filter(|c| !c.confirmed && !c.gone).and(self.until)
     }
 
+    /// Направление неподтверждённой команды (`unconfirmed`).
+    pub fn unconfirmed_up(&self) -> Option<bool> {
+        self.unconfirmed().and(self.cmd).map(|c| c.up)
+    }
+
     /// Встречный подъём ждёт пробы — наблюдение показывает `starting` (решение 21.12 (б)).
     pub fn raising(&self) -> bool {
         self.counter_up

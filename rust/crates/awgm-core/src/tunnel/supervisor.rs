@@ -1793,7 +1793,8 @@ mod tests {
     // создание 0, правка 1, 10 × список туннелей 0, стоп 1, старт 1, снос 1. Первый старт
     // после создания — 2: хук `ifcreated` своей записи делает карту грязной (появление кладёт
     // в карту только список), её снимает предпроверка шага, затем свежая проверка записи.
-    // Мутации: П1–П5 по отдельности, без `imported` или без его снятия сносом → GET не те, красный.
+    // Мутации: П1–П5 по отдельности, без `imported` или без его снятия сносом, свой хук
+    // импорта грязнит карту, предпроверка без сверки с картой → GET не те, красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_list_gets_per_op_nativewg() {
         let mut x = sx().await;
@@ -1850,7 +1851,7 @@ mod tests {
         let g = lists(&x);
         x.ndm(ex(HookKind::IfCreated, "")).await;
         let foreign = lists(&x) - g;
-        assert_eq!((create, start, edit, list, stop, restart, delete, foreign), (0, 2, 1, 0, 1, 1, 1, 1));
+        assert_eq!((create, start, edit, list, stop, restart, delete, foreign), (0, 1, 1, 0, 1, 1, 1, 1));
     }
 
     #[tokio::test(start_paused = true)]
