@@ -1,12 +1,14 @@
 //! shoes engine module of AWG Manager 3.0.
 //!
 //! Library part: detecting the shoes executor and its version, rendering its
-//! YAML configuration from the module's routing model, and owning the child
-//! process (start, reload, stop, restart after a crash). The core socket, the
-//! module API and the Clash controller client come later.
+//! YAML configuration from the module's routing model, owning the child process
+//! (start, reload, stop, restart after a crash), and reading and steering it
+//! through its Clash controller. The core socket and the module API come later.
 
 mod config;
+mod controller;
 mod engine;
+mod http;
 mod lines;
 mod process;
 mod supervise;
@@ -16,6 +18,10 @@ mod testdir;
 pub use config::{
     Apply, ConfigError, Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, Rewrite, Rule,
     RuleSet, RuleSetFormat, Secret, Target, Tun, Tunnel, apply_kind, render,
+};
+pub use controller::{
+    Client, Connection, ConnectionStream, ControllerError, Delay, Metadata, Node, Sample,
+    StreamCloser, Totals, Traffic, Volume,
 };
 pub use engine::{DetectError, EngineInfo, MINIMUM_VERSION, UnsupportedReason, Version, detect};
 pub use process::{

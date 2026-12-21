@@ -155,7 +155,7 @@ pub fn detect(executable: &Path, minimum: Version) -> Result<EngineInfo, DetectE
 
 /// Parses `shoes 0.3.8+g6d999799abcd` into the numeric version and the
 /// build string after the program name.
-fn parse_version_line(line: &str) -> Option<(Version, String)> {
+pub(crate) fn parse_version_line(line: &str) -> Option<(Version, String)> {
     let build = line.strip_prefix("shoes ")?.trim();
     let numeric = build.split_once('+').map_or(build, |(numeric, _)| numeric);
     let mut parts = numeric.split('.');
