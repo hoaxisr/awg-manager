@@ -1,0 +1,820 @@
+//! Сервер `core.sock` для модулей (MODULES.md §1–2): опознание по `Awgm-Module` и pid
+//! соединения (`SO_PEERCRED`), права из манифеста (`Granted`), ручки туннелей, событий и NDMS.
+
+use std::collections::{HashSet, VecDeque};
+use std::convert::Infallible;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
+
+use awgm_proto::error::Code;
+use awgm_proto::events::{Blocked, CoreEvent, Publish, Ready};
+use awgm_proto::manifest::Manifest;
+use awgm_proto::name::ModuleName;
+use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
+use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::connect_info::{ConnectInfo, Connected};
+use axum::extract::{FromRequestParts, Path as UrlPath, State};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::sse::{self, Sse};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{delete, get, post};
+use axum::serve::IncomingStream;
+use tokio::net::UnixListener;
+
+use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::data::CoreData;
+use crate::grant::{Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead};
+use crate::http::{ApiError, body, id as tunnel_id, out};
+use crate::module::{Modules, ReadyError};
+use crate::ndms::facade::{GuestError, Ndms, guest_rci};
+use crate::store::StoreHandle;
+use crate::tunnel::link;
+use crate::tunnel::record::RecordError;
+use crate::tunnel::supervisor::{TunnelError, Tunnels};
+
+/// Предел `sun_path` (с завершающим нулём): путь в 108 байт и длиннее не привязать.
+const SUN_PATH_MAX: usize = 108;
+
+pub struct CoreSock {
+    pub tunnels: Tunnels,
+    pub ndms: Ndms,
+    pub store: StoreHandle<CoreData>,
+    pub bus: Bus,
+    pub modules: Modules,
+}
+
+#[derive(Clone)]
+struct St {
+    s: Arc<CoreSock>,
+    /// Модули с созданием интерфейса в полёте: не больше одного на модуль. Иначе параллельные
+    /// создания одного модуля встают в очередь замка создания впереди старта туннеля ядра.
+    creating: Arc<Mutex<HashSet<ModuleName>>>,
+}
+
+/// Сокет `run_dir/core.sock`: каталог 0700 (и существующий — его раньше создаёт читатель
+/// spool с другими правами), старый файл снимается, сокет 0600 (MODULES.md §8).
+pub fn bind(run_dir: &Path) -> Result<UnixListener, String> {
+    let path = run_dir.join(CORE_SOCK_FILE);
+    let len = path.as_os_str().len();
+    if len >= SUN_PATH_MAX {
+        return Err(format!("{}: путь сокета {len} байт, предел sun_path — меньше {SUN_PATH_MAX}", path.display()));
+    }
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_dir).map_err(|e| err(run_dir, e))?;
+    // `mode` у `DirBuilder` режется umask и не касается существующего каталога.
+    std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| err(run_dir, e))?;
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(&path, e)),
+        _ => {}
+    }
+    let l = UnixListener::bind(&path).map_err(|e| err(&path, e))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| err(&path, e))?;
+    Ok(l)
+}
+
+pub fn router(s: CoreSock) -> Router {
+    let st = St { s: Arc::new(s), creating: Arc::default() };
+    Router::new()
+        .route("/ready", post(ready_h))
+        .route("/blocked", post(blocked_h))
+        .route("/events", get(events_get).post(events_post))
+        .route("/tunnels", get(tunnels_list))
+        .route("/tunnels/{id}", get(tunnel_view))
+        .route("/ndms/interfaces", get(ifaces_list).post(iface_create))
+        .route("/ndms/interfaces/{id}", delete(iface_remove))
+        .route("/ndms/rci/{*path}", get(rci_read))
+        .route("/ndms/write", post(ndms_write))
+        .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
+        .method_not_allowed_fallback(|| async { ApiError::new(Code::MethodNotAllowed, "метод не поддерживается") })
+        .with_state(st)
+}
+
+pub async fn serve(l: UnixListener, r: Router, stop: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+    axum::serve(l, r.into_make_service_with_connect_info::<Peer>()).with_graceful_shutdown(stop).await
+}
+
+/// pid процесса на другом конце соединения (`SO_PEERCRED`); `None` — ядро ОС не сказало.
+#[derive(Clone, Copy)]
+struct Peer(Option<i32>);
+
+impl Connected<IncomingStream<'_, UnixListener>> for Peer {
+    fn connect_info(s: IncomingStream<'_, UnixListener>) -> Peer {
+        Peer(s.io().peer_cred().ok().and_then(|c| c.pid()))
+    }
+}
+
+/// Опознанный модуль: имя из заголовка, модуль установлен, pid соединения — pid процесса,
+/// запущенного ядром.
+pub struct Caller {
+    pub name: ModuleName,
+    pub manifest: Arc<Manifest>,
+}
+
+impl FromRequestParts<St> for Caller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, st: &St) -> Result<Caller, ApiError> {
+        let deny = |why: &str| ApiError::new(Code::Forbidden, why);
+        let name: ModuleName = parts
+            .headers
+            .get(HEADER_MODULE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| deny("нет или негоден заголовок Awgm-Module"))?;
+        let manifest = st.s.modules.manifest(name.as_str()).ok_or_else(|| deny("модуль не установлен"))?;
+        let peer = parts.extensions.get::<ConnectInfo<Peer>>().and_then(|c| c.0.0);
+        match (peer, st.s.modules.pid(name.as_str())) {
+            (Some(p), Some(m)) if p == m => Ok(Caller { name, manifest }),
+            _ => Err(deny("запрос не от процесса модуля")),
+        }
+    }
+}
+
+/// Право из манифеста опознанного модуля (П14): без него обработчик не получит `Granted` и
+/// не позовёт метод фасада.
+impl<C: Cap> FromRequestParts<St> for Granted<C> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, st: &St) -> Result<Granted<C>, ApiError> {
+        let caller = Caller::from_request_parts(parts, st).await?;
+        Granted::from_manifest(&caller.manifest).ok_or_else(|| {
+            ApiError::new(Code::CapabilityMissing, format!("нет права {}", C::CAP.as_str()))
+                .with_details(serde_json::json!({ "capability": C::CAP.as_str() }))
+        })
+    }
+}
+
+/// Чтение туннелей модулем — только с правом.
+fn tunnels_for<'a>(_: &Granted<TunnelsRead>, t: &'a Tunnels) -> &'a Tunnels {
+    t
+}
+
+fn guest_error(e: GuestError) -> ApiError {
+    match e {
+        GuestError::Invalid(m) => ApiError::new(Code::InvalidBody, m),
+        GuestError::NotOwned => ApiError::new(Code::NotOwned, "интерфейс не принадлежит модулю"),
+        GuestError::Rejected(errs) => {
+            let message = errs.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("; ");
+            let errors: Vec<_> = errs.iter().map(|(i, m)| serde_json::json!({ "index": i, "message": m })).collect();
+            ApiError::new(Code::NdmsRejected, message).with_details(serde_json::json!({ "errors": errors }))
+        }
+        GuestError::Timeout => ApiError::new(Code::NdmsTimeout, "NDMS не ответил: запись могла примениться"),
+        GuestError::Unavailable(m) => ApiError::new(Code::Unavailable, m),
+        GuestError::Internal(m) => ApiError::new(Code::Internal, m),
+    }
+}
+
+/// Запись NDMS в своей задаче (П13): обрыв соединения бросает только ожидание итога, не
+/// запись между POST и меткой.
+async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, GuestError>> + Send + 'static) -> Result<T, ApiError> {
+    match tokio::spawn(f).await {
+        Ok(r) => r.map_err(guest_error),
+        Err(e) => Err(ApiError::new(Code::Internal, format!("запись NDMS: {e}"))),
+    }
+}
+
+async fn ready_h(State(st): State<St>, c: Caller, b: Bytes) -> Result<StatusCode, ApiError> {
+    let r: Ready = body(&b)?;
+    match st.s.modules.ready(&c.name, &r.version).await {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(ReadyError::VersionMismatch) => {
+            Err(ApiError::new(Code::VersionMismatch, format!("версия модуля {}, ядра {}", r.version, crate::VERSION)))
+        }
+    }
+}
+
+async fn blocked_h(State(st): State<St>, c: Caller, b: Bytes) -> Result<StatusCode, ApiError> {
+    let r: Blocked = body(&b)?;
+    st.s.modules.blocked(&c.name, r.dep).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Поток модуля: `connected`, текущее `viewers`, затем события ядра, кроме `module.changed`
+/// о самом модуле. Переполнение подписки — конец потока.
+struct ModuleEvents {
+    head: VecDeque<CoreEvent>,
+    sub: Sub,
+    me: ModuleName,
+}
+
+impl futures_core::Stream for ModuleEvents {
+    type Item = Result<sse::Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let frame = |e: &CoreEvent| Some(Ok(sse::Event::default().event(e.name()).data(e.data().to_string())));
+        if let Some(e) = self.head.pop_front() {
+            return Poll::Ready(frame(&e));
+        }
+        loop {
+            let Some(e) = ready!(Pin::new(&mut self.sub).poll_next(cx)) else { return Poll::Ready(None) };
+            match &*e {
+                Event::Core(CoreEvent::ModuleChanged { name, .. }) if *name == self.me => {}
+                Event::Core(c) => return Poll::Ready(frame(c)),
+                Event::Invalidated { .. } | Event::Stream { .. } => {}
+            }
+        }
+    }
+}
+
+async fn events_get(State(st): State<St>, c: Caller) -> Response {
+    let bus = &st.s.bus;
+    // Подписка до чтения `viewers`: смена между ними придёт событием.
+    let sub = bus.subscribe(SubKind::Module);
+    let head = VecDeque::from([
+        CoreEvent::Connected { core_version: crate::VERSION.to_owned(), instance_id: bus.instance_id().to_owned() },
+        CoreEvent::Viewers { present: bus.viewers() },
+    ]);
+    Sse::new(ModuleEvents { head, sub, me: c.name }).into_response()
+}
+
+async fn events_post(State(st): State<St>, c: Caller, b: Bytes) -> Result<StatusCode, ApiError> {
+    let unknown = |k: &str| ApiError::new(Code::UnknownResource, format!("{k} нет в манифесте модуля {}", c.name));
+    let e = match body::<Publish>(&b)? {
+        Publish::Invalidate { resource, reason } if c.manifest.resources.contains(&resource) => Event::Invalidated { resource, reason },
+        Publish::Stream { stream, data } if c.manifest.streams.contains(&stream) => Event::Stream { name: stream, data },
+        Publish::Invalidate { resource: k, .. } | Publish::Stream { stream: k, .. } => return Err(unknown(&k)),
+    };
+    st.s.bus.publish(e);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn tunnels_list(State(st): State<St>, g: Granted<TunnelsRead>) -> Response {
+    let views = tunnels_for(&g, &st.s.tunnels).list().await;
+    Json(views.iter().map(out).collect::<Vec<_>>()).into_response()
+}
+
+async fn tunnel_view(State(st): State<St>, g: Granted<TunnelsRead>, UrlPath(s): UrlPath<String>) -> Result<Response, ApiError> {
+    let id = tunnel_id(&s)?;
+    let v = tunnels_for(&g, &st.s.tunnels).view(&id).await.ok_or(ApiError::from(TunnelError::Record(RecordError::NotFound(id))))?;
+    Ok(Json(out(&v)).into_response())
+}
+
+async fn ifaces_list(State(st): State<St>, _g: Granted<NdmsRead>) -> Result<Json<Vec<IfaceOut>>, ApiError> {
+    let ifaces = st.s.ndms.ifaces();
+    let map = ifaces.snapshot(Duration::MAX).await.map_err(|e| guest_error(guest_rci(e)))?;
+    Ok(Json(
+        map.values()
+            .map(|i| IfaceOut {
+                id: i.id.clone(),
+                r#type: i.kind.clone(),
+                description: i.description.clone(),
+                state: i.state.clone(),
+                link_up: i.link_up,
+                conf: i.conf.clone(),
+                address: i.address.clone(),
+                kernel: ifaces.kernel_name(i),
+            })
+            .collect(),
+    ))
+}
+
+async fn rci_read(State(st): State<St>, c: Caller, g: Granted<NdmsRead>, UrlPath(path): UrlPath<String>) -> Result<Json<serde_json::Value>, ApiError> {
+    st.s.ndms.read_guest(&g, &c.name, &path).await.map(Json).map_err(guest_error)
+}
+
+async fn ndms_write(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, b: Bytes) -> Result<Json<WriteReply>, ApiError> {
+    let r: WriteReq = body(&b)?;
+    let n = st.s.ndms.clone();
+    let replies = detached(async move { n.write_guest(&g, &c.name, &r.cmds, &r.tolerate).await }).await?;
+    Ok(Json(WriteReply { replies }))
+}
+
+/// Создание интерфейса модулем в полёте; `Drop` снимает отметку — вместе с задачей
+/// создания, а не с соединением.
+struct Creating {
+    set: Arc<Mutex<HashSet<ModuleName>>>,
+    name: ModuleName,
+}
+
+impl Drop for Creating {
+    fn drop(&mut self) {
+        self.set.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.name);
+    }
+}
+
+async fn iface_create(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, b: Bytes) -> Result<Response, ApiError> {
+    let r: CreateIface = body(&b)?;
+    if !st.creating.lock().unwrap_or_else(PoisonError::into_inner).insert(c.name.clone()) {
+        return Err(ApiError::new(Code::Conflict, "создание интерфейса этим модулем уже идёт"));
+    }
+    let mark = Creating { set: st.creating.clone(), name: c.name.clone() };
+    let (n, store) = (st.s.ndms.clone(), st.s.store.clone());
+    let created = detached(async move {
+        let _mark = mark;
+        // Хранилище читается при каждом вызове — под замком создания, а не снимком до него.
+        let taken = move |id: &str| link::taken_by_tunnels(&store.get().tunnels, id);
+        n.create_guest(&g, &c.name, r.class, &r.own_id, &r.description, &taken).await
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(CreatedIface { id: created.id().to_owned(), kernel: created.kernel().to_owned() })).into_response())
+}
+
+async fn iface_remove(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, UrlPath(id): UrlPath<String>) -> Result<StatusCode, ApiError> {
+    let n = st.s.ndms.clone();
+    // `Gone` и `Absent` — оба 204: записи нет.
+    detached(async move { n.remove_guest(&g, &c.name, &id).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use awgm_proto::core::{Core, CoreError, Events};
+    use awgm_proto::events::ModuleState;
+    use awgm_proto::ndms::IfaceClass;
+    use awgm_proto::tunnel::TunnelId;
+    use http_body_util::{BodyExt, Full};
+    use hyper_util::rt::TokioIo;
+    use serde_json::{Value, json};
+    use std::path::PathBuf;
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::mpsc;
+    use tower::ServiceExt;
+
+    use crate::bus::EVENTS_CAP;
+    use crate::module::Installed;
+    use crate::ndms::forms;
+    use crate::ndms::hooks::{HOOKS_CAP, Hook};
+    use crate::testutil::{FakeNdms, Reply, TmpDir};
+    use crate::tunnel::record::{self, TunnelCreate};
+    use crate::tunnel::supervisor;
+    use crate::tunnel::world::{World, test_world};
+
+    const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
+    const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    fn me() -> Option<i32> {
+        Some(std::process::id() as i32)
+    }
+
+    fn installed(name: &str, caps: &[&str], resources: &[&str], streams: &[&str]) -> Installed {
+        let mut m = crate::grant::manifest(caps);
+        m.name = name.parse().unwrap();
+        m.resources = resources.iter().map(|s| s.to_string()).collect();
+        m.streams = streams.iter().map(|s| s.to_string()).collect();
+        Installed { manifest: Arc::new(m), dir: PathBuf::new() }
+    }
+
+    /// `hello` — все три права; `ro` — только `tunnels.read`. Оба «запущены» этим процессом.
+    fn mods() -> Vec<(Installed, Option<i32>)> {
+        vec![
+            (installed("hello", &["tunnels.read", "ndms.read", "ndms.write"], &["hello.note"], &["hello.s"]), me()),
+            (installed("ro", &["tunnels.read"], &["ro.x"], &[]), me()),
+        ]
+    }
+
+    fn create_body(name: &str) -> Value {
+        json!({
+            "name": name, "backend": "kernel", "defaultRoute": false, "wan": "auto",
+            "interface": {"privateKey": PRIV, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
+                "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
+                        "h1": "", "h2": "", "h3": "", "h4": ""}},
+            "peer": {"publicKey": KEY, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}
+        })
+    }
+
+    struct Cx {
+        f: FakeNdms,
+        d: TmpDir,
+        w: World,
+        t: Tunnels,
+        sock: PathBuf,
+        _hooks: mpsc::Sender<Hook>,
+    }
+
+    /// Мир на `FakeNdms`, туннели и сервер `core.sock` в `TmpDir`; `seed` — `core.json` до старта.
+    async fn cx_on(f: FakeNdms, seed: Option<Value>, mods: Vec<(Installed, Option<i32>)>) -> Cx {
+        let d = TmpDir::new("csock");
+        if let Some(v) = seed {
+            std::fs::write(d.join("core.json"), v.to_string()).unwrap();
+        }
+        let (w, _rec, _dns, _wg) = test_world(&f, &d).await;
+        let (hooks, rx) = mpsc::channel(HOOKS_CAP);
+        let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
+        let run = d.join("run");
+        let l = bind(&run).unwrap();
+        let cs = CoreSock { tunnels: t.clone(), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: Modules::fixed(mods) };
+        tokio::spawn(serve(l, router(cs), std::future::pending()));
+        Cx { f, d, w, t, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
+    }
+
+    async fn cx() -> Cx {
+        cx_on(FakeNdms::start(KN1810).await, None, mods()).await
+    }
+
+    impl Cx {
+        fn core(&self, name: &str) -> Core {
+            Core::new(self.sock.clone(), name.parse().unwrap())
+        }
+
+        /// Запрос мимо клиента: свой заголовок модуля (или без него), статус и тело.
+        async fn raw(&self, method: &str, path: &str, module: Option<&str>, body: &str) -> (u16, String) {
+            let s = tokio::net::UnixStream::connect(&self.sock).await.unwrap();
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s)).await.unwrap();
+            tokio::spawn(conn);
+            let mut req = hyper::Request::builder().method(method).uri(path).header("host", "localhost");
+            if let Some(m) = module {
+                req = req.header(HEADER_MODULE, m);
+            }
+            let resp = tx.send_request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap()).await.unwrap();
+            let status = resp.status().as_u16();
+            let b = resp.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8(b.to_vec()).unwrap())
+        }
+
+        async fn call(&self, method: &str, path: &str, module: &str, body: Value) -> (u16, Value) {
+            let b = if body.is_null() { String::new() } else { body.to_string() };
+            let (s, text) = self.raw(method, path, Some(module), &b).await;
+            (s, if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}")) })
+        }
+
+        /// Туннель через публичный API.
+        async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
+            let b = if body.is_null() { String::new() } else { body.to_string() };
+            let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
+            let resp = crate::http::router(self.t.clone()).oneshot(req).await.unwrap();
+            let s = resp.status().as_u16();
+            (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        }
+
+        fn sysfs(&self, dev: &str) {
+            std::fs::create_dir_all(self.d.join("sysfs").join(dev)).unwrap();
+        }
+    }
+
+    /// POST записи без сохранения и резолвера.
+    fn cmds(f: &FakeNdms) -> Vec<Value> {
+        f.posts().into_iter().filter(|p| !p.to_string().contains("system-name") && !p.to_string().contains("configuration")).collect()
+    }
+
+    /// Ждать условия; часы теста — приостановленные или настоящие, сон — шаг проверки, не срок.
+    async fn until(mut cond: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(120), async {
+            while !cond() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("не дождались");
+    }
+
+    fn err(v: &Value) -> &str {
+        v["code"].as_str().unwrap_or_default()
+    }
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    // Мутация: не трогать существующий каталог → 0755 остаётся, красный.
+    #[tokio::test]
+    async fn coresock_socket_and_dir_modes() {
+        use std::os::unix::fs::FileTypeExt;
+        let t = TmpDir::new("csmodes");
+        let run = t.join("run");
+        let l = bind(&run).unwrap();
+        let sock = run.join(CORE_SOCK_FILE);
+        assert_eq!((mode(&run), mode(&sock)), (0o700, 0o600));
+        assert!(std::fs::metadata(&sock).unwrap().file_type().is_socket());
+        drop(l);
+        // Файл сокета остался (как после SIGKILL): повторный bind его снимает.
+        assert!(sock.exists());
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _l = bind(&run).unwrap();
+        assert_eq!((mode(&run), mode(&sock)), (0o700, 0o600));
+    }
+
+    // Review Focus 2. Мутация: без проверки длины → отказ `bind` без пути и предела, красный.
+    #[tokio::test]
+    async fn coresock_long_path_refused_at_start() {
+        let t = TmpDir::new("cslong");
+        let base = t.as_os_str().len() + 1 + CORE_SOCK_FILE.len() + 1;
+        let run = t.join("d".repeat(SUN_PATH_MAX - base));
+        let path = run.join(CORE_SOCK_FILE);
+        assert_eq!(path.as_os_str().len(), SUN_PATH_MAX);
+        let e = bind(&run).unwrap_err();
+        assert!(e.contains(&path.display().to_string()) && e.contains("108"), "{e}");
+        // На байт короче — привязывается.
+        let ok = t.join("d".repeat(SUN_PATH_MAX - base - 1));
+        bind(&ok).unwrap();
+    }
+
+    // Мутация: не сравнивать pid → третий и четвёртый случаи 200, красный.
+    #[tokio::test]
+    async fn coresock_identity() {
+        let pid = me().unwrap();
+        let mods = vec![
+            (installed("hello", &["tunnels.read"], &[], &[]), me()),
+            (installed("other", &["tunnels.read"], &[], &[]), Some(pid + 1)),
+            (installed("idle", &["tunnels.read"], &[], &[]), None),
+        ];
+        let c = cx_on(FakeNdms::start(KN1810).await, None, mods).await;
+        for (module, want) in [(None, 403), (Some("nosuch"), 403), (Some("Bad!"), 403), (Some("other"), 403), (Some("idle"), 403), (Some("hello"), 200)] {
+            let (s, b) = c.raw("GET", "/tunnels", module, "").await;
+            assert_eq!(s, want, "{module:?}: {b}");
+            if s == 403 {
+                assert_eq!(err(&serde_json::from_str(&b).unwrap()), "forbidden", "{module:?}: {b}");
+            }
+        }
+        // Без права ответ тот же: опознание раньше права.
+        let (s, b) = c.raw("GET", "/ndms/interfaces", Some("other"), "").await;
+        assert_eq!((s, err(&serde_json::from_str(&b).unwrap())), (403, "forbidden"));
+    }
+
+    // Мутация: `from_manifest` всегда `Some` → все случаи красные. Снять проверку с одной
+    // ручки нельзя: без `Granted` метод фасада не вызвать — не компилируется.
+    #[tokio::test]
+    async fn coresock_capabilities() {
+        let c = cx().await;
+        c.f.set_iface("Wireguard5", json!({"description": "[awgm:ro/x]"}));
+        let write = json!({"cmds": [{"interface": {"Wireguard5": {"up": true}}}]});
+        let create = json!({"class": "Wireguard", "ownId": "srv-1", "description": "d"});
+        for (m, p, b, cap) in [
+            ("GET", "/ndms/interfaces", Value::Null, "ndms.read"),
+            ("GET", "/ndms/rci/show/version", Value::Null, "ndms.read"),
+            ("POST", "/ndms/write", write, "ndms.write"),
+            ("POST", "/ndms/interfaces", create, "ndms.write"),
+            ("DELETE", "/ndms/interfaces/Wireguard5", Value::Null, "ndms.write"),
+        ] {
+            let (s, v) = c.call(m, p, "ro", b).await;
+            assert_eq!((s, err(&v), v["details"]["capability"].as_str()), (403, "capability_missing", Some(cap)), "{m} {p}: {v}");
+        }
+        assert_eq!(c.f.posts(), Vec::<Value>::new());
+        let (s, v) = c.call("GET", "/tunnels", "ro", Value::Null).await;
+        assert_eq!(s, 200, "{v}");
+    }
+
+    // Мутация: отдельная сборка ответа для модулей (без `out`) → байты разошлись, красный.
+    #[tokio::test]
+    async fn coresock_tunnels_same_bytes_as_public_api() {
+        let c = cx().await;
+        let (s, created) = c.api("POST", "/api/tunnels", create_body("tun")).await;
+        assert_eq!(s, 201, "{created}");
+        let id = serde_json::from_str::<Value>(&created).unwrap()["id"].as_str().unwrap().to_owned();
+        let (_, public) = c.api("GET", "/api/tunnels", Value::Null).await;
+        let (s, mine) = c.raw("GET", "/tunnels", Some("ro"), "").await;
+        assert_eq!(s, 200);
+        assert_eq!(mine, public);
+        assert!(mine.contains(&id), "{mine}");
+        assert!(!mine.contains("privateKey") && !mine.contains(PRIV), "{mine}");
+        let (_, public) = c.api("GET", &format!("/api/tunnels/{id}"), Value::Null).await;
+        assert_eq!(c.raw("GET", &format!("/tunnels/{id}"), Some("ro"), "").await, (200, public));
+        let tid: TunnelId = id.parse().unwrap();
+        assert_eq!(c.core("ro").tunnel(&tid).await.unwrap().id, tid);
+        for p in ["/tunnels/../x", "/tunnels/t-zzzzzz", "/tunnels/BAD"] {
+            let (s, v) = c.call("GET", p, "ro", Value::Null).await;
+            assert_eq!((s, err(&v)), (404, "not_found"), "{p}: {v}");
+        }
+    }
+
+    async fn next(ev: &mut Events) -> CoreEvent {
+        tokio::time::timeout(Duration::from_secs(10), ev.next()).await.expect("событие не пришло").expect("поток оборвался")
+    }
+
+    fn changed(n: u32) -> Event {
+        Event::Core(CoreEvent::TunnelChanged { id: TunnelId::from_u30(n) })
+    }
+
+    // Мутация: убрать фильтр собственного имени → следующим придёт `module.changed` hello, красный.
+    #[tokio::test]
+    async fn coresock_events_connected_viewers_then_bus() {
+        let c = cx().await;
+        let mut ev = c.core("hello").events().await.unwrap();
+        assert_eq!(next(&mut ev).await, CoreEvent::Connected { core_version: crate::VERSION.into(), instance_id: c.w.bus.instance_id().into() });
+        assert_eq!(next(&mut ev).await, CoreEvent::Viewers { present: false });
+        c.w.bus.publish(changed(1));
+        assert_eq!(Event::Core(next(&mut ev).await), changed(1));
+        c.w.bus.publish(Event::Invalidated { resource: "hello.note".into(), reason: "r".into() });
+        c.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: ModuleState::Running }));
+        let ro = CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: ModuleState::Failed };
+        c.w.bus.publish(Event::Core(ro.clone()));
+        assert_eq!(next(&mut ev).await, ro);
+    }
+
+    // Мутация: подписчик без закрытия при переполнении (отбрасывать событие) → после 64
+    // событий поток ждёт, а не переподключается: срок, красный.
+    #[tokio::test]
+    async fn coresock_events_overflow_closes_stream() {
+        let c = cx().await;
+        let mut ev = c.core("hello").events().await.unwrap();
+        assert!(matches!(next(&mut ev).await, CoreEvent::Connected { .. }));
+        assert!(matches!(next(&mut ev).await, CoreEvent::Viewers { .. }));
+        // Без `await` между публикациями: сервер не вычитывает подписку, буфер переполняется.
+        for n in 0..=EVENTS_CAP as u32 {
+            c.w.bus.publish(changed(n));
+        }
+        for n in 0..EVENTS_CAP as u32 {
+            assert_eq!(Event::Core(next(&mut ev).await), changed(n));
+        }
+        // Конец потока → одно переподключение: новый `connected`.
+        assert!(matches!(next(&mut ev).await, CoreEvent::Connected { .. }));
+    }
+
+    // Мутация: не сверять ключ с манифестом → `hello.other` 204, красный.
+    #[tokio::test]
+    async fn coresock_post_events_checks_manifest() {
+        let c = cx().await;
+        let mut tap = c.w.bus.tap();
+        let hello = c.core("hello");
+        hello.publish(&Publish::Invalidate { resource: "hello.note".into(), reason: "added".into() }).await.unwrap();
+        assert_eq!(*tap.recv().await.unwrap(), Event::Invalidated { resource: "hello.note".into(), reason: "added".into() });
+        let (s, v) = c.call("POST", "/events", "hello", json!({"stream": "hello.s", "data": {"step": 2}})).await;
+        assert_eq!(s, 204, "{v}");
+        assert_eq!(*tap.recv().await.unwrap(), Event::Stream { name: "hello.s".into(), data: json!({"step": 2}) });
+        for (who, b) in [
+            ("hello", json!({"stream": "hello.note", "data": {}})),
+            ("hello", json!({"resource": "hello.s", "reason": "r"})),
+            ("hello", json!({"resource": "hello.other", "reason": "r"})),
+            ("hello", json!({"resource": "ro.x", "reason": "r"})),
+        ] {
+            let (s, v) = c.call("POST", "/events", who, b.clone()).await;
+            assert_eq!((s, err(&v)), (400, "unknown_resource"), "{b}: {v}");
+        }
+        let (s, v) = c.call("POST", "/events", "hello", json!({"resource": "hello.note"})).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+        assert!(tap.try_recv().is_err());
+    }
+
+    // Мутация: `Rejected` → 500 / без `details.errors` → красный.
+    #[tokio::test]
+    async fn coresock_ndms_error_codes() {
+        let c = cx().await;
+        c.f.set_iface("Wireguard5", json!({"description": "srv [awgm:hello/srv-1]"}));
+        c.f.set_iface("Wireguard6", json!({"description": "[awgm:hello/x]"}));
+        c.f.rule("Wireguard5", Reply::Status("Boom"));
+        c.f.rule("Wireguard6", Reply::Transport);
+        let w = |id: &str| json!({"cmds": [{"interface": {id: {"up": true}}}]});
+        let (s, v) = c.call("POST", "/ndms/write", "hello", w("Wireguard5")).await;
+        assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+        assert_eq!((v["details"]["errors"][0]["index"].as_u64(), v["details"]["errors"][0]["message"].as_str()), (Some(0), Some("Boom")), "{v}");
+        let (s, v) = c.call("POST", "/ndms/write", "hello", w("Wireguard6")).await;
+        assert_eq!((s, err(&v)), (504, "ndms_timeout"), "{v}");
+        c.f.clear();
+        let (s, v) = c.call("POST", "/ndms/write", "hello", json!({"cmds": [{"interface": {"Wireguard6": {"no": true}}}]})).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+        let (s, v) = c.call("DELETE", "/ndms/interfaces/OpkgTun10", "hello", Value::Null).await;
+        assert_eq!((s, err(&v)), (403, "not_owned"), "{v}");
+        assert_eq!(cmds(&c.f), Vec::<Value>::new());
+        let (s, v) = c.call("DELETE", "/ndms/interfaces/Wireguard9", "hello", Value::Null).await;
+        assert_eq!(s, 204, "{v}");
+        // Свой — снимается; ответ ndms_write — `replies`.
+        c.f.clear_rules();
+        let replies = c.core("hello").ndms_write(&WriteReq { cmds: vec![json!({"interface": {"Wireguard5": {"up": true}}})], tolerate: vec![] }).await.unwrap();
+        assert_eq!(replies.replies.len(), 1);
+        c.core("hello").ndms_delete_iface("Wireguard6").await.unwrap();
+        assert!(cmds(&c.f).contains(&forms::remove("Wireguard6")), "{:?}", cmds(&c.f));
+    }
+
+    // В3. Мутация: `taken` всегда `false` → POST создания OpkgTun0, красный.
+    #[tokio::test]
+    async fn coresock_create_skips_tunnel_reserved_id() {
+        let mut d = CoreData::default();
+        let id: TunnelId = "t-aaaaaa".parse().unwrap();
+        record::create(&mut d, id.clone(), serde_json::from_value::<TunnelCreate>(create_body("tun")).unwrap(), 1).unwrap();
+        let mut seed = serde_json::to_value(&d).unwrap();
+        seed["tunnels"]["t-aaaaaa"]["owned"] = json!({"creating": "OpkgTun0"});
+        let c = cx_on(FakeNdms::start(KN1810).await, Some(seed), mods()).await;
+        assert_eq!(c.w.store.get().tunnels.get(&id).unwrap().creating(), Some("OpkgTun0"));
+        c.f.rule(&forms::create("OpkgTun1").to_string(), Reply::Status("boom"));
+        let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "OpkgTun", "ownId": "srv-1", "description": ""})).await;
+        assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+        assert_eq!(cmds(&c.f), vec![forms::create("OpkgTun1")]);
+    }
+
+    // C2, Review Focus 5. Мутация: звать `create_guest`/`remove_guest`/`write_guest` прямо в
+    // обработчике → обрыв бросает операцию (нет метки, сноса, записи), красный.
+    #[tokio::test(start_paused = true)]
+    async fn coresock_create_survives_client_drop() {
+        let c = cx().await;
+        c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Delay(Duration::from_secs(1), Box::new(Reply::Created("Wireguard1"))));
+        c.f.rule(r#""name":"Wireguard1""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg1"}}}"#));
+        c.sysfs("nwg1");
+        let body = json!({"class": "Wireguard", "ownId": "srv-1", "description": "srv"}).to_string();
+        let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
+        let req = format!("POST /ndms/interfaces HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+        s.write_all(req.as_bytes()).await.unwrap();
+        let f = &c.f;
+        until(|| f.posts().contains(&forms::create("Wireguard1"))).await;
+        drop(s);
+        let label = forms::describe("Wireguard1", "srv [awgm:hello/srv-1]");
+        until(|| f.posts().contains(&label)).await;
+        // Снятие: обрыв во время свежего списка, до удержания и POST `no`.
+        f.list_delay(Duration::from_secs(1));
+        let gets = f.gets("/rci/show/interface");
+        let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
+        s.write_all(b"DELETE /ndms/interfaces/Wireguard1 HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\n\r\n").await.unwrap();
+        until(|| f.gets("/rci/show/interface") > gets).await;
+        drop(s);
+        until(|| f.posts().contains(&forms::remove("Wireguard1"))).await;
+        // Запись: обрыв во время свежего списка (метки нет в карте — own-only идёт в список).
+        f.set_iface("Wireguard7", json!({"description": "[awgm:hello/w]"}));
+        let up = json!({"interface": {"Wireguard7": {"up": true}}});
+        let body = json!({"cmds": [up]}).to_string();
+        let gets = f.gets("/rci/show/interface");
+        let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
+        let req = format!("POST /ndms/write HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+        s.write_all(req.as_bytes()).await.unwrap();
+        until(|| f.gets("/rci/show/interface") > gets).await;
+        drop(s);
+        until(|| f.posts().contains(&up)).await;
+    }
+
+    // Одно создание на модуль: второе параллельное — 409, без POST; после конца первого —
+    // снова можно. Мутация: без отметки «создание в полёте» → второй POST создания, красный.
+    #[tokio::test(start_paused = true)]
+    async fn coresock_create_one_per_module() {
+        let c = cx().await;
+        c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Delay(Duration::from_secs(1), Box::new(Reply::Status("boom"))));
+        let core = c.core("hello");
+        let req = CreateIface { class: IfaceClass::Wireguard, own_id: "srv-1".parse().unwrap(), description: String::new() };
+        let first = tokio::spawn({
+            let (core, req) = (core.clone(), req.clone());
+            async move { core.ndms_create_iface(&req).await }
+        });
+        let f = &c.f;
+        until(|| f.posts().contains(&forms::create("Wireguard1"))).await;
+        match core.ndms_create_iface(&req).await {
+            Err(CoreError::Api { status: 409, body }) => assert_eq!(body.code, "conflict"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(first.await.unwrap(), Err(CoreError::Api { status: 502, .. })));
+        assert_eq!(cmds(f), vec![forms::create("Wireguard1")]);
+        c.f.clear_rules();
+        c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Status("boom"));
+        assert!(matches!(core.ndms_create_iface(&req).await, Err(CoreError::Api { status: 502, .. })));
+    }
+
+    // Мутация: `Created` без метки / 200 вместо 201 → красный.
+    #[tokio::test(start_paused = true)]
+    async fn coresock_create_iface_201() {
+        let c = cx().await;
+        c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Created("Wireguard1"));
+        c.f.rule(r#""name":"Wireguard1""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg1"}}}"#));
+        c.sysfs("nwg1");
+        let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-1", "description": "srv"})).await;
+        assert_eq!((s, v), (201, json!({"id": "Wireguard1", "kernel": "nwg1"})));
+        assert!(cmds(&c.f).contains(&forms::describe("Wireguard1", "srv [awgm:hello/srv-1]")));
+        c.f.clear();
+        for b in [json!({"class": "Bridge", "ownId": "srv-1", "description": ""}), json!({"class": "Wireguard", "ownId": "SRV", "description": ""})] {
+            let (s, v) = c.call("POST", "/ndms/interfaces", "hello", b.clone()).await;
+            assert_eq!((s, err(&v)), (400, "invalid_body"), "{b}: {v}");
+        }
+        assert_eq!(cmds(&c.f), Vec::<Value>::new());
+        c.f.rule(&forms::create("Wireguard2").to_string(), Reply::Status("Network::Interface::Repository: index 2 is too large."));
+        let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-2", "description": ""})).await;
+        assert_eq!((s, err(&v)), (503, "unavailable"), "{v}");
+        assert!(v["message"].as_str().unwrap().contains("нет свободного номера"), "{v}");
+    }
+
+    // Мутация: `Internal` → 502 → красный.
+    #[tokio::test]
+    async fn coresock_ndms_internal_500() {
+        let c = cx().await;
+        c.f.set_iface("Wireguard5", json!({"description": "[awgm:hello/x]"}));
+        c.f.rule("Wireguard5", Reply::Body("not json"));
+        let (s, v) = c.call("POST", "/ndms/write", "hello", json!({"cmds": [{"interface": {"Wireguard5": {"up": true}}}]})).await;
+        assert_eq!((s, err(&v)), (500, "internal"), "{v}");
+    }
+
+    #[tokio::test]
+    async fn coresock_ndms_reads() {
+        let c = cx().await;
+        let list = c.core("hello").ndms_interfaces().await.unwrap();
+        let wg = list.iter().find(|i| i.id == "Wireguard0").expect("Wireguard0 в карте");
+        assert_eq!(wg.r#type, "Wireguard");
+        c.f.get_rule("/rci/show/version", Reply::Raw(r#"{"release":"5.02"}"#));
+        assert_eq!(c.core("hello").ndms_rci("show/version").await.unwrap(), json!({"release": "5.02"}));
+        let (s, v) = c.call("GET", "/ndms/rci/show/interface", "hello", Value::Null).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+    }
+
+    // Мутация: без `method_not_allowed_fallback` → пустое тело 405, красный.
+    #[tokio::test]
+    async fn coresock_unknown_path_and_method() {
+        let c = cx().await;
+        for (m, p, want, code) in [("GET", "/nope", 404, "not_found"), ("PUT", "/ready", 405, "method_not_allowed"), ("GET", "/settings", 404, "not_found")] {
+            let (s, v) = c.call(m, p, "hello", Value::Null).await;
+            assert_eq!((s, err(&v)), (want, code), "{m} {p}: {v}");
+        }
+    }
+
+    // Мутация: `ready` без сверки версии → 204, красный.
+    #[tokio::test]
+    async fn coresock_ready_version_mismatch_409() {
+        let c = cx().await;
+        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": "0.0.0"})).await;
+        assert_eq!((s, err(&v)), (409, "version_mismatch"), "{v}");
+        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": crate::VERSION, "x": 1})).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+        c.core("hello").ready().await.unwrap();
+        c.core("hello").blocked(awgm_proto::events::Dep { kind: awgm_proto::events::DepKind::Iface, id: "Wireguard9".into() }).await.unwrap();
+    }
+}

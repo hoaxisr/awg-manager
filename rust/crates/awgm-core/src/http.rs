@@ -34,15 +34,20 @@ pub fn router(t: Tunnels) -> Router {
 
 /// Ошибка API (ADR-0008): статус выводится из кода контракта.
 #[derive(Debug)]
-struct ApiError {
+pub(crate) struct ApiError {
     code: Code,
     message: String,
     details: Option<serde_json::Value>,
 }
 
 impl ApiError {
-    fn new(code: Code, message: impl Into<String>) -> ApiError {
+    pub(crate) fn new(code: Code, message: impl Into<String>) -> ApiError {
         ApiError { code, message: message.into(), details: None }
+    }
+
+    pub(crate) fn with_details(mut self, details: serde_json::Value) -> ApiError {
+        self.details = Some(details);
+        self
     }
 }
 
@@ -71,16 +76,16 @@ impl From<TunnelError> for ApiError {
 
 /// Тело разбирается здесь, а не экстрактором `Json`: отказ — в формате ADR-0008, с текстом
 /// serde (у неизвестного поля — его имя), и без требования `Content-Type`.
-fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
+pub(crate) fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(b).map_err(|e| ApiError::new(Code::InvalidBody, e.to_string()))
 }
 
 /// Негодный id — такого туннеля нет.
-fn id(s: &str) -> Result<TunnelId, ApiError> {
+pub(crate) fn id(s: &str) -> Result<TunnelId, ApiError> {
     s.parse().map_err(|_| ApiError::new(Code::NotFound, format!("туннеля {s} нет")))
 }
 
-fn out(v: &TunnelView) -> proto::Tunnel {
+pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
     let (t, o) = (&v.tunnel, &v.observed);
     let (i, p) = (t.interface(), t.peer());
     let (state, reason) = match &o.state {

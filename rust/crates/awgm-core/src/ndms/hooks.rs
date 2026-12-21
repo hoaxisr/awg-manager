@@ -185,7 +185,8 @@ pub fn spawn_reader_with(spool_dir: PathBuf, cap: u64) -> io::Result<(SpoolReade
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("spool {}: нет каталога над ним", spool_dir.display())));
     };
     let parent_created = std::fs::symlink_metadata(parent).is_err();
-    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent)?;
+    // 0700: в этом же каталоге `core.sock` (MODULES.md §8); читатель создаёт его первым.
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
     let lock = lock_exclusive(parent)?;
     match std::fs::DirBuilder::new().mode(0o755).create(&spool_dir) {
         // Остался после SIGKILL прежнего читателя: замок отпущен вместе с процессом.
@@ -708,6 +709,8 @@ mod tests {
         let t = TmpDir::new("stop-parent");
         let root = t.join("awgm-core");
         let (r, _rx) = spawn_reader(root.join("hooks")).unwrap();
+        // Там же `core.sock`. Мутация: 0755 → красный.
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o7777, 0o700);
         r.stop().await;
         assert!(!root.exists(), "пустой каталог над spool остался");
         assert!(t.exists(), "снесён каталог выше нашего");

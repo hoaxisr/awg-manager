@@ -7,7 +7,6 @@ use awgm_proto::manifest::{Capability, Manifest};
 
 pub struct NdmsRead;
 pub struct NdmsWrite;
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — право `tunnels.read` на core.sock (задача 8)"))]
 pub struct TunnelsRead;
 
 pub trait Cap {
@@ -29,7 +28,6 @@ impl Cap for TunnelsRead {
 /// Поле приватное: вне этого модуля значение строит только `from_manifest`.
 pub struct Granted<C: Cap>(PhantomData<C>);
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — права модуля на core.sock (задача 8)"))]
 impl<C: Cap> Granted<C> {
     pub fn from_manifest(m: &Manifest) -> Option<Granted<C>> {
         m.capabilities.contains(&C::CAP).then_some(Granted(PhantomData))

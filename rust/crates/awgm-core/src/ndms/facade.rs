@@ -322,7 +322,6 @@ impl Ndms {
 
 /// Ручки NDMS модулей (MODULES.md §1 «NDMS»): право — `Granted`, проверки payload'а — до
 /// отправки (`guest`).
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — ручки NDMS на core.sock (задача 8)"))]
 impl Ndms {
     /// `POST /ndms/write`: один cmd — одиночный POST (объект), несколько — батч (массив).
     /// Отказ терпим, если в его тексте есть подстрока из `tolerate` (без учёта регистра);
@@ -460,7 +459,7 @@ impl Ndms {
 }
 
 /// Отказ транспорта модулю: не отправлено — `Unavailable`; отправлено без ответа — `Timeout`.
-fn guest_rci(e: RciError) -> GuestError {
+pub(crate) fn guest_rci(e: RciError) -> GuestError {
     match e {
         RciError::Connect { .. } | RciError::Closed | RciError::Timeout { stage: Stage::Queue, .. } => GuestError::Unavailable(e.to_string()),
         RciError::Lost { .. } | RciError::Timeout { stage: Stage::Reply, .. } => GuestError::Timeout,

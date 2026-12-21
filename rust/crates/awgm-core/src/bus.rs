@@ -3,9 +3,8 @@
 //! `EVENTS_CAP`: переполненный подписчик удаляется (поток закрывается), а не теряет события
 //! молча. Счёт подписчиков панели даёт `viewers` (только переходы 0↔1).
 //!
-//! Метки «мёртвого кода» (`expect`) — у частей, чьи потребители — core.sock и надзор модулей
-//! (задачи 8, 9): появится потребитель — `expect` не исполнится, сборка упадёт, метка
-//! снимается.
+//! Метка «мёртвого кода» (`expect`) — у `tap`, чей потребитель — надзор модулей (задача 9):
+//! появится потребитель — `expect` не исполнится, сборка упадёт, метка снимается.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,15 +19,12 @@ pub const EVENTS_CAP: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Core(CoreEvent),
-    #[cfg_attr(not(test), expect(dead_code, reason = "публикует core.sock `POST /events` (задача 8)"))]
     Invalidated { resource: String, reason: String },
-    #[cfg_attr(not(test), expect(dead_code, reason = "публикует core.sock `POST /events` (задача 8)"))]
     Stream { name: String, data: serde_json::Value },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubKind {
-    #[cfg_attr(not(test), expect(dead_code, reason = "подписчик — core.sock `GET /events` (задача 8)"))]
     Module,
     Panel,
 }
@@ -81,7 +77,6 @@ impl Bus {
         Bus { x: Arc::new(Inner { instance_id, subs: Mutex::new(Subs::default()) }) }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "`connected` на core.sock (задача 8)"))]
     pub fn instance_id(&self) -> &str {
         &self.x.instance_id
     }
@@ -94,7 +89,6 @@ impl Bus {
 
     /// Подписка с буфером `EVENTS_CAP`. Первый подписчик панели — `viewers: true` под тем же
     /// замком, что и добавление: между ними чужой публикации нет.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — core.sock `GET /events` (задача 8)"))]
     pub fn subscribe(&self, kind: SubKind) -> Sub {
         let (tx, rx) = mpsc::channel(EVENTS_CAP);
         let mut s = lock(&self.x.subs);
@@ -117,7 +111,6 @@ impl Bus {
     }
 
     /// Есть подписчик панели.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — core.sock `GET /events` (задача 8)"))]
     pub fn viewers(&self) -> bool {
         lock(&self.x.subs).panels() > 0
     }
@@ -142,8 +135,8 @@ pub struct Sub {
 }
 
 impl Sub {
-    /// `None` — поток закрыт ядром (переполнение).
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — core.sock `GET /events` (задача 8)"))]
+    /// `None` — поток закрыт ядром (переполнение). Потребители ядра читают через `Stream`.
+    #[cfg(test)]
     pub async fn recv(&mut self) -> Option<Arc<Event>> {
         self.rx.recv().await
     }

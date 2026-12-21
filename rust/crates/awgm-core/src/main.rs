@@ -1,10 +1,13 @@
 mod apiclient;
 mod bus;
 mod cli;
+#[cfg_attr(not(test), expect(dead_code, reason = "сервер core.sock подключается к `serve` в задаче 10"))]
+mod coresock;
 mod data;
 mod grant;
 mod http;
 mod log;
+mod module;
 mod ndms;
 mod sys;
 #[cfg(test)]
@@ -347,9 +350,10 @@ mod tests {
         out
     }
 
-    // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4) и у частей
-    // P4a, чьи потребители — core.sock и надзор модулей (задачи 8, 9): поштучно в шине,
-    // `Tunnels::is_up`, правах модуля и ручках NDMS модулей. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
+    // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4), у сервера
+    // core.sock целиком (подключается к `serve` в задаче 10) и у частей, чьи потребители —
+    // надзор модулей (задача 9): `tap` шины, `Tunnels::is_up`, каталог модуля. Мутация: вернуть
+    // метку на `tunnel/mod.rs` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
@@ -357,17 +361,9 @@ mod tests {
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
         let mut want = [
-            ("bus.rs", "Invalidated {"),
-            ("bus.rs", "Stream {"),
-            ("bus.rs", "Module,"),
-            ("bus.rs", "pub fn instance_id("),
-            ("bus.rs", "pub fn subscribe("),
             ("bus.rs", "pub fn tap("),
-            ("bus.rs", "pub fn viewers("),
-            ("bus.rs", "pub async fn recv("),
-            ("grant.rs", "pub struct TunnelsRead;"),
-            ("grant.rs", "impl<C: Cap> Granted<C> {"),
-            ("ndms/facade.rs", "impl Ndms {"),
+            ("main.rs", "mod coresock;"),
+            ("module/mod.rs", "pub dir: PathBuf,"),
             ("ndms/save.rs", "pub fn status("),
             ("tunnel/supervisor.rs", "pub async fn is_up("),
         ];

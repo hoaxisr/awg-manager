@@ -83,8 +83,12 @@ pub fn guest_free(class: IfaceClass, listed: &BTreeMap<String, Iface>, taken: &d
 /// на том же id стал бы «чужим» для прежнего (F517), — и `creating` другого туннеля: номер
 /// выбран им и создаётся сейчас (или его создание прервалось, Р22).
 pub fn free_opkgtun(listed: &BTreeMap<String, Iface>, records: &Records, device_exists: &dyn Fn(&str) -> bool) -> String {
-    let linked = |id: &str| records.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id) || t.creating() == Some(id));
-    guest_free(IfaceClass::OpkgTun, listed, &linked, device_exists)
+    guest_free(IfaceClass::OpkgTun, listed, &|id| taken_by_tunnels(records, id), device_exists)
+}
+
+/// id NDMS занят туннелем ядра: его `link` или его `creating` (пул общий с модулями, В3).
+pub fn taken_by_tunnels(records: &Records, id: &str) -> bool {
+    records.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id) || t.creating() == Some(id))
 }
 
 /// Устройства `opkgtun<N>` из перечня sysfs — снимок для `free_opkgtun` внутри мутатора
