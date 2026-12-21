@@ -9,10 +9,11 @@ scope; anything that depends on an open question has no code.
 
 ## Purpose
 
-The module runs shoes in place of sing-box: it turns the routing model of AWG
-Manager into a shoes configuration and keeps one shoes process at it. Traffic
-enters through a TUN interface, leaves through tunnel interfaces that already
-exist, and never passes through the module itself.
+shoes is the proxy engine of AWG Manager 3.0. It replaces sing-box, which 3.0 does
+not have; sing-box appears below only as the 2.x behaviour to keep or drop. The
+module turns the routing model of AWG Manager into a shoes configuration and keeps
+one shoes process at it. Traffic enters through a TUN interface, leaves through
+tunnel interfaces that already exist, and never passes through the module itself.
 
 ## Behaviour
 
@@ -191,13 +192,14 @@ exist, and never passes through the module itself.
   waiting read. The client does not reconnect: Go's 3 s pause is dropped. The
   owner opens a new stream when shoes has started.
 
-- **B31 - What shoes cannot do.** Source: shoes source, checked live.
+- **B31 - 2.x features that shoes lacks.** Source: shoes source, checked live. What
+  becomes of each is Q11.
   - Fallback groups (the first working member in order). A url-test group takes
     the fastest member and is no substitute. A configuration with a Fallback
     group is refused with that reason.
   - Clearing desync state (`/desync`): 404.
-  - The bandwidth test (`POST /proxies/<tag>/bandwidth`): 404. Go shows it only
-    for a binary that lists `bandwidth-test-v1`, which shoes does not.
+  - The bandwidth test (`POST /proxies/<tag>/bandwidth`): 404. 2.x shows it only
+    when the binary lists `bandwidth-test-v1`, which shoes does not.
 
   Other groups (selector, url-test, load balancing) exist in shoes, but this
   module does not set them up yet (Q14). They are refused too.
@@ -253,12 +255,17 @@ None in this part. `public`: none.
   counterpart of a module's `ready`; (c) allow backoff for executors.
   Recommendation: (b). Decision: - .
 - **Q2 - Owner of the routing model.** Rules, rewrites and Fake DNS settings have
-  no place in 3.0 yet. Options: (a) this module's data file; (b) a routing module
-  or the core, shared by engines. With (b) the contract needs a way to read it.
-  Recommendation: (b), or switching engines loses the rules. Decision: - .
-- **Q3 - Arbitration between engines.** The contract has no way to say that only
-  one of sing-box, FIRC and shoes routes at a time (Q1 of `awgm-mod-firc`).
-  Recommendation: the core owns the choice. Decision: - .
+  no place in 3.0 yet. FIRC keeps its own rules (B2 of `awgm-mod-firc`), so shoes
+  is the only reader. Options: (a) this module's data file, which needs nothing
+  new; (b) a routing module or the core, and then the contract needs a way to read
+  it. Risk of (a): by `MODULES.md` §4 the rules cannot be read or edited while the
+  module is `failed` or `waiting`, and resetting the module's settings to get it
+  running deletes them. Recommendation: (b), for that reason. Decision: - .
+- **Q3 - Arbitration between FIRC and shoes.** Both route the clients' traffic, and
+  only one may do so at a time; the contract has no way to say it. FIRC's document
+  gives the choice to the core (B7 and Q1 of `awgm-mod-firc`), but names sing-box
+  as the other side. Recommendation: the core owns the choice, by one mechanism for
+  both modules. Decision: - .
 - **Q4 - Outcome of a reload.** SIGHUP has no answer: when shoes refuses a
   configuration that passed the check, the old one keeps running and only a log
   line says so. Options: (a) accept; (b) shoes reports the active generation
@@ -287,12 +294,22 @@ None in this part. `public`: none.
 - **Q10 - Rule-set files.** Who downloads them, and where they live (flash or tmpfs)
   is open. This part needs only that a changed list comes under a new path.
   Decision: - .
-- **Q11 - Saying what an engine supports.** The panel has to hide Fallback groups,
-  desync and the bandwidth test for shoes. `capabilities` in the manifest is a
-  closed list of rights towards the core and has no form for this. Options: (a)
-  engine features in the manifest; (b) in the module's own API; (c) the panel
-  knows the engines. Recommendation: (b), because features follow the version of
-  the binary. Decision: - .
+- **Q11 - 2.x features missing from shoes.** With sing-box gone, what shoes lacks
+  (B31) is missing from the product. To decide for each: add it to shoes or drop it
+  from the panel.
+  - Fallback groups: a Fallback group type is planned in shoes. Recommendation: add.
+    Decision: - .
+  - Desync and the bandwidth test: they exist only in the sing-box fork, and the
+    user proposes not to carry them over. Recommendation: drop both from the panel.
+    Decision: - .
+
+  Until then the panel has to learn what is absent. `capabilities` in the manifest
+  is a closed list of rights towards the core and has no form for it. Options: (a)
+  engine features in the manifest; (b) in this module's own API; (c) nothing: the
+  3.0 panel has no controls for dropped features, and a Fallback group gets the
+  refusal of B31. Recommendation: (c) if desync and the bandwidth test are dropped,
+  because only Fallback is left and it is temporary; otherwise (b), because features
+  follow the version of the binary. Decision: - .
 - **Q12 - Traffic history with the panel closed.** Go reads the stream all the time
   and feeds the speed graphs even when nobody watches (`traffic.go`). With Q9 the
   graph is empty when the panel opens. Options: (a) accept; (b) keep the stream
@@ -305,8 +322,9 @@ None in this part. `public`: none.
   such a group. Decision: - .
 - **Q14 - Groups.** Selecting (B26) and group tests (B25) need groups in the
   configuration, and the agreed scope has none: only `via.<tag>` exist, which
-  shoes does not let select. To agree: which kinds, the url-test address, interval
-  and tolerance, and whether a selection survives a restart. Decision: - .
+  shoes does not let select. To agree: which kinds (Fallback depends on Q11), the
+  url-test address, interval and tolerance, and whether a selection survives a
+  restart. Decision: - .
 
 ## Go tests
 
