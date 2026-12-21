@@ -8,8 +8,8 @@ use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
 use super::conf;
@@ -99,6 +99,9 @@ struct Inner {
     deleting: Mutex<BTreeSet<TunnelId>>,
     /// Читатель приёмника хуков и цикл супервизора.
     jobs: Mutex<Option<(JoinHandle<()>, JoinHandle<()>)>>,
+    /// Тела вызовов в своих задачах (`detached`): снятие и признак конца (отправитель
+    /// живёт в теле — его закрытие и есть конец).
+    bodies: Mutex<Vec<(AbortHandle, watch::Receiver<()>)>>,
 }
 
 /// Задача на каждую запись `core.json`, читатель хуков и цикл (нужен tokio-рантайм).
@@ -125,6 +128,7 @@ pub fn spawn(w: World, hooks: mpsc::Receiver<Hook>, rand: Box<dyn Read + Send>, 
         now,
         deleting: Mutex::new(BTreeSet::new()),
         jobs: Mutex::new(None),
+        bodies: Mutex::new(Vec::new()),
     });
     let reader = tokio::spawn(read_hooks(hooks, msgs));
     let main = tokio::spawn(run(x.clone(), rx, notices));
@@ -142,7 +146,7 @@ impl Tunnels {
     /// Запись (выключенная) и задача; `Created` — nativewg сразу делает запись NDMS (Р13).
     pub async fn create(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
         let me = self.clone();
-        detached(async move { me.create_body(c).await }).await
+        self.x.detached(async move { me.create_body(c).await }).await
     }
 
     async fn create_body(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
@@ -175,7 +179,7 @@ impl Tunnels {
     /// (вызов отменён — разрыв HTTP) осталась бы неприменённой и без `stale`.
     pub async fn edit(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
         let (me, id) = (self.clone(), id.clone());
-        detached(async move { me.edit_body(&id, e).await }).await
+        self.x.detached(async move { me.edit_body(&id, e).await }).await
     }
 
     async fn edit_body(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
@@ -203,7 +207,7 @@ impl Tunnels {
     /// задаче: отмена вызова после записи намерения не теряет событие.
     pub async fn set_enabled(&self, id: &TunnelId, on: bool) -> Result<(), TunnelError> {
         let (me, id) = (self.clone(), id.clone());
-        detached(async move { me.set_enabled_body(&id, on).await }).await
+        self.x.detached(async move { me.set_enabled_body(&id, on).await }).await
     }
 
     async fn set_enabled_body(&self, id: &TunnelId, on: bool) -> Result<(), TunnelError> {
@@ -218,7 +222,7 @@ impl Tunnels {
     /// Р24: запись NDMS переименована пользователем — туннель забывается без команд в NDMS.
     pub async fn delete(&self, id: &TunnelId) -> Result<(), TunnelError> {
         let (me, id) = (self.clone(), id.clone());
-        detached(async move { me.delete_body(&id).await }).await
+        self.x.detached(async move { me.delete_body(&id).await }).await
     }
 
     async fn delete_body(&self, id: &TunnelId) -> Result<(), TunnelError> {
@@ -312,7 +316,7 @@ impl Tunnels {
     /// пройдёт, а туннель с отказом `KmodLoaded` не поднял бы (CARRY задачи 16).
     pub async fn kmod_reload(&self) -> Result<(), TunnelError> {
         let me = self.clone();
-        detached(async move { me.kmod_reload_body().await }).await
+        self.x.detached(async move { me.kmod_reload_body().await }).await
     }
 
     async fn kmod_reload_body(&self) -> Result<(), TunnelError> {
@@ -351,11 +355,17 @@ impl Tunnels {
     /// B23: приём событий закрыт, идущие шаги дожидаются, задачи кончаются. Команд
     /// остановки нет, модуль не выгружается. Ожидание — не дольше `TUNNELS_STOP_BOUND`:
     /// шаг, ждущий NDMS (RCI до 30 с, очередь до 45 с), не должен съесть время сохранения
-    /// до SIGKILL init-скрипта; незакончившиеся туннели — в строке W.
+    /// до SIGKILL init-скрипта; незакончившиеся задачи и тела вызовов снимаются и
+    /// перечисляются в строке W.
     pub async fn shutdown(self) {
         let deadline = Instant::now() + TUNNELS_STOP_BOUND;
         // Отправители бросаются сразу: задача не разбирает и уже стоящее в очереди.
-        let mems: Vec<_> = lock(&self.x.tasks).take().into_iter().flat_map(BTreeMap::into_iter).map(|(id, h)| (id, h.mem)).collect();
+        let tasks: Vec<_> = lock(&self.x.tasks)
+            .take()
+            .into_iter()
+            .flat_map(BTreeMap::into_iter)
+            .map(|(id, TaskHandle { mem, abort, .. })| (id, mem, abort))
+            .collect();
         let _ = self.x.msgs.send(Msg::Stop);
         let jobs = lock(&self.x.jobs).take();
         let mut busy = Vec::new();
@@ -363,19 +373,31 @@ impl Tunnels {
             // Читатель только перекладывает хуки — отменять его безопасно; брошенный
             // приёмник насос пропускает, карта ведётся дальше.
             reader.abort();
+            let main_abort = main.abort_handle();
             if tokio::time::timeout_at(deadline, main).await.is_err() {
+                main_abort.abort();
                 busy.push("цикл супервизора".to_owned());
             }
         }
-        for (id, mut mem) in mems {
+        // По границе — снятие: шаг, оставшийся жить, встал бы в очередь RCI за сохранением
+        // и дошёл бы до NDMS после него (запрос брошенного вызывающего транспорт не шлёт).
+        for (id, mut alive, abort) in tasks {
             // Отправитель `mem` живёт в задаче: его закрытие — конец задачи.
-            if tokio::time::timeout_at(deadline, async { while mem.changed().await.is_ok() {} }).await.is_err() {
+            if tokio::time::timeout_at(deadline, async { while alive.changed().await.is_ok() {} }).await.is_err() {
+                abort.abort();
                 busy.push(id.to_string());
+            }
+        }
+        let bodies = std::mem::take(&mut *lock(&self.x.bodies));
+        for (abort, mut alive) in bodies {
+            if tokio::time::timeout_at(deadline, async { while alive.changed().await.is_ok() {} }).await.is_err() {
+                abort.abort();
+                busy.push("вызов API".to_owned());
             }
         }
         if !busy.is_empty() {
             crate::log::warn(format_args!(
-                "остановка: не закончились за {TUNNELS_STOP_BOUND:?} — {}; сохранение их не ждёт",
+                "остановка: не закончились за {TUNNELS_STOP_BOUND:?} и сняты — {}; сохранение их не ждёт",
                 busy.join(", ")
             ));
         }
@@ -403,16 +425,32 @@ impl Tunnels {
     }
 }
 
-/// Тело вызова — в своей задаче, вызывающий только ждёт её: отмена вызова (разрыв HTTP)
-/// не рвёт снос, забывание записи, уборку `deleting`, подъём после `Suspend` и событие
-/// задаче после записи в хранилище (правка, намерение).
-async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, TunnelError>> + Send + 'static) -> Result<T, TunnelError> {
-    match tokio::spawn(f).await {
-        Ok(r) => r,
-        // Паника тела — паника вызова, как без задачи.
-        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-        // Отмена — только при остановке рантайма.
-        Err(_) => Err(TunnelError::Closed),
+impl Inner {
+    /// Тело вызова — в своей задаче, вызывающий только ждёт её: отмена вызова (разрыв HTTP)
+    /// не рвёт снос, забывание записи, уборку `deleting`, подъём после `Suspend` и событие
+    /// задаче после записи в хранилище (правка, намерение). Снять тело может только остановка
+    /// ядра по своей границе (`shutdown`).
+    async fn detached<T: Send + 'static>(
+        &self,
+        f: impl Future<Output = Result<T, TunnelError>> + Send + 'static,
+    ) -> Result<T, TunnelError> {
+        let (alive, done) = watch::channel(());
+        let h = tokio::spawn(async move {
+            let _alive = alive;
+            f.await
+        });
+        {
+            let mut b = lock(&self.bodies);
+            b.retain(|(h, _)| !h.is_finished());
+            b.push((h.abort_handle(), done));
+        }
+        match h.await {
+            Ok(r) => r,
+            // Паника тела — паника вызова, как без задачи.
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            // Снято остановкой ядра или рантайма.
+            Err(_) => Err(TunnelError::Closed),
+        }
     }
 }
 
@@ -1203,7 +1241,10 @@ mod tests {
     }
 
     // Ревью T16 I2: шаг, повисший на NDMS, не держит остановку дольше границы — сохранение
-    // после неё идёт. Мутация: ожидание задач без границы → внешний срок, красный.
+    // после неё идёт, и после сохранения в NDMS не уходит ничего: повисший `up` по сроку RCI
+    // (30 с) дал бы стоп (`down`, частичный старт), а задача снята на 15 с.
+    // Мутации: ожидание без границы → внешний срок; без снятия задачи → запрос после
+    // сохранения. Красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_b23_shutdown_bounded_with_hung_step_then_save_flushed() {
         let mut x = sx().await;
@@ -1219,6 +1260,7 @@ mod tests {
         let t = x.t.take().unwrap();
         let at = Instant::now();
         tokio::time::timeout(TUNNELS_STOP_BOUND * 2, t.shutdown()).await.expect("остановка ждёт повисший шаг");
+        let base = x.f.requests().len();
         assert_eq!(at.elapsed(), TUNNELS_STOP_BOUND);
         let w = logged("W ", "не закончились");
         assert!(w.len() == 1 && w[0].contains(A), "{w:?}");
@@ -1226,7 +1268,38 @@ mod tests {
         let saver = x.w.ndms.saver();
         saver.request();
         saver.flush().await.unwrap();
-        assert!(x.f.posts().contains(&json!({"system":{"configuration":{"save":{}}}})), "{:?}", x.f.posts());
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let reqs = x.f.requests();
+        let save = json!({"system":{"configuration":{"save":{}}}});
+        // Первое сохранение после остановки туннелей — то, что делает `flush` остановки ядра.
+        let at = base + reqs[base..].iter().position(|r| r.body == save).unwrap_or_else(|| panic!("сохранения нет: {reqs:?}"));
+        // Снятый шаг заказал сохранение (его запись могла примениться) — второе сохранение
+        // допустимо; команд и чтений — нет.
+        let after: Vec<_> =
+            reqs[at + 1..].iter().filter(|r| r.body != save).map(|r| (r.method.clone(), r.path.clone(), r.body.clone())).collect();
+        assert!(after.is_empty(), "после сохранения: {after:?}");
+    }
+
+    // Тело вызова API (`detached`), ждущее NDMS, снимается той же границей: перезагрузка
+    // модуля ждёт список (20 с > 15 с) и после него запустила бы `rmmod`.
+    // Мутация: без снятия тел → `rmmod` после остановки, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b23_shutdown_aborts_hung_api_body() {
+        let mut x = sx().await;
+        x.go();
+        x.sync().await;
+        x.reset();
+        x.f.list_delay(Duration::from_secs(20));
+        x.w.ndms.ifaces().mark_dirty();
+        let t = x.t().clone();
+        let reload = tokio::spawn(async move { t.kmod_reload().await });
+        until(|| x.f.gets("/rci/show/interface") > 0).await;
+        crate::log::take_lines();
+        x.t.take().unwrap().shutdown().await;
+        assert!(logged("W ", "вызов API").len() == 1);
+        assert!(matches!(reload.await.unwrap(), Err(TunnelError::Closed)));
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(x.lines(), Vec::<String>::new());
     }
 
     #[tokio::test(start_paused = true)]

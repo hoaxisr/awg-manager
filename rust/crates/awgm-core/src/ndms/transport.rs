@@ -620,6 +620,45 @@ pub(in crate::ndms) mod tests {
         assert_eq!(seen.load(SeqCst), 1);
     }
 
+    // Вызывающий брошен, пока запрос ждал в очереди (снятая задача туннеля при остановке):
+    // владелец его не шлёт. Мутация: без проверки `start` → второй запрос уходит, красный.
+    #[tokio::test(start_paused = true)]
+    async fn rci_dropped_queued_request_not_sent() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let n = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let n = n.clone();
+                tokio::spawn(async move {
+                    while read_req(&mut s).await.is_some() {
+                        n.fetch_add(1, SeqCst);
+                    }
+                });
+            }
+        });
+        let c = RciConfig { timeout: Duration::from_secs(30), queue_timeout: Duration::from_secs(45), ..cfg(addr) };
+        let rci = spawn(c);
+        let first = tokio::spawn({
+            let rci = rci.clone();
+            async move { rci.get("show/running-config/").await }
+        });
+        while seen.load(SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let queued = tokio::spawn({
+            let rci = rci.clone();
+            async move { rci.get("show/version/").await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        queued.abort();
+        assert!(first.await.unwrap().is_err());
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!(seen.load(SeqCst), 1);
+    }
+
     /// Фейк SCGI-сокета в tempdir: на каждое соединение читает netstring + тело, копит
     /// (заголовки как есть, тело) и отвечает `reply`.
     /// Сокет лежит во временном каталоге: держать `TmpDir` до конца теста.

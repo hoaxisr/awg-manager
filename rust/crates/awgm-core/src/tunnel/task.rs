@@ -69,6 +69,8 @@ pub(in crate::tunnel) enum Notice {
 pub(in crate::tunnel) struct TaskHandle {
     pub events: mpsc::UnboundedSender<Event>,
     pub mem: watch::Receiver<Mem>,
+    /// Снятие задачи по границе остановки ядра (супервизор).
+    pub abort: tokio::task::AbortHandle,
 }
 
 impl Reason {
@@ -107,8 +109,8 @@ pub(in crate::tunnel) fn spawn(
     let (events, rx) = mpsc::unbounded_channel();
     let (mem_tx, mem) = watch::channel(Mem::default());
     let task = Task { id, w, wan, notify, mem: mem_tx, window: Window::default(), settle_at: None, on_cmd: None, rev: 0 };
-    tokio::spawn(task.run(rx));
-    TaskHandle { events, mem }
+    let abort = tokio::spawn(task.run(rx)).abort_handle();
+    TaskHandle { events, mem, abort }
 }
 
 struct Task {
