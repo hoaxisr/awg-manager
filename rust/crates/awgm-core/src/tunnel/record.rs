@@ -277,6 +277,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
     };
     check(&t)?;
     check_parent(&d.tunnels, &id, &t.wan)?;
+    check_parent_owner(&d.tunnels, &t.wan, t.created_by.as_ref())?;
     d.tunnels.0.insert(id, t);
     Ok(())
 }
@@ -340,6 +341,11 @@ pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleNa
     }
     let next = edited(cur, &e)?;
     check_parent(&d.tunnels, id, &next.wan)?;
+    // Только выставляемый правкой родитель: прежний, поставленный пользователем, правке
+    // модуля не мешает.
+    if let Some(w) = &e.wan {
+        check_parent_owner(&d.tunnels, w, by)?;
+    }
     *record_mut(d, id)? = next;
     Ok(())
 }
@@ -495,6 +501,16 @@ fn check_parent(r: &Records, id: &TunnelId, wan: &WanRef) -> Result<(), RecordEr
         }
     }
     Err(RecordError::Cycle(id.clone()))
+}
+
+/// Модуль (`by`) ведёт туннель только через свой туннель: родитель, созданный пользователем
+/// или другим модулем, — `NotOwned(родитель)`. Пользователь (`None`) — через любой. Зовётся
+/// после `check_parent`: родитель существует.
+fn check_parent_owner(r: &Records, wan: &WanRef, by: Option<&ModuleName>) -> Result<(), RecordError> {
+    match (wan, by) {
+        (WanRef::Tunnel(p), Some(m)) if record(r, p)?.created_by.as_ref() != Some(m) => Err(RecordError::NotOwned(p.clone())),
+        _ => Ok(()),
+    }
 }
 
 /// Ключ WireGuard: каноничный base64 от 32 байт (43 символа и `=`; в последнем символе
@@ -1085,6 +1101,36 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&json(&d)).unwrap();
         assert_eq!(v["tunnels"]["t-aaaaaa"]["createdBy"], "hello");
         assert!(v["tunnels"]["t-cccccc"].get("createdBy").is_none(), "{v}");
+    }
+
+    // Решение ревью 8а: модуль ведёт туннель только через свой туннель (создание и правка
+    // `wan`); пользователь — через любой. Мутация: снять `check_parent_owner` → красный.
+    #[test]
+    fn record_module_parent_must_be_own() {
+        let (mine, theirs, user) = (id("t-aaaaaa"), id("t-bbbbbb"), id("t-cccccc"));
+        let hello = module("hello");
+        let mut d = CoreData::default();
+        create(&mut d, mine.clone(), new("mine"), Some(hello.clone()), 1).unwrap();
+        create(&mut d, theirs.clone(), new("theirs"), Some(module("other")), 1).unwrap();
+        create(&mut d, user.clone(), new("user"), None, 1).unwrap();
+        let before = d.clone();
+        let via = |p: &TunnelId| TunnelEdit { wan: Some(WanRef::Tunnel(p.clone())), ..TunnelEdit::default() };
+        for p in [&theirs, &user] {
+            let c = TunnelCreate { wan: WanRef::Tunnel(p.clone()), ..new("c") };
+            assert_eq!(create(&mut d, id("t-dddddd"), c, Some(hello.clone()), 1), Err(RecordError::NotOwned(p.clone())), "{p}");
+            assert_eq!(edit(&mut d, &mine, via(p), Some(&hello)), Err(RecordError::NotOwned(p.clone())), "{p}");
+        }
+        assert_eq!(d, before);
+        // Свой родитель — можно; пользователь — через любой, в том числе модульный.
+        let c = TunnelCreate { wan: WanRef::Tunnel(mine.clone()), ..new("c") };
+        create(&mut d, id("t-dddddd"), c, Some(hello.clone()), 1).unwrap();
+        edit(&mut d, &id("t-dddddd"), via(&mine), Some(&hello)).unwrap();
+        edit(&mut d, &user, via(&theirs), None).unwrap();
+        let c = TunnelCreate { wan: WanRef::Tunnel(theirs.clone()), ..new("u") };
+        create(&mut d, id("t-eeeeee"), c, None, 1).unwrap();
+        // Прежний родитель-чужой (поставил пользователь) правке модуля других полей не мешает.
+        edit(&mut d, &mine, via(&user), None).unwrap();
+        edit(&mut d, &mine, TunnelEdit { name: Some("n".into()), ..TunnelEdit::default() }, Some(&hello)).unwrap();
     }
 
     // `core.json`, записанный тестом `http_tunnels_crud_roundtrip` до переезда типов в

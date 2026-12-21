@@ -954,6 +954,14 @@ mod tests {
         }
         let (s, v) = c.call("PUT", "/tunnels/t-zzzzzz", "hello", endpoint_edit("198.51.100.7:443")).await;
         assert_eq!((s, err(&v)), (404, "not_found"), "{v}");
+        // Через чужой туннель — ни создать, ни перевесить свой.
+        let mut via = create_body("via");
+        via["wan"] = json!({"tunnel": THEIRS});
+        let (s, v) = c.call("POST", "/tunnels", "hello", via).await;
+        assert_eq!((s, err(&v)), (403, "not_owned"), "{v}");
+        let (s, v) = c.call("PUT", &format!("/tunnels/{MINE}"), "hello", json!({"wan": {"tunnel": USERS}})).await;
+        assert_eq!((s, err(&v)), (403, "not_owned"), "{v}");
+        assert_eq!(c.disk(), before);
         // Задачам событий не было: после разбора очередей `tunnel.changed` нет.
         c.t.sync().await;
         assert_eq!(changed_ids(&mut tap), Vec::<String>::new());

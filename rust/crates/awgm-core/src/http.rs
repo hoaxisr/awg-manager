@@ -363,7 +363,9 @@ mod tests {
         let path = format!("/api/tunnels/{id}");
         let (s, v) = x.call("PUT", &path, Some(json!({"name": "renamed"}))).await;
         assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
-        assert_eq!((&x.disk()["tunnels"][&id]["name"], &x.disk()["tunnels"][&id]["createdBy"]), (&json!("renamed"), &json!("hello")));
+        let disk = x.disk();
+        assert_eq!(disk["tunnels"][&id]["name"], "renamed");
+        assert_eq!(disk["tunnels"][&id]["createdBy"], "hello");
         let (s, v) = x.call("DELETE", &path, None).await;
         assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
         assert!(x.disk()["tunnels"].get(&id).is_none());
