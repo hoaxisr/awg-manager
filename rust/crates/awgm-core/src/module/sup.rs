@@ -704,7 +704,7 @@ impl Owner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::data::CoreData;
     use crate::module::{Installed, ModuleInfo, Modules, ReadyError};
@@ -734,7 +734,7 @@ mod tests {
 
     /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
     /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт).
-    fn module(d: &Path, name: &str, body: &str) -> Installed {
+    pub(crate) fn module(d: &Path, name: &str, body: &str) -> Installed {
         let dir = d.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("run.src");

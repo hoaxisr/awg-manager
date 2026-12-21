@@ -781,7 +781,8 @@ pub(in crate::ndms) mod tests {
     /// «obsoleted unauthenticated» на 5.2), без SCGI-обхода 5.01.C.9 и мимо очереди.
     /// SCGI-сокет — тот же RCI (обход 5.01.C.9): прямое подключение к нему тоже мимо очереди.
     /// `UnixStream::connect` — ещё и у шины (свой сокет событий, не RCI); `TcpStream` и
-    /// клиент hyper — ещё и у `awgm-core api` (HTTP ядра).
+    /// клиент hyper — ещё и у `awgm-core api` (HTTP ядра); `UnixStream` и клиент hyper — у
+    /// прокси модулей (сокет модуля).
     #[test]
     fn rci_only_transport_connects_to_79() {
         let (mut found, mut saw_transport, mut saw_scgi) = (Vec::new(), false, false);
@@ -796,6 +797,8 @@ pub(in crate::ndms) mod tests {
                     ("ndms/bus.rs", "UnixStream::connect") => {}
                     // `awgm-core api` — клиент HTTP API ядра (`--listen`, только loopback), не RCI.
                     ("apiclient.rs", "TcpStream" | "hyper::client") => {}
+                    // Прокси `/api/m/*` — сокет модуля, не RCI.
+                    ("module/proxy.rs", "UnixStream::connect" | "hyper::client") => {}
                     _ => found.push((rel.clone(), needle)),
                 }
             }

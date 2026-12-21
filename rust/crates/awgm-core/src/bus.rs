@@ -1,7 +1,8 @@
 //! Шина событий ядра: события туннелей и интерфейсов, инвалидации и потоки модулей — для
 //! подписчиков (модули, панель) и для надзора модулей (`tap`). Буфер подписчика —
 //! `EVENTS_CAP`: переполненный подписчик удаляется (поток закрывается), а не теряет события
-//! молча. Счёт подписчиков панели даёт `viewers` (только переходы 0↔1).
+//! молча. Счёт подписчиков панели даёт `viewers` (только переходы 0↔1). Остановка ядра
+//! закрывает шину (`close`): потоки подписчиков кончаются, новых подписок нет.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -38,6 +39,7 @@ struct Inner {
 
 #[derive(Default)]
 struct Subs {
+    closed: bool,
     next: u64,
     list: Vec<(u64, SubKind, mpsc::Sender<Arc<Event>>)>,
     taps: Vec<mpsc::UnboundedSender<Arc<Event>>>,
@@ -85,10 +87,13 @@ impl Bus {
     }
 
     /// Подписка с буфером `EVENTS_CAP`. Первый подписчик панели — `viewers: true` под тем же
-    /// замком, что и добавление: между ними чужой публикации нет.
-    pub fn subscribe(&self, kind: SubKind) -> Sub {
+    /// замком, что и добавление: между ними чужой публикации нет. `None` — шина закрыта.
+    pub fn subscribe(&self, kind: SubKind) -> Option<Sub> {
         let (tx, rx) = mpsc::channel(EVENTS_CAP);
         let mut s = lock(&self.x.subs);
+        if s.closed {
+            return None;
+        }
         let id = s.next;
         s.next += 1;
         let first = kind == SubKind::Panel && s.panels() == 0;
@@ -96,7 +101,21 @@ impl Bus {
         if first {
             s.deliver(Event::Core(CoreEvent::Viewers { present: true }));
         }
-        Sub { rx, id, bus: self.clone() }
+        Some(Sub { rx, id, bus: self.clone() })
+    }
+
+    /// Остановка ядра: потоки всех подписчиков кончаются (после вычитки буфера), новые
+    /// подписки — `None`. Плавная остановка сервера закрывает только простаивающие соединения:
+    /// поток событий без конца держал бы её до границы. `tap` не закрывается — надзор модулей
+    /// останавливается своей командой.
+    pub fn close(&self) {
+        let mut s = lock(&self.x.subs);
+        s.closed = true;
+        let panels = s.panels();
+        s.list.clear();
+        if panels > 0 {
+            s.deliver(Event::Core(CoreEvent::Viewers { present: false }));
+        }
     }
 
     /// Все события без границы буфера — внутренний потребитель (надзор модулей), не клиент.
@@ -174,8 +193,8 @@ mod tests {
     async fn bus_order_is_publish_order() {
         let bus = Bus::new("x".into());
         assert_eq!(bus.instance_id(), "x");
-        let mut a = bus.subscribe(SubKind::Module);
-        let mut b = bus.subscribe(SubKind::Module);
+        let mut a = bus.subscribe(SubKind::Module).unwrap();
+        let mut b = bus.subscribe(SubKind::Module).unwrap();
         let s = Event::Stream { name: "m.s".into(), data: serde_json::json!({"n": 1}) };
         for n in 0..2 {
             bus.publish(ev(n));
@@ -200,8 +219,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn bus_overflow_closes_subscriber() {
         let bus = Bus::new("x".into());
-        let mut slow = bus.subscribe(SubKind::Module);
-        let mut fast = bus.subscribe(SubKind::Module);
+        let mut slow = bus.subscribe(SubKind::Module).unwrap();
+        let mut fast = bus.subscribe(SubKind::Module).unwrap();
         let mut seen = Vec::new();
         for n in 0..=EVENTS_CAP as u32 {
             bus.publish(ev(n));
@@ -221,10 +240,10 @@ mod tests {
         let bus = Bus::new("x".into());
         let mut tap = bus.tap();
         assert!(!bus.viewers());
-        let p1 = bus.subscribe(SubKind::Panel);
+        let p1 = bus.subscribe(SubKind::Panel).unwrap();
         assert!(bus.viewers());
-        let p2 = bus.subscribe(SubKind::Panel);
-        let m = bus.subscribe(SubKind::Module);
+        let p2 = bus.subscribe(SubKind::Panel).unwrap();
+        let m = bus.subscribe(SubKind::Module).unwrap();
         drop(p1);
         drop(m);
         assert!(bus.viewers());
@@ -242,8 +261,8 @@ mod tests {
     #[tokio::test]
     async fn bus_viewers_false_when_last_panel_overflows() {
         let bus = Bus::new("x".into());
-        let mut m = bus.subscribe(SubKind::Module);
-        let p = bus.subscribe(SubKind::Panel);
+        let mut m = bus.subscribe(SubKind::Module).unwrap();
+        let p = bus.subscribe(SubKind::Panel).unwrap();
         assert_eq!(next(&mut m).await, viewers(true));
         // Буфер панели: `viewers: true` и ещё `EVENTS_CAP - 1` — полон, но не переполнен.
         for n in 0..EVENTS_CAP as u32 - 1 {
@@ -257,5 +276,31 @@ mod tests {
         assert_eq!(next(&mut m).await, viewers(false));
         drop(p);
         assert!(m.rx.try_recv().is_err());
+    }
+
+    // Остановка ядра. Мутация: `close` без очистки списка → поток не кончается, срок на
+    // приостановленных часах — красный; без флага — подписка после закрытия живая, красный.
+    #[tokio::test(start_paused = true)]
+    async fn bus_close_ends_streams_and_refuses_new() {
+        let bus = Bus::new("x".into());
+        let mut tap = bus.tap();
+        let mut m = bus.subscribe(SubKind::Module).unwrap();
+        let mut p = bus.subscribe(SubKind::Panel).unwrap();
+        bus.publish(ev(1));
+        bus.close();
+        assert_eq!(next(&mut m).await, viewers(true));
+        assert_eq!(next(&mut m).await, ev(1));
+        let end = tokio::time::timeout(Duration::from_secs(1), m.recv()).await.expect("поток модуля не закрыт");
+        assert_eq!(end, None);
+        assert_eq!(next(&mut p).await, viewers(true));
+        assert_eq!(next(&mut p).await, ev(1));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), p.recv()).await.expect("поток панели не закрыт"), None);
+        assert!(bus.subscribe(SubKind::Panel).is_none());
+        assert!(!bus.viewers());
+        let mut got = Vec::new();
+        while let Ok(e) = tap.try_recv() {
+            got.push(Event::clone(&e));
+        }
+        assert_eq!(got, [viewers(true), ev(1), viewers(false)]);
     }
 }

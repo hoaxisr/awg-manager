@@ -14,7 +14,6 @@ mod testutil;
 mod tunnel;
 
 use awgm_store as store;
-use std::future::IntoFuture;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -23,8 +22,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use awgm_proto::{CORE_SOCK_FILE, RUN_DIR};
 use cli::USAGE;
+use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
+use http::App;
+use module::{Installed, Modules, Paths};
 use ndms::bus::BUS_SOCKET;
 use ndms::facade::{self, NdmsConfig};
 use ndms::firmware::{self, COMPONENTS_XML, Release};
@@ -37,6 +40,8 @@ use sys::kmod::Kmod;
 use sys::wgnl::Netlink;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tunnel::route::SysResolve;
 use tunnel::supervisor;
 use tunnel::world::World;
@@ -121,23 +126,75 @@ fn main() -> ExitCode {
     }
 }
 
-/// Срок дренажа HTTP после сигнала: долгое соединение (будущий SSE) не должно съесть время
-/// сохранения. Остановка целиком: HTTP_DRAIN_BOUND 10 с + TUNNELS_STOP_BOUND 15 с +
-/// SHUTDOWN_FLUSH_BOUND 60 с = 85 с < STOP_WAIT 90 с init-скрипта (Go 2.x, entware/files/etc/init.d/S99awg-manager), после
+/// Срок дренажа HTTP после сигнала: зависшее соединение не должно съесть время сохранения
+/// (потоки событий кончаются раньше — по закрытию шины). Остановка целиком:
+/// HTTP_DRAIN_BOUND 10 с + TUNNELS_STOP_BOUND 15 с + SHUTDOWN_FLUSH_BOUND 60 с = 85 с <
+/// STOP_WAIT 90 с init-скрипта (Go 2.x, entware/files/etc/init.d/S99awg-manager), после
 /// которого SIGKILL: сохранение успевает закончиться или упасть по своей границе. Сигнал во
 /// время старта канала (первый список ждёт до 45 + 30 с) старт бросает сразу — время старта
-/// в эту сумму не входит.
+/// в эту сумму не входит. П10: остановка модулей (`STOP_BOUND` 5 с) идёт одновременно с
+/// дренажем, сервер `core.sock` останавливается после них в том же окне от сигнала — сумма
+/// не растёт.
 const HTTP_DRAIN_BOUND: Duration = Duration::from_secs(10);
 
-/// `fut` до конца, но после `fired` — не дольше `bound`; `None` — граница вышла.
-async fn bounded_after<F: Future>(fut: F, fired: oneshot::Receiver<()>, bound: Duration) -> Option<F::Output> {
-    tokio::pin!(fut);
-    tokio::select! {
-        r = &mut fut => return Some(r),
-        // Отправитель брошен без сигнала — только вместе с концом `fut`: ниже он сразу готов.
-        _ = fired => {}
+/// Сервер в своей задаче: HTTP отвечает и во время старта канала (R001), `core.sock` — пока
+/// останавливаются модули.
+struct Server {
+    task: JoinHandle<std::io::Result<()>>,
+    stop: oneshot::Sender<()>,
+}
+
+impl Server {
+    fn spawn<F>(run: impl FnOnce(oneshot::Receiver<()>) -> F) -> Server
+    where
+        F: Future<Output = std::io::Result<()>> + Send + 'static,
+    {
+        let (stop, rx) = oneshot::channel();
+        Server { task: tokio::spawn(run(rx)), stop }
     }
-    tokio::time::timeout(bound, fut).await.ok()
+
+    /// Плавная остановка: новых соединений нет, простаивающие закрываются, идущие
+    /// дожидаются — до `deadline`; не успели — задача снимается вместе с ними. `None` —
+    /// граница вышла.
+    async fn stop(self, deadline: Instant) -> Option<std::io::Result<()>> {
+        let _ = self.stop.send(());
+        let abort = self.task.abort_handle();
+        match tokio::time::timeout_at(deadline, self.task).await {
+            Ok(r) => Some(r.unwrap_or_else(|e| Err(std::io::Error::other(e)))),
+            Err(_) => {
+                abort.abort();
+                None
+            }
+        }
+    }
+
+    /// `stop` с итогом для кода выхода: граница вышла — предупреждение, не отказ.
+    async fn stop_logged(self, deadline: Instant, what: &str) -> Result<(), String> {
+        match self.stop(deadline).await {
+            Some(r) => r.map_err(|e| format!("{what}: {e}")),
+            None => {
+                log::warn(format_args!("остановка: соединения {what} не закрылись за {HTTP_DRAIN_BOUND:?} — их не ждём"));
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Остановка серверов и модулей по причине (сигнал, конец читателя spool). Шина
+/// закрывается первой: потоки событий (панель, модули) кончаются по ней, и плавная остановка
+/// не ждёт их до границы. Дренаж HTTP и остановка модулей — одновременно (П10); затем
+/// `core.sock` — в том же окне `HTTP_DRAIN_BOUND` от причины — и снятие его файла.
+async fn halt(bus: &bus::Bus, http: (Server, &str), modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
+    let deadline = Instant::now() + HTTP_DRAIN_BOUND;
+    bus.close();
+    let (served, ()) = tokio::join!(http.0.stop_logged(deadline, http.1), modules.shutdown());
+    let cs = cs.stop_logged(deadline, &format!("core.sock {}", cs_path.display())).await;
+    if let Err(e) = std::fs::remove_file(cs_path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn(format_args!("остановка: {}: {e}", cs_path.display()));
+    }
+    served.and(cs)
 }
 
 /// Без каталога первое сохранение core.json упало бы уже после старта. Созданным нами
@@ -163,6 +220,9 @@ pub(crate) struct TunnelEnv {
     /// Источник id туннелей (`/dev/urandom`).
     pub rand: Box<dyn Read + Send>,
     pub bus: bus::Bus,
+    /// Установленные модули; в выпускной сборке — пусто.
+    pub modules: Vec<Installed>,
+    pub paths: Paths,
 }
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
@@ -212,6 +272,8 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         release,
         rand: Box::new(rand),
         bus: bus::Bus::new(instance_id),
+        modules: Vec::new(),
+        paths: Paths { run: under(root, RUN_DIR), data: a.data_dir.join("modules") },
     };
     let cfg = NdmsConfig {
         rci,
@@ -246,11 +308,12 @@ fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Канал NDMS, туннели и HTTP до `stop` или до конца читателя хуков. Порядок: старт канала
-/// (`stop` во время старта бросает его: Drop читателя снимает spool) → туннели → HTTP →
-/// дренаж с границей → остановка туннелей (B23: идущие шаги дожидаются, команд нет) →
-/// сохранение несохранённого и снятие spool. Конец читателя — та же остановка, но код ≠ 0:
-/// без хуков карта молча устаревает (Р6).
+/// HTTP, канал NDMS, туннели, `core.sock` и модули до `stop` или до конца читателя хуков.
+/// Порядок: HTTP сразу (до готовности — только `/api/health`, R001) → старт канала (`stop` во
+/// время старта бросает его: Drop читателя снимает spool) → туннели → `core.sock` → модули →
+/// полный API. Остановка — `halt` → остановка туннелей (B23: идущие шаги дожидаются, команд
+/// нет) → сохранение несохранённого и снятие spool. Конец читателя — та же остановка, но
+/// код ≠ 0: без хуков карта молча устаревает (Р6).
 pub(crate) async fn serve_with(
     l: tokio::net::TcpListener,
     cfg: NdmsConfig,
@@ -258,15 +321,33 @@ pub(crate) async fn serve_with(
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
+    let what = format!("HTTP {addr}");
     let mut stop = Box::pin(stop);
+    let (gated, gate) = http::gated();
+    let http = Server::spawn(|rx| async move {
+        axum::serve(l, gated)
+            .with_graceful_shutdown(async move {
+                let _ = rx.await;
+            })
+            .await
+    });
+    log::info(format_args!("HTTP: {addr}"));
     let sysfs = cfg.sysfs.clone();
-    let (running, hooks) = tokio::select! {
-        r = facade::start(cfg) => r.map_err(|e| e.to_string())?,
+    let started = tokio::select! {
+        r = facade::start(cfg) => r.map_err(|e| e.to_string()),
         () = &mut stop => {
             log::info("остановка во время старта канала NDMS: старт брошен");
-            return Ok(());
+            return http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
         }
     };
+    let (running, hooks) = match started {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
+            return Err(e);
+        }
+    };
+    let bus = env.bus.clone();
     let w = World {
         ndms: running.ndms.clone(),
         store: env.store,
@@ -281,26 +362,37 @@ pub(crate) async fn serve_with(
     };
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
+    let (ndms, store) = (w.ndms.clone(), w.store.clone());
     let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
-    let (fired_tx, fired) = oneshot::channel();
-    let (died_tx, mut died) = oneshot::channel();
-    log::info(format_args!("HTTP: {addr}"));
-    let server = axum::serve(l, http::router(tunnels.clone())).with_graceful_shutdown(async move {
-        tokio::select! {
-            () = stop => {}
-            () = reader_end => {
-                log::error("хуки ndm: читатель spool остановился — остановка ядра");
-                let _ = died_tx.send(());
-            }
+    let cs_path = env.paths.run.join(CORE_SOCK_FILE);
+    let mut died = false;
+    // `bind` снимает оставшийся файл сокета — только под замком spool (взят в `facade::start`):
+    // второе ядро откажет на замке, не тронув сокет работающего.
+    let served = match coresock::bind(&env.paths.run) {
+        Err(e) => {
+            let _ = http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
+            Err(e)
         }
-        let _ = fired_tx.send(());
-    });
-    let served = match bounded_after(server.into_future(), fired, HTTP_DRAIN_BOUND).await {
-        Some(r) => r.map_err(|e| format!("serve {addr}: {e}")),
-        None => {
-            log::warn(format_args!("остановка: HTTP-соединения не закрылись за {HTTP_DRAIN_BOUND:?} — сохранение их не ждёт"));
-            Ok(())
+        Ok(cl) => {
+            let modules = module::spawn(env.modules, env.paths, bus.clone(), tunnels.clone());
+            let r = coresock::router(CoreSock { tunnels: tunnels.clone(), ndms, store, bus: bus.clone(), modules: modules.clone() });
+            // Подключения модулей до `serve` ждут в очереди `listen`.
+            let cs = Server::spawn(|rx| {
+                coresock::serve(cl, r, async move {
+                    let _ = rx.await;
+                })
+            });
+            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), bus: bus.clone() }));
+            log::info("ядро готово");
+            tokio::select! {
+                () = &mut stop => {}
+                () = reader_end => {
+                    log::error("хуки ndm: читатель spool остановился — остановка ядра");
+                    died = true;
+                }
+            }
+            halt(&bus, (http, &what), modules, cs, &cs_path).await
         }
     };
     tunnels.shutdown().await;
@@ -310,10 +402,7 @@ pub(crate) async fn serve_with(
         .shutdown()
         .await
         .map_err(|_| "остановка: конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
-    let hooks = match died.try_recv() {
-        Ok(()) => Err("остановка: читатель spool хуков ndm остановился (причина — выше)".to_owned()),
-        Err(_) => Ok(()),
-    };
+    let hooks = if died { Err("остановка: читатель spool хуков ndm остановился (причина — выше)".to_owned()) } else { Ok(()) };
     served.and(saved).and(hooks)
 }
 
@@ -327,6 +416,8 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         release: None,
         rand: Box::new(std::fs::File::open("/dev/urandom").unwrap()),
         bus: bus::Bus::new("test".into()),
+        modules: Vec::new(),
+        paths: Paths { run: dir.join("run"), data: dir.join("modules") },
     }
 }
 
@@ -349,35 +440,16 @@ mod tests {
         out
     }
 
-    // Всё P3 подключено к `serve`: метки — у `Saver::status` (потребитель — P4), у входов
-    // сервера core.sock (`bind`, `router`, `serve`) и надзора модулей (`spawn`, `ModuleInfo`,
-    // `list`, `state`, `sock`, `start`, `reset`, `shutdown`) — подключаются к `serve` в
-    // задаче 10. Мутация: вернуть метку на `tunnel/mod.rs` → красный.
+    // Всё P3 и надзор модулей (задача 10) подключены к `serve`: метка — только у
+    // `Saver::status` (потребитель — статус сохранения в UI, P4). Мутация: вернуть метку на
+    // `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
-        let mut found = dead_code_markers(&crate::testutil::prod_sources());
-        found.sort();
-        let mut want = [
-            ("coresock.rs", "pub fn bind("),
-            ("coresock.rs", "pub fn router("),
-            ("coresock.rs", "pub async fn serve("),
-            ("module/mod.rs", "pub struct ModuleInfo {"),
-            ("module/mod.rs", "pub fn spawn("),
-            ("module/mod.rs", "pub fn list("),
-            ("module/mod.rs", "pub fn state("),
-            ("module/mod.rs", "pub fn sock("),
-            ("module/mod.rs", "pub async fn start("),
-            ("module/mod.rs", "pub async fn reset("),
-            ("module/mod.rs", "pub async fn shutdown("),
-            ("ndms/save.rs", "pub fn status("),
-        ];
-        want.sort();
-        assert_eq!(found.len(), want.len(), "{found:?}");
-        for ((file, next), (wf, wn)) in found.iter().zip(want) {
-            assert!(file == wf && next.starts_with(wn), "{found:?}");
-        }
+        let found = dead_code_markers(&crate::testutil::prod_sources());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == "ndms/save.rs" && found[0].1.starts_with("pub fn status("), "{found:?}");
     }
 
     #[test]
@@ -418,34 +490,115 @@ mod tests {
         assert!(e.contains(&d.display().to_string()), "{e}");
     }
 
-    // Мутация: без границы после сигнала → внешний timeout, красный.
-    #[tokio::test(start_paused = true)]
-    async fn serve_drain_bounded_after_signal() {
-        let (tx, fired) = oneshot::channel();
-        tx.send(()).unwrap();
-        let t = Instant::now();
-        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, bounded_after(std::future::pending::<()>(), fired, HTTP_DRAIN_BOUND))
-            .await
-            .expect("дренаж без границы");
-        assert_eq!(r, None);
-        assert_eq!(t.elapsed(), HTTP_DRAIN_BOUND);
+    /// Сервер с одним соединением, которое клиент не закрывает: запрос без конца заголовков.
+    async fn hung_core_sock(t: &crate::testutil::TmpDir) -> (Server, PathBuf, tokio::net::UnixStream) {
+        use tokio::io::AsyncWriteExt;
+        let run = t.join("run");
+        let l = coresock::bind(&run).unwrap();
+        let r = axum::Router::new();
+        let cs = Server::spawn(|rx| coresock::serve(l, r, async move {
+            let _ = rx.await;
+        }));
+        let path = run.join(CORE_SOCK_FILE);
+        let mut c = tokio::net::UnixStream::connect(&path).await.unwrap();
+        c.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+        (cs, path, c)
     }
 
-    // Без сигнала граница не действует: сервер работает сколько угодно.
-    #[tokio::test(start_paused = true)]
-    async fn serve_no_bound_before_signal() {
-        let (_tx, fired) = oneshot::channel::<()>();
-        let long = HTTP_DRAIN_BOUND * 10;
-        let r = bounded_after(tokio::time::sleep(long), fired, HTTP_DRAIN_BOUND).await;
-        assert_eq!(r, Some(()));
+    fn http_server(l: tokio::net::TcpListener, r: axum::Router) -> Server {
+        Server::spawn(|rx| async move {
+            axum::serve(l, r)
+                .with_graceful_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await
+        })
     }
 
-    // Дренаж, закончившийся до границы, отдаёт итог сервера.
+    // Незакрытое клиентом соединение core.sock держит остановку не дольше HTTP_DRAIN_BOUND от
+    // сигнала, файл сокета снят. Мутация: `core.sock` без границы (`task.await`) → внешний
+    // срок, красный; без `remove_file` → файл остался, красный.
     #[tokio::test(start_paused = true)]
-    async fn serve_drain_finishing_in_time_returns_result() {
-        let (tx, fired) = oneshot::channel();
-        tx.send(()).unwrap();
-        let r = bounded_after(async { tokio::time::sleep(HTTP_DRAIN_BOUND / 2).await; 7 }, fired, HTTP_DRAIN_BOUND).await;
-        assert_eq!(r, Some(7));
+    async fn serve_core_sock_stop_bounded() {
+        let t = crate::testutil::TmpDir::new("halt-bound");
+        let (cs, path, _c) = hung_core_sock(&t).await;
+        let http = http_server(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), axum::Router::new());
+        let (bus, modules) = (bus::Bus::new("x".into()), Modules::fixed(Vec::new()));
+        let t0 = Instant::now();
+        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), modules, cs, &path)).await.expect("остановка без границы");
+        assert_eq!(r, Ok(()));
+        assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
+        assert!(!path.exists(), "core.sock остался");
+    }
+
+    // Потоки событий (панель и модуль) кончаются по закрытию шины, а не по границе. Мутация:
+    // без `bus.close()` в `halt` → остановка ждёт HTTP_DRAIN_BOUND, красный.
+    #[tokio::test(start_paused = true)]
+    async fn serve_halt_closes_event_streams() {
+        use http_body_util::BodyExt;
+        let t = crate::testutil::TmpDir::new("halt-sse");
+        let bus = bus::Bus::new("x".into());
+        let panel = bus.subscribe(bus::SubKind::Panel).unwrap();
+        let module = bus.subscribe(bus::SubKind::Module).unwrap();
+        // Поток каждого — до конца подписки, как SSE `/api/events` и `/events` на core.sock.
+        let sse = |s: bus::Sub| {
+            struct Frames(bus::Sub);
+            impl futures_core::Stream for Frames {
+                type Item = Result<axum::response::sse::Event, std::convert::Infallible>;
+                fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+                    std::pin::Pin::new(&mut self.0).poll_next(cx).map(|e| e.map(|_| Ok(axum::response::sse::Event::default().data("x"))))
+                }
+            }
+            let s = Arc::new(std::sync::Mutex::new(Some(s)));
+            axum::Router::new().route("/e", axum::routing::get(move || {
+                let f = Frames(s.lock().unwrap().take().unwrap());
+                async move { axum::response::sse::Sse::new(f) }
+            }))
+        };
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let http = http_server(l, sse(panel));
+        let run = t.join("run");
+        let cl = coresock::bind(&run).unwrap();
+        let path = run.join(CORE_SOCK_FILE);
+        let cs = Server::spawn(|rx| coresock::serve(cl, sse(module), async move {
+            let _ = rx.await;
+        }));
+        // Оба потока открыты: заголовки ответа получены.
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut tx1, c1) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tcp)).await.unwrap();
+        tokio::spawn(c1);
+        let unix = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (mut tx2, c2) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(unix)).await.unwrap();
+        tokio::spawn(c2);
+        let req = || axum::http::Request::builder().uri("/e").header("host", "x").body(http_body_util::Empty::<axum::body::Bytes>::new()).unwrap();
+        let r1 = tx1.send_request(req()).await.unwrap();
+        let r2 = tx2.send_request(req()).await.unwrap();
+        assert_eq!((r1.status().as_u16(), r2.status().as_u16()), (200, 200));
+        let t0 = Instant::now();
+        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Modules::fixed(Vec::new()), cs, &path)).await.unwrap();
+        assert_eq!(r, Ok(()));
+        assert!(t0.elapsed() < HTTP_DRAIN_BOUND, "{:?}", t0.elapsed());
+        // Тела кончились штатно (конец потока), а не обрывом.
+        r1.into_body().collect().await.unwrap();
+        r2.into_body().collect().await.unwrap();
+    }
+
+    // Границы `Server::stop`: зависший сервер снимается ровно по сроку; успевший — его итог.
+    #[tokio::test(start_paused = true)]
+    async fn server_stop_bounded_or_result() {
+        let hung = Server::spawn(|_rx| std::future::pending());
+        let t0 = Instant::now();
+        assert!(hung.stop(t0 + HTTP_DRAIN_BOUND).await.is_none());
+        assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
+        let quick = Server::spawn(|rx| async move {
+            let _ = rx.await;
+            tokio::time::sleep(HTTP_DRAIN_BOUND / 2).await;
+            Err(std::io::Error::other("x"))
+        });
+        let t0 = Instant::now();
+        let r = quick.stop(t0 + HTTP_DRAIN_BOUND).await.unwrap();
+        assert_eq!(r.unwrap_err().to_string(), "x");
+        assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND / 2);
     }
 }

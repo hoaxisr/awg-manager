@@ -182,7 +182,8 @@ fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_awgm-core"))
 }
 
-/// Работающий `serve`: адрес HTTP — из строки журнала, остальные строки копятся.
+/// Готовый `serve` (строка `I ядро готово`): адрес HTTP — из строки журнала, остальные
+/// строки копятся.
 struct Serve {
     child: Child,
     addr: String,
@@ -204,10 +205,17 @@ impl Serve {
         let (tx, rx) = mpsc::channel();
         let (err, sink) = (child.stderr.take().unwrap(), lines.clone());
         let reader = thread::spawn(move || {
+            let mut addr = None;
             for l in BufReader::new(err).lines() {
                 let Ok(l) = l else { return };
                 if let Some(a) = l.strip_prefix("I HTTP: ") {
-                    let _ = tx.send(a.to_owned());
+                    addr = Some(a.to_owned());
+                }
+                // HTTP отвечает с первой строки, полный API — после готовности (R001).
+                if l == "I ядро готово"
+                    && let Some(a) = addr.take()
+                {
+                    let _ = tx.send(a);
                 }
                 sink.lock().unwrap().push(l);
             }

@@ -31,7 +31,7 @@ use tokio::net::UnixListener;
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::data::CoreData;
 use crate::grant::{Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
-use crate::http::{ApiError, body, id as tunnel_id, out};
+use crate::http::{ApiError, body, id as tunnel_id, out, stopping};
 use crate::module::{Modules, ReadyError};
 use crate::ndms::facade::{GuestError, Ndms, guest_rci};
 use crate::store::StoreHandle;
@@ -60,7 +60,6 @@ struct St {
 
 /// Сокет `run_dir/core.sock`: каталог 0700 (и существующий — его раньше создаёт читатель
 /// spool с другими правами), старый файл снимается, сокет 0600 (MODULES.md §8).
-#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
 pub fn bind(run_dir: &Path) -> Result<UnixListener, String> {
     let path = run_dir.join(CORE_SOCK_FILE);
     let len = path.as_os_str().len();
@@ -80,7 +79,6 @@ pub fn bind(run_dir: &Path) -> Result<UnixListener, String> {
     Ok(l)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
 pub fn router(s: CoreSock) -> Router {
     let st = St { s: Arc::new(s), creating: Arc::default() };
     Router::new()
@@ -98,7 +96,6 @@ pub fn router(s: CoreSock) -> Router {
         .with_state(st)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
 pub async fn serve(l: UnixListener, r: Router, stop: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
     axum::serve(l, r.into_make_service_with_connect_info::<Peer>()).with_graceful_shutdown(stop).await
 }
@@ -231,7 +228,7 @@ impl futures_core::Stream for ModuleEvents {
 async fn events_get(State(st): State<St>, c: Caller) -> Response {
     let bus = &st.s.bus;
     // Подписка до чтения `viewers`: смена между ними придёт событием.
-    let sub = bus.subscribe(SubKind::Module);
+    let Some(sub) = bus.subscribe(SubKind::Module) else { return stopping() };
     let head = VecDeque::from([
         CoreEvent::Connected { core_version: crate::VERSION.to_owned(), instance_id: bus.instance_id().to_owned() },
         CoreEvent::Viewers { present: bus.viewers() },
@@ -462,7 +459,8 @@ mod tests {
         async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
             let b = if body.is_null() { String::new() } else { body.to_string() };
             let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
-            let resp = crate::http::router(self.t.clone()).oneshot(req).await.unwrap();
+            let app = crate::http::App { tunnels: self.t.clone(), modules: Modules::fixed(Vec::new()), bus: self.w.bus.clone() };
+            let resp = crate::http::router(app).oneshot(req).await.unwrap();
             let s = resp.status().as_u16();
             (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
         }

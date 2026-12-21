@@ -2,6 +2,7 @@
 //! Процесс модуля, сроки и коды выхода ведёт задача-владелец (`sup.rs`); здесь — то, что
 //! читают `core.sock` (опознание по pid) и HTTP (список, действия).
 
+pub mod proxy;
 mod sup;
 
 use std::collections::VecDeque;
@@ -17,6 +18,8 @@ use tokio::task::JoinHandle;
 use crate::bus::Bus;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
+#[cfg(test)]
+pub(crate) use sup::tests::module as test_module;
 
 /// Установленный модуль: манифест и каталог распакованного архива.
 pub struct Installed {
@@ -33,7 +36,6 @@ pub struct Paths {
 
 /// Строка списка модулей (`GET /api/modules`, В9).
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "поля читает HTTP `/api/modules` (задача 10)"))]
 pub struct ModuleInfo {
     pub manifest: Arc<Manifest>,
     pub state: ModuleState,
@@ -103,7 +105,6 @@ struct Inner {
 
 /// Задача-владелец на каждый модуль; запуск — в ней. `tap` шины берётся здесь, до возврата:
 /// события после `spawn` владелец не пропустит.
-#[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
 pub fn spawn(mut installed: Vec<Installed>, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
     installed.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
     let slots: Arc<[Slot]> = installed
@@ -144,8 +145,7 @@ impl Modules {
         self.slot(name).and_then(|s| lock(&s.sh).pid)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — HTTP `/api/modules` (задача 10)"))]
-    pub fn list(&self) -> Vec<ModuleInfo> {
+        pub fn list(&self) -> Vec<ModuleInfo> {
         self.x
             .slots
             .iter()
@@ -163,14 +163,12 @@ impl Modules {
             .collect()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — прокси `/api/m` (задача 10)"))]
-    pub fn state(&self, name: &str) -> Option<ModuleState> {
+        pub fn state(&self, name: &str) -> Option<ModuleState> {
         self.slot(name).map(|s| lock(&s.sh).state)
     }
 
     /// Путь `mod-<имя>.sock`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — прокси `/api/m` (задача 10)"))]
-    pub fn sock(&self, name: &str) -> Option<PathBuf> {
+        pub fn sock(&self, name: &str) -> Option<PathBuf> {
         self.slot(name).map(|s| s.sock.clone())
     }
 
@@ -187,22 +185,19 @@ impl Modules {
 
     /// «Запустить»: `stopped`/`failed`, ожидание по `/blocked`. Ожидание `requires.modules` —
     /// `Conflict` (П16).
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — HTTP `/api/modules` (задача 10)"))]
-    pub async fn start(&self, name: &str) -> Result<(), ActionError> {
+        pub async fn start(&self, name: &str) -> Result<(), ActionError> {
         self.act(name, Cmd::Start).await
     }
 
     /// «Сбросить настройки модуля»: только без процесса; удаляет `<имя>.json`, состояние не
     /// меняется.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — HTTP `/api/modules` (задача 10)"))]
-    pub async fn reset(&self, name: &str) -> Result<(), ActionError> {
+        pub async fn reset(&self, name: &str) -> Result<(), ActionError> {
         self.act(name, Cmd::Reset).await
     }
 
     /// Остановка всех модулей одновременно; ожидание зависимостей и запуск по событию
     /// прекращаются.
-    #[cfg_attr(not(test), expect(dead_code, reason = "подключается к `serve` в задаче 10"))]
-    pub async fn shutdown(self) {
+        pub async fn shutdown(self) {
         for tx in self.x.txs.iter().flatten() {
             let _ = tx.send(Cmd::Shutdown);
         }

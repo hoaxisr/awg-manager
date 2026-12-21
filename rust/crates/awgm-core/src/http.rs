@@ -1,35 +1,110 @@
 //! HTTP API ядра (ADR-0008): успех — голое тело, ошибка — `{"code","message"}`. Туннели —
 //! только через `Tunnels`; секретов (`privateKey`, `presharedKey`) в ответах нет (Р2):
-//! структуры ответа их полей не имеют.
+//! структуры ответа их полей не имеют. Модули — список и действия (В9), события панели (В7)
+//! и прокси `/api/m/<имя>/*`.
+
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll, ready};
 
 use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::events::{CoreEvent, Dep, ModuleState};
+use awgm_proto::manifest::{L10n, MenuItem, Ui};
+use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{FromRef, Path, Request, State};
 use axum::http::StatusCode;
+use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::module::{ActionError, ModuleInfo, Modules, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
-pub fn router(t: Tunnels) -> Router {
+#[derive(Clone)]
+pub struct App {
+    pub tunnels: Tunnels,
+    pub modules: Modules,
+    pub bus: Bus,
+}
+
+impl FromRef<App> for Tunnels {
+    fn from_ref(a: &App) -> Tunnels {
+        a.tunnels.clone()
+    }
+}
+
+fn health(ready: bool) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "version": crate::VERSION, "ready": ready }))
+}
+
+/// Полный API: ядро готово.
+pub fn router(app: App) -> Router {
     Router::new()
-        .route("/api/health", get(|| async { Json(serde_json::json!({ "version": crate::VERSION })) }))
+        .route("/api/health", get(|| async { health(true) }))
         .route("/api/tunnels", get(list).post(create))
         .route("/api/tunnels/{id}", get(view).put(edit).delete(delete))
         .route("/api/tunnels/{id}/start", post(start))
         .route("/api/tunnels/{id}/stop", post(stop))
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
+        .route("/api/modules", get(modules_list))
+        .route("/api/modules/{name}/start", post(module_start))
+        .route("/api/modules/{name}/reset", post(module_reset))
+        .route("/api/events", get(events))
+        .route("/api/m/{name}", any(module_proxy))
+        .route("/api/m/{name}/{*rest}", any(module_proxy))
         .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async {
             ApiError::new(Code::MethodNotAllowed, "метод не поддерживается")
         })
-        .with_state(t)
+        .with_state(app)
+}
+
+/// Полный API после старта (R001): до `open` отвечает только `/api/health`.
+#[derive(Clone)]
+pub struct Gate(Arc<OnceLock<Router>>);
+
+impl Gate {
+    pub fn open(&self, full: Router) {
+        // Открывается один раз — в `serve_with`.
+        let _ = self.0.set(full);
+    }
+}
+
+/// HTTP с первой секунды: `GET /api/health` с `ready`, остальное — 503 «ядро запускается»
+/// до `open`, после — полный API.
+pub fn gated() -> (Router, Gate) {
+    let gate = Gate(Arc::default());
+    let r = Router::new()
+        .route("/api/health", get(|State(g): State<Gate>| async move { health(g.0.get().is_some()) }))
+        .fallback(pass)
+        .method_not_allowed_fallback(pass)
+        .with_state(gate.clone());
+    (r, gate)
+}
+
+async fn pass(State(g): State<Gate>, req: Request) -> Response {
+    match g.0.get() {
+        Some(full) => match tower_service::Service::call(&mut full.clone(), req).await {
+            Ok(r) => r,
+            Err(e) => match e {},
+        },
+        None => ApiError::new(Code::Unavailable, "ядро запускается").into_response(),
+    }
+}
+
+/// Шина закрыта: ядро останавливается, новых потоков событий нет.
+pub(crate) fn stopping() -> Response {
+    ApiError::new(Code::Unavailable, "ядро останавливается").into_response()
 }
 
 /// Ошибка API (ADR-0008): статус выводится из кода контракта.
@@ -173,6 +248,134 @@ async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
+/// `waitingFor` — только у `waiting`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModuleOut<'a> {
+    name: &'a ModuleName,
+    version: &'a str,
+    title: &'a L10n,
+    description: &'a L10n,
+    state: ModuleState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_for: Option<&'a Dep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stderr_tail: Option<&'a [String]>,
+    actions: Vec<&'static str>,
+    menu: &'a [MenuItem],
+    ui: &'a Ui,
+}
+
+fn module_out(i: &ModuleInfo) -> ModuleOut<'_> {
+    use ModuleState::*;
+    let m = &i.manifest;
+    let failed = i.state == Failed;
+    // «Запустить» решает владелец модуля (F3: ожидание `requires.modules` — нет).
+    let mut actions = Vec::new();
+    if i.startable {
+        actions.push("start");
+    }
+    if matches!(i.state, Stopped | Failed | Waiting | Outdated) {
+        actions.push("reset");
+    }
+    ModuleOut {
+        name: &m.name,
+        version: &m.version,
+        title: &m.title,
+        description: &m.description,
+        state: i.state,
+        reason: i.reason.as_deref().filter(|_| failed),
+        waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
+        stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
+        actions,
+        menu: &m.menu,
+        ui: &m.ui,
+    }
+}
+
+async fn modules_list(State(a): State<App>) -> Response {
+    let list = a.modules.list();
+    Json(list.iter().map(module_out).collect::<Vec<_>>()).into_response()
+}
+
+fn action_error(name: &str, e: ActionError) -> ApiError {
+    match e {
+        ActionError::NotFound => ApiError::new(Code::NotFound, format!("модуля {name} нет")),
+        ActionError::Conflict(state) => ApiError::new(Code::Conflict, format!("модуль {name}: действие не применимо в этом состоянии"))
+            .with_details(serde_json::json!({ "state": state })),
+        ActionError::Closed => ApiError::new(Code::Unavailable, "модули остановлены"),
+        ActionError::Io(m) => ApiError::new(Code::Internal, m),
+    }
+}
+
+async fn module_start(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.modules.start(&name).await.map_err(|e| action_error(&name, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn module_reset(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.modules.reset(&name).await.map_err(|e| action_error(&name, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Поток панели (В7): `connected`, затем инвалидации и потоки модулей; из событий ядра —
+/// только туннели и модули, как инвалидация. Конец подписки — конец потока.
+struct PanelEvents {
+    head: Option<sse::Event>,
+    sub: Sub,
+}
+
+fn invalidated(resource: &str, reason: impl Serialize) -> sse::Event {
+    let data = serde_json::json!({ "resource": resource, "reason": reason });
+    sse::Event::default().event("resource:invalidated").data(data.to_string())
+}
+
+/// Кадр панели; `None` — событие ей не показывается. `tunnel.changed` после `tunnel.deleted`
+/// и о неизвестном id — та же инвалидация списка.
+fn panel_frame(e: &Event) -> Option<sse::Event> {
+    Some(match e {
+        Event::Invalidated { resource, reason } => invalidated(resource, reason),
+        Event::Stream { name, data } => sse::Event::default().event(name).data(data.to_string()),
+        Event::Core(CoreEvent::TunnelChanged { .. }) => invalidated("tunnels", "changed"),
+        Event::Core(CoreEvent::TunnelDeleted { .. }) => invalidated("tunnels", "deleted"),
+        Event::Core(CoreEvent::ModuleChanged { state, .. }) => invalidated("modules", state),
+        Event::Core(_) => return None,
+    })
+}
+
+impl futures_core::Stream for PanelEvents {
+    type Item = Result<sse::Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(h) = self.head.take() {
+            return Poll::Ready(Some(Ok(h)));
+        }
+        loop {
+            let Some(e) = ready!(Pin::new(&mut self.sub).poll_next(cx)) else { return Poll::Ready(None) };
+            if let Some(f) = panel_frame(&e) {
+                return Poll::Ready(Some(Ok(f)));
+            }
+        }
+    }
+}
+
+async fn events(State(a): State<App>) -> Response {
+    let Some(sub) = a.bus.subscribe(SubKind::Panel) else { return stopping() };
+    let connected = serde_json::json!({ "instanceId": a.bus.instance_id() });
+    let head = Some(sse::Event::default().event("connected").data(connected.to_string()));
+    Sse::new(PanelEvents { head, sub }).into_response()
+}
+
+async fn module_proxy(State(a): State<App>, req: Request) -> Response {
+    // Маршрут `/api/m/{name}…` — префикс есть.
+    let rest = req.uri().path().strip_prefix("/api/m/").unwrap_or_default();
+    let name = rest.split('/').next().unwrap_or_default().to_owned();
+    proxy::forward(&a.modules, &name, req).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,11 +386,15 @@ mod tests {
     use tokio::sync::mpsc;
     use tower::ServiceExt;
 
+    use crate::module::{Installed, Paths, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::{Observed, State as St};
+    use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
+    use awgm_proto::manifest::Manifest;
+    use std::sync::Arc;
 
     const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
     const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
@@ -210,7 +417,8 @@ mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
-        Hx { _f: f, d, w, t: t.clone(), app: router(t), _hooks: hooks }
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), bus: w.bus.clone() });
+        Hx { _f: f, d, w, t, app, _hooks: hooks }
     }
 
     fn create_body(name: &str, wan: Value) -> Value {
@@ -247,6 +455,49 @@ mod tests {
         fn disk(&self) -> Value {
             serde_json::from_slice(&std::fs::read(self.d.join("core.json")).unwrap()).unwrap()
         }
+
+        /// Модули-скрипты (задача 9) в каталоге теста; `app` — с ними.
+        fn modules(&mut self, mods: Vec<Installed>) -> Modules {
+            let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
+            let m = crate::module::spawn(mods, p, self.w.bus.clone(), self.t.clone());
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), bus: self.w.bus.clone() });
+            m
+        }
+
+        /// `GET /api/events`: тело потока.
+        async fn events(&self) -> Body {
+            let r = self.app.clone().oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            r.into_body()
+        }
+    }
+
+    /// Ждать состояние модуля по `module.changed`.
+    async fn until(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>, m: &Modules, name: &str, state: ModuleState) {
+        while m.state(name) != Some(state) {
+            tap.recv().await.unwrap();
+        }
+    }
+
+    /// Следующий кадр SSE (разделитель `\n\n`): имя события и данные.
+    async fn frame(body: &mut Body, buf: &mut Vec<u8>) -> (String, Value) {
+        loop {
+            if let Some(i) = buf.windows(2).position(|w| w == b"\n\n") {
+                let f: Vec<u8> = buf.drain(..i + 2).collect();
+                let f = String::from_utf8(f).unwrap();
+                let (mut name, mut data) = (String::new(), Value::Null);
+                for l in f.lines() {
+                    if let Some(v) = l.strip_prefix("event: ") {
+                        name = v.to_owned();
+                    } else if let Some(v) = l.strip_prefix("data: ") {
+                        data = serde_json::from_str(v).unwrap();
+                    }
+                }
+                return (name, data);
+            }
+            let f = body.frame().await.expect("поток кончился").unwrap();
+            buf.extend_from_slice(f.data_ref().unwrap());
+        }
     }
 
     #[tokio::test]
@@ -255,6 +506,158 @@ mod tests {
         let (s, v) = x.call("GET", "/api/health", None).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(v["version"], crate::VERSION);
+        assert_eq!(v["ready"], true);
+    }
+
+    // R001. Мутация: `ready` всегда `true` или полный API без шлюза → красный.
+    #[tokio::test]
+    async fn http_gate_health_during_start() {
+        let x = hx().await;
+        let (gated, gate) = gated();
+        let call = |path: &'static str| {
+            let r = gated.clone();
+            async move {
+                let resp = r.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
+                let s = resp.status();
+                let b = resp.into_body().collect().await.unwrap().to_bytes();
+                (s, serde_json::from_slice::<Value>(&b).unwrap())
+            }
+        };
+        let (s, v) = call("/api/health").await;
+        assert_eq!((s, &v["ready"], &v["version"]), (StatusCode::OK, &json!(false), &json!(crate::VERSION)));
+        let (s, v) = call("/api/tunnels").await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("unavailable")), "{v}");
+        gate.open(x.app.clone());
+        assert_eq!(call("/api/health").await.1["ready"], true);
+        let (s, v) = call("/api/tunnels").await;
+        assert_eq!((s, v), (StatusCode::OK, json!([])));
+    }
+
+    // В9 + F3. Мутация: `reason`/`stderrTail` без проверки состояния или `start` у ждущего
+    // `requires.modules` → красный.
+    #[tokio::test]
+    async fn http_modules_list_shape() {
+        let mut x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let d = x.d.join("mods");
+        let bad = test_module(&d, "aa", "echo 'E boom' >&2; exit 1");
+        let waits = test_module(&d, "bb", "exit 0");
+        let mut wm = Manifest::clone(&waits.manifest);
+        wm.requires.modules = vec!["aa".parse().unwrap()];
+        let waits = Installed { manifest: Arc::new(wm), dir: waits.dir };
+        let m = x.modules(vec![bad, waits, test_module(&d, "cc", "exec sleep 1000")]);
+        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        until(&mut tap, &m, "aa", ModuleState::Failed).await;
+        let (s, v) = x.call("GET", "/api/modules", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let names: Vec<&str> = v.as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["aa", "bb", "cc"], "{v}");
+        let (aa, bb, cc) = (&v[0], &v[1], &v[2]);
+        assert_eq!((aa["state"].as_str(), aa["reason"].as_str()), (Some("failed"), Some("код 1")), "{aa}");
+        assert_eq!(aa["stderrTail"], json!(["E boom"]), "{aa}");
+        assert_eq!(aa["actions"], json!(["start", "reset"]));
+        assert!(aa.get("waitingFor").is_none(), "{aa}");
+        assert_eq!(bb["state"], "waiting", "{bb}");
+        assert_eq!(bb["waitingFor"], json!({"kind": "module", "id": "aa"}));
+        assert_eq!(bb["actions"], json!(["reset"]));
+        assert_eq!(cc["state"], "running", "{cc}");
+        assert_eq!(cc["actions"], json!([]));
+        for i in [bb, cc] {
+            assert!(i.get("reason").is_none() && i.get("stderrTail").is_none(), "{i}");
+        }
+        assert!(cc.get("waitingFor").is_none(), "{cc}");
+        for k in ["version", "title", "description", "menu", "ui"] {
+            assert!(cc.get(k).is_some(), "{k}: {cc}");
+        }
+        assert_eq!((cc["version"].as_str(), &cc["title"], &cc["ui"]), (Some(crate::VERSION), &json!({"ru": "П", "en": "H"}), &json!({"routes": []})));
+        m.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn http_module_actions_status_codes() {
+        let mut x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let d = x.d.join("mods");
+        let m = x.modules(vec![test_module(&d, "aa", "exit 1"), test_module(&d, "cc", "exec sleep 1000")]);
+        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        until(&mut tap, &m, "aa", ModuleState::Failed).await;
+        let data = x.d.join("data/aa.json");
+        std::fs::write(&data, "{}").unwrap();
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        assert!(!data.exists());
+        let (s, v) = x.call("POST", "/api/modules/aa/start", None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        let (s, v) = x.call("POST", "/api/modules/cc/start", None).await;
+        assert_eq!((s, v["code"].as_str(), v["details"]["state"].as_str()), (StatusCode::CONFLICT, Some("conflict"), Some("running")), "{v}");
+        let (s, v) = x.call("POST", "/api/modules/zz/reset", None).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
+        m.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn http_module_action_closed_503() {
+        let mut x = hx().await;
+        let d = x.d.join("mods");
+        let m = x.modules(vec![test_module(&d, "aa", "exit 0")]);
+        m.shutdown().await;
+        let (s, v) = x.call("POST", "/api/modules/aa/start", None).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("unavailable")), "{v}");
+    }
+
+    // В7. Мутация: слать в поток все события ядра → после `IfaceChanged` кадр не тот, красный.
+    #[tokio::test]
+    async fn http_events_connected_then_invalidated() {
+        let x = hx().await;
+        let (mut body, mut buf) = (x.events().await, Vec::new());
+        let (n, v) = frame(&mut body, &mut buf).await;
+        assert_eq!((n.as_str(), v), ("connected", json!({"instanceId": x.w.bus.instance_id()})));
+        x.w.bus.publish(Event::Invalidated { resource: "hello.note".into(), reason: "saved".into() });
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "hello.note", "reason": "saved"})));
+        let id: TunnelId = "t-abcdef".parse().unwrap();
+        x.w.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: awgm_proto::events::HookName::IfCreated }));
+        x.w.bus.publish(Event::Core(CoreEvent::Viewers { present: true }));
+        x.w.bus.publish(Event::Core(CoreEvent::TunnelDeleted { id: id.clone() }));
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "deleted"})));
+        // После удаления и о неизвестном id — та же инвалидация.
+        x.w.bus.publish(Event::Core(CoreEvent::TunnelChanged { id }));
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "changed"})));
+        x.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: ModuleState::Failed }));
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "modules", "reason": "failed"})));
+    }
+
+    // Мутация: потоки модулей как `resource:invalidated` → красный.
+    #[tokio::test]
+    async fn http_events_stream_event_passes() {
+        let x = hx().await;
+        let (mut body, mut buf) = (x.events().await, Vec::new());
+        frame(&mut body, &mut buf).await;
+        x.w.bus.publish(Event::Stream { name: "hello.s".into(), data: json!({"step": 2}) });
+        assert_eq!(frame(&mut body, &mut buf).await, ("hello.s".into(), json!({"step": 2})));
+    }
+
+    // Мутация: подписка `SubKind::Module` → `viewers` не меняется, красный.
+    #[tokio::test]
+    async fn http_events_subscriber_counts_as_viewer() {
+        let x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let viewers = |tap: &mut mpsc::UnboundedReceiver<Arc<Event>>| {
+            let mut out = Vec::new();
+            while let Ok(e) = tap.try_recv() {
+                if let Event::Core(CoreEvent::Viewers { present }) = &*e {
+                    out.push(*present);
+                }
+            }
+            out
+        };
+        let body = x.events().await;
+        assert_eq!(viewers(&mut tap), [true]);
+        drop(body);
+        assert_eq!(viewers(&mut tap), [false]);
+        // Шина закрыта (остановка ядра) — новый поток не открывается.
+        x.w.bus.close();
+        let r = x.app.clone().oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
