@@ -113,6 +113,7 @@ dependencies = [
 name = "awgm-proto"
 version = "3.0.0"
 dependencies = [
+ "awgm-proto",
  "serde",
  "serde_json",
 ]

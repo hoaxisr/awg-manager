@@ -10,3 +10,7 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 [features]
 # Харнесс тестов модулей: `cfg(test)` чужого крейта не действует.
 testkit = []
+
+[dev-dependencies]
+# Сам себе с `testkit`: тесты `take_lines` идут в обычном гейте.
+awgm-proto = { path = ".", features = ["testkit"] }

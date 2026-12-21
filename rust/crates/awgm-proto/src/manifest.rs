@@ -23,6 +23,8 @@ pub struct Manifest {
     pub capabilities: Vec<Capability>,
     pub resources: Vec<String>,
     pub streams: Vec<String>,
+    /// По умолчанию пусто (MODULES.md §3).
+    #[serde(default)]
     pub public: Vec<String>,
     pub menu: Vec<MenuItem>,
     pub ui: Ui,
@@ -174,7 +176,8 @@ impl Manifest {
 }
 
 /// Дописывает `version` в исходный манифест (упаковка, решение В2). Поле уже есть — отказ:
-/// версию ставит только упаковка.
+/// версию ставит только упаковка. Результат — канонический вид: ключи по алфавиту, с
+/// отступами; порядок ключей в контракт не входит.
 pub fn stamp(source: &[u8], version: &str) -> Result<Vec<u8>, ManifestError> {
     let mut v: Value = serde_json::from_slice(source).map_err(|e| ManifestError::Json(e.to_string()))?;
     let Some(obj) = v.as_object_mut() else {
@@ -235,6 +238,11 @@ mod tests {
         });
         assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("version")));
         assert_eq!(Manifest::parse(&stamp(&src, "3.1.0").unwrap()).unwrap(), expected());
+        // Без `public` — пустой список (MODULES.md §3).
+        let src = with(|v| {
+            v.as_object_mut().unwrap().remove("public");
+        });
+        assert_eq!(Manifest::parse(&src).unwrap(), expected());
         // Уже со штампом — отказ.
         assert!(matches!(stamp(SERVERS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("version")));
         // Новый раздел меню.
