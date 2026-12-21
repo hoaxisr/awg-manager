@@ -66,7 +66,8 @@ pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
 }
 
 /// Правка работающей записи (Р14): новая запись — из хранилища, `old` — какой была.
-pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel) -> Report<()> {
+/// `Some` — новый адрес endpoint ушёл в NDMS: память задачи берёт его (финальное ревью).
+pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
     let r = edit_steps(&mut op, old).await;
     op.report(r)
@@ -345,17 +346,17 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     op.save(|d, id| record::set_link(d, id, None)).await
 }
 
-async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
+async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<Option<SocketAddr>, Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     let (i, oi) = (t.interface(), old.interface());
     let peer_changed = t.peer() != old.peer();
     if t.name() == old.name() && i == oi && !peer_changed && t.wan() == old.wan() {
-        return Ok(());
+        return Ok(None);
     }
     // Записи нет в `link` — правка уйдёт с импортом.
-    let Some(l) = t.link() else { return Ok(()) };
+    let Some(l) = t.link() else { return Ok(None) };
     // Обращение к отсутствующей записи создало бы её (rci B8).
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
     // Новый пир или новый endpoint — адрес разрешается здесь, отказ — до любой команды
@@ -401,7 +402,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
     }
     // Изменилось только то, что живёт от старта (DNS выключенной записи), — слать нечего.
     if cmds.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let r = op.batch(&cmds, None).await;
     dns.save(op, t, &r).await?;
@@ -412,7 +413,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<(), Reason> {
     {
         wg_endpoint(op, l.kernel(), &t.peer().public_key, ep).await?;
     }
-    Ok(())
+    Ok(ep)
 }
 
 /// Полное применение записи (задача туннеля: правка не применилась, `stale`): все
@@ -927,7 +928,7 @@ mod tests {
     async fn tunnels_b13_peer_key_change_removes_old_in_same_batch() {
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
         let old = x.edit(|p| p.public_key = NEW_KEY.into()).await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let posts = x.posts();
         assert_eq!(posts.len(), 1, "{posts:?}");
         let b = posts[0].as_array().unwrap();
@@ -971,7 +972,7 @@ mod tests {
         for (set, want) in steps {
             let set: Vec<String> = set.iter().map(|s| (*s).to_owned()).collect();
             let old = x.edit(move |p| p.allowed_ips = set).await;
-            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
             assert_eq!(allow_removals(&x), want);
         }
         // Смена ключа: старый пир снимается целиком — снимать его сети нечего.
@@ -980,7 +981,7 @@ mod tests {
             p.allowed_ips = vec!["10.1.0.0/16".into()];
         })
         .await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let b = x.posts().last().and_then(Value::as_array).cloned().unwrap();
         assert!(!b.iter().any(is_allow_no), "{b:?}");
     }
@@ -1210,7 +1211,7 @@ mod tests {
             assert_eq!(stop(&x.w, &x.id).await.result, foreign);
             assert_eq!(remove(&x.w, &x.id).await.result, foreign);
             let old = x.edit(|p| p.public_key = NEW_KEY.into()).await;
-            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, foreign);
+            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), foreign);
             let ep: SocketAddr = "192.0.2.9:51820".parse().unwrap();
             assert_eq!(retarget(&x.w, &x.id, ep, None).await.result, foreign);
             assert!(x.posts().is_empty() && x.rec.lines().is_empty(), "{:?} {:?}", x.posts(), x.rec.lines());
@@ -1238,7 +1239,7 @@ mod tests {
         let x = linked(tun_with(|_| {}), LABEL, "running").await;
         let old = x.edit(|_| {}).await;
         let r = apply_edit(&x.w, &x.id, &old).await;
-        assert_eq!(r.result, Ok(()));
+        assert_eq!(r.result.map(drop), Ok(()));
         assert_eq!(r.sent, Sent::default());
         assert!(x.f.requests().is_empty(), "{:?}", x.f.requests());
         // DNS выключенной записи встанет стартом — пустого батча нет.
@@ -1255,7 +1256,7 @@ mod tests {
             ..TunnelEdit::default()
         };
         x.owned(move |d, id| record::edit(d, id, e)).await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         assert!(x.posts().is_empty(), "{:?}", x.posts());
     }
 
@@ -1264,12 +1265,12 @@ mod tests {
         let x = linked(tun_with(|c| c.peer.persistent_keepalive = Some("20-30".into())), LABEL, "disabled").await;
         // Диапазон → нижняя граница (паритет 2.x).
         let old0 = x.edit(|p| p.persistent_keepalive = Some("25-30".into())).await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old0).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old0).await.result.map(drop), Ok(()));
         let p = &x.posts()[0];
         assert!(p.to_string().contains(r#""keepalive-interval":{"interval":25}"#), "{p}");
         x.f.clear();
         let old1 = x.edit(|p| p.persistent_keepalive = None).await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old1).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old1).await.result.map(drop), Ok(()));
         let p = &x.posts()[0];
         assert!(p.to_string().contains(r#""keepalive-interval":{"no":true}"#), "{p}");
     }
@@ -1296,7 +1297,7 @@ mod tests {
         x.owned(move |d, id| record::edit(d, id, e)).await;
         let old2 = x.edit(|p| p.preshared_key = Some(String::new())).await;
         assert!(old2.peer().preshared_key.is_some());
-        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let b = x.posts()[0].as_array().unwrap().clone();
         assert!(b.contains(&ns_b("1.1.1.1", true)) && b.contains(&ns_b("9.9.9.9", false)), "{b:?}");
         assert!(!b.contains(&ns_b("8.8.8.8", false)), "{b:?}");
@@ -1375,7 +1376,7 @@ mod tests {
         let x = linked(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into()), LABEL, "running").await;
         let old = x.edit(|p| p.allowed_ips = vec!["10.0.0.0/8".into()]).await;
         let r = apply_edit(&x.w, &x.id, &old).await;
-        assert_eq!(r.result, Ok(()));
+        assert_eq!(r.result.map(drop), Ok(()));
         let b = x.posts()[0].clone();
         let want = peer_b(json!({"key": KEY, "allow-ips": [{"address": "10.0.0.0", "mask": "255.0.0.0"}], "keepalive-interval": {"no": true}}));
         assert_eq!(b, json!([want, allow_no_b("0.0.0.0", "0.0.0.0")]));
@@ -1388,7 +1389,7 @@ mod tests {
         let old = x.t();
         let e = edit_iface(&old, |e| e.addresses = vec!["10.0.0.2/32".into()]);
         x.owned(move |d, id| record::edit(d, id, e)).await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let b = x.posts()[0].as_array().unwrap().clone();
         assert!(b.contains(&iface_b(json!({"ipv6": {"address": [{"no": true}]}}))), "{b:?}");
         // IPv6 остался (сменился) — замена, без отдельного снятия.
@@ -1396,7 +1397,7 @@ mod tests {
         let old = x.t();
         let e = edit_iface(&old, |e| e.addresses = vec!["10.0.0.2/32".into(), "fd00::3/128".into()]);
         x.owned(move |d, id| record::edit(d, id, e)).await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let b = x.posts()[0].as_array().unwrap().clone();
         assert!(!b.contains(&iface_b(json!({"ipv6": {"address": [{"no": true}]}}))), "{b:?}");
     }
@@ -1447,7 +1448,7 @@ mod tests {
             let old = x.t();
             let e = TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() };
             x.owned(move |d, id| record::edit(d, id, e)).await;
-            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
             let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": {"via": "PPPoE0"}}))])] } else { vec![] };
             assert_eq!(x.posts(), want, "{conf}");
             // Обратно на «любой WAN».
@@ -1455,7 +1456,7 @@ mod tests {
             let e = TunnelEdit { wan: Some(WanRef::Auto), ..TunnelEdit::default() };
             x.owned(move |d, id| record::edit(d, id, e)).await;
             x.f.clear();
-            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
             let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": true}))])] } else { vec![] };
             assert_eq!(x.posts(), want, "{conf}");
         }
@@ -1467,7 +1468,7 @@ mod tests {
         let mut x = linked(tun_with(|_| {}), LABEL, "running").await;
         x.dns(&[("vpn.example.com", Ok(vec![ip("192.0.2.7")]))]);
         let old = x.edit(|p| p.endpoint = "vpn.example.com:51820".into()).await;
-        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(()));
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let want = peer_b(json!({"key": KEY, "endpoint": {"address": "192.0.2.7:51820"},
             "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}], "keepalive-interval": {"no": true}}));
         assert_eq!(x.posts(), vec![json!([want])]);

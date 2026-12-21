@@ -111,8 +111,10 @@ impl Reason {
             Reason::Dns(_) => {
                 outside || matches!(ev, E::Wan(WanChange::Up(_) | WanChange::Addr(_)) | E::Enable | E::Edited(_))
             }
+            // `KmodLoaded` — отказ `Suspend` без ответа NDMS: перезагрузки модуля не было,
+            // а остановка могла пройти наполовину; поднять обратно (финальное ревью).
             Reason::Ndms(_) => {
-                outside || matches!(ev, E::Wan(_) | E::Boot | E::Enable | E::Disable | E::Edited(_))
+                outside || matches!(ev, E::Wan(_) | E::Boot | E::Enable | E::Disable | E::Edited(_) | E::KmodLoaded)
             }
             // Р28: отказ на те же данные детерминирован, по хукам не повторяется.
             Reason::Rejected(_) => matches!(ev, E::Enable | E::Disable | E::Edited(_)),
@@ -435,6 +437,16 @@ impl Task {
             Err(_) if !trigger => return,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
         };
+        // Запись NDMS по `link` пропала, пока ядро не работало: как снос не нами (B21) —
+        // `RemovedExternally`, пересоздания нет (финальное ревью). Решение — по свежему
+        // списку, не по карте.
+        if matches!(ev, Event::Boot)
+            && let Some(l) = t.link()
+            && !map.contains_key(l.ndms())
+            && let Ok(None) = self.w.ndms.ifaces().confirm(l.ndms()).await
+        {
+            return self.forget(t, l.ndms()).await;
+        }
         let dev = self.dev(t);
         let iface = t.link().and_then(|l| map.get(l.ndms()));
         let up = admin_up(t, iface, &dev);
@@ -536,6 +548,8 @@ impl Task {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
             // nativewg: запись и есть конфигурация — принимать нечего.
             Event::Boot if kernel => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
+            // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
+            Event::Boot => self.reresolve(t, map).await,
             Event::Wan(WanChange::Down(id)) if kernel => self.wan_down(id, t, map).await,
             // Q8, Р6: перерезолв по смене WAN.
             Event::Wan(WanChange::Up(_) | WanChange::Addr(_)) => self.reresolve(t, map).await,
@@ -711,7 +725,11 @@ impl Task {
             Backend::NativeWg => {
                 let r = native::apply_edit(&self.w, &self.id, old).await;
                 self.stepped(r.sent, t);
-                r.result.map(|()| false)
+                // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
+                if let Ok(Some(ep)) = r.result {
+                    self.mem.send_modify(|m| m.endpoint = Some(ep));
+                }
+                r.result.map(|_| false)
             }
         }
     }
@@ -976,6 +994,12 @@ impl Task {
     /// `RemovedExternally`, пересоздания нет, намерение прежнее. Список не прочитан — ничего.
     async fn destroyed(&mut self, t: &Tunnel, ndms: &str) {
         let Ok(None) = self.w.ndms.ifaces().confirm(ndms).await else { return };
+        self.forget(t, ndms).await;
+    }
+
+    /// Записи `ndms` нет (проверено свежим списком): своё убирается, `link` снят, причина
+    /// `RemovedExternally`.
+    async fn forget(&mut self, t: &Tunnel, ndms: &str) {
         let r = match t.backend() {
             Backend::Kernel => kernel::forget_link(&self.w, &self.id, ndms).await,
             Backend::NativeWg => native::forget_link(&self.w, &self.id, ndms).await,
@@ -1435,6 +1459,25 @@ mod tests {
         assert_eq!(x.reason(), None);
     }
 
+    // Финальное ревью (minor): `Suspend` без ответа NDMS на `down` — модуль не
+    // перезагружается, задача получает `KmodLoaded` и поднимается обратно. Мутация: `Ndms`
+    // без `KmodLoaded` в таблице → `up` нет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_suspend_ndms_failure_restarted_by_kmod_loaded() {
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        x.f.rule("\"up\":false", Reply::Transport);
+        x.go();
+        let (tx, rx) = oneshot::channel();
+        x.ev(Event::Suspend(tx));
+        assert!(matches!(rx.await.unwrap(), Err(Reason::Ndms(_))));
+        x.f.clear_rules();
+        x.conf("disabled");
+        x.ev(Event::KmodLoaded);
+        x.sync().await;
+        assert_eq!(x.ups().last(), Some(&true), "{:?}", x.posts());
+        assert_eq!(x.reason(), None);
+    }
+
     // --- Режим старта kernel (ревью I3) ---
 
     // Мутация: всегда `Adopt` / всегда `Cold` → красный.
@@ -1558,7 +1601,7 @@ mod tests {
         let table: [(Reason, &[&str]); 11] = [
             (Reason::NoModule(String::new()), &["KmodLoaded", "Enable"]),
             (Reason::Dns(String::new()), &["World", "Hook", "WanUp", "WanAddr", "Enable", "Edited"]),
-            (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited"]),
+            (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
             (Reason::Rejected(String::new()), &["Enable", "Disable", "Edited"]),
             (Reason::WanDown, &["WanUp", "Boot", "Edited"]),
             (Reason::ParentDown, &["ParentUp", "Edited"]),
@@ -3273,6 +3316,30 @@ mod tests {
         }
     }
 
+    // Финальное ревью (minor): правка endpoint nativewg — новый адрес в памяти задачи, и
+    // перерезолв на тот же новый адрес команд не шлёт. Мутация: память не обновлена →
+    // `endpoint` прежний, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_native_endpoint_edit_updates_mem() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        let p = x.t().peer().clone();
+        let e = record::PeerEdit {
+            public_key: p.public_key,
+            preshared_key: None,
+            endpoint: "192.0.2.9:51820".into(),
+            allowed_ips: p.allowed_ips,
+            persistent_keepalive: p.persistent_keepalive,
+        };
+        x.edit(record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }).await;
+        assert_eq!(x.reason(), None);
+        assert_eq!(x.mem().endpoint, Some("192.0.2.9:51820".parse().unwrap()));
+        x.f.clear();
+        x.ev(Event::Wan(WanChange::Addr("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.posts(), Vec::<Value>::new());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn tunnels_b18_parent_up_reroutes_child() {
         let parent: TunnelId = PARENT.parse().unwrap();
@@ -3299,12 +3366,20 @@ mod tests {
         assert!(!has(&lines, "link del") && !has(&lines, "link add"), "{lines:?}");
         assert_eq!(x.posts(), Vec::<Value>::new());
         assert_eq!(x.reason(), None);
-        let mut x = fx(Be::N, "running", None, |_| {}).await;
-        x.go();
-        x.ev(Event::Boot);
-        x.sync().await;
-        assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());
-        assert_eq!(x.reason(), None);
+        // nativewg: перерезолв на адрес пира в ядре — тот же, команд нет; другой (DDNS
+        // сменился, пока ядро стояло) — перенацеливание. Мутация: `Boot` без перерезолва →
+        // второй случай без POST, красный.
+        for (live, moved) in [("192.0.2.1:51820", false), ("192.0.2.200:51820", true)] {
+            let mut x = fx(Be::N, "running", None, |_| {}).await;
+            let ep = live.parse().unwrap();
+            x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+            x.go();
+            x.ev(Event::Boot);
+            x.sync().await;
+            assert_eq!(x.posts().iter().any(|p| p.to_string().contains("192.0.2.1:51820")), moved, "{:?}", x.posts());
+            assert_eq!(x.ups(), Vec::<bool>::new());
+            assert_eq!(x.reason(), None);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -3318,6 +3393,25 @@ mod tests {
             assert_eq!(x.ups(), [true], "{be:?}");
             assert_eq!(x.reason(), None);
             assert_eq!(logged("I ", "интерфейс выключен — поднимаю").len(), 1, "{be:?}");
+        }
+    }
+
+    // Финальное ревью (declined#2): запись NDMS по `link` пропала, пока ядро не работало, —
+    // `Boot` её не пересоздаёт. Мутация: без проверки записи на `Boot` → создание/импорт,
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_boot_link_record_gone_removed_externally() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.f.drop_iface(be.ndms());
+            x.w.ndms.ifaces().mark_dirty();
+            x.go();
+            x.ev(Event::Boot);
+            x.sync().await;
+            assert_eq!(x.reason(), Some(Reason::RemovedExternally), "{be:?}");
+            assert_eq!(x.posts(), Vec::<Value>::new(), "{be:?}");
+            assert!(x.t().link().is_none(), "{be:?}");
+            assert!(x.t().enabled(), "{be:?}");
         }
     }
 

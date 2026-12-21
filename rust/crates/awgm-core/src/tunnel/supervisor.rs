@@ -1220,6 +1220,9 @@ mod tests {
         let mut x = sx().await;
         x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
         x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        // Адрес пира в ядре — тот же, что в записи: перерезолв `Boot` команд не шлёт.
+        let ep = Some("192.0.2.1:51820".parse().unwrap());
+        x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
         x.go();
         x.sync().await;
         let lines = x.lines();
@@ -1374,12 +1377,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_q2_hooks_routed_by_link_only() {
         const V6: &str = "[2001:db8::1]:51820";
-        let stat = vec![PeerStat { public_key: [0; 32], endpoint: Some("[2001:db8::9]:51820".parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
+        let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
         let mut x = sx().await;
         x.add(A, Backend::NativeWg, 2, "running", None, |c| c.peer.endpoint = V6.into()).await;
-        x.wg.set("nwg2", stat);
+        // На `Boot` адрес в ядре верный (перерезолв молчит); затем его сбивает NDMS (B12).
+        x.wg.set("nwg2", stat(V6));
         x.go();
         x.sync().await;
+        x.wg.set("nwg2", stat("[2001:db8::9]:51820"));
         x.reset();
         // Чужая запись того же типа — задаче ничего: страж endpoint молчит.
         x.hook(layer("Wireguard0", "nwg0", "link", "running")).await;
