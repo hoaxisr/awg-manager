@@ -554,9 +554,7 @@ impl Task {
     async fn wan_down(&mut self, id: &str, t: &Tunnel, map: &BTreeMap<String, Iface>) {
         match t.wan() {
             WanRef::Auto => {
-                // Память пуста (рестарт ядра) — WAN маршрута до endpoint.
-                let active = self.mem.borrow().active_wan.clone().or_else(|| t.endpoint_route().and_then(|r| r.wan.clone()));
-                if active.as_deref() != Some(id) {
+                if self.active_wan(t).as_deref() != Some(id) {
                     return;
                 }
                 match self.endpoint(t).await {
@@ -571,10 +569,29 @@ impl Task {
 
     /// Q8: адрес endpoint заново; сменился IP — перенацеливание, тот же — команд нет. Отказ
     /// резолва — W без причины: туннель работает на прежнем адресе.
+    ///
+    /// Кроме того перенацеливание идёт и на том же IP: у kernel — всегда (финальное ревью
+    /// C1: устройство WAN пересоздано — строка маршрута ушла вместе с ним, а хуки пачки
+    /// дают `Up`/`Addr` или ничего); в авто-режиме — когда выбор WAN сменился (I4: вернулся
+    /// предпочтительный, failback). Резолв не удался — тогда на известном адресе.
     async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
+        let kernel = t.backend() == Backend::Kernel;
+        let failback = *t.wan() == WanRef::Auto && {
+            let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
+            // Активный неизвестен (nativewg после рестарта ядра) — сравнивать не с чем.
+            let active = self.active_wan(t);
+            picked.is_some() && active.is_some() && picked != active
+        };
         let ep = match route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await {
             Ok(ep) => ep,
-            Err(e) => return crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id)),
+            Err(e) => {
+                crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id));
+                let known = self.mem.borrow().endpoint;
+                match known {
+                    Some(ep) if kernel || failback => ep,
+                    _ => return,
+                }
+            }
         };
         // Память пуста (рестарт ядра): kernel — адрес маршрута до endpoint; nativewg — адрес
         // пира в ядре (без DNS), он же — в память.
@@ -595,9 +612,15 @@ impl Task {
                 }
             };
         }
-        if known != Some(ep.ip()) {
+        if known != Some(ep.ip()) || kernel || failback {
             self.retarget(t, map, ep, false).await;
         }
+    }
+
+    /// WAN, на котором туннель работает: память шага; пуста (рестарт ядра) — WAN маршрута
+    /// до endpoint (у nativewg его нет).
+    fn active_wan(&self, t: &Tunnel) -> Option<String> {
+        self.mem.borrow().active_wan.clone().or_else(|| t.endpoint_route().and_then(|r| r.wan.clone()))
     }
 
     /// Адрес пира записи в устройстве `nwgN`; заглушка NDMS (B12) — не адрес.
@@ -629,9 +652,11 @@ impl Task {
                 };
                 (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent.as_deref()).await, tg.wan_id)
             }
-            // WAN выбирает прошивка (`connect`) — память шага о нём прежняя.
+            // WAN выбирает прошивка (`connect`); в память — выбор модели, как у старта
+            // (`started`): иначе failback (I4) повторялся бы на каждый `Wan(Up)`.
             Backend::NativeWg => {
-                let wan_id = self.mem.borrow().active_wan.clone();
+                let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
+                let wan_id = picked.or_else(|| self.mem.borrow().active_wan.clone());
                 (native::retarget(&self.w, &self.id, ep, via_of(t)).await, wan_id)
             }
         };
@@ -3070,6 +3095,77 @@ mod tests {
         assert_eq!((x.reason(), x.sent()), (None, (0, 0)));
     }
 
+    // Финальное ревью C1: PPPoE переподнялся (устройство `ppp0` пересоздано — строка
+    // маршрута до endpoint ушла с ним), адрес endpoint тот же. Мутации: `place_route` с
+    // «тот же — команд нет» / перерезолв kernel только на новом IP → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c1_kernel_wan_recreated_route_replaced() {
+        // Поднятый: `Wan(Up)` с тем же IP.
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        x.adopted().await;
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert!(has(&x.lines(), "route replace 192.0.2.1/32 via 10.1.1.1 dev ppp0"), "{:?}", x.lines());
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        assert_eq!(x.reason(), None);
+        // Повтор `WanDown` по `Wan(Up)` — приём работающего.
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        x.adopted().await;
+        x.no_wan();
+        x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.reason(), Some(Reason::WanDown));
+        x.wan.lock().unwrap().update(&map_from_fixture(KN1810), &BTreeSet::new(), &|_| Some("ppp0".into()));
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert!(has(&x.lines(), "route replace 192.0.2.1/32 via 10.1.1.1 dev ppp0"), "{:?}", x.lines());
+        assert!(x.ups().is_empty(), "{:?}", x.posts());
+        assert_eq!(x.reason(), None);
+    }
+
+    // Финальное ревью I4: авто-режим после failover — вернулся предпочтительный WAN, тот же
+    // адрес endpoint: путь обратно на него. Мутация: без сравнения выбора с активным →
+    // kernel остаётся на ISP2 (маршрут через eth4), nativewg — без POST, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i4_auto_failback_to_preferred_wan() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.converge().await;
+            assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"), "{be:?}");
+            x.isp2(false);
+            x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+            x.ev(Event::Wan(WanChange::Up("ISP2".into())));
+            x.sync().await;
+            assert_eq!(x.mem().active_wan.as_deref(), Some("ISP2"), "{be:?}");
+            // PPPoE0 вернулся и предпочтительнее.
+            let mut map = map_from_fixture(KN1810);
+            let mut i = map["PPPoE0"].clone();
+            i.id = "ISP2".into();
+            map.insert("ISP2".into(), i);
+            map.get_mut("PPPoE0").unwrap().priority = 10;
+            let ch = x.wan.lock().unwrap().update(&map, &BTreeSet::new(), &|_| Some("eth3".into()));
+            assert_eq!(ch, [WanChange::Up("PPPoE0".into())]);
+            x.f.clear();
+            x.lines_from = x.rec.lines().len();
+            x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+            x.sync().await;
+            assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"), "{be:?}");
+            assert_eq!(x.reason(), None, "{be:?}");
+            assert!(x.ups().is_empty(), "{be:?}: {:?}", x.posts());
+            match be {
+                Be::K => assert!(has(&x.lines(), "route replace 192.0.2.1/32 via 10.1.1.1 dev ppp0"), "{:?}", x.lines()),
+                Be::N => assert!(x.posts().iter().any(|p| p.to_string().contains("\"connect\":true")), "{:?}", x.posts()),
+            }
+            // Ещё один `Wan(Up)` того же: выбор равен активному — у nativewg команд нет.
+            if be == Be::N {
+                x.f.clear();
+                x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+                x.sync().await;
+                assert!(x.posts().is_empty(), "{:?}", x.posts());
+            }
+        }
+    }
+
     // Мутация: разбор WAN/родителя/хука до проверки `enabled` → команды, красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_n5_external_tunnel_untouched_by_wan_parent_hook() {
@@ -3104,16 +3200,29 @@ mod tests {
         }
     }
 
-    // Мутация: перенацеливание на любой смене WAN (без сравнения адреса) / никогда → красный.
+    // Мутация: перенацеливание nativewg на любой смене WAN (без сравнения адреса) / никогда
+    // → красный. kernel на том же IP маршрут ставит всегда (C1) — его тест выше.
     #[tokio::test(start_paused = true)]
     async fn tunnels_q8_reresolve_on_wan_change_retargets_only_on_new_ip() {
+        let mut x = fx(Be::N, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+        let dns = x.swap_dns();
+        dns.set(Ok("192.0.2.1"));
+        x.converge().await;
+        x.f.clear();
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.posts(), Vec::<Value>::new());
+        dns.set(Ok("192.0.2.7"));
+        x.ev(Event::Wan(WanChange::Addr("PPPoE0".into())));
+        x.sync().await;
+        assert!(x.posts().iter().any(|p| p.to_string().contains("192.0.2.7:51820")), "{:?}", x.posts());
+        assert_eq!(x.mem().endpoint, Some("192.0.2.7:51820".parse().unwrap()));
+        assert_eq!(x.reason(), None);
+
         let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.peer.endpoint = format!("{HOST}:51820")).await;
         let dns = x.swap_dns();
         dns.set(Ok("192.0.2.1"));
         x.adopted().await;
-        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
-        x.sync().await;
-        assert_eq!(x.sent(), (0, 0), "{:?}", x.lines());
         dns.set(Ok("192.0.2.7"));
         x.ev(Event::Wan(WanChange::Addr("PPPoE0".into())));
         x.sync().await;
@@ -3126,20 +3235,26 @@ mod tests {
         assert_eq!(x.reason(), None);
     }
 
+    // Отказ резолва: nativewg — команд нет; kernel — маршрут на известный адрес (C1).
     #[tokio::test(start_paused = true)]
     async fn tunnels_q8_resolve_failure_keeps_running() {
-        let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-        let dns = x.swap_dns();
-        dns.set(Ok("192.0.2.1"));
-        x.adopted().await;
-        dns.set(Err("SERVFAIL"));
-        crate::log::take_lines();
-        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
-        x.sync().await;
-        assert_eq!(logged("W ", "SERVFAIL").len(), 1);
-        assert_eq!(x.reason(), None);
-        assert_eq!(x.sent(), (0, 0));
-        assert_eq!(x.mem().endpoint, Some("192.0.2.1:51820".parse().unwrap()));
+        for be in [Be::N, Be::K] {
+            let mut x = fx(be, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set(Ok("192.0.2.1"));
+            x.converge().await;
+            x.f.clear();
+            x.lines_from = x.rec.lines().len();
+            dns.set(Err("SERVFAIL"));
+            crate::log::take_lines();
+            x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+            x.sync().await;
+            assert_eq!(logged("W ", "SERVFAIL").len(), 1, "{be:?}");
+            assert_eq!(x.reason(), None);
+            assert_eq!(x.posts(), Vec::<Value>::new(), "{be:?}");
+            assert_eq!(has(&x.lines(), "route replace 192.0.2.1/32"), be == Be::K, "{be:?}: {:?}", x.lines());
+            assert_eq!(x.mem().endpoint, Some("192.0.2.1:51820".parse().unwrap()));
+        }
     }
 
     #[tokio::test(start_paused = true)]

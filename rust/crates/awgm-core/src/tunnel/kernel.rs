@@ -247,7 +247,7 @@ async fn start_steps(
         }
     }
     // 10. Без маршрута до endpoint маршрута по умолчанию нет (Р16): интерфейс остаётся поднят.
-    place_route(op, ep.ip(), wan, parent, &dev, false).await?;
+    place_route(op, ep.ip(), wan, parent, &dev).await?;
     // 11.
     if t.default_route() {
         op.write(&own.default_route(false), tolerate_none).await?;
@@ -564,7 +564,7 @@ async fn replace_addresses(op: &Op<'_>, t: &Tunnel, k: &str) -> Result<(), Reaso
     Ok(())
 }
 
-/// Приём работающего: только `syncconf`, адреса и сверка маршрута (ревью N3).
+/// Приём работающего: только `syncconf`, адреса и маршрут (ревью N3).
 async fn adopt_running(
     op: &Op<'_>,
     t: &Tunnel,
@@ -575,19 +575,14 @@ async fn adopt_running(
 ) -> Result<(), Reason> {
     syncconf(op, t, k, "syncconf", ep).await?;
     replace_addresses(op, t, k).await?;
-    place_route(op, ep.ip(), wan, parent, k, true).await
+    place_route(op, ep.ip(), wan, parent, k).await
 }
 
 /// Маршрут до endpoint (B16, B18) в `owned`. Прежний свой в другое место снимается до
-/// нового. `keep_same` — тот же уже стоит: команд нет (приём, перенацеливание).
-async fn place_route(
-    op: &Op<'_>,
-    ip: IpAddr,
-    wan: Option<WanDev<'_>>,
-    parent: Option<&str>,
-    k: &str,
-    keep_same: bool,
-) -> Result<(), Reason> {
+/// нового. Тот же по записи всё равно ставится (`replace`): устройство WAN или родителя
+/// могло пересоздаться и унести строку с собой (PPPoE, финальное ревью C1), а запись
+/// `owned` об этом не знает.
+async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, parent: Option<&str>, k: &str) -> Result<(), Reason> {
     let snap = op.w.store.get();
     let others: Vec<&EndpointRoute> =
         snap.tunnels.iter().filter(|(i, _)| *i != op.id).filter_map(|(_, t)| t.endpoint_route()).collect();
@@ -596,15 +591,11 @@ async fn place_route(
         (None, Some(w)) => (w.dev, Some(w.id)),
         (None, None) => return Err(Reason::WanDown),
     };
-    if let Some(old) = tunnel(&snap, op.id)?.endpoint_route() {
-        let same = old.ip == ip && old.dev == dev && old.wan.as_deref() == wan_id;
-        if same && keep_same {
-            return Ok(());
-        }
-        if !same {
-            route::unset(op, old, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
-            op.save(|d, id| record::set_endpoint_route(d, id, None)).await?;
-        }
+    if let Some(old) = tunnel(&snap, op.id)?.endpoint_route()
+        && !(old.ip == ip && old.dev == dev && old.wan.as_deref() == wan_id)
+    {
+        route::unset(op, old, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
+        op.save(|d, id| record::set_endpoint_route(d, id, None)).await?;
     }
     let r = match (parent, wan) {
         (Some(p), _) => route::set_via_parent(op, ip, p, &others).await,
@@ -795,7 +786,7 @@ async fn retarget_steps(
         stdin: None,
     };
     op.run(&cmd).await.map_err(kernel)?;
-    place_route(op, endpoint.ip(), wan, parent, k, true).await
+    place_route(op, endpoint.ip(), wan, parent, k).await
 }
 
 /// `a.b.c.d/p` → адрес и маска.
@@ -1118,11 +1109,14 @@ mod tests {
     async fn tunnels_n3_adopt_of_running_sends_no_post() {
         let x = linked(tun_with(|_| {}), LABEL, "running", Some("amneziawg")).await;
         x.owned(|d, id| record::set_endpoint_route(d, id, Some(route("192.0.2.1")))).await;
+        x.gw();
         let r = x.start(StartMode::Adopt).await;
         assert_eq!(r.result, Ok(Started::Up(Some("192.0.2.1:51820".parse().unwrap()))));
         assert_eq!(r.sent.updown, None);
         assert!(x.posts().is_empty(), "{:?}", x.posts());
-        assert_eq!(x.lines(), vec![awg("syncconf opkgtun3 /dev/stdin"), ip("address replace 10.0.0.2/32 dev opkgtun3")]);
+        // Маршрут ставится и при том же по записи (финальное ревью C1).
+        assert_eq!(&x.lines()[..2], [awg("syncconf opkgtun3 /dev/stdin"), ip("address replace 10.0.0.2/32 dev opkgtun3")]);
+        assert_eq!(&x.lines()[2..], [ip("route get 192.0.2.1 oif eth3"), ip("route replace 192.0.2.1/32 via 10.1.1.1 dev eth3")]);
         // Ревью T6: отказ резолва при приёме работающего — W, без команд, `Up`.
         let x = linked(tun_with(|c| c.peer.endpoint = "vpn.invalid:51820".into()), LABEL, "running", Some("amneziawg")).await;
         crate::log::take_lines();
