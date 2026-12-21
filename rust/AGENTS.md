@@ -115,7 +115,7 @@ Stop and ask when the request has several readings, or something is unclear. Sta
 - Commit subject ≤ 60 characters, conventional prefix (`feat(core): …`, `fix(tunnel): …`,
   `test(store): …`), **no body**. No tool or session attribution lines.
 - `git add` explicit paths only. Do not commit plans, scratch notes, local scripts or binaries.
-- PRs target the 3.0 branch the maintainer names, not `develop` (`develop` carries 2.x fixes
+- PRs target `module/30-with-rust`, not `develop` (`develop` carries 2.x fixes
   only). One topic each. Do not stack PRs.
 
 PR checklist:
