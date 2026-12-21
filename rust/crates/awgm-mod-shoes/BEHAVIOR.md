@@ -2,9 +2,10 @@
 
 Go source (reference): `internal/singbox`, `internal/singbox/router`,
 `internal/singbox/dnsrewrite`. Executor: `shoes`, an external Rust proxy; its
-behaviour below was read from its source at `6d999799` (branch `awg-manager`).
-Status: under decision. B1-B20 cover the library part and follow the scope
-agreed with the maintainer; anything that depends on Q1-Q10 has no code.
+behaviour below was read from its source at `6d999799` (branch `awg-manager`),
+the controller's (B21-B30) at `85cc3f1c`.
+Status: under decision. B1-B31 cover the library part and follow the agreed
+scope; anything that depends on an open question has no code.
 
 ## Purpose
 
@@ -116,7 +117,8 @@ exist, and never passes through the module itself.
 - **B18 - The controller is a unix socket with a secret.** Source: shoes
   `src/clash_api`. `clash_api_path` points into `AWGM_RUN_DIR`; shoes requires
   that directory to be private (0700, as the core creates it) and the header
-  `Authorization: Bearer <secret>` on every request.
+  `Authorization: Bearer <secret>` on every request. A secret that cannot travel
+  in that header (not printable ASCII, a space at either end) is refused.
 
 - **B19 - An invalid configuration is refused whole.** Source: `MODULES.md` §4.
   The error names the part (and the rule by index). Nothing is dropped or
@@ -125,6 +127,80 @@ exist, and never passes through the module itself.
 - **B20 - The secret stays out of sight.** Source: `MODULES.md` §8. It exists in
   the 0600 file only: not in argv, in the journal (B9), in check diagnostics
   (B7) or in `Debug` output.
+
+- **B21 - The controller client.** Source: `internal/singbox/clash.go`, shoes
+  `src/clash_api`. One request per connection on the socket of B18, with the
+  header and without `Origin`. Names in paths are encoded. Failures are told
+  apart: nobody listens; the answer broke off or stayed out for 5 s (a change may
+  have been applied); an answer shoes does not give; an error status with shoes'
+  message. Nothing is repeated. The 5 s are a limit on one wait, not a pause.
+
+- **B22 - Version of the running process.** Source: `clash.go` (`Version`,
+  `IsHealthy`), shoes `src/clash_api/router.rs`. `/version` says
+  `shoes <version>` without the build part; it is compared as in B2. Any answer
+  means that the controller is up.
+
+- **B23 - Nodes and latency.** Source: `clash.go` (`GetProxies`, `HasOutbound`,
+  `SelectorActive`), `internal/monitoring/clashstate.go`. Clients and groups come
+  by name with kind, members, selected member and up to ten delay tests. The
+  latency is the last test; after a failed one there is none. An unknown name is
+  "none", not an error. A reload empties the history. A selector's own history
+  has only tests made by its own name.
+
+- **B24 - Testing one node.** Source: `delaychecker.go`, shoes
+  `src/control/probes.rs`. Outcomes: milliseconds; timed out (504); failed (503:
+  the node refused at once, or shoes was changing its configuration - shoes does
+  not say which). None is an error of the controller, and none is repeated: Go's
+  second attempt after 150 ms is dropped. shoes runs 16 tests at a time and lets
+  the others wait at the cost of their own timeout. So the client sends 16 at
+  most and holds the rest back, and each test has its whole timeout. Group tests
+  (B25) use the same 16 places in shoes and are not counted here: beside a large
+  one, 504 may still mean "was not reached".
+
+- **B25 - Testing a group.** Source: `internal/api/singbox_proxies.go`. The result
+  names the members that answered. 504 means that every member failed: an empty
+  result, not an error.
+
+- **B26 - Selecting and closing.** Source: `clash.go` (`SetSelector`). Selecting a
+  member applies to new connections. shoes refuses it for anything but a selector
+  and for a foreign member. One connection or all of them can be closed; one that
+  is gone already is not an error.
+
+- **B27 - Connections.** Source: `clash.go` (`GetConnections`),
+  `frontend/src/lib/types/singboxConnections.ts`, shoes `src/control/flows.rs`.
+  Read once, or from the WebSocket on which shoes pushes the whole list at once
+  and then every second. `chains` starts with the last hop's client, then its
+  groups, then the hop before it. So `chains[0]` is the tunnel the traffic leaves
+  through: with B14 its tag, or `DIRECT`. A tunnel of several hops has to carry
+  its tag as the name of the last hop. `rule` shows a target as `via.<tag>`.
+
+- **B28 - Traffic by tag.** Source: `internal/singbox/traffic.go`. Every name in a
+  chain is credited with the connection's bytes, once per connection. The
+  `via.<tag>` groups are left out. These sums cover open connections and fall
+  when one closes; the process totals include closed ones and only grow.
+
+- **B29 - No size limit on the list.** Source: `traffic.go` (`SetReadLimit`). Go
+  drops the stream when a list exceeds 1 MiB, about 1300 connections. Here the
+  list is decoded from the socket while it arrives, and one record is held at a
+  time. Memory depends on the longest record (shoes cuts rule texts at 4 KiB) and
+  on the number of tags, not on the number of connections. shoes itself sends no
+  list above 32 MiB; that is reported as such.
+
+- **B30 - End of the stream.** Source: `traffic.go` (`Run`). It ends when shoes
+  stops, or when its owner closes it, from another thread too, which also wakes a
+  waiting read. The client does not reconnect: Go's 3 s pause is dropped. The
+  owner opens a new stream when shoes has started.
+
+- **B31 - What shoes cannot do.** Source: shoes source, checked live.
+  - Fallback groups (the first working member in order). A url-test group takes
+    the fastest member and is no substitute. A configuration with a Fallback
+    group is refused with that reason.
+  - Clearing desync state (`/desync`): 404.
+  - The bandwidth test (`POST /proxies/<tag>/bandwidth`): 404. Go shows it only
+    for a binary that lists `bandwidth-test-v1`, which shoes does not.
+
+  Other groups (selector, url-test, load balancing) exist in shoes, but this
+  module does not set them up yet (Q14). They are refused too.
 
 ## Start, stop, removal
 
@@ -206,10 +282,31 @@ None in this part. `public`: none.
 - **Q9 - Traffic numbers.** Per-tunnel traffic comes from `/connections`. Reading it
   on a timer is polling; as a WebSocket, shoes pushes it every second. The
   module would need a WebSocket client. Recommendation: WebSocket, open only
-  while `viewers.present`. Decision: - .
+  while `viewers.present`. Decision: a WebSocket client in this crate, now
+  (B27-B30). Opening it by `viewers.present` waits for the core socket.
 - **Q10 - Rule-set files.** Who downloads them, and where they live (flash or tmpfs)
   is open. This part needs only that a changed list comes under a new path.
   Decision: - .
+- **Q11 - Saying what an engine supports.** The panel has to hide Fallback groups,
+  desync and the bandwidth test for shoes. `capabilities` in the manifest is a
+  closed list of rights towards the core and has no form for this. Options: (a)
+  engine features in the manifest; (b) in the module's own API; (c) the panel
+  knows the engines. Recommendation: (b), because features follow the version of
+  the binary. Decision: - .
+- **Q12 - Traffic history with the panel closed.** Go reads the stream all the time
+  and feeds the speed graphs even when nobody watches (`traffic.go`). With Q9 the
+  graph is empty when the panel opens. Options: (a) accept; (b) keep the stream
+  open always, a decode of the whole list every second. Recommendation: (a).
+  Decision: - .
+- **Q13 - Regular delay tests.** Go tests every node each minute while the panel is
+  open (`delaychecker.go`). By `rust/AGENTS.md` a timer is no reason to act.
+  Options: (a) test on user action and when the panel opens; (b) url-test groups,
+  which shoes tests by itself. Recommendation: (a), and (b) where the user has
+  such a group. Decision: - .
+- **Q14 - Groups.** Selecting (B26) and group tests (B25) need groups in the
+  configuration, and the agreed scope has none: only `via.<tag>` exist, which
+  shoes does not let select. To agree: which kinds, the url-test address, interval
+  and tolerance, and whether a selection survives a restart. Decision: - .
 
 ## Go tests
 
@@ -236,3 +333,20 @@ are not reviewed yet and belong to later parts.
 | `TestApplyOutboundDomainResolver_*` | not needed: outbounds have no server name |
 | `TestFakeIPPoolCollisions_*`, `TestDeriveTunDNS_*`, `TestFakeipWithConfig_*`, `TestFakeipGuard_*`, `TestGetStatus_FakeIPMode_*` | later: interface setup and the owner of the model, Q2 |
 | `TestEnsurePolicyTunInbound`, `TestFilterPolicyTunInbound` | B13; merging of slots is dropped |
+| `TestClashClient_GetProxies`, `TestClashClient_HasOutbound`, `TestClashClient_SelectorActive` | ported: B23 |
+| `TestClashClient_HasOutbound_ClashDown`, `TestClashClient_IsHealthy` | B21, B22: "not reachable" is an error of its own, not "no such node" |
+| `TestClashClient_DelayTest` | ported: B24 |
+| `TestClashClient_DelayTestHonorsContext` | not ported: a running test cannot be cancelled; it ends with its timeout |
+| `TestClashClient_Version` | ported: B22 |
+| `TestClashClient_SetSelector` | ported: B26 |
+| `TestClashClient_GetConnections` | ported: B27; ports as numbers are not needed, shoes sends text |
+| `TestClashClient_SetAddressConcurrent`, `TestClashPort_ReachesBaseConfig`, `TestSetClashController`, `TestOperator_ApplyClashPort`, `TestEffectiveClashPort` | not needed: a unix socket, no port to change |
+| `TestTrafficAggregator_Ingest`, `_IngestEmptyChains`, `_IngestCreditsEveryChainHop`, `_IngestDedupsWithinSingleConnection`, `_IngestAccumulatesAcrossConnections` | ported: B28 |
+| `TestTrafficAggregator_IngestBadJSON` | B30: an error that ends the stream, not a skipped message |
+| `TestTrafficAggregator_Publish*`, `_WatchedPublishes`, `_IdleSkipsPublishButFeedsHistory` | later: publishing needs the core socket; Q12 |
+| `TestDelayChecker_CheckOne_Success`, `_CheckOne_Timeout`, `_Check_AllTunnels` | ported in part: B24 |
+| `TestDelayChecker_CheckOne_Retry*`, `_CheckOne_CtxCanceledDuringBackoff` | not needed: pauses are forbidden, B24 |
+| `TestDelayChecker_Run_*`, `_TicksTunnelsAndSubActiveTags`, `_ProbeReportsInFlightDistinctly` | open: Q13 |
+| `TestClashState_LatencyForOutbound_HappyPath`, `_Unreachable`, `_ZeroDelay` | ported: B21, B23 |
+| `TestClashState_CacheHit`, `_CacheExpiry` | not needed: caches by age are forbidden |
+| `TestSingboxProxiesHandler_*` | B23, B25, B26; the API itself comes later |
