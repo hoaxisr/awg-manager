@@ -7,7 +7,7 @@
 //! (`Order`), чтобы тесты на x86 проверяли и big-endian.
 
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 
@@ -38,6 +38,10 @@ const WGPEER_A_ENDPOINT: u16 = 4;
 const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
 const WGPEER_A_RX_BYTES: u16 = 7;
 const WGPEER_A_TX_BYTES: u16 = 8;
+const WGPEER_A_ALLOWEDIPS: u16 = 9;
+const WGALLOWEDIP_A_FAMILY: u16 = 1;
+const WGALLOWEDIP_A_IPADDR: u16 = 2;
+const WGALLOWEDIP_A_CIDR_MASK: u16 = 3;
 
 /// Ядро кладёт в датаграмму дампа не больше 32 КиБ (netlink_dump); больше — MSG_TRUNC.
 const RECV_BUF: usize = 32 * 1024;
@@ -68,6 +72,9 @@ pub struct PeerStat {
     pub last_handshake: Option<u64>,
     pub rx: u64,
     pub tx: u64,
+    /// Сети пира (адрес, длина префикса) — как их поставил владелец устройства (у nativewg
+    /// — NDMS): по ним полное применение снимает лишние (приёмка задачи 17).
+    pub allowed_ips: Vec<(IpAddr, u8)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -190,10 +197,11 @@ struct Part {
     handshake: Option<u64>,
     rx: Option<u64>,
     tx: Option<u64>,
+    allowed: Vec<(IpAddr, u8)>,
 }
 
 fn parse_peer(mut buf: &[u8], o: Order) -> Result<Part, WgError> {
-    let (mut key, mut p) = (None, Part { key: [0; 32], endpoint: None, handshake: None, rx: None, tx: None });
+    let (mut key, mut p) = (None, Part { key: [0; 32], endpoint: None, handshake: None, rx: None, tx: None, allowed: Vec::new() });
     while !buf.is_empty() {
         let (ty, v) = next_attr(&mut buf, o)?;
         match ty {
@@ -212,11 +220,39 @@ fn parse_peer(mut buf: &[u8], o: Order) -> Result<Part, WgError> {
             }
             WGPEER_A_RX_BYTES => p.rx = exact(v, "rx").ok().map(|b| o.u64(b)),
             WGPEER_A_TX_BYTES => p.tx = exact(v, "tx").ok().map(|b| o.u64(b)),
+            WGPEER_A_ALLOWEDIPS => {
+                let mut list = v;
+                while !list.is_empty() {
+                    if let Some(net) = allowed_ip(next_attr(&mut list, o)?.1, o)? {
+                        p.allowed.push(net);
+                    }
+                }
+            }
             _ => {}
         }
     }
     p.key = key.ok_or(WgError::Malformed("пир без ключа"))?;
     Ok(p)
+}
+
+/// Сеть пира; неполная или иного семейства — `None` (как неожиданная длина поля выше).
+fn allowed_ip(mut buf: &[u8], o: Order) -> Result<Option<(IpAddr, u8)>, WgError> {
+    let (mut family, mut ip, mut cidr) = (None, None, None);
+    while !buf.is_empty() {
+        let (ty, v) = next_attr(&mut buf, o)?;
+        match ty {
+            WGALLOWEDIP_A_FAMILY => family = exact(v, "семейство").ok().map(|b| i32::from(o.u16(b))),
+            WGALLOWEDIP_A_IPADDR => ip = Some(v),
+            WGALLOWEDIP_A_CIDR_MASK => cidr = exact::<1>(v, "длина префикса").ok().map(|b| b[0]),
+            _ => {}
+        }
+    }
+    let ip = match (family, ip) {
+        (Some(libc::AF_INET), Some(v)) => exact::<4>(v, "адрес").ok().map(IpAddr::from),
+        (Some(libc::AF_INET6), Some(v)) => exact::<16>(v, "адрес").ok().map(IpAddr::from),
+        _ => None,
+    };
+    Ok(ip.zip(cidr))
 }
 
 fn exact<const N: usize>(v: &[u8], what: &'static str) -> Result<[u8; N], WgError> {
@@ -289,6 +325,7 @@ impl Part {
         self.handshake = self.handshake.or(next.handshake);
         self.rx = self.rx.or(next.rx);
         self.tx = self.tx.or(next.tx);
+        self.allowed.extend(next.allowed);
     }
 
     fn finish(self) -> PeerStat {
@@ -298,6 +335,7 @@ impl Part {
             last_handshake: self.handshake.filter(|&s| s != 0),
             rx: self.rx.unwrap_or(0),
             tx: self.tx.unwrap_or(0),
+            allowed_ips: self.allowed,
         }
     }
 }
@@ -577,8 +615,8 @@ mod tests {
 
     fn want_two() -> Vec<PeerStat> {
         vec![
-            PeerStat { public_key: KEY_A, endpoint: Some("1.2.3.4:51820".parse().unwrap()), last_handshake: Some(HS), rx: RX, tx: TX },
-            PeerStat { public_key: KEY_B, endpoint: Some("[2001:db8::1]:443".parse().unwrap()), last_handshake: Some(HS + 5), rx: TX, tx: RX },
+            PeerStat { public_key: KEY_A, endpoint: Some("1.2.3.4:51820".parse().unwrap()), last_handshake: Some(HS), rx: RX, tx: TX, allowed_ips: vec![] },
+            PeerStat { public_key: KEY_B, endpoint: Some("[2001:db8::1]:443".parse().unwrap()), last_handshake: Some(HS + 5), rx: TX, tx: RX, allowed_ips: vec![] },
         ]
     }
 
@@ -598,7 +636,7 @@ mod tests {
         for o in [LE, BE] {
             let p = peer(o, 0, KEY_A, &[attr(o, WGPEER_A_LAST_HANDSHAKE_TIME, &ts16(o, 0))]);
             let got = parse_dump_in(&[device(o, &[p]), done(o)].concat(), o).unwrap();
-            assert_eq!(got, vec![PeerStat { public_key: KEY_A, endpoint: None, last_handshake: None, rx: 0, tx: 0 }]);
+            assert_eq!(got, vec![PeerStat { public_key: KEY_A, endpoint: None, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
         }
     }
 
@@ -612,6 +650,30 @@ mod tests {
             // Нулевые 8 байт — тоже «не было».
             let p = peer(o, 0, KEY_A, &[attr(o, WGPEER_A_LAST_HANDSHAKE_TIME, &[0u8; 8])]);
             assert_eq!(parse_dump_in(&[device(o, &[p]), done(o)].concat(), o).unwrap()[0].last_handshake, None);
+        }
+    }
+
+    /// Сеть пира: WGALLOWEDIP_A_FAMILY (порядок хоста), _IPADDR (сетевой), _CIDR_MASK.
+    fn allowed(o: Order, i: u16, family: i32, ip: &[u8], cidr: u8) -> Vec<u8> {
+        let family = u16::try_from(family).unwrap();
+        nested(o, i, &[attr(o, 1, &u16b(o, family)), attr(o, 2, ip), attr(o, 3, &[cidr])])
+    }
+
+    // Приёмка задачи 17: сети пира — из дампа, и из продолжения пира в следующем
+    // сообщении; неполная запись (без адреса) пропущена. Мутация: продолжение не
+    // сливается → красный.
+    #[test]
+    fn rci_b16_allowed_ips_parsed_across_messages() {
+        let v6: Ipv6Addr = "fd00:250::".parse().unwrap();
+        for o in [LE, BE] {
+            let a1 = peer(o, 0, KEY_A, &[nested(o, WGPEER_A_ALLOWEDIPS, &[
+                allowed(o, 0, libc::AF_INET, &[10, 250, 250, 0], 24),
+                nested(o, 1, &[attr(o, 1, &u16b(o, 2))]),
+            ])]);
+            let a2 = peer(o, 0, KEY_A, &[nested(o, WGPEER_A_ALLOWEDIPS, &[allowed(o, 0, libc::AF_INET6, &v6.octets(), 64)])]);
+            let got = parse_dump_in(&[device(o, &[a1]), device(o, &[a2]), done(o)].concat(), o).unwrap();
+            assert_eq!(got.len(), 1, "{o:?}");
+            assert_eq!(got[0].allowed_ips, vec![(IpAddr::from([10, 250, 250, 0]), 24), (IpAddr::V6(v6), 64)], "{o:?}");
         }
     }
 
@@ -635,7 +697,7 @@ mod tests {
             assert_eq!(keys, vec![KEY_A, KEY_B, KEY_C], "{o:?}");
             assert_eq!(
                 got[1],
-                PeerStat { public_key: KEY_B, endpoint: Some("5.6.7.8:1000".parse().unwrap()), last_handshake: Some(HS), rx: RX, tx: TX }
+                PeerStat { public_key: KEY_B, endpoint: Some("5.6.7.8:1000".parse().unwrap()), last_handshake: Some(HS), rx: RX, tx: TX, allowed_ips: vec![] }
             );
             assert_eq!((got[2].rx, got[2].tx), (3, 0));
         }
@@ -662,9 +724,9 @@ mod tests {
             assert_eq!(
                 got,
                 vec![
-                    PeerStat { public_key: KEY_A, endpoint: None, last_handshake: None, rx: 0, tx: TX },
-                    PeerStat { public_key: KEY_B, endpoint: None, last_handshake: Some(HS), rx: RX, tx: 0 },
-                    PeerStat { public_key: KEY_C, endpoint: Some("5.6.7.8:1000".parse().unwrap()), last_handshake: None, rx: 3, tx: 0 },
+                    PeerStat { public_key: KEY_A, endpoint: None, last_handshake: None, rx: 0, tx: TX, allowed_ips: vec![] },
+                    PeerStat { public_key: KEY_B, endpoint: None, last_handshake: Some(HS), rx: RX, tx: 0, allowed_ips: vec![] },
+                    PeerStat { public_key: KEY_C, endpoint: Some("5.6.7.8:1000".parse().unwrap()), last_handshake: None, rx: 3, tx: 0, allowed_ips: vec![] },
                 ],
                 "{o:?}"
             );

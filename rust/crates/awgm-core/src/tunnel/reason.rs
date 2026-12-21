@@ -4,7 +4,8 @@ use crate::ndms::write::WriteError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Reason {
-    #[error("нет модуля ядра: {0}")]
+    /// Текст — от `KmodError` (он сам называет модуль): префикс его дублировал.
+    #[error("{0}")]
     NoModule(String),
     #[error("DNS: {0}")]
     Dns(String),
@@ -56,5 +57,13 @@ mod tests {
         assert!(matches!(Reason::from(b), Reason::Rejected(ref m) if m.contains("file exists")));
         let sh = WriteError::Shape { msg: "не массив".into() };
         assert!(matches!(Reason::from(sh), Reason::Rejected(ref m) if m.contains("не массив")));
+    }
+
+    // Приёмка задачи 17: текст `KmodError` сам говорит, что с модулем; префикс причины его
+    // дублировал. Мутация: вернуть префикс → красный.
+    #[test]
+    fn tunnels_reason_no_module_text_not_doubled() {
+        let e = crate::sys::kmod::KmodError::NoFile("/d/modules/amneziawg.ko".into());
+        assert_eq!(Reason::NoModule(e.to_string()).to_string(), "нет модуля ядра /d/modules/amneziawg.ko");
     }
 }

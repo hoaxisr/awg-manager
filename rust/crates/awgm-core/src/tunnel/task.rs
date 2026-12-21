@@ -226,7 +226,7 @@ impl Task {
                 // Ревью I2: повтор — только `KmodLoaded`/`Enable` (таблица); хуки собственной
                 // остановки шага не дают.
                 let r = self.stop(t).await.result;
-                self.set_reason(Some(r.clone().err().unwrap_or_else(|| Reason::NoModule("перезагрузка модуля".into()))));
+                self.set_reason(Some(r.clone().err().unwrap_or_else(|| Reason::NoModule("модуль ядра перезагружается".into()))));
                 let _ = reply.send(r);
             }
             // Р13: запись nativewg — сразу при создании туннеля; kernel — при первом запуске.
@@ -261,6 +261,17 @@ impl Task {
             self.rev = t.intent_rev();
             self.settle_at = Some((now + OWN_WINDOW, g));
         }
+        self.show_stopping();
+    }
+
+    /// Неподтверждённая наша остановка — в память для наблюдения (приёмка задачи 17).
+    fn show_stopping(&mut self) {
+        let s = self.window.stopping();
+        self.mem.send_if_modified(|m| {
+            let changed = m.stopping != s;
+            m.stopping = s;
+            changed
+        });
     }
 
     /// Причина — отказ шага с отчётом `sent`: обрыв самой команды `up`/`down` помечается.
@@ -789,7 +800,9 @@ impl Task {
             return;
         }
         let running = h.level == "running";
-        match self.window.conf_hook(running, t.enabled(), Instant::now()) {
+        let verdict = self.window.conf_hook(running, t.enabled(), Instant::now());
+        self.show_stopping();
+        match verdict {
             // Встречный хук (строки 6–7) — факт, по которому решится выключение не нами.
             HookVerdict::Absorbed if !running => self.rev = t.intent_rev(),
             HookVerdict::Nothing | HookVerdict::Absorbed => {}
@@ -824,7 +837,9 @@ impl Task {
             }
         };
         let enabled = t.enabled();
-        match self.window.settle(g, enabled, probe) {
+        let settled = self.window.settle(g, enabled, probe);
+        self.show_stopping();
+        match settled {
             Settled::Stale | Settled::Unknown | Settled::Own | Settled::Seen => {}
             Settled::Agreed => self.applied(enabled),
             // Намерение прежнее (ревью C2); повтор — по таблице причин.
@@ -1723,7 +1738,7 @@ mod tests {
     }
 
     fn peer(hs: Option<u64>, rx: u64, tx: u64) -> PeerStat {
-        PeerStat { public_key: [1; 32], endpoint: None, last_handshake: hs, rx, tx }
+        PeerStat { public_key: [1; 32], endpoint: None, last_handshake: hs, rx, tx, allowed_ips: vec![] }
     }
 
     /// Наблюдение без задачи: память пуста.
@@ -2411,6 +2426,34 @@ mod tests {
         }
     }
 
+    // Приёмка задачи 17: сразу после нашего «Стоп» карта ещё `running` (NDMS применяет
+    // `up:false` ~2 с) — это не подъём не нами. После подтверждения подъём не нами — снова
+    // `External`. Мутации: наблюдение без `stopping` → красный; `stopping` не снят
+    // подтверждением → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_observe_own_unconfirmed_stop_not_external() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.settled().await;
+            x.intent(false).await;
+            x.ev(Event::Disable);
+            x.sync().await;
+            assert_eq!(x.ups(), [true, false], "{be:?}");
+            // NDMS ещё не применил `up:false`: список показывает `running`.
+            x.conf("running");
+            x.w.ndms.ifaces().mark_dirty();
+            assert_eq!(x.observed().await, State::Stopped, "{be:?}");
+            x.disabled_burst().await;
+            assert_eq!(x.observed().await, State::Stopped, "{be:?}");
+            let up = match be {
+                Be::N => cap(11..=11, "Wireguard2", Be::N),
+                Be::K => cap(110..=110, "OpkgTun0", Be::K),
+            };
+            x.hooks(up, true).await;
+            assert_eq!(x.observed().await, State::External, "{be:?}");
+        }
+    }
+
     // Мутация: `ExternalUp` без W → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_r5_external_up_outside_window_no_action_one_w() {
@@ -2988,7 +3031,7 @@ mod tests {
                 }
             })
             .await;
-            x.wg.set(be.kernel(), vec![PeerStat { public_key: PEER_KEY, endpoint: Some("[2001:db8::9]:1".parse().unwrap()), last_handshake: None, rx: 0, tx: 0 }]);
+            x.wg.set(be.kernel(), vec![PeerStat { public_key: PEER_KEY, endpoint: Some("[2001:db8::9]:1".parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
             let dns = x.swap_dns();
             dns.set(Ok("192.0.2.7"));
             x.intent(false).await;
@@ -3183,7 +3226,7 @@ mod tests {
     // Мутация: страж без сравнения / и в своём окне → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_native_v6_endpoint_guard_resets_on_hook() {
-        let stat = |ep: &str| vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0 }];
+        let stat = |ep: &str| vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
         let guard = format!("{WG} set nwg2 peer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= endpoint {V6_EP}");
         // Иной endpoint — одна команда `wg set`, в NDMS ничего.
         let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = V6_EP.into()).await;
@@ -3390,7 +3433,7 @@ mod tests {
         })
         .await;
         x.stale(true).await;
-        let stat = |k: [u8; 32]| PeerStat { public_key: k, endpoint: None, last_handshake: None, rx: 0, tx: 0 };
+        let stat = |k: [u8; 32]| PeerStat { public_key: k, endpoint: None, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] };
         x.wg.set("nwg2", vec![stat(PEER_KEY), stat(new_key)]);
         x.go();
         x.ev(Event::Boot);
@@ -3417,6 +3460,27 @@ mod tests {
         x.ev(Event::Boot);
         x.sync().await;
         assert!(x.batch_text().contains(r#""preshared-key":{"no":true}"#), "{}", x.batch_text());
+    }
+
+    // Приёмка задачи 17: поле `allow-ips` инкрементальное — полное применение снимает
+    // сети пира из дампа, которых нет в записи; сеть записи не снимается. Мутация: без
+    // снятий → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_reapply_removes_allow_ips_absent_in_record() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.stale(true).await;
+        let live = ["0.0.0.0/0", "10.250.250.0/25", "fd00:250::/64"]
+            .map(|s| s.split_once('/').map(|(a, p)| (a.parse().unwrap(), p.parse().unwrap())).unwrap());
+        x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: None, last_handshake: None, rx: 0, tx: 0, allowed_ips: live.to_vec() }]);
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let text = x.batch_text();
+        let no = |a: &str, m: &str| text.matches(&format!(r#"{{"address":"{a}","mask":"{m}","no":true}}"#)).count();
+        assert_eq!((no("10.250.250.0", "255.255.255.128"), no("fd00:250::", "64"), no("0.0.0.0", "0.0.0.0")), (1, 1, 0), "{text}");
+        let (gone, full) = (text.find(r#""no":true}]"#).unwrap(), text.find("keepalive-interval").unwrap());
+        assert!(gone < full, "{text}");
+        assert!(!x.t().stale());
     }
 
     // `stale` виден в наблюдении и после того, как причину снял удачный стоп. Мутация: флаг
@@ -3520,7 +3584,7 @@ mod tests {
     async fn tunnels_m1_native_endpoint_from_kernel_after_restart() {
         let mut x = fx(Be::N, "running", None, |_| {}).await;
         let ep = "192.0.2.1:51820".parse().unwrap();
-        x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0 }]);
+        x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
         x.go();
         x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
         x.sync().await;

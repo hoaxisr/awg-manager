@@ -148,6 +148,19 @@ pub fn peer_no(key: &str) -> Value {
     json!({"key": key, "no": true})
 }
 
+/// Только keepalive (стенд 5.02.C.2, `peer_keepalive_on`/`_off`): импорт ставит 15 и при
+/// записи без keepalive (приёмка задачи 17).
+pub fn peer_keepalive(key: &str, ka: Option<&str>) -> Value {
+    json!({"key": key, "keepalive-interval": keepalive(ka)})
+}
+
+/// Снять одну сеть пира: поле `allow-ips` инкрементальное, полный пир лишнюю не снимает
+/// (приёмка задачи 17). Форма — 2.x (`peerAllowIPPayload`, стенд 5.02.A.11); на
+/// 5.02.C.2 и для IPv6 (`адрес` + длина префикса) не снята — CARRY стенда.
+pub fn peer_allow_no(key: &str, (address, mask): &(String, String)) -> Value {
+    json!({"key": key, "allow-ips": [{"address": address, "mask": mask, "no": true}]})
+}
+
 /// `None` — выключить: `{"no":true}`, ноль значением прошивка отвергает (rci B10).
 /// NDMS принимает интервал только числом (стенд 5.02.C.2); диапазон AWG 3.0 `A-B` —
 /// нижней границей, паритет с 2.x (`types.go` `Effective`).
@@ -276,6 +289,7 @@ mod tests {
             let snap = &fixture_body(&fixture, name)["interface"][N]["wireguard"]["peer"][0];
             assert_eq!(snap["key"], json!(K), "{name}");
             assert_eq!(peer_full(K, Psk::Keep, None, &allowed, ka)["keepalive-interval"], snap["keepalive-interval"], "{name}");
+            assert_eq!(forms::peer(N, peer_keepalive(K, ka)), fixture_body(&fixture, name), "{name}");
         }
         // Без endpoint — поля нет (прежний ключ, R2).
         assert!(peer_full(K, Psk::Keep, None, &allowed, None).get("endpoint").is_none());

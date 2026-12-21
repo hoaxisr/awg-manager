@@ -1362,7 +1362,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_q2_hooks_routed_by_link_only() {
         const V6: &str = "[2001:db8::1]:51820";
-        let stat = vec![PeerStat { public_key: [0; 32], endpoint: Some("[2001:db8::9]:51820".parse().unwrap()), last_handshake: None, rx: 0, tx: 0 }];
+        let stat = vec![PeerStat { public_key: [0; 32], endpoint: Some("[2001:db8::9]:51820".parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
         let mut x = sx().await;
         x.add(A, Backend::NativeWg, 2, "running", None, |c| c.peer.endpoint = V6.into()).await;
         x.wg.set("nwg2", stat);
