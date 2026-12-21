@@ -10,6 +10,7 @@ pub mod own;
 pub mod reason;
 pub mod record;
 pub mod route;
+pub mod supervisor;
 mod task;
 pub mod wan;
 mod window;
