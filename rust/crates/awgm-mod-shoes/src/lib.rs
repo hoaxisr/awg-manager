@@ -1,9 +1,15 @@
 //! shoes engine module of AWG Manager 3.0.
+//!
+//! Library part: detecting the shoes executor and its version, rendering its
+//! YAML configuration from the module's routing model, and owning the child
+//! process (start, reload, stop, restart after a crash). The core socket, the
+//! module API and the Clash controller client come later.
 
 mod config;
 mod engine;
 mod lines;
 mod process;
+mod supervise;
 #[cfg(test)]
 mod testdir;
 
@@ -16,3 +22,4 @@ pub use process::{
     CheckError, ConfigFile, Host, LaunchRefused, LaunchSpec, ShoesProcess, ShutdownError,
     SignalError, SpawnError, WaitError,
 };
+pub use supervise::{Applied, ApplyError, ExitError, Exited, Supervisor};
