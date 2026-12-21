@@ -16,12 +16,14 @@ const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
 const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const WAIT: Duration = Duration::from_secs(60);
 
-/// Каталог теста в target/ (не /tmp — там RAM), снимается и при панике.
+/// Каталог теста, снимается и при панике. Короткий путь во временном каталоге, а не в
+/// target/: сокет шины под `--sys-root` упёрся бы в SUN_LEN (108 байт). Файлы в нём — единицы
+/// байт.
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("serve-tunnels-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("awgm-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
@@ -185,6 +187,7 @@ struct Serve {
     child: Child,
     addr: String,
     lines: Arc<Mutex<Vec<String>>>,
+    reader: Option<thread::JoinHandle<()>>,
 }
 
 impl Serve {
@@ -200,7 +203,7 @@ impl Serve {
         let lines: Arc<Mutex<Vec<String>>> = Arc::default();
         let (tx, rx) = mpsc::channel();
         let (err, sink) = (child.stderr.take().unwrap(), lines.clone());
-        thread::spawn(move || {
+        let reader = thread::spawn(move || {
             for l in BufReader::new(err).lines() {
                 let Ok(l) = l else { return };
                 if let Some(a) = l.strip_prefix("I HTTP: ") {
@@ -210,7 +213,7 @@ impl Serve {
             }
         });
         let addr = rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("serve не стал слушать: {:?}", lines.lock().unwrap()));
-        Serve { child, addr, lines }
+        Serve { child, addr, lines, reader: Some(reader) }
     }
 
     fn api(&self, args: &[&str]) -> Output {
@@ -245,8 +248,8 @@ impl Serve {
             }
             thread::sleep(Duration::from_millis(50));
         };
-        // Поток stderr дочитывает до EOF после выхода.
-        thread::sleep(Duration::from_millis(100));
+        // Поток stderr дочитывает до EOF: процесс вышел, труба закрыта.
+        self.reader.take().unwrap().join().unwrap();
         (status.success(), self.lines.lock().unwrap().clone())
     }
 }
@@ -322,6 +325,13 @@ fn serve_refuses_firmware_below_5() {
         "--data-dir", d.join("data").to_str().unwrap(), "--sys-root", root.to_str().unwrap(),
     ]);
     assert!(err.contains("KeeneticOS < 5.0"), "{err}");
+    // Без модели выпуск не читается, но версия есть — тоже отказ (ревью T16 M1).
+    std::fs::write(root.join("etc/components.xml"), r#"<components version="4.03.C.6.3-9"></components>"#).unwrap();
+    let err = refused(&[
+        "serve", "--listen", "127.0.0.1:0", "--rci", &f.addr.to_string(),
+        "--data-dir", d.join("data").to_str().unwrap(), "--sys-root", root.to_str().unwrap(),
+    ]);
+    assert!(err.contains("KeeneticOS < 5.0"), "{err}");
     assert_eq!(f.requests(), 0);
     // Файла нет — старт (версия неизвестна, отказывать нечем).
     std::fs::remove_file(root.join("etc/components.xml")).unwrap();
@@ -329,6 +339,8 @@ fn serve_refuses_firmware_below_5() {
     let (ok, lines) = s.term();
     assert!(ok, "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("W ") && l.contains("версия прошивки не прочитана")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("W ") && l.contains("тестовый режим")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("SUN_LEN")), "{lines:?}");
 }
 
 #[test]
@@ -414,6 +426,10 @@ fn cli_api_exit_code_follows_status() {
     let o = bin().args(["api", "--listen", &refused, "GET", "/api/health"]).output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains(&refused), "{o:?}");
+    // Не loopback — отказ до соединения (Р2).
+    let o = bin().args(["api", "--listen", "192.0.2.1:80", "GET", "/api/health"]).output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("loopback"), "{o:?}");
 }
 
 #[test]

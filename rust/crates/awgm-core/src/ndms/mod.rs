@@ -23,6 +23,13 @@ pub struct Firmware {
     pub minor: u32,
 }
 
+impl Firmware {
+    /// Q6 (решение владельца 20.12): минимум — 5.0.x.
+    pub fn supported(&self) -> bool {
+        self.major >= 5
+    }
+}
+
 /// Второй канал к NDMS — `ndmc -c` (rci B5); в проде — `token::SysNdmc`.
 pub trait Ndmc: Send + Sync {
     fn run<'a>(&'a self, cmd: &'a str) -> Pin<Box<dyn Future<Output = Result<String, NdmcError>> + Send + 'a>>;

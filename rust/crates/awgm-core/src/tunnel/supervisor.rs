@@ -30,6 +30,10 @@ use crate::sys::netdev;
 /// туннели получат `Boot` (B22). Одиночное ожидание, не повтор.
 pub const GATEWAY_STABLE: Duration = Duration::from_secs(5);
 
+/// Граница ожидания идущих шагов при остановке ядра (бюджет остановки — `main.rs`,
+/// `HTTP_DRAIN_BOUND`). Одиночное ожидание, не повтор.
+pub const TUNNELS_STOP_BOUND: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Clone)]
 pub struct TunnelView {
     pub id: TunnelId,
@@ -167,7 +171,14 @@ impl Tunnels {
         Ok(id)
     }
 
+    /// Тело — в своей задаче (`detached`): правка, принятая хранилищем, без события задаче
+    /// (вызов отменён — разрыв HTTP) осталась бы неприменённой и без `stale`.
     pub async fn edit(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
+        let (me, id) = (self.clone(), id.clone());
+        detached(async move { me.edit_body(&id, e).await }).await
+    }
+
+    async fn edit_body(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
         self.x.open()?;
         let (rid, release) = (id.clone(), self.x.w.release.clone());
         // Прежняя запись — та, на которую легла правка (из мутатора, не из снимка до него):
@@ -188,8 +199,14 @@ impl Tunnels {
         self.x.send(id, Event::Edited(Box::new(old)))
     }
 
-    /// Намерение пишется до события (Review Focus 5); сведения не ждёт.
+    /// Намерение пишется до события (Review Focus 5); сведения не ждёт. Тело — в своей
+    /// задаче: отмена вызова после записи намерения не теряет событие.
     pub async fn set_enabled(&self, id: &TunnelId, on: bool) -> Result<(), TunnelError> {
+        let (me, id) = (self.clone(), id.clone());
+        detached(async move { me.set_enabled_body(&id, on).await }).await
+    }
+
+    async fn set_enabled_body(&self, id: &TunnelId, on: bool) -> Result<(), TunnelError> {
         self.x.open()?;
         let rid = id.clone();
         self.x.w.store.update(move |d| record::set_enabled(d, &rid, on)).await?;
@@ -332,21 +349,35 @@ impl Tunnels {
     }
 
     /// B23: приём событий закрыт, идущие шаги дожидаются, задачи кончаются. Команд
-    /// остановки нет, модуль не выгружается.
+    /// остановки нет, модуль не выгружается. Ожидание — не дольше `TUNNELS_STOP_BOUND`:
+    /// шаг, ждущий NDMS (RCI до 30 с, очередь до 45 с), не должен съесть время сохранения
+    /// до SIGKILL init-скрипта; незакончившиеся туннели — в строке W.
     pub async fn shutdown(self) {
+        let deadline = Instant::now() + TUNNELS_STOP_BOUND;
         // Отправители бросаются сразу: задача не разбирает и уже стоящее в очереди.
-        let mems: Vec<_> = lock(&self.x.tasks).take().into_iter().flat_map(BTreeMap::into_values).map(|h| h.mem).collect();
+        let mems: Vec<_> = lock(&self.x.tasks).take().into_iter().flat_map(BTreeMap::into_iter).map(|(id, h)| (id, h.mem)).collect();
         let _ = self.x.msgs.send(Msg::Stop);
         let jobs = lock(&self.x.jobs).take();
+        let mut busy = Vec::new();
         if let Some((reader, main)) = jobs {
             // Читатель только перекладывает хуки — отменять его безопасно; брошенный
             // приёмник насос пропускает, карта ведётся дальше.
             reader.abort();
-            let _ = main.await;
+            if tokio::time::timeout_at(deadline, main).await.is_err() {
+                busy.push("цикл супервизора".to_owned());
+            }
         }
-        for mut mem in mems {
+        for (id, mut mem) in mems {
             // Отправитель `mem` живёт в задаче: его закрытие — конец задачи.
-            while mem.changed().await.is_ok() {}
+            if tokio::time::timeout_at(deadline, async { while mem.changed().await.is_ok() {} }).await.is_err() {
+                busy.push(id.to_string());
+            }
+        }
+        if !busy.is_empty() {
+            crate::log::warn(format_args!(
+                "остановка: не закончились за {TUNNELS_STOP_BOUND:?} — {}; сохранение их не ждёт",
+                busy.join(", ")
+            ));
         }
     }
 
@@ -373,7 +404,8 @@ impl Tunnels {
 }
 
 /// Тело вызова — в своей задаче, вызывающий только ждёт её: отмена вызова (разрыв HTTP)
-/// не рвёт снос, забывание записи, уборку `deleting` и подъём после `Suspend`.
+/// не рвёт снос, забывание записи, уборку `deleting`, подъём после `Suspend` и событие
+/// задаче после записи в хранилище (правка, намерение).
 async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, TunnelError>> + Send + 'static) -> Result<T, TunnelError> {
     match tokio::spawn(f).await {
         Ok(r) => r,
@@ -914,11 +946,70 @@ mod tests {
         assert!(!posts.iter().any(|p| p.to_string().contains(PRIV)), "{posts:?}");
     }
 
+    /// Хранилище занято медленной правкой: вызов встаёт за ней и отменяется, пока его
+    /// задание ждёт в очереди хранилища.
+    async fn cancel_while_store_busy<F: Future<Output: Send> + Send + 'static>(x: &Sx, call: F) {
+        let store = x.w.store.clone();
+        let slow = tokio::spawn(async move {
+            store
+                .update(|_| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    Ok::<(), RecordError>(())
+                })
+                .await
+        });
+        tokio::task::yield_now().await;
+        let h = tokio::spawn(call);
+        // Вызов дошёл до очереди хранилища (своя задача у тела — раньше, чем отмена).
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        h.abort();
+        slow.await.unwrap().unwrap();
+    }
+
+    // Ревью T16 I1. Мутация: тело `set_enabled` без `detached` → намерение записано,
+    // события нет, `up` не уходит, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_cancelled_set_enabled_still_sends_event() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        x.go();
+        tokio::time::sleep(GATEWAY_STABLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        x.reset();
+        let t = x.t().clone();
+        cancel_while_store_busy(&x, async move { t.set_enabled(&id(A), true).await }).await;
+        until(|| x.rec_of(A).is_some_and(|t| t.enabled())).await;
+        until(|| !x.posts().is_empty()).await;
+        x.sync().await;
+        assert_eq!(x.ups(), [true], "{:?}", x.posts());
+    }
+
+    // Ревью T16 I1. Мутация: тело `edit` без `detached` → правка записана, задача её не
+    // применяет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_cancelled_edit_still_applied() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        x.go();
+        x.sync().await;
+        x.reset();
+        let i = x.rec_of(A).unwrap().interface().clone();
+        let e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu: 1380, dns: i.dns, awg: i.awg };
+        let t = x.t().clone();
+        cancel_while_store_busy(&x, async move { t.edit(&id(A), TunnelEdit { interface: Some(e), ..TunnelEdit::default() }).await })
+            .await;
+        until(|| x.rec_of(A).is_some_and(|t| t.interface().mtu == 1380)).await;
+        until(|| x.posts().iter().any(|p| p.to_string().contains("1380"))).await;
+    }
+
     // --- Удаление (B25, Р24, B11) ---
 
     // Снос до удаления записи.
     #[tokio::test(start_paused = true)]
-    async fn tunnels_b25_delete_order_and_event_after() {
+    async fn tunnels_b25_delete_order() {
         let mut x = sx().await;
         x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
         x.go();
@@ -1109,6 +1200,33 @@ mod tests {
         assert!(x.w.kmod.loaded());
         assert!(matches!(other.set_enabled(&id(A), false).await, Err(TunnelError::Closed)));
         assert!(x.rec_of(A).unwrap().enabled());
+    }
+
+    // Ревью T16 I2: шаг, повисший на NDMS, не держит остановку дольше границы — сохранение
+    // после неё идёт. Мутация: ожидание задач без границы → внешний срок, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b23_shutdown_bounded_with_hung_step_then_save_flushed() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(3600), Box::new(Reply::Ok)));
+        x.go();
+        tokio::time::sleep(GATEWAY_STABLE + Duration::from_secs(1)).await;
+        x.sync().await;
+        x.t().set_enabled(&id(A), true).await.unwrap();
+        until(|| x.ups() == [true]).await;
+        crate::log::take_lines();
+        let t = x.t.take().unwrap();
+        let at = Instant::now();
+        tokio::time::timeout(TUNNELS_STOP_BOUND * 2, t.shutdown()).await.expect("остановка ждёт повисший шаг");
+        assert_eq!(at.elapsed(), TUNNELS_STOP_BOUND);
+        let w = logged("W ", "не закончились");
+        assert!(w.len() == 1 && w[0].contains(A), "{w:?}");
+        // Сохранение после остановки туннелей проходит (очередь RCI освобождает срок запроса).
+        let saver = x.w.ndms.saver();
+        saver.request();
+        saver.flush().await.unwrap();
+        assert!(x.f.posts().contains(&json!({"system":{"configuration":{"save":{}}}})), "{:?}", x.f.posts());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1390,7 +1508,10 @@ mod tests {
         x.go();
         x.sync().await;
         x.reset();
-        x.t().set_enabled(&id(A), true).await.unwrap();
+        // Событие в очереди задачи без уступки до `shutdown`: `set_enabled` теперь ждёт свою
+        // задачу (`detached`), за это время задача успела бы его разобрать.
+        x.owned(A, |d, id| record::set_enabled(d, id, true)).await;
+        x.t().x.send(&id(A), Event::Enable).unwrap();
         x.t.take().unwrap().shutdown().await;
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());

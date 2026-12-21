@@ -27,6 +27,9 @@ pub fn router(t: Tunnels) -> Router {
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "нет такого пути") })
+        .method_not_allowed_fallback(|| async {
+            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "метод не поддерживается")
+        })
         .with_state(t)
 }
 
@@ -419,6 +422,17 @@ mod tests {
         let x = hx().await;
         let (s, v) = x.call("GET", "/api/nope", None).await;
         assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+    }
+
+    // ADR-0008: и 405 — в едином формате. Мутация: без `method_not_allowed_fallback` →
+    // пустое тело, красный.
+    #[tokio::test]
+    async fn http_wrong_method_is_json_405() {
+        let x = hx().await;
+        let (s, text) = x.raw("PATCH", "/api/tunnels", "").await;
+        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+        let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text:?}"));
+        assert_eq!(v["code"], "method_not_allowed");
     }
 
     #[tokio::test]

@@ -1,7 +1,6 @@
 //! CLI стенда: `awgm-core ndms get|post|save|watch` — те же куски канала NDMS, что у `serve`,
 //! без HTTP и без core.json. Нужен для проверки на живом роутере (задача 12); запись идёт
-//! только через `write::post_checked`, как и у фасада. `awgm-core api` — запрос к HTTP API
-//! работающего `serve` (Р2: на стенде API только через loopback).
+//! только через `write::post_checked`, как и у фасада. `awgm-core api` — `apiclient.rs`.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -194,44 +193,6 @@ pub(crate) async fn watch(
     };
     reader.stop().await;
     r
-}
-
-/// `args` — всё после `api`: запрос к ядру, печать статуса и тела. Код ≠ 0 — статус ≥ 400
-/// или нет соединения.
-pub(crate) fn api(args: &[&str]) -> Result<(), String> {
-    let ["--listen", addr, method, path, rest @ ..] = args else { return Err(USAGE.to_owned()) };
-    let body = match rest {
-        [] => String::new(),
-        [json] => (*json).to_owned(),
-        _ => return Err(USAGE.to_owned()),
-    };
-    let method: hyper::Method = method.parse().map_err(|_| USAGE.to_owned())?;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-    let (status, text) = rt.block_on(request(addr, method, path, body))?;
-    println!("{}", status.as_u16());
-    if !text.is_empty() {
-        println!("{text}");
-    }
-    if status.as_u16() >= 400 { Err(format!("api: {status}")) } else { Ok(()) }
-}
-
-async fn request(addr: &str, method: hyper::Method, path: &str, body: String) -> Result<(hyper::StatusCode, String), String> {
-    use http_body_util::{BodyExt, Full};
-    let fail = |e: &dyn std::fmt::Display| format!("api {addr}: {e}");
-    let s = tokio::net::TcpStream::connect(addr).await.map_err(|e| fail(&e))?;
-    let (mut send, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(s)).await.map_err(|e| fail(&e))?;
-    tokio::spawn(conn);
-    let req = hyper::Request::builder()
-        .method(method)
-        .uri(path)
-        .header(hyper::header::HOST, addr)
-        .header(hyper::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(hyper::body::Bytes::from(body)))
-        .map_err(|e| fail(&e))?;
-    let resp = send.send_request(req).await.map_err(|e| fail(&e))?;
-    let status = resp.status();
-    let b = resp.into_body().collect().await.map_err(|e| fail(&e))?.to_bytes();
-    Ok((status, String::from_utf8_lossy(&b).into_owned()))
 }
 
 #[cfg(test)]

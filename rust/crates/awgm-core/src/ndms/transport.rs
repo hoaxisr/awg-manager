@@ -737,8 +737,8 @@ pub(in crate::ndms) mod tests {
                     ("ndms/transport.rs", _) => saw_transport = true,
                     ("ndms/scgi.rs", "UnixStream::connect") => saw_scgi = true,
                     ("ndms/bus.rs", "UnixStream::connect") => {}
-                    // `awgm-core api` — клиент HTTP API ядра (`--listen`), не RCI.
-                    ("cli.rs", "TcpStream" | "hyper::client") => {}
+                    // `awgm-core api` — клиент HTTP API ядра (`--listen`, только loopback), не RCI.
+                    ("apiclient.rs", "TcpStream" | "hyper::client") => {}
                     _ => found.push((rel.clone(), needle)),
                 }
             }

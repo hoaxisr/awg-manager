@@ -32,11 +32,6 @@ impl Release {
     pub fn supports_nativewg(&self) -> bool {
         (self.fw.major, self.fw.minor, self.stage, self.build) >= (5, 2, 'A', 11)
     }
-
-    /// Q6 (решение владельца 20.12): минимум — 5.0.x.
-    pub fn supported(&self) -> bool {
-        self.fw.major >= 5
-    }
 }
 
 /// Атрибут `version` корня `<components>`: `5.02.C.2.0-1` → `{5, 2}`. Любой сбой — `None`.
@@ -155,7 +150,7 @@ mod tests {
         let rel = |v: &str| read_release(&file(&d, components(v).as_bytes()));
         let r = rel("5.02.C.2.0-1").unwrap();
         assert_eq!(r, Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() });
-        assert!(r.supports_nativewg() && r.supported());
+        assert!(r.supports_nativewg() && r.fw.supported());
 
         assert!(rel("5.02.A.11.0-0").unwrap().supports_nativewg(), "граница");
         assert!(rel("5.02.B.1.0-0").unwrap().supports_nativewg());
@@ -164,8 +159,8 @@ mod tests {
         for v in ["5.02.A.10.0-0", "5.02.A.9.0-0", "5.01.C.9.0-1", "4.03.C.6.3-9"] {
             assert!(!rel(v).unwrap().supports_nativewg(), "{v}");
         }
-        assert!(rel("5.00.A.1.0-0").unwrap().supported());
-        assert!(!rel("4.03.C.6.3-9").unwrap().supported());
+        assert!(rel("5.00.A.1.0-0").unwrap().fw.supported());
+        assert!(!rel("4.03.C.6.3-9").unwrap().fw.supported());
 
         for v in ["5.02", "5.02.C", "5.02.CC.2.0-1", "5.02.C.x.0-1", "5.02.1.2.0-1", "abc", ""] {
             assert_eq!(rel(v), None, "{v:?}");

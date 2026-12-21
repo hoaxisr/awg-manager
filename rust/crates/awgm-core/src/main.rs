@@ -1,3 +1,4 @@
+mod apiclient;
 mod cli;
 mod data;
 mod http;
@@ -103,7 +104,7 @@ fn main() -> ExitCode {
             None => Err(USAGE.to_owned()),
         },
         ["ndms", rest @ ..] => cli::run(rest),
-        ["api", rest @ ..] => cli::api(rest),
+        ["api", rest @ ..] => apiclient::run(rest),
         _ => Err(USAGE.to_owned()),
     };
     match r {
@@ -117,8 +118,8 @@ fn main() -> ExitCode {
 }
 
 /// Срок дренажа HTTP после сигнала: долгое соединение (будущий SSE) не должно съесть время
-/// сохранения. Остановка целиком: HTTP_DRAIN_BOUND 10 с + SHUTDOWN_FLUSH_BOUND 60 с = 70 с <
-/// STOP_WAIT 90 с init-скрипта (Go 2.x, entware/files/etc/init.d/S99awg-manager), после
+/// сохранения. Остановка целиком: HTTP_DRAIN_BOUND 10 с + TUNNELS_STOP_BOUND 15 с +
+/// SHUTDOWN_FLUSH_BOUND 60 с = 85 с < STOP_WAIT 90 с init-скрипта (Go 2.x, entware/files/etc/init.d/S99awg-manager), после
 /// которого SIGKILL: сохранение успевает закончиться или упасть по своей границе. Сигнал во
 /// время старта канала (первый список ждёт до 45 + 30 с) старт бросает сразу — время старта
 /// в эту сумму не входит.
@@ -168,13 +169,15 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     let root = &a.sys_root;
     let components = under(root, COMPONENTS_XML);
-    // Q6: < 5.0 — отказ до NDMS. Версия не прочиталась (нет файла, модели, стадии) — старт:
+    // Q6: < 5.0 — отказ до NDMS. Выпуск не прочитался (нет файла, модели, стадии) — старт:
     // отказывать нечем, а без версии nativewg отказывает сам (Unsupported), модуль ядра не
     // грузится (UnknownModel) — kernel-туннели получат причину, ничего не уйдёт в систему.
-    let release = firmware::read_release(&components);
-    if release.as_ref().is_some_and(|r| !r.supported()) {
+    // Версия — отдельно от выпуска целиком: 4.x без модели или стадии тоже отказ.
+    let fw = firmware::read(&components);
+    if fw.is_some_and(|f| !f.supported()) {
         return Err("KeeneticOS < 5.0 не поддерживается".to_owned());
     }
+    let release = firmware::read_release(&components);
     let unknown_release = release.is_none();
     // Чтение core.json и components.xml — блокирующее, но до того, как рантайм занят
     // работой: задач ещё нет, ждать некому.
@@ -185,7 +188,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Токен — только ядру и только на ≥ 5.02 (Р1, решает Token по версии).
     let router = RciConfig::router();
     let mut rci = RciConfig {
-        firmware: firmware::read(&components),
+        firmware: fw,
         ndmc: Some(Arc::new(SysNdmc)),
         scgi_socket: under(root, &router.scgi_socket),
         ..router
@@ -218,6 +221,9 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Порт — до канала: занятый порт не должен ставить скрипты хуков и трогать NDMS.
     let l = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     // После отказов старта: их строка — первая и единственная.
+    if root != Path::new("/") {
+        log::warn(format_args!("тестовый режим: системные пути под --sys-root {}", root.display()));
+    }
     if unknown_release {
         log::warn(format_args!("версия прошивки не прочитана ({}): nativewg и модуль ядра недоступны", components.display()));
     }
