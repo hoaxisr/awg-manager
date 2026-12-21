@@ -2400,29 +2400,43 @@ mod tests {
         assert!(logged("I ", NOT_US_DOWN).is_empty());
     }
 
-    // M5: проба, чей срок наступил, пока задача была занята, идёт раньше очереди.
-    // Мутация: без проверки срока перед очередью → проба после `Probe`, красный.
+    // M5: проба, чей срок наступил, идёт раньше очереди и под непрерывным потоком событий:
+    // хуки приходят чаще, чем задача их разбирает (каждый — медленный свежий список), очередь
+    // не пустеет. Вердикт пробы (`NotApplied`) виден, пока поток ещё идёт. Мутация: проба
+    // только при пустой очереди (biased `select!` без проверки срока) → причины нет, красный.
     #[tokio::test(start_paused = true)]
-    async fn tunnels_m5_due_settle_runs_before_queued_events() {
+    async fn tunnels_m5_due_settle_runs_under_event_stream() {
         let mut x = fx(Be::N, "disabled", None, |_| {}).await;
-        x.converge().await;
+        // `up` принят, но не применён — проба в конце окна даст `NotApplied`.
+        x.f.rule("\"up\":true", Reply::Raw("{}"));
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.reason(), None);
         let t0 = Instant::now();
-        tokio::time::sleep(OWN_WINDOW - Duration::from_secs(1)).await;
         x.f.list_delay(Duration::from_secs(3));
-        let gets = x.gets();
-        // Свежий список по `IfDestroyed` своей (запись на месте — ничего) держит задачу
-        // через срок пробы.
-        x.ev(Event::Hook(Hook {
+        let destroyed = || Hook {
             kind: HookKind::IfDestroyed,
             id: Be::N.ndms().into(),
             system_name: Be::N.kernel().into(),
             layer: String::new(),
             level: String::new(),
             address: String::new(),
-        }));
-        tokio::time::sleep_until(t0 + OWN_WINDOW + Duration::from_millis(500)).await;
-        x.ev(Event::World);
-        x.sync().await;
-        assert_eq!(x.gets(), gets + 2);
+        };
+        let gets = x.gets();
+        for i in 0..30u64 {
+            tokio::time::sleep_until(t0 + Duration::from_secs(40 + i)).await;
+            // Запись на месте — хук даёт только свежий список (3 с), шага нет.
+            x.ev(Event::Hook(destroyed()));
+            if i == 20 {
+                // Поток идёт: разобрано меньше, чем прислано.
+                assert!(x.gets() < gets + 21, "очередь опустела: {}", x.gets() - gets);
+                assert!(
+                    matches!(x.reason(), Some(Reason::Ndms(ref m)) if m.contains("не поднялся")),
+                    "проба не прошла под потоком: {:?}",
+                    x.reason()
+                );
+            }
+        }
     }
 }
