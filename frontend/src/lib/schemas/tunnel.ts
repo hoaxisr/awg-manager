@@ -26,6 +26,15 @@ function isU16Range(v: string): boolean {
 const u16RangeField = () =>
     z.string().default('').refine(isU16Range, { error: () => m.validation_u16_range() });
 
+const intField = (min: number, max: number) => {
+    const error = () => m.validation_int_range({ min, max });
+    return z.coerce.number({ error }).int({ error }).min(min, { error }).max(max, { error });
+};
+
+// S1-S4 — паддинг пакета: больше MTU смысла нет, а меньший предел отвергал бы
+// рабочие значения из импортированных конфигов.
+const MAX_PADDING = 1280;
+
 // Edit tunnel schema - flat structure matching the edit form
 export const editTunnelSchema = z.object({
     // Имя — описание записи интерфейса в NDMS, а не имя интерфейса ядра:
@@ -39,7 +48,7 @@ export const editTunnelSchema = z.object({
     ispInterface: z.string().default(''),
     // Interface fields
     address: z.string().min(1, { error: () => m.validation_address_required() }),
-    mtu: z.coerce.number().int().min(576).max(65535).default(1280),
+    mtu: intField(576, 65535).default(1280),
     dns: z.string().default('').refine(val => {
         if (!val) return true;
         return val.split(',').every(s => {
@@ -52,18 +61,21 @@ export const editTunnelSchema = z.object({
     // bracketed — a bare "2001:db8::1:51820" is ambiguous with the port
     // separator (and awg_proxy.ko rejects it). Bracketed form is checked
     // for shape: non-empty v6-ish content (hex digits/colons/dots, at
-    // least one colon) plus a 1-65535 port. Hostnames/IPv4 stay lax as
-    // before: at most one colon (the host:port separator).
-    endpoint: z.string().min(1, { error: () => m.validation_endpoint_required() }).refine(val => {
+    // least one colon) plus a 1-65535 port.
+    endpoint: z.string().trim().min(1, { error: () => m.validation_endpoint_required() }).refine(val => {
         if (val.startsWith('[')) {
             const bracketed = val.match(/^\[([0-9a-fA-F:.]+)\]:(\d{1,5})$/);
             if (!bracketed || !bracketed[1].includes(':')) return false; // empty/garbage brackets or no port
             const port = Number(bracketed[2]);
             return port >= 1 && port <= 65535;
         }
-        // No brackets: at most one colon (the host:port separator) is allowed.
-        return (val.match(/:/g) || []).length <= 1;
-    }, { error: () => m.validation_endpoint_ipv6_brackets() }),
+        const plain = val.match(/^[^\s:]+:(\d{1,5})$/);
+        return plain !== null && Number(plain[1]) >= 1 && Number(plain[1]) <= 65535;
+    }, {
+        error: (issue) => (String(issue.input).match(/:/g) ?? []).length > 1
+            ? m.validation_endpoint_ipv6_brackets()
+            : m.validation_endpoint_host_port(),
+    }),
     allowedIPs: z.string().min(1, { error: () => m.validation_allowed_ips_required() }),
     // В AWG 3.0 keepalive стал диапазоном "min-max", из которого пир берёт
     // случайное значение на каждый взвод таймера. Диапазон принимают оба
@@ -80,13 +92,13 @@ export const editTunnelSchema = z.object({
         .refine(v => !(v.includes('-') && Number(v.split('-')[0]) === 0),
             { error: () => m.validation_keepalive_zero_range() }),
     // AWG params
-    jc: z.coerce.number().int().min(1).max(128).default(4),
-    jmin: z.coerce.number().int().min(0).max(1280).default(40),
-    jmax: z.coerce.number().int().min(0).max(1280).default(70),
-    s1: z.coerce.number().int().min(0).max(255).default(0),
-    s2: z.coerce.number().int().min(0).max(255).default(0),
-    s3: z.coerce.number().int().min(0).max(255).default(0),
-    s4: z.coerce.number().int().min(0).max(255).default(0),
+    jc: intField(0, 128).default(4),
+    jmin: intField(0, 1280).default(40),
+    jmax: intField(0, 1280).default(70),
+    s1: intField(0, MAX_PADDING).default(0),
+    s2: intField(0, MAX_PADDING).default(0),
+    s3: intField(0, MAX_PADDING).default(0),
+    s4: intField(0, MAX_PADDING).default(0),
     h1: z.string().default(''),
     h2: z.string().default(''),
     h3: z.string().default(''),

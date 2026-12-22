@@ -4,6 +4,7 @@
     import TunnelConfigImportPanel from './TunnelConfigImportPanel.svelte';
     import { api } from '$lib/api/client';
     import { notifications } from '$lib/stores/notifications';
+    import { notifyFailure } from '$lib/utils/failure';
     import { isVpnLink } from '$lib/utils/vpnlink';
     import { tunnelNameError } from '$lib/utils/tunnelName';
     import { m } from '$lib/i18n';
@@ -13,6 +14,8 @@
         tunnelId: string;
         tunnelName: string;
         tunnelState: string;
+        /** Состояние словами — то же, что в карточке. */
+        stateLabel: string;
         backendLabel: string;
         ndmsName: string;
         onclose: () => void;
@@ -24,6 +27,7 @@
         tunnelId,
         tunnelName,
         tunnelState,
+        stateLabel,
         backendLabel,
         ndmsName,
         onclose,
@@ -79,7 +83,7 @@
             onclose();
             onreplaced?.();
         } catch (e) {
-            notifications.error(e instanceof Error ? e.message : m.tunnel_edit_replace_failed());
+            notifyFailure((reason) => m.tunnel_edit_replace_failed({ name: tunnelName, reason }), e);
         } finally {
             loading = false;
         }
@@ -93,7 +97,7 @@
         <span>{backendLabel}</span>
         <span class="replace-dot">&middot;</span>
         <span class="replace-state" class:state-running={tunnelState === 'running'}>
-            {tunnelState === 'running' ? m.tunnels_state_running() : m.tunnels_state_stopped()}
+            {stateLabel}
         </span>
     </div>
 

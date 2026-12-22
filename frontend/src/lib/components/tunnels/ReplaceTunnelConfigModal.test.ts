@@ -16,7 +16,8 @@ const PROPS = {
 	tunnelId: 'awg5',
 	tunnelName: 'fx-tunnel-old',
 	tunnelState: 'stopped',
-	backendLabel: 'Kernel',
+	stateLabel: 'Выключен',
+	backendLabel: 'Через модуль ядра',
 	ndmsName: 'OpkgTun5',
 	onclose: () => {},
 	onreplaced: () => {}
