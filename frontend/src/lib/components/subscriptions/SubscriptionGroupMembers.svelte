@@ -12,7 +12,6 @@
 	import { subscriptionMembersTableSort as sort } from '$lib/stores/tunnelTableSort';
 	import type { SubscriptionGroup, SubscriptionMember } from '$lib/types';
 	import { runWithConcurrency } from '$lib/utils/runWithConcurrency';
-	import { errText } from '$lib/utils/errorMessage';
 	import SubscriptionMemberList from './SubscriptionMemberList.svelte';
 	import { filterAndSortMembers } from './memberSelectors';
 
