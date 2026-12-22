@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { notifications } from '$lib/stores/notifications';
@@ -24,6 +25,8 @@
 	const initialTab = normalizeTunnelImportTab($page.url.searchParams.get('tab'));
 
 	let loading = $state(false);
+	let left = false;
+	onDestroy(() => (left = true));
 	let importContent = $state('');
 	let importName = $state('');
 	let activeTab = $state<TunnelImportTab>(initialTab);
@@ -116,7 +119,8 @@
 			installUrl: isObf ? obfInstallUrl.trim() || undefined : undefined
 		});
 		loading = false;
-		if (tunnel) void goto(`/tunnels/${tunnel.id}`);
+		// Импорт идёт секунды: ушли со страницы — обратно не тащим.
+		if (tunnel && !left) void goto(`/tunnels/${tunnel.id}`);
 	}
 
 	async function handleImport() {

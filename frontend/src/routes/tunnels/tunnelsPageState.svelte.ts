@@ -80,8 +80,15 @@ export class TunnelsPageState
 	liveActives = $state<Record<string, string>>({});
 	trafficTick = $state(0);
 
+	/** Страницу закрыли. */
+	#left = false;
+
 	constructor(src: TunnelsPageSources) {
 		this.#src = src;
+
+		$effect(() => () => {
+			this.#left = true;
+		});
 
 		$effect(() => subscribeTraffic(() => (this.trafficTick += 1)));
 		// Как на «Обзоре»: без истории скорость до второго опроса была бы нулём.
@@ -227,9 +234,6 @@ export class TunnelsPageState
 		return this.awgList.find((t) => t.id === id)?.name || id;
 	}
 
-	/** Проверка связи без флага «идёт проверка» — для автопроверки при открытии. */
-	autoCheck = (id: string): void => void checkTunnelLink(id);
-
 	checkPing = async (id: string): Promise<void> => {
 		if (this.pingChecking[id]) return;
 		this.pingChecking[id] = true;
@@ -329,7 +333,8 @@ export class TunnelsPageState
 			const content = await file.text();
 			const name = file.name.replace(/\.conf$/i, '');
 			const tunnel = await importAndEnable({ content, name, backend: autoBackend(this.#src.sysInfo()) });
-			if (tunnel) void goto(`/tunnels/${tunnel.id}`);
+			// Импорт идёт секунды: ушли со страницы — обратно не тащим.
+			if (tunnel && !this.#left) void goto(`/tunnels/${tunnel.id}`);
 		} catch (e) {
 			notifyFailure((reason) => m.tunnel_import_failed({ reason }), e);
 		} finally {

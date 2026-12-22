@@ -39,7 +39,10 @@ const h = await vi.hoisted(async () => {
 		sbTunnels: polling<unknown>(null),
 		subs: polling<unknown>([]),
 		connectivity: writable(new Map()),
+		unsettled: writable(new Set()),
 		fircStatus: writable<unknown>(null),
+		goto: vi.fn(),
+		importConfig: vi.fn(),
 		calls,
 		triggerDelayCheck: vi.fn((tag: string) => {
 			calls.push(`sb:${tag}`);
@@ -52,10 +55,18 @@ const h = await vi.hoisted(async () => {
 });
 
 vi.mock('$app/stores', () => ({ page: h.page }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$lib/api/client', () => ({ api: h.api }));
 vi.mock('$lib/stores/tunnels', () => ({
-	tunnels: { ...h.tunnels.store, connectivityMap: { subscribe: h.connectivity.subscribe }, updateConnectivity: vi.fn() },
+	tunnels: {
+		...h.tunnels.store,
+		connectivityMap: { subscribe: h.connectivity.subscribe },
+		unsettled: { subscribe: h.unsettled.subscribe },
+		linkGeneration: () => 0,
+		updateConnectivity: vi.fn(),
+		importConfig: h.importConfig,
+		start: vi.fn(() => Promise.resolve()),
+	},
 }));
 vi.mock('$lib/stores/system', () => ({ systemInfo: h.system.store }));
 vi.mock('$lib/stores/singbox', async (orig) => ({
@@ -228,12 +239,51 @@ describe('«Туннели»: опрос активного у подписок 
 	});
 });
 
+describe('«Туннели»: импорт перетаскиванием', () => {
+	const drop = async () => {
+		let added!: (t: { id: string; name: string }) => void;
+		h.importConfig.mockReturnValueOnce(new Promise((r) => (added = r)));
+		const view = open();
+		const file = { name: 'nl.conf', text: () => Promise.resolve('[Interface]') };
+		await fireEvent.drop(screen.getByTestId('awg-import-drop'), { dataTransfer: { files: [file] } });
+		await waitFor(() => expect(h.importConfig).toHaveBeenCalled());
+		return { ...view, added: () => added({ id: 'awg9', name: 'nl' }) };
+	};
+
+	it('добавлен — открывается карточка', async () => {
+		const { added } = await drop();
+		added();
+		await waitFor(() => expect(h.goto).toHaveBeenCalledWith('/tunnels/awg9'));
+	});
+
+	it('ушли со страницы, пока шёл импорт, — обратно не тащим', async () => {
+		const { added, unmount } = await drop();
+		unmount();
+		added();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(h.goto).not.toHaveBeenCalled();
+	});
+});
+
 describe('«Туннели»: автопроверки', () => {
 	it('проверка связи AWG при открытии, задержки sing-box — после запуска всех AWG', async () => {
 		open();
 		await waitFor(() => expect(h.calls).toContain('sb:fi-helsinki'), { timeout: 2000 });
 		const firstSb = h.calls.indexOf('sb:fi-helsinki');
 		expect(h.calls.slice(0, firstSb).sort()).toEqual(['awg:awg0', 'awg:awg1']);
+	});
+
+	it('туннель с идущей операцией не проверяется, пока не придёт свежий снимок', async () => {
+		h.unsettled.set(new Set(['awg0']));
+		try {
+			open();
+			await waitFor(() => expect(h.calls).toContain('sb:fi-helsinki'), { timeout: 2000 });
+			expect(h.calls).not.toContain('awg:awg0');
+			h.unsettled.set(new Set());
+			await waitFor(() => expect(h.calls).toContain('awg:awg0'), { timeout: 2000 });
+		} finally {
+			h.unsettled.set(new Set());
+		}
 	});
 
 	it('волна задержек — по всем запущенным выходам, поиск её не повторяет', async () => {
