@@ -7936,5 +7936,6 @@
 	"tunnels_route_via": "Через {name}",
 	"servers_ext_wiz_err_reality_apply": "Не удалось применить Reality",
 	"routing_singbox_rewrite_deleted_reload_failed": "Перезапись удалена, но список не обновился",
-	"diag_checks_report_failed": "Не удалось скачать отчёт"
+	"diag_checks_report_failed": "Не удалось скачать отчёт",
+	"tunnel_state_idle": "Простаивает"
 }

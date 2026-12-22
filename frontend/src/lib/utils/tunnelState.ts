@@ -7,7 +7,7 @@ import { serverNow } from '$lib/utils/serverClock';
 import { singboxDelayState, type SingboxDelayState } from '$lib/utils/singboxDelay';
 import { isTunnelOn } from '$lib/utils/tunnelStatus';
 
-export type TunnelStateKind = 'up' | 'no_link' | 'connecting' | 'off' | 'error';
+export type TunnelStateKind = 'up' | 'idle' | 'no_link' | 'connecting' | 'off' | 'error';
 export type TunnelStateTone = 'success' | 'danger' | 'warning' | 'muted';
 
 /** Цвет состояния для плашки Badge. */
@@ -29,21 +29,25 @@ export interface TunnelState {
 
 type StateInput = Pick<
 	TunnelListItem,
-	'status' | 'enabled' | 'backend' | 'hasAddressConflict' | 'statusDetails' | 'lastHandshake' | 'connectivityCheck'
+	'status' | 'enabled' | 'backend' | 'hasAddressConflict' | 'statusDetails' | 'lastHandshake' | 'startedAt' | 'connectivityCheck'
 > & { pingCheck?: Pick<TunnelListItem['pingCheck'], 'status' | 'restartCount'> };
 
 /** Порядок состояний при сортировке списка: сначала живое, выключенное — в конце. */
-const KIND_RANK: Record<TunnelStateKind, number> = { up: 0, connecting: 1, no_link: 2, error: 3, off: 4 };
+const KIND_RANK: Record<TunnelStateKind, number> = { up: 0, idle: 1, connecting: 2, no_link: 3, error: 4, off: 5 };
 export const stateRank = (s: TunnelState): number => KIND_RANK[s.kind];
 
 // Сервер считает рукопожатие свежим до 3 минут (checkHandshake); ещё 30 с —
 // шаг, с которым штамп приходит в панель.
 const HANDSHAKE_FRESH_MS = 210_000;
+/** Столько после запуска ждём первого рукопожатия, прежде чем говорить «Нет связи». */
+const STARTUP_MS = 60_000;
 
 function make(kind: TunnelStateKind, reason?: string): TunnelState {
 	switch (kind) {
 		case 'up':
 			return { kind, label: m.tunnel_state_up(), tone: 'success', reason };
+		case 'idle':
+			return { kind, label: m.tunnel_state_idle(), tone: 'muted', reason };
 		case 'no_link':
 			return { kind, label: m.tunnel_state_no_link(), tone: 'danger', reason };
 		case 'connecting':
@@ -69,31 +73,42 @@ export function linkCheckEnabled(t: Pick<TunnelListItem, 'connectivityCheck'>): 
 	return (t.connectivityCheck?.method ?? 'http') !== 'disabled';
 }
 
+/** Штамп рукопожатия этого запуска; NaN — рукопожатия ещё не было. */
+function handshakeStamp(t: StateInput): number {
+	const stamp = Date.parse(t.lastHandshake ?? '');
+	// Штамп переживает выключение: старше запуска — от прошлого раза. Запас нужен
+	// потому, что время запуска пишется после подъёма, а рукопожатие бывает раньше.
+	return stamp < Date.parse(t.startedAt ?? '') - STARTUP_MS ? NaN : stamp;
+}
+
+/** Ответа сервера нет: сразу после запуска это ещё не «Нет связи». */
+function noReply(t: StateInput, now: number): TunnelState {
+	if (now - Date.parse(t.startedAt ?? '') < STARTUP_MS) return make('connecting');
+	return make('no_link', m.tunnel_state_reason_no_reply());
+}
+
 function runningState(t: StateInput, conn: Connectivity | undefined, now: number): TunnelState {
 	if (t.pingCheck?.status === 'recovering') {
 		const count = t.pingCheck.restartCount;
 		return make('connecting', count > 0 ? m.tunnel_state_reason_restart({ count }) : m.tunnel_state_reason_lost());
 	}
-	const stamp = Date.parse(t.lastHandshake ?? '');
+	const stamp = handshakeStamp(t);
 	const fresh = now - stamp < HANDSHAKE_FRESH_MS;
 	if (t.connectivityCheck?.method === 'handshake') {
 		// Проверку по рукопожатию фоновый обход не повторяет: живой штамп новее её
 		// итога. Штампа ещё нет — судит сервер, а до его ответа туннель подключается.
-		if (!Number.isNaN(stamp)) return fresh ? make('up') : make('no_link', m.tunnel_state_reason_no_reply());
+		if (!Number.isNaN(stamp)) return fresh ? make('up') : noReply(t, now);
 		if (!conn) return make('connecting', m.tunnel_state_reason_checking());
-		return conn.connected ? make('up') : make('no_link', m.tunnel_state_reason_no_reply());
+		return conn.connected ? make('up') : noReply(t, now);
 	}
 	const checked = linkCheckEnabled(t);
 	if (checked && conn) return conn.connected ? make('up') : make('no_link', m.tunnel_state_reason_probe());
 	if (fresh) return make('up');
 	if (checked) return make('connecting', m.tunnel_state_reason_checking());
-	// Проверка выключена, судить можно только по штампу — старый показываем как есть.
-	return make(
-		'no_link',
-		Number.isNaN(stamp)
-			? m.tunnel_state_reason_no_reply()
-			: m.tunnel_state_reason_last_link({ ago: formatRelativeTime(new Date(stamp), now) }),
-	);
+	// Проверка выключена, судить можно только по штампу. Старый — не отказ: без
+	// трафика рукопожатия не обновляются.
+	if (Number.isNaN(stamp)) return noReply(t, now);
+	return make('idle', m.tunnel_state_reason_last_link({ ago: formatRelativeTime(new Date(stamp), now) }));
 }
 
 export function tunnelState(t: StateInput, conn?: Connectivity, now: number = serverNow()): TunnelState {
@@ -108,7 +123,7 @@ export function tunnelState(t: StateInput, conn?: Connectivity, now: number = se
 			if (t.statusDetails) return make('error', t.statusDetails);
 			// NativeWG: интерфейс поднят, рукопожатия нет. Ядро: рассыпалась сама запись.
 			return t.backend === 'nativewg'
-				? make('no_link', m.tunnel_state_reason_no_reply())
+				? noReply(t, now)
 				: make('error', m.tunnel_state_reason_partial());
 		case 'needs_start':
 			return make('off', m.tunnel_state_reason_waiting());

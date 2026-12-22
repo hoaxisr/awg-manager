@@ -73,8 +73,25 @@ describe('tunnelState', () => {
 		expect(show({ lastHandshake })).toEqual(['Подключается', 'warning', 'проверяем связь']);
 		expect(show({ lastHandshake }, ok)[0]).toBe('Работает');
 		const [label, tone, reason] = show({ lastHandshake, connectivityCheck: { method: 'disabled' } });
-		expect([label, tone]).toEqual(['Нет связи', 'danger']);
+		expect([label, tone]).toEqual(['Простаивает', 'muted']);
 		expect(reason).toMatch(/^последняя связь 2 ч.* назад$/);
+	});
+
+	it.each(['disabled', 'handshake'] as const)('включили заново (%s): штамп прошлого раза не в счёт, первую минуту — «Подключается»', (method) => {
+		const conn = method === 'handshake' ? bad : undefined;
+		const at = (startedSec: number, lastHandshake: string) =>
+			show({ connectivityCheck: { method }, startedAt: ago(startedSec), lastHandshake }, conn);
+		expect(at(20, ago(2 * 3600))).toEqual(['Подключается', 'warning', undefined]);
+		expect(at(20, '')).toEqual(['Подключается', 'warning', undefined]);
+		expect(at(90, ago(2 * 3600))).toEqual(['Нет связи', 'danger', 'сервер не отвечает']);
+		expect(at(90, ago(30))[0]).toBe('Работает');
+		// Время запуска пишется после подъёма: рукопожатие парой секунд раньше — этого запуска.
+		expect(at(90, ago(95))[0]).toBe('Работает');
+	});
+
+	it('рассыпавшийся NativeWG первую минуту подключается', () => {
+		expect(show({ status: 'broken', startedAt: ago(20) })[0]).toBe('Подключается');
+		expect(show({ status: 'broken', startedAt: ago(90) })[0]).toBe('Нет связи');
 	});
 
 	it('свежесть штампа — по часам роутера, а не браузера', () => {
