@@ -170,7 +170,9 @@ impl<H: Host> Supervisor<H> {
             }
             _ => {
                 self.stop().map_err(ApplyError::Stop)?;
-                self.spec.config().commit().map_err(ApplyError::File)?;
+                let file = self.spec.config();
+                file.drop_stale_fake_dns(&yaml).map_err(ApplyError::File)?;
+                file.commit().map_err(ApplyError::File)?;
                 self.start(wanted).map_err(ApplyError::Spawn)?;
                 Applied::Started
             }
@@ -455,6 +457,51 @@ mod tests {
         fixture.kill();
         assert!(matches!(fixture.exited(), Exited::Failed(_)));
         assert_eq!(fixture.supervisor.confirm_ready().expect("stopped"), None);
+    }
+
+    // B36: the Fake DNS state survives a restart of shoes and of the module,
+    // and is deleted before a start with other pools or without a live file to
+    // tell which pools it was made for.
+    #[test]
+    fn b36_fake_dns_state_is_kept_for_the_same_pools_only() {
+        let mut fixture = Fixture::new("", DAEMON);
+        let mut config = fixture.config();
+        let state = fixture.supervisor.spec.config().fake_dns_state();
+        let apply = |fixture: &mut Fixture, config: &EngineConfig| {
+            fixture.supervisor.apply(config.clone()).expect("applies")
+        };
+        let write = || fs::write(&state, "addresses").expect("a state file");
+
+        write();
+        apply(&mut fixture, &config);
+        assert!(!state.exists(), "nothing tells the pools of the old state");
+
+        // A crash, a secret that replaces the process and a module restart.
+        write();
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Restarted(_)));
+        config.controller.secret = Secret::new("another");
+        assert_eq!(apply(&mut fixture, &config), Applied::Started);
+        fixture.supervisor.stop().expect("stops");
+        assert_eq!(apply(&mut fixture, &config), Applied::Started);
+        assert!(state.exists());
+
+        let pool = |config: &mut EngineConfig, range: &str| {
+            config.dns.fake_ip.as_mut().expect("set").ipv4_range = range.to_owned();
+        };
+        pool(&mut config, "198.51.100.0/24");
+        assert_eq!(apply(&mut fixture, &config), Applied::Started);
+        assert!(!state.exists(), "another pool");
+
+        write();
+        config.tun.device = "opkgtun1".to_owned();
+        apply(&mut fixture, &config);
+        assert!(!state.exists(), "another device");
+
+        write();
+        config.dns.fake_ip = None;
+        apply(&mut fixture, &config);
+        assert!(!state.exists(), "Fake DNS turned off");
     }
 
     // B11: a stop is not a crash, and stopping twice is harmless.

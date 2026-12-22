@@ -133,6 +133,9 @@ pub struct Rewrite {
 pub struct FakeIp {
     pub ipv4_range: String,
     pub ipv6_range: Option<String>,
+    /// Where shoes keeps the addresses it gave out:
+    /// [`crate::ConfigFile::fake_dns_state`].
+    pub state_file: PathBuf,
 }
 
 /// An outbound through a tunnel interface that already exists in the system.
@@ -790,6 +793,12 @@ fn dns(dns: &Dns) -> Result<String, ConfigError> {
         if let Some(ipv6) = ipv6 {
             writeln!(out, "      ipv6_range: {}", quoted(&ipv6)).expect("String");
         }
+        writeln!(
+            out,
+            "      state_file: {}",
+            quoted(absolute(&fake.state_file)?)
+        )
+        .expect("String");
         // Forwarding the family without a pool would hand out the real address
         // and let the client go around the tunnel.
         writeln!(
@@ -1089,6 +1098,7 @@ pub(crate) mod tests {
         config.dns.fake_ip = Some(FakeIp {
             ipv4_range: "198.18.0.0/15".to_owned(),
             ipv6_range: Some("fc00::/18".to_owned()),
+            state_file: dir.join("fake-ip.json"),
         });
         config.tunnels = vec![
             Tunnel {
@@ -1206,6 +1216,7 @@ pub(crate) mod tests {
     fake_ip:
       ipv4_range: "198.18.0.0/15"
       ipv6_range: "fc00::/18"
+      state_file: "/run/x/fake-ip.json"
       max_entries: 65536
       missing_family: nodata
       only_rule_source_group: awgm-fake
@@ -1259,6 +1270,7 @@ pub(crate) mod tests {
         config.dns.fake_ip = Some(FakeIp {
             ipv4_range: "198.18.0.0/15".to_owned(),
             ipv6_range: None,
+            state_file: PathBuf::from("/run/x/fake-ip.json"),
         });
         config.rules = vec![Rule {
             domains: strings(&["direct.example"]),
@@ -1269,7 +1281,7 @@ pub(crate) mod tests {
             "- rule_source_group: awgm-fake\n  rules:\n    - {domain: [\"awgm-fake.invalid\"]}\n\n"
         ));
         assert!(yaml.contains(
-            "    fake_ip:\n      ipv4_range: \"198.18.0.0/15\"\n      max_entries: 65536\n      missing_family: nodata\n      only_rule_source_group: awgm-fake\n"
+            "    fake_ip:\n      ipv4_range: \"198.18.0.0/15\"\n      state_file: \"/run/x/fake-ip.json\"\n      max_entries: 65536\n      missing_family: nodata\n      only_rule_source_group: awgm-fake\n"
         ));
 
         config.rules[0].target = Target::Block;
@@ -1293,6 +1305,7 @@ pub(crate) mod tests {
             config.dns.fake_ip = Some(FakeIp {
                 ipv4_range: range.to_owned(),
                 ipv6_range: None,
+                state_file: PathBuf::from("/run/x/fake-ip.json"),
             });
             render(&config)
         };

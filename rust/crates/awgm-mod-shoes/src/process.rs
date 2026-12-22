@@ -64,6 +64,38 @@ impl ConfigFile {
             .write_all(yaml.as_bytes())
     }
 
+    /// The Fake DNS addresses shoes keeps across restarts, beside the file.
+    pub fn fake_dns_state(&self) -> PathBuf {
+        self.path.with_file_name("fake-ip.json")
+    }
+
+    /// Deletes the Fake DNS state unless the live file shows that it was made
+    /// for the pools of `yaml`: shoes refuses to start with another state.
+    pub(crate) fn drop_stale_fake_dns(&self, yaml: &str) -> io::Result<()> {
+        // What shoes ties the state to: the device, the ranges and the size.
+        fn pools(yaml: &str) -> Vec<&str> {
+            const KEYS: [&str; 4] = [
+                "- device_name:",
+                "ipv4_range:",
+                "ipv6_range:",
+                "max_entries:",
+            ];
+            yaml.lines()
+                .filter(|line| KEYS.iter().any(|key| line.trim_start().starts_with(key)))
+                .collect()
+        }
+        match fs::read_to_string(&self.path) {
+            Ok(live) if pools(&live) == pools(yaml) => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match fs::remove_file(self.fake_dns_state()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     /// Makes the candidate the live file in one rename.
     pub fn commit(&self) -> io::Result<()> {
         fs::rename(self.candidate(), &self.path)
