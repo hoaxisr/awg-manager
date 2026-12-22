@@ -118,4 +118,25 @@
 			display: inline-flex;
 		}
 	}
+
+	/* Телефон: значок несохранённого, счётчик уведомлений и шестерёнка по 40px
+	   вместе с надписью на 360px не помещались — шестерёнка уходила за край. */
+	@media (max-width: 480px) {
+		.app-header {
+			gap: 8px;
+			padding: 0 8px;
+		}
+
+		.brand {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			font-size: 18px;
+			letter-spacing: 0.02em;
+		}
+
+		.tools {
+			gap: 0;
+		}
+	}
 </style>
