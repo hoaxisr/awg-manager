@@ -47,9 +47,9 @@
 	"save_led_saving": "Saving the router configuration…",
 	"save_led_pending": "Router configuration is not saved",
 	"save_led_pending_count": "Router configuration is not saved ({count})",
-	"save_led_error": "Saving failed, will retry",
-	"save_led_failed": "Could not save the configuration — changes will be lost on reboot",
-	"save_led_last_error": "Error: {error}",
+	"save_led_error": "Not saved yet",
+	"save_led_failed": "Router configuration is not saved",
+	"save_led_last_error": "Reason: {error}",
 	"save_led_last_save": "Last saved: {time}",
 	"format_just_now": "just now",
 	"format_seconds_ago": "{count} s ago",
@@ -7677,5 +7677,10 @@
 	"servers_backup_export_failed": "Could not export the servers",
 	"keendns_cloud_save_failed": "Could not save the cloud setting",
 	"servers_tg_secret_save_error": "Could not change the secret",
-	"servers_ext_dispatcher_load_error": "Could not load the dispatcher state"
+	"servers_ext_dispatcher_load_error": "Could not load the dispatcher state",
+	"save_led_pending_desc": "The changes already work, but the router keeps them in memory only. The panel will save them in a few seconds — do not reboot the router until then.",
+	"save_led_saving_desc": "The router is saving the changes. Do not reboot it until the indicator goes out.",
+	"save_led_error_desc": "The changes already work, but they could not be saved. The panel will try again — do not reboot the router until then.",
+	"save_led_failed_desc": "The changes work but will be lost if the router reboots. The panel will save them together with the next settings change.",
+	"tunnels_status_conflict": "Address in use"
 }

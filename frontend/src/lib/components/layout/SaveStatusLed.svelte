@@ -16,6 +16,7 @@
 	import { onMount } from 'svelte';
 	import { StatusDot, type StatusDotVariant } from '$lib/components/ui';
 	import { saveStatus } from '$lib/stores/saveStatus';
+	import { failure } from '$lib/utils/failure';
 	import { formatRelativeTime } from '$lib/utils/format';
 	import { m } from '$lib/i18n';
 
@@ -50,15 +51,15 @@
 			: '',
 	);
 
-	const hint = $derived(
-		[
-			label,
-			lastError ? m.save_led_last_error({ error: lastError }) : '',
-			lastSaveAt ? m.save_led_last_save({ time: formatRelativeTime(lastSaveAt) }) : '',
-		]
-			.filter(Boolean)
-			.join('\n'),
+	// Что это значит и что делать. Кнопки «Сохранить сейчас» нет: ручки для неё
+	// бэкенд не отдаёт (SaveCoordinator.Flush наружу не выведен).
+	const meaning = $derived(
+		saveState === 'saving' ? m.save_led_saving_desc()
+			: saveState === 'error' ? m.save_led_error_desc()
+			: saveState === 'failed' ? m.save_led_failed_desc()
+			: m.save_led_pending_desc(),
 	);
+	const reason = $derived(lastError ? failure(new Error(lastError)) : null);
 
 	let mounted = $state(false);
 	onMount(() => {
@@ -67,16 +68,83 @@
 </script>
 
 {#if mounted && visible}
-	<span class="save-led" title={hint} aria-label={label} role="img">
-		<StatusDot {variant} size="sm" pulse={saveState === 'saving'} ariaLabel={label} />
-	</span>
+	<button type="button" class="save-led" aria-label={label} popovertarget="save-led-info">
+		<StatusDot {variant} size="sm" pulse={saveState === 'saving'} />
+	</button>
+	<div id="save-led-info" class="save-led-info" popover="auto">
+		<b>{label}</b>
+		<p>{meaning}</p>
+		{#if reason}
+			<p>{m.save_led_last_error({ error: reason.reason })}</p>
+			{#if reason.details}
+				<details>
+					<summary>{m.failure_details()}</summary>
+					{reason.details}
+				</details>
+			{/if}
+		{/if}
+		{#if lastSaveAt}
+			<p class="save-led-last">{m.save_led_last_save({ time: formatRelativeTime(lastSaveAt) })}</p>
+		{/if}
+	</div>
 {/if}
 
 <style>
 	.save-led {
 		display: inline-flex;
 		align-items: center;
-		margin-left: 2px;
-		cursor: help;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border: none;
+		border-radius: var(--radius);
+		background: none;
+		cursor: pointer;
+	}
+
+	@media (pointer: coarse) {
+		.save-led {
+			width: 40px;
+			height: 40px;
+		}
+	}
+
+	.save-led:hover {
+		background: var(--color-bg-hover);
+	}
+
+	.save-led-info {
+		position: fixed;
+		inset: calc(var(--app-header-height) + 4px) 16px auto auto;
+		width: min(340px, calc(100vw - 32px));
+		margin: 0;
+		padding: 14px 16px;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius);
+		background: var(--color-bg-secondary);
+		box-shadow: var(--shadow);
+		color: var(--color-text-primary);
+		font-size: 13px;
+		line-height: 1.45;
+	}
+
+	.save-led-info p {
+		margin: 8px 0 0;
+	}
+
+	.save-led-info details {
+		margin-top: 4px;
+		color: var(--color-text-muted);
+		font-size: 12px;
+		overflow-wrap: anywhere;
+	}
+
+	.save-led-info summary {
+		cursor: pointer;
+	}
+
+	.save-led-info .save-led-last {
+		color: var(--color-text-muted);
 	}
 </style>
