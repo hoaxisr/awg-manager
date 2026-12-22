@@ -43,7 +43,7 @@ describe('servers i18n', () => {
 
 	it('ManagedServerDriftBanner: множественные формы счётчика серверов', async () => {
 		const drift = [1, 2, 5].map((n) => ({ interfaceName: `Wireguard${n}` }));
-		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: drift.slice(0, 1) } as never);
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: drift.slice(0, 1) });
 		const first = render(ManagedServerDriftBanner);
 		await waitFor(() => expect(first.container.querySelector('strong')).toBeTruthy());
 		expect(first.container.querySelector('strong')?.textContent).toBe(
@@ -51,7 +51,7 @@ describe('servers i18n', () => {
 		);
 		first.unmount();
 
-		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift } as never);
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift });
 		const second = render(ManagedServerDriftBanner);
 		await waitFor(() => expect(second.container.querySelector('strong')).toBeTruthy());
 		expect(second.container.querySelector('strong')?.textContent).toBe(
