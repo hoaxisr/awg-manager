@@ -1,0 +1,95 @@
+//! Имена контракта: имя модуля `[a-z][a-z0-9]{1,15}` и id объекта модуля `[a-z0-9-]{1,32}`
+//! (MODULES.md §0, §1). Значение без проверки не строится: serde идёт через `FromStr`.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Имя модуля: каталог, префикс ключей событий, сегмент URL, метка в NDMS.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModuleName(String);
+
+/// Id объекта у модуля (часть метки интерфейса NDMS).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OwnId(String);
+
+impl FromStr for ModuleName {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let b = s.as_bytes();
+        let ok = (2..=16).contains(&b.len())
+            && b[0].is_ascii_lowercase()
+            && b[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        if ok { Ok(ModuleName(s.to_owned())) } else { Err(format!("имя модуля {s:?}: нужно [a-z][a-z0-9]{{1,15}}")) }
+    }
+}
+
+impl FromStr for OwnId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let ok = (1..=32).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+        if ok { Ok(OwnId(s.to_owned())) } else { Err(format!("ownId {s:?}: нужно [a-z0-9-]{{1,32}}")) }
+    }
+}
+
+macro_rules! string_newtype {
+    ($t:ident) => {
+        impl $t {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $t {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl Serialize for $t {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+string_newtype!(ModuleName);
+string_newtype!(OwnId);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Мутация: длина имени модуля {1,15} → {0,15} (принять `a`) → красный.
+    #[test]
+    fn name_pattern_bounds() {
+        for s in ["ab", "a1", "a234567890123456"] {
+            assert_eq!(s.parse::<ModuleName>().map(|n| n.as_str().to_owned()), Ok(s.to_owned()), "{s}");
+        }
+        for s in ["a", "1a", "Ab", "a-b", "a2345678901234567", ""] {
+            assert!(s.parse::<ModuleName>().is_err(), "{s:?}");
+        }
+        let own32 = "a".repeat(32);
+        for s in ["srv-1", own32.as_str()] {
+            assert_eq!(s.parse::<OwnId>().map(|n| n.to_string()), Ok(s.to_owned()), "{s}");
+        }
+        for s in [String::new(), "a".repeat(33), "Srv".into(), "a_b".into()] {
+            assert!(s.parse::<OwnId>().is_err(), "{s:?}");
+        }
+        // serde — через ту же проверку.
+        assert_eq!(serde_json::from_str::<ModuleName>(r#""hello""#).unwrap().as_str(), "hello");
+        assert!(serde_json::from_str::<ModuleName>(r#""Hello""#).is_err());
+        assert!(serde_json::from_str::<OwnId>(r#""a_b""#).is_err());
+        assert_eq!(serde_json::to_string(&"srv-1".parse::<OwnId>().unwrap()).unwrap(), r#""srv-1""#);
+    }
+}

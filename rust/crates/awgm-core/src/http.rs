@@ -1,171 +1,224 @@
 //! HTTP API ядра (ADR-0008): успех — голое тело, ошибка — `{"code","message"}`. Туннели —
 //! только через `Tunnels`; секретов (`privateKey`, `presharedKey`) в ответах нет (Р2):
-//! структуры ответа их полей не имеют.
+//! структуры ответа их полей не имеют. Модули — список и действия (В9), события панели (В7)
+//! и прокси `/api/m/<имя>/*`.
 
-use std::net::{IpAddr, SocketAddr};
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll, ready};
 
+use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::events::{CoreEvent, Dep, ModuleState};
+use awgm_proto::manifest::{L10n, MenuItem, Ui};
+use awgm_proto::name::ModuleName;
+use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Path, Request, State};
 use axum::http::StatusCode;
+use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::module::{ActionError, ModuleInfo, Modules, proxy};
 use crate::tunnel::observe::State as TunnelState;
-use crate::tunnel::record::{AwgParams, Backend, RecordError, TunnelCreate, TunnelEdit, TunnelId, WanRef};
+use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
-pub fn router(t: Tunnels) -> Router {
+#[derive(Clone)]
+pub struct App {
+    pub tunnels: Tunnels,
+    pub modules: Modules,
+    pub bus: Bus,
+}
+
+impl FromRef<App> for Tunnels {
+    fn from_ref(a: &App) -> Tunnels {
+        a.tunnels.clone()
+    }
+}
+
+fn health(ready: bool) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "version": crate::VERSION, "ready": ready }))
+}
+
+/// Полный API: ядро готово.
+pub fn router(app: App) -> Router {
     Router::new()
-        .route("/api/health", get(|| async { Json(serde_json::json!({ "version": crate::VERSION })) }))
+        .route("/api/health", get(|| async { health(true) }))
         .route("/api/tunnels", get(list).post(create))
         .route("/api/tunnels/{id}", get(view).put(edit).delete(delete))
         .route("/api/tunnels/{id}/start", post(start))
         .route("/api/tunnels/{id}/stop", post(stop))
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
-        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "нет такого пути") })
+        .route("/api/modules", get(modules_list))
+        .route("/api/modules/{name}/start", post(module_start))
+        .route("/api/modules/{name}/reset", post(module_reset))
+        .route("/api/events", get(events))
+        .route("/api/m/{name}", any(module_proxy))
+        .route("/api/m/{name}/{*rest}", any(module_proxy))
+        .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async {
-            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "метод не поддерживается")
+            ApiError::new(Code::MethodNotAllowed, "метод не поддерживается")
         })
-        .with_state(t)
+        .with_state(app)
 }
 
-/// Ошибка API (ADR-0008).
+/// Полный API после старта (R001): до `open` отвечает только `/api/health`.
+#[derive(Clone)]
+pub struct Gate(Arc<OnceLock<Router>>);
+
+impl Gate {
+    pub fn open(&self, full: Router) {
+        // Открывается один раз — в `serve_with`.
+        let _ = self.0.set(full);
+    }
+}
+
+/// HTTP с первой секунды: `GET /api/health` с `ready`, остальное — 503 «ядро запускается»
+/// до `open`, после — полный API.
+pub fn gated() -> (Router, Gate) {
+    let gate = Gate(Arc::default());
+    let r = Router::new()
+        .route("/api/health", get(|State(g): State<Gate>| async move { health(g.0.get().is_some()) }))
+        .fallback(pass)
+        .method_not_allowed_fallback(pass)
+        .with_state(gate.clone());
+    (r, gate)
+}
+
+async fn pass(State(g): State<Gate>, req: Request) -> Response {
+    match g.0.get() {
+        Some(full) => match tower_service::Service::call(&mut full.clone(), req).await {
+            Ok(r) => r,
+            Err(e) => match e {},
+        },
+        None => ApiError::new(Code::Unavailable, "ядро запускается").into_response(),
+    }
+}
+
+/// Шина закрыта: ядро останавливается, новых потоков событий нет.
+pub(crate) fn stopping() -> Response {
+    ApiError::new(Code::Unavailable, "ядро останавливается").into_response()
+}
+
+/// Ошибка API (ADR-0008): статус выводится из кода контракта.
 #[derive(Debug)]
-struct ApiError {
-    status: StatusCode,
-    code: &'static str,
+pub(crate) struct ApiError {
+    code: Code,
     message: String,
+    details: Option<serde_json::Value>,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> ApiError {
-        ApiError { status, code, message: message.into() }
+    pub(crate) fn new(code: Code, message: impl Into<String>) -> ApiError {
+        ApiError { code, message: message.into(), details: None }
+    }
+
+    pub(crate) fn with_details(mut self, details: serde_json::Value) -> ApiError {
+        self.details = Some(details);
+        self
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(serde_json::json!({ "code": self.code, "message": self.message }))).into_response()
+        // Статусы таблицы `Code::status` — все из стандартного диапазона 100..=999.
+        let status = StatusCode::from_u16(self.code.status()).expect("status of Code is valid");
+        let mut body = ErrorBody::new(self.code, self.message);
+        body.details = self.details;
+        (status, Json(body)).into_response()
     }
 }
 
 impl From<TunnelError> for ApiError {
     fn from(e: TunnelError) -> ApiError {
-        let (status, code) = match &e {
-            TunnelError::Record(RecordError::NotFound(_)) => (StatusCode::NOT_FOUND, "not_found"),
-            TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. }) => (StatusCode::CONFLICT, "conflict"),
-            TunnelError::Record(RecordError::UnknownParent(_) | RecordError::Cycle(_) | RecordError::Invalid(_)) => {
-                (StatusCode::BAD_REQUEST, "invalid_body")
-            }
-            TunnelError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
-            TunnelError::Failed(_) | TunnelError::Closed => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        let code = match &e {
+            TunnelError::Record(RecordError::NotFound(_)) => Code::NotFound,
+            TunnelError::Record(RecordError::NotOwned(_)) => Code::NotOwned,
+            TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. }) => Code::Conflict,
+            TunnelError::Record(RecordError::UnknownParent(_) | RecordError::Cycle(_) | RecordError::Invalid(_)) => Code::InvalidBody,
+            TunnelError::Store(_) => Code::Internal,
+            TunnelError::Failed(_) | TunnelError::Closed => Code::Unavailable,
         };
-        ApiError::new(status, code, e.to_string())
+        ApiError::new(code, e.to_string())
+    }
+}
+
+/// Предел тела запроса, если у ручки нет своего.
+const BODY_MAX: usize = 2 * 1024 * 1024;
+
+/// Тело запроса целиком, не длиннее `MAX` байт. Отказ экстрактора axum — текстом, здесь — в
+/// форме контракта: длиннее — 413 `body_too_large` с пределом.
+pub(crate) struct Raw<const MAX: usize = BODY_MAX>(pub Bytes);
+
+impl<S: Send + Sync, const MAX: usize> FromRequest<S> for Raw<MAX> {
+    type Rejection = ApiError;
+
+    async fn from_request(mut req: Request, s: &S) -> Result<Self, ApiError> {
+        DefaultBodyLimit::max(MAX).apply(&mut req);
+        Bytes::from_request(req, s).await.map(Raw).map_err(|e| match e.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(Code::BodyTooLarge, format!("тело запроса длиннее {MAX} байт")),
+            _ => ApiError::new(Code::InvalidBody, e.body_text()),
+        })
     }
 }
 
 /// Тело разбирается здесь, а не экстрактором `Json`: отказ — в формате ADR-0008, с текстом
 /// serde (у неизвестного поля — его имя), и без требования `Content-Type`.
-fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
-    serde_json::from_slice(b).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_body", e.to_string()))
+pub(crate) fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
+    serde_json::from_slice(b).map_err(|e| ApiError::new(Code::InvalidBody, e.to_string()))
 }
 
 /// Негодный id — такого туннеля нет.
-fn id(s: &str) -> Result<TunnelId, ApiError> {
-    s.parse().map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", format!("туннеля {s} нет")))
+pub(crate) fn id(s: &str) -> Result<TunnelId, ApiError> {
+    s.parse().map_err(|_| ApiError::new(Code::NotFound, format!("туннеля {s} нет")))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TunnelOut<'a> {
-    id: &'a TunnelId,
-    name: &'a str,
-    enabled: bool,
-    backend: Backend,
-    default_route: bool,
-    wan: &'a WanRef,
-    interface: InterfaceOut<'a>,
-    peer: PeerOut<'a>,
-    link: Option<LinkOut<'a>>,
-    state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    active_wan: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    endpoint: Option<SocketAddr>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    handshake: Option<u64>,
-    rx: u64,
-    tx: u64,
-    /// Правка не применена (CARRY задачи 16).
-    stale: bool,
-}
-
-/// `AwgInterface` без `privateKey`; поля — как у тела правки (Р21).
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InterfaceOut<'a> {
-    addresses: &'a [String],
-    mtu: u16,
-    dns: &'a [IpAddr],
-    awg: &'a AwgParams,
-}
-
-/// `AwgPeer` без `presharedKey`.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PeerOut<'a> {
-    public_key: &'a str,
-    endpoint: &'a str,
-    allowed_ips: &'a [String],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    persistent_keepalive: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct LinkOut<'a> {
-    ndms: &'a str,
-    kernel: &'a str,
-}
-
-fn out(v: &TunnelView) -> TunnelOut<'_> {
+pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
     let (t, o) = (&v.tunnel, &v.observed);
     let (i, p) = (t.interface(), t.peer());
     let (state, reason) = match &o.state {
-        TunnelState::Stopped => ("stopped", None),
-        TunnelState::Starting => ("starting", None),
-        TunnelState::Running => ("running", None),
-        TunnelState::External => ("external", None),
-        TunnelState::Error(r) => ("error", Some(r.to_string())),
+        TunnelState::Stopped => (proto::TunnelState::Stopped, None),
+        TunnelState::Starting => (proto::TunnelState::Starting, None),
+        TunnelState::Running => (proto::TunnelState::Running, None),
+        TunnelState::External => (proto::TunnelState::External, None),
+        TunnelState::Error(r) => (proto::TunnelState::Error, Some(r.to_string())),
     };
-    TunnelOut {
-        id: &v.id,
-        name: t.name(),
+    proto::Tunnel {
+        id: v.id.clone(),
+        name: t.name().to_owned(),
         enabled: t.enabled(),
         backend: t.backend(),
         default_route: t.default_route(),
-        wan: t.wan(),
-        interface: InterfaceOut { addresses: &i.addresses, mtu: i.mtu, dns: &i.dns, awg: &i.awg },
-        peer: PeerOut {
-            public_key: &p.public_key,
-            endpoint: &p.endpoint,
-            allowed_ips: &p.allowed_ips,
-            persistent_keepalive: p.persistent_keepalive.as_deref(),
+        wan: t.wan().clone(),
+        interface: proto::TunnelInterface {
+            addresses: i.addresses.clone(),
+            mtu: i.mtu,
+            dns: i.dns.clone(),
+            awg: i.awg.clone(),
         },
-        link: t.link().map(|l| LinkOut { ndms: l.ndms(), kernel: l.kernel() }),
+        peer: proto::TunnelPeer {
+            public_key: p.public_key.clone(),
+            endpoint: p.endpoint.clone(),
+            allowed_ips: p.allowed_ips.clone(),
+            persistent_keepalive: p.persistent_keepalive.clone(),
+        },
+        link: t.link().map(|l| proto::TunnelLink { ndms: l.ndms().to_owned(), kernel: l.kernel().to_owned() }),
         state,
         reason,
-        active_wan: o.active_wan.as_deref(),
+        active_wan: o.active_wan.clone(),
         endpoint: o.endpoint,
         handshake: o.handshake,
         rx: o.rx,
         tx: o.tx,
         stale: o.stale,
+        created_by: t.created_by().cloned(),
     }
 }
 
@@ -180,13 +233,13 @@ async fn view(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Respons
     Ok(Json(out(&v)).into_response())
 }
 
-async fn create(State(t): State<Tunnels>, b: Bytes) -> Result<Response, ApiError> {
+async fn create(State(t): State<Tunnels>, Raw(b): Raw) -> Result<Response, ApiError> {
     let c: TunnelCreate = body(&b)?;
     let id = t.create(c).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
-async fn edit(State(t): State<Tunnels>, Path(s): Path<String>, b: Bytes) -> Result<StatusCode, ApiError> {
+async fn edit(State(t): State<Tunnels>, Path(s): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let id = id(&s)?;
     let e: TunnelEdit = body(&b)?;
     t.edit(&id, e).await?;
@@ -214,6 +267,134 @@ async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
+/// `waitingFor` — только у `waiting`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModuleOut<'a> {
+    name: &'a ModuleName,
+    version: &'a str,
+    title: &'a L10n,
+    description: &'a L10n,
+    state: ModuleState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_for: Option<&'a Dep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stderr_tail: Option<&'a [String]>,
+    actions: Vec<&'static str>,
+    menu: &'a [MenuItem],
+    ui: &'a Ui,
+}
+
+fn module_out(i: &ModuleInfo) -> ModuleOut<'_> {
+    use ModuleState::*;
+    let m = &i.manifest;
+    let failed = i.state == Failed;
+    // «Запустить» решает владелец модуля (F3: ожидание `requires.modules` — нет).
+    let mut actions = Vec::new();
+    if i.startable {
+        actions.push("start");
+    }
+    if matches!(i.state, Stopped | Failed | Waiting | Outdated) {
+        actions.push("reset");
+    }
+    ModuleOut {
+        name: &m.name,
+        version: &m.version,
+        title: &m.title,
+        description: &m.description,
+        state: i.state,
+        reason: i.reason.as_deref().filter(|_| failed),
+        waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
+        stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
+        actions,
+        menu: &m.menu,
+        ui: &m.ui,
+    }
+}
+
+async fn modules_list(State(a): State<App>) -> Response {
+    let list = a.modules.list();
+    Json(list.iter().map(module_out).collect::<Vec<_>>()).into_response()
+}
+
+fn action_error(name: &str, e: ActionError) -> ApiError {
+    match e {
+        ActionError::NotFound => ApiError::new(Code::NotFound, format!("модуля {name} нет")),
+        ActionError::Conflict(state) => ApiError::new(Code::Conflict, format!("модуль {name}: действие не применимо в этом состоянии"))
+            .with_details(serde_json::json!({ "state": state })),
+        ActionError::Closed => ApiError::new(Code::Unavailable, "модули остановлены"),
+        ActionError::Io(m) => ApiError::new(Code::Internal, m),
+    }
+}
+
+async fn module_start(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.modules.start(&name).await.map_err(|e| action_error(&name, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn module_reset(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.modules.reset(&name).await.map_err(|e| action_error(&name, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Поток панели (В7): `connected`, затем инвалидации и потоки модулей; из событий ядра —
+/// только туннели и модули, как инвалидация. Конец подписки — конец потока.
+struct PanelEvents {
+    head: Option<sse::Event>,
+    sub: Sub,
+}
+
+fn invalidated(resource: &str, reason: impl Serialize) -> sse::Event {
+    let data = serde_json::json!({ "resource": resource, "reason": reason });
+    sse::Event::default().event("resource:invalidated").data(data.to_string())
+}
+
+/// Кадр панели; `None` — событие ей не показывается. `tunnel.changed` после `tunnel.deleted`
+/// и о неизвестном id — та же инвалидация списка.
+fn panel_frame(e: &Event) -> Option<sse::Event> {
+    Some(match e {
+        Event::Invalidated { resource, reason } => invalidated(resource, reason),
+        Event::Stream { name, data } => sse::Event::default().event(name).data(data.to_string()),
+        Event::Core(CoreEvent::TunnelChanged { .. }) => invalidated("tunnels", "changed"),
+        Event::Core(CoreEvent::TunnelDeleted { .. }) => invalidated("tunnels", "deleted"),
+        Event::Core(CoreEvent::ModuleChanged { state, .. }) => invalidated("modules", state),
+        Event::Core(_) => return None,
+    })
+}
+
+impl futures_core::Stream for PanelEvents {
+    type Item = Result<sse::Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(h) = self.head.take() {
+            return Poll::Ready(Some(Ok(h)));
+        }
+        loop {
+            let Some(e) = ready!(Pin::new(&mut self.sub).poll_next(cx)) else { return Poll::Ready(None) };
+            if let Some(f) = panel_frame(&e) {
+                return Poll::Ready(Some(Ok(f)));
+            }
+        }
+    }
+}
+
+async fn events(State(a): State<App>) -> Response {
+    let Some(sub) = a.bus.subscribe(SubKind::Panel) else { return stopping() };
+    let connected = serde_json::json!({ "instanceId": a.bus.instance_id() });
+    let head = Some(sse::Event::default().event("connected").data(connected.to_string()));
+    Sse::new(PanelEvents { head, sub }).into_response()
+}
+
+async fn module_proxy(State(a): State<App>, req: Request) -> Response {
+    // Маршрут `/api/m/{name}…` — префикс есть.
+    let rest = req.uri().path().strip_prefix("/api/m/").unwrap_or_default();
+    let name = rest.split('/').next().unwrap_or_default().to_owned();
+    proxy::forward(&a.modules, &name, req).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,11 +405,15 @@ mod tests {
     use tokio::sync::mpsc;
     use tower::ServiceExt;
 
+    use crate::module::{Installed, Paths, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::{Observed, State as St};
+    use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
+    use awgm_proto::manifest::Manifest;
+    use std::sync::Arc;
 
     const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
     const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
@@ -239,6 +424,7 @@ mod tests {
         _f: FakeNdms,
         d: TmpDir,
         w: World,
+        t: Tunnels,
         app: Router,
         _hooks: mpsc::Sender<Hook>,
     }
@@ -250,7 +436,8 @@ mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
-        Hx { _f: f, d, w, app: router(t), _hooks: hooks }
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), bus: w.bus.clone() });
+        Hx { _f: f, d, w, t, app, _hooks: hooks }
     }
 
     fn create_body(name: &str, wan: Value) -> Value {
@@ -287,6 +474,49 @@ mod tests {
         fn disk(&self) -> Value {
             serde_json::from_slice(&std::fs::read(self.d.join("core.json")).unwrap()).unwrap()
         }
+
+        /// Модули-скрипты (задача 9) в каталоге теста; `app` — с ними.
+        fn modules(&mut self, mods: Vec<Installed>) -> Modules {
+            let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
+            let m = crate::module::spawn(mods, p, self.w.bus.clone(), self.t.clone());
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), bus: self.w.bus.clone() });
+            m
+        }
+
+        /// `GET /api/events`: тело потока.
+        async fn events(&self) -> Body {
+            let r = self.app.clone().oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            r.into_body()
+        }
+    }
+
+    /// Ждать состояние модуля по `module.changed`.
+    async fn until(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>, m: &Modules, name: &str, state: ModuleState) {
+        while m.state(name) != Some(state) {
+            tap.recv().await.unwrap();
+        }
+    }
+
+    /// Следующий кадр SSE (разделитель `\n\n`): имя события и данные.
+    async fn frame(body: &mut Body, buf: &mut Vec<u8>) -> (String, Value) {
+        loop {
+            if let Some(i) = buf.windows(2).position(|w| w == b"\n\n") {
+                let f: Vec<u8> = buf.drain(..i + 2).collect();
+                let f = String::from_utf8(f).unwrap();
+                let (mut name, mut data) = (String::new(), Value::Null);
+                for l in f.lines() {
+                    if let Some(v) = l.strip_prefix("event: ") {
+                        name = v.to_owned();
+                    } else if let Some(v) = l.strip_prefix("data: ") {
+                        data = serde_json::from_str(v).unwrap();
+                    }
+                }
+                return (name, data);
+            }
+            let f = body.frame().await.expect("поток кончился").unwrap();
+            buf.extend_from_slice(f.data_ref().unwrap());
+        }
     }
 
     #[tokio::test]
@@ -295,6 +525,171 @@ mod tests {
         let (s, v) = x.call("GET", "/api/health", None).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(v["version"], crate::VERSION);
+        assert_eq!(v["ready"], true);
+    }
+
+    // Мутация: экстрактор `Bytes` вместо `Raw` → 413 текстом, не JSON, красный.
+    #[tokio::test]
+    async fn http_body_over_limit_is_contract_413() {
+        let x = hx().await;
+        let big = " ".repeat(BODY_MAX + 1);
+        for (m, p) in [("POST", "/api/tunnels"), ("PUT", "/api/tunnels/t-aaaaaa")] {
+            let (s, text) = x.raw(m, p, &big).await;
+            let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{m} {p}: {e}: {text}"));
+            assert_eq!((s, v["code"].as_str()), (StatusCode::PAYLOAD_TOO_LARGE, Some("body_too_large")), "{m} {p}");
+            assert!(v["message"].as_str().unwrap().contains("2097152 байт"), "{v}");
+        }
+    }
+
+    // R001. Мутация: `ready` всегда `true` или полный API без шлюза → красный.
+    #[tokio::test]
+    async fn http_gate_health_during_start() {
+        let x = hx().await;
+        let (gated, gate) = gated();
+        let call = |path: &'static str| {
+            let r = gated.clone();
+            async move {
+                let resp = r.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
+                let s = resp.status();
+                let b = resp.into_body().collect().await.unwrap().to_bytes();
+                (s, serde_json::from_slice::<Value>(&b).unwrap())
+            }
+        };
+        let (s, v) = call("/api/health").await;
+        assert_eq!((s, &v["ready"], &v["version"]), (StatusCode::OK, &json!(false), &json!(crate::VERSION)));
+        let (s, v) = call("/api/tunnels").await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("unavailable")), "{v}");
+        gate.open(x.app.clone());
+        assert_eq!(call("/api/health").await.1["ready"], true);
+        let (s, v) = call("/api/tunnels").await;
+        assert_eq!((s, v), (StatusCode::OK, json!([])));
+    }
+
+    // В9 + F3. Мутация: `reason`/`stderrTail` без проверки состояния или `start` у ждущего
+    // `requires.modules` → красный.
+    #[tokio::test]
+    async fn http_modules_list_shape() {
+        let mut x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let d = x.d.join("mods");
+        let bad = test_module(&d, "aa", "echo 'E boom' >&2; exit 1");
+        let waits = test_module(&d, "bb", "exit 0");
+        let mut wm = Manifest::clone(&waits.manifest);
+        wm.requires.modules = vec!["aa".parse().unwrap()];
+        let waits = Installed { manifest: Arc::new(wm), dir: waits.dir };
+        let m = x.modules(vec![bad, waits, test_module(&d, "cc", "exec sleep 1000")]);
+        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        until(&mut tap, &m, "aa", ModuleState::Failed).await;
+        let (s, v) = x.call("GET", "/api/modules", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let names: Vec<&str> = v.as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["aa", "bb", "cc"], "{v}");
+        let (aa, bb, cc) = (&v[0], &v[1], &v[2]);
+        assert_eq!((aa["state"].as_str(), aa["reason"].as_str()), (Some("failed"), Some("код 1")), "{aa}");
+        assert_eq!(aa["stderrTail"], json!(["E boom"]), "{aa}");
+        assert_eq!(aa["actions"], json!(["start", "reset"]));
+        assert!(aa.get("waitingFor").is_none(), "{aa}");
+        assert_eq!(bb["state"], "waiting", "{bb}");
+        assert_eq!(bb["waitingFor"], json!({"kind": "module", "id": "aa"}));
+        assert_eq!(bb["actions"], json!(["reset"]));
+        assert_eq!(cc["state"], "running", "{cc}");
+        assert_eq!(cc["actions"], json!([]));
+        for i in [bb, cc] {
+            assert!(i.get("reason").is_none() && i.get("stderrTail").is_none(), "{i}");
+        }
+        assert!(cc.get("waitingFor").is_none(), "{cc}");
+        for k in ["version", "title", "description", "menu", "ui"] {
+            assert!(cc.get(k).is_some(), "{k}: {cc}");
+        }
+        assert_eq!((cc["version"].as_str(), &cc["title"], &cc["ui"]), (Some(crate::VERSION), &json!({"ru": "П", "en": "H"}), &json!({"routes": []})));
+        m.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn http_module_actions_status_codes() {
+        let mut x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let d = x.d.join("mods");
+        let m = x.modules(vec![test_module(&d, "aa", "exit 1"), test_module(&d, "cc", "exec sleep 1000")]);
+        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        until(&mut tap, &m, "aa", ModuleState::Failed).await;
+        let data = x.d.join("data/aa.json");
+        std::fs::write(&data, "{}").unwrap();
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        assert!(!data.exists());
+        let (s, v) = x.call("POST", "/api/modules/aa/start", None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        let (s, v) = x.call("POST", "/api/modules/cc/start", None).await;
+        assert_eq!((s, v["code"].as_str(), v["details"]["state"].as_str()), (StatusCode::CONFLICT, Some("conflict"), Some("running")), "{v}");
+        let (s, v) = x.call("POST", "/api/modules/zz/reset", None).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
+        m.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn http_module_action_closed_503() {
+        let mut x = hx().await;
+        let d = x.d.join("mods");
+        let m = x.modules(vec![test_module(&d, "aa", "exit 0")]);
+        m.shutdown().await;
+        let (s, v) = x.call("POST", "/api/modules/aa/start", None).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("unavailable")), "{v}");
+    }
+
+    // В7. Мутация: слать в поток все события ядра → после `IfaceChanged` кадр не тот, красный.
+    #[tokio::test]
+    async fn http_events_connected_then_invalidated() {
+        let x = hx().await;
+        let (mut body, mut buf) = (x.events().await, Vec::new());
+        let (n, v) = frame(&mut body, &mut buf).await;
+        assert_eq!((n.as_str(), v), ("connected", json!({"instanceId": x.w.bus.instance_id()})));
+        x.w.bus.publish(Event::Invalidated { resource: "hello.note".into(), reason: "saved".into() });
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "hello.note", "reason": "saved"})));
+        let id: TunnelId = "t-abcdef".parse().unwrap();
+        x.w.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: awgm_proto::events::HookName::IfCreated }));
+        x.w.bus.publish(Event::Core(CoreEvent::Viewers { present: true }));
+        x.w.bus.publish(Event::Core(CoreEvent::TunnelDeleted { id: id.clone() }));
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "deleted"})));
+        // После удаления и о неизвестном id — та же инвалидация.
+        x.w.bus.publish(Event::Core(CoreEvent::TunnelChanged { id }));
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "changed"})));
+        x.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: ModuleState::Failed }));
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "modules", "reason": "failed"})));
+    }
+
+    // Мутация: потоки модулей как `resource:invalidated` → красный.
+    #[tokio::test]
+    async fn http_events_stream_event_passes() {
+        let x = hx().await;
+        let (mut body, mut buf) = (x.events().await, Vec::new());
+        frame(&mut body, &mut buf).await;
+        x.w.bus.publish(Event::Stream { name: "hello.s".into(), data: json!({"step": 2}) });
+        assert_eq!(frame(&mut body, &mut buf).await, ("hello.s".into(), json!({"step": 2})));
+    }
+
+    // Мутация: подписка `SubKind::Module` → `viewers` не меняется, красный.
+    #[tokio::test]
+    async fn http_events_subscriber_counts_as_viewer() {
+        let x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let viewers = |tap: &mut mpsc::UnboundedReceiver<Arc<Event>>| {
+            let mut out = Vec::new();
+            while let Ok(e) = tap.try_recv() {
+                if let Event::Core(CoreEvent::Viewers { present }) = &*e {
+                    out.push(*present);
+                }
+            }
+            out
+        };
+        let body = x.events().await;
+        assert_eq!(viewers(&mut tap), [true]);
+        drop(body);
+        assert_eq!(viewers(&mut tap), [false]);
+        // Шина закрыта (остановка ядра) — новый поток не открывается.
+        x.w.bus.close();
+        let r = x.app.clone().oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -319,7 +714,7 @@ mod tests {
         assert!(v["message"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
     }
 
-    // Р2. Мутация: поле `privateKey` в `InterfaceOut` (или `presharedKey` в `PeerOut`) →
+    // Р2. Мутация: поле `privateKey` в `proto::TunnelInterface` (или `presharedKey` в `TunnelPeer`) →
     // ключ в теле, красный.
     #[tokio::test]
     async fn http_tunnels_secrets_never_returned() {
@@ -390,6 +785,25 @@ mod tests {
         assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
         let (s, v) = x.call("POST", "/api/tunnels/t-zzzzzz/start", None).await;
         assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+    }
+
+    // Задача 8а: пользователь правит и удаляет и модульный туннель; правка создателя не
+    // трогает. Мутация: правка пересобирает запись без `created_by` → красный.
+    #[tokio::test]
+    async fn http_user_edit_keeps_creator() {
+        let x = hx().await;
+        let c: TunnelCreate = serde_json::from_value(create_body("mod", json!("auto"))).unwrap();
+        let hello = "hello".parse().unwrap();
+        let id = x.t.create_by(&crate::grant::granted(), &hello, c).await.unwrap().to_string();
+        let path = format!("/api/tunnels/{id}");
+        let (s, v) = x.call("PUT", &path, Some(json!({"name": "renamed"}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        let disk = x.disk();
+        assert_eq!(disk["tunnels"][&id]["name"], "renamed");
+        assert_eq!(disk["tunnels"][&id]["createdBy"], "hello");
+        let (s, v) = x.call("DELETE", &path, None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        assert!(x.disk()["tunnels"].get(&id).is_none());
     }
 
     #[tokio::test]

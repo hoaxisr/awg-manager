@@ -1,0 +1,19 @@
+{
+  "name": "servers",
+  "version": "3.1.0",
+  "title": {"ru": "Серверы", "en": "Servers"},
+  "description": {"ru": "WireGuard- и VLESS-серверы на роутере", "en": "…"},
+  "bin": "awgm-mod-servers",
+  "executors": [{"name": "xhttpd", "path": "bin/xhttpd"}],
+  "requires": {"modules": [], "kmod": false},
+  "capabilities": ["tunnels.read", "ndms.read", "ndms.write"],
+  "resources": ["servers.list", "servers.peers", "servers.ingress"],
+  "streams": ["servers.peerTraffic"],
+  "public": [],
+  "menu": [
+    {"section": "servers", "id": "srv-wireguard", "href": "/servers/wireguard",
+     "label": {"ru": "WireGuard", "en": "WireGuard"}, "order": 10}
+  ],
+  "ui": {"routes": ["/servers"]},
+  "schema": 1
+}

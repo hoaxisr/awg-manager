@@ -65,13 +65,58 @@ pub(in crate::tunnel) enum Event {
 /// Уведомление супервизору.
 pub(in crate::tunnel) enum Notice {
     Up(TunnelId),
+    /// Наблюдаемое туннеля могло смениться (П2): память задачи изменилась, задача начала
+    /// работу из простоя или очередь опустела после разбора — `tunnel.changed`.
+    Changed(TunnelId),
+}
+
+/// Работа задачи: события в очереди и разбираемое (`busy` наблюдения). Переходы простой ↔
+/// занята — `tunnel.changed` (П2): `busy` входит в состояние, а повод занятости бывает любой
+/// (`Wan`, `ParentUp`, `World`, проба `Settle`), не только запись или свой хук.
+struct Load {
+    n: AtomicUsize,
+    notify: mpsc::UnboundedSender<Notice>,
+    id: TunnelId,
+}
+
+impl Load {
+    /// Плюс одна работа; `true` — задача простаивала (переход 0→1, уведомляет вызывающий).
+    /// Счёт растёт до постановки события: задача не может вычесть его раньше, чем прибавили.
+    /// Уведомление о 0→1 уходит до разбора события, и его порядок с уведомлениями задачи
+    /// держит только FIFO канала `notify`: «начало работы» отправлено раньше, чем задача
+    /// успеет разобрать событие и прислать своё.
+    fn enter(&self) -> bool {
+        self.n.fetch_add(1, Ordering::SeqCst) == 0
+    }
+
+    /// `true` — работы не осталось.
+    fn leave(&self) -> bool {
+        self.n.fetch_sub(1, Ordering::SeqCst) == 1
+    }
+
+    fn busy(&self) -> bool {
+        self.n.load(Ordering::SeqCst) > 0
+    }
+
+    fn changed(&self) {
+        let _ = self.notify.send(Notice::Changed(self.id.clone()));
+    }
+}
+
+/// Событие в счёте работы. Тестовая проба — нет: ни `busy`, ни переходы простоя (П2) её не
+/// видят, иначе счёт `tunnel.changed` в тестах зависел бы от проб.
+fn counted(_ev: &Event) -> bool {
+    #[cfg(test)]
+    if matches!(_ev, Event::Probe(_)) {
+        return false;
+    }
+    true
 }
 
 pub(in crate::tunnel) struct TaskHandle {
-    /// Только через `send`: счёт `pending` не обходится (приёмка задачи 17).
+    /// Только через `send`: счёт работы не обходится (приёмка задачи 17).
     events: mpsc::UnboundedSender<Event>,
-    /// События в очереди и разбираемое: задача не простаивает.
-    pending: Arc<AtomicUsize>,
+    load: Arc<Load>,
     pub mem: watch::Receiver<Mem>,
     /// Снятие задачи по границе остановки ядра (супервизор).
     pub abort: tokio::task::AbortHandle,
@@ -80,10 +125,14 @@ pub(in crate::tunnel) struct TaskHandle {
 impl TaskHandle {
     /// `false` — задача кончилась.
     pub fn send(&self, ev: Event) -> bool {
-        self.pending.fetch_add(1, Ordering::SeqCst);
+        let counted = counted(&ev);
+        let idle = counted && self.load.enter();
         let sent = self.events.send(ev).is_ok();
-        if !sent {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
+        if counted && !sent {
+            // Задача кончилась: счёт назад, уведомления нет.
+            self.load.leave();
+        } else if idle {
+            self.load.changed();
         }
         sent
     }
@@ -95,7 +144,7 @@ impl TaskHandle {
 
     /// Память для наблюдения: с признаком «задача не простаивает».
     pub fn observed_mem(&self) -> Mem {
-        Mem { busy: self.pending.load(Ordering::SeqCst) > 0, ..self.mem.borrow().clone() }
+        Mem { busy: self.load.busy(), ..self.mem.borrow().clone() }
     }
 }
 
@@ -136,14 +185,14 @@ pub(in crate::tunnel) fn spawn(
 ) -> TaskHandle {
     let (events, rx) = mpsc::unbounded_channel();
     let (mem_tx, mem) = watch::channel(Mem::default());
-    let pending = Arc::new(AtomicUsize::new(0));
+    let load = Arc::new(Load { n: AtomicUsize::new(0), notify: notify.clone(), id: id.clone() });
     let task = Task {
         id,
         w,
         wan,
         notify,
         mem: mem_tx,
-        pending: pending.clone(),
+        load: load.clone(),
         window: Window::default(),
         settle_at: None,
         settle_by_hooks: false,
@@ -151,7 +200,7 @@ pub(in crate::tunnel) fn spawn(
         rev: 0,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
-    TaskHandle { events, pending, mem, abort }
+    TaskHandle { events, load, mem, abort }
 }
 
 struct Task {
@@ -161,7 +210,7 @@ struct Task {
     notify: mpsc::UnboundedSender<Notice>,
     mem: watch::Sender<Mem>,
     /// Счёт `TaskHandle::send`: минус один на каждое разобранное событие из очереди.
-    pending: Arc<AtomicUsize>,
+    load: Arc<Load>,
     window: Window,
     /// Срок и поколение отложенной пробы — одно ожидание: новое поколение делает прежнее
     /// устаревшим.
@@ -202,7 +251,9 @@ impl Task {
                     self.settle_at = None;
                     next = next_ev;
                     // Проба — тоже шаг: на её время задача не простаивает.
-                    self.pending.fetch_add(1, Ordering::SeqCst);
+                    if self.load.enter() {
+                        self.load.changed();
+                    }
                     Event::Settle(g)
                 }
                 (None, Some(ev)) => ev,
@@ -225,7 +276,9 @@ impl Task {
                         },
                         g = due => {
                             self.settle_at = None;
-                            self.pending.fetch_add(1, Ordering::SeqCst);
+                            if self.load.enter() {
+                                self.load.changed();
+                            }
                             Event::Settle(g)
                         }
                     }
@@ -243,15 +296,21 @@ impl Task {
                         next = Some(more);
                         break;
                     }
-                    // Слитое `World` разобрано вместе с этим.
-                    self.pending.fetch_sub(1, Ordering::SeqCst);
+                    // Слитое `World` разобрано вместе с этим (разбираемое ещё в счёте).
+                    self.load.leave();
                 }
             }
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
+            let counted = counted(&ev);
             let flow = self.handle(ev, &t).await;
-            self.pending.fetch_sub(1, Ordering::SeqCst);
+            let drained = counted && self.load.leave();
             if flow.is_break() {
                 return;
+            }
+            // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся
+            // задача (снос) не шлёт: о ней скажет `tunnel.deleted`.
+            if drained {
+                self.load.changed();
             }
         }
     }
@@ -318,10 +377,18 @@ impl Task {
         self.show_unconfirmed();
     }
 
+    /// Запись памяти: `f` отвечает, изменила ли она что-нибудь; изменила — `tunnel.changed`
+    /// (П2). Других путей записи `mem` нет.
+    fn change_mem(&mut self, f: impl FnOnce(&mut Mem) -> bool) {
+        if self.mem.send_if_modified(f) {
+            let _ = self.notify.send(Notice::Changed(self.id.clone()));
+        }
+    }
+
     /// Неподтверждённая наша команда — в память для наблюдения (приёмка задачи 17).
     fn show_unconfirmed(&mut self) {
         let (u, raising) = (self.window.unconfirmed(), self.window.raising());
-        self.mem.send_if_modified(|m| {
+        self.change_mem(|m| {
             let changed = m.unconfirmed != u || m.raising != raising;
             m.unconfirmed = u;
             m.raising = raising;
@@ -345,7 +412,7 @@ impl Task {
 
     fn set_reason(&mut self, r: Option<Reason>) {
         self.on_cmd = None;
-        self.mem.send_if_modified(|m| {
+        self.change_mem(|m| {
             let changed = m.reason != r;
             m.reason = r;
             changed
@@ -570,7 +637,7 @@ impl Task {
             // failback (I4) не с чем сравнить (ре-ревью).
             Event::Boot => {
                 let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
-                self.mem.send_if_modified(|m| {
+                self.change_mem(|m| {
                     let fill = m.active_wan.is_none() && picked.is_some();
                     if fill {
                         m.active_wan = picked;
@@ -654,7 +721,7 @@ impl Task {
                 Backend::Kernel => t.endpoint_route().map(|r| r.ip),
                 Backend::NativeWg => {
                     let live = self.live_endpoint(t).await;
-                    self.mem.send_if_modified(|m| {
+                    self.change_mem(|m| {
                         let fill = m.endpoint.is_none() && live.is_some();
                         if fill {
                             m.endpoint = live;
@@ -724,9 +791,11 @@ impl Task {
                 if path {
                     self.set_reason(None);
                 }
-                self.mem.send_modify(|m| {
+                self.change_mem(|m| {
+                    let changed = m.endpoint != Some(ep) || m.active_wan != wan_id;
                     m.endpoint = Some(ep);
                     m.active_wan = wan_id;
+                    changed
                 });
             }
             Err(e) => self.step_failed(Some(e), r.sent),
@@ -766,7 +835,7 @@ impl Task {
                 self.stepped(r.sent, t);
                 // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
                 if let Ok(Some(ep)) = r.result {
-                    self.mem.send_modify(|m| m.endpoint = Some(ep));
+                    self.change_mem(|m| m.endpoint.replace(ep) != Some(ep));
                 }
                 r.result.map(|_| false)
             }
@@ -894,13 +963,15 @@ impl Task {
         self.stepped(report.sent, t);
         match report.result {
             Ok(Started::Up(ep)) => {
-                self.mem.send_modify(|m| {
+                self.change_mem(|m| {
+                    let before = m.clone();
                     m.reason = None;
                     m.active_wan = wan_id;
                     // `None` — приём работающего без DNS: живёт на прежнем адресе.
                     if ep.is_some() {
                         m.endpoint = ep;
                     }
+                    *m != before
                 });
                 let _ = self.notify.send(Notice::Up(self.id.clone()));
             }
@@ -1216,7 +1287,7 @@ mod tests {
         edit(&mut c);
         let l = Link::from_system(be.backend(), be.ndms().into(), be.kernel().into());
         x.owned(move |d, id| {
-            record::create(d, id.clone(), c, 1)?;
+            record::create(d, id.clone(), c, None, 1)?;
             record::set_enabled(d, id, true)?;
             record::set_link(d, id, Some(l))
         })
@@ -1350,8 +1421,33 @@ mod tests {
             self.h.as_ref().unwrap().events.is_closed()
         }
 
+        /// Пришло `Up` этой задачи (`Changed` пропускаются).
         fn notice_up(&mut self) -> bool {
-            matches!(self.notices.as_mut().unwrap().try_recv(), Ok(Notice::Up(id)) if id == self.id)
+            loop {
+                match self.notices.as_mut().unwrap().try_recv() {
+                    Ok(Notice::Up(id)) => return id == self.id,
+                    Ok(Notice::Changed(_)) => {}
+                    Err(_) => return false,
+                }
+            }
+        }
+
+        /// `Changed` этой задачи, уже пришедшие (после `sync` — все от разобранного).
+        fn changes(&mut self) -> usize {
+            let (id, rx) = (self.id.clone(), self.notices.as_mut().unwrap());
+            std::iter::from_fn(|| rx.try_recv().ok()).filter(|m| matches!(m, Notice::Changed(c) if *c == id)).count()
+        }
+
+        /// Очередь задачи не пуста, пока держим (F2): опустения нет — уведомления после
+        /// `hold` — только о памяти. Своего «начала работы» удержание не шлёт; пришедшее до
+        /// него отброшено.
+        fn hold(&mut self) {
+            self.h.as_ref().unwrap().load.enter();
+            self.changes();
+        }
+
+        fn release(&self) {
+            self.h.as_ref().unwrap().load.leave();
         }
 
         /// Свести: старт по `Enable` до конца шага.
@@ -1708,7 +1804,7 @@ mod tests {
     fn sample_tunnel() -> Tunnel {
         let mut d = CoreData::default();
         let id: TunnelId = "t-aaaaaa".parse().unwrap();
-        record::create(&mut d, id.clone(), sample("tun"), 1).unwrap();
+        record::create(&mut d, id.clone(), sample("tun"), None, 1).unwrap();
         d.tunnels.get(&id).unwrap().clone()
     }
 
@@ -1811,7 +1907,7 @@ mod tests {
         let other: TunnelId = PARENT.parse().unwrap();
         let o = other.clone();
         x.owned(move |d, _| {
-            record::create(d, o.clone(), sample("other"), 1)?;
+            record::create(d, o.clone(), sample("other"), None, 1)?;
             let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
             record::set_endpoint_route(d, &o, Some(r))
         })
@@ -1946,11 +2042,11 @@ mod tests {
         let p = parent.clone();
         // Запись ребёнка уже есть — `wan` правкой (родитель создаётся первым).
         x.owned(move |d, id| {
-            record::create(d, p.clone(), sample("par"), 1)?;
+            record::create(d, p.clone(), sample("par"), None, 1)?;
             record::set_enabled(d, &p, true)?;
             record::set_link(d, &p, Some(Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into())))?;
             let e = record::TunnelEdit { wan: Some(WanRef::Tunnel(p.clone())), ..record::TunnelEdit::default() };
-            record::edit(d, id, e)
+            record::edit(d, id, e, None)
         })
         .await;
         x.go();
@@ -1990,9 +2086,18 @@ mod tests {
         assert_eq!(obs(&x).await, State::Stopped);
         refresh("running");
         assert_eq!(obs(&x).await, State::Starting);
+        // В12: nativewg — по слою `link`, рукопожатие состояние не решает.
         x.wg.set(Be::N.kernel(), vec![peer(Some(now_unix() - 10), 1, 2)]);
+        assert_eq!(obs(&x).await, State::Starting);
+        let link = |l: &str| {
+            x.f.set_iface(Be::N.ndms(), json!({"link": l}));
+            x.w.ndms.ifaces().mark_dirty();
+        };
+        link("up");
         assert_eq!(obs(&x).await, State::Running);
         x.wg.set(Be::N.kernel(), vec![peer(Some(now_unix() - 200), 1, 2)]);
+        assert_eq!(obs(&x).await, State::Running);
+        link("down");
         assert_eq!(obs(&x).await, State::Starting);
         refresh("disabled");
         assert_eq!(obs(&x).await, State::Stopped);
@@ -2084,6 +2189,12 @@ mod tests {
         assert_eq!(rx.await.unwrap(), Ok(()));
         until(|| x.closed()).await;
         assert!(x.posts().iter().any(|p| p == &json!({"interface": {"Wireguard2": {"no": true}}})), "{:?}", x.posts());
+        // Кончившейся задаче событие не доходит — и `tunnel.changed` о «начале работы» нет.
+        // Мутация: уведомление до проверки итога отправки → красный.
+        x.changes();
+        assert!(!x.h.as_ref().unwrap().send(Event::World));
+        assert_eq!(x.changes(), 0);
+        assert!(!x.mem().busy);
     }
 
     // Ревью I1 (B14): предпроверки задачи — по карте, хуки и `World` в списки не
@@ -2123,7 +2234,7 @@ mod tests {
             let mut c = sample("other");
             c.backend = Backend::NativeWg;
             c.peer.endpoint = format!("{HOST}:51820");
-            record::create(d, o.clone(), c, 1)?;
+            record::create(d, o.clone(), c, None, 1)?;
             record::set_enabled(d, &o, true)
         })
         .await;
@@ -2721,6 +2832,20 @@ mod tests {
         }
     }
 
+    // Стенд 22.12: задача уже простаивает, `up` ушёл, хука `conf running` ещё нет —
+    // `Starting`. Мутация: без `unconfirmed` в ветке `enabled` → `Stopped`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_observe_unconfirmed_start_is_starting() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.go();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert_eq!(x.ups(), [true], "{be:?}");
+            assert_eq!(x.observed().await, State::Starting, "{be:?}");
+        }
+    }
+
     // Решение владельца 21.12 (пересмотр Р5, Go #183): включён не нами вне своего окна и
     // через `CONF_SETTLE` всё ещё `running` — намерение «включён» и приём своего без
     // второго `up`. kernel над `tun` (после нашего «Стоп») — холодный старт: подмена
@@ -3178,7 +3303,7 @@ mod tests {
         // Маршрут не встаёт (Р16): интерфейс поднят, причина `Kernel`.
         let other: TunnelId = PARENT.parse().unwrap();
         x.owned(move |d, _| {
-            record::create(d, other.clone(), sample("other"), 1)?;
+            record::create(d, other.clone(), sample("other"), None, 1)?;
             let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
             record::set_endpoint_route(d, &other, Some(r))
         })
@@ -3396,7 +3521,7 @@ mod tests {
         /// Правка записи и событие `Edited` с прежней.
         async fn edit(&self, e: record::TunnelEdit) {
             let old = self.t();
-            self.owned(move |d, id| record::edit(d, id, e)).await;
+            self.owned(move |d, id| record::edit(d, id, e, None)).await;
             self.ev(Event::Edited(Box::new(old)));
             self.sync().await;
         }
@@ -4041,7 +4166,7 @@ mod tests {
     async fn tunnels_i1_stale_survives_restart_boot_full_apply() {
         let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
         let e = x.rename();
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         x.stale(true).await;
         x.go();
         x.ev(Event::Boot);
@@ -4056,7 +4181,7 @@ mod tests {
 
         let mut x = fx(Be::N, "running", None, |_| {}).await;
         let e = x.rename();
-        x.owned(move |d, id| record::edit(d, id, e)).await;
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
         x.stale(true).await;
         x.go();
         x.ev(Event::Boot);
@@ -4087,7 +4212,7 @@ mod tests {
                 allowed_ips: p.allowed_ips,
                 persistent_keepalive: p.persistent_keepalive,
             };
-            record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() })
+            record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }, None)
         })
         .await;
         x.stale(true).await;
@@ -4200,7 +4325,7 @@ mod tests {
         let other: TunnelId = "t-cccccc".parse().unwrap();
         x.owned(move |d, _| {
             if d.tunnels.get(&other).is_none() {
-                record::create(d, other.clone(), sample("other"), 1)?;
+                record::create(d, other.clone(), sample("other"), None, 1)?;
             }
             let r = on.then(|| EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false });
             record::set_endpoint_route(d, &other, r)
@@ -4295,5 +4420,132 @@ mod tests {
         assert_eq!(posts.len(), 1, "{posts:?}");
         assert!(posts[0].to_string().contains("renamed"));
         assert!(x.lines().is_empty() && x.ups().is_empty(), "{:?}", x.lines());
+    }
+
+    // --- tunnel.changed от задачи (П2, F2) ---
+    //
+    // F2: уведомление о памяти видно отдельно от опустения очереди — очередь держит тест
+    // (`hold`), счёт — после `sync`, без окон по времени.
+
+    // Смена памяти (`send_if_modified`): Boot nativewg — активный WAN (573) и адрес после
+    // перенацеливания (727); с адресом пира из ядра — ещё 657. Повтор того же события память
+    // не меняет — два уведомления: начало работы и опустение. Мутации: без уведомления о
+    // памяти → меньше при удержании; уведомление без проверки итога `send_if_modified` → 3 на
+    // повторе; без уведомления на опустении → 1 на повторе. Красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_on_task_memory_change() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.go();
+        x.hold();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert_eq!(x.changes(), 2);
+        assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"));
+        assert_eq!(x.mem().endpoint, Some("192.0.2.1:51820".parse().unwrap()));
+        x.release();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert_eq!(x.changes(), 2);
+
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let ep = "192.0.2.1:51820".parse().unwrap();
+        x.wg.set(Be::N.kernel(), vec![PeerStat { public_key: [0; 32], endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.go();
+        x.hold();
+        x.ev(Event::Boot);
+        x.sync().await;
+        // 573 и 657; перенацеливания нет — адрес в ядре тот же.
+        assert_eq!(x.changes(), 2);
+        assert_eq!(x.mem().endpoint, Some(ep));
+    }
+
+    // Событие без смены памяти и записи — ровно два уведомления: начало работы из простоя и
+    // опустение очереди. Мутация: не слать на одном из переходов → 1, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_when_queue_drains() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        let before = x.mem();
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.changes(), 2);
+        assert_eq!(x.mem(), before);
+        assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Причина, активный WAN, адрес и снятие причины (места 348, 727, 769, 897; 324 —
+    // неподтверждённый `up`) — каждое со своим уведомлением при удержанной очереди. Мутация:
+    // любое из мест без уведомления → счёт меньше, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_on_reason_wan_endpoint_change() {
+        // Отказ шага ставит причину.
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.f.rule("\"up\":true", Reply::Status("busy"));
+        x.go();
+        x.hold();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.changes(), 1);
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+
+        // Снятие причины удачным стартом (897): неподтверждённый `up` (324) и сама причина.
+        x.f.clear_rules();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.changes(), 2);
+        assert_eq!(x.reason(), None);
+
+        // Смена активного WAN (727): failover nativewg на ISP2.
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        x.isp2(false);
+        x.hold();
+        x.ev(Event::Wan(WanChange::Up("ISP2".into())));
+        x.sync().await;
+        assert_eq!(x.changes(), 1);
+        assert_eq!(x.mem().active_wan.as_deref(), Some("ISP2"));
+
+        // Новый адрес правкой (769).
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.converge().await;
+        let p = x.t().peer().clone();
+        let e = record::PeerEdit {
+            public_key: p.public_key,
+            preshared_key: None,
+            endpoint: "192.0.2.9:51820".into(),
+            allowed_ips: p.allowed_ips,
+            persistent_keepalive: p.persistent_keepalive,
+        };
+        let old = x.t();
+        x.owned(move |d, id| record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }, None)).await;
+        x.hold();
+        x.ev(Event::Edited(Box::new(old)));
+        x.sync().await;
+        assert_eq!(x.changes(), 1);
+        assert_eq!(x.mem().endpoint, Some("192.0.2.9:51820".parse().unwrap()));
+    }
+
+    // П2: занятость по любому поводу — `tunnel.changed` на переходе простой → занята, сразу
+    // при постановке события, до шага. Включённый туннель стоит с `WanDown`; `Wan(Up)` его
+    // поднимает — без записи и своего хука. Мутация: без уведомления на этом переходе → 0,
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_when_wan_starts_work() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.no_wan();
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert_eq!(x.reason(), Some(Reason::WanDown));
+        x.changes();
+        let up = x.wan.lock().unwrap().update(&map_from_fixture(KN1810), &BTreeSet::new(), &|_| Some("eth3".into()));
+        assert_eq!(up, [WanChange::Up("PPPoE0".into())]);
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        assert!(x.mem().busy);
+        assert_eq!(x.changes(), 1);
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+        assert_eq!(x.ups(), [true]);
     }
 }

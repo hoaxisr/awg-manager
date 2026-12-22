@@ -59,7 +59,7 @@ impl Iface {
     }
 }
 
-type Map = Arc<BTreeMap<String, Iface>>;
+pub type Map = Arc<BTreeMap<String, Iface>>;
 /// id, снятые хуком `ifdestroyed` во время полёта: полёт их резолвер не спрашивает.
 type Gone = Arc<Mutex<HashSet<String>>>;
 type Reply = oneshot::Sender<Result<Map, RciError>>;

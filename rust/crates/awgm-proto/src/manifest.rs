@@ -1,0 +1,325 @@
+//! Манифест модуля (MODULES.md §3). Неизвестное поле — отказ (`deny_unknown_fields` на
+//! каждом уровне); правила, которых не выражает serde, проверяет `Manifest::parse`.
+
+use std::fmt;
+use std::path::{Component, Path};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::name::ModuleName;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Manifest {
+    pub name: ModuleName,
+    /// В исходнике поля нет — его дописывает упаковка (`stamp`, решение В2).
+    pub version: String,
+    pub title: L10n,
+    pub description: L10n,
+    pub bin: String,
+    pub executors: Vec<Executor>,
+    pub requires: Requires,
+    pub capabilities: Vec<Capability>,
+    pub resources: Vec<String>,
+    pub streams: Vec<String>,
+    /// По умолчанию пусто (MODULES.md §3).
+    #[serde(default)]
+    pub public: Vec<String>,
+    pub menu: Vec<MenuItem>,
+    pub ui: Ui,
+    pub schema: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct L10n {
+    pub ru: String,
+    pub en: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Executor {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Requires {
+    pub modules: Vec<ModuleName>,
+    pub kmod: bool,
+}
+
+/// Закрытый список прав (MODULES.md §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Capability {
+    #[serde(rename = "tunnels.read")]
+    TunnelsRead,
+    #[serde(rename = "tunnels.write")]
+    TunnelsWrite,
+    #[serde(rename = "ndms.read")]
+    NdmsRead,
+    #[serde(rename = "ndms.write")]
+    NdmsWrite,
+}
+
+impl Capability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Capability::TunnelsRead => "tunnels.read",
+            Capability::TunnelsWrite => "tunnels.write",
+            Capability::NdmsRead => "ndms.read",
+            Capability::NdmsWrite => "ndms.write",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MenuItem {
+    pub section: Section,
+    pub id: String,
+    pub href: String,
+    pub label: L10n,
+    pub order: i32,
+}
+
+/// Раздел оболочки по id либо новый раздел. У untagged serde имени лишнего поля не называет —
+/// отказ есть, текст общий (известное ограничение, F7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Section {
+    Shell(ShellSection),
+    New { id: String, label: L10n, icon: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShellSection {
+    Status,
+    Internet,
+    Servers,
+    Home,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Ui {
+    pub routes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestError {
+    /// Не JSON или не та форма (текст serde: у неизвестного поля — его имя).
+    Json(String),
+    /// Форма верна, нарушено правило контракта: поле и значение.
+    Invalid(String),
+}
+
+impl fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ManifestError::Json(e) => write!(f, "манифест: {e}"),
+            ManifestError::Invalid(e) => write!(f, "манифест: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
+impl Manifest {
+    pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
+        let m: Manifest = serde_json::from_slice(bytes).map_err(|e| ManifestError::Json(e.to_string()))?;
+        m.check()?;
+        Ok(m)
+    }
+
+    fn check(&self) -> Result<(), ManifestError> {
+        let bad = |field: String, v: &str, why: &str| Err(ManifestError::Invalid(format!("{field} = {v:?}: {why}")));
+        let key = format!("{}.", self.name);
+        for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
+            for (i, k) in list.iter().enumerate() {
+                if !k.starts_with(&key) {
+                    return bad(format!("{field}[{i}]"), k, &format!("ключ должен начинаться с {key:?}"));
+                }
+                // Ключ потока — имя события SSE: перевод строки в нём недопустим.
+                if !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+                    return bad(format!("{field}[{i}]"), k, "символы ключа — [A-Za-z0-9._-]");
+                }
+            }
+        }
+        let paths = std::iter::once(("bin".to_owned(), &self.bin))
+            .chain(self.executors.iter().enumerate().map(|(i, e)| (format!("executors[{i}].path"), &e.path)));
+        for (field, p) in paths {
+            let path = Path::new(p);
+            if path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+                return bad(field, p, "путь — относительный, без ..");
+            }
+        }
+        let public = format!("/api/m/{}/", self.name);
+        for (i, p) in self.public.iter().enumerate() {
+            if !p.starts_with(&public) {
+                return bad(format!("public[{i}]"), p, &format!("путь должен начинаться с {public:?}"));
+            }
+        }
+        for (i, r) in self.ui.routes.iter().enumerate() {
+            if !r.starts_with('/') {
+                return bad(format!("ui.routes[{i}]"), r, "адрес должен начинаться с /");
+            }
+        }
+        for (i, m) in self.menu.iter().enumerate() {
+            if !m.href.starts_with('/') {
+                return bad(format!("menu[{i}].href"), &m.href, "адрес должен начинаться с /");
+            }
+        }
+        if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {
+            return bad(format!("requires.modules[{i}]"), self.name.as_str(), "модуль не зависит от себя");
+        }
+        Ok(())
+    }
+}
+
+/// Дописывает `version` в исходный манифест (упаковка, решение В2). Поле уже есть — отказ:
+/// версию ставит только упаковка. Результат — канонический вид: ключи по алфавиту, с
+/// отступами; порядок ключей в контракт не входит.
+pub fn stamp(source: &[u8], version: &str) -> Result<Vec<u8>, ManifestError> {
+    let mut v: Value = serde_json::from_slice(source).map_err(|e| ManifestError::Json(e.to_string()))?;
+    let Some(obj) = v.as_object_mut() else {
+        return Err(ManifestError::Invalid("манифест — не объект JSON".into()));
+    };
+    if obj.contains_key("version") {
+        return Err(ManifestError::Invalid("version уже есть в исходнике: его дописывает упаковка".into()));
+    }
+    obj.insert("version".into(), Value::String(version.into()));
+    serde_json::to_vec_pretty(&v).map_err(|e| ManifestError::Json(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const SERVERS: &str = include_str!("../testdata/manifest_servers.json");
+
+    fn expected() -> Manifest {
+        let l = |ru: &str, en: &str| L10n { ru: ru.into(), en: en.into() };
+        Manifest {
+            name: "servers".parse().unwrap(),
+            version: "3.1.0".into(),
+            title: l("Серверы", "Servers"),
+            description: l("WireGuard- и VLESS-серверы на роутере", "…"),
+            bin: "awgm-mod-servers".into(),
+            executors: vec![Executor { name: "xhttpd".into(), path: "bin/xhttpd".into() }],
+            requires: Requires { modules: vec![], kmod: false },
+            capabilities: vec![Capability::TunnelsRead, Capability::NdmsRead, Capability::NdmsWrite],
+            resources: vec!["servers.list".into(), "servers.peers".into(), "servers.ingress".into()],
+            streams: vec!["servers.peerTraffic".into()],
+            public: vec![],
+            menu: vec![MenuItem {
+                section: Section::Shell(ShellSection::Servers),
+                id: "srv-wireguard".into(),
+                href: "/servers/wireguard".into(),
+                label: l("WireGuard", "WireGuard"),
+                order: 10,
+            }],
+            ui: Ui { routes: vec!["/servers".into()] },
+            schema: 1,
+        }
+    }
+
+    fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut v: Value = serde_json::from_str(SERVERS).unwrap();
+        f(&mut v);
+        serde_json::to_vec(&v).unwrap()
+    }
+
+    #[test]
+    fn manifest_parses_contract_example() {
+        assert_eq!(Manifest::parse(SERVERS.as_bytes()).unwrap(), expected());
+        // В2(б): исходник без `version`, версию дописывает упаковка.
+        let src = with(|v| {
+            v.as_object_mut().unwrap().remove("version");
+        });
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("version")));
+        assert_eq!(Manifest::parse(&stamp(&src, "3.1.0").unwrap()).unwrap(), expected());
+        // Без `public` — пустой список (MODULES.md §3).
+        let src = with(|v| {
+            v.as_object_mut().unwrap().remove("public");
+        });
+        assert_eq!(Manifest::parse(&src).unwrap(), expected());
+        // Уже со штампом — отказ.
+        assert!(matches!(stamp(SERVERS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("version")));
+        // Новый раздел меню.
+        let m = Manifest::parse(&with(|v| {
+            v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": "ВПН", "en": "VPN"}, "icon": "globe"});
+        }))
+        .unwrap();
+        let l = L10n { ru: "ВПН".into(), en: "VPN".into() };
+        assert_eq!(m.menu[0].section, Section::New { id: "vpn".into(), label: l, icon: "globe".into() });
+        assert_eq!(Capability::NdmsWrite.as_str(), "ndms.write");
+        assert_eq!(Capability::TunnelsRead.as_str(), "tunnels.read");
+        assert_eq!(Capability::NdmsRead.as_str(), "ndms.read");
+    }
+
+    // Мутация: снять `deny_unknown_fields` у `Manifest` → красный.
+    #[test]
+    fn manifest_unknown_field_named() {
+        let src = with(|v| v["colour"] = json!("red"));
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("colour")));
+        // Вложенные типы — тоже.
+        let src = with(|v| v["menu"][0]["label"]["de"] = json!("x"));
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("de")));
+        // Untagged `Section`: отказ есть, имени поля serde не называет (F7).
+        let src = with(|v| {
+            v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": "В", "en": "V"}, "icon": "g", "x": 1});
+        });
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(_))));
+    }
+
+    // Мутация на каждое правило: снять проверку → свой случай красный (случаи независимы:
+    // каждый ломает ровно одно правило).
+    #[test]
+    fn manifest_rules_reject() {
+        type Case = (&'static str, fn(&mut Value));
+        let cases: [Case; 12] = [
+            ("other.list", |v| v["resources"][1] = json!("other.list")),
+            ("other.s", |v| v["streams"][0] = json!("other.s")),
+            (r"servers.a\nb", |v| v["resources"][1] = json!("servers.a\nb")),
+            (r"servers.a\rb", |v| v["streams"][0] = json!("servers.a\rb")),
+            ("servers.ключ", |v| v["streams"][0] = json!("servers.ключ")),
+            ("../bin", |v| v["bin"] = json!("../bin")),
+            ("/opt/bin/x", |v| v["bin"] = json!("/opt/bin/x")),
+            ("bin/../../x", |v| v["executors"][0]["path"] = json!("bin/../../x")),
+            ("/api/m/firc/x", |v| v["public"] = json!(["/api/m/firc/x"])),
+            ("servers/wg", |v| v["menu"][0]["href"] = json!("servers/wg")),
+            ("srv", |v| v["ui"]["routes"][0] = json!("srv")),
+            ("servers", |v| v["requires"]["modules"] = json!(["firc", "servers"])),
+        ];
+        for (bad, f) in cases {
+            match Manifest::parse(&with(f)) {
+                Err(ManifestError::Invalid(e)) => assert!(e.contains(bad), "{bad}: {e}"),
+                r => panic!("{bad}: {r:?}"),
+            }
+        }
+        // Законные формы тех же полей проходят.
+        let ok = with(|v| {
+            v["public"] = json!(["/api/m/servers/sub"]);
+            v["requires"]["modules"] = json!(["firc"]);
+            v["streams"] = json!(["servers.Peer_1-x.y"]);
+            v["executors"][0]["path"] = json!("./bin/x..y");
+        });
+        Manifest::parse(&ok).unwrap();
+        // Закрытый список прав.
+        let src = with(|v| v["capabilities"][0] = json!("ndms.admin"));
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("ndms.admin")));
+        // `tunnels.write` — в списке (задача 8а); `tunnels.delete` — нет.
+        let m = Manifest::parse(&with(|v| v["capabilities"][0] = json!("tunnels.write"))).unwrap();
+        assert_eq!(m.capabilities[0], Capability::TunnelsWrite);
+        assert_eq!(Capability::TunnelsWrite.as_str(), "tunnels.write");
+        let src = with(|v| v["capabilities"][0] = json!("tunnels.delete"));
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("tunnels.delete")));
+    }
+}

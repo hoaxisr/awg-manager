@@ -53,14 +53,19 @@ pub enum Changed {
 /// `&mut Vec<u8>` — байты текущего состояния: правка сравнивается с ними без повторной сериализации.
 type Job<T> = Box<dyn FnOnce(&Arc<T>, &mut Vec<u8>, &Path, &watch::Sender<Arc<T>>) + Send>;
 
+/// Куда сообщить о сбое, не отменяющем правку (fsync каталога): у ядра и модуля журналы свои.
+type Warn = fn(&dyn std::fmt::Display);
+
 pub struct StoreHandle<T> {
     jobs: mpsc::UnboundedSender<Job<T>>,
     snap: watch::Receiver<Arc<T>>,
+    /// Задан один раз в `load`; job берёт его из `update`, задача-владелец о нём не знает.
+    warn: Warn,
 }
 
 impl<T> Clone for StoreHandle<T> {
     fn clone(&self) -> Self {
-        Self { jobs: self.jobs.clone(), snap: self.snap.clone() }
+        Self { jobs: self.jobs.clone(), snap: self.snap.clone(), warn: self.warn }
     }
 }
 
@@ -80,7 +85,7 @@ fn part_path(path: &Path) -> PathBuf {
 
 /// Читает файл и запускает задачу-владельца (нужен tokio-рантайм). Файла нет —
 /// `T::default()`, файл не создаётся. Любой другой сбой — ошибка, файл не трогаем.
-pub fn load<T>(path: PathBuf, schema: u32) -> Result<StoreHandle<T>, StoreError>
+pub fn load<T>(path: PathBuf, schema: u32, warn: Warn) -> Result<StoreHandle<T>, StoreError>
 where
     T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
 {
@@ -116,7 +121,7 @@ where
             }
         }
     });
-    Ok(StoreHandle { jobs, snap })
+    Ok(StoreHandle { jobs, snap, warn })
 }
 
 fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32) -> Result<T, StoreError> {
@@ -148,6 +153,15 @@ where
         self.snap.borrow().clone()
     }
 
+    /// Поток снимков: новое значение приходит только после записи на диск (`Written`).
+    /// Текущий снимок считается уже виденным — `changed()` ждёт следующей записи.
+    pub fn subscribe(&self) -> watch::Receiver<Arc<T>> {
+        // Свой приёмник `get` версий не отмечает: клон без отметки сразу сообщил бы о старой записи.
+        let mut rx = self.snap.clone();
+        rx.mark_unchanged();
+        rx
+    }
+
     /// Мутатор получает клон. `Err` мутатора — `Rejected`, ничего не меняется.
     /// Равные байты сериализации — `Unchanged`, диск не трогается.
     pub async fn update<E>(
@@ -158,8 +172,9 @@ where
         E: Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
+        let warn = self.warn;
         let job: Job<T> = Box::new(move |cur, bytes_cur, path, tx| {
-            let r = apply(cur, bytes_cur, path, tx, f);
+            let r = apply(cur, bytes_cur, path, tx, warn, f);
             let _ = reply.send(r);
         });
         self.jobs.send(job).map_err(|_| UpdateError::Closed)?;
@@ -172,6 +187,7 @@ fn apply<T: Serialize + Clone, E>(
     cur_bytes: &mut Vec<u8>,
     path: &Path,
     tx: &watch::Sender<Arc<T>>,
+    warn: Warn,
     f: impl FnOnce(&mut T) -> Result<(), E>,
 ) -> Result<Changed, UpdateError<E>> {
     let mut next = (**cur).clone();
@@ -185,7 +201,7 @@ fn apply<T: Serialize + Clone, E>(
     // Память и watch меняются только после rename: ошибка записи оставляет прежнее состояние.
     tx.send_replace(Arc::new(next));
     *cur_bytes = bytes;
-    sync_dir(path);
+    sync_dir(path, warn);
     Ok(Changed::Written)
 }
 
@@ -214,26 +230,31 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 }
 
 /// Сбой fsync каталога после rename не отменяет правку (Р4): файл уже виден и состояние заменено.
-fn sync_dir(path: &Path) {
+fn sync_dir(path: &Path, warn: Warn) {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-        crate::log::warn(format_args!("store: fsync каталога {}: {e}", dir.display()));
+        warn(&format_args!("store: fsync каталога {}: {e}", dir.display()));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{CORE_SCHEMA, CoreData};
-    use crate::testutil::TmpDir;
     use serde::{Deserialize, Serialize};
+    use awgm_devkit::TmpDir;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
+
+    /// Тестам предупреждения не нужны: сбой fsync каталога без рута не воспроизвести.
+    fn no_warn(_: &dyn std::fmt::Display) {}
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Counter {
         schema: u32,
+        // default: `[1]` разбирается в Counter как последовательность — так тест корня-массива
+        // ловит пробу структурой вместо Map (как было с `CoreData.tunnels`).
+        #[serde(default)]
         n: u32,
     }
     impl Default for Counter {
@@ -261,7 +282,7 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let before = ino(&p);
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         assert!(matches!(h.update(inc).await, Ok(Changed::Written)));
         assert!(!part(&p).exists());
         assert_eq!(std::fs::read(&p).unwrap(), serde_json::to_vec_pretty(&*h.get()).unwrap());
@@ -275,7 +296,7 @@ mod tests {
         std::fs::write(&p, br#"{"schema":1,"n":7}"#).unwrap();
         std::fs::write(part(&p), b"garbage{").unwrap();
         let before = ino(&p);
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         assert_eq!(h.get().n, 7);
         assert!(!part(&p).exists());
         assert_eq!(ino(&p), before);
@@ -287,7 +308,7 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let (bytes, before) = (std::fs::read(&p).unwrap(), ino(&p));
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         let snap = h.get();
         std::fs::create_dir_all(part(&p).join("x")).unwrap();
         std::fs::write(part(&p).join("x/f"), b"1").unwrap();
@@ -304,7 +325,7 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":5}"#).unwrap();
         let before = ino(&p);
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         let r = h.update(|c| -> Result<(), ()> { c.n = 5; Ok(()) }).await;
         assert!(matches!(r, Ok(Changed::Unchanged)));
         assert_eq!(ino(&p), before);
@@ -314,7 +335,7 @@ mod tests {
     async fn storage_b3_updates_are_serialized() {
         let d = TmpDir::new("b3");
         let p = d.join("core.json");
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         let tasks: Vec<_> = (0..100)
             .map(|_| {
                 let h = h.clone();
@@ -335,7 +356,7 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let before = ino(&p);
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         let r = h.update(|c| { c.n = 9; Err("no") }).await;
         assert!(matches!(r, Err(UpdateError::Rejected("no"))));
         assert_eq!(h.get().n, 0);
@@ -348,7 +369,7 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"n":0}"#).unwrap();
         let before = ino(&p);
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         let r = h.update(|_| -> Result<(), ()> { Ok(()) }).await;
         assert!(matches!(r, Ok(Changed::Unchanged)));
         assert_eq!(ino(&p), before);
@@ -370,7 +391,7 @@ mod tests {
         let body = "{\n  \"schema\": 1,\n  oops\n}";
         std::fs::write(&p, body).unwrap();
         let before = ino(&p);
-        let r = load::<Counter>(p.clone(), 1);
+        let r = load::<Counter>(p.clone(), 1, no_warn);
         assert!(matches!(r, Err(StoreError::Parse { line: 3, column: 3, .. })), "{:?}", r.err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), body);
         assert_eq!(ino(&p), before);
@@ -383,7 +404,7 @@ mod tests {
         let p = d.join("core.json");
         std::fs::write(&p, b"[1]").unwrap();
         let before = ino(&p);
-        let r = load::<CoreData>(p.clone(), CORE_SCHEMA);
+        let r = load::<Counter>(p.clone(), 1, no_warn);
         assert!(matches!(r, Err(StoreError::Parse { .. })), "{:?}", r.err());
         assert_eq!(std::fs::read(&p).unwrap(), b"[1]");
         assert_eq!(ino(&p), before);
@@ -394,7 +415,7 @@ mod tests {
         let d = TmpDir::new("partdir");
         let p = d.join("core.json");
         std::fs::create_dir_all(part(&p).join("x")).unwrap();
-        let r = load::<Counter>(p, 1);
+        let r = load::<Counter>(p, 1, no_warn);
         assert!(matches!(r, Err(StoreError::Io { .. })), "{:?}", r.err());
     }
 
@@ -402,7 +423,7 @@ mod tests {
     async fn storage_b1_part_removed_after_failed_rename() {
         let d = TmpDir::new("rnfail");
         let p = d.join("core.json");
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         // Цель rename — непустой каталог: запись .part проходит, rename падает.
         std::fs::create_dir_all(p.join("x")).unwrap();
         let r = h.update(inc).await;
@@ -416,7 +437,7 @@ mod tests {
         let d = TmpDir::new("b6s");
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema": 2}"#).unwrap();
-        let r = load::<Counter>(p.clone(), 1);
+        let r = load::<Counter>(p.clone(), 1, no_warn);
         let e = r.err().unwrap();
         assert!(matches!(e, StoreError::Schema { found: Some(2), want: 1, .. }), "{e:?}");
         assert!(e.to_string().ends_with(": schema 2, ожидалась schema 1"), "{e}");
@@ -428,7 +449,7 @@ mod tests {
         let d = TmpDir::new("b6m");
         let p = d.join("core.json");
         std::fs::write(&p, b"{}").unwrap();
-        let r = load::<Counter>(p.clone(), 1);
+        let r = load::<Counter>(p.clone(), 1, no_warn);
         let e = r.err().unwrap();
         assert!(matches!(e, StoreError::Schema { found: None, want: 1, .. }), "{e:?}");
         assert!(e.to_string().ends_with(": нет поля schema, ожидалась schema 1"), "{e}");
@@ -447,7 +468,7 @@ mod tests {
             (r#"{"schema": 4294967296}"#, "4294967296"),
         ] {
             std::fs::write(&p, body).unwrap();
-            let e = load::<Counter>(p.clone(), 1).err().unwrap();
+            let e = load::<Counter>(p.clone(), 1, no_warn).err().unwrap();
             assert!(matches!(e, StoreError::Schema { found: None, want: 1, .. }), "{e:?}");
             let t = e.to_string();
             assert!(t.ends_with(&format!(": schema {shown} — не целое 0…4294967295, ожидалась schema 1")), "{t}");
@@ -479,12 +500,12 @@ mod tests {
         let d = TmpDir::new("enc");
         let p = d.join("core.json");
         std::fs::write(&p, br#"{"schema":1,"poison":true}"#).unwrap();
-        let e = load::<Poison>(p.clone(), 1).err().unwrap();
+        let e = load::<Poison>(p.clone(), 1, no_warn).err().unwrap();
         assert!(matches!(&e, StoreError::Encode { msg, .. } if msg.contains("poison")), "{e:?}");
         assert!(e.to_string().contains("кодирование"), "{e}");
 
         std::fs::remove_file(&p).unwrap();
-        let h = load::<Poison>(p.clone(), 1).unwrap();
+        let h = load::<Poison>(p.clone(), 1, no_warn).unwrap();
         let r = h.update(|c| -> Result<(), ()> {
             c.poison = true;
             Ok(())
@@ -500,7 +521,7 @@ mod tests {
         let p = d.join("core.json");
         let body = br#"{"schema":1,"bogus":true}"#;
         std::fs::write(&p, body).unwrap();
-        match load::<CoreData>(p.clone(), CORE_SCHEMA) {
+        match load::<Counter>(p.clone(), 1, no_warn) {
             Err(StoreError::Parse { msg, .. }) => assert!(msg.contains("bogus"), "{msg}"),
             other => panic!("{:?}", other.err()),
         }
@@ -511,7 +532,7 @@ mod tests {
     async fn storage_b7_file_mode_0600() {
         let d = TmpDir::new("b7");
         let p = d.join("core.json");
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         h.update(inc).await.unwrap();
         assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
     }
@@ -521,7 +542,7 @@ mod tests {
         let d = TmpDir::new("b8");
         let p = d.join("core.json");
         std::fs::create_dir(&p).unwrap();
-        let r = load::<Counter>(p, 1);
+        let r = load::<Counter>(p, 1, no_warn);
         assert!(matches!(r, Err(StoreError::Io { .. })), "{:?}", r.err());
     }
 
@@ -529,12 +550,31 @@ mod tests {
     async fn storage_missing_file_is_default() {
         let d = TmpDir::new("miss");
         let p = d.join("core.json");
-        let h = load::<Counter>(p.clone(), 1).unwrap();
+        let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         assert_eq!(*h.get(), Counter::default());
         assert!(!p.exists());
         let r = h.update(|_| -> Result<(), ()> { Ok(()) }).await;
         assert!(matches!(r, Ok(Changed::Unchanged)));
         assert!(!p.exists());
+    }
+
+    // Мутация: слать в watch и при Unchanged → красный; без mark_unchanged → красный.
+    #[tokio::test]
+    async fn store_subscribe_sees_written_snapshot() {
+        let d = TmpDir::new("sub");
+        let p = d.join("core.json");
+        let h = load::<Counter>(p, 1, no_warn).unwrap();
+        // Запись до подписки — не новость для подписчика.
+        assert_eq!(h.update(inc).await.unwrap(), Changed::Written);
+        let mut rx = h.subscribe();
+        assert!(!rx.has_changed().unwrap());
+        assert_eq!(rx.borrow().n, 1);
+        assert_eq!(h.update(inc).await.unwrap(), Changed::Written);
+        rx.changed().await.unwrap();
+        assert_eq!(rx.borrow_and_update().n, 2);
+        let r = h.update(|c| -> Result<(), ()> { c.n = 2; Ok(()) }).await;
+        assert_eq!(r.unwrap(), Changed::Unchanged);
+        assert!(!rx.has_changed().unwrap());
     }
 
     #[test]
@@ -543,7 +583,7 @@ mod tests {
         let p = d.join("core.json");
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let h = rt.block_on(async {
-            let h = load::<Counter>(p, 1).unwrap();
+            let h = load::<Counter>(p, 1, no_warn).unwrap();
             h.update(inc).await.unwrap();
             h
         });

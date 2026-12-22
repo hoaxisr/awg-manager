@@ -420,7 +420,7 @@ mod tests {
     fn enabled_proof() -> EnabledProof {
         let mut d = CoreData::default();
         let id = tid("t-aaaaaa");
-        record::create(&mut d, id.clone(), record::sample("t"), 1).unwrap();
+        record::create(&mut d, id.clone(), record::sample("t"), None, 1).unwrap();
         record::set_enabled(&mut d, &id, true).unwrap();
         record::enabled_proof(&d, &id).unwrap()
     }

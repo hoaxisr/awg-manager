@@ -16,7 +16,7 @@ use super::record::{self, Backend, EndpointRoute, RecordError, Tunnel, TunnelId}
 use super::route::{self, RouteError};
 use super::world::{Report, Sent, World};
 use crate::data::CoreData;
-use crate::ndms::facade::{CreateError, Created};
+use crate::ndms::facade::{CreateError, Created, Flight};
 use crate::ndms::forms::tolerate_file_exists;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{Tolerate, WriteError, tolerate_none};
@@ -293,14 +293,16 @@ async fn claim(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
                 }
                 // Р22: до POST запись переходит из `link` в `creating` одним мутатором —
                 // прерванное пересоздание продолжит ветка `creating`, а не встретит свою
-                // запись без метки как чужую.
+                // запись без метки как чужую. Замок создания (В3) — до него: номер занят
+                // `creating` раньше, чем модуль выберет свой.
+                let flight = w.ndms.creation_flight().await;
                 let n = l.ndms().to_owned();
                 op.save(move |d, id| {
                     record::set_link(d, id, None)?;
                     record::set_creating(d, id, Some(n))
                 })
                 .await?;
-                create(op, t, l.ndms(), Some(k)).await
+                create(op, t, l.ndms(), Some(k), &flight).await
             }
         },
         (None, Some(n)) => match confirm(w, n).await? {
@@ -337,40 +339,43 @@ fn held(op: &Op<'_>, iface: &Iface) -> bool {
     op.w.ndms.ifaces().kernel_name(iface).is_some_and(|k| op.kind(&k) == DevKind::Tun && netdev::tun_holder(&op.w.proc, &k).is_some())
 }
 
-/// Младший свободный `OpkgTun` по свежему списку (rci B8): список не прочитан — номер не
+/// Младший свободный `OpkgTun` по свежему списку (rci B8, В3): список не прочитан — номер не
 /// выдаётся. Номер выбирается и занимается (`creating`) одним мутатором: два старта
-/// разом не получат один номер (ревью I4). Входы мутатора — снимки до него.
+/// разом не получат один номер (ревью I4). Входы мутатора — снимки до него. Замок создания
+/// — до списка: снятый раньше замка, список не увидит интерфейс, созданный модулем между
+/// списком и замком; держится до конца создания.
 async fn create_free(op: &Op<'_>, t: &Tunnel) -> Result<Claimed, Reason> {
     let w = op.w;
+    let flight = w.ndms.creation_flight().await;
     let map = w.ndms.ifaces().confirm_all().await.map_err(|e| Reason::Ndms(e.to_string()))?;
-    let live = link::live_opkgtun_devices(&|d| op.kind(d) != DevKind::Absent);
+    let names = netdev::names(&w.sysfs).map_err(|e| Reason::Kernel(format!("{}: {e}", w.sysfs.display())))?;
+    let live = link::live_opkgtun_devices(&names);
     let id = op.id.clone();
     let picked = w
         .store
         .update(move |d| {
-            let name = link::free_opkgtun(&map, &d.tunnels, &|dev| live.contains(dev)).ok_or(None)?;
-            record::set_creating(d, &id, Some(name)).map_err(Some)
+            let name = link::free_opkgtun(&map, &d.tunnels, &|dev| live.contains(dev));
+            record::set_creating(d, &id, Some(name))
         })
         .await;
     match picked {
         Ok(_) => {}
-        Err(UpdateError::Rejected(None)) => return Err(Reason::Rejected("нет свободного OpkgTun".into())),
-        Err(UpdateError::Rejected(Some(e))) => return Err(Reason::Kernel(e.to_string())),
+        Err(UpdateError::Rejected(e)) => return Err(Reason::Kernel(e.to_string())),
         Err(UpdateError::Io(e)) => return Err(Reason::Kernel(format!("core.json: {e}"))),
         Err(UpdateError::Closed) => return Err(Reason::Kernel("core.json: хранилище закрыто".into())),
     }
     let snap = w.store.get();
     // Только что записано мутатором выше.
     let name = tunnel(&snap, op.id)?.creating().ok_or_else(|| Reason::Kernel("core.json: creating пропал".into()))?;
-    create(op, t, name, None).await
+    create(op, t, name, None, &flight).await
 }
 
 /// Создание записи `name`, уже записанной в `creating` (Р22: до POST); `want` — имя ядра,
 /// которое запись обязана получить (пересоздание по прежнему `link`). Отказ после
 /// создания — созданное сносится (rci B6, F560).
-async fn create(op: &Op<'_>, t: &Tunnel, name: &str, want: Option<&str>) -> Result<Claimed, Reason> {
+async fn create(op: &Op<'_>, t: &Tunnel, name: &str, want: Option<&str>, flight: &Flight) -> Result<Claimed, Reason> {
     op.mark();
-    let created = match op.w.ndms.create(name).await {
+    let created = match op.w.ndms.create(name, flight).await {
         Ok(c) => c,
         Err(e) => return Err(create_failed(op, name, e).await),
     };
@@ -412,6 +417,8 @@ async fn create_failed(op: &Op<'_>, name: &str, e: CreateError) -> Reason {
         CreateError::Write(e @ WriteError::Transport(_)) => (true, Reason::from(e)),
         CreateError::Write(e) => (false, Reason::from(e)),
         CreateError::NotCreated { messages } => (false, Reason::Rejected(messages.join("; "))),
+        // В3: следующий номер не пробуется.
+        e @ CreateError::NoFreeIndex => (false, Reason::Rejected(e.to_string())),
         e @ CreateError::Unconfirmed { removed: true, .. } => (false, Reason::Ndms(e.to_string())),
         e @ CreateError::Unconfirmed { removed: false, .. } => {
             crate::log::error(format_args!("туннель {}: запись {name} осталась в NDMS: {e}", op.id));
@@ -877,7 +884,7 @@ mod tests {
         async fn seed(&self, c: TunnelCreate, link: Option<(&str, &str)>) {
             let l = link.map(|(n, k)| Link::from_system(Backend::Kernel, n.into(), k.into()));
             self.owned(move |d, id| {
-                record::create(d, id.clone(), c, 1)?;
+                record::create(d, id.clone(), c, None, 1)?;
                 record::set_enabled(d, id, true)?;
                 record::set_link(d, id, l)
             })
@@ -1717,7 +1724,9 @@ mod tests {
         assert_eq!(x.t().creating(), None);
     }
 
-    // Мутация: номер выбран вне мутатора по снимку → оба `OpkgTun0`, красный.
+    // Мутация: номер выбран вне мутатора по снимку → оба `OpkgTun0`, красный. С замком
+    // создания (В3) выбор номера и так идёт по одному: правило I4 (мутатор) — эшелон защиты,
+    // мутация под замком тест не краснит.
     #[tokio::test]
     async fn tunnels_i4_two_starts_get_different_numbers() {
         let f = FakeNdms::start(KN1810).await;
@@ -1731,28 +1740,29 @@ mod tests {
         let o = other.clone();
         x.w.store
             .update(move |d| {
-                record::create(d, o.clone(), sample("two"), 1)?;
+                record::create(d, o.clone(), sample("two"), None, 1)?;
                 record::set_enabled(d, &o, true)
             })
             .await
             .unwrap();
         // Оба старта ждут один и тот же список: выбор номера идёт подряд, по одной карте.
         let hold = x.w.ndms.hold_lists().await;
+        // Создания идут по одному (замок создания, В3): хук — на каждое по мере POST.
         let hooks = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             drop(hold);
-            until(|| x.f.posts().iter().filter(|p| p.to_string().ends_with(":{}}}")).count() >= 2).await;
-            let created: Vec<String> = x
-                .f
-                .posts()
-                .iter()
-                .filter_map(|p| p["interface"].as_object().filter(|o| o.values().all(|v| *v == json!({}))).and_then(|o| o.keys().next().cloned()))
-                .collect();
-            for n in &created {
-                let k = n.to_lowercase();
-                x.ndms_creates(n, &k).await;
+            let created = || -> Vec<String> {
+                x.f.posts()
+                    .iter()
+                    .filter_map(|p| p["interface"].as_object().filter(|o| o.values().all(|v| *v == json!({}))).and_then(|o| o.keys().next().cloned()))
+                    .collect()
+            };
+            for i in 0..2 {
+                until(|| created().len() > i).await;
+                let n = created()[i].clone();
+                x.ndms_creates(&n, &n.to_lowercase()).await;
             }
-            created
+            created()
         };
         let (a, b, created) = tokio::join!(
             super::start(&x.w, &x.id, Some(WAN), None, StartMode::Cold),
@@ -1798,5 +1808,124 @@ mod tests {
         let r = super::retarget(&x.w, &x.id, ep, None, None).await;
         assert_eq!((r.result, r.sent), (Err(Reason::WanDown), Sent::default()));
         assert!(x.posts().is_empty() && x.lines().is_empty());
+    }
+
+    // --- P4a, задача 6: замок «создание в полёте» и номер без пула (В3).
+
+    use crate::grant::granted;
+    use crate::ndms::facade::GuestError;
+    use awgm_proto::ndms::IfaceClass;
+
+    /// `taken` модуля — по снимку хранилища в момент вызова (так его считает core.sock).
+    fn taken_now(x: &Fx) -> impl Fn(&str) -> bool + Sync + use<> {
+        let snap = x.w.store.get();
+        move |id: &str| snap.tunnels.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id) || t.creating() == Some(id))
+    }
+
+    async fn guest_opkgtun(x: &Fx) -> Result<Created, GuestError> {
+        let taken = taken_now(x);
+        x.w.ndms.create_guest(&granted(), &"hello".parse().unwrap(), IfaceClass::OpkgTun, &"srv-1".parse().unwrap(), "", &taken).await
+    }
+
+    /// Голые POST создания по порядку.
+    fn created(x: &Fx) -> Vec<(String, Instant)> {
+        x.f.requests()
+            .into_iter()
+            .filter_map(|r| {
+                let o = r.body["interface"].as_object()?;
+                o.values().all(|v| *v == json!({})).then(|| (o.keys().next().cloned().unwrap_or_default(), r.at))
+            })
+            .collect()
+    }
+
+    /// Хук на каждое из `n` созданий по мере POST.
+    async fn hook_creates(x: &Fx, n: usize) {
+        for i in 0..n {
+            until(|| created(x).len() > i).await;
+            let id = created(x)[i].0.clone();
+            x.ndms_creates(&id, &id.to_lowercase()).await;
+        }
+    }
+
+    // Review Focus 5. Мутация: замок в туннеле после мутатора выбора номера → модуль берёт
+    // замок в окне список→мутатор туннеля, оба `OpkgTun0`, красный.
+    #[tokio::test]
+    async fn flight_tunnel_then_guest_get_different_ids() {
+        const DELAY: Duration = Duration::from_millis(200);
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&s(create_b("OpkgTun0")), Reply::Delay(DELAY, Box::new(Reply::Created("OpkgTun0"))));
+        f.rule(&s(create_b("OpkgTun1")), Reply::Created("OpkgTun1"));
+        f.list_delay(DELAY);
+        let x = fx(f).await;
+        x.gw();
+        x.seed(tun_with(|_| {}), None).await;
+        let guest = async {
+            // Список туннеля у фейка: туннель уже под замком.
+            until(|| x.f.gets("/rci/show/interface") >= 1).await;
+            guest_opkgtun(&x).await
+        };
+        let (r, g, ()) = tokio::join!(x.start(StartMode::Cold), guest, hook_creates(&x, 2));
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))), "{:?}", r.result);
+        assert_eq!(x.t().link().unwrap().ndms(), "OpkgTun0");
+        assert_eq!(g.unwrap().id(), "OpkgTun1");
+        let c = created(&x);
+        assert_eq!(c.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["OpkgTun0", "OpkgTun1"]);
+        assert!(c[1].1 >= c[0].1 + DELAY, "POST модуля до ответа на POST туннеля");
+    }
+
+    // Review Focus 5. Мутация: замок в `create_free` после `confirm_all` → список туннеля в
+    // полёте модуля, оба `OpkgTun0`, красный.
+    #[tokio::test]
+    async fn flight_guest_then_tunnel_get_different_ids() {
+        const DELAY: Duration = Duration::from_millis(200);
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&s(create_b("OpkgTun0")), Reply::Delay(DELAY, Box::new(Reply::Created("OpkgTun0"))));
+        f.rule(&s(create_b("OpkgTun1")), Reply::Created("OpkgTun1"));
+        f.list_delay(DELAY);
+        let x = fx(f).await;
+        x.gw();
+        x.seed(tun_with(|_| {}), None).await;
+        let tunnel = async {
+            // Список модуля у фейка: модуль уже под замком.
+            until(|| x.f.gets("/rci/show/interface") >= 1).await;
+            x.start(StartMode::Cold).await
+        };
+        let (g, r, ()) = tokio::join!(guest_opkgtun(&x), tunnel, hook_creates(&x, 2));
+        assert_eq!(g.unwrap().id(), "OpkgTun0");
+        assert!(matches!(r.result, Ok(Started::Up(Some(_)))), "{:?}", r.result);
+        assert_eq!(x.t().link().unwrap().ndms(), "OpkgTun1");
+        let guest_post = created(&x)[0].1;
+        let lists: Vec<Instant> = x.f.requests().into_iter().filter(|r| r.method == "GET").map(|r| r.at).collect();
+        assert_eq!(lists.len(), 2, "список модуля и список туннеля");
+        assert!(lists[1] >= guest_post + DELAY, "список туннеля до ответа на POST модуля");
+    }
+
+    // В3: номера модулей в `core.json` не пишутся. Мутация: `set_creating` номера модуля в
+    // хранилище → байты изменились, красный.
+    #[tokio::test]
+    async fn flight_core_json_has_no_guest_numbers() {
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&s(create_b("OpkgTun0")), Reply::Created("OpkgTun0"));
+        let x = fx(f).await;
+        x.seed(tun_with(|_| {}), None).await;
+        let before = std::fs::read(x.d.join("core.json")).unwrap();
+        let (g, ()) = tokio::join!(guest_opkgtun(&x), hook_creates(&x, 1));
+        assert_eq!(g.unwrap().id(), "OpkgTun0");
+        assert_eq!(std::fs::read(x.d.join("core.json")).unwrap(), before);
+    }
+
+    // В3: `index N is too large` — причина «нет свободного номера», следующий не пробуется.
+    // Мутация: перебор следующего номера → два POST создания, красный.
+    #[tokio::test]
+    async fn tunnels_index_too_large_is_no_free_number() {
+        let f = FakeNdms::start(KN1810).await;
+        f.rule(&s(create_b("OpkgTun0")), Reply::Status("index 0 is too large"));
+        let x = fx(f).await;
+        x.gw();
+        x.seed(tun_with(|_| {}), None).await;
+        let r = x.start(StartMode::Cold).await;
+        assert_eq!(r.result, Err(Reason::Rejected("нет свободного номера".into())));
+        assert_eq!(created(&x).len(), 1);
+        assert_eq!(x.t().creating(), None);
     }
 }

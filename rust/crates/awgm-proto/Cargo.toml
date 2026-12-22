@@ -1,0 +1,21 @@
+[package]
+name = "awgm-proto"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["net", "io-util", "sync", "rt"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = { version = "0.1", default-features = false }
+
+[features]
+# Харнесс тестов модулей: `cfg(test)` чужого крейта не действует. `FakeCore` — сервер `core.sock`.
+testkit = ["hyper/server"]
+
+[dev-dependencies]
+# Сам себе с `testkit`: тесты `take_lines` и `core` идут в обычном гейте.
+awgm-proto = { path = ".", features = ["testkit"] }
+tokio = { version = "1", features = ["macros"] }

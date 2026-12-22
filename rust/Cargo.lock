@@ -59,7 +59,11 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "awgm-core"
 version = "3.0.0"
 dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
  "axum",
+ "futures-core",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -69,6 +73,18 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "tower-service",
+]
+
+[[package]]
+name = "awgm-devkit"
+version = "3.0.0"
+dependencies = [
+ "awgm-proto",
+ "md-5",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]
@@ -99,6 +115,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-hello"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "awgm-mod-shoes"
 version = "3.0.0"
 dependencies = [
@@ -106,6 +138,30 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "awgm-proto"
+version = "3.0.0"
+dependencies = [
+ "awgm-proto",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "awgm-store"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -704,6 +760,16 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
 
 [[package]]
 name = "memchr"

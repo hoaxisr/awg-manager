@@ -1,0 +1,25 @@
+{
+  "id": "t-7f3k2q",
+  "name": "Work",
+  "enabled": true,
+  "backend": "kernel",
+  "defaultRoute": false,
+  "wan": {"iface": "PPPoE0"},
+  "interface": {
+    "addresses": ["10.8.0.2/32"],
+    "mtu": 1280,
+    "dns": [],
+    "awg": {"qlen": 0, "jc": 4, "jmin": 40, "jmax": 70, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
+            "h1": "1", "h2": "2", "h3": "3", "h4": "4", "i1": "<b 0x01>"}
+  },
+  "peer": {"publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "endpoint": "vpn.example:51820",
+           "allowedIps": ["0.0.0.0/0"], "persistentKeepalive": "25"},
+  "link": {"ndms": "OpkgTun3", "kernel": "opkgtun3"},
+  "state": "running",
+  "activeWan": "PPPoE0",
+  "endpoint": "203.0.113.5:51820",
+  "handshake": 1797800000,
+  "rx": 0,
+  "tx": 0,
+  "stale": false
+}

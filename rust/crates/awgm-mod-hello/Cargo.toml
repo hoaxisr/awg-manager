@@ -1,0 +1,21 @@
+[package]
+name = "awgm-mod-hello"
+version.workspace = true
+edition.workspace = true
+
+# Модуль-образец (MODULES.md §7): в выпуск не входит, build-rust.sh его не собирает.
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "io-util", "macros"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+awgm-proto = { path = "../awgm-proto" }
+awgm-store = { path = "../awgm-store" }
+
+[dev-dependencies]
+awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
+awgm-devkit = { path = "../awgm-devkit" }
+tokio = { version = "1", features = ["macros", "test-util"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"

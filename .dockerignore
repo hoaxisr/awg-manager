@@ -5,6 +5,7 @@ dist
 frontend/node_modules
 frontend/.svelte-kit
 frontend/build
+frontend/build-modules
 .worktrees
 reference
 coverage.out

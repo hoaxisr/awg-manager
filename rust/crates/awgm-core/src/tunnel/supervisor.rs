@@ -20,7 +20,11 @@ use super::route;
 use super::task::{self, Event, Notice, TaskHandle};
 use super::wan::{WanChange, WanModel};
 use super::world::World;
+use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
+use crate::grant::{Granted, TunnelsWrite};
+use awgm_proto::events::{CoreEvent, HookName};
+use awgm_proto::name::ModuleName;
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
 use crate::store::UpdateError;
@@ -146,17 +150,24 @@ impl Tunnels {
     /// Запись (выключенная) и задача; `Created` — nativewg сразу делает запись NDMS (Р13).
     pub async fn create(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
         let me = self.clone();
-        self.x.detached(async move { me.create_body(c).await }).await
+        self.x.detached(async move { me.create_body(c, None).await }).await
     }
 
-    async fn create_body(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
+    /// Создание модулем с правом `tunnels.write`: создатель записи — `module` (ставит ядро,
+    /// не тело).
+    pub async fn create_by(&self, _g: &Granted<TunnelsWrite>, module: &ModuleName, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
+        let (me, by) = (self.clone(), module.clone());
+        self.x.detached(async move { me.create_body(c, Some(by)).await }).await
+    }
+
+    async fn create_body(&self, c: TunnelCreate, by: Option<ModuleName>) -> Result<TunnelId, TunnelError> {
         self.x.open()?;
         let id = {
             let snap = self.x.w.store.get();
             let mut rand = lock(&self.x.rand);
             // Подходящего варианта `Reason` нет; ближайший — `Kernel`: источник — ядро
             // (`/dev/urandom`), а не NDMS, хранилище или DNS.
-            TunnelId::generate(&mut **rand, &|id| snap.tunnels.get(id).is_some())
+            record::generate_id(&mut **rand, &|id| snap.tunnels.get(id).is_some())
                 .map_err(|e| TunnelError::Failed(Reason::Kernel(format!("случайный id: {e}"))))?
         };
         let (rid, release, now) = (id.clone(), self.x.w.release.clone(), (self.x.now)());
@@ -166,7 +177,7 @@ impl Tunnels {
             .w
             .store
             .update(move |d| {
-                record::create(d, rid.clone(), c, now)?;
+                record::create(d, rid.clone(), c, by, now)?;
                 check(d, &rid, release.as_ref())
             })
             .await?;
@@ -179,10 +190,17 @@ impl Tunnels {
     /// (вызов отменён — разрыв HTTP) осталась бы неприменённой и без `stale`.
     pub async fn edit(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
         let (me, id) = (self.clone(), id.clone());
-        self.x.detached(async move { me.edit_body(&id, e).await }).await
+        self.x.detached(async move { me.edit_body(&id, e, None).await }).await
     }
 
-    async fn edit_body(&self, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
+    /// Правка модулем с правом `tunnels.write` — только созданного им (`NotOwned` из
+    /// мутатора: запись не меняется, задаче события нет).
+    pub async fn edit_by(&self, _g: &Granted<TunnelsWrite>, module: &ModuleName, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
+        let (me, id, by) = (self.clone(), id.clone(), module.clone());
+        self.x.detached(async move { me.edit_body(&id, e, Some(by)).await }).await
+    }
+
+    async fn edit_body(&self, id: &TunnelId, e: TunnelEdit, by: Option<ModuleName>) -> Result<(), TunnelError> {
         self.x.open()?;
         let (rid, release) = (id.clone(), self.x.w.release.clone());
         // Прежняя запись — та, на которую легла правка (из мутатора, не из снимка до него):
@@ -193,7 +211,7 @@ impl Tunnels {
             .store
             .update(move |d| {
                 let old = d.tunnels.get(&rid).cloned().ok_or_else(|| RecordError::NotFound(rid.clone()))?;
-                record::edit(d, &rid, e)?;
+                record::edit(d, &rid, e, by.as_ref())?;
                 check(d, &rid, release.as_ref())?;
                 let _ = tx.send(old);
                 Ok(())
@@ -218,7 +236,8 @@ impl Tunnels {
     }
 
     /// B25: дети — отказ до любой команды; снос задачей; запись удаляется после сноса;
-    /// событие `tunnel.deleted` (ADR-0010) — с шиной SSE (P4), потребителя пока нет.
+    /// `tunnel.deleted` (ADR-0010) даёт сравнение снимков (`tunnel::events`) — когда записи
+    /// на диске уже нет; неудачное удаление события не даёт.
     /// Р24: запись NDMS переименована пользователем — туннель забывается без команд в NDMS.
     pub async fn delete(&self, id: &TunnelId) -> Result<(), TunnelError> {
         let (me, id) = (self.clone(), id.clone());
@@ -277,6 +296,13 @@ impl Tunnels {
             t.remove(id);
         }
         Ok(())
+    }
+
+    /// Зависимость модуля `tunnel` (C1 ревью): включён и интерфейс поднят в NDMS
+    /// (`admin_up`) по карте хуков; рукопожатие не читается.
+    pub async fn is_up(&self, id: &TunnelId) -> bool {
+        let Some(map) = self.map().await else { return false };
+        self.x.w.store.get().tunnels.get(id).is_some_and(|t| t.enabled() && self.x.admin_up(t, &map))
     }
 
     /// Состояние — наблюдение на каждый вызов; карта — одна на вызов (финальное ревью I3).
@@ -412,7 +438,7 @@ impl Tunnels {
 
     /// Тестовая точка синхронизации: цикл и все задачи разобрали пришедшее до неё.
     #[cfg(test)]
-    async fn sync(&self) {
+    pub(crate) async fn sync(&self) {
         let (tx, rx) = oneshot::channel();
         if self.x.msgs.send(Msg::Probe(tx)).is_ok() {
             let _ = rx.await;
@@ -428,6 +454,11 @@ impl Tunnels {
             .collect();
         for p in probes {
             let _ = p.await;
+        }
+        // Уведомления задач, ушедшие до их проб, опубликованы (проба цикла их разбирает).
+        let (tx, rx) = oneshot::channel();
+        if self.x.msgs.send(Msg::Probe(tx)).is_ok() {
+            let _ = rx.await;
         }
     }
 }
@@ -519,13 +550,42 @@ impl Inner {
         lock(&self.wan).preferred().is_some()
     }
 
-    /// B18: родитель поднялся — детям `ParentUp`.
-    fn notice(&self, n: Notice) {
-        let Notice::Up(parent) = n;
+    /// Хуки пачки на шину: `iface.changed` — каждый; хук интерфейса туннеля (любой слой,
+    /// у nativewg `link` — переход `starting ↔ running`, В12) — ещё и `tunnel.changed`.
+    /// Хук к этому моменту применён к карте (контракт насоса `facade::start`): читающий по
+    /// событию видит новое состояние. `tunnel.changed` — только по интерфейсу из `link`
+    /// записи; хуки интерфейса в `creating` (импорт nativewg, создание OpkgTun — `link` ещё
+    /// нет) покрывают уведомления задачи: начало работы, смена памяти, опустение очереди.
+    /// С уведомлением «начало работы» это событие не дублирует: занятая задача начала работы
+    /// не шлёт, а хук должен дойти сразу, не после её очереди.
+    fn publish_hooks(&self, batch: &[Hook]) {
         let snap = self.w.store.get();
-        let via = WanRef::Tunnel(parent);
-        for (id, _) in snap.tunnels.iter().filter(|(_, t)| *t.wan() == via) {
-            let _ = self.send(id, Event::ParentUp);
+        for h in batch {
+            let hook = match h.kind {
+                HookKind::IfCreated => HookName::IfCreated,
+                HookKind::IfDestroyed => HookName::IfDestroyed,
+                HookKind::IfLayerChanged => HookName::IfLayerChanged,
+                HookKind::IfIpChanged => HookName::IfIpChanged,
+            };
+            self.w.bus.publish(BusEvent::Core(CoreEvent::IfaceChanged { id: h.id.clone(), hook }));
+            if let Some((id, _)) = snap.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.ndms() == h.id)) {
+                self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id: id.clone() }));
+            }
+        }
+    }
+
+    /// B18: родитель поднялся — детям `ParentUp`. Наблюдаемое туннеля сменилось (П2) —
+    /// `tunnel.changed`.
+    fn notice(&self, n: Notice) {
+        match n {
+            Notice::Up(parent) => {
+                let snap = self.w.store.get();
+                let via = WanRef::Tunnel(parent);
+                for (id, _) in snap.tunnels.iter().filter(|(_, t)| *t.wan() == via) {
+                    let _ = self.send(id, Event::ParentUp);
+                }
+            }
+            Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
         }
     }
 }
@@ -590,8 +650,13 @@ async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices:
                     boot.hooks(&x, batch).await;
                 }
                 #[cfg(test)]
-                for reply in probes {
-                    let _ = reply.send(());
+                if !probes.is_empty() {
+                    while let Ok(n) = notices.try_recv() {
+                        x.notice(n);
+                    }
+                    for reply in probes {
+                        let _ = reply.send(());
+                    }
                 }
                 if stop {
                     return;
@@ -633,6 +698,7 @@ impl Boot {
     /// на каждую пачку шторма. Список — только по хуку существования в пачке: запись
     /// нового интерфейса (WAN) кладёт только он.
     async fn hooks(&mut self, x: &Inner, batch: Vec<Hook>) {
+        x.publish_hooks(&batch);
         if !self.started {
             return self.try_start(x).await;
         }
@@ -786,7 +852,7 @@ mod tests {
             edit(&mut c);
             let l = Link::from_system(be, ndms, kernel.clone());
             self.owned(id, move |d, id| {
-                record::create(d, id.clone(), c, 1)?;
+                record::create(d, id.clone(), c, None, 1)?;
                 record::set_enabled(d, id, true)?;
                 record::set_link(d, id, Some(l))
             })
@@ -1571,7 +1637,7 @@ mod tests {
         until(closed).await;
         let l = Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into());
         x.owned(B, move |d, id| {
-            record::create(d, id.clone(), sample("tun"), 1)?;
+            record::create(d, id.clone(), sample("tun"), None, 1)?;
             record::set_enabled(d, id, true)?;
             record::set_link(d, id, Some(l))
         })
@@ -1868,5 +1934,188 @@ mod tests {
         let all = x.t().list().await;
         assert_eq!(all.len(), 1);
         assert_eq!((all[0].id.clone(), all[0].tunnel.name(), all[0].observed.state.clone()), (id(A), "view", State::External));
+    }
+
+    // --- События шины (П2, П3, В12) ---
+
+    type Tap = mpsc::UnboundedReceiver<Arc<BusEvent>>;
+
+    fn changed(i: &str) -> BusEvent {
+        BusEvent::Core(CoreEvent::TunnelChanged { id: id(i) })
+    }
+
+    fn iface_changed(i: &str) -> BusEvent {
+        BusEvent::Core(CoreEvent::IfaceChanged { id: i.into(), hook: HookName::IfLayerChanged })
+    }
+
+    /// Следующее событие; срок на приостановленных часах — только против зависания теста.
+    async fn next(tap: &mut Tap) -> BusEvent {
+        let e = tokio::time::timeout(Duration::from_secs(600), tap.recv()).await.expect("события нет");
+        BusEvent::clone(&e.unwrap())
+    }
+
+    /// Всё, что уже на шине.
+    fn drained(tap: &mut Tap) -> Vec<BusEvent> {
+        std::iter::from_fn(|| tap.try_recv().ok().map(|e| BusEvent::clone(&e))).collect()
+    }
+
+    // R002, П3: `tunnel.deleted` — когда записи на диске уже нет. Мутация: публиковать из
+    // `delete_body` до `forget` → запись ещё есть, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_events_deleted_after_record_gone() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        x.go();
+        x.sync().await;
+        let mut tap = x.w.bus.tap();
+        super::super::events::spawn(x.w.store.subscribe(), x.w.bus.clone());
+        let t = x.t().clone();
+        let job = tokio::spawn(async move { t.delete(&id(A)).await });
+        loop {
+            if let BusEvent::Core(CoreEvent::TunnelDeleted { id: d }) = next(&mut tap).await {
+                assert_eq!(d, id(A));
+                assert!(x.w.store.get().tunnels.get(&id(A)).is_none(), "событие до удаления записи");
+                break;
+            }
+        }
+        job.await.unwrap().unwrap();
+    }
+
+    // R002, П3: неудачное удаление записи не меняет — `tunnel.deleted` нет. Следующее
+    // удаление (ребёнка) — граница: до его события удалений не было. Мутация: событие до
+    // проверки детей → `TunnelDeleted{B}`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_events_no_deleted_on_failed_delete() {
+        let mut x = sx().await;
+        x.add(B, Backend::Kernel, 4, "disabled", None, |_| {}).await;
+        x.add(A, Backend::Kernel, 3, "disabled", None, |c| c.wan = WanRef::Tunnel(id(B))).await;
+        x.go();
+        x.sync().await;
+        let mut tap = x.w.bus.tap();
+        super::super::events::spawn(x.w.store.subscribe(), x.w.bus.clone());
+        let r = x.t().delete(&id(B)).await;
+        assert!(matches!(r, Err(TunnelError::Record(RecordError::HasChildren { .. }))), "{r:?}");
+        x.t().delete(&id(A)).await.unwrap();
+        loop {
+            match next(&mut tap).await {
+                BusEvent::Core(CoreEvent::TunnelDeleted { id: d }) => {
+                    assert_eq!(d, id(A));
+                    break;
+                }
+                _ => continue,
+            }
+        }
+        assert!(x.rec_of(B).is_some());
+    }
+
+    // Хук любого интерфейса — `iface.changed`; хук интерфейса туннеля — ещё и
+    // `tunnel.changed` (и второе — опустение очереди задачи). Мутация: без сравнения
+    // `link.ndms == h.id` → `tunnel.changed` на чужой хук, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_on_own_hook_and_iface_changed_always() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        x.go();
+        x.sync().await;
+        let mut tap = x.w.bus.tap();
+        x.hook(layer("PPPoE0", "ppp0", "link", "running")).await;
+        x.hook(layer("Wireguard2", "nwg2", "ipv4", "running")).await;
+        x.sync().await;
+        // Хук, начало работы задачи, опустение её очереди.
+        assert_eq!(drained(&mut tap), [iface_changed("PPPoE0"), iface_changed("Wireguard2"), changed(A), changed(A), changed(A)]);
+    }
+
+    // Событие задаче без смены памяти и записи → ровно два `tunnel.changed` на шине (начало
+    // работы и опустение; уведомление задачи → цикл супервизора). Мутация: не слать на
+    // опустении → одно, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_changed_when_queue_drains_published() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        x.go();
+        x.sync().await;
+        let mut tap = x.w.bus.tap();
+        x.t().x.send(&id(A), Event::World).unwrap();
+        x.sync().await;
+        // Начало работы из простоя и опустение очереди.
+        assert_eq!(drained(&mut tap), [changed(A), changed(A)]);
+    }
+
+    // Решение о зависимости (C1): «поднят» — включён и интерфейс поднят в NDMS, рукопожатие
+    // не ждём. Мутация: `is_up` через `state == Running` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_is_up_ignores_handshake() {
+        let mut x = sx().await;
+        x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
+        x.go();
+        x.sync().await;
+        assert_eq!(x.state(A).await, State::Starting);
+        assert!(x.t().is_up(&id(A)).await);
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        assert!(!x.t().is_up(&id(A)).await);
+        x.owned(A, |d, id| record::set_enabled(d, id, true)).await;
+        assert!(x.t().is_up(&id(A)).await);
+        x.w.ndms.ifaces().apply(layer("OpkgTun3", "opkgtun3", "conf", "disabled"));
+        assert!(!x.t().is_up(&id(A)).await);
+        assert!(!x.t().is_up(&id(B)).await);
+    }
+
+    fn fresh_peer() -> Vec<PeerStat> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        vec![PeerStat { public_key: [0; 32], endpoint: None, last_handshake: Some(now - 5), rx: 0, tx: 0, allowed_ips: vec![] }]
+    }
+
+    /// Хук своего интерфейса: на шине `iface.changed`, затем `tunnel.changed` от хука —
+    /// состояние читается по его получении; после разбора — ещё два: начало работы задачи и
+    /// опустение её очереди. Без `tunnel.changed` от хука их было бы два вместо трёх.
+    async fn state_on_changed(x: &Sx, tap: &mut Tap, i: &str, h: Hook) -> State {
+        let ndms = h.id.clone();
+        x.hook(h).await;
+        assert_eq!(next(tap).await, iface_changed(&ndms));
+        assert_eq!(next(tap).await, changed(i));
+        let st = x.state(i).await;
+        x.sync().await;
+        assert_eq!(drained(tap), [changed(i), changed(i)]);
+        st
+    }
+
+    // В12: nativewg `running` — по слою `link` (его ведёт хук NDMS), не по рукопожатию;
+    // переход в обе стороны — `tunnel.changed`, и читающий по событию видит новое
+    // состояние. Мутации: nativewg по рукопожатию → `running` сразу; событие только на слой
+    // `conf` → одно `tunnel.changed` вместо двух; `link_up` как «любой уровень» → после
+    // `pending` всё ещё `running`. Красный.
+    #[tokio::test(start_paused = true)]
+    async fn nativewg_running_follows_link_hook() {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        x.wg.set("nwg2", fresh_peer());
+        x.go();
+        x.sync().await;
+        assert_eq!(x.state(A).await, State::Starting);
+        let mut tap = x.w.bus.tap();
+        assert_eq!(state_on_changed(&x, &mut tap, A, layer("Wireguard2", "nwg2", "link", "running")).await, State::Running);
+        assert_eq!(state_on_changed(&x, &mut tap, A, layer("Wireguard2", "nwg2", "link", "pending")).await, State::Starting);
+    }
+
+    // Пробел до R005: у kernel `running` — по свежему рукопожатию в момент запроса, слой
+    // `link` (у OpkgTun он `running` сразу на `up`) не читается; события о переходе нет.
+    // Мутация: правило `link_up` и для kernel → `running` до рукопожатия, красный.
+    #[tokio::test(start_paused = true)]
+    async fn kernel_running_by_handshake_not_by_link() {
+        let mut x = sx().await;
+        x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
+        x.go();
+        x.sync().await;
+        x.hook(layer("OpkgTun3", "opkgtun3", "link", "running")).await;
+        x.sync().await;
+        assert_eq!(x.state(A).await, State::Starting);
+        let mut tap = x.w.bus.tap();
+        x.wg.set("opkgtun3", fresh_peer());
+        assert_eq!(x.state(A).await, State::Running);
+        x.sync().await;
+        // R005: событие появится с уведомлением модуля ядра — тогда здесь `tunnel.changed`.
+        assert_eq!(drained(&mut tap), []);
     }
 }

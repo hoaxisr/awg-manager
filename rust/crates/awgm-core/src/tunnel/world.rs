@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::reason::Reason;
 use super::route::Resolve;
+use crate::bus::Bus;
 use crate::data::CoreData;
 use crate::ndms::facade::Ndms;
 use crate::ndms::firmware::Release;
@@ -49,6 +50,8 @@ pub struct World {
     /// В проде — `/proc`.
     pub proc: PathBuf,
     pub release: Option<Release>,
+    /// Шина событий ядра: `tunnel.changed`, `iface.changed`.
+    pub bus: Bus,
 }
 
 /// Мир на `FakeNdms`: канал с читателем spool в `<dir>/spool`, `core.json`, sysfs и proc —
@@ -84,7 +87,7 @@ pub(crate) async fn test_world(
         let _running = running;
         std::future::pending::<()>().await
     });
-    let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA).unwrap();
+    let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
     let rec = Arc::new(crate::sys::exec::Recorder::default().with_sysfs(&sysfs));
     let dns = Arc::new(super::route::FakeResolve::default());
     let wg = Arc::new(crate::sys::wgnl::FakeWg::default());
@@ -99,6 +102,7 @@ pub(crate) async fn test_world(
         sysfs,
         proc,
         release: None,
+        bus: Bus::new("test".into()),
     };
     (w, rec, dns, wg)
 }

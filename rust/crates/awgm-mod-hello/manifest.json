@@ -1,0 +1,18 @@
+{
+  "name": "hello",
+  "title": {"ru": "Заметка", "en": "Note"},
+  "description": {"ru": "Модуль-образец: заметка и число работающих туннелей", "en": "Sample module: a note and the number of running tunnels"},
+  "bin": "awgm-mod-hello",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "capabilities": ["tunnels.read"],
+  "resources": ["hello.note"],
+  "streams": [],
+  "public": [],
+  "menu": [
+    {"section": "system", "id": "hello", "href": "/hello",
+     "label": {"ru": "Заметка", "en": "Note"}, "order": 900}
+  ],
+  "ui": {"routes": ["/hello"]},
+  "schema": 1
+}

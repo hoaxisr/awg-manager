@@ -7679,5 +7679,11 @@
 	"servers_vless_autotunnel_desc": "Connect another router, or a tunnel on this router, to this server using the client link.",
 	"servers_vless_autotunnel_target": "What to connect",
 	"servers_vless_ep_gone": "The entry point was deleted in another window — close this window and reopen it",
-	"servers_xray_reality_sni_required_ip": "An IP masquerade site needs an SNI: the domain of that site"
+	"servers_xray_reality_sni_required_ip": "An IP masquerade site needs an SNI: the domain of that site",
+	"m_hello_title": "Note",
+	"m_hello_note_label": "Note",
+	"m_hello_save": "Save",
+	"m_hello_tunnels_running": "Running tunnels: {count}",
+	"m_hello_note_too_long": "The note is too long: 200 bytes at most",
+	"m_hello_saved": "Saved"
 }
