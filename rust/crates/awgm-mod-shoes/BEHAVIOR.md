@@ -6,7 +6,10 @@ behaviour below was read from its source at `6d999799` (branch `awg-manager`),
 the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
 reload status of B37, and what B17, B22 and B35 say about shoes, are from the
 same branch at `d6d54d69`; `close_on_failure` and `dns_https_records` are at
-`9ca464dd`, version `0.3.8-awgm.2`, the oldest the module runs. The library was run against that build on Linux, in
+`9ca464dd`, version `0.3.8-awgm.2`, the oldest the module runs. Both were
+checked through the module in the devkit: `shoes check` takes them, a reload
+switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
+answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
 Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q21 are open.
 B1-B37 cover the library part, B38-B54 the module; both follow the agreed scope.
