@@ -24,6 +24,7 @@ use crate::coresock::guest_error;
 use crate::http::action_error;
 use crate::log;
 use crate::ndms::facade::Ndms;
+use crate::ndms::write::escape;
 
 pub struct Cfg {
     /// Каталог модулей.
@@ -112,7 +113,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     }
     let unless_forced = |r: Result<(), OpError>| match r {
         Err(e) if force => {
-            log::warn(format_args!("модуль {name}: удаление продолжено: {}", e.message));
+            log::warn(format_args!("модуль {name}: удаление продолжено: {}", escape(&e.message)));
             Ok(())
         }
         r => r,
@@ -189,7 +190,7 @@ async fn run(ctx: Ctx, view: Arc<Mutex<View>>, mut rx: mpsc::UnboundedReceiver<O
             if let Err(e) = res {
                 // Отказ хука в журнал уже написал владелец модуля.
                 if e.code != Code::HookFailed {
-                    log::error(format_args!("модуль {}: удаление: {}", op.name, e.message));
+                    log::error(format_args!("модуль {}: удаление: {}", op.name, escape(&e.message)));
                 }
                 v.errors.insert(op.name, e);
             }
@@ -553,13 +554,14 @@ mod tests {
 
     // В6: и интерфейс, и файл хука (каталог `x.d` не прочитать и от root — `ELOOP`). Мутации:
     // отказ всегда лишь `W` → модуля нет без `force`; отказ всегда останавливает → модуль есть
-    // после `force` — красный.
+    // после `force` — красный. Текст отказа NDMS строку журнала не рвёт: без `escape` (в `E` или в
+    // `W`) — красный.
     #[tokio::test]
     async fn uninstall_label_failure_stops_unless_forced_v6() {
-        for (ndms, code, why) in [(true, Code::NdmsRejected, "boom"), (false, Code::Internal, "x.d")] {
+        for (ndms, code, why) in [(true, Code::NdmsRejected, r"boom\nE подделка\u{1b}"), (false, Code::Internal, "ndm/x.d: ")] {
             let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, "exit 0"), |_| {}))]).await;
             if ndms {
-                x.f.rule(&forms::remove("Wireguard1").to_string(), Reply::Status("boom"));
+                x.f.rule(&forms::remove("Wireguard1").to_string(), Reply::Status("boom\nE подделка\u{1b}"));
             } else {
                 std::os::unix::fs::symlink("x.d", x.d.join("ndm/x.d")).unwrap();
             }
@@ -567,13 +569,12 @@ mod tests {
             let e = x.uninstall("aa", Settings::Delete, false).await.unwrap();
             assert_eq!(e.code, code, "{e:?}");
             let log = x.errors();
-            assert!(matches!(&log[..], [l] if l.contains("модуль aa: удаление:") && l.contains(&e.message)), "{log:?}");
+            assert!(matches!(&log[..], [l] if l.contains("модуль aa: удаление:") && l.contains(why)), "{log:?}");
             assert_eq!(x.right().as_deref(), Some("aa"));
             x.intact("aa").await;
             assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
             let warn: Vec<String> = crate::log::take_lines().into_iter().filter(|l| l.starts_with("W ") && l.contains("удаление продолжено")).collect();
-            assert!(matches!(&warn[..], [l] if l.contains(&e.message)), "{warn:?}");
-            assert!(format!("{e:?}").contains(why), "{e:?}");
+            assert!(matches!(&warn[..], [l] if l.contains(why)), "{warn:?}");
             x.gone().await;
             x.fin().await;
         }
@@ -758,9 +759,48 @@ mod tests {
         std::fs::create_dir(&f).unwrap();
         let e = x.uninstall("aa", Settings::Delete, true).await.unwrap();
         assert!(e.code == Code::Internal && e.message.contains("data/aa.json"), "{e:?}");
+        assert_eq!(x.right(), None);
         x.intact("aa").await;
         std::fs::remove_dir(&f).unwrap();
         assert_eq!(x.uninstall("aa", Settings::Delete, false).await, None);
+        x.gone().await;
+        x.fin().await;
+    }
+
+    // Право не стёрлось: `core.json` не записать. Каталог и настройки целы, повтор проходит. Мутации:
+    // отказ проглочен; `forget` после `remove_current` или `retire` → `current` нет, красный.
+    #[tokio::test]
+    async fn uninstall_forget_failure_keeps_module() {
+        let hook = "[ -e \"$D/ok\" ] || { mv \"$D/core.json\" \"$D/core.bak\"; mkdir \"$D/core.json\"; }";
+        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, hook), |_| {}))]).await;
+        x.running_holder("aa").await;
+        let e = x.uninstall("aa", Settings::Delete, false).await.unwrap();
+        assert!(e.code == Code::Internal && e.message.contains("core.json"), "{e:?}");
+        assert_eq!(x.right().as_deref(), Some("aa"));
+        x.intact("aa").await;
+        std::fs::remove_dir(x.d.join("core.json")).unwrap();
+        std::fs::rename(x.d.join("core.bak"), x.d.join("core.json")).unwrap();
+        File::create(x.d.join("ok")).unwrap();
+        assert_eq!(x.uninstall("aa", Settings::Delete, false).await, None);
+        x.gone().await;
+        x.fin().await;
+    }
+
+    // `current` не удалить: право уже стёрто (B22, R018), модуль в реестре и свободен, повтор
+    // проходит. Мутации: отказ проглочен → модуля нет; `forget` позже → право цело — красный.
+    #[tokio::test]
+    async fn uninstall_current_failure_keeps_entry() {
+        let hook = "[ -e \"$D/ok\" ] || { rm \"$D/mods/aa/current\"; mkdir \"$D/mods/aa/current\"; }";
+        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, hook), |_| {}))]).await;
+        x.running_holder("aa").await;
+        let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
+        assert!(e.code == Code::Internal && e.message.contains("mods/aa/current"), "{e:?}");
+        assert_eq!((x.right(), x.has("mods/aa/1.0/run.sh")), (None, true));
+        std::fs::remove_dir(x.d.join("mods/aa/current")).unwrap();
+        std::os::unix::fs::symlink("1.0", x.d.join("mods/aa/current")).unwrap();
+        x.intact("aa").await;
+        File::create(x.d.join("ok")).unwrap();
+        assert_eq!(x.uninstall("aa", Settings::Keep, false).await, None);
         x.gone().await;
         x.fin().await;
     }
