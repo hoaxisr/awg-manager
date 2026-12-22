@@ -13,6 +13,7 @@
     "i18n:compile": "node scripts/paraglide.mjs",
     "build": "svelte-kit sync && vite build",
     "postbuild": "node scripts/precompress.mjs",
+    "build:split": "svelte-kit sync && vite build && node ../scripts/split-ui.mjs . && node scripts/precompress.mjs build && node scripts/precompress.mjs build-modules",
     "preview": "vite preview",
     "check": "npm run i18n:compile && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint . && for f in scripts/*.mjs; do node --check \"$f\" || exit 1; done",

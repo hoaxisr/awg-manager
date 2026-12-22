@@ -3,11 +3,12 @@
 // directly to gzip-capable clients (every browser) and gunzips on the fly
 // for the rare non-gzip client. Runs via the "postbuild" npm lifecycle, so
 // it fires after every `npm run build` regardless of caller (CI or local).
+// Другой корень — первым аргументом (`build:split` сжимает и build-modules).
 import { readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-const ROOT = 'build';
+const ROOT = process.argv[2] ?? 'build';
 const COMPRESSIBLE = new Set(['.js', '.css', '.html', '.json', '.svg', '.webmanifest']);
 
 let gzipped = 0;
