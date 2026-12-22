@@ -12,7 +12,11 @@ import (
 // protonSwapTries — сколько серверов перебирает одна замена автопилота.
 var protonSwapTries = 3
 
-// protonRenewEvery — как часто сверять срок ключа, за которым не следит автопилот.
+// protonRenewEvery — как часто сверять срок ключа. Это предохранитель, а не
+// повтор: причины приносят события (WAN, туннель-маршрут, освободившийся
+// туннель), а срок без события видно только по часам. Сверка раз в час, а не
+// один таймер до срока: он не пережил бы прыжок часов, пока NTP не выставил
+// время. Та же неудача при тех же обстоятельствах сверкой не повторяется.
 const protonRenewEvery = time.Hour
 
 func (a *ProtonAccount) expired(now time.Time) bool {
@@ -20,13 +24,34 @@ func (a *ProtonAccount) expired(now time.Time) bool {
 }
 
 // setProtonResult запоминает исход продления: err показывает раздел ProtonVPN,
-// tried — обстоятельства, при которых новая попытка ничего не даст.
-func (s *Service) setProtonResult(tried string, err error) {
+// tried — обстоятельства, при которых новая попытка ничего не даст, iface —
+// маршрут этой попытки.
+func (s *Service) setProtonResult(tried, iface string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.protonTried, s.protonErr = tried, ""
+	s.protonTried, s.protonIface, s.protonErr = tried, iface, ""
+	s.protonNoAuto = false
 	if err != nil {
 		s.protonErr = err.Error()
+	}
+}
+
+// protonStopAuto — новый ключ сам не зарегистрировался: дальше только по
+// кнопке. Отметка переживает перезапуск, а в памяти держится и тогда, когда
+// хранилище не пишется.
+func (s *Service) protonStopAuto(err error) {
+	msg := "ключ больше не действует, а новый зарегистрировать не удалось: " + err.Error() + " — нажмите «Сменить ключ»"
+	s.logWarn("proton", "ProtonVPN", msg)
+	s.mu.Lock()
+	s.protonNoAuto, s.protonErr = true, msg
+	s.mu.Unlock()
+	a := s.d.Store.Proton()
+	if a == nil {
+		return
+	}
+	a.NeedKey = msg
+	if serr := s.d.Store.SetProton(a); serr != nil {
+		s.logWarn("proton", "ProtonVPN", "Состояние ключа не сохранено: "+serr.Error())
 	}
 }
 
@@ -38,30 +63,69 @@ func (s *Service) protonRetry() {
 	s.mu.Unlock()
 }
 
+// wakeProton будит runProtonRenewal, не дожидаясь сверки.
+func (s *Service) wakeProton() {
+	select {
+	case s.protonWake <- struct{}{}:
+	default:
+	}
+}
+
+// ProtonWANChanged — переход WAN: неудачное продление пробуется снова. Не блокирует.
+func (s *Service) ProtonWANChanged() {
+	s.protonRetry()
+	s.wakeProton()
+}
+
+// ProtonRouteUp — поднялся интерфейс: если неудачное продление шло через него
+// (туннель WARP), оно пробуется снова. Имя спрашивается, только когда есть что
+// повторять.
+func (s *Service) ProtonRouteUp(name func() string) {
+	s.mu.Lock()
+	iface := s.protonIface
+	failed := s.protonErr != "" && iface != ""
+	s.mu.Unlock()
+	if failed && name() == iface {
+		s.protonRetry()
+		s.wakeProton()
+	}
+}
+
+// ProtonTunnelFreed — освободился туннель, которому кому-то пришлось отказать:
+// незаконченный перевод на новый ключ продолжается. Не блокирует.
+func (s *Service) ProtonTunnelFreed() {
+	if s.protonMovePending() {
+		s.wakeProton()
+	}
+}
+
 // protonMaintain продлевает сертификат и список серверов Free по срокам.
 // После неудачи новая попытка — только когда что-то изменилось: маршрут,
-// связь через туннель (tunnelOK), наступил следующий срок. Повторять то же
-// самое каждой проверкой незачем.
-func (s *Service) protonMaintain(ctx context.Context, ifname string, tunnelOK bool) {
+// интернет, туннель-маршрут, наступил следующий срок. Повторять то же самое
+// каждой проверкой незачем. Качество связи через сам туннель причиной не
+// считается: оно мигает, а на API Proton не влияет.
+func (s *Service) protonMaintain(ifname string) {
+	ctx := s.rootCtx // не ctx сторожа: правка профиля не оборвёт регистрацию
+	iface := s.resolveScanIface(ctx, ifname)
 	due := func() (*ProtonAccount, string) {
 		a, now := s.d.Store.Proton(), s.d.Now()
-		if a == nil || a.Source != ProtonSourceFree {
+		if a == nil || a.Source != ProtonSourceFree || a.NeedKey != "" {
 			return nil, ""
 		}
 		cert, servers := !now.Before(a.CertRefresh), now.Sub(a.ServersAt) >= protonServersTTL
 		if !cert && !servers {
 			return nil, ""
 		}
-		return a, fmt.Sprint(s.resolveScanIface(ctx, ifname), tunnelOK, cert, servers, a.expired(now))
+		return a, fmt.Sprint(iface, cert, servers, a.expired(now))
 	}
 	a, why := due()
 	if a == nil {
 		return
 	}
 	s.mu.Lock()
-	tried := s.protonTried == why
+	skip := s.protonTried == why || s.protonNoAuto
 	s.mu.Unlock()
-	if tried || !s.protonMu.TryLock() {
+	if skip || !s.protonMu.TryLock() {
 		return
 	}
 	defer s.protonMu.Unlock()
@@ -75,16 +139,34 @@ func (s *Service) protonMaintain(ctx context.Context, ifname string, tunnelOK bo
 	if ctx.Err() != nil {
 		return
 	}
-	if err == nil {
-		s.setProtonResult("", nil)
+	var me *protonMoveError
+	if errors.As(err, &me) {
+		err = nil // запись новая; незаконченный перевод туннеля виден отдельно
+	}
+	s.mu.Lock()
+	stopped := s.protonNoAuto
+	s.mu.Unlock()
+	if stopped {
+		return // причина уже в записи
+	}
+	if err != nil {
+		s.setProtonResult(why, iface, err)
+		s.logWarn("proton", "ProtonVPN", "Продление ключа не удалось: "+err.Error())
 		return
 	}
-	s.setProtonResult(why, err)
-	s.logWarn("proton", "ProtonVPN", "Продление ключа не удалось: "+err.Error())
+	// Срок не прошёл и после продления — часы роутера ушли вперёд. Повтор дал
+	// бы то же самое, поэтому причина запоминается и при удаче (см. State).
+	if a, why = due(); a != nil && a.expired(s.d.Now()) {
+		s.logWarn("proton", "ProtonVPN", protonClockHint)
+	}
+	s.setProtonResult(why, iface, nil)
 }
 
-// runProtonRenewal следит за сроком ключа без автопилота: иначе сертификат
-// через неделю истекал бы, и туннель молча переставал работать.
+const protonClockHint = "по часам роутера ключ истёк сразу после продления — проверьте время роутера"
+
+// runProtonRenewal следит за сроком ключа и доводит перевод туннелей. Без
+// него ключ продлевала бы только проверка автопилота: у остальных
+// сертификат через неделю истекал бы, и туннель молча переставал работать.
 func (s *Service) runProtonRenewal(ctx context.Context) {
 	timer := time.NewTimer(watchStartDelay)
 	defer timer.Stop()
@@ -92,26 +174,22 @@ func (s *Service) runProtonRenewal(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.protonWake:
+			// Интернет или туннель только поднялись — дать им заработать.
+			timer.Reset(watchStartDelay)
+			continue
 		case <-timer.C:
 		}
-		s.renewUnwatchedProton(ctx)
+		s.protonTick(ctx)
 		timer.Reset(protonRenewEvery)
 	}
 }
 
-func (s *Service) renewUnwatchedProton(ctx context.Context) {
+func (s *Service) protonTick(ctx context.Context) {
+	s.protonFinishMove(ctx)
 	a := s.d.Store.Proton()
 	if a == nil || a.Source != ProtonSourceFree || s.d.Now().Before(a.CertRefresh) {
 		return
-	}
-	s.mu.Lock()
-	watched := false
-	for _, w := range s.watchers {
-		watched = watched || w.p.Provider == ProviderProton
-	}
-	s.mu.Unlock()
-	if watched {
-		return // продлевает проверка автопилота
 	}
 	if _, up := s.d.WAN(ctx); !up {
 		s.protonRetry()
@@ -125,7 +203,7 @@ func (s *Service) renewUnwatchedProton(ctx context.Context) {
 			}
 		}
 	}
-	s.protonMaintain(ctx, via, true)
+	s.protonMaintain(via)
 }
 
 // swapProton — замена сервера туннеля Proton: следующий из списка (страна —
@@ -159,7 +237,8 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 	swapped := false
 	for _, srv := range cands[:min(len(cands), protonSwapTries)] {
 		ev.NewEndpoint, ev.Loc, ev.PingMs = srv.Endpoint, srv.Country, srv.PingMs
-		if _, err := s.protonSwitch(ctx, p.TargetMode, p.TargetID, srv.Endpoint); err != nil {
+		var me *protonMoveError // сервер сменён, не записалась только учётная запись
+		if _, err := s.protonSwitch(ctx, p.TargetMode, p.TargetID, srv.Endpoint); err != nil && !errors.As(err, &me) {
 			lastErr = fmt.Errorf("смена сервера %s: %w", srv.Name, err)
 			continue
 		}

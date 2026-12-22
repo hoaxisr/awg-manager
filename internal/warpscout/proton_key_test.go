@@ -221,19 +221,19 @@ func TestProtonRenewal_WithoutAutopilot(t *testing.T) {
 	s, api, tun := protonConnected(t)
 	addProtonTunnel(s, tun)
 	ctx := context.Background()
-	s.renewUnwatchedProton(ctx)
+	s.protonTick(ctx)
 	if len(api.certPEM) != 1 {
 		t.Fatal("продление раньше срока")
 	}
 	s.d.Now = func() time.Time { return time.Unix(protonFar-3600, 0) }
 	api.expires = protonFar + 7*86400
 	api.downNext["/vpn/v1/certificate"] = 1
-	s.renewUnwatchedProton(ctx)
+	s.protonTick(ctx)
 	if e := s.State().ProtonError; !strings.Contains(e, "выберите туннель WARP") {
 		t.Fatalf("неудача продления не видна или без подсказки: %q", e)
 	}
 	s.protonRetry()
-	s.renewUnwatchedProton(ctx)
+	s.protonTick(ctx)
 	if len(api.certPEM) != 2 || !s.d.Store.Proton().CertExpires.After(time.Unix(protonFar, 0)) {
 		t.Fatalf("ключ не продлён: сертификатов=%d", len(api.certPEM))
 	}

@@ -26,12 +26,14 @@ type fakeProtonAPI struct {
 	certPEM   []string
 	certAuth  []string
 	refreshes int
-	failNext  map[string]int // путь → сколько раз ответить 401
-	downNext  map[string]int // путь → сколько раз оборвать соединение
-	hits      map[string]int
-	owner     map[string]string // PEM ключа → uid учётной записи, на которую он зарегистрирован
-	expires   int64             // срок следующих сертификатов
-	logicals  string
+	// refreshCode — статус отказа refresh из failNext, 0 — 401, как у прочих.
+	refreshCode int
+	failNext    map[string]int // путь → сколько раз ответить отказом
+	downNext    map[string]int // путь → сколько раз оборвать соединение
+	hits        map[string]int
+	owner       map[string]string // PEM ключа → uid учётной записи, на которую он зарегистрирован
+	expires     int64             // срок следующих сертификатов
+	logicals    string
 }
 
 // protonFar — срок сертификата, который за время теста не подходит.
@@ -66,7 +68,11 @@ func newFakeProtonAPI(t *testing.T) *fakeProtonAPI {
 		}
 		if n := f.failNext[r.URL.Path]; n > 0 {
 			f.failNext[r.URL.Path] = n - 1
-			w.WriteHeader(http.StatusUnauthorized)
+			code := http.StatusUnauthorized
+			if r.URL.Path == "/auth/v4/refresh" && f.refreshCode != 0 {
+				code = f.refreshCode
+			}
+			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"Code":401,"Error":"Invalid access token"}`))
 			return
 		}

@@ -86,6 +86,9 @@ type ProtonAccount struct {
 	// на PublicKey. Пишутся вместе с новым ключом, до правки туннелей: сбой
 	// посередине не оставит туннель чужим для своей учётной записи.
 	OldKeys []string `json:"oldKeys,omitempty"`
+	// NeedKey — ключ больше не продлить, а новый зарегистрировать сам AWG
+	// Manager не смог: почему. Дальше — только по кнопке «Сменить ключ».
+	NeedKey string `json:"needKey,omitempty"`
 	sec     protonSecrets
 }
 
@@ -347,7 +350,9 @@ func protonFreeSession(ctx context.Context, c *http.Client) (protonSecrets, erro
 }
 
 // protonRefreshToken продлевает сессию у Proton по refresh-токену. Отказ
-// самого Proton — errProtonSessionDead; обрыв связи и сбой сервера — нет.
+// самого Proton — errProtonSessionDead. Статусы — те же, по которым сессию
+// признаёт мёртвой веб-клиент (refreshHandlers.ts); 403, 409, 429, 5xx и
+// обрыв связи значат «позже».
 func protonRefreshToken(ctx context.Context, c *http.Client, sec *protonSecrets) error {
 	if sec.RefreshToken == "" {
 		return errProtonSessionDead
@@ -358,7 +363,7 @@ func protonRefreshToken(ctx context.Context, c *http.Client, sec *protonSecrets)
 		"GrantType": "refresh_token", "RedirectURI": "https://protonmail.ch",
 	}, &r)
 	var pe *protonAPIError
-	if errors.As(err, &pe) && pe.Status >= 400 && pe.Status < 500 && pe.Status != http.StatusTooManyRequests {
+	if errors.As(err, &pe) && (pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnauthorized || pe.Status == http.StatusUnprocessableEntity) {
 		return fmt.Errorf("%w: %w", errProtonSessionDead, err)
 	}
 	if err != nil {
@@ -578,10 +583,17 @@ func (s *Store) ProtonUnreadable() bool {
 	return s.state.Proton != nil && s.proton == nil
 }
 
-// SetProton шифрует и сохраняет запись Proton (nil — удалить).
-func (s *Store) SetProton(a *ProtonAccount) error {
+// SetProton шифрует и сохраняет запись Proton (nil — удалить). Не
+// записалось на диск — в памяти остаётся прежняя.
+func (s *Store) SetProton(a *ProtonAccount) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prevDisk, prev := s.state.Proton, s.proton
+	defer func() {
+		if err != nil {
+			s.state.Proton, s.proton = prevDisk, prev
+		}
+	}()
 	if a == nil {
 		s.state.Proton, s.proton = nil, nil
 		return s.saveLocked()

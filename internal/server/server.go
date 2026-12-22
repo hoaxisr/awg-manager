@@ -558,6 +558,31 @@ func (s *Server) SetIPv4RunningHook(fn func(string)) {
 	s.ipv4RunningHook = fn
 }
 
+// onWANChange — переход WAN: коллбэк проводки и продление ключа ProtonVPN.
+func (s *Server) onWANChange() {
+	if s.wanChangeNudge != nil {
+		s.wanChangeNudge()
+	}
+	if s.warpScout != nil {
+		s.warpScout.ProtonWANChanged()
+	}
+}
+
+// onIPv4Running — поднялся интерфейс: коллбэк проводки и продление ключа
+// ProtonVPN, если оно шло через этот туннель.
+func (s *Server) onIPv4Running(ndmsID string) {
+	if s.ipv4RunningHook != nil {
+		s.ipv4RunningHook(ndmsID)
+	}
+	if s.warpScout != nil && s.ndmsQueries != nil && s.ndmsQueries.Interfaces != nil {
+		s.warpScout.ProtonRouteUp(func() string {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return s.ndmsQueries.Interfaces.ResolveSystemName(ctx, ndmsID)
+		})
+	}
+}
+
 // Start starts the HTTP server.
 func (s *Server) Start() error {
 	if addr := strings.TrimSpace(s.config.PprofStandaloneAddr); addr != "" {

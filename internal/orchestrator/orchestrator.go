@@ -105,6 +105,8 @@ type Orchestrator struct {
 	// tunnelLockOwner: tunnelID -> lockHolder, кто держит tunnelMu.
 	tunnelLockOwner sync.Map
 
+	tunnelFreed atomic.Pointer[func()] // см. SetTunnelFreed
+
 	// Executors (no decision logic, only execution)
 	store    *storage.AWGTunnelStore
 	kernelOp ops.Operator
@@ -935,6 +937,7 @@ func (o *Orchestrator) lockBusyErr(tunnelID, owner, reason string) error {
 // существовавший ID туннеля (пул номеров OpkgTun конечен — см.
 // opkgtun.Ceiling).
 func (o *Orchestrator) unlockTunnel(tunnelID string) {
+	freed := false
 	if hAny, ok := o.tunnelLockOwner.LoadAndDelete(tunnelID); ok {
 		h := hAny.(*lockHolder)
 		held := time.Since(h.since)
@@ -942,6 +945,7 @@ func (o *Orchestrator) unlockTunnel(tunnelID string) {
 		// держание само по себе штатно: boot/reconnect на медленном NDMS
 		// переваливает за tunnelLockTimeout каждый ребут.
 		if refused := h.refused.Load(); refused > 0 {
+			freed = true
 			o.appLog.Warn("tunnel-lock", tunnelID,
 				fmt.Sprintf("освобождён: %s держал %s, отказано попыткам: %d",
 					h.owner, held.Round(time.Second), refused))
@@ -956,7 +960,15 @@ func (o *Orchestrator) unlockTunnel(tunnelID string) {
 		default: // already released — no-op
 		}
 	}
+	if fn := o.tunnelFreed.Load(); freed && fn != nil {
+		(*fn)()
+	}
 }
+
+// SetTunnelFreed подключает коллбэк «освободился туннель, которому кому-то
+// отказали»: отказанный может повторить по причине, а не по таймеру. Обязан
+// быть неблокирующим.
+func (o *Orchestrator) SetTunnelFreed(fn func()) { o.tunnelFreed.Store(&fn) }
 
 // executeActions executes a list of actions sequentially.
 // Updates state cache after each successful action.

@@ -322,6 +322,11 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		})
 		return
 	}
+	var protonKeys []string
+	if proton {
+		protonKeys = s.d.Store.ProtonKeys()
+		s.protonFinishMove(ctx)
+	}
 	ref, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
 	if err != nil || ref == nil {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
@@ -371,9 +376,15 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	}
 
 	if proton {
-		s.protonMaintain(ctx, ref.ViaIface, st.fails == 0)
+		s.protonMaintain(ref.ViaIface)
 	}
 	tr, terr := s.d.Prober.Trace(ctx, ref.Iface)
+	if proton && !slices.Equal(protonKeys, s.d.Store.ProtonKeys()) {
+		// Ключ туннеля меняли, пока шла проверка: ref устарел, а рукопожатия
+		// с новым ключом могло ещё не быть. Судить — на следующей.
+		s.setWatch(ctx, p.ID, func(ws *WatchStatus) { ws.LastCheck = now })
+		return
+	}
 	reason, coloBad := evaluateFor(tr, terr, p.Filters, proton)
 	if reason != "" && coloBad {
 		// Колокейшн мог мигнуть на одном запросе — подтверждаем вторым.

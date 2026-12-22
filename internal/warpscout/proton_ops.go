@@ -43,7 +43,8 @@ func (s *Service) protonAuthed(ctx context.Context, c *http.Client, a *ProtonAcc
 	if !isProtonAuthError(err) {
 		return err
 	}
-	if err := protonRefreshToken(ctx, c, &a.sec); err != nil {
+	// Отмена посреди ответа потеряла бы новый токен, а прежний уже использован.
+	if err := protonRefreshToken(context.WithoutCancel(ctx), c, &a.sec); err != nil {
 		return err
 	}
 	// Refresh-токен одноразовый: сохраняем до повтора, иначе сбой fn
@@ -94,16 +95,21 @@ func (s *Service) protonLoadServers(ctx context.Context, c *http.Client, a *Prot
 }
 
 // protonReplace регистрирует новую запись Free и переводит на неё туннели.
-// Под protonMu. Отказ до сохранения записи ничего не меняет.
-func (s *Service) protonReplace(ctx context.Context, c *http.Client) (*ProtonAccount, error) {
+// Под protonMu. Отказ до сохранения записи ничего не меняет; protonMoveError
+// значит, что запись новая, а с туннелем не закончено. byUser — см. protonRenew.
+func (s *Service) protonReplace(ctx context.Context, c *http.Client, byUser bool) (*ProtonAccount, error) {
 	if _, err := s.protonOwners(ctx, s.d.Store.ProtonKeys()); err != nil {
 		return nil, err
 	}
 	a, err := s.protonNewAccount(ctx, c)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = s.protonAdopt(ctx, a)
 	}
-	if err := s.protonAdopt(ctx, a); err != nil {
+	var me *protonMoveError
+	if err != nil && !byUser && !errors.As(err, &me) && ctx.Err() == nil {
+		s.protonStopAuto(err)
+	}
+	if err != nil {
 		return nil, err
 	}
 	s.logInfo("proton", "ProtonVPN", fmt.Sprintf("Зарегистрирован новый ключ ProtonVPN Free: %d серверов, сертификат до %s", len(a.Servers), a.CertExpires.Format("02.01.2006")))
@@ -148,43 +154,118 @@ func (s *Service) protonAdopt(ctx context.Context, a *ProtonAccount) error {
 		a.Servers = keepPing(a.Servers, cur.Servers)
 	}
 	if err := s.d.Store.SetProton(a); err != nil {
-		return err
+		return fmt.Errorf("новый ключ не сохранён, остаётся прежний: %w", err)
 	}
-	s.setProtonResult("", nil)
+	s.setProtonResult("", "", nil)
 	return s.protonMoveTunnels(ctx, a)
 }
 
-// protonMoveTunnels ставит туннелям на прежних ключах ключ записи a. Сервер
-// остаётся прежним; если в списке записи его нет — первый из списка.
+// protonMoveError — запись Proton уже новая, но перевод туннелей не закончен.
+type protonMoveError struct {
+	err     error
+	unsaved bool // туннели переведены, не записалось только «переведены»
+}
+
+func (e *protonMoveError) Error() string { return e.err.Error() }
+func (e *protonMoveError) Unwrap() error { return e.err }
+
+// protonMoveTunnels ставит туннелям на прежних ключах ключ записи a. Запись
+// уже сохранена, поэтому отмена запроса (закрытая вкладка) перевод не
+// прерывает. Что не удалось, доводит protonFinishMove. Под protonMu.
 func (s *Service) protonMoveTunnels(ctx context.Context, a *ProtonAccount) error {
 	if len(a.OldKeys) == 0 {
 		return nil
 	}
+	err := s.moveProtonTunnels(context.WithoutCancel(ctx), a)
+	msg := ""
+	if err != nil && len(a.OldKeys) > 0 {
+		msg = err.Error()
+	}
+	s.mu.Lock()
+	fresh := s.protonMoveErr != msg
+	s.protonMoveErr = msg
+	s.mu.Unlock()
+	if err == nil {
+		return nil
+	}
+	if fresh || msg == "" {
+		s.logWarn("proton", "ProtonVPN", err.Error())
+	}
+	return err
+}
+
+func (s *Service) moveProtonTunnels(ctx context.Context, a *ProtonAccount) error {
 	refs, err := s.protonOwners(ctx, a.OldKeys)
 	if err != nil {
-		return err
+		return &protonMoveError{err: err}
 	}
+	var left, stalled error
 	for _, ref := range refs {
-		srv, ok := a.server(ref.Endpoint)
-		if !ok {
-			srv = a.Servers[0]
-		}
+		srv := s.protonServerOf(a, ref)
 		if err := s.d.Tunnels.SwapEndpoint(ctx, ref.Mode, ref.ID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
-			return fmt.Errorf("новый ключ зарегистрирован, но туннель %q остался на прежнем: %w — переключите в нём сервер, ключ обновится вместе с ним", ref.Name, err)
+			if cur, gerr := s.d.Tunnels.Get(ctx, ref.Mode, ref.ID); gerr != nil || cur.LocalPublicKey != a.PublicKey {
+				left = errors.Join(left, fmt.Errorf("новый ключ зарегистрирован, но туннель %q остался на прежнем: %w — перевод повторится сам, когда туннель освободится; чтобы не ждать, переключите в нём сервер", ref.Name, err))
+				continue
+			}
+			// Ключ в туннель записан, не удался только перезапуск.
+			stalled = errors.Join(stalled, fmt.Errorf("туннель %q получил новый ключ, но не перезапустился: %w — перезапустите его", ref.Name, err))
 		}
 		s.noteManualSwap(ref.Mode, ref.ID, srv.Endpoint)
 		s.logInfo("proton", ref.Name, "Туннель переведён на новый ключ ProtonVPN, сервер "+srv.Name)
 	}
+	if left != nil {
+		return &protonMoveError{err: errors.Join(left, stalled)}
+	}
+	old := a.OldKeys
 	a.OldKeys = nil
 	if err := s.d.Store.SetProton(a); err != nil {
-		return err
+		a.OldKeys = old
+		return &protonMoveError{err: fmt.Errorf("туннели переведены на новый ключ ProtonVPN, но запись не сохранена: %w", err), unsaved: true}
 	}
-	s.setProtonResult("", nil)
+	if stalled != nil {
+		return &protonMoveError{err: stalled}
+	}
 	return nil
+}
+
+// protonServerOf — сервер туннеля ref в записи a: прежний, а если в списке его
+// нет — лучший из стран, разрешённых профилем автопилота этого туннеля.
+func (s *Service) protonServerOf(a *ProtonAccount, ref *TunnelRef) ProtonServer {
+	if srv, ok := a.server(ref.Endpoint); ok {
+		return srv
+	}
+	for _, p := range s.d.Store.Config().Profiles {
+		if p.Provider != ProviderProton || p.TargetMode != ref.Mode || p.TargetID != ref.ID {
+			continue
+		}
+		if c := protonCandidates(a.Servers, p.Filters, ref.Endpoint); len(c) > 0 {
+			return c[0]
+		}
+	}
+	return a.Servers[0]
+}
+
+// protonFinishMove доводит перевод туннелей, начатый сменой ключа: туннель
+// был занят, демон перезапустился. Непустой OldKeys — и есть причина.
+func (s *Service) protonFinishMove(ctx context.Context) {
+	if ctx.Err() != nil || !s.protonMovePending() {
+		return
+	}
+	s.protonMu.Lock()
+	defer s.protonMu.Unlock()
+	if a := s.d.Store.Proton(); a != nil {
+		_ = s.protonMoveTunnels(ctx, a) // неудача — в журнале и в карточке
+	}
+}
+
+func (s *Service) protonMovePending() bool {
+	a := s.d.Store.Proton()
+	return a != nil && len(a.OldKeys) > 0
 }
 
 // protonSwitch ставит туннелю сервер endpoint и действующий ключ записи. Под
 // protonMu: смена, начатая до замены ключа, не вернёт туннелю прежний.
+// protonMoveError значит, что сервер сменён, а запись не сохранена.
 func (s *Service) protonSwitch(ctx context.Context, mode TargetMode, id, endpoint string) (ProtonServer, error) {
 	s.protonMu.Lock()
 	defer s.protonMu.Unlock()
@@ -195,8 +276,9 @@ func (s *Service) protonSwitch(ctx context.Context, mode TargetMode, id, endpoin
 	if err := s.d.Tunnels.SwapEndpoint(ctx, mode, id, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
 		return srv, err
 	}
-	if err := s.protonMoveTunnels(ctx, a); err != nil {
-		s.logWarn("proton", "ProtonVPN", err.Error())
+	var me *protonMoveError
+	if err := s.protonMoveTunnels(ctx, a); errors.As(err, &me) && me.unsaved {
+		return srv, err
 	}
 	return srv, nil
 }
@@ -213,24 +295,27 @@ func (s *Service) ProtonConnect(ctx context.Context, req ProtonConnectRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return s.protonReplace(ctx, c)
+	return s.protonReplace(ctx, c, true)
 }
 
-// protonRenew продлевает сертификат и обновляет серверы (force — без оглядки
-// на сроки), сохраняя каждый шаг. Если прежний ключ продлить нельзя,
-// регистрирует новый. Только для Free, под protonMu.
-func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAccount, force bool) (*ProtonAccount, error) {
+// protonRenew продлевает сертификат и обновляет серверы, сохраняя каждый шаг.
+// Если прежний ключ продлить нельзя, регистрирует новый. byUser — нажата
+// кнопка: без оглядки на сроки. Сам AWG Manager регистрирует один раз: не
+// вышло — ждёт кнопки, иначе заводил бы запись за записью. Только для Free,
+// под protonMu.
+func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAccount, byUser bool) (*ProtonAccount, error) {
 	now := s.d.Now()
 	err := func() error {
-		if force || !now.Before(a.CertRefresh) {
+		if byUser || !now.Before(a.CertRefresh) {
 			if err := s.protonAuthed(ctx, c, a, func() error { return protonRegisterCert(ctx, c, a, now) }); err != nil {
 				return fmt.Errorf("сертификат ключа: %w", err)
 			}
+			a.NeedKey = ""
 			if err := s.d.Store.SetProton(a); err != nil {
 				return err
 			}
 		}
-		if force || now.Sub(a.ServersAt) >= protonServersTTL || len(a.Servers) == 0 {
+		if byUser || now.Sub(a.ServersAt) >= protonServersTTL || len(a.Servers) == 0 {
 			if err := s.protonAuthed(ctx, c, a, func() error { return s.protonLoadServers(ctx, c, a) }); err != nil {
 				return err
 			}
@@ -240,7 +325,7 @@ func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAcco
 	}()
 	if protonNeedsNewKey(err) {
 		s.logWarn("proton", "ProtonVPN", "Прежний ключ продлить нельзя, регистрирую новый: "+err.Error())
-		return s.protonReplace(ctx, c)
+		return s.protonReplace(ctx, c, byUser)
 	}
 	return a, err
 }
@@ -276,7 +361,7 @@ func (s *Service) ProtonRefresh(ctx context.Context, req ProtonIfaceRequest) (*P
 	if a, err = s.protonRenew(ctx, c, a, true); err != nil {
 		return nil, err
 	}
-	s.setProtonResult("", nil)
+	s.setProtonResult("", "", nil)
 	return a, s.protonMoveTunnels(ctx, a)
 }
 
@@ -361,7 +446,7 @@ func (s *Service) ProtonDelete(ctx context.Context) error {
 	if err := s.d.Store.SetProton(nil); err != nil {
 		return err
 	}
-	s.setProtonResult("", nil)
+	s.setProtonResult("", "", nil)
 	return nil
 }
 

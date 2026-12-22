@@ -220,6 +220,8 @@ type State struct {
 	ProtonUnreadable     bool                `json:"protonUnreadable,omitempty"`
 	// ProtonError — почему не продлился ключ ProtonVPN и что с этим делать.
 	ProtonError string `json:"protonError,omitempty"`
+	// ProtonMoveError — почему туннель ещё на прежнем ключе (Proton.OldKeys).
+	ProtonMoveError string `json:"protonMoveError,omitempty"`
 }
 
 // ApplyRequest — применить найденный эндпоинт.
@@ -329,8 +331,12 @@ type Service struct {
 	stats               map[string]*ProfileStats
 	protonTried         string // обстоятельства неудачного продления ProtonVPN (см. protonMaintain)
 	protonErr           string
+	protonIface         string // маршрут той же попытки
+	protonNoAuto        bool   // новый ключ сам не зарегистрировался (см. protonStopAuto)
+	protonMoveErr       string
 	statsDirty          bool // в stats есть изменения, не дошедшие до диска
 	watchers            map[string]*watcher
+	protonWake          chan struct{} // будит runProtonRenewal
 	rootCtx             context.Context
 	rootCancel          context.CancelFunc
 	wg                  sync.WaitGroup
@@ -362,7 +368,8 @@ func New(d Deps) *Service {
 		d: d, scan: ScanStatus{Hits: []Hit{}},
 		findJunk: FindJunkStatus{Attempts: []JunkAttempt{}},
 		watch:    map[string]*WatchStatus{}, stats: statsMap, watchers: map[string]*watcher{},
-		rootCtx: ctx, rootCancel: cancel,
+		protonWake: make(chan struct{}, 1),
+		rootCtx:    ctx, rootCancel: cancel,
 	}
 }
 
@@ -426,7 +433,7 @@ func (s *Service) State() State {
 	s.mu.Lock()
 	scan := cloneScanStatus(s.scan)
 	findJunk := cloneFindJunkStatus(s.findJunk)
-	protonErr := s.protonErr
+	protonErr, protonMoveErr, protonTried := s.protonErr, s.protonMoveErr, s.protonTried
 	watch := make([]WatchStatus, 0, len(cfg.Profiles))
 	stats := make([]ProfileStats, 0, len(cfg.Profiles))
 	for _, p := range cfg.Profiles {
@@ -461,6 +468,15 @@ func (s *Service) State() State {
 			obfSources = src
 		}
 	}
+	proton := s.d.Store.Proton()
+	if proton == nil || len(proton.OldKeys) == 0 {
+		protonMoveErr = ""
+	}
+	if proton != nil && proton.NeedKey != "" {
+		protonErr = proton.NeedKey
+	} else if proton != nil && protonErr == "" && protonTried != "" && proton.expired(s.d.Now()) {
+		protonErr = protonClockHint
+	}
 	acct := s.d.Store.Account()
 	accountKeyInUseBy := ""
 	accountKeyCheckError := ""
@@ -491,9 +507,10 @@ func (s *Service) State() State {
 		History:              s.d.Store.History(),
 		SupportsASC3:         s.supportsASC3(),
 		SupportsKernelAWG31:  s.supportsKernelAWG31(),
-		Proton:               s.d.Store.Proton(),
+		Proton:               proton,
 		ProtonUnreadable:     s.d.Store.ProtonUnreadable(),
 		ProtonError:          protonErr,
+		ProtonMoveError:      protonMoveErr,
 	}
 }
 
@@ -2340,11 +2357,15 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 				return nil, err
 			}
 			srv, err := s.protonSwitch(ctx, req.Mode, req.TargetID, req.Endpoint)
-			if err != nil {
+			var me *protonMoveError
+			if err != nil && !errors.As(err, &me) {
 				return nil, err
 			}
 			s.noteManualSwap(req.Mode, req.TargetID, srv.Endpoint)
 			s.logInfo("apply", cur.Name, fmt.Sprintf("Сервер ProtonVPN заменён вручную: %s → %s (%s)", cur.Endpoint, srv.Endpoint, srv.Name))
+			if err != nil {
+				return nil, err // сервер сменён, не сохранилась запись
+			}
 			if ref, _ = s.d.Tunnels.Get(ctx, req.Mode, req.TargetID); ref == nil {
 				ref = cur
 			}
