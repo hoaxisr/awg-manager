@@ -331,10 +331,6 @@
   padding: 0;
 }
 
-/* height: auto обязателен: overflow-x:hidden на body делает его скролл-контейнером
-   (used overflow-y становится auto), и при height:100% страница прокручивается
-   внутри body, а корневой скроллер пуст — мобильный Chrome ломает на этом
-   скрытие адресной строки и overscroll (#701). */
 html, body {
   height: auto;
   font-family: var(--font-sans);
@@ -342,7 +338,17 @@ html, body {
   line-height: 1.5;
   background: var(--color-bg-primary);
   color: var(--color-text-primary);
+}
+
+/* Прокручивается только окно. hidden на body делал его вторым скролл-контейнером
+   (used overflow-y становится auto): липкие шапки держались за него и уезжали
+   вместе со страницей; прежде это же ломало мобильный Chrome (#701). */
+html {
   overflow-x: hidden;
+}
+
+body {
+  overflow-x: clip;
 }
 
 #app {

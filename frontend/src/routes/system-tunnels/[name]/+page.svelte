@@ -169,8 +169,8 @@
 		align-items: center;
 		justify-content: space-between;
 		position: sticky;
-		top: 0;
-		z-index: 10;
+		top: var(--app-header-height);
+		z-index: var(--z-sticky-secondary);
 		background: var(--bg-primary);
 		padding: 0.75rem 0;
 		margin-bottom: 1rem;

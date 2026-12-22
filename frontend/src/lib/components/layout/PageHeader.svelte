@@ -72,7 +72,7 @@
     /* On mobile, stack title above actions: long page titles (single
        unbreakable words like "Маршрутизация") + `flex-shrink: 0` on
        .actions otherwise force the row to overflow past the viewport.
-       Body has `overflow-x: hidden` (app.css), so the overflow is
+       Body has `overflow-x: clip` (app.css), so the overflow is
        silently clipped AND a `ghost`-variant Button (transparent
        background) ends up visually under the title text — user
        perceives the button as missing. Stacking vertically gives the
