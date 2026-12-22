@@ -4,7 +4,7 @@
 //! группа) и сессия: по ним снимается группа, чей лидер уже вышел.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -25,27 +25,31 @@ fn fcntl_lock(fd: RawFd, op: libc::c_int) -> std::io::Result<libc::flock> {
 }
 
 /// Живой процесс модуля, запущенный этим или прежним ядром. Номер вне 2.. (замок другого рода
-/// или из чужого пространства pid) — держатель есть, но слать ему сигнал нельзя.
-pub(super) fn holder(path: &Path) -> Option<i32> {
-    let f = File::open(path).ok()?;
-    let l = fcntl_lock(f.as_raw_fd(), libc::F_GETLK).ok()?;
-    (l.l_type != libc::F_UNLCK as libc::c_short).then_some(l.l_pid)
+/// или из чужого пространства pid) — держатель есть, но слать ему сигнал нельзя. Файла нет —
+/// нет и держателя; любой другой отказ о держателе ничего не говорит.
+pub(super) fn holder(path: &Path) -> std::io::Result<Option<i32>> {
+    let f = match File::open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        f => f?,
+    };
+    let l = fcntl_lock(f.as_raw_fd(), libc::F_GETLK)?;
+    Ok((l.l_type != libc::F_UNLCK as libc::c_short).then_some(l.l_pid))
 }
 
-/// Завершается, когда держателя не стало. Файл открывается до возврата, а не в потоке: позже по
-/// этому пути может лежать замок уже нового процесса. Ждёт отдельный поток, а не
-/// `spawn_blocking`: неубиваемый процесс не должен держать выход рантайма.
-pub(super) fn released(path: &Path) -> oneshot::Receiver<()> {
+/// Завершается, когда держателя не стало (или ОС отказала в ожидании: решает `holder`). Файл
+/// открывается до возврата, а не в потоке: позже по этому пути может лежать замок уже нового
+/// процесса. Ждёт отдельный поток, а не `spawn_blocking`: неубиваемый процесс не должен держать
+/// выход рантайма.
+pub(super) fn released(path: &Path) -> std::io::Result<oneshot::Receiver<()>> {
     let (tx, rx) = oneshot::channel();
-    let f = OpenOptions::new().write(true).open(path);
-    std::thread::spawn(move || {
-        if let Ok(f) = f {
-            while fcntl_lock(f.as_raw_fd(), libc::F_SETLKW).is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted) {}
-        }
-        // `f` закрыт — замок отпущен до ответа.
+    let f = OpenOptions::new().write(true).open(path)?;
+    std::thread::Builder::new().spawn(move || {
+        while fcntl_lock(f.as_raw_fd(), libc::F_SETLKW).is_err_and(|e| e.kind() == ErrorKind::Interrupted) {}
+        // Замок отпущен до ответа.
+        drop(f);
         let _ = tx.send(());
-    });
-    rx
+    })?;
+    Ok(rx)
 }
 
 /// Для `pre_exec`: процесс берёт замок до `exec` и держит до смерти. Звать, когда держателя
@@ -55,7 +59,7 @@ pub(super) fn released(path: &Path) -> oneshot::Receiver<()> {
 /// замков.
 pub(super) fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Result<()> + Send + Sync + 'static> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => {}
     }
     let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
@@ -77,26 +81,43 @@ pub(super) fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Resu
     })
 }
 
-/// Группа без лидера: исполнители, пережившие и ядро, и модуль.
-pub(super) fn sweep(path: &Path) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    if let Some(pid) = left_group(Path::new("/proc"), &text) {
+/// Группа без лидера: исполнители, пережившие и ядро, и модуль. Отказ — узнать, есть ли она, не
+/// вышло: файл нужен следующей попытке.
+pub(super) fn sweep(path: &Path) -> std::io::Result<()> {
+    let text = match std::fs::read(path) {
+        // Каталог — не наш файл: группы в нём не записано.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::IsADirectory) => return Ok(()),
+        t => t?,
+    };
+    if let Some(pid) = left_group(Path::new("/proc"), &String::from_utf8_lossy(&text))? {
         log::warn(format_args!("{}: снята группа процессов {pid}, оставшаяся от прежнего ядра", path.display()));
         kill(-pid, libc::SIGKILL);
     }
+    Ok(())
 }
 
 /// Группа из файла замка, если она наша: сессия — та, в которой её запустило прежнее ядро, а
 /// лидера нет (или он зомби). Живой процесс с номером лидера — номер выдан заново, группа чужая.
-fn left_group(proc: &Path, text: &str) -> Option<i32> {
-    let (pid, sid) = text.split_once(' ')?;
-    let (pid, sid): (i32, i32) = (pid.parse().ok()?, sid.parse().ok()?);
-    let stat = |p: &Path| std::fs::read_to_string(p.join("stat")).ok().and_then(|s| state_group_session(&s));
-    if pid <= 1 || stat(&proc.join(pid.to_string())).is_some_and(|(state, ..)| state != 'Z') {
-        return None;
+fn left_group(proc: &Path, text: &str) -> std::io::Result<Option<i32>> {
+    let Some((pid, sid)) = text.split_once(' ').and_then(|(p, s)| Some((p.parse::<i32>().ok()?, s.parse::<i32>().ok()?))) else {
+        return Ok(None);
+    };
+    let stat = |pid: i32| match std::fs::read_to_string(proc.join(format!("{pid}/stat"))) {
+        // ESRCH — процесс кончился между `open` и `read`.
+        Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        s => s.map(|s| state_group_session(&s)),
+    };
+    if pid <= 1 || stat(pid)?.is_some_and(|(state, ..)| state != 'Z') {
+        return Ok(None);
     }
-    let ours = std::fs::read_dir(proc).ok()?.flatten().any(|e| stat(&e.path()).is_some_and(|(_, g, s)| (g, s) == (pid, sid)));
-    ours.then_some(pid)
+    for e in std::fs::read_dir(proc)? {
+        if let Some(p) = e?.file_name().to_str().and_then(|n| n.parse().ok())
+            && stat(p)?.is_some_and(|(_, g, s)| (g, s) == (pid, sid))
+        {
+            return Ok(Some(pid));
+        }
+    }
+    Ok(None)
 }
 
 /// Состояние, `pgrp` и `session` из `/proc/<pid>/stat`; имя процесса может содержать скобки и
@@ -127,16 +148,28 @@ mod tests {
             std::fs::create_dir_all(d.join(pid.to_string())).unwrap();
             std::fs::write(d.join(format!("{pid}/stat")), format!("{pid} (x) {stat} 0 -1")).unwrap();
         };
+        let group = |text| left_group(&d, text).unwrap();
         put(12, "S 1 10 7");
         put(13, "S 1 1 1");
-        assert_eq!(left_group(&d, "10 7"), Some(10));
-        assert_eq!(left_group(&d, "10 8"), None, "другая сессия");
-        assert_eq!(left_group(&d, "11 7"), None, "группы нет");
-        assert_eq!(left_group(&d, "1 1"), None);
-        assert_eq!(left_group(&d, ""), None);
+        assert_eq!(group("10 7"), Some(10));
+        assert_eq!(group("10 8"), None, "другая сессия");
+        assert_eq!(group("11 7"), None, "группы нет");
+        assert_eq!(group("1 1"), None);
+        assert_eq!(group(""), None);
         put(10, "Z 1 10 7");
-        assert_eq!(left_group(&d, "10 7"), Some(10), "лидер не подобран");
+        assert_eq!(group("10 7"), Some(10), "лидер не подобран");
         put(10, "S 1 10 7");
-        assert_eq!(left_group(&d, "10 7"), None, "номер выдан заново");
+        assert_eq!(group("10 7"), None, "номер выдан заново");
+    }
+
+    // Файл процесса не прочитан — группы «нет» не значит. Мутация: отказ чтения — как «процесса
+    // нет» → `Ok`, красный.
+    #[test]
+    fn left_group_unreadable_is_error() {
+        for bad in ["10/stat", "12/stat"] {
+            let d = crate::testutil::TmpDir::new("orphan");
+            std::fs::create_dir_all(d.join(bad)).unwrap();
+            assert!(left_group(&d, "10 7").is_err(), "{bad}");
+        }
     }
 }
