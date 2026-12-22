@@ -19,8 +19,18 @@ use crate::ndms::token::SysNdmc;
 use crate::ndms::transport::{self, RciConfig};
 use crate::ndms::write::{WriteError, post_checked, tolerate_none};
 
+#[cfg(not(feature = "dev"))]
 pub(crate) const USAGE: &str = "usage: awgm-core --version
        awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
+       awgm-core api --listen <addr> <METHOD> <path> [json]
+       awgm-core ndms get <path> [--rci <addr>] [--token]
+       awgm-core ndms post <json> [--rci <addr>] [--token]
+       awgm-core ndms save [--rci <addr>] [--token]
+       awgm-core ndms watch";
+
+#[cfg(feature = "dev")]
+pub(crate) const USAGE: &str = "usage: awgm-core --version
+       awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>] [--module <имя>=<каталог>]...
        awgm-core api --listen <addr> <METHOD> <path> [json]
        awgm-core ndms get <path> [--rci <addr>] [--token]
        awgm-core ndms post <json> [--rci <addr>] [--token]

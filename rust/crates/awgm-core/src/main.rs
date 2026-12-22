@@ -58,11 +58,17 @@ struct ServeArgs<'a> {
     data_dir: PathBuf,
     rci: Option<&'a str>,
     sys_root: PathBuf,
+    /// `--module <имя>=<каталог>` по порядку флагов (только dev).
+    #[cfg(feature = "dev")]
+    modules: Vec<&'a str>,
 }
 
-/// Флаги `serve` парами, каждый не больше раза; `--listen` обязателен.
+/// Флаги `serve` парами, каждый не больше раза (`--module` dev-сборки — сколько угодно);
+/// `--listen` обязателен.
 fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
     let (mut listen, mut data_dir, mut rci, mut sys_root) = (None, None, None, None);
+    #[cfg(feature = "dev")]
+    let mut modules = Vec::new();
     let mut it = args.iter();
     while let Some(&flag) = it.next() {
         let v = *it.next()?;
@@ -71,6 +77,8 @@ fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
             "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(v)),
             "--rci" if rci.is_none() => rci = Some(v),
             "--sys-root" if sys_root.is_none() => sys_root = Some(PathBuf::from(v)),
+            #[cfg(feature = "dev")]
+            "--module" => modules.push(v),
             _ => return None,
         }
     }
@@ -79,7 +87,56 @@ fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DATA_DIR)),
         rci,
         sys_root: sys_root.unwrap_or_else(|| PathBuf::from("/")),
+        #[cfg(feature = "dev")]
+        modules,
     })
+}
+
+/// Метка dev-сборки: её строку `scripts/rust-dev-gate.sh` ищет в бинаре и не пускает такой
+/// бинарь в выпуск. Печатается при старте `serve` — оптимизатор строку не выбросит.
+#[cfg(feature = "dev")]
+const DEV_MARKER: &str = "AWGM-DEV-UNSIGNED-MODULES";
+
+/// `--module <имя>=<каталог>` dev-сборки: модуль из распакованного каталога, без архива и
+/// подписи. `run` — каталог сокетов под `--sys-root`: путь сокета проверяется заранее, а не
+/// при запуске процесса модуля.
+#[cfg(feature = "dev")]
+fn load_dev_module(spec: &str, run: &Path) -> Result<Installed, String> {
+    let fail = |why: String| format!("--module {spec}: {why}");
+    let (name, dir) = spec.split_once('=').ok_or_else(|| fail("нужно <имя>=<каталог>".to_owned()))?;
+    let name: awgm_proto::name::ModuleName = name.parse().map_err(fail)?;
+    let dir = PathBuf::from(dir);
+    let mf = dir.join("manifest.json");
+    let bytes = std::fs::read(&mf).map_err(|e| fail(format!("{}: {e}", mf.display())))?;
+    let manifest = awgm_proto::manifest::Manifest::parse(&bytes).map_err(|e| fail(format!("{}: {e}", mf.display())))?;
+    if manifest.name != name {
+        return Err(fail(format!("в {} имя {}, а не {name}", mf.display(), manifest.name)));
+    }
+    let bin = dir.join(&manifest.bin);
+    let meta = std::fs::metadata(&bin).map_err(|e| fail(format!("{}: {e}", bin.display())))?;
+    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+        return Err(fail(format!("{} — не исполняемый файл", bin.display())));
+    }
+    let sock = module::sock_path(run, &name);
+    let len = sock.as_os_str().len();
+    if len >= coresock::SUN_PATH_MAX {
+        return Err(fail(format!("{}: путь сокета {len} байт, предел sun_path — меньше {}", sock.display(), coresock::SUN_PATH_MAX)));
+    }
+    Ok(Installed { manifest: Arc::new(manifest), dir })
+}
+
+/// Все `--module`: одно имя дважды — отказ (у двух модулей был бы один сокет).
+#[cfg(feature = "dev")]
+fn dev_modules(specs: &[&str], run: &Path) -> Result<Vec<Installed>, String> {
+    let mut out: Vec<Installed> = Vec::new();
+    for spec in specs {
+        let i = load_dev_module(spec, run)?;
+        if out.iter().any(|o| o.manifest.name == i.manifest.name) {
+            return Err(format!("--module {spec}: модуль {} задан дважды", i.manifest.name));
+        }
+        out.push(i);
+    }
+    Ok(out)
 }
 
 /// Системный путь под `--sys-root` (на роутере — `/`, путь не меняется).
@@ -222,7 +279,7 @@ pub(crate) struct TunnelEnv {
     /// Источник id туннелей (`/dev/urandom`).
     pub rand: Box<dyn Read + Send>,
     pub bus: bus::Bus,
-    /// Установленные модули; в выпускной сборке — пусто.
+    /// Установленные модули; в выпускной сборке — пусто, в dev — из `--module`.
     pub modules: Vec<Installed>,
     pub paths: Paths,
 }
@@ -235,6 +292,11 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     }
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     let root = &a.sys_root;
+    let run = under(root, RUN_DIR);
+    #[cfg(feature = "dev")]
+    let modules = dev_modules(&a.modules, &run)?;
+    #[cfg(not(feature = "dev"))]
+    let modules = Vec::new();
     let components = under(root, COMPONENTS_XML);
     // Q6: < 5.0 — отказ до NDMS. Выпуск не прочитался (нет файла, модели, стадии) — старт:
     // отказывать нечем, а без версии nativewg отказывает сам (Unsupported), модуль ядра не
@@ -274,8 +336,8 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         release,
         rand: Box::new(rand),
         bus: bus::Bus::new(instance_id),
-        modules: Vec::new(),
-        paths: Paths { run: under(root, RUN_DIR), data: a.data_dir.join("modules") },
+        modules,
+        paths: Paths { run, data: a.data_dir.join("modules") },
     };
     let cfg = NdmsConfig {
         rci,
@@ -294,6 +356,8 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     if root != Path::new("/") {
         log::warn(format_args!("тестовый режим: системные пути под --sys-root {}", root.display()));
     }
+    #[cfg(feature = "dev")]
+    log::warn(format_args!("сборка dev ({DEV_MARKER}): неподписанные модули разрешены"));
     if unknown_release {
         log::warn(format_args!("версия прошивки не прочитана ({}): nativewg и модуль ядра недоступны", components.display()));
     }
@@ -452,6 +516,99 @@ mod tests {
         let found = dead_code_markers(&crate::testutil::prod_sources());
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].0 == "ndms/save.rs" && found[0].1.starts_with("pub fn status("), "{found:?}");
+    }
+
+    // Без feature `dev` маркер dev-сборки живёт только в строке сразу за
+    // `#[cfg(feature = "dev")]`: в выпуск он не попадает. Мутация: снять cfg у `DEV_MARKER`
+    // → красный (и сборка выпуска ломается на `--module`).
+    #[cfg(not(feature = "dev"))]
+    #[test]
+    fn release_sources_have_no_marker_outside_cfg() {
+        /// Строки с маркером не сразу за `#[cfg(feature = "dev")]`: (файл, номер строки).
+        fn outside(files: &[(String, String)]) -> Vec<(String, usize)> {
+            let mut out = Vec::new();
+            for (rel, code) in files {
+                let lines: Vec<&str> = code.lines().collect();
+                for (i, l) in lines.iter().enumerate() {
+                    if l.contains("AWGM-DEV-UNSIGNED-MODULES") && (i == 0 || lines[i - 1].trim() != "#[cfg(feature = \"dev\")]") {
+                        out.push((rel.clone(), i + 1));
+                    }
+                }
+            }
+            out
+        }
+        let m = "\"AWGM-DEV-UNSIGNED-MODULES\"";
+        let planted = [("x.rs".to_owned(), format!("const A: &str = {m};\n#[cfg(feature = \"dev\")]\nconst B: &str = {m};\nconst C: &str = {m};\n"))];
+        assert_eq!(outside(&planted), [("x.rs".to_owned(), 1), ("x.rs".to_owned(), 4)]);
+        let src = crate::testutil::prod_sources();
+        assert!(src.iter().any(|(_, c)| c.contains("AWGM-DEV-UNSIGNED-MODULES")), "сканер не видит маркер");
+        assert_eq!(outside(&src), []);
+    }
+
+    /// Каталог модуля для `--module`: манифест с именем `name`, `bin` с правами `mode`.
+    #[cfg(feature = "dev")]
+    fn dev_dir(t: &Path, dir: &str, name: &str, mode: u32) -> String {
+        let d = t.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut m = crate::grant::manifest(&[]);
+        m.name = name.parse().unwrap();
+        std::fs::write(d.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        let bin = d.join(&m.bin);
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(mode)).unwrap();
+        d.display().to_string()
+    }
+
+    // Каждая проверка `--module` отказывает с понятным текстом; сокет — ровно на границе
+    // `sun_path`. Мутации: без проверки имени, `manifest.name`, файла `bin`, бита x;
+    // `>` вместо `>=` у длины сокета → красный.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn dev_module_spec_checked() {
+        let t = crate::testutil::TmpDir::new("devmod");
+        let run = t.join("run");
+        let ok = dev_dir(&t, "ok", "hello", 0o755);
+        let err = |spec: &str, run: &Path| load_dev_module(spec, run).err().unwrap_or_else(|| panic!("{spec}: принят"));
+        let e = err(&ok, &run);
+        assert!(e.contains("<имя>=<каталог>"), "{e}");
+        let e = err(&format!("Hello={ok}"), &run);
+        assert!(e.contains("имя модуля \"Hello\""), "{e}");
+        let none = t.join("none");
+        let e = err(&format!("hello={}", none.display()), &run);
+        assert!(e.contains(&none.join("manifest.json").display().to_string()), "{e}");
+        let e = err(&format!("other={ok}"), &run);
+        assert!(e.contains("имя hello, а не other"), "{e}");
+        let noexec = dev_dir(&t, "noexec", "hello", 0o644);
+        let e = err(&format!("hello={noexec}"), &run);
+        assert!(e.contains("не исполняемый"), "{e}");
+        let nobin = dev_dir(&t, "nobin", "hello", 0o755);
+        let bin = Path::new(&nobin).join("awgm-mod-hello");
+        std::fs::remove_file(&bin).unwrap();
+        let e = err(&format!("hello={nobin}"), &run);
+        assert!(e.contains(&bin.display().to_string()), "{e}");
+        // `<run>/mod-hello.sock`: 108 байт — отказ с длиной, 107 — годен.
+        let at = |len: usize| t.join("r".repeat(len - t.as_os_str().len() - "/".len() - "/mod-hello.sock".len()));
+        let e = err(&format!("hello={ok}"), &at(108));
+        assert!(e.contains("108 байт"), "{e}");
+        load_dev_module(&format!("hello={ok}"), &at(107)).unwrap();
+        let i = load_dev_module(&format!("hello={ok}"), &run).unwrap();
+        assert_eq!((i.manifest.name.as_str(), i.dir.as_path()), ("hello", Path::new(&ok)));
+    }
+
+    // `--module` повторяется: два флага — два модуля по порядку; одно имя дважды — отказ.
+    // Мутации: `parse_serve` с одним `--module`; без проверки повтора → красный.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn dev_module_flag_repeats() {
+        let t = crate::testutil::TmpDir::new("devmods");
+        let run = t.join("run");
+        let (a, b) = (format!("hello={}", dev_dir(&t, "a", "hello", 0o755)), format!("other={}", dev_dir(&t, "b", "other", 0o755)));
+        let args = parse_serve(&["--listen", "127.0.0.1:0", "--module", &a, "--module", &b]).unwrap();
+        let names: Vec<String> = dev_modules(&args.modules, &run).unwrap().iter().map(|i| i.manifest.name.to_string()).collect();
+        assert_eq!(names, ["hello", "other"]);
+        let args = parse_serve(&["--module", &a, "--listen", "127.0.0.1:0", "--module", &a]).unwrap();
+        let e = dev_modules(&args.modules, &run).err().expect("повтор принят");
+        assert!(e.contains("hello") && e.contains("дважды"), "{e}");
     }
 
     #[test]

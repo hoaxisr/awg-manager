@@ -108,6 +108,18 @@ fn serve_bad_args_prints_bare_usage() {
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("usage: "), "{o:?}");
 }
 
+// Выпуск флага `--module` не знает: usage, а не отказ старта. Мутация: флаг без cfg →
+// красный (до usage дело не дойдёт).
+#[cfg(not(feature = "dev"))]
+#[test]
+fn serve_module_flag_unknown_without_dev() {
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--listen", "127.0.0.1:0", "--module", "hello=/x"]).output().unwrap();
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("usage: ") && !err.contains("--module"), "{err}");
+    assert!(!err.lines().any(|l| l.starts_with("E ")), "{err}");
+}
+
 /// Срок-предохранитель ожиданий: зависание — провал, а не вечный тест.
 const WAIT: Duration = Duration::from_secs(60);
 

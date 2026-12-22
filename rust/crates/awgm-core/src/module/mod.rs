@@ -6,7 +6,7 @@ pub mod proxy;
 mod sup;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use awgm_proto::events::{Dep, ModuleState};
@@ -32,6 +32,11 @@ pub struct Installed {
 pub struct Paths {
     pub run: PathBuf,
     pub data: PathBuf,
+}
+
+/// Сокет модуля `mod-<имя>.sock` в каталоге `run`: его слушает модуль, туда ходит прокси.
+pub fn sock_path(run: &Path, name: &ModuleName) -> PathBuf {
+    run.join(awgm_proto::module_sock_file(name))
 }
 
 /// Строка списка модулей (`GET /api/modules`, В9).
@@ -110,7 +115,7 @@ pub fn spawn(mut installed: Vec<Installed>, paths: Paths, bus: Bus, tunnels: Tun
     let slots: Arc<[Slot]> = installed
         .into_iter()
         .map(|i| {
-            let sock = paths.run.join(awgm_proto::module_sock_file(&i.manifest.name));
+            let sock = sock_path(&paths.run, &i.manifest.name);
             Slot { installed: i, sock, sh: Mutex::new(Shared::new(None)) }
         })
         .collect();

@@ -3,6 +3,11 @@ name = "awgm-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Сборка для разработки модулей: `serve --module` без подписи. В выпуск не идёт
+# (scripts/rust-dev-gate.sh).
+dev = []
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "process", "io-util", "signal"] }
