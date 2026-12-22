@@ -43,4 +43,12 @@ describe('notifications → notificationCenter mirroring', () => {
     notifications.error('with link', { duration: 0, action: { label: 'Перейти', href: '/x' } });
     expect(get(notificationCenter)[0].action).toEqual({ label: 'Перейти', href: '/x' });
   });
+
+  it('действие-функция остаётся в уведомлении, в центр не попадает; подробности — попадают', () => {
+    const onclick = vi.fn();
+    notifications.error('с кнопкой', { duration: 0, action: { label: 'Выключить', onclick }, details: 'ndmc exit 1' });
+    expect(get(notifications).at(-1)).toMatchObject({ action: { label: 'Выключить', onclick }, details: 'ndmc exit 1' });
+    expect(get(notificationCenter)[0]).toMatchObject({ message: 'с кнопкой', details: 'ndmc exit 1' });
+    expect(get(notificationCenter)[0].action).toBeUndefined();
+  });
 });

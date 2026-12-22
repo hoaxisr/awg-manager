@@ -635,8 +635,24 @@ body:has(> .modal-backdrop) .toast-container {
 	gap: 0.5rem;
 }
 
-.toast-message {
+.toast-body {
 	flex: 1;
+	min-width: 0;
+}
+
+.toast-details {
+	margin-top: 0.25rem;
+	font-size: 0.75rem;
+	color: var(--text-muted);
+	overflow-wrap: anywhere;
+}
+
+.toast-details summary {
+	cursor: pointer;
+}
+
+.toast-message {
+	width: 100%;
 	background: transparent;
 	border: 0;
 	color: inherit;
@@ -650,6 +666,11 @@ body:has(> .modal-backdrop) .toast-container {
 }
 
 .toast-action {
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	cursor: pointer;
 	color: var(--accent);
 	text-decoration: none;
 	white-space: nowrap;

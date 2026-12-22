@@ -109,6 +109,7 @@
 									<span class="notif-dot" class:hidden={e.read}></span>
 									<span class="notif-body">
 										<span class="notif-msg">{e.message}</span>
+										{#if e.details}<span class="notif-meta">{e.details}</span>{/if}
 										<span class="notif-meta">{meta(e)}</span>
 									</span>
 								</button>

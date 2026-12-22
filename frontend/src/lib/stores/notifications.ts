@@ -3,10 +3,8 @@ import { notificationCenter } from './notificationCenter';
 
 export type NotificationType = 'success' | 'error' | 'info' | 'warning';
 
-export interface NotificationAction {
-	label: string;
-	href: string;
-}
+/** Ссылка или действие; действие живёт, пока показано уведомление. */
+export type NotificationAction = { label: string; href: string } | { label: string; onclick: () => void };
 
 export interface Notification {
 	id: string;
@@ -14,11 +12,14 @@ export interface Notification {
 	message: string;
 	duration?: number;
 	action?: NotificationAction;
+	/** Технический текст под «Подробности». */
+	details?: string;
 }
 
 interface AddOptions {
 	duration?: number;
 	action?: NotificationAction;
+	details?: string;
 }
 
 function createNotificationStore() {
@@ -34,6 +35,7 @@ function createNotificationStore() {
 			message,
 			duration: opts.duration,
 			action: opts.action,
+			details: opts.details,
 		};
 
 		update((n) => [...n, notification]);
@@ -44,7 +46,9 @@ function createNotificationStore() {
 		}
 
 		if (type === 'error' || type === 'warning') {
-			notificationCenter.record({ type, message, action: opts.action, ts: Date.now() });
+			// Центр хранится в localStorage: функцию туда не записать, остаётся ссылка.
+			const action = opts.action && 'href' in opts.action ? opts.action : undefined;
+			notificationCenter.record({ type, message, action, details: opts.details, ts: Date.now() });
 		}
 
 		return id;
