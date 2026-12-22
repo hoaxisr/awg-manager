@@ -21,6 +21,10 @@ type restoreLiveGetter struct {
 	asc   map[string]map[string]string
 	rcErr error // сбой чтения дерева /show/rc/interface/
 	ifErr error // сбой чтения /show/interface/
+	// onRC зовётся при каждом чтении дерева rc; honorCtx — отменённый запрос не
+	// выполняется, как у настоящего транспорта.
+	onRC     func()
+	honorCtx bool
 }
 
 type restoreLiveEntry struct {
@@ -28,18 +32,29 @@ type restoreLiveEntry struct {
 	Address   string
 	Mask      string
 	PublicKey string
+	RC        string // запись дерева rc целиком; пусто — только ASC
 }
 
 func (g *restoreLiveGetter) Get(ctx context.Context, path string, out any) error {
+	if g.honorCtx && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	// Дерево rc (F546): присутствующие интерфейсы без пиров, ASC — последний
 	// записанный POST-ом.
 	if path == "/show/rc/interface/" {
 		if g.rcErr != nil {
 			return g.rcErr
 		}
+		if g.onRC != nil {
+			g.onRC()
+		}
 		tree := map[string]any{}
 		for name, ent := range g.live {
 			if !ent.Present {
+				continue
+			}
+			if ent.RC != "" {
+				tree[name] = json.RawMessage(ent.RC)
 				continue
 			}
 			src, ok := g.asc[name]

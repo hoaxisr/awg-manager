@@ -45,13 +45,8 @@ func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMe
 		if !s.ascUnverified("set-asc", server.InterfaceName, err) {
 			s.appLog.Warn("set-asc", server.InterfaceName, "Failed to set ASC params: "+err.Error())
 		}
-		// Что теперь на роутере — неизвестно: прежние параметры в записи
-		// восстановили бы сервер молча не тем. Пустое поле дочитает
-		// MigrateServerASC на следующем старте.
-		if len(server.ASC) > 0 && (errors.Is(err, ErrASCNotApplied) || errors.Is(err, ErrASCUnverified)) {
-			if serr := s.storeASC(id, nil); serr != nil {
-				s.appLog.Warn("set-asc", server.InterfaceName, "прежние параметры ASC остались в записи сервера: "+serr.Error())
-			}
+		if errors.Is(err, ErrASCNotApplied) || errors.Is(err, ErrASCUnverified) {
+			s.resyncASC(ctx, *server)
 		}
 		return err
 	}
@@ -61,6 +56,23 @@ func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMe
 
 	s.appLog.Full("set-asc", server.InterfaceName, "ASC params updated")
 	return nil
+}
+
+// resyncASC приводит запись к роутеру, когда исход записи ASC неизвестен или
+// она применилась не целиком: прежние параметры восстановили бы сервер молча не
+// тем. Роутер не прочитался — поле пустеет («неизвестно»), его дочитает
+// MigrateServerASC на следующем старте.
+func (s *Service) resyncASC(ctx context.Context, sv storage.ManagedServer) {
+	ctx, cancel := detachedCtx(ctx) // запрос мог быть уже отменён — этим сверка и сорвалась
+	defer cancel()
+	asc, err := s.readServerASC(ctx, sv) // команда записи сбросила кэш rc и при отказе
+	if err != nil {
+		s.appLog.Warn("set-asc", sv.InterfaceName, "параметры ASC после неудачной записи не прочитаны: "+err.Error())
+		asc = nil
+	}
+	if err := s.storeASC(sv.InterfaceName, asc); err != nil {
+		s.appLog.Warn("set-asc", sv.InterfaceName, "прежние параметры ASC остались в записи сервера: "+err.Error())
+	}
 }
 
 // storeASC записывает параметры обфускации сервера; nil — «неизвестно».

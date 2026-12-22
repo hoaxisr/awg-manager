@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -780,6 +781,9 @@ func (s *Service) applyASCOnMerge(ctx context.Context, iface query.Confirmed, as
 	ifaceName := iface.Name()
 	applied, err := s.applyASCParams(ctx, iface, asc)
 	if err != nil && !s.ascUnverified("managed-restore-merge", ifaceName, err) {
+		if sv, ok := s.settings.GetManagedServerByID(ifaceName); ok && errors.Is(err, ErrASCNotApplied) {
+			s.resyncASC(ctx, *sv)
+		}
 		return fmt.Errorf("apply ASC params on merge: %w", err)
 	}
 	if err := s.storeASC(ifaceName, applied); err != nil {

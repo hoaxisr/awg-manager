@@ -603,8 +603,8 @@ func TestSetASCParams_ReadErrorIsUnverified(t *testing.T) {
 	if !errors.Is(err, ErrASCUnverified) {
 		t.Fatalf("want ErrASCUnverified, got %v", err)
 	}
-	if reads != 3 {
-		t.Fatalf("деревьев rc: %d, want 3 (1 до записи + 2 сверки)", reads)
+	if reads != 4 {
+		t.Fatalf("деревьев rc: %d, want 4 (1 до записи + 2 сверки + 1 для записи сервера)", reads)
 	}
 }
 

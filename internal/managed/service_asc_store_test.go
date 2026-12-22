@@ -251,7 +251,138 @@ func TestSetASCParams_KeepsRecordInSync(t *testing.T) {
 	}
 }
 
-// Сервер старше поля: ASC дочитывается с роутера один раз. Чужой интерфейс под
+// Исход записи ASC неизвестен или она отвергнута, а роутер читается — в записи
+// то, что на роутере, а не пусто: годные параметры терять незачем.
+func TestASCWriteFailure_RecordFollowsRouter(t *testing.T) {
+	sv := driftedServer(storedASC31)
+	router := map[string]string{"jc": "4", "jmin": "10", "jmax": "50", "s1": "15", "s2": "25", "s3": "35", "s4": "45",
+		"h1": "5", "h2": "6", "h3": "7", "h4": "8", "header-protection-key": "HPKEY-router"}
+	edit := strings.Replace(storedASC31, "HPKEY-test", "HPKEY-edit", 1)
+	for name, act := range map[string]func(*Service){
+		"правка": func(s *Service) {
+			err := s.SetASCParams(context.Background(), "Wireguard0", json.RawMessage(edit))
+			if !errors.Is(err, ErrASCNotApplied) {
+				t.Fatalf("err = %v", err)
+			}
+		},
+		"мерж бэкапа": func(s *Service) {
+			out := s.Restore(context.Background(), []ManagedServerExport{driftedServer(edit)}, RestoreOptions{})
+			if out[0].Action != "failed" {
+				t.Fatalf("итог: %+v", out)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, store, getter, poster, _ := newDriftService(t, map[string]restoreLiveEntry{"Wireguard0": {
+				Present: true, Address: "10.40.0.1", PublicKey: mustDerivePublicKey(t, sv.PrivateKey),
+			}}, sv)
+			getter.asc = map[string]map[string]string{"Wireguard0": router}
+			poster.onPost = nil // роутер принял запись, но ничего не применил
+			act(s)
+			got, _ := store.GetManagedServerByID("Wireguard0")
+			if asc := ascMap(t, got.ASC); asc["header-protection-key"] != "HPKEY-router" {
+				t.Errorf("в записи %s, на роутере HPKEY-router", got.ASC)
+			}
+		})
+	}
+}
+
+// Отмена запроса срывает сверку — запись всё равно приводится к роутеру.
+func TestResyncASC_SurvivesCancelledRequest(t *testing.T) {
+	sv := driftedServer(`{"jc":9}`)
+	s, store, getter, _, _ := newDriftService(t, map[string]restoreLiveEntry{"Wireguard0": {
+		Present: true, PublicKey: mustDerivePublicKey(t, sv.PrivateKey),
+	}}, sv)
+	getter.honorCtx = true
+	getter.asc = map[string]map[string]string{"Wireguard0": {"jc": "4", "jmin": "10", "jmax": "50", "s1": "15", "s2": "25",
+		"s3": "35", "s4": "45", "h1": "5", "h2": "6", "h3": "7", "h4": "8"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.resyncASC(ctx, sv)
+	got, _ := store.GetManagedServerByID("Wireguard0")
+	if ascMap(t, got.ASC)["jc"] != 4.0 {
+		t.Errorf("в записи %s", got.ASC)
+	}
+}
+
+// ASC сняли мимо панели или его и не было — «обфускации нет» записывается,
+// только если остальная конфигурация сервера на месте: на загрузке роутер мог
+// применить её ещё не целиком.
+func TestMigrateServerASC_NoASCOnRouter(t *testing.T) {
+	const (
+		addr = `"ip":{"address":{"address":"10.40.0.1","mask":"255.255.255.0"}}`
+		port = `"listen-port":{"port":51830}`
+		peer = `"peer":[{"key":"PEER-1"}]`
+	)
+	for name, tc := range map[string]struct {
+		rc       string
+		complete bool
+	}{
+		"конфигурация целиком": {`{` + addr + `,"wireguard":{` + port + `,` + peer + `}}`, true},
+		"пиров ещё нет":        {`{` + addr + `,"wireguard":{` + port + `}}`, false},
+		"порта ещё нет":        {`{` + addr + `,"wireguard":{` + peer + `}}`, false},
+		"адреса ещё нет":       {`{"wireguard":{` + port + `,` + peer + `}}`, false},
+		"пусто":                {`{}`, false},
+	} {
+		for _, stored := range []string{"", storedASC31} {
+			t.Run(name+"/в записи "+stored, func(t *testing.T) {
+				sv := driftedServer(stored)
+				sv.Peers = []storage.ManagedPeer{{PublicKey: "PEER-1", TunnelIP: "10.40.0.2/32"}}
+				s, store, _, _, _ := newDriftService(t, map[string]restoreLiveEntry{"Wireguard0": {
+					Present: true, PublicKey: mustDerivePublicKey(t, sv.PrivateKey), RC: tc.rc,
+				}}, sv)
+				s.MigrateServerASC(context.Background())
+				got, _ := store.GetManagedServerByID("Wireguard0")
+				if tc.complete {
+					if len(got.ASC) == 0 || !isASCDisabledRaw(got.ASC) {
+						t.Errorf("в записи %q, на роутере обфускации нет", got.ASC)
+					}
+				} else if len(got.ASC) == 0 != (stored == "") || len(got.ASC) > 0 && ascMap(t, got.ASC)["jc"] != 4.0 {
+					t.Errorf("неполная конфигурация изменила запись: %q", got.ASC)
+				}
+			})
+		}
+	}
+}
+
+// Параметры те же, но записаны иначе (числа и строки, опущенные нули) — файл
+// настроек не переписывается.
+func TestMigrateServerASC_SameParamsNoWrite(t *testing.T) {
+	sv := driftedServer(`{"jc":4,"jmin":10,"jmax":50,"s1":15,"s2":25,"h1":"5","h2":"6","h3":"7","h4":"8"}`)
+	s, store, getter, _, _ := newDriftService(t, map[string]restoreLiveEntry{"Wireguard0": {
+		Present: true, PublicKey: mustDerivePublicKey(t, sv.PrivateKey),
+	}}, sv)
+	getter.asc = map[string]map[string]string{"Wireguard0": {"jc": "4", "jmin": "10", "jmax": "50", "s1": "15", "s2": "25",
+		"h1": "5", "h2": "6", "h3": "7", "h4": "8", "random-trailers": "0"}}
+	before, _ := store.GetManagedServerByID("Wireguard0")
+	s.MigrateServerASC(context.Background())
+	after, _ := store.GetManagedServerByID("Wireguard0")
+	if string(before.ASC) != string(after.ASC) {
+		t.Errorf("запись переписана: %s → %s", before.ASC, after.ASC)
+	}
+}
+
+// Правка пользователя между чтением роутера и записью не затирается прежним.
+func TestMigrateServerASC_KeepsConcurrentEdit(t *testing.T) {
+	sv := driftedServer(`{"jc":9}`)
+	s, store, getter, _, _ := newDriftService(t, map[string]restoreLiveEntry{"Wireguard0": {
+		Present: true, PublicKey: mustDerivePublicKey(t, sv.PrivateKey),
+	}}, sv)
+	getter.asc = map[string]map[string]string{"Wireguard0": {"jc": "4", "jmin": "10", "jmax": "50", "s1": "15", "s2": "25",
+		"s3": "35", "s4": "45", "h1": "5", "h2": "6", "h3": "7", "h4": "8"}}
+	getter.onRC = func() {
+		if err := s.storeASC("Wireguard0", json.RawMessage(storedASC31)); err != nil {
+			t.Error(err)
+		}
+	}
+	s.MigrateServerASC(context.Background())
+	if got, _ := store.GetManagedServerByID("Wireguard0"); ascMap(t, got.ASC)["header-protection-key"] != "HPKEY-test" {
+		t.Errorf("правка затёрта: %s", got.ASC)
+	}
+}
+
+// Сервер старше поля: ASC дочитывается с роутера; изменённый мимо панели —
+// обновляется. Чужой интерфейс под
 // тем же именем (сброс NDMS и новый сервер в веб-морде) — не наш ASC.
 func TestMigrateServerASC(t *testing.T) {
 	// 5.01: чтение ASC отдаёт и поля I1–I5.
@@ -296,8 +427,8 @@ func TestMigrateServerASC(t *testing.T) {
 			t.Errorf("%s: чужой или отсутствующий интерфейс дал ASC %s", id, sv.ASC)
 		}
 	}
-	if sv, _ := store.GetManagedServerByID("Wireguard3"); string(sv.ASC) != `{"jc":9}` {
-		t.Errorf("заполненный ASC перезаписан: %s", sv.ASC)
+	if sv, _ := store.GetManagedServerByID("Wireguard3"); ascMap(t, sv.ASC)["jc"] != 4.0 {
+		t.Errorf("ASC, изменённый мимо панели, не обновлён: %s", sv.ASC)
 	}
 }
 

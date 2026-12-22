@@ -2,6 +2,7 @@ package managed
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	crand "crypto/rand"
 	"encoding/json"
@@ -389,6 +390,26 @@ func normalizeASCForCompare(raw json.RawMessage) (map[string]string, bool, error
 		}
 	}
 	return out, disabled, nil
+}
+
+// sameASC — одни ли это параметры, как бы ни были записаны (число или строка,
+// опущенное поле или ноль). Пустое — «неизвестно», ничему не равно.
+func sameASC(a, b json.RawMessage) bool {
+	am, aOff, aErr := normalizeASCForCompare(a)
+	bm, bOff, bErr := normalizeASCForCompare(b)
+	if aErr != nil || bErr != nil || aOff != bOff {
+		return false
+	}
+	return aOff || ascCovers(am, bm) && ascCovers(bm, am)
+}
+
+func ascCovers(want, actual map[string]string) bool {
+	for k, v := range want {
+		if cmp.Or(actual[k], "0") != cmp.Or(v, "0") {
+			return false
+		}
+	}
+	return true
 }
 
 func isDisabledReadback(actual map[string]string) bool {

@@ -1,9 +1,11 @@
 package managed
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -26,23 +28,23 @@ func (s *Service) MigratePrivateKeys(ctx context.Context) {
 	s.migratePrivateKeysWith(ctx, s.resolveKernelName, s.wgRun)
 }
 
-// MigrateServerASC дочитывает с роутера ASC серверов, у которых он в записи
-// пуст (созданы до появления поля или запись ASC осталась несверенной), —
-// один проход на старте демона. Не прочиталось — поле остаётся пустым. Интерфейс
-// обязан быть этим сервером (по публичному ключу): после сброса NDMS под тем
-// же именем может стоять чужой, и его параметры испортили бы восстановление.
+// MigrateServerASC сверяет ASC в записях серверов с роутером — один проход на
+// старте демона: у серверов, созданных до появления поля, он пуст, а мимо
+// панели (CLI, веб-морда) его могли сменить, и «Восстановить» вернуло бы
+// прежний. Верен роутер. Не прочиталось — запись остаётся как есть.
 func (s *Service) MigrateServerASC(ctx context.Context) {
 	for _, sv := range s.settings.GetManagedServers() {
-		if len(sv.ASC) > 0 {
-			continue
-		}
 		asc, err := s.readServerASC(ctx, sv)
 		if err != nil {
 			s.sysLog().Warn("migrate-server-asc: not read", "interface", sv.InterfaceName, "error", err)
 			continue
 		}
+		if sameASC(sv.ASC, asc) {
+			continue
+		}
 		if err := s.settings.UpdateManagedServer(sv.InterfaceName, func(target *storage.ManagedServer) error {
-			if len(target.ASC) == 0 {
+			// Правку, прошедшую после чтения, прежним значением не затираем.
+			if bytes.Equal(target.ASC, sv.ASC) {
 				target.ASC = asc
 			}
 			return nil
@@ -52,6 +54,9 @@ func (s *Service) MigrateServerASC(ctx context.Context) {
 	}
 }
 
+// readServerASC — ASC сервера с роутера в форме записи. Интерфейс обязан быть
+// этим сервером (по публичному ключу): после сброса NDMS под тем же именем
+// может стоять чужой, и его параметры испортили бы восстановление.
 func (s *Service) readServerASC(ctx context.Context, sv storage.ManagedServer) (json.RawMessage, error) {
 	if _, same, err := s.liveInterfaceIdentity(ctx, sv); err != nil {
 		return nil, err
@@ -65,6 +70,24 @@ func (s *Service) readServerASC(ctx context.Context, sv storage.ManagedServer) (
 	// Непригодное к записи обратно не сохраняем: восстановление с ним отказало бы.
 	if err := validateASCParamsRequired(raw); err != nil {
 		return nil, err
+	}
+	if isASCDisabledRaw(raw) {
+		// Поля asc в rc нет и у сервера без обфускации, и у интерфейса, чью
+		// конфигурацию роутер на загрузке ещё не применил целиком. «Обфускации
+		// нет» — только если остальное из записи на месте.
+		cfg, err := s.queries.WGServers.GetConfig(ctx, sv.InterfaceName)
+		if err != nil {
+			return nil, err
+		}
+		onRouter := map[string]bool{}
+		for _, p := range cfg.Peers {
+			onRouter[p.PublicKey] = true
+		}
+		if cfg.Address != sv.Address || cfg.ListenPort != sv.ListenPort ||
+			slices.ContainsFunc(sv.Peers, func(p storage.ManagedPeer) bool { return !onRouter[p.PublicKey] }) {
+			return nil, fmt.Errorf("обфускации в конфигурации нет, но и остальное расходится с записью: возможно, она прочитана не целиком")
+		}
+		return ascDisabled, nil
 	}
 	return stripASCSignatures(raw)
 }
