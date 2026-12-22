@@ -3,15 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use awgm_proto::ndms::{IfaceClass, LABEL_OPEN};
+use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN};
 
 use serde::{Deserialize, Serialize};
 
 use super::record::{Backend, Records, TunnelId};
 use crate::ndms::ifaces::Iface;
-
-/// Описание NDMS длиннее — пустое описание (tunnels B2, F531).
-const DESCRIPTION_MAX: usize = 256;
 
 /// Интерфейс туннеля в системе: id NDMS и имя ядра, как их назвала система.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
