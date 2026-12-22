@@ -118,7 +118,7 @@ describe('окно переноса маршрутов', () => {
 		mount(pending(), onchange);
 		await fireEvent.click(screen.getByText(m.routes_migration_btn_move()));
 		await waitFor(() => expect(onchange).toHaveBeenCalled());
-		expect(screen.getByText(m.routes_migration_err_failed({ error: 'network down' }))).toBeInTheDocument();
+		expect(screen.getByText(m.routes_migration_err_failed({ error: 'роутер вернул ошибку (network down)' }))).toBeInTheDocument();
 	});
 
 	it('размонтирование во время ожидания установки: run не зовётся', async () => {

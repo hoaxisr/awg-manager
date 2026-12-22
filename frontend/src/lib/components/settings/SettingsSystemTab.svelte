@@ -3,8 +3,8 @@
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { LoadingSpinner } from '$lib/components/layout';
-	import { notifications } from '$lib/stores/notifications';
 	import { systemInfo } from '$lib/stores/system';
 	import type { SystemInfo } from '$lib/types';
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
@@ -25,7 +25,7 @@
 			updatedAt = new Date().toISOString();
 		} catch (e) {
 			// Есть прошлый снимок — остаёмся на нём, следующий шаг опроса повторит.
-			if (!info) notifications.error(e instanceof Error ? e.message : m.settings_page_system_info_failed());
+			if (!info) notifyActionFailure(m.settings_page_system_info_failed(), e);
 		} finally {
 			refreshing = false;
 		}

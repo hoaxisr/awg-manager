@@ -6,7 +6,9 @@
 -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
+	import { LoadError } from '$lib/components/layout';
 	import { notifications } from '$lib/stores/notifications';
 	import { Badge, Button, Modal } from '$lib/components/ui';
 	import { RefreshCw } from 'lucide-svelte';
@@ -28,7 +30,7 @@
 
 	let catalog = $state<SingboxGeositesData | null>(null);
 	let loading = $state(false);
-	let loadError = $state('');
+	let loadError = $state<unknown>(null);
 	let query = $state('');
 	let selected = $state(new Set<string>());
 
@@ -44,7 +46,7 @@
 
 	async function load(refresh = false): Promise<void> {
 		loading = true;
-		loadError = '';
+		loadError = null;
 		try {
 			const fresh = await api.singboxRouterListGeosites(refresh);
 			catalog = fresh;
@@ -53,12 +55,11 @@
 				notifications.warning(m.sb_router_catalog_stale());
 			}
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : String(e);
 			if (catalog) {
 				// Неудачное обновление не должно прятать уже загруженный список.
-				notifications.error(m.sb_router_catalog_refresh_failed({ message: msg }));
+				notifyFailure((message) => m.sb_router_catalog_refresh_failed({ message }), e);
 			} else {
-				loadError = msg;
+				loadError = e;
 			}
 		} finally {
 			loading = false;
@@ -75,7 +76,7 @@
 			// снова пробует загрузку); загруженный список — да.
 			selected = new Set();
 			query = '';
-			loadError = '';
+			loadError = null;
 		}
 	});
 
@@ -129,10 +130,7 @@
 		{#if loading}
 			<div class="state">{m.sb_router_catalog_loading()}</div>
 		{:else if loadError}
-			<div class="state state-error">
-				<div>{loadError}</div>
-				<Button variant="secondary" size="sm" onclick={() => void load()}>{m.common_retry()}</Button>
-			</div>
+			<LoadError title={m.sb_router_catalog_load_failed()} error={loadError} onretry={() => load()} />
 		{:else if filtered.length === 0}
 			<div class="state">{m.sb_router_catalog_nothing_found({ query })}</div>
 		{:else}
@@ -264,12 +262,7 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 0.75rem;
-	}
-	.state-error {
-		color: var(--color-error, #e06a5a);
-		overflow-wrap: anywhere;
-	}
-	.cap-hint {
+	}	.cap-hint {
 		font-size: 0.75rem;
 		color: var(--text-muted);
 	}

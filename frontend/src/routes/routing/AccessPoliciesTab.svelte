@@ -1,5 +1,6 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
+    import { notifyFailure } from '$lib/utils/failure';
     import { api } from '$lib/api/client';
     import type { AccessPolicy, PolicyDevice, PolicyGlobalInterface } from '$lib/types';
     import { ConfirmModal, StoreStatusBadge, Button } from '$lib/components/ui';
@@ -64,7 +65,7 @@
             editingPolicyData = created;
             notifications.success(m.access_policy_created());
         } catch (e) {
-            notifications.error(m.tunnels_error_with_message({ message: (e as Error).message }));
+            notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
         } finally {
             policyCreating = false;
         }
@@ -76,7 +77,7 @@
             policyDeleteName = null;
             notifications.success(m.access_policy_deleted());
         } catch (e) {
-            notifications.error(m.tunnels_error_with_message({ message: (e as Error).message }));
+            notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
         }
     }
 
@@ -96,7 +97,7 @@
                 notifications.success(m.access_policy_refreshed());
             }
         } catch (e) {
-            notifications.error(m.access_policy_refresh_error({ message: (e as Error).message }));
+            notifyFailure((message) => m.access_policy_refresh_error({ message }), e);
         } finally {
             policyRefreshing = false;
         }

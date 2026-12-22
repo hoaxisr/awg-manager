@@ -9,6 +9,7 @@
 	import { api } from '$lib/api/client';
 	import ConfigSlotEditor from './ConfigSlotEditor.svelte';
 	import { m } from '$lib/i18n';
+	import { reasonText } from '$lib/utils/failure';
 	import type { ConfigSlotInfo, ConfigSlotContentResponse } from '$lib/types';
 
 	interface Props {
@@ -52,7 +53,7 @@
 			const res = await api.singboxConfigSlots();
 			slots = res.slots;
 		} catch (e) {
-			listError = e instanceof Error ? e.message : String(e);
+			listError = reasonText(e);
 			slots = [];
 		} finally {
 			listLoading = false;
@@ -68,7 +69,7 @@
 			selectedInfo = info;
 			editorEpoch++;
 		} catch (e) {
-			listError = e instanceof Error ? e.message : String(e);
+			listError = reasonText(e);
 		} finally {
 			slotLoading = false;
 		}

@@ -10,11 +10,11 @@
 -->
 <script lang="ts">
   import { m, formatLocale } from '$lib/i18n';
+  import { notifyFailure, reasonText } from '$lib/utils/failure';
   import { onMount, tick } from 'svelte';
   import { api } from '$lib/api/client';
   import { Button } from '$lib/components/ui';
   import { bypassSetStatus } from '$lib/stores/bypassSet';
-  import { notifications } from '$lib/stores/notifications';
   import { formatRelativeTime } from '$lib/utils/format';
   import {
     aggregateGeoIPTags,
@@ -71,7 +71,7 @@
       );
       options = aggregateGeoIPTags(perFile);
     } catch (e) {
-      catalogError = e instanceof Error ? e.message : String(e);
+      catalogError = reasonText(e);
     } finally {
       catalogLoading = false;
     }
@@ -109,7 +109,7 @@
       bypassSetStatus.applyMutationResponse(fresh);
     } catch (e) {
       const pkg = what === 'ipset' ? 'ipset' : 'conntrack-tools';
-      notifications.error(m.sb_router_bypass_geo_install_failed({ pkg, message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_bypass_geo_install_failed({ pkg, message }), e);
     } finally {
       installing = null;
     }

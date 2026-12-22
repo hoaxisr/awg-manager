@@ -5,9 +5,9 @@
 -->
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { onMount } from 'svelte';
   import { api } from '$lib/api/client';
-  import { notifications } from '$lib/stores/notifications';
   import type { RouterPolicy } from '$lib/types';
 
   interface Props {
@@ -57,7 +57,7 @@
       await loadPolicies();
       select(created.name);
     } catch (e) {
-      notifications.error(m.sb_router_policy_combo_create_failed({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_policy_combo_create_failed({ message }), e);
     } finally {
       creating = false;
     }

@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { get } from 'svelte/store';
   import { onMount, onDestroy } from 'svelte';
   import {
@@ -162,7 +163,7 @@
       if (cat === 'tunnel' && tags.length > 0) await ensureTunnelDnsInfra(tags[0]!);
       await syncTunnelDnsRule();
     } catch (e) {
-      notifications.error(`DNS: ${e instanceof Error ? e.message : String(e)}`);
+      notifyFailure((message) => m.sb_router_dns_sync_failed({ message }), e);
     }
   }
 
@@ -234,7 +235,7 @@
       if (e instanceof ValidationError) {
         notifications.error(e.message);
       } else {
-        notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+        notifyFailure((message) => m.sb_router_common_error({ message }), e);
       }
     } finally {
       submitting = false;

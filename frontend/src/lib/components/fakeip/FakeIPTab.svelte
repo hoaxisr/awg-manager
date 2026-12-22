@@ -5,6 +5,7 @@
 	import { Button } from '$lib/components/ui';
 	import { Plus } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { singboxStatus } from '$lib/stores/singbox';
 	import {
@@ -114,8 +115,7 @@
 			await api.singboxControl('restart');
 			notifications.success(m.fakeip_restart_started());
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.fakeip_restart_failed();
-			notifications.error(msg);
+			notifyActionFailure(m.fakeip_restart_failed(), e);
 		}
 	}
 </script>

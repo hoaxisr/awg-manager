@@ -4,6 +4,7 @@
 	import { PageContainer } from '$lib/components/layout';
 	import SubscriptionGroupMembers from '$lib/components/subscriptions/SubscriptionGroupMembers.svelte';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import type { SubscriptionGroup, SubscriptionMember } from '$lib/types';
 	import { errText } from '$lib/utils/errorMessage';
 
@@ -35,7 +36,7 @@
 				}
 				details = members;
 			} catch (e) {
-				if (current) error = errText(e);
+				if (current) error = failureText(m.failure_not_loaded(), e);
 			}
 		}
 		void load();

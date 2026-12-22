@@ -2,6 +2,7 @@
 	import BandwidthTestFields from './BandwidthTestFields.svelte';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { goto } from '$app/navigation';
 	import { Modal, Button, Dropdown } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
@@ -340,7 +341,7 @@
 				error = () => m.subscriptions_wizard_trusttunnel_multi({ count: n });
 				return;
 			}
-			error = e instanceof Error ? e.message : () => m.subscriptions_wizard_import_failed();
+			error = failureText(m.subscriptions_wizard_import_failed(), e);
 		} finally {
 			submitting = false;
 		}
@@ -377,7 +378,7 @@
 			excludedKeys = new Set();
 			urlStep = 'preview';
 		} catch (e) {
-			error = e instanceof Error ? e.message : () => m.subscriptions_wizard_preview_failed();
+			error = failureText(m.subscriptions_wizard_preview_failed(), e);
 		} finally {
 			previewing = false;
 		}
@@ -447,7 +448,7 @@
 			reset();
 			goto(`/subscriptions/${sub.id}`);
 		} catch (e) {
-			error = e instanceof Error ? e.message : () => m.subscriptions_wizard_create_failed();
+			error = failureText(m.subscriptions_wizard_create_failed(), e);
 		} finally {
 			submitting = false;
 		}

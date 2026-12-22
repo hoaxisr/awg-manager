@@ -69,4 +69,13 @@ describe('LoginForm: ввод', () => {
 		expect(login.value).toBe('admin');
 		expect(password.value).toBe('');
 	});
+
+	it('панель не ответила: говорит об этом, а не «Failed to fetch»', async () => {
+		vi.spyOn(api, 'login').mockRejectedValue(new TypeError('Failed to fetch'));
+		render(LoginForm);
+		await fireEvent.input(screen.getByLabelText('Логин'), { target: { value: 'admin' } });
+		await fireEvent.input(screen.getByLabelText('Пароль'), { target: { value: 'x' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Войти' }));
+		expect((await screen.findByRole('alert')).textContent?.trim()).toBe('Панель не отвечает');
+	});
 });

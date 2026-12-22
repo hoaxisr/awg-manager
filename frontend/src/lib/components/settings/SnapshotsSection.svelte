@@ -1,10 +1,10 @@
 <!-- Снимки данных, которые панель делает перед обновлением. -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { LoadError } from '$lib/components/layout';
 	import { api } from '$lib/api/client';
-	import { notifications } from '$lib/stores/notifications';
 	import { downloadBlob } from '$lib/utils/download';
 	import { formatBytes, formatDate } from '$lib/utils/format';
 	import { updateSnapshots } from '$lib/stores/updateSnapshots';
@@ -39,7 +39,7 @@
 		try {
 			downloadBlob(await api.downloadUpdateSnapshot(snap.id), `awg-manager-${snap.id}`);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_backup_snapshot_download_failed());
+			notifyActionFailure(m.settings_backup_snapshot_download_failed(), e);
 		} finally {
 			snapshotBusy = null;
 		}
@@ -53,7 +53,7 @@
 			updateSnapshots.applyMutationResponse(await api.deleteUpdateSnapshot(snap.id));
 			deleteSnapshotTarget = null;
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_backup_snapshot_delete_failed());
+			notifyActionFailure(m.settings_backup_snapshot_delete_failed(), e);
 		} finally {
 			snapshotBusy = null;
 		}

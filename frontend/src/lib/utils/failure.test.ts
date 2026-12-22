@@ -4,7 +4,7 @@ const error = vi.hoisted(() => vi.fn());
 vi.mock('$lib/stores/notifications', () => ({ notifications: { error } }));
 
 import { ApiNetworkError, ApiRawResponseError } from '$lib/api/clientCore';
-import { failure, notifyActionFailure, notifyDeleteFailure, notifyToggleFailure } from './failure';
+import { failure, failureText, notifyActionFailure, notifyDeleteFailure, notifyToggleFailure, reasonText } from './failure';
 
 describe('failure', () => {
 	it('русский текст сервера — причина как есть', () => {
@@ -35,6 +35,14 @@ describe('failure', () => {
 	it('пустая ошибка — без пустых подробностей', () => {
 		expect(failure(new Error(''))).toEqual({ reason: 'роутер вернул ошибку', details: undefined });
 		expect(failure(undefined)).toEqual({ reason: 'роутер вернул ошибку', details: undefined });
+	});
+});
+
+describe('причина одной строкой', () => {
+	it('технический текст — в скобках, человеческий — как есть', () => {
+		expect(failureText('Не сохранено', new Error('ndmc exit 1'))).toBe('Не сохранено: роутер вернул ошибку (ndmc exit 1)');
+		expect(failureText('Не сохранено', new Error('Порт занят'))).toBe('Не сохранено: Порт занят');
+		expect(reasonText(new ApiNetworkError())).toBe('панель не отвечает');
 	});
 });
 

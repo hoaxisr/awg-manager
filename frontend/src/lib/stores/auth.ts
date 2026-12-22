@@ -2,6 +2,7 @@ import { m } from '$lib/i18n';
 import { writable, derived } from 'svelte/store';
 import { browser } from '$app/environment';
 import { api } from '$lib/api/client';
+import { failure } from '$lib/utils/failure';
 import type { LoginMethod } from '$lib/types';
 
 interface AuthState {
@@ -96,10 +97,8 @@ function createAuthStore() {
 				}));
 				return true;
 			} catch (e) {
-				update((s) => ({
-					...s,
-					error: e instanceof Error ? e.message : m.api_auth_error()
-				}));
+				const { reason } = failure(e);
+				update((s) => ({ ...s, error: reason[0].toUpperCase() + reason.slice(1) }));
 				return false;
 			}
 		},

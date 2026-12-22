@@ -50,7 +50,7 @@
 			notifications.success(m.settings_page_key_revoked());
 			await mcpKeys.refetch();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_key_revoke_failed());
+			notifyActionFailure(m.settings_page_key_revoke_failed(), e);
 		}
 	}
 </script>

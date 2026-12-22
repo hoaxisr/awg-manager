@@ -30,6 +30,7 @@
 	import { Toggle, Dropdown, Input, type DropdownOption } from '$lib/components/ui';
 	import { RotateCw, TriangleAlert } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { mergeAndSaveSettings } from '$lib/components/sb-router/settingsActions';
@@ -133,8 +134,7 @@
 		try {
 			await mergeAndSaveSettings(patch);
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.fakeip_engine_save_failed();
-			notifications.error(msg);
+			notifyActionFailure(m.fakeip_engine_save_failed(), e);
 		} finally {
 			saving = false;
 		}

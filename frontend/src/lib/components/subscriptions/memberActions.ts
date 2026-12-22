@@ -1,8 +1,9 @@
 import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
+import { notifyActionFailure } from '$lib/utils/failure';
 import { notifications } from '$lib/stores/notifications';
 import { singboxTunnels } from '$lib/stores/singbox';
-import { translateKnownError } from '$lib/utils/linkImportError';
+import { knownError, translateKnownError } from '$lib/utils/linkImportError';
 import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 import { isAutoSelectMode, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 import type { Subscription, SubscriptionMember } from '$lib/types';
@@ -49,9 +50,9 @@ export async function createTunnelFromMember(sub: Subscription, member: Subscrip
 			);
 			return;
 		}
-		const msg = e instanceof Error ? translateKnownError(e.message) : m.subscriptions_members_to_tunnel_failed();
-		notifications.error(msg);
-		throw new Error(msg);
+		const cause = knownError(e);
+		notifyActionFailure(m.subscriptions_members_to_tunnel_failed(), cause);
+		throw cause;
 	}
 }
 

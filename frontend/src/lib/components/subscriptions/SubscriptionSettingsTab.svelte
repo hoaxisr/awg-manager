@@ -2,6 +2,7 @@
 	import BandwidthTestFields from './BandwidthTestFields.svelte';
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { isAutoSelectMode, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import {
@@ -116,7 +117,7 @@
 			onEnabledChanged?.(saved.enabled);
 			notifications.success(saved.enabled ? m.subscriptions_settings_toast_enabled() : m.subscriptions_settings_toast_disabled());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_settings_toggle_failed());
+			notifyActionFailure(m.subscriptions_settings_toggle_failed(), e);
 		} finally {
 			togglingEnabled = false;
 		}
@@ -148,7 +149,7 @@
 		} catch (e) {
 			// Сервер отвечает 400 на невалидный regex-фильтр (RE2) —
 			// показываем текст ошибки, настройки не сохранены.
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_settings_save_failed());
+			notifyActionFailure(m.subscriptions_settings_save_failed(), e);
 		} finally {
 			saving = false;
 		}
@@ -162,7 +163,7 @@
 		} catch (e) {
 			const name = subscription.label || subscription.selectorTag || subscription.id;
 			if (!showOutboundReferencedError(e, name, m.tunnels_entity_subscription())) {
-				notifications.error(e instanceof Error ? e.message : m.tunnels_subscription_delete_failed());
+				notifyActionFailure(m.tunnels_subscription_delete_failed(), e);
 			}
 		} finally {
 			deleting = false;

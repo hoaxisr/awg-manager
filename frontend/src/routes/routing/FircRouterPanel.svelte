@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { notifications } from '$lib/stores/notifications';
@@ -63,7 +64,7 @@
 			if (next) fircStatus.set(next);
 			if (ok) notifications.success(ok);
 		} catch (e) {
-			notifications.error((e as Error).message || m.firc_router_daemon_control_failed());
+			notifyActionFailure(m.firc_router_daemon_control_failed(), e);
 		} finally {
 			busy = false;
 		}

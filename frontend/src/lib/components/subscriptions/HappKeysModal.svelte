@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { Modal, Button } from '$lib/components/ui';
 	import { Key, Upload, Trash2, CheckCircle2, AlertCircle } from 'lucide-svelte';
@@ -61,7 +62,7 @@
 			keysText = '';
 			onsaved?.();
 		} catch (e) {
-			error = e instanceof Error ? e.message : () => m.subscriptions_happ_save_failed();
+			error = failureText(m.subscriptions_happ_save_failed(), e);
 		} finally {
 			saving = false;
 		}
@@ -79,7 +80,7 @@
 			keysText = '';
 			onsaved?.();
 		} catch (e) {
-			error = e instanceof Error ? e.message : () => m.subscriptions_happ_delete_failed();
+			error = failureText(m.subscriptions_happ_delete_failed(), e);
 		} finally {
 			saving = false;
 		}

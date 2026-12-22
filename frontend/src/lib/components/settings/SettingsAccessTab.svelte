@@ -6,7 +6,7 @@
 	import ApiKeysCard from './ApiKeysCard.svelte';
 	import HappKeysCard from './HappKeysCard.svelte';
 	import McpSection from './McpSection.svelte';
-	import { backendErrorOr, type SettingsEditor } from './settingsEditor.svelte';
+	import type { SettingsEditor } from './settingsEditor.svelte';
 
 	interface Props {
 		editor: SettingsEditor;
@@ -29,7 +29,7 @@
 		return editor.save(
 			() => api.updateSettings({ sessionTtlHours: hours }),
 			m.settings_page_session_ttl_saved(),
-			backendErrorOr(m.settings_page_save_error()),
+			m.settings_page_save_error(),
 		);
 	}
 
@@ -37,7 +37,7 @@
 		return editor.save(
 			() => api.updateSettings({ mcpEnabled: enabled }),
 			enabled ? m.settings_page_mcp_enabled() : m.settings_page_mcp_disabled(),
-			backendErrorOr(m.settings_page_save_error()),
+			m.settings_page_save_error(),
 		);
 	}
 

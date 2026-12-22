@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyDeleteFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, ConfirmModal } from '$lib/components/ui';
@@ -47,7 +48,7 @@
 			deleteIndex = null;
 			await onChange();
 		} catch (e) {
-			notifications.error((e as Error).message);
+			notifyDeleteFailure(rewrites[deleteIndex ?? -1]?.pattern ?? '', e);
 		} finally {
 			deleteBusy = false;
 		}

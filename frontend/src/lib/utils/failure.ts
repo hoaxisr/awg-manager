@@ -41,3 +41,14 @@ export function notifyDeleteFailure(name: string, e: unknown): void {
 export function notifyActionFailure(action: string, e: unknown): void {
 	notifyFailure((reason) => m.failure_action({ action, reason }), e);
 }
+
+/** Причина одной строкой — для мест без раскрытия «Подробности»: технический текст в скобках. */
+export function reasonText(e: unknown): string {
+	const f = failure(e);
+	return f.details ? `${f.reason} (${f.details})` : f.reason;
+}
+
+/** То же с тем, что не вышло: «Не сохранено: причина». action — фраза целиком. */
+export function failureText(action: string, e: unknown): string {
+	return m.failure_action({ action, reason: reasonText(e) });
+}

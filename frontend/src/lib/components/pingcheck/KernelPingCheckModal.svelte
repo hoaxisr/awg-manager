@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { SideDrawer, Button, Dropdown } from '$lib/components/ui';
@@ -76,7 +77,7 @@
 			notifications.success(m.pingcheck_settings_saved());
 			onSaved();
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: (e as Error).message }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			saving = false;
 		}

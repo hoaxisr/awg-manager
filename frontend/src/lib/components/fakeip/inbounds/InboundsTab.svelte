@@ -41,9 +41,9 @@
 	import { onMount } from 'svelte';
 	import { Plus } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { notifyFailure, reasonText } from '$lib/utils/failure';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { api } from '$lib/api/client';
-	import { notifications } from '$lib/stores/notifications';
 	import InboundSettingsDrawer from '$lib/components/sb-router/InboundSettingsDrawer.svelte';
 	import { newDeviceProxyInstance } from '$lib/utils/deviceProxyInstance';
 	import { deleteDeviceProxyInstanceWithNotice } from '$lib/utils/deviceProxyDeleteNotice';
@@ -101,7 +101,7 @@
 			runtimes = Object.fromEntries(entries);
 			loadError = null;
 		} catch (e) {
-			loadError = e instanceof Error ? e.message : String(e);
+			loadError = reasonText(e);
 		} finally {
 			loaded = true;
 		}
@@ -196,11 +196,9 @@
 			await loadDeviceProxy();
 			await loadAllInbounds();
 		} catch (e) {
-			const message = e instanceof Error ? e.message : String(e);
-			notifications.error(
-				next
-					? m.fakeip_inbounds_enable_failed({ message })
-					: m.fakeip_inbounds_disable_failed({ message }),
+			notifyFailure(
+				(message) => (next ? m.fakeip_inbounds_enable_failed({ message }) : m.fakeip_inbounds_disable_failed({ message })),
+				e,
 			);
 		} finally {
 			togglingId = null;
@@ -216,9 +214,7 @@
 			await loadDeviceProxy();
 			await loadAllInbounds();
 		} catch (e) {
-			notifications.error(
-				m.fakeip_inbounds_delete_failed({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((message) => m.fakeip_inbounds_delete_failed({ message }), e);
 		}
 	}
 

@@ -7,6 +7,7 @@
 		vpnLinkUnsupportedPortalReason
 	} from '$lib/utils/vpnlink';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 
 	interface Props {
 		/** vpn:// ввод */
@@ -81,7 +82,7 @@
 				}
 			} catch (e) {
 				configContent = '';
-				linkError = e instanceof Error ? e.message : () => m.tunnel_edit_vpn_decode_error();
+				linkError = failureText(m.tunnel_edit_vpn_decode_error(), e);
 			}
 			return;
 		}

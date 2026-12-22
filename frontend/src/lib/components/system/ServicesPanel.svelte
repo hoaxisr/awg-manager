@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { onMount } from 'svelte';
 	import { api, type SystemServiceItem } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { ConfirmModal } from '$lib/components/ui';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { stripAnsi } from '$lib/utils/ansi';
 	import {
 		ServicesToolbar,
@@ -41,7 +41,7 @@
 		try {
 			items = await api.systemServicesList();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_services_load_failed()));
+			notifyActionFailure(m.system_services_load_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -66,7 +66,7 @@
 			}
 			await load();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_services_action_failed()));
+			notifyActionFailure(m.system_services_action_failed(), e);
 		} finally {
 			acting = null;
 			pendingAction = null;
@@ -96,7 +96,7 @@
 			);
 			await load();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_services_autostart_failed()));
+			notifyActionFailure(m.system_services_autostart_failed(), e);
 		} finally {
 			acting = null;
 		}

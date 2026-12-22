@@ -9,6 +9,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { outboundGroupLabel } from '$lib/components/routing/singboxRouter/outboundOptions';
   import { onDestroy, onMount } from 'svelte';
   import { get } from 'svelte/store';
@@ -175,7 +176,7 @@
       selected = new Set();
       await singboxRouterStore.loadAll();
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       bulkBusy = false;
     }
@@ -297,7 +298,7 @@
       notifications.success(m.sb_router_rules_ruleset_updated());
       rsEditTag = null;
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     }
   }
 
@@ -312,12 +313,12 @@
       try {
         await syncTunnelDnsRule();
       } catch (e) {
-        notifications.error(`DNS sync: ${e instanceof Error ? e.message : String(e)}`);
+        notifyFailure((message) => m.sb_router_dns_sync_failed({ message }), e);
       }
       await singboxRouterStore.loadAll();
       notifications.success(m.sb_router_rules_deleted());
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       deleteBusy = false;
     }
@@ -331,7 +332,7 @@
       notifications.success(m.sb_router_rules_addresses_updated());
       textMatchersEditIndex = null;
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     }
   }
 
@@ -588,7 +589,7 @@
       await singboxRouterStore.loadAll();
     } catch (e) {
       singboxRouterStore.applyRules(snapshot);
-      notifications.error(m.sb_router_rules_move_failed({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_rules_move_failed({ message }), e);
     } finally {
       moveInFlight = false;
     }

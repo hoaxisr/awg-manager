@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { reasonText } from '$lib/utils/failure';
   import { onMount } from 'svelte';
   import { Button, Badge } from '$lib/components/ui';
   import { ChevronRight, Trash2, Edit3 } from 'lucide-svelte';
@@ -65,7 +66,7 @@
       );
       runtimes = Object.fromEntries(runtimeEntries) as RuntimeById;
     } catch (e) {
-      loadError = e instanceof Error ? e.message : String(e);
+      loadError = reasonText(e);
     } finally {
       loaded = true;
     }

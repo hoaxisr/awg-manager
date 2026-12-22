@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { Button, Modal, RowMenuItem } from '$lib/components/ui';
 	import RichText from '$lib/components/ui/RichText.svelte';
@@ -57,7 +58,7 @@
 			await subscriptionGroupsStore.refetch();
 		} catch (e) {
 			// Переключатель управляемый: без записи в стор он остаётся в прежнем положении.
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyToggleFailure(g.label, !g.enabled, e);
 		} finally {
 			busy[g.id] = false;
 		}
@@ -72,7 +73,7 @@
 			pendingDelete = null;
 			await subscriptionGroupsStore.refetch();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_groups_delete_failed());
+			notifyActionFailure(m.subscriptions_groups_delete_failed(), e);
 		} finally {
 			deleting = false;
 		}

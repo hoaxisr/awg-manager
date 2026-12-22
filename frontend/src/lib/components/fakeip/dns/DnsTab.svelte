@@ -33,6 +33,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
 	import { createReorderDrag } from '$lib/components/sb-router/reorderDrag.svelte';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
@@ -137,9 +138,7 @@
 				await fakeipConfig.loadAll();
 			} catch (e) {
 				fakeipConfig.applyDNSServers(snapshot);
-				notifications.error(
-					m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }),
-				);
+				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
 			}
 		},
 	});
@@ -152,9 +151,7 @@
 			await fakeipConfig.loadAll();
 		} catch (e) {
 			fakeipConfig.applyDNSRules(snapshot);
-			notifications.error(
-				m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
 		}
 	}
 
@@ -266,7 +263,7 @@
 			await fakeipConfig.loadAll();
 			notifications.success(m.sb_router_expert_dns_server_deleted());
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		}
 	}
 
@@ -291,7 +288,7 @@
 			await fakeipConfig.loadAll();
 			notifications.success(m.sb_router_expert_dns_rule_deleted());
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		}
 	}
 

@@ -29,6 +29,7 @@
 -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { outboundGroupLabel } from '$lib/components/routing/singboxRouter/outboundOptions';
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
@@ -169,7 +170,7 @@
 			selected = new Set();
 			await fakeipConfig.loadAll();
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			bulkBusy = false;
 		}
@@ -249,7 +250,7 @@
 			notifications.success(m.fakeip_routes_final_updated());
 			finalEditing = false;
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			finalBusy = false;
 		}
@@ -284,9 +285,7 @@
 				await fakeipConfig.loadAll();
 			} catch (e) {
 				fakeipConfig.applyRules(snapshot);
-				notifications.error(
-					m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }),
-				);
+				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
 			}
 		},
 	});
@@ -340,7 +339,7 @@
 			notifications.success(m.sb_router_rules_deleted());
 			deleteIdx = null;
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			deleteBusy = false;
 		}

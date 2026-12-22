@@ -4,6 +4,7 @@
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { downloadSingboxConfigText } from '$lib/utils/singboxConfigExport';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure, reasonText } from '$lib/utils/failure';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -26,7 +27,7 @@
 			const res = await api.singboxGetConfigPreview();
 			json = res.json;
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			error = reasonText(e);
 			json = '';
 		} finally {
 			loading = false;
@@ -53,7 +54,7 @@
 			downloadSingboxConfigText(json);
 			notifications.success(m.singbox_routing_json_downloaded_toast());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyActionFailure(m.singbox_routing_json_download_failed(), e);
 		}
 	}
 

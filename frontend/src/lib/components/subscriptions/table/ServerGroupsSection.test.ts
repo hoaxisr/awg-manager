@@ -53,7 +53,7 @@ describe('ServerGroupsSection', () => {
 		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
 		await fireEvent.click(screen.getByRole('checkbox'));
 		await waitFor(() => expect(h.api.updateSubscriptionGroup).toHaveBeenCalledWith('g1', { enabled: false }));
-		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('nope'));
+		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('Не удалось выключить «Fast»: роутер вернул ошибку', { details: 'nope' }));
 	});
 
 	it('после успешного переключения тумблер занят, пока стор не перечитан', async () => {

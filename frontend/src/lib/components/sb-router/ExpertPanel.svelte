@@ -15,6 +15,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
@@ -141,7 +142,7 @@
       await api.singboxRouterPutRouteFinal(draftRouteFinal);
       await singboxRouterStore.loadAll();
     } catch (e) {
-      notifications.error(e instanceof Error ? e.message : String(e));
+      notifyFailure((message) => m.sb_router_common_save_failed({ message }), e);
     } finally {
       routeFinalBusy = false;
     }
@@ -309,7 +310,7 @@
           await loadActiveProxyCount();
           await loadAllInbounds();
         } catch (e) {
-          notifications.error(m.sb_router_expert_delete_failed({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_expert_delete_failed({ message }), e);
         }
       },
     };
@@ -571,7 +572,7 @@
       rulesSelected = new Set();
       await singboxRouterStore.loadAll();
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       rulesBulkBusy = false;
     }
@@ -635,7 +636,7 @@
       rsSelectMode = false;
       rsSelected = new Set();
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       rsBulkBusy = false;
     }
@@ -678,7 +679,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_rule_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -694,7 +695,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_dns_rule_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -710,7 +711,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_dns_server_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -724,7 +725,7 @@
       await api.singboxRouterMoveRule(idx, to);
       await singboxRouterStore.loadAll();
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     }
   }
 
@@ -751,7 +752,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_ruleset_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -793,13 +794,13 @@
       }
 
       if (result.failures.length > 0) {
-        const msg = result.failures.map((f) => `${f.tag}: ${f.error}`).join('; ');
-        notifications.error(m.sb_router_expert_add_failed({ message: msg }));
+        const details = result.failures.map((f) => `${f.tag}: ${f.error}`).join('\n');
+        notifications.error(m.sb_router_expert_add_failed({ message: result.failures.map((f) => f.tag).join(', ') }), { details });
       } else if (result.added.length > 0 || result.emptyPresets.length === 0) {
         rsCatalogOpen = false;
       }
     } catch (e) {
-      notifications.error(e instanceof Error ? e.message : String(e));
+      notifyFailure((message) => m.sb_router_expert_add_failed({ message }), e);
     } finally {
       rsCatalogBusy = false;
     }
@@ -819,13 +820,13 @@
       }
 
       if (result.failures.length > 0) {
-        const msg = result.failures.map((f) => `${f.tag}: ${f.error}`).join('; ');
-        notifications.error(m.sb_router_expert_add_failed({ message: msg }));
+        const details = result.failures.map((f) => `${f.tag}: ${f.error}`).join('\n');
+        notifications.error(m.sb_router_expert_add_failed({ message: result.failures.map((f) => f.tag).join(', ') }), { details });
       } else {
         geositeCatalogOpen = false;
       }
     } catch (e) {
-      notifications.error(e instanceof Error ? e.message : String(e));
+      notifyFailure((message) => m.sb_router_expert_add_failed({ message }), e);
     } finally {
       geositeCatalogBusy = false;
     }
@@ -858,7 +859,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_outbound_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -913,7 +914,7 @@
             : m.sb_router_expert_lan_names_exists()
       );
     } catch (e) {
-      notifications.error(m.sb_router_expert_action_failed({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_expert_action_failed({ message }), e);
     } finally {
       lanNamesBusy = false;
     }
@@ -933,7 +934,7 @@
       await singboxRouterStore.loadAll();
     } catch (e) {
       singboxRouterStore.applyDNSRules(snapshot);
-      notifications.error(m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
     }
   }
 

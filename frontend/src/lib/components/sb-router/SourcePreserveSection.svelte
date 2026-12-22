@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { reasonText } from '$lib/utils/failure';
   import { Toggle, Button, Badge, Modal } from '$lib/components/ui';
   import { api } from '$lib/api/client';
   import { DEFAULT_TUN_ADDR } from './tunAddr';
@@ -58,7 +59,7 @@
       const keep = segments.filter((n) => known.has(n));
       selected = keep.length > 0 ? keep : preview.filter((s) => s.mode === 'dynamic').map((s) => s.name);
     } catch (e) {
-      previewError = e instanceof Error ? e.message : String(e);
+      previewError = reasonText(e);
     } finally {
       previewLoading = false;
     }

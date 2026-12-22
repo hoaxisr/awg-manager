@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api, type SystemFileEntry } from '$lib/api/client';
 	import { Button } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { Shield } from 'lucide-svelte';
 
 	interface Props {
@@ -61,7 +61,7 @@
 			notifications.success(m.system_files_perm_changed({ mode: rawOctal }));
 			onUpdated?.();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_perm_failed()));
+			notifyActionFailure(m.system_files_perm_failed(), e);
 		} finally {
 			savingChmod = false;
 		}

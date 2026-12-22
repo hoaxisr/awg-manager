@@ -1,7 +1,7 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
+    import { notifyActionFailure } from '$lib/utils/failure';
     import { api } from '$lib/api/client';
-    import { errorMessage } from '$lib/utils/errorMessage';
     import type { ClientRoute, PolicyDevice, RoutingTunnel } from '$lib/types';
     import { ConfirmModal, StoreStatusBadge, Button, Dropdown, type DropdownOption } from '$lib/components/ui';
     import { ClientRouteCard, ClientRouteCreateModal } from '$lib/components/clientroute';
@@ -41,7 +41,7 @@
             editingClientRoute = null;
             notifications.success(m.routing_client_created());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_create()));
+            notifyActionFailure(m.routing_error_create(), e);
         } finally {
             clientRouteSaving = false;
         }
@@ -57,7 +57,7 @@
             editingClientRoute = null;
             notifications.success(m.routing_client_updated());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_update()));
+            notifyActionFailure(m.routing_error_update(), e);
         } finally {
             clientRouteSaving = false;
         }
@@ -71,7 +71,7 @@
             clientRouteDeleteId = null;
             notifications.success(m.routing_client_deleted());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_delete()));
+            notifyActionFailure(m.routing_error_delete(), e);
         }
     }
 
@@ -82,7 +82,7 @@
 
             notifications.success(enabled ? m.routing_client_vpn_on() : m.routing_client_vpn_off());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_toggle()));
+            notifyActionFailure(m.routing_error_toggle(), e);
         } finally {
             clientRouteToggling = null;
         }

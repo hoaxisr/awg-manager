@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText, notifyActionFailure } from '$lib/utils/failure';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
@@ -73,7 +74,7 @@
 			editableTag = r.tag;
 			initialOutboundFingerprint = outboundFingerprint(outbound);
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			error = failureText(m.failure_not_loaded(), e);
 		} finally {
 			loading = false;
 		}
@@ -111,7 +112,7 @@
 			}
 			goto('/tunnels?tab=singbox');
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			saving = false;
 		}
@@ -205,7 +206,7 @@
 				notifications.error(m.diag_about_copy_failed());
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyActionFailure(m.singbox_edit_link_failed(), e);
 		} finally {
 			copyingLink = false;
 		}

@@ -19,6 +19,7 @@
 	import { SettingsEditor } from '$lib/components/settings/settingsEditor.svelte';
 	import { Tabs } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure, notifyFailure } from '$lib/utils/failure';
 	import { notifications } from '$lib/stores/notifications';
 	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 	import {
@@ -75,9 +76,7 @@
 			await api.serverListenConfirm(token);
 			notifications.success(m.settings_http_confirmed_saved());
 		} catch (e) {
-			notifications.error(
-				m.settings_http_confirm_failed({ error: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((error) => m.settings_http_confirm_failed({ error }), e);
 		}
 	}
 
@@ -98,7 +97,7 @@
 			setGlobalSettings(settings);
 			editor = new SettingsEditor(settings);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_load_failed());
+			notifyActionFailure(m.settings_page_load_failed(), e);
 		} finally {
 			loading = false;
 		}

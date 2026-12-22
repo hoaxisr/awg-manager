@@ -95,7 +95,7 @@ describe('modeSwitch store', () => {
 		refs.statusVal = { enabled: false }; refs.settingsVal = {};
 		modeSwitch.request('tproxy');
 		await modeSwitch.confirm();
-		expect(fail).toHaveBeenCalledWith('boom');
+		expect(fail).toHaveBeenCalledWith('Не удалось переключить режим: роутер вернул ошибку (boom)');
 	});
 	it('closeProgress → idle, resets transition + reloads', () => {
 		refs.statusVal = { enabled: true }; refs.settingsVal = { routingMode: 'tproxy' };

@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Modal, Button, ConfirmModal } from '$lib/components/ui';
 	import { api, type SystemFileEntry } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { FolderPlus, FilePlus, Edit2, Copy, Move, Trash2 } from 'lucide-svelte';
 
 	interface Props {
@@ -80,7 +80,7 @@
 			onCloseMkdir();
 			onSuccess();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_mkdir_failed()));
+			notifyActionFailure(m.system_files_mkdir_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -97,7 +97,7 @@
 			onCloseNewFile();
 			onSuccess();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_newfile_failed()));
+			notifyActionFailure(m.system_files_newfile_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -119,7 +119,7 @@
 			onCloseRename();
 			onSuccess();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_rename_failed()));
+			notifyActionFailure(m.system_files_rename_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -135,7 +135,7 @@
 			onCloseCopy();
 			onSuccess();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_copy_failed()));
+			notifyActionFailure(m.system_files_copy_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -151,7 +151,7 @@
 			onCloseMove();
 			onSuccess();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_move_failed()));
+			notifyActionFailure(m.system_files_move_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -166,7 +166,7 @@
 			onCloseDelete();
 			onSuccess();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_delete_failed()));
+			notifyActionFailure(m.system_files_delete_failed(), e);
 		} finally {
 			busy = false;
 		}

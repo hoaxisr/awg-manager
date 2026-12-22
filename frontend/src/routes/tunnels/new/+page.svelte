@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { PageContainer } from '$lib/components/layout';
 	import { BackLink, Button, RadioGroup } from '$lib/components/ui';
 	import TunnelConfigImportPanel, {
@@ -104,7 +105,7 @@
 					importName = result.name;
 				}
 			} catch (e) {
-				notifications.error(e instanceof Error ? e.message : m.tunnel_edit_new_vpn_decode_error());
+				notifyActionFailure(m.tunnel_edit_new_vpn_decode_error(), e);
 				return;
 			}
 		}

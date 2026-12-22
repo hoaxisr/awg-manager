@@ -1,5 +1,6 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
+    import { notifyFailure } from '$lib/utils/failure';
     import { onMount, onDestroy } from 'svelte';
     import { get } from 'svelte/store';
     import { goto } from '$app/navigation';
@@ -207,7 +208,7 @@
                 notifications.warning(m.routing_page_missing({ items: res.missing.join(', ') }));
             }
         } catch (e) {
-            notifications.error(m.routing_page_refresh_error({ message: (e as Error).message }));
+            notifyFailure((message) => m.routing_page_refresh_error({ message }), e);
         } finally {
             refreshing = false;
         }

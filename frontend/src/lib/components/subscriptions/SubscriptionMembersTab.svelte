@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { subscriptionModeHint, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import { onDestroy, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -13,7 +14,7 @@
 	import { subscriptionMembersTableSort } from '$lib/stores/tunnelTableSort';
 	import { bandwidthCheck, bandwidthKbps, bandwidthSupported, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
 	import { notifications } from '$lib/stores/notifications';
-	import { translateKnownError, groupLinkImportErrors } from '$lib/utils/linkImportError';
+	import { knownError, groupLinkImportErrors } from '$lib/utils/linkImportError';
 	import { createTunnelFromMember, excludeMembers, pickActiveMember, removeMember } from './memberActions';
 	import SubscriptionMemberList from './SubscriptionMemberList.svelte';
 	import { extractMemberProtocols, filterAndSortMembers } from './memberSelectors';
@@ -88,7 +89,7 @@
 			await api.removeSubscriptionInfoItem(subscription.id, itemId);
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_remove_info_failed();
+			lastError = failureText(m.subscriptions_members_remove_info_failed(), e);
 		} finally {
 			removingInfoId = null;
 		}
@@ -102,7 +103,7 @@
 			await api.moveSubscriptionRejectedToInfo(subscription.id, memberTag);
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_move_info_failed();
+			lastError = failureText(m.subscriptions_members_move_info_failed(), e);
 		} finally {
 			movingToInfo = null;
 		}
@@ -119,7 +120,7 @@
 			addOpen = false;
 			onUpdated();
 		} catch (e) {
-			addError = e instanceof Error ? e.message : m.subscriptions_members_add_failed();
+			addError = failureText(m.subscriptions_members_add_failed(), e);
 		} finally {
 			adding = false;
 		}
@@ -144,7 +145,7 @@
 			pendingRemove = null;
 			if (result === 'ok') onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_delete_failed();
+			lastError = failureText(m.subscriptions_members_delete_failed(), e);
 		} finally {
 			removingTag = null;
 		}
@@ -286,7 +287,7 @@
 		} catch (e) {
 			// Сообщение несёт внутри английскую строку разбора («Первая ошибка
 			// парсера: …») — прогоняем через ту же обёртку, что и остальные.
-			lastError = e instanceof Error ? translateKnownError(e.message) : m.subscriptions_members_refresh_failed();
+			lastError = failureText(m.subscriptions_members_refresh_failed(), knownError(e));
 		} finally {
 			refreshing = false;
 		}
@@ -305,7 +306,7 @@
 				onUpdated();
 			}
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_picker_switch_failed();
+			lastError = failureText(m.subscriptions_picker_switch_failed(), e);
 		} finally {
 			switching = null;
 		}
@@ -318,7 +319,7 @@
 		try {
 			await createTunnelFromMember(subscription, member);
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_to_tunnel_failed();
+			lastError = failureText(m.subscriptions_members_to_tunnel_failed(), e);
 		} finally {
 			creatingTunnelTag = null;
 		}
@@ -368,7 +369,7 @@
 			confirmClearOrphans = false;
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_clear_orphans_failed();
+			lastError = failureText(m.subscriptions_members_clear_orphans_failed(), e);
 		} finally {
 			clearingOrphans = false;
 		}
@@ -407,7 +408,7 @@
 			pendingExclude = null;
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_exclude_failed();
+			lastError = failureText(m.subscriptions_members_exclude_failed(), e);
 		} finally {
 			excluding = false;
 		}
@@ -424,7 +425,7 @@
 			confirmExcludeSelected = false;
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_exclude_failed();
+			lastError = failureText(m.subscriptions_members_exclude_failed(), e);
 		} finally {
 			excluding = false;
 		}

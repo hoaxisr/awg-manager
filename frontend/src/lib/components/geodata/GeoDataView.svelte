@@ -20,6 +20,7 @@
 	import DownloadErrorNotice from '$lib/components/downloads/DownloadErrorNotice.svelte';
 	import { Link } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { reasonText } from '$lib/utils/failure';
 
 	interface Props {
 		files: GeoFileEntry[];
@@ -350,7 +351,7 @@
 			pendingDelete = null;
 			onrefresh();
 		} catch (e: unknown) {
-			err = e instanceof Error ? e.message : String(e);
+			err = m.tunnels_delete_failed({ name: f.path.split('/').pop() ?? f.path, reason: reasonText(e) });
 		} finally {
 			busy = null;
 		}

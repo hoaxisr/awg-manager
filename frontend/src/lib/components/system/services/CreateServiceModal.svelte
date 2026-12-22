@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { untrack } from 'svelte';
 	import { api, type SystemServiceItem } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, Modal } from '$lib/components/ui';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { Copy, FileCode, Cpu, Check } from 'lucide-svelte';
 	import CreateServiceForm from './CreateServiceForm.svelte';
 	import {
@@ -104,7 +104,7 @@
 				const src = await api.systemServicesGet(form.cloneSourceScript);
 				content = src.content;
 			} catch (e) {
-				notifications.error(errorMessage(e, m.system_services_c_donor_failed()));
+				notifyActionFailure(m.system_services_c_donor_failed(), e);
 				return;
 			}
 		} else {
@@ -124,7 +124,7 @@
 			onclose();
 			await onCreated();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_services_c_failed()));
+			notifyActionFailure(m.system_services_c_failed(), e);
 		} finally {
 			creating = false;
 		}

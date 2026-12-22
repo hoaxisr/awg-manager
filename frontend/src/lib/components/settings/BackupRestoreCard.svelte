@@ -2,6 +2,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Database } from 'lucide-svelte';
 	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
@@ -31,7 +32,7 @@
 			downloadBlob(blob, `awg-manager-backup-${stamp}.tar.gz`);
 			notifications.success(m.settings_backup_created());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_backup_create_failed());
+			notifyActionFailure(m.settings_backup_create_failed(), e);
 		} finally {
 			exporting = false;
 		}
