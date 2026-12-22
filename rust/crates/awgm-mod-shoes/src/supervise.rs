@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::config::{Apply, ConfigError, EngineConfig, apply_kind, render};
 use crate::controller::{Client, ControllerError, ReloadError, ReloadStatus};
 use crate::process::{
-    CheckError, Host, LaunchSpec, ShoesProcess, ShutdownError, SignalError, SpawnError, WaitError,
+    CheckError, ConfigFile, Host, LaunchSpec, ShoesProcess, ShutdownError, SignalError, SpawnError,
+    WaitError,
 };
 
 /// How [`Supervisor::apply`] brought shoes to the wanted configuration.
@@ -125,15 +126,28 @@ pub enum Exited {
     Expected,
     /// shoes exited on its own and was started again at once.
     Restarted(ExitStatus),
+    /// shoes exited before the outcome of a reload was known. It was started
+    /// again at once from the last accepted configuration, and the reload is
+    /// given up; applying it again sends it.
+    ReloadGivenUp(ExitStatus),
     /// shoes exited on its own again and stays stopped until the next apply.
     Failed(ExitStatus),
 }
 
-/// An unexpected exit could not be handled; shoes is stopped.
+/// An unexpected exit could not be handled in full.
 #[derive(Debug)]
 pub enum ExitError {
+    /// shoes is stopped.
     Wait(WaitError),
+    /// shoes is stopped.
     Spawn(SpawnError),
+    /// shoes exited with `status` and runs again, but the last accepted
+    /// configuration could not be written back before the start: it started
+    /// from the file as it was.
+    Restore {
+        status: ExitStatus,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for ExitError {
@@ -141,6 +155,10 @@ impl fmt::Display for ExitError {
         match self {
             Self::Wait(error) => error.fmt(f),
             Self::Spawn(error) => error.fmt(f),
+            Self::Restore { status, source } => write!(
+                f,
+                "shoes exited ({status}) and was started again, but the accepted configuration could not be written back first: {source}"
+            ),
         }
     }
 }
@@ -150,6 +168,7 @@ impl Error for ExitError {
         match self {
             Self::Wait(error) => Some(error),
             Self::Spawn(error) => Some(error),
+            Self::Restore { source, .. } => Some(source),
         }
     }
 }
@@ -328,9 +347,7 @@ impl<H: Host> Supervisor<H> {
         };
         running.pending.clear();
         running.config = running.accepted.clone();
-        let yaml = render(&running.config).expect("it rendered when it was sent");
-        let file = self.spec.config();
-        if let Err(source) = file.stage(&yaml).and_then(|()| file.commit()) {
+        if let Err(source) = write_back(self.spec.config(), &running.config) {
             running.stale_file = true;
             return Err(SettleError::Restore { refused, source });
         }
@@ -345,7 +362,9 @@ impl<H: Host> Supervisor<H> {
             .transpose()
     }
 
-    /// Handles [`Host::exited`] of the given run.
+    /// Handles [`Host::exited`] of the given run. A restart starts from the
+    /// last accepted configuration: with a reload still unanswered, or a file
+    /// that could not be restored before, it is written back first.
     pub fn on_exited(&mut self, run: u64) -> Result<Exited, ExitError> {
         let Some(running) = self.running.take_if(|running| running.run == run) else {
             return Ok(Exited::Expected);
@@ -355,8 +374,25 @@ impl<H: Host> Supervisor<H> {
             return Ok(Exited::Failed(status));
         }
         self.restart_spent = true;
-        self.start(running.config).map_err(ExitError::Spawn)?;
-        Ok(Exited::Restarted(status))
+        let given_up = !running.pending.is_empty();
+        let restored = if given_up || running.stale_file {
+            write_back(self.spec.config(), &running.accepted)
+        } else {
+            Ok(())
+        };
+        self.start(running.accepted).map_err(ExitError::Spawn)?;
+        if let Err(source) = restored {
+            // As after a refusal: the next apply writes the file again.
+            if let Some(running) = &mut self.running {
+                running.stale_file = true;
+            }
+            return Err(ExitError::Restore { status, source });
+        }
+        Ok(if given_up {
+            Exited::ReloadGivenUp(status)
+        } else {
+            Exited::Restarted(status)
+        })
     }
 
     fn start(&mut self, config: EngineConfig) -> Result<(), SpawnError> {
@@ -379,6 +415,13 @@ impl<H: Host> Supervisor<H> {
     }
 }
 
+/// Puts the file of an already accepted configuration back, without a signal.
+fn write_back(file: &ConfigFile, config: &EngineConfig) -> io::Result<()> {
+    let yaml = render(config).expect("it rendered when it was sent");
+    file.stage(&yaml)?;
+    file.commit()
+}
+
 /// SHA-256 of the file in lower-case hex, the form of `shoesReload`.
 fn sha256(text: &str) -> String {
     Sha256::digest(text)
@@ -393,7 +436,6 @@ mod tests {
     use crate::config::Secret;
     use crate::config::tests::full;
     use crate::engine::{EngineInfo, MINIMUM_VERSION};
-    use crate::process::ConfigFile;
     use crate::testdir::{DAEMON, Event, TestDir, TestHost};
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -472,16 +514,19 @@ mod tests {
             assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) });
         }
 
-        /// The next exit, past any output before it.
-        fn exited(&mut self) -> Exited {
-            let run = self
-                .events
+        /// The run of the next exit, past any output before it.
+        fn next_exit(&self) -> u64 {
+            self.events
                 .iter()
                 .find_map(|event| match event {
                     Event::Exited(run) => Some(run),
                     Event::Line(_) | Event::Settled(_) => None,
                 })
-                .expect("an exit");
+                .expect("an exit")
+        }
+
+        fn exited(&mut self) -> Exited {
+            let run = self.next_exit();
             self.supervisor.on_exited(run).expect("the exit is handled")
         }
     }
@@ -822,6 +867,96 @@ mod tests {
 
         fs::remove_dir(&blocker).expect("removed");
         reload(&mut fixture, &accepted, status(&first, 1, &refusal));
+        assert_eq!(fixture.live_file(), render(&accepted).ok());
+    }
+
+    // B37, B12: a crash before the outcome restarts from the accepted file,
+    // gives the reload up, and the given-up configuration can be sent again.
+    #[test]
+    fn b37_a_crash_before_the_outcome_restarts_from_the_accepted_file() {
+        let (mut fixture, accepted, first) = serving();
+        let (wanted, _, _) = changed(&accepted);
+        reload(&mut fixture, &wanted, status(&first, 0, "null"));
+
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::ReloadGivenUp(_)));
+        assert_eq!(fixture.live_file(), render(&accepted).ok());
+
+        reload(&mut fixture, &wanted, status(&first, 0, "null"));
+        assert_eq!(fixture.live_file(), render(&wanted).ok());
+        // The one restart is spent: nothing answered since.
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Failed(_)));
+    }
+
+    // B37: with several reloads waiting, the restart uses the last one shoes
+    // accepted, not the one before them all.
+    #[test]
+    fn b37_a_crash_with_reloads_waiting_uses_the_last_accepted_one() {
+        let (mut fixture, accepted, first) = serving();
+        let (second, second_hash, _) = changed(&accepted);
+        let (third, _, _) = changed(&second);
+        reload(&mut fixture, &second, status(&first, 0, "null"));
+        reload(&mut fixture, &third, status(&first, 0, "null"));
+        let applied =
+            format!(r#"{{"applied":true,"configSha256":["{second_hash}"],"error":null}}"#);
+        assert_eq!(fixture.on_settled(&status(&second_hash, 1, &applied)), None);
+
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::ReloadGivenUp(_)));
+        assert_eq!(fixture.live_file(), render(&second).ok());
+    }
+
+    // B37: a refused file that could not be written back is written before the
+    // restart after a crash.
+    #[test]
+    fn b37_a_crash_retries_a_failed_restore() {
+        let (mut fixture, accepted, first) = serving();
+        let (wanted, _, refusal) = changed(&accepted);
+        reload(&mut fixture, &wanted, status(&first, 0, "null"));
+        let run = fixture.settled();
+        let blocker = fixture.supervisor.spec.config().candidate();
+        fs::create_dir(&blocker).expect("a directory");
+        let server = serve_status(&accepted, [status(&first, 1, &refusal)]);
+        fixture
+            .supervisor
+            .on_settled(run)
+            .expect_err("nowhere to write");
+        server.join().expect("served");
+        fs::remove_dir(&blocker).expect("removed");
+
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Restarted(_)));
+        assert_eq!(fixture.live_file(), render(&accepted).ok());
+    }
+
+    // B37, B12: a file that cannot be written back is reported with the exit,
+    // the restart still happens, and the next apply writes the file.
+    #[test]
+    fn b37_a_crash_with_an_unwritable_file_reports_both() {
+        let (mut fixture, accepted, first) = serving();
+        let (wanted, _, _) = changed(&accepted);
+        reload(&mut fixture, &wanted, status(&first, 0, "null"));
+        let pid = fixture.supervisor.id();
+        // A directory in the place of the staged file cannot be replaced.
+        let blocker = fixture.supervisor.spec.config().candidate();
+        fs::create_dir(&blocker).expect("a directory");
+
+        fixture.kill();
+        let run = fixture.next_exit();
+        let error = fixture
+            .supervisor
+            .on_exited(run)
+            .expect_err("nowhere to write");
+        assert!(
+            matches!(&error, ExitError::Restore { status, .. } if status.signal() == Some(libc::SIGKILL)),
+            "{error:?}"
+        );
+        assert!(fixture.supervisor.id().is_some_and(|new| Some(new) != pid));
+        assert_eq!(fixture.live_file(), render(&wanted).ok());
+
+        fs::remove_dir(&blocker).expect("removed");
+        reload(&mut fixture, &accepted, status(&first, 0, "null"));
         assert_eq!(fixture.live_file(), render(&accepted).ok());
     }
 

@@ -82,7 +82,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   comes after its controller listens: the question is the status read of B37. A
   second crash before an answer leaves shoes stopped and reports the exit
   status. A reload renews nothing. No timer, no pause. So a shoes that crashes
-  again and again, each time after it served, is restarted each time.
+  again and again, each time after it served, is restarted each time. The
+  restart starts from the last accepted configuration (B37).
 - **B13 - The host owns the TUN device.** Source: agreed scope, shoes
   `external_configuration`. shoes opens the named device; address, MTU, link
   state and routes are the host's. The entry repeats the host's MTU. UDP flows
@@ -335,13 +336,20 @@ tunnel interfaces that already exist, and never passes through the module itself
   the accepted one. While a newer reload waits, the outcome of an older one
   restores nothing. Applying the refused configuration again sends it. Failure:
   when the file cannot be written back, the module reports that together with
-  the refusal; the file keeps the refused configuration, a restart of shoes
-  starts from it, and the next apply writes the file again, whatever it asks
-  for.
+  the refusal; the file keeps the refused configuration until the module writes
+  it again: on the next apply, whatever it asks for, or before the restart after
+  a crash, as below.
 
-  A crash before the outcome is known restarts shoes from the wanted file. It
-  passed `check` (B7), which does not prove that shoes can start with it; by B12
-  a second exit leaves shoes stopped.
+  A crash before the outcome is known is not answered from the wanted file: it
+  passed `check` (B7), which does not prove that shoes can start with it. Within
+  the one restart of B12 the module first writes the last accepted file back,
+  starts from it and reports that the waiting reload was given up; with several
+  waiting, all are. That holds too when shoes had taken the file and the status
+  was not read yet. A refused file that could not be written back is tried
+  again the same way. Applying the given-up configuration again sends it.
+  Failure: when the file cannot be written back, shoes is still restarted, from
+  the file as it is, and the error carries the exit status; the next apply
+  writes the file again. A second exit (B12) starts nothing and leaves the file.
 
 ## Start, stop, removal
 
