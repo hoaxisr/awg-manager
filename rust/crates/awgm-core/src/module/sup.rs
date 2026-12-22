@@ -231,6 +231,26 @@ pub(crate) struct Owner {
     hold: Option<oneshot::Receiver<()>>,
 }
 
+/// Что разбудило владельца, кроме команды.
+enum Wake {
+    Run(RunEv),
+    Event(Arc<Event>),
+    Check(Result<(Dep, bool), tokio::task::JoinError>),
+}
+
+/// Процесс, шина или проверка — что готово первым, без приоритета между ними.
+async fn wake(
+    run: &mut Option<Run>,
+    tap: &mut mpsc::UnboundedReceiver<Arc<Event>>,
+    checks: &mut JoinSet<(Dep, bool)>,
+) -> Wake {
+    tokio::select! {
+        ev = next_run(run) => Wake::Run(ev),
+        Some(e) = tap.recv() => Wake::Event(e),
+        Some(r) = checks.join_next(), if !checks.is_empty() => Wake::Check(r),
+    }
+}
+
 async fn next_run(run: &mut Option<Run>) -> RunEv {
     match run {
         Some(r) => r.next().await,
@@ -278,23 +298,27 @@ impl Owner {
             tokio::select! {
                 // Команды — первыми: `Shutdown`, отправленный до закрытия шины, разбирается
                 // раньше выхода модуля, увидевшего конец потока событий (иначе код 75 дал бы
-                // `failed` вместо `stopped`).
+                // `failed` вместо `stopped`). Остальное — без приоритета (вложенный `select!`
+                // выбирает случайно): ни поток событий шины не задерживает выход модуля и его
+                // границы, ни поток stderr модуля — разбор шины (`tap` без границы рос бы).
                 biased;
                 // Все `Modules` брошены без `shutdown` — то же, что остановка.
                 cmd = self.rx.recv(), if !self.closing => self.on_cmd(cmd.unwrap_or(Cmd::Shutdown)),
-                Some(e) = self.tap.recv() => self.on_event(&e),
-                Some(r) = self.checks.join_next(), if !self.checks.is_empty() => {
-                    if let Ok((dep, true)) = r {
-                        self.met(&dep);
+                w = wake(&mut self.run, &mut self.tap, &mut self.checks) => match w {
+                    Wake::Run(ev) => self.on_run(ev),
+                    Wake::Event(e) => self.on_event(&e),
+                    Wake::Check(r) => {
+                        if let Ok((dep, true)) = r {
+                            self.met(&dep);
+                        }
+                        #[cfg(test)]
+                        if self.checks.is_empty() {
+                            self.syncs.drain(..).for_each(|s| {
+                                let _ = s.send(());
+                            });
+                        }
                     }
-                    #[cfg(test)]
-                    if self.checks.is_empty() {
-                        self.syncs.drain(..).for_each(|s| {
-                            let _ = s.send(());
-                        });
-                    }
-                }
-                ev = next_run(&mut self.run) => self.on_run(ev),
+                },
             }
         }
     }
