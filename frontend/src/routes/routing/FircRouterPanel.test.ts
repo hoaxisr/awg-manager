@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { FircStatus } from '$lib/types/firc';
 
 const { api, fircUiRoot, pageUrl } = vi.hoisted(() => ({
@@ -86,7 +86,7 @@ describe('отчёт о переносе маршрутов NDMS', () => {
 		setStatus(base({}));
 		api.routesMigrationGet.mockResolvedValue({ pending: true, fircBlocked: false, rules: [], report: null });
 		render(FircRouterPanel);
-		await screen.findByText(m.firc_router_title());
+		await waitFor(() => expect(api.routesMigrationGet).toHaveBeenCalled());
 		expect(screen.queryByText(m.routes_migration_report_link())).toBeNull();
 		api.routesMigrationGet.mockResolvedValue({
 			pending: false,
@@ -102,7 +102,7 @@ describe('отчёт о переносе маршрутов NDMS', () => {
 		setStatus(base({}));
 		api.routesMigrationGet.mockResolvedValue({ pending: false, fircBlocked: false, rules: [], report: null });
 		render(FircRouterPanel);
-		await screen.findByText(m.firc_router_title());
+		await waitFor(() => expect(api.routesMigrationGet).toHaveBeenCalled());
 		expect(screen.queryByText(m.routes_migration_report_link())).toBeNull();
 	});
 });

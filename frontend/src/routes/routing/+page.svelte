@@ -16,6 +16,7 @@
     import { api } from '$lib/api/client';
     import { notifications } from '$lib/stores/notifications';
     import { PageContainer, PageHeader } from '$lib/components/layout';
+    import { navLabel } from '$lib/components/layout/navMenu';
     import { Star } from 'lucide-svelte';
     import { Tabs, Button, IconButton, Modal } from '$lib/components/ui';
     import AccessPoliciesTab from './AccessPoliciesTab.svelte';
@@ -113,8 +114,6 @@
     // Стартовая вкладка: из адреса, любимая, иначе AWGM Route.
     const startTab: RoutingTab = urlTab ?? savedFavoriteTab ?? 'firc';
     let activeTab = $state(startTab);
-    // Вкладка по умолчанию убирается из адреса.
-    const defaultTab = $derived(favoriteTab ?? 'firc');
     // Любимая вкладка важнее памяти вкладок.
     const restoreTabMemory = savedFavoriteTab === null;
 
@@ -279,7 +278,7 @@
                 // Автолист работает с маршрутизацией sing-box, поэтому его
                 // вкладка живёт в той же группе: Sing-box · Автолист.
                 autolistAvailable && !fircOwnsRouting
-                    ? { id: 'autolist', label: m.routing_page_tab_autolist(), badge: autolistWaitingCount }
+                    ? { id: 'autolist', label: navLabel('autolist'), badge: autolistWaitingCount }
                     : null,
             ] as (TabChildItem | null)[]
         ).filter((c): c is TabChildItem => c !== null),
@@ -289,7 +288,7 @@
         ([
             {
                 id: 'firc',
-                label: 'AWGM Route',
+                label: navLabel('firc'),
                 badge: hasUnsavedFircUi() ? '•' : undefined,
                 badgeTone: hasUnsavedFircUi() ? 'warning' : undefined,
             },
@@ -297,19 +296,19 @@
             singboxMenuChildren.length > 0
                 ? {
                         id: singboxMenuChildren[0].id,
-                        label: 'Sing-box',
+                        label: navLabel('singbox'),
                         separatorBefore: true,
                         children: singboxMenuChildren,
                     }
                 : null,
-            { id: 'clientvpn', label: m.routing_page_tab_clientvpn(), badge: clientActiveCount, separatorBefore: true },
-            { id: 'policy', label: m.routing_page_tab_policy(), badge: policyCount },
+            { id: 'clientvpn', label: navLabel('clientvpn'), badge: clientActiveCount, separatorBefore: true },
+            { id: 'policy', label: navLabel('policy'), badge: policyCount },
             // awgmautolist — сателлит автосписка: живёт в группе Sing-box
             // (см. singboxMenuChildren), отдельной вкладки нет.
             // Файлы нужны sing-box, но и без него скачанное должно быть видно:
             // только здесь их удаляют и выключают автообновление.
             singboxInstalled || (geoFileCount ?? 0) > 0
-                ? { id: 'geodata', label: m.routing_page_tab_geodata(), badge: geoFileCount ?? 0, separatorBefore: true }
+                ? { id: 'geodata', label: navLabel('geodata'), badge: geoFileCount ?? 0, separatorBefore: true }
                 : null,
         ] as (TabItem | null)[])
             .filter((t): t is TabItem => t !== null)
@@ -369,13 +368,9 @@
 
 </script>
 
-<svelte:head>
-    <title>{m.nav_routing()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
     <div class="routing-page">
-    <PageHeader title={m.nav_routing()}>
+    <PageHeader>
         {#snippet actions()}
             <!-- TODO Phase 1: warning variant for missing>0 -->
             <Button
@@ -412,7 +407,7 @@
         skipMemorySearchParams={['policy', 'rule', 'edit']}
         memoryReady={$settings !== null && $systemInfo.lastFetchedAt > 0 && (!singboxInstalled || $singboxSettings !== null)}
         restoreMemory={restoreTabMemory}
-        defaultTab={defaultTab}
+        defaultTab="firc"
     />
 
     {#if activeTab === 'policy'}

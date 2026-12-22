@@ -151,12 +151,8 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.tunnels_page_title()}</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.tunnels_page_heading()} description={m.tunnels_page_desc()} />
+	<PageHeader description={m.tunnels_page_desc()} />
 	{#if loading}
 		<div class="skel-table" aria-hidden="true">
 			{#each Array.from({ length: $tunnelsSkeletonCount }) as _, i (i)}

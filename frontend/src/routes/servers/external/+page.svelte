@@ -69,12 +69,8 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_srv_external()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_srv_external()} description={m.servers_ext_page_desc()} />
+	<PageHeader description={m.servers_ext_page_desc()} />
 
 	<KeenDnsSection {discovery} error={discoveryError} onretry={loadDiscovery} />
 

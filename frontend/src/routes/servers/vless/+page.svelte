@@ -16,12 +16,8 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_srv_vless()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_srv_vless()} description={EXTERNAL_ACCESS_LABELS.vlessSubtitle} />
+	<PageHeader description={EXTERNAL_ACCESS_LABELS.vlessSubtitle} />
 
 	{#if data.xray}
 		<VlessServerSection status={data.xray} onrefresh={() => data.loadXray()} />

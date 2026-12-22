@@ -48,15 +48,15 @@ describe('AppDrawer', () => {
 		expect(screen.queryByRole('button', { name: 'Выйти' })).toBeNull();
 	});
 
-	it('ссылки на терминал и условия, донат вызывает onOpenDonate', async () => {
+	it('ссылка на условия, терминала нет (он в меню), донат вызывает onOpenDonate', async () => {
 		const onOpenDonate = vi.fn();
 		const onClose = vi.fn();
 		render(AppDrawer, { props: { ...props, onOpenDonate, onClose } });
-		expect(screen.getByRole('link', { name: 'Открыть терминал' }).getAttribute('href')).toBe('/terminal');
+		expect(screen.getAllByRole('link')).toHaveLength(1);
 		expect(screen.getByRole('link', { name: 'Справка и условия' }).getAttribute('href')).toBe('/terms');
 		await fireEvent.click(screen.getByRole('button', { name: 'Поддержать проект' }));
 		expect(onOpenDonate).toHaveBeenCalledTimes(1);
-		await fireEvent.click(screen.getByRole('link', { name: 'Открыть терминал' }));
+		await fireEvent.click(screen.getByRole('link', { name: 'Справка и условия' }));
 		expect(onClose).toHaveBeenCalled();
 	});
 

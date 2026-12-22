@@ -91,12 +91,8 @@
 
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_srv_wireguard()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_srv_wireguard()} description={m.servers_wireguard_page_desc()}>
+	<PageHeader description={m.servers_wireguard_page_desc()}>
 		{#snippet actions()}
 			<Button variant="primary" size="md" onclick={() => (editing = { kind: 'managed', id: null })}>{m.servers_page_add()}</Button>
 			<ManagedServerBackupToolbar showExport={managedServers.length > 0} />

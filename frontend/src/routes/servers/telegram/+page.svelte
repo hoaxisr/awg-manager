@@ -16,12 +16,8 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_srv_telegram()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_srv_telegram()} description={EXTERNAL_ACCESS_LABELS.telegramSubtitle} />
+	<PageHeader description={EXTERNAL_ACCESS_LABELS.telegramSubtitle} />
 
 	{#if data.tg}
 		<TgProxySection status={data.tg} onrefresh={() => data.loadTg()} />

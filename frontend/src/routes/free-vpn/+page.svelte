@@ -36,12 +36,8 @@
 	]);
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_freevpn()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_freevpn()} description={m.freevpn_page_desc()} />
+	<PageHeader description={m.freevpn_page_desc()} />
 
 	{#if ws}
 		{#if !ws.engine.available}

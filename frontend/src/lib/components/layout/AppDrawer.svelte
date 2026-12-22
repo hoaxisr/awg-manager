@@ -1,4 +1,4 @@
-<!-- Панель по шестерёнке (как выезжающая справа панель роутера): язык, тема, терминал,
+<!-- Панель по шестерёнке (как выезжающая справа панель роутера): язык, тема,
      справка, поддержка проекта; внизу версия и выход. -->
 <script lang="ts">
 	import { SideDrawer, SegmentedControl, Button } from '$lib/components/ui';
@@ -52,7 +52,6 @@
 		</label>
 
 		<nav class="links">
-			<a href="/terminal" onclick={onClose}>{m.drawer_terminal()}</a>
 			<a href="/terms" onclick={onClose}>{m.drawer_terms()}</a>
 			<button type="button" onclick={onOpenDonate}>{m.header_donate()}</button>
 		</nav>

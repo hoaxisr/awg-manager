@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
-	import { m } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import type { TunnelListItem, SingboxTunnel, Subscription } from '$lib/types';
 	import type { DiagnosticsTargetSeed } from '$lib/stores/diagnostics';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
+	import { navLabel } from '$lib/components/layout/navMenu';
 	import { Tabs } from '$lib/components/ui';
 	import { LogsTerminal } from '$lib/components/diagnostics';
 	import { settings } from '$lib/stores/settings';
@@ -27,22 +27,13 @@
 	let activeTab = $state<ActiveTab>(initialDiagnosticsTab($page.url.searchParams.get('tab')));
 	let tunnels = $state<DiagnosticsTargetSeed[]>([]);
 
-	const tabLabels = $derived<Record<ActiveTab, string>>({
-		logs: m.diag_tab_logs(),
-		monitoring: m.diag_tab_monitoring(),
-		connections: m.diag_tab_connections(),
-		checks: m.diag_tab_checks(),
-		dns: m.diag_tab_dns(),
-		system: m.diag_tab_system(),
-	});
-
 	const diagnosticsTabs = $derived<{ id: ActiveTab; label: string }[]>([
-		{ id: 'logs', label: tabLabels.logs },
-		{ id: 'monitoring', label: tabLabels.monitoring },
-		{ id: 'connections', label: tabLabels.connections },
-		{ id: 'checks', label: tabLabels.checks },
-		{ id: 'dns', label: tabLabels.dns },
-		{ id: 'system', label: tabLabels.system },
+		{ id: 'logs', label: navLabel('logs') },
+		{ id: 'monitoring', label: navLabel('pingcheck') },
+		{ id: 'connections', label: navLabel('connections') },
+		{ id: 'checks', label: navLabel('report') },
+		{ id: 'dns', label: navLabel('dns') },
+		{ id: 'system', label: navLabel('system') },
 	]);
 
 	onMount(async () => {
@@ -107,16 +98,10 @@
 			tunnels = [];
 		}
 	});
-
-	const pageTitle = $derived(m.diag_page_title({ section: tabLabels[activeTab] }));
 </script>
 
-<svelte:head>
-	<title>{pageTitle} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_tools()} />
+	<PageHeader />
 
 	<Tabs
 		tabs={diagnosticsTabs}

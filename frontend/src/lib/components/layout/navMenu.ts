@@ -1,5 +1,6 @@
 // Модель бокового меню: шесть разделов по рубрикам веб-интерфейса роутера.
-// Адреса пунктов — страницы и вкладки панели.
+// Адреса пунктов — страницы и вкладки панели. Название пункта — и заголовок его
+// страницы (PageHeader), и подпись её вкладки: второго списка названий нет.
 import { m } from '$lib/i18n';
 import type { NdwIconName } from '$lib/components/ui/NdwIcon.svelte';
 
@@ -7,6 +8,8 @@ export interface NavItem {
 	id: string;
 	label: () => string;
 	href: string;
+	// Другие адреса той же страницы: заголовок и подсветка — этого пункта.
+	also?: string[];
 	// Пункт показывается, только пока доступны подписки (см. subscriptionsAvailable).
 	when?: 'subscriptions';
 }
@@ -68,7 +71,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		icon: 'shield',
 		items: [
 			{ id: 'firc', label: m.nav_item_firc, href: '/routing?tab=firc' },
-			{ id: 'singbox', label: m.nav_item_singbox, href: '/routing?tab=singbox' },
+			{ id: 'singbox', label: m.nav_item_singbox, href: '/routing?tab=singbox', also: ['/routing?tab=fakeip'] },
 			{ id: 'autolist', label: m.nav_item_autolist, href: '/routing?tab=autolist' },
 			{ id: 'geodata', label: m.nav_item_geodata, href: '/routing?tab=geodata' },
 		],
@@ -79,9 +82,10 @@ export const NAV_SECTIONS: NavSection[] = [
 		icon: 'settings',
 		items: [
 			{ id: 'settings', label: m.nav_item_settings, href: '/settings' },
-			{ id: 'updates', label: m.nav_item_updates, href: '/settings?tab=updates' },
-			{ id: 'packages', label: m.nav_item_packages, href: '/diagnostics?tab=system' },
+			{ id: 'updates', label: m.nav_item_updates, href: '/settings?tab=updates', also: ['/settings?tab=components'] },
+			{ id: 'packages', label: m.nav_item_packages, href: '/diagnostics?tab=system&view=packages' },
 			{ id: 'system', label: m.nav_item_system, href: '/diagnostics?tab=system' },
+			{ id: 'terminal', label: m.nav_terminal, href: '/terminal' },
 			{ id: 'logs', label: m.nav_item_logs, href: '/diagnostics?tab=logs' },
 			{ id: 'report', label: m.nav_item_report, href: '/diagnostics?tab=checks' },
 			{ id: 'backup', label: m.nav_item_backup, href: '/settings?tab=system' },
@@ -90,8 +94,7 @@ export const NAV_SECTIONS: NavSection[] = [
 ];
 
 // Вкладки по умолчанию: Tabs убирает такую вкладку из адреса, и голый путь значит её.
-// Сверять с defaultTab страниц. ponytail: «любимая вкладка» маршрутизации (favoriteTab)
-// сюда не попадает — при ней голый /routing подсветит FIRC.
+// Сверять с defaultTab страниц.
 const DEFAULT_TABS: Record<string, string> = { '/routing': 'firc', '/diagnostics': 'logs' };
 
 /**
@@ -99,19 +102,39 @@ const DEFAULT_TABS: Record<string, string> = { '/routing': 'firc', '/diagnostics
  * с тем же значением (лишние параметры адреса не мешают). Из совпавших — с наибольшим
  * числом параметров; при равенстве — первый по порядку меню.
  */
-export function activeNavItemId(url: URL): string | null {
+function activeNavItem(url: URL): NavItem | null {
 	const fallback = DEFAULT_TABS[url.pathname];
 	if (fallback && !url.searchParams.has('tab')) {
 		url = new URL(url);
 		url.searchParams.set('tab', fallback);
 	}
-	let best: { id: string; params: number } | null = null;
+	let best: { item: NavItem; params: number } | null = null;
 	for (const item of NAV_SECTIONS.flatMap((s) => s.items)) {
-		const target = new URL(item.href, url);
-		if (target.pathname !== url.pathname) continue;
-		const params = [...target.searchParams];
-		if (!params.every(([k, v]) => url.searchParams.get(k) === v)) continue;
-		if (!best || params.length > best.params) best = { id: item.id, params: params.length };
+		for (const href of [item.href, ...(item.also ?? [])]) {
+			const target = new URL(href, url);
+			if (target.pathname !== url.pathname) continue;
+			const params = [...target.searchParams];
+			if (!params.every(([k, v]) => url.searchParams.get(k) === v)) continue;
+			if (!best || params.length > best.params) best = { item, params: params.length };
+		}
 	}
-	return best?.id ?? null;
+	return best?.item ?? null;
+}
+
+export function activeNavItemId(url: URL): string | null {
+	return activeNavItem(url)?.id ?? null;
+}
+
+/** Заголовок страницы — название её пункта меню; вне меню — пусто. */
+export function navTitle(url: URL): string {
+	return activeNavItem(url)?.label() ?? '';
+}
+
+/** Название пункта по id — для вкладок страницы. */
+export function navLabel(id: string): string {
+	return (
+		NAV_SECTIONS.flatMap((s) => s.items)
+			.find((i) => i.id === id)
+			?.label() ?? ''
+	);
 }

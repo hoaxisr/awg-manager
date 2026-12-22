@@ -4,6 +4,7 @@
 	import { page } from '$app/stores';
 	import { api } from '$lib/api/client';
 	import { LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
+	import { navLabel } from '$lib/components/layout/navMenu';
 	import {
 		PukhososPatrol,
 		SettingsAccessTab,
@@ -42,7 +43,7 @@
 		{ id: 'components', label: m.settings_tab_components() },
 		{ id: 'access', label: m.settings_tab_access() },
 		{ id: 'logs', label: m.settings_tab_logs() },
-		{ id: 'system', label: m.settings_tab_system() },
+		{ id: 'system', label: navLabel('backup') },
 	] satisfies Array<{ id: SettingsTab; label: string }>);
 
 	/** Куда привела глубокая ссылка; до ручной смены вкладки. */
@@ -104,12 +105,8 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.settings_page_document_title()}</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_settings()} />
+	<PageHeader />
 	<!-- Пока в адресе ссылка, Tabs его не читает и не пишет: иначе прежняя вкладка
 	     вернулась бы в адрес наперегонки с её разбором. -->
 	<Tabs {tabs} active={activeTab} onchange={selectTab} urlParam={link ? undefined : 'tab'} defaultTab="general" />

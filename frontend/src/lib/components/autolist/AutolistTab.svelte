@@ -1203,9 +1203,8 @@
 <div class="flex flex-col gap-4">
 	<header class="autolist-header">
 		<div class="autolist-title-block">
-			<div class="autolist-title-row">
-				<h1 class="autolist-title">{m.autolist_tab_title()}</h1>
-				{#if running}
+			{#if running}
+				<div class="autolist-title-row">
 					<span class="autolist-pill is-running">
 						<StatusDot variant="success" size="sm" />
 						{m.autolist_running()}
@@ -1213,8 +1212,8 @@
 							<span class="autolist-pill-extra">· {m.autolist_version()} {status.version}</span>
 						{/if}
 					</span>
-				{/if}
-			</div>
+				</div>
+			{/if}
 			<p class="autolist-subtitle">{m.autolist_tab_desc()}</p>
 		</div>
 
@@ -1992,13 +1991,6 @@
 		align-items: center;
 		gap: 0.625rem;
 		flex-wrap: wrap;
-	}
-	.autolist-title {
-		margin: 0;
-		font-size: var(--fs-h3, 1.125rem);
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.25;
 	}
 	.autolist-pill {
 		display: inline-flex;

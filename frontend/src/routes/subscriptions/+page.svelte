@@ -90,12 +90,8 @@
 	}
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_subscriptions()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_subscriptions()} description={m.subscriptions_page_desc()} />
+	<PageHeader description={m.subscriptions_page_desc()} />
 	{#if $subscriptionsAvailable === 'firc'}
 		<EmptyState title={m.subscriptions_page_unavailable_firc()} />
 	{:else if $subscriptionsAvailable === 'not-installed'}

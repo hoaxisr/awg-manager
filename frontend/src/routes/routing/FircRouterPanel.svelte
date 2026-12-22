@@ -98,7 +98,6 @@
 	<div class="firc-panel">
 		<header class="firc-strip">
 			<div class="firc-strip-title">
-				<h1 class="title">{m.firc_router_title()}</h1>
 				<Badge variant={st.state === 'ready' ? 'default' : st.state === 'unsupported' ? 'warning' : 'muted'} size="xs" mono>
 					{STATE_LABEL[st.state](st)}
 				</Badge>
@@ -193,14 +192,6 @@
 		gap: 0.5rem;
 		flex: 1 1 auto;
 		min-width: 0;
-	}
-
-	.title {
-		margin: 0;
-		font-size: var(--fs-h3, 1.125rem);
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.25;
 	}
 
 	.firc-run {
