@@ -63,6 +63,9 @@ pub struct EngineConfig {
     pub rules: Vec<Rule>,
     /// Where a flow goes when no rule matches.
     pub fallback: Target,
+    /// Where shoes keeps copies of remote rule sets; `None` unless the user set
+    /// a directory, and then they are in memory only.
+    pub rule_cache_dir: Option<PathBuf>,
 }
 
 /// The capture device. The host (NDMS `OpkgTunN`) owns its address, MTU and
@@ -171,15 +174,27 @@ pub struct Rule {
     pub target: Target,
 }
 
-/// A local sing-box rule-set file.
-///
-/// shoes reads it at start and on reload only. A changed list has to come under
-/// a new path: the configuration then differs and is reloaded, and until the
-/// reload a restart still finds the old list.
+/// A sing-box rule set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuleSet {
-    pub path: PathBuf,
-    pub format: RuleSetFormat,
+pub enum RuleSet {
+    /// A local file. shoes reads it at start and on reload only. A changed list
+    /// has to come under a new path: the configuration then differs and is
+    /// reloaded, and until the reload a restart still finds the old list.
+    File {
+        path: PathBuf,
+        format: RuleSetFormat,
+    },
+    /// A list shoes downloads and refreshes itself.
+    Remote {
+        /// `http://` or `https://`.
+        url: String,
+        format: RuleSetFormat,
+        /// `<number><s|m|h|d>`; shoes takes 24h without one.
+        update_interval: Option<String>,
+        /// The route of the download: direct or a tunnel. shoes takes no group
+        /// on the route it needs before it can start.
+        via: Target,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +267,13 @@ pub enum ConfigError {
         rule: usize,
         value: String,
     },
+    /// The URL is not repeated: it can hold a token.
+    InvalidRuleSetUrl {
+        rule: usize,
+    },
+    UnsupportedDownloadRoute {
+        rule: usize,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -293,6 +315,13 @@ impl fmt::Display for ConfigError {
             Self::InvalidDomain { rule, value } => {
                 write!(f, "rule {rule}: {value:?} is not a domain name")
             }
+            Self::InvalidRuleSetUrl { rule } => {
+                write!(f, "rule {rule}: a rule set URL is not an HTTP(S) URL")
+            }
+            Self::UnsupportedDownloadRoute { rule } => write!(
+                f,
+                "rule {rule}: a rule set can be downloaded only directly or through a tunnel"
+            ),
         }
     }
 }
@@ -312,8 +341,8 @@ pub enum Apply {
 
 /// Decides how to get from the running configuration to the wanted one.
 ///
-/// shoes changes the controller and the Fake DNS pools only on a restart, and a
-/// pool belongs to its TUN device by name. Everything else this module emits is
+/// shoes changes the controller, the Fake DNS pools and the rule cache directory
+/// only on a restart, and a pool belongs to its TUN device by name. Everything else this module emits is
 /// applied by a reload, during which the host-configured device stays open.
 pub fn apply_kind(running: &EngineConfig, wanted: &EngineConfig) -> Apply {
     if running == wanted {
@@ -321,6 +350,7 @@ pub fn apply_kind(running: &EngineConfig, wanted: &EngineConfig) -> Apply {
     } else if running.controller != wanted.controller
         || running.dns.fake_ip != wanted.dns.fake_ip
         || running.tun.device != wanted.tun.device
+        || running.rule_cache_dir != wanted.rule_cache_dir
     {
         Apply::Restart
     } else {
@@ -392,7 +422,7 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     )?;
     rules.push_str("      no_resolve: true\n");
     for (index, rule) in config.rules.iter().enumerate() {
-        let names = name_leaves(index, rule)?;
+        let names = name_leaves(index, rule, &config.tunnels)?;
         let mut destination = names.clone();
         if !rule.ip_cidrs.is_empty() {
             destination.push(leaf("ip_cidr", &cidrs(index, &rule.ip_cidrs)?));
@@ -436,6 +466,14 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     let dns = dns(&config.dns)?;
 
     let mut out = String::new();
+    if let Some(directory) = &config.rule_cache_dir {
+        writeln!(
+            out,
+            "- global_settings:\n    rule_cache_dir: {}\n",
+            quoted(absolute(directory)?)
+        )
+        .expect("writing to a String");
+    }
     write!(
         out,
         "- clash_api_path: {}\n  secret: {}\n\n{groups}",
@@ -491,7 +529,7 @@ fn policy(
 }
 
 /// The rule's conditions on the destination name, one flow mapping each.
-fn name_leaves(index: usize, rule: &Rule) -> Result<Vec<String>, ConfigError> {
+fn name_leaves(index: usize, rule: &Rule, tunnels: &[Tunnel]) -> Result<Vec<String>, ConfigError> {
     let mut leaves = Vec::new();
     for (key, values) in [
         ("domain", &rule.domains),
@@ -512,16 +550,60 @@ fn name_leaves(index: usize, rule: &Rule) -> Result<Vec<String>, ConfigError> {
         leaves.push(leaf(key, &names));
     }
     for set in &rule.rule_sets {
-        let format = match set.format {
-            RuleSetFormat::Binary => "srs",
-            RuleSetFormat::Source => "singbox_json",
-        };
-        leaves.push(format!(
-            "{{path: {}, format: {format}}}",
-            quoted(absolute(&set.path)?)
-        ));
+        leaves.push(rule_set(index, set, tunnels)?);
     }
     Ok(leaves)
+}
+
+fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, ConfigError> {
+    let name = |format: &RuleSetFormat| match format {
+        RuleSetFormat::Binary => "srs",
+        RuleSetFormat::Source => "singbox_json",
+    };
+    match set {
+        RuleSet::File { path, format } => Ok(format!(
+            "{{path: {}, format: {}}}",
+            quoted(absolute(path)?),
+            name(format)
+        )),
+        RuleSet::Remote {
+            url,
+            format,
+            update_interval,
+            via,
+        } => {
+            let valid = ["http://", "https://"].iter().any(|scheme| {
+                url.strip_prefix(scheme).is_some_and(|rest| {
+                    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_graphic())
+                })
+            });
+            if !valid {
+                return Err(ConfigError::InvalidRuleSetUrl { rule: index });
+            }
+            let interface = match via {
+                Target::Direct => String::new(),
+                Target::Tunnel(tag) => {
+                    let tunnel = tunnels
+                        .iter()
+                        .find(|tunnel| tunnel.tag == *tag)
+                        .ok_or_else(|| ConfigError::UnknownTunnel { tag: tag.clone() })?;
+                    format!("bind_interface: {}, ", quoted(&tunnel.interface))
+                }
+                Target::Block => {
+                    return Err(ConfigError::UnsupportedDownloadRoute { rule: index });
+                }
+            };
+            let interval = update_interval
+                .as_ref()
+                .map(|interval| format!("update_interval: {}, ", quoted(interval)))
+                .unwrap_or_default();
+            Ok(format!(
+                "{{url: {}, format: {}, {interval}download: {{client_chain: {{{interface}protocol: {{type: direct}}}}, bootstrap_url: system}}}}",
+                quoted(url),
+                name(format)
+            ))
+        }
+    }
 }
 
 fn cidrs(index: usize, values: &[String]) -> Result<Vec<String>, ConfigError> {
@@ -902,6 +984,7 @@ pub(crate) mod tests {
             groups: Vec::new(),
             rules: Vec::new(),
             fallback: Target::Direct,
+            rule_cache_dir: None,
         }
     }
 
@@ -944,7 +1027,7 @@ pub(crate) mod tests {
                 sources: strings(&["192.168.1.50", "192.168.1.64/26"]),
                 domain_suffixes: strings(&["example.com"]),
                 ip_cidrs: strings(&["203.0.113.0/24", "2001:db8::/32"]),
-                rule_sets: vec![RuleSet {
+                rule_sets: vec![RuleSet::File {
                     path: dir.join("set.json"),
                     format: RuleSetFormat::Source,
                 }],
@@ -1145,6 +1228,101 @@ pub(crate) mod tests {
                 })
             );
         }
+    }
+
+    fn remote(url: &str, update_interval: Option<&str>, via: Target) -> RuleSet {
+        RuleSet::Remote {
+            url: url.to_owned(),
+            format: RuleSetFormat::Binary,
+            update_interval: update_interval.map(str::to_owned),
+            via,
+        }
+    }
+
+    fn with_remote(set: RuleSet) -> EngineConfig {
+        let mut config = minimal();
+        config.tunnels = vec![Tunnel {
+            tag: "t1".to_owned(),
+            interface: "nwg0".to_owned(),
+        }];
+        config.rules = vec![Rule {
+            rule_sets: vec![set],
+            target: Target::Block,
+            ..Rule::default()
+        }];
+        config
+    }
+
+    // B35: shoes is told to download the list, over the chosen route; a cache
+    // directory appears only when the user set one.
+    #[test]
+    fn b35_remote_rule_sets_are_downloaded_by_shoes() {
+        let url = "https://lists.example/a.srs?k=1";
+        let mut config = with_remote(remote(url, None, Target::Direct));
+        let yaml = render(&config).expect("renders");
+        assert!(
+            yaml.contains(
+                "    - conditions: {url: \"https://lists.example/a.srs?k=1\", format: srs, \
+                 download: {client_chain: {protocol: {type: direct}}, bootstrap_url: system}}\n      \
+                 action: block\n      no_resolve: true\n"
+            ),
+            "{yaml}"
+        );
+        assert!(!yaml.contains("global_settings"), "{yaml}");
+
+        config = with_remote(remote(url, Some("1d"), Target::Tunnel("t1".to_owned())));
+        config.rule_cache_dir = Some(PathBuf::from("/opt/var/rules"));
+        let yaml = render(&config).expect("renders");
+        assert!(
+            yaml.starts_with("- global_settings:\n    rule_cache_dir: \"/opt/var/rules\"\n\n"),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains(
+                "format: srs, update_interval: \"1d\", download: {client_chain: \
+                 {bind_interface: \"nwg0\", protocol: {type: direct}}, bootstrap_url: system}}"
+            ),
+            "{yaml}"
+        );
+    }
+
+    // B35: a URL or a route shoes cannot use refuses the configuration, and
+    // the refusal does not repeat the URL.
+    #[test]
+    fn b35_refused_remote_rule_sets() {
+        for url in [
+            "",
+            "https://",
+            "ftp://lists.example/a.srs",
+            "https://lists.example/a b?token",
+        ] {
+            let refused = error(&with_remote(remote(url, None, Target::Direct)));
+            assert_eq!(refused, ConfigError::InvalidRuleSetUrl { rule: 0 });
+            assert!(!refused.to_string().contains("token"));
+        }
+        let url = "https://lists.example/a.srs";
+        assert_eq!(
+            error(&with_remote(remote(url, None, Target::Block))),
+            ConfigError::UnsupportedDownloadRoute { rule: 0 }
+        );
+        assert_eq!(
+            error(&with_remote(remote(
+                url,
+                None,
+                Target::Tunnel("gone".to_owned())
+            ))),
+            ConfigError::UnknownTunnel {
+                tag: "gone".to_owned()
+            }
+        );
+        let mut config = minimal();
+        config.rule_cache_dir = Some(PathBuf::from("rules"));
+        assert_eq!(
+            error(&config),
+            ConfigError::InvalidPath {
+                path: PathBuf::from("rules")
+            }
+        );
     }
 
     // B32: private destinations go direct before any rule of the user, even
@@ -1390,7 +1568,12 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            edit(|c| c.rules[2].rule_sets[0].path = PathBuf::from("lists/set.json")),
+            edit(|c| {
+                c.rules[2].rule_sets[0] = RuleSet::File {
+                    path: PathBuf::from("lists/set.json"),
+                    format: RuleSetFormat::Source,
+                }
+            }),
             ConfigError::InvalidPath {
                 path: PathBuf::from("lists/set.json")
             }
@@ -1538,6 +1721,9 @@ pub(crate) mod tests {
         assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
         wanted = running.clone();
         wanted.tun.device = "opkgtun1".to_owned();
+        assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
+        wanted = running.clone();
+        wanted.rule_cache_dir = Some(PathBuf::from("/opt/var/rules"));
         assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
     }
 
