@@ -147,6 +147,16 @@
         pendingTab = null;
     }
 
+    // `chip` — раздел внутри FakeIP: у другой вкладки он в адресе лишний. Пока
+    // ждём ответа «уйти или остаться», не трогаем — переход ещё может состояться.
+    $effect(() => {
+        const url = new URL($page.url);
+        if (activeTab === 'fakeip' || pendingTab !== null) return;
+        if (url.searchParams.get('tab') === 'fakeip' || !url.searchParams.has('chip')) return;
+        url.searchParams.delete('chip');
+        void goto(url, { replaceState: true, keepFocus: true, noScroll: true });
+    });
+
     // In fakeip-tun mode, land on the FakeIP tab instead of the tproxy-
     // oriented default — the tproxy view would show the engine as "running"
     // while the tproxy slot is disabled, which is misleading. The FakeIP UI

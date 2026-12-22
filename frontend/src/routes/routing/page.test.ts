@@ -55,6 +55,7 @@ vi.stubGlobal('ResizeObserver', class {
 	disconnect() {}
 });
 
+import { m } from '$lib/i18n';
 import Page from './+page.svelte';
 
 const tab = () => get(h.page).url.searchParams.get('tab');
@@ -115,5 +116,22 @@ describe('отказ сменить вкладку', () => {
 		h.goto('/routing?tab=policy');
 		await waitFor(() => expect(tab()).toBe('singbox'));
 		expect(heading()).toBe('Sing-box');
+	});
+
+	it('раздел FakeIP из ссылки меню: «Остаться» убирает его из адреса, «Уйти» — сохраняет', async () => {
+		const chip = () => get(h.page).url.searchParams.get('chip');
+		h.staging.set({ hasDraft: true });
+		open('/routing?tab=singbox');
+		await waitFor(() => expect(heading()).toBe('Sing-box'));
+
+		h.goto('/routing?tab=fakeip&chip=inbounds');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Остаться' }));
+		await waitFor(() => expect(chip()).toBeNull());
+		expect(tab()).toBe('singbox');
+
+		h.goto('/routing?tab=fakeip&chip=inbounds');
+		await fireEvent.click(await screen.findByRole('button', { name: m.routing_page_leave() }));
+		await waitFor(() => expect(tab()).toBe('fakeip'));
+		expect(chip()).toBe('inbounds');
 	});
 });
