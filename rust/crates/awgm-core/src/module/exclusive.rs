@@ -4,7 +4,7 @@
 //! ядро держит `flock` на чужих файлах-замках из его манифеста: служба вне AWGM рядом не
 //! запустится, а уже работающая — причина отказа.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -16,7 +16,7 @@ use awgm_proto::manifest::{Exclusive as Decl, LockFile};
 use awgm_proto::name::ModuleName;
 use tokio::sync::Mutex;
 
-use super::Installed;
+use super::Registry;
 use crate::bus::{Bus, Event};
 use crate::data::CoreData;
 use crate::log;
@@ -41,7 +41,7 @@ struct Inner {
     bus: Bus,
     /// `--sys-root`.
     root: PathBuf,
-    mods: HashMap<ModuleName, Decl>,
+    reg: Registry,
     /// По группе; под замком — и запись `core.json`: права выдаются по одному.
     st: Mutex<HashMap<String, Locks>>,
 }
@@ -54,19 +54,24 @@ enum Locks {
 }
 
 impl Exclusive {
-    pub fn new(store: StoreHandle<CoreData>, bus: Bus, root: PathBuf, mods: &[Installed]) -> Exclusive {
-        let mods = mods.iter().filter_map(|i| Some((i.manifest.name.clone(), i.manifest.exclusive.clone()?))).collect();
-        Exclusive(Arc::new(Inner { store, bus, root, mods, st: Mutex::default() }))
+    pub fn new(store: StoreHandle<CoreData>, bus: Bus, root: PathBuf, reg: Registry) -> Exclusive {
+        Exclusive(Arc::new(Inner { store, bus, root, reg, st: Mutex::default() }))
     }
 
     /// Замки держателей — до запуска модулей: служба, стартующая с роутером, не успеет раньше.
+    /// Держатель без манифеста: его замков ядро не знает; право остаётся у него.
     pub async fn start(&self) {
-        for (name, d) in &self.0.mods {
-            let mut st = self.0.st.lock().await;
-            if self.0.holder(&d.group).as_ref() == Some(name)
-                && let Err(e) = self.0.confirm(d, &mut st)
-            {
-                log::warn(format_args!("модуль {name}: группа {}: {}", d.group, e.text()));
+        let mut st = self.0.st.lock().await;
+        for (group, name) in &self.0.store.get().exclusive {
+            let r = match self.0.reg.manifest(name.as_str()) {
+                None => Err("манифеста нет, замки не взяты".to_owned()),
+                Some(m) => match m.exclusive.as_ref().filter(|d| d.group == *group) {
+                    Some(d) => self.0.confirm(d, &mut st).map_err(|e| e.text()),
+                    None => Ok(()),
+                },
+            };
+            if let Err(e) = r {
+                log::warn(format_args!("модуль {name}: группа {group}: {e}"));
             }
         }
     }
@@ -77,9 +82,9 @@ impl Exclusive {
         let mut st = self.0.st.lock().await;
         let holder = self.0.holder(&d.group);
         if holder.as_ref() == Some(name) {
-            self.0.confirm(d, &mut st)?;
+            self.0.confirm(&d, &mut st)?;
         }
-        Ok(ExclusiveState { group: d.group.clone(), holder, lock: None, error: None })
+        Ok(ExclusiveState { group: d.group, holder, lock: None, error: None })
     }
 
     /// Взять право; своё — успех.
@@ -89,7 +94,33 @@ impl Exclusive {
 
     /// Вернуть право; не своё — успех.
     pub async fn free(&self, name: &ModuleName) -> Result<(), Refusal> {
-        self.detached(name, |i, name| async move { i.free(name).await }).await
+        if self.0.reg.manifest(name.as_str()).is_some_and(|m| m.exclusive.is_none()) {
+            return Err(Refusal::Undeclared);
+        }
+        self.forget(name).await
+    }
+
+    /// Стереть право модуля во всех группах и отпустить их замки (R018); манифест не нужен.
+    pub async fn forget(&self, name: &ModuleName) -> Result<(), Refusal> {
+        self.detached(name, |i, name| async move { i.forget(name).await }).await
+    }
+
+    /// `forget` каждому держателю, которого нет в реестре: файлов модуля нет, вернуть право
+    /// некому. Только под замком spool: до него `core.json` может вести другое ядро. Возврат —
+    /// чьё право снято.
+    pub async fn forget_absent(&self) -> Vec<ModuleName> {
+        let holders: BTreeSet<ModuleName> = self.0.store.get().exclusive.values().cloned().collect();
+        let mut out = Vec::new();
+        for name in holders.into_iter().filter(|n| self.0.reg.slot(n.as_str()).is_none()) {
+            match self.forget(&name).await {
+                Ok(()) => {
+                    log::warn(format_args!("модуль {name} не установлен: его право на группу снято"));
+                    out.push(name);
+                }
+                Err(e) => log::warn(format_args!("модуль {name} не установлен, право на группу не снято: {}", e.text())),
+            }
+        }
+        out
     }
 
     /// В своей задаче: обрыв соединения не разрывает замки и запись держателя.
@@ -102,14 +133,14 @@ impl Exclusive {
 
     /// Для списка модулей; `None` — модуль группы не объявлял.
     pub async fn view(&self, name: &ModuleName) -> Option<ExclusiveState> {
-        let d = self.0.mods.get(name)?;
+        let d = self.0.decl(name).ok()?;
         let st = self.0.st.lock().await;
         let (lock, error) = match st.get(&d.group) {
             Some(Locks::Failed(Refusal::Busy(t))) => (Some(t.clone()), None),
             Some(Locks::Failed(e)) => (None, Some(e.text())),
             _ => (None, None),
         };
-        Some(ExclusiveState { group: d.group.clone(), holder: self.0.holder(&d.group), lock, error })
+        Some(ExclusiveState { holder: self.0.holder(&d.group), group: d.group, lock, error })
     }
 }
 
@@ -125,14 +156,17 @@ impl Refusal {
 }
 
 impl Inner {
-    fn decl(&self, name: &ModuleName) -> Result<&Decl, Refusal> {
-        self.mods.get(name).ok_or(Refusal::Undeclared)
+    fn decl(&self, name: &ModuleName) -> Result<Decl, Refusal> {
+        self.reg.manifest(name.as_str()).and_then(|m| m.exclusive.clone()).ok_or(Refusal::Undeclared)
     }
 
-    /// Держатель — установленный модуль этой группы: удалённый права не держит.
+    /// Держатель — запись `core.json`; манифеста нет (файлы повреждены) — право всё равно его
+    /// (П5). Исключение — модуль, чей манифест читается и этой группы не называет: её движка у
+    /// него больше нет.
     fn holder(&self, group: &str) -> Option<ModuleName> {
         let h = self.store.get().exclusive.get(group).cloned()?;
-        self.mods.get(&h).is_some_and(|d| d.group == group).then_some(h)
+        let left = self.reg.manifest(h.as_str()).is_some_and(|m| m.exclusive.as_ref().is_none_or(|d| d.group != group));
+        (!left).then_some(h)
     }
 
     fn changed(&self) {
@@ -163,37 +197,34 @@ impl Inner {
         let d = self.decl(&name)?;
         let mut st = self.st.lock().await;
         match self.holder(&d.group) {
-            Some(h) if h == name => return self.confirm(d, &mut st),
+            Some(h) if h == name => return self.confirm(&d, &mut st),
             Some(h) => return Err(Refusal::Held(h)),
             None => {}
         }
         let files = lock_all(&self.root, &d.locks)?;
-        self.write(&d.group, Some(name)).await?;
-        st.insert(d.group.clone(), Locks::Taken { _files: files });
+        let group = d.group.clone();
+        self.write(move |x| drop(x.insert(group, name))).await?;
+        st.insert(d.group, Locks::Taken { _files: files });
         self.changed();
         Ok(())
     }
 
-    async fn free(&self, name: ModuleName) -> Result<(), Refusal> {
-        let d = self.decl(&name)?;
+    async fn forget(&self, name: ModuleName) -> Result<(), Refusal> {
         let mut st = self.st.lock().await;
-        if self.holder(&d.group).as_ref() != Some(&name) {
+        let held: Vec<String> = self.store.get().exclusive.iter().filter(|(_, h)| **h == name).map(|(g, _)| g.clone()).collect();
+        if held.is_empty() {
             return Ok(());
         }
         // Сначала запись: не вышла — право и замки прежние.
-        self.write(&d.group, None).await?;
-        st.remove(&d.group);
+        self.write(move |x| x.retain(|_, h| *h != name)).await?;
+        st.retain(|g, _| !held.contains(g));
         self.changed();
         Ok(())
     }
 
-    async fn write(&self, group: &str, holder: Option<ModuleName>) -> Result<(), Refusal> {
-        let group = group.to_owned();
+    async fn write(&self, f: impl FnOnce(&mut BTreeMap<String, ModuleName>) + Send + 'static) -> Result<(), Refusal> {
         let r = self.store.update(move |c| {
-            match holder {
-                Some(h) => c.exclusive.insert(group, h),
-                None => c.exclusive.remove(&group),
-            };
+            f(&mut c.exclusive);
             Ok::<(), std::convert::Infallible>(())
         });
         r.await.map(drop).map_err(|e| Refusal::Internal(format!("core.json: {e}")))
@@ -244,6 +275,7 @@ fn lock(path: &Path, title: &str) -> Result<Flock, Refusal> {
 pub(crate) mod tests {
     use super::*;
     use crate::bus::SubKind;
+    use crate::module::{Broken, Found, Installed, Source};
     use crate::data::CORE_SCHEMA;
     use crate::testutil::TmpDir;
     use serde_json::json;
@@ -256,7 +288,7 @@ pub(crate) mod tests {
         m.name = name.parse().unwrap();
         let locks = if locks { vec![LockFile { path: LOCK.into(), title: "FIRC".into() }] } else { vec![] };
         m.exclusive = Some(Decl { group: "routing".into(), locks });
-        Installed { manifest: Arc::new(m), dir: PathBuf::new() }
+        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk }
     }
 
     /// Служба вне AWGM: берёт замок, как `fircd`; `None` — занят. `Flock` — ради явного снятия:
@@ -275,9 +307,13 @@ pub(crate) mod tests {
 
     /// Новое ядро на том же каталоге данных.
     fn core(d: &Path, mods: &[Installed]) -> (Exclusive, Bus) {
+        core_on(d, Registry::of(mods.to_vec()))
+    }
+
+    fn core_on(d: &Path, reg: Registry) -> (Exclusive, Bus) {
         let store = crate::store::load::<CoreData>(d.join("core.json"), CORE_SCHEMA, |m| log::warn(m)).unwrap();
         let bus = Bus::new("t".into());
-        (Exclusive::new(store, bus.clone(), d.to_owned(), mods), bus)
+        (Exclusive::new(store, bus.clone(), d.to_owned(), reg), bus)
     }
 
     fn both() -> [Installed; 2] {
@@ -531,17 +567,87 @@ pub(crate) mod tests {
         assert!(service(&d).is_none());
     }
 
-    // Удалённый модуль права не держит; модуль без `exclusive` — отказ. Мутация: `holder` без
-    // сверки с установленными → `Held` — красный.
+    // П5: удалённый модуль держит право, пока его не снимет `forget_absent`; модуль без
+    // `exclusive` — отказ. Мутация: `forget_absent` не стирает запись → `Held` — красный.
     #[tokio::test]
     async fn exclusive_removed_module_frees_group() {
         let d = TmpDir::new("excl");
         core(&d, &both()).0.take(&name("shoes")).await.unwrap();
         let (x, _) = core(&d, &[member("firc", false)]);
+        assert_eq!(x.take(&name("firc")).await, Err(Refusal::Held(name("shoes"))));
+        assert_eq!(x.forget_absent().await, [name("shoes")]);
         assert_eq!(x.get(&name("firc")).await, Ok(state(None, None)));
         x.take(&name("firc")).await.unwrap();
         assert_eq!(x.take(&name("shoes")).await, Err(Refusal::Undeclared));
         assert_eq!(x.view(&name("shoes")).await, None);
+    }
+
+    fn broken(n: &str) -> Found {
+        Found::Broken(Broken { name: name(n), reason: "r".into() })
+    }
+
+    /// `core.json` до старта: группа → держатель.
+    fn seed(d: &Path, x: serde_json::Value) -> Vec<u8> {
+        std::fs::write(d.join("core.json"), json!({"schema": CORE_SCHEMA, "exclusive": x}).to_string()).unwrap();
+        std::fs::read(d.join("core.json")).unwrap()
+    }
+
+    fn on_disk(d: &Path) -> serde_json::Value {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(d.join("core.json")).unwrap()).unwrap()["exclusive"].clone()
+    }
+
+    // Review Focus 5, R018. Мутации: прежний `holder` со сверкой манифеста → `take(bb)` проходит;
+    // `free` требует манифест → право не снять; `start` молчит → нет `W` — красный.
+    #[tokio::test]
+    async fn exclusive_broken_holder_keeps_right() {
+        let d = TmpDir::new("excl");
+        let before = seed(&d, json!({"routing": "aa"}));
+        let (x, _) = core_on(&d, Registry::new(vec![broken("aa"), Found::Ok(member("bb", true))]).unwrap());
+        log::take_lines();
+        x.start().await;
+        let w = log::take_lines();
+        assert!(matches!(&w[..], [l] if l.starts_with("W модуль aa: группа routing")), "{w:?}");
+        assert!(service(&d).is_some(), "замки держателя без манифеста неизвестны");
+        assert_eq!(x.take(&name("bb")).await, Err(Refusal::Held(name("aa"))));
+        assert_eq!(x.get(&name("bb")).await, Ok(state(Some("aa"), None)));
+        assert_eq!(std::fs::read(d.join("core.json")).unwrap(), before);
+        x.free(&name("aa")).await.unwrap();
+        assert_eq!(on_disk(&d), serde_json::Value::Null);
+        x.take(&name("bb")).await.unwrap();
+        assert_eq!(on_disk(&d), json!({"routing": "bb"}));
+    }
+
+    // Мутация: не смотреть в реестр → снято и право `cc`; держатель без манифеста — «нет в
+    // реестре» → то же; без записи в журнал — красный.
+    #[tokio::test]
+    async fn exclusive_forget_absent_only_missing() {
+        let d = TmpDir::new("excl");
+        seed(&d, json!({"routing": "aa", "vpn": "cc", "dns": "aa"}));
+        let (x, _) = core_on(&d, Registry::new(vec![broken("cc")]).unwrap());
+        log::take_lines();
+        assert_eq!(x.forget_absent().await, [name("aa")]);
+        assert_eq!(on_disk(&d), json!({"vpn": "cc"}));
+        let w = log::take_lines();
+        assert!(matches!(&w[..], [l] if l.starts_with("W ") && l.contains("aa")), "{w:?}");
+        assert_eq!(x.forget_absent().await, []);
+    }
+
+    // R018. Мутации: не отпустить замок → служба не стартует; `forget` стирает и чужое право →
+    // байты другие — красный.
+    #[tokio::test]
+    async fn exclusive_forget_erases_right_and_unlocks() {
+        let d = TmpDir::new("excl");
+        let (x, _) = core(&d, &both());
+        let shoes = name("shoes");
+        x.take(&shoes).await.unwrap();
+        assert!(service(&d).is_none());
+        x.forget(&shoes).await.unwrap();
+        assert_eq!(on_disk(&d), serde_json::Value::Null);
+        assert!(service(&d).is_some());
+        x.take(&name("firc")).await.unwrap();
+        let bytes = std::fs::read(d.join("core.json")).unwrap();
+        x.forget(&shoes).await.unwrap();
+        assert_eq!(std::fs::read(d.join("core.json")).unwrap(), bytes);
     }
 
     // Запись не вышла — права нет и замок отпущен; `free` с тем же отказом право сохраняет.
@@ -552,7 +658,7 @@ pub(crate) mod tests {
         let data = d.join("data");
         std::fs::create_dir(&data).unwrap();
         let store = crate::store::load::<CoreData>(data.join("core.json"), CORE_SCHEMA, |m| log::warn(m)).unwrap();
-        let x = Exclusive::new(store, Bus::new("t".into()), d.to_path_buf(), &both());
+        let x = Exclusive::new(store, Bus::new("t".into()), d.to_path_buf(), Registry::of(both().to_vec()));
         let shoes = name("shoes");
         std::fs::rename(&data, d.join("away")).unwrap();
         assert!(matches!(x.take(&shoes).await, Err(Refusal::Internal(_))));

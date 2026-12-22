@@ -2,12 +2,13 @@
 //! Процесс модуля, сроки и коды выхода ведёт задача-владелец (`sup.rs`); здесь — то, что
 //! читают `core.sock` (опознание по pid) и HTTP (список, действия).
 
+pub mod disk;
 pub mod exclusive;
 mod orphan;
 pub mod proxy;
 mod sup;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -17,16 +18,89 @@ use awgm_proto::name::ModuleName;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::bus::Bus;
+use crate::bus::{Bus, Event};
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
 #[cfg(test)]
 pub(crate) use sup::tests::module as test_module;
 
+/// Откуда модуль.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Каталог модулей (`disk`).
+    Disk,
+    /// `serve --module` dev-сборки.
+    #[cfg(feature = "dev")]
+    Flag,
+}
+
 /// Установленный модуль: манифест и каталог распакованного архива.
+#[derive(Debug, Clone)]
 pub struct Installed {
     pub manifest: Arc<Manifest>,
     pub dir: PathBuf,
+    pub source: Source,
+}
+
+/// Модуль установлен, но файлы его негодны (B14): в списке он `failed` с этой причиной.
+#[derive(Debug)]
+pub struct Broken {
+    pub name: ModuleName,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub enum Found {
+    Ok(Installed),
+    Broken(Broken),
+}
+
+/// Установленные модули: одна карта на надзор и право группы. Замок не держится через `await`;
+/// под ним берутся замки `Shared`, владельцев и шины, но не наоборот.
+#[derive(Clone)]
+pub struct Registry(Arc<Mutex<Reg>>);
+
+struct Reg {
+    /// По имени: порядок списка.
+    slots: BTreeMap<ModuleName, Arc<Slot>>,
+    /// `Modules::shutdown` вызван: новых записей нет.
+    closed: bool,
+}
+
+impl Registry {
+    /// Одно имя дважды — отказ: у двух модулей был бы один сокет.
+    pub fn new(found: Vec<Found>) -> Result<Registry, String> {
+        let mut slots = BTreeMap::new();
+        for f in found {
+            let s = Slot::new(f);
+            if let Some(old) = slots.insert(s.name.clone(), Arc::new(s)) {
+                return Err(format!("модуль {} задан дважды", old.name));
+            }
+        }
+        Ok(Registry(Arc::new(Mutex::new(Reg { slots, closed: false }))))
+    }
+
+    /// Манифест модуля с годными файлами.
+    pub fn manifest(&self, name: &str) -> Option<Arc<Manifest>> {
+        Some(self.slot(name)?.installed.as_ref()?.manifest.clone())
+    }
+
+    fn slot(&self, name: &str) -> Option<Arc<Slot>> {
+        self.lock().slots.values().find(|s| s.name.as_str() == name).cloned()
+    }
+
+    fn slots(&self) -> Vec<Arc<Slot>> {
+        self.lock().slots.values().cloned().collect()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Reg> {
+        lock(&self.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(mods: Vec<Installed>) -> Registry {
+        Registry::new(mods.into_iter().map(Found::Ok).collect()).unwrap()
+    }
 }
 
 /// Каталоги модулей: `run` — сокеты и рабочие каталоги (`/var/run/awgm-core`), `data` —
@@ -44,7 +118,10 @@ pub fn sock_path(run: &Path, name: &ModuleName) -> PathBuf {
 /// Строка списка модулей (`GET /api/modules`, В9).
 #[derive(Debug, Clone)]
 pub struct ModuleInfo {
-    pub manifest: Arc<Manifest>,
+    pub name: ModuleName,
+    /// `None` — файлы повреждены.
+    pub manifest: Option<Arc<Manifest>>,
+    pub source: Source,
     pub state: ModuleState,
     pub reason: Option<String>,
     pub waiting_for: Option<Dep>,
@@ -87,13 +164,30 @@ impl Shared {
 }
 
 pub(crate) struct Slot {
-    installed: Installed,
-    sock: PathBuf,
+    name: ModuleName,
+    /// `None` — файлы повреждены: владельца нет, состояние не меняется.
+    installed: Option<Installed>,
     sh: Mutex<Shared>,
 }
 
+impl Slot {
+    fn new(f: Found) -> Slot {
+        let sh = Shared::new(None);
+        match f {
+            Found::Ok(i) => Slot { name: i.manifest.name.clone(), installed: Some(i), sh: Mutex::new(sh) },
+            Found::Broken(b) => {
+                Slot { name: b.name, installed: None, sh: Mutex::new(Shared { state: ModuleState::Failed, reason: Some(b.reason), ..sh }) }
+            }
+        }
+    }
+
+    fn state(&self) -> ModuleState {
+        lock(&self.sh).state
+    }
+}
+
 /// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
-fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -103,63 +197,90 @@ pub struct Modules {
 }
 
 struct Inner {
-    /// По имени: порядок списка.
-    slots: Arc<[Slot]>,
-    /// Очереди задач-владельцев, по индексу `slots`; `None` — реестр без процессов (тесты).
-    txs: Vec<Option<mpsc::UnboundedSender<Cmd>>>,
-    tasks: Mutex<Vec<JoinHandle<()>>>,
+    reg: Registry,
+    /// Задачи-владельцы; меняется только под замком `reg`. Не в `Registry`: его держит и сам
+    /// владелец, и конец всех `Modules` не закрыл бы его очередь.
+    hands: Mutex<BTreeMap<ModuleName, Hand>>,
+    /// `None` — реестр без процессов (тесты).
+    env: Option<Env>,
 }
 
-/// Задача-владелец на каждый модуль; запуск — в ней. `tap` шины берётся здесь, до возврата:
-/// события после `spawn` владелец не пропустит.
-pub fn spawn(mut installed: Vec<Installed>, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
-    installed.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
-    let slots: Arc<[Slot]> = installed
-        .into_iter()
-        .map(|i| {
-            let sock = sock_path(&paths.run, &i.manifest.name);
-            Slot { installed: i, sock, sh: Mutex::new(Shared::new(None)) }
-        })
-        .collect();
-    let paths = Arc::new(paths);
-    let mut txs = Vec::with_capacity(slots.len());
-    let mut tasks = Vec::with_capacity(slots.len());
-    for me in 0..slots.len() {
-        let (tx, rx) = mpsc::unbounded_channel();
-        txs.push(Some(tx));
-        let owner = sup::Owner::new(me, slots.clone(), paths.clone(), bus.clone(), tunnels.clone(), rx, bus.tap());
-        tasks.push(tokio::spawn(owner.run()));
+/// Владелец модуля: очередь и задача.
+struct Hand {
+    tx: mpsc::UnboundedSender<Cmd>,
+    task: JoinHandle<()>,
+}
+
+/// Окружение владельца.
+struct Env {
+    paths: Arc<Paths>,
+    bus: Bus,
+    tunnels: Tunnels,
+}
+
+/// Записи реестра — через `adopt`: задача-владелец на каждый исправный модуль, запуск — в ней.
+pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
+    let env = Env { paths: Arc::new(paths), bus, tunnels };
+    let m = Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: Some(env) }) };
+    for i in m.x.reg.slots().iter().filter_map(|s| s.installed.clone()) {
+        // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
+        let _ = m.adopt(Found::Ok(i));
     }
-    Modules { x: Arc::new(Inner { slots, txs, tasks: Mutex::new(tasks) }) }
+    m
 }
 
 impl Modules {
-    fn find(&self, name: &str) -> Option<usize> {
-        self.x.slots.iter().position(|s| s.installed.manifest.name.as_str() == name)
-    }
-
-    fn slot(&self, name: &str) -> Option<&Slot> {
-        self.find(name).map(|i| &self.x.slots[i])
+    /// Новая запись и владелец; годный модуль стартует. Имя занято — `Conflict`, после `shutdown`
+    /// — `Closed`. Проверка «закрыт», запись и её очередь — под одним замком: `shutdown` либо
+    /// увидит владельца, либо не даст ему появиться. `tap` шины берётся здесь, до возврата:
+    /// события после него владелец не пропустит.
+    pub fn adopt(&self, f: Found) -> Result<(), ActionError> {
+        let Some(env) = &self.x.env else { return Err(ActionError::Closed) };
+        let slot = Arc::new(Slot::new(f));
+        {
+            let mut r = self.x.reg.lock();
+            if r.closed {
+                return Err(ActionError::Closed);
+            }
+            let mut hands = lock(&self.x.hands);
+            // Исправная запись без владельца — из `spawn`: он её сейчас и получает.
+            if let Some(old) = r.slots.get(&slot.name)
+                && (old.installed.is_none() || hands.contains_key(&slot.name))
+            {
+                return Err(ActionError::Conflict(old.state()));
+            }
+            if let Some(i) = &slot.installed {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let owner = sup::Owner::new(i.clone(), slot.clone(), self.x.reg.clone(), env, rx);
+                hands.insert(slot.name.clone(), Hand { tx, task: tokio::spawn(owner.run()) });
+            }
+            r.slots.insert(slot.name.clone(), slot);
+        }
+        env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "added".to_owned() });
+        Ok(())
     }
 
     pub fn manifest(&self, name: &str) -> Option<Arc<Manifest>> {
-        self.slot(name).map(|s| s.installed.manifest.clone())
+        self.x.reg.manifest(name)
     }
 
     /// pid процесса модуля, запущенного ядром; `None` — не запущен. Владелец снимает pid под
     /// тем же замком, что и подбирает процесс: повторно выданный номер опознание не пройдёт.
     pub fn pid(&self, name: &str) -> Option<i32> {
-        self.slot(name).and_then(|s| lock(&s.sh).pid)
+        self.x.reg.slot(name).and_then(|s| lock(&s.sh).pid)
     }
 
     pub fn list(&self) -> Vec<ModuleInfo> {
         self.x
-            .slots
+            .reg
+            .slots()
             .iter()
             .map(|s| {
                 let sh = lock(&s.sh);
                 ModuleInfo {
-                    manifest: s.installed.manifest.clone(),
+                    name: s.name.clone(),
+                    manifest: s.installed.as_ref().map(|i| i.manifest.clone()),
+                    source: s.installed.as_ref().map_or(Source::Disk, |i| i.source),
                     state: sh.state,
                     reason: sh.reason.clone(),
                     waiting_for: sh.waiting_for.clone(),
@@ -171,20 +292,29 @@ impl Modules {
     }
 
     pub fn state(&self, name: &str) -> Option<ModuleState> {
-        self.slot(name).map(|s| lock(&s.sh).state)
+        self.x.reg.slot(name).map(|s| s.state())
     }
 
     /// Путь `mod-<имя>.sock`.
     pub fn sock(&self, name: &str) -> Option<PathBuf> {
-        self.slot(name).map(|s| s.sock.clone())
+        let s = self.x.reg.slot(name)?;
+        Some(sock_path(&self.x.env.as_ref()?.paths.run, &s.name))
     }
 
-    /// Команда владельцу и его ответ; владельца нет (остановлены) — `Closed`.
+    fn tx(&self, name: &str) -> Option<mpsc::UnboundedSender<Cmd>> {
+        lock(&self.x.hands).iter().find(|(n, _)| n.as_str() == name).map(|(_, h)| h.tx.clone())
+    }
+
+    /// Команда владельцу и его ответ; владельца нет: остановлены — `Closed`, повреждён —
+    /// `Conflict`.
     async fn act(&self, name: &str, cmd: fn(oneshot::Sender<Result<(), ActionError>>) -> Cmd) -> Result<(), ActionError> {
-        let i = self.find(name).ok_or(ActionError::NotFound)?;
+        let Some(owner) = self.tx(name) else {
+            let r = self.x.reg.lock();
+            let s = r.slots.values().find(|s| s.name.as_str() == name).ok_or(ActionError::NotFound)?;
+            return Err(if r.closed { ActionError::Closed } else { ActionError::Conflict(s.state()) });
+        };
         let (tx, rx) = oneshot::channel();
-        let sent = self.x.txs[i].as_ref().is_some_and(|t| t.send(cmd(tx)).is_ok());
-        if !sent {
+        if owner.send(cmd(tx)).is_err() {
             return Err(ActionError::Closed);
         }
         rx.await.unwrap_or(Err(ActionError::Closed))
@@ -209,17 +339,21 @@ impl Modules {
     }
 
     /// Остановка всех модулей одновременно; ожидание зависимостей и запуск по событию
-    /// прекращаются. Команда уходит владельцам в момент вызова, ожидание — в возвращённом
-    /// будущем: вызвавший до закрытия шины знает, что `Shutdown` в очереди раньше любого
-    /// выхода модуля, вызванного концом потока событий.
+    /// прекращаются, новых модулей нет (`adopt` — `Closed`). Команда уходит владельцам в момент
+    /// вызова, ожидание — в возвращённом будущем: вызвавший до закрытия шины знает, что
+    /// `Shutdown` в очереди раньше любого выхода модуля, вызванного концом потока событий.
     pub fn shutdown(self) -> impl Future<Output = ()> {
-        for tx in self.x.txs.iter().flatten() {
-            let _ = tx.send(Cmd::Shutdown);
+        let hands = {
+            let mut r = self.x.reg.lock();
+            r.closed = true;
+            std::mem::take(&mut *lock(&self.x.hands))
+        };
+        for h in hands.values() {
+            let _ = h.tx.send(Cmd::Shutdown);
         }
-        let tasks = std::mem::take(&mut *self.x.tasks.lock().unwrap_or_else(PoisonError::into_inner));
         async move {
-            for t in tasks {
-                let _ = t.await;
+            for h in hands.into_values() {
+                let _ = h.task.await;
             }
         }
     }
@@ -230,7 +364,7 @@ impl Modules {
         if version != crate::VERSION {
             return Err(ReadyError::VersionMismatch);
         }
-        let Some(tx) = self.find(name.as_str()).and_then(|i| self.x.txs[i].as_ref()) else { return Ok(()) };
+        let Some(tx) = self.tx(name.as_str()) else { return Ok(()) };
         let (ack, done) = oneshot::channel();
         if tx.send(Cmd::Ready(ack)).is_ok() {
             let _ = done.await;
@@ -242,7 +376,7 @@ impl Modules {
     /// модуль выходит с 69 сразу после 204, и выход не должен обогнать регистрацию.
     /// Состояние зависимости читает владелец.
     pub async fn blocked(&self, name: &ModuleName, dep: Dep) {
-        let Some(tx) = self.find(name.as_str()).and_then(|i| self.x.txs[i].as_ref()) else { return };
+        let Some(tx) = self.tx(name.as_str()) else { return };
         let (ack, done) = oneshot::channel();
         if tx.send(Cmd::Blocked(dep, ack)).is_ok() {
             let _ = done.await;
@@ -252,7 +386,8 @@ impl Modules {
     /// Владельцы разобрали всё, что пришло до вызова, включая проверки туннелей в полёте.
     #[cfg(test)]
     pub(crate) async fn sync(&self) {
-        for tx in self.x.txs.iter().flatten() {
+        let txs: Vec<_> = lock(&self.x.hands).values().map(|h| h.tx.clone()).collect();
+        for tx in txs {
             let (ack, done) = oneshot::channel();
             if tx.send(Cmd::Sync(ack)).is_ok() {
                 let _ = done.await;
@@ -264,8 +399,7 @@ impl Modules {
     #[cfg(test)]
     pub(crate) fn hold(&self, name: &str) -> oneshot::Sender<()> {
         let (tx, rx) = oneshot::channel();
-        let i = self.find(name).unwrap();
-        let _ = self.x.txs[i].as_ref().unwrap().send(Cmd::Hold(rx));
+        let _ = self.tx(name).unwrap().send(Cmd::Hold(rx));
         tx
     }
 
@@ -273,16 +407,19 @@ impl Modules {
     #[cfg(test)]
     pub(crate) fn stuck() -> Modules {
         let m = Modules::fixed(Vec::new());
-        m.x.tasks.lock().unwrap().push(tokio::spawn(std::future::pending()));
+        let hand = Hand { tx: mpsc::unbounded_channel().0, task: tokio::spawn(std::future::pending()) };
+        lock(&m.x.hands).insert("stuck".parse().unwrap(), hand);
         m
     }
 
     /// Реестр без процессов: манифесты и заданные pid. Тесты `coresock_*`.
     #[cfg(test)]
     pub(crate) fn fixed(mods: Vec<(Installed, Option<i32>)>) -> Modules {
-        let slots: Arc<[Slot]> =
-            mods.into_iter().map(|(i, pid)| Slot { installed: i, sock: PathBuf::new(), sh: Mutex::new(Shared::new(pid)) }).collect();
-        let txs = slots.iter().map(|_| None).collect();
-        Modules { x: Arc::new(Inner { slots, txs, tasks: Mutex::default() }) }
+        let (installed, pids): (Vec<_>, Vec<_>) = mods.into_iter().map(|(i, pid)| { let n = i.manifest.name.clone(); (i, (n, pid)) }).unzip();
+        let reg = Registry::of(installed);
+        for (name, pid) in pids {
+            lock(&reg.slot(name.as_str()).unwrap().sh).pid = pid;
+        }
+        Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: None }) }
     }
 }

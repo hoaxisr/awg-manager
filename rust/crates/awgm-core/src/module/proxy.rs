@@ -119,7 +119,7 @@ mod tests {
 
     use super::*;
     use crate::http::{App, router};
-    use crate::module::{Paths, test_module};
+    use crate::module::{Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::supervisor;
@@ -192,7 +192,7 @@ mod tests {
             test_module(&d, "bad", "exit 1"),
         ];
         let mut tap = w.bus.tap();
-        let m = crate::module::spawn(mods, Paths { run: d.join("run"), data: d.join("data") }, w.bus.clone(), t.clone());
+        let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data") }, w.bus.clone(), t.clone());
         m.ready(&"hello".parse().unwrap(), crate::VERSION).await.unwrap();
         while m.state("bad") != Some(ModuleState::Failed) {
             tap.recv().await.unwrap();
@@ -236,7 +236,7 @@ mod tests {
             let fake = fake.clone();
             tokio::spawn(async move { axum::serve(l, fake).await });
         }
-        let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), &[]);
+        let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone() });
         Px { _f: f, _d: d, m, app, seen, sse, _hooks: hooks }
     }

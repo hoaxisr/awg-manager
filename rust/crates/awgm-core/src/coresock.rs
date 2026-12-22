@@ -387,7 +387,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::bus::EVENTS_CAP;
-    use crate::module::Installed;
+    use crate::module::{Installed, Registry, Source};
     use crate::ndms::forms;
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
@@ -408,7 +408,7 @@ mod tests {
         m.name = name.parse().unwrap();
         m.resources = resources.iter().map(|s| s.to_string()).collect();
         m.streams = streams.iter().map(|s| s.to_string()).collect();
-        Installed { manifest: Arc::new(m), dir: PathBuf::new() }
+        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk }
     }
 
     /// `hello` — все права; `other` — `tunnels.read` и `tunnels.write`; `ro` — только
@@ -452,8 +452,8 @@ mod tests {
         let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
         let run = d.join("run");
         let l = bind(&run).unwrap();
-        let installed: Vec<Installed> = mods.iter().map(|(i, _)| Installed { manifest: i.manifest.clone(), dir: i.dir.clone() }).collect();
-        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), &installed);
+        let reg = Registry::of(mods.iter().map(|(i, _)| i.clone()).collect());
+        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg);
         exclusive.start().await;
         let cs = CoreSock { tunnels: t.clone(), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: Modules::fixed(mods), exclusive: exclusive.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));

@@ -3,6 +3,7 @@
 //! структуры ответа их полей не имеют. Модули — список и действия (В9), события панели (В7)
 //! и прокси `/api/m/<имя>/*`.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -26,7 +27,7 @@ use serde::de::DeserializeOwned;
 
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::module::exclusive::Exclusive;
-use crate::module::{ActionError, ModuleInfo, Modules, proxy};
+use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
@@ -272,13 +273,16 @@ async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
 }
 
 /// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
-/// `waitingFor` — только у `waiting`.
+/// `waitingFor` — только у `waiting`. У повреждённого модуля манифеста нет: название — имя, без
+/// `version`, `menu` и `ui` пусты.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModuleOut<'a> {
     name: &'a ModuleName,
-    version: &'a str,
-    title: &'a L10n,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'a str>,
+    source: &'static str,
+    title: Cow<'a, L10n>,
     description: &'a L10n,
     state: ModuleState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -296,7 +300,9 @@ struct ModuleOut<'a> {
 
 fn module_out(i: &ModuleInfo, exclusive: Option<ExclusiveState>) -> ModuleOut<'_> {
     use ModuleState::*;
-    let m = &i.manifest;
+    static NO_TEXT: L10n = L10n { ru: String::new(), en: String::new() };
+    static NO_UI: Ui = Ui { routes: Vec::new() };
+    let m = i.manifest.as_deref();
     let failed = i.state == Failed;
     // «Запустить» решает владелец модуля (F3: ожидание `requires.modules` — нет).
     let mut actions = Vec::new();
@@ -306,22 +312,27 @@ fn module_out(i: &ModuleInfo, exclusive: Option<ExclusiveState>) -> ModuleOut<'_
     if matches!(i.state, Starting | Running | Waiting) {
         actions.push("stop");
     }
-    if matches!(i.state, Stopped | Failed | Waiting | Outdated) {
+    if m.is_some() && matches!(i.state, Stopped | Failed | Waiting | Outdated) {
         actions.push("reset");
     }
     ModuleOut {
-        name: &m.name,
-        version: &m.version,
-        title: &m.title,
-        description: &m.description,
+        name: &i.name,
+        version: m.map(|m| m.version.as_str()),
+        source: match i.source {
+            Source::Disk => "catalog",
+            #[cfg(feature = "dev")]
+            Source::Flag => "flag",
+        },
+        title: m.map_or_else(|| Cow::Owned(L10n { ru: i.name.to_string(), en: i.name.to_string() }), |m| Cow::Borrowed(&m.title)),
+        description: m.map_or(&NO_TEXT, |m| &m.description),
         state: i.state,
         reason: i.reason.as_deref().filter(|_| failed),
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,
         exclusive,
-        menu: &m.menu,
-        ui: &m.ui,
+        menu: m.map_or(&[], |m| &m.menu),
+        ui: m.map_or(&NO_UI, |m| &m.ui),
     }
 }
 
@@ -329,7 +340,7 @@ async fn modules_list(State(a): State<App>) -> Response {
     let list = a.modules.list();
     let mut out = Vec::with_capacity(list.len());
     for i in &list {
-        out.push(module_out(i, a.exclusive.view(&i.manifest.name).await));
+        out.push(module_out(i, a.exclusive.view(&i.name).await));
     }
     Json(out).into_response()
 }
@@ -424,7 +435,7 @@ mod tests {
     use tokio::sync::mpsc;
     use tower::ServiceExt;
 
-    use crate::module::{Installed, Paths, test_module};
+    use crate::module::{Broken, Found, Installed, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::{Observed, State as St};
@@ -455,7 +466,7 @@ mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
-        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), &[]);
+        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone() });
         Hx { _f: f, d, w, t, app, _hooks: hooks }
     }
@@ -497,9 +508,13 @@ mod tests {
 
         /// Модули-скрипты (задача 9) в каталоге теста; `app` — с ними.
         fn modules(&mut self, mods: Vec<Installed>) -> Modules {
+            self.registry(Registry::of(mods))
+        }
+
+        fn registry(&mut self, reg: Registry) -> Modules {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
-            let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), &mods);
-            let m = crate::module::spawn(mods, p, self.w.bus.clone(), self.t.clone());
+            let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
+            let m = crate::module::spawn(reg, p, self.w.bus.clone(), self.t.clone());
             self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone() });
             m
         }
@@ -597,11 +612,11 @@ mod tests {
         let waits = test_module(&d, "bb", "exit 0");
         let mut wm = Manifest::clone(&waits.manifest);
         wm.requires.modules = vec!["aa".parse().unwrap()];
-        let waits = Installed { manifest: Arc::new(wm), dir: waits.dir };
+        let waits = Installed { manifest: Arc::new(wm), ..waits };
         let cc = test_module(&d, "cc", "exec sleep 1000");
         let mut cm = Manifest::clone(&cc.manifest);
         cm.exclusive = Some(awgm_proto::manifest::Exclusive { group: "routing".into(), locks: vec![] });
-        let cc = Installed { manifest: Arc::new(cm), dir: cc.dir };
+        let cc = Installed { manifest: Arc::new(cm), ..cc };
         x.w.store.update(|c| {
             c.exclusive.insert("routing".into(), "cc".parse().unwrap());
             Ok::<(), ()>(())
@@ -634,6 +649,28 @@ mod tests {
             assert!(cc.get(k).is_some(), "{k}: {cc}");
         }
         assert_eq!((cc["version"].as_str(), &cc["title"], &cc["ui"]), (Some(crate::VERSION), &json!({"ru": "П", "en": "H"}), &json!({"routes": []})));
+        m.shutdown().await;
+    }
+
+    // B14, В1. Мутация: `reset` у повреждённого (ручка ответила бы 409); `version` пустой строкой
+    // → красный.
+    #[tokio::test]
+    async fn http_modules_broken_row() {
+        let mut x = hx().await;
+        let cc = test_module(&x.d.join("mods"), "cc", "exec sleep 1000");
+        let aa = Broken { name: "aa".parse().unwrap(), reason: "файлы модуля повреждены: x".into() };
+        let m = x.registry(Registry::new(vec![Found::Ok(cc), Found::Broken(aa)]).unwrap());
+        let (s, v) = x.call("GET", "/api/modules", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let none = json!({"ru": "", "en": ""});
+        let want = json!({
+            "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
+            "reason": "файлы модуля повреждены: x", "stderrTail": [], "actions": [], "menu": [], "ui": {"routes": []}
+        });
+        assert_eq!(v[0], want);
+        assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));
+        let (s, v) = x.call("GET", "/api/m/aa/x", None).await;
+        assert_eq!((s, v["details"]["state"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("failed")), "{v}");
         m.shutdown().await;
     }
 

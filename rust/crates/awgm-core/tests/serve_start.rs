@@ -335,6 +335,130 @@ fn serve_second_core_keeps_first_core_sock() {
     assert!(ok, "{lines:#?}");
 }
 
+/// `<sys-root>/opt/lib/awg-manager/modules`.
+fn modules_dir(t: &TmpDir) -> PathBuf {
+    let d = t.join("root/opt/lib/awg-manager/modules");
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Модуль-скрипт `<каталог>/<имя>/1/` и `current` на него.
+fn put_module(modules: &Path, name: &str) {
+    let v = modules.join(name).join("1");
+    std::fs::create_dir_all(&v).unwrap();
+    let m = serde_json::json!({
+        "name": name, "version": awgm_proto::VERSION, "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""},
+        "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},
+        "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
+    });
+    std::fs::write(v.join("manifest.json"), m.to_string()).unwrap();
+    std::fs::write(v.join("run.src"), "#!/bin/sh\nexec sleep 1000\n").unwrap();
+    // Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой
+    // `fork` параллельного теста и дал бы ETXTBSY при запуске.
+    assert!(Command::new("install").arg("-m755").arg(v.join("run.src")).arg(v.join("run.sh")).status().unwrap().success());
+    std::os::unix::fs::symlink("1", modules.join(name).join("current")).unwrap();
+}
+
+/// `core.json` до старта: право группы `routing` у `aa`.
+fn seed_right(t: &TmpDir) -> PathBuf {
+    std::fs::create_dir_all(t.join("data")).unwrap();
+    let f = t.join("data/core.json");
+    std::fs::write(&f, r#"{"schema":1,"exclusive":{"routing":"aa"}}"#).unwrap();
+    f
+}
+
+fn right(core_json: &Path) -> serde_json::Value {
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(core_json).unwrap()).unwrap()["exclusive"]["routing"].clone()
+}
+
+// B14. Мутации: `find` не вызван; отказ старта на повреждённом → красный.
+#[test]
+fn serve_starts_with_broken_module_b14() {
+    let (t, rci) = (tmp("broken"), Rci::start(false));
+    let d = modules_dir(&t);
+    put_module(&d, "good");
+    std::fs::create_dir(d.join("bad")).unwrap();
+    std::os::unix::fs::symlink("2.0", d.join("bad/current")).unwrap();
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    core.wait_line("I ядро готово");
+    let (s, v) = api(&addr, "/api/modules");
+    assert_eq!((s.as_str(), v.as_array().map(Vec::len)), ("200", Some(2)), "{v}");
+    let (bad, good) = (&v[0], &v[1]);
+    assert_eq!((bad["name"].as_str(), bad["state"].as_str()), (Some("bad"), Some("failed")), "{v}");
+    assert!(bad["reason"].as_str().unwrap().starts_with("файлы модуля повреждены: "), "{v}");
+    assert_eq!((good["name"].as_str(), good["source"].as_str(), good["state"].as_str()), (Some("good"), Some("catalog"), Some("starting")), "{v}");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+}
+
+// П5. Каталог модулей не прочитан — ядро работает, а право держателя, которого не видно, цело;
+// каталога нет — держателя и правда нет, право снято. Мутации: `Err` как пустой список → право
+// стёрто; без `forget_absent` в `serve` → не стёрто во втором случае — красный.
+#[test]
+fn serve_unreadable_modules_dir_keeps_rights() {
+    let (t, rci) = (tmp("unread"), Rci::start(false));
+    let core_json = seed_right(&t);
+    let d = modules_dir(&t);
+    std::fs::remove_dir(&d).unwrap();
+    std::fs::write(&d, "x").unwrap();
+    let mut core = Core::start(&t, &rci);
+    core.wait_line("I ядро готово");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with("E каталог модулей ") && l.contains(&d.display().to_string())), "{lines:#?}");
+    assert_eq!(right(&core_json), "aa");
+    assert_eq!(std::fs::read(&d).unwrap(), b"x");
+
+    std::fs::remove_file(&d).unwrap();
+    let mut core = Core::start(&t, &rci);
+    core.wait_line("I ядро готово");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with("W модуль aa не установлен")), "{lines:#?}");
+    assert_eq!(right(&core_json), serde_json::Value::Null);
+}
+
+// Второй процесс до замка spool `core.json` только читает. Мутация: `forget_absent` до
+// `facade::start` → право стёрто, красный.
+#[test]
+fn serve_second_core_keeps_rights() {
+    let (t, rci) = (tmp("twicer"), Rci::start(false));
+    let mut first = Core::start(&t, &rci);
+    first.wait_line("I ядро готово");
+    let core_json = seed_right(&t);
+    let (ok, lines) = Core::start(&t, &rci).exit(false);
+    assert!(!ok && lines.iter().any(|l| l.contains("занят другим процессом")), "{lines:#?}");
+    assert_eq!(right(&core_json), "aa");
+    let (ok, lines) = first.exit(true);
+    assert!(ok, "{lines:#?}");
+}
+
+// П12: один модуль и флагом, и на диске — отказ старта: у двух был бы один сокет. Мутация:
+// `Registry::new` молча берёт последний → ядро стартует, красный (по сроку).
+#[cfg(feature = "dev")]
+#[test]
+fn serve_module_flag_and_disk_same_name_refused() {
+    let t = tmp("both");
+    let d = modules_dir(&t);
+    put_module(&d, "aa");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
+        .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
+        .arg(t.join("data"))
+        .arg("--sys-root")
+        .arg(t.join("root"))
+        .arg("--module")
+        .arg(format!("aa={}", d.join("aa/1").display()))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    assert!(!exit_within(child, WAIT).success());
+    let mut err = String::new();
+    stderr.read_to_string(&mut err).unwrap();
+    assert!(err.starts_with("E модуль aa задан дважды"), "{err}");
+}
+
 // Dev-сборка говорит о себе при старте — до готовности ядра. Мутация: без строки
 // `сборка dev` в `serve` → красный.
 #[cfg(feature = "dev")]
