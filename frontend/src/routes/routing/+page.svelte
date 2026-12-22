@@ -427,7 +427,6 @@
                 {accessPolicies}
                 {policyDevices}
                 {policyInterfaces}
-                missing={missing.includes('accessPolicies')}
                 openPolicy={deepLinkPolicy}
             />
     {:else if activeTab === 'clientvpn'}

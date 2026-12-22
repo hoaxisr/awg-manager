@@ -2844,7 +2844,6 @@
 	"access_policy_refresh_failed": "Не удалось обновить политики доступа",
 	"access_policy_refreshed": "Политики обновлены",
 	"access_policy_refresh_error": "Ошибка обновления политик: {message}",
-	"access_policy_no_data": "Данные политик не получены от маршрутизатора. Нажмите «Загрузить недостающее» в заголовке страницы, чтобы повторить запрос.",
 	"access_policy_empty": "Нет политик доступа. Создайте политику, чтобы направить трафик устройств через выбранные интерфейсы.",
 	"access_policy_delete_title": "Удаление политики",
 	"access_policy_delete_message": "Удалить политику «{name}»?",
@@ -7937,5 +7936,7 @@
 	"servers_ext_wiz_err_reality_apply": "Не удалось применить Reality",
 	"routing_singbox_rewrite_deleted_reload_failed": "Перезапись удалена, но список не обновился",
 	"diag_checks_report_failed": "Не удалось скачать отчёт",
-	"tunnel_state_idle": "Простаивает"
+	"tunnel_state_idle": "Простаивает",
+	"access_policy_load_failed": "Не удалось загрузить политики",
+	"routing_client_load_failed": "Не удалось загрузить правила клиентов"
 }

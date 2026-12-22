@@ -2684,7 +2684,6 @@
 	"access_policy_refresh_failed": "Failed to update access policies",
 	"access_policy_refreshed": "Policies updated",
 	"access_policy_refresh_error": "Policy update error: {message}",
-	"access_policy_no_data": "Policy data was not received from the router. Click “Load missing” in the page header to retry.",
 	"access_policy_empty": "No access policies. Create a policy to route devices’ traffic through the selected interfaces.",
 	"access_policy_delete_title": "Delete policy",
 	"access_policy_delete_message": "Delete policy “{name}”?",
@@ -7683,5 +7682,7 @@
 	"servers_ext_wiz_err_reality_apply": "Could not apply Reality",
 	"routing_singbox_rewrite_deleted_reload_failed": "The rewrite was deleted, but the list was not refreshed",
 	"diag_checks_report_failed": "Could not download the report",
-	"tunnel_state_idle": "Idle"
+	"tunnel_state_idle": "Idle",
+	"access_policy_load_failed": "Could not load policies",
+	"routing_client_load_failed": "Could not load client rules"
 }

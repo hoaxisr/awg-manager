@@ -4,6 +4,7 @@
     import { api } from '$lib/api/client';
     import type { AccessPolicy, PolicyDevice, PolicyGlobalInterface } from '$lib/types';
     import { ConfirmModal, StoreStatusBadge, Button } from '$lib/components/ui';
+    import { LoadError } from '$lib/components/layout';
     import RoutingCreateButton from '$lib/components/routing/RoutingCreateButton.svelte';
     import { PolicyTable, PolicyCreateModal, PolicyEditView } from '$lib/components/accesspolicy';
     import { notifications } from '$lib/stores/notifications';
@@ -14,12 +15,11 @@
         accessPolicies: AccessPolicy[];
         policyDevices: PolicyDevice[];
         policyInterfaces: PolicyGlobalInterface[];
-        missing?: boolean;
         /** Deep-link из настроек sing-box: открыть редактор этой политики (#573). */
         openPolicy?: string | null;
     }
 
-    let { accessPolicies, policyDevices, policyInterfaces, missing = false, openPolicy = null }: Props = $props();
+    let { accessPolicies, policyDevices, policyInterfaces, openPolicy = null }: Props = $props();
 
     let policyCreateOpen = $state(false);
     let policyCreating = $state(false);
@@ -200,10 +200,8 @@
     </div>
 
     {#if accessPolicies.length === 0}
-        {#if missing}
-            <div class="warn-hint">
-                {m.access_policy_no_data()}
-            </div>
+        {#if !$accessPoliciesStore.data && $accessPoliciesStore.error}
+            <LoadError title={m.access_policy_load_failed()} error={$accessPoliciesStore.error} onretry={() => accessPoliciesStore.refetch()} />
         {:else}
             <div class="empty-hint">
                 {m.access_policy_empty()}

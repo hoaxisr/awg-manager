@@ -132,4 +132,17 @@ describe('MonitoringTab: загрузка конфигов', () => {
 		expect(queryByText(/stale\.example/)).toBeNull();
 		expect(queryByText(/fresh\.example/)).not.toBeNull();
 	});
+
+	it('статус не загрузился — причина и «Повторить», а не туннели без мониторинга', async () => {
+		pingCheckStatus.applyMutationResponse(null as never);
+		api.getPingCheckStatus.mockRejectedValue(new Error('Роутер занят обновлением'));
+		await pingCheckStatus.refetch();
+		const { findByRole, getByRole, findByText } = render(MonitoringTab);
+		expect((await findByRole('alert')).textContent).toContain('Не удалось загрузить мониторинг: Роутер занят обновлением');
+
+		current = [status('a')];
+		api.getPingCheckStatus.mockImplementation(async () => current);
+		getByRole('button', { name: 'Повторить' }).click();
+		await findByText('a');
+	});
 });

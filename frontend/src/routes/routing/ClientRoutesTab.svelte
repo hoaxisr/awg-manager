@@ -6,6 +6,7 @@
     import { ConfirmModal, StoreStatusBadge, Button, Dropdown, type DropdownOption } from '$lib/components/ui';
     import { ClientRouteCard, ClientRouteCreateModal } from '$lib/components/clientroute';
     import { notifications } from '$lib/stores/notifications';
+    import { LoadError } from '$lib/components/layout';
     import { clientRoutesStore } from '$lib/stores/routing';
     import RoutingTabBodySkeleton from './RoutingTabBodySkeleton.svelte';
     import RoutingCreateButton from '$lib/components/routing/RoutingCreateButton.svelte';
@@ -214,7 +215,9 @@
     {/if}
 </div>
 
-{#if bodyLoading}
+{#if !$clientRoutesStore.data && $clientRoutesStore.error}
+    <LoadError title={m.routing_client_load_failed()} error={$clientRoutesStore.error} onretry={() => clientRoutesStore.refetch()} />
+{:else if bodyLoading}
     <RoutingTabBodySkeleton />
 {:else if clientRoutes.length === 0}
     <div class="empty-hint">{m.routing_client_empty()}</div>
