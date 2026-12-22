@@ -19,7 +19,7 @@
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
 	import DownloadErrorNotice from '$lib/components/downloads/DownloadErrorNotice.svelte';
 	import { Link } from 'lucide-svelte';
-	import { m } from '$lib/i18n';
+	import { m, uiText, type UiText } from '$lib/i18n';
 	import { reasonText } from '$lib/utils/failure';
 
 	interface Props {
@@ -32,7 +32,7 @@
 	let addUrl = $state('');
 	let addType = $state<'geoip' | 'geosite'>('geosite');
 	let busy = $state<string | null>(null);
-	let err = $state('');
+	let err = $state<UiText>('');
 	// URL of the in-flight add — captured at submit time so the progress
 	// bar in the Add section keeps tracking the original download even
 	// if the user starts typing a different URL into the input or the
@@ -351,7 +351,7 @@
 			pendingDelete = null;
 			onrefresh();
 		} catch (e: unknown) {
-			err = m.tunnels_delete_failed({ name: f.path.split('/').pop() ?? f.path, reason: reasonText(e) });
+			err = () => m.tunnels_delete_failed({ name: fileName(f.path), reason: reasonText(e) });
 		} finally {
 			busy = null;
 		}
@@ -404,7 +404,7 @@
 		</div>
 	</header>
 
-	{#if err}<div class="error-banner">{err}</div>{/if}
+	{#if err}<div class="error-banner">{uiText(err)}</div>{/if}
 
     <div>
 		{#if routeSettingsError}
