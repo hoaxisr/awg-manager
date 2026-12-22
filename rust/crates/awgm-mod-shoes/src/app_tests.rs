@@ -947,6 +947,38 @@ async fn b50_a_destroyed_interface_is_made_again() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B50: the interface is the one the core's creation names, whatever its list
+// says; what is recorded is removed even when the list does not have it, and an
+// interface that is no longer the module's does not stop a disable.
+#[tokio::test]
+async fn b50_the_core_names_the_interface() {
+    let mut h = H::holder().await;
+    h.fake.rule(
+        "POST",
+        "/ndms/interfaces",
+        409,
+        json!({"code": "conflict", "message": "exists", "details": {"id": "OpkgTun4"}}),
+    );
+    let m = h.started().await;
+    let state = h.serving().await;
+    assert_eq!(
+        state["interface"],
+        json!({"id": "OpkgTun4", "kernel": "opkgtun4"})
+    );
+    assert_eq!(h.data()["owned"]["tun"], "OpkgTun4");
+    h.fake.rule("GET", "/ndms/interfaces", 200, json!([]));
+    h.fake.rule(
+        "DELETE",
+        "/ndms/interfaces",
+        403,
+        json!({"code": "not_owned", "message": "foreign"}),
+    );
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun4"), 1);
+    assert_eq!(h.count("DELETE /exclusive"), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B53: tunnels by id, the choice of a group without `via.`, tests and selection.
 #[tokio::test]
 async fn b53_nodes_delay_and_select() {

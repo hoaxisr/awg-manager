@@ -10,6 +10,7 @@ use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
 use serde_json::{Value, json};
 
 use crate::data::Net;
+use crate::log;
 
 /// The module's id of the interface, part of the NDMS label.
 const OWN_ID: &str = "tun";
@@ -30,7 +31,7 @@ pub struct Iface {
     pub kernel: String,
 }
 
-/// The interfaces that carry this module's label.
+/// The interfaces that carry this module's label, as the core's list has them.
 pub async fn find(core: &Core) -> Result<Vec<Iface>, CoreError> {
     Ok(core
         .ndms_interfaces()
@@ -51,21 +52,33 @@ pub async fn find(core: &Core) -> Result<Vec<Iface>, CoreError> {
 }
 
 /// The module's interface, created when there is none.
+///
+/// The core looks at a fresh list when it creates, and names the one that is
+/// there in its refusal. Its interface list is not asked: hooks keep it, and it
+/// can still hold an interface that was just removed.
 pub async fn ensure(core: &Core) -> Result<Iface, CoreError> {
-    if let Some(found) = find(core).await?.into_iter().next() {
-        return Ok(found);
+    let request = CreateIface {
+        class: IfaceClass::OpkgTun,
+        own_id: OWN_ID.parse().expect("a valid own id"),
+        description: "AWG Manager shoes".to_owned(),
+    };
+    match core.ndms_create_iface(&request).await {
+        Ok(made) => Ok(Iface {
+            id: made.id,
+            kernel: made.kernel,
+        }),
+        Err(CoreError::Api { status: 409, body }) => {
+            let id = body.details.as_ref().and_then(|d| d["id"].as_str());
+            match id {
+                Some(id) => Ok(Iface {
+                    id: id.to_owned(),
+                    kernel: id.to_ascii_lowercase(),
+                }),
+                None => Err(CoreError::Api { status: 409, body }),
+            }
+        }
+        Err(e) => Err(e),
     }
-    let made = core
-        .ndms_create_iface(&CreateIface {
-            class: IfaceClass::OpkgTun,
-            own_id: OWN_ID.parse().expect("a valid own id"),
-            description: "AWG Manager shoes".to_owned(),
-        })
-        .await?;
-    Ok(Iface {
-        id: made.id,
-        kernel: made.kernel,
-    })
 }
 
 /// Brings the interface to the settings of B50. Idempotent.
@@ -149,9 +162,18 @@ fn route_command(id: &str, net: Net, add: bool) -> Value {
     json!({ family: { "route": route } })
 }
 
-/// Removes the interface; one that is gone already is not an error.
+/// Removes the interface. One that is gone, or is no longer labelled as this
+/// module's, is nothing to remove.
 pub async fn delete(core: &Core, id: &str) -> Result<(), CoreError> {
-    core.ndms_delete_iface(id).await
+    match core.ndms_delete_iface(id).await {
+        Err(CoreError::Api { status: 403, body }) if body.code == "not_owned" => {
+            log::warn(format_args!(
+                "{id} is not this module's interface and stays"
+            ));
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 async fn write(core: &Core, cmds: Vec<Value>, tolerate: &[&str]) -> Result<(), CoreError> {

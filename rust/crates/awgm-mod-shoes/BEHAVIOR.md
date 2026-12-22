@@ -446,8 +446,13 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B50 - The TUN interface is an `OpkgTun`.** Source:
   `singbox/router/fakeip_enable.go`, `fakeip_provision.go`,
-  `ndms/command/interfaces.go`, `acl.go`. Created through
-  `POST /ndms/interfaces` with the id `tun` and found again by the label. Then,
+  `ndms/command/interfaces.go`, `acl.go`. Asked for with
+  `POST /ndms/interfaces` and the id `tun`: the core creates it, or refuses with
+  409 and names the one that is there. Its interface list is not used for this:
+  hooks keep it, and after a removal it can still hold the old entry. The module
+  remembers the interface until it removes it or `iface.changed` reports
+  `ifdestroyed`; a removal takes the recorded id and the labelled ones, and one
+  that is no longer the module's stays. Then,
   as 2.x configures it: `security-level public`, the address `172.18.0.1/30` and
   `fdfe:dcba:9876::1`, permit-all ACLs for IPv4 and IPv6, MTU 1500 with MSS by
   path MTU, up. shoes creates the kernel device `opkgtunN` itself, as sing-box

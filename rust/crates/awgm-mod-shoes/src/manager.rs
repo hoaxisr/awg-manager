@@ -387,9 +387,13 @@ impl Manager {
         }
     }
 
-    /// The interface, made and set up.
+    /// The interface, made and set up. It is remembered until the module
+    /// removes it or the core tells that it was destroyed.
     fn interface(&mut self) -> Result<Iface, CoreError> {
-        let iface = self.block(tun::ensure(&self.core))?;
+        let iface = match &self.iface {
+            Some(iface) => iface.clone(),
+            None => self.block(tun::ensure(&self.core))?,
+        };
         if self.store.get().owned.tun.as_deref() != Some(&iface.id) {
             let id = iface.id.clone();
             self.record(move |owned| owned.tun = Some(id))?;
@@ -462,8 +466,11 @@ impl Manager {
         if let Some(id) = &owned.tun {
             self.block(tun::route(&self.core, id, &owned.routes, false))?;
         }
-        for iface in found {
-            self.block(tun::delete(&self.core, &iface.id))?;
+        // The recorded one too: the core's list can lag behind.
+        let mut ids: BTreeSet<String> = found.into_iter().map(|i| i.id).collect();
+        ids.extend(owned.tun.clone());
+        for id in &ids {
+            self.block(tun::delete(&self.core, id))?;
         }
         if owned != Owned::default() {
             self.record(|o| *o = Owned::default())?;
