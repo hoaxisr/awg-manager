@@ -18,7 +18,7 @@ use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq
 use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, check_sock_len};
 use axum::Router;
 use axum::extract::connect_info::{ConnectInfo, Connected};
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, State};
+use axum::extract::{FromRequestParts, Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::sse::{self, Sse};
@@ -81,7 +81,7 @@ pub fn router(s: CoreSock) -> Router {
     Router::new()
         .route("/ready", post(ready_h))
         .route("/blocked", post(blocked_h))
-        .route("/events", get(events_get).post(events_post).layer(DefaultBodyLimit::max(EVENT_BODY_MAX)))
+        .route("/events", get(events_get).post(events_post))
         .route("/tunnels", get(tunnels_list).post(tunnel_create))
         .route("/tunnels/{id}", get(tunnel_view).put(tunnel_edit))
         .route("/ndms/interfaces", get(ifaces_list).post(iface_create))
@@ -233,7 +233,7 @@ async fn events_get(State(st): State<St>, c: Caller) -> Response {
     Sse::new(ModuleEvents { head, sub, me: c.name }).into_response()
 }
 
-async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw<EVENT_BODY_MAX>) -> Result<StatusCode, ApiError> {
     let unknown = |k: &str| ApiError::new(Code::UnknownResource, format!("{k} нет в манифесте модуля {}", c.name));
     let e = match body::<Publish>(&b)? {
         Publish::Invalidate { resource, reason } if c.manifest.resources.contains(&resource) => Event::Invalidated { resource, reason },
@@ -669,7 +669,7 @@ mod tests {
         assert!(tap.try_recv().is_err());
     }
 
-    // Мутации: снять слой `DefaultBodyLimit` у `/events` → 204; вернуть экстрактор `Bytes` →
+    // Мутации: `Raw` без своего предела у `/events` → 204; вернуть экстрактор `Bytes` →
     // тело 413 — текст — красный.
     #[tokio::test]
     async fn coresock_post_events_body_limited() {
@@ -681,6 +681,7 @@ mod tests {
         assert!(tap.try_recv().is_ok());
         let (s, b) = c.raw("POST", "/events", Some("hello"), &sized(EVENT_BODY_MAX + 1)).await;
         assert_eq!((s, serde_json::from_str(&b).as_ref().map(err).unwrap()), (413, "body_too_large"), "{b}");
+        assert!(b.contains("16384 байт"), "{b}");
         assert!(tap.try_recv().is_err());
         // Предел — только у событий.
         let (s, v) = c.call("POST", "/ndms/write", "hello", json!({"cmds": [], "tolerate": ["x".repeat(EVENT_BODY_MAX)]})).await;

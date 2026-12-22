@@ -119,8 +119,8 @@ async fn recount(core: &Core, last: &mut Option<usize>) {
     }
 }
 
-/// B1: старый файл сокета снимается, новый — 0600. При выходе файл не снимается (B7): по пути может лежать уже
-/// сокет следующего экземпляра.
+/// B1: старый файл сокета снимается, новый — 0600. При выходе файл не снимается (B7): по пути
+/// может лежать уже сокет следующего экземпляра.
 fn bind(path: &Path) -> Result<UnixListener, String> {
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     match std::fs::remove_file(path) {
@@ -323,7 +323,8 @@ mod tests {
     }
 
     // B3. Мутации: снять `deny_unknown_fields` у тела → 204; `>=` вместо `>` → 200 байт
-    // отвергнуты; длина в символах → 201 байт (101 символ) приняты — красный.
+    // отвергнуты; длина в символах → 201 байт (101 символ) приняты;
+    // экстрактор `Bytes` без `raw` → 413 текстом — красный.
     #[tokio::test]
     async fn hello_b3_put_rejects_and_keeps_file() {
         let h = H::new("b3").await;
@@ -336,6 +337,8 @@ mod tests {
         let (s, v) = h.put(&json!({ "note": long }).to_string()).await;
         assert_eq!((s, v["code"].as_str()), (400, Some("hello.note_too_long")), "{v}");
         assert_eq!(v["details"], json!({"max": 200}));
+        let (s, v) = h.put(&" ".repeat(2 * 1024 * 1024 + 1)).await;
+        assert_eq!((s, v["code"].as_str()), (413, Some("body_too_large")), "{v}");
         assert!(!h.data().exists());
         assert_eq!(h.count("POST", "/events"), 0);
         // Предел — включительно и в байтах.

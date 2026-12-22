@@ -14,7 +14,7 @@ use awgm_proto::manifest::{L10n, MenuItem, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
-use axum::extract::{FromRef, FromRequest, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
@@ -150,16 +150,20 @@ impl From<TunnelError> for ApiError {
     }
 }
 
-/// Тело запроса целиком. Отказ экстрактора axum — текстом, здесь — в форме контракта: сверх
-/// предела (`DefaultBodyLimit`, без своего у маршрута — 2 МБ) — 413 `body_too_large`.
-pub(crate) struct Raw(pub Bytes);
+/// Предел тела запроса, если у ручки нет своего.
+const BODY_MAX: usize = 2 * 1024 * 1024;
 
-impl<S: Send + Sync> FromRequest<S> for Raw {
+/// Тело запроса целиком, не длиннее `MAX` байт. Отказ экстрактора axum — текстом, здесь — в
+/// форме контракта: длиннее — 413 `body_too_large` с пределом.
+pub(crate) struct Raw<const MAX: usize = BODY_MAX>(pub Bytes);
+
+impl<S: Send + Sync, const MAX: usize> FromRequest<S> for Raw<MAX> {
     type Rejection = ApiError;
 
-    async fn from_request(req: Request, s: &S) -> Result<Raw, ApiError> {
+    async fn from_request(mut req: Request, s: &S) -> Result<Self, ApiError> {
+        DefaultBodyLimit::max(MAX).apply(&mut req);
         Bytes::from_request(req, s).await.map(Raw).map_err(|e| match e.status() {
-            StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(Code::BodyTooLarge, "тело запроса длиннее предела"),
+            StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(Code::BodyTooLarge, format!("тело запроса длиннее {MAX} байт")),
             _ => ApiError::new(Code::InvalidBody, e.body_text()),
         })
     }
@@ -528,11 +532,12 @@ mod tests {
     #[tokio::test]
     async fn http_body_over_limit_is_contract_413() {
         let x = hx().await;
-        let big = " ".repeat(2 * 1024 * 1024 + 1);
+        let big = " ".repeat(BODY_MAX + 1);
         for (m, p) in [("POST", "/api/tunnels"), ("PUT", "/api/tunnels/t-aaaaaa")] {
             let (s, text) = x.raw(m, p, &big).await;
             let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{m} {p}: {e}: {text}"));
             assert_eq!((s, v["code"].as_str()), (StatusCode::PAYLOAD_TOO_LARGE, Some("body_too_large")), "{m} {p}");
+            assert!(v["message"].as_str().unwrap().contains("2097152 байт"), "{v}");
         }
     }
 
