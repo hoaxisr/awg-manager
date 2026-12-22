@@ -53,8 +53,10 @@
 		{#each lastResult as r}
 			<span class="drift-pill drift-{r.action}">{r.name}: {r.action}</span>
 		{/each}
-		{#each lastResult.filter((r) => r.warning) as r}
-			<div class="drift-warning">{r.newName ?? r.name}: {r.warning}</div>
+		{#each lastResult as r}
+			{#each [...(r.conflicts ?? []), r.error, r.warning].filter(Boolean) as reason}
+				<div class="drift-warning">{r.newName ?? r.name}: {reason}</div>
+			{/each}
 		{/each}
 	</div>
 {/if}
