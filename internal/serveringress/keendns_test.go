@@ -1086,3 +1086,31 @@ func TestResolveWANInfo_AndCGNATClassification(t *testing.T) {
 		t.Fatalf("expected empty result when WAN has no IPv4 address, got (%q, %v)", ip, priv)
 	}
 }
+
+type checkingDispatcher struct {
+	*mockDispatcher
+	checks int
+}
+
+func (d *checkingDispatcher) CheckPublications() { d.checks++ }
+
+// Транзакция, где меняется только публикация, проверяет публикации роутера один
+// раз и лишь после успеха.
+func TestCoordinator_ChecksPublicationsAfterKeenDNSOnly(t *testing.T) {
+	disp := &checkingDispatcher{mockDispatcher: &mockDispatcher{}}
+	state := newFakeKeenDNSState()
+	coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{})
+	coord.SetKeenDNS(NewNDMSKeenDNSOperator(state, state, state))
+	run := func(probe error) error {
+		return coord.ExecuteIngressTransaction(context.Background(), IngressTransactionParams{
+			KeenDNS:        &KeenDNSPublicationCandidate{Label: "connect", UpstreamPort: 9009},
+			ReadinessProbe: func(context.Context, IngressTopology) error { return probe },
+		})
+	}
+	if err := run(errors.New("probe")); err == nil || disp.checks != 0 {
+		t.Fatalf("после отказа: ошибка %v, проверок %d", err, disp.checks)
+	}
+	if err := run(nil); err != nil || disp.checks != 1 {
+		t.Fatalf("после успеха: ошибка %v, проверок %d", err, disp.checks)
+	}
+}

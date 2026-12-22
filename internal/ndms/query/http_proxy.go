@@ -42,6 +42,9 @@ type HTTPProxyEntry struct {
 	Auth          bool   `json:"auth,omitempty"`
 	PreserveHost  bool   `json:"preserve_host,omitempty"`
 	RawJSON       string `json:"raw_json,omitempty"`
+	// Incomplete — у части полей неожиданная форма: они остались пустыми, и
+	// «нет признака» у такой записи значит «неизвестно».
+	Incomplete bool `json:"-"`
 }
 
 // HTTPProxyRuntimeEntry represents one active entry from `/show/ip/http/proxy`.
@@ -193,9 +196,9 @@ func parseHTTPProxySnapshot(raw []byte) (*HTTPProxyConfigSnapshot, error) {
 	for _, name := range names {
 		rawItem := v.Proxy[name]
 		var p rawProxyItem
-		if err := json.Unmarshal(rawItem, &p); err != nil {
-			return nil, fmt.Errorf("decode ip http proxy %s: %w", name, err)
-		}
+		// Синтаксис уже проверен выше, ошибка здесь — только тип поля: json
+		// пропускает его и дочитывает остальные. Запись не выбрасываем: имя занято.
+		incomplete := json.Unmarshal(rawItem, &p) != nil
 		entries = append(entries, HTTPProxyEntry{
 			Name:          name,
 			UpstreamProto: strings.ToLower(strings.TrimSpace(p.Upstream.Proto)),
@@ -209,6 +212,7 @@ func parseHTTPProxySnapshot(raw []byte) (*HTTPProxyConfigSnapshot, error) {
 			Auth:          parseAuthField(p.Auth),
 			PreserveHost:  p.PreserveHost,
 			RawJSON:       strings.TrimSpace(string(rawItem)),
+			Incomplete:    incomplete,
 		})
 	}
 	return &HTTPProxyConfigSnapshot{

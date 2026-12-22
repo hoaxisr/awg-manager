@@ -115,6 +115,18 @@ func TestMux_RoutingAndHostRewrite(t *testing.T) {
 	if recHost1 != host1 {
 		t.Fatalf("expected host %q at backend 1, got %q", host1, recHost1)
 	}
+
+	// Test 5: the endpoint is selected by Host only
+	for _, c := range []struct{ host, header, want string }{{host1, host2, "1"}, {host2, host1, "2"}} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = c.host
+		req.Header.Set("X-Forwarded-Host", c.header)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if got := rec.Header().Get("X-Backend"); got != c.want {
+			t.Errorf("Host %s: backend %q, want %q", c.host, got, c.want)
+		}
+	}
 }
 
 func TestMux_Lifecycle(t *testing.T) {

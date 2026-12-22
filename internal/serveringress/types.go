@@ -227,6 +227,11 @@ type DispatcherSystemHookCleaner interface {
 	CleanupSystemHooks()
 }
 
+// PublicationChecker — диспетчер, проверяющий публикации роутера по событию.
+type PublicationChecker interface {
+	CheckPublications()
+}
+
 // KeenDNSResetOperator is an optional capability on KeenDNSOperator to safely delete non-shared ingress publications.
 type KeenDNSResetOperator interface {
 	DeleteIngressPublications(ctx context.Context, labels []string, allowedPorts []int) (deleted []string, skipped []string, warnings []string)

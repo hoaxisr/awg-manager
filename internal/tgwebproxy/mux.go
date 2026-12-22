@@ -434,9 +434,6 @@ func (m *Mux) matchEndpoint(r *http.Request) *muxEndpoint {
 		strings.Contains(r.Host, ".selcdn.net")
 
 	reqHost := normalizeHost(r.Host)
-	if fwdHost := normalizeHost(r.Header.Get("X-Forwarded-Host")); fwdHost != "" {
-		reqHost = fwdHost
-	}
 
 	// 4. For CDN requests where Host might be rewritten to the origin, check client IP affinity
 	if isCDNReq && clientIP != "" && (strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/bridge/v1/")) {
@@ -462,7 +459,7 @@ func (m *Mux) matchEndpoint(r *http.Request) *muxEndpoint {
 		}
 	}
 
-	// 5. Check Host and X-Forwarded-Host
+	// 5. Check Host
 	for i := range m.endpoints {
 		if normalizeHost(m.endpoints[i].Hostname) == reqHost {
 			return &m.endpoints[i]

@@ -260,5 +260,9 @@ func (d *Dispatcher) FinalizePrepared(txID string) error {
 		return fmt.Errorf("cannot finalize transaction %s in state %s: must be active", txID, manifest.State)
 	}
 
-	return os.RemoveAll(txPath)
+	if err := os.RemoveAll(txPath); err != nil {
+		return err
+	}
+	d.checkPublicationsLocked()
+	return nil
 }
