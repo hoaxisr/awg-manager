@@ -19,7 +19,8 @@ describe('LoadError', () => {
 		const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Повторить' });
 		await fireEvent.click(button());
 		expect(button().disabled).toBe(true);
-		await fireEvent.click(button());
+		// Не fireEvent: он доставляет click и выключенной кнопке, браузер — нет.
+		button().click();
 		expect(onretry).toHaveBeenCalledOnce();
 		done();
 		await waitFor(() => expect(button().disabled).toBe(false));

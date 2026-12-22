@@ -1,15 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
+import type { Writable } from 'svelte/store';
 import type { TunnelListItem } from '$lib/types';
+import type { Connectivity } from '$lib/utils/tunnelState';
 
-const h = await vi.hoisted(async () => {
+// Без await: файл .svelte.ts проходит компилятор Svelte, и поднять такую строку vitest уже не может.
+const h = vi.hoisted(() => ({ check: vi.fn() }));
+vi.mock('$lib/stores/tunnels', async () => {
 	const { writable } = await import('svelte/store');
-	return { connectivity: writable(new Map()), unsettled: writable(new Set<string>()), check: vi.fn() };
+	return { tunnels: { connectivityMap: writable(new Map()), unsettled: writable(new Set()) } };
 });
-vi.mock('$lib/stores/tunnels', () => ({ tunnels: { connectivityMap: h.connectivity, unsettled: h.unsettled } }));
 vi.mock('$lib/utils/tunnelActions', () => ({ checkTunnelLink: h.check }));
 
+import { tunnels } from '$lib/stores/tunnels';
 import { watchLinkChecks } from './linkChecks.svelte';
+
+const { connectivityMap: connectivity, unsettled } = tunnels as unknown as {
+	connectivityMap: Writable<Map<string, Connectivity>>;
+	unsettled: Writable<Set<string>>;
+};
 
 const t = (id: string, over: Partial<TunnelListItem> = {}) => ({ id, status: 'running', ...over }) as TunnelListItem;
 const checked = () => h.check.mock.calls.map(([id]) => id);
@@ -33,8 +42,8 @@ const set = (items: TunnelListItem[]) => {
 beforeEach(() => {
 	vi.useFakeTimers();
 	h.check.mockReset();
-	h.connectivity.set(new Map());
-	h.unsettled.set(new Set());
+	connectivity.set(new Map());
+	unsettled.set(new Set());
 });
 afterEach(() => {
 	stop();
@@ -53,7 +62,7 @@ describe('watchLinkChecks', () => {
 	});
 
 	it('итог уже есть — не спрашивает; новый снимок списка вопрос не повторяет', () => {
-		h.connectivity.set(new Map([['a', { connected: true, latency: 1 }]]));
+		connectivity.set(new Map([['a', { connected: true, latency: 1 }]]));
 		watch([t('a'), t('b')]);
 		vi.advanceTimersByTime(1000);
 		set([t('a'), t('b')]);
@@ -64,11 +73,11 @@ describe('watchLinkChecks', () => {
 	it('пока операция не отразилась в снимке — ждёт, потом спрашивает заново', () => {
 		watch([t('a')]);
 		vi.advanceTimersByTime(1000);
-		h.unsettled.set(new Set(['a']));
+		unsettled.set(new Set(['a']));
 		flushSync();
 		vi.advanceTimersByTime(1000);
 		expect(checked()).toEqual(['a']);
-		h.unsettled.set(new Set());
+		unsettled.set(new Set());
 		flushSync();
 		vi.advanceTimersByTime(1000);
 		expect(checked()).toEqual(['a', 'a']);
@@ -84,9 +93,9 @@ describe('watchLinkChecks', () => {
 	});
 
 	it('итог устарел и пропал — спрашивает снова', () => {
-		h.connectivity.set(new Map([['a', { connected: true, latency: 1 }]]));
+		connectivity.set(new Map([['a', { connected: true, latency: 1 }]]));
 		watch([t('a')]);
-		h.connectivity.set(new Map());
+		connectivity.set(new Map());
 		flushSync();
 		vi.advanceTimersByTime(1000);
 		expect(checked()).toEqual(['a']);

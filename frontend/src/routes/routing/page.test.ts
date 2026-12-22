@@ -10,13 +10,13 @@ const h = await vi.hoisted(async () => {
 	return {
 		page,
 		readable,
+		fresh: (data: unknown) => readable({ data, status: 'fresh', error: null, lastFetchedAt: 1 }),
 		goto: (to: string | URL) => page.set({ url: new URL(to, 'http://router') }),
 		staging: writable<{ hasDraft: boolean } | null>(null),
 		modeSwitch: writable({ phase: 'idle' }),
 		blank: { default: () => {} },
 	};
 });
-const fresh = (data: unknown) => h.readable({ data, status: 'fresh', error: null, lastFetchedAt: 1 });
 
 vi.mock('$app/stores', () => ({ page: h.page }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -33,8 +33,8 @@ vi.mock('$lib/stores/singboxRouter', () => ({
 		status: h.readable({ ruleCount: 1 }), settings: h.readable({ routingMode: 'tproxy', routingEngine: 'singbox' }),
 	},
 }));
-vi.mock('$lib/stores/system', () => ({ systemInfo: fresh({ singbox: { installed: true } }) }));
-vi.mock('$lib/stores/autolist', () => ({ autolistStatus: fresh(null) }));
+vi.mock('$lib/stores/system', () => ({ systemInfo: h.fresh({ singbox: { installed: true } }) }));
+vi.mock('$lib/stores/autolist', () => ({ autolistStatus: h.fresh(null) }));
 vi.mock('$lib/stores/settings', () => ({ settings: h.readable({}) }));
 vi.mock('$lib/stores/firc', () => ({ fircOwnsRouting: () => false, fircStatus: h.readable({ state: 'absent' }), watchFircStatus: () => () => {} }));
 vi.mock('$lib/stores/modeSwitch', () => ({ modeSwitch: h.modeSwitch, modeSwitchBusy: (s: { phase: string }) => s.phase !== 'idle' }));
