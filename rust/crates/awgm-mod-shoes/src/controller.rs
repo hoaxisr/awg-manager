@@ -641,6 +641,7 @@ mod tests {
     fn client(dir: &TestDir) -> (Client, UnixListener) {
         let controller = Controller {
             socket: dir.path().join("clash.sock"),
+            selection_file: dir.path().join("selections.json"),
             secret: Secret::new("s3cret"),
         };
         let listener = UnixListener::bind(&controller.socket).expect("the socket is free");
@@ -717,6 +718,7 @@ mod tests {
         let dir = TestDir::new("controller");
         let absent = Client::new(&Controller {
             socket: dir.path().join("clash.sock"),
+            selection_file: dir.path().join("selections.json"),
             secret: Secret::new("s3cret"),
         });
         assert!(matches!(

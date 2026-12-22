@@ -87,6 +87,9 @@ pub struct Tun {
 pub struct Controller {
     pub socket: PathBuf,
     pub secret: Secret,
+    /// Where shoes keeps the member chosen in each selector group:
+    /// [`crate::ConfigFile::selections`].
+    pub selection_file: PathBuf,
 }
 
 /// The controller secret. It has no `Display`, and `Debug` does not show it.
@@ -392,6 +395,7 @@ pub fn apply_kind(running: &EngineConfig, wanted: &EngineConfig) -> Apply {
 pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     let device = interface(&config.tun.device)?;
     let socket = absolute(&config.controller.socket)?;
+    let selections = absolute(&config.controller.selection_file)?;
     let secret = config.controller.secret.expose();
     // It has to survive the Authorization header, which shoes reads as ASCII
     // and HTTP trims.
@@ -499,9 +503,10 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     }
     write!(
         out,
-        "- clash_api_path: {}\n  secret: {}\n\n{groups}",
+        "- clash_api_path: {}\n  secret: {}\n\n- cache_file_path: {}\n\n{groups}",
         quoted(socket),
-        quoted(secret)
+        quoted(secret),
+        quoted(selections)
     )
     .expect("writing to a String");
     if config.dns.fake_ip.is_some() {
@@ -1070,6 +1075,7 @@ pub(crate) mod tests {
             },
             controller: Controller {
                 socket: PathBuf::from("/var/run/awgm-core/mod-shoes/clash.sock"),
+                selection_file: PathBuf::from("/var/run/awgm-core/mod-shoes/selections.json"),
                 secret: Secret::new("controller-secret"),
             },
             dns: Dns {
@@ -1090,6 +1096,7 @@ pub(crate) mod tests {
     pub(crate) fn full(dir: &Path) -> EngineConfig {
         let mut config = minimal();
         config.controller.socket = dir.join("clash.sock");
+        config.controller.selection_file = dir.join("selections.json");
         config.dns.rewrites = vec![
             rewrite("*.lan.example", &["192.168.1.1", "fd00::1"]),
             rewrite("nas.example", &["192.168.1.10"]),
@@ -1154,6 +1161,8 @@ pub(crate) mod tests {
             "- clash_api_path: \"/var/run/awgm-core/mod-shoes/clash.sock\"\n\
              \x20 secret: \"controller-secret\"\n\
              \n\
+             - cache_file_path: \"/var/run/awgm-core/mod-shoes/selections.json\"\n\
+             \n\
              - device_name: \"opkgtun0\"\n\
              \x20 name: awgm.tun\n\
              \x20 external_configuration: true\n\
@@ -1177,6 +1186,8 @@ pub(crate) mod tests {
     fn b14_b17_full_file() {
         let expected = r#"- clash_api_path: "/run/x/clash.sock"
   secret: "controller-secret"
+
+- cache_file_path: "/run/x/selections.json"
 
 - client_group: "via.t-7f3k2q"
   client_chains:
@@ -1875,6 +1886,27 @@ pub(crate) mod tests {
         assert!(
             yaml.ends_with("{any_destination: true}\n      client_chain: \"spare\"\n"),
             "{yaml}"
+        );
+    }
+
+    // B34: the choice in a selector goes to a file in the run directory, so it
+    // survives a restart of shoes and not a reboot of the router.
+    #[test]
+    fn b34_selector_choices_are_kept_in_the_run_directory() {
+        let run = Path::new("/run/x");
+        let mut config = minimal();
+        config.controller.selection_file = crate::ConfigFile::in_dir(run).selections();
+        let yaml = render(&config).expect("renders");
+        assert!(
+            yaml.contains("\n- cache_file_path: \"/run/x/selections.json\"\n"),
+            "{yaml}"
+        );
+        config.controller.selection_file = PathBuf::from("selections.json");
+        assert_eq!(
+            error(&config),
+            ConfigError::InvalidPath {
+                path: PathBuf::from("selections.json")
+            }
         );
     }
 

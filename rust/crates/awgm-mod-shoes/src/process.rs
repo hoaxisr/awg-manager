@@ -64,6 +64,11 @@ impl ConfigFile {
             .write_all(yaml.as_bytes())
     }
 
+    /// The selector choices shoes keeps across restarts, beside the file.
+    pub fn selections(&self) -> PathBuf {
+        self.path.with_file_name("selections.json")
+    }
+
     /// The Fake DNS addresses shoes keeps across restarts, beside the file.
     pub fn fake_dns_state(&self) -> PathBuf {
         self.path.with_file_name("fake-ip.json")

@@ -262,10 +262,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   `direct` or another group as a member, which 2.x allows.
 
   A selection: 2.x keeps it in `cache.db` (`experimental.cache_file` is always
-  on, `internal/singbox/operator_baseconfig.go`), so it survives a restart of
-  sing-box. shoes keeps it across a reload, but across a restart only with a
-  `cache_file_path`, which this module does not set: after a restart a selector
-  is at its first member again (both checked live).
+  on, `internal/singbox/operator_baseconfig.go`). Here `cache_file_path` is
+  `selections.json` in `AWGM_RUN_DIR` (Q14): the choice survives a restart of
+  shoes or of the module, not a reboot of the router, as in B36. The file holds
+  only the choices made by the user, by group and member name (shoes
+  `src/control/store.rs`). It is kept when groups change: shoes ignores a choice
+  for a group or a member that is gone and takes the first member
+  (`src/control/selection.rs`), and a group that comes back under the same tag
+  finds its old choice. Not checked live: without the path the choice was lost on
+  a restart.
 
 - **B35 - shoes downloads remote rule sets.** Source: Q10, shoes
   `src/rule_updater`, `docs/.../routing/remote-sources.md`. A remote set is
@@ -312,7 +317,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   come with `awgm-store`, and until then this part takes the model as a value.
   By `MODULES.md` §4 the rules cannot be edited while the module is `failed` or
   `waiting`, and resetting its settings deletes them.
-- In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`.
+- In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`,
+  `selections.json` and its lock.
 - In memory only: process, exit status, last applied configuration, downloaded
   rule sets (in shoes).
 - Secret: the controller secret. Never shown to the user.
