@@ -32,10 +32,6 @@ impl Env {
             core_version: var(CORE_VERSION)?,
         })
     }
-
-    pub fn from_process() -> Result<Env, String> {
-        Env::read(|k| std::env::var(k).ok())
-    }
 }
 
 #[cfg(test)]

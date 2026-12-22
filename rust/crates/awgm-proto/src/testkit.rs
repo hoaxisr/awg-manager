@@ -83,13 +83,13 @@ impl FakeCore {
 
     /// Событие всем открытым `GET /events`.
     pub fn emit(&self, e: CoreEvent) {
-        self.send_raw(&format!("event: {}\ndata: {}\n\n", e.name(), e.data()));
+        self.send_raw(frame(&e));
     }
 
     /// Произвольный кадр SSE — для проверки разбора клиентом.
     #[cfg(test)]
     pub(crate) fn emit_raw(&self, s: &str) {
-        self.send_raw(s);
+        self.send_raw(Bytes::copy_from_slice(s.as_bytes()));
     }
 
     /// Оборвать открытые потоки.
@@ -102,8 +102,7 @@ impl FakeCore {
         self.lock().refuse_events = on;
     }
 
-    fn send_raw(&self, s: &str) {
-        let b = Bytes::copy_from_slice(s.as_bytes());
+    fn send_raw(&self, b: Bytes) {
         self.lock().streams.retain(|tx| tx.send(b.clone()).is_ok());
     }
 
@@ -145,8 +144,10 @@ impl FakeCore {
             ("POST", "/ready" | "/blocked" | "/events") => reply(204, None),
             ("GET", "/events") => {
                 let (tx, rx) = mpsc::unbounded_channel();
-                let hello = CoreEvent::Connected { core_version: crate::VERSION.into(), instance_id: "fake".into() };
-                tx.send(Bytes::from(format!("event: {}\ndata: {}\n\n", hello.name(), hello.data()))).expect("приёмник жив");
+                // Как ядро: `connected`, затем текущее `viewers` (зрителей у фейка нет).
+                for e in [CoreEvent::Connected { core_version: crate::VERSION.into(), instance_id: "fake".into() }, CoreEvent::Viewers { present: false }] {
+                    tx.send(frame(&e)).expect("приёмник жив");
+                }
                 s.streams.push(tx);
                 Response::builder().header("content-type", "text/event-stream").body(Chan(rx)).expect("ответ собирается")
             }
@@ -154,6 +155,10 @@ impl FakeCore {
             _ => reply(404, Some(&json!(ErrorBody::new(Code::NotFound, rec.path)))),
         })
     }
+}
+
+fn frame(e: &CoreEvent) -> Bytes {
+    Bytes::from(format!("event: {}\ndata: {}\n\n", e.name(), e.data()))
 }
 
 fn reply(status: u16, body: Option<&Value>) -> Response<Chan> {

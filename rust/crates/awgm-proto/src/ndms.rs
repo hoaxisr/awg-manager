@@ -76,7 +76,8 @@ pub const SECRET_KEYS: [&str; 5] = ["private-key", "preshared-key", "key", "pass
 /// Предел описания интерфейса NDMS вместе с меткой, байт.
 pub const DESCRIPTION_MAX: usize = 256;
 
-const LABEL_OPEN: &str = "[awgm:";
+/// Начало метки владельца в описании интерфейса: модульной (`labeled`) и туннельной.
+pub const LABEL_OPEN: &str = "[awgm:";
 
 /// Описание с меткой владельца ` [awgm:<модуль>/<ownId>]`; пустое описание — метка без
 /// ведущего пробела (П17). Длиннее `DESCRIPTION_MAX` — `None`: описание не режется, решает

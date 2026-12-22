@@ -145,6 +145,10 @@ impl Manifest {
                 if !k.starts_with(&key) {
                     return bad(format!("{field}[{i}]"), k, &format!("ключ должен начинаться с {key:?}"));
                 }
+                // Ключ потока — имя события SSE: перевод строки в нём недопустим.
+                if !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+                    return bad(format!("{field}[{i}]"), k, "символы ключа — [A-Za-z0-9._-]");
+                }
             }
         }
         let paths = std::iter::once(("bin".to_owned(), &self.bin))
@@ -280,9 +284,12 @@ mod tests {
     #[test]
     fn manifest_rules_reject() {
         type Case = (&'static str, fn(&mut Value));
-        let cases: [Case; 9] = [
+        let cases: [Case; 12] = [
             ("other.list", |v| v["resources"][1] = json!("other.list")),
             ("other.s", |v| v["streams"][0] = json!("other.s")),
+            (r"servers.a\nb", |v| v["resources"][1] = json!("servers.a\nb")),
+            (r"servers.a\rb", |v| v["streams"][0] = json!("servers.a\rb")),
+            ("servers.ключ", |v| v["streams"][0] = json!("servers.ключ")),
             ("../bin", |v| v["bin"] = json!("../bin")),
             ("/opt/bin/x", |v| v["bin"] = json!("/opt/bin/x")),
             ("bin/../../x", |v| v["executors"][0]["path"] = json!("bin/../../x")),
@@ -301,6 +308,7 @@ mod tests {
         let ok = with(|v| {
             v["public"] = json!(["/api/m/servers/sub"]);
             v["requires"]["modules"] = json!(["firc"]);
+            v["streams"] = json!(["servers.Peer_1-x.y"]);
             v["executors"][0]["path"] = json!("./bin/x..y");
         });
         Manifest::parse(&ok).unwrap();

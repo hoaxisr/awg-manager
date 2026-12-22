@@ -298,6 +298,12 @@ mod tests {
         fake.requests().iter().filter(|r| r.method == method && r.path == path).count()
     }
 
+    /// Начало каждого потока: `connected`, затем текущее `viewers` (MODULES.md §2).
+    async fn opened(ev: &mut Events) {
+        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
+    }
+
     /// Пример MODULES.md §1 (фикстура `tunnel.rs`) с другим `id`.
     fn tunnel_json(id: &str) -> serde_json::Value {
         let mut v: serde_json::Value = serde_json::from_str(include_str!("../testdata/tunnel.json")).unwrap();
@@ -318,7 +324,7 @@ mod tests {
         core.ready().await.unwrap();
         core.blocked(Dep { kind: DepKind::Iface, id: "Wireguard2".into() }).await.unwrap();
         let mut ev = core.events().await.unwrap();
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         core.publish(&Publish::Invalidate { resource: "hello.note".into(), reason: "r".into() }).await.unwrap();
         assert_eq!(core.tunnels().await.unwrap(), vec![]);
         let id: TunnelId = "t-abcdef".parse().unwrap();
@@ -411,6 +417,7 @@ mod tests {
         fake.emit_raw("event: viewers\ndata: {\"pre");
         fake.emit_raw("sent\":false}\n\n");
         assert_eq!(ev.next().await, Ok(CoreEvent::Connected { core_version: VERSION.into(), instance_id: "fake".into() }));
+        assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
         assert_eq!(ev.next().await, Ok(a));
         assert_eq!(ev.next().await, Ok(b));
         assert_eq!(ev.next().await, Ok(c));
@@ -427,9 +434,9 @@ mod tests {
     async fn events_reconnects_once_then_gone() {
         let (_s, fake, core) = setup().await;
         let mut ev = core.events().await.unwrap();
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         fake.drop_events();
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         assert_eq!(count(&fake, "GET", "/events"), 2);
         fake.refuse_events(true);
         fake.drop_events();
@@ -479,7 +486,7 @@ mod tests {
     async fn events_skip_comment_and_unknown() {
         let (_s, fake, core) = setup().await;
         let mut ev = core.events().await.unwrap();
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         fake.emit_raw(": ping\n\n");
         fake.emit_raw("event: future.thing\ndata: {\"x\":1}\n\n");
         let v = CoreEvent::Viewers { present: true };
@@ -501,9 +508,9 @@ mod tests {
     async fn events_oversized_frame_is_broken_stream() {
         let (_s, fake, core) = setup().await;
         let mut ev = core.events().await.unwrap();
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         fake.emit_raw(&format!("event: viewers\ndata: \"{}", "x".repeat(FRAME_MAX)));
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         assert_eq!(count(&fake, "GET", "/events"), 2);
     }
 
@@ -513,7 +520,7 @@ mod tests {
     async fn events_many_small_frames_in_one_chunk_not_oversized() {
         let (_s, fake, core) = setup().await;
         let mut ev = core.events().await.unwrap();
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         let e = CoreEvent::TunnelChanged { id: "t-aaaaaa".parse().unwrap() };
         let frame = format!("event: {}\ndata: {}\n\n", e.name(), e.data());
         let n = FRAME_MAX / frame.len() + 2;
@@ -530,9 +537,9 @@ mod tests {
     async fn events_complete_oversized_frame_is_broken_stream() {
         let (_s, fake, core) = setup().await;
         let mut ev = core.events().await.unwrap();
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         fake.emit_raw(&format!("event: viewers\ndata: {{\"present\":true,\"pad\":\"{}\"}}\n\n", "x".repeat(FRAME_MAX)));
-        assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
+        opened(&mut ev).await;
         assert_eq!(count(&fake, "GET", "/events"), 2);
     }
 

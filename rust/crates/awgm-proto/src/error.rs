@@ -9,6 +9,7 @@ use serde_json::Value;
 pub enum Code {
     NotFound,
     InvalidBody,
+    BodyTooLarge,
     Conflict,
     Unavailable,
     Forbidden,
@@ -28,6 +29,7 @@ impl Code {
         match self {
             Code::NotFound => "not_found",
             Code::InvalidBody => "invalid_body",
+            Code::BodyTooLarge => "body_too_large",
             Code::Conflict => "conflict",
             Code::Unavailable => "unavailable",
             Code::Forbidden => "forbidden",
@@ -47,6 +49,7 @@ impl Code {
         match self {
             Code::NotFound => 404,
             Code::InvalidBody | Code::UnknownResource => 400,
+            Code::BodyTooLarge => 413,
             Code::Conflict | Code::VersionMismatch => 409,
             Code::Unavailable | Code::ModuleUnavailable => 503,
             Code::Forbidden | Code::CapabilityMissing | Code::NotOwned => 403,
@@ -90,6 +93,7 @@ mod tests {
         let table = [
             (Code::NotFound, 404, "not_found"),
             (Code::InvalidBody, 400, "invalid_body"),
+            (Code::BodyTooLarge, 413, "body_too_large"),
             (Code::Conflict, 409, "conflict"),
             (Code::Unavailable, 503, "unavailable"),
             (Code::Forbidden, 403, "forbidden"),
