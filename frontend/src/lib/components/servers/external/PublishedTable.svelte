@@ -42,7 +42,6 @@
 	let { xrayStatus, xrayError, tgStatus, tgError, keendnsDiscovery, onadd, onopenwizard, onrefreshxray, onrefreshtg }: Props =
 		$props();
 
-
 	let xrayConfig = $state<XrayConfig | null>(null);
 	let xrayConfigError = $state.raw<unknown>(null);
 	let tuning = $state<XHTTPTuning | null>(null);

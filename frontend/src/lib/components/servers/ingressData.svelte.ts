@@ -12,7 +12,6 @@ import type { XrayStatus, TgWebProxyStatus, CDNDispatcherConfig } from '$lib/typ
 
 type StatusKey = 'xray' | 'tg' | 'dispatcher';
 
-
 export class IngressData {
 	xray = $state<XrayStatus | null>(null);
 	tg = $state<TgWebProxyStatus | null>(null);

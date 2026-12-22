@@ -262,7 +262,8 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 0.75rem;
-	}	.cap-hint {
+	}
+	.cap-hint {
 		font-size: 0.75rem;
 		color: var(--text-muted);
 	}
