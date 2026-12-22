@@ -4,7 +4,7 @@
 	import { TrafficChart } from '$lib/components/ui';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { getTotalCurrentRate, getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
-	import { formatBytesLocale, formatChartRate, formatTime } from '$lib/utils/format';
+	import { formatBytes, formatChartRate, formatTime } from '$lib/utils/format';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 
@@ -48,8 +48,8 @@
 	<dl class="stats">
 		<div><dt>{m.overview_traffic_rx()}</dt><dd>{formatChartRate(current.rx)}</dd></div>
 		<div><dt>{m.overview_traffic_tx()}</dt><dd>{formatChartRate(current.tx)}</dd></div>
-		<div><dt>{m.overview_traffic_rx_total()}</dt><dd>{formatBytesLocale(bytes.rx)}</dd></div>
-		<div><dt>{m.overview_traffic_tx_total()}</dt><dd>{formatBytesLocale(bytes.tx)}</dd></div>
+		<div><dt>{m.overview_traffic_rx_total()}</dt><dd>{formatBytes(bytes.rx)}</dd></div>
+		<div><dt>{m.overview_traffic_tx_total()}</dt><dd>{formatBytes(bytes.tx)}</dd></div>
 	</dl>
 	<a class="all" href="/traffic">{m.nav_item_traffic()}</a>
 {/if}

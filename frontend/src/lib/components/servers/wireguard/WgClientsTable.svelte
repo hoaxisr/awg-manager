@@ -13,7 +13,7 @@
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
 	import { comparePeerFieldsDirected, type PeerSortKey } from '$lib/utils/peerSort';
 	import { stripHostMask, systemPeerTunnelIP } from '$lib/utils/serverPeerOptions';
-	import { formatBytesLocale, formatRelativeTime } from '$lib/utils/format';
+	import { formatBytes, formatRelativeTime } from '$lib/utils/format';
 
 	interface Common {
 		serverId: string;
@@ -123,7 +123,7 @@
 			activity: c.enabled && c.online ? 'online' : 'offline',
 			copy: c.ip || undefined,
 			toggle: { checked: c.enabled, busy: toggling.has(c.key), disabled: toggling.has(c.key), onchange: () => toggle(c) },
-			traffic: c.rx === null || c.tx === null ? '—' : `${formatBytesLocale(c.rx)} / ${formatBytesLocale(c.tx)}`,
+			traffic: c.rx === null || c.tx === null ? '—' : `${formatBytes(c.rx)} / ${formatBytes(c.tx)}`,
 			cells: {
 				address: c.ip || '—',
 				handshake: c.handshake ? formatRelativeTime(c.handshake) : '—',
