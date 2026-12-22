@@ -328,6 +328,19 @@ describe('«Туннели»: поиск и фоновые проверки', ()
 	});
 });
 
+describe('«Туннели»: скорость', () => {
+	// Без истории до второго опроса стоял бы ноль, а прореженный ряд графика показал бы максимум минуты.
+	it('последняя точка загруженной истории', async () => {
+		const points = Array.from({ length: 120 }, (_, t) => ({ t, rx: 1_000_000, tx: 1_000_000 }));
+		points.push({ t: 120, rx: 125_000, tx: 12_500 });
+		(h.api.getTraffic as ReturnType<typeof vi.fn>).mockResolvedValue({ points, stats: {} });
+		open('/tunnels', { system: [], external: [] });
+		h.tunnels.state.update((s) => ({ ...s, data: { tunnels: [awg('rate1', 'Speedy', 'x.example:1')], system: [], external: [] } }));
+		expect(await screen.findByText('↓ 1 Мбит/с')).toBeTruthy();
+		expect(screen.getByText('↑ 100 Кбит/с')).toBeTruthy();
+	});
+});
+
 describe('«Туннели»: без элементов вида', () => {
 	it('нет переключателя вида, плашек и мини-графиков', () => {
 		const src = readFileSync(resolve(process.cwd(), 'src/routes/tunnels/+page.svelte'), 'utf8');
