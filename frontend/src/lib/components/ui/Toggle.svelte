@@ -56,11 +56,12 @@
     const fieldId = $props.id();
 
     function handleInput(event: Event) {
+        const input = event.currentTarget as HTMLInputElement;
         if (loading || disabled) {
-            event.preventDefault();
+            // input нельзя отменить: пробел уже перекинул галочку, возвращаем.
+            input.checked = checked;
             return;
         }
-        const input = event.currentTarget as HTMLInputElement;
         const nextChecked = input.checked;
         if (controlled) {
             // Revert the browser's optimistic flip; the parent re-renders
