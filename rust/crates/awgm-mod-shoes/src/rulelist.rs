@@ -4,6 +4,11 @@
 //! BLAKE3 of the source as `content_identity` of its `src/rule_set/mod.rs`
 //! computes it.
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::Path;
+
 use crate::data::{ListFormat, RuleSetModel};
 
 /// The line as the module keeps it: the hash of the list and the error.
@@ -25,6 +30,30 @@ pub fn identity(set: &RuleSetModel) -> String {
     // (url, format, behavior, code, attributes)
     let source = serde_json::json!([set.url, format, null, null, []]).to_string();
     blake3::hash(source.as_bytes()).to_hex().to_string()
+}
+
+/// Removes from `dir` what shoes kept for lists that are not in `sets`: shoes
+/// itself never deletes (B56). Its files are `<identity>.rules` and, beside
+/// each, its own sidecars under longer names.
+pub fn prune(dir: &Path, sets: &[RuleSetModel]) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let kept: BTreeSet<String> = sets.iter().map(identity).collect();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((hash, rest)) = name.to_str().and_then(|n| n.split_at_checked(64)) else {
+            continue;
+        };
+        let ours = rest.starts_with(".rules") && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        if ours && !kept.contains(hash) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// The URL without the parts that can hold a token.

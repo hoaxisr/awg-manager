@@ -43,6 +43,8 @@ pub struct St {
     pub shared: Arc<Mutex<Shared>>,
     pub executable: PathBuf,
     pub run_dir: PathBuf,
+    /// The directory of the data file.
+    pub data_dir: PathBuf,
     /// One validation at a time: they share a file.
     pub validating: Arc<tokio::sync::Mutex<()>>,
 }
@@ -292,7 +294,13 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     let _turn = st.validating.lock().await;
     let dir = st.run_dir.join("validate");
     let config = model
-        .engine_config(&BTreeMap::new(), "opkgtun0", &dir, &Secret::new("check"))
+        .engine_config(
+            &BTreeMap::new(),
+            "opkgtun0",
+            &dir,
+            &st.data_dir,
+            &Secret::new("check"),
+        )
         .map_err(|e| invalid(e.to_string(), e.field))?;
     let Ok(engine @ EngineInfo::Ready { .. }) = engine(st).await? else {
         return Ok(());

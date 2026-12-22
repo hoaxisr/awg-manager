@@ -1017,6 +1017,39 @@ async fn b55_stop_does_not_wait_for_fircd() {
     std::fs::write(h.path("go"), "").expect("written");
 }
 
+// B56: shoes is told to keep the lists beside the data file, and the files of
+// a list that left the model are removed once shoes runs without it.
+#[tokio::test]
+async fn b56_files_of_a_removed_list_are_removed() {
+    let mut h = H::holder().await;
+    let list = json!({"tag": "ads", "url": "https://lists.example/a.srs", "format": "srs",
+                      "updateInterval": null, "via": null});
+    let with = model(json!({"ruleSets": [list],
+                            "rules": [{"ruleSets": ["ads"], "target": "block"}]}));
+    h.store(&with);
+    let dir = h.path("data/shoes-rules");
+    std::fs::create_dir(&dir).expect("made");
+    let set = serde_json::from_value(list).expect("a list");
+    let used = format!("{}.rules", crate::rulelist::identity(&set));
+    let old = format!("{}.rules", "0".repeat(64));
+    let sidecar = format!("{old}.shoes-update.lock");
+    for name in [&used, &old, &sidecar, &"owner.lock".to_owned()] {
+        std::fs::write(dir.join(name), "x").expect("written");
+    }
+    let m = h.started().await;
+    h.serving().await;
+    let line = format!("rule_cache_dir: \"{}\"", dir.display());
+    assert!(h.yaml().contains(&line), "{}", h.yaml());
+    assert!(dir.join(&used).exists() && dir.join("owner.lock").exists());
+    assert!(!dir.join(&old).exists() && !dir.join(&sidecar).exists());
+    assert_eq!(h.put_model(&model(json!({}))).await.0, 204);
+    while dir.join(&used).exists() {
+        tokio::task::yield_now().await;
+    }
+    assert!(dir.join("owner.lock").exists());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B45, B47: a link that appears or goes changes the configuration and reloads
 // it; an event that changes nothing does not.
 #[tokio::test]

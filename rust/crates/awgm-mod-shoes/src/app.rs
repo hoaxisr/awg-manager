@@ -4,7 +4,7 @@ use std::fmt::Display;
 use std::future::Future;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -50,6 +50,10 @@ pub async fn run(
     let core = Core::from_env(&env, NAME.parse().expect("a valid module name"));
     let shared = Arc::new(Mutex::new(Shared::default()));
     let executable = env.module_dir.join("bin/shoes");
+    let data_dir = env
+        .data_file
+        .parent()
+        .map_or_else(PathBuf::new, Path::to_path_buf);
     let (tx, rx) = mpsc::channel();
     let setup = Setup {
         core: core.clone(),
@@ -57,6 +61,7 @@ pub async fn run(
         shared: Arc::clone(&shared),
         executable: executable.clone(),
         run_dir: env.run_dir.clone(),
+        data_dir: data_dir.clone(),
         secret,
         firc,
     };
@@ -70,6 +75,7 @@ pub async fn run(
         shared,
         executable,
         run_dir: env.run_dir.clone(),
+        data_dir,
         validating: Arc::default(),
     });
     let server = tokio::spawn(async move {

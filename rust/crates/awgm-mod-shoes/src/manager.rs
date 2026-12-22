@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 use crate::api::Fail;
 use crate::config::{EngineConfig, Secret};
 use crate::controller::Client;
-use crate::data::{Data, Owned};
+use crate::data::{Data, Owned, RULE_CACHE_DIR};
 use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
 use crate::firc::Firc;
 use crate::log;
@@ -146,6 +146,7 @@ pub struct Manager {
     shared: Arc<Mutex<Shared>>,
     executable: PathBuf,
     run_dir: PathBuf,
+    data_dir: PathBuf,
     secret: Secret,
     supervisor: Option<Supervisor<ToManager>>,
     /// The configuration last given to the supervisor.
@@ -177,6 +178,8 @@ pub struct Setup {
     pub shared: Arc<Mutex<Shared>>,
     pub executable: PathBuf,
     pub run_dir: PathBuf,
+    /// The directory of the data file.
+    pub data_dir: PathBuf,
     pub secret: Secret,
     pub firc: Firc,
 }
@@ -191,6 +194,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         shared: setup.shared,
         executable: setup.executable,
         run_dir: setup.run_dir,
+        data_dir: setup.data_dir,
         secret: setup.secret,
         supervisor: None,
         wanted: None,
@@ -375,7 +379,13 @@ impl Manager {
             .into_iter()
             .filter(|id| !links.contains_key(id))
             .collect();
-        let config = match model.engine_config(&links, &iface.kernel, &self.run_dir, &self.secret) {
+        let config = match model.engine_config(
+            &links,
+            &iface.kernel,
+            &self.run_dir,
+            &self.data_dir,
+            &self.secret,
+        ) {
             Ok(config) => config,
             Err(e) => return self.problem("shoes.config", e),
         };
@@ -709,6 +719,7 @@ impl Manager {
                 self.answered = true;
                 self.last_error = None;
                 self.sync_routes();
+                self.prune_rule_cache();
             }
             Err(e @ SettleError::Restore { .. }) => {
                 self.failed = self.wanted.clone();
@@ -718,6 +729,18 @@ impl Manager {
         }
         if std::mem::take(&mut self.dirty) {
             self.converge();
+        }
+    }
+
+    /// shoes runs with the lists of the model: the files of others go (B56).
+    /// Only in the module's own directory.
+    fn prune_rule_cache(&self) {
+        let data = self.store.get();
+        if data.model.rule_cache_dir.as_deref() == Some(RULE_CACHE_DIR)
+            && let Err(e) =
+                rulelist::prune(&self.data_dir.join(RULE_CACHE_DIR), &data.model.rule_sets)
+        {
+            log::warn(format_args!("old rule lists were not removed: {e}"));
         }
     }
 

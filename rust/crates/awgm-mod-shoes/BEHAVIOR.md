@@ -12,7 +12,7 @@ switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
 answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
 Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q21 are open.
-B1-B37 cover the library part, B38-B55 the module; both follow the agreed scope.
+B1-B37 cover the library part, B38-B56 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
 
@@ -298,15 +298,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   written with its `url`, `format`, `update_interval` (shoes: 24h) and
   `download`: the route (direct, or bound to a tunnel's interface) and
   `bootstrap_url: system`. shoes does not accept a group on the route it needs at
-  start. The sets live in shoes' memory; `global_settings.rule_cache_dir` is
-  written only when the user sets a directory. Failure: a URL that is not
+  start. The sets live in shoes' memory, with copies on disk where
+  `global_settings.rule_cache_dir` says (B56). Failure: a URL that is not
   `http(s)://` or a route through a block or a group refuses the configuration.
 
   Consequences of shoes at `d6d54d69`:
   - `shoes check` never downloads and accepts a remote set it has no cached copy
     of, so B7 does not prove that the list can be had. A cached copy that is
     invalid is refused.
-  - Without a cache a start needs the network: when a list cannot be downloaded,
+  - Without a cache, or before it is filled, a start needs the network: when a list cannot be downloaded,
     shoes does not start, the one restart of B12 fails too and routing is off.
     Accepted by the maintainer on 2026-12-22, as in 2.x: the user has to see the
     error, and the remedy is to download the list through a tunnel.
@@ -388,13 +388,14 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
-  `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir`, and
+  `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56), and
   `owned` (the interface and the routes, B50, B51). A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
   and Fake DNS on with the pools `198.18.0.0/15` and `fc00::/18`
-  (`DefaultFakeIPTunParams`, `singbox/router/fakeip_provision.go`). No file is
+  (`DefaultFakeIPTunParams`, `singbox/router/fakeip_provision.go`), and the rule
+  list cache in `shoes-rules`. No file is
   written before the first change. An unknown field, a broken file or another
   schema: exit 78 with the path, the file untouched.
 
@@ -534,6 +535,32 @@ tunnel interfaces that already exist, and never passes through the module itself
   the command yet: an installed FIRC without it refuses every enable until it is
   updated.
 
+- **B56 - Rule lists are cached on disk.** Source: decision of 2026-12-22 (Q20),
+  shoes `src/rule_updater`, `docs/.../routing/remote-sources.md` at `9ca464dd`.
+  `ruleCacheDir` is `shoes-rules` unless the model says otherwise: a path without
+  a leading `/` is inside the directory of `AWGM_DATA_FILE`, an absolute one is
+  used as written, `null` switches the cache off, and `..` is refused. A model
+  that omits the field gets the default. shoes creates the directory (0700), and
+  on a start takes a list from it, whatever its age, without the network; a list
+  older than `update_interval` is then fetched in the background, and a failure
+  keeps the copy. The very first start with a list, and the first after a change
+  of its URL or format, still needs the network: without it shoes does not start
+  and the list is named (B48). A change of the directory takes a restart (B10).
+
+  - Disk use: one file per list, of the size of the download (at most 64 MiB,
+    a limit of shoes), and empty lock files of shoes.
+  - Writes: a new or changed list is written to a second file and renamed over
+    the copy, so for that moment it takes twice its size. A refresh, by default
+    every 24 h, also writes what it downloaded to that second file; when nothing
+    changed, the copy is not replaced and the file is removed.
+  - A list that leaves the model: shoes deletes nothing. The module removes its
+    files from `shoes-rules` when shoes has settled on the model without it, at
+    the next start at the latest, and only while the model uses that directory.
+    Files in a directory the model names, and `shoes-rules` after the model
+    switched to another one or to none, stay until the user deletes them.
+  - "Reset module settings" removes the data file only: the lists stay and are
+    used again. A backup of the data directory contains them.
+
 ## Start, stop, removal
 
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
@@ -553,6 +580,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   cannot be edited while the module is `failed` or `waiting`, and resetting its
   settings deletes it; the module then finds its interface by the label, and
   routes bound to it go with it.
+- Beside the data file: `shoes-rules`, the copies of the rule lists (B56).
 - In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`,
   `selections.json` and its lock.
 - In memory only: process, exit status, last applied configuration, last error,

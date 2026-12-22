@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 
 use awgm_proto::tunnel::TunnelId;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,14 @@ pub const NO_LINK: &str = "awgm.nolink";
 
 /// MTU of the TUN, as `DefaultFakeIPTunParams` of 2.x has it.
 pub const TUN_MTU: u16 = 1500;
+
+/// Where copies of the rule lists are kept unless the model says otherwise: a
+/// directory of the module beside its data file (B56).
+pub const RULE_CACHE_DIR: &str = "shoes-rules";
+
+fn default_rule_cache_dir() -> Option<String> {
+    Some(RULE_CACHE_DIR.to_owned())
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +75,9 @@ pub struct Model {
     #[serde(default)]
     pub suppress_https: bool,
     pub fallback: TargetModel,
+    /// Where shoes keeps copies of the rule lists (B56): a path, one relative
+    /// to the directory of the data file, or `null` for none.
+    #[serde(default = "default_rule_cache_dir")]
     pub rule_cache_dir: Option<String>,
 }
 
@@ -85,7 +96,7 @@ impl Default for Model {
             },
             suppress_https: false,
             fallback: TargetModel::Direct,
-            rule_cache_dir: None,
+            rule_cache_dir: default_rule_cache_dir(),
         }
     }
 }
@@ -220,6 +231,7 @@ impl Model {
         links: &BTreeMap<TunnelId, String>,
         device: &str,
         run_dir: &Path,
+        data_dir: &Path,
         secret: &Secret,
     ) -> Result<EngineConfig, Invalid> {
         let mut sets = BTreeMap::new();
@@ -288,7 +300,21 @@ impl Model {
                 target: target(&rule.target),
             });
         }
-        let rule_cache_dir = self.rule_cache_dir.as_ref().map(PathBuf::from);
+        let rule_cache_dir = self
+            .rule_cache_dir
+            .as_ref()
+            .map(|dir| {
+                let dir = Path::new(dir);
+                let inside = dir.components().all(|c| matches!(c, Component::Normal(_)));
+                if dir.is_absolute() {
+                    Ok(dir.to_owned())
+                } else if inside && dir.components().next().is_some() {
+                    Ok(data_dir.join(dir))
+                } else {
+                    Err(Invalid::at("ruleCacheDir", "not a directory path"))
+                }
+            })
+            .transpose()?;
         let config = EngineConfig {
             tun: Tun {
                 device: device.to_owned(),
@@ -450,6 +476,8 @@ pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::config::{Apply, apply_kind};
     use serde_json::{Value, json};
@@ -467,7 +495,8 @@ mod tests {
             .iter()
             .map(|(id, kernel)| (id.parse().expect("an id"), (*kernel).to_owned()))
             .collect();
-        model.engine_config(&links, "opkgtun0", Path::new("/run/s"), &Secret::new("k"))
+        let (run, data) = (Path::new("/run/s"), Path::new("/opt/etc/s"));
+        model.engine_config(&links, "opkgtun0", run, data, &Secret::new("k"))
     }
 
     fn rich() -> Model {
@@ -493,7 +522,7 @@ mod tests {
                 "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
                 "dnsServers": ["udp://1.1.1.1"],
                 "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},
-                "suppressHttps": false, "fallback": "direct", "ruleCacheDir": null}})
+                "suppressHttps": false, "fallback": "direct", "ruleCacheDir": "shoes-rules"}})
         );
     }
 
@@ -536,6 +565,8 @@ mod tests {
         let yaml = render(&off).expect("renders");
         assert!(!yaml.contains("dns_https_records"), "{yaml}");
         let mut model = model;
+        model.rule_cache_dir = None;
+        let off = build(&model, &[]).expect("builds");
         model.suppress_https = true;
         let on = build(&model, &[]).expect("builds");
         let yaml = render(&on).expect("renders");
@@ -553,6 +584,34 @@ mod tests {
             "{yaml}"
         );
         assert_eq!(yaml.matches("global_settings").count(), 1, "{yaml}");
+    }
+
+    // B56: the lists are kept beside the data file unless the model names
+    // another directory or none.
+    #[test]
+    fn b56_the_rule_cache_is_on_by_default() {
+        let mut file = serde_json::to_value(Data::default()).expect("serializes");
+        let without = file["model"].as_object_mut().expect("an object");
+        without.remove("ruleCacheDir");
+        let model = serde_json::from_value::<Data>(file).expect("reads").model;
+        let dir = |m: &Model| build(m, &[]).map(|c| c.rule_cache_dir);
+        let beside = PathBuf::from("/opt/etc/s/shoes-rules");
+        assert_eq!(dir(&model), Ok(Some(beside)));
+        for (set, got) in [
+            (None, None),
+            (Some("/opt/var/rules"), Some("/opt/var/rules")),
+            (Some("lists"), Some("/opt/etc/s/lists")),
+        ] {
+            let mut model = model.clone();
+            model.rule_cache_dir = set.map(str::to_owned);
+            assert_eq!(dir(&model), Ok(got.map(PathBuf::from)), "{set:?}");
+        }
+        for bad in ["", "..", "../x", "./x"] {
+            let mut model = model.clone();
+            model.rule_cache_dir = Some(bad.to_owned());
+            let error = dir(&model).expect_err(bad);
+            assert_eq!(error.field.as_deref(), Some("ruleCacheDir"), "{bad}");
+        }
     }
 
     // B47: a tunnel with a link is bound to it, one without to a device that
