@@ -31,6 +31,9 @@ pub enum FetchError {
     /// Файловые операции: create, write, sync, rename, fsync каталога.
     #[error("fs: {0}")]
     Fs(std::io::Error),
+    /// Отказал получатель хода (`on`), не файл и не сеть.
+    #[error("sink: {0}")]
+    Sink(std::io::Error),
 }
 
 pub(crate) struct Opts {
@@ -156,21 +159,61 @@ pub(crate) async fn download_from(
     r
 }
 
-/// `Location` относительно текущего адреса: абсолютный, `//узел/…`, `/путь` и путь от каталога
-/// текущего. Схема всегда https: `http://…` по-прежнему отказ.
+/// `Location` относительно текущего адреса по RFC 3986 §5: абсолютный, `//узел/…`, `/путь`,
+/// `?запрос`, `#фрагмент`, путь от каталога текущего (с `.` и `..`). Схема только https:
+/// любая другая — `Scheme`; фрагмент отбрасывается.
 fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
     let Some(auth) = base.authority() else { return Err(FetchError::InvalidUrl) };
+    if loc.is_empty() {
+        return Err(FetchError::InvalidUrl);
+    }
+    let loc = loc.split('#').next().unwrap_or_default();
+    // Схема — до первого `/`, `?`, `#`: в `y?u=https://z/` двоеточие уже в запросе.
+    if let Some(c) = loc[..loc.find(['/', '?']).unwrap_or(loc.len())].find(':') {
+        return if loc[..c].eq_ignore_ascii_case("https") { parse(loc) } else { Err(FetchError::Scheme) };
+    }
     if loc.starts_with("//") {
         return parse(&format!("https:{loc}"));
     }
-    if loc.starts_with('/') {
-        return parse(&format!("https://{auth}{loc}"));
+    let (path, query) = match loc.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (loc, None),
+    };
+    let merged = if path.is_empty() {
+        // `?k` — тот же путь с новым запросом; `#f` — тот же адрес целиком.
+        let q = if loc.is_empty() { base.query() } else { query };
+        return parse(&format!("https://{auth}{}{}", base.path(), q.map_or(String::new(), |q| format!("?{q}"))));
+    } else if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        let bp = base.path();
+        format!("{}{path}", &bp[..bp.rfind('/').map_or(0, |i| i + 1)])
+    };
+    parse(&format!("https://{auth}{}{}", remove_dot_segments(&merged), query.map_or(String::new(), |q| format!("?{q}"))))
+}
+
+/// RFC 3986 §5.2.4 для пути, начинающегося с `/` (или пустого).
+fn remove_dot_segments(path: &str) -> String {
+    let segs: Vec<&str> = path.split('/').collect();
+    let mut out: Vec<&str> = Vec::new();
+    for (i, s) in segs.iter().enumerate().skip(1) {
+        let last = i == segs.len() - 1;
+        match *s {
+            "." => {
+                if last {
+                    out.push("");
+                }
+            }
+            ".." => {
+                out.pop();
+                if last {
+                    out.push("");
+                }
+            }
+            s => out.push(s),
+        }
     }
-    if loc.contains("://") {
-        return parse(loc);
-    }
-    let dir = &base.path()[..base.path().rfind('/').map_or(0, |i| i + 1)];
-    parse(&format!("https://{auth}{}{loc}", if dir.is_empty() { "/" } else { dir }))
+    format!("/{}", out.join("/"))
 }
 
 fn parse(url: &str) -> Result<hyper::Uri, FetchError> {
@@ -255,7 +298,7 @@ where
             }
             sha.update(&data);
             file.write_all(&data).await.map_err(FetchError::Fs)?;
-            on(n, total).map_err(FetchError::Fs)?;
+            on(n, total).map_err(FetchError::Sink)?;
         }
     }
     file.flush().await.map_err(FetchError::Fs)?;
@@ -434,15 +477,34 @@ pub(crate) mod tests {
     fn resolve_location_forms() {
         let base: hyper::Uri = "https://h:8443/a/b/c?q=1".parse().unwrap();
         let r = |l: &str| resolve(&base, l).map(|u| u.to_string());
-        assert_eq!(r("https://x/y").unwrap(), "https://x/y");
-        assert_eq!(r("//x:1/y").unwrap(), "https://x:1/y");
-        assert_eq!(r("/y?k=1").unwrap(), "https://h:8443/y?k=1");
-        assert_eq!(r("y").unwrap(), "https://h:8443/a/b/y");
-        assert_eq!(r("y/z").unwrap(), "https://h:8443/a/b/y/z");
+        for (loc, want) in [
+            ("https://x/y", "https://x/y"),
+            ("https://x/y#f", "https://x/y"),
+            ("//x:1/y", "https://x:1/y"),
+            ("//x:1/y#f", "https://x:1/y"),
+            ("/y?k=1", "https://h:8443/y?k=1"),
+            ("y", "https://h:8443/a/b/y"),
+            ("y/z", "https://h:8443/a/b/y/z"),
+            ("y#f", "https://h:8443/a/b/y"),
+            ("?k=2", "https://h:8443/a/b/c?k=2"),
+            ("#f", "https://h:8443/a/b/c?q=1"),
+            ("../x", "https://h:8443/a/x"),
+            ("./x", "https://h:8443/a/b/x"),
+            ("../../../x", "https://h:8443/x"),
+            ("/a/./b/../c", "https://h:8443/a/c"),
+            ("..", "https://h:8443/a/"),
+            ("y?u=https://z/", "https://h:8443/a/b/y?u=https://z/"),
+            ("?u=https://z/", "https://h:8443/a/b/c?u=https://z/"),
+        ] {
+            assert_eq!(r(loc).unwrap(), want, "{loc}");
+        }
         let root: hyper::Uri = "https://h".parse().unwrap();
         assert_eq!(resolve(&root, "y").unwrap().to_string(), "https://h/y");
-        assert!(matches!(r("http://x/y"), Err(FetchError::Scheme)));
-        assert!(matches!(r("ftp://x/y"), Err(FetchError::Scheme)));
+        assert_eq!(resolve(&root, "?k").unwrap().to_string(), "https://h/?k");
+        assert!(matches!(r(""), Err(FetchError::InvalidUrl)));
+        for loc in ["http://x/y", "ftp://x/y", "mailto:x", "javascript:alert(1)"] {
+            assert!(matches!(r(loc), Err(FetchError::Scheme)), "{loc}: {:?}", r(loc));
+        }
     }
 
     #[tokio::test]
@@ -601,6 +663,19 @@ pub(crate) mod tests {
         let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &opts).await;
         assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
         assert!(!out.0.exists());
+    }
+
+    #[tokio::test]
+    async fn fetch_rejects_too_large_without_length() {
+        let p = pki(Validity::Ok);
+        // Без Content-Length: предел держит проверка на потоке.
+        let act = Act::Respond("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(), b"hello".to_vec());
+        let (port, _) = serve_once(p.server, act).await;
+        let out = Tmp::new("large-nolen");
+        let opts = Opts { max_bytes: 3, ..Opts::new(p.roots) };
+        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &opts).await;
+        assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
+        assert!(!out.0.exists() && !part_path(&out.0).exists());
     }
 
     #[tokio::test]

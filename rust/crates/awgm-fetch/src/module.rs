@@ -100,8 +100,10 @@ fn host_of(url: &str) -> String {
 fn download_fail(url: &str, host: &str, e: FetchError, size_limited: bool) -> Fail {
     let host = if host.is_empty() { host_of(url) } else { host.to_owned() };
     match e {
-        FetchError::Fs(e) => io_fail("запись", e),
+        FetchError::Fs(e) => io_fail("файл архива", e),
+        FetchError::Sink(e) => io_fail("stdout", e),
         FetchError::TooLarge if size_limited => Fail::Hash(format!("{host}: тело больше заявленного размера")),
+        FetchError::TooLarge => Fail::Archive(format!("{host}: тело больше предела размера архива")),
         e => Fail::Download(format!("{host}: {e}")),
     }
 }
@@ -127,6 +129,9 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
     if let Some(size) = req.size
         && size > req.max_archive
     {
+        if matches!(req.source, Source::Url(_)) {
+            let _ = tokio::fs::remove_file(&req.archive).await;
+        }
         return Err(Fail::Archive(format!("заявленный размер {size} больше предела {}", req.max_archive)));
     }
     let max = req.size.unwrap_or(req.max_archive);
@@ -188,10 +193,11 @@ mod tests {
     use super::*;
     use crate::fetch::part_path;
     use crate::fetch::tests::{Act, Tmp, Validity, ok, pki, serve_once};
-    use std::{cell::Cell, rc::Rc};
     use awgm_proto::fetch::{Progress, Source};
     use sha2::{Digest, Sha256};
+    use std::cell::Cell;
     use std::path::PathBuf;
+    use std::rc::Rc;
 
     const HELLO_SHA: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
@@ -271,7 +277,7 @@ mod tests {
             assert!(matches!(e, Fail::Hash(_)), "{n}/{size}: {e:?}");
             assert_eq!(e.code(), 11);
             assert!(!a.0.exists() && !part_path(&a.0).exists(), "{n}/{size}");
-            // Лишний байт обрывает загрузку, а не доходит до сверки.
+            // Здесь длина известна: отказ по Content-Length до файла; поток без длины — в `module_stream_limit_without_length`.
             assert_eq!(n > size as usize, e.to_string().contains("больше заявленного"), "{n}/{size}: {e}");
         }
     }
@@ -432,25 +438,56 @@ mod tests {
     async fn module_stdout_failure_stops_download() {
         let b = body(1 << 20);
         let p = pki(Validity::Ok);
-        let (port, _) = serve_once(p.server, ok(&b)).await;
+        // Тишина ограничена 2 с (не короче: под нагрузкой кусок может прийти не сразу).
+        // Сервер отдал больше 5 % и замолчал: при докачке упёрлись бы в тишину (код 10),
+        // при остановке по ошибке stdout — код 1.
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", b.len());
+        let (port, _) = serve_once(p.server, Act::Stall(head, b[..100 << 10].to_vec())).await;
         let a = Tmp::new("m-stdout");
         let calls = Rc::new(Cell::new(0));
-        let e = run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Broken(calls.clone())).await.unwrap_err();
+        let e = run(req(url(port), &a, None, None), &Opts { idle_timeout: std::time::Duration::from_secs(2), ..Opts::new(p.roots) }, &mut Broken(calls.clone())).await.unwrap_err();
         assert_eq!(e.code(), 1, "{e:?}");
+        assert!(e.to_string().starts_with("stdout:"), "{e}");
         assert_eq!(calls.get(), 1);
         assert!(!a.0.exists() && !part_path(&a.0).exists());
+    }
+
+    #[tokio::test]
+    async fn module_stream_limit_without_length() {
+        let b = body(301);
+        let p = pki(Validity::Ok);
+        let no_len = || Act::Respond("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(), b.clone());
+        // Заявленный размер 300: лишний байт на потоке — Hash, не доходя до сверки.
+        let (port, _) = serve_once(p.server.clone(), no_len()).await;
+        let a = Tmp::new("m-stream");
+        let e = run(req(url(port), &a, Some(hex(&b)), Some(300)), &Opts::new(p.roots.clone()), &mut Vec::new()).await.unwrap_err();
+        assert!(matches!(e, Fail::Hash(_)), "{e:?}");
+        assert!(e.to_string().contains("больше заявленного"), "{e}");
+        assert!(!a.0.exists() && !part_path(&a.0).exists());
+        // Размера нет, предел 100: Archive (12), и с длиной, и без.
+        for act in [no_len(), ok(&b)] {
+            let (port, _) = serve_once(p.server.clone(), act).await;
+            let mut r = req(url(port), &a, None, None);
+            r.max_archive = 100;
+            let e = run(r, &Opts::new(p.roots.clone()), &mut Vec::new()).await.unwrap_err();
+            assert!(matches!(e, Fail::Archive(_)), "{e:?}");
+            assert_eq!(e.code(), 12);
+            assert!(!a.0.exists() && !part_path(&a.0).exists());
+        }
     }
 
     #[tokio::test]
     async fn module_declared_size_over_limit_is_code_12() {
         // Сервера нет: отказ до сети.
         let a = Tmp::new("m-limit");
+        std::fs::write(&a.0, "old").unwrap();
         let mut r = req(Source::Url("https://localhost:1/x".into()), &a, None, Some(101));
         r.max_archive = 100;
         let e = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
         assert!(matches!(e, Fail::Archive(_)), "{e:?}");
         assert_eq!(e.code(), 12);
         assert!(e.to_string().contains("101") && e.to_string().contains("100"), "{e}");
+        assert!(!a.0.exists(), "старый архив убран");
     }
 
     #[tokio::test]
