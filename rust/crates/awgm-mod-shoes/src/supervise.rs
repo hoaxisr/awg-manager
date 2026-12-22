@@ -72,8 +72,50 @@ impl Error for ApplyError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reload {
     Applied,
-    /// shoes keeps the configuration it had; the refused one stays in the file.
+    /// shoes keeps the configuration it had, and that one is in the file again.
     Refused(ReloadError),
+}
+
+/// Why [`Supervisor::on_settled`] failed.
+#[derive(Debug)]
+pub enum SettleError {
+    /// The status could not be read: the outcome stays unknown until the next
+    /// call.
+    Controller(ControllerError),
+    /// shoes refused the reload, and the accepted configuration could not be
+    /// written back: the file still holds the refused one.
+    Restore {
+        refused: ReloadError,
+        source: io::Error,
+    },
+}
+
+impl fmt::Display for SettleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Controller(error) => error.fmt(f),
+            Self::Restore { refused, source } => write!(
+                f,
+                "shoes refused the configuration ({}, {}) and the previous one could not be written back: {source}",
+                refused.stage, refused.kind
+            ),
+        }
+    }
+}
+
+impl Error for SettleError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Controller(error) => Some(error),
+            Self::Restore { source, .. } => Some(source),
+        }
+    }
+}
+
+impl From<ControllerError> for SettleError {
+    fn from(error: ControllerError) -> Self {
+        Self::Controller(error)
+    }
 }
 
 /// What [`Supervisor::on_exited`] did.
@@ -114,15 +156,22 @@ impl Error for ExitError {
 
 struct Running {
     process: ShoesProcess,
+    /// What the live file was rendered from: the latest one sent, or
+    /// `accepted` after a refusal.
     config: EngineConfig,
     run: u64,
-    /// The reload shoes has not answered yet.
-    pending: Option<Pending>,
-    /// shoes refused `config`, so it has to be sent again when it is wanted.
-    refused: bool,
+    /// The last configuration shoes accepted; a refused reload goes back to it.
+    accepted: EngineConfig,
+    /// The reloads shoes has not answered yet, oldest first. The newest one
+    /// decides.
+    pending: Vec<Pending>,
+    /// The accepted file could not be written back, so the live file is not
+    /// what `config` says.
+    stale_file: bool,
 }
 
 struct Pending {
+    config: EngineConfig,
     /// SHA-256 of the file, as shoes reports it.
     sha256: String,
     /// Reload attempts shoes had finished before the signal.
@@ -130,22 +179,26 @@ struct Pending {
 }
 
 impl Pending {
-    /// `None` while shoes reports only attempts that read an older file.
-    fn outcome(&self, status: ReloadStatus) -> Result<Option<Reload>, ControllerError> {
-        let ours = [self.sha256.as_str()];
-        if status.config_sha256 == ours {
-            return Ok(Some(Reload::Applied));
-        }
+    fn is_accepted(&self, status: &ReloadStatus) -> bool {
+        status.config_sha256 == [self.sha256.as_str()]
+    }
+
+    /// The error of the attempt that refused this file; `None` while shoes
+    /// reports only attempts that read an older one.
+    fn refusal(&self, status: ReloadStatus) -> Result<Option<ReloadError>, ControllerError> {
         // No hash: the files could not be read, and no further attempt follows.
         let refused = status.last.filter(|last| {
             status.attempts > self.attempts
                 && !last.applied
-                && last.config_sha256.as_ref().is_none_or(|read| *read == ours)
+                && last
+                    .config_sha256
+                    .as_ref()
+                    .is_none_or(|read| *read == [self.sha256.as_str()])
         });
         match refused {
             None => Ok(None),
             Some(last) => match last.error {
-                Some(error) => Ok(Some(Reload::Refused(error))),
+                Some(error) => Ok(Some(error)),
                 None => Err(ControllerError::Malformed(
                     "a refused reload without an error".to_owned(),
                 )),
@@ -194,7 +247,7 @@ impl<H: Host> Supervisor<H> {
     pub fn apply(&mut self, wanted: EngineConfig) -> Result<Applied, ApplyError> {
         let kind = match &self.running {
             Some(running) => match apply_kind(&running.config, &wanted) {
-                Apply::Unchanged if running.refused => Apply::Reload,
+                Apply::Unchanged if running.stale_file => Apply::Reload,
                 kind => kind,
             },
             None => Apply::Restart,
@@ -218,12 +271,13 @@ impl<H: Host> Supervisor<H> {
                     .map_or(0, |status| status.attempts);
                 file.commit().map_err(ApplyError::File)?;
                 running.process.reload().map_err(ApplyError::Signal)?;
-                running.config = wanted;
-                running.refused = false;
-                running.pending = Some(Pending {
+                running.stale_file = false;
+                running.pending.push(Pending {
+                    config: wanted.clone(),
                     sha256: sha256(&yaml),
                     attempts,
                 });
+                running.config = wanted;
                 Applied::Reloaded
             }
             _ => {
@@ -244,24 +298,43 @@ impl<H: Host> Supervisor<H> {
 
     /// Handles [`Host::settled`] of the given run: reads the reload status of
     /// shoes, once. The answer of a new run's controller is its sign of
-    /// readiness and renews the restart. Returns what became of the reload
-    /// that waited, and `None` when none did or shoes has not read its file
-    /// yet; then another call follows.
-    pub fn on_settled(&mut self, run: u64) -> Result<Option<Reload>, ControllerError> {
+    /// readiness and renews the restart. Returns what became of the newest
+    /// reload that waited, and `None` when none did or shoes has not read its
+    /// file yet; then another call follows. A refused one is replaced in the
+    /// file by the last accepted configuration, without a signal: shoes runs
+    /// that one already, and `--no-reload` keeps it from watching the file.
+    pub fn on_settled(&mut self, run: u64) -> Result<Option<Reload>, SettleError> {
         let Some(running) = self.running.as_mut().filter(|running| running.run == run) else {
             return Ok(None);
         };
         let status = Client::new(&running.config.controller).reload_status()?;
         self.restart_spent = false;
-        let Some(pending) = &running.pending else {
+        // shoes may have taken an older file while a newer one waits.
+        let taken = running
+            .pending
+            .iter()
+            .rposition(|pending| pending.is_accepted(&status));
+        if let Some(pending) = taken.and_then(|last| running.pending.drain(..=last).next_back()) {
+            running.accepted = pending.config;
+            if running.pending.is_empty() {
+                return Ok(Some(Reload::Applied));
+            }
+        }
+        let Some(newest) = running.pending.last() else {
             return Ok(None);
         };
-        let outcome = pending.outcome(status)?;
-        if let Some(outcome) = &outcome {
-            running.refused = matches!(outcome, Reload::Refused(_));
-            running.pending = None;
+        let Some(refused) = newest.refusal(status)? else {
+            return Ok(None);
+        };
+        running.pending.clear();
+        running.config = running.accepted.clone();
+        let yaml = render(&running.config).expect("it rendered when it was sent");
+        let file = self.spec.config();
+        if let Err(source) = file.stage(&yaml).and_then(|()| file.commit()) {
+            running.stale_file = true;
+            return Err(SettleError::Restore { refused, source });
         }
-        Ok(outcome)
+        Ok(Some(Reload::Refused(refused)))
     }
 
     /// Stops shoes and waits for it; `None` when it was not running.
@@ -296,10 +369,11 @@ impl<H: Host> Supervisor<H> {
         )?;
         self.running = Some(Running {
             process,
+            accepted: config.clone(),
             config,
             run: self.last_run,
-            pending: None,
-            refused: false,
+            pending: Vec::new(),
+            stale_file: false,
         });
         Ok(())
     }
@@ -623,6 +697,132 @@ mod tests {
             fixture.supervisor.on_settled(run + 1).expect("ignored"),
             None
         );
+    }
+
+    /// A serving shoes with its first configuration, and the hash of its file.
+    fn serving() -> (Fixture, EngineConfig, String) {
+        let mut fixture = Fixture::new("", SERVING);
+        let config = fixture.config();
+        fixture.supervisor.apply(config.clone()).expect("applies");
+        let hash = sha256(&render(&config).expect("renders"));
+        assert_eq!(fixture.on_settled(&status(&hash, 0, "null")), None);
+        (fixture, config, hash)
+    }
+
+    /// `config` with one rule less, the hash of its file and the status entry
+    /// of a refusal of it.
+    fn changed(config: &EngineConfig) -> (EngineConfig, String, String) {
+        let mut config = config.clone();
+        config.rules.pop();
+        let hash = sha256(&render(&config).expect("renders"));
+        let refusal = refused(&format!(r#"["{hash}"]"#));
+        (config, hash, refusal)
+    }
+
+    // B37: a refused file does not stay live. A crash restarts shoes from the
+    // accepted one, and the refused configuration is still sent when asked for.
+    #[test]
+    fn b37_a_refused_file_is_replaced_by_the_accepted_one() {
+        let (mut fixture, accepted, first) = serving();
+        let (wanted, _, refusal) = changed(&accepted);
+        reload(&mut fixture, &wanted, status(&first, 0, "null"));
+        assert!(matches!(
+            fixture.on_settled(&status(&first, 1, &refusal)),
+            Some(Reload::Refused(_))
+        ));
+        assert_eq!(fixture.live_file(), render(&accepted).ok());
+        assert_eq!(
+            fixture.supervisor.apply(accepted.clone()).expect("applies"),
+            Applied::Unchanged
+        );
+
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Restarted(_)));
+        assert_eq!(fixture.live_file(), render(&accepted).ok());
+        fixture.settled();
+
+        reload(&mut fixture, &wanted, status(&first, 0, "null"));
+        assert_eq!(fixture.live_file(), render(&wanted).ok());
+    }
+
+    // B37: after two refusals the accepted configuration is back, not the first
+    // refused one; while the newer of two waits, the older one restores nothing.
+    #[test]
+    fn b37_two_refusals_in_a_row_go_back_to_the_accepted_one() {
+        let (mut fixture, accepted, first) = serving();
+        let (second, _, refused_second) = changed(&accepted);
+        let (third, _, refused_third) = changed(&second);
+
+        reload(&mut fixture, &second, status(&first, 0, "null"));
+        reload(&mut fixture, &third, status(&first, 0, "null"));
+        assert_eq!(
+            fixture.on_settled(&status(&first, 1, &refused_second)),
+            None
+        );
+        assert_eq!(fixture.live_file(), render(&third).ok());
+        assert!(matches!(
+            fixture.on_settled(&status(&first, 2, &refused_third)),
+            Some(Reload::Refused(_))
+        ));
+        assert_eq!(fixture.live_file(), render(&accepted).ok());
+
+        // One after the other, each answered before the next.
+        for (config, refusal) in [(&second, &refused_second), (&third, &refused_third)] {
+            reload(&mut fixture, config, status(&first, 2, "null"));
+            assert!(matches!(
+                fixture.on_settled(&status(&first, 3, refusal)),
+                Some(Reload::Refused(_))
+            ));
+            assert_eq!(fixture.live_file(), render(&accepted).ok());
+        }
+    }
+
+    // B37: an older file that shoes took while a newer one waited is the one to
+    // go back to.
+    #[test]
+    fn b37_an_older_file_taken_meanwhile_is_the_one_restored() {
+        let (mut fixture, accepted, first) = serving();
+        let (second, second_hash, _) = changed(&accepted);
+        let (third, _, refused_third) = changed(&second);
+
+        reload(&mut fixture, &second, status(&first, 0, "null"));
+        reload(&mut fixture, &third, status(&first, 0, "null"));
+        let applied =
+            format!(r#"{{"applied":true,"configSha256":["{second_hash}"],"error":null}}"#);
+        assert_eq!(fixture.on_settled(&status(&second_hash, 1, &applied)), None);
+        assert!(matches!(
+            fixture.on_settled(&status(&second_hash, 2, &refused_third)),
+            Some(Reload::Refused(_))
+        ));
+        assert_eq!(fixture.live_file(), render(&second).ok());
+    }
+
+    // B37: a file that cannot be written back is an error that keeps the
+    // refusal, and the next apply writes the file whatever it asks for.
+    #[test]
+    fn b37_a_failed_restore_is_reported_with_the_refusal() {
+        let (mut fixture, accepted, first) = serving();
+        let (wanted, _, refusal) = changed(&accepted);
+        reload(&mut fixture, &wanted, status(&first, 0, "null"));
+        let run = fixture.settled();
+        // A directory in the place of the staged file cannot be replaced.
+        let blocker = fixture.supervisor.spec.config().candidate();
+        fs::create_dir(&blocker).expect("a directory");
+        let server = serve_status(&accepted, [status(&first, 1, &refusal)]);
+        let error = fixture
+            .supervisor
+            .on_settled(run)
+            .expect_err("nowhere to write");
+        server.join().expect("served");
+        assert!(
+            matches!(&error, SettleError::Restore { refused, .. } if refused.stage == "prepare"),
+            "{error:?}"
+        );
+        assert_eq!(fixture.live_file(), render(&wanted).ok());
+
+        fs::remove_dir(&blocker).expect("removed");
+        reload(&mut fixture, &accepted, status(&first, 1, &refusal));
+        assert_eq!(fixture.live_file(), render(&accepted).ok());
     }
 
     // B12: the first answer of the new run's controller, asked for when shoes

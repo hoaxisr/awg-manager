@@ -66,7 +66,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   rule cache directory differ: stop and start, because shoes changes these only on a restart. Anything else:
   SIGHUP, during which the TUN device stays open but its connections close.
   Stopped: start. Failure: after a failed start shoes is stopped; after a failed
-  signal the next apply repeats the reload, and after a refusal too (B37).
+  signal the next apply repeats the reload. A refused reload is undone in the
+  file (B37).
 
 - **B11 - Stop.** Source: shoes `src/process.rs`. SIGTERM, wait, reap; shoes
   exits with 0. A requested stop is not a crash. Dropping the owner without a
@@ -315,9 +316,22 @@ tunnel interfaces that already exist, and never passes through the module itself
   shoes defers prints neither line until it is over. Failure: a status that
   cannot be read leaves the outcome unknown until the next such line.
 
-  After a refusal shoes runs the previous configuration, and the live file holds
-  the refused one: applying the same model sends it again, and a restart of
-  shoes starts from it.
+  A refused file does not stay live. The module keeps the last configuration
+  shoes accepted (the started one, then each applied one, an older one too when
+  shoes took it while a newer one waited) and on a refusal writes its file back
+  as in B6, without a signal: shoes runs it already, and `--no-reload` turns off
+  its file watch (`ConfigWatches` in `src/process.rs`). shoes still re-reads the
+  file by itself, after a remote rule update or a network recovery, and so finds
+  the accepted one. While a newer reload waits, the outcome of an older one
+  restores nothing. Applying the refused configuration again sends it. Failure:
+  when the file cannot be written back, the module reports that together with
+  the refusal; the file keeps the refused configuration, a restart of shoes
+  starts from it, and the next apply writes the file again, whatever it asks
+  for.
+
+  A crash before the outcome is known restarts shoes from the wanted file. It
+  passed `check` (B7), which does not prove that shoes can start with it; by B12
+  a second exit leaves shoes stopped.
 
 ## Start, stop, removal
 

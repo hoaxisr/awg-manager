@@ -31,4 +31,4 @@ pub use process::{
     CheckError, ConfigFile, Host, LaunchRefused, LaunchSpec, ShoesProcess, ShutdownError,
     SignalError, SpawnError, WaitError,
 };
-pub use supervise::{Applied, ApplyError, ExitError, Exited, Reload, Supervisor};
+pub use supervise::{Applied, ApplyError, ExitError, Exited, Reload, SettleError, Supervisor};
