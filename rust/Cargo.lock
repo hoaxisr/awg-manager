@@ -119,6 +119,7 @@ dependencies = [
  "awgm-store",
  "axum",
  "flate2",
+ "futures-core",
  "http-body-util",
  "hyper",
  "hyper-util",
