@@ -15,6 +15,7 @@ export default tseslint.config(
 	{
 		ignores: [
 			'build/',
+			'build-modules/',
 			'.svelte-kit/',
 			'dist/',
 			'node_modules/',

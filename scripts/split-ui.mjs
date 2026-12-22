@@ -6,7 +6,7 @@
 //
 // Запускать до precompress: перенос ищет исходные файлы, а не .gz. --check понимает и то, и другое.
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MANIFEST = '.svelte-kit/output/client/.vite/manifest.json';
@@ -32,6 +32,7 @@ export function splitFiles(manifest, moduleOfEntry) {
 			if (seen.has(key) || (keyOwner !== null && keyOwner !== owner)) continue;
 			seen.add(key);
 			const chunk = manifest[key];
+			if (!chunk) throw new Error(`манифест ссылается на отсутствующую запись ${key}`);
 			for (const file of filesOf(chunk)) files.add(file);
 			queue.push(...(chunk.imports ?? []), ...(chunk.dynamicImports ?? []));
 		}
@@ -63,9 +64,11 @@ function planOf(dir) {
 
 	// Группы — из дерева маршрутов, а не из плана: если SvelteKit сменит форму узлов,
 	// план модулей не увидит и промолчит.
-	for (const entry of readdirSync(join(dir, 'src/routes'))) {
-		const name = /^\(m-(.*)\)$/.exec(entry)?.[1];
-		if (name !== undefined && !plan.modules[name]?.length)
+	for (const entry of readdirSync(join(dir, 'src/routes'), { recursive: true })) {
+		const name = /^\(m-(.*)\)$/.exec(basename(entry))?.[1];
+		if (name === undefined) continue;
+		if (entry !== basename(entry)) throw new Error(`группа модуля не на верхнем уровне: src/routes/${entry}`);
+		if (!plan.modules[name]?.length)
 			throw new Error(`у группы ${entry} нет ни одного своего файла в сборке`);
 	}
 	return plan;
@@ -89,12 +92,13 @@ function split(dir) {
 			renameSync(join(dir, 'build', file), to);
 			bytes += statSync(to).size;
 		}
-		console.log(`split-ui: ${name} — ${files.length} файлов, ${bytes} байт`);
+		console.log(`split-ui: ${name} — файлов: ${files.length}, байт: ${bytes}`);
 	}
 }
 
-/** Каждый файл манифеста лежит ровно в одном месте — своём. */
+/** Каждый файл манифеста лежит ровно в одном месте — своём, а в build-modules нет ничего другого. */
 function check(dir) {
+	if (!existsSync(join(dir, 'build-modules'))) throw new Error('нет build-modules/ — сначала npm run build:split');
 	const { shell, modules } = planOf(dir);
 	const places = ['build', ...readdirSync(join(dir, 'build-modules')).map(uiDir)];
 	const problems = [];
@@ -106,6 +110,20 @@ function check(dir) {
 	for (const file of shell) verify(file, 'build');
 	for (const [name, files] of Object.entries(modules)) for (const file of files) verify(file, uiDir(name));
 
+	// Файл плана не на своём месте уже назван выше.
+	const planned = new Set([...shell, ...Object.values(modules).flat()].map((file) => join('ui', file)));
+	for (const name of readdirSync(join(dir, 'build-modules'))) {
+		if (!Object.hasOwn(modules, name)) {
+			problems.push(`build-modules/${name}: такого модуля в сборке нет`);
+			continue;
+		}
+		for (const entry of readdirSync(join(dir, 'build-modules', name), { recursive: true, withFileTypes: true })) {
+			if (entry.isDirectory()) continue;
+			const path = relative(join(dir, 'build-modules', name), join(entry.parentPath, entry.name));
+			if (!planned.has(path.replace(/\.gz$/, ''))) problems.push(`build-modules/${name}/${path}: лишний файл`);
+		}
+	}
+
 	for (const problem of problems) console.error(`split-ui: ${problem}`);
 	if (problems.length > 0) return false;
 	const counts = Object.entries(modules).map(([name, files]) => `${name} ${files.length}`);
@@ -115,7 +133,7 @@ function check(dir) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const [dir, flag, ...rest] = process.argv.slice(2);
-	if (!dir || rest.length > 0 || (flag !== undefined && flag !== '--check')) {
+	if (!dir || dir.startsWith('-') || rest.length > 0 || (flag !== undefined && flag !== '--check')) {
 		console.error('usage: node scripts/split-ui.mjs <frontend-dir> [--check]');
 		process.exit(2);
 	}

@@ -91,6 +91,13 @@ test('module traversal skips nodes of other modules', () => {
 	assert.deepEqual(got, { shell: ['n0.js'], modules: { hello: ['h1.js'], other: ['o2.js'] } });
 });
 
+test('dangling manifest reference names the key', () => {
+	assert.throws(
+		() => splitFiles({ 'node/0': { file: 'n0.js', isEntry: true, imports: ['_gone.js'] } }, moduleOfEntry),
+		/отсутствующую запись _gone\.js/,
+	);
+});
+
 test('nothing lost', () => {
 	const manifest = {
 		app: { file: 'app.js', isEntry: true, dynamicImports: ['node/0', 'hello/1', 'other/2'] },
@@ -164,8 +171,8 @@ const check = (dir) => spawnSync(process.execPath, [SCRIPT, dir, '--check'], { e
 test('cli moves module files and drops previous build-modules', (t) => {
 	const { dir, has } = fakeFrontend(t);
 	const out = split(dir);
-	assert.match(out, /^split-ui: hello — 2 файлов, 11 байт$/m);
-	assert.match(out, /^split-ui: other — 1 файлов, 5 байт$/m);
+	assert.match(out, /^split-ui: hello — файлов: 2, байт: 11$/m);
+	assert.match(out, /^split-ui: other — файлов: 1, байт: 5$/m);
 	const hello = 'build-modules/hello/ui/_app/immutable';
 	assert.equal(readFileSync(join(dir, hello, 'n1.js'), 'utf8'), 'n1.js');
 	assert.ok(has(`${hello}/n1.css`) && has('build-modules/other/ui/_app/immutable/n2.js'));
@@ -218,4 +225,52 @@ test('module group without own files is refused', (t) => {
 	assert.match(r.stderr, /у группы \(m-empty\) нет ни одного своего файла/);
 	assert.throws(() => split(dir), /\(m-empty\)/);
 	assert.ok(has('build-modules/hello/ui/_app/immutable/n1.js'));
+});
+
+test('check reports files and modules outside the plan', (t) => {
+	const { dir, put } = fakeFrontend(t);
+	split(dir);
+	put('build-modules/hello/ui/_app/immutable/old.js.gz', '');
+	put('build-modules/hello/note.txt', '');
+	put('build-modules/gone/ui/_app/immutable/g.js', '');
+	const r = check(dir);
+	assert.equal(r.status, 1);
+	assert.deepEqual(r.stderr.trim().split('\n').sort(), [
+		'split-ui: build-modules/gone: такого модуля в сборке нет',
+		'split-ui: build-modules/hello/note.txt: лишний файл',
+		'split-ui: build-modules/hello/ui/_app/immutable/old.js.gz: лишний файл',
+	]);
+});
+
+test('nested module group is refused with its path', (t) => {
+	const { dir, put, has } = fakeFrontend(t);
+	put('src/routes/(app)/(m-deep)/deep/+page.svelte', '');
+	assert.throws(() => split(dir), /не на верхнем уровне: src\/routes\/\(app\)\/\(m-deep\)/);
+	assert.ok(has('build/_app/immutable/n1.js'));
+});
+
+test('check without build-modules says what to run', (t) => {
+	const { dir } = fakeFrontend(t);
+	rmSync(join(dir, 'build-modules'), { recursive: true });
+	const r = check(dir);
+	assert.equal(r.status, 1);
+	assert.equal(r.stderr, 'split-ui: нет build-modules/ — сначала npm run build:split\n');
+});
+
+test('bad arguments exit 2 and move nothing', (t) => {
+	const { dir, has } = fakeFrontend(t);
+	for (const args of [[], ['--check'], [dir, '--chek'], [dir, '--check', 'extra']]) {
+		const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+		assert.equal(r.status, 2, args.join(' '));
+		assert.match(r.stderr, /^usage: /);
+	}
+	assert.ok(has('build/_app/immutable/n1.js') && has('build-modules/hello/ui/_app/immutable/old.js'));
+});
+
+test('cli refuses precompressed build and keeps previous build-modules', (t) => {
+	const { dir, has } = fakeFrontend(t);
+	const n1 = join(dir, 'build/_app/immutable/n1.js');
+	renameSync(n1, `${n1}.gz`);
+	assert.throws(() => split(dir), /нет в build\/: _app\/immutable\/n1\.js/);
+	assert.ok(has('build-modules/hello/ui/_app/immutable/old.js') && has('build/_app/immutable/n1.css'));
 });
