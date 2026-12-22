@@ -7,9 +7,10 @@ the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
 reload status of B37, and what B17, B22 and B35 say about shoes, are from the
 same branch at `d6d54d69`. The library was run against that build on Linux, in
 network namespaces; no router.
-Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22). B1-B37 cover the library
-part and follow the agreed scope; what a decision adds to shoes or to later parts
-is named in it and has no code yet.
+Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q19 are open.
+B1-B37 cover the library part, B38-B56 the module; both follow the agreed scope.
+What a decision adds to shoes or to later parts is named in it and has no code
+yet.
 
 ## Purpose
 
@@ -353,31 +354,154 @@ tunnel interfaces that already exist, and never passes through the module itself
   the file as it is, and the error carries the exit status; the next apply
   writes the file again. A second exit (B12) starts nothing and leaves the file.
 
+## Module
+
+- **B38 - Manifest.** Source: `MODULES.md` §2, §3, Q3. Name `shoes`, executor
+  `shoes` at `bin/shoes`, exclusion group `routing` with the lock
+  `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
+  and `ndms.write`, resources `shoes.model` and `shoes.state`, no streams, no
+  public paths, schema 1. `menu` and `ui.routes` are empty lists until the module
+  has pages.
+
+- **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
+  module socket (0600), `GET /events` up to `connected`, convergence (B45), then
+  `POST /ready`. SIGTERM stops shoes and exits with 0; NDMS objects and the
+  right stay. Exit 78: a variable of §0 is missing, the socket cannot be bound,
+  the data file is broken or newer, `ready` answered 409. Exit 75: the event
+  stream is gone or `ready` failed in another way. An engine that cannot start is
+  not a reason to exit: the state tells.
+
+- **B40 - Journal.** Source: `MODULES.md` §1. Lines of the module and of shoes go
+  through `awgm_proto::log`; a line of shoes reads `I shoes: <text>` (B9).
+
+- **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `rules`, `groups`,
+  `ruleSets` (remote lists, B35), `rewrites`, `dnsServers`, `fakeIp`, `fallback`,
+  `ruleCacheDir`, and `owned` (the interface and the routes, B50, B51). A tunnel
+  is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
+  rule set names the tunnel its list is downloaded through, or none. Defaults: no
+  rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
+  and Fake DNS on with the pools `198.18.0.0/15` and `fc00::/18`
+  (`DefaultFakeIPTunParams`, `singbox/router/fakeip_provision.go`). No file is
+  written before the first change. An unknown field, a broken file or another
+  schema: exit 78 with the path, the file untouched.
+
+- **B42 - A model is accepted whole or not at all.** Source: `MODULES.md` §4,
+  B19. `PUT` is refused with 400 and the file is not written when a field is
+  unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
+  already in the stored model, a rule names a missing group or rule set, a tag is
+  repeated, the configuration does not render, or `shoes check` refuses it (when
+  the binary is ready). A stored tunnel that the user has deleted since stays
+  valid (B47).
+
+- **B43 - The right is the only "enabled".** Source: `MODULES.md` §2, "Manifest"
+  below. Before every start of shoes the module asks `GET /exclusive`; it starts
+  only as the holder. 409 `details.lock` and 500: not started, the state shows
+  the reason. Not the holder: shoes is stopped and the module's NDMS objects are
+  removed. Without the right the module keeps running and serves its API.
+
+- **B44 - Enable and disable.** Enable: a binary that is not ready refuses with
+  409 and the right is not taken; else `POST /exclusive`, 409 (`details.holder`
+  or `details.lock`) and 500 are passed on; then the engine is started. A start
+  that fails keeps the right, and the state shows why. Disable: stop shoes,
+  remove the routes and the interface, then `DELETE /exclusive`. When the removal
+  fails the right is kept, the answer is 502, and nothing starts shoes again
+  until the user enables or disables once more.
+
+- **B45 - Convergence.** Source: `MODULES.md` §4 step 4, `rust/AGENTS.md`. On
+  start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, and after a
+  change of the model the module asks for the right, reads the tunnels and brings
+  interface, configuration and routes to what they give. shoes is touched only
+  when the rendered configuration differs (B10). There is no timer and no
+  polling.
+
+- **B46 - A configuration that failed is not sent again by itself.** Source: B12,
+  B37. After a refused check or reload, a given-up reload, or shoes stopped by a
+  second exit, events do not start or reload with the same configuration: a
+  tunnel reports changes for as long as it lives, and each would be another
+  attempt. A change of the model, a tunnel change that alters the configuration,
+  or enable sends it.
+
+- **B47 - A tunnel that cannot be used never means direct.** Source: task, core
+  `link` (`MODULES.md` §1). The kernel name of a tunnel is `link.kernel`. A
+  tunnel without a link (stopped, not created yet, or deleted) is bound to
+  `awgm.nolink`, a device that does not exist: what rules, groups and list
+  downloads send to it fails, as through a tunnel that is down. Nothing else in
+  the configuration changes. A stopped tunnel whose device exists stays bound to
+  that device. The state lists the tunnels of the model that have no link.
+
+- **B48 - A rule list that cannot be downloaded is named.** Source: decision of
+  2026-12-22 (B35), shoes `src/rule_updater/bootstrap.rs`. shoes prints
+  `rule bootstrap <name>: <error>` on a start or a reload that fails for this
+  reason; `<name>` is the BLAKE3 of the source (`src/rule_set/mod.rs`,
+  `content_identity`). The state then gives the URL, the route it was tried on,
+  the error and that a list can be downloaded through a tunnel (Q18). The next
+  start or reload that succeeds clears it.
+
+- **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
+  ready with version and build), what the build lacks (B33), the right (holder,
+  lock, error), whether shoes runs and has answered, the interface, the DNS
+  address for clients, the tunnels without a link and the last error. A change is
+  published as `shoes.state`, a change of the model as `shoes.model`.
+
+- **B50 - The TUN interface is an `OpkgTun`.** Source:
+  `singbox/router/fakeip_enable.go`, `fakeip_provision.go`,
+  `ndms/command/interfaces.go`, `acl.go`. Created through
+  `POST /ndms/interfaces` with the id `tun` and found again by the label. Then,
+  as 2.x configures it: `security-level public`, the address `172.18.0.1/30` and
+  `fdfe:dcba:9876::1`, permit-all ACLs for IPv4 and IPv6, MTU 1500 with MSS by
+  path MTU, up. shoes creates the kernel device `opkgtunN` itself, as sing-box
+  does in 2.x (shoes `docs/.../config/tun.md`). When the interface is destroyed
+  from outside, shoes is stopped and both are made again. No RCI form here is
+  confirmed on a router.
+
+- **B51 - Routes lead into the TUN.** Source: `fakeip_enable.go`,
+  `fakeip_cidr_routes.go` (`desiredTunCIDRs`). Static routes to the interface:
+  the Fake DNS pools when Fake DNS is on, and the addresses of rules that send
+  them to a tunnel, group or block and have no source or QUIC condition. Left
+  out, because shoes itself would dial them into its own TUN: private ranges
+  (B32), `/0`, ranges with an upstream DNS server, and ranges that an earlier
+  direct rule may catch by address (Q17). Routes are added once shoes answers,
+  written to `owned` before they are sent, and follow the model. The addresses
+  inside rule sets get no route (Q16).
+
+- **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
+  (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
+  server, set by the user as in 2.x. 2.x also redirects the DNS of chosen VPN
+  server interfaces with netfilter rules (`fakeip_ingress.go`); that belongs to
+  the servers module and is not here (Q19).
+
+- **B53 - Nodes, delay tests and selection.** Source: B23-B26. `nodes` lists the
+  tunnels by id and the groups with their members and choice; `delay` tests a
+  tunnel or a group; `select` chooses a member of a selector. Not running: 409.
+  The `via.<tag>` names and the controller secret do not leave the module.
+
+- **B54 - Version of the caller.** `MODULES.md` §4: a request without the
+  module's own `Awgm-Core-Version` is answered 409 `version_mismatch`.
+
 ## Start, stop, removal
 
-- Start: detect (B2), then apply the wanted configuration (B10). The run
-  directory is tmpfs; the configuration is written anew and the Fake DNS state
-  of B36 is kept or deleted. The TUN interface has to exist before
-  shoes starts: shoes would otherwise create a device of that name itself.
-- Stop: shoes is stopped (B11). It leaves no rules or routes; a TUN device that
-  the host made persistent stays.
-- Removal: nothing beyond the module's own files and its `OpkgTun` interface.
-- Exit codes: not in this part; the module binary waits for the core socket.
+- Start: B39, B45. The run directory is tmpfs; the configuration is written anew
+  and the Fake DNS state of B36 is kept or deleted. What the module owns is found
+  by label and by `owned`.
+- Stop: shoes is stopped (B11). The interface, the routes and the right stay; the
+  next start converges. Meanwhile the routes lead to a device that is gone, and
+  the router sends such traffic by its other routes (Q17).
+- Disable and loss of the right: routes, then the interface (B44).
+- Removal of the module: the core's uninstall hook does not exist yet
+  (`MODULES.md` §9); disable first.
+- Exit codes: B39.
 
 ## Data
 
-- Data file, `owned` by this module (Q2): the routing rules, the DNS rewrites and
-  the Fake DNS settings live here, beside whatever else the engine is told
-  (groups, rule sets, the cache directory). The module is the only writer and
-  reader. Fields and schema version are not designed yet; the store and its API
-  come with `awgm-store`, and until then this part takes the model as a value.
-  By `MODULES.md` §4 the rules cannot be edited while the module is `failed` or
-  `waiting`, and resetting its settings deletes them.
+- Data file, `owned` by this module (Q2): see B41. By `MODULES.md` §4 the model
+  cannot be edited while the module is `failed` or `waiting`, and resetting its
+  settings deletes it; the module then finds its interface by the label, and
+  routes bound to it go with it.
 - In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`,
   `selections.json` and its lock.
-- In memory only: process, exit status, last applied configuration, downloaded
-  rule sets (in shoes).
-- Secret: the controller secret. Never shown to the user.
+- In memory only: process, exit status, last applied configuration, last error,
+  the tunnels as last read, downloaded rule sets (in shoes).
+- Secret: the controller secret, new on every start of the module. Never shown.
 
 ## Manifest
 
@@ -392,13 +516,26 @@ start beside shoes.
 
 ## API and events
 
-None in this part. `public`: none.
+Under `/api/m/shoes`:
+
+| Request | Answer | Domain errors |
+|---|---|---|
+| `GET state` | B49 | |
+| `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed` |
+| `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` |
+| `GET nodes` | B53 | 409 `shoes.not_running` |
+| `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 404 |
+| `POST select` `{"group","tunnel"}` | 204 | 409 `shoes.not_running`, 404, 400 `shoes.not_selectable` |
+
+Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 
 ## What the core has to provide
 
-- `tunnels.read` for tags and kernel interface names; `ndms.read` and
-  `ndms.write` for the `OpkgTun` interface and its routes.
-- RCI forms: none in this part.
+- `tunnels.read` for tunnels and their kernel names; `ndms.read` to find the
+  module's interface; `ndms.write` to create it, set it up and route to it.
+- RCI forms (none confirmed on a router): interface settings and ACL commands of
+  B50; `ip route` and `ipv6 route` of B51, removal with `no`, tolerating
+  `no such interface` and `file exists`.
 - Files outside the module's directories: none.
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
 
@@ -501,6 +638,35 @@ None in this part. `public`: none.
   setting, "suppress HTTPS", which answers every such query empty, as a sing-box
   DNS rule can. It needs a shoes option and a setting in the model.
 
+- **Q16 - Addresses inside rule sets get no route.** 2.x reads local and remote
+  rule sets for `ip_cidr` entries and routes them to the TUN
+  (`fakeip_cidr_remote.go`). Here shoes downloads the lists (Q10) and the module
+  does not see their content, so a list of addresses catches only connections
+  that enter the TUN for another reason. Risk: such a list, sent to a tunnel,
+  goes direct by the router's routes. Options: (a) accept and say so in the
+  panel; (b) shoes reports the address ranges of its sets through the controller;
+  (c) the module downloads the lists too. Recommendation: (b). Decision: - .
+- **Q17 - Traffic of routed addresses while shoes is down.** A static route to a
+  missing device is inactive, so tunnel traffic by address goes direct while
+  shoes is stopped, failed or restarting. 2.x adds these routes without `reject`
+  too. The same routes cannot carry what shoes itself would dial direct, or the
+  packets come back to it, which is why B51 leaves such ranges out. Options:
+  (a) accept, as 2.x; (b) add `reject` to the routes, so that they block while
+  the device is missing. Recommendation: (b), after it is confirmed on a router.
+  Decision: - .
+- **Q18 - How a failed list is named.** shoes identifies a list by a hash, and the
+  module computes the same hash from the URL and the format (B48), which ties it
+  to shoes' internals. Options: (a) keep, with a test against shoes' output;
+  (b) shoes prints the URL, without query, or reports it in `shoesReload`.
+  Recommendation: (b). Decision: - .
+- **Q19 - Which clients use the engine.** As in 2.x Fake DNS mode, a client is
+  covered when its DNS server is `172.18.0.2`, and the router's access policy
+  lets it reach the interface. Nothing sets this up, and VPN server clients need
+  the redirect of 2.x. Options: (a) leave it to the user, as now; (b) the core
+  or the module offers to set the DNS server of a segment or policy; this is a new
+  behaviour, not a port. Recommendation: (a) until the servers module, which
+  brings the redirect. Decision: - .
+
 ## Go tests
 
 Accounted for here: the files this part draws from. The other tests of
@@ -525,6 +691,8 @@ are not reviewed yet and belong to later parts.
 | `TestEnsureSystemRules`, `_SnifferDisabled`, `_LegacyHijackRecognized`, `_EnforcesFinal`, `_PreservesCustomFinal` | B13, B15; the file is always written whole and there is no sniffer switch |
 | `TestFakeIPCacheNeedsReset_*`, `TestResetFakeIPCache_*` | ported: B36 |
 | `TestEnsureFakeIPOverlay_StoreDNSFollowsCachePath` | not needed: shoes keeps no DNS answers on disk |
+| `TestEnsureFakeIPOverlay_*` TUN addresses, `TestDeriveTunDNS_*` | ported: B50, B52, with fixed addresses |
+| `TestFakeIPCIDR*`, `TestDesiredTunCIDRs*` | B51; rule-set contents not (Q16) |
 | `TestBuildSelector`, `_DefaultsToFirstWhenEmpty`, `TestBuildURLTest`, `_AppliesDefaultsForZeroValues`, `TestBuildFallback`, `TestBuildGroupOutbound_DispatchesByMode` | ported: B34 |
 | `TestBuildURLTest_AcceptsZeroToleranceAsMeaningful` | not ported: the tolerance is not configurable yet, B34 |
 | `TestBuildGroupOutbound_CollapsesDuplicateMembers` | B34: refused, not collapsed (B19) |
@@ -533,7 +701,8 @@ are not reviewed yet and belong to later parts.
 | `TestBuildMixedInbound`, `TestBuildRouteRule`, `TestBuildGroupOutboundPreservesInputAcrossWANRebuilds` | later: subscriptions |
 | `TestEnsureFakeIPOverlay_StackNoGSOOrEIN`, `TestEnsureFakeIPOverlay_ScalarLockedBits`, `TestEnsureFakeIPOverlay_Idempotent` | not needed: sing-box keys; the file is always written whole |
 | `TestApplyOutboundDomainResolver_*` | not needed: outbounds have no server name |
-| `TestFakeIPPoolCollisions_*`, `TestDeriveTunDNS_*`, `TestFakeipWithConfig_*`, `TestFakeipGuard_*`, `TestGetStatus_FakeIPMode_*` | later: interface setup and the owner of the model, Q2 |
+| `TestFakeIPPoolCollisions_*` | not ported: the pools are not checked against the router's networks |
+| `TestFakeipWithConfig_*`, `TestFakeipGuard_*`, `TestGetStatus_FakeIPMode_*` | not needed: one configuration, written whole; the state is B49 |
 | `TestEnsurePolicyTunInbound`, `TestFilterPolicyTunInbound` | B13; merging of slots is dropped |
 | `TestClashClient_GetProxies`, `TestClashClient_HasOutbound`, `TestClashClient_SelectorActive` | ported: B23 |
 | `TestClashClient_HasOutbound_ClashDown`, `TestClashClient_IsHealthy` | B21, B22: "not reachable" is an error of its own, not "no such node" |
