@@ -355,6 +355,16 @@ fn refused(args: &[&str]) -> String {
     err
 }
 
+// Читателя журнала нет (logger умер): отказ — кодом 1, а не паникой. Мутация: `eprintln!` в
+// `log.rs` ядра → код 101, красный.
+#[test]
+fn serve_log_survives_closed_stderr() {
+    let (r, w) = std::io::pipe().unwrap();
+    drop(r);
+    let child = bin().args(["serve", "--listen", "0.0.0.0:0"]).stderr(w).spawn().unwrap();
+    assert_eq!(exit_within(child, Duration::from_secs(10)).code(), Some(1));
+}
+
 // Р2. Мутация: без проверки loopback → serve стартует (ждёт сигнала), отказа нет, красный.
 #[test]
 fn serve_refuses_non_loopback_listen() {

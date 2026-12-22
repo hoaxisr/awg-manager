@@ -586,13 +586,13 @@ mod tests {
         let mut wm = Manifest::clone(&waits.manifest);
         wm.requires.modules = vec!["aa".parse().unwrap()];
         let waits = Installed { manifest: Arc::new(wm), dir: waits.dir };
-        let m = x.modules(vec![bad, waits, test_module(&d, "cc", "exec sleep 1000")]);
+        let m = x.modules(vec![bad, waits, test_module(&d, "cc", "exec sleep 1000"), test_module(&d, "dd", "exec sleep 1000")]);
         m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
         until(&mut tap, &m, "aa", ModuleState::Failed).await;
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
         let names: Vec<&str> = v.as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["aa", "bb", "cc"], "{v}");
+        assert_eq!(names, ["aa", "bb", "cc", "dd"], "{v}");
         let (aa, bb, cc) = (&v[0], &v[1], &v[2]);
         assert_eq!((aa["state"].as_str(), aa["reason"].as_str()), (Some("failed"), Some("код 1")), "{aa}");
         assert_eq!(aa["stderrTail"], json!(["E boom"]), "{aa}");
@@ -603,6 +603,7 @@ mod tests {
         assert_eq!(bb["actions"], json!(["stop", "reset"]));
         assert_eq!(cc["state"], "running", "{cc}");
         assert_eq!(cc["actions"], json!(["stop"]));
+        assert_eq!((&v[3]["state"], &v[3]["actions"]), (&json!("starting"), &json!(["stop"])));
         for i in [bb, cc] {
             assert!(i.get("reason").is_none() && i.get("stderrTail").is_none(), "{i}");
         }
