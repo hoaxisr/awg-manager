@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Окно «Обфускация» нашего сервера — бывшая страница /servers/managed-asc.
+	// Окно «Маскировка» нашего сервера — бывшая страница /servers/managed-asc.
 	// Параметры читаются один раз при открытии; «Сохранить» — прежний запрос
 	// setManagedServerASC.
 	import { onMount, untrack } from 'svelte';

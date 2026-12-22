@@ -124,7 +124,7 @@ describe('WgServerSection: managed', () => {
 		expect(link(m.common_restart())).toBeNull();
 	});
 
-	it('строки: адрес и порт, адрес для клиентов, выход клиентов, политика, обфускация', async () => {
+	it('строки: адрес и порт, адрес для клиентов, выход клиентов, политика, маскировка', async () => {
 		mountManaged();
 		expect(screen.getByText(m.servers_wg_row_address())).toBeTruthy();
 		expect(screen.getByText(`10.8.0.1/24 · ${m.servers_wg_port({ port: 51820 })}`)).toBeTruthy();
@@ -150,7 +150,7 @@ describe('WgServerSection: managed', () => {
 	});
 
 	// I2: каждое событие servers приносит новый объект сервера; ASC — запрос к NDMS.
-	it('сводка обфускации не перечитывается на каждое обновление сервера', async () => {
+	it('сводка маскировки не перечитывается на каждое обновление сервера', async () => {
 		const { rerender } = mountManaged();
 		await waitFor(() => expect(api.getManagedServerASC).toHaveBeenCalledTimes(1));
 		await rerender({ server: managed({ peers: [] }), stats: { status: 'up', peers: [] } });
@@ -158,7 +158,7 @@ describe('WgServerSection: managed', () => {
 		expect(api.getManagedServerASC).toHaveBeenCalledTimes(1);
 	});
 
-	it('ссылки «Настроить · Обфускация · Перезапустить · Удалить»', async () => {
+	it('ссылки «Настроить · Маскировка · Перезапустить · Удалить»', async () => {
 		const { onconfigure } = mountManaged();
 		const names = [...document.querySelectorAll('.kv-links .kv-link')].map((b) => b.textContent?.trim());
 		expect(names).toEqual([
@@ -171,7 +171,7 @@ describe('WgServerSection: managed', () => {
 		expect(onconfigure).toHaveBeenCalledTimes(1);
 	});
 
-	it('«Обфускация» открывает окно, а не уходит на страницу', async () => {
+	it('«Маскировка» открывает окно, а не уходит на страницу', async () => {
 		mountManaged();
 		await fireEvent.click(link(m.tunnel_detail_tab_obfuscation())!);
 		expect(await screen.findByText(m.servers_wg_obf_editor_title({ name: 'Дом' }))).toBeTruthy();

@@ -317,7 +317,7 @@ describe('WgServerEditor: managed', () => {
 
 describe('WgServerEditor: создание', () => {
 	// Пустое место под спиннер слева от переключателя сдвигало строку
-	// «Маскировка AmneziaWG» вправо от полей (стенд).
+	// «Маскировка» вправо от полей (стенд).
 	it('переключатели вровень с полями: без места под спиннер', () => {
 		mount({ serverId: null, supportsAwg31: true });
 		expect(screen.getByLabelText(m.servers_create_awg31())).toBeTruthy();

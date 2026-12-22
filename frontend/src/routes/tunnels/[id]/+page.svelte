@@ -72,7 +72,7 @@
 	type TunnelDetailTab = 'basic' | 'obfuscation' | 'obfuscator' | 'routing';
 	let activeTab = $state<TunnelDetailTab>('basic');
 	// У обфусцированного туннеля обычный WireGuard без AWG-параметров: вкладка
-	// «Обфускация» уступает место «Обфускатору».
+	// «Маскировка» уступает место «Обфускатору».
 	const detailTabs = $derived([
 		{ id: 'basic', label: m.tunnel_detail_tab_basic() },
 		...(obf ? [{ id: 'obfuscator', label: m.tunnel_detail_tab_obfuscator() }] : [{ id: 'obfuscation', label: m.tunnel_detail_tab_obfuscation() }]),
