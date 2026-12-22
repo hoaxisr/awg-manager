@@ -91,12 +91,16 @@ dependencies = [
 name = "awgm-fetch"
 version = "3.0.0"
 dependencies = [
+ "awgm-proto",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "rcgen",
  "rustls",
  "rustls-rustcrypto",
+ "serde_json",
+ "sha2",
  "thiserror",
  "time",
  "tokio",

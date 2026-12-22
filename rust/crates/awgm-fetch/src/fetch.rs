@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::BodyExt;
+use sha2::{Digest, Sha256};
 use hyper_util::rt::TokioIo;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
@@ -40,6 +41,13 @@ pub(crate) struct Opts {
 }
 
 impl Opts {
+    /// Корни — webpki-roots.
+    pub fn web() -> Self {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Opts::new(roots)
+    }
+
     pub fn new(roots: rustls::RootCertStore) -> Self {
         Opts {
             roots,
@@ -53,9 +61,7 @@ impl Opts {
 
 /// Скачивает `url` (только https, проверка по webpki-roots) в `out` атомарно.
 pub async fn fetch(url: &str, out: &Path) -> Result<u64, FetchError> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    fetch_with(url, out, &Opts::new(roots)).await
+    fetch_with(url, out, &Opts::web()).await
 }
 
 /// `<out>.part`: суффикс дописывается, а не заменяет расширение (иначе
@@ -66,7 +72,25 @@ pub(crate) fn part_path(out: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Итог загрузки: сколько байт записано и их sha256 (строчный hex).
+pub(crate) struct Got {
+    pub bytes: u64,
+    pub sha256: String,
+}
+
 pub(crate) async fn fetch_with(url: &str, out: &Path, opts: &Opts) -> Result<u64, FetchError> {
+    Ok(download(url, out, opts, opts.max_bytes, &mut |_, _| {}).await?.bytes)
+}
+
+/// Как `fetch_with`: sha256 считается по ходу записи, предел тела — `max`,
+/// `on(сделано, Content-Length или 0)` вызывается на каждом куске.
+pub(crate) async fn download(
+    url: &str,
+    out: &Path,
+    opts: &Opts,
+    max: u64,
+    on: &mut dyn FnMut(u64, u64),
+) -> Result<Got, FetchError> {
     let mut uri = parse(url)?;
     let mut redirects = 0u8;
     let resp = loop {
@@ -93,9 +117,15 @@ pub(crate) async fn fetch_with(url: &str, out: &Path, opts: &Opts) -> Result<u64
     // Файл создаём только когда есть что писать: чужой `.part` при ранней
     // ошибке не трогаем.
     let part = part_path(out);
-    let r = save(resp.into_body(), &part, opts).await;
+    let total = resp
+        .headers()
+        .get(hyper::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let r = save(resp.into_body(), &part, opts, max, total, on).await;
     let r = match r {
-        Ok(n) => rename_durable(&part, out).await.map(|()| n),
+        Ok(got) => rename_durable(&part, out).await.map(|()| got),
         Err(e) => Err(e),
     };
     if r.is_err() {
@@ -149,21 +179,31 @@ async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper:
     Ok(sender.send_request(req).await.map_err(io_err)?)
 }
 
-async fn save(mut body: hyper::body::Incoming, part: &Path, opts: &Opts) -> Result<u64, FetchError> {
+async fn save(
+    mut body: hyper::body::Incoming,
+    part: &Path,
+    opts: &Opts,
+    max: u64,
+    total: u64,
+    on: &mut dyn FnMut(u64, u64),
+) -> Result<Got, FetchError> {
     let mut file = tokio::fs::File::create(part).await?;
     let mut n = 0u64;
+    let mut sha = Sha256::new();
     // Обрыв до Content-Length hyper отдаёт ошибкой кадра — файл не доходит до rename.
     while let Some(frame) = timeout(opts.idle_timeout, body.frame()).await.map_err(|_| FetchError::Timeout)? {
         if let Ok(data) = frame.map_err(io_err)?.into_data() {
             n += data.len() as u64;
-            if n > opts.max_bytes {
+            if n > max {
                 return Err(FetchError::TooLarge);
             }
+            sha.update(&data);
             file.write_all(&data).await?;
+            on(n, total);
         }
     }
     file.sync_all().await?;
-    Ok(n)
+    Ok(Got { bytes: n, sha256: hex(&sha.finalize()) })
 }
 
 /// rename + fsync каталога: на флеше переименование иначе может не пережить
@@ -175,12 +215,16 @@ async fn rename_durable(from: &Path, to: &Path) -> Result<(), FetchError> {
     Ok(())
 }
 
+pub(crate) fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> std::io::Error {
     std::io::Error::other(e)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rcgen::{CertificateParams, KeyPair};
     use std::path::PathBuf;
@@ -189,19 +233,19 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    struct Pki {
-        roots: rustls::RootCertStore,
-        server: rustls::ServerConfig,
+    pub(crate) struct Pki {
+        pub(crate) roots: rustls::RootCertStore,
+        pub(crate) server: rustls::ServerConfig,
     }
 
-    enum Validity {
+    pub(crate) enum Validity {
         Ok,
         Expired,
         NotYet,
     }
 
     /// CA + leaf для "localhost".
-    fn pki(v: Validity) -> Pki {
+    pub(crate) fn pki(v: Validity) -> Pki {
         let ca_key = KeyPair::generate().unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -236,7 +280,7 @@ mod tests {
         Pki { roots, server }
     }
 
-    enum Act {
+    pub(crate) enum Act {
         /// Ответить `head` + `body` и закрыть.
         Respond(String, Vec<u8>),
         /// Принять TCP и молчать (без TLS).
@@ -246,7 +290,7 @@ mod tests {
     }
 
     /// Один запрос; возвращает порт и текст полученного запроса.
-    async fn serve_once(server: rustls::ServerConfig, act: Act) -> (u16, tokio::sync::oneshot::Receiver<String>) {
+    pub(crate) async fn serve_once(server: rustls::ServerConfig, act: Act) -> (u16, tokio::sync::oneshot::Receiver<String>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -280,14 +324,14 @@ mod tests {
         (port, rx)
     }
 
-    fn ok(body: &str) -> Act {
+    pub(crate) fn ok(body: &str) -> Act {
         Act::Respond(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()), body.as_bytes().to_vec())
     }
 
     /// Временный путь; удаляет файл и `.part` при выходе из теста.
-    struct Tmp(PathBuf);
+    pub(crate) struct Tmp(pub(crate) PathBuf);
     impl Tmp {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let t = Tmp(std::env::temp_dir().join(format!("awgm-fetch-{}-{name}", std::process::id())));
             t.clean();
             t
@@ -303,7 +347,7 @@ mod tests {
         }
     }
 
-    fn fast(roots: rustls::RootCertStore) -> Opts {
+    pub(crate) fn fast(roots: rustls::RootCertStore) -> Opts {
         Opts { connect_timeout: Duration::from_millis(300), idle_timeout: Duration::from_millis(300), ..Opts::new(roots) }
     }
 
