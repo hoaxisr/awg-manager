@@ -80,11 +80,12 @@ func (s *ServiceImpl) SetRouteFinal(ctx context.Context, tag string) error {
 	})
 }
 
-// isKnownOutboundTag returns true if tag is a sing-box built-in or matches
-// an outbound from any known catalog (router composites, subscription
-// composites, AWG, sing-box tunnels).
+// isKnownOutboundTag returns true if tag is the sing-box built-in "direct" or
+// matches an outbound from any known catalog (router composites, subscription
+// composites, AWG, sing-box tunnels). "block" и "dns" sing-box 1.13+ неявно
+// не объявляет: правило на них проходило бы здесь, но роняло старт движка.
 func (s *ServiceImpl) isKnownOutboundTag(ctx context.Context, tag string, cfg *RouterConfig) bool {
-	if tag == "direct" || tag == "block" || tag == "dns" {
+	if tag == "direct" {
 		return true
 	}
 	// Router-managed composites
@@ -126,7 +127,7 @@ func (s *ServiceImpl) isKnownOutboundTag(ctx context.Context, tag string, cfg *R
 
 // bulkSetRuleOutbound validates the whole (indices, outbound) batch before
 // mutating c — see BulkSetRuleOutbound. known reports whether outbound is a
-// recognized tag ("direct"/"block"/"dns" or a catalog outbound).
+// recognized tag ("direct" or a catalog outbound).
 func bulkSetRuleOutbound(c *RouterConfig, indices []int, outbound string, known func(string) bool) error {
 	if len(indices) == 0 {
 		return ErrBulkEmptyIndices
