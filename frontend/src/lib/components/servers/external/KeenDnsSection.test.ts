@@ -57,8 +57,10 @@ function cloud(over: Partial<KeenDnsCloudData> = {}): KeenDnsCloudData {
 	};
 }
 
+const onretry = vi.fn();
+
 function mount(props: { discovery: KeenDNSDiscovery | null; error?: string }) {
-	render(KeenDnsSection, { props: { error: '', ...props } });
+	render(KeenDnsSection, { props: { error: '', onretry, ...props } });
 }
 
 const row = (label: string) => screen.getByText(label).closest('.kv-row')!;
@@ -92,8 +94,10 @@ describe('KeenDnsSection: сведения KeenDNS', () => {
 
 	it('разведка не удалась — плашка с причиной, облако через туннель на месте', async () => {
 		mount({ discovery: null, error: 'ndm timeout' });
-		expect(screen.getByText(m.servers_ext_keendns_load_error())).toBeTruthy();
+		expect(screen.getByText(new RegExp(`^${m.servers_ext_keendns_load_error()}`))).toBeTruthy();
 		expect(screen.getByText('ndm timeout')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
+		expect(onretry).toHaveBeenCalledOnce();
 		await waitFor(() => expect(cloudToggle().disabled).toBe(false));
 	});
 });
@@ -147,7 +151,12 @@ describe('KeenDnsSection: облако через туннель', () => {
 		await waitFor(() => expect(cloudToggle().checked).toBe(true));
 		await fireEvent.click(cloudToggle());
 		await waitFor(() => expect(api.keenDnsCloudSave).toHaveBeenCalledWith(false, 'nwg0'));
-		await waitFor(() => expect(notifications.error).toHaveBeenCalledWith('ndm busy'));
+		await waitFor(() =>
+			expect(notifications.error).toHaveBeenCalledWith(
+				m.failure_action({ action: m.keendns_cloud_save_failed(), reason: m.failure_technical() }),
+				{ details: 'ndm busy' },
+			),
+		);
 		expect(api.keenDnsCloud).toHaveBeenCalledTimes(2);
 	});
 

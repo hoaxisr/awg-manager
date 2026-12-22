@@ -3,6 +3,7 @@
 	import { m } from '$lib/i18n';
 	import { Button, Input, RadioGroup } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { XrayRealityState, XrayRealityTransport, XrayRealityDestCheck } from '$lib/types/xray';
 	import { CheckCircle2, AlertTriangle, ShieldCheck, RefreshCw } from 'lucide-svelte';
 	import { realityDestIsIp } from '../xrayEndpointModel';
@@ -86,7 +87,7 @@
 		try {
 			destCheck = await api.checkXrayRealityDest(dest.trim(), serverName.trim() || undefined);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_reality_check_failed());
+			notifyActionFailure(m.servers_xray_reality_check_failed(), e);
 		} finally {
 			destChecking = false;
 		}
@@ -98,7 +99,7 @@
 			const fresh = await api.getXrayReality(true);
 			onrefreshed?.(fresh);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_reality_wan_check_failed());
+			notifyActionFailure(m.servers_xray_reality_wan_check_failed(), e);
 		} finally {
 			netRefreshing = false;
 		}

@@ -3,6 +3,7 @@
 	import { Modal, Button } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import QRCode from 'qrcode';
 
@@ -50,7 +51,7 @@
 				? await api.getSystemServerPeerConf(serverId, pubkey)
 				: await api.getManagedPeerConf(serverId, pubkey);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_conf_load_failed());
+			notifyFailure((reason) => m.servers_conf_load_failed_reason({ name: peerName, reason }), e);
 			conf = '';
 		} finally {
 			loading = false;

@@ -125,7 +125,7 @@ describe('PublishedTable: строки и плашки', () => {
 		api.getXrayReality.mockRejectedValue(new Error('reality 500'));
 		mount();
 		expect(await screen.findByText('reality 500')).toBeTruthy();
-		expect(screen.getByText(m.servers_ext_published_reality_load_error())).toBeTruthy();
+		expect(screen.getByText(new RegExp(`^${m.servers_ext_published_reality_load_error()}`))).toBeTruthy();
 		expect(await screen.findByText('vless.home.keenetic.pro:443')).toBeTruthy();
 	});
 

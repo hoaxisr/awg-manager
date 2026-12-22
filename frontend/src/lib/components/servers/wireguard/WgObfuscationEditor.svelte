@@ -9,6 +9,7 @@
 	import { servers } from '$lib/stores/servers';
 	import type { ASCParams, ASCParamsExtended, SystemInfo } from '$lib/types';
 	import { ASCEditor } from '$lib/components/asc';
+	import { LoadError } from '$lib/components/layout';
 	import { Button, EditorShell, VersionBadge } from '$lib/components/ui';
 	import { applyDisabledASCState, isZeroASCState, validateASCBeforeSave } from '$lib/utils/asc-validation';
 	import { generateASCParams } from '$lib/utils/asc-generator';
@@ -32,7 +33,7 @@
 	let loadedJson = $state('');
 	let systemInfo = $state<SystemInfo | null>(null);
 	let loading = $state(true);
-	let loadError = $state<UiText>('');
+	let loadError = $state.raw<unknown>(null);
 	let saveError = $state<UiText>('');
 	let busy = $state(false);
 
@@ -51,16 +52,22 @@
 		untrack(() => (saveError = ''));
 	});
 
-	onMount(() => {
-		Promise.all([api.getManagedServerASC(serverId), api.getSystemInfo()])
-			.then(([asc, info]) => {
-				params = asc;
-				loadedJson = JSON.stringify(asc);
-				systemInfo = info;
-			})
-			.catch((e) => (loadError = e instanceof Error ? e.message : () => m.servers_asc_load_failed()))
-			.finally(() => (loading = false));
-	});
+	async function load(): Promise<void> {
+		loading = true;
+		loadError = null;
+		try {
+			const [asc, info] = await Promise.all([api.getManagedServerASC(serverId), api.getSystemInfo()]);
+			params = asc;
+			loadedJson = JSON.stringify(asc);
+			systemInfo = info;
+		} catch (e) {
+			loadError = e;
+		} finally {
+			loading = false;
+		}
+	}
+
+	onMount(load);
 
 	function generate(): void {
 		if (!params) return;
@@ -138,7 +145,7 @@
 	{#if loading}
 		<p class="kv-muted">{m.tunnels_loading()}</p>
 	{:else if loadError}
-		<p class="field-callout-warn" role="alert">{uiText(loadError)}</p>
+		<LoadError title={m.servers_asc_load_failed()} error={loadError} onretry={load} />
 	{:else if params}
 		<ASCEditor bind:params signatureModes="none" idPrefix="managed-" />
 	{/if}

@@ -6,6 +6,7 @@
 	import type { XrayClient } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyDeleteFailure, notifyFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { Button, ConfirmModal, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
@@ -54,7 +55,7 @@
 			);
 			onchanged();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_device_toggle_failed());
+			notifyToggleFailure(nameOf(c), !c.enabled, e);
 		} finally {
 			const next = new Set(toggling);
 			next.delete(c.id);
@@ -84,13 +85,8 @@
 			confirm = null;
 			onchanged();
 		} catch (e) {
-			notifications.error(
-				e instanceof Error
-					? e.message
-					: action === 'rotate'
-						? m.servers_xray_fp_rotate_failed()
-						: m.servers_xray_device_delete_failed(),
-			);
+			if (action === 'rotate') notifyFailure((reason) => m.servers_xray_fp_rotate_failed({ name: nameOf(c), reason }), e);
+			else notifyDeleteFailure(nameOf(c), e);
 		} finally {
 			busy = false;
 		}

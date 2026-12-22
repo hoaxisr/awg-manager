@@ -617,7 +617,7 @@ describe('TgProxySection: восстановление', () => {
 
 	it('конфиг не прочитался — плашка восстановления всё равно есть', async () => {
 		mount(recoveryStatus(), null);
-		await screen.findByText(m.servers_page_load_error());
+		await screen.findByText(new RegExp(`^${m.servers_tg_load_error()}`));
 		expect(within(plate()).getByRole('button', { name: m.server_reset_confirm_button() })).toBeTruthy();
 	});
 

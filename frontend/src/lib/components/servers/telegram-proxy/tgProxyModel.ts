@@ -439,6 +439,12 @@ export function editableEndpoints(cfg: TgWebProxyConfig): WebProxyEndpoint[] {
  * Текст ошибки для пользователя. Отказ «нужно восстановление» бэкенд помечает
  * кодом RECOVERY_REQUIRED (текст у него английский) — показываем свой.
  */
+/** Отказ для уведомления: код восстановления — своими словами, остальное как есть. */
+export function tgError(e: unknown): unknown {
+	const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
+	return code === 'RECOVERY_REQUIRED' ? new Error(m.servers_tg_recovery_error()) : e;
+}
+
 export function tgErrorText(e: unknown, fallback: string): string {
 	if (!(e instanceof Error)) return fallback;
 	const code = (e as { body?: { code?: unknown } }).body?.code;

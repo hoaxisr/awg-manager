@@ -8,12 +8,14 @@
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure, notifyDeleteFailure } from '$lib/utils/failure';
 	import {
 		lastServerVerification,
 		recordServerVerification,
 		pickFresherVerificationReport,
 		clearServerVerification,
 	} from '$lib/stores/serverVerification';
+	import { LoadError } from '$lib/components/layout';
 	import { Badge, Button, ConfirmModal, FieldHint, Modal } from '$lib/components/ui';
 	import type { TelegramUser, TgWebProxyConfig, TgWebProxyStatus } from '$lib/types';
 	import type { VerificationReport } from '$lib/types/serverWizard';
@@ -33,7 +35,7 @@
 		partialReason,
 		shortEgressSummary,
 		type EgressEntry,
-		tgErrorText,
+		tgError,
 	} from '../telegram-proxy/tgProxyModel';
 	import TgSettingsEditor from './TgSettingsEditor.svelte';
 	import TgUserNameEditor from './TgUserNameEditor.svelte';
@@ -48,7 +50,7 @@
 	let { status, onrefresh }: Props = $props();
 
 	let config = $state<TgWebProxyConfig | null>(null);
-	let loadError = $state('');
+	let loadError = $state.raw<unknown>(null);
 	let egressEntries = $state<EgressEntry[]>([{ value: 'direct', name: '', available: true }]);
 	// Ответ устаревшего чтения не перетирает более свежий.
 	let seq = 0;
@@ -65,9 +67,9 @@
 			egressEntries = caps
 				? egressEntriesFrom(caps.egress_options ?? [], c.upstream_device)
 				: fallbackEgressEntries(c.upstream_device);
-			loadError = '';
+			loadError = null;
 		} catch (e) {
-			if (my === seq) loadError = tgErrorText(e, m.servers_tg_load_error());
+			if (my === seq) loadError = tgError(e);
 		}
 	}
 
@@ -203,9 +205,7 @@
 			);
 			await changed();
 		} catch (e) {
-			notifications.error(
-				tgErrorText(e, kind === 'restart' ? m.servers_tg_restart_error() : m.servers_tg_power_error()),
-			);
+			notifyActionFailure(kind === 'restart' ? m.servers_tg_restart_error() : m.servers_tg_power_error(), tgError(e));
 		} finally {
 			acting = false;
 		}
@@ -242,7 +242,7 @@
 			await tick();
 			await reveal?.afterUserDeleted(target.id);
 		} catch (e) {
-			notifications.error(tgErrorText(e, m.servers_tg_user_delete_error()));
+			notifyDeleteFailure(target.remark, tgError(e));
 		} finally {
 			deleting = false;
 		}
@@ -305,7 +305,7 @@
 	</div>
 {:else if !config}
 	{#if loadError}
-		<div class="kv-plate"><b>{m.servers_page_load_error()}</b><span>{loadError}</span></div>
+		<LoadError title={m.servers_tg_load_error()} error={loadError} onretry={load} />
 	{:else}
 		<div class="kv-section" role="status" aria-label={m.servers_tg_loading()}>
 			<div class="skeleton" style="height: 1.25rem; width: 35%; margin-bottom: 14px;"></div>

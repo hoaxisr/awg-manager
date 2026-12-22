@@ -4,6 +4,7 @@
 	import { Button, Modal } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import ManagedServerImportModal from './ManagedServerImportModal.svelte';
 	import type { ManagedServerBackupFile } from '$lib/types';
 
@@ -81,7 +82,7 @@
 			}
 			exportModalOpen = false;
 		} catch (e) {
-			notifications.error((e as Error).message);
+			notifyActionFailure(m.servers_backup_export_failed(), e);
 		} finally {
 			exporting = false;
 		}

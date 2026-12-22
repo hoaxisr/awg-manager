@@ -6,9 +6,11 @@
 	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api, type KeenDnsCloudData } from '$lib/api/client';
+	import { LoadError } from '$lib/components/layout';
 	import { Badge, Dropdown, FieldHint, Toggle } from '$lib/components/ui';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { formatTime } from '$lib/utils/format';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 
@@ -17,9 +19,11 @@
 		discovery: KeenDNSDiscovery | null;
 		/** Причина неудачной разведки; пусто — ошибки нет. */
 		error: string;
+		/** Повторить разведку. */
+		onretry: () => void;
 	}
 
-	let { discovery, error }: Props = $props();
+	let { discovery, error, onretry }: Props = $props();
 
 	const configured = $derived(
 		Boolean(discovery?.domain) && discovery?.state !== 'unconfigured' && discovery?.state !== 'unsupported',
@@ -58,7 +62,7 @@
 			cloud = await api.keenDnsCloudSave(enabled, next);
 			if (enabled) notifications.info(m.keendns_cloud_reconnect_hint());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.common_error());
+			notifyActionFailure(m.keendns_cloud_save_failed(), e);
 			await load();
 		} finally {
 			saving = false;
@@ -125,10 +129,7 @@
 			</div>
 		{/if}
 	{:else if error}
-		<div class="kv-plate">
-			<b>{m.servers_ext_keendns_load_error()}</b>
-			<span>{error}</span>
-		</div>
+		<LoadError title={m.servers_ext_keendns_load_error()} {error} {onretry} />
 	{:else}
 		<div role="status" aria-label={m.servers_ext_keendns_domain()}>
 			{#each [45, 30] as w (w)}
@@ -156,10 +157,7 @@
 		</span>
 	</div>
 	{#if cloudError && !cloud}
-		<div class="kv-plate">
-			<b>{m.servers_ext_keendns_cloud_load_error()}</b>
-			<span>{cloudError}</span>
-		</div>
+		<LoadError title={m.servers_ext_keendns_cloud_load_error()} error={cloudError} onretry={() => void load()} />
 	{:else}
 		<div class="kv-row">
 			<span class="kv-label">{m.keendns_cloud_iface_label()}</span>

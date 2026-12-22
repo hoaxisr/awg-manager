@@ -5,7 +5,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { servers } from '$lib/stores/servers';
 	import { systemInfo } from '$lib/stores/system';
-	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
+	import { LoadError, PageContainer, PageHeader } from '$lib/components/layout';
 	import { StoreStatusBadge, Button } from '$lib/components/ui';
 	import {
 		ManagedServerBackupToolbar,
@@ -15,6 +15,7 @@
 	import WgServerSection from '$lib/components/servers/wireguard/WgServerSection.svelte';
 	import WgServerEditor from '$lib/components/servers/wireguard/WgServerEditor.svelte';
 	import { IngressData } from '$lib/components/servers/ingressData.svelte';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { dedupBy } from '$lib/utils/dedupBy';
 	import { serversSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
 
@@ -83,7 +84,8 @@
 			servers.applyMutationResponse(fresh);
 			notifications.success(m.servers_page_unmarked({ id }));
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.common_error());
+			const name = serverList.find((s) => s.id === id)?.description || id;
+			notifyFailure((reason) => m.servers_wg_unmark_failed({ name, reason }), e);
 		}
 	}
 
@@ -107,10 +109,7 @@
 	{#if loading}
 		<ServersPageSkeleton count={$serversSkeletonCount} />
 	{:else if snap.status === 'error' && !snap.data}
-		<EmptyState
-			title={m.servers_page_load_error()}
-			description={snap.error ?? m.servers_page_list_failed()}
-		/>
+		<LoadError title={m.servers_page_load_error()} error={snap.error} onretry={() => servers.refetch()} />
 	{:else if serverCount === 0}
 		<div class="kv-plate">
 			<b>{m.servers_page_empty_title()}</b>

@@ -23,3 +23,17 @@ export function notifyFailure(message: (reason: string) => string, e: unknown): 
 	const f = failure(e);
 	notifications.error(message(f.reason), { details: f.details });
 }
+
+/** Переключатель не сработал: «Не удалось включить/выключить «имя»: причина». */
+export function notifyToggleFailure(name: string, on: boolean, e: unknown): void {
+	notifyFailure((reason) => (on ? m.tunnels_start_failed({ name, reason }) : m.tunnels_stop_failed({ name, reason })), e);
+}
+
+export function notifyDeleteFailure(name: string, e: unknown): void {
+	notifyFailure((reason) => m.tunnels_delete_failed({ name, reason }), e);
+}
+
+/** Действие без имени: «Не удалось обновить ключи Reality: причина». */
+export function notifyActionFailure(action: string, e: unknown): void {
+	notifyFailure((reason) => m.failure_action({ action, reason }), e);
+}

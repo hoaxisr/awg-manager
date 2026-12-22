@@ -9,8 +9,10 @@
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyDeleteFailure } from '$lib/utils/failure';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { lastServerVerification } from '$lib/stores/serverVerification';
+	import { LoadError } from '$lib/components/layout';
 	import { Button, ConfirmModal, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
 	import type { RowTone, TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
@@ -102,10 +104,18 @@
 		buildPublishedRows({ xrayStatus, xrayConfig, reality, tgStatus, tgConfig, verification: $lastServerVerification }),
 	);
 
+	interface Problem {
+		key: string;
+		title: string;
+		reason: string;
+		/** Данные не прочитаны: можно запросить снова. */
+		retry?: () => void;
+	}
+
 	// Почему сервиса нет в таблице: не установлен или его данные не прочитаны.
-	const problems = $derived.by<{ key: string; title: string; reason: string }[]>(() => {
-		const out: { key: string; title: string; reason: string }[] = [];
-		if (xrayError) out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), reason: xrayError });
+	const problems = $derived.by<Problem[]>(() => {
+		const out: Problem[] = [];
+		if (xrayError) out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), reason: xrayError, retry: onrefreshxray });
 		else if (xrayStatus && !xrayStatus.installed)
 			out.push({
 				key: 'xray',
@@ -113,14 +123,14 @@
 				reason: xrayStatus.unavailable_reason || xrayStatus.error || m.servers_vless_not_installed_desc(),
 			});
 		else if (xrayConfigError && !xrayConfig)
-			out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), reason: xrayConfigError });
+			out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), reason: xrayConfigError, retry: loadXray });
 		else if (realityError && !reality && xrayConfig)
-			out.push({ key: 'reality', title: m.servers_ext_published_reality_load_error(), reason: realityError });
-		if (tgError) out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), reason: tgError });
+			out.push({ key: 'reality', title: m.servers_ext_published_reality_load_error(), reason: realityError, retry: loadXray });
+		if (tgError) out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), reason: tgError, retry: onrefreshtg });
 		else if (tgStatus && !tgStatus.installed)
 			out.push({ key: 'tg', title: m.servers_tg_not_installed_title(), reason: m.servers_tg_not_installed_desc() });
 		else if (tgConfigError && !tgConfig)
-			out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), reason: tgConfigError });
+			out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), reason: tgConfigError, retry: loadTg });
 		return out;
 	});
 
@@ -219,13 +229,7 @@
 			confirmRow = null;
 			vlessChanged();
 		} catch (e) {
-			notifications.error(
-				e instanceof Error
-					? e.message
-					: key === VLESS_REALITY_KEY
-						? m.servers_xray_reality_delete_failed()
-						: m.servers_xray_route_delete_failed(),
-			);
+			notifyDeleteFailure(key === VLESS_REALITY_KEY ? 'Reality TLS' : endpointName(r), e);
 		} finally {
 			deleting = false;
 		}
@@ -242,10 +246,14 @@
 	<p class="kv-desc">{m.servers_ext_published_desc()}</p>
 
 	{#each problems as p (p.key)}
-		<div class="kv-plate">
-			<b>{p.title}</b>
-			<span>{p.reason}</span>
-		</div>
+		{#if p.retry}
+			<LoadError title={p.title} error={p.reason} onretry={p.retry} />
+		{:else}
+			<div class="kv-plate">
+				<b>{p.title}</b>
+				<span>{p.reason}</span>
+			</div>
+		{/if}
 	{/each}
 
 	{#if rows.length > 0}

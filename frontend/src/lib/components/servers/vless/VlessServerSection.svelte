@@ -8,12 +8,14 @@
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import {
 		lastServerVerification,
 		recordServerVerification,
 		pickFresherVerificationReport,
 		clearServerVerification,
 	} from '$lib/stores/serverVerification';
+	import { LoadError } from '$lib/components/layout';
 	import { Badge, Button, Modal } from '$lib/components/ui';
 	import type { XrayClient, XrayStatus } from '$lib/types';
 	import type { VerificationReport } from '$lib/types/serverWizard';
@@ -46,7 +48,7 @@
 	let { status, onrefresh }: Props = $props();
 
 	let data = $state<VlessData | null>(null);
-	let loadError = $state('');
+	let loadError = $state.raw<unknown>(null);
 	// Ответ устаревшего чтения не перетирает более свежий.
 	let seq = 0;
 
@@ -56,9 +58,9 @@
 			const d = await loadVlessData();
 			if (my !== seq) return;
 			data = d;
-			loadError = '';
+			loadError = null;
 		} catch (e) {
-			if (my === seq) loadError = e instanceof Error ? e.message : m.servers_xray_load_failed();
+			if (my === seq) loadError = e;
 		}
 	}
 
@@ -214,9 +216,7 @@
 			);
 			changed();
 		} catch (e) {
-			notifications.error(
-				e instanceof Error ? e.message : kind === 'restart' ? m.servers_xray_restart_failed() : m.servers_xray_control_failed(),
-			);
+			notifyActionFailure(kind === 'restart' ? m.servers_xray_restart_failed() : m.servers_xray_control_failed(), e);
 		} finally {
 			acting = false;
 		}
@@ -296,7 +296,7 @@
 	<!-- Без пакета — только плашка «не установлен» выше. -->
 {:else if !data}
 	{#if loadError}
-		<div class="kv-plate"><b>{m.servers_page_load_error()}</b><span>{loadError}</span></div>
+		<LoadError title={m.servers_xray_load_failed()} error={loadError} onretry={load} />
 	{:else}
 		<div class="kv-section" role="status" aria-label={m.servers_xray_loading()}>
 			<div class="skeleton" style="height: 1.25rem; width: 35%; margin-bottom: 14px;"></div>

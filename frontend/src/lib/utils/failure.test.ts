@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { failure } from './failure';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const error = vi.hoisted(() => vi.fn());
+vi.mock('$lib/stores/notifications', () => ({ notifications: { error } }));
+
+import { failure, notifyActionFailure, notifyDeleteFailure, notifyToggleFailure } from './failure';
 
 describe('failure', () => {
 	it('русский текст сервера — причина как есть', () => {
@@ -17,5 +21,23 @@ describe('failure', () => {
 	it('пустая ошибка — без пустых подробностей', () => {
 		expect(failure(new Error(''))).toEqual({ reason: 'роутер вернул ошибку', details: undefined });
 		expect(failure(undefined)).toEqual({ reason: 'роутер вернул ошибку', details: undefined });
+	});
+});
+
+describe('уведомления об отказе', () => {
+	beforeEach(() => error.mockClear());
+
+	it('переключатель: имя, направление и причина, технический текст отдельно', () => {
+		notifyToggleFailure('Дом', true, new Error('ndmc exit 1'));
+		expect(error).toHaveBeenLastCalledWith('Не удалось включить «Дом»: роутер вернул ошибку', { details: 'ndmc exit 1' });
+		notifyToggleFailure('Дом', false, new Error('Порт занят'));
+		expect(error).toHaveBeenLastCalledWith('Не удалось выключить «Дом»: Порт занят', { details: undefined });
+	});
+
+	it('удаление и действие без имени', () => {
+		notifyDeleteFailure('Дом', new TypeError('Failed to fetch'));
+		expect(error).toHaveBeenLastCalledWith('Не удалось удалить «Дом»: панель не отвечает', { details: 'Failed to fetch' });
+		notifyActionFailure('Не удалось сменить ключ', new Error('Занято'));
+		expect(error).toHaveBeenLastCalledWith('Не удалось сменить ключ: Занято', { details: undefined });
 	});
 });

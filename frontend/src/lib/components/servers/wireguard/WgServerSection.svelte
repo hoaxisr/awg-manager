@@ -13,6 +13,7 @@
 	} from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure, notifyDeleteFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { servers } from '$lib/stores/servers';
 	import { Badge, ConfirmModal, Toggle } from '$lib/components/ui';
 	import { resolveClientEndpointHost } from '$lib/utils/endpoint';
@@ -89,7 +90,7 @@
 				servers.applyMutationResponse(patchSystemServerEnabledInSnapshot(fresh, system.id, enabled));
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_card_toggle_failed());
+			notifyToggleFailure(name, enabled, e);
 		} finally {
 			toggling = false;
 		}
@@ -118,7 +119,7 @@
 			notifications.success(m.servers_managed_deleted());
 			confirmDelete = false;
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_card_delete_failed());
+			notifyDeleteFailure(name, e);
 		} finally {
 			deleting = false;
 		}
@@ -168,8 +169,8 @@
 				return;
 			}
 			gen = { config, asc: ascParams, peer, choose: !publicKey };
-		} catch {
-			notifications.error(m.servers_card_conf_load_failed());
+		} catch (e) {
+			notifyActionFailure(m.servers_card_conf_load_failed(), e);
 		}
 	}
 </script>

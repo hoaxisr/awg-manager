@@ -3,7 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { api } from '$lib/api/client';
-	import { PageContainer, PageHeader } from '$lib/components/layout';
+	import { LoadError, PageContainer, PageHeader } from '$lib/components/layout';
 	import { ExternalAccessWizard } from '$lib/components/servers';
 	import KeenDnsSection from '$lib/components/servers/external/KeenDnsSection.svelte';
 	import PublishedTable from '$lib/components/servers/external/PublishedTable.svelte';
@@ -76,7 +76,7 @@
 <PageContainer width="full">
 	<PageHeader title={m.nav_item_srv_external()} description={m.servers_ext_page_desc()} />
 
-	<KeenDnsSection {discovery} error={discoveryError} />
+	<KeenDnsSection {discovery} error={discoveryError} onretry={loadDiscovery} />
 
 	<PublishedTable
 		xrayStatus={data.xray}
@@ -101,10 +101,11 @@
 		{/if}
 	{:else if data.loadError.dispatcher}
 		<!-- Нужен ли раздел, без конфига не узнать: причину показываем всегда. -->
-		<div class="kv-plate">
-			<b>{m.servers_page_load_error()}</b>
-			<span>{data.loadError.dispatcher}</span>
-		</div>
+		<LoadError
+			title={m.servers_ext_dispatcher_load_error()}
+			error={data.loadError.dispatcher}
+			onretry={() => data.loadDispatcher()}
+		/>
 	{/if}
 
 	<ExternalAccessWizard

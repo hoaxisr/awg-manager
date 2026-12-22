@@ -5,6 +5,7 @@
 import { m } from '$lib/i18n';
 import { api } from '$lib/api/client';
 import { notifications } from '$lib/stores/notifications';
+import { notifyActionFailure } from '$lib/utils/failure';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { createIngressMutationLock } from '$lib/utils/ingressMutation';
 import type { XrayStatus, TgWebProxyStatus, CDNDispatcherConfig } from '$lib/types';
@@ -70,7 +71,7 @@ export class IngressData {
 			this.ingressLoaded = true;
 		} catch (e) {
 			if (my !== this.#seq.ingress) return;
-			notifications.error(e instanceof Error ? e.message : m.servers_page_egress_load_failed());
+			notifyActionFailure(m.servers_page_egress_load_failed(), e);
 		}
 	}
 
