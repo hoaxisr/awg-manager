@@ -11,7 +11,8 @@ checked through the module in the devkit: `shoes check` takes them, a reload
 switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
 answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
-Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q21 are open.
+Status: Q1-Q16, Q18 and Q20 are decided (2026-12-21 and 2026-12-22); Q17, Q19,
+Q21 and Q22 are open.
 B1-B37 cover the library part, B38-B57 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
@@ -750,7 +751,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   that enter the TUN for another reason. Risk: such a list, sent to a tunnel,
   goes direct by the router's routes. Options: (a) accept and say so in the
   panel; (b) shoes reports the address ranges of its sets through the controller;
-  (c) the module downloads the lists too. Recommendation: (b). Decision: - .
+  (c) the module downloads the lists too. Recommendation: (b). Decision
+  (2026-12-22): (b) - shoes reports the ranges through its controller and the
+  module adds routes. No code yet.
 - **Q17 - Traffic of routed addresses while shoes is down.** A static route to a
   missing device is inactive, so tunnel traffic by address goes direct while
   shoes is stopped, failed or restarting. 2.x adds these routes without `reject`
@@ -763,7 +766,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   module computes the same hash from the URL and the format (B48), which ties it
   to shoes' internals. Options: (a) keep, with a test against shoes' output;
   (b) shoes prints the URL, without query, or reports it in `shoesReload`.
-  Recommendation: (b). Decision: - .
+  Recommendation: (b). Decision (2026-12-22): shoes names a failed list by a tag
+  from the configuration or by a URL without secrets. No code yet; B48 is as it
+  was until then.
 - **Q19 - Which clients use the engine.** As in 2.x Fake DNS mode, a client is
   covered when its DNS server is `172.18.0.2`, and the router's access policy
   lets it reach the interface. Nothing sets this up, and VPN server clients need
@@ -803,7 +808,7 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   network, when the user is there to see it; a list can be stale until it is
   refreshed.
   Recommendation: (c). It covers the reboot without any new rule about events.
-  Decision: - .
+  Decision (2026-12-22): (c), B56.
 - **Q21 - A routed range can contain a tunnel's endpoint.** B51 then routes the
   encrypted packets of that tunnel towards the TUN too. For a `kernel` tunnel
   the core puts a host route to the endpoint past the tunnel into main
@@ -825,6 +830,13 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   puts the host route for `nativewg` too, which also covers routes the user adds.
   Recommendation: (d) after `ip route get <endpoint>` on a router shows that it
   is needed, else nothing. Decision: - .
+- **Q22 - The end of a reload is read from the log.** `--ready-fd` of shoes
+  tells about the first start only. At a reload the module still takes the lines
+  `Servers ready` and `Reload rejected;` as the sign that an attempt ended and
+  then reads `shoesReload` (B37), so their wording is a contract between the two
+  programs that only tests hold. Options: (a) keep it; (b) shoes gives a signal
+  for a finished reload too. The maintainer is being asked whether (a) may stay.
+  Decision: - .
 
 ## Go tests
 
