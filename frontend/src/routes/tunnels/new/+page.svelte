@@ -1,19 +1,18 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { tunnels } from '$lib/stores/tunnels';
 	import { notifications } from '$lib/stores/notifications';
 	import { PageContainer } from '$lib/components/layout';
-	import { BackLink, Button } from '$lib/components/ui';
+	import { BackLink, Button, RadioGroup } from '$lib/components/ui';
 	import TunnelConfigImportPanel, {
 		type TunnelImportTab
 	} from '$lib/components/tunnels/TunnelConfigImportPanel.svelte';
 	import { decodeVpnLink, isVpnLink, vpnLinkUnsupportedPortalReason } from '$lib/utils/vpnlink';
-	import { nativewgUnavailableHint } from '$lib/utils/backendAvailability';
-	import { api } from '$lib/api/client';
+	import { autoBackend, backendLabel, backendUnavailable, type TunnelBackend } from '$lib/utils/backendAvailability';
+	import { importAndEnable } from '$lib/utils/tunnelActions';
+	import { systemInfo as systemInfoStore } from '$lib/stores/system';
 	import { tunnelNameError } from '$lib/utils/tunnelName';
 	import { m } from '$lib/i18n';
-	import type { SystemInfo } from '$lib/types';
 
 	function normalizeTunnelImportTab(raw: string | null): TunnelImportTab {
 		if (raw === 'file' || raw === 'paste' || raw === 'vpn') return raw;
@@ -30,18 +29,21 @@
 	let activeTab = $state<TunnelImportTab>(initialTab);
 	let vpnPasteInput = $state('');
 	let linkPreview = $state('');
-	let systemInfo = $state<SystemInfo | null>(null);
-	let selectedBackend = $state<'nativewg' | 'kernel'>('nativewg');
+	/** Вид, выбранный руками; null — решает панель. */
+	let pickedBackend = $state<TunnelBackend | null>(null);
 	let obfInstallUrl = $state('');
 
 	let isObf = $derived(activeTab === 'phobos');
 	let nameError = $derived(tunnelNameError(importName));
 
-	let nativewgHint = $derived(
-		systemInfo !== null && !systemInfo.backendAvailability?.nativewg
-			? nativewgUnavailableHint(systemInfo.nativewgReason)
-			: ''
-	);
+	const sysInfo = $derived($systemInfoStore.data);
+	const nativewgOff = $derived(backendUnavailable('nativewg', sysInfo));
+	const kernelOff = $derived(backendUnavailable('kernel', sysInfo));
+	// Phobos ведёт только прошивка: WireGuard ходит в локальный релей.
+	const backend = $derived<TunnelBackend>(isObf ? 'nativewg' : (pickedBackend ?? autoBackend(sysInfo)));
+	const canPick = $derived(!isObf && sysInfo !== null && !nativewgOff && !kernelOff);
+	const unavailable = $derived<TunnelBackend | null>(nativewgOff ? 'nativewg' : kernelOff ? 'kernel' : null);
+	const canImport = $derived(!nameError && (!!importContent.trim() || (isObf && !!obfInstallUrl.trim())));
 
 	// Sync activeTab → URL (?tab=). Mirrors what canonical Tabs urlParam
 	// does — kept inline because this page uses a custom div-based tab UI.
@@ -57,15 +59,6 @@
 		if (nextSearch === $page.url.searchParams.toString()) return;
 		const target = $page.url.pathname + (nextSearch ? `?${nextSearch}` : '') + $page.url.hash;
 		void goto(target, { replaceState: true, keepFocus: true, noScroll: true });
-	});
-
-	$effect(() => {
-		api.getSystemInfo().then(info => {
-			systemInfo = info;
-			if (info.backendAvailability && !info.backendAvailability.nativewg && info.backendAvailability.kernel) {
-				selectedBackend = 'kernel';
-			}
-		}).catch(() => {});
 	});
 
 	function handleFileLoaded(file: File) {
@@ -116,23 +109,14 @@
 		importContent = content;
 
 		loading = true;
-		try {
-			const tunnel = await tunnels.importConfig({
-				content: content || undefined,
-				name: importName,
-				backend: isObf ? 'nativewg' : selectedBackend,
-				installUrl: activeTab === 'phobos' ? obfInstallUrl.trim() || undefined : undefined
-			});
-			if (tunnel.warnings?.length) {
-				tunnel.warnings.forEach(w => notifications.warning(w));
-			}
-			notifications.success(m.tunnel_edit_imported());
-			goto(`/tunnels/${tunnel.id}`);
-		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnel_edit_import_error());
-		} finally {
-			loading = false;
-		}
+		const tunnel = await importAndEnable({
+			content: content || undefined,
+			name: importName,
+			backend,
+			installUrl: isObf ? obfInstallUrl.trim() || undefined : undefined
+		});
+		loading = false;
+		if (tunnel) void goto(`/tunnels/${tunnel.id}`);
 	}
 
 	async function handleImport() {
@@ -151,55 +135,13 @@
 	<h2 class="page-title">{m.tunnel_edit_new_heading()}</h2>
 </div>
 
-<div class="import-container">
-	<label class="field-label" for="import-name">{m.tunnel_edit_name_label()}</label>
-	<div class="top-row">
-		<input type="text" id="import-name" class="name-input" bind:value={importName} placeholder={m.tunnel_edit_name_placeholder()}>
-		<div class="btn-import-wrap">
-			<Button variant="primary" size="md" onclick={handleImport} disabled={!!nameError || (!importContent.trim() && !(activeTab === 'phobos' && obfInstallUrl.trim()))} loading={loading}>
-				{m.tunnel_edit_import_button()}
-			</Button>
-		</div>
-	</div>
-	<p class="error-text" class:visible={!!nameError}>{nameError}</p>
-
-	{#if !isObf || nativewgHint}
-	<div class="backend-selector">
-		{#if !isObf}
-		<span class="field-label">{m.tunnel_edit_backend_mode()}</span>
-		<div class="backend-options">
-			<button
-				type="button"
-				class="backend-option"
-				class:selected={selectedBackend === 'nativewg'}
-				class:disabled={systemInfo !== null && !systemInfo.backendAvailability?.nativewg}
-				disabled={systemInfo !== null && !systemInfo.backendAvailability?.nativewg}
-				title={nativewgHint}
-				onclick={() => selectedBackend = 'nativewg'}
-			>
-				<span class="backend-name">NativeWG</span>
-				<span class="backend-desc">{m.tunnel_edit_backend_nativewg_desc()}</span>
-			</button>
-			<button
-				type="button"
-				class="backend-option"
-				class:selected={selectedBackend === 'kernel'}
-				class:disabled={systemInfo !== null && !systemInfo.backendAvailability?.kernel}
-				disabled={systemInfo !== null && !systemInfo.backendAvailability?.kernel}
-				title={systemInfo !== null && !systemInfo.backendAvailability?.kernel ? (systemInfo.kernelModuleLoadError || m.tunnel_edit_backend_kernel_unloaded()) : ''}
-				onclick={() => selectedBackend = 'kernel'}
-			>
-				<span class="backend-name">Kernel</span>
-				<span class="backend-desc">{m.tunnel_edit_backend_kernel_desc()}</span>
-			</button>
-		</div>
-		{/if}
-		{#if nativewgHint}
-			<p class="backend-hint">{nativewgHint}</p>
-		{/if}
-	</div>
-	{/if}
-
+<form
+	class="import-container"
+	onsubmit={(e) => {
+		e.preventDefault();
+		void handleImport();
+	}}
+>
 	<TunnelConfigImportPanel
 		variant="page"
 		bind:importContent
@@ -215,157 +157,130 @@
 	/>
 
 	{#if !isObf}
-		<p class="form-hint">
-			{m.tunnel_edit_new_supported_hint()}
-		</p>
+		<p class="form-hint">{m.tunnel_edit_new_supported_hint()}</p>
 	{/if}
-</div>
+
+	<div class="name-field">
+		<label class="name-label" for="import-name">{m.tunnel_edit_name_label()}</label>
+		<input
+			type="text"
+			id="import-name"
+			class="field-input"
+			class:is-error={!!nameError}
+			bind:value={importName}
+			placeholder={m.tunnel_edit_name_placeholder()}
+		/>
+		<p class="error-text" class:visible={!!nameError}>{nameError}</p>
+	</div>
+
+	{#if canPick || unavailable}
+		<!-- Добавить нечем — причина видна сразу, а не под раскрытием. -->
+		<details class="advanced" open={!!nativewgOff && (isObf || !!kernelOff)}>
+			<summary>{m.tunnel_edit_advanced()}</summary>
+			<div class="advanced-body">
+				{#if canPick}
+					<RadioGroup
+						label={m.tunnel_edit_kind()}
+						name="tunnel-backend"
+						value={backend}
+						options={[
+							{ value: 'nativewg', label: backendLabel('nativewg') },
+							{ value: 'kernel', label: backendLabel('kernel') },
+						]}
+						onchange={(v) => (pickedBackend = v as TunnelBackend)}
+					/>
+					<p class="kind-note">
+						{backend === 'nativewg' ? m.tunnel_edit_backend_nativewg_desc() : m.tunnel_edit_backend_kernel_desc()}
+						{#if !pickedBackend}{m.tunnel_edit_kind_auto()}.{/if}
+					</p>
+				{:else if unavailable}
+					<p class="kind-off">{m.tunnel_edit_kind_unavailable({ name: backendLabel(unavailable), reason: unavailable === 'nativewg' ? nativewgOff : kernelOff })}</p>
+					{#if unavailable === 'kernel' && sysInfo?.kernelModuleExists && sysInfo.kernelModuleLoadError}
+						<details class="kind-details">
+							<summary>{m.failure_details()}</summary>
+							{sysInfo.kernelModuleLoadError}
+						</details>
+					{/if}
+				{/if}
+			</div>
+		</details>
+	{/if}
+
+	<div class="submit">
+		<Button variant="primary" size="md" type="submit" disabled={!canImport} {loading}>
+			{m.tunnel_edit_add_button()}
+		</Button>
+	</div>
+</form>
 </PageContainer>
 
 <style>
+	.page-header {
+		justify-content: flex-start;
+	}
+
 	.import-container {
 		max-width: 700px;
 		margin: 0 auto;
-		padding: 0 1rem;
-	}
-
-	.field-label {
-		display: block;
-		font-size: 13px;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-		margin-bottom: 6px;
-	}
-
-	.top-row {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		margin-bottom: 1.5rem;
-	}
-
-	.name-input {
-		flex: 1;
-		min-width: 0;
-		box-sizing: border-box;
-		height: 42px;
-		padding: 0 12px;
-		font-size: 14px;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: 6px;
-		color: var(--color-text-primary);
-		transition: border-color 0.15s;
-	}
-
-	.name-input:focus {
-		outline: none;
-		border-color: var(--color-accent);
-	}
-
-	.btn-import-wrap {
-		display: flex;
-		align-items: center;
-		flex-shrink: 0;
-	}
-
-	.btn-import-wrap :global(.btn.size-md) {
-		box-sizing: border-box;
-		height: 42px;
-		min-height: 42px;
-		max-height: 42px;
-		padding-block: 0;
-		padding-inline: 24px;
-		font-size: 14px;
 	}
 
 	.form-hint {
+		margin: 12px 0 0;
 		font-size: 12px;
 		color: var(--color-text-muted);
-		margin-top: 1rem;
 	}
 
-	.backend-selector {
-		margin-bottom: 1.5rem;
+	.name-field {
+		margin-top: 20px;
 	}
 
-	.backend-options {
-		display: flex;
-		gap: 12px;
-		margin-top: 6px;
-	}
-
-	.backend-option {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		padding: 14px;
-		border: 1px solid var(--color-border);
-		border-radius: 8px;
-		cursor: pointer;
-		transition: all 0.15s;
-		background: var(--color-bg-secondary);
-		text-align: center;
-	}
-
-	.backend-option:hover:not(.disabled) {
-		border-color: var(--color-accent);
-	}
-
-	.backend-option.selected {
-		border-color: var(--color-accent);
-		background: rgba(122, 162, 247, 0.08);
-	}
-
-	.backend-option.disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
-	.backend-name {
-		font-size: 14px;
+	.name-label {
+		display: block;
+		margin-bottom: 6px;
+		font-size: 13px;
 		font-weight: 500;
-		color: var(--color-text-primary);
+		color: var(--color-text-secondary);
 	}
 
-	.backend-desc {
-		font-size: 12px;
-		color: var(--color-text-muted);
+	.advanced {
+		margin-top: 12px;
 	}
 
-	.backend-hint {
+	.advanced > summary {
+		width: fit-content;
+		font-size: 14px;
+		color: var(--color-accent);
+		cursor: pointer;
+	}
+
+	.advanced-body {
+		margin-top: 12px;
+		padding: 12px 16px;
+		border-radius: 8px;
+		background: var(--color-bg-tertiary);
+	}
+
+	.kind-note,
+	.kind-off,
+	.kind-details {
 		margin: 8px 0 0;
-		font-size: 12px;
-		line-height: 1.4;
+		font-size: 13px;
 		color: var(--color-text-muted);
 	}
 
-	@media (max-width: 640px) {
-		.top-row {
-			flex-direction: column;
-			align-items: stretch;
-		}
+	.kind-off {
+		margin: 0;
+	}
 
-		.name-input {
-			/* В колонке flex: 1 (база 0) отменяет height — поле сжималось. */
-			flex: none;
-			width: 100%;
-			max-width: none;
-		}
+	.kind-details {
+		overflow-wrap: anywhere;
+	}
 
-		.btn-import-wrap {
-			width: 100%;
-		}
+	.kind-details summary {
+		cursor: pointer;
+	}
 
-		.btn-import-wrap :global(.btn.size-md) {
-			width: 100%;
-		}
-
-		.backend-options {
-			flex-direction: column;
-		}
+	.submit {
+		margin-top: 20px;
 	}
 </style>
