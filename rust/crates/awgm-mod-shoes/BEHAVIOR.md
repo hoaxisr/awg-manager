@@ -7,7 +7,7 @@ the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
 reload status of B37, and what B17, B22 and B35 say about shoes, are from branch
 `awgm-engine-q4-q6` at `d6d54d69`. The library was run against that build on
 Linux, in network namespaces; no router.
-Status: under decision: Q1-Q14 are decided, one part of Q11 and Q15 are open. B1-B37
+Status: under decision: Q1-Q15 are decided, one part of Q11 and one of Q15 are open. B1-B37
 cover the library part and follow the agreed scope; anything that depends on an
 open question has no code.
 
@@ -112,7 +112,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   target is not direct. It always holds one reserved name too: shoes refuses a
   group without names, and a rule-set file may list only addresses. A family
   without a pool answers empty, so a client cannot go around the tunnel over
-  it. The number of names is 65536 or what a smaller pool has room for.
+  it. `HTTPS` and `SVCB` queries for these names answer empty too
+  (`https_records: suppress`, Q15): the upstream record carries the real
+  address. The number of names is 65536 or what a smaller pool has room for.
 
 - **B17 - Rewrites keep the sing-box meaning.** Source:
   `internal/singbox/dnsrewrite/compile.go`, shoes `src/dns/hosts.rs`.
@@ -123,8 +125,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   two overlapping wildcards that shoes would take in the other order are
   refused. An unspecified address (`0.0.0.0`, `::`) is written like any other
   and is the DNS answer (Q5). This needs shoes from `d6d54d69`: earlier builds
-  refuse it. The rewrite answers `A` and `AAAA` only; `HTTPS` queries for the
-  name are still forwarded (Q15).
+  refuse it. The rewrite answers `A` and `AAAA` only; `HTTPS` queries for a
+  name outside Fake DNS are still forwarded (Q15).
 
 - **B18 - The controller is a unix socket with a secret.** Source: shoes
   `src/clash_api`. `clash_api_path` points into `AWGM_RUN_DIR`; shoes requires
@@ -475,10 +477,11 @@ None in this part. `public`: none.
   protocol it follows the address rules, past the tunnel. 2.x limits Fake DNS to
   `A` and `AAAA` too (`TestEnsureFakeIPOverlay_FakeIPRuleRestrictedToAAAA`).
   Options: (a) accept; (b) `https_records: suppress`, which answers empty for the
-  names Fake DNS covers (checked by hand: it covers tunnelled and blocked names,
-  not a `0.0.0.0` rewrite of a name Fake DNS does not cover); (c) (b) and a shoes
-  change for rewritten names. Recommendation: (b) now, (c) if blocking by rewrite
-  has to be complete. Decision: - .
+  names Fake DNS covers, tunnelled and blocked, not for a `0.0.0.0` rewrite of a
+  name Fake DNS does not cover; (c) (b) and a shoes change for rewritten names.
+  Recommendation: (b) now, (c) if blocking by rewrite has to be complete.
+  Decision: (b), B16. Asked of the maintainer, not decided: whether names
+  rewritten to `0.0.0.0` outside Fake DNS need the same in shoes.
 
 ## Go tests
 

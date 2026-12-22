@@ -804,11 +804,12 @@ fn dns(dns: &Dns) -> Result<String, ConfigError> {
             quoted(absolute(&fake.state_file)?)
         )
         .expect("String");
-        // Forwarding the family without a pool would hand out the real address
-        // and let the client go around the tunnel.
+        // Forwarding the family without a pool, or HTTPS and SVCB records with
+        // their address hints, would hand out the real address and let the
+        // client go around the tunnel.
         writeln!(
             out,
-            "      max_entries: {entries}\n      missing_family: nodata\n      only_rule_source_group: {FAKE_DNS_GROUP}"
+            "      max_entries: {entries}\n      missing_family: nodata\n      https_records: suppress\n      only_rule_source_group: {FAKE_DNS_GROUP}"
         )
         .expect("String");
     }
@@ -1230,6 +1231,7 @@ pub(crate) mod tests {
       state_file: "/run/x/fake-ip.json"
       max_entries: 65536
       missing_family: nodata
+      https_records: suppress
       only_rule_source_group: awgm-fake
   rules:
     - conditions: {ip_cidr: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "0.0.0.0/32", "fc00::/7", "::1/128", "fe80::/10", "ff00::/8", "::/128"]}
@@ -1273,8 +1275,8 @@ pub(crate) mod tests {
     }
 
     // B16: only names that a rule sends somewhere other than direct get a
-    // synthetic address; the group is valid without any, and a family without
-    // a pool gets no real address.
+    // synthetic address; the group is valid without any, and neither a family
+    // without a pool nor an HTTPS record gives a real address.
     #[test]
     fn b16_fake_dns_covers_only_diverted_names() {
         let mut config = minimal();
@@ -1292,7 +1294,7 @@ pub(crate) mod tests {
             "- rule_source_group: awgm-fake\n  rules:\n    - {domain: [\"awgm-fake.invalid\"]}\n\n"
         ));
         assert!(yaml.contains(
-            "    fake_ip:\n      ipv4_range: \"198.18.0.0/15\"\n      state_file: \"/run/x/fake-ip.json\"\n      max_entries: 65536\n      missing_family: nodata\n      only_rule_source_group: awgm-fake\n"
+            "    fake_ip:\n      ipv4_range: \"198.18.0.0/15\"\n      state_file: \"/run/x/fake-ip.json\"\n      max_entries: 65536\n      missing_family: nodata\n      https_records: suppress\n      only_rule_source_group: awgm-fake\n"
         ));
 
         config.rules[0].target = Target::Block;
