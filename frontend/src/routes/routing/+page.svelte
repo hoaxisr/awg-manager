@@ -409,6 +409,7 @@
         memoryReady={$settings !== null && $systemInfo.lastFetchedAt > 0 && (!singboxInstalled || $singboxSettings !== null)}
         restoreMemory={restoreTabMemory}
         defaultTab="firc"
+        keepDefaultInUrl={favoriteTab !== null && favoriteTab !== 'firc'}
     />
 
     {#if activeTab === 'policy'}
