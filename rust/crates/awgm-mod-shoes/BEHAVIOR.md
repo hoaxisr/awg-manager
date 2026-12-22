@@ -434,9 +434,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   2026-12-22 (B35), shoes `src/rule_updater/bootstrap.rs`. shoes prints
   `rule bootstrap <name>: <error>` on a start or a reload that fails for this
   reason; `<name>` is the BLAKE3 of the source (`src/rule_set/mod.rs`,
-  `content_identity`). The state then gives the URL, the route it was tried on,
-  the error and that a list can be downloaded through a tunnel (Q18). The next
-  start or reload that succeeds clears it.
+  `content_identity`). The state then gives the tag, the URL without
+  credentials, query and fragment, the tunnel it was tried through, the error and
+  that a list can be downloaded through a tunnel (Q18). The next start or reload
+  that succeeds clears it.
 
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
@@ -727,4 +728,4 @@ are not reviewed yet and belong to later parts.
 | `TestDelayChecker_Run_*`, `_TicksTunnelsAndSubActiveTags`, `_ProbeReportsInFlightDistinctly` | not needed: no regular tests, Q13 |
 | `TestClashState_LatencyForOutbound_HappyPath`, `_Unreachable`, `_ZeroDelay` | ported: B21, B23 |
 | `TestClashState_CacheHit`, `_CacheExpiry` | not needed: caches by age are forbidden |
-| `TestSingboxProxiesHandler_*` | B23, B25, B26; the API itself comes later |
+| `TestSingboxProxiesHandler_*` | B23, B25, B26, B53 |

@@ -66,6 +66,32 @@ mod tests {
         }
     }
 
+    // B48: the names shoes `d6d54d69` printed for these two lists.
+    #[test]
+    fn b48_the_names_are_those_of_shoes() {
+        for (url, format, name) in [
+            (
+                "http://127.0.0.1:8099/missing.json?token=s3cret",
+                ListFormat::Json,
+                "8e987c8d06366dabf3c13ff7d88f96d6454dae9bb7c05eb2e1b583f81b9b7380",
+            ),
+            (
+                "http://127.0.0.1:8099/missing.srs?token=s3cret",
+                ListFormat::Srs,
+                "37ad40b35f0d5dce7bc664f93af3ffca8d2b6bf0309cb879fe563f6c2cecba48",
+            ),
+        ] {
+            let set = RuleSetModel {
+                tag: "a".to_owned(),
+                url: url.to_owned(),
+                format,
+                update_interval: Some("1d".to_owned()),
+                via: None,
+            };
+            assert_eq!(identity(&set), name, "{url}");
+        }
+    }
+
     // B48: what of a URL may be shown.
     #[test]
     fn b48_the_shown_url_has_no_token() {
