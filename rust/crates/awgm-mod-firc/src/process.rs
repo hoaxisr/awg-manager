@@ -822,7 +822,7 @@ done
             ("0.10.0", true),
         ] {
             let result = LaunchSpec::authorize(
-                "/opt/sbin/fircd",
+                "/opt/bin/fircd",
                 "/opt/etc/firc/firc.conf",
                 &PackageInfo::Ready {
                     version: version.to_owned(),
@@ -839,11 +839,11 @@ done
         for info in [
             PackageInfo::Absent,
             PackageInfo::Unsupported(crate::UnsupportedReason::BinaryWithoutPackage {
-                path: PathBuf::from("/opt/sbin/fircd"),
+                path: PathBuf::from("/opt/bin/fircd"),
             }),
         ] {
             assert!(matches!(
-                LaunchSpec::authorize("/opt/sbin/fircd", dir.path.join("firc.conf"), &info),
+                LaunchSpec::authorize("/opt/bin/fircd", dir.path.join("firc.conf"), &info),
                 Err(LaunchRefused::NotReady(_))
             ));
         }
