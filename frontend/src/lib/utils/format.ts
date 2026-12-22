@@ -47,6 +47,12 @@ function bitRateText(bytesPerSec: number, digits: number): string {
     return `${(bits / Math.pow(k, idx)).toLocaleString(locale.current, { maximumFractionDigits: digits })} ${sizes[idx]}`;
 }
 
+/** Число мегабит в секунду для замеров: 3 значащих цифры, единица стоит рядом отдельно. */
+export function formatMbps(mbps: number): string {
+    const digits = mbps >= 100 ? 0 : mbps >= 10 ? 1 : 2;
+    return mbps.toLocaleString(locale.current, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
 /** Скорость для легенды и колонок под графиком: без дробной части, чтобы живое значение не дёргалось. */
 export function formatChartRate(bytesPerSec: number): string {
 	return bitRateText(bytesPerSec, 0);

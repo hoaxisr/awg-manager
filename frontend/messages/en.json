@@ -2750,8 +2750,6 @@
 	"singbox_routing_slot_save_draft": "Save draft",
 	"singbox_routing_slot_applying": "Applying…",
 	"singbox_routing_slots_confirm_discard": "You have unsaved changes — close without saving?",
-	"singbox_routing_slots_size_bytes": "{size} B",
-	"singbox_routing_slots_size_kb": "{size} KB",
 	"singbox_routing_slots_title_slot": "Slot {filename}",
 	"singbox_routing_slots_title": "sing-box configuration",
 	"singbox_routing_slots_back": "← Back to slot list",

@@ -4,6 +4,7 @@ import {
 	formatByteRate,
 	formatBytes,
 	formatBytesStable,
+	formatMbps,
 	formatDate,
 	formatDuration,
 	formatRelativeTime,
@@ -162,6 +163,14 @@ describe('formatBytes', () => {
 		locale.set('en');
 		expect(formatBytes(1.69 * 1024 ** 3)).toBe('1.69 GB');
 		expect(formatBytes(2048, 0)).toBe('2 KB');
+	});
+});
+
+describe('formatMbps', () => {
+	it('три значащие цифры и разделитель языка', () => {
+		expect([0, 5.234, 12.5, 940.6].map(formatMbps)).toEqual(['0,00', '5,23', '12,5', '941']);
+		locale.set('en');
+		expect(formatMbps(12.5)).toBe('12.5');
 	});
 });
 

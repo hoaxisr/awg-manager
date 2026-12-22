@@ -27,7 +27,7 @@ const show = (over: Record<string, unknown> = {}) =>
 const picker = () => document.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!;
 const options = () => screen.getAllByRole('option').map((o) => o.textContent!.trim());
 // Первый переключатель — все интерфейсы, второй — маршрут по умолчанию.
-const toggles = () => screen.getAllByRole('checkbox');
+const toggles = () => screen.getAllByRole<HTMLInputElement>('checkbox');
 
 beforeEach(() => {
 	vi.resetAllMocks();

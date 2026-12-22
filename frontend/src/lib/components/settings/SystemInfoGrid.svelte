@@ -40,7 +40,7 @@
 	});
 	const memoryMain = $derived.by(() => {
 		if (details?.memoryTotalMB == null || details.memoryUsedMB == null) return '—';
-		return `${details.memoryUsedMB}/${details.memoryTotalMB} MB`;
+		return `${details.memoryUsedMB}/${details.memoryTotalMB} ${m.format_bytes_mb()}`;
 	});
 	const memoryPercent = $derived.by(() => {
 		const pct = details?.memoryUsedPercent;

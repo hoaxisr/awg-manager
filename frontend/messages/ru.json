@@ -2912,8 +2912,6 @@
 	"singbox_routing_slot_save_draft": "Сохранить черновик",
 	"singbox_routing_slot_applying": "Применяю…",
 	"singbox_routing_slots_confirm_discard": "Есть несохранённые изменения — закрыть без сохранения?",
-	"singbox_routing_slots_size_bytes": "{size} Б",
-	"singbox_routing_slots_size_kb": "{size} КБ",
 	"singbox_routing_slots_title_slot": "Слот {filename}",
 	"singbox_routing_slots_title": "Конфигурация sing-box",
 	"singbox_routing_slots_back": "← К списку слотов",

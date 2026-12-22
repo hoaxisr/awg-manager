@@ -13,7 +13,7 @@
 		resolveDownloadRouteLabel,
 	} from '$lib/stores/downloadRoute';
 	import { ConfirmModal, Button, Dropdown, IconButton, Modal } from '$lib/components/ui';
-	import { formatRelativeTime } from '$lib/utils/format';
+	import { formatBytes, formatBytesStable, formatRelativeTime } from '$lib/utils/format';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { geoDownloadProgress } from '$lib/stores/geoDownload';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
@@ -357,12 +357,6 @@
 		}
 	}
 
-	function humanSize(n: number): string {
-		if (n < 1024) return `${n} B`;
-		if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-		return `${(n / 1024 / 1024).toFixed(1)} MB`;
-	}
-
 	function fileName(p: string): string {
 		return p.split('/').pop() ?? p;
 	}
@@ -465,7 +459,7 @@
 								{fileName(f.path)}
 							{/if}
 						</button>
-						<span class="file-meta">{humanSize(f.size)} · {m.routing_singbox_geo_tags_count({ count: f.tagCount })} · {formatRelativeTime(f.updated)}</span>
+						<span class="file-meta">{formatBytes(f.size, 1)} · {m.routing_singbox_geo_tags_count({ count: f.tagCount })} · {formatRelativeTime(f.updated)}</span>
 						{#if f.url}
 							<IconButton
 								ariaLabel={m.geodata_source_aria()}
@@ -480,7 +474,7 @@
 						{#if busy === f.path && fp}
 							<span class="row-progress">
 								{#if fp.phase === 'download'}
-									{fmtPercent(fp)} {humanSize(fp.downloaded)}
+									{fmtPercent(fp)} {formatBytesStable(fp.downloaded)}
 								{:else if fp.phase === 'validate'}
 									{m.geodata_validating()}
 								{/if}
@@ -569,13 +563,13 @@
 						? m.geodata_downloading_of({
 								route: activeDownload?.routeLabel ?? downloadRouteLabel,
 								percent: fmtPercent(progress),
-								downloaded: humanSize(progress.downloaded),
-								total: humanSize(progress.total),
+								downloaded: formatBytesStable(progress.downloaded),
+								total: formatBytesStable(progress.total),
 							})
 						: m.geodata_downloading({
 								route: activeDownload?.routeLabel ?? downloadRouteLabel,
 								percent: fmtPercent(progress),
-								downloaded: humanSize(progress.downloaded),
+								downloaded: formatBytesStable(progress.downloaded),
 							})}
 				{:else if progress?.phase === 'validate'}
 					{m.geodata_validating_file()}

@@ -70,7 +70,7 @@ function navigate(to: string, over: Partial<Nav> = {}) {
 	h.before!(nav);
 	return nav;
 }
-const nameField = () => screen.getByLabelText('Название туннеля');
+const nameField = () => screen.getByLabelText<HTMLInputElement>('Название туннеля');
 const addressField = () => document.querySelector<HTMLInputElement>('#address-v4')!;
 async function open() {
 	render(Page);

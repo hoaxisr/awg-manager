@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { notifyActionFailure } from '$lib/utils/failure';
+	import { formatMbps } from '$lib/utils/format';
 	import { onDestroy, onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
@@ -267,8 +268,7 @@
 	}
 
 	function formatMetric(mbps: number | null): string {
-		if (mbps === null) return '—';
-		return mbps.toFixed(mbps >= 10 ? 1 : 2);
+		return mbps === null ? '—' : formatMbps(mbps);
 	}
 
 	type StepState = 'pending' | 'active' | 'done';
@@ -623,14 +623,14 @@
 					<div class="metric">
 						<div class="m-label">{m.tunnel_test_gauge_download()}</div>
 						<div class="m-value" class:has-value={displayDownload !== null}>
-							{formatMetric(displayDownload)}<span class="m-unit">Mbps</span>
+							{formatMetric(displayDownload)}<span class="m-unit">{m.format_bitrate_mbit()}</span>
 						</div>
 					</div>
 
 					<div class="metric">
 						<div class="m-label">{m.tunnel_test_gauge_upload()}</div>
 						<div class="m-value upload" class:has-value={displayUpload !== null}>
-							{formatMetric(displayUpload)}<span class="m-unit">Mbps</span>
+							{formatMetric(displayUpload)}<span class="m-unit">{m.format_bitrate_mbit()}</span>
 						</div>
 					</div>
 				</div>
