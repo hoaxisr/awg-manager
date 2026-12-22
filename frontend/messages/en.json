@@ -7437,7 +7437,7 @@
 	"freevpn_drawer_desc_create": "A new tunnel on the found WARP node.",
 	"freevpn_drawer_desc_swap": "Move an existing tunnel to this node.",
 	"freevpn_drawer_desc_profile": "How the autopilot checks the tunnel and picks a new node.",
-	"freevpn_drawer_desc_obf": "AmneziaWG traffic masking for WARP tunnels.",
+	"freevpn_drawer_desc_obf": "AmneziaWG traffic obfuscation for WARP tunnels.",
 	"freevpn_drawer_desc_license": "A WARP+ key upgrades the account tier.",
 	"freevpn_drawer_desc_address": "The tunnel's internal IPv4 in the WARP network.",
 	"freevpn_drawer_desc_alt": "If direct registration fails: import an existing account or register through a proxy.",
