@@ -5,6 +5,8 @@
 </script>
 
 <script lang="ts">
+  import { backendLabel } from '$lib/utils/backendAvailability';
+
   interface Props {
     kind: VersionBadgeKind;
     value: BackendValue | AwgValue;
@@ -14,8 +16,8 @@
 
   const label = $derived.by(() => {
     if (kind === 'backend') {
-      if (value === 'nativewg') return 'NativeWG';
-      return 'Kernel';
+      // Пустой вид — туннель, заведённый до выбора вида: он через модуль ядра.
+      return backendLabel(value || 'kernel');
     }
     return ({
       'awg3.1': 'AWG 3.1',

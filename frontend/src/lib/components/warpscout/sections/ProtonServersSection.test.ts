@@ -156,7 +156,7 @@ describe('ProtonServersSection', () => {
 	it('kernel mode hides the cascade choice', async () => {
 		mount([warp], servers);
 		expect(screen.getByText(m.proton_create_via())).toBeTruthy();
-		await fireEvent.click(screen.getByRole('radio', { name: 'Kernel' }));
+		await fireEvent.click(screen.getByRole('radio', { name: 'Через модуль ядра' }));
 		expect(screen.queryByText(m.proton_create_via())).toBeNull();
 	});
 
