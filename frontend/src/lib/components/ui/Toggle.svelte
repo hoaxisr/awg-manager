@@ -78,7 +78,7 @@
 {#if label}
     <div class="toggle-group">
         <label
-            class="toggle-container"
+            class="toggle-container hit-area"
             class:loading
             class:sm={size === 'sm'}
             class:flip={variant === 'flip'}
@@ -124,7 +124,7 @@
     </div>
 {:else}
     <label
-        class="toggle-container"
+        class="toggle-container hit-area"
         class:loading
         class:sm={size === 'sm'}
         class:flip={variant === 'flip'}

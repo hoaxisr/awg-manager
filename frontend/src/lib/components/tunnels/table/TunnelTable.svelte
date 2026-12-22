@@ -96,7 +96,7 @@
 					{#if row.expand}
 						<button
 							type="button"
-							class="expander"
+							class="expander hit-area"
 							aria-expanded={row.expand.open}
 							aria-label={row.expand.open ? m.tunnels_row_collapse_aria({ name: row.name }) : m.tunnels_row_expand_aria({ name: row.name })}
 							aria-controls={row.expand.open ? `${uid}-${row.key}` : undefined}
@@ -127,7 +127,7 @@
 						{@const value = row.copy}
 						<button
 							type="button"
-							class="copy-btn"
+							class="copy-btn hit-area"
 							aria-label="{m.common_copy()}: {row.name}"
 							title={m.common_copy()}
 							onclick={() => copyValue(value)}
@@ -160,7 +160,7 @@
 								{/if}
 								<button
 									type="button"
-									class="eye"
+									class="eye hit-area"
 									aria-label={row.server.hidden ? m.common_show() : m.common_hide()}
 									title={row.server.hidden ? m.common_show() : m.common_hide()}
 									onclick={row.server.ontoggle}
@@ -458,7 +458,8 @@
 			display: flex;
 			align-items: center;
 			min-width: 0;
-			overflow: hidden;
+			/* По вертикали не режем: зона нажатия кнопки копирования выше строки. */
+			overflow: clip visible;
 			white-space: nowrap;
 		}
 

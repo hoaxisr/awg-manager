@@ -94,7 +94,7 @@
 
 <button
 	type="button"
-	class="ping-btn {size} {tierClass}"
+	class="ping-btn hit-area {size} {tierClass}"
 	class:force-border={forceBorder}
 	class:spinning={isSpinning}
 	{title}

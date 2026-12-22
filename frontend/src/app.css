@@ -2127,6 +2127,15 @@ input.api-key-input {
 
 /* Палец: мельче 40 px промахивается. */
 @media (pointer: coarse) {
+	/* Мелкая кнопка среди текста: рисунок прежний, растёт только зона нажатия. */
+	.hit-area {
+		position: relative;
+	}
+	.hit-area::after {
+		content: '';
+		position: absolute;
+		inset: min(0px, calc((100% - 40px) / 2));
+	}
 	.row-menu-btn {
 		width: 40px;
 		height: 40px;
