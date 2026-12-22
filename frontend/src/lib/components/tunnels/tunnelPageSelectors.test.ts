@@ -81,6 +81,8 @@ describe('статусные хелперы', () => {
 		expect(externalStatusLabel(ext({ isAWG: false, up: false }))).toBe('Неактивен');
 		// AWG по-прежнему по рукопожатию, поднятое устройство его не оживляет
 		expect(externalStatusLabel(ext({ isAWG: true, lastHandshake: 'x' }))).toBe('Работает');
+		// Конфликт адресов — своё слово, а не «Неактивен» другим цветом
+		expect(externalStatusLabel(ext({ conflictsWith: 'Дом' }))).toBe('Адрес занят');
 	});
 
 	it('matchQuery: пустой запрос всегда true, поиск без регистра', () => {

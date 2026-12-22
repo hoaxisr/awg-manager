@@ -128,7 +128,8 @@ export function awgRows(list: TunnelListItem[], h: AwgRowHandlers, view: AwgRowV
 			server: server(t.endpoint, 'managed', t.id, h, view),
 			state: awgState(t, conn),
 			ping: ping && { ...ping, checking: view.pingChecking[t.id] ?? false, onclick: () => void h.checkPing(t.id) },
-			traffic: rateText(view.latestRate(t.id)),
+			// Выключенный — как на «Обзоре», без последней скорости до выключения.
+			traffic: isManagedTunnelOn(t) ? rateText(view.latestRate(t.id)) : undefined,
 		};
 	});
 }
@@ -175,7 +176,7 @@ export function externalRows(list: ExternalTunnel[], h: ExternalRowHandlers, vie
 		state: {
 			label: externalStatusLabel(t),
 			tone: t.conflictsWith ? 'warning' : externalActive(t) ? 'success' : 'muted',
-			title: t.conflictsWith ? m.tunnels_external_conflict({ name: t.conflictsWith }) : undefined,
+			sub: t.conflictsWith ? m.tunnels_external_conflict({ name: t.conflictsWith }) : undefined,
 		},
 	}));
 }

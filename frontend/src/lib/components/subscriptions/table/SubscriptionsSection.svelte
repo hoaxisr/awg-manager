@@ -16,7 +16,7 @@
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import { readTunnelMobileLayout, subscribeTunnelMobileLayout } from '$lib/constants/singboxLayout';
 	import { notifications } from '$lib/stores/notifications';
-	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { singboxDelayFromHistory } from '$lib/utils/singboxDelay';
 	import { resolveSubscriptionMemberTag, subscriptionName } from '$lib/utils/subscriptionMember';
@@ -77,8 +77,7 @@
 	function activeRate(tag: string): string | undefined {
 		if (!tag) return undefined;
 		void trafficTick;
-		const r = getTrafficRates(tag);
-		return rateText({ rx: r.rx.at(-1) ?? 0, tx: r.tx.at(-1) ?? 0 });
+		return rateText(getCurrentTrafficRate(tag));
 	}
 
 	function autoExpanded(found: ReturnType<typeof subscriptionMatches>): boolean {

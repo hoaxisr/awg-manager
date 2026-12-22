@@ -10,7 +10,7 @@
 	import { singboxDelayHistory, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
 	import { bandwidthCheck, bandwidthSupported, checkBandwidth } from '$lib/stores/memberBandwidth.svelte';
 	import { notifyFailure } from '$lib/utils/failure';
-	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { singboxTunnelTableSort, type SingboxTunnelSortKey } from '$lib/stores/tunnelTableSort';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
@@ -79,8 +79,7 @@
 		toggleServer: (key) => (shownServers[key] = !shownServers[key]),
 		latestRate: (tag) => {
 			void trafficTick;
-			const r = getTrafficRates(tag);
-			return { rx: r.rx.at(-1) ?? 0, tx: r.tx.at(-1) ?? 0 };
+			return getCurrentTrafficRate(tag);
 		},
 	};
 

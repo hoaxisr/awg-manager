@@ -113,6 +113,11 @@ describe('awgRows', () => {
 		const [r] = awgRows([tunnel()], handlers(), view({ latestRate: () => ({ rx: 125_000, tx: 0 }) }));
 		expect(r.traffic).toMatch(/^↓ .+ ↑ .+$/);
 	});
+
+	it('выключенный туннель скорости не показывает', () => {
+		const [r] = awgRows([tunnel({ status: 'stopped', enabled: false })], handlers(), view({ latestRate: () => ({ rx: 125_000, tx: 0 }) }));
+		expect(r.traffic).toBeUndefined();
+	});
 });
 
 describe('awgMenuFlags', () => {
@@ -181,5 +186,10 @@ describe('externalRows', () => {
 		expect(r.name).toBe('opkgtun9');
 		expect(r.state.tone).toBe('success');
 		expect(externalRows([ext({ lastHandshake: '' })], h, view())[0].state.tone).toBe('muted');
+	});
+
+	it('конфликт адресов: своё слово и причина, а не «Неактивен» другим цветом', () => {
+		const [r] = externalRows([ext({ lastHandshake: '', conflictsWith: 'Дом' })], h, view());
+		expect(r.state).toEqual({ label: 'Адрес занят', tone: 'warning', sub: 'Адрес совпадает с туннелем «Дом»' });
 	});
 });

@@ -8,9 +8,9 @@ import { m } from '$lib/i18n';
 import { isMockDevMode } from '$lib/env';
 import { tunnels } from '$lib/stores/tunnels';
 import { notifications } from '$lib/stores/notifications';
-import { getTrafficRates, subscribeTraffic } from '$lib/stores/traffic';
+import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 import { awgTunnelTableSort, type AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
-import { externalActive } from '$lib/components/tunnels/tunnelPageSelectors';
+import { externalActive, isManagedTunnelOn } from '$lib/components/tunnels/tunnelPageSelectors';
 import type { TunnelPageModalsContext } from '$lib/components/tunnels/tunnelPageModalsContext';
 import type {
 	AwgRowView,
@@ -84,6 +84,10 @@ export class TunnelsPageState
 		this.#src = src;
 
 		$effect(() => subscribeTraffic(() => (this.trafficTick += 1)));
+		// Как на «Обзоре»: без истории скорость до второго опроса была бы нулём.
+		$effect(() => {
+			for (const t of src.awgList()) if (isManagedTunnelOn(t)) void loadHistory(t.id);
+		});
 
 		const liveIds = $derived(liveActiveIds(src.subscriptionsList()));
 		$effect(() => watchLiveActives(liveIds, (actives) => (this.liveActives = actives)));
@@ -146,8 +150,7 @@ export class TunnelsPageState
 
 	latestRate = (id: string): { rx: number; tx: number } => {
 		void this.trafficTick;
-		const rates = getTrafficRates(id);
-		return { rx: rates.rx.at(-1) ?? 0, tx: rates.tx.at(-1) ?? 0 };
+		return getCurrentTrafficRate(id);
 	};
 
 	handleAwgSortChange = (key: AwgTunnelSortKey): void => awgTunnelTableSort.toggleSort(key);

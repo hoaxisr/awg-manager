@@ -73,6 +73,7 @@ export function externalActive(tunnel: ExternalTunnel): boolean {
 }
 
 export function externalStatusLabel(tunnel: ExternalTunnel): string {
+	if (tunnel.conflictsWith) return m.tunnels_status_conflict();
 	return externalActive(tunnel) ? m.tunnel_state_up() : m.tunnels_status_inactive();
 }
 
