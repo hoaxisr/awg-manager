@@ -15,7 +15,7 @@ use awgm_proto::events::{Blocked, CoreEvent, Publish, Ready};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
-use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, SUN_PATH_MAX};
+use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, check_sock_len};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::connect_info::{ConnectInfo, Connected};
@@ -38,15 +38,6 @@ use crate::store::StoreHandle;
 use crate::tunnel::link;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit};
 use crate::tunnel::supervisor::{TunnelError, Tunnels};
-
-/// Путь сокета помещается в `sun_path`; иначе отказ с путём и длиной.
-pub(crate) fn check_sock_len(path: &Path) -> Result<(), String> {
-    let len = path.as_os_str().len();
-    if len >= SUN_PATH_MAX {
-        return Err(format!("{}: путь сокета {len} байт, предел sun_path — меньше {SUN_PATH_MAX}", path.display()));
-    }
-    Ok(())
-}
 
 pub struct CoreSock {
     pub tunnels: Tunnels,
@@ -346,6 +337,7 @@ async fn iface_remove(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, Ur
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_proto::SUN_PATH_MAX;
     use awgm_proto::core::{Core, CoreError, Events};
     use awgm_proto::events::ModuleState;
     use awgm_proto::ndms::IfaceClass;

@@ -119,7 +119,7 @@ fn load_dev_module(spec: &str, run: &Path) -> Result<Installed, String> {
     if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
         return Err(fail(format!("{} — не исполняемый файл", bin.display())));
     }
-    coresock::check_sock_len(&module::sock_path(run, &name)).map_err(fail)?;
+    awgm_proto::check_sock_len(&module::sock_path(run, &name)).map_err(fail)?;
     Ok(Installed { manifest: Arc::new(manifest), dir })
 }
 
@@ -187,9 +187,9 @@ fn main() -> ExitCode {
 /// STOP_WAIT 90 с init-скрипта (Go 2.x, entware/files/etc/init.d/S99awg-manager), после
 /// которого SIGKILL: сохранение успевает закончиться или упасть по своей границе. Сигнал во
 /// время старта канала (первый список ждёт до 45 + 30 с) старт бросает сразу — время старта
-/// в эту сумму не входит. П10: остановка модулей (`STOP_BOUND` 5 с) идёт одновременно с
-/// дренажем, сервер `core.sock` останавливается после них в том же окне от сигнала — сумма
-/// не растёт.
+/// в эту сумму не входит. П10: остановка модулей идёт одновременно с дренажем и в том же окне:
+/// через `STOP_BOUND` 5 с — SIGKILL, не вышедших и после него (процесс завис в ядре ОС) не ждём.
+/// Сервер `core.sock` останавливается после них — тоже в окне от сигнала: сумма не растёт.
 const HTTP_DRAIN_BOUND: Duration = Duration::from_secs(10);
 
 /// Сервер в своей задаче: HTTP отвечает и во время старта канала (R001), `core.sock` — пока
@@ -238,13 +238,17 @@ impl Server {
 /// Остановка серверов и модулей по причине (сигнал, конец читателя spool). Модулям —
 /// `Shutdown`, затем закрытие шины: потоки событий (панель, модули) кончаются по ней, и
 /// плавная остановка не ждёт их до границы. Дренаж HTTP и остановка модулей — одновременно (П10); затем
-/// `core.sock` — в том же окне `HTTP_DRAIN_BOUND` от причины — и снятие его файла.
+/// `core.sock` — всё в одном окне `HTTP_DRAIN_BOUND` от причины — и снятие его файла. Модуль,
+/// не вышедший за окно, остановку туннелей и сохранение конфигурации не держит.
 async fn halt(bus: &bus::Bus, http: (Server, &str), modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
     let deadline = Instant::now() + HTTP_DRAIN_BOUND;
     // `Shutdown` владельцам — до закрытия шины (см. `Modules::shutdown`).
     let modules_down = modules.shutdown();
     bus.close();
-    let (served, ()) = tokio::join!(http.0.stop_logged(deadline, http.1), modules_down);
+    let (served, down) = tokio::join!(http.0.stop_logged(deadline, http.1), tokio::time::timeout_at(deadline, modules_down));
+    if down.is_err() {
+        log::warn(format_args!("остановка: модули не вышли за {HTTP_DRAIN_BOUND:?} — их не ждём"));
+    }
     let cs = cs.stop_logged(deadline, &format!("core.sock {}", cs_path.display())).await;
     if let Err(e) = std::fs::remove_file(cs_path)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -756,6 +760,28 @@ mod tests {
         let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), modules, cs, &path)).await.expect("остановка без границы");
         assert_eq!(r, Ok(()));
         assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
+        assert!(!path.exists(), "core.sock остался");
+    }
+
+    // Процесс модуля пережил SIGKILL: его владелец не кончается, а остановка идёт дальше — по
+    // границе и с предупреждением. Мутация: ждать модули без `timeout_at` → внешний срок, красный.
+    #[tokio::test(start_paused = true)]
+    async fn serve_halt_does_not_wait_stuck_module() {
+        let t = crate::testutil::TmpDir::new("halt-stuck");
+        let run = t.join("run");
+        let cl = coresock::bind(&run).unwrap();
+        let path = run.join(CORE_SOCK_FILE);
+        let cs = Server::spawn(|rx| coresock::serve(cl, axum::Router::new(), async move {
+            let _ = rx.await;
+        }));
+        let http = http_server(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), axum::Router::new());
+        log::take_lines();
+        let t0 = Instant::now();
+        let b = bus::Bus::new("x".into());
+        let halted = halt(&b, (http, "HTTP"), Modules::stuck(), cs, &path);
+        assert!(tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halted).await.expect("остановка ждёт модуль").is_ok());
+        assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
+        assert!(log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("модули не вышли")));
         assert!(!path.exists(), "core.sock остался");
     }
 

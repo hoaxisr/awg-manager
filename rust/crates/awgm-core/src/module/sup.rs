@@ -1,11 +1,12 @@
 //! Задача-владелец модуля (MODULES.md §4): процесс, stderr, сроки, коды выхода, ожидание
 //! зависимостей. Состояние модуля меняет только она; каждая смена — `module.changed` на шине.
-//! Сроков, кроме двух границ (`READY_BOUND`, `STOP_BOUND`), нет; перезапуск — один и сразу.
+//! Сроков, кроме двух границ (`READY_BOUND`, `STOP_BOUND`), нет; перезапуск — один и сразу;
+//! запуск по уже выполненной зависимости — тоже один (`spent`), дальше — по её событиям.
 //!
 //! Выход процесса узнаётся по SIGCHLD и `waitid(WNOWAIT)` — без подбора. Подбор и снятие pid
 //! из реестра — под одним замком (`reap`): номер, выданный заново после подбора, опознание
-//! на `core.sock` не пройдёт. Группе SIGKILL уходит до подбора: зомби-лидер держит номер
-//! группы, и `kill(-pid)` не попадёт в чужую группу.
+//! на `core.sock` не пройдёт. SIGKILL уходит до подбора и группе, и лидеру (он мог сменить
+//! группу): зомби-лидер держит номер, и `kill` не попадёт в чужие процесс и группу.
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -19,7 +20,7 @@ use std::time::Duration;
 use awgm_proto::events::{CoreEvent, Dep, DepKind, ModuleState};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
-use awgm_proto::{CORE_SOCK_FILE, env, exit, module_run_dir};
+use awgm_proto::{CORE_SOCK_FILE, check_sock_len, env, exit, module_run_dir};
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
@@ -28,14 +29,13 @@ use tokio::time::{Instant, sleep_until};
 
 use super::{ActionError, Paths, Shared, Slot, lock};
 use crate::bus::{Bus, Event};
-use crate::coresock::check_sock_len;
 use crate::log;
 use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::Tunnels;
 
 /// Срок от запуска до `POST /ready`.
 pub const READY_BOUND: Duration = Duration::from_secs(60);
-/// Срок от SIGTERM до SIGKILL группе.
+/// Срок от SIGTERM до SIGKILL группе и процессу.
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
 /// Строк stderr в памяти (П9).
 pub const STDERR_TAIL: usize = 50;
@@ -68,7 +68,7 @@ enum Why {
     Shutdown,
 }
 
-/// Наша остановка: SIGTERM отправлен, `kill_at` — SIGKILL группе (`None` — уже).
+/// Наша остановка: SIGTERM отправлен, `kill_at` — SIGKILL группе и процессу (`None` — уже).
 struct Stop {
     kill_at: Option<Instant>,
     why: Why,
@@ -87,8 +87,25 @@ struct Run {
     ready: bool,
     deadline: Option<Instant>,
     stop: Option<Stop>,
-    /// `POST /blocked` этого запуска и «зависимость уже выполнена».
-    blocked: Option<(Dep, bool)>,
+    /// `POST /blocked` этого запуска и чем зависимость уже выполнена (`None` — ещё нет).
+    blocked: Option<(Dep, Option<Met>)>,
+}
+
+/// Чем выполнена зависимость.
+#[derive(Clone, Copy, PartialEq)]
+enum Met {
+    /// Прочитанным на `POST /blocked` состоянием: запуск по нему — один (`Owner::spent`).
+    State,
+    /// Событием о ней.
+    Event,
+}
+
+/// Проверка «туннель поднят» в полёте.
+struct Check {
+    dep: Dep,
+    by: Met,
+    /// Повод, пришедший за время полёта: ответ мог быть прочитан до него — проверить ещё раз.
+    again: Option<Met>,
 }
 
 enum RunEv {
@@ -220,8 +237,14 @@ pub(crate) struct Owner {
     tap: mpsc::UnboundedReceiver<Arc<Event>>,
     run: Option<Run>,
     wait: Option<Wait>,
-    /// Проверки «туннель поднят» в полёте: итог — в цикл владельца.
+    /// Проверки «туннель поднят»: итог — в цикл владельца. В полёте — одна на зависимость
+    /// (`flying`): при молчащем NDMS события о туннеле проверок не копят.
     checks: JoinSet<(Dep, bool)>,
+    flying: Vec<Check>,
+    /// Зависимость, по состоянию которой модуль уже запускали: состояние «выполнена» его не
+    /// устроило (ждёт, скажем, рукопожатия), второй такой запуск был бы горячим циклом.
+    /// Снимают `ready`, другая зависимость и «Запустить».
+    spent: Option<Dep>,
     /// Текст последней строки `E ` этого запуска — причина выхода с 78.
     last_e: Option<String>,
     closing: bool,
@@ -279,6 +302,8 @@ impl Owner {
             run: None,
             wait: None,
             checks: JoinSet::new(),
+            flying: Vec::new(),
+            spent: None,
             last_e: None,
             closing: false,
             #[cfg(test)]
@@ -308,8 +333,9 @@ impl Owner {
                     Wake::Run(ev) => self.on_run(ev),
                     Wake::Event(e) => self.on_event(&e),
                     Wake::Check(r) => {
-                        if let Ok((dep, true)) = r {
-                            self.met(&dep);
+                        // Паника проверки в выпуске — конец процесса (`panic = "abort"`).
+                        if let Ok((dep, up)) = r {
+                            self.checked(&dep, up);
                         }
                         #[cfg(test)]
                         if self.checks.is_empty() {
@@ -337,6 +363,11 @@ impl Owner {
 
     fn data_file(&self) -> PathBuf {
         self.paths.data.join(format!("{}.json", self.name()))
+    }
+
+    /// `AWGM_RUN_DIR`: пустой перед каждым запуском, снимается после выхода.
+    fn run_dir(&self) -> PathBuf {
+        self.paths.run.join(module_run_dir(self.name()))
     }
 
     fn peer_state(&self, name: &str) -> Option<ModuleState> {
@@ -439,7 +470,7 @@ impl Owner {
         check_sock_len(sock)?;
         crate::create_data_dir(&self.paths.data)?;
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-        let run_dir = self.paths.run.join(module_run_dir(&m.name));
+        let run_dir = self.run_dir();
         match std::fs::remove_dir_all(&run_dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&run_dir, e)),
             _ => {}
@@ -517,22 +548,36 @@ impl Owner {
         let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none() && !r.ready) else { return };
         r.ready = true;
         r.deadline = None;
+        self.spent = None;
         self.set(ModuleState::Running, None);
     }
 
     /// П7: ожидание — с этого момента; `module` читается сразу, `tunnel` — проверкой в полёте,
     /// `iface` — только хук после регистрации.
     fn on_blocked(&mut self, dep: Dep) {
-        let met = dep.kind == DepKind::Module && self.peer_state(&dep.id) == Some(ModuleState::Running);
+        let running = dep.kind == DepKind::Module && self.peer_state(&dep.id) == Some(ModuleState::Running);
         let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none()) else { return };
-        r.blocked = Some((dep.clone(), met));
+        r.blocked = Some((dep.clone(), None));
+        if self.spent.as_ref().is_some_and(|d| *d != dep) {
+            self.spent = None;
+        }
+        if running {
+            self.met(&dep, Met::State);
+        }
         if dep.kind == DepKind::Tunnel {
-            self.check(dep);
+            self.check(dep, Met::State);
         }
     }
 
     /// Зависимость `tunnel` (C1): включён и интерфейс поднят (`is_up`); ответ — в цикл.
-    fn check(&mut self, dep: Dep) {
+    fn check(&mut self, dep: Dep, by: Met) {
+        if let Some(c) = self.flying.iter_mut().find(|c| c.dep == dep) {
+            if c.again != Some(Met::Event) {
+                c.again = Some(by);
+            }
+            return;
+        }
+        self.flying.push(Check { dep: dep.clone(), by, again: None });
         let t = self.tunnels.clone();
         self.checks.spawn(async move {
             // Негодный id — такого туннеля нет и не будет.
@@ -544,40 +589,63 @@ impl Owner {
         });
     }
 
+    /// Ответ проверки: поднят — зависимость выполнена; ещё ждём, а повод за время полёта был —
+    /// новая проверка.
+    fn checked(&mut self, dep: &Dep, up: bool) {
+        let Some(i) = self.flying.iter().position(|c| c.dep == *dep) else { return };
+        let c = self.flying.swap_remove(i);
+        if up {
+            self.met(dep, c.by);
+        }
+        if let Some(by) = c.again
+            && self.awaited() == Some(dep)
+        {
+            self.check(c.dep, by);
+        }
+    }
+
     /// Ждём эту зависимость: `/blocked` живого запуска (ещё не выполнена) или `waiting`.
     fn awaited(&self) -> Option<&Dep> {
         match (&self.run, &self.wait) {
-            (Some(r), _) => r.blocked.as_ref().filter(|(_, met)| !met).map(|(d, _)| d),
+            (Some(r), _) => r.blocked.as_ref().filter(|(_, met)| met.is_none()).map(|(d, _)| d),
             (None, Some(Wait::Blocked(d))) => Some(d),
             _ => None,
         }
     }
 
-    /// Зависимость выполнена: у живого — пометка, в `waiting` — запуск.
-    fn met(&mut self, dep: &Dep) {
-        if self.awaited() != Some(dep) {
+    /// Зависимость выполнена: у живого — пометка, в `waiting` — запуск. По состоянию —
+    /// только если такого запуска ещё не было (`spent`).
+    fn met(&mut self, dep: &Dep, by: Met) {
+        if self.awaited() != Some(dep) || (by == Met::State && self.spent.as_ref() == Some(dep)) {
             return;
         }
         match self.run.as_mut().and_then(|r| r.blocked.as_mut()) {
-            Some(b) => b.1 = true,
-            None => self.launch(),
+            Some(b) => b.1 = Some(by),
+            None => self.launch_met(dep.clone(), by),
         }
+    }
+
+    fn launch_met(&mut self, dep: Dep, by: Met) {
+        if by == Met::State {
+            self.spent = Some(dep);
+        }
+        self.launch();
     }
 
     /// События шины — без ожиданий: `tap` без границы.
     fn on_event(&mut self, e: &Event) {
         let Event::Core(c) = e else { return };
         match c {
-            CoreEvent::IfaceChanged { id, .. } => self.met(&Dep { kind: DepKind::Iface, id: id.clone() }),
+            CoreEvent::IfaceChanged { id, .. } => self.met(&Dep { kind: DepKind::Iface, id: id.clone() }, Met::Event),
             // Неизвестный или уже удалённый id — `is_up` даст «нет».
             CoreEvent::TunnelChanged { id } => {
                 let dep = Dep { kind: DepKind::Tunnel, id: id.to_string() };
                 if self.awaited() == Some(&dep) {
-                    self.check(dep);
+                    self.check(dep, Met::Event);
                 }
             }
             CoreEvent::ModuleChanged { name, state: ModuleState::Running } => {
-                self.met(&Dep { kind: DepKind::Module, id: name.to_string() });
+                self.met(&Dep { kind: DepKind::Module, id: name.to_string() }, Met::Event);
                 if matches!(self.wait, Some(Wait::Requires(_))) && self.manifest().requires.modules.contains(name) {
                     self.requires_or_launch();
                 }
@@ -590,11 +658,13 @@ impl Owner {
         if self.closing {
             return Err(ActionError::Closed);
         }
-        match (self.state(), &self.wait) {
-            (ModuleState::Stopped | ModuleState::Failed, _) => self.begin(),
-            (ModuleState::Waiting, Some(Wait::Blocked(_))) => self.launch(),
+        let blocked = match (self.state(), &self.wait) {
+            (ModuleState::Stopped | ModuleState::Failed, _) => false,
+            (ModuleState::Waiting, Some(Wait::Blocked(_))) => true,
             (s, _) => return Err(ActionError::Conflict(s)),
-        }
+        };
+        self.spent = None;
+        if blocked { self.launch() } else { self.begin() }
         Ok(())
     }
 
@@ -614,7 +684,7 @@ impl Owner {
         }
     }
 
-    /// SIGTERM процессу, через `STOP_BOUND` — SIGKILL группе. Идущая остановка не меняется.
+    /// SIGTERM процессу, через `STOP_BOUND` — SIGKILL группе и процессу. Идущая остановка не меняется.
     fn stop(&mut self, why: Why) {
         let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none()) else { return };
         kill(r.pid, libc::SIGTERM);
@@ -651,6 +721,8 @@ impl Owner {
                     s.kill_at = None;
                 }
                 kill(-r.pid, libc::SIGKILL);
+                // Лидер мог сменить группу. Процесс ещё не подобран — номер его.
+                kill(r.pid, libc::SIGKILL);
             }
             // SIGCHLD общий для всех детей ядра: решает `exited`.
             RunEv::Chld if exited(r.pid) => self.on_exit(),
@@ -685,6 +757,13 @@ impl Owner {
         {
             log::warn(format_args!("{}: {e}", sock.display()));
         }
+        // Рабочий каталог — tmpfs: конфиги исполнителей (в них секреты) модуль не переживают.
+        let run_dir = self.run_dir();
+        if let Err(e) = std::fs::remove_dir_all(&run_dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn(format_args!("{}: {e}", run_dir.display()));
+        }
         if let Some(s) = r.stop {
             return match s.why {
                 Why::Deadline => self.failed(format!("не готов за {} с", READY_BOUND.as_secs())),
@@ -702,8 +781,8 @@ impl Owner {
             // В10: без `/blocked` ждать нечего.
             match r.blocked {
                 None => self.failed(format!("код {} без /blocked", exit::BLOCKED)),
-                Some((_, true)) => self.launch(),
-                Some((dep, false)) => {
+                Some((dep, Some(by))) => self.launch_met(dep, by),
+                Some((dep, None)) => {
                     self.wait = Some(Wait::Blocked(dep));
                     self.set(ModuleState::Waiting, None);
                 }
@@ -796,6 +875,10 @@ pub(crate) mod tests {
         tap: mpsc::UnboundedReceiver<Arc<Event>>,
         /// Смены других модулей, прочитанные `next`.
         seen: VecDeque<(ModuleName, ModuleState)>,
+        /// `up` и `cmd` модулей, открытые на чтение и запись до конца теста: строка в FIFO не
+        /// пропадёт. Иначе копия конца, на миг живущая в чужом `fork` параллельного теста,
+        /// открывала бы FIFO без настоящей второй стороны — и та ждала бы вечно.
+        _fifos: Vec<std::fs::File>,
         _hooks: mpsc::Sender<Hook>,
     }
 
@@ -808,8 +891,10 @@ pub(crate) mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
         let tap = w.bus.tap();
+        let fifos = mods.iter().flat_map(|m| [m.dir.join("up"), m.dir.join("cmd")]);
+        let _fifos = fifos.map(|p| std::fs::OpenOptions::new().read(true).write(true).open(p).unwrap()).collect();
         let m = crate::module::spawn(mods, p, w.bus.clone(), t.clone());
-        Mx { f, d, w, t, m, tap, seen: VecDeque::new(), _hooks: hooks }
+        Mx { f, d, w, t, m, tap, seen: VecDeque::new(), _fifos, _hooks: hooks }
     }
 
     async fn mx(mods: impl FnOnce(&Path) -> Vec<Installed>) -> Mx {
@@ -866,7 +951,13 @@ pub(crate) mod tests {
 
         /// Строка из `up` (pid); чтение в `spawn_blocking` держит приостановленные часы.
         async fn up(&self, name: &str) -> i32 {
-            read_fifo(self.d.join(name).join("up")).await.trim().parse().unwrap()
+            let p = self.d.join(name).join("up");
+            let line = tokio::task::spawn_blocking(move || {
+                let mut s = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(std::fs::File::open(p).unwrap()), &mut s).unwrap();
+                s
+            });
+            line.await.unwrap().trim().parse().unwrap()
         }
 
         fn info(&self, name: &str) -> ModuleInfo {
@@ -927,13 +1018,19 @@ pub(crate) mod tests {
         std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
     }
 
-    // П6, §0. Мутация: без `env_clear` → в файле `HOME`, красный.
+    // П6, §0. Мутации: без `env_clear` → в файле `HOME`; не чистить каталог перед запуском →
+    // `stale` в списке; не снимать после выхода → каталог на месте — красный.
     #[tokio::test]
     async fn module_env_and_run_dir() {
         let mut x = mx(|d| {
             std::fs::create_dir_all(d.join("run/mod-hello")).unwrap();
             std::fs::write(d.join("run/mod-hello/stale"), "x").unwrap();
-            vec![module(d, "hello", r#"env > "$AWGM_RUN_DIR/env""#)]
+            // Каталог после выхода снят: что в нём было при запуске — в каталог модуля.
+            let body = r#"env > "$AWGM_MODULE_DIR/env"
+stat -c %a "$AWGM_RUN_DIR" > "$AWGM_MODULE_DIR/mode"
+ls -A "$AWGM_RUN_DIR" > "$AWGM_MODULE_DIR/ls"
+echo secret > "$AWGM_RUN_DIR/conf""#;
+            vec![module(d, "hello", body)]
         })
         .await;
         x.expect("hello", Starting).await;
@@ -951,7 +1048,7 @@ pub(crate) mod tests {
             ("PATH", std::env::var("PATH").unwrap()),
         ]
         .into();
-        let text = std::fs::read_to_string(run.join("env")).unwrap();
+        let text = std::fs::read_to_string(d.join("hello/env")).unwrap();
         let got: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
         for (k, v) in &want {
             assert_eq!(got.get(k), Some(&v.as_str()), "{k}: {text}");
@@ -959,8 +1056,9 @@ pub(crate) mod tests {
         // Остальное — то, что ставит сам `sh`.
         let extra: Vec<&&str> = got.keys().filter(|k| !want.contains_key(*k) && !["PWD", "SHLVL", "_"].contains(*k)).collect();
         assert!(extra.is_empty(), "{extra:?}");
-        assert_eq!(mode(&run), 0o700);
-        assert!(!run.join("stale").exists());
+        assert_eq!(std::fs::read_to_string(d.join("hello/mode")).unwrap(), "700\n");
+        assert_eq!(std::fs::read_to_string(d.join("hello/ls")).unwrap(), "");
+        assert!(!run.exists());
         x.fin().await;
     }
 
@@ -1139,6 +1237,44 @@ while :; do wait; done"#;
         x.expect("hello", Stopped).await;
     }
 
+    // Лидер ушёл из своей группы (группу завёл потомок, уже вышедший) и глух к SIGTERM: SIGKILL
+    // только группе до него не дошёл бы. Мутация: снять `kill(r.pid, SIGKILL)` → остановка не
+    // кончается, тест висит.
+    #[tokio::test(start_paused = true)]
+    async fn module_leader_outside_its_group_killed_by_pid() {
+        // SIGTERM закрыт вне `sigsuspend`: иначе он пришёл бы между `up` и ожиданием и пропал.
+        let body = r#"exec perl -MPOSIX -e '
+my $term = POSIX::SigSet->new(SIGTERM); sigprocmask(SIG_BLOCK, $term);
+sub put { open my $f, ">", "$ENV{AWGM_MODULE_DIR}/$_[0]" or die; print $f "$_[1]\n"; close $f }
+$SIG{TERM} = sub { put("term", "t") };
+my $k = fork; if (!$k) { sleep 1000; exit }
+setpgrp($k, $k) and setpgrp(0, $k) or die "setpgrp: $!";
+kill 9, $k; waitpid $k, 0;
+put("up", $$);
+sigsuspend(POSIX::SigSet->new) while 1'"#;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", body);
+            mkfifo(&d.join("hello/term"));
+            vec![m]
+        })
+        .await;
+        x.expect("hello", Starting).await;
+        x.ready("hello").await;
+        x.expect("hello", Running).await;
+        let pid = x.up("hello").await;
+        // SAFETY: getpgid(2) без указателей.
+        assert_ne!(unsafe { libc::getpgid(pid) }, pid);
+        let term = read_fifo(x.d.join("hello/term"));
+        let sd = tokio::spawn(x.m.clone().shutdown());
+        assert_eq!(term.await, "t\n");
+        let h = hold();
+        tokio::time::advance(STOP_BOUND).await;
+        sd.await.unwrap();
+        drop(h);
+        assert!(!alive(pid));
+        x.expect("hello", Stopped).await;
+    }
+
     // Остановка ядра: `Shutdown` в очереди владельца раньше, чем модуль, увидевший конец
     // потока событий, выходит с 75. Владелец держится (`hold`), пока оба события не готовы.
     // Мутация: без `biased;` в цикле владельца выбор случаен — `failed` «потерял поток» в одном
@@ -1219,23 +1355,28 @@ exit 0"#;
         x.w.ndms.ifaces().apply(h);
     }
 
+    /// `mx` с модулем `hello` и выключенным nativewg-туннелем `A`, чей интерфейс поднят.
+    async fn mx_tunnel() -> Mx {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("Wireguard2", json!({"description": "tun [awgm:t-aaaaaa]", "state": "up", "summary": {"layer": {"conf": "running"}}, "conf-layer": "running"}));
+        let mut data = CoreData::default();
+        record::create(&mut data, A.parse().unwrap(), serde_json::from_value::<TunnelCreate>(create_body("tun")).unwrap(), None, 1).unwrap();
+        let mut seed = serde_json::to_value(&data).unwrap();
+        seed["tunnels"][A]["owned"] = json!({"link": {"backend": "nativewg", "ndms": "Wireguard2", "kernel": "nwg2"}});
+        let d = TmpDir::new("mod");
+        let mods = vec![module(&d, "hello", WAIT_CMD)];
+        let p = paths(&d);
+        mx_on(f, d, Some(seed), p, mods).await
+    }
+
     /// Ждёт и запускается: `iface` — только свой хук; `module` — его `running`; `tunnel` —
     /// включён и `conf: running` без рукопожатия; события о неизвестном и удалённом туннеле
     /// не ломают ожидание. Мутации: запуск на любой хук → красный; `tunnel` по
     /// `state == running` → последний случай висит.
     #[tokio::test]
     async fn module_blocked_then_dependency_event_starts() {
-        let f = FakeNdms::start(KN1810).await;
-        f.set_iface("Wireguard2", json!({"description": "tun [awgm:t-aaaaaa]", "state": "up", "summary": {"layer": {"conf": "running"}}, "conf-layer": "running"}));
-        let mut data = CoreData::default();
         let id: TunnelId = A.parse().unwrap();
-        record::create(&mut data, id.clone(), serde_json::from_value::<TunnelCreate>(create_body("tun")).unwrap(), None, 1).unwrap();
-        let mut seed = serde_json::to_value(&data).unwrap();
-        seed["tunnels"][A]["owned"] = json!({"link": {"backend": "nativewg", "ndms": "Wireguard2", "kernel": "nwg2"}});
-        let d = TmpDir::new("mod");
-        let mods = vec![module(&d, "hello", WAIT_CMD)];
-        let p = paths(&d);
-        let mut x = mx_on(f, d, Some(seed), p, mods).await;
+        let mut x = mx_tunnel().await;
         let changed = |n: &str, h| CoreEvent::IfaceChanged { id: n.into(), hook: h };
 
         x.expect("hello", Starting).await;
@@ -1288,7 +1429,98 @@ exit 0"#;
         x.fin().await;
     }
 
-    // П7. Мутация: не читать состояние `module` при `/blocked` → `Waiting`, красный.
+    /// `/blocked` о зависимости; ответ проверки разобран до выхода с 69.
+    async fn blocked_exit(x: &Mx, kind: DepKind, id: &str) {
+        x.blocked("hello", kind, id).await;
+        x.m.sync().await;
+        x.say("hello", "69").await;
+    }
+
+    // Туннель поднят, но модулю мало (ждёт рукопожатия): запуск по состоянию — один, дальше —
+    // по событию о туннеле, по одному на событие. Право на него возвращают `ready`, другая
+    // зависимость и «Запустить». Мутации: не помечать `spent` → `Starting` вместо `Waiting`
+    // (горячий цикл); не снимать его в `on_ready`, `on_blocked`, `start` → `Waiting` вместо
+    // `Starting` — красный; считать событие состоянием → запуска по событию нет, тест висит.
+    #[tokio::test]
+    async fn module_blocked_on_met_tunnel_starts_once_then_by_event() {
+        let mut x = mx_tunnel().await;
+        x.t.sync().await;
+        let id: TunnelId = A.parse().unwrap();
+        x.w.store.update(move |d| record::set_enabled(d, &id, true)).await.unwrap();
+        let changed = || CoreEvent::TunnelChanged { id: A.parse().unwrap() };
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Waiting).await;
+        x.m.sync().await;
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 2));
+        // Событие — ещё один запуск; права на запуск по состоянию оно не возвращает.
+        x.publish(changed());
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Waiting).await;
+        x.m.sync().await;
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 3));
+        // Событие после `/blocked`, до выхода.
+        x.publish(changed());
+        x.expect("hello", Starting).await;
+        x.blocked("hello", DepKind::Tunnel, A).await;
+        x.m.sync().await;
+        x.publish(changed());
+        x.m.sync().await;
+        x.say("hello", "69").await;
+        x.expect("hello", Starting).await;
+        // `ready`.
+        x.ready("hello").await;
+        x.expect("hello", Running).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Starting).await;
+        // Другая зависимость.
+        blocked_exit(&x, DepKind::Iface, "Wireguard9").await;
+        x.expect("hello", Waiting).await;
+        x.publish(CoreEvent::IfaceChanged { id: "Wireguard9".into(), hook: HookName::IfCreated });
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Starting).await;
+        // «Запустить».
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Waiting).await;
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Starting).await;
+        x.say("hello", "0").await;
+        x.expect("hello", Stopped).await;
+        assert_eq!(x.count("hello"), 10);
+        x.fin().await;
+    }
+
+    // Пока проверка туннеля в полёте, события о нём новых не заводят, но и не теряются: после
+    // ответа — ещё одна. Мутации: без поиска в `flying` → 100 задач; без `again` → второй
+    // проверки нет — красный.
+    #[tokio::test]
+    async fn module_tunnel_checks_do_not_pile_up() {
+        let x = mx(|_| Vec::new()).await;
+        let slot = Slot { installed: module(&x.d, "hello", "exit 0"), sock: x.d.join("s"), sh: Mutex::new(Shared::new(None)) };
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let mut o = Owner::new(0, [slot].into(), Arc::new(paths(&x.d)), x.w.bus.clone(), x.t.clone(), rx, x.w.bus.tap());
+        // Такого туннеля нет: ответ — «не поднят».
+        o.wait = Some(Wait::Blocked(Dep { kind: DepKind::Tunnel, id: A.into() }));
+        let e = Event::Core(CoreEvent::TunnelChanged { id: A.parse().unwrap() });
+        (0..100).for_each(|_| o.on_event(&e));
+        assert_eq!(o.checks.len(), 1);
+        for left in [1, 0] {
+            let (dep, up) = o.checks.join_next().await.unwrap().unwrap();
+            assert!(!up);
+            o.checked(&dep, up);
+            assert_eq!(o.checks.len(), left);
+        }
+        x.fin().await;
+    }
+
+    // П7. Мутации: не читать состояние `module` при `/blocked` → `Waiting`; не помечать `spent`
+    // → второй выход снова даёт `Starting` — красный.
     #[tokio::test]
     async fn module_blocked_dependency_already_running_starts_at_exit() {
         let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD), module(d, "ro", WAIT_CMD)]).await;
@@ -1296,12 +1528,20 @@ exit 0"#;
         x.ready("ro").await;
         x.expect("ro", Running).await;
         x.expect("hello", Starting).await;
+        // `running` модуля `ro` разобран владельцем: дальше — только прочитанное состояние.
+        x.m.sync().await;
         x.blocked("hello", DepKind::Module, "ro").await;
         x.say("hello", "69").await;
         x.expect("hello", Starting).await;
+        x.blocked("hello", DepKind::Module, "ro").await;
+        x.say("hello", "69").await;
+        x.expect("hello", Waiting).await;
+        assert_eq!(x.count("hello"), 2);
+        x.publish(CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: Running });
+        x.expect("hello", Starting).await;
         x.say("hello", "0").await;
         x.expect("hello", Stopped).await;
-        assert_eq!(x.count("hello"), 2);
+        assert_eq!(x.count("hello"), 3);
         x.fin().await;
     }
 
@@ -1358,17 +1598,18 @@ exit 0"#;
         x.fin().await;
     }
 
-    // Мутация: не удалять сокет после конца → красный.
+    // Мутация: не удалять сокет или рабочий каталог после конца → красный.
     #[tokio::test]
     async fn module_socket_file_removed_after_crash() {
-        let mut x = mx(|d| vec![module(d, "hello", &format!(r#": > "$AWGM_MODULE_SOCK"; {UP_SLEEP}"#))]).await;
+        let mut x = mx(|d| vec![module(d, "hello", &format!(r#": > "$AWGM_MODULE_SOCK"; : > "$AWGM_RUN_DIR/conf"; {UP_SLEEP}"#))]).await;
         x.expect("hello", Starting).await;
         let pid = x.up("hello").await;
         let sock = x.m.sock("hello").unwrap();
-        assert!(sock.exists());
+        let run = x.d.join("run/mod-hello");
+        assert!(sock.exists() && run.join("conf").exists());
         kill(pid, libc::SIGKILL);
         x.expect("hello", Failed).await;
-        assert!(!sock.exists());
+        assert!(!sock.exists() && !run.exists());
         x.fin().await;
     }
 

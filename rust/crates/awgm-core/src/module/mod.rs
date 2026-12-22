@@ -261,6 +261,14 @@ impl Modules {
         tx
     }
 
+    /// Реестр, чей владелец не кончается: процесс модуля пережил SIGKILL (завис в ядре ОС).
+    #[cfg(test)]
+    pub(crate) fn stuck() -> Modules {
+        let m = Modules::fixed(Vec::new());
+        m.x.tasks.lock().unwrap().push(tokio::spawn(std::future::pending()));
+        m
+    }
+
     /// Реестр без процессов: манифесты и заданные pid. Тесты `coresock_*`.
     #[cfg(test)]
     pub(crate) fn fixed(mods: Vec<(Installed, Option<i32>)>) -> Modules {
