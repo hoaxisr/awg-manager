@@ -809,6 +809,44 @@ async fn b45_b47_tunnel_events_reconfigure_only_on_a_difference() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B46: a configuration shoes does not take stays unsent, and what was said of it
+// is past once the running one is wanted again.
+#[tokio::test]
+async fn b46_an_error_ends_with_the_configuration_it_was_about() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    h.serving().await;
+    std::fs::write(h.path("refuse"), "shoes: no\n").expect("written");
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        tunnels(&[("t-aaaaaa", Some("nwg7"))]),
+    );
+    h.events(1).await;
+    let state = h
+        .state_where(|s| s["lastError"]["code"] == "shoes.config")
+        .await;
+    assert_eq!(state["running"], true);
+    assert!(h.yaml().contains("\"nwg0\""));
+    // Events do not send it again, although shoes would take it now.
+    std::fs::remove_file(h.path("refuse")).expect("removed");
+    h.events(2).await;
+    assert!(h.yaml().contains("\"nwg0\""));
+    assert_eq!(h.hups(), 0);
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        tunnels(&[("t-aaaaaa", Some("nwg0"))]),
+    );
+    h.events(1).await;
+    h.state_where(|s| s["lastError"].is_null()).await;
+    assert_eq!(h.starts().len(), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B46, B48: a start that fails is restarted once and then left alone; the list
 // it failed on is named. A new model is tried.
 #[tokio::test]

@@ -406,7 +406,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   that fails keeps the right, and the state shows why. Disable: stop shoes,
   remove the routes and the interface, then `DELETE /exclusive`. When the removal
   fails the right is kept, the answer is 502, and nothing starts shoes again
-  until the user enables or disables once more.
+  until the user enables or disables once more, or the module starts again: the
+  right is still held.
 
 - **B45 - Convergence.** Source: `MODULES.md` §4 step 4, `rust/AGENTS.md`. On
   start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, and after a
@@ -497,7 +498,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 - Disable and loss of the right: routes, then the interface (B44).
 - Removal of the module: the core's uninstall hook does not exist yet
   (`MODULES.md` §9); disable first.
-- Exit codes: B39.
+- Exit codes: B39. When the core is gone shoes is stopped before the exit.
 
 ## Data
 

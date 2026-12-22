@@ -24,7 +24,7 @@ use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
 use crate::log;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
-use crate::supervise::{ApplyError, Exited, Reload, SettleError, Supervisor};
+use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervisor};
 use crate::tun::{self, Iface};
 
 pub const MODEL: &str = "shoes.model";
@@ -362,19 +362,22 @@ impl Manager {
         }
         let supervisor = self.supervisor.as_mut().expect("made above");
         match supervisor.apply(config.clone()) {
-            Ok(crate::supervise::Applied::Started) => {
+            Ok(applied) => {
+                // What was said about another configuration is past.
                 self.wanted = Some(config);
                 self.failed = None;
-                self.starting = true;
-                self.answered = false;
-            }
-            Ok(crate::supervise::Applied::Reloaded) => {
-                self.wanted = Some(config);
-                self.failed = None;
-            }
-            Ok(crate::supervise::Applied::Unchanged) => {
-                if self.answered {
-                    self.sync_routes();
+                match applied {
+                    Applied::Started => {
+                        self.starting = true;
+                        self.answered = false;
+                        self.last_error = None;
+                    }
+                    Applied::Reloaded => self.last_error = None,
+                    Applied::Unchanged if self.answered => {
+                        self.last_error = None;
+                        self.sync_routes();
+                    }
+                    Applied::Unchanged => {}
                 }
             }
             Err(e) => {

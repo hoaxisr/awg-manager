@@ -66,15 +66,8 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
         run_dir: env.run_dir.clone(),
         validating: Arc::default(),
     });
-    let (down, down_rx) = oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        let shutdown = async {
-            let _ = down_rx.await;
-        };
-        if let Err(e) = axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await
-        {
+        if let Err(e) = axum::serve(listener, app).await {
             log::error(format_args!("module socket: {e}"));
         }
     });
@@ -87,9 +80,7 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     if tx.send(Msg::Shutdown(done)).is_ok() {
         let _ = stopped.await;
     }
-    let _ = down.send(());
-    // A panic of the server task is on stderr already. A test or a request in
-    // flight must not hold the exit up.
+    // No new connections; a request in flight does not hold the exit up.
     server.abort();
     code
 }
