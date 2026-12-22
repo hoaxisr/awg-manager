@@ -13,9 +13,11 @@ mod http;
 mod lines;
 mod log;
 mod process;
+mod rulelist;
 mod supervise;
 #[cfg(test)]
 mod testdir;
+mod tun;
 
 pub use config::{
     Apply, ConfigError, Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, Rewrite, Rule,

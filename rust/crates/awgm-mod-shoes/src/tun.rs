@@ -1,0 +1,191 @@
+//! The TUN interface and the routes into it, through the core's NDMS endpoints
+//! (B50, B51). The RCI forms are those of AWG Manager 2.x
+//! (`internal/ndms/command/{interfaces,acl,routes}.go`); none of them is
+//! confirmed on a router.
+
+use std::net::{IpAddr, Ipv4Addr};
+
+use awgm_proto::core::{Core, CoreError};
+use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
+use serde_json::{Value, json};
+
+use crate::data::Net;
+
+/// The module's id of the interface, part of the NDMS label.
+const OWN_ID: &str = "tun";
+
+/// Address of the interface and the other host of its /30, which clients use as
+/// their DNS server (`DefaultFakeIPTunParams`, `DeriveTunDNS`).
+const ADDRESS4: &str = "172.18.0.1";
+const MASK4: &str = "255.255.255.252";
+const ADDRESS6: &str = "fdfe:dcba:9876::1";
+pub const CLIENT_DNS: &str = "172.18.0.2";
+
+/// An interface of this module.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Iface {
+    /// NDMS id, `OpkgTunN`.
+    pub id: String,
+    /// Kernel device shoes creates and opens, `opkgtunN`.
+    pub kernel: String,
+}
+
+/// The interfaces that carry this module's label.
+pub async fn find(core: &Core) -> Result<Vec<Iface>, CoreError> {
+    Ok(core
+        .ndms_interfaces()
+        .await?
+        .into_iter()
+        .filter(|iface| {
+            owner_of(&iface.description).is_some_and(|(module, own)| {
+                module.to_string() == "shoes" && own.to_string() == OWN_ID
+            })
+        })
+        .map(|iface| Iface {
+            kernel: iface
+                .kernel
+                .unwrap_or_else(|| iface.id.to_ascii_lowercase()),
+            id: iface.id,
+        })
+        .collect())
+}
+
+/// The module's interface, created when there is none.
+pub async fn ensure(core: &Core) -> Result<Iface, CoreError> {
+    if let Some(found) = find(core).await?.into_iter().next() {
+        return Ok(found);
+    }
+    let made = core
+        .ndms_create_iface(&CreateIface {
+            class: IfaceClass::OpkgTun,
+            own_id: OWN_ID.parse().expect("a valid own id"),
+            description: "AWG Manager shoes".to_owned(),
+        })
+        .await?;
+    Ok(Iface {
+        id: made.id,
+        kernel: made.kernel,
+    })
+}
+
+/// Brings the interface to the settings of B50. Idempotent.
+pub async fn configure(core: &Core, id: &str) -> Result<(), CoreError> {
+    let set = |settings: Value| json!({ "interface": { id: settings } });
+    let parse = |line: String| json!({ "parse": line });
+    let acl = format!("_WEBADMIN_{id}");
+    let cmds = vec![
+        set(json!({ "security-level": { "public": true } })),
+        set(json!({ "ip": { "address": { "no": true } } })),
+        set(json!({ "ip": { "address": { "address": ADDRESS4, "mask": MASK4 } } })),
+        set(
+            json!({ "ipv6": { "address": [{ "no": true }, { "block": format!("{ADDRESS6}/128") }] } }),
+        ),
+        parse(format!(
+            "access-list {acl} permit ip 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0"
+        )),
+        parse(format!("interface {id} ip access-group {acl} in")),
+        parse(format!("access-list {acl} auto-delete")),
+        parse(format!("ipv6 access-list {acl} permit ipv6 ::/0 ::/0")),
+        parse(format!("interface {id} ipv6 access-group {acl} in")),
+        parse(format!("ipv6 access-list {acl} auto-delete")),
+        set(
+            json!({ "ip": { "mtu": crate::data::TUN_MTU, "tcp": { "adjust-mss": { "pmtu": true } } } }),
+        ),
+        set(json!({ "up": true })),
+    ];
+    // A rule that is there already, and firmware without IPv6 ACLs.
+    let tolerate = [
+        "a duplicate was found",
+        "no such command: access-list",
+        "no such command: access-group",
+    ];
+    write(core, cmds, &tolerate).await
+}
+
+/// Adds or removes static routes to the interface.
+pub async fn route(
+    core: &Core,
+    id: &str,
+    destinations: &[String],
+    add: bool,
+) -> Result<(), CoreError> {
+    let cmds: Vec<Value> = destinations
+        .iter()
+        .filter_map(|d| Net::parse(d))
+        .map(|net| route_command(id, net, add))
+        .collect();
+    if cmds.is_empty() {
+        return Ok(());
+    }
+    let tolerate: &[&str] = if add {
+        &["file exists"]
+    } else {
+        &["no such interface"]
+    };
+    write(core, cmds, tolerate).await
+}
+
+fn route_command(id: &str, net: Net, add: bool) -> Value {
+    let (family, mut route) = match net.address {
+        IpAddr::V4(address) => {
+            let mask = u32::MAX
+                .checked_shl(32 - u32::from(net.prefix))
+                .unwrap_or(0);
+            let route = json!({ "network": address, "mask": Ipv4Addr::from(mask) });
+            ("ip", route)
+        }
+        IpAddr::V6(_) => ("ipv6", json!({ "prefix": net.to_string() })),
+    };
+    route["interface"] = json!(id);
+    if !add {
+        route["no"] = json!(true);
+    } else {
+        route["auto"] = json!(true);
+        // 2.x comments IPv4 routes only.
+        if family == "ip" {
+            route["comment"] = json!("awgm shoes");
+        }
+    }
+    json!({ family: { "route": route } })
+}
+
+/// Removes the interface; one that is gone already is not an error.
+pub async fn delete(core: &Core, id: &str) -> Result<(), CoreError> {
+    core.ndms_delete_iface(id).await
+}
+
+async fn write(core: &Core, cmds: Vec<Value>, tolerate: &[&str]) -> Result<(), CoreError> {
+    let tolerate = tolerate.iter().map(|t| (*t).to_owned()).collect();
+    core.ndms_write(&WriteReq { cmds, tolerate })
+        .await
+        .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // B51: the forms of 2.x for both families.
+    #[test]
+    fn b51_route_commands() {
+        let net = |s| Net::parse(s).expect("a range");
+        assert_eq!(
+            route_command("OpkgTun0", net("198.18.0.0/15"), true),
+            json!({"ip": {"route": {"interface": "OpkgTun0", "auto": true, "network": "198.18.0.0",
+                                    "mask": "255.254.0.0", "comment": "awgm shoes"}}})
+        );
+        assert_eq!(
+            route_command("OpkgTun0", net("198.18.0.0/15"), false),
+            json!({"ip": {"route": {"interface": "OpkgTun0", "no": true, "network": "198.18.0.0",
+                                    "mask": "255.254.0.0"}}})
+        );
+        assert_eq!(
+            route_command("OpkgTun0", net("fc00::/18"), true),
+            json!({"ipv6": {"route": {"interface": "OpkgTun0", "auto": true, "prefix": "fc00::/18"}}})
+        );
+        assert_eq!(
+            route_command("OpkgTun0", net("fc00::/18"), false),
+            json!({"ipv6": {"route": {"interface": "OpkgTun0", "no": true, "prefix": "fc00::/18"}}})
+        );
+    }
+}
