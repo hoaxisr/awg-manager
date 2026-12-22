@@ -120,6 +120,8 @@ pub struct Dns {
     /// Ordered: the first matching rewrite answers, as in sing-box.
     pub rewrites: Vec<Rewrite>,
     pub fake_ip: Option<FakeIp>,
+    /// Answer every `HTTPS` and `SVCB` query empty, for all names.
+    pub suppress_https: bool,
 }
 
 /// A static answer for a name: an exact name, `*.suffix` for the suffix itself
@@ -493,13 +495,21 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     let dns = dns(&config.dns)?;
 
     let mut out = String::new();
+    // shoes takes a single `global_settings` entry.
+    let mut global = String::new();
     if let Some(directory) = &config.rule_cache_dir {
         writeln!(
-            out,
-            "- global_settings:\n    rule_cache_dir: {}\n",
+            global,
+            "    rule_cache_dir: {}",
             quoted(absolute(directory)?)
         )
         .expect("writing to a String");
+    }
+    if config.dns.suppress_https {
+        global.push_str("    dns_https_records: suppress\n");
+    }
+    if !global.is_empty() {
+        writeln!(out, "- global_settings:\n{global}").expect("writing to a String");
     }
     write!(
         out,
@@ -569,7 +579,11 @@ fn client_group(group: &Group, tunnels: &[&str]) -> Result<String, ConfigError> 
         GroupKind::UrlTest => {
             format!("url-test\n{check}  tolerance: {URL_TEST_TOLERANCE_MS}\n  lazy: false\n")
         }
-        GroupKind::Fallback => format!("fallback\n{check}  lazy: false\n"),
+        // Q11: the connections of a member that failed close; returning to a
+        // recovered one closes nothing.
+        GroupKind::Fallback => {
+            format!("fallback\n{check}  lazy: false\n  close_on_failure: true\n")
+        }
         GroupKind::LoadBalance => return Err(ConfigError::UnsupportedGroup { tag: tag() }),
     };
     if group.members.is_empty() {
@@ -1086,6 +1100,7 @@ pub(crate) mod tests {
                 servers: strings(&["udp://192.168.1.1"]),
                 rewrites: Vec::new(),
                 fake_ip: None,
+                suppress_https: false,
             },
             tunnels: Vec::new(),
             groups: Vec::new(),
@@ -1188,7 +1203,10 @@ pub(crate) mod tests {
     // B14-B17: the whole model in one file, byte for byte.
     #[test]
     fn b14_b17_full_file() {
-        let expected = r#"- clash_api_path: "/run/x/clash.sock"
+        let expected = r#"- global_settings:
+    dns_https_records: suppress
+
+- clash_api_path: "/run/x/clash.sock"
   secret: "controller-secret"
 
 - cache_file_path: "/run/x/selections.json"
@@ -1206,6 +1224,16 @@ pub(crate) mod tests {
         - name: "t-work"
           bind_interface: "nwg2"
           protocol: {type: direct}
+
+- client_group: "spare"
+  type: fallback
+  url: "https://www.gstatic.com/generate_204"
+  interval: 60
+  lazy: false
+  close_on_failure: true
+  client_chains:
+    - chain: "via.t-work"
+    - chain: "via.t-7f3k2q"
 
 - rule_source_group: awgm-fake
   rules:
@@ -1252,10 +1280,10 @@ pub(crate) mod tests {
     - conditions: {any_destination: true}
       client_chain: {protocol: {type: direct}}
 "#;
-        assert_eq!(
-            render(&full(Path::new("/run/x"))).expect("renders"),
-            expected
-        );
+        let mut config = full(Path::new("/run/x"));
+        config.dns.suppress_https = true;
+        config.groups = vec![group("spare", GroupKind::Fallback, &["t-work", "t-7f3k2q"])];
+        assert_eq!(render(&config).expect("renders"), expected);
     }
 
     // B15: the fallback target is the last policy, whatever it is.
@@ -1878,7 +1906,7 @@ pub(crate) mod tests {
             yaml.contains(&format!(
                 "- client_group: \"pick\"\n  type: selector\n{chains}\
                  - client_group: \"fast\"\n  type: url-test\n{check}  tolerance: 50\n  lazy: false\n{chains}\
-                 - client_group: \"spare\"\n  type: fallback\n{check}  lazy: false\n{chains}"
+                 - client_group: \"spare\"\n  type: fallback\n{check}  lazy: false\n  close_on_failure: true\n{chains}"
             )),
             "{yaml}"
         );

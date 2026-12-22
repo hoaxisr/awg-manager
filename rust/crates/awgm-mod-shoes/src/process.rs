@@ -500,7 +500,7 @@ mod tests {
     fn ready() -> EngineInfo {
         EngineInfo::Ready {
             version: MINIMUM_VERSION,
-            build: "0.3.8-awgm.1".to_owned(),
+            build: "0.3.8-awgm.2".to_owned(),
         }
     }
 

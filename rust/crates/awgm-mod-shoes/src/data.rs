@@ -62,6 +62,10 @@ pub struct Model {
     pub rewrites: Vec<RewriteModel>,
     pub dns_servers: Vec<String>,
     pub fake_ip: Pools,
+    /// "Suppress HTTPS" (Q15): every `HTTPS` and `SVCB` query is answered
+    /// empty.
+    #[serde(default)]
+    pub suppress_https: bool,
     pub fallback: TargetModel,
     pub rule_cache_dir: Option<String>,
 }
@@ -79,6 +83,7 @@ impl Default for Model {
                 ipv4_range: "198.18.0.0/15".to_owned(),
                 ipv6_range: Some("fc00::/18".to_owned()),
             },
+            suppress_https: false,
             fallback: TargetModel::Direct,
             rule_cache_dir: None,
         }
@@ -309,6 +314,7 @@ impl Model {
                     ipv6_range: self.fake_ip.ipv6_range.clone(),
                     state_file: crate::process::ConfigFile::in_dir(run_dir).fake_dns_state(),
                 }),
+                suppress_https: self.suppress_https,
             },
             tunnels: self
                 .tunnels()
@@ -445,6 +451,7 @@ pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Apply, apply_kind};
     use serde_json::{Value, json};
 
     fn model(changes: Value) -> Model {
@@ -486,7 +493,7 @@ mod tests {
                 "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
                 "dnsServers": ["udp://1.1.1.1"],
                 "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},
-                "fallback": "direct", "ruleCacheDir": null}})
+                "suppressHttps": false, "fallback": "direct", "ruleCacheDir": null}})
         );
     }
 
@@ -512,6 +519,40 @@ mod tests {
             changed.pointer_mut(place).expect(place)["colour"] = json!(1);
             serde_json::from_value::<Data>(changed).expect_err(place);
         }
+    }
+
+    // B16, B41: "suppress HTTPS" is off unless the model says otherwise, and
+    // switching it needs a reload only.
+    #[test]
+    fn b16_b41_suppress_https() {
+        let mut file = serde_json::to_value(Data::default()).expect("serializes");
+        file["model"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("suppressHttps");
+        let model = serde_json::from_value::<Data>(file).expect("reads").model;
+        assert!(!model.suppress_https);
+        let off = build(&model, &[]).expect("builds");
+        let yaml = render(&off).expect("renders");
+        assert!(!yaml.contains("dns_https_records"), "{yaml}");
+        let mut model = model;
+        model.suppress_https = true;
+        let on = build(&model, &[]).expect("builds");
+        let yaml = render(&on).expect("renders");
+        assert!(
+            yaml.starts_with("- global_settings:\n    dns_https_records: suppress\n\n"),
+            "{yaml}"
+        );
+        assert_eq!(apply_kind(&off, &on), Apply::Reload);
+        model.rule_cache_dir = Some("/opt/var/rules".to_owned());
+        let yaml = render(&build(&model, &[]).expect("builds")).expect("renders");
+        assert!(
+            yaml.starts_with(
+                "- global_settings:\n    rule_cache_dir: \"/opt/var/rules\"\n    dns_https_records: suppress\n\n"
+            ),
+            "{yaml}"
+        );
+        assert_eq!(yaml.matches("global_settings").count(), 1, "{yaml}");
     }
 
     // B47: a tunnel with a link is bound to it, one without to a device that

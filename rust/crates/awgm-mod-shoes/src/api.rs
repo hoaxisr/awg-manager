@@ -173,7 +173,6 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
             missing = missing_features(version)
                 .into_iter()
                 .map(|feature| match feature {
-                    Feature::FallbackGroups => "fallbackGroups",
                     Feature::DesyncReset => "desyncReset",
                     Feature::BandwidthTest => "bandwidthTest",
                 })

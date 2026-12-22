@@ -5,7 +5,8 @@ Go source (reference): `internal/singbox`, `internal/singbox/router`,
 behaviour below was read from its source at `6d999799` (branch `awg-manager`),
 the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
 reload status of B37, and what B17, B22 and B35 say about shoes, are from the
-same branch at `d6d54d69`. The library was run against that build on Linux, in
+same branch at `d6d54d69`; `close_on_failure` and `dns_https_records` are at
+`9ca464dd`, version `0.3.8-awgm.2`, the oldest the module runs. The library was run against that build on Linux, in
 network namespaces; no router.
 Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q19 are open.
 B1-B37 cover the library part, B38-B54 the module; both follow the agreed scope.
@@ -32,7 +33,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
   unrecognized output, no marker whatever the number, version below the minimum
-  `0.3.8-awgm.1`). Versions compare by number, the marker's last; the build part
+  `0.3.8-awgm.2`: `0.3.8-awgm.1` refuses `close_on_failure` (B34) and
+  `dns_https_records` (B17) as unknown fields). Versions compare by number, the marker's last; the build part
   does not count. Failure: a path that cannot be examined is an error, not
   "absent".
 - **B3 - TUN is the only capture method.** Source: agreed scope. No tproxy,
@@ -116,7 +118,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   without a pool answers empty, so a client cannot go around the tunnel over
   it. `HTTPS` and `SVCB` queries for these names answer empty too
   (`https_records: suppress`, Q15): the upstream record carries the real
-  address. The number of names is 65536 or what a smaller pool has room for.
+  address. For the names outside Fake DNS see B17. The number of names is 65536 or what a smaller pool has room for.
 
 - **B17 - Rewrites keep the sing-box meaning.** Source:
   `internal/singbox/dnsrewrite/compile.go`, shoes `src/dns/hosts.rs`.
@@ -128,7 +130,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   refused. An unspecified address (`0.0.0.0`, `::`) is written like any other
   and is the DNS answer (Q5). This needs shoes from `d6d54d69`: earlier builds
   refuse it. The rewrite answers `A` and `AAAA` only; `HTTPS` queries for a
-  name outside Fake DNS are still forwarded (Q15).
+  name outside Fake DNS, a name rewritten to `0.0.0.0` included, are forwarded
+  unless "suppress HTTPS" is on (Q15). That is one boolean of the model, off by
+  default. On, `dns_https_records: suppress` is written into the single
+  `global_settings` entry, and every `HTTPS` and `SVCB` query that shoes answers
+  is answered empty, for all names; off, nothing is written. A change of it needs
+  a reload only.
 
 - **B18 - The controller is a unix socket with a secret.** Source: shoes
   `src/clash_api`. `clash_api_path` points into `AWGM_RUN_DIR`; shoes requires
@@ -214,14 +221,16 @@ tunnel interfaces that already exist, and never passes through the module itself
   (`type: fallback`) takes `url`, `interval` (whole seconds), `timeout` (ms) and
   `lazy`, and sends new connections through the first member, in order, whose
   latest check succeeded. When every member is down it keeps the last one used.
+  With `close_on_failure: true`, leaving a member because its check failed
+  closes the TCP connections and UDP flows that use it through this group;
+  returning to a recovered member closes nothing, and connections left on a
+  member that fails only after the group has returned stay (shoes
+  `docs/.../routing/clash-controller.md`).
   The controller shows it as `Fallback` with `now`, `all` and `history`;
   selecting a member is refused (400). `tolerance`, `default`,
   `interrupt_exist_connections` and `bandwidth_test` are refused by
-  `shoes check`. Two differences from awg-manager's sing-box fork remain (Q11):
-  - Open connections stay on their member when the choice changes; the fork
-    closes them. After a failure they wait for their own timeout, and after the
-    first member returns they stay on the later one until they end.
-  - There is no choice ranked by bandwidth.
+  `shoes check`. One difference from awg-manager's sing-box fork remains (Q11):
+  there is no choice ranked by bandwidth.
 
   With `lazy: true`, shoes' default, a group stops checking after one interval
   without new connections, so a quiet group left on a later member learns that the
@@ -249,12 +258,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   DNS address is turned back into its name before the rules, so a pool inside
   `fc00::/7` is not caught.
 
-- **B33 - What the binary lacks.** Source: Q11. Fallback groups, desync clearing
-  and the bandwidth test move into shoes. The library says which of them a given
-  version lacks: fallback groups are in every build from `0.3.8-awgm.1`, which
-  has to be cut from a source that has them (B31); desync clearing and
-  the bandwidth test are in no version yet. The module's API will report it
-  (not in this part).
+- **B33 - What the binary lacks.** Source: Q11. Fallback groups, with the
+  closing of a failed member's connections, desync clearing and the bandwidth
+  test move into shoes. Every build the module runs has the first two (B2); the
+  library and the module's API report the other two as missing, which no version
+  has yet.
 
 - **B34 - Groups.** Source: Q14, `internal/singbox/subscription/types.go`
   (`DefaultURLTestConfig`) and `materialize.go` (`BuildSelector`, `BuildURLTest`,
@@ -263,8 +271,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `via.<tag>` groups of B14, so the controller lists `via.<tag>` in `all` and
   `now`, and selecting takes that name (checked live). url-test and fallback check
   `https://www.gstatic.com/generate_204` every 60 s with `lazy: false`; url-test
-  has a tolerance of 50 ms. 2.x lets the user change these three and starts a
-  group made in the router editor with 3m
+  has a tolerance of 50 ms. A fallback group is always written with
+  `close_on_failure: true` (Q11); there is no setting for it. 2.x lets the user
+  change these three and starts a group made in the router editor with 3m
   (`internal/mcp/localdeps/singbox_router.go`); neither is carried over yet. A
   selector starts at its first member. A group tag follows the rules of a tunnel
   tag and shares its namespace. Failure: refused for a group without members, a
@@ -376,8 +385,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
-  `dnsServers`, `fakeIp`, `fallback` and `ruleCacheDir`, and `owned` (the
-  interface and the routes, B50, B51). A tunnel
+  `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir`, and
+  `owned` (the interface and the routes, B50, B51). A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
@@ -622,7 +631,7 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
     does it. Options: (a) accept that they stay; (b) add it to shoes, closing them
     only when their member fails, not when the first member returns.
     Recommendation: (b), because after a failure they hang until their own
-    timeout. Decision: (b); the change belongs to shoes.
+    timeout. Decision: (b); done in shoes `0.3.8-awgm.2`, B34.
 - **Q12 - Traffic history with the panel closed.** Go reads the stream all the time
   and feeds the speed graphs even when nobody watches (`traffic.go`). With Q9 the
   graph is empty when the panel opens. Options: (a) accept; (b) keep the stream
@@ -650,7 +659,7 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   Recommendation: (b) now, (c) if blocking by rewrite has to be complete.
   Decision: (b), B16; for the other names the maintainer suggests one global
   setting, "suppress HTTPS", which answers every such query empty, as a sing-box
-  DNS rule can. It needs a shoes option and a setting in the model.
+  DNS rule can. Done with shoes `0.3.8-awgm.2`, B17.
 
 - **Q16 - Addresses inside rule sets get no route.** 2.x reads local and remote
   rule sets for `ip_cidr` entries and routes them to the TUN

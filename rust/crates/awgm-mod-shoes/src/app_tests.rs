@@ -26,7 +26,7 @@ use crate::testdir::TestDir;
 /// file `fail` makes a start print it and exit; `refuse` makes `check` fail.
 const SHOES: &str = r#"D=$(dirname "$0")/../..
 case "$1" in
--V) echo 'shoes 0.3.8-awgm.1+gtest' ;;
+-V) echo 'shoes 0.3.8-awgm.2+gtest' ;;
 check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
 *)
   echo $$ >> "$D/starts"
@@ -537,7 +537,7 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
     );
     assert_eq!(state["clientDns"], "172.18.0.2");
     assert_eq!(state["right"]["held"], true);
-    assert_eq!(state["engine"]["version"], "0.3.8-awgm.1");
+    assert_eq!(state["engine"]["version"], "0.3.8-awgm.2");
     assert_eq!(state["missing"], json!(["desyncReset", "bandwidthTest"]));
     assert!(h.yaml().contains("device_name: \"opkgtun0\""));
     assert!(h.yaml().contains("bind_interface: \"nwg0\""));

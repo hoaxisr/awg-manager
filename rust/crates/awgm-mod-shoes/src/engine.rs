@@ -15,7 +15,7 @@ pub const MINIMUM_VERSION: Version = Version {
     major: 0,
     minor: 3,
     patch: 8,
-    awgm: 1,
+    awgm: 2,
 };
 
 /// A shoes version; build metadata after `+` does not order.
@@ -41,7 +41,6 @@ impl fmt::Display for Version {
 /// A 2.x feature that not every shoes build has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
-    FallbackGroups,
     /// `/desync`.
     DesyncReset,
     /// `POST /proxies/<tag>/bandwidth`.
@@ -50,11 +49,8 @@ pub enum Feature {
 
 /// Every [`Feature`] with the first version that has it; `None` while no build
 /// does.
-const FEATURES: [(Feature, Option<Version>); 3] = [
-    (Feature::FallbackGroups, Some(MINIMUM_VERSION)),
-    (Feature::DesyncReset, None),
-    (Feature::BandwidthTest, None),
-];
+const FEATURES: [(Feature, Option<Version>); 2] =
+    [(Feature::DesyncReset, None), (Feature::BandwidthTest, None)];
 
 /// What a shoes of `version` lacks.
 pub fn missing_features(version: Version) -> Vec<Feature> {
@@ -247,11 +243,11 @@ mod tests {
         let dir = TestDir::new("engine");
         let script = dir.script(
             "shoes",
-            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.1+g6d999799abcd'\necho 'target: x'",
+            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.2+g6d999799abcd'\necho 'target: x'",
         );
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
-            ready(MINIMUM_VERSION, "0.3.8-awgm.1+g6d999799abcd")
+            ready(MINIMUM_VERSION, "0.3.8-awgm.2+g6d999799abcd")
         );
     }
 
@@ -259,15 +255,15 @@ mod tests {
     #[test]
     fn b2_old_version_is_unsupported() {
         let dir = TestDir::new("engine");
-        let script = dir.script("shoes", "echo 'shoes 0.3.7-awgm.9'");
+        let script = dir.script("shoes", "echo 'shoes 0.3.8-awgm.1'");
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
             EngineInfo::Unsupported(UnsupportedReason::VersionBelowMinimum {
                 version: Version {
                     major: 0,
                     minor: 3,
-                    patch: 7,
-                    awgm: 9
+                    patch: 8,
+                    awgm: 1
                 },
                 minimum: MINIMUM_VERSION,
             })
@@ -325,22 +321,10 @@ mod tests {
 
     // B33: what a version lacks.
     #[test]
-    fn b33_missing_features_follow_the_version() {
+    fn b33_missing_features() {
         assert_eq!(
             missing_features(MINIMUM_VERSION),
             [Feature::DesyncReset, Feature::BandwidthTest]
-        );
-        let older = Version {
-            patch: 7,
-            ..MINIMUM_VERSION
-        };
-        assert_eq!(
-            missing_features(older),
-            [
-                Feature::FallbackGroups,
-                Feature::DesyncReset,
-                Feature::BandwidthTest
-            ]
         );
     }
 
