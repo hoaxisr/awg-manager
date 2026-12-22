@@ -28,6 +28,64 @@ func TestSetupEventWiring_WiresExistencePublisher(t *testing.T) {
 	}
 }
 
+// F1038: выходы static NAT серверов пересчитываются по хукам NDMS. Пропавший
+// вызов сборка и тесты managed не заметят.
+// Мутация: убрать вызов → красный.
+func TestWiring_RoutingChangedReconcilesStaticNAT(t *testing.T) {
+	src, err := os.ReadFile("wiring_core.go")
+	if err != nil {
+		t.Fatalf("чтение проводки: %v", err)
+	}
+	_, body, ok := strings.Cut(string(src), "SetRoutingChanged(func() {")
+	if !ok {
+		t.Fatal("слушатель SetRoutingChanged не найден — проверку надо переписать")
+	}
+	body, _, _ = strings.Cut(body, "\n\t})\n")
+	if !strings.Contains(body, "a.managedService.ReconcileStaticNAT(") {
+		t.Fatal("хуки NDMS не пересчитывают static NAT: новый туннель останется без подмены источника")
+	}
+}
+
+// На старте — в обеих ветках, на загрузке роутера и на перезапуске демона, —
+// ASC серверов сверяется с роутером, а следом пересчитываются выходы static
+// NAT. Пропавший вызов сборка и тесты managed не заметят.
+// Мутация: убрать любой из четырёх → красный.
+func TestBoot_BothBranchesSyncManagedServers(t *testing.T) {
+	src, err := os.ReadFile("boot.go")
+	if err != nil {
+		t.Fatalf("чтение старта: %v", err)
+	}
+	cold, warm, ok := strings.Cut(string(src), "// Not booting — mark done immediately.")
+	if !ok {
+		t.Fatal("ветка перезапуска демона не найдена — проверку надо переписать")
+	}
+	for name, body := range map[string]string{"загрузка роутера": cold, "перезапуск демона": warm} {
+		// Ключ — первым: по нему сверка и пересчёт узнают свой интерфейс.
+		_, after, ok := strings.Cut(body, "\ta.managedService.MigratePrivateKeys(")
+		if !ok {
+			t.Errorf("%s: ключи серверов не дочитываются", name)
+		}
+		if _, after, ok = strings.Cut(after, "\ta.managedService.MigrateServerASC("); !ok {
+			t.Errorf("%s: ASC серверов не сверяется с роутером", name)
+		}
+		if !strings.Contains(after, "\ta.managedService.ReconcileStaticNAT(") {
+			t.Errorf("%s: static NAT серверов не пересчитывается", name)
+		}
+	}
+}
+
+// ASC сервера, изменённый мимо панели, догоняет запись по чужому сохранению
+// конфигурации: без проводки он терялся бы при сбросе NDMS до перезапуска.
+func TestWiring_ForeignSaveSyncsServerASC(t *testing.T) {
+	src, err := os.ReadFile("wiring_routing.go")
+	if err != nil {
+		t.Fatalf("чтение проводки: %v", err)
+	}
+	if !strings.Contains(string(src), "\ta.ndmsSaveCoord.SetForeignSaved(func() { a.managedService.SyncServerASC(") {
+		t.Fatal("чужое сохранение конфигурации не сверяет ASC серверов")
+	}
+}
+
 // П22: вердикт «свой хук» выносит точка входа spool по кредитам стора
 // интерфейсов. Без claimer'а (nil-безопасен, п.10) каждый свой хук — чужой:
 // список и публикация на каждое своё создание/снятие, проба и замок

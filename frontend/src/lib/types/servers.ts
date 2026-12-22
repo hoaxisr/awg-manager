@@ -18,6 +18,8 @@ export interface WireguardServer {
 	natMode?: 'full' | 'internet-only' | 'none';
 	policy?: string;
 	keenDnsDomain?: string;
+	/** Имя KeenDNS ведёт на сам роутер: только тогда оно попадает в .conf. */
+	keenDnsDirect?: boolean;
 	/** User-configured connect host for client .conf; empty = WAN IP at generation. */
 	endpoint?: string;
 	builtIn?: boolean;
@@ -203,6 +205,9 @@ export interface ManagedServerExport {
 	dns?: string;
 	mtu?: number;
 	natEnabled?: boolean;
+	natMode?: 'full' | 'internet-only' | 'none';
+	natStaticWans?: string[];
+	lanSegments?: string[];
 	policy?: string;
 	privateKey?: string;
 	i1?: string;
@@ -235,6 +240,8 @@ export interface RestoreOutcome {
 	addedPeers?: number;
 	conflicts?: string[];
 	error?: string;
+	/** Сервер восстановлен, но не полностью (не сохранились параметры обфускации). */
+	warning?: string;
 }
 
 export interface ManagedServerRestoreResponse {
@@ -242,7 +249,7 @@ export interface ManagedServerRestoreResponse {
 }
 
 export interface ManagedServerDriftResponse {
-	drift: ManagedServerExport[];
+	drift: { interfaceName: string }[];
 }
 
 // #endregion

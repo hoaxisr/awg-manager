@@ -841,7 +841,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       generateAsc:
         example: true
@@ -2256,7 +2256,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: vpn.example.com:51821
+        example: vpn.example.com
         type: string
       i1:
         description: |-
@@ -2275,6 +2275,12 @@ definitions:
       interfaceName:
         example: Wireguard1
         type: string
+      lanSegments:
+        example:
+        - Bridge0
+        items:
+          type: string
+        type: array
       listenPort:
         example: 51821
         type: integer
@@ -2287,6 +2293,19 @@ definitions:
       natEnabled:
         example: true
         type: boolean
+      natMode:
+        description: |-
+          NATMode пуст в старых файлах: режим выводится из natEnabled.
+          NATStaticWANs — выходы internet-only исходного роутера; при импорте
+          правила ставятся на выходы, какие есть на этом.
+        example: internet-only
+        type: string
+      natStaticWans:
+        example:
+        - PPPoE0
+        items:
+          type: string
+        type: array
       peers:
         items:
           $ref: '#/definitions/api.ManagedPeerDTO'
@@ -2356,6 +2375,12 @@ definitions:
       policy:
         type: string
     type: object
+  api.ManagedServerDriftDTO:
+    properties:
+      interfaceName:
+        example: Wireguard1
+        type: string
+    type: object
   api.ManagedServerDriftEnvelope:
     properties:
       data:
@@ -2368,7 +2393,7 @@ definitions:
     properties:
       drift:
         items:
-          $ref: '#/definitions/api.ManagedServerBackupDTO'
+          $ref: '#/definitions/api.ManagedServerDriftDTO'
         type: array
     type: object
   api.ManagedServerExportEnvelope:
@@ -3128,6 +3153,9 @@ definitions:
         type: string
       newName:
         example: Wireguard2
+        type: string
+      warning:
+        description: Warning — сервер восстановлен, но не полностью; текст для пользователя.
         type: string
     type: object
   api.RouterDetails:
@@ -7538,7 +7566,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       listenPort:
         example: 51821
@@ -7824,6 +7852,12 @@ definitions:
       interfaceName:
         example: Wireguard0
         type: string
+      keenDnsDirect:
+        description: |-
+          KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+          тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+        example: true
+        type: boolean
       keenDnsDomain:
         example: home.keenetic.pro
         type: string

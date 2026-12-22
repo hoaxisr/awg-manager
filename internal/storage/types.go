@@ -429,10 +429,13 @@ type ManagedServer struct {
 	LegacyI3 string `json:"i3,omitempty"`
 	LegacyI4 string `json:"i4,omitempty"`
 	LegacyI5 string `json:"i5,omitempty"`
-	// ASC is a runtime-only backup/restore snapshot of numeric/header ASC
-	// params (jc/jmin/jmax/s1/s2/s3/s4/h1/h2/h3/h4). Not persisted in
-	// settings.json — NDMS remains source-of-truth for these fields.
-	ASC json.RawMessage `json:"-"`
+	// ASC — параметры обфускации сервера, применённые на роутере последними
+	// (без I1–I5: сигнатура принадлежит пиру). Живые значения показывает NDMS;
+	// запись нужна, чтобы восстановить сервер после сброса NDMS тем же, каким
+	// его знают клиенты. Пусто — неизвестно; с роутером сверяет на старте
+	// managed.Service.MigrateServerASC. Содержит ключ защиты заголовков —
+	// наружу не отдаётся (кроме файла бэкапа).
+	ASC json.RawMessage `json:"asc,omitempty"`
 }
 
 // ServerInterfaceMeta tracks AWG Manager metadata for built-in/marked servers.

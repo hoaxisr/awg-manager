@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -33,6 +34,96 @@ type RestoreOutcome struct {
 	AddedPeers int      `json:"addedPeers,omitempty"` // for merged
 	Conflicts  []string `json:"conflicts,omitempty"`  // human-readable reasons
 	Error      string   `json:"error,omitempty"`      // only for failed
+	// Warning — сервер восстановлен, но не целиком: что именно, текстом.
+	Warning string `json:"warning,omitempty"`
+}
+
+// warnASCNotSaved — RestoreOutcome.Warning: ASC в записи или бэкапе нет, и
+// какой она была, неизвестно.
+const warnASCNotSaved = "Параметры обфускации сервера не сохранились, он восстановлен без них. " +
+	"Если обфускация была включена, прежние конфигурации клиентов не подключатся — выдайте новые конфигурации."
+
+// dropBadClientFields убирает из бэкапа адрес, DNS и AllowedIPs, которые нельзя записать в
+// .conf клиента (уходят туда дословно, F1036), и поясняет, что убрано.
+// Отказывать в восстановлении из-за них нечего: сервер работает и без них.
+func dropBadClientFields(sv ManagedServerExport) (ManagedServerExport, string) {
+	var notes []string
+	var err error
+	if sv.Endpoint, err = NormalizeEndpointHost(sv.Endpoint); err != nil {
+		notes = append(notes, "адрес сервера для клиентов не восстановлен ("+err.Error()+")")
+	}
+	badDNS, badAllowed := false, false
+	if sv.DNS, err = normalizeServerDNS(sv.DNS); err != nil {
+		badDNS = true
+	}
+	sv.Peers = slices.Clone(sv.Peers)
+	for i := range sv.Peers {
+		if sv.Peers[i].DNS, err = normalizeServerDNS(sv.Peers[i].DNS); err != nil {
+			badDNS = true
+		}
+		if sv.Peers[i].ClientAllowedIPs, err = peersubnet.ValidateClientAllowedIPs(sv.Peers[i].ClientAllowedIPs); err != nil {
+			badAllowed = true
+		}
+	}
+	if badDNS {
+		notes = append(notes, "часть DNS не восстановлена ("+errInvalidServerDNS.Error()+")")
+	}
+	if badAllowed {
+		notes = append(notes, "AllowedIPs части клиентов не восстановлены — в их конфигурации весь трафик ("+peersubnet.ErrInvalidClientAllowedIPs.Error()+")")
+	}
+	if len(notes) == 0 {
+		return sv, ""
+	}
+	return sv, "Проверьте настройки сервера: " + strings.Join(notes, "; ") + "."
+}
+
+// presentLANSegments — сегменты, какие есть на этом роутере, и отдельно каких
+// нет: бэкап мог прийти с другого роутера, а после сброса NDMS гостевой сегмент
+// пропадает вместе с сервером. Ронять из-за них восстановление нечего. Список
+// бриджей не прочитался — отдаёт как есть, об этом скажет applyLANSegmentsRaw.
+func (s *Service) presentLANSegments(ctx context.Context, segments []string) (present, missing []string) {
+	if len(segments) == 0 || s.queries == nil || s.queries.Interfaces == nil || s.queries.WGServers == nil {
+		return segments, nil
+	}
+	bridges, err := s.lanBridges(ctx)
+	if err != nil {
+		return segments, nil
+	}
+	for _, seg := range segments {
+		if slices.ContainsFunc(bridges, func(b query.LANBridge) bool { return b.Name == seg }) {
+			present = append(present, seg)
+		} else {
+			missing = append(missing, seg)
+		}
+	}
+	return present, missing
+}
+
+// lostPeerSubnetsNote — у каких пиров want сети за клиентом встали не все
+// (restorePeerSubnets убирает их из записи и пишет причину в журнал); had —
+// пиры, бывшие до мержа: их восстановление не трогает.
+func (s *Service) lostPeerSubnetsNote(iface string, want, had []storage.ManagedPeer) string {
+	saved, ok := s.settings.GetManagedServerByID(iface)
+	if !ok {
+		return ""
+	}
+	restored := make(map[string]int, len(saved.Peers))
+	for _, p := range saved.Peers {
+		restored[p.PublicKey] = len(p.RemoteSubnets)
+	}
+	for _, p := range had {
+		delete(restored, p.PublicKey)
+	}
+	var names []string
+	for _, p := range want {
+		if n, ok := restored[p.PublicKey]; ok && n < len(p.RemoteSubnets) {
+			names = append(names, "«"+peerName(p.Description, p.PublicKey)+"»")
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Сети за клиентом восстановлены не полностью: " + strings.Join(names, ", ") + ". Причины — в журнале."
 }
 
 type restorePersistMode int
@@ -76,9 +167,18 @@ func (s *Service) restoreWithMode(ctx context.Context, in []ManagedServerExport,
 	// той же блокировкой, что правки пиров. Берётся здесь, на весь проход:
 	// мьютекс нерекурсивный, а restorePeerSubnets зовётся из глубины.
 	defer s.LockPeerSubnets()()
+	defer s.LockNATMode()()
 	out := make([]RestoreOutcome, 0, len(in))
 	for _, sv := range in {
-		out = append(out, s.restoreOne(ctx, sv, opts, driftMode))
+		dropped := ""
+		if !driftMode { // «Восстановить» берёт нашу же запись — она уже такая
+			sv, dropped = dropBadClientFields(sv)
+		}
+		o := s.restoreOne(ctx, sv, opts, driftMode)
+		if dropped != "" && o.Error == "" && len(o.Conflicts) == 0 {
+			o.Warning = strings.TrimSpace(o.Warning + " " + dropped)
+		}
+		out = append(out, o)
 	}
 	created, merged, renamed, conflicts, failed := summarizeRestoreOutcomes(out)
 	s.sysLog().Info("managed restore completed", "mode", mode, "servers", len(in), "created", created, "merged", merged, "renamed", renamed, "conflict", conflicts, "failed", failed)
@@ -122,6 +222,15 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		outcome.Action = "conflict"
 		outcome.Conflicts = []string{ErrASC3Unsupported.Error()}
 		s.appLog.Warn("managed-restore-server-conflict", sv.InterfaceName, ErrASC3Unsupported.Error())
+		return outcome
+	}
+
+	switch sv.NATMode {
+	case "", "full", "internet-only", "none":
+	default:
+		outcome.Action = "conflict"
+		outcome.Conflicts = []string{fmt.Sprintf("неизвестный режим NAT: %q", sv.NATMode)}
+		s.appLog.Warn("managed-restore-server-conflict", sv.InterfaceName, outcome.Conflicts[0])
 		return outcome
 	}
 
@@ -176,6 +285,7 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		}
 		outcome.Action = "merged"
 		outcome.AddedPeers = added
+		outcome.Warning = s.lostPeerSubnetsNote(sv.InterfaceName, sv.Peers, existingStorage.Peers)
 		s.sysLog().Info("managed restore merged peers", "interface", sv.InterfaceName, "addedPeers", added)
 		return outcome
 	}
@@ -214,8 +324,10 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		s.appLog.Full("managed-restore-renumber", sv.InterfaceName, fmt.Sprintf("Server will be restored as %s", target))
 	}
 
+	// Свой живой интерфейс — без записи (настройки потеряны) тоже: сам себе он
+	// не сосед.
 	excludeIface := ""
-	if storageSameIdentity && target == sv.InterfaceName {
+	if (storageSameIdentity || liveSameIdentity) && target == sv.InterfaceName {
 		excludeIface = sv.InterfaceName
 	}
 
@@ -231,7 +343,7 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 	// Подсеть — за этим восстановлением до выхода, как у Create (F554).
 	// preflight читал занятые без резервации: параллельное создание могло
 	// занять подсеть после него.
-	release, err := s.reserveServerSubnet(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface)
+	release, err := s.reserveServerSubnet(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface, workingNeighbour)
 	if err != nil {
 		outcome.Action = "conflict"
 		outcome.Conflicts = []string{err.Error()}
@@ -254,6 +366,9 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 	// запись — чужая, в том числе ещё не видимая памяти (ifcreated под
 	// нагрузкой опаздывает до ~7 с): ошибка без настроек (F574).
 	existingOK := liveSameIdentity && target == sv.InterfaceName
+	twins := s.disabledTwinsNote(ctx, sv, target)
+	var missingSegs []string
+	sv.LANSegments, missingSegs = s.presentLANSegments(ctx, sv.LANSegments)
 	if err := s.applyOne(ctx, target, sv, persistMode, existingOK); err != nil {
 		outcome.Action = "failed"
 		outcome.Error = err.Error()
@@ -270,7 +385,55 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		outcome.Action = "created"
 		s.sysLog().Info("managed restore server created", "interface", target)
 	}
+	var notes []string
+	if len(sv.ASC) == 0 {
+		notes = append(notes, warnASCNotSaved)
+		s.appLog.Warn("managed-restore-no-asc", target, warnASCNotSaved)
+	}
+	if len(missingSegs) > 0 {
+		note := "Доступ к LAN-сегментам не восстановлен, на роутере их нет: " + strings.Join(missingSegs, ", ") + "."
+		notes = append(notes, note)
+		s.appLog.Warn("managed-restore-lan-segments", target, note)
+	}
+	if note := s.lostPeerSubnetsNote(target, sv.Peers, nil); note != "" {
+		notes = append(notes, note)
+	}
+	if twins != "" {
+		notes = append(notes, twins)
+		s.appLog.Warn("managed-restore-disabled-twin", target, twins)
+	}
+	outcome.Warning = strings.Join(notes, " ")
 	return outcome
+}
+
+// disabledTwinsNote — выключенные интерфейсы с подсетью сервера. Восстановлению
+// они не помеха (workingNeighbour), но включить такой рядом с сервером роутер
+// откажет, и узнать об этом лучше сейчас. Пусто — таких нет.
+func (s *Service) disabledTwinsNote(ctx context.Context, sv ManagedServerExport, target string) string {
+	subnet, err := parseManagedSubnet(sv.Address, sv.Mask)
+	var used []usedSubnet
+	if err == nil {
+		used, err = s.listUsedSubnets(ctx, target)
+	}
+	if err != nil {
+		s.appLog.Warn("managed-restore-disabled-twin", target, "выключенные соседи не проверены: "+err.Error())
+		return ""
+	}
+	var twins []string
+	for _, u := range used {
+		if u.off && subnetsOverlap(subnet, u.cidr) {
+			name := u.id
+			if u.label != u.id {
+				name = fmt.Sprintf("«%s» (%s)", u.label, u.id)
+			}
+			twins = append(twins, name+" — "+u.cidr.String())
+		}
+	}
+	if len(twins) == 0 {
+		return ""
+	}
+	return "Подсеть сервера занимают и выключенные интерфейсы: " + strings.Join(twins, ", ") +
+		". Пока они выключены, всё работает; включить их вместе с сервером роутер не даст."
 }
 
 // preflight runs read-only conflict checks for one server. Returns a slice
@@ -280,7 +443,7 @@ func (s *Service) preflight(ctx context.Context, sv ManagedServerExport, exclude
 
 	// Reuse Create-level server validation.
 	inflight, inflightPorts := s.reservations()
-	if err := s.validateServerParams(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface, inflight, inflightPorts); err != nil {
+	if err := s.validateServerParams(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface, workingNeighbour, inflight, inflightPorts); err != nil {
 		reasons = append(reasons, err.Error())
 	}
 
@@ -434,7 +597,11 @@ func (s *Service) applyOne(ctx context.Context, target string, sv ManagedServerE
 	}
 	sv.NATMode = mode // персист (saved := sv ниже)
 	sv.NATEnabled = mode == "full"
-	wans, err := s.applyNATModeRaw(ctx, iface, mode, sv.StaticNATList())
+	var prevWANs []string
+	if !owned { // на только что созданном интерфейсе правил нет — снимать нечего
+		prevWANs = sv.StaticNATList()
+	}
+	wans, err := s.applyNATModeRaw(ctx, iface, mode, prevWANs)
 	if err != nil {
 		return fmt.Errorf("set NAT mode: %w", err)
 	}
@@ -443,8 +610,14 @@ func (s *Service) applyOne(ctx context.Context, target string, sv ManagedServerE
 	if err := s.applyPolicy(ctx, iface, sv.Policy); err != nil {
 		return fmt.Errorf("set policy: %w", err)
 	}
-	if len(sv.ASC) > 0 {
-		if err := s.applyASCParams(ctx, iface, sv.ASC); err != nil && !s.ascUnverified("managed-restore", iface.Name(), err) {
+	// Запись хранит ASC, под который выпущены конфигурации клиентов, — в том
+	// числе когда сверка не прочиталась. Сервер без обфускации на только что
+	// созданном интерфейсе: снимать нечего, команда не нужна.
+	storedASC := ascDisabled
+	if len(sv.ASC) == 0 {
+		storedASC = nil
+	} else if !owned || !isASCDisabledRaw(sv.ASC) {
+		if storedASC, err = s.applyASCParams(ctx, iface, sv.ASC); err != nil && !s.ascUnverified("managed-restore", iface.Name(), err) {
 			return fmt.Errorf("set ASC params: %w", err)
 		}
 	}
@@ -481,7 +654,7 @@ func (s *Service) applyOne(ctx context.Context, target string, sv ManagedServerE
 	// Persist to settings.json under the (possibly renamed) target.
 	saved := sv
 	saved.InterfaceName = target
-	saved.ASC = nil
+	saved.ASC = storedASC
 	// Сигнатура из ASC-снимка старого бэкапа принадлежала серверу — раздаём
 	// её пирам, у которых своей нет, и у сервера не сохраняем (V36).
 	saved.Peers = peers
@@ -552,7 +725,7 @@ func (s *Service) restorePeerSubnets(ctx context.Context, conf query.Confirmed, 
 		peer.RemoteSubnets = nil
 		return
 	}
-	occupied := append(snap.without(PeerRef{Iface: iface, PubKey: peer.PublicKey}), *taken...)
+	occupied := append(snap.working().without(PeerRef{Iface: iface, PubKey: peer.PublicKey}), *taken...)
 	var accepted []string
 	var acceptedNets []peersubnet.Occupied
 	for _, sn := range peer.RemoteSubnets {
@@ -724,8 +897,15 @@ func (s *Service) applyMergePeers(ctx context.Context, iface query.Confirmed, ex
 
 func (s *Service) applyASCOnMerge(ctx context.Context, iface query.Confirmed, asc json.RawMessage) error {
 	ifaceName := iface.Name()
-	if err := s.applyASCParams(ctx, iface, asc); err != nil && !s.ascUnverified("managed-restore-merge", ifaceName, err) {
+	applied, err := s.applyASCParams(ctx, iface, asc)
+	if err != nil && !s.ascUnverified("managed-restore-merge", ifaceName, err) {
+		if sv, ok := s.settings.GetManagedServerByID(ifaceName); ok && errors.Is(err, ErrASCNotApplied) {
+			s.resyncASC(ctx, *sv)
+		}
 		return fmt.Errorf("apply ASC params on merge: %w", err)
+	}
+	if err := s.storeASC(ifaceName, applied); err != nil {
+		return fmt.Errorf("persist ASC on merge: %w", err)
 	}
 	i1, i2, i3, i4, i5, err := extractASCSignatures(asc)
 	if err != nil {

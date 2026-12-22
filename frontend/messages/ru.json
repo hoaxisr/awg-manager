@@ -1423,7 +1423,7 @@
 	"servers_edit_label_mask": "Маска (CIDR)",
 	"servers_edit_endpoint_hint": "IP-адрес или доменное имя, по которому клиенты будут подключаться к серверу. Если не указан — используется внешний IP роутера (WAN)",
 	"servers_edit_wan_detecting": "Определение WAN IP...",
-	"servers_edit_wan_will_be_used": "Будет использован WAN IP: {ip}",
+	"servers_edit_wan_will_be_used": "Пустое поле — имя KeenDNS при прямом доступе, иначе WAN IP: {ip}",
 	"servers_edit_mtu_hint": "Применяется к интерфейсу сервера и конфигам клиентов",
 	"servers_rail_aria": "Список серверов",
 	"servers_rail_label": "Серверы ({count})",

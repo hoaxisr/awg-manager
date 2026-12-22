@@ -39,7 +39,7 @@
 	let wasOpen = $state(false);
 
 	function suggestNextIP(): string {
-		return suggestNextPeerIP(server.address, (server.peers ?? []).map((p) => hostIP(systemPeerTunnelIP(p))));
+		return suggestNextPeerIP(server.address, server.mask, (server.peers ?? []).map((p) => hostIP(systemPeerTunnelIP(p))));
 	}
 
 	$effect(() => {

@@ -4935,3 +4935,12 @@ func TestLicenseErrorMapping_OnlyLicenseRequest(t *testing.T) {
 		t.Fatalf("отказ по ключу не распознан: %v", other)
 	}
 }
+
+// Адрес, занятый на роутере (UsedIPv4 — в том числе у выключенного туннеля),
+// новому туннелю не достаётся.
+func TestPickNonCollidingIPv4_SkipsUsedOnRouter(t *testing.T) {
+	s := &Service{d: Deps{UsedIPv4: func(context.Context) []string { return []string{"172.16.0.2"} }}}
+	if got := s.pickNonCollidingIPv4(context.Background(), "172.16.0.2"); got != "172.16.0.3" {
+		t.Errorf("выбран %s", got)
+	}
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	bracketIPv6Host,
 	emptyEndpointDescription,
 	emptyEndpointPlaceholder,
 	formatHostPort,
@@ -31,16 +32,30 @@ describe('emptyEndpointPlaceholder', () => {
 });
 
 describe('isValidEndpointHost', () => {
-	it('accepts empty, IPv4 and domain', () => {
+	it('accepts empty, IP and domain', () => {
 		expect(isValidEndpointHost('')).toBe(true);
 		expect(isValidEndpointHost('203.0.113.1')).toBe(true);
+		expect(isValidEndpointHost('2001:db8::1')).toBe(true);
+		expect(isValidEndpointHost('[2001:db8::1]')).toBe(true);
 		expect(isValidEndpointHost('vpn.example.com')).toBe(true);
+		expect(isValidEndpointHost('vpn.xn--e1afmkfd.xn--p1ai')).toBe(true);
+		expect(isValidEndpointHost('[203.0.113.1]')).toBe(false);
+		expect(isValidEndpointHost('[2001:db8::1]:51820')).toBe(false);
+		expect(isValidEndpointHost('203.0.113.1:51820')).toBe(false);
 		expect(isValidEndpointHost('bad host')).toBe(false);
 	});
 
 	it('rejects out-of-range IPv4 octets', () => {
 		expect(isValidEndpointHost('999.999.999.999')).toBe(false);
 		expect(isValidEndpointHost('256.0.0.1')).toBe(false);
+	});
+});
+
+describe('bracketIPv6Host', () => {
+	it('brackets only IPv6 literals', () => {
+		expect(bracketIPv6Host('2001:db8::1')).toBe('[2001:db8::1]');
+		expect(bracketIPv6Host('203.0.113.1')).toBe('203.0.113.1');
+		expect(bracketIPv6Host('vpn.example.com')).toBe('vpn.example.com');
 	});
 });
 

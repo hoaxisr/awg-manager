@@ -43,7 +43,7 @@ describe('servers i18n', () => {
 
 	it('ManagedServerDriftBanner: множественные формы счётчика серверов', async () => {
 		const drift = [1, 2, 5].map((n) => ({ interfaceName: `Wireguard${n}` }));
-		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: drift.slice(0, 1) } as never);
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: drift.slice(0, 1) });
 		const first = render(ManagedServerDriftBanner);
 		await waitFor(() => expect(first.container.querySelector('strong')).toBeTruthy());
 		expect(first.container.querySelector('strong')?.textContent).toBe(
@@ -51,7 +51,7 @@ describe('servers i18n', () => {
 		);
 		first.unmount();
 
-		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift } as never);
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift });
 		const second = render(ManagedServerDriftBanner);
 		await waitFor(() => expect(second.container.querySelector('strong')).toBeTruthy());
 		expect(second.container.querySelector('strong')?.textContent).toBe(
@@ -64,6 +64,27 @@ describe('servers i18n', () => {
 			'Detected 3 servers in the configuration that are missing in NDMS.',
 		);
 		expect(screen.getByText('Restore')).toBeTruthy();
+	});
+
+	it('ManagedServerDriftBanner: у невосстановленного сервера видна причина', async () => {
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: [{ interfaceName: 'Wireguard1' }] });
+		vi.mocked(api.managedServerRestoreDrift).mockResolvedValue({
+			outcomes: [
+				{ name: 'Wireguard1', action: 'conflict', conflicts: ['порт 51820 занят', 'подсеть занята'] },
+				{ name: 'Wireguard2', action: 'failed', error: 'роутер не ответил' },
+				{ name: 'Wireguard3', newName: 'Wireguard9', action: 'renamed', warning: 'обфускации нет' },
+			],
+		});
+		const { container } = render(ManagedServerDriftBanner);
+		await waitFor(() => expect(container.querySelector('button')).toBeTruthy());
+		container.querySelector('button')?.click();
+		await waitFor(() => expect(container.querySelector('.drift-result')).toBeTruthy());
+		expect([...container.querySelectorAll('.drift-warning')].map((el) => el.textContent)).toEqual([
+			'Wireguard1: порт 51820 занят',
+			'Wireguard1: подсеть занята',
+			'Wireguard2: роутер не ответил',
+			'Wireguard9: обфускации нет',
+		]);
 	});
 
 	it('routerDnsHint: функция возвращает текст в текущей локали', () => {

@@ -813,10 +813,13 @@ const api_ManagedServerBackupDTO: v.GenericSchema = v.looseObject({
 	i4: v.optional(v.nullable(v.string())),
 	i5: v.optional(v.nullable(v.string())),
 	interfaceName: v.optional(v.nullable(v.string())),
+	lanSegments: v.optional(v.nullable(v.array(v.string()))),
 	listenPort: v.optional(v.nullable(v.number())),
 	mask: v.optional(v.nullable(v.string())),
 	mtu: v.optional(v.nullable(v.number())),
 	natEnabled: v.optional(v.nullable(v.boolean())),
+	natMode: v.optional(v.nullable(v.string())),
+	natStaticWans: v.optional(v.nullable(v.array(v.string()))),
 	peers: v.optional(v.nullable(v.array(v.lazy(() => api_ManagedPeerDTO)))),
 	policy: v.optional(v.nullable(v.string())),
 	privateKey: v.optional(v.nullable(v.string())),
@@ -847,13 +850,17 @@ const api_ManagedServerDTO: v.GenericSchema = v.looseObject({
 	policy: v.optional(v.nullable(v.string())),
 });
 
+const api_ManagedServerDriftDTO: v.GenericSchema = v.looseObject({
+	interfaceName: v.optional(v.nullable(v.string())),
+});
+
 const api_ManagedServerDriftEnvelope: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_ManagedServerDriftResponse))),
 	success: v.optional(v.nullable(v.boolean())),
 });
 
 const api_ManagedServerDriftResponse: v.GenericSchema = v.looseObject({
-	drift: v.optional(v.nullable(v.array(v.lazy(() => api_ManagedServerBackupDTO)))),
+	drift: v.optional(v.nullable(v.array(v.lazy(() => api_ManagedServerDriftDTO)))),
 });
 
 const api_ManagedServerExportEnvelope: v.GenericSchema = v.looseObject({
@@ -1173,6 +1180,7 @@ const api_RestoreOutcomeDTO: v.GenericSchema = v.looseObject({
 	error: v.optional(v.nullable(v.string())),
 	name: v.optional(v.nullable(v.string())),
 	newName: v.optional(v.nullable(v.string())),
+	warning: v.optional(v.nullable(v.string())),
 });
 
 const api_RouterDetails: v.GenericSchema = v.looseObject({
@@ -2778,6 +2786,7 @@ const api_WireguardServerDTO: v.GenericSchema = v.looseObject({
 	endpoint: v.optional(v.nullable(v.string())),
 	id: v.optional(v.nullable(v.string())),
 	interfaceName: v.optional(v.nullable(v.string())),
+	keenDnsDirect: v.optional(v.nullable(v.boolean())),
 	keenDnsDomain: v.optional(v.nullable(v.string())),
 	listenPort: v.optional(v.nullable(v.number())),
 	mask: v.optional(v.nullable(v.string())),

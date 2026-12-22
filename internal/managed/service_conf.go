@@ -14,7 +14,7 @@ import (
 
 // GenerateConf generates a WireGuard client .conf file for a peer of the
 // managed server identified by id. Непустой endpointHost подставляется в
-// [Peer] Endpoint как есть — без обращения к WAN/KeenDNS.
+// [Peer] Endpoint без обращения к WAN/KeenDNS.
 func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost string) (string, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
@@ -37,10 +37,10 @@ func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost str
 		return "", fmt.Errorf("server public key not available")
 	}
 
-	// Resolve endpoint: explicit host → stored value → WAN IP
+	// Resolve endpoint: explicit host → stored value → KeenDNS → WAN IP
 	endpoint := endpointHost
 	if endpoint == "" {
-		endpoint = server.Endpoint
+		endpoint = ClientEndpointHost(ctx, s.queries, server.Endpoint)
 	}
 	if endpoint == "" {
 		wanIP, err := testing.GetWANIPWithFallback(ctx, s.queries.WANInterfaceAddress)
@@ -98,7 +98,7 @@ func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost str
 	if peer.PresharedKey != "" {
 		b.WriteString(fmt.Sprintf("PresharedKey = %s\n", peer.PresharedKey))
 	}
-	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", endpoint, server.ListenPort))
+	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", FormatEndpointHost(endpoint), server.ListenPort))
 	allowed := peer.ClientAllowedIPs
 	if allowed == "" {
 		allowed = peersubnet.DefaultClientAllowedIPs

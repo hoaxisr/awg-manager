@@ -41,13 +41,19 @@ type ManagedServerBackupDTO struct {
 	Address       string           `json:"address" example:"10.10.0.1"`
 	Mask          string           `json:"mask" example:"255.255.255.0"`
 	ListenPort    int              `json:"listenPort" example:"51821"`
-	Endpoint      string           `json:"endpoint,omitempty" example:"vpn.example.com:51821"`
+	Endpoint      string           `json:"endpoint,omitempty" example:"vpn.example.com"`
 	DNS           string           `json:"dns,omitempty" example:"8.8.8.8"`
 	MTU           int              `json:"mtu,omitempty" example:"1420"`
 	NATEnabled    bool             `json:"natEnabled,omitempty" example:"true"`
 	PrivateKey    string           `json:"privateKey,omitempty" example:"oA..."`
 	Policy        string           `json:"policy" example:"none"`
 	Peers         []ManagedPeerDTO `json:"peers"`
+	// NATMode пуст в старых файлах: режим выводится из natEnabled.
+	// NATStaticWANs — выходы internet-only исходного роутера; при импорте
+	// правила ставятся на выходы, какие есть на этом.
+	NATMode       string   `json:"natMode,omitempty" example:"internet-only"`
+	NATStaticWANs []string `json:"natStaticWans,omitempty" example:"PPPoE0"`
+	LANSegments   []string `json:"lanSegments,omitempty" example:"Bridge0"`
 	// Серверные i1..i5 из старых бэкапов, когда сигнатура была общей на весь
 	// сервер. Только на чтение: при импорте раздаются клиентам без своей
 	// сигнатуры, в новые бэкапы не пишутся.
@@ -92,6 +98,8 @@ type RestoreOutcomeDTO struct {
 	AddedPeers int      `json:"addedPeers,omitempty" example:"2"`
 	Conflicts  []string `json:"conflicts,omitempty"`
 	Error      string   `json:"error,omitempty"`
+	// Warning — сервер восстановлен, но не полностью; текст для пользователя.
+	Warning string `json:"warning,omitempty"`
 }
 
 // ManagedServerImportRequest is the body of POST /api/managed/import.
@@ -112,9 +120,15 @@ type ManagedServerRestoreResponse struct {
 	Outcomes []RestoreOutcomeDTO `json:"outcomes"`
 }
 
+// ManagedServerDriftDTO — пропавший с роутера сервер: только имя интерфейса.
+// Остальное /restore-drift берёт из записи сам.
+type ManagedServerDriftDTO struct {
+	InterfaceName string `json:"interfaceName" example:"Wireguard1"`
+}
+
 // ManagedServerDriftResponse is the response of GET /api/managed/drift.
 type ManagedServerDriftResponse struct {
-	Drift []ManagedServerBackupDTO `json:"drift"`
+	Drift []ManagedServerDriftDTO `json:"drift"`
 }
 
 // ── Wire envelopes (swag-only) ──
@@ -153,6 +167,8 @@ func managedServerToBackupDTO(s storage.ManagedServer) ManagedServerBackupDTO {
 			Description:      p.Description,
 			TunnelIP:         p.TunnelIP,
 			DNS:              p.DNS,
+			ClientAllowedIPs: p.ClientAllowedIPs,
+			RemoteSubnets:    p.RemoteSubnets,
 			Enabled:          p.Enabled,
 			I1:               p.I1,
 			I2:               p.I2,
@@ -172,6 +188,9 @@ func managedServerToBackupDTO(s storage.ManagedServer) ManagedServerBackupDTO {
 		DNS:           s.DNS,
 		MTU:           s.MTU,
 		NATEnabled:    s.NATEnabled,
+		NATMode:       s.NATMode,
+		NATStaticWANs: s.StaticNATList(),
+		LANSegments:   s.LANSegments,
 		PrivateKey:    s.PrivateKey,
 		Policy:        s.Policy,
 		Peers:         peers,
@@ -195,6 +214,7 @@ func outcomesToDTO(in []managed.RestoreOutcome) []RestoreOutcomeDTO {
 			AddedPeers: o.AddedPeers,
 			Conflicts:  o.Conflicts,
 			Error:      o.Error,
+			Warning:    o.Warning,
 		}
 	}
 	return out
@@ -212,6 +232,8 @@ func backupDTOToManagedServer(d ManagedServerBackupDTO) storage.ManagedServer {
 			Description:      p.Description,
 			TunnelIP:         p.TunnelIP,
 			DNS:              p.DNS,
+			ClientAllowedIPs: p.ClientAllowedIPs,
+			RemoteSubnets:    p.RemoteSubnets,
 			Enabled:          p.Enabled,
 			I1:               p.I1,
 			I2:               p.I2,
@@ -231,6 +253,9 @@ func backupDTOToManagedServer(d ManagedServerBackupDTO) storage.ManagedServer {
 		DNS:           d.DNS,
 		MTU:           d.MTU,
 		NATEnabled:    d.NATEnabled,
+		NATMode:       d.NATMode,
+		NATStaticWANs: d.NATStaticWANs,
+		LANSegments:   d.LANSegments,
 		PrivateKey:    d.PrivateKey,
 		Policy:        d.Policy,
 		Peers:         peers,
@@ -274,13 +299,13 @@ func (h *ManagedServerBackupHandler) Export(w http.ResponseWriter, r *http.Reque
 	for i, s := range servers {
 		dtos[i] = managedServerToBackupDTO(s)
 		asc, err := h.svc.GetASCParams(r.Context(), s.InterfaceName)
-		if err != nil || isEmptyASC(asc) {
+		if err == nil && !isEmptyASC(asc) {
+			dtos[i].ASC = asc
+		} else if len(s.ASC) == 0 { // иначе в файл идут параметры из записи
 			warnings = append(warnings, BackupWarningDTO{
 				InterfaceName: s.InterfaceName,
 				Message:       "ASC params could not be exported",
 			})
-		} else {
-			dtos[i].ASC = asc
 		}
 		if s.PrivateKey == "" {
 			warnings = append(warnings, BackupWarningDTO{
@@ -379,9 +404,9 @@ func (h *ManagedServerBackupHandler) Drift(w http.ResponseWriter, r *http.Reques
 		response.InternalError(w, "drift: "+err.Error())
 		return
 	}
-	dtos := make([]ManagedServerBackupDTO, len(drift))
+	dtos := make([]ManagedServerDriftDTO, len(drift))
 	for i, s := range drift {
-		dtos[i] = managedServerToBackupDTO(s)
+		dtos[i] = ManagedServerDriftDTO{InterfaceName: s.InterfaceName}
 	}
 	response.Success(w, ManagedServerDriftResponse{Drift: dtos})
 }
