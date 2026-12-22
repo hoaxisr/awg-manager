@@ -36,7 +36,11 @@ describe('isValidEndpointHost', () => {
 		expect(isValidEndpointHost('')).toBe(true);
 		expect(isValidEndpointHost('203.0.113.1')).toBe(true);
 		expect(isValidEndpointHost('2001:db8::1')).toBe(true);
+		expect(isValidEndpointHost('[2001:db8::1]')).toBe(true);
 		expect(isValidEndpointHost('vpn.example.com')).toBe(true);
+		expect(isValidEndpointHost('vpn.xn--e1afmkfd.xn--p1ai')).toBe(true);
+		expect(isValidEndpointHost('[203.0.113.1]')).toBe(false);
+		expect(isValidEndpointHost('[2001:db8::1]:51820')).toBe(false);
 		expect(isValidEndpointHost('203.0.113.1:51820')).toBe(false);
 		expect(isValidEndpointHost('bad host')).toBe(false);
 	});

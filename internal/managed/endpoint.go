@@ -20,12 +20,20 @@ var ErrInvalidEndpointHost = errors.New("адрес для подключени�
 
 var errInvalidServerDNS = errors.New("DNS для клиентов — это IP-адреса через запятую")
 
-var endpointHostPattern = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
+// Последняя метка — буквы либо punycode (.рф = .xn--p1ai): из одних цифр она бы
+// пропускала битые IPv4.
+var endpointHostPattern = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+([a-zA-Z]{2,}|(?i:xn--)[a-zA-Z0-9-]*[a-zA-Z0-9])$`)
 
 // NormalizeEndpointHost проверяет хост без порта (IP или имя) и отдаёт его без
-// крайних пробелов. Пустой годен: хост выберет ClientEndpointHost.
+// крайних пробелов и без скобок вокруг IPv6 — их ставит FormatEndpointHost.
+// Пустой годен: хост выберет ClientEndpointHost.
 func NormalizeEndpointHost(val string) (string, error) {
 	val = strings.TrimSpace(val)
+	if inner, ok := strings.CutPrefix(val, "["); ok {
+		if inner, ok = strings.CutSuffix(inner, "]"); ok && strings.Contains(inner, ":") {
+			val = inner
+		}
+	}
 	if val == "" || net.ParseIP(val) != nil || endpointHostPattern.MatchString(val) {
 		return val, nil
 	}

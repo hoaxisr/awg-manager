@@ -5,8 +5,8 @@ import { isIPv4, isIPv6 } from '$lib/utils/cidr';
 export function isValidEndpointHost(val: string): boolean {
 	const trimmed = val.trim();
 	if (!trimmed) return true;
-	if (isIPv4(trimmed) || isIPv6(trimmed)) return true;
-	if (/^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(trimmed)) return true;
+	if (isIPv4(trimmed) || isIPv6(trimmed.replace(/^\[(.*)\]$/, '$1'))) return true;
+	if (/^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i.test(trimmed)) return true;
 	return false;
 }
 

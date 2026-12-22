@@ -165,15 +165,18 @@ func TestUpdate_EndpointAndDNSValidation(t *testing.T) {
 func TestNormalizeEndpointHost(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "", "  ": "",
-		" 203.0.113.42 ":      "203.0.113.42",
-		"2001:db8::1":         "2001:db8::1",
-		"router.keenetic.pro": "router.keenetic.pro",
+		" 203.0.113.42 ":            "203.0.113.42",
+		"2001:db8::1":               "2001:db8::1",
+		"[2001:db8::1]":             "2001:db8::1", // скобки ставит генератор .conf
+		"router.keenetic.pro":       "router.keenetic.pro",
+		"vpn.xn--e1afmkfd.xn--p1ai": "vpn.xn--e1afmkfd.xn--p1ai",
 	} {
 		if got, err := NormalizeEndpointHost(in); err != nil || got != want {
 			t.Errorf("NormalizeEndpointHost(%q) = %q, %v; нужно %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"not a host!", "bad..domain", badEndpointWithPort, "[2001:db8::1]", "vpn.example.com:51820"} {
+	for _, in := range []string{"not a host!", "bad..domain", badEndpointWithPort, "vpn.example.com:51820",
+		"[2001:db8::1]:51820", "[2001:db8::1", "[203.0.113.42]", "999.999.999.999", "vpn.xn--"} {
 		if _, err := NormalizeEndpointHost(in); !errors.Is(err, ErrInvalidEndpointHost) {
 			t.Errorf("NormalizeEndpointHost(%q): err=%v, нужен отказ", in, err)
 		}
