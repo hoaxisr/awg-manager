@@ -28,6 +28,24 @@ const TUN_NAME: &str = "awgm.tun";
 /// Start of the name of the group around each tunnel. Tags have no dot.
 pub(crate) const GROUP_PREFIX: &str = "via.";
 
+/// Destinations that always go direct: what sing-box `ip_is_private` matches,
+/// `!N.IsPublicAddr` of `hoaxisr/sing` `v0.9.7-awgm.4`
+/// (`common/network/addr.go`), the version `hoaxisr/awgm-box` uses.
+const PRIVATE_RANGES: [&str; 12] = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "224.0.0.0/4",
+    "0.0.0.0/32",
+    "fc00::/7",
+    "::1/128",
+    "fe80::/10",
+    "ff00::/8",
+    "::/128",
+];
+
 /// Names the controller keeps for itself.
 const RESERVED_TAGS: [&str; 3] = ["DIRECT", "REJECT", "GLOBAL"];
 
@@ -365,6 +383,14 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
 
     let mut rules = String::new();
     let mut fake_names: Vec<String> = Vec::new();
+    // Ahead of the user's rules, as AWG Manager 2.x has it.
+    policy(
+        &mut rules,
+        &leaf("ip_cidr", &PRIVATE_RANGES.map(str::to_owned)),
+        &Target::Direct,
+        &tags,
+    )?;
+    rules.push_str("      no_resolve: true\n");
     for (index, rule) in config.rules.iter().enumerate() {
         let names = name_leaves(index, rule)?;
         let mut destination = names.clone();
@@ -957,6 +983,9 @@ pub(crate) mod tests {
              \x20 dns:\n\
              \x20   servers: [\"udp://192.168.1.1\"]\n\
              \x20 rules:\n\
+             \x20   - conditions: {ip_cidr: [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"224.0.0.0/4\", \"0.0.0.0/32\", \"fc00::/7\", \"::1/128\", \"fe80::/10\", \"ff00::/8\", \"::/128\"]}\n\
+             \x20     client_chain: {protocol: {type: direct}}\n\
+             \x20     no_resolve: true\n\
              \x20   - conditions: {any_destination: true}\n\
              \x20     client_chain: {protocol: {type: direct}}\n"
         );
@@ -1010,6 +1039,9 @@ pub(crate) mod tests {
       missing_family: nodata
       only_rule_source_group: awgm-fake
   rules:
+    - conditions: {ip_cidr: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "0.0.0.0/32", "fc00::/7", "::1/128", "fe80::/10", "ff00::/8", "::/128"]}
+      client_chain: {protocol: {type: direct}}
+      no_resolve: true
     - conditions: {protocol: quic}
       action: block
     - conditions: {domain: ["direct.example"]}
@@ -1113,6 +1145,31 @@ pub(crate) mod tests {
                 })
             );
         }
+    }
+
+    // B32: private destinations go direct before any rule of the user, even
+    // one that blocks everything they match, and without resolving names.
+    #[test]
+    fn b32_private_destinations_go_direct_first() {
+        let mut config = minimal();
+        config.fallback = Target::Block;
+        config.rules = vec![Rule {
+            ip_cidrs: strings(&["0.0.0.0/0"]),
+            target: Target::Block,
+            ..Rule::default()
+        }];
+        let yaml = render(&config).expect("renders");
+        let (_, rules) = yaml.split_once("  rules:\n").expect("rules");
+        assert!(
+            rules.starts_with(
+                "    - conditions: {ip_cidr: [\"10.0.0.0/8\", \"172.16.0.0/12\", \
+                 \"192.168.0.0/16\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"224.0.0.0/4\", \
+                 \"0.0.0.0/32\", \"fc00::/7\", \"::1/128\", \"fe80::/10\", \"ff00::/8\", \
+                 \"::/128\"]}\n      client_chain: {protocol: {type: direct}}\n      \
+                 no_resolve: true\n    - conditions: {ip_cidr: [\"0.0.0.0/0\"]}\n"
+            ),
+            "{rules}"
+        );
     }
 
     // B15: a rule that looks at addresses does not make shoes resolve names.
