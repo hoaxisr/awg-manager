@@ -148,7 +148,17 @@ pub enum ActionError {
     Io(String),
 }
 
-/// То, что видят читатели реестра; пишет только задача-владелец модуля.
+/// Чем не удался хук удаления (`Claim::hook`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookError {
+    /// Причина — для панели: последняя строка `E ` хука, иначе код, сигнал, срок или отказ
+    /// запуска.
+    Failed(String),
+    /// Ядро останавливается.
+    Closed,
+}
+
+/// То, что видят читатели реестра; пишет только задача-владелец модуля, `claimed` — `Claim`.
 pub(crate) struct Shared {
     state: ModuleState,
     reason: Option<String>,
@@ -156,11 +166,13 @@ pub(crate) struct Shared {
     startable: bool,
     tail: VecDeque<String>,
     pid: Option<i32>,
+    /// Модуль занят (`Modules::claim`): владелец его не запускает.
+    claimed: bool,
 }
 
 impl Shared {
     fn new(pid: Option<i32>) -> Shared {
-        Shared { state: ModuleState::Stopped, reason: None, waiting_for: None, startable: false, tail: VecDeque::new(), pid }
+        Shared { state: ModuleState::Stopped, reason: None, waiting_for: None, startable: false, tail: VecDeque::new(), pid, claimed: false }
     }
 }
 
@@ -297,7 +309,7 @@ impl Modules {
                     reason: sh.reason.clone(),
                     waiting_for: sh.waiting_for.clone(),
                     stderr_tail: sh.tail.iter().cloned().collect(),
-                    startable: sh.startable,
+                    startable: sh.startable && !sh.claimed,
                 }
             })
             .collect()
@@ -348,6 +360,32 @@ impl Modules {
     /// меняется.
     pub async fn reset(&self, name: &str) -> Result<(), ActionError> {
         self.act(name, Cmd::Reset).await
+    }
+
+    /// Остановить и занять: пока `Claim` жив, модуль не запускают ни «Запустить», ни событие, и
+    /// настройки не сбрасывают. Ответ — когда процесса нет. Занят уже — `Conflict`, как и если
+    /// процесс прежнего ядра не снялся; после `shutdown` — `Closed`. У повреждённого
+    /// останавливать нечего. Отмена: занятость снята; начатая остановка доводится до конца, и
+    /// модуль остаётся `stopped`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
+    pub async fn claim(&self, name: &str) -> Result<Claim, ActionError> {
+        let claim = {
+            let r = self.x.reg.lock();
+            let slot = r.slots.values().find(|s| s.name.as_str() == name).ok_or(ActionError::NotFound)?;
+            if r.closed {
+                return Err(ActionError::Closed);
+            }
+            let mut sh = lock(&slot.sh);
+            if sh.claimed {
+                return Err(ActionError::Conflict(sh.state));
+            }
+            sh.claimed = true;
+            // До ожидания: брошенное будущее отпускает модуль само.
+            Claim { m: self.clone(), slot: slot.clone(), retired: false }
+        };
+        claim.vacate().await?;
+        // Остановка ядра, начатая за время ожидания: дальше занявшему делать нечего.
+        if self.x.reg.lock().closed { Err(ActionError::Closed) } else { Ok(claim) }
     }
 
     /// Остановка всех модулей одновременно; ожидание зависимостей и запуск по событию
@@ -433,5 +471,78 @@ impl Modules {
             lock(&reg.slot(name.as_str()).unwrap().sh).pid = pid;
         }
         Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: None }) }
+    }
+}
+
+/// Занятый модуль (`Modules::claim`): процесса нет и без `hook` не будет. Брошен — модуль
+/// свободен и остаётся остановленным.
+pub struct Claim {
+    m: Modules,
+    slot: Arc<Slot>,
+    /// Записи в реестре уже нет: владелец доживает занятым и ничего не запустит.
+    retired: bool,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
+impl Claim {
+    /// Владелец снял процесс; у повреждённого модуля владельца нет.
+    async fn vacate(&self) -> Result<(), ActionError> {
+        if self.slot.installed.is_none() {
+            return Ok(());
+        }
+        self.m.act(self.slot.name.as_str(), Cmd::Claim).await
+    }
+
+    /// Хук удаления (MODULES.md §9): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
+    /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
+    /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают.
+    pub async fn hook(&self) -> Result<(), HookError> {
+        if self.m.x.reg.lock().closed {
+            return Err(HookError::Closed);
+        }
+        if self.slot.installed.is_none() {
+            return Err(HookError::Failed("файлы модуля повреждены".to_owned()));
+        }
+        // Владельца нет или он кончился, не ответив, — ядро останавливается.
+        let owner = self.m.tx(self.slot.name.as_str()).ok_or(HookError::Closed)?;
+        let (tx, rx) = oneshot::channel();
+        let _ = owner.send(Cmd::Hook(tx));
+        rx.await.unwrap_or(Err(HookError::Closed))
+    }
+
+    /// Модуля больше нет: владелец кончен, имя свободно. Право группы и файлы — дело
+    /// вызвавшего. После `shutdown` — `Closed`, запись остаётся. Запись убирается одним
+    /// участком после того, как процесса нет: до него отмена оставляет модуль установленным и
+    /// свободным, после — ничего не меняет. Файлы сокета и замка прежний владелец больше не
+    /// трогает — они уже могут быть у новой записи с тем же именем.
+    pub async fn retire(mut self) -> Result<(), ActionError> {
+        // Хук, брошенный вызвавшим.
+        self.vacate().await?;
+        let x = self.m.x.clone();
+        let hand = {
+            let mut r = x.reg.lock();
+            if r.closed {
+                return Err(ActionError::Closed);
+            }
+            r.slots.remove(&self.slot.name);
+            self.retired = true;
+            lock(&x.hands).remove(&self.slot.name)
+        };
+        if let Some(env) = &x.env {
+            env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "removed".to_owned() });
+        }
+        if let Some(h) = hand {
+            let _ = h.tx.send(Cmd::Shutdown);
+            let _ = h.task.await;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if !self.retired {
+            lock(&self.slot.sh).claimed = false;
+        }
     }
 }

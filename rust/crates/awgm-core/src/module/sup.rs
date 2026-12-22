@@ -1,6 +1,6 @@
 //! Задача-владелец модуля (MODULES.md §4): процесс, stderr, сроки, коды выхода, ожидание
 //! зависимостей. Состояние модуля меняет только она; каждая смена — `module.changed` на шине.
-//! Сроков, кроме двух границ (`READY_BOUND`, `STOP_BOUND`), нет; перезапуск — один и сразу;
+//! Сроков, кроме трёх границ (`READY_BOUND`, `HOOK_BOUND`, `STOP_BOUND`), нет; перезапуск — один и сразу;
 //! запуск по уже выполненной зависимости — один на каждую (`spent`), дальше — по её событиям.
 //!
 //! Выход процесса узнаётся по SIGCHLD и `waitid(WNOWAIT)` — без подбора. Подбор и снятие pid
@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Env, Installed, Paths, Registry, Shared, Slot, lock, orphan, sock_path};
+use super::{ActionError, Env, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, sock_path};
 use crate::bus::{Bus, Event};
 use crate::log;
 use crate::tunnel::record::TunnelId;
@@ -35,6 +35,8 @@ use crate::tunnel::supervisor::Tunnels;
 
 /// Срок от запуска до `POST /ready`.
 pub const READY_BOUND: Duration = Duration::from_secs(60);
+/// Срок хука удаления (`bin uninstall`) от запуска до SIGTERM.
+pub const HOOK_BOUND: Duration = Duration::from_secs(60);
 /// Срок от SIGTERM до SIGKILL группе и процессу.
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
 /// Строк stderr в памяти (П9).
@@ -48,6 +50,10 @@ pub(crate) enum Cmd {
     Start(oneshot::Sender<Result<(), ActionError>>),
     Reset(oneshot::Sender<Result<(), ActionError>>),
     Stop(oneshot::Sender<Result<(), ActionError>>),
+    /// Процесса нет и не будет: `Shared::claimed` уже стоит (`Modules::claim`).
+    Claim(oneshot::Sender<Result<(), ActionError>>),
+    /// Хук удаления; шлёт только живой `Claim`.
+    Hook(oneshot::Sender<Result<(), HookError>>),
     Shutdown,
     #[cfg(test)]
     Sync(oneshot::Sender<()>),
@@ -78,7 +84,7 @@ struct Stop {
     acks: Vec<oneshot::Sender<Result<(), ActionError>>>,
 }
 
-/// Процесс модуля этого запуска.
+/// Процесс модуля этого запуска или хук его удаления.
 struct Run {
     child: Child,
     pid: i32,
@@ -93,6 +99,9 @@ struct Run {
     stop: Option<Stop>,
     /// `POST /blocked` этого запуска и чем зависимость уже выполнена (`None` — ещё нет).
     blocked: Option<(Dep, Option<Met>)>,
+    /// Хук удаления и кто ждёт его итога; `None` — сам модуль. Состояния модуля хук не меняет:
+    /// `/ready` от него не считается, `/blocked` и код 69 до ожидания не доходят (`on_exit`).
+    hook: Option<Vec<oneshot::Sender<Result<(), HookError>>>>,
 }
 
 /// Чем выполнена зависимость.
@@ -230,6 +239,15 @@ pub(super) fn kill(target: i32, sig: libc::c_int) {
     unsafe { libc::kill(target, sig) };
 }
 
+/// Чем кончился процесс, кроме кода 0: текст причины.
+fn ended(status: Option<ExitStatus>) -> String {
+    match (status.and_then(|s| s.code()), status.and_then(|s| s.signal())) {
+        (Some(c), _) => format!("код {c}"),
+        (None, Some(s)) => format!("сигнал {s}"),
+        (None, None) => "статус выхода не получен".to_owned(),
+    }
+}
+
 /// Причина `failed`: прежний процесс держит замок и после SIGKILL.
 fn survived(pid: i32) -> String {
     format!("прежний процесс модуля (pid {pid}) не завершился")
@@ -362,6 +380,11 @@ impl Owner {
     /// Остановка вызвана: сам `Shutdown` может ещё стоять в очереди.
     fn closed(&self) -> bool {
         self.closing || self.reg.lock().closed
+    }
+
+    /// Модуль занят (`Modules::claim`): не запускать.
+    fn claimed(&self) -> bool {
+        lock(&self.slot.sh).claimed
     }
 
     fn manifest(&self) -> Arc<Manifest> {
@@ -510,6 +533,10 @@ impl Owner {
     /// разделитель), иначе хвост начинается заново. Граница хвоста общая — `STDERR_TAIL`.
     fn launch_after(&mut self, crash: Option<&str>) {
         self.wait = None;
+        // Любой повод к запуску, опередивший в цикле владельца просьбу `claim`.
+        if self.claimed() {
+            return self.set(ModuleState::Stopped, None);
+        }
         self.last_e = None;
         {
             let mut s = lock(&self.slot.sh);
@@ -518,7 +545,7 @@ impl Owner {
                 None => s.tail.clear(),
             }
         }
-        match self.spawn_proc() {
+        match self.spawn_proc(&[], READY_BOUND) {
             Ok(run) => {
                 // Окно «процесс запущен, pid ещё не в реестре»: на однопоточном рантайме ядра его
                 // нет (между `spawn` и этой строкой нет `await`, обработчик `core.sock` не
@@ -532,8 +559,9 @@ impl Owner {
         }
     }
 
-    /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба.
-    fn spawn_proc(&self) -> Result<Run, String> {
+    /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба. `bound` —
+    /// срок до SIGTERM.
+    fn spawn_proc(&self, args: &[&str], bound: Duration) -> Result<Run, String> {
         let (m, dir, sock) = (&self.me.manifest, &self.me.dir, self.sock());
         check_sock_len(&sock)?;
         crate::create_data_dir(&self.paths.data)?;
@@ -556,7 +584,8 @@ impl Owner {
         let err = pipe::Receiver::from_owned_fd(OwnedFd::from(r)).map_err(|e| format!("труба stderr: {e}"))?;
         let bin = dir.join(&m.bin);
         let mut cmd = Command::new(&bin);
-        cmd.process_group(0)
+        cmd.args(args)
+            .process_group(0)
             .env_clear()
             .env(env::CORE_SOCK, self.paths.run.join(CORE_SOCK_FILE))
             .env(env::MODULE_SOCK, &sock)
@@ -573,12 +602,16 @@ impl Owner {
         let hold = orphan::hold(&lock_file).map_err(|e| io(&lock_file, e))?;
         // SAFETY: замыкание пригодно между `fork` и `exec` (см. `hold`).
         unsafe { cmd.pre_exec(hold) };
-        let child = cmd.spawn().map_err(|e| io(&bin, e))?;
+        let child = cmd.spawn().map_err(|e| {
+            // Процесса нет: файл замка и рабочий каталог после себя никто не снимет.
+            self.tidy();
+            io(&bin, e)
+        })?;
         // Конец записи закрывается с `cmd`: дальше он только у процессов модуля.
         drop(cmd);
         let pid = child.id() as i32;
-        let deadline = Some(Instant::now() + READY_BOUND);
-        Ok(Run { child, pid, chld, err, err_open: true, line: Vec::new(), skip: false, ready: false, deadline, stop: None, blocked: None })
+        let deadline = Some(Instant::now() + bound);
+        Ok(Run { child, pid, chld, err, err_open: true, line: Vec::new(), skip: false, ready: false, deadline, stop: None, blocked: None, hook: None })
     }
 
     fn on_cmd(&mut self, cmd: Cmd) {
@@ -600,6 +633,8 @@ impl Owner {
                 let _ = reply.send(r);
             }
             Cmd::Stop(reply) => self.halt(reply),
+            Cmd::Claim(reply) => self.vacate(reply),
+            Cmd::Hook(reply) => self.hook(reply),
             Cmd::Shutdown => {
                 self.closing = true;
                 self.stop(Why::Shutdown);
@@ -621,7 +656,7 @@ impl Owner {
     }
 
     fn on_ready(&mut self) {
-        let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none() && !r.ready) else { return };
+        let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none() && !r.ready && r.hook.is_none()) else { return };
         r.ready = true;
         r.deadline = None;
         self.spent.clear();
@@ -742,6 +777,10 @@ impl Owner {
         if self.closed() {
             return Err(ActionError::Closed);
         }
+        // `run` без занятости — хук, брошенный вызвавшим: идёт до своего конца.
+        if self.claimed() || self.hooking() {
+            return Err(ActionError::Conflict(self.state()));
+        }
         let blocked = match (self.state(), &self.wait) {
             (ModuleState::Stopped | ModuleState::Failed, _) => false,
             (ModuleState::Waiting, Some(Wait::Blocked(_))) => true,
@@ -758,7 +797,7 @@ impl Owner {
         if self.closing {
             return Err(ActionError::Closed);
         }
-        if self.run.is_some() || orphan::holder(&self.lock_file()).is_some() {
+        if self.claimed() || self.run.is_some() || orphan::holder(&self.lock_file()).is_some() {
             return Err(ActionError::Conflict(self.state()));
         }
         let f = self.data_file();
@@ -784,6 +823,10 @@ impl Owner {
             let _ = reply.send(Err(ActionError::Closed));
             return;
         }
+        if self.hooking() {
+            let _ = reply.send(Err(ActionError::Conflict(self.state())));
+            return;
+        }
         self.stop(Why::User);
         if let Some(s) = self.run.as_mut().and_then(|r| r.stop.as_mut()) {
             s.why = Why::User;
@@ -799,6 +842,72 @@ impl Owner {
             s => Err(ActionError::Conflict(s)),
         };
         let _ = reply.send(r);
+    }
+
+    /// Идёт хук удаления.
+    fn hooking(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.hook.is_some())
+    }
+
+    /// Занятие модуля: остановить, что запущено (и хук, брошенный прежним занявшим), снять
+    /// ожидание; ответ — когда процесса нет. Процесса не было — `failed` и `outdated` остаются:
+    /// они нужны панели, если модуль отпустят. Просьба, которую уже не ждут, не исполняется.
+    fn vacate(&mut self, reply: oneshot::Sender<Result<(), ActionError>>) {
+        if reply.is_closed() {
+            return;
+        }
+        if self.closed() {
+            let _ = reply.send(Err(ActionError::Closed));
+            return;
+        }
+        self.stop(Why::User);
+        if let Some(s) = self.run.as_mut().and_then(|r| r.stop.as_mut()) {
+            s.why = Why::User;
+            s.acks.push(reply);
+            return;
+        }
+        if orphan::holder(&self.lock_file()).is_some() {
+            let _ = reply.send(Err(ActionError::Conflict(self.state())));
+            return;
+        }
+        if matches!(self.state(), ModuleState::Waiting | ModuleState::Starting) {
+            self.wait = None;
+            self.set(ModuleState::Stopped, None);
+        }
+        let _ = reply.send(Ok(()));
+    }
+
+    /// Хук удаления (Q3): `bin uninstall` по тем же правилам, что модуль, — окружение, группа,
+    /// замок, stderr в журнал. Вызвавшего хук не требует: брошенный идёт до конца или срока, и
+    /// повторный вызов ждёт его же. Брошенный раньше запуска — не запускается.
+    fn hook(&mut self, reply: oneshot::Sender<Result<(), HookError>>) {
+        if reply.is_closed() {
+            return;
+        }
+        if self.closed() {
+            let _ = reply.send(Err(HookError::Closed));
+            return;
+        }
+        if let Some(acks) = self.run.as_mut().and_then(|r| r.hook.as_mut()) {
+            acks.push(reply);
+            return;
+        }
+        self.last_e = None;
+        push_tail(&mut lock(&self.slot.sh).tail, "--- хук удаления ---".to_owned());
+        match self.spawn_proc(&["uninstall"], HOOK_BOUND) {
+            Ok(run) => {
+                lock(&self.slot.sh).pid = Some(run.pid);
+                self.run = Some(Run { hook: Some(vec![reply]), ..run });
+            }
+            Err(e) => {
+                let _ = reply.send(Err(self.hook_failed(e)));
+            }
+        }
+    }
+
+    fn hook_failed(&self, why: String) -> HookError {
+        log::error(format_args!("модуль {}: хук удаления: {why}", self.name()));
+        HookError::Failed(why)
     }
 
     fn on_run(&mut self, ev: RunEv) {
@@ -822,7 +931,11 @@ impl Owner {
                 lines.into_iter().for_each(|l| self.line(l));
             }
             RunEv::Deadline => {
-                log::warn(format_args!("модуль {name}: не готов за {} с, остановка", READY_BOUND.as_secs()));
+                if r.hook.is_some() {
+                    log::warn(format_args!("модуль {name}: хук удаления не закончил за {} с, остановка", HOOK_BOUND.as_secs()));
+                } else {
+                    log::warn(format_args!("модуль {name}: не готов за {} с, остановка", READY_BOUND.as_secs()));
+                }
                 self.stop(Why::Deadline);
             }
             RunEv::Kill => {
@@ -879,6 +992,29 @@ impl Owner {
         r.drain().into_iter().for_each(|l| self.line(l));
         let status = reap(&mut r.child, &self.slot.sh);
         self.tidy();
+        if let Some(acks) = r.hook {
+            let why = r.stop.as_ref().map(|s| s.why);
+            let res = match why {
+                // Прерван остановкой ядра, чем бы ни кончился.
+                _ if self.closing => Err(HookError::Closed),
+                None if status.is_some_and(|s| s.success()) => Ok(()),
+                _ => {
+                    let how = match why {
+                        Some(Why::Deadline) => format!("не закончил за {} с", HOOK_BOUND.as_secs()),
+                        _ => ended(status),
+                    };
+                    let how = self.last_e.take().unwrap_or(how);
+                    Err(self.hook_failed(how))
+                }
+            };
+            for a in acks {
+                let _ = a.send(res.clone());
+            }
+            for a in r.stop.map_or(Vec::new(), |s| s.acks) {
+                let _ = a.send(Ok(()));
+            }
+            return;
+        }
         if let Some(s) = r.stop {
             match s.why {
                 Why::Deadline => self.failed(format!("не готов за {} с", READY_BOUND.as_secs())),
@@ -910,11 +1046,7 @@ impl Owner {
             // В10: при живом ядре — сбой модуля, перезапуск его не лечит.
             self.failed("модуль потерял поток событий");
         } else {
-            let how = match (code, status.and_then(|s| s.signal())) {
-                (Some(c), _) => format!("код {c}"),
-                (None, Some(s)) => format!("сигнал {s}"),
-                (None, None) => "статус выхода не получен".to_owned(),
-            };
+            let how = ended(status);
             if r.ready {
                 // Один немедленный перезапуск; новый запуск — без `ready`.
                 log::warn(format_args!("модуль {}: упал после готовности ({how}), перезапуск", self.name()));
@@ -930,7 +1062,7 @@ impl Owner {
 pub(crate) mod tests {
     use super::*;
     use crate::data::CoreData;
-    use crate::module::{Broken, Found, ModuleInfo, Modules, ReadyError, Source};
+    use crate::module::{Broken, Found, HookError, ModuleInfo, Modules, ReadyError, Source};
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::State;
@@ -1296,6 +1428,486 @@ pub(crate) mod tests {
         x.adopt(i).unwrap();
         ex.take(&aa).await.unwrap();
         assert_eq!(x.w.store.get().exclusive.get("routing"), Some(&aa));
+        x.fin().await;
+    }
+
+    /// Скрипт: обычный запуск — `run`, хук удаления — `hook`.
+    fn with_hook(run: &str, hook: &str) -> String {
+        format!("if [ \"$1\" = uninstall ]; then\n{hook}\nexit 0\nfi\n{run}")
+    }
+
+    /// Опросить будущее один раз и бросить: вызвавший ушёл, не дождавшись.
+    async fn drop_after_poll<T>(f: impl Future<Output = T>) {
+        tokio::select! {
+            biased;
+            _ = f => panic!("готово с первого опроса"),
+            () = std::future::ready(()) => {}
+        }
+    }
+
+    // Review Focus 2. Мутации: `start` не смотрит на занятость → `Ok`; `reset` — то же;
+    // `startable` в списке без занятости → `true`; `Drop` не отпускает → `Conflict` в конце.
+    #[tokio::test]
+    async fn claim_refuses_start_until_released() {
+        let mut x = mx(|d| vec![module(d, "aa", UP_SLEEP)]).await;
+        x.expect("aa", Starting).await;
+        let pid = x.up("aa").await;
+        x.ready("aa").await;
+        x.expect("aa", Running).await;
+        std::fs::write(x.d.join("data/aa.json"), "{}").unwrap();
+        let c = x.m.claim("aa").await.unwrap();
+        assert!(!alive(pid));
+        assert_eq!((x.m.state("aa"), x.m.pid("aa"), x.info("aa").startable), (Some(Stopped), None, false));
+        assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Conflict(Stopped)));
+        assert_eq!(x.m.start("aa").await, Err(ActionError::Conflict(Stopped)));
+        assert_eq!(x.m.reset("aa").await, Err(ActionError::Conflict(Stopped)));
+        x.m.sync().await;
+        assert_eq!((x.count("aa"), x.d.join("data/aa.json").exists()), (1, true));
+        drop(c);
+        x.m.sync().await;
+        x.expect("aa", Stopped).await;
+        assert_eq!((x.count("aa"), x.info("aa").startable), (1, true));
+        x.m.start("aa").await.unwrap();
+        x.expect("aa", Starting).await;
+        x.up("aa").await;
+        assert_eq!(x.count("aa"), 2);
+        assert_eq!(x.m.claim("zz").await.err(), Some(ActionError::NotFound));
+        x.fin().await;
+    }
+
+    // Мутация: `claim` не снимает ожидание → событие о зависимости меняет состояние, красный.
+    #[tokio::test]
+    async fn claim_dependency_event_does_not_launch() {
+        let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Iface, "Wireguard2").await;
+        x.expect("hello", Waiting).await;
+        let c = x.m.claim("hello").await.unwrap();
+        x.expect("hello", Stopped).await;
+        x.publish(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: HookName::IfCreated });
+        x.m.sync().await;
+        assert_eq!((changes(&mut x, "hello"), x.count("hello")), (vec![], 1));
+        drop(c);
+        x.fin().await;
+    }
+
+    // Мутации: `retire` не убирает запись → `Conflict` у `adopt`; не кончает владельца → `retire`
+    // висит; не публикует `removed` → красный; `claim` не смотрит на «закрыт» → не `Closed`.
+    #[tokio::test]
+    async fn claim_retire_removes_entry_and_owner() {
+        let mut x = mx(|d| vec![module(d, "aa", UP_SLEEP)]).await;
+        x.expect("aa", Starting).await;
+        let pid = x.up("aa").await;
+        let c = x.m.claim("aa").await.unwrap();
+        x.expect("aa", Stopped).await;
+        c.retire().await.unwrap();
+        let removed = Event::Invalidated { resource: "modules".into(), reason: "removed".into() };
+        assert!(std::iter::from_fn(|| x.tap.try_recv().ok()).any(|e| *e == removed));
+        assert!(!alive(pid) && x.m.list().is_empty() && x.reg.manifest("aa").is_none());
+        assert_eq!(x.m.start("aa").await, Err(ActionError::NotFound));
+        // Имя свободно, файлы сокета, замка и рабочего каталога — уже новой записи.
+        let i = edit(module(&x.d, "bb", UP_SLEEP), |m| m.name = "aa".parse().unwrap());
+        x.adopt(i).unwrap();
+        x.expect("aa", Starting).await;
+        let pid = x.up("bb").await;
+        assert_eq!(x.m.pid("aa"), Some(pid));
+        assert_eq!(orphan::holder(&x.d.join("run/mod-aa.lock")), Some(pid));
+        // Остановка ядра: занять и убрать запись нельзя.
+        let c = x.m.claim("aa").await.unwrap();
+        let down = x.m.clone().shutdown();
+        assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Closed));
+        assert_eq!(c.hook().await, Err(HookError::Closed));
+        assert_eq!(c.retire().await, Err(ActionError::Closed));
+        down.await;
+        assert!(x.reg.manifest("aa").is_some());
+    }
+
+    // B14. Мутация: `hook` без проверки → владельца нет, `Closed` вместо причины, красный.
+    #[tokio::test]
+    async fn claim_broken_entry_hook_fails_retire_removes() {
+        let x = mx(|_| Vec::new()).await;
+        x.m.adopt(Found::Broken(Broken { name: "aa".parse().unwrap(), reason: "r".into() })).unwrap();
+        let c = x.m.claim("aa").await.unwrap();
+        assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Conflict(Failed)));
+        assert_eq!(c.hook().await, Err(HookError::Failed("файлы модуля повреждены".into())));
+        assert_eq!((x.m.state("aa"), x.reason("aa").as_str()), (Some(Failed), "r"));
+        c.retire().await.unwrap();
+        assert!(x.m.list().is_empty());
+        x.fin().await;
+    }
+
+    // Без процесса занятие состояния не меняет: причина `failed` и `outdated` нужны панели, если
+    // удаление не вышло. Мутация: всегда `Stopped` → красный.
+    #[tokio::test]
+    async fn claim_keeps_failed_and_outdated() {
+        let mut x = mx(|d| vec![module(d, "aa", "exit 1"), edit(module(d, "bb", "exit 0"), |m| m.version = "0.1".into())]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Failed).await;
+        x.expect("bb", Outdated).await;
+        for (n, want) in [("aa", Failed), ("bb", Outdated)] {
+            drop(x.m.claim(n).await.unwrap());
+            assert_eq!(x.m.state(n), Some(want), "{n}");
+            assert_eq!(changes(&mut x, n), [], "{n}");
+        }
+        assert_eq!(x.reason("aa"), "код 1");
+        x.fin().await;
+    }
+
+    // Процесс модуля, который не снять, держит замок: «процесса нет» неправда. Мутация: без
+    // проверки держателя → `Ok`, красный.
+    #[tokio::test]
+    async fn claim_refused_while_old_process_holds_lock() {
+        let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
+        let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
+        assert_eq!(x.m.claim("hello").await.err(), Some(ActionError::Conflict(Stopped)));
+        old.kill().unwrap();
+        old.wait().unwrap();
+        // Отказ занятым не оставил.
+        drop(x.m.claim("hello").await.unwrap());
+        x.fin().await;
+    }
+
+    // Занят, пока снимается процесс прежнего ядра: ответ — когда его нет, запуска нет. Мутация:
+    // запуск после `oust` без оглядки на команды → `Starting` вторично, красный.
+    #[tokio::test]
+    async fn claim_during_oust_launches_nothing() {
+        let mut old = None;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", UP_SLEEP);
+            // На SIGTERM выходит, только когда занятие уже в очереди владельца (`say`).
+            let body = r#"trap 'read c < "$AWGM_MODULE_DIR/cmd"; exit "$c"' TERM
+sleep 1000 >/dev/null & echo 0
+while :; do wait; done"#;
+            old = Some(stray(d, body).0);
+            vec![m]
+        })
+        .await;
+        x.expect("hello", Starting).await;
+        let (c, ()) = tokio::join!(x.m.claim("hello"), x.say("hello", "7"));
+        let c = c.unwrap();
+        assert_eq!(old.unwrap().wait().unwrap().code(), Some(7));
+        x.m.sync().await;
+        assert_eq!((changes(&mut x, "hello"), x.count("hello")), (vec![Stopped], 0));
+        drop(c);
+        x.fin().await;
+    }
+
+    // Занят раньше, чем владелец начал: запуска нет. Мутация: запуск без проверки занятости →
+    // `Starting`, красный.
+    #[tokio::test]
+    async fn claim_before_first_poll_launches_nothing() {
+        let mut x = mx(|_| Vec::new()).await;
+        let i = module(&x.d, "aa", UP_SLEEP);
+        x.adopt(i).unwrap();
+        let c = x.m.claim("aa").await.unwrap();
+        assert_eq!((changes(&mut x, "aa"), x.count("aa")), (vec![Stopped], 0));
+        drop(c);
+        x.m.sync().await;
+        assert_eq!((changes(&mut x, "aa"), x.count("aa")), (vec![], 0));
+        x.fin().await;
+    }
+
+    // Отмена раньше, чем просьбу взял владелец: модуль работает как работал — упавший
+    // перезапущен. Мутация: брошенная просьба исполняется → `Stopped`, красный.
+    #[tokio::test]
+    async fn claim_cancelled_before_owner_changes_nothing() {
+        let body = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
+        let mut x = mx(|d| vec![module(d, "aa", &body)]).await;
+        x.expect("aa", Starting).await;
+        x.up("aa").await;
+        x.ready("aa").await;
+        x.expect("aa", Running).await;
+        drop_after_poll(x.m.claim("aa")).await;
+        x.m.sync().await;
+        x.say("aa", "3").await;
+        x.expect("aa", Starting).await;
+        x.up("aa").await;
+        x.fin().await;
+    }
+
+    // Остановка ядра, вызванная, пока ждали владельца, — «закрыт», а не занятый модуль и не
+    // убранная запись. Мутации: `claim` без проверки после ожидания → `Ok`; `retire` без
+    // проверки под замком реестра → `Ok`, записи нет — красный.
+    #[tokio::test]
+    async fn claim_and_retire_see_shutdown_after_wait() {
+        for retire in [false, true] {
+            let mut x = mx(|d| vec![module(d, "aa", "exit 0")]).await;
+            x.expect("aa", Starting).await;
+            x.expect("aa", Stopped).await;
+            let m = x.m.clone();
+            let mut f: std::pin::Pin<Box<dyn Future<Output = Result<(), ActionError>>>> = if retire {
+                Box::pin(m.claim("aa").await.unwrap().retire())
+            } else {
+                Box::pin(async move { m.claim("aa").await.map(drop) })
+            };
+            drop_after_poll(&mut f).await;
+            // Владелец ответил, ответ ещё не прочитан.
+            x.m.sync().await;
+            let down = x.m.clone().shutdown();
+            assert_eq!(f.await, Err(ActionError::Closed), "retire: {retire}");
+            down.await;
+            assert_eq!(x.m.state("aa"), Some(Stopped));
+        }
+    }
+
+    // Имя освобождается, когда прежнего процесса нет: иначе его уборка снесла бы сокет и замок
+    // новой записи. Мутация: `retire` не ждёт брошенного хука → `adopt` проходит, красный.
+    #[tokio::test]
+    async fn claim_retire_keeps_name_until_hook_gone() {
+        let hook = r#"trap 'read c < "$AWGM_MODULE_DIR/cmd"; exit "$c"' TERM
+echo $$ > "$AWGM_MODULE_DIR/up"
+while :; do sleep 1000 & wait; done"#;
+        let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", hook))]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let c = x.m.claim("aa").await.unwrap();
+        let pid = tokio::select! {
+            r = c.hook() => panic!("{r:?}"),
+            pid = x.up("aa") => pid,
+        };
+        let i = module(&x.d, "bb", "exit 0");
+        let i = edit(i, |m| m.name = "aa".parse().unwrap());
+        let (r, ()) = tokio::join!(c.retire(), async {
+            x.m.sync().await;
+            assert_eq!(x.m.adopt(Found::Ok(i.clone())), Err(ActionError::Conflict(Stopped)));
+            assert!(alive(pid));
+            x.say("aa", "0").await;
+        });
+        assert_eq!((r, alive(pid), x.m.list().len()), (Ok(()), false, 0));
+        x.m.adopt(Found::Ok(i)).unwrap();
+        x.fin().await;
+    }
+
+    // Отмена посреди остановки: она доводится до конца, занятым модуль не остаётся. Мутация:
+    // занятость снимает только выданный `Claim` → `Conflict` у `start`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn claim_cancelled_midway_stops_and_frees() {
+        let h = hold();
+        let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
+echo $$ > "$AWGM_MODULE_DIR/up"
+while :; do sleep 1000 & wait; done"#;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", body);
+            mkfifo(&d.join("hello/term"));
+            vec![m]
+        })
+        .await;
+        x.expect("hello", Starting).await;
+        let pid = x.up("hello").await;
+        x.ready("hello").await;
+        x.expect("hello", Running).await;
+        let term = read_fifo(x.d.join("hello/term"));
+        let m = x.m.clone();
+        let t = tokio::spawn(async move { m.claim("hello").await.map(drop) });
+        assert_eq!(term.await, "t\n");
+        t.abort();
+        assert!(t.await.unwrap_err().is_cancelled());
+        tokio::time::advance(STOP_BOUND).await;
+        x.expect("hello", Stopped).await;
+        assert!(!alive(pid));
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Starting).await;
+        x.up("hello").await;
+        kill(x.m.pid("hello").unwrap(), libc::SIGKILL);
+        x.expect("hello", Failed).await;
+        drop(h);
+        x.fin().await;
+    }
+
+    // Q3. Мутации: запуск без аргумента → сценарий `run`; хук через `set(Starting)` →
+    // `module.changed` — красный.
+    #[tokio::test]
+    async fn hook_runs_bin_with_uninstall_and_env() {
+        let hook = r#"echo "$# $1 $AWGM_DATA_FILE" > "$AWGM_MODULE_DIR/args""#;
+        let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", hook))]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let c = x.m.claim("aa").await.unwrap();
+        assert_eq!(c.hook().await, Ok(()));
+        let want = format!("1 uninstall {}\n", x.d.join("data/aa.json").display());
+        assert_eq!(std::fs::read_to_string(x.d.join("aa/args")).unwrap(), want);
+        x.m.sync().await;
+        assert_eq!((changes(&mut x, "aa"), x.count("aa")), (vec![], 2));
+        assert!(!x.d.join("run/mod-aa").exists() && !x.d.join("run/mod-aa.lock").exists());
+        drop(c);
+        x.fin().await;
+    }
+
+    // Хук опознаётся на `core.sock` как модуль, но состояния не ведёт: ни `ready`, ни `blocked`,
+    // ни «Остановить» его не касаются, код 69 — обычный отказ. Мутации: pid хука не в реестре;
+    // `on_ready` без проверки хука; «Остановить» шлёт хуку SIGTERM; код 69 хука разбирается как у
+    // модуля → красный.
+    #[tokio::test]
+    async fn hook_pid_passes_core_sock_identity() {
+        let hook = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
+        let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", &hook))]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let c = x.m.claim("aa").await.unwrap();
+        let (r, ()) = tokio::join!(c.hook(), async {
+            let pid = x.up("aa").await;
+            assert_eq!(x.m.pid("aa"), Some(pid));
+            x.ready("aa").await;
+            x.blocked("aa", DepKind::Iface, "Wireguard2").await;
+            assert_eq!(x.m.stop("aa").await, Err(ActionError::Conflict(Stopped)));
+            assert_eq!(x.m.pid("aa"), Some(pid));
+            x.say("aa", "69").await;
+        });
+        assert_eq!(r, Err(HookError::Failed("код 69".into())));
+        assert_eq!(x.m.pid("aa"), None);
+        assert_eq!((x.m.state("aa"), x.info("aa").waiting_for, changes(&mut x, "aa")), (Some(Stopped), None, vec![]));
+        drop(c);
+        x.fin().await;
+    }
+
+    // Review Focus 6. Отказ хука состояние не меняет и пишется в журнал. Мутации: причина — всегда
+    // код; строка `E ` прежнего запуска не забыта; отказ запуска оставляет замок и каталог →
+    // красный.
+    #[tokio::test]
+    async fn hook_nonzero_reports_last_e_line() {
+        let hook = r#"[ -e "$AWGM_MODULE_DIR/loud" ] || exit 3
+echo "E первая" >&2; echo "E не снял правило" >&2; exit 3"#;
+        let mut x = mx(|d| vec![module(d, "aa", &with_hook("echo 'E порт занят' >&2; exit 1", hook))]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Failed).await;
+        let c = x.m.claim("aa").await.unwrap();
+        assert_eq!(c.hook().await, Err(HookError::Failed("код 3".into())));
+        std::fs::write(x.d.join("aa/loud"), "").unwrap();
+        crate::log::take_lines();
+        assert_eq!(c.hook().await, Err(HookError::Failed("не снял правило".into())));
+        assert!(crate::log::take_lines().contains(&"E модуль aa: хук удаления: не снял правило".to_owned()));
+        std::fs::remove_file(x.d.join("aa/run.sh")).unwrap();
+        let Err(HookError::Failed(why)) = c.hook().await else { panic!() };
+        assert!(why.contains(&x.d.join("aa/run.sh").display().to_string()), "{why}");
+        assert!(!x.d.join("run/mod-aa").exists() && !x.d.join("run/mod-aa.lock").exists());
+        assert_eq!((x.m.state("aa"), x.reason("aa").as_str(), changes(&mut x, "aa")), (Some(Failed), "код 1", vec![]));
+        drop(c);
+        x.fin().await;
+    }
+
+    // Мутации: срок не взведён → тест висит; без SIGKILL группе (оба места) → `wait_dead` висит;
+    // SIGKILL сразу → `term` не прочитать, тест висит.
+    #[tokio::test(start_paused = true)]
+    async fn hook_bound_60s_then_group_kill() {
+        let h = hold();
+        let hook = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
+sleep 1000 &
+echo $! > "$AWGM_MODULE_DIR/up"
+while :; do wait; done"#;
+        let mut x = mx(|d| {
+            let m = module(d, "aa", &with_hook("exit 0", hook));
+            mkfifo(&d.join("aa/term"));
+            vec![m]
+        })
+        .await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let c = x.m.claim("aa").await.unwrap();
+        let t0 = Instant::now();
+        let (r, kid) = tokio::join!(c.hook(), async {
+            let kid = x.up("aa").await;
+            let pid = x.m.pid("aa").unwrap();
+            let term = read_fifo(x.d.join("aa/term"));
+            tokio::time::advance(HOOK_BOUND - Duration::from_millis(1)).await;
+            x.m.sync().await;
+            assert!(!crate::log::take_lines().iter().any(|l| l.contains("не закончил")));
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert_eq!(term.await, "t\n");
+            assert!(alive(pid) && alive(kid));
+            tokio::time::advance(STOP_BOUND).await;
+            kid
+        });
+        assert_eq!(r, Err(HookError::Failed("не закончил за 60 с".into())));
+        assert_eq!(t0.elapsed(), HOOK_BOUND + STOP_BOUND);
+        wait_dead(kid).await;
+        drop((c, h));
+        x.fin().await;
+    }
+
+    // Мутация: без границы длины строки → 1 МиБ в хвосте, красный.
+    #[tokio::test]
+    async fn hook_stderr_flood_is_bounded() {
+        let hook = r"head -c 1048576 /dev/zero | tr '\0' a >&2";
+        let mut x = mx(|d| vec![module(d, "aa", &with_hook("echo 'I запуск' >&2", hook))]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let c = x.m.claim("aa").await.unwrap();
+        assert_eq!(c.hook().await, Ok(()));
+        assert_eq!(x.info("aa").stderr_tail, ["I запуск".to_owned(), "--- хук удаления ---".to_owned(), "a".repeat(STDERR_LINE_MAX)]);
+        drop(c);
+        x.fin().await;
+    }
+
+    // Мутации: `Shutdown` не останавливает хук → `shutdown` висит; итог по коду выхода → `Failed`.
+    #[tokio::test]
+    async fn hook_shutdown_returns_closed() {
+        let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", UP_SLEEP))]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let c = x.m.claim("aa").await.unwrap();
+        let (r, pid) = tokio::join!(c.hook(), async {
+            let pid = x.up("aa").await;
+            x.m.clone().shutdown().await;
+            pid
+        });
+        assert_eq!((r, alive(pid)), (Err(HookError::Closed), false));
+        assert_eq!(c.hook().await, Err(HookError::Closed));
+        assert_eq!(x.count("aa"), 2);
+    }
+
+    // Отмена. Брошенный хук остаётся под надзором владельца: до его конца модуль не
+    // запускается, повторный вызов ждёт тот же процесс, новое занятие его снимает.
+    // Мутации: `start` без проверки процесса → второй экземпляр или `Failed`; повторный `hook`
+    // запускает заново → `Failed` — красный.
+    #[tokio::test]
+    async fn hook_cancelled_stays_supervised() {
+        let hook = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
+        let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", &hook))]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        // Брошен до владельца: не запускался.
+        let c = x.m.claim("aa").await.unwrap();
+        drop_after_poll(c.hook()).await;
+        x.m.sync().await;
+        assert_eq!((x.m.pid("aa"), x.count("aa")), (None, 1));
+        // Брошен на ходу, вызван снова: итог того же процесса.
+        let pid = tokio::select! {
+            r = c.hook() => panic!("{r:?}"),
+            pid = x.up("aa") => pid,
+        };
+        assert_eq!(x.m.pid("aa"), Some(pid));
+        let (r, ()) = tokio::join!(c.hook(), x.say("aa", "0"));
+        assert_eq!((r, x.count("aa")), (Ok(()), 2));
+        // Брошены и хук, и занятие.
+        let pid = tokio::select! {
+            r = c.hook() => panic!("{r:?}"),
+            pid = x.up("aa") => pid,
+        };
+        drop(c);
+        assert_eq!(x.m.start("aa").await, Err(ActionError::Conflict(Stopped)));
+        assert_eq!((x.m.pid("aa"), alive(pid)), (Some(pid), true));
+        let c = x.m.claim("aa").await.unwrap();
+        assert!(!alive(pid));
+        assert_eq!(changes(&mut x, "aa"), []);
+        drop(c);
+        x.fin().await;
+    }
+
+    // Отмена. `retire`, брошенный до владельца, ничего не убрал и модуль отпустил. Мутация:
+    // `Drop` не отпускает после отменённого `retire` → `Conflict`, красный.
+    #[tokio::test]
+    async fn claim_retire_cancelled_keeps_entry() {
+        let mut x = mx(|d| vec![module(d, "aa", "exit 0")]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let c = x.m.claim("aa").await.unwrap();
+        drop_after_poll(c.retire()).await;
+        assert_eq!(x.m.state("aa"), Some(Stopped));
+        x.m.start("aa").await.unwrap();
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
         x.fin().await;
     }
 

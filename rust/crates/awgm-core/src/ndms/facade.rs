@@ -458,6 +458,34 @@ impl Ndms {
         })
     }
 
+    /// Снос всех интерфейсов модуля при его удалении (Q3): владелец — по метке в свежем списке,
+    /// как в `remove_guest`. Процесса модуля уже нет, но начатое им создание идёт до конца и
+    /// метку ставит последней — список читается после него, под замком создания. Возврат —
+    /// снятые id. Отказ NDMS по одному интерфейсу остальные не держит, возвращается первый; нет
+    /// ответа или связи — дальше не идём.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
+    pub(crate) async fn remove_labeled(&self, module: &ModuleName) -> Result<Vec<String>, GuestError> {
+        let map = {
+            let _flight = self.creation_flight().await;
+            self.ifaces.confirm_all().await.map_err(guest_rci)?
+        };
+        let own: Vec<&str> = map.values().filter(|i| owner_of(&i.description).is_some_and(|(m, _)| m == *module)).map(|i| i.id.as_str()).collect();
+        if own.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hold = self.saver.hold_for_removal().await;
+        let (mut gone, mut first) = (Vec::new(), None);
+        for id in own {
+            match self.remove(id, &hold).await.map_err(guest_write) {
+                Ok(Removed::Gone) => gone.push(id.to_owned()),
+                Ok(Removed::AlreadyAbsent) => {}
+                Err(e @ GuestError::Rejected(_)) => drop(first.get_or_insert(e)),
+                Err(e) => return Err(e),
+            }
+        }
+        first.map_or(Ok(gone), Err)
+    }
+
     /// `GET /ndms/rci/<path>` (В4): путь — белым списком, тело как есть, без кэша.
     pub async fn read_guest(&self, _g: &Granted<NdmsRead>, module: &ModuleName, path: &str) -> Result<Value, GuestError> {
         let ids: Vec<String> = guest::read_allowed(path).map_err(GuestError::Invalid)?.into_iter().map(str::to_owned).collect();
@@ -2046,6 +2074,70 @@ mod tests {
         assert_eq!(rm("Wireguard2").await, Ok(GuestRemoved::Gone));
         assert_eq!(lists(), before + 1);
         assert_eq!(cmds(&c.f), vec![json!({"interface":{"Wireguard2":{"no":true}}})]);
+    }
+
+    fn aa() -> ModuleName {
+        "aa".parse().unwrap()
+    }
+
+    // Q3. Метка другого модуля, туннеля и описание без метки — не наши. Мутации: сравнение по
+    // началу строки `[awgm:aa` → снесён и `aab`; по карте вместо свежего списка → GET не вырос.
+    #[tokio::test]
+    async fn remove_labeled_only_own() {
+        let f = FakeNdms::start(KN1810).await;
+        for (id, d) in [("Wireguard1", "x [awgm:aa/s1]"), ("Wireguard2", "[awgm:aab/s1]"), ("Wireguard3", "[awgm:t-abcdef]"), ("Wireguard4", "[awgm:aa/s1] x")] {
+            f.set_iface(id, json!({"description": d}));
+        }
+        let c = chan_on(f).await;
+        let before = c.f.gets("/rci/show/interface");
+        assert_eq!(c.r.ndms.remove_labeled(&aa()).await, Ok(vec!["Wireguard1".to_owned()]));
+        assert_eq!(cmds(&c.f), vec![forms::remove("Wireguard1")]);
+        assert_eq!(c.f.gets("/rci/show/interface"), before + 1);
+        assert_eq!(c.r.ndms.remove_labeled(&"zz".parse().unwrap()).await, Ok(vec![]));
+        assert_eq!(cmds(&c.f).len(), 1);
+    }
+
+    // Отказ по одному интерфейсу остальные не держит, но виден; отсутствующий — не отказ и не
+    // «снят». Мутации: выход на первом отказе → `Wireguard3` не снесён; отказ проглочен → `Ok`;
+    // `AlreadyAbsent` в ответе → два id — красный.
+    #[tokio::test]
+    async fn remove_labeled_rejection_does_not_stop_others() {
+        let f = FakeNdms::start(KN1810).await;
+        for id in ["Wireguard1", "Wireguard2", "Wireguard3"] {
+            f.set_iface(id, json!({"description": "[awgm:aa/s1]"}));
+        }
+        f.rule(&forms::remove("Wireguard1").to_string(), Reply::Status("boom"));
+        f.rule(&forms::remove("Wireguard2").to_string(), Reply::Status("unable to find interface"));
+        let c = chan_on(f).await;
+        let all = ["Wireguard1", "Wireguard2", "Wireguard3"].map(forms::remove);
+        assert_eq!(c.r.ndms.remove_labeled(&aa()).await, Err(GuestError::Rejected(vec![(0, "boom".into())])));
+        assert_eq!(cmds(&c.f), all);
+
+        let f = FakeNdms::start(KN1810).await;
+        for id in ["Wireguard2", "Wireguard3"] {
+            f.set_iface(id, json!({"description": "[awgm:aa/s1]"}));
+        }
+        f.rule(&forms::remove("Wireguard2").to_string(), Reply::Status("unable to find interface"));
+        let c = chan_on(f).await;
+        assert_eq!(c.r.ndms.remove_labeled(&aa()).await, Ok(vec!["Wireguard3".to_owned()]));
+    }
+
+    // Создание, начатое модулем до остановки, доводится и без него, а метка ложится последней:
+    // список до его конца интерфейса своим не назовёт. Мутация: без `creation_flight` → список
+    // не ждёт, красный.
+    #[tokio::test]
+    async fn remove_labeled_waits_creation_in_flight() {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("Wireguard1", json!({"description": "[awgm:aa/s1]"}));
+        let c = chan_on(f).await;
+        let before = c.f.gets("/rci/show/interface");
+        let flight = c.r.ndms.creation_flight().await;
+        let n = c.r.ndms.clone();
+        let rm = tokio::spawn(async move { n.remove_labeled(&aa()).await });
+        // Одноместный замок ждут: `rm` дошёл до него, а не до списка.
+        assert!(tokio::time::timeout(Duration::from_millis(200), async { while c.f.gets("/rci/show/interface") == before { tokio::task::yield_now().await } }).await.is_err());
+        drop(flight);
+        assert_eq!(within(rm).await.unwrap(), Ok(vec!["Wireguard1".to_owned()]));
     }
 
     // В4. Мутация: чёрный список вместо белого → `show/a b` уходит, красный.

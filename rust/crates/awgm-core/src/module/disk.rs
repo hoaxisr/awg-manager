@@ -136,6 +136,39 @@ fn remove(path: &Path) {
     }
 }
 
+/// Файлы хуков NDM, оставленные модулем (MODULES.md §8): `<ndm>/*.d/NN-awgm-<модуль>-*`, `NN` —
+/// две цифры. Возврат — удалённые. Отказ по одному пути остальные не держит; возвращается
+/// первый. Блокирующее.
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
+pub fn remove_hook_files(ndm: &Path, module: &ModuleName) -> io::Result<Vec<PathBuf>> {
+    let at = |p: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
+    let list = |p: &Path| -> io::Result<Vec<std::fs::DirEntry>> {
+        match std::fs::read_dir(p) {
+            // `NotADirectory` — файл с именем `*.d`.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(Vec::new()),
+            r => r.and_then(|d| d.collect()).map_err(|e| at(p, e)),
+        }
+    };
+    let tail = format!("-awgm-{module}-");
+    let ours = |name: &[u8]| name.len() >= 2 && name[..2].iter().all(u8::is_ascii_digit) && name[2..].starts_with(tail.as_bytes());
+    let (mut gone, mut first) = (Vec::new(), None);
+    for dir in list(ndm)?.iter().filter(|e| e.file_name().as_encoded_bytes().ends_with(b".d")) {
+        let files = list(&dir.path()).unwrap_or_else(|e| {
+            first.get_or_insert(e);
+            Vec::new()
+        });
+        for f in files.iter().filter(|f| ours(f.file_name().as_encoded_bytes()) && !f.file_type().is_ok_and(|t| t.is_dir())) {
+            let p = f.path();
+            match std::fs::remove_file(&p) {
+                Ok(()) => gone.push(p),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => drop(first.get_or_insert(at(&p, e))),
+            }
+        }
+    }
+    first.map_or(Ok(gone), Err)
+}
+
 /// Только чтение: каталоги с годным именем модуля и ссылкой `current`. Блокирующее. Каталога нет
 /// — пусто; иной отказ чтения каталога — `Err`: «не прочиталось» не равно «модулей нет».
 pub fn find(modules: &Path) -> io::Result<Vec<Found>> {
@@ -456,6 +489,52 @@ mod tests {
         crate::log::take_lines();
         sweep(&t.join("none"));
         assert_eq!(crate::log::take_lines(), Vec::<String>::new());
+    }
+
+    // Q3. Мутации: без сверки цифр → `5-` или `ab-`; без `-` после имени → `aab`; любой каталог, не
+    // только `*.d` → `keep`; каталог с таким именем как файл → отказ — красный.
+    #[test]
+    fn remove_hook_files_exact_prefix() {
+        let t = TmpDir::new("ndm");
+        let aa: ModuleName = "aa".parse().unwrap();
+        assert_eq!(remove_hook_files(&t.join("none"), &aa).unwrap(), Vec::<PathBuf>::new());
+        for d in ["netfilter.d", "wan.d", "keep", "wan.d/50-awgm-aa-dir"] {
+            std::fs::create_dir_all(t.join(d)).unwrap();
+        }
+        std::fs::write(t.join("file.d"), "").unwrap();
+        let ours = ["netfilter.d/50-awgm-aa-x.sh", "wan.d/07-awgm-aa-y.sh"];
+        let others = ["50-awgm-aab-x.sh", "50-awgm-core.sh", "5-awgm-aa-x.sh", "ab-awgm-aa-x.sh", "500-awgm-aa-x.sh", "50-awgm-aa.sh"];
+        for f in ours.iter().map(|f| t.join(f)).chain(others.iter().map(|f| t.join("netfilter.d").join(f))).chain([t.join("keep/50-awgm-aa-x.sh")]) {
+            std::fs::write(f, "x").unwrap();
+        }
+        let before = tree(&t);
+        let mut gone = remove_hook_files(&t, &aa).unwrap();
+        gone.sort();
+        assert_eq!(gone, ours.map(|f| t.join(f)));
+        let want: Vec<PathBuf> = before.into_iter().filter(|p| !gone.contains(p)).collect();
+        assert_eq!(tree(&t), want);
+    }
+
+    // Отказ называет путь и остальное не держит. Мутация: выход на первом отказе → файл второго
+    // каталога цел (порядок чтения каталогов случаен: закрыты два из трёх); отказ проглочен →
+    // `Ok` — красный. Под root прав не отнять: тест пуст.
+    #[test]
+    fn remove_hook_files_failure_named_and_continues() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TmpDir::new("ndm");
+        for d in ["a.d", "b.d", "c.d"] {
+            std::fs::create_dir(t.join(d)).unwrap();
+            std::fs::write(t.join(d).join("50-awgm-aa-x"), "").unwrap();
+        }
+        let mode = |m| ["a.d", "c.d"].iter().for_each(|d| std::fs::set_permissions(t.join(d), std::fs::Permissions::from_mode(m)).unwrap());
+        mode(0o500);
+        let root = std::fs::File::create(t.join("a.d/y")).is_ok();
+        let r = remove_hook_files(&t, &"aa".parse().unwrap());
+        mode(0o700);
+        if !root {
+            assert!(r.unwrap_err().to_string().contains(".d/50-awgm-aa-x"));
+            assert!(!t.join("b.d/50-awgm-aa-x").exists() && t.join("a.d/50-awgm-aa-x").exists());
+        }
     }
 
     fn catalog_json(version: &str, url: &str) -> String {
