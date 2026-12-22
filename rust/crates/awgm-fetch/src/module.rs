@@ -1,4 +1,4 @@
-//! `awgm-fetch module`: скачать архив модуля, сверить sha256 и размер, сообщить ход строками.
+//! `awgm-fetch module`: скачать архив модуля, сверить sha256 и размер, распаковать, сообщить ход строками.
 //!
 //! Причина отказа — одна строка в stderr: в ней имя узла, но не адрес (путь и строка запроса
 //! ссылки могут нести ключ).
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use crate::fetch::{self, FetchError, Got, Opts};
+use crate::unpack;
 
 #[derive(Debug)]
 pub(crate) enum Fail {
@@ -55,7 +56,7 @@ pub(crate) fn parse_request(s: &[u8]) -> Result<Request, Fail> {
     serde_json::from_slice(s).map_err(|e| Fail::Usage(format!("запрос не разобран: строка {}, столбец {}", e.line(), e.column())))
 }
 
-/// Какие из строк `download` печатать: на каждые 5 % и последняя.
+/// Какие из строк хода (`download`, `unpack`) печатать: на каждые 5 % и последняя.
 struct Pace {
     bucket: u64,
     last: Option<u64>,
@@ -66,7 +67,7 @@ impl Pace {
         Pace { bucket: 0, last: None }
     }
 
-    fn step(&mut self, done: u64, total: u64) -> Option<Progress> {
+    fn step(&mut self, done: u64, total: u64) -> Option<(u64, u64)> {
         if total == 0 {
             return None;
         }
@@ -76,11 +77,11 @@ impl Pace {
         }
         self.bucket = b;
         self.last = Some(done);
-        Some(Progress::Download { done, total })
+        Some((done, total))
     }
 
-    fn finish(&self, bytes: u64) -> Option<Progress> {
-        (self.last != Some(bytes)).then_some(Progress::Download { done: bytes, total: bytes })
+    fn finish(&self, bytes: u64) -> Option<(u64, u64)> {
+        (self.last != Some(bytes)).then_some((bytes, bytes))
     }
 }
 
@@ -147,7 +148,7 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
                 &mut |done, total| {
                     // Без Content-Length долю считаем от заявленного размера.
                     let total = if total == 0 { req.size.unwrap_or(0) } else { total };
-                    pace.step(done, total).map_or(Ok(()), |p| emit_io(out, &p))
+                    pace.step(done, total).map_or(Ok(()), |(done, total)| emit_io(out, &Progress::Download { done, total }))
                 },
                 &mut host,
             )
@@ -162,7 +163,23 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
         }
         Source::File(path) => (read_file(path, req.max_archive).await?, false),
     };
-    let r = verify(&req, &got, &pace, out);
+    let r = verify(&req, &got, &pace, out).and_then(|()| {
+        let src = match &req.source {
+            Source::File(p) => p,
+            Source::Url(_) => &req.archive,
+        };
+        let mut up = Pace::new();
+        let unpacked = unpack::unpack(src, &req.dir, req.max_unpacked, &mut |done, total| {
+            up.step(done, total).map_or(Ok(()), |(done, total)| emit_io(out, &Progress::Unpack { done, total }))
+        })?;
+        if let Some((done, total)) = up.finish(unpacked) {
+            emit(out, &Progress::Unpack { done, total })?;
+        }
+        if downloaded {
+            let _ = std::fs::remove_file(&req.archive);
+        }
+        emit(out, &Progress::Done { sha256: got.sha256.clone(), archive: got.bytes, unpacked })
+    });
     if r.is_err() && downloaded {
         let _ = tokio::fs::remove_file(&req.archive).await;
     }
@@ -170,8 +187,8 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
 }
 
 fn verify(req: &Request, got: &Got, pace: &Pace, out: &mut dyn Write) -> Result<(), Fail> {
-    if let Some(p) = pace.finish(got.bytes) {
-        emit(out, &p)?;
+    if let Some((done, total)) = pace.finish(got.bytes) {
+        emit(out, &Progress::Download { done, total })?;
     }
     emit(out, &Progress::Verify)?;
     if let Some(size) = req.size
@@ -184,8 +201,7 @@ fn verify(req: &Request, got: &Got, pace: &Pace, out: &mut dyn Write) -> Result<
     {
         return Err(Fail::Hash(format!("sha256 архива {} вместо {want}", got.sha256)));
     }
-    // Распаковки пока нет: итог без распакованного.
-    emit(out, &Progress::Done { sha256: got.sha256.clone(), archive: got.bytes, unpacked: 0 })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -193,6 +209,7 @@ mod tests {
     use super::*;
     use crate::fetch::part_path;
     use crate::fetch::tests::{Act, Tmp, Validity, ok, pki, serve_once};
+    use crate::unpack::tests::{archive, file, rnd};
     use awgm_proto::fetch::{Progress, Source};
     use sha2::{Digest, Sha256};
     use std::cell::Cell;
@@ -200,6 +217,16 @@ mod tests {
     use std::rc::Rc;
 
     const HELLO_SHA: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    /// Архив с одним файлом, из `n` несжимаемых байт.
+    fn pack(tag: &str, n: usize) -> Vec<u8> {
+        archive(tag, &[file("manifest.json", &rnd(n, 5))])
+    }
+
+    fn with_dir(mut r: Request, d: &Tmp) -> Request {
+        r.dir = d.0.clone();
+        r
+    }
 
     fn hex(b: &[u8]) -> String {
         Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
@@ -230,20 +257,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn module_download_verified() {
-        let b = body(300);
+    async fn module_end_to_end_unpacks_and_removes_archive() {
+        let b = pack("e2e", 300);
+        let len = b.len() as u64;
         let p = pki(Validity::Ok);
         let (port, _) = serve_once(p.server, ok(&b)).await;
         let a = Tmp::new("m-ok");
+        let d = Tmp::new("m-ok-dir");
         let mut out = Vec::new();
-        let r = req(url(port), &a, Some(hex(&b)), Some(300));
+        let r = with_dir(req(url(port), &a, Some(hex(&b)), Some(len)), &d);
         run(r, &Opts::new(p.roots), &mut out).await.unwrap();
-        assert_eq!(std::fs::read(&a.0).unwrap(), b);
+        assert!(!a.0.exists() && !part_path(&a.0).exists(), "архив остался");
+        assert_eq!(std::fs::read(d.0.join("manifest.json")).unwrap(), rnd(300, 5));
         let l = lines(&out);
         let n = l.len();
-        assert_eq!(l[n - 3], Progress::Download { done: 300, total: 300 });
-        assert_eq!(l[n - 2], Progress::Verify);
-        assert_eq!(l[n - 1], Progress::Done { sha256: hex(&b), archive: 300, unpacked: 0 });
+        assert_eq!(l[n - 4], Progress::Download { done: len, total: len });
+        assert_eq!(l[n - 3], Progress::Verify);
+        assert_eq!(l[n - 2], Progress::Unpack { done: 300, total: 300 });
+        assert_eq!(l[n - 1], Progress::Done { sha256: hex(&b), archive: len, unpacked: 300 });
+    }
+
+    #[tokio::test]
+    async fn module_unpack_failure_removes_archive_and_dir() {
+        // Хэш верен, но это не архив: отказ распаковки, как и сверки, убирает скачанное.
+        let b = body(300);
+        let p = pki(Validity::Ok);
+        let (port, _) = serve_once(p.server, ok(&b)).await;
+        let a = Tmp::new("m-badtar");
+        let d = Tmp::new("m-badtar-dir");
+        let e = run(with_dir(req(url(port), &a, Some(hex(&b)), None), &d), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+        assert_eq!(e.code(), 12, "{e:?}");
+        assert!(!a.0.exists() && !d.0.exists());
     }
 
     #[tokio::test]
@@ -284,13 +328,15 @@ mod tests {
 
     #[tokio::test]
     async fn module_unknown_hash_is_reported() {
+        let b = pack("unk", 10);
         let p = pki(Validity::Ok);
-        let (port, _) = serve_once(p.server, ok("hello")).await;
+        let (port, _) = serve_once(p.server, ok(&b)).await;
         let a = Tmp::new("m-unk");
+        let d = Tmp::new("m-unk-dir");
         let mut out = Vec::new();
-        run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut out).await.unwrap();
+        run(with_dir(req(url(port), &a, None, None), &d), &Opts::new(p.roots), &mut out).await.unwrap();
         let l = lines(&out);
-        assert_eq!(l.last(), Some(&Progress::Done { sha256: HELLO_SHA.into(), archive: 5, unpacked: 0 }));
+        assert_eq!(l.last(), Some(&Progress::Done { sha256: hex(&b), archive: b.len() as u64, unpacked: 10 }));
     }
 
     #[tokio::test]
@@ -368,16 +414,22 @@ mod tests {
 
     #[tokio::test]
     async fn module_progress_is_sparse() {
-        let b = body(1 << 20);
+        let b = pack("sparse", 2 << 20);
+        let len = b.len() as u64;
         let p = pki(Validity::Ok);
         // Кусками по 1 КиБ: на проводе это сотни кусков.
         let (port, _) = serve_once(p.server, ok(&b)).await;
         let a = Tmp::new("m-sparse");
+        let dir = Tmp::new("m-sparse-dir");
         let mut out = Vec::new();
-        run(req(url(port), &a, Some(hex(&b)), None), &Opts::new(p.roots), &mut out).await.unwrap();
+        run(with_dir(req(url(port), &a, Some(hex(&b)), None), &dir), &Opts::new(p.roots), &mut out).await.unwrap();
         let d: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Download { .. })).collect();
         assert!(d.len() <= 21 && d.len() >= 2, "{}", d.len());
-        assert_eq!(d.last(), Some(&Progress::Download { done: 1 << 20, total: 1 << 20 }));
+        assert_eq!(d.last(), Some(&Progress::Download { done: len, total: len }));
+        // Распаковка по кускам в 64 КиБ — тоже не строка на кусок; последняя — итог.
+        let u: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Unpack { .. })).collect();
+        assert!(!u.is_empty() && u.len() <= 21, "{}", u.len());
+        assert_eq!(u.last(), Some(&Progress::Unpack { done: 2 << 20, total: 2 << 20 }));
         // Тот же ход при кусках по 1 КиБ напрямую.
         let mut pace = Pace::new();
         let n = (0..1024u64).filter_map(|i| pace.step((i + 1) * 1024, 1 << 20)).count();
@@ -386,22 +438,26 @@ mod tests {
 
     #[tokio::test]
     async fn module_file_source() {
-        let b = body(300);
+        let b = pack("file", 300);
+        let len = b.len() as u64;
         let src = Tmp::new("m-file-src");
         std::fs::write(&src.0, &b).unwrap();
         let a = Tmp::new("m-file-arc");
+        let d = Tmp::new("m-file-dir");
         let mut out = Vec::new();
-        let r = req(Source::File(src.0.clone()), &a, Some(hex(&b)), Some(300));
+        let r = with_dir(req(Source::File(src.0.clone()), &a, Some(hex(&b)), Some(len)), &d);
         run(r, &Opts::new(rustls::RootCertStore::empty()), &mut out).await.unwrap();
         let l = lines(&out);
         assert_eq!(
             l,
             vec![
-                Progress::Download { done: 300, total: 300 },
+                Progress::Download { done: len, total: len },
                 Progress::Verify,
-                Progress::Done { sha256: hex(&b), archive: 300, unpacked: 0 }
+                Progress::Unpack { done: 300, total: 300 },
+                Progress::Done { sha256: hex(&b), archive: len, unpacked: 300 }
             ]
         );
+        assert_eq!(std::fs::read(d.0.join("manifest.json")).unwrap(), rnd(300, 5));
         assert_eq!(std::fs::read(&src.0).unwrap(), b);
         assert!(!a.0.exists());
         // Несовпадение: исходный файл остаётся.
@@ -514,13 +570,14 @@ mod tests {
 
     #[tokio::test]
     async fn module_total_falls_back_to_declared_size() {
-        let b = body(1 << 20);
+        let b = pack("nolen", 1 << 20);
         let p = pki(Validity::Ok);
         // Без Content-Length: тело до закрытия соединения.
         let (port, _) = serve_once(p.server, Act::Respond("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(), b.clone())).await;
         let a = Tmp::new("m-nolen");
+        let dir = Tmp::new("m-nolen-dir");
         let mut out = Vec::new();
-        run(req(url(port), &a, Some(hex(&b)), Some(1 << 20)), &Opts::new(p.roots), &mut out).await.unwrap();
+        run(with_dir(req(url(port), &a, Some(hex(&b)), Some(b.len() as u64)), &dir), &Opts::new(p.roots), &mut out).await.unwrap();
         let d: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Download { .. })).collect();
         assert!(d.len() > 2 && d.len() <= 21, "{}", d.len());
     }

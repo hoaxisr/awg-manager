@@ -1,5 +1,6 @@
 mod fetch;
 mod module;
+mod unpack;
 
 use std::process::ExitCode;
 

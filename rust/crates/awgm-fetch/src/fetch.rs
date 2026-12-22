@@ -450,6 +450,7 @@ pub(crate) mod tests {
         }
         fn clean(&self) {
             let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir_all(&self.0);
             let _ = std::fs::remove_file(part_path(&self.0));
         }
     }

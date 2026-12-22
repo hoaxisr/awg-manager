@@ -20,6 +20,9 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12", "zeroize"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 webpki-roots = "1"
+# Архив модуля: zstd и tar на чистом Rust (на mips нет готового C).
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "sync"] }
