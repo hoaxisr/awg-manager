@@ -202,10 +202,6 @@ pub enum ConfigError {
     RewriteWithoutAddresses {
         pattern: String,
     },
-    /// shoes rejects `0.0.0.0` and `::` as static answers.
-    RewriteToUnspecified {
-        pattern: String,
-    },
     /// The later pattern would win in shoes although the earlier one is first.
     RewriteOrder {
         earlier: String,
@@ -257,12 +253,6 @@ impl fmt::Display for ConfigError {
             }
             Self::RewriteWithoutAddresses { pattern } => {
                 write!(f, "the rewrite of {pattern:?} has no address")
-            }
-            Self::RewriteToUnspecified { pattern } => {
-                write!(
-                    f,
-                    "the rewrite of {pattern:?} points to an unspecified address"
-                )
             }
             Self::RewriteOrder { earlier, later } => write!(
                 f,
@@ -738,9 +728,6 @@ fn hosts(rewrites: &[Rewrite]) -> Result<Vec<(String, Vec<IpAddr>)>, ConfigError
             return Err(ConfigError::RewriteWithoutAddresses { pattern });
         }
         let addresses: Vec<IpAddr> = rewrite.addresses.iter().map(IpAddr::to_canonical).collect();
-        if addresses.iter().any(IpAddr::is_unspecified) {
-            return Err(ConfigError::RewriteToUnspecified { pattern });
-        }
         if earlier.iter().any(|entry| entry.covers(&parsed)) {
             continue;
         }
@@ -1307,14 +1294,15 @@ pub(crate) mod tests {
                 pattern: "example.com".to_owned()
             }
         );
-        for unspecified in ["0.0.0.0", "::", "::ffff:0.0.0.0"] {
-            assert_eq!(
-                with(rewrite("ads.example", &["192.0.2.1", unspecified])),
-                ConfigError::RewriteToUnspecified {
-                    pattern: "ads.example".to_owned()
-                }
-            );
-        }
+    }
+
+    // B17: an unspecified address is the answer as written.
+    #[test]
+    fn b17_unspecified_address_is_an_answer() {
+        assert_eq!(
+            hosts_of(vec![rewrite("ads.example", &["0.0.0.0", "::"])]),
+            [host("ads.example", &["0.0.0.0", "::"])]
+        );
     }
 
     // B19: every invalid part refuses the whole configuration and names itself.
