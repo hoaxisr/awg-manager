@@ -1,7 +1,8 @@
 import { m } from '$lib/i18n';
 import { formatBitRate, formatDuration, secondsSince } from '$lib/utils/format';
+import { serverNow } from '$lib/utils/serverClock';
 import { backendLabel } from '$lib/utils/backendAvailability';
-import { linkCheckEnabled, pingView, systemTunnelState, tunnelPing, tunnelState, type Connectivity } from '$lib/utils/tunnelState';
+import { linkCheckEnabled, pingView, systemTunnelState, toggleBlock, tunnelPing, tunnelState, type Connectivity } from '$lib/utils/tunnelState';
 import type { AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import type { TunnelListItem, SystemTunnel, ExternalTunnel } from '$lib/types';
 import { externalActive, externalStatusLabel, isManagedTunnelOn, managedRouteMeta } from '../tunnelPageSelectors';
@@ -95,7 +96,7 @@ function server(
 
 function awgState(t: TunnelListItem, conn: Connectivity | undefined): TunnelRowViewFull['state'] {
 	const st = tunnelState(t, conn);
-	const sub = st.kind === 'up' && t.startedAt ? formatDuration(secondsSince(t.startedAt)) : st.reason;
+	const sub = st.kind === 'up' && t.startedAt ? formatDuration(secondsSince(t.startedAt, serverNow())) : st.reason;
 	return { label: st.label, tone: st.tone, sub };
 }
 
@@ -116,8 +117,8 @@ export function awgRows(list: TunnelListItem[], h: AwgRowHandlers, view: AwgRowV
 			toggle: {
 				checked: isManagedTunnelOn(t),
 				busy: loading,
-				disabled: loading || t.hasAddressConflict === true || !!t.locked,
-				title: t.locked ? m.tunnels_card_locked_title() : t.hasAddressConflict ? m.tunnels_card_conflict_title() : undefined,
+				disabled: loading || toggleBlock(t) !== undefined,
+				title: toggleBlock(t),
 				onchange: () => void h.handleToggleOnOff(t.id),
 			},
 			type: awgVersionLabel(t.awgVersion),

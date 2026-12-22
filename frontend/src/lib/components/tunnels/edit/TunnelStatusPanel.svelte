@@ -6,8 +6,9 @@
 	import { watchLinkChecks } from '../linkChecks.svelte';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { formatBytes, formatDuration, formatRelativeTime, secondsSince } from '$lib/utils/format';
+	import { serverNow } from '$lib/utils/serverClock';
 	import { checkTunnelLink, removeTunnel, toggleTunnel } from '$lib/utils/tunnelActions';
-	import { linkCheckEnabled, TONE_BADGE, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
+	import { linkCheckEnabled, TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 	import type { TunnelListItem, TunnelReferencedError } from '$lib/types';
@@ -21,7 +22,7 @@
 	let { tunnel: t, ondeleted }: Props = $props();
 
 	const connectivity = tunnels.connectivityMap;
-	let now = $state(Date.now());
+	let now = $state(serverNow());
 	let busy = $state(false);
 	let checking = $state(false);
 	let deleting = $state(false);
@@ -29,10 +30,10 @@
 	let chartOpen = $state(false);
 	let referenced = $state<TunnelReferencedError | null>(null);
 
-	watchLinkChecks(() => [t], () => $connectivity);
+	watchLinkChecks(() => [t]);
 
 	$effect(() => {
-		const timer = setInterval(() => (now = Date.now()), 1000);
+		const timer = setInterval(() => (now = serverNow()), 1000);
 		return () => clearInterval(timer);
 	});
 
@@ -41,14 +42,8 @@
 	const st = $derived(tunnelState(t, conn, now));
 	const ping = $derived(tunnelPing(t, conn));
 	const canCheck = $derived((t.status === 'running' || t.status === 'broken') && !t.hasAddressConflict && linkCheckEnabled(t));
-	const handshake = $derived.by(() => {
-		void now;
-		return t.lastHandshake ? formatRelativeTime(t.lastHandshake) : m.tunnel_status_no_handshake_yet();
-	});
-	const uptime = $derived.by(() => {
-		void now;
-		return t.startedAt ? formatDuration(secondsSince(t.startedAt)) : '';
-	});
+	const handshake = $derived(t.lastHandshake ? formatRelativeTime(t.lastHandshake, now) : m.tunnel_status_no_handshake_yet());
+	const uptime = $derived(t.startedAt ? formatDuration(secondsSince(t.startedAt, now)) : '');
 	const lockNote = $derived(t.locked ? m.tunnels_card_locked_title() : undefined);
 
 	async function toggle(): Promise<void> {
@@ -79,7 +74,7 @@
 			checked={on}
 			onchange={toggle}
 			loading={busy}
-			disabled={t.locked || t.hasAddressConflict}
+			disabled={toggleBlock(t) !== undefined}
 			ariaLabel={t.name}
 			spinner="overlay"
 			controlled

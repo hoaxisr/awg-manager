@@ -97,6 +97,14 @@ describe('awgRows', () => {
 		expect(r.toggle?.disabled).toBe(true);
 	});
 
+	it('адрес занят: выключенный не включить (с причиной), работающий выключить можно', () => {
+		const [off] = awgRows([tunnel({ hasAddressConflict: true, status: 'stopped' })], handlers(), view());
+		expect(off.toggle?.disabled).toBe(true);
+		expect(off.toggle?.title).toContain('Адрес');
+		const [on] = awgRows([tunnel({ hasAddressConflict: true })], handlers(), view());
+		expect(on.toggle?.disabled).toBe(false);
+	});
+
 	it('имя ведёт в карточку, переключатель и глаз вызывают обработчики', () => {
 		const h = handlers();
 		const [r] = awgRows([tunnel()], h, view({ endpointVisible: () => true }));

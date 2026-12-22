@@ -8,8 +8,9 @@
 	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { backendLabel } from '$lib/utils/backendAvailability';
 	import { formatBitRate, formatDuration } from '$lib/utils/format';
+	import { serverNow } from '$lib/utils/serverClock';
 	import { checkTunnelLink, toggleTunnel } from '$lib/utils/tunnelActions';
-	import { TONE_BADGE, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
+	import { TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 	import type { TunnelListItem } from '$lib/types';
@@ -19,9 +20,9 @@
 	let busy = $state<Record<string, boolean>>({});
 	let checking = $state<Record<string, boolean>>({});
 	let tick = $state(0);
-	let now = $state(Date.now());
+	let now = $state(serverNow());
 
-	watchLinkChecks(() => list, () => $connectivity);
+	watchLinkChecks(() => list);
 
 	$effect(() => subscribeTraffic(() => tick++));
 	$effect(() => {
@@ -29,7 +30,7 @@
 	});
 	// Время работы идёт каждую секунду, пока карточка на экране.
 	$effect(() => {
-		const timer = setInterval(() => (now = Date.now()), 1000);
+		const timer = setInterval(() => (now = serverNow()), 1000);
 		return () => clearInterval(timer);
 	});
 
@@ -60,7 +61,7 @@
 
 {#if !$tunnels.data}
 	{#if $tunnels.status === 'error'}
-		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => void tunnels.refetch()} />
+		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
 	{:else}
 		<p class="empty">{m.tunnels_loading()}</p>
 	{/if}
@@ -79,7 +80,7 @@
 					checked={isTunnelOn(t.status)}
 					onchange={() => toggle(t)}
 					loading={busy[t.id]}
-					disabled={t.locked || t.hasAddressConflict}
+					disabled={toggleBlock(t) !== undefined}
 					ariaLabel={t.name}
 					size="sm"
 					spinner="overlay"
@@ -102,6 +103,7 @@
 							/>
 						{/if}
 						{#if note}<span class="note">{note}</span>{/if}
+						{#if t.locked}<span class="note">{toggleBlock(t)}</span>{/if}
 					</div>
 				</div>
 				{#if r}

@@ -9,7 +9,7 @@ vi.mock('$lib/stores/tunnels', async () => {
 	return {
 		tunnels: {
 			subscribe: state.subscribe, set: state.set, start: h.start, stop: h.stop, refetch: h.refetch,
-			connectivityMap, updateConnectivity: vi.fn(),
+			connectivityMap, unsettled: writable(new Set()), linkGeneration: () => 0, updateConnectivity: vi.fn(),
 		},
 	};
 });
