@@ -7,9 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::path::Path;
 
 use tokio::sync::oneshot;
 
@@ -26,65 +24,41 @@ fn fcntl_lock(fd: RawFd, op: libc::c_int) -> std::io::Result<libc::flock> {
     if unsafe { libc::fcntl(fd, op, &mut l) } < 0 { Err(std::io::Error::last_os_error()) } else { Ok(l) }
 }
 
-/// Поток, ждущий конца держателя (`released`), и его файл.
-struct Waiter {
-    path: PathBuf,
-    file: Arc<File>,
-    thread: JoinHandle<()>,
-}
-
-/// Ожидания, не снятые `settle`. Одни на процесс, как и таблица дескрипторов, которую
-/// унаследует любой его потомок.
-static WAITERS: Mutex<Vec<Waiter>> = Mutex::new(Vec::new());
-
-fn waiters() -> MutexGuard<'static, Vec<Waiter>> {
-    WAITERS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Живой процесс модуля, запущенный этим или прежним ядром, — и тот, чей файл замка уже удалён,
-/// если его конца ещё ждут. Номер вне 2.. (замок другого рода или из чужого пространства pid) —
-/// держатель есть, но слать ему сигнал нельзя.
+/// Живой процесс модуля, запущенный этим или прежним ядром. Номер вне 2.. (замок другого рода
+/// или из чужого пространства pid) — держатель есть, но слать ему сигнал нельзя.
 pub(super) fn holder(path: &Path) -> Option<i32> {
-    let held = |f: &File| {
-        let l = fcntl_lock(f.as_raw_fd(), libc::F_GETLK).ok()?;
-        (l.l_type != libc::F_UNLCK as libc::c_short).then_some(l.l_pid)
-    };
-    File::open(path).ok().and_then(|f| held(&f)).or_else(|| waiters().iter().filter(|w| w.path == path).find_map(|w| held(&w.file)))
+    let f = File::open(path).ok()?;
+    let l = fcntl_lock(f.as_raw_fd(), libc::F_GETLK).ok()?;
+    (l.l_type != libc::F_UNLCK as libc::c_short).then_some(l.l_pid)
 }
 
-/// Завершается, когда держателя не стало. Ждёт отдельный поток, а не `spawn_blocking`:
-/// неубиваемый процесс не должен держать выход рантайма.
+/// Завершается, когда держателя не стало. Файл открывается до возврата, а не в потоке: позже по
+/// этому пути может лежать замок уже нового процесса. Ждёт отдельный поток, а не
+/// `spawn_blocking`: неубиваемый процесс не должен держать выход рантайма.
 pub(super) fn released(path: &Path) -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
-    // Файла нет — ждать нечего: `tx` брошен, ожидание кончено.
-    if let Ok(f) = OpenOptions::new().write(true).open(path) {
-        let file = Arc::new(f);
-        let f = file.clone();
-        let thread = std::thread::spawn(move || {
+    let f = OpenOptions::new().write(true).open(path);
+    std::thread::spawn(move || {
+        if let Ok(f) = f {
             while fcntl_lock(f.as_raw_fd(), libc::F_SETLKW).is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted) {}
-            let _ = tx.send(());
-        });
-        waiters().push(Waiter { path: path.to_owned(), file, thread });
-    }
+        }
+        // `f` закрыт — замок отпущен до ответа.
+        let _ = tx.send(());
+    });
     rx
 }
 
-/// Конец потоков `released` этого файла и закрытие их дескрипторов. Потомок унаследовал бы
-/// дескриптор, а закрытие его в `exec` сняло бы замок, взятый потомком на том же файле. Звать,
-/// когда держателя нет (`holder`): замок свободен, и поток кончается сразу, без срока.
-pub(super) fn settle(path: &Path) {
-    let done: Vec<Waiter> = waiters().extract_if(.., |w| w.path == path).collect();
-    for w in done {
-        let _ = w.thread.join();
-    }
-}
-
 /// Для `pre_exec`: процесс берёт замок до `exec` и держит до смерти. Звать, когда держателя
-/// нет: сначала кончаются ожидания прежнего (`settle`). Между `fork` и `exec` — только системные
-/// вызовы и запись чисел в буфер на стеке, без аллокаций и замков.
+/// нет: файл всегда новый. Прежний ещё может быть открыт у ядра (`released`), потомок
+/// унаследует дескриптор, и его закрытие в `exec` сняло бы замок, будь файл тем же. Между
+/// `fork` и `exec` — только системные вызовы и запись чисел в буфер на стеке, без аллокаций и
+/// замков.
 pub(super) fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Result<()> + Send + Sync + 'static> {
-    settle(path);
-    let f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     Ok(move || {
         fcntl_lock(f.as_raw_fd(), libc::F_SETLK)?;
         let mut buf = [0u8; 32];
