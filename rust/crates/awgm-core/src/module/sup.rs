@@ -25,9 +25,9 @@ use tokio::net::unix::pipe;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Paths, Shared, Slot, lock};
+use super::{ActionError, Paths, Shared, Slot, lock, orphan};
 use crate::bus::{Bus, Event};
 use crate::log;
 use crate::tunnel::record::TunnelId;
@@ -221,7 +221,7 @@ fn reap(child: &mut Child, sh: &Mutex<Shared>) -> Option<ExitStatus> {
 }
 
 /// `target` > 0 — процесс, < 0 — группа.
-fn kill(target: i32, sig: libc::c_int) {
+pub(super) fn kill(target: i32, sig: libc::c_int) {
     // SAFETY: kill(2) без указателей; ESRCH (процесса или группы уже нет) — не ошибка.
     unsafe { libc::kill(target, sig) };
 }
@@ -314,7 +314,12 @@ impl Owner {
     }
 
     pub(crate) async fn run(mut self) {
-        self.begin();
+        self.oust().await;
+        if self.closing {
+            self.set(ModuleState::Stopped, None);
+        } else {
+            self.begin();
+        }
         while !(self.closing && self.run.is_none()) {
             #[cfg(test)]
             if let Some(h) = self.hold.take() {
@@ -368,6 +373,35 @@ impl Owner {
     /// `AWGM_RUN_DIR`: пустой перед каждым запуском, снимается после выхода.
     fn run_dir(&self) -> PathBuf {
         self.paths.run.join(module_run_dir(self.name()))
+    }
+
+    /// Замок процесса модуля (`orphan`).
+    fn lock_file(&self) -> PathBuf {
+        self.paths.run.join(format!("mod-{}.lock", self.name()))
+    }
+
+    /// Процесс модуля, переживший прежнее ядро (R009): остановка по тем же правилам, что
+    /// своего, — SIGTERM, через `STOP_BOUND` SIGKILL группе и процессу. Не вышел и после —
+    /// запуск откажет на занятом замке (`spawn_proc`).
+    async fn oust(&mut self) {
+        let f = self.lock_file();
+        let Some(pid) = orphan::holder(&f) else { return orphan::sweep(&f) };
+        log::warn(format_args!("модуль {}: остановка процесса {pid}, оставшегося от прежнего ядра", self.name()));
+        self.set(ModuleState::Starting, None);
+        // Ожидание — раньше сигнала: замок открыт, пока файл точно тот же.
+        let mut gone = orphan::released(&f);
+        kill(pid, libc::SIGTERM);
+        if timeout(STOP_BOUND, &mut gone).await.is_err() {
+            kill(-pid, libc::SIGKILL);
+            kill(pid, libc::SIGKILL);
+            let _ = timeout(STOP_BOUND, &mut gone).await;
+        }
+        // Исполнители, оставшиеся в группе.
+        kill(-pid, libc::SIGKILL);
+        // Команды, пришедшие за время ожидания: остановка ядра — раньше запуска.
+        while let Ok(cmd) = self.rx.try_recv() {
+            self.on_cmd(cmd);
+        }
     }
 
     fn peer_state(&self, name: &str) -> Option<ModuleState> {
@@ -470,6 +504,10 @@ impl Owner {
         check_sock_len(sock)?;
         crate::create_data_dir(&self.paths.data)?;
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+        let lock_file = self.lock_file();
+        if let Some(pid) = orphan::holder(&lock_file) {
+            return Err(format!("прежний процесс модуля (pid {pid}) не завершился"));
+        }
         let run_dir = self.run_dir();
         match std::fs::remove_dir_all(&run_dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&run_dir, e)),
@@ -498,6 +536,9 @@ impl Owner {
         if let Some(p) = std::env::var_os("PATH") {
             cmd.env("PATH", p);
         }
+        let hold = orphan::hold(&lock_file).map_err(|e| io(&lock_file, e))?;
+        // SAFETY: замыкание пригодно между `fork` и `exec` (см. `hold`).
+        unsafe { cmd.pre_exec(hold) };
         let child = cmd.spawn().map_err(|e| io(&bin, e))?;
         // Конец записи закрывается с `cmd`: дальше он только у процессов модуля.
         drop(cmd);
@@ -682,7 +723,7 @@ impl Owner {
         if self.closing {
             return Err(ActionError::Closed);
         }
-        if self.run.is_some() {
+        if self.run.is_some() || orphan::holder(&self.lock_file()).is_some() {
             return Err(ActionError::Conflict(self.state()));
         }
         let f = self.data_file();
@@ -758,12 +799,13 @@ impl Owner {
         kill(-r.pid, libc::SIGKILL);
         r.drain().into_iter().for_each(|l| self.line(l));
         let status = reap(&mut r.child, &self.slot().sh);
-        // Упавший модуль оставил бы свой сокет.
-        let sock = &self.slot().sock;
-        if let Err(e) = std::fs::remove_file(sock)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn(format_args!("{}: {e}", sock.display()));
+        // Упавший модуль оставил бы свой сокет; замок уже снят вместе с процессом.
+        for f in [&self.slot().sock, &self.lock_file()] {
+            if let Err(e) = std::fs::remove_file(f)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn(format_args!("{}: {e}", f.display()));
+            }
         }
         // Рабочий каталог — tmpfs: конфиги исполнителей (в них секреты) модуль не переживают.
         let run_dir = self.run_dir();
@@ -1334,6 +1376,128 @@ exit 0"#;
         x.up("hello").await;
         wait_dead(kid).await;
         x.fin().await;
+    }
+
+    /// Процесс модуля `hello` от прежнего ядра: `body` под замком, в своей группе; ждёт `up`.
+    fn stray(d: &Path, body: &str) -> (Child, i32) {
+        std::fs::create_dir_all(d.join("run")).unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(body).env("AWGM_MODULE_DIR", d.join("hello")).process_group(0).stdout(Stdio::piped());
+        let hold = orphan::hold(&d.join("run/mod-hello.lock")).unwrap();
+        // SAFETY: замыкание пригодно между `fork` и `exec` (см. `hold`).
+        unsafe { cmd.pre_exec(hold) };
+        let mut c = cmd.spawn().unwrap();
+        let mut s = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(c.stdout.take().unwrap()), &mut s).unwrap();
+        (c, s.trim().parse().unwrap())
+    }
+
+    // R009. Исполнитель без окружения и дескриптора замка снят вместе с лидером, глухим к
+    // SIGTERM. Мутации: без `oust` → SIGTERM не приходит, чтение `term` висит; без SIGKILL по
+    // границе → тест висит; не снимать файл замка после выхода → красный.
+    #[tokio::test(start_paused = true)]
+    async fn module_orphan_killed_before_start() {
+        let h = hold();
+        let mut old = None;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", UP_SLEEP);
+            let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
+env -i sleep 1000 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- >/dev/null & echo $!
+while :; do wait; done"#;
+            mkfifo(&d.join("hello/term"));
+            old = Some(stray(d, body));
+            vec![m]
+        })
+        .await;
+        let (mut old, kid) = old.unwrap();
+        let term = read_fifo(x.d.join("hello/term"));
+        x.expect("hello", Starting).await;
+        assert_eq!(x.m.pid("hello"), None);
+        assert_eq!(term.await, "t\n");
+        assert_eq!(x.count("hello"), 0, "второй экземпляр при живом первом");
+        tokio::time::advance(STOP_BOUND).await;
+        x.expect("hello", Starting).await;
+        drop(h);
+        assert_eq!(old.wait().unwrap().signal(), Some(libc::SIGKILL));
+        wait_dead(kid).await;
+        let pid = x.up("hello").await;
+        assert_eq!(orphan::holder(&x.d.join("run/mod-hello.lock")), Some(pid));
+        let f = x.d.join("run/mod-hello.lock");
+        x.m.clone().shutdown().await;
+        assert!(!f.exists(), "каталог ядра не опустеет");
+    }
+
+    // R009: исполнитель остался в группе, лидер вышел сам до старта ядра или по SIGTERM.
+    // Мутации: без SIGKILL группе в `sweep` или после ожидания в `oust` → `wait_dead` висит.
+    #[tokio::test]
+    async fn module_orphan_group_killed_after_leader() {
+        for tail in ["", "; wait"] {
+            let mut kid = 0;
+            let mut old = None;
+            let mut x = mx(|d| {
+                let m = module(d, "hello", UP_SLEEP);
+                let (mut c, k) = stray(d, &format!("sleep 1000 >/dev/null & echo $!{tail}"));
+                if tail.is_empty() {
+                    c.wait().unwrap();
+                }
+                assert!(alive(k));
+                (kid, old) = (k, Some(c));
+                vec![m]
+            })
+            .await;
+            x.expect("hello", Starting).await;
+            wait_dead(kid).await;
+            x.up("hello").await;
+            old.unwrap().wait().unwrap();
+            x.fin().await;
+        }
+    }
+
+    // R009: прежний процесс не снять — второй экземпляр не запускается, файл данных не
+    // удаляется. Мутации: без `holder` в `spawn_proc` → причина другая; в `reset` → файла нет.
+    #[tokio::test]
+    async fn module_held_lock_refuses_start_and_reset() {
+        let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
+        let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
+        std::fs::write(x.d.join("data/hello.json"), "{}").unwrap();
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Failed).await;
+        assert_eq!(x.reason("hello"), format!("прежний процесс модуля (pid {}) не завершился", old.id()));
+        assert_eq!(x.m.reset("hello").await, Err(ActionError::Conflict(Failed)));
+        assert!(x.d.join("data/hello.json").exists());
+        old.kill().unwrap();
+        old.wait().unwrap();
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
+        x.fin().await;
+    }
+
+    // Остановка ядра, пока ждём прежний процесс: новый не запускается. Мутация: `begin` без
+    // проверки `closing` → остановка не кончается, тест висит.
+    #[tokio::test(start_paused = true)]
+    async fn module_shutdown_while_orphan_dies() {
+        let h = hold();
+        let mut old = None;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", UP_SLEEP);
+            mkfifo(&d.join("hello/term"));
+            old = Some(stray(d, r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#));
+            vec![m]
+        })
+        .await;
+        let term = read_fifo(x.d.join("hello/term"));
+        x.expect("hello", Starting).await;
+        assert_eq!(term.await, "t\n");
+        let sd = tokio::spawn(x.m.clone().shutdown());
+        tokio::time::advance(STOP_BOUND).await;
+        sd.await.unwrap();
+        drop(h);
+        old.unwrap().0.wait().unwrap();
+        assert_eq!(x.count("hello"), 0);
+        assert_eq!(x.m.state("hello"), Some(Stopped));
     }
 
     fn create_body(name: &str) -> Value {
