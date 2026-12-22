@@ -1,11 +1,16 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, fireEvent, screen } from '@testing-library/svelte';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { get } from 'svelte/store';
+import { render, fireEvent, screen, waitFor } from '@testing-library/svelte';
 import LoginForm from './LoginForm.svelte';
 import { locale } from '$lib/i18n';
+import { api } from '$lib/api/client';
+import { auth, isLoading } from '$lib/stores/auth';
 
 afterEach(() => {
 	locale.set('ru');
 	localStorage.clear();
+	auth.clearError();
+	vi.restoreAllMocks();
 });
 
 // Язык меняется в настройках, а они за авторизацией: англоязычный
@@ -35,5 +40,29 @@ describe('LoginForm: язык до входа', () => {
 	it('подписывает группу переключателя для экранного диктора', () => {
 		render(LoginForm);
 		expect(screen.getByRole('group', { name: 'Язык интерфейса' })).toBeTruthy();
+	});
+});
+
+describe('LoginForm: ввод', () => {
+	it('курсор сразу в логине', () => {
+		render(LoginForm);
+		expect(document.activeElement).toBe(screen.getByLabelText('Логин'));
+	});
+
+	it('неверный пароль: форма на месте, логин сохранён, курсор в пустом пароле', async () => {
+		await auth.logout(); // снимает начальный loading
+		vi.spyOn(api, 'login').mockRejectedValue(new Error('Неверный логин или пароль'));
+		render(LoginForm);
+		const login = screen.getByLabelText<HTMLInputElement>('Логин');
+		const password = screen.getByLabelText<HTMLInputElement>('Пароль');
+		await fireEvent.input(login, { target: { value: 'admin' } });
+		await fireEvent.input(password, { target: { value: 'wrong' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Войти' }));
+		// isLoading прячет форму целиком (+layout): во время входа он молчит.
+		expect(get(isLoading)).toBe(false);
+		expect((await screen.findByRole('alert')).textContent).toContain('Неверный логин или пароль');
+		await waitFor(() => expect(document.activeElement).toBe(password));
+		expect(login.value).toBe('admin');
+		expect(password.value).toBe('');
 	});
 });

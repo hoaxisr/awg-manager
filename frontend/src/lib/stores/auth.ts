@@ -81,7 +81,8 @@ function createAuthStore() {
 		},
 
 		async login(login: string, password: string, method: LoginMethod) {
-			update((s) => ({ ...s, loading: true, error: null }));
+			// loading не трогаем: по нему страница прячет форму, и введённое пропало бы.
+			update((s) => ({ ...s, error: null }));
 
 			try {
 				const result = await api.login(login, password, method);
@@ -97,7 +98,6 @@ function createAuthStore() {
 			} catch (e) {
 				update((s) => ({
 					...s,
-					loading: false,
 					error: e instanceof Error ? e.message : m.api_auth_error()
 				}));
 				return false;
