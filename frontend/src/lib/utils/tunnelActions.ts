@@ -45,9 +45,10 @@ export function toggleTunnel(t: Named & { status: string }): Promise<boolean> {
  * остаётся. name — проверку попросил человек, об отказе надо сказать.
  */
 export async function checkTunnelLink(id: string, name?: string): Promise<void> {
+	const generation = tunnels.linkGeneration(id);
 	try {
 		const r = await api.checkConnectivity(id);
-		tunnels.updateConnectivity(id, r.connected, r.latency ?? null);
+		tunnels.updateConnectivity(id, generation, r.connected, r.latency ?? null);
 	} catch (e) {
 		if (name) notifyFailure((reason) => m.tunnel_check_failed({ name, reason }), e);
 	}

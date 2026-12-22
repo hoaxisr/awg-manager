@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // Сторы тянут api-клиент на импорте; сеть в тесте — подменённый fetch.
-vi.mock('$lib/api/client', () => ({ api: {} }));
+vi.mock('$lib/api/client', () => ({ api: { getTunnelsAll: async () => (await (await fetch('/api/tunnels/all')).json()).data } }));
 
 import { tunnels } from './tunnels';
 import { pingCheckStatus } from './pingcheck';

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('$lib/api/client', () => ({ api: {} }));
+vi.mock('$lib/api/client', () => ({ api: { getTunnelsAll: async () => (await (await fetch('/api/tunnels/all')).json()).data } }));
 
 // F983: снимок туннелей живёт событиями; фонового опроса /api/tunnels/all нет.
 describe('tunnels store', () => {

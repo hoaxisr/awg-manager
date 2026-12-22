@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-	tunnels: { start: vi.fn(), stop: vi.fn(), importConfig: vi.fn(), updateConnectivity: vi.fn(), remove: vi.fn() },
+	tunnels: { start: vi.fn(), stop: vi.fn(), importConfig: vi.fn(), linkGeneration: vi.fn(), updateConnectivity: vi.fn(), remove: vi.fn() },
 	notifications: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 	api: { checkConnectivity: vi.fn() },
 }));
@@ -37,10 +37,11 @@ describe('toggleTunnel', () => {
 });
 
 describe('checkTunnelLink', () => {
-	it('итог проверки — в стор', async () => {
+	it('итог проверки — в стор, с поколением на момент начала', async () => {
+		h.tunnels.linkGeneration.mockReturnValueOnce(3).mockReturnValue(4);
 		h.api.checkConnectivity.mockResolvedValue({ connected: true, latency: 45 });
 		await checkTunnelLink('awg0');
-		expect(h.tunnels.updateConnectivity).toHaveBeenCalledWith('awg0', true, 45);
+		expect(h.tunnels.updateConnectivity).toHaveBeenCalledWith('awg0', 3, true, 45);
 	});
 
 	it('отказ проверки — не «нет связи»: прежний итог цел; говорим только о ручной', async () => {
