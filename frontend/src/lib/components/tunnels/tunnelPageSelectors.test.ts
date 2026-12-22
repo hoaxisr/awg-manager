@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-	awgStatusRank,
 	buildSingboxDelayMap,
 	filterSubscriptionsActiveCards,
 	externalStatusLabel,
@@ -10,7 +9,6 @@ import {
 	sortFilterExternalList,
 	sortFilterSingboxTunnels,
 	sortFilterSystemList,
-	tunnelStatusBucket,
 } from './tunnelPageSelectors';
 import type {
 	TunnelListItem,
@@ -53,21 +51,6 @@ const traffic = (entries: Array<[string, number, number]>): Map<string, SingboxT
 const delays = (entries: Array<[string, number[]]>): Map<string, number[]> => new Map(entries);
 
 describe('статусные хелперы', () => {
-	it('tunnelStatusBucket сводит статусы к вёдрам', () => {
-		expect(tunnelStatusBucket('running')).toBe('running');
-		expect(tunnelStatusBucket('needs_stop')).toBe('starting');
-		expect(tunnelStatusBucket('not_created')).toBe('stopped');
-		expect(tunnelStatusBucket('disabled')).toBe('disabled');
-		expect(tunnelStatusBucket('???')).toBe('other');
-	});
-
-	it('awgStatusRank даёт порядок running < starting < broken < stopped < disabled', () => {
-		const ranks = ['running', 'starting', 'broken', 'stopped', 'disabled', '???'].map((s) =>
-			awgStatusRank(awg({ status: s })),
-		);
-		expect(ranks).toEqual([0, 1, 2, 3, 4, 5]);
-	});
-
 	it('isManagedTunnelOn true для running/starting/broken', () => {
 		expect(isManagedTunnelOn(awg({ status: 'running' }))).toBe(true);
 		expect(isManagedTunnelOn(awg({ status: 'broken' }))).toBe(true);
@@ -112,9 +95,40 @@ describe('sortFilterAwgList', () => {
 		expect(sortFilterAwgList(list, '', 'status', true).map((t) => t.status)).toEqual(['running', 'stopped']);
 		expect(sortFilterAwgList(list, '', 'traffic', false).map((t) => t.id)).toEqual(['b', 'a']);
 	});
+
+	it('по состоянию — как оно показано, а не по сырому статусу', () => {
+		// Все running: у одного проверка не прошла, у другого связь ещё проверяется.
+		const running = [
+			awg({ id: 'bad', status: 'running' }),
+			awg({ id: 'new', status: 'running', lastHandshake: '' }),
+			awg({ id: 'off', status: 'disabled', enabled: false }),
+			awg({ id: 'ok', status: 'running' }),
+			awg({ id: 'err', status: 'disabled', enabled: true }),
+		];
+		const conn = new Map([
+			['bad', { connected: false, latency: null }],
+			['ok', { connected: true, latency: 5 }],
+		]);
+		expect(sortFilterAwgList(running, '', 'status', true, conn).map((t) => t.id)).toEqual(['ok', 'new', 'bad', 'err', 'off']);
+	});
 });
 
 describe('sortFilterSystemList / sortFilterExternalList', () => {
+	it('по состоянию: «Работает», «Нет связи», «Выключен»; у найденных — «Адрес занят» между живыми и неактивными', () => {
+		const systems = [
+			sys({ id: 'off', status: 'down' }),
+			sys({ id: 'bad', status: 'up' }),
+			sys({ id: 'ok', status: 'up' }),
+		];
+		const conn = new Map([
+			['bad', { connected: false, latency: null }],
+			['ok', { connected: true, latency: 5 }],
+		]);
+		expect(sortFilterSystemList(systems, '', 'status', true, conn).map((t) => t.id)).toEqual(['ok', 'bad', 'off']);
+		const externals = [ext({ interfaceName: 'idle' }), ext({ interfaceName: 'busy', conflictsWith: 'Дом' }), ext({ interfaceName: 'live', up: true })];
+		expect(sortFilterExternalList(externals, '', 'status', true).map((t) => t.interfaceName)).toEqual(['live', 'busy', 'idle']);
+	});
+
 	it('system: фильтр по описанию, сортировка по handshake', () => {
 		const list = [
 			sys({ id: 'wg2', description: 'Piter', peer: { lastHandshake: '2026-01-03T00:00:00Z' } as SystemTunnel['peer'] }),

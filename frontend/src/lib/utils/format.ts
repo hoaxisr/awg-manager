@@ -81,10 +81,10 @@ export function formatUptimeClock(sec: number): string {
 /**
  * Calculate seconds elapsed since an ISO timestamp
  */
-export function secondsSince(isoTimestamp: string): number {
+export function secondsSince(isoTimestamp: string, now = Date.now()): number {
     const d = new Date(isoTimestamp);
     if (isNaN(d.getTime())) return 0;
-    return Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    return Math.max(0, Math.floor((now - d.getTime()) / 1000));
 }
 
 /**
@@ -146,16 +146,15 @@ export function formatDateTimeWithOffset(timestamp: string, offsetMinutes?: numb
 
 /**
  * Относительное время на языке интерфейса («2 минуты назад» / "2 minutes ago").
+ * now — «сейчас» в мс; для штампов роутера — serverNow().
  */
-export function formatRelativeTime(timestamp: string | Date): string {
+export function formatRelativeTime(timestamp: string | Date, now = Date.now()): string {
     const date = typeof timestamp === 'string' ? new Date(timestamp) : timestamp;
 
     // Handle invalid dates
     if (isNaN(date.getTime())) return '—';
 
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffSec = Math.floor(diffMs / 1000);
+    const diffSec = Math.floor((now - date.getTime()) / 1000);
 
     if (diffSec < 10) return m.format_just_now(); // и «будущее» при расхождении часов
     if (diffSec < 60) return m.format_seconds_ago({ count: diffSec });

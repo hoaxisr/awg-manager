@@ -12,6 +12,7 @@
 	import TunnelSection from '../table/TunnelSection.svelte';
 	import TunnelTable from '../table/TunnelTable.svelte';
 	import type { TunnelColumn, TunnelRowView } from '../table/types';
+	import { sortFilterSystemList } from '../tunnelPageSelectors';
 	import { systemRows, type AwgRowView, type SystemSectionHandlers } from './awgRows';
 
 	interface Props {
@@ -92,8 +93,13 @@
 		stops.clear();
 	});
 
+	const conns = $derived(new Map(Object.entries(results)));
+	// Итоги проверок знает только раздел: порядок по состоянию — его, страница их не видит.
+	const sorted = $derived(
+		$awgTunnelTableSort.sortBy === 'status' ? sortFilterSystemList(list, '', 'status', $awgTunnelTableSort.sortAsc, conns) : list,
+	);
 	const rows = $derived(
-		systemRows(list, { ...handlers, checkEnabled: (id) => !checkOff(id), check: (id) => check(id, true) }, { ...view, connectivity: new Map(Object.entries(results)), pingChecking: checking }),
+		systemRows(sorted, { ...handlers, checkEnabled: (id) => !checkOff(id), check: (id) => check(id, true) }, { ...view, connectivity: conns, pingChecking: checking }),
 	);
 	const byId = $derived(new Map(list.map((t) => [t.id, t])));
 </script>

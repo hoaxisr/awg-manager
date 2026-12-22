@@ -1,7 +1,8 @@
 import { afterEach, describe, it, expect } from 'vitest';
 import { locale } from '$lib/i18n';
+import { noteServerDate } from './serverClock';
 import type { SystemTunnel, TunnelListItem } from '$lib/types';
-import { pingView, systemTunnelState, tunnelPing, tunnelState } from './tunnelState';
+import { pingView, stateRank, systemTunnelState, toggleBlock, tunnelPing, tunnelState } from './tunnelState';
 
 const NOW = Date.parse('2026-12-22T12:00:00Z');
 const ago = (sec: number) => new Date(NOW - sec * 1000).toISOString();
@@ -58,7 +59,32 @@ describe('tunnelState', () => {
 		const connectivityCheck = { method: 'handshake' as const };
 		expect(show({ connectivityCheck, lastHandshake: ago(120) }, bad)[0]).toBe('Работает');
 		expect(show({ connectivityCheck, lastHandshake: ago(600) }, ok)[0]).toBe('Нет связи');
-		expect(show({ connectivityCheck, lastHandshake: '' }, ok)[0]).toBe('Нет связи');
+	});
+
+	it('проверка по рукопожатию без штампа: судит сервер, до его ответа — «Подключается»', () => {
+		const over = { connectivityCheck: { method: 'handshake' as const }, lastHandshake: '' };
+		expect(show(over)).toEqual(['Подключается', 'warning', 'проверяем связь']);
+		expect(show(over, ok)[0]).toBe('Работает');
+		expect(show(over, bad)).toEqual(['Нет связи', 'danger', 'сервер не отвечает']);
+	});
+
+	it('старый штамп — не «Работает»: проверяем связь, а без проверки говорим, когда она была', () => {
+		const lastHandshake = ago(2 * 3600);
+		expect(show({ lastHandshake })).toEqual(['Подключается', 'warning', 'проверяем связь']);
+		expect(show({ lastHandshake }, ok)[0]).toBe('Работает');
+		const [label, tone, reason] = show({ lastHandshake, connectivityCheck: { method: 'disabled' } });
+		expect([label, tone]).toEqual(['Нет связи', 'danger']);
+		expect(reason).toMatch(/^последняя связь 2 ч.* назад$/);
+	});
+
+	it('свежесть штампа — по часам роутера, а не браузера', () => {
+		const real = Date.now();
+		// Роутер отстаёт на час: по часам браузера свежий штамп выглядел бы часовым.
+		noteServerDate(new Date(real - 3_600_000).toUTCString());
+		const fresh = t({ lastHandshake: new Date(real - 3_600_000 - 30_000).toISOString() });
+		expect(tunnelState(fresh).label).toBe('Работает');
+		noteServerDate(new Date(real).toUTCString());
+		expect(tunnelState(fresh).label).toBe('Подключается');
 	});
 
 	it('подключается: старт, первая проверка, восстановление', () => {
@@ -69,8 +95,11 @@ describe('tunnelState', () => {
 		expect(show(rec(0), bad)).toEqual(['Подключается', 'warning', 'связь пропала']);
 	});
 
-	it('выключен: все «не работает» без сбоя, в том числе stopped от сервера 2.x', () => {
-		for (const status of ['stopped', 'not_created', 'что-то новое']) expect(show({ status })).toEqual(['Выключен', 'muted', undefined]);
+	it('выключен только тот, кого выключили; включённый, но стоящий — ошибка', () => {
+		for (const status of ['stopped', 'not_created', 'что-то новое']) {
+			expect(show({ status, enabled: false })).toEqual(['Выключен', 'muted', undefined]);
+			expect(show({ status, enabled: true })).toEqual(['Ошибка', 'danger', 'включён, но не запущен']);
+		}
 		expect(show({ status: 'disabled', enabled: false })).toEqual(['Выключен', 'muted', undefined]);
 		expect(show({ status: 'needs_start' })).toEqual(['Выключен', 'muted', 'ожидает запуска']);
 		expect(show({ status: 'needs_stop' })).toEqual(['Выключен', 'muted', 'останавливается']);
@@ -78,13 +107,32 @@ describe('tunnelState', () => {
 
 	it('ошибка: конфликт адреса, неудавшийся старт, рассыпавшийся туннель', () => {
 		expect(show({ hasAddressConflict: true, status: 'stopped' })).toEqual(['Ошибка', 'danger', 'адрес занят другим туннелем']);
-		expect(show({ status: 'disabled', enabled: true })).toEqual(['Ошибка', 'danger', 'не запустился']);
+		expect(show({ status: 'disabled', enabled: true })).toEqual(['Ошибка', 'danger', 'включён, но не запущен']);
 		expect(show({ status: 'broken', backend: 'kernel' })).toEqual(['Ошибка', 'danger', 'поднялся не полностью']);
 		expect(show({ status: 'broken', statusDetails: 'обфускатор не запущен' })).toEqual(['Ошибка', 'danger', 'обфускатор не запущен']);
 	});
 
 	it('broken у NativeWG без причины — нет рукопожатия, то есть нет связи', () => {
 		expect(show({ status: 'broken' })).toEqual(['Нет связи', 'danger', 'сервер не отвечает']);
+	});
+});
+
+describe('toggleBlock', () => {
+	it('занятый адрес мешает включить, но не выключить', () => {
+		expect(toggleBlock(t({ hasAddressConflict: true, status: 'stopped' }))).toContain('Адрес');
+		expect(toggleBlock(t({ hasAddressConflict: true, status: 'running' }))).toBeUndefined();
+	});
+	it('замок держит в любом состоянии и говорит почему', () => {
+		for (const status of ['running', 'stopped']) expect(toggleBlock(t({ locked: true, status }))).toBeTruthy();
+		expect(toggleBlock(t())).toBeUndefined();
+	});
+});
+
+describe('stateRank', () => {
+	it('живое — впереди, выключенное — в конце', () => {
+		const rank = (over: Partial<TunnelListItem>, conn?: typeof ok | typeof bad) => stateRank(tunnelState(t(over), conn, NOW));
+		expect(rank({}, ok)).toBeLessThan(rank({}, bad));
+		expect(rank({}, bad)).toBeLessThan(rank({ status: 'disabled', enabled: false }));
 	});
 });
 

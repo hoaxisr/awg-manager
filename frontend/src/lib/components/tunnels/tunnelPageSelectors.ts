@@ -18,6 +18,7 @@ import {
 	compareNullableNumber,
 	compareString,
 } from '$lib/utils/tunnelTableSort';
+import { stateRank, systemTunnelState, tunnelState, type Connectivity } from '$lib/utils/tunnelState';
 import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
 
 type TrafficMap = Map<string, SingboxTraffic>;
@@ -31,27 +32,6 @@ export function latestPositiveDelay(history: number[]): number | null {
 }
 
 // --- статусные хелперы карточек/таблиц ---
-
-export function tunnelStatusBucket(status: string): 'running' | 'broken' | 'starting' | 'stopped' | 'disabled' | 'other' {
-	switch (status) {
-		case 'running':
-			return 'running';
-		case 'broken':
-			return 'broken';
-		case 'starting':
-		case 'needs_stop':
-		case 'stopping':
-			return 'starting';
-		case 'needs_start':
-		case 'stopped':
-		case 'not_created':
-			return 'stopped';
-		case 'disabled':
-			return 'disabled';
-		default:
-			return 'other';
-	}
-}
 
 export function isManagedTunnelOn(tunnel: TunnelListItem): boolean {
 	return ['running', 'starting', 'broken'].includes(tunnel.status);
@@ -77,27 +57,16 @@ export function externalStatusLabel(tunnel: ExternalTunnel): string {
 	return externalActive(tunnel) ? m.tunnel_state_up() : m.tunnels_status_inactive();
 }
 
+/** Порядок показанных слов: «Работает», «Адрес занят», «Неактивен». */
+function externalRank(tunnel: ExternalTunnel): number {
+	if (tunnel.conflictsWith) return 1;
+	return externalActive(tunnel) ? 0 : 2;
+}
+
 export function matchQuery(values: Array<string | null | undefined>, query: string): boolean {
 	const q = query.trim().toLowerCase();
 	if (!q) return true;
 	return values.some((value) => String(value ?? '').toLowerCase().includes(q));
-}
-
-export function awgStatusRank(tunnel: TunnelListItem): number {
-	switch (tunnelStatusBucket(tunnel.status)) {
-		case 'running':
-			return 0;
-		case 'starting':
-			return 1;
-		case 'broken':
-			return 2;
-		case 'stopped':
-			return 3;
-		case 'disabled':
-			return 4;
-		default:
-			return 5;
-	}
 }
 
 // --- сортировка/фильтрация списков вкладки AWG ---
@@ -107,6 +76,7 @@ export function sortFilterAwgList(
 	rawQuery: string,
 	sortBy: AwgTunnelSortKey | null,
 	asc: boolean,
+	connectivity: Map<string, Connectivity> = new Map(),
 ): TunnelListItem[] {
 	const query = rawQuery.trim().toLowerCase();
 	const filtered = list.filter((tunnel) =>
@@ -125,12 +95,13 @@ export function sortFilterAwgList(
 		),
 	);
 	if (!sortBy) return filtered;
+	const rank = (t: TunnelListItem) => stateRank(tunnelState(t, connectivity.get(t.id)));
 	return [...filtered].sort((a, b) => {
 		switch (sortBy) {
 			case 'name':
 				return applyDirection(compareString(a.name, b.name), asc);
 			case 'status':
-				return applyDirection(compareNullableNumber(awgStatusRank(a), awgStatusRank(b), false), asc);
+				return applyDirection(compareNullableNumber(rank(a), rank(b), false), asc);
 			case 'endpoint':
 				return applyDirection(compareString(a.endpoint, b.endpoint), asc);
 			case 'traffic':
@@ -155,6 +126,7 @@ export function sortFilterSystemList(
 	rawQuery: string,
 	sortBy: AwgTunnelSortKey | null,
 	asc: boolean,
+	connectivity: Map<string, Connectivity> = new Map(),
 ): SystemTunnel[] {
 	const query = rawQuery.trim().toLowerCase();
 	const filtered = list.filter((tunnel) =>
@@ -171,12 +143,13 @@ export function sortFilterSystemList(
 		),
 	);
 	if (!sortBy) return filtered;
+	const rank = (t: SystemTunnel) => stateRank(systemTunnelState(t, connectivity.get(t.id)));
 	return [...filtered].sort((a, b) => {
 		switch (sortBy) {
 			case 'name':
 				return applyDirection(compareString(a.description || a.id, b.description || b.id), asc);
 			case 'status':
-				return applyDirection(compareBool(a.status === 'up', b.status === 'up'), asc);
+				return applyDirection(compareNullableNumber(rank(a), rank(b), false), asc);
 			case 'endpoint':
 				return applyDirection(compareString(a.peer?.endpoint, b.peer?.endpoint), asc);
 			case 'traffic':
@@ -216,7 +189,7 @@ export function sortFilterExternalList(
 			case 'name':
 				return applyDirection(compareString(a.interfaceName, b.interfaceName), asc);
 			case 'status':
-				return applyDirection(compareBool(!!a.lastHandshake, !!b.lastHandshake), asc);
+				return applyDirection(compareNullableNumber(externalRank(a), externalRank(b), false), asc);
 			case 'endpoint':
 				return applyDirection(compareString(a.endpoint, b.endpoint), asc);
 			case 'traffic':

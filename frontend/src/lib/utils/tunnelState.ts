@@ -2,7 +2,10 @@
 // Берут «Обзор», список и карточка: один туннель не может быть там разным.
 import { m } from '$lib/i18n';
 import type { SystemTunnel, TunnelListItem } from '$lib/types';
+import { formatRelativeTime } from '$lib/utils/format';
+import { serverNow } from '$lib/utils/serverClock';
 import { singboxDelayState, type SingboxDelayState } from '$lib/utils/singboxDelay';
+import { isTunnelOn } from '$lib/utils/tunnelStatus';
 
 export type TunnelStateKind = 'up' | 'no_link' | 'connecting' | 'off' | 'error';
 export type TunnelStateTone = 'success' | 'danger' | 'warning' | 'muted';
@@ -29,6 +32,10 @@ type StateInput = Pick<
 	'status' | 'enabled' | 'backend' | 'hasAddressConflict' | 'statusDetails' | 'lastHandshake' | 'connectivityCheck'
 > & { pingCheck?: Pick<TunnelListItem['pingCheck'], 'status' | 'restartCount'> };
 
+/** Порядок состояний при сортировке списка: сначала живое, выключенное — в конце. */
+const KIND_RANK: Record<TunnelStateKind, number> = { up: 0, connecting: 1, no_link: 2, error: 3, off: 4 };
+export const stateRank = (s: TunnelState): number => KIND_RANK[s.kind];
+
 // Сервер считает рукопожатие свежим до 3 минут (checkHandshake); ещё 30 с —
 // шаг, с которым штамп приходит в панель.
 const HANDSHAKE_FRESH_MS = 210_000;
@@ -48,6 +55,16 @@ function make(kind: TunnelStateKind, reason?: string): TunnelState {
 	}
 }
 
+/**
+ * Почему переключатель недоступен; undefined — доступен. Занятый адрес мешает
+ * только включить: роутер не поднимет второй туннель с тем же адресом, а
+ * выключить уже поднятый ничто не мешает.
+ */
+export function toggleBlock(t: Pick<TunnelListItem, 'locked' | 'hasAddressConflict' | 'status'>): string | undefined {
+	if (t.locked) return m.tunnels_card_locked_title();
+	return t.hasAddressConflict && !isTunnelOn(t.status) ? m.tunnels_card_conflict_title() : undefined;
+}
+
 export function linkCheckEnabled(t: Pick<TunnelListItem, 'connectivityCheck'>): boolean {
 	return (t.connectivityCheck?.method ?? 'http') !== 'disabled';
 }
@@ -57,18 +74,29 @@ function runningState(t: StateInput, conn: Connectivity | undefined, now: number
 		const count = t.pingCheck.restartCount;
 		return make('connecting', count > 0 ? m.tunnel_state_reason_restart({ count }) : m.tunnel_state_reason_lost());
 	}
-	const checked = linkCheckEnabled(t);
-	// Проверку по рукопожатию фоновый обход не повторяет — смотрим на живой штамп.
+	const stamp = Date.parse(t.lastHandshake ?? '');
+	const fresh = now - stamp < HANDSHAKE_FRESH_MS;
 	if (t.connectivityCheck?.method === 'handshake') {
-		const at = Date.parse(t.lastHandshake ?? '');
-		return now - at < HANDSHAKE_FRESH_MS ? make('up') : make('no_link', m.tunnel_state_reason_no_reply());
+		// Проверку по рукопожатию фоновый обход не повторяет: живой штамп новее её
+		// итога. Штампа ещё нет — судит сервер, а до его ответа туннель подключается.
+		if (!Number.isNaN(stamp)) return fresh ? make('up') : make('no_link', m.tunnel_state_reason_no_reply());
+		if (!conn) return make('connecting', m.tunnel_state_reason_checking());
+		return conn.connected ? make('up') : make('no_link', m.tunnel_state_reason_no_reply());
 	}
+	const checked = linkCheckEnabled(t);
 	if (checked && conn) return conn.connected ? make('up') : make('no_link', m.tunnel_state_reason_probe());
-	if (t.lastHandshake) return make('up');
-	return checked ? make('connecting', m.tunnel_state_reason_checking()) : make('no_link', m.tunnel_state_reason_no_reply());
+	if (fresh) return make('up');
+	if (checked) return make('connecting', m.tunnel_state_reason_checking());
+	// Проверка выключена, судить можно только по штампу — старый показываем как есть.
+	return make(
+		'no_link',
+		Number.isNaN(stamp)
+			? m.tunnel_state_reason_no_reply()
+			: m.tunnel_state_reason_last_link({ ago: formatRelativeTime(new Date(stamp), now) }),
+	);
 }
 
-export function tunnelState(t: StateInput, conn?: Connectivity, now: number = Date.now()): TunnelState {
+export function tunnelState(t: StateInput, conn?: Connectivity, now: number = serverNow()): TunnelState {
 	if (t.hasAddressConflict) return make('error', m.tunnel_state_reason_conflict());
 	switch (t.status) {
 		case 'running':
@@ -87,11 +115,10 @@ export function tunnelState(t: StateInput, conn?: Connectivity, now: number = Da
 		case 'needs_stop':
 		case 'stopping':
 			return make('off', m.tunnel_state_reason_stopping());
-		case 'disabled':
-			// Включён, а запись роутера опущена — след неудавшегося старта.
-			return t.enabled ? make('error', m.tunnel_state_reason_failed_start()) : make('off');
 		default:
-			return make('off');
+			// stopped, disabled, not_created и незнакомые: включённый туннель стоит, а
+			// почему — сервер не говорит (сорвался запуск или опущен на роутере).
+			return t.enabled ? make('error', m.tunnel_state_reason_not_running()) : make('off');
 	}
 }
 
