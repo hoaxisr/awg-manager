@@ -216,6 +216,12 @@ impl LaunchSpec {
     }
 }
 
+/// The two lines of shoes (`src/process.rs`) after which its reload status is
+/// final: it serves, or it refused the file it was told to read.
+fn ends_a_start_or_reload(line: &str) -> bool {
+    line == "Servers ready" || line.starts_with("Reload rejected;")
+}
+
 fn redacted(line: &str, secret: &Secret) -> String {
     if secret.expose().is_empty() {
         line.to_owned()
@@ -318,6 +324,10 @@ pub trait Host: Send + Sync + 'static {
     /// the core's journal expects on the module's stderr.
     fn log(&self, line: &str);
 
+    /// The process with this run number finished starting or reloading: it
+    /// printed the line that ends either. Comes after [`Self::log`] of it.
+    fn settled(&self, run: u64);
+
     /// The process with this run number closed its output, which it does by
     /// exiting. Called once per run, after its last line, whether or not the
     /// exit was asked for.
@@ -384,6 +394,9 @@ impl ShoesProcess {
                 .spawn(move || {
                     let _ = for_each_line(output, |line| {
                         host.log(&format!("I shoes: {}", redacted(line, &secret)));
+                        if ends_a_start_or_reload(line) {
+                            host.settled(run);
+                        }
                     });
                     host.exited(run);
                 })
@@ -641,6 +654,32 @@ mod tests {
                     spec.config().path().display()
                 )),
                 line("to stderr ***"),
+                Event::Exited(7),
+            ]
+        );
+    }
+
+    // B37: only the line that ends a start or a reload is told to the host, after
+    // the line itself; a deferred reload is not over.
+    #[test]
+    fn b37_the_line_that_ends_a_start_or_reload_is_told() {
+        let dir = TestDir::new("process");
+        let script = dir.script(
+            "shoes",
+            "echo 'Servers ready'\necho 'Reload deferred until network recovery: x'\n\
+             echo 'not Servers ready'\necho 'Reload rejected; current servers retained: x' >&2",
+        );
+        let (process, events) = start(&spec(&dir, &script));
+        process.wait().expect("wait works");
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                line("Servers ready"),
+                Event::Settled(7),
+                line("Reload deferred until network recovery: x"),
+                line("not Servers ready"),
+                line("Reload rejected; current servers retained: x"),
+                Event::Settled(7),
                 Event::Exited(7),
             ]
         );

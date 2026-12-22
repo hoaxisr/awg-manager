@@ -15,6 +15,7 @@ use crate::process::Host;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Line(String),
+    Settled(u64),
     Exited(u64),
 }
 
@@ -30,6 +31,10 @@ impl TestHost {
 impl Host for TestHost {
     fn log(&self, line: &str) {
         let _ = self.0.send(Event::Line(line.to_owned()));
+    }
+
+    fn settled(&self, run: u64) {
+        let _ = self.0.send(Event::Settled(run));
     }
 
     fn exited(&self, run: u64) {

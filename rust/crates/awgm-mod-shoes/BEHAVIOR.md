@@ -3,8 +3,10 @@
 Go source (reference): `internal/singbox`, `internal/singbox/router`,
 `internal/singbox/dnsrewrite`. Executor: `shoes`, an external Rust proxy; its
 behaviour below was read from its source at `6d999799` (branch `awg-manager`),
-the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`.
-Status: under decision: Q1-Q14 are decided, one part of Q11 is open. B1-B36
+the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
+reload status of B37 was read from the uncommitted tree of branch
+`awgm-engine-q4-q6`, on top of `c4163ec0`.
+Status: under decision: Q1-Q14 are decided, one part of Q11 is open. B1-B37
 cover the library part and follow the agreed scope; anything that depends on an
 open question has no code.
 
@@ -64,7 +66,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   rule cache directory differ: stop and start, because shoes changes these only on a restart. Anything else:
   SIGHUP, during which the TUN device stays open but its connections close.
   Stopped: start. Failure: after a failed start shoes is stopped; after a failed
-  signal the next apply repeats the reload.
+  signal the next apply repeats the reload, and after a refusal too (B37).
 
 - **B11 - Stop.** Source: shoes `src/process.rs`. SIGTERM, wait, reap; shoes
   exits with 0. A requested stop is not a crash. Dropping the owner without a
@@ -73,10 +75,12 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B12 - One immediate restart after a crash.** Source: `MODULES.md` §4,
   `rust/AGENTS.md`, Q1. An exit nobody asked for, whatever its status, is
   answered with one restart at once. The first answer of the new run's
-  controller renews that attempt, and so does a start on request. A second crash
-  before that leaves shoes stopped and reports the exit status. A reload renews
-  nothing. No timer, no pause. What makes the module ask the controller is not
-  decided by this part: it may not be a timer.
+  controller renews that attempt, and so does a start on request. The module
+  asks when the new run prints `Servers ready` (shoes `src/process.rs`), which
+  comes after its controller listens: the question is the status read of B37. A
+  second crash before an answer leaves shoes stopped and reports the exit
+  status. A reload renews nothing. No timer, no pause. So a shoes that crashes
+  again and again, each time after it served, is restarted each time.
 - **B13 - The host owns the TUN device.** Source: agreed scope, shoes
   `external_configuration`. shoes opens the named device; address, MTU, link
   state and routes are the host's. The entry repeats the host's MTU. UDP flows
@@ -297,6 +301,24 @@ tunnel interfaces that already exist, and never passes through the module itself
   deletes it unless the live configuration file shows the same device, ranges and
   number of names.
 
+- **B37 - The outcome of a reload.** Source: Q4, shoes `src/control/reload.rs`,
+  `src/process.rs`. `shoesReload` of `GET /configs` has the SHA-256 of the file of
+  the accepted configuration, the number of finished attempts and the latest one:
+  applied or not, the hash of what it read, and on refusal a stage (`read`,
+  `parse`, `prepare`, `activate`) and a kind of error, without text. Nothing is
+  polled: `Servers ready` or a line starting `Reload rejected;` ends an attempt,
+  and the module then reads the status once; shoes stores it before the line
+  (`reject_reload` and `applied` in `src/process.rs`; not checked live). Applied: the accepted
+  hash is the file's. Refused: a later attempt than the ones finished before the
+  signal read this file, or could not read the files, and failed. Otherwise the
+  attempt was for an older file and the next line is waited for. A reload that
+  shoes defers prints neither line until it is over. Failure: a status that
+  cannot be read leaves the outcome unknown until the next such line.
+
+  After a refusal shoes runs the previous configuration, and the live file holds
+  the refused one: applying the same model sends it again, and a restart of
+  shoes starts from it.
+
 ## Start, stop, removal
 
 - Start: detect (B2), then apply the wanted configuration (B10). The run
@@ -377,8 +399,7 @@ None in this part. `public`: none.
 - **Q4 - Outcome of a reload.** SIGHUP has no answer: when shoes refuses a
   configuration that passed the check, the old one keeps running and only a log
   line says so. Options: (a) accept; (b) shoes reports the active generation
-  through the controller. Recommendation: (b). Decision: (b). The interface is
-  not in shoes yet, so there is no code.
+  through the controller. Recommendation: (b). Decision: (b), B37.
 - **Q5 - Blocking a name with `0.0.0.0`.** Go accepts such a rewrite, shoes does
   not. Options: (a) refuse with a message; (b) translate into a block rule for
   the name, which changes the DNS answer; (c) allow it in shoes. Recommendation:

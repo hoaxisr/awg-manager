@@ -193,6 +193,36 @@ pub enum Delay {
     Failed,
 }
 
+/// `shoesReload` of `GET /configs`: what shoes runs and what became of its
+/// latest reload attempt. It changes only when an attempt is over.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReloadStatus {
+    /// SHA-256 of each configuration file of the accepted configuration.
+    pub(crate) config_sha256: Vec<String>,
+    /// Finished reload attempts since the process started.
+    pub(crate) attempts: u64,
+    pub(crate) last: Option<ReloadAttempt>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReloadAttempt {
+    pub(crate) applied: bool,
+    /// Absent when shoes could not read the files.
+    pub(crate) config_sha256: Option<Vec<String>>,
+    pub(crate) error: Option<ReloadError>,
+}
+
+/// Fixed words of shoes, without any text of the configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReloadError {
+    /// `read`, `parse`, `prepare` or `activate`.
+    pub stage: String,
+    /// `invalid_input`, `not_found`, `timed_out` and the like.
+    pub kind: String,
+}
+
 /// Client of one controller. Share it: the limit on delay tests is per client.
 #[derive(Debug)]
 pub struct Client {
@@ -222,6 +252,15 @@ impl Client {
         parse_version_line(&body.version)
             .map(|(version, _)| version)
             .ok_or_else(|| ControllerError::Malformed(format!("version {:?}", body.version)))
+    }
+
+    pub(crate) fn reload_status(&self) -> Result<ReloadStatus, ControllerError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body {
+            shoes_reload: ReloadStatus,
+        }
+        Ok(self.get::<Body>("/configs", PATIENCE)?.shoes_reload)
     }
 
     /// Every client and group by name, `DIRECT` and `REJECT` included.

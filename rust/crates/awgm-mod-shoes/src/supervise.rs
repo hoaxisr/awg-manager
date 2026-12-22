@@ -4,9 +4,10 @@ use std::io;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
+
 use crate::config::{Apply, ConfigError, EngineConfig, apply_kind, render};
-use crate::controller::{Client, ControllerError};
-use crate::engine::Version;
+use crate::controller::{Client, ControllerError, ReloadError, ReloadStatus};
 use crate::process::{
     CheckError, Host, LaunchSpec, ShoesProcess, ShutdownError, SignalError, SpawnError, WaitError,
 };
@@ -16,8 +17,8 @@ use crate::process::{
 pub enum Applied {
     /// shoes already runs with it.
     Unchanged,
-    /// The file was replaced and SIGHUP sent. shoes does not report back
-    /// whether it took the configuration; a refusal is only in its output.
+    /// The file was replaced and SIGHUP sent. [`Supervisor::on_settled`] tells
+    /// whether shoes took it.
     Reloaded,
     /// shoes was started, after stopping the previous process if there was one.
     Started,
@@ -67,6 +68,14 @@ impl Error for ApplyError {
     }
 }
 
+/// What shoes did with the file of a reload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reload {
+    Applied,
+    /// shoes keeps the configuration it had; the refused one stays in the file.
+    Refused(ReloadError),
+}
+
 /// What [`Supervisor::on_exited`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exited {
@@ -107,18 +116,54 @@ struct Running {
     process: ShoesProcess,
     config: EngineConfig,
     run: u64,
+    /// The reload shoes has not answered yet.
+    pending: Option<Pending>,
+    /// shoes refused `config`, so it has to be sent again when it is wanted.
+    refused: bool,
+}
+
+struct Pending {
+    /// SHA-256 of the file, as shoes reports it.
+    sha256: String,
+    /// Reload attempts shoes had finished before the signal.
+    attempts: u64,
+}
+
+impl Pending {
+    /// `None` while shoes reports only attempts that read an older file.
+    fn outcome(&self, status: ReloadStatus) -> Result<Option<Reload>, ControllerError> {
+        let ours = [self.sha256.as_str()];
+        if status.config_sha256 == ours {
+            return Ok(Some(Reload::Applied));
+        }
+        // No hash: the files could not be read, and no further attempt follows.
+        let refused = status.last.filter(|last| {
+            status.attempts > self.attempts
+                && !last.applied
+                && last.config_sha256.as_ref().is_none_or(|read| *read == ours)
+        });
+        match refused {
+            None => Ok(None),
+            Some(last) => match last.error {
+                Some(error) => Ok(Some(Reload::Refused(error))),
+                None => Err(ControllerError::Malformed(
+                    "a refused reload without an error".to_owned(),
+                )),
+            },
+        }
+    }
 }
 
 /// Keeps one shoes process at the wanted configuration.
 ///
 /// Nothing here waits for time to pass. A crash is answered the way the core
 /// answers a crash of a module: one immediate restart, and a second exit before
-/// the new run's controller answered ([`Self::confirm_ready`]) or anybody
+/// the new run's controller answered ([`Self::on_settled`]) or anybody
 /// started shoes again is a failure.
 ///
 /// Calls block while shoes checks a file or stops. The owner delivers every
-/// [`Host::exited`] to [`Self::on_exited`], from another thread than the one
-/// that called the host.
+/// [`Host::settled`] to [`Self::on_settled`] and every [`Host::exited`] to
+/// [`Self::on_exited`], from another thread than the one that called the host.
 pub struct Supervisor<H> {
     spec: LaunchSpec,
     host: Arc<H>,
@@ -148,7 +193,10 @@ impl<H: Host> Supervisor<H> {
     /// before the running process is touched.
     pub fn apply(&mut self, wanted: EngineConfig) -> Result<Applied, ApplyError> {
         let kind = match &self.running {
-            Some(running) => apply_kind(&running.config, &wanted),
+            Some(running) => match apply_kind(&running.config, &wanted) {
+                Apply::Unchanged if running.refused => Apply::Reload,
+                kind => kind,
+            },
             None => Apply::Restart,
         };
         if kind == Apply::Unchanged {
@@ -163,9 +211,19 @@ impl<H: Host> Supervisor<H> {
 
         let applied = match &mut self.running {
             Some(running) if kind == Apply::Reload => {
+                // Tells an earlier refusal of the same file from the next one.
+                // A shoes that does not answer yet has finished no attempt.
+                let attempts = Client::new(&running.config.controller)
+                    .reload_status()
+                    .map_or(0, |status| status.attempts);
                 file.commit().map_err(ApplyError::File)?;
                 running.process.reload().map_err(ApplyError::Signal)?;
                 running.config = wanted;
+                running.refused = false;
+                running.pending = Some(Pending {
+                    sha256: sha256(&yaml),
+                    attempts,
+                });
                 Applied::Reloaded
             }
             _ => {
@@ -184,15 +242,26 @@ impl<H: Host> Supervisor<H> {
         Ok(applied)
     }
 
-    /// Asks the running shoes for its version, once. An answer is its sign of
-    /// readiness and renews the restart; `None` when shoes is stopped.
-    pub fn confirm_ready(&mut self) -> Result<Option<Version>, ControllerError> {
-        let Some(running) = &self.running else {
+    /// Handles [`Host::settled`] of the given run: reads the reload status of
+    /// shoes, once. The answer of a new run's controller is its sign of
+    /// readiness and renews the restart. Returns what became of the reload
+    /// that waited, and `None` when none did or shoes has not read its file
+    /// yet; then another call follows.
+    pub fn on_settled(&mut self, run: u64) -> Result<Option<Reload>, ControllerError> {
+        let Some(running) = self.running.as_mut().filter(|running| running.run == run) else {
             return Ok(None);
         };
-        let version = Client::new(&running.config.controller).version()?;
+        let status = Client::new(&running.config.controller).reload_status()?;
         self.restart_spent = false;
-        Ok(Some(version))
+        let Some(pending) = &running.pending else {
+            return Ok(None);
+        };
+        let outcome = pending.outcome(status)?;
+        if let Some(outcome) = &outcome {
+            running.refused = matches!(outcome, Reload::Refused(_));
+            running.pending = None;
+        }
+        Ok(outcome)
     }
 
     /// Stops shoes and waits for it; `None` when it was not running.
@@ -229,9 +298,19 @@ impl<H: Host> Supervisor<H> {
             process,
             config,
             run: self.last_run,
+            pending: None,
+            refused: false,
         });
         Ok(())
     }
+}
+
+/// SHA-256 of the file in lower-case hex, the form of `shoesReload`.
+fn sha256(text: &str) -> String {
+    Sha256::digest(text)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -292,6 +371,27 @@ mod tests {
             );
         }
 
+        /// The run of the next start or reload that shoes finished.
+        fn settled(&self) -> u64 {
+            self.events
+                .iter()
+                .find_map(|event| match event {
+                    Event::Settled(run) => Some(run),
+                    Event::Line(_) => None,
+                    Event::Exited(run) => panic!("run {run} exited"),
+                })
+                .expect("a start or a reload ends")
+        }
+
+        /// Delivers the next one while a controller answers with `status`.
+        fn on_settled(&mut self, status: &str) -> Option<Reload> {
+            let run = self.settled();
+            let server = serve_status(&self.config(), [status.to_owned()]);
+            let outcome = self.supervisor.on_settled(run).expect("an answer");
+            server.join().expect("served");
+            outcome
+        }
+
         fn kill(&self) {
             let pid = self.supervisor.id().expect("shoes runs");
             // SAFETY: the pid is our own child, not reaped yet.
@@ -305,7 +405,7 @@ mod tests {
                 .iter()
                 .find_map(|event| match event {
                     Event::Exited(run) => Some(run),
-                    Event::Line(_) => None,
+                    Event::Line(_) | Event::Settled(_) => None,
                 })
                 .expect("an exit");
             self.supervisor.on_exited(run).expect("the exit is handled")
@@ -402,53 +502,151 @@ mod tests {
         }
     }
 
-    /// Answers one `/version` request on the controller socket of `config`.
-    fn answer_version(config: &EngineConfig) -> std::thread::JoinHandle<()> {
+    /// Answers one `GET /configs` on the controller socket of `config` for each
+    /// `shoesReload` of `statuses`.
+    fn serve_status<const N: usize>(
+        config: &EngineConfig,
+        statuses: [String; N],
+    ) -> std::thread::JoinHandle<()> {
         let _ = fs::remove_file(&config.controller.socket);
         let listener = UnixListener::bind(&config.controller.socket).expect("a free socket");
         std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("a request");
-            let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
-            let mut line = String::new();
-            while line != "\r\n" {
-                line.clear();
-                reader.read_line(&mut line).expect("a header line");
+            for status in statuses {
+                let (mut stream, _) = listener.accept().expect("a request");
+                let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
+                let mut request = String::new();
+                reader.read_line(&mut request).expect("a request line");
+                assert_eq!(request, "GET /configs HTTP/1.1\r\n");
+                let mut line = String::new();
+                while line != "\r\n" {
+                    line.clear();
+                    reader.read_line(&mut line).expect("a header line");
+                }
+                let body = format!(r#"{{"mode":"rule","shoesReload":{status}}}"#);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .expect("the answer is sent");
             }
-            let body = r#"{"version":"shoes 0.3.8-awgm.1","meta":false}"#;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("the answer is sent");
         })
     }
 
-    // B12: the first answer of the new run's controller renews the restart;
-    // silence does not, and neither does a reload.
-    #[test]
-    fn b12_a_controller_answer_renews_the_restart() {
-        let mut fixture = Fixture::new("", DAEMON);
-        let mut config = fixture.config();
-        fixture.supervisor.apply(config.clone()).expect("applies");
-        fixture.kill();
-        assert!(matches!(fixture.exited(), Exited::Restarted(_)));
+    /// A stand-in that says it serves, and on SIGHUP that it refused the file:
+    /// the status decides, not the wording.
+    const SERVING: &str = "trap 'echo \"Reload rejected; current servers retained: x\"' HUP\n\
+                           trap '[ -z \"$S\" ] || kill $S; exit 0' TERM\n\
+                           echo 'Servers ready'\n\
+                           while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done";
 
-        let server = answer_version(&config);
+    /// `shoesReload`: the accepted file, the attempts and the latest of them.
+    fn status(accepted: &str, attempts: u64, last: &str) -> String {
+        format!(
+            r#"{{"generation":1,"configSha256":["{accepted}"],"attempts":{attempts},"last":{last}}}"#
+        )
+    }
+
+    fn refused(read: &str) -> String {
+        format!(
+            r#"{{"applied":false,"configSha256":{read},"error":{{"stage":"prepare","kind":"invalid_input"}}}}"#
+        )
+    }
+
+    /// Applies `config` as a reload of a shoes that had finished `attempts`.
+    fn reload(fixture: &mut Fixture, config: &EngineConfig, before: String) {
+        let server = serve_status(config, [before]);
         assert_eq!(
-            fixture.supervisor.confirm_ready().expect("an answer"),
-            Some(MINIMUM_VERSION)
+            fixture.supervisor.apply(config.clone()).expect("applies"),
+            Applied::Reloaded
         );
         server.join().expect("served");
+    }
+
+    // B37: the outcome of a reload is read from the status after the line that
+    // ends an attempt, and compared by the hash of the file.
+    #[test]
+    fn b37_the_status_tells_what_became_of_a_reload() {
+        let mut fixture = Fixture::new("", SERVING);
+        let mut config = fixture.config();
+        fixture.supervisor.apply(config.clone()).expect("applies");
+        let first = sha256(&fixture.live_file().expect("a file"));
+        assert_eq!(fixture.on_settled(&status(&first, 0, "null")), None);
+
+        config.rules.pop();
+        reload(&mut fixture, &config, status(&first, 0, "null"));
+        let second = sha256(&fixture.live_file().expect("a file"));
+        // An attempt that read an older file: the next line is waited for.
+        let older = refused(&format!(r#"["{first}"]"#));
+        assert_eq!(fixture.on_settled(&status(&first, 1, &older)), None);
+        let run = fixture.supervisor.last_run;
+        let applied = format!(r#"{{"applied":true,"configSha256":["{second}"],"error":null}}"#);
+        let server = serve_status(&config, [status(&second, 2, &applied)]);
+        assert_eq!(
+            fixture.supervisor.on_settled(run).expect("an answer"),
+            Some(Reload::Applied)
+        );
+        server.join().expect("served");
+
+        config.rules.pop();
+        reload(&mut fixture, &config, status(&second, 2, "null"));
+        let third = refused(&format!(
+            r#"["{}"]"#,
+            sha256(&fixture.live_file().expect("a file"))
+        ));
+        let refusal = Some(Reload::Refused(ReloadError {
+            stage: "prepare".to_owned(),
+            kind: "invalid_input".to_owned(),
+        }));
+        assert_eq!(fixture.on_settled(&status(&second, 3, &third)), refusal);
+
+        // The same configuration is sent again, and the refusal it got before
+        // is not taken for the answer to it.
+        reload(&mut fixture, &config, status(&second, 3, &third));
+        assert_eq!(fixture.on_settled(&status(&second, 3, &third)), None);
+        let server = serve_status(&config, [status(&second, 4, &third)]);
+        let run = fixture.supervisor.last_run;
+        assert_eq!(
+            fixture.supervisor.on_settled(run).expect("an answer"),
+            refusal
+        );
+        server.join().expect("served");
+
+        // shoes could not read the file at all.
+        reload(&mut fixture, &config, status(&second, 4, &third));
+        assert_eq!(
+            fixture.on_settled(&status(&second, 5, &refused("null"))),
+            refusal
+        );
+        // A line of another run says nothing about this one.
+        assert_eq!(
+            fixture.supervisor.on_settled(run + 1).expect("ignored"),
+            None
+        );
+    }
+
+    // B12: the first answer of the new run's controller, asked for when shoes
+    // says it serves, renews the restart; silence does not, and neither does a
+    // reload.
+    #[test]
+    fn b12_a_controller_answer_renews_the_restart() {
+        let mut fixture = Fixture::new("", SERVING);
+        let mut config = fixture.config();
+        fixture.supervisor.apply(config.clone()).expect("applies");
+        fixture.settled();
         fixture.kill();
         assert!(matches!(fixture.exited(), Exited::Restarted(_)));
 
+        assert_eq!(fixture.on_settled(&status("", 0, "null")), None);
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Restarted(_)));
+
+        let run = fixture.settled();
         fs::remove_file(&config.controller.socket).expect("removes the socket");
         fixture
             .supervisor
-            .confirm_ready()
+            .on_settled(run)
             .expect_err("nobody listens");
-        fixture.expect_line("ready");
         config.rules.pop();
         assert_eq!(
             fixture.supervisor.apply(config).expect("applies"),
@@ -456,7 +654,7 @@ mod tests {
         );
         fixture.kill();
         assert!(matches!(fixture.exited(), Exited::Failed(_)));
-        assert_eq!(fixture.supervisor.confirm_ready().expect("stopped"), None);
+        assert_eq!(fixture.supervisor.on_settled(run).expect("stopped"), None);
     }
 
     // B36: the Fake DNS state survives a restart of shoes and of the module,

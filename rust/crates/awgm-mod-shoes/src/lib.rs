@@ -20,8 +20,8 @@ pub use config::{
     RuleSet, RuleSetFormat, Secret, Target, Tun, Tunnel, apply_kind, render,
 };
 pub use controller::{
-    Client, Connection, ConnectionStream, ControllerError, Delay, Metadata, Node, Sample,
-    StreamCloser, Totals, Traffic, Volume,
+    Client, Connection, ConnectionStream, ControllerError, Delay, Metadata, Node, ReloadError,
+    Sample, StreamCloser, Totals, Traffic, Volume,
 };
 pub use engine::{
     DetectError, EngineInfo, Feature, MINIMUM_VERSION, UnsupportedReason, Version, detect,
@@ -31,4 +31,4 @@ pub use process::{
     CheckError, ConfigFile, Host, LaunchRefused, LaunchSpec, ShoesProcess, ShutdownError,
     SignalError, SpawnError, WaitError,
 };
-pub use supervise::{Applied, ApplyError, ExitError, Exited, Supervisor};
+pub use supervise::{Applied, ApplyError, ExitError, Exited, Reload, Supervisor};
