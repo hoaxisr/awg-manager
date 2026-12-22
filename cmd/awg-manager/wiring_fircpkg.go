@@ -181,13 +181,16 @@ func (a *app) releaseStaleSingboxBlock() {
 // startFircInBackground — уборка следов прежнего рантайма, сверка на старте и
 // за ними переезд на пакет firc, в фоне, чтобы HTTP-сервер не ждал запуска
 // демона; ctx — жизнь демона панели. Одна горутина: ни сверка, ни переезд не
-// спорят с уборкой и друг с другом за лок ядра.
-func (a *app) startFircInBackground(ctx context.Context) {
+// спорят с уборкой и друг с другом за лок ядра. Канал закрывается с её концом.
+func (a *app) startFircInBackground(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		a.sweepLegacyOnStartup(ctx)
 		a.completeFircStartup(ctx)
 		a.runFircMigration(ctx)
 	}()
+	return done
 }
 
 // sweepTimeout — срок уборки на старте: iptables -w ждёт чужой лок без срока.
