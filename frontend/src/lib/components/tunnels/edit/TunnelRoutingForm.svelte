@@ -103,6 +103,9 @@
 			loadingAllInterfaces = true;
 			try {
 				allInterfaces = await api.getAllInterfaces();
+			} catch (e) {
+				showAllInterfaces = false;
+				notifyFailure((reason) => m.tunnel_detail_wan_load_failed({ reason }), e);
 			} finally {
 				loadingAllInterfaces = false;
 			}

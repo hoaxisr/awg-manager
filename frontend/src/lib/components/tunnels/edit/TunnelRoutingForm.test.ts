@@ -1,0 +1,92 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import type { AWGTunnel, TunnelListItem } from '$lib/types';
+
+const h = vi.hoisted(() => ({
+	api: { getWANInterfaces: vi.fn(), getAllInterfaces: vi.fn(), updateTunnel: vi.fn(), toggleDefaultRoute: vi.fn() },
+	invalidate: vi.fn(),
+	error: vi.fn(),
+}));
+vi.mock('$lib/api/client', () => ({ api: h.api }));
+vi.mock('$lib/stores/tunnels', () => ({ tunnels: { invalidate: h.invalidate } }));
+vi.mock('$lib/stores/notifications', () => ({ notifications: { error: h.error } }));
+
+// jsdom не знает ResizeObserver, а он нужен раскрытому списку.
+vi.stubGlobal('ResizeObserver', class {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+});
+
+import TunnelRoutingForm from './TunnelRoutingForm.svelte';
+
+const tunnel = { id: 't1', name: 'NL', defaultRoute: false, ispInterface: '' } as AWGTunnel;
+const other = { id: 't2', name: 'DE' } as TunnelListItem;
+const show = (over: Record<string, unknown> = {}) =>
+	render(TunnelRoutingForm, { props: { tunnel: { ...tunnel }, allTunnels: [{ ...other, id: 't1', name: 'NL' }, other], isOS5: true, locked: false, ...over } });
+const picker = () => document.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!;
+const options = () => screen.getAllByRole('option').map((o) => o.textContent!.trim());
+// Первый переключатель — все интерфейсы, второй — маршрут по умолчанию.
+const toggles = () => screen.getAllByRole('checkbox') as HTMLInputElement[];
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	h.api.getWANInterfaces.mockResolvedValue([{ name: 'ISP', label: 'Провайдер', state: 'up' }]);
+	h.api.updateTunnel.mockResolvedValue({});
+});
+
+describe('TunnelRoutingForm', () => {
+	it('подключения роутера и другие туннели; себя в списке нет, на OS4 туннелей нет', async () => {
+		show();
+		await waitFor(() => expect(h.api.getWANInterfaces).toHaveBeenCalled());
+		await fireEvent.click(picker());
+		await waitFor(() => expect(options()).toEqual(['Автоматически', 'Провайдер (ISP)', 'DE']));
+	});
+
+	it('на OS4 через туннель не ведём', async () => {
+		show({ isOS5: false });
+		await fireEvent.click(picker());
+		await waitFor(() => expect(options()).toEqual(['Автоматически', 'Провайдер (ISP)']));
+	});
+
+	it('выбор сохраняется сразу; отказ — причина, прежний выбор на месте', async () => {
+		show();
+		await fireEvent.click(picker());
+		await fireEvent.click(await screen.findByRole('option', { name: /Провайдер/ }));
+		expect(h.api.updateTunnel).toHaveBeenCalledWith('t1', { ispInterface: 'ISP', ispInterfaceLabel: 'Провайдер' });
+		await waitFor(() => expect(picker().textContent).toContain('Провайдер'));
+
+		h.api.updateTunnel.mockRejectedValueOnce(new Error('Туннель занят'));
+		await waitFor(() => expect(picker().disabled).toBe(false));
+		await fireEvent.click(picker());
+		await fireEvent.click(await screen.findByRole('option', { name: 'DE' }));
+		await waitFor(() => expect(h.error.mock.calls[0]?.[0]).toMatch(/«NL»: Туннель занят$/));
+		expect(picker().textContent).toContain('Провайдер');
+	});
+
+	it('маршрут по умолчанию: показывает ответ роутера; отказ оставляет прежнее', async () => {
+		h.api.toggleDefaultRoute.mockResolvedValueOnce({ defaultRoute: true });
+		show();
+		await fireEvent.click(toggles()[1]);
+		await waitFor(() => expect(toggles()[1].checked).toBe(true));
+		expect(h.invalidate).toHaveBeenCalled();
+		h.api.toggleDefaultRoute.mockRejectedValueOnce(new Error('rci'));
+		await fireEvent.click(toggles()[1]);
+		await waitFor(() => expect(h.error).toHaveBeenCalled());
+		expect(toggles()[1].checked).toBe(true);
+	});
+
+	it('полный список не получен — сказано почему, переключатель вернулся', async () => {
+		h.api.getAllInterfaces.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		show();
+		await fireEvent.click(toggles()[0]);
+		await waitFor(() => expect(h.error.mock.calls[0]?.[0]).toContain('панель не отвечает'));
+		await waitFor(() => expect(toggles()[0].checked).toBe(false));
+	});
+
+	it('защищённый туннель — ничего не меняется', () => {
+		show({ locked: true });
+		expect(picker().disabled).toBe(true);
+		expect(toggles()[1].disabled).toBe(true);
+	});
+});

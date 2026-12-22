@@ -103,26 +103,63 @@
 	// ─── Живая строка из общего списка: состояние, трафик, защита ─
 	const allTunnels = $derived($tunnels.data?.tunnels ?? []);
 	const row = $derived(allTunnels.find((t) => t.id === tunnelId));
-	const running = $derived(!!row && isTunnelOn(row.status));
+	const running = $derived(isTunnelOn(row?.status ?? tunnel?.state ?? ''));
 	const locked = $derived(!!row?.locked);
+	// Список не загрузился — состояние из самой карточки, без итога проверки связи.
+	const liveState = $derived(
+		row
+			? tunnelState(row, $connectivity.get(row.id))
+			: tunnel &&
+					tunnelState({
+						status: tunnel.state ?? 'stopped',
+						enabled: tunnel.enabled,
+						backend: tunnel.backend,
+						connectivityCheck: tunnel.connectivityCheck,
+						lastHandshake: tunnel.stateInfo?.lastHandshake,
+					}),
+	);
 
 	async function loadTunnel(): Promise<void> {
+		const id = tunnelId;
 		loadError = null;
 		tunnel = null;
 		try {
-			const t = await api.getTunnel(tunnelId);
+			const t = await api.getTunnel(id);
+			// Пока ждали, открыли карточку другого туннеля.
+			if (id !== tunnelId) return;
 			fillForm(t);
 			tunnel = t;
 			// Набор вкладок зависит от obf: пришедшая из URL вкладка могла исчезнуть.
 			if (!detailTabs.some((tab) => tab.id === activeTab)) activeTab = 'basic';
 		} catch (e) {
-			loadError = e;
+			if (id === tunnelId) loadError = e;
 		}
 	}
 
 	$effect(() => {
 		void tunnelId;
 		untrack(() => void loadTunnel());
+	});
+
+	/** Туннель включили или выключили: от stateInfo зависит, правится ли адрес. Форму не трогаем. */
+	async function refreshState(id: string): Promise<void> {
+		try {
+			const t = await api.getTunnel(id);
+			if (tunnel?.id === id) {
+				tunnel.state = t.state;
+				tunnel.stateInfo = t.stateInfo;
+			}
+		} catch {
+			// Останется прежнее; о неудаче самой операции уже сказало уведомление.
+		}
+	}
+
+	let seen: { id: string; status: string } | null = null;
+	$effect(() => {
+		if (!row) return;
+		const { id, status } = row;
+		if (seen?.id === id && seen.status !== status) untrack(() => void refreshState(id));
+		seen = { id, status };
 	});
 
 	onMount(() => {
@@ -226,7 +263,7 @@
 	<PageContainer width="wide">
 		<div class="load-failed">
 			<div><BackLink href="/tunnels" /></div>
-			<LoadError title={m.tunnel_detail_load_failed()} error={loadError} onretry={() => void loadTunnel()} />
+			<LoadError title={m.tunnel_detail_load_failed()} error={loadError} onretry={loadTunnel} />
 		</div>
 	</PageContainer>
 {:else if !tunnel || !form}
@@ -251,6 +288,10 @@
 
 		{#if row}
 			<TunnelStatusPanel tunnel={row} ondeleted={toList} />
+		{:else if $tunnels.error && !$tunnels.data}
+			<div class="status-failed">
+				<LoadError title={m.tunnel_status_load_failed()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
+			</div>
 		{/if}
 
 		<Tabs
@@ -306,8 +347,8 @@
 		bind:open={replaceModalOpen}
 		tunnelId={tunnel.id}
 		tunnelName={tunnel.name}
-		tunnelState={tunnel.state ?? 'stopped'}
-		stateLabel={row ? tunnelState(row, $connectivity.get(row.id)).label : ''}
+		{running}
+		liveState={liveState!}
 		backendLabel={backendLabel(tunnel.backend || 'kernel')}
 		ndmsName={tunnel.interfaceName ?? tunnel.id}
 		onclose={() => (replaceModalOpen = false)}
@@ -333,6 +374,10 @@
 		display: flex;
 		flex-direction: column;
 		gap: 16px;
+	}
+
+	.status-failed {
+		margin-bottom: 20px;
 	}
 
 	.module-warn {

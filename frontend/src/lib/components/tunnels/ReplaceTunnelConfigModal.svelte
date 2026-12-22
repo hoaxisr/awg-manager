@@ -1,10 +1,11 @@
 <script lang="ts">
     import { TriangleAlert } from 'lucide-svelte';
-    import { Modal, Button } from '$lib/components/ui';
+    import { Badge, Modal, Button } from '$lib/components/ui';
     import TunnelConfigImportPanel from './TunnelConfigImportPanel.svelte';
     import { api } from '$lib/api/client';
     import { notifications } from '$lib/stores/notifications';
     import { notifyFailure } from '$lib/utils/failure';
+    import { TONE_BADGE, type TunnelState } from '$lib/utils/tunnelState';
     import { isVpnLink } from '$lib/utils/vpnlink';
     import { tunnelNameError } from '$lib/utils/tunnelName';
     import { m } from '$lib/i18n';
@@ -13,9 +14,10 @@
         open: boolean;
         tunnelId: string;
         tunnelName: string;
-        tunnelState: string;
-        /** Состояние словами — то же, что в карточке. */
-        stateLabel: string;
+        /** Туннель включён: замена конфига его перезапустит. */
+        running: boolean;
+        /** Состояние — то же, что в карточке. */
+        liveState: TunnelState;
         backendLabel: string;
         ndmsName: string;
         onclose: () => void;
@@ -26,8 +28,8 @@
         open = $bindable(false),
         tunnelId,
         tunnelName,
-        tunnelState,
-        stateLabel,
+        running,
+        liveState,
         backendLabel,
         ndmsName,
         onclose,
@@ -96,12 +98,10 @@
         <span class="replace-dot">&middot;</span>
         <span>{backendLabel}</span>
         <span class="replace-dot">&middot;</span>
-        <span class="replace-state" class:state-running={tunnelState === 'running'}>
-            {stateLabel}
-        </span>
+        <Badge state={TONE_BADGE[liveState.tone]}>{liveState.label}</Badge>
     </div>
 
-    {#if tunnelState === 'running'}
+    {#if running}
         <div class="replace-warning">
             <TriangleAlert size={16} aria-hidden="true" style="flex-shrink: 0; margin-top: 1px;" />
             {m.tunnel_edit_replace_warning()}
@@ -148,10 +148,6 @@
 
     .replace-dot {
         color: var(--text-muted);
-    }
-
-    .state-running {
-        color: var(--success);
     }
 
     .replace-warning {
