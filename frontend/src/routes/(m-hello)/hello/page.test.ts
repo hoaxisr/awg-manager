@@ -120,6 +120,7 @@ describe('hello page', () => {
 		h.putNote.mockReturnValueOnce(put.promise);
 		await fireEvent.click(saveBtn());
 		await fireEvent.input(field(), { target: { value: 'second' } });
+		h.getNote.mockResolvedValueOnce({ note: 'first', tunnelsRunning: 1 }); // перечитывание после сохранения
 		put.resolve();
 		await flush();
 		const d = deferred<Note>();
@@ -182,8 +183,24 @@ describe('hello page', () => {
 	it('successful save notifies', async () => {
 		await mountLoaded('a', 1);
 		h.putNote.mockResolvedValueOnce(undefined);
+		h.getNote.mockResolvedValueOnce({ note: 'a', tunnelsRunning: 1 }); // перечитывание после сохранения
 		await fireEvent.click(saveBtn());
 		await flush();
 		expect(h.success).toHaveBeenCalledWith(m.m_hello_saved());
+	});
+
+	it('late response of a GET sent before save does not roll the saved text back', async () => {
+		await mountLoaded('a', 1);
+		const late = deferred<Note>();
+		h.getNote.mockReturnValueOnce(late.promise);
+		h.invalidate!('tunnels'); // load() в полёте: сервер ещё отдаёт 'a'
+		await fireEvent.input(field(), { target: { value: 'draft' } });
+		h.putNote.mockResolvedValueOnce(undefined);
+		h.getNote.mockResolvedValueOnce({ note: 'draft', tunnelsRunning: 1 }); // перечитывание после сохранения
+		await fireEvent.click(saveBtn());
+		await flush();
+		late.resolve({ note: 'a', tunnelsRunning: 1 });
+		await flush();
+		expect(field()).toHaveValue('draft');
 	});
 });

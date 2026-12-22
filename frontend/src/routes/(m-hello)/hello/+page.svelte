@@ -46,6 +46,9 @@
 		try {
 			await putNote(sent);
 			serverNote = sent;
+			// GET, ушедший до PUT, ответит позже и вернёт старый текст: новый load() делает его
+			// ответ устаревшим (loadSeq) и перечитывает заметку уже после записи.
+			void load();
 			notifications.success(m.m_hello_saved());
 		} catch (e) {
 			saveError = e instanceof HelloApiError && e.code === 'hello.note_too_long'
