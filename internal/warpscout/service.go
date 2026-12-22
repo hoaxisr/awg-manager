@@ -331,7 +331,7 @@ type Service struct {
 	stats               map[string]*ProfileStats
 	protonTried         string // обстоятельства неудачного продления ProtonVPN (см. protonMaintain)
 	protonErr           string
-	protonIface         string          // маршрут той же попытки
+	protonIface         string          // маршрут идущей или неудавшейся попытки
 	protonNoAuto        bool            // новый ключ сам не зарегистрировался (см. protonStopAuto)
 	protonReasons       int             // причин повторить (см. protonRetry)
 	protonDown          map[string]bool // что проверки видели выключенным (см. protonSeen)
@@ -402,7 +402,8 @@ var stopGrace, stopWait = 5 * time.Second, 7 * time.Second
 // ctx её не касается, а остановка сервиса обрывает через stopGrace.
 func (s *Service) protonDetach(ctx context.Context) (context.Context, func()) {
 	c, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	unhook := context.AfterFunc(s.rootCtx, func() { time.AfterFunc(stopGrace, cancel) })
+	grace := stopGrace
+	unhook := context.AfterFunc(s.rootCtx, func() { time.AfterFunc(grace, cancel) })
 	return c, func() { unhook(); cancel() }
 }
 

@@ -30,6 +30,7 @@ type fakeProtonAPI struct {
 	refreshCode int
 	// onSession, onRefresh — до ответа сервиса сессий и на обновление токена.
 	onSession, onRefresh func()
+	onDown               func()         // перед обрывом из downNext
 	failNext             map[string]int // путь → сколько раз ответить отказом
 	downNext             map[string]int // путь → сколько раз оборвать соединение
 	hits                 map[string]int
@@ -65,6 +66,9 @@ func newFakeProtonAPI(t *testing.T) *fakeProtonAPI {
 		body, _ := io.ReadAll(r.Body)
 		f.hits[r.URL.Path]++
 		if n := f.downNext[r.URL.Path]; n > 0 {
+			if f.onDown != nil {
+				f.onDown()
+			}
 			f.downNext[r.URL.Path] = n - 1
 			panic(http.ErrAbortHandler)
 		}

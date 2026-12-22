@@ -225,6 +225,9 @@ func (s *Service) moveProtonTunnels(ctx context.Context, a *ProtonAccount) error
 		if s.rootCtx.Err() != nil {
 			return &protonMoveError{err: errors.New("панель останавливается — перевод туннеля на новый ключ ProtonVPN продолжится после запуска")}
 		}
+		if !ref.Running {
+			s.protonSeen(ref.ID, false) // его включение — причина, а не след этой правки
+		}
 		srv := s.protonServerOf(a, ref)
 		if err := s.d.Tunnels.SwapEndpoint(ctx, ref.Mode, ref.ID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
 			if cur, gerr := s.d.Tunnels.Get(ctx, ref.Mode, ref.ID); gerr != nil || cur.LocalPublicKey != a.PublicKey {

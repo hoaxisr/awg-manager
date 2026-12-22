@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ func (a *ProtonAccount) expired(now time.Time) bool {
 
 // setProtonResult запоминает исход продления: err показывает раздел ProtonVPN,
 // tried — обстоятельства, при которых новая попытка ничего не даст, iface —
-// маршрут этой попытки.
+// маршрут неудавшейся попытки; ” — удача, ждать подъёма нечего.
 func (s *Service) setProtonResult(tried, iface string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,7 +98,8 @@ func (s *Service) ProtonWANChanged() {
 }
 
 // protonEcho — столько после неудачной правки туннеля подъём его интерфейса
-// считается её же следом: иначе попытка сама себе давала бы причину.
+// считается её же следом: иначе попытка сама себе давала бы причину. Туннель,
+// который видели выключенным, следом не считается — его включили.
 const protonEcho = 10 * time.Second
 
 // ProtonRouteUp — поднялся интерфейс: туннель ProtonVPN, его туннель-маршрут
@@ -107,7 +109,9 @@ func (s *Service) ProtonRouteUp(name func() string) {
 	pending := s.protonMovePending()
 	s.mu.Lock()
 	iface := s.protonIface
-	renew, move := s.protonErr != "", pending && s.protonMoveErr != ""
+	// Маршрут известен и у идущей попытки: подъём во время неё — тоже причина.
+	renew, move := iface != "", pending && s.protonMoveErr != ""
+	down := maps.Clone(s.protonDown)
 	echo := move && (s.protonMoving || time.Since(s.protonMoveAt) < protonEcho)
 	s.mu.Unlock()
 	if !renew && !move {
@@ -120,7 +124,7 @@ func (s *Service) ProtonRouteUp(name func() string) {
 	hit := renew && up == iface
 	list, _ := s.d.Tunnels.List(s.rootCtx) // не прочитался — остаётся маршрут продления
 	for _, t := range list {
-		if t.IsProton && (t.ViaIface == up || (t.Iface == up && !echo)) {
+		if t.IsProton && (t.ViaIface == up || (t.Iface == up && (!echo || down[t.ID]))) {
 			hit = true
 		}
 	}
@@ -179,7 +183,14 @@ func (s *Service) protonMaintain(ifname string) {
 		return
 	}
 	defer s.protonMu.Unlock()
+	route := func(v string) {
+		s.mu.Lock()
+		s.protonIface = v
+		s.mu.Unlock()
+	}
+	route(iface) // до снятия причин: подъём маршрута с этой минуты не теряется
 	if a, why = due(); a == nil {
+		route("")
 		return
 	}
 	c, err := s.protonHTTP(ctx, ifname)
@@ -209,7 +220,7 @@ func (s *Service) protonMaintain(ifname string) {
 	if a, why = due(); a != nil && a.expired(s.d.Now()) {
 		s.logWarn("proton", "ProtonVPN", protonClockHint)
 	}
-	s.setProtonResult(why, iface, nil)
+	s.setProtonResult(why, "", nil)
 }
 
 const protonClockHint = "по часам роутера ключ истёк сразу после продления — проверьте время роутера"

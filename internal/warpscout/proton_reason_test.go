@@ -117,6 +117,66 @@ func TestProtonMove_OneAttemptPerReason(t *testing.T) {
 	}
 }
 
+// Туннель был выключен, когда перевод отказал: включение в первые же секунды —
+// причина, а не след правки.
+func TestProtonMove_TunnelTurnedOnRightAfterRefusal(t *testing.T) {
+	s, _, tun := protonConnected(t)
+	moveKeys(tun)
+	ref := addProtonTunnel(s, tun)
+	ref.Running = false
+	tun.swapErr = errors.New("туннель занят")
+	if _, err := s.ProtonConnect(context.Background(), ProtonConnectRequest{AcceptThirdParty: true}); err == nil {
+		t.Fatal("ожидался отказ")
+	}
+	n := tun.swapCalls
+	ref.Running = true
+	s.ProtonRouteUp(func() string { return "nwg5" })
+	select {
+	case <-s.protonWake:
+	default:
+		t.Fatal("включение туннеля принято за след правки")
+	}
+	for range 24 {
+		s.protonTick(context.Background())
+	}
+	if got := tun.swapCalls - n; got != 1 {
+		t.Fatalf("включение дало попыток: %d", got)
+	}
+}
+
+// Маршрут поднялся, пока первая попытка продления ещё висит: один повтор.
+func TestProtonMaintain_RouteUpDuringAttempt(t *testing.T) {
+	s, api, tun := protonConnected(t)
+	ref := addProtonTunnel(s, tun)
+	ref.ViaIface, ref.ViaRunning = "nwg1", true
+	overdue(s, api)
+	before := api.count(pathCert)
+	api.set(func() {
+		api.downNext[pathCert] = 1000
+		api.onDown = func() { api.onDown = nil; s.ProtonRouteUp(func() string { return "nwg1" }) }
+	})
+	s.protonTick(context.Background())
+	select {
+	case <-s.protonWake:
+	default:
+		t.Fatal("подъём маршрута во время попытки потерян")
+	}
+	for range 24 {
+		s.protonTick(context.Background())
+	}
+	if got := api.count(pathCert) - before; got != 2 {
+		t.Fatalf("попыток %d, ждали первую и один повтор", got)
+	}
+	// Удача: ждать подъёма больше нечего.
+	api.set(func() { api.downNext[pathCert] = 0 })
+	s.protonRetry()
+	s.protonTick(context.Background())
+	s.ProtonRouteUp(func() string {
+		t.Error("после удачи имя спрашивать незачем")
+		return "nwg1"
+	})
+}
+
 // Причина, пришедшая во время попытки, не теряется.
 func TestProtonMove_ReasonDuringAttempt(t *testing.T) {
 	s, _, tun := movePending(t)
