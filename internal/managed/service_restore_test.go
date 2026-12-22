@@ -1661,3 +1661,17 @@ func TestRestore_OldBackupNATFromEnabledFlag(t *testing.T) {
 		}
 	}
 }
+
+// Режим NAT в файле неизвестен — отказ до первой команды на роутер.
+func TestRestore_UnknownNATModeRefusedBeforeRCI(t *testing.T) {
+	svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+	newSimRouter(t, fg, poster, `[]`)
+	out := svc.Restore(context.Background(), []ManagedServerExport{{InterfaceName: "Wireguard5", Address: "10.77.0.1", Mask: "255.255.255.0",
+		ListenPort: 51825, PrivateKey: validPrivateKey(9), Policy: "none", NATMode: "bogus"}}, RestoreOptions{})
+	if len(out) != 1 || out[0].Action != "conflict" || len(out[0].Conflicts) != 1 || !strings.Contains(out[0].Conflicts[0], "bogus") {
+		t.Fatalf("outcomes: %+v", out)
+	}
+	if _, ok := store.GetManagedServerByID("Wireguard5"); ok || len(postsJSON(poster)) != 0 {
+		t.Errorf("до отказа ушли команды: %v", postsJSON(poster))
+	}
+}

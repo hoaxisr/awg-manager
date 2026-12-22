@@ -225,6 +225,15 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		return outcome
 	}
 
+	switch sv.NATMode {
+	case "", "full", "internet-only", "none":
+	default:
+		outcome.Action = "conflict"
+		outcome.Conflicts = []string{fmt.Sprintf("неизвестный режим NAT: %q", sv.NATMode)}
+		s.appLog.Warn("managed-restore-server-conflict", sv.InterfaceName, outcome.Conflicts[0])
+		return outcome
+	}
+
 	existingStorage, hasStorage := s.findStorageOccupant(sv.InterfaceName)
 	liveExists, liveSameIdentity, err := s.liveInterfaceIdentity(ctx, sv)
 	if err != nil {
