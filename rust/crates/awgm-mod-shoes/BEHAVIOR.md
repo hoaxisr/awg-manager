@@ -4,9 +4,10 @@ Go source (reference): `internal/singbox`, `internal/singbox/router`,
 `internal/singbox/dnsrewrite`. Executor: `shoes`, an external Rust proxy; its
 behaviour below was read from its source at `6d999799` (branch `awg-manager`),
 the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
-reload status of B37 was read from the uncommitted tree of branch
-`awgm-engine-q4-q6`, on top of `c4163ec0`.
-Status: under decision: Q1-Q14 are decided, one part of Q11 is open. B1-B37
+reload status of B37, and what B17, B22 and B35 say about shoes, are from branch
+`awgm-engine-q4-q6` at `d6d54d69`. The library was run against that build on
+Linux, in network namespaces; no router.
+Status: under decision: Q1-Q14 are decided, one part of Q11 and Q15 are open. B1-B37
 cover the library part and follow the agreed scope; anything that depends on an
 open question has no code.
 
@@ -121,9 +122,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   the first in sort order: an entry hidden by an earlier one is left out, and
   two overlapping wildcards that shoes would take in the other order are
   refused. An unspecified address (`0.0.0.0`, `::`) is written like any other
-  and is the DNS answer (Q5). shoes at `2b25c66c` still refuses it
-  (`src/dns/hosts.rs`), so until shoes is changed B7 refuses such a
-  configuration.
+  and is the DNS answer (Q5). This needs shoes from `d6d54d69`: earlier builds
+  refuse it. The rewrite answers `A` and `AAAA` only; `HTTPS` queries for the
+  name are still forwarded (Q15).
 
 - **B18 - The controller is a unix socket with a secret.** Source: shoes
   `src/clash_api`. `clash_api_path` points into `AWGM_RUN_DIR`; shoes requires
@@ -149,7 +150,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B22 - Version of the running process.** Source: `clash.go` (`Version`,
   `IsHealthy`), shoes `src/clash_api/router.rs`. `/version` says
   `shoes <version>` without the build part; it is compared as in B2. It is the
-  package version, so the marker of B2 shows here only if shoes puts it there.
+  package version, which carries the marker of B2 since `d6d54d69`.
   Any answer means that the controller is up.
 
 - **B23 - Nodes and latency.** Source: `clash.go` (`GetProxies`, `HasOutbound`,
@@ -274,8 +275,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `src/control/store.rs`). It is kept when groups change: shoes ignores a choice
   for a group or a member that is gone and takes the first member
   (`src/control/selection.rs`), and a group that comes back under the same tag
-  finds its old choice. Not checked live: without the path the choice was lost on
-  a restart.
+  finds its old choice (checked live).
 
 - **B35 - shoes downloads remote rule sets.** Source: Q10, shoes
   `src/rule_updater`, `docs/.../routing/remote-sources.md`. A remote set is
@@ -286,18 +286,24 @@ tunnel interfaces that already exist, and never passes through the module itself
   written only when the user sets a directory. Failure: a URL that is not
   `http(s)://` or a route through a block or a group refuses the configuration.
 
-  Three consequences of shoes at `2b25c66c`:
-  - `shoes check` never downloads and refuses a remote set it has no cached copy
-    of, so B7 refuses every memory-only set, and a cached one until the cache is
-    filled. shoes has to change this before remote sets work.
+  Consequences of shoes at `d6d54d69`:
+  - `shoes check` never downloads and accepts a remote set it has no cached copy
+    of, so B7 does not prove that the list can be had. A cached copy that is
+    invalid is refused.
   - Without a cache a start needs the network: when a list cannot be downloaded,
-    shoes does not start.
+    shoes does not start, the one restart of B12 fails too and routing is off.
+    A reload that cannot download is refused and the old lists keep serving
+    (B37).
   - Adding, changing or removing the cache directory takes a restart (B10).
 
 - **B36 - Synthetic addresses survive a restart.** Source: Q7, shoes
   `src/dns/fake_ip/persistence.rs`. `fake_ip.state_file` is `fake-ip.json` in
   `AWGM_RUN_DIR` (tmpfs): a restart of shoes or of the module keeps the
-  addresses, a reboot of the router does not. shoes refuses to start with a file
+  addresses, a reboot of the router does not. shoes writes the file every 60 s,
+  on a reload and when it is stopped (`src/dns/builder.rs`). After a crash the
+  addresses given since the last write are gone: a client that still holds one
+  fails until it asks again (60 s TTL), and the address is not given to another
+  name. shoes refuses to start with a file
   made for other pools or another TUN device, so before a start the module
   deletes it unless the live configuration file shows the same device, ranges and
   number of names.
@@ -309,11 +315,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   `parse`, `prepare`, `activate`) and a kind of error, without text. Nothing is
   polled: `Servers ready` or a line starting `Reload rejected;` ends an attempt,
   and the module then reads the status once; shoes stores it before the line
-  (`reject_reload` and `applied` in `src/process.rs`; not checked live). Applied: the accepted
+  (`reject_reload` and `applied` in `src/process.rs`). Applied: the accepted
   hash is the file's. Refused: a later attempt than the ones finished before the
   signal read this file, or could not read the files, and failed. Otherwise the
   attempt was for an older file and the next line is waited for. A reload that
-  shoes defers prints neither line until it is over. Failure: a status that
+  shoes defers prints neither line until it is over; it defers only while it
+  watches the underlay, which takes `auto_route`, so not with this module's
+  configuration (`src/desktop/linux/spec.rs`). Failure: a status that
   cannot be read leaves the outcome unknown until the next such line.
 
   A refused file does not stay live. The module keeps the last configuration
@@ -458,6 +466,19 @@ None in this part. `public`: none.
 - **Q14 - Groups.** Selecting (B26) and group tests (B25) need groups in the
   configuration. Decision: selector, url-test and fallback as in 2.x, with the
   2.x check address, interval and tolerance where shoes has them, B34.
+
+- **Q15 - `HTTPS` answers give away real addresses.** shoes forwards `HTTPS` and
+  `SVCB` queries by default (`fake_ip.https_records: forward`), so a name that
+  gets a synthetic address still gets the upstream record with its real address
+  hints (seen live). A connection to such an address follows the name rule only
+  when shoes can read the name from TLS, HTTP or QUIC; with ECH or another
+  protocol it follows the address rules, past the tunnel. 2.x limits Fake DNS to
+  `A` and `AAAA` too (`TestEnsureFakeIPOverlay_FakeIPRuleRestrictedToAAAA`).
+  Options: (a) accept; (b) `https_records: suppress`, which answers empty for the
+  names Fake DNS covers (checked by hand: it covers tunnelled and blocked names,
+  not a `0.0.0.0` rewrite of a name Fake DNS does not cover); (c) (b) and a shoes
+  change for rewritten names. Recommendation: (b) now, (c) if blocking by rewrite
+  has to be complete. Decision: - .
 
 ## Go tests
 
