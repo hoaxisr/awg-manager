@@ -3,6 +3,13 @@
 // recommended set — so runs stay signal-dense for the typing cleanup.
 import tseslint from 'typescript-eslint';
 import svelteParser from 'svelte-eslint-parser';
+import { readdirSync } from 'node:fs';
+
+// Модули лежат в src/lib/modules/<имя>/ (страницы — src/routes/(m-<имя>)/);
+// чужого модуля они импортировать не могут (MODULES.md §6).
+const moduleNames = readdirSync(new URL('./src/lib/modules', import.meta.url), { withFileTypes: true })
+	.filter((e) => e.isDirectory())
+	.map((e) => e.name);
 
 export default tseslint.config(
 	{
@@ -63,5 +70,20 @@ export default tseslint.config(
 		rules: {
 			'@typescript-eslint/no-explicit-any': 'error',
 		},
-	},
+	},	...moduleNames.map((x) => ({
+		files: [`src/lib/modules/${x}/**`, `src/routes/(m-${x})/**`],
+		rules: {
+			'no-restricted-imports': [
+				'error',
+				{
+					patterns: [
+						{
+							group: ['$lib/modules/*', `!$lib/modules/${x}`, `!$lib/modules/${x}/**`],
+							message: 'импорт из чужого модуля запрещён (MODULES.md §6)',
+						},
+					],
+				},
+			],
+		},
+	})),
 );

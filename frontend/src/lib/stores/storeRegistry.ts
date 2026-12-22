@@ -1,4 +1,5 @@
 import type { PollingStore } from './polling';
+import type { ModuleResourceKey } from '$lib/modules/resources';
 
 /**
  * Closed set of resource keys recognised by the invalidation pipeline.
@@ -37,7 +38,8 @@ export type ResourceKey =
 	| 'keendnsCloud'                // ResourceKeenDNSCloud — модуль KeenDNS Cloud
 	| 'singbox.router.desyncScan'   // ResourceSingboxDesyncScan — ход подбора desync
 	| 'obfuscator.binaries'         // ResourceObfuscatorBinaries — установка/удаление бинарей wg-obfuscator
-	| 'routesMigration';            // ResourceRoutesMigration — перенос правил NDMS в firc
+	| 'routesMigration'             // ResourceRoutesMigration — перенос правил NDMS в firc
+	| ModuleResourceKey;            // ключи модулей (lib/modules/resources.ts); публикует модуль, не Go-константа
 
 /**
  * Resource key → list of polling stores. Multiple stores can register under
