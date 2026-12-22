@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import LoadError from './LoadError.svelte';
 
 describe('LoadError', () => {
@@ -10,5 +10,18 @@ describe('LoadError', () => {
 		expect(screen.getByText('Подробности').closest('details')!.textContent).toContain('tunnels 500');
 		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
 		expect(onretry).toHaveBeenCalledOnce();
+	});
+
+	it('пока повтор идёт, кнопка занята; закончился — снова доступна', async () => {
+		let done!: () => void;
+		const onretry = vi.fn(() => new Promise<void>((r) => (done = r)));
+		render(LoadError, { props: { title: 'Не удалось', error: 'x', onretry } });
+		const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Повторить' });
+		await fireEvent.click(button());
+		expect(button().disabled).toBe(true);
+		await fireEvent.click(button());
+		expect(onretry).toHaveBeenCalledOnce();
+		done();
+		await waitFor(() => expect(button().disabled).toBe(false));
 	});
 });

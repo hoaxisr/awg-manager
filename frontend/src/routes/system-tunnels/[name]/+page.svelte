@@ -110,7 +110,7 @@
 	{#if loading}
 		<div class="py-12 text-center text-surface-400">{m.tunnels_loading()}</div>
 	{:else if error}
-		<LoadError title={m.tunnel_detail_load_failed()} {error} onretry={() => void loadData()} />
+		<LoadError title={m.tunnel_detail_load_failed()} {error} onretry={loadData} />
 	{:else if tunnel && ascParams && st}
 		<div class="section">
 			<h2 class="section-title">{m.system_tunnels_info()}</h2>

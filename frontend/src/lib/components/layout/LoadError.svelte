@@ -8,17 +8,29 @@
 		title: string;
 		/** Ошибка запроса как есть (Error или её текст). */
 		error: unknown;
-		onretry: () => void;
+		/** Обещание держит кнопку занятой, пока запрос не закончится. */
+		onretry: () => unknown;
 	}
 
 	let { title, error, onretry }: Props = $props();
 
 	const f = $derived(failure(error));
+
+	let retrying = $state(false);
+
+	async function retry(): Promise<void> {
+		retrying = true;
+		try {
+			await onretry();
+		} finally {
+			retrying = false;
+		}
+	}
 </script>
 
 <div class="load-error" role="alert">
 	<p class="load-error-title">{title}: {f.reason}</p>
-	<Button variant="secondary" size="sm" onclick={onretry}>{m.common_retry()}</Button>
+	<Button variant="secondary" size="sm" loading={retrying} onclick={retry}>{m.common_retry()}</Button>
 	{#if f.details}
 		<details class="load-error-details">
 			<summary>{m.failure_details()}</summary>
