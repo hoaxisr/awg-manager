@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 
-vi.mock('$lib/api/client', () => ({ api: {} }));
+const h = vi.hoisted(() => ({ getSaveStatus: vi.fn(async () => ({ state: 'idle', pendingCount: 0 })) }));
+vi.mock('$lib/api/client', () => ({ api: h }));
 
 import SaveStatusLed from './SaveStatusLed.svelte';
 import { saveStatus } from '$lib/stores/saveStatus';
@@ -39,22 +40,15 @@ describe('SaveStatusLed', () => {
 
 	// Плюс поведение: подсказка обязана дойти до стора и вызвать выборку.
 	it('подсказка инвалидации доходит до стора', async () => {
-		const spy = vi.fn(async () => ({
-			ok: true,
-			json: async () => ({ data: { state: 'idle', pendingCount: 0 } }),
-		}));
-		const prev = globalThis.fetch;
-		globalThis.fetch = spy as never;
 		const unsub = saveStatus.subscribe(() => {});
 		try {
 			await new Promise((r) => setTimeout(r, 0));
-			spy.mockClear();
+			h.getSaveStatus.mockClear();
 			invalidateResource('saveStatus');
 			await new Promise((r) => setTimeout(r, 10));
-			expect(spy).toHaveBeenCalled();
+			expect(h.getSaveStatus).toHaveBeenCalled();
 		} finally {
 			unsub();
-			globalThis.fetch = prev;
 		}
 	});
 

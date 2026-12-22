@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
 	updateTunnel: vi.fn(async () => ({})),
 	getTunnelsAll: vi.fn(async () => ({ tunnels: [] })),
 	getPingCheckLogs: vi.fn(async () => []),
+	getPingCheckStatus: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
@@ -62,7 +63,7 @@ describe('MonitoringTab: загрузка конфигов', () => {
 		target = 'old.example';
 		api.getTunnel.mockReset();
 		api.getTunnel.mockImplementation(async () => ({ pingCheck: pingCheck() }));
-		globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ data: { tunnels: current } }) })) as never;
+		api.getPingCheckStatus.mockImplementation(async () => current);
 		setStatus([status('a'), status('b')]);
 	});
 

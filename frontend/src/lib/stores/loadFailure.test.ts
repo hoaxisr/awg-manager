@@ -2,7 +2,17 @@
 // человек различает, а текст отказа не теряется.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { failure } from '$lib/utils/failure';
+import { pingCheckStatus } from './pingcheck';
+import {
+	accessPoliciesStore,
+	clientRoutesStore,
+	policyDevicesStore,
+	policyInterfacesStore,
+	routingTunnelsStore,
+} from './routing';
+import { saveStatus } from './saveStatus';
 import { servers } from './servers';
+import { systemInfo } from './system';
 import { tunnels } from './tunnels';
 
 const fetchMock = vi.fn();
@@ -15,6 +25,14 @@ afterEach(() => fetchMock.mockReset());
 describe.each([
 	['tunnels', tunnels],
 	['servers', servers],
+	['pingcheck', pingCheckStatus],
+	['saveStatus', saveStatus],
+	['systemInfo', systemInfo],
+	['accessPolicies', accessPoliciesStore],
+	['policyDevices', policyDevicesStore],
+	['policyInterfaces', policyInterfacesStore],
+	['clientRoutes', clientRoutesStore],
+	['routingTunnels', routingTunnelsStore],
 ])('%s: список не загрузился', (_name, store) => {
 	it('ответа не было — «панель не отвечает», а не «роутер вернул ошибку»', async () => {
 		fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
@@ -33,5 +51,21 @@ describe.each([
 		fetchMock.mockImplementation(async () => json(500, { error: true, message: 'rci timeout', code: 'X' }));
 		await store.refetch();
 		expect(failure(store.peek().error)).toEqual({ reason: 'роутер вернул ошибку', details: 'rci timeout' });
+	});
+});
+
+describe.each([
+	['/api/pingcheck/status', pingCheckStatus, { enabled: true, tunnels: null }],
+	['/api/routing/access-policies', accessPoliciesStore, null],
+	['/api/routing/policy-devices', policyDevicesStore, null],
+	['/api/routing/policy-interfaces', policyInterfacesStore, null],
+	['/api/routing/client-routes', clientRoutesStore, null],
+	['/api/routing/tunnels', routingTunnelsStore, null],
+])('%s', (url, store, data) => {
+	it('null вместо списка — пустой список, а не сбой', async () => {
+		fetchMock.mockImplementation(async () => json(200, { success: true, data }));
+		await store.refetch();
+		expect(fetchMock.mock.calls.map(([u]) => u)).toEqual([url]);
+		expect(store.peek()).toMatchObject({ status: 'fresh', data: [] });
 	});
 });
