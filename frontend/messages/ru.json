@@ -6278,6 +6278,8 @@
 	"pingcheck_status_warming": "ждём первого интервала",
 	"pingcheck_stat_fails": "сбои",
 	"pingcheck_stat_restarts": "рестарты",
+	"pingcheck_stat_attempts": "попытки",
+	"pingcheck_stat_attempts_title": "Сколько раз порог сбоев был достигнут подряд. Интерфейс при этом не перезапускается: туннель снимается с политик доступа до восстановления связи, а доменный адрес сервера определяется заново.",
 	"pingcheck_last_checks": "Последние проверки",
 	"pingcheck_last_checks_title": [
 		{

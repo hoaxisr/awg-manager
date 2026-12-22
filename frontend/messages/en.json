@@ -5912,6 +5912,8 @@
 	"pingcheck_status_warming": "waiting for the first interval",
 	"pingcheck_stat_fails": "failures",
 	"pingcheck_stat_restarts": "restarts",
+	"pingcheck_stat_attempts": "attempts",
+	"pingcheck_stat_attempts_title": "How many times in a row the failure threshold was reached. The interface is not restarted: the tunnel is removed from access policies until the connection is back, and a domain server address is resolved again.",
 	"pingcheck_last_checks": "Recent checks",
 	"pingcheck_last_checks_title": [
 		{
