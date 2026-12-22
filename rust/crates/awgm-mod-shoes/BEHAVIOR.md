@@ -4,9 +4,9 @@ Go source (reference): `internal/singbox`, `internal/singbox/router`,
 `internal/singbox/dnsrewrite`. Executor: `shoes`, an external Rust proxy; its
 behaviour below was read from its source at `6d999799` (branch `awg-manager`),
 the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
-reload status of B37, and what B17, B22 and B35 say about shoes, are from branch
-`awgm-engine-q4-q6` at `d6d54d69`. The library was run against that build on
-Linux, in network namespaces; no router.
+reload status of B37, and what B17, B22 and B35 say about shoes, are from the
+same branch at `d6d54d69`. The library was run against that build on Linux, in
+network namespaces; no router.
 Status: under decision: Q1-Q15 are decided, one part of Q11 and one of Q15 are open. B1-B37
 cover the library part and follow the agreed scope; anything that depends on an
 open question has no code.
