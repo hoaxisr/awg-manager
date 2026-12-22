@@ -5,6 +5,8 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 
 use crate::config::{Apply, ConfigError, EngineConfig, apply_kind, render};
+use crate::controller::{Client, ControllerError};
+use crate::engine::Version;
 use crate::process::{
     CheckError, Host, LaunchSpec, ShoesProcess, ShutdownError, SignalError, SpawnError, WaitError,
 };
@@ -110,8 +112,9 @@ struct Running {
 /// Keeps one shoes process at the wanted configuration.
 ///
 /// Nothing here waits for time to pass. A crash is answered the way the core
-/// answers a crash of a module: one immediate restart, and a second exit
-/// before anybody applied a configuration again is a failure.
+/// answers a crash of a module: one immediate restart, and a second exit before
+/// the new run's controller answered ([`Self::confirm_ready`]) or anybody
+/// started shoes again is a failure.
 ///
 /// Calls block while shoes checks a file or stops. The owner delivers every
 /// [`Host::exited`] to [`Self::on_exited`], from another thread than the one
@@ -172,8 +175,22 @@ impl<H: Host> Supervisor<H> {
                 Applied::Started
             }
         };
-        self.restart_spent = false;
+        // A reload is not a new run: it proves nothing about this one.
+        if applied == Applied::Started {
+            self.restart_spent = false;
+        }
         Ok(applied)
+    }
+
+    /// Asks the running shoes for its version, once. An answer is its sign of
+    /// readiness and renews the restart; `None` when shoes is stopped.
+    pub fn confirm_ready(&mut self) -> Result<Option<Version>, ControllerError> {
+        let Some(running) = &self.running else {
+            return Ok(None);
+        };
+        let version = Client::new(&running.config.controller).version()?;
+        self.restart_spent = false;
+        Ok(Some(version))
     }
 
     /// Stops shoes and waits for it; `None` when it was not running.
@@ -224,6 +241,8 @@ mod tests {
     use crate::process::ConfigFile;
     use crate::testdir::{DAEMON, Event, TestDir, TestHost};
     use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
     use std::os::unix::process::ExitStatusExt;
     use std::sync::mpsc::Receiver;
 
@@ -356,10 +375,10 @@ mod tests {
     }
 
     // B12: the first crash is answered with one immediate restart, the second
-    // leaves shoes stopped; applying the same configuration starts it again
-    // and allows one more restart.
+    // without an answer in between leaves shoes stopped; applying the same
+    // configuration starts it again and allows one more restart.
     #[test]
-    fn b12_one_restart_until_the_next_apply() {
+    fn b12_one_restart_until_the_next_start() {
         let mut fixture = Fixture::new("", DAEMON);
         let config = fixture.config();
         for _ in 0..2 {
@@ -379,6 +398,63 @@ mod tests {
             assert!(matches!(fixture.exited(), Exited::Failed(_)));
             assert_eq!(fixture.supervisor.id(), None);
         }
+    }
+
+    /// Answers one `/version` request on the controller socket of `config`.
+    fn answer_version(config: &EngineConfig) -> std::thread::JoinHandle<()> {
+        let _ = fs::remove_file(&config.controller.socket);
+        let listener = UnixListener::bind(&config.controller.socket).expect("a free socket");
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a request");
+            let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                reader.read_line(&mut line).expect("a header line");
+            }
+            let body = r#"{"version":"shoes 0.3.8-awgm.1","meta":false}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("the answer is sent");
+        })
+    }
+
+    // B12: the first answer of the new run's controller renews the restart;
+    // silence does not, and neither does a reload.
+    #[test]
+    fn b12_a_controller_answer_renews_the_restart() {
+        let mut fixture = Fixture::new("", DAEMON);
+        let mut config = fixture.config();
+        fixture.supervisor.apply(config.clone()).expect("applies");
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Restarted(_)));
+
+        let server = answer_version(&config);
+        assert_eq!(
+            fixture.supervisor.confirm_ready().expect("an answer"),
+            Some(MINIMUM_VERSION)
+        );
+        server.join().expect("served");
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Restarted(_)));
+
+        fs::remove_file(&config.controller.socket).expect("removes the socket");
+        fixture
+            .supervisor
+            .confirm_ready()
+            .expect_err("nobody listens");
+        fixture.expect_line("ready");
+        config.rules.pop();
+        assert_eq!(
+            fixture.supervisor.apply(config).expect("applies"),
+            Applied::Reloaded
+        );
+        fixture.kill();
+        assert!(matches!(fixture.exited(), Exited::Failed(_)));
+        assert_eq!(fixture.supervisor.confirm_ready().expect("stopped"), None);
     }
 
     // B11: a stop is not a crash, and stopping twice is harmless.
