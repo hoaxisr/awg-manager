@@ -140,8 +140,9 @@ pub struct Manager {
     configured: Option<String>,
     /// The routes this process added; `None` while it does not know them.
     routed: Option<BTreeSet<String>>,
-    /// Disable could not remove the system objects: nothing starts shoes.
-    teardown_failed: bool,
+    /// A disable was asked for and did not complete, whichever step failed:
+    /// while the right is still ours, nothing starts shoes.
+    disable_incomplete: bool,
     unavailable: Vec<TunnelId>,
     last_error: Option<LastError>,
 }
@@ -175,7 +176,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         iface: None,
         configured: None,
         routed: None,
-        teardown_failed: false,
+        disable_incomplete: false,
         unavailable: Vec::new(),
         last_error: None,
     };
@@ -285,9 +286,6 @@ impl Manager {
 
     /// Brings the system to what the right, the tunnels and the model give (B45).
     fn converge(&mut self) {
-        if self.teardown_failed {
-            return;
-        }
         match self.block(self.core.exclusive()) {
             Ok(state)
                 if state
@@ -295,9 +293,14 @@ impl Manager {
                     .as_ref()
                     .is_some_and(|h| h.to_string() == "shoes") =>
             {
-                self.engage()
+                if !self.disable_incomplete {
+                    self.engage();
+                }
             }
-            Ok(_) => self.release(),
+            Ok(_) => {
+                self.disable_incomplete = false;
+                self.release();
+            }
             Err(CoreError::Api { status, body }) => {
                 self.stop_engine();
                 let code = if status == 409 {
@@ -377,7 +380,13 @@ impl Manager {
                         self.last_error = None;
                         self.sync_routes();
                     }
-                    Applied::Unchanged => {}
+                    // Running and settled, but its status was not read: read it
+                    // once more, on the reason that brought us here.
+                    Applied::Unchanged => {
+                        if let Some(run) = self.supervisor.as_ref().and_then(Supervisor::run) {
+                            self.settled(run);
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -509,24 +518,25 @@ impl Manager {
         self.block(self.core.exclusive_take())
             .map_err(Fail::from_core)?;
         self.failed = None;
-        self.teardown_failed = false;
+        self.disable_incomplete = false;
         self.last_error = None;
         self.converge();
         Ok(())
     }
 
     fn disable(&mut self) -> Result<(), Fail> {
+        self.disable_incomplete = true;
         self.stop_engine();
         self.failed = None;
         if let Err(e) = self.teardown() {
-            self.teardown_failed = true;
             self.problem("shoes.teardown_failed", &e);
             return Err(Fail::module(502, "shoes.teardown_failed", e.to_string()));
         }
-        self.teardown_failed = false;
         self.last_error = None;
         self.block(self.core.exclusive_free())
-            .map_err(Fail::from_core)
+            .map_err(Fail::from_core)?;
+        self.disable_incomplete = false;
+        Ok(())
     }
 
     fn iface_destroyed(&mut self, id: &str) {

@@ -84,7 +84,11 @@ fn controller(run: PathBuf) -> std::sync::mpsc::Receiver<(String, String)> {
             reader.read_exact(&mut body).expect("a body");
             let path = request.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
             let _ = tx.send((path.clone(), String::from_utf8(body).expect("text")));
-            let (status, answer) = if path == "GET /configs" {
+            // A file `unread` fails one status read.
+            let unread = path == "GET /configs" && std::fs::remove_file(run.join("unread")).is_ok();
+            let (status, answer) = if unread {
+                ("503 Service Unavailable", String::new())
+            } else if path == "GET /configs" {
                 let yaml = std::fs::read(run.join("shoes.yaml")).unwrap_or_default();
                 let sha: String = Sha256::digest(yaml)
                     .iter()
@@ -757,19 +761,58 @@ async fn b44_a_failed_teardown_keeps_the_right() {
         (502, &json!("shoes.teardown_failed"))
     );
     assert_eq!(h.count("DELETE /exclusive"), 0);
-    let asked = h.count("GET /exclusive");
-    h.fake.emit(CoreEvent::TunnelChanged {
-        id: "t-aaaaaa".parse().expect("an id"),
-    });
-    // A second command goes through the manager after the event.
-    let mut events = h.hits("GET", "/events");
-    h.fake.drop_events();
-    events.recv().await.expect("reconnected");
+    h.events(1).await;
     h.fake.rule("DELETE", "/ndms/interfaces", 204, Value::Null);
     assert_eq!(h.post("disable", json!({})).await.0, 204);
-    assert_eq!(h.count("GET /exclusive"), asked);
     assert_eq!(h.starts().len(), 1);
     assert_eq!(h.count("DELETE /exclusive"), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B44: a disable that could not give the right back is not undone by an event.
+// Enable ends that state, and so does finding the right gone.
+#[tokio::test]
+async fn b44_a_right_not_given_back_starts_nothing() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    let refusal = json!({"code": "internal", "message": "no"});
+    h.fake.rule("DELETE", "/exclusive", 500, refusal);
+    assert_ne!(h.post("disable", json!({})).await.0, 204);
+    h.events(1).await;
+    assert_eq!(h.starts().len(), 1);
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    h.serving().await;
+    assert_eq!(h.starts().len(), 2);
+
+    assert_ne!(h.post("disable", json!({})).await.0, 204);
+    h.fake
+        .rule("GET", "/exclusive", 200, json!({"group": "routing"}));
+    h.events(1).await;
+    h.hold();
+    h.events(0).await;
+    h.serving().await;
+    assert_eq!(h.starts().len(), 3);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45: a status that could not be read is read again on the next event, without
+// a restart or a reload.
+#[tokio::test]
+async fn b45_a_failed_status_read_is_repeated_on_the_next_event() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    std::fs::write(h.path("run/unread"), "").expect("written");
+    let m = h.started().await;
+    let state = h.state_where(|s| !s["lastError"].is_null()).await;
+    assert_eq!(state["lastError"]["code"], "shoes.controller");
+    assert_eq!(state["ready"], false);
+    h.events(1).await;
+    let (_, state) = h.get("state").await;
+    assert_eq!(state["ready"], true, "{state}");
+    assert_eq!(state["lastError"], Value::Null);
+    assert_eq!((h.starts().len(), h.hups()), (1, 0));
+    assert!(h.commands().iter().any(|c| c["ip"]["route"].is_object()));
     assert_eq!(m.stop().await, exit::OK);
 }
 

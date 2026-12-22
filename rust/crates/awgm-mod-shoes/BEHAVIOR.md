@@ -405,16 +405,21 @@ tunnel interfaces that already exist, and never passes through the module itself
   or `details.lock`) and 500 are passed on; then the engine is started. A start
   that fails keeps the right, and the state shows why. Disable: stop shoes,
   remove the routes and the interface, then `DELETE /exclusive`. When the removal
-  fails the right is kept, the answer is 502, and nothing starts shoes again
-  until the user enables or disables once more, or the module starts again: the
-  right is still held.
+  fails the right is not given back and the answer is 502; when `DELETE
+  /exclusive` fails the core's answer is passed on. After a disable that did not
+  complete, at either step, events do not start shoes: the right may still be
+  held. That ends when the user enables or disables once more, when the module
+  starts again, or when the right turns out to be gone, which is then the normal
+  loss of it (B43).
 
 - **B45 - Convergence.** Source: `MODULES.md` §4 step 4, `rust/AGENTS.md`. On
   start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, and after a
   change of the model the module asks for the right, reads the tunnels and brings
   interface, configuration and routes to what they give. shoes is touched only
-  when the rendered configuration differs (B10). There is no timer and no
-  polling.
+  when the rendered configuration differs (B10). When shoes runs but the read of
+  its status failed, so it is not known to be ready, the next of these reasons
+  that finds the configuration unchanged reads it once more. There is no timer
+  and no polling.
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
   B37. After a refused check or reload, a given-up reload, or shoes stopped by a
