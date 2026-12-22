@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import { notifyFailure } from '$lib/utils/failure';
+	import { notifyActionFailure, notifyFailure } from '$lib/utils/failure';
 	import { Modal, Button, Dropdown } from '$lib/components/ui';
 	import type { AWGTunnel, ConnectivityCheckConfig } from '$lib/types';
 	import { m } from '$lib/i18n';
@@ -48,7 +48,7 @@
 			method = (cfg?.method !== undefined && cfg?.method !== null) ? cfg.method : 'http';
 			pingTarget = cfg?.pingTarget || computeDefaultGateway(tunnel.interface?.address || tunnelAddress);
 		} catch (e) {
-			notifications.error(m.tunnels_connectivity_load_failed());
+			notifyActionFailure(m.tunnels_connectivity_load_failed(), e);
 		} finally {
 			loading = false;
 		}
