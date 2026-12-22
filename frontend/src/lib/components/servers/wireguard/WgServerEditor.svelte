@@ -122,7 +122,9 @@
 	const dirty = $derived(
 		baseline
 			? changedGroups(draft, baseline).length > 0
-			: changedGroups(draft, createDefaults).length > 0 || draft.generateAsc || draft.awg31,
+			: changedGroups(draft, createDefaults).length > 0 ||
+					draft.generateAsc !== createDefaults.generateAsc ||
+					draft.awg31,
 	);
 
 	let busy = $state(false);

@@ -317,11 +317,9 @@ describe('WgServerEditor: managed', () => {
 
 describe('WgServerEditor: создание', () => {
 	// Пустое место под спиннер слева от переключателя сдвигало строку
-	// «Генерировать ASC-параметры» вправо от полей (стенд).
-	it('переключатели вровень с полями: без места под спиннер', async () => {
+	// «Маскировка AmneziaWG» вправо от полей (стенд).
+	it('переключатели вровень с полями: без места под спиннер', () => {
 		mount({ serverId: null, supportsAwg31: true });
-		const gen = screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc());
-		if (!gen.checked) await fireEvent.click(gen);
 		expect(screen.getByLabelText(m.servers_create_awg31())).toBeTruthy();
 		expect(document.querySelectorAll('.toggle-group')).toHaveLength(3);
 		expect(document.querySelector('.toggle-spinner-slot')).toBeNull();
@@ -404,9 +402,18 @@ describe('WgServerEditor: создание', () => {
 		expect(setIngress).toHaveBeenCalledWith('managed:Wireguard7', true);
 	});
 
-	it('AWG 3.1 без поддержки прошивки недоступен и назван причиной', async () => {
+	it('маскировка включена сразу и правкой не считается: закрыть можно без вопроса', async () => {
+		const { onclose } = mount({ serverId: null });
+		const gen = screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc());
+		expect(gen.checked).toBe(true);
+		await fireEvent.click(gen);
+		await fireEvent.click(gen);
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		expect(onclose).toHaveBeenCalled();
+	});
+
+	it('AWG 3.1 без поддержки прошивки недоступен и назван причиной', () => {
 		mount({ serverId: null });
-		await fireEvent.click(screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc()));
 		expect(screen.getByLabelText<HTMLInputElement>(m.servers_create_awg31()).disabled).toBe(true);
 		expect(screen.getByText(m.servers_create_awg31_unsupported())).toBeTruthy();
 	});

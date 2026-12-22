@@ -14,11 +14,13 @@ const api = vi.hoisted(() => ({
 	setWireguardServerEnabled: vi.fn(),
 	getServerConfig: vi.fn(),
 	getASCParams: vi.fn(),
+	addManagedPeer: vi.fn(),
 	getManagedPeerConf: vi.fn(async () => '[Interface]\nPrivateKey = sk\n'),
 	getSystemServerPeerConf: vi.fn(async () => '[Interface]\n'),
 	getSystemInfo: vi.fn(async () => ({ supportsExtendedASC: false, supportsHRanges: false })),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
+vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/png;base64,') } }));
 const goto = vi.hoisted(() => vi.fn());
 vi.mock('$app/navigation', () => ({ goto }));
 vi.mock('$lib/stores/servers', async () => {
@@ -182,6 +184,17 @@ describe('WgServerSection: managed', () => {
 		await fireEvent.click(screen.getByRole('button', { name: m.servers_peer_add_title() }));
 		expect(await screen.findByRole('dialog')).toBeTruthy();
 		expect(screen.getByLabelText<HTMLInputElement>('Tunnel IP (CIDR)').value).toBe('10.8.0.2/32');
+	});
+
+	it('после «Добавить» сразу открыта конфигурация нового клиента с QR', async () => {
+		api.addManagedPeer.mockResolvedValue({ publicKey: 'NEW=', description: 'Телефон', tunnelIP: '10.8.0.2/32', enabled: true });
+		mountManaged();
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_peer_add_title() }));
+		await fireEvent.input(await screen.findByLabelText(m.servers_peer_label_desc()), { target: { value: 'Телефон' } });
+		await fireEvent.click(screen.getByRole('button', { name: m.common_add() }));
+		await waitFor(() => expect(api.getManagedPeerConf).toHaveBeenCalledWith('Wireguard5', 'NEW='));
+		expect(await screen.findByText(m.servers_conf_title({ name: 'Телефон' }))).toBeTruthy();
+		expect(await screen.findByAltText(m.servers_conf_qr_alt())).toBeTruthy();
 	});
 
 	it('клиент: «Конфигурация и QR» — готовый .conf нашего сервера', async () => {

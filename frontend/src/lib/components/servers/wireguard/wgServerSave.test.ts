@@ -168,7 +168,8 @@ describe('saveManagedServer: создание', () => {
 			description: 'Офис',
 			endpoint: undefined,
 			mtu: 1376,
-			generateAsc: false,
+			// Маскировка у нового сервера включена.
+			generateAsc: true,
 			mode: undefined,
 		});
 		expect(api.setManagedServerNATMode).toHaveBeenCalledWith('Wireguard7', 'none');

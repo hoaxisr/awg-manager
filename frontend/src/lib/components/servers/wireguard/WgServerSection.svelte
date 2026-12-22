@@ -128,7 +128,7 @@
 	let ascOpen = $state(false);
 	// Окно клиента: publicKey null — новый клиент.
 	let peerEditing = $state<{ publicKey: string | null } | null>(null);
-	let conf = $state<{ publicKey: string; name: string } | null>(null);
+	let conf = $state<{ publicKey: string; name: string; qr?: boolean } | null>(null);
 	const serverId = $derived(managed ? managed.interfaceName : (system?.id ?? ''));
 
 	function openConf(publicKey: string) {
@@ -146,6 +146,11 @@
 		}
 		const p = managed?.peers?.find((x) => x.publicKey === publicKey);
 		conf = { publicKey, name: p?.description || 'peer' };
+	}
+
+	// Новому клиенту сразу нужны его настройки: телефону — QR-код.
+	function openCreatedConf(publicKey: string, name: string) {
+		conf = { publicKey, name: name || 'peer', qr: true };
 	}
 
 	// «Конфигурация по ключу»: .conf для клиента, чьих ключей у нас нет.
@@ -255,6 +260,7 @@
 			peer={key === null ? null : (managed.peers?.find((p) => p.publicKey === key) ?? null)}
 			routerIP={props.routerIP}
 			onclose={() => (peerEditing = null)}
+			oncreated={openCreatedConf}
 		/>
 	{:else if system}
 		<WgPeerEditor
@@ -263,6 +269,7 @@
 			peer={key === null ? null : (system.peers?.find((p) => p.publicKey === key) ?? null)}
 			routerIP={props.routerIP}
 			onclose={() => (peerEditing = null)}
+			oncreated={openCreatedConf}
 		/>
 	{/if}
 {/if}
@@ -273,6 +280,7 @@
 		{serverId}
 		pubkey={conf.publicKey}
 		peerName={conf.name}
+		qrFirst={conf.qr}
 		kind={props.kind}
 		onclose={() => (conf = null)}
 	/>

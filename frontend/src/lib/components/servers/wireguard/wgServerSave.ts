@@ -79,7 +79,9 @@ export function newServerDraft(listenPort: number, endpoint = ''): WgServerDraft
 		listenPort,
 		mtu: DEFAULT_MTU,
 		endpoint,
-		generateAsc: false,
+		// Без маскировки это обычный WireGuard, а включить её позже — значит
+		// заново выдать настройки всем клиентам.
+		generateAsc: true,
 		awg31: false,
 		// Бэкенд создаёт сервер с NAT full (service_server.go Create).
 		natMode: 'full',
