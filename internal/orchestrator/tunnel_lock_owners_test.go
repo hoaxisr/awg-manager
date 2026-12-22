@@ -56,9 +56,9 @@ func TestWithTunnelLock_ReleasesAfterWork(t *testing.T) {
 func TestUnlockTunnel_TunnelFreed(t *testing.T) {
 	o := &Orchestrator{state: newState()}
 	freed := 0
-	o.SetTunnelFreed(func() {
+	o.SetTunnelFreed(func(id string) {
 		freed++
-		if !o.tryLockTunnel("awg0", "повтор") {
+		if !o.tryLockTunnel(id, "повтор") {
 			t.Error("замок ещё не отпущен")
 		}
 	})

@@ -584,15 +584,22 @@ func (s *Store) ProtonUnreadable() bool {
 }
 
 // SetProton шифрует и сохраняет запись Proton (nil — удалить). Не
-// записалось на диск — в памяти остаётся прежняя.
+// записалось на диск — в памяти остаётся прежняя, но с новыми токенами:
+// refresh-токен одноразовый, прежний Proton уже погасил.
 func (s *Store) SetProton(a *ProtonAccount) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prevDisk, prev := s.state.Proton, s.proton
 	defer func() {
-		if err != nil {
-			s.state.Proton, s.proton = prevDisk, prev
+		if err == nil {
+			return
 		}
+		if next := s.state.Proton; a != nil && prev != nil && next != prevDisk && prev.PublicKey == a.PublicKey {
+			d, p := *prevDisk, prev.clone()
+			d.SecretsCipher, p.sec = next.SecretsCipher, a.sec
+			prevDisk, prev = &d, p
+		}
+		s.state.Proton, s.proton = prevDisk, prev
 	}()
 	if a == nil {
 		s.state.Proton, s.proton = nil, nil

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ProtonConnectRequest — подключение ProtonVPN Free через сторонний сервис.
@@ -44,7 +45,9 @@ func (s *Service) protonAuthed(ctx context.Context, c *http.Client, a *ProtonAcc
 		return err
 	}
 	// Отмена посреди ответа потеряла бы новый токен, а прежний уже использован.
-	if err := protonRefreshToken(context.WithoutCancel(ctx), c, &a.sec); err != nil {
+	rctx, done := s.protonDetach(ctx)
+	defer done()
+	if err := protonRefreshToken(rctx, c, &a.sec); err != nil {
 		return err
 	}
 	// Refresh-токен одноразовый: сохраняем до повтора, иначе сбой fn
@@ -101,12 +104,15 @@ func (s *Service) protonReplace(ctx context.Context, c *http.Client, byUser bool
 	if _, err := s.protonOwners(ctx, s.d.Store.ProtonKeys()); err != nil {
 		return nil, err
 	}
+	// Выданную запись доводим до сохранения и при закрытой вкладке.
+	ctx, done := s.protonDetach(ctx)
+	defer done()
 	a, err := s.protonNewAccount(ctx, c)
 	if err == nil {
 		err = s.protonAdopt(ctx, a)
 	}
 	var me *protonMoveError
-	if err != nil && !byUser && !errors.As(err, &me) && ctx.Err() == nil {
+	if err != nil && !byUser && !errors.As(err, &me) && s.rootCtx.Err() == nil {
 		s.protonStopAuto(err)
 	}
 	if err != nil {
@@ -171,12 +177,19 @@ func (e *protonMoveError) Unwrap() error { return e.err }
 
 // protonMoveTunnels ставит туннелям на прежних ключах ключ записи a. Запись
 // уже сохранена, поэтому отмена запроса (закрытая вкладка) перевод не
-// прерывает. Что не удалось, доводит protonFinishMove. Под protonMu.
+// прерывает. Что не удалось, доводит protonFinishMove, когда появится причина.
+// Под protonMu.
 func (s *Service) protonMoveTunnels(ctx context.Context, a *ProtonAccount) error {
 	if len(a.OldKeys) == 0 {
 		return nil
 	}
-	err := s.moveProtonTunnels(context.WithoutCancel(ctx), a)
+	key := s.protonMoveKey()
+	s.mu.Lock()
+	s.protonMoving = true
+	s.mu.Unlock()
+	ctx, done := s.protonDetach(ctx)
+	defer done()
+	err := s.moveProtonTunnels(ctx, a)
 	msg := ""
 	if err != nil && len(a.OldKeys) > 0 {
 		msg = err.Error()
@@ -184,6 +197,7 @@ func (s *Service) protonMoveTunnels(ctx context.Context, a *ProtonAccount) error
 	s.mu.Lock()
 	fresh := s.protonMoveErr != msg
 	s.protonMoveErr = msg
+	s.protonMoveTried, s.protonMoving, s.protonMoveAt = key, false, time.Now()
 	s.mu.Unlock()
 	if err == nil {
 		return nil
@@ -199,12 +213,22 @@ func (s *Service) moveProtonTunnels(ctx context.Context, a *ProtonAccount) error
 	if err != nil {
 		return &protonMoveError{err: err}
 	}
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.ID)
+	}
+	s.mu.Lock()
+	s.protonMoveIDs = ids
+	s.mu.Unlock()
 	var left, stalled error
 	for _, ref := range refs {
+		if s.rootCtx.Err() != nil {
+			return &protonMoveError{err: errors.New("панель останавливается — перевод туннеля на новый ключ ProtonVPN продолжится после запуска")}
+		}
 		srv := s.protonServerOf(a, ref)
 		if err := s.d.Tunnels.SwapEndpoint(ctx, ref.Mode, ref.ID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
 			if cur, gerr := s.d.Tunnels.Get(ctx, ref.Mode, ref.ID); gerr != nil || cur.LocalPublicKey != a.PublicKey {
-				left = errors.Join(left, fmt.Errorf("новый ключ зарегистрирован, но туннель %q остался на прежнем: %w — перевод повторится сам, когда туннель освободится; чтобы не ждать, переключите в нём сервер", ref.Name, err))
+				left = errors.Join(left, fmt.Errorf("новый ключ зарегистрирован, но туннель %q остался на прежнем: %w — перевод повторится, когда туннель освободится или включится либо вернётся интернет; чтобы не ждать, переключите в нём сервер", ref.Name, err))
 				continue
 			}
 			// Ключ в туннель записан, не удался только перезапуск.
@@ -246,16 +270,34 @@ func (s *Service) protonServerOf(a *ProtonAccount, ref *TunnelRef) ProtonServer 
 }
 
 // protonFinishMove доводит перевод туннелей, начатый сменой ключа: туннель
-// был занят, демон перезапустился. Непустой OldKeys — и есть причина.
+// был занят, демон перезапустился. Неудача запоминается: снова — только по
+// новой причине (protonRetry, ProtonTunnelFreed), кнопке или после запуска.
 func (s *Service) protonFinishMove(ctx context.Context) {
-	if ctx.Err() != nil || !s.protonMovePending() {
+	due := func() bool {
+		if ctx.Err() != nil || !s.protonMovePending() {
+			return false
+		}
+		key := s.protonMoveKey()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.protonMoveTried != key
+	}
+	if !due() {
 		return
 	}
 	s.protonMu.Lock()
 	defer s.protonMu.Unlock()
-	if a := s.d.Store.Proton(); a != nil {
+	if a := s.d.Store.Proton(); a != nil && due() {
 		_ = s.protonMoveTunnels(ctx, a) // неудача — в журнале и в карточке
 	}
+}
+
+// protonMoveKey — причины, известные к этой минуте. Снимается до попытки:
+// причина, пришедшая во время неё, не теряется.
+func (s *Service) protonMoveKey() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprint(s.protonReasons, s.protonFreed)
 }
 
 func (s *Service) protonMovePending() bool {

@@ -76,6 +76,7 @@ func TestProtonMove_FinishedByCheck(t *testing.T) {
 	p := protonProfile()
 	p.FailThreshold = 1
 	st := &watcherState{}
+	s.protonRetry()
 	s.checkOnce(context.Background(), p, st)
 	wantMoved(t, s, tun)
 	// Рукопожатия с новым ключом ещё не было: проверка не судит и не меняет сервер.
@@ -111,19 +112,8 @@ func TestProtonMove_WokenByFreedTunnel(t *testing.T) {
 	watchStartDelay = time.Millisecond
 	t.Cleanup(func() { watchStartDelay = old })
 	s, _, tun := movePending(t)
-	tun.mu.Lock()
-	tun.swapErr = errors.New("туннель занят")
-	tun.mu.Unlock()
-	tun.ResetListKeysCount()
-	s.Start()
-	// Стартовая попытка прошла и отказала: дальше поможет только событие.
-	testutil.WaitFor(t, func() bool { return tun.ListKeysCount() > 0 }, "стартовой попытки не было")
-	s.protonMu.Lock()
-	tun.mu.Lock()
-	tun.swapErr = nil
-	tun.mu.Unlock()
-	s.protonMu.Unlock()
-	s.ProtonTunnelFreed()
+	s.Start() // неудача помнится: сам по себе запуск цикла её не повторит
+	s.ProtonTunnelFreed("pv1")
 	testutil.WaitFor(t, func() bool { return !s.protonMovePending() }, "освобождение туннеля не продолжило перевод")
 	wantMoved(t, s, tun)
 }

@@ -68,7 +68,9 @@ type fakeTunnels struct {
 	listKeysCalls int
 	createErr     error
 	swapErr       error
-	restartErr    error // правка записана, а перезапуск не удался
+	swapCalls     int    // попытки правки, вместе с неудачными
+	swapHold      func() // правка не отвечает
+	restartErr    error  // правка записана, а перезапуск не удался
 	onSwap        func(r *TunnelRef)
 	onCreate      func(r *TunnelRef)
 	beforeCreate  func() // барьер до создания: f.mu не держит, список туннелей доступен
@@ -170,8 +172,12 @@ func (f *fakeTunnels) Create(_ context.Context, m TargetMode, name, conf string,
 }
 
 func (f *fakeTunnels) SwapEndpoint(_ context.Context, m TargetMode, id, ep string, opts SwapOptions) error {
+	if f.swapHold != nil {
+		f.swapHold()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.swapCalls++
 	r, ok := f.refs[key(m, id)]
 	if !ok {
 		return errors.New("нет")

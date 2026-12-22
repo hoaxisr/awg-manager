@@ -331,10 +331,17 @@ type Service struct {
 	stats               map[string]*ProfileStats
 	protonTried         string // обстоятельства неудачного продления ProtonVPN (см. protonMaintain)
 	protonErr           string
-	protonIface         string // маршрут той же попытки
-	protonNoAuto        bool   // новый ключ сам не зарегистрировался (см. protonStopAuto)
+	protonIface         string          // маршрут той же попытки
+	protonNoAuto        bool            // новый ключ сам не зарегистрировался (см. protonStopAuto)
+	protonReasons       int             // причин повторить (см. protonRetry)
+	protonDown          map[string]bool // что проверки видели выключенным (см. protonSeen)
 	protonMoveErr       string
-	statsDirty          bool // в stats есть изменения, не дошедшие до диска
+	protonMoveTried     string    // причины, при которых перевод уже не удался (см. protonMoveKey)
+	protonMoveIDs       []string  // туннели последней попытки перевода
+	protonFreed         int       // сколько раз они освобождались
+	protonMoving        bool      // попытка идёт
+	protonMoveAt        time.Time // когда закончилась последняя
+	statsDirty          bool      // в stats есть изменения, не дошедшие до диска
 	watchers            map[string]*watcher
 	protonWake          chan struct{} // будит runProtonRenewal
 	rootCtx             context.Context
@@ -368,8 +375,8 @@ func New(d Deps) *Service {
 		d: d, scan: ScanStatus{Hits: []Hit{}},
 		findJunk: FindJunkStatus{Attempts: []JunkAttempt{}},
 		watch:    map[string]*WatchStatus{}, stats: statsMap, watchers: map[string]*watcher{},
-		protonWake: make(chan struct{}, 1),
-		rootCtx:    ctx, rootCancel: cancel,
+		protonWake: make(chan struct{}, 1), protonDown: map[string]bool{},
+		rootCtx: ctx, rootCancel: cancel,
 	}
 }
 
@@ -383,7 +390,23 @@ func (s *Service) Start() {
 	}()
 }
 
-// Stop останавливает скан и сторожей и ждёт их выхода.
+// stopGrace — сколько после остановки ещё живут запрос, выдающий токен или
+// ключ Proton, и правка туннеля; stopWait — предел ожидания в Stop. Обычный
+// ответ — секунда-другая, он успевает дойти и сохраниться. Предел меньше
+// serveShutdownTimeout (10 с), в который Stop входит вместе с закрытием HTTP.
+// Не уложились — не беда: перевод продолжит OldKeys после запуска, а вместо
+// сессии с потерянным токеном заведётся новая.
+var stopGrace, stopWait = 5 * time.Second, 7 * time.Second
+
+// protonDetach — контекст работы, которую нельзя бросить на полпути: отмена
+// ctx её не касается, а остановка сервиса обрывает через stopGrace.
+func (s *Service) protonDetach(ctx context.Context) (context.Context, func()) {
+	c, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unhook := context.AfterFunc(s.rootCtx, func() { time.AfterFunc(stopGrace, cancel) })
+	return c, func() { unhook(); cancel() }
+}
+
+// Stop останавливает скан и сторожей и ждёт их выхода, но не дольше stopWait.
 func (s *Service) Stop() {
 	s.rootCancel()
 	s.mu.Lock()
@@ -394,7 +417,18 @@ func (s *Service) Stop() {
 		s.findJunkCancel()
 	}
 	s.mu.Unlock()
-	s.wg.Wait()
+	idle := make(chan struct{})
+	go func() {
+		defer close(idle)
+		s.wg.Wait()
+		s.protonMu.Lock() // операция с ключом, начатая кнопкой
+		defer s.protonMu.Unlock()
+	}()
+	select {
+	case <-idle:
+	case <-time.After(stopWait):
+		s.logWarn("service", "stop", "Фоновая работа не закончилась вовремя, остановка без неё")
+	}
 	s.mu.Lock()
 	dirty := s.statsDirty
 	s.mu.Unlock()

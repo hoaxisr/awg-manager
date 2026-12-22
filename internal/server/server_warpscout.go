@@ -183,8 +183,9 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		deps.Bus = s.bus
 	}
 	s.warpScout = warpscout.New(deps)
+	s.protonEvents = s.warpScout
 	if s.orch != nil {
-		s.orch.SetTunnelFreed(s.warpScout.ProtonTunnelFreed)
+		s.orch.SetTunnelFreed(func(id string) { s.protonEvents.ProtonTunnelFreed(id) })
 	}
 	return api.NewWarpScoutHandler(s.warpScout, s.loggingService)
 }

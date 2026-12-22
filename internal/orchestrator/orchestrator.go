@@ -105,7 +105,7 @@ type Orchestrator struct {
 	// tunnelLockOwner: tunnelID -> lockHolder, кто держит tunnelMu.
 	tunnelLockOwner sync.Map
 
-	tunnelFreed atomic.Pointer[func()] // см. SetTunnelFreed
+	tunnelFreed atomic.Pointer[func(tunnelID string)] // см. SetTunnelFreed
 
 	// Executors (no decision logic, only execution)
 	store    *storage.AWGTunnelStore
@@ -961,14 +961,14 @@ func (o *Orchestrator) unlockTunnel(tunnelID string) {
 		}
 	}
 	if fn := o.tunnelFreed.Load(); freed && fn != nil {
-		(*fn)()
+		(*fn)(tunnelID)
 	}
 }
 
 // SetTunnelFreed подключает коллбэк «освободился туннель, которому кому-то
 // отказали»: отказанный может повторить по причине, а не по таймеру. Обязан
 // быть неблокирующим.
-func (o *Orchestrator) SetTunnelFreed(fn func()) { o.tunnelFreed.Store(&fn) }
+func (o *Orchestrator) SetTunnelFreed(fn func(tunnelID string)) { o.tunnelFreed.Store(&fn) }
 
 // executeActions executes a list of actions sequentially.
 // Updates state cache after each successful action.

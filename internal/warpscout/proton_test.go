@@ -28,12 +28,14 @@ type fakeProtonAPI struct {
 	refreshes int
 	// refreshCode — статус отказа refresh из failNext, 0 — 401, как у прочих.
 	refreshCode int
-	failNext    map[string]int // путь → сколько раз ответить отказом
-	downNext    map[string]int // путь → сколько раз оборвать соединение
-	hits        map[string]int
-	owner       map[string]string // PEM ключа → uid учётной записи, на которую он зарегистрирован
-	expires     int64             // срок следующих сертификатов
-	logicals    string
+	// onSession, onRefresh — до ответа сервиса сессий и на обновление токена.
+	onSession, onRefresh func()
+	failNext             map[string]int // путь → сколько раз ответить отказом
+	downNext             map[string]int // путь → сколько раз оборвать соединение
+	hits                 map[string]int
+	owner                map[string]string // PEM ключа → uid учётной записи, на которую он зарегистрирован
+	expires              int64             // срок следующих сертификатов
+	logicals             string
 }
 
 // protonFar — срок сертификата, который за время теста не подходит.
@@ -79,10 +81,16 @@ func newFakeProtonAPI(t *testing.T) *fakeProtonAPI {
 		auth := r.Header.Get("x-pm-uid") + "|" + r.Header.Get("Authorization") + "|" + r.Header.Get("x-pm-appversion")
 		switch r.URL.Path {
 		case "/api/proton/session":
+			if f.onSession != nil {
+				f.onSession()
+			}
 			f.sessions++
 			f.sessBody = append(f.sessBody, string(body))
 			fmt.Fprintf(w, `{"ok":true,"session":{"uid":"uid%d","accessToken":"at%d","refreshToken":"rt%d","profile":{}}}`, f.sessions, f.sessions, f.sessions)
 		case "/auth/v4/refresh":
+			if f.onRefresh != nil {
+				f.onRefresh()
+			}
 			f.refreshes++
 			fmt.Fprintf(w, `{"Code":1000,"AccessToken":"atR%d","RefreshToken":"rtR%d"}`, f.refreshes, f.refreshes)
 		case "/vpn/v1/certificate":

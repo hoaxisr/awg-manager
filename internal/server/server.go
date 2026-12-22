@@ -154,6 +154,7 @@ type Server struct {
 	obfuscatorRelayChanged     func()
 	dnsCheckService            *dnscheck.Service
 	warpScout                  *warpscout.Service
+	protonEvents               protonEvents // тот же warpScout; nil — не собран
 	authMiddleware             *auth.Middleware
 	mcpKeys                    *storage.McpKeyStore
 	// mcpCalls is cancelled by Shutdown so in-flight MCP tool calls stop
@@ -558,24 +559,31 @@ func (s *Server) SetIPv4RunningHook(fn func(string)) {
 	s.ipv4RunningHook = fn
 }
 
+// protonEvents — причины повторить неудавшееся с ключом ProtonVPN.
+type protonEvents interface {
+	ProtonWANChanged()
+	ProtonRouteUp(name func() string)
+	ProtonTunnelFreed(tunnelID string)
+}
+
 // onWANChange — переход WAN: коллбэк проводки и продление ключа ProtonVPN.
 func (s *Server) onWANChange() {
 	if s.wanChangeNudge != nil {
 		s.wanChangeNudge()
 	}
-	if s.warpScout != nil {
-		s.warpScout.ProtonWANChanged()
+	if s.protonEvents != nil {
+		s.protonEvents.ProtonWANChanged()
 	}
 }
 
-// onIPv4Running — поднялся интерфейс: коллбэк проводки и продление ключа
-// ProtonVPN, если оно шло через этот туннель.
+// onIPv4Running — поднялся интерфейс: коллбэк проводки и ключ ProtonVPN, если
+// этого интерфейса ждали продление или перевод туннеля.
 func (s *Server) onIPv4Running(ndmsID string) {
 	if s.ipv4RunningHook != nil {
 		s.ipv4RunningHook(ndmsID)
 	}
-	if s.warpScout != nil && s.ndmsQueries != nil && s.ndmsQueries.Interfaces != nil {
-		s.warpScout.ProtonRouteUp(func() string {
+	if s.protonEvents != nil && s.ndmsQueries != nil && s.ndmsQueries.Interfaces != nil {
+		s.protonEvents.ProtonRouteUp(func() string {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			return s.ndmsQueries.Interfaces.ResolveSystemName(ctx, ndmsID)

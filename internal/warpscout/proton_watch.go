@@ -55,12 +55,31 @@ func (s *Service) protonStopAuto(err error) {
 	}
 }
 
-// protonRetry — обстоятельства сменились (вернулся интернет, туннель включили):
-// продление можно пробовать снова.
+// protonRetry — появилась причина повторить неудавшееся: вернулся интернет,
+// включили туннель или туннель-маршрут. Одна причина — одна попытка.
 func (s *Service) protonRetry() {
 	s.mu.Lock()
-	s.protonTried = ""
+	s.protonReasons++
 	s.mu.Unlock()
+}
+
+// protonSeen — что проверка видит сейчас. Причина — переход «не было → есть»,
+// а не само состояние: иначе выключенный туннель давал бы повод каждой
+// проверкой. Зовётся до попытки: тот же переход, о котором уже сказало событие,
+// сливается с ним в одну.
+func (s *Service) protonSeen(what string, up bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !up {
+		s.protonDown[what] = true
+	} else if s.protonDown[what] {
+		delete(s.protonDown, what)
+		s.protonReasons++
+	}
+}
+
+func (s *Service) protonSeenTunnel(ref *TunnelRef) {
+	s.protonSeen(ref.ID, ref.Running && (ref.ViaIface == "" || ref.ViaRunning))
 }
 
 // wakeProton будит runProtonRenewal, не дожидаясь сверки.
@@ -71,30 +90,59 @@ func (s *Service) wakeProton() {
 	}
 }
 
-// ProtonWANChanged — переход WAN: неудачное продление пробуется снова. Не блокирует.
+// ProtonWANChanged — переход WAN: неудавшееся пробуется снова. Не блокирует.
 func (s *Service) ProtonWANChanged() {
 	s.protonRetry()
 	s.wakeProton()
 }
 
-// ProtonRouteUp — поднялся интерфейс: если неудачное продление шло через него
-// (туннель WARP), оно пробуется снова. Имя спрашивается, только когда есть что
-// повторять.
+// protonEcho — столько после неудачной правки туннеля подъём его интерфейса
+// считается её же следом: иначе попытка сама себе давала бы причину.
+const protonEcho = 10 * time.Second
+
+// ProtonRouteUp — поднялся интерфейс: туннель ProtonVPN, его туннель-маршрут
+// или выход, через который не удалось продление. Имя спрашивается, только
+// когда есть что повторять.
 func (s *Service) ProtonRouteUp(name func() string) {
+	pending := s.protonMovePending()
 	s.mu.Lock()
 	iface := s.protonIface
-	failed := s.protonErr != "" && iface != ""
+	renew, move := s.protonErr != "", pending && s.protonMoveErr != ""
+	echo := move && (s.protonMoving || time.Since(s.protonMoveAt) < protonEcho)
 	s.mu.Unlock()
-	if failed && name() == iface {
+	if !renew && !move {
+		return
+	}
+	up := name()
+	if up == "" {
+		return
+	}
+	hit := renew && up == iface
+	list, _ := s.d.Tunnels.List(s.rootCtx) // не прочитался — остаётся маршрут продления
+	for _, t := range list {
+		if t.IsProton && (t.ViaIface == up || (t.Iface == up && !echo)) {
+			hit = true
+		}
+	}
+	if hit {
 		s.protonRetry()
 		s.wakeProton()
 	}
 }
 
-// ProtonTunnelFreed — освободился туннель, которому кому-то пришлось отказать:
-// незаконченный перевод на новый ключ продолжается. Не блокирует.
-func (s *Service) ProtonTunnelFreed() {
-	if s.protonMovePending() {
+// ProtonTunnelFreed — освободился туннель id, на котором кому-то отказали. Если
+// это его не удалось перевести на новый ключ, перевод продолжается. Не блокирует.
+func (s *Service) ProtonTunnelFreed(id string) {
+	if !s.protonMovePending() {
+		return
+	}
+	s.mu.Lock()
+	ours := slices.Contains(s.protonMoveIDs, id)
+	if ours {
+		s.protonFreed++
+	}
+	s.mu.Unlock()
+	if ours {
 		s.wakeProton()
 	}
 }
@@ -116,7 +164,9 @@ func (s *Service) protonMaintain(ifname string) {
 		if !cert && !servers {
 			return nil, ""
 		}
-		return a, fmt.Sprint(iface, cert, servers, a.expired(now))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return a, fmt.Sprint(s.protonReasons, iface, cert, servers, a.expired(now))
 	}
 	a, why := due()
 	if a == nil {
@@ -186,22 +236,26 @@ func (s *Service) runProtonRenewal(ctx context.Context) {
 }
 
 func (s *Service) protonTick(ctx context.Context) {
-	s.protonFinishMove(ctx)
-	a := s.d.Store.Proton()
-	if a == nil || a.Source != ProtonSourceFree || s.d.Now().Before(a.CertRefresh) {
+	if s.d.Store.Proton() == nil {
 		return
 	}
-	if _, up := s.d.WAN(ctx); !up {
-		s.protonRetry()
-		return
+	_, up := s.d.WAN(ctx)
+	s.protonSeen("wan", up)
+	if !up {
+		return // попытка впустую истратила бы причину
 	}
 	via := ""
 	if list, err := s.d.Tunnels.List(ctx); err == nil {
-		for _, t := range list {
-			if t.IsProton {
-				via = t.ViaIface
+		for i := range list {
+			if list[i].IsProton {
+				via = list[i].ViaIface
+				s.protonSeenTunnel(&list[i])
 			}
 		}
+	}
+	s.protonFinishMove(ctx)
+	if a := s.d.Store.Proton(); a == nil || a.Source != ProtonSourceFree || s.d.Now().Before(a.CertRefresh) {
+		return
 	}
 	s.protonMaintain(via)
 }

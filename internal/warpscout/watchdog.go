@@ -316,7 +316,9 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	if _, up := s.d.WAN(ctx); !up {
 		// Упал провайдер — менять узел бессмысленно.
 		st.fails = 0
-		s.protonRetry()
+		if proton {
+			s.protonSeen("wan", false)
+		}
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.Message, ws.LastCheck, ws.Fails = WatchWANDown, "нет подключения к провайдеру", now, 0
 		})
@@ -325,7 +327,7 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	var protonKeys []string
 	if proton {
 		protonKeys = s.d.Store.ProtonKeys()
-		s.protonFinishMove(ctx)
+		s.protonSeen("wan", true)
 	}
 	ref, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
 	if err != nil || ref == nil {
@@ -350,11 +352,12 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) { ws.State, ws.Message, ws.LastCheck = state, err.Error(), now })
 		return
 	}
+	if proton {
+		s.protonSeenTunnel(ref)
+		s.protonFinishMove(ctx)
+	}
 	if !ref.Running {
 		st.fails = 0
-		if proton {
-			s.protonRetry()
-		}
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.Message, ws.LastCheck, ws.Fails, ws.Endpoint = WatchTargetStopped, "туннель выключен — автопилот ждёт", now, 0, ref.Endpoint
 		})
@@ -362,9 +365,6 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	}
 	if ref.ViaIface != "" && !ref.ViaRunning {
 		st.fails = 0
-		if proton {
-			s.protonRetry()
-		}
 		msg := "внешний туннель выключен — автопилот ждёт"
 		if ref.ViaLabel != "" {
 			msg = fmt.Sprintf("внешний туннель «%s» выключен — автопилот ждёт", ref.ViaLabel)
