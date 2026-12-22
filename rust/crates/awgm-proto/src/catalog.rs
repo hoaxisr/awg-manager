@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fetch::is_sha256;
 use crate::manifest::L10n;
 use crate::name::ModuleName;
 
@@ -87,9 +88,10 @@ impl Catalog {
             for (arch, a) in &e.archives {
                 let at = format!("каталог: {}.archives.{arch}", e.name);
                 if !(a.url.starts_with("https://") || a.url.starts_with("file:///")) {
-                    return Err(format!("{at}.url = {:?}: нужен https:// или file:///", a.url));
+                    // Ссылка в текст не идёт: в ней бывает строка запроса.
+                    return Err(format!("{at}.url: нужен https:// или file:///"));
                 }
-                if a.sha256.len() != 64 || !a.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                if !is_sha256(&a.sha256) {
                     return Err(format!("{at}.sha256 = {:?}: нужно 64 символа [0-9a-f]", a.sha256));
                 }
                 if a.size == 0 {
@@ -194,32 +196,32 @@ mod tests {
         assert_eq!(got.get("servers").unwrap().requires, vec![n("firc")]);
         assert!(got.get("nope").is_none());
 
-        type Case = (&'static str, fn(&mut Value));
-        let cases: [Case; 10] = [
+        type Case = (&'static str, fn(&mut Value), &'static str);
+        let cases: [Case; 13] = [
             ("повтор имени", |v| {
                 v["modules"][1]["name"] = json!("firc");
                 v["modules"][1]["requires"] = json!([]);
-            }),
-            ("63 символа", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(&H[..63])),
-            ("SHA заглавными", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(H.to_uppercase())),
-            ("http://", |v| v["modules"][0]["archives"]["mips"]["url"] = json!("http://h/a")),
-            ("зависимость от отсутствующего", |v| v["modules"][1]["requires"] = json!(["ghost"])),
-            ("цикл", |v| {
-                v["modules"][0]["requires"] = json!(["servers"]);
-            }),
-            ("size 0", |v| v["modules"][0]["archives"]["mips"]["size"] = json!(0)),
-            ("unpackedSize 0", |v| v["modules"][0]["archives"]["mips"]["unpackedSize"] = json!(0)),
-            ("лишнее поле", |v| v["modules"][0]["colour"] = json!("red")),
-            ("себя", |v| v["modules"][1]["requires"] = json!(["servers"])),
+            }, "имя повторено"),
+            ("63 символа", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(&H[..63]),
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\""),
+            ("SHA заглавными", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(H.to_uppercase()), "ABCDEF"),
+            ("http://", |v| v["modules"][0]["archives"]["mips"]["url"] = json!("http://h/a?key=secret"),
+                "firc.archives.mips.url: нужен https:// или file:///"),
+            ("зависимость от отсутствующего", |v| v["modules"][1]["requires"] = json!(["ghost"]),
+                "\"ghost\": модуля нет в каталоге"),
+            ("цикл", |v| v["modules"][0]["requires"] = json!(["servers"]), "цикл firc -> servers -> firc"),
+            ("size 0", |v| v["modules"][0]["archives"]["mips"]["size"] = json!(0), "archives.mips.size"),
+            ("unpackedSize 0", |v| v["modules"][0]["archives"]["mips"]["unpackedSize"] = json!(0), "archives.mips.unpackedSize"),
+            ("лишнее поле у Entry", |v| v["modules"][0]["colour"] = json!("red"), "unknown field `colour`"),
+            ("лишнее поле у Catalog", |v| v["colour"] = json!("red"), "unknown field `colour`"),
+            ("лишнее поле у Archive", |v| v["modules"][0]["archives"]["mips"]["colour"] = json!("red"), "unknown field `colour`"),
+            ("себя", |v| v["modules"][1]["requires"] = json!(["servers"]), "servers.requires = \"servers\": модуль не зависит от себя"),
+            ("пустой sha", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(""), "archives.mips.sha256 = \"\""),
         ];
-        let wants = [
-            "имя повторено", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\"", "ABCDEF", "http://h/a",
-            "\"ghost\": модуля нет в каталоге", "цикл firc -> servers -> firc", "archives.mips.size", "archives.mips.unpackedSize",
-            "colour", "servers.requires = \"servers\": модуль не зависит от себя",
-        ];
-        for ((what, f), want) in cases.into_iter().zip(wants) {
+        for (what, f, want) in cases {
             let e = Catalog::parse(&with(f)).unwrap_err();
             assert!(e.contains(want), "{what}: {e}");
+            assert!(!e.contains("secret"), "{what}: ссылка в тексте: {e}");
         }
         assert!(Catalog::parse(b"{").is_err());
     }

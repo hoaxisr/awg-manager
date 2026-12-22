@@ -28,11 +28,26 @@ pub struct Request {
 }
 
 /// `{"url":…}` или `{"file":…}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 pub enum Source {
     Url(String),
     File(PathBuf),
+}
+
+// Своя печать: в ссылке бывает строка запроса с ключом, в журнал она не идёт.
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Source::Url(_) => f.write_str("Url(..)"),
+            Source::File(p) => write!(f, "File({p:?})"),
+        }
+    }
+}
+
+/// SHA-256 в записи: ровно 64 символа `[0-9a-f]`.
+pub(crate) fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Строка хода в stdout, по одной на событие.
@@ -66,7 +81,7 @@ impl FromStr for Progress {
             ["download", d, t] => Ok(Progress::Download { done: num(d)?, total: num(t)? }),
             ["verify"] => Ok(Progress::Verify),
             ["unpack", d, t] => Ok(Progress::Unpack { done: num(d)?, total: num(t)? }),
-            ["done", h, a, u] if !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => {
+            ["done", h, a, u] if is_sha256(h) => {
                 Ok(Progress::Done { sha256: h.to_owned(), archive: num(a)?, unpacked: num(u)? })
             }
             _ => Err(bad()),
@@ -100,8 +115,11 @@ mod tests {
             assert_eq!(p.to_string().parse::<Progress>(), Ok(p.clone()), "{p}");
         }
         assert_eq!(Progress::Download { done: 10, total: 200 }.to_string(), "download 10 200");
+        assert_eq!(Progress::Verify.to_string(), "verify");
+        assert_eq!(Progress::Unpack { done: 5, total: 9 }.to_string(), "unpack 5 9");
         assert_eq!(Progress::Done { sha256: h.clone(), archive: 200, unpacked: 900 }.to_string(), format!("done {h} 200 900"));
-        for bad in ["download x 1", "done", "", "verify 1", "download 1", "unpack 1 2 3", "done zz 1 2", "nope"] {
+        let upper = format!("done {} 1 2", "AB".repeat(32));
+        for bad in ["download x 1", "done", "", "verify 1", "download 1", "unpack 1 2 3", "done zz 1 2", "done ab 1 2", "nope", upper.as_str()] {
             assert!(bad.parse::<Progress>().is_err(), "{bad:?}");
         }
     }
@@ -117,7 +135,11 @@ mod tests {
         let r: Request = serde_json::from_str(f).unwrap();
         assert_eq!((r.source, r.sha256, r.size), (Source::File("/x".into()), Some("ab".into()), Some(5)));
         let extra = r#"{"source":{"url":"https://h/a"},"archive":"/a","dir":"/d","maxArchive":1,"maxUnpacked":2,"x":1}"#;
-        assert!(serde_json::from_str::<Request>(extra).unwrap_err().to_string().contains("x"));
+        assert!(serde_json::from_str::<Request>(extra).unwrap_err().to_string().contains("unknown field `x`"));
+        // Строка запроса ссылки не попадает в Debug запроса.
+        let q = r#"{"source":{"url":"https://h/a?key=secret"},"archive":"/a","dir":"/d","maxArchive":1,"maxUnpacked":2}"#;
+        let dbg = format!("{:?}", serde_json::from_str::<Request>(q).unwrap());
+        assert!(!dbg.contains("secret") && dbg.contains("Url(..)"), "{dbg}");
         // Туда и обратно: `None` в провод не идёт.
         let r: Request = serde_json::from_str(src).unwrap();
         assert_eq!(serde_json::to_string(&r).unwrap(), src);
