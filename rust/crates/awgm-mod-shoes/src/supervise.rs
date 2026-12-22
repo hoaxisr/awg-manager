@@ -244,7 +244,7 @@ mod tests {
             );
             let engine = EngineInfo::Ready {
                 version: MINIMUM_VERSION,
-                build: "0.3.8".to_owned(),
+                build: "0.3.8-awgm.1".to_owned(),
             };
             let spec = LaunchSpec::authorize(script, ConfigFile::in_dir(dir.path()), &engine)
                 .expect("a ready engine is authorized");

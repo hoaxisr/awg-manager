@@ -23,7 +23,10 @@ pub use controller::{
     Client, Connection, ConnectionStream, ControllerError, Delay, Metadata, Node, Sample,
     StreamCloser, Totals, Traffic, Volume,
 };
-pub use engine::{DetectError, EngineInfo, MINIMUM_VERSION, UnsupportedReason, Version, detect};
+pub use engine::{
+    DetectError, EngineInfo, Feature, MINIMUM_VERSION, UnsupportedReason, Version, detect,
+    missing_features,
+};
 pub use process::{
     CheckError, ConfigFile, Host, LaunchRefused, LaunchSpec, ShoesProcess, ShutdownError,
     SignalError, SpawnError, WaitError,

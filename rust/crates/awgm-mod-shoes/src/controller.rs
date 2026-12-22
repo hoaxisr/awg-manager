@@ -774,7 +774,7 @@ mod tests {
         ));
     }
 
-    // B22: `shoes 0.3.8` is read as a version; another program's is not.
+    // B22: `shoes 0.3.8-awgm.1` is read as a version; another program's is not.
     #[test]
     fn b22_version_comes_with_the_program_name() {
         let version = |text: &str| {
@@ -782,11 +782,12 @@ mod tests {
             answered(json(200, &body), Client::version)
         };
         assert_eq!(
-            version("shoes 0.3.8").expect("a version"),
+            version("shoes 0.3.8-awgm.1").expect("a version"),
             Version {
                 major: 0,
                 minor: 3,
-                patch: 8
+                patch: 8,
+                awgm: 1
             }
         );
         for other in ["", "sing-box 1.14.0"] {

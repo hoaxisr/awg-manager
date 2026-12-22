@@ -7,30 +7,62 @@ use std::process::{Command, Stdio};
 
 use crate::lines::for_each_line;
 
-/// Oldest shoes release line that can carry the options this module emits.
-///
-/// The options themselves (`external_configuration`, `source_ip_cidr`,
-/// `only_rule_source_group`, `udp_idle_timeout_secs`) landed on a branch that
-/// still reports 0.3.8, so the number is a lower bound and not a proof: the
-/// proof is [`crate::LaunchSpec::check`] accepting the rendered configuration.
+/// Marks a shoes build made for AWG Manager: `X.Y.Z-awgm.N`, N from 1.
+const AWGM_MARKER: &str = "-awgm.";
+
+/// Oldest shoes build the module runs.
 pub const MINIMUM_VERSION: Version = Version {
     major: 0,
     minor: 3,
     patch: 8,
+    awgm: 1,
 };
 
-/// Numeric part of a shoes version; build metadata after `+` does not order.
+/// A shoes version; build metadata after `+` does not order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
+    /// The N of `-awgm.N`; 0 for a build without the marker.
+    pub awgm: u64,
 }
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if self.awgm != 0 {
+            write!(f, "{AWGM_MARKER}{}", self.awgm)?;
+        }
+        Ok(())
     }
+}
+
+/// A 2.x feature that not every shoes build has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    FallbackGroups,
+    /// `/desync`.
+    DesyncReset,
+    /// `POST /proxies/<tag>/bandwidth`.
+    BandwidthTest,
+}
+
+/// Every [`Feature`] with the first version that has it; `None` while no build
+/// does.
+const FEATURES: [(Feature, Option<Version>); 3] = [
+    (Feature::FallbackGroups, Some(MINIMUM_VERSION)),
+    (Feature::DesyncReset, None),
+    (Feature::BandwidthTest, None),
+];
+
+/// What a shoes of `version` lacks.
+pub fn missing_features(version: Version) -> Vec<Feature> {
+    FEATURES
+        .iter()
+        .filter(|(_, since)| since.is_none_or(|since| version < since))
+        .map(|(feature, _)| *feature)
+        .collect()
 }
 
 /// State of the shoes executor shipped with the module.
@@ -50,8 +82,10 @@ pub enum EngineInfo {
 pub enum UnsupportedReason {
     /// The file could not be executed (wrong architecture, no exec bit).
     NotRunnable { kind: io::ErrorKind },
-    /// `-V` printed something other than `shoes <major>.<minor>.<patch>`.
+    /// `-V` printed something other than a shoes version.
     UnrecognizedVersion,
+    /// A shoes without the `-awgm.N` marker, whatever its number.
+    NotAwgmBuild { version: Version },
     /// The reported version is below the minimum.
     VersionBelowMinimum { version: Version, minimum: Version },
 }
@@ -61,6 +95,9 @@ impl fmt::Display for UnsupportedReason {
         match self {
             Self::NotRunnable { kind } => write!(f, "shoes cannot be executed: {kind}"),
             Self::UnrecognizedVersion => write!(f, "shoes -V did not report a version"),
+            Self::NotAwgmBuild { version } => {
+                write!(f, "shoes {version} is not a build made for AWG Manager")
+            }
             Self::VersionBelowMinimum { version, minimum } => {
                 write!(f, "shoes {version} is older than the required {minimum}")
             }
@@ -145,6 +182,11 @@ pub fn detect(executable: &Path, minimum: Version) -> Result<EngineInfo, DetectE
             UnsupportedReason::UnrecognizedVersion,
         ));
     };
+    if version.awgm == 0 {
+        return Ok(EngineInfo::Unsupported(UnsupportedReason::NotAwgmBuild {
+            version,
+        }));
+    }
     if version < minimum {
         return Ok(EngineInfo::Unsupported(
             UnsupportedReason::VersionBelowMinimum { version, minimum },
@@ -153,17 +195,22 @@ pub fn detect(executable: &Path, minimum: Version) -> Result<EngineInfo, DetectE
     Ok(EngineInfo::Ready { version, build })
 }
 
-/// Parses `shoes 0.3.8+g6d999799abcd` into the numeric version and the
-/// build string after the program name.
+/// Parses `shoes 0.3.8-awgm.1+g6d999799abcd` into the version and the build
+/// string after the program name.
 pub(crate) fn parse_version_line(line: &str) -> Option<(Version, String)> {
     let build = line.strip_prefix("shoes ")?.trim();
     let numeric = build.split_once('+').map_or(build, |(numeric, _)| numeric);
+    let (numeric, awgm) = match numeric.split_once(AWGM_MARKER) {
+        Some((numeric, awgm)) => (numeric, awgm.parse::<u64>().ok()?),
+        None => (numeric, 0),
+    };
     let mut parts = numeric.split('.');
     let mut next = || parts.next()?.parse::<u64>().ok();
     let version = Version {
         major: next()?,
         minor: next()?,
         patch: next()?,
+        awgm,
     };
     if parts.next().is_some() {
         return None;
@@ -200,11 +247,11 @@ mod tests {
         let dir = TestDir::new("engine");
         let script = dir.script(
             "shoes",
-            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8+g6d999799abcd'\necho 'target: x'",
+            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.1+g6d999799abcd'\necho 'target: x'",
         );
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
-            ready(MINIMUM_VERSION, "0.3.8+g6d999799abcd")
+            ready(MINIMUM_VERSION, "0.3.8-awgm.1+g6d999799abcd")
         );
     }
 
@@ -212,14 +259,15 @@ mod tests {
     #[test]
     fn b2_old_version_is_unsupported() {
         let dir = TestDir::new("engine");
-        let script = dir.script("shoes", "echo 'shoes 0.3.7'");
+        let script = dir.script("shoes", "echo 'shoes 0.3.7-awgm.9'");
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
             EngineInfo::Unsupported(UnsupportedReason::VersionBelowMinimum {
                 version: Version {
                     major: 0,
                     minor: 3,
-                    patch: 7
+                    patch: 7,
+                    awgm: 9
                 },
                 minimum: MINIMUM_VERSION,
             })
@@ -230,7 +278,7 @@ mod tests {
     #[test]
     fn b2_versions_compare_numerically() {
         let dir = TestDir::new("engine");
-        let script = dir.script("shoes", "echo 'shoes 0.10.0'");
+        let script = dir.script("shoes", "echo 'shoes 0.10.0-awgm.1'");
         assert!(matches!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
             EngineInfo::Ready { .. }
@@ -246,6 +294,8 @@ mod tests {
             "echo 'shoes 0.3'",
             "echo 'shoes 0.3.8.1'",
             "echo 'shoes x.y.z'",
+            "echo 'shoes 0.3.8-awgm.x'",
+            "echo 'shoes 0.3.8-rc1'",
             "exit 3",
         ] {
             let script = dir.script("shoes", body);
@@ -255,6 +305,43 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    // B2: a build without the marker is unsupported however high its number.
+    #[test]
+    fn b2_build_without_the_marker_is_unsupported() {
+        let dir = TestDir::new("engine");
+        for line in ["9.0.0", "0.3.8+g6d999799abcd", "0.4.0-awgm.0"] {
+            let script = dir.script("shoes", &format!("echo 'shoes {line}'"));
+            assert!(
+                matches!(
+                    detect(&script, MINIMUM_VERSION).expect("state is readable"),
+                    EngineInfo::Unsupported(UnsupportedReason::NotAwgmBuild { .. })
+                ),
+                "{line}"
+            );
+        }
+    }
+
+    // B33: what a version lacks.
+    #[test]
+    fn b33_missing_features_follow_the_version() {
+        assert_eq!(
+            missing_features(MINIMUM_VERSION),
+            [Feature::DesyncReset, Feature::BandwidthTest]
+        );
+        let older = Version {
+            patch: 7,
+            ..MINIMUM_VERSION
+        };
+        assert_eq!(
+            missing_features(older),
+            [
+                Feature::FallbackGroups,
+                Feature::DesyncReset,
+                Feature::BandwidthTest
+            ]
+        );
     }
 
     // B2: a file that cannot be executed is unsupported, not absent.
