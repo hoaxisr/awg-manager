@@ -3,9 +3,10 @@
 Go source (reference): `internal/singbox`, `internal/singbox/router`,
 `internal/singbox/dnsrewrite`. Executor: `shoes`, an external Rust proxy; its
 behaviour below was read from its source at `6d999799` (branch `awg-manager`),
-the controller's (B21-B30) at `85cc3f1c`, groups (B31) at `2b25c66c`.
-Status: under decision. B1-B31 cover the library part and follow the agreed
-scope; anything that depends on an open question has no code.
+the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`.
+Status: under decision: Q1-Q14 are decided, one part of Q11 is open. B1-B36
+cover the library part and follow the agreed scope; anything that depends on an
+open question has no code.
 
 ## Purpose
 
@@ -22,13 +23,14 @@ tunnel interfaces that already exist, and never passes through the module itself
   "bin/shoes"}]`) and runs as a child of the module. The module contains no
   proxy, DNS or TUN code.
 
-- **B2 - The version comes from the binary.** Source: shoes `src/cli.rs`. The
-  first line of `shoes -V` is `shoes <major>.<minor>.<patch>[+build]`. States:
+- **B2 - The version comes from the binary.** Source: shoes `src/cli.rs`, Q6. The
+  first line of `shoes -V` is `shoes <major>.<minor>.<patch>-awgm.<N>[+build]`.
+  `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
-  unrecognized output, version below the minimum). Versions compare by number;
-  the build part does not count. Failure: a path that cannot be examined is an
-  error, not "absent".
-
+  unrecognized output, no marker whatever the number, version below the minimum
+  `0.3.8-awgm.1`). Versions compare by number, the marker's last; the build part
+  does not count. Failure: a path that cannot be examined is an error, not
+  "absent".
 - **B3 - TUN is the only capture method.** Source: agreed scope. No tproxy,
   redirect or socks listener is written.
 
@@ -46,8 +48,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `internal/singbox/validate.go`. `shoes check` runs on the staged file. A
   refusal returns the last 20 lines of its output without the secret; the
   running process and the live file are not touched. The check also proves that
-  this build knows every option used, which the version cannot (Q6).
-
+  this build knows every option used.
 - **B8 - Launch.** Source: shoes `src/cli.rs`. `shoes --no-reload <file>`, stdin
   closed, no new session or process group. `--no-reload` turns off shoes' own
   file watch. Success means the process exists, not that it is ready.
@@ -59,8 +60,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B10 - A new configuration is applied with the least disturbance.** Source:
   shoes `src/process.rs`, `src/control/runtime.rs`, `src/dns/fake_ip`. Equal:
-  nothing happens. The controller, the Fake DNS pools or the TUN device differ:
-  stop and start, because shoes changes these only on a restart. Anything else:
+  nothing happens. The controller, the Fake DNS pools, the TUN device or the
+  rule cache directory differ: stop and start, because shoes changes these only on a restart. Anything else:
   SIGHUP, during which the TUN device stays open but its connections close.
   Stopped: start. Failure: after a failed start shoes is stopped; after a failed
   signal the next apply repeats the reload.
@@ -70,10 +71,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   stop sends SIGTERM and does not wait.
 
 - **B12 - One immediate restart after a crash.** Source: `MODULES.md` §4,
-  `rust/AGENTS.md`. An exit nobody asked for, whatever its status, is answered
-  with one restart at once. A second one before the next applied change or start
-  leaves shoes stopped and reports the exit status. No timer, no pause (Q1).
-
+  `rust/AGENTS.md`, Q1. An exit nobody asked for, whatever its status, is
+  answered with one restart at once. The first answer of the new run's
+  controller renews that attempt, and so does a start on request. A second crash
+  before that leaves shoes stopped and reports the exit status. A reload renews
+  nothing. No timer, no pause. What makes the module ask the controller is not
+  decided by this part: it may not be a timer.
 - **B13 - The host owns the TUN device.** Source: agreed scope, shoes
   `external_configuration`. shoes opens the named device; address, MTU, link
   state and routes are the host's. The entry repeats the host's MTU. UDP flows
@@ -94,8 +97,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   destination, names, suffixes, addresses and rule sets are alternatives. A
   suffix covers the name itself. The fallback is the last rule. A rule that
   looks at addresses does not make shoes resolve the name (`no_resolve`):
-  sing-box does not either, and in shoes a failed lookup drops the flow. The
-  module adds no rules of its own (Q8).
+  sing-box does not either, and in shoes a failed lookup drops the flow. The one
+  rule the module adds itself is B32.
 
 - **B16 - Only diverted names get synthetic addresses.** Source: agreed scope,
   `internal/singbox/router/config_fakeip.go`. The group for
@@ -112,8 +115,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   first matching rewrite, shoes an exact name, then the longest wildcard, then
   the first in sort order: an entry hidden by an earlier one is left out, and
   two overlapping wildcards that shoes would take in the other order are
-  refused. An unspecified address (`0.0.0.0`, `::`) is refused, because shoes
-  refuses it (Q5).
+  refused. An unspecified address (`0.0.0.0`, `::`) is written like any other
+  and is the DNS answer (Q5). shoes at `2b25c66c` still refuses it
+  (`src/dns/hosts.rs`), so until shoes is changed B7 refuses such a
+  configuration.
 
 - **B18 - The controller is a unix socket with a secret.** Source: shoes
   `src/clash_api`. `clash_api_path` points into `AWGM_RUN_DIR`; shoes requires
@@ -138,8 +143,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B22 - Version of the running process.** Source: `clash.go` (`Version`,
   `IsHealthy`), shoes `src/clash_api/router.rs`. `/version` says
-  `shoes <version>` without the build part; it is compared as in B2. Any answer
-  means that the controller is up.
+  `shoes <version>` without the build part; it is compared as in B2. It is the
+  package version, so the marker of B2 shows here only if shoes puts it there.
+  Any answer means that the controller is up.
 
 - **B23 - Nodes and latency.** Source: `clash.go` (`GetProxies`, `HasOutbound`,
   `SelectorActive`), `internal/monitoring/clashstate.go`. Clients and groups come
@@ -192,16 +198,16 @@ tunnel interfaces that already exist, and never passes through the module itself
   waiting read. The client does not reconnect: Go's 3 s pause is dropped. The
   owner opens a new stream when shoes has started.
 
-- **B31 - Groups and 2.x features.** Source: shoes `src/config/types/groups.rs`,
-  `src/control/url_test.rs`, checked live. shoes has selector, url-test, load
-  balancing and fallback groups. A fallback group (`type: fallback`) takes `url`,
-  `interval` (whole seconds), `timeout` (ms) and `lazy`, and sends new connections
-  through the first member, in order, whose latest check succeeded. When every
-  member is down it keeps the last one used. The controller shows it as
-  `Fallback` with `now`, `all` and `history`; selecting a member is refused (400).
-  `tolerance`, `default`, `interrupt_exist_connections` and `bandwidth_test` are
-  refused by `shoes check`. Two differences from awg-manager's sing-box fork
-  remain (Q11):
+- **B31 - Groups and 2.x features of shoes.** Source: shoes
+  `src/config/types/groups.rs`, `src/control/url_test.rs`, checked live. shoes has
+  selector, url-test, load balancing and fallback groups. A fallback group
+  (`type: fallback`) takes `url`, `interval` (whole seconds), `timeout` (ms) and
+  `lazy`, and sends new connections through the first member, in order, whose
+  latest check succeeded. When every member is down it keeps the last one used.
+  The controller shows it as `Fallback` with `now`, `all` and `history`;
+  selecting a member is refused (400). `tolerance`, `default`,
+  `interrupt_exist_connections` and `bandwidth_test` are refused by
+  `shoes check`. Two differences from awg-manager's sing-box fork remain (Q11):
   - Open connections stay on their member when the choice changes; the fork
     closes them. After a failure they wait for their own timeout, and after the
     first member returns they stay on the later one until they end.
@@ -209,20 +215,86 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   With `lazy: true`, shoes' default, a group stops checking after one interval
   without new connections, so a quiet group left on a later member learns that the
-  first one is back only with the next connection. A generator must emit
-  `lazy: false`.
+  first one is back only with the next connection.
 
   shoes lacks two other 2.x features (Q11): clearing desync state (`/desync`) and
   the bandwidth test (`POST /proxies/<tag>/bandwidth`), both 404. 2.x shows the
   test only when the binary lists `bandwidth-test-v1`, which shoes does not.
 
-  This module sets up no groups yet (Q14): a configuration with one, of any kind,
-  is refused.
+- **B32 - Private destinations go direct, first.** Source: `EnsureSystemRules`
+  in `internal/singbox/router/config.go` (the rule follows hijack-dns, ahead of
+  every user rule), `forcePrivateBypassAfterHijack` in `config_fakeip.go`, Q8.
+  The first policy sends these destinations direct, whatever the user's rules
+  and fallback say. DNS to them through the TUN is still answered by shoes
+  (B13). The ranges are those of `ip_is_private`: the fork `hoaxisr/awgm-box`
+  (`86824717`, `route/rule/rule_item_ip_is_private.go`) matches
+  `!N.IsPublicAddr`, and `hoaxisr/sing` `v0.9.7-awgm.4`
+  (`common/network/addr.go`), which its `go.mod` uses, defines that as the
+  `netip` predicates private, loopback, multicast, link-local unicast,
+  interface-local multicast and unspecified:
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`,
+  `169.254.0.0/16`, `224.0.0.0/4`, `0.0.0.0/32`, `fc00::/7`, `::1/128`,
+  `fe80::/10`, `ff00::/8`, `::/128`. CGNAT `100.64.0.0/10` and
+  `255.255.255.255` are not among them. The rule does not resolve names. A Fake
+  DNS address is turned back into its name before the rules, so a pool inside
+  `fc00::/7` is not caught.
+
+- **B33 - What the binary lacks.** Source: Q11. Fallback groups, desync clearing
+  and the bandwidth test move into shoes. The library says which of them a given
+  version lacks: fallback groups came with `0.3.8-awgm.1`; desync clearing and
+  the bandwidth test are in no version yet. The module's API will report it
+  (not in this part).
+
+- **B34 - Groups.** Source: Q14, `internal/singbox/subscription/types.go`
+  (`DefaultURLTestConfig`) and `materialize.go` (`BuildSelector`, `BuildURLTest`,
+  `BuildFallback`). Selector, url-test and fallback groups of tunnels, in the
+  user's order; a rule or the fallback target may name one. The members are the
+  `via.<tag>` groups of B14, so the controller lists `via.<tag>` in `all` and
+  `now`, and selecting takes that name. url-test and fallback check
+  `https://www.gstatic.com/generate_204` every 60 s with `lazy: false`; url-test
+  has a tolerance of 50 ms. 2.x lets the user change these three and starts a
+  group made in the router editor with 3m
+  (`internal/mcp/localdeps/singbox_router.go`); neither is carried over yet. A
+  selector starts at its first member. A group tag follows the rules of a tunnel
+  tag and shares its namespace. Failure: refused for a group without members, a
+  repeated or unknown member, a taken tag, and load balancing. Not supported yet:
+  `direct` or another group as a member, which 2.x allows.
+
+  A selection: 2.x keeps it in `cache.db` (`experimental.cache_file` is always
+  on, `internal/singbox/operator_baseconfig.go`), so it survives a restart of
+  sing-box. shoes keeps it across a reload, but across a restart only with a
+  `cache_file_path`, which this module does not set: after a restart a selector
+  is at its first member again.
+
+- **B35 - shoes downloads remote rule sets.** Source: Q10, shoes
+  `src/rule_updater`, `docs/.../routing/remote-sources.md`. A remote set is
+  written with its `url`, `format`, `update_interval` (shoes: 24h) and
+  `download`: the route (direct, or bound to a tunnel's interface) and
+  `bootstrap_url: system`. shoes does not accept a group on the route it needs at
+  start. The sets live in shoes' memory; `global_settings.rule_cache_dir` is
+  written only when the user sets a directory. Failure: a URL that is not
+  `http(s)://` or a route through a block or a group refuses the configuration.
+
+  Three consequences of shoes at `2b25c66c`:
+  - `shoes check` never downloads and refuses a remote set it has no cached copy
+    of, so B7 refuses every memory-only set, and a cached one until the cache is
+    filled. shoes has to change this before remote sets work.
+  - Without a cache a start needs the network: when a list cannot be downloaded,
+    shoes does not start.
+  - Adding, changing or removing the cache directory takes a restart (B10).
+
+- **B36 - Synthetic addresses survive a restart.** Source: Q7, shoes
+  `src/dns/fake_ip/persistence.rs`. `fake_ip.state_file` is `fake-ip.json` in
+  `AWGM_RUN_DIR` (tmpfs): a restart of shoes or of the module keeps the
+  addresses, a reboot of the router does not. shoes refuses to start with a file
+  made for other pools, so before a start the module deletes it unless the live
+  configuration file shows the same ranges and number of names.
 
 ## Start, stop, removal
 
 - Start: detect (B2), then apply the wanted configuration (B10). The run
-  directory is tmpfs and written anew. The TUN interface has to exist before
+  directory is tmpfs; the configuration is written anew and the Fake DNS state
+  of B36 is kept or deleted. The TUN interface has to exist before
   shoes starts: shoes would otherwise create a device of that name itself.
 - Stop: shoes is stopped (B11). It leaves no rules or routes; a TUN device that
   the host made persistent stays.
@@ -231,9 +303,23 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 ## Data
 
-- Data file, `owned`: not designed (Q2).
-- In memory only: process, exit status, last applied configuration.
+- Data file, `owned` by this module (Q2): the routing rules, the DNS rewrites and
+  the Fake DNS settings live here, beside whatever else the engine is told
+  (groups, rule sets, the cache directory). The module is the only writer and
+  reader. Fields and schema version are not designed yet; the store and its API
+  come with `awgm-store`, and until then this part takes the model as a value.
+  By `MODULES.md` §4 the rules cannot be edited while the module is `failed` or
+  `waiting`, and resetting its settings deletes them.
+- In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`.
+- In memory only: process, exit status, last applied configuration, downloaded
+  rule sets (in shoes).
 - Secret: the controller secret. Never shown to the user.
+
+## Manifest
+
+The manifest declares the module's exclusion group and the core does not start a
+second engine module of that group while one runs (Q3). The user chooses by
+enabling a module. The field's format is not fixed yet.
 
 ## API and events
 
@@ -264,84 +350,71 @@ None in this part. `public`: none.
 - **Q1 - Restart with a pause.** The task for this module asked for a restart
   with backoff; `MODULES.md` §4 and `rust/AGENTS.md` forbid it. Risk: a transient
   fault that lasts longer than one restart leaves routing down until the user
-  acts, and a second crash weeks after the first is not restarted either, as
-  nothing between them renews the attempt. Options: (a) keep the contract rule;
-  (b) renew the attempt when the controller of the new run answers, the
-  counterpart of a module's `ready`; (c) allow backoff for executors.
-  Recommendation: (b). Decision: - .
+  acts. Options: (a) keep the contract rule; (b) renew the attempt when the
+  controller of the new run answers, the counterpart of a module's `ready`;
+  (c) allow backoff for executors. Recommendation: (b). Decision: (b), B12.
 - **Q2 - Owner of the routing model.** Rules, rewrites and Fake DNS settings have
   no place in 3.0 yet. FIRC keeps its own rules (B2 of `awgm-mod-firc`), so shoes
   is the only reader. Options: (a) this module's data file, which needs nothing
   new; (b) a routing module or the core, and then the contract needs a way to read
   it. Risk of (a): by `MODULES.md` §4 the rules cannot be read or edited while the
   module is `failed` or `waiting`, and resetting the module's settings to get it
-  running deletes them. Recommendation: (b), for that reason. Decision: - .
+  running deletes them. Recommendation: (b), for that reason. Decision: (a), see
+  Data.
 - **Q3 - Arbitration between FIRC and shoes.** Both route the clients' traffic, and
-  only one may do so at a time; the contract has no way to say it. FIRC's document
-  gives the choice to the core (B7 and Q1 of `awgm-mod-firc`), but names sing-box
-  as the other side. Recommendation: the core owns the choice, by one mechanism for
-  both modules. Decision: - .
+  only one may do so at a time; the contract has no way to say it. Recommendation:
+  the core owns the choice, by one mechanism for both modules. Decision: mutual
+  exclusion of modules: each declares an exclusion group in its manifest and the
+  core enforces it, see Manifest.
 - **Q4 - Outcome of a reload.** SIGHUP has no answer: when shoes refuses a
   configuration that passed the check, the old one keeps running and only a log
   line says so. Options: (a) accept; (b) shoes reports the active generation
-  through the controller. Recommendation: (b). Decision: - .
+  through the controller. Recommendation: (b). Decision: (b). The interface is
+  not in shoes yet, so there is no code.
 - **Q5 - Blocking a name with `0.0.0.0`.** Go accepts such a rewrite, shoes does
-  not. Options: (a) refuse with a message, as now; (b) translate into a block
-  rule for the name, which changes the DNS answer; (c) allow it in shoes.
-  Recommendation: (c). Decision: - .
+  not. Options: (a) refuse with a message; (b) translate into a block rule for
+  the name, which changes the DNS answer; (c) allow it in shoes. Recommendation:
+  (c). Decision: (c), B17.
 - **Q6 - Telling builds apart.** The options used here are on a branch that still
-  reports 0.3.8, as releases without them do. B7 catches such a binary only when
-  a configuration is applied. Recommendation: a shoes release with its own
-  version, then raise the minimum. Decision: - .
-- **Q7 - Synthetic addresses after a restart.** Go keeps them in `cache.db`. Here a
-  restart forgets them, and clients fail until their DNS answer expires (60 s).
-  Option: `state_file` in `AWGM_RUN_DIR`; it has to be deleted when a pool
-  changes. Recommendation: add it. Decision: - .
+  reports 0.3.8, as releases without them do. Recommendation: a shoes release
+  with its own version, then raise the minimum. Decision: yes, B2.
+- **Q7 - Synthetic addresses after a restart.** Go keeps them in `cache.db`. A
+  restart without a file forgets them, and clients fail until their DNS answer
+  expires (60 s). Recommendation: `state_file` in `AWGM_RUN_DIR`, deleted when a
+  pool changes. Decision: yes, B36.
 - **Q8 - Private destinations.** Go always inserts "private address goes direct"
   before the user's rules. Options: (a) the owner of the model adds that rule;
-  (b) this module always does. Recommendation: (b), once the exact address list
-  is agreed. Decision: - .
+  (b) this module always does. Recommendation: (b). Decision: (b), with exactly
+  the ranges of `ip_is_private`, B32.
 - **Q9 - Traffic numbers.** Per-tunnel traffic comes from `/connections`. Reading it
-  on a timer is polling; as a WebSocket, shoes pushes it every second. The
-  module would need a WebSocket client. Recommendation: WebSocket, open only
-  while `viewers.present`. Decision: a WebSocket client in this crate, now
-  (B27-B30). Opening it by `viewers.present` waits for the core socket.
-- **Q10 - Rule-set files.** Who downloads them, and where they live (flash or tmpfs)
-  is open. This part needs only that a changed list comes under a new path.
-  Decision: - .
+  on a timer is polling; as a WebSocket, shoes pushes it every second.
+  Recommendation: WebSocket, open only while `viewers.present`. Decision:
+  accepted. The client is here (B27-B30); opening it waits for the core socket.
+- **Q10 - Rule-set files.** Who downloads them, and where they live. Decision:
+  shoes downloads remote sets and keeps them in memory; a cache directory only
+  when the user sets one, B35.
 - **Q11 - 2.x features missing from shoes.** With sing-box gone, what shoes lacks
-  (B31) is missing from the product. To decide for each: add it to shoes or drop it
-  from the panel.
-  - Desync, the bandwidth test and the bandwidth-ranked fallback: they exist only in
-    the sing-box fork, and the user proposes not to carry them over.
-    Recommendation: drop them from the panel. Decision: - .
+  (B31) is missing from the product.
+  - Fallback, desync and the bandwidth test. Recommendation was to drop them.
+    Decision: they are added to shoes; meanwhile the module's own API says what
+    the binary lacks (b), because it follows the version of the binary, B33.
   - Closing open connections when a fallback group changes its choice: 2.x always
     does it. Options: (a) accept that they stay; (b) add it to shoes, closing them
     only when their member fails, not when the first member returns.
     Recommendation: (b), because after a failure they hang until their own
     timeout. Decision: - .
-
-  Until then the panel has to learn what is absent. `capabilities` in the manifest
-  is a closed list of rights towards the core and has no form for it. Options: (a)
-  engine features in the manifest; (b) in this module's own API; (c) nothing: the
-  3.0 panel has no controls for dropped features. Recommendation: (c) if the
-  bandwidth features and desync are dropped, because nothing optional is left;
-  otherwise (b), because features follow the version of the binary. Decision: - .
 - **Q12 - Traffic history with the panel closed.** Go reads the stream all the time
   and feeds the speed graphs even when nobody watches (`traffic.go`). With Q9 the
   graph is empty when the panel opens. Options: (a) accept; (b) keep the stream
-  open always, a decode of the whole list every second. Recommendation: (a).
-  Decision: - .
+  open always. Recommendation: (a). Decision: (a).
 - **Q13 - Regular delay tests.** Go tests every node each minute while the panel is
   open (`delaychecker.go`). By `rust/AGENTS.md` a timer is no reason to act.
   Options: (a) test on user action and when the panel opens; (b) url-test groups,
   which shoes tests by itself. Recommendation: (a), and (b) where the user has
-  such a group. Decision: - .
+  such a group. Decision: (a) and (b).
 - **Q14 - Groups.** Selecting (B26) and group tests (B25) need groups in the
-  configuration, and the agreed scope has none: only `via.<tag>` exist, which
-  shoes does not let select. To agree: which kinds (all four exist in shoes, B31),
-  the check address, interval and, for url-test, tolerance, and whether a selection
-  survives a restart. Fallback groups also depend on Q11. Decision: - .
+  configuration. Decision: selector, url-test and fallback as in 2.x, with the
+  2.x check address, interval and tolerance where shoes has them, B34.
 
 ## Go tests
 
@@ -362,8 +435,17 @@ are not reviewed yet and belong to later parts.
 | `TestEnsureFakeIPOverlay_DNSModeHijack`, `TestEnsureFakeIPOverlay_HijackDNSForcedFirst` | ported: B13 |
 | `TestEnsureFakeIPOverlay_OmitV6`, `TestEnsureFakeIPOverlay_FakeIPRuleRestrictedToAAAA` | B16; shoes synthesizes A and AAAA only |
 | `TestEnsureFakeIPOverlay_RefreshesTunName` | B10, B13 |
-| `TestEnsureFakeIPOverlay_PrivateBypassAfterHijack` | open: Q8 |
-| `TestEnsureFakeIPOverlay_StoreDNSFollowsCachePath`, `TestFakeIPCacheNeedsReset_*`, `TestResetFakeIPCache_*` | open: Q7 |
+| `TestEnsureFakeIPOverlay_PrivateBypassAfterHijack`, `TestEnsureSystemRules_PrivateBypassMustComeAfterHijack` | ported: B32 |
+| `TestEnsureSystemRules_PreservesCustomPrivateBypass`, `_JSONOmitsUnsetIPIsPrivate`, `TestNormalizeAddressOrRule_IgnoresFalseIPIsPrivate`, `TestInspect_IPIsPrivateJoinsAddressGroup` | not needed: the model has no such condition of its own |
+| `TestEnsureSystemRules`, `_SnifferDisabled`, `_LegacyHijackRecognized`, `_EnforcesFinal`, `_PreservesCustomFinal` | B13, B15; the file is always written whole and there is no sniffer switch |
+| `TestFakeIPCacheNeedsReset_*`, `TestResetFakeIPCache_*` | ported: B36 |
+| `TestEnsureFakeIPOverlay_StoreDNSFollowsCachePath` | not needed: shoes keeps no DNS answers on disk |
+| `TestBuildSelector`, `_DefaultsToFirstWhenEmpty`, `TestBuildURLTest`, `_AppliesDefaultsForZeroValues`, `TestBuildFallback`, `TestBuildGroupOutbound_DispatchesByMode` | ported: B34 |
+| `TestBuildURLTest_AcceptsZeroToleranceAsMeaningful` | not ported: the tolerance is not configurable yet, B34 |
+| `TestBuildGroupOutbound_CollapsesDuplicateMembers` | B34: refused, not collapsed (B19) |
+| `TestAggregateFallbackDirectFirst` | not ported: `direct` is not a member yet, B34 |
+| `TestCompositeOutboundIdleTimeoutGuard` | not needed: shoes has no idle timeout for groups |
+| `TestBuildMixedInbound`, `TestBuildRouteRule`, `TestBuildGroupOutboundPreservesInputAcrossWANRebuilds` | later: subscriptions |
 | `TestEnsureFakeIPOverlay_StackNoGSOOrEIN`, `TestEnsureFakeIPOverlay_ScalarLockedBits`, `TestEnsureFakeIPOverlay_Idempotent` | not needed: sing-box keys; the file is always written whole |
 | `TestApplyOutboundDomainResolver_*` | not needed: outbounds have no server name |
 | `TestFakeIPPoolCollisions_*`, `TestDeriveTunDNS_*`, `TestFakeipWithConfig_*`, `TestFakeipGuard_*`, `TestGetStatus_FakeIPMode_*` | later: interface setup and the owner of the model, Q2 |
@@ -381,7 +463,7 @@ are not reviewed yet and belong to later parts.
 | `TestTrafficAggregator_Publish*`, `_WatchedPublishes`, `_IdleSkipsPublishButFeedsHistory` | later: publishing needs the core socket; Q12 |
 | `TestDelayChecker_CheckOne_Success`, `_CheckOne_Timeout`, `_Check_AllTunnels` | ported in part: B24 |
 | `TestDelayChecker_CheckOne_Retry*`, `_CheckOne_CtxCanceledDuringBackoff` | not needed: pauses are forbidden, B24 |
-| `TestDelayChecker_Run_*`, `_TicksTunnelsAndSubActiveTags`, `_ProbeReportsInFlightDistinctly` | open: Q13 |
+| `TestDelayChecker_Run_*`, `_TicksTunnelsAndSubActiveTags`, `_ProbeReportsInFlightDistinctly` | not needed: no regular tests, Q13 |
 | `TestClashState_LatencyForOutbound_HappyPath`, `_Unreachable`, `_ZeroDelay` | ported: B21, B23 |
 | `TestClashState_CacheHit`, `_CacheExpiry` | not needed: caches by age are forbidden |
 | `TestSingboxProxiesHandler_*` | B23, B25, B26; the API itself comes later |
