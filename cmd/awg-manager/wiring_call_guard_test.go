@@ -60,8 +60,12 @@ func TestBoot_BothBranchesSyncManagedServers(t *testing.T) {
 		t.Fatal("ветка перезапуска демона не найдена — проверку надо переписать")
 	}
 	for name, body := range map[string]string{"загрузка роутера": cold, "перезапуск демона": warm} {
-		_, after, ok := strings.Cut(body, "\ta.managedService.MigrateServerASC(")
+		// Ключ — первым: по нему сверка и пересчёт узнают свой интерфейс.
+		_, after, ok := strings.Cut(body, "\ta.managedService.MigratePrivateKeys(")
 		if !ok {
+			t.Errorf("%s: ключи серверов не дочитываются", name)
+		}
+		if _, after, ok = strings.Cut(after, "\ta.managedService.MigrateServerASC("); !ok {
 			t.Errorf("%s: ASC серверов не сверяется с роутером", name)
 		}
 		if !strings.Contains(after, "\ta.managedService.ReconcileStaticNAT(") {

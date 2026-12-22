@@ -325,7 +325,9 @@ func (a *app) startBootSequence() {
 		// would only fire on a cold router boot (isBoot branch above).
 		a.managedService.MigratePeerAllowIPs(context.Background())
 		// И здесь: обновление пакета перезапускает демон без перезагрузки
-		// роутера, а параметры нужны в записи до ближайшего сброса NDMS.
+		// роутера, а ключ и параметры нужны в записи до ближайшего сброса NDMS.
+		// Ключ — первым: по нему сверка ASC и пересчёт NAT узнают свой интерфейс.
+		a.managedService.MigratePrivateKeys(context.Background())
 		a.managedService.MigrateServerASC(context.Background())
 		// Туннели, поднятые или снятые, пока демон не работал: хука уже не будет.
 		a.managedService.ReconcileStaticNAT(context.Background())
