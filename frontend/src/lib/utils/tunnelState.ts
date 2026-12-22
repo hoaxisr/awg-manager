@@ -41,6 +41,8 @@ export const stateRank = (s: TunnelState): number => KIND_RANK[s.kind];
 const HANDSHAKE_FRESH_MS = 210_000;
 /** Столько после запуска ждём первого рукопожатия, прежде чем говорить «Нет связи». */
 const STARTUP_MS = 60_000;
+/** Насколько рукопожатие этого запуска может оказаться раньше startedAt. */
+const HANDSHAKE_SKEW_MS = 15_000;
 
 function make(kind: TunnelStateKind, reason?: string): TunnelState {
 	switch (kind) {
@@ -76,14 +78,18 @@ export function linkCheckEnabled(t: Pick<TunnelListItem, 'connectivityCheck'>): 
 /** Штамп рукопожатия этого запуска; NaN — рукопожатия ещё не было. */
 function handshakeStamp(t: StateInput): number {
 	const stamp = Date.parse(t.lastHandshake ?? '');
-	// Штамп переживает выключение: старше запуска — от прошлого раза. Запас нужен
-	// потому, что время запуска пишется после подъёма, а рукопожатие бывает раньше.
-	return stamp < Date.parse(t.startedAt ?? '') - STARTUP_MS ? NaN : stamp;
+	// Штамп переживает выключение: старше запуска — от прошлого раза. startedAt —
+	// время подъёма от NDMS; запасное, из хранилища, пишется на секунды позже
+	// подъёма, и рукопожатие бывает раньше него — отсюда допуск.
+	return stamp < Date.parse(t.startedAt ?? '') - HANDSHAKE_SKEW_MS ? NaN : stamp;
 }
+
+/** Первая минута после запуска. */
+const starting = (t: StateInput, now: number): boolean => now - Date.parse(t.startedAt ?? '') < STARTUP_MS;
 
 /** Ответа сервера нет: сразу после запуска это ещё не «Нет связи». */
 function noReply(t: StateInput, now: number): TunnelState {
-	if (now - Date.parse(t.startedAt ?? '') < STARTUP_MS) return make('connecting');
+	if (starting(t, now)) return make('connecting');
 	return make('no_link', m.tunnel_state_reason_no_reply());
 }
 
@@ -96,10 +102,11 @@ function runningState(t: StateInput, conn: Connectivity | undefined, now: number
 	const fresh = now - stamp < HANDSHAKE_FRESH_MS;
 	if (t.connectivityCheck?.method === 'handshake') {
 		// Проверку по рукопожатию фоновый обход не повторяет: живой штамп новее её
-		// итога. Штампа ещё нет — судит сервер, а до его ответа туннель подключается.
+		// итога. Штампа ещё нет — судит сервер, а до его ответа туннель подключается,
+		// но не дольше первой минуты: ответа может не быть вовсе.
 		if (!Number.isNaN(stamp)) return fresh ? make('up') : noReply(t, now);
-		if (!conn) return make('connecting', m.tunnel_state_reason_checking());
-		return conn.connected ? make('up') : noReply(t, now);
+		if (!conn && starting(t, now)) return make('connecting', m.tunnel_state_reason_checking());
+		return conn?.connected ? make('up') : noReply(t, now);
 	}
 	const checked = linkCheckEnabled(t);
 	if (checked && conn) return conn.connected ? make('up') : make('no_link', m.tunnel_state_reason_probe());

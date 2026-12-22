@@ -61,9 +61,10 @@ describe('tunnelState', () => {
 		expect(show({ connectivityCheck, lastHandshake: ago(600) }, ok)[0]).toBe('Нет связи');
 	});
 
-	it('проверка по рукопожатию без штампа: судит сервер, до его ответа — «Подключается»', () => {
-		const over = { connectivityCheck: { method: 'handshake' as const }, lastHandshake: '' };
-		expect(show(over)).toEqual(['Подключается', 'warning', 'проверяем связь']);
+	it('проверка по рукопожатию без штампа: судит сервер, до его ответа — «Подключается», но не дольше минуты', () => {
+		const over = { connectivityCheck: { method: 'handshake' as const }, lastHandshake: '', startedAt: ago(90) };
+		expect(show({ ...over, startedAt: ago(20) })).toEqual(['Подключается', 'warning', 'проверяем связь']);
+		expect(show(over)).toEqual(['Нет связи', 'danger', 'сервер не отвечает']);
 		expect(show(over, ok)[0]).toBe('Работает');
 		expect(show(over, bad)).toEqual(['Нет связи', 'danger', 'сервер не отвечает']);
 	});
@@ -85,8 +86,10 @@ describe('tunnelState', () => {
 		expect(at(20, '')).toEqual(['Подключается', 'warning', undefined]);
 		expect(at(90, ago(2 * 3600))).toEqual(['Нет связи', 'danger', 'сервер не отвечает']);
 		expect(at(90, ago(30))[0]).toBe('Работает');
-		// Время запуска пишется после подъёма: рукопожатие парой секунд раньше — этого запуска.
+		// Время запуска бывает записано после подъёма: рукопожатие парой секунд раньше — этого запуска.
 		expect(at(90, ago(95))[0]).toBe('Работает');
+		// А за полминуты до запуска — уже прошлого.
+		expect(at(20, ago(50))).toEqual(['Подключается', 'warning', undefined]);
 	});
 
 	it('рассыпавшийся NativeWG первую минуту подключается', () => {
