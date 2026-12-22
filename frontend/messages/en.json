@@ -1393,7 +1393,7 @@
 	"servers_edit_label_mask": "Mask (CIDR)",
 	"servers_edit_endpoint_hint": "IP address or domain name that clients use to connect to the server. If empty, the router’s external IP (WAN) is used",
 	"servers_edit_wan_detecting": "Detecting WAN IP...",
-	"servers_edit_wan_will_be_used": "WAN IP will be used: {ip}",
+	"servers_edit_wan_will_be_used": "Empty field — the KeenDNS name with direct access, otherwise the WAN IP: {ip}",
 	"servers_edit_mtu_hint": "Applied to the server interface and client configs",
 	"servers_rail_aria": "Server list",
 	"servers_rail_label": "Servers ({count})",

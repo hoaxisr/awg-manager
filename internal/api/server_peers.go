@@ -882,7 +882,7 @@ func (h *ServersHandler) generateServerPeerConf(ctx context.Context, server *ndm
 	if sec.PresharedKey != "" {
 		b.WriteString(fmt.Sprintf("PresharedKey = %s\n", sec.PresharedKey))
 	}
-	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", formatWireguardEndpointHost(endpoint), server.ListenPort))
+	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", managed.FormatEndpointHost(endpoint), server.ListenPort))
 	allowed := sec.ClientAllowedIPs
 	if allowed == "" {
 		allowed = peersubnet.DefaultClientAllowedIPs
@@ -893,20 +893,11 @@ func (h *ServersHandler) generateServerPeerConf(ctx context.Context, server *ndm
 }
 
 func (h *ServersHandler) resolveServerEndpoint(ctx context.Context, serverID string) (string, error) {
-	var storedEndpoint, keenDNSDomain string
+	var storedEndpoint string
 	if meta, ok := h.settings.GetServerInterfaceMeta(serverID); ok {
 		storedEndpoint = meta.Endpoint
 	}
-	// Имя KeenDNS годится Endpoint'ом ТОЛЬКО при прямом доступе: в остальных
-	// режимах оно ведёт на прокси NDMS, который проксирует HTTP, а не порт
-	// WireGuard-сервера. Конфигурация с таким Endpoint выглядит правильной и
-	// не подключается, а узнаёт об этом клиент, не владелец (F392).
-	if h.queries != nil && h.queries.KeenDNS != nil {
-		if info, err := h.queries.KeenDNS.Get(ctx); err == nil && info.DirectAccess() {
-			keenDNSDomain = info.Domain
-		}
-	}
-	if host := resolveWireguardClientEndpointHost(storedEndpoint, keenDNSDomain); host != "" {
+	if host := managed.ClientEndpointHost(ctx, h.queries, storedEndpoint); host != "" {
 		return host, nil
 	}
 	h.log.Info("endpoint", serverID, "KeenDNS/CrazeDNS не настроен — endpoint WireGuard-сервера будет указан как WAN IP")

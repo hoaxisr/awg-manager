@@ -38,6 +38,14 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	default:
 		return nil, fmt.Errorf("неизвестный режим сервера %q", req.Mode)
 	}
+	endpoint, err := NormalizeEndpointHost(req.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	dns, err := normalizeServerDNS(req.DNS)
+	if err != nil {
+		return nil, err
+	}
 	// Validate; подсеть занята за этим созданием до выхода (F554).
 	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, "")
 	if err != nil {
@@ -128,8 +136,8 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 		Address:       req.Address,
 		Mask:          mask,
 		ListenPort:    req.ListenPort,
-		Endpoint:      req.Endpoint,
-		DNS:           req.DNS,
+		Endpoint:      endpoint,
+		DNS:           dns,
 		MTU:           req.MTU,
 		NATEnabled:    true,
 		NATMode:       "full",
@@ -153,6 +161,23 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
 		return fmt.Errorf("managed server not found: %s", id)
+	}
+
+	// Проверяем только изменённое: негодное значение из прежних версий не
+	// должно мешать правке остальных полей (F1036).
+	if req.Endpoint != nil && *req.Endpoint != server.Endpoint {
+		endpoint, err := NormalizeEndpointHost(*req.Endpoint)
+		if err != nil {
+			return err
+		}
+		req.Endpoint = &endpoint
+	}
+	if req.DNS != nil && *req.DNS != server.DNS {
+		dns, err := normalizeServerDNS(*req.DNS)
+		if err != nil {
+			return err
+		}
+		req.DNS = &dns
 	}
 
 	// Новые подсеть и порт — за этой правкой до выхода, как у Create (F554).

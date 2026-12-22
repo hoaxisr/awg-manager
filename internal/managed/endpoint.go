@@ -1,0 +1,72 @@
+package managed
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"strings"
+
+	"github.com/hoaxisr/awg-manager/internal/ndms/query"
+)
+
+// Хост подключения клиентов: проверка, выбор и запись в .conf — одни правила
+// для серверов панели и системных (F1036).
+
+// ErrInvalidEndpointHost — адрес для клиентов не хост. Порт в нём не
+// указывается: генератор .conf дописывает порт сервера сам.
+var ErrInvalidEndpointHost = errors.New("адрес для подключения клиентов — это IP-адрес или доменное имя без порта")
+
+var errInvalidServerDNS = errors.New("DNS для клиентов — это IP-адреса через запятую")
+
+var endpointHostPattern = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
+
+// NormalizeEndpointHost проверяет хост без порта (IP или имя) и отдаёт его без
+// крайних пробелов. Пустой годен: хост выберет ClientEndpointHost.
+func NormalizeEndpointHost(val string) (string, error) {
+	val = strings.TrimSpace(val)
+	if val == "" || net.ParseIP(val) != nil || endpointHostPattern.MatchString(val) {
+		return val, nil
+	}
+	return "", fmt.Errorf("%w: %q", ErrInvalidEndpointHost, val)
+}
+
+// FormatEndpointHost ставит IPv6 в скобки: иначе host:port в .conf не
+// разобрать.
+func FormatEndpointHost(host string) string {
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+// ClientEndpointHost — хост для .conf клиента до запасного адреса WAN:
+// заданный у сервера → имя KeenDNS → пусто.
+//
+// Имя KeenDNS годится ТОЛЬКО при прямом доступе: в остальных режимах оно ведёт
+// на прокси NDMS, который проксирует HTTP, а не порт WireGuard-сервера.
+// Конфигурация с таким Endpoint выглядит правильной и не подключается, а узнаёт
+// об этом клиент, не владелец (F392).
+func ClientEndpointHost(ctx context.Context, queries *query.Queries, stored string) string {
+	if host := strings.TrimSpace(stored); host != "" {
+		return host
+	}
+	if queries == nil || queries.KeenDNS == nil {
+		return ""
+	}
+	if info, err := queries.KeenDNS.Get(ctx); err == nil && info.DirectAccess() {
+		return strings.TrimSpace(info.Domain)
+	}
+	return ""
+}
+
+// normalizeServerDNS — DNS сервера: уходит в .conf дословно, поэтому только
+// список IP (как у пира, ValidatePeerDNS).
+func normalizeServerDNS(val string) (string, error) {
+	dns, err := ValidatePeerDNS(val)
+	if err != nil {
+		return "", fmt.Errorf("%w: %q", errInvalidServerDNS, val)
+	}
+	return dns, nil
+}

@@ -841,7 +841,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       generateAsc:
         example: true
@@ -2256,7 +2256,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: vpn.example.com:51821
+        example: vpn.example.com
         type: string
       i1:
         description: |-
@@ -7541,7 +7541,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       listenPort:
         example: 51821

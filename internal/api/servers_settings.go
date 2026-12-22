@@ -2,54 +2,17 @@ package api
 
 import (
 	"context"
-	"net"
 	"net/http"
-	"regexp"
-	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/managed"
 	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
-var serverEndpointHostPattern = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
-
 // SetServerEndpointRequest is the body for POST /servers/{name}/endpoint.
 type SetServerEndpointRequest struct {
 	Endpoint string `json:"endpoint" example:"203.0.113.42"`
-}
-
-func isValidServerEndpointHost(val string) bool {
-	val = strings.TrimSpace(val)
-	if val == "" {
-		return true
-	}
-	if net.ParseIP(val) != nil {
-		return true
-	}
-	return serverEndpointHostPattern.MatchString(val)
-}
-
-// formatWireguardEndpointHost brackets IPv6 literals so the host:port line
-// in generated client configs stays parseable (isValidServerEndpointHost
-// accepts IPv6 via net.ParseIP).
-func formatWireguardEndpointHost(host string) string {
-	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return "[" + host + "]"
-	}
-	return host
-}
-
-// resolveWireguardClientEndpointHost picks the connect host for generated
-// client configs before WAN IP fallback: stored override → KeenDNS → empty.
-func resolveWireguardClientEndpointHost(storedEndpoint, keenDNSDomain string) string {
-	if ep := strings.TrimSpace(storedEndpoint); ep != "" {
-		return ep
-	}
-	if domain := strings.TrimSpace(keenDNSDomain); domain != "" {
-		return domain
-	}
-	return ""
 }
 
 func detectSystemServerNATMode(natEnabled, hasStatic bool) string {
@@ -271,9 +234,9 @@ func (h *ServersHandler) SetEndpoint(w http.ResponseWriter, r *http.Request, nam
 	if !ok {
 		return
 	}
-	endpoint := strings.TrimSpace(req.Endpoint)
-	if !isValidServerEndpointHost(endpoint) {
-		response.BadRequest(w, "endpoint must be an IP address or domain name")
+	endpoint, err := managed.NormalizeEndpointHost(req.Endpoint)
+	if err != nil {
+		response.BadRequest(w, err.Error())
 		return
 	}
 

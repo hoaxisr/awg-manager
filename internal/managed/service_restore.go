@@ -42,6 +42,34 @@ type RestoreOutcome struct {
 const warnASCNotSaved = "Параметры обфускации сервера не сохранились, он восстановлен без них. " +
 	"Если обфускация была включена, прежние конфигурации клиентов не подключатся — выдайте новые конфигурации."
 
+// dropBadClientFields убирает из бэкапа адрес и DNS, которые нельзя записать в
+// .conf клиента (уходят туда дословно, F1036), и поясняет, что убрано.
+// Отказывать в восстановлении из-за них нечего: сервер работает и без них.
+func dropBadClientFields(sv ManagedServerExport) (ManagedServerExport, string) {
+	var notes []string
+	var err error
+	if sv.Endpoint, err = NormalizeEndpointHost(sv.Endpoint); err != nil {
+		notes = append(notes, "адрес сервера для клиентов не восстановлен ("+err.Error()+")")
+	}
+	badDNS := false
+	if sv.DNS, err = normalizeServerDNS(sv.DNS); err != nil {
+		badDNS = true
+	}
+	sv.Peers = slices.Clone(sv.Peers)
+	for i := range sv.Peers {
+		if sv.Peers[i].DNS, err = normalizeServerDNS(sv.Peers[i].DNS); err != nil {
+			badDNS = true
+		}
+	}
+	if badDNS {
+		notes = append(notes, "часть DNS не восстановлена ("+errInvalidServerDNS.Error()+")")
+	}
+	if len(notes) == 0 {
+		return sv, ""
+	}
+	return sv, "Проверьте настройки сервера: " + strings.Join(notes, "; ") + "."
+}
+
 type restorePersistMode int
 
 const (
@@ -85,7 +113,15 @@ func (s *Service) restoreWithMode(ctx context.Context, in []ManagedServerExport,
 	defer s.LockPeerSubnets()()
 	out := make([]RestoreOutcome, 0, len(in))
 	for _, sv := range in {
-		out = append(out, s.restoreOne(ctx, sv, opts, driftMode))
+		dropped := ""
+		if !driftMode { // «Восстановить» берёт нашу же запись — она уже такая
+			sv, dropped = dropBadClientFields(sv)
+		}
+		o := s.restoreOne(ctx, sv, opts, driftMode)
+		if dropped != "" && o.Error == "" && len(o.Conflicts) == 0 {
+			o.Warning = strings.TrimSpace(o.Warning + " " + dropped)
+		}
+		out = append(out, o)
 	}
 	created, merged, renamed, conflicts, failed := summarizeRestoreOutcomes(out)
 	s.sysLog().Info("managed restore completed", "mode", mode, "servers", len(in), "created", created, "merged", merged, "renamed", renamed, "conflict", conflicts, "failed", failed)

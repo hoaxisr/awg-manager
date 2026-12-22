@@ -41,7 +41,7 @@ type ManagedServerBackupDTO struct {
 	Address       string           `json:"address" example:"10.10.0.1"`
 	Mask          string           `json:"mask" example:"255.255.255.0"`
 	ListenPort    int              `json:"listenPort" example:"51821"`
-	Endpoint      string           `json:"endpoint,omitempty" example:"vpn.example.com:51821"`
+	Endpoint      string           `json:"endpoint,omitempty" example:"vpn.example.com"`
 	DNS           string           `json:"dns,omitempty" example:"8.8.8.8"`
 	MTU           int              `json:"mtu,omitempty" example:"1420"`
 	NATEnabled    bool             `json:"natEnabled,omitempty" example:"true"`
