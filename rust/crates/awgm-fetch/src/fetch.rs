@@ -440,7 +440,7 @@ pub(crate) mod tests {
         Act::Respond(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()), body.to_vec())
     }
 
-    /// Временный путь; удаляет файл и `.part` при выходе из теста.
+    /// Временный путь; удаляет файл, `.part` и каталог при выходе из теста.
     pub(crate) struct Tmp(pub(crate) PathBuf);
     impl Tmp {
         pub(crate) fn new(name: &str) -> Self {

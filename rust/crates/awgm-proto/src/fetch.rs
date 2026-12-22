@@ -55,6 +55,9 @@ pub(crate) fn is_sha256(s: &str) -> bool {
 pub enum Progress {
     Download { done: u64, total: u64 },
     Verify,
+    /// `done` — распаковано байт, `total` — предел распакованного (`maxUnpacked`), не размер:
+    /// истинного размера до конца потока нет. Промежуточные строки — только если в запросе задан
+    /// `size`; итоговая — всегда, `N N`.
     Unpack { done: u64, total: u64 },
     Done { sha256: String, archive: u64, unpacked: u64 },
 }

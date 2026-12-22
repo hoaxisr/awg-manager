@@ -1,12 +1,15 @@
-//! Распаковка `.tar.zst` модуля. Архив — недоверенные данные: любой отказ ради безопасности
-//! наступает до записи на диск, ни один путь не выходит за `dir`.
+//! Распаковка `.tar.zst` модуля. Архив — недоверенные данные: негодная запись отвергается до
+//! чтения и записи её тела, ни один путь не выходит за `dir`. Записи до неё к этому моменту уже
+//! на диске, поэтому при отказе `dir` удаляется целиком.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use ruzstd::decoding::StreamingDecoder;
 
@@ -20,8 +23,23 @@ fn bad(why: impl std::fmt::Display) -> Fail {
     Fail::Archive(why.to_string())
 }
 
+/// Ошибки tar несут имя записи — чужие байты: в stderr они идут одной строкой, с экранированием.
 fn read_fail(e: io::Error) -> Fail {
-    bad(format!("архив не разобран: {e}"))
+    bad(format!("архив не разобран: {}", e.to_string().escape_debug()))
+}
+
+/// Читатель файла, запоминающий код ОС первой ошибки: декодер оборачивает ошибки источника,
+/// и без этого сбой носителя выглядел бы как «плохой архив».
+struct Probe(File, Rc<Cell<Option<i32>>>);
+
+impl Read for Probe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf).inspect_err(|e| {
+            if let Some(c) = e.raw_os_error() {
+                self.1.set(Some(c));
+            }
+        })
+    }
 }
 
 /// `.tar.zst` → `dir` (каталога быть не должно, родитель есть). Возврат — распаковано байт.
@@ -42,14 +60,20 @@ pub(crate) fn unpack(archive: &Path, dir: &Path, max_unpacked: u64, on: &mut dyn
 }
 
 fn extract(f: File, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Result<()>) -> Result<u64, Fail> {
-    let src = BufReader::new(f);
-    let zst = StreamingDecoder::new_with_max_window_size(src, ZSTD_WINDOW_MAX).map_err(|e| bad(format!("не zstd: {e}")))?;
+    let os = Rc::new(Cell::new(None));
+    // Ошибка чтения: с кодом ОС — сбой носителя, иначе — негодный архив.
+    let os_fail = || os.get().map(|c| io_fail("архив", io::Error::from_raw_os_error(c)));
+    let rd = |e: io::Error| os_fail().unwrap_or_else(|| read_fail(e));
+    let src = BufReader::new(Probe(f, os.clone()));
+    // Контрольную сумму кадра не проверяем (feature `hash` у ruzstd выключена): архив каталога
+    // закрыт sha256, у сторонних — TLS и обязательный конец tar (см. ниже).
+    let zst = StreamingDecoder::new_with_max_window_size(src, ZSTD_WINDOW_MAX).map_err(|e| os_fail().unwrap_or_else(|| bad(format!("не zstd: {}", e.to_string().escape_debug()))))?;
     let mut ar = tar::Archive::new(zst);
     let mut made = vec![dir.to_path_buf()];
-    let (mut count, mut sum) = (0usize, 0u64);
+    let (mut count, mut files, mut sum) = (0usize, 0usize, 0u64);
     let mut buf = vec![0u8; 64 << 10];
-    for e in ar.entries().map_err(read_fail)?.raw(true) {
-        let mut e = e.map_err(read_fail)?;
+    for e in ar.entries().map_err(rd)?.raw(true) {
+        let mut e = e.map_err(rd)?;
         count += 1;
         if count > ENTRIES_MAX {
             return Err(bad(format!("записей в архиве больше {ENTRIES_MAX}")));
@@ -61,10 +85,15 @@ fn extract(f: File, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Re
         }
         let raw = e.header().path_bytes().into_owned();
         let rel = rel_path(&raw)?;
-        let size = e.header().size().map_err(read_fail)?;
+        let size = e.header().size().map_err(rd)?;
         if t.is_dir() {
+            // Тело каталога tar всё равно прокручивает: размер заявляет произвольный.
+            if size != 0 {
+                return Err(bad(format!("у каталога {:?} заявлено тело {size} байт", String::from_utf8_lossy(&raw))));
+            }
             // Запись корня (`./`): путь пуст, создавать нечего.
             mkdirs(dir, &rel, &mut made)?;
+            limit(made.len(), files)?;
             continue;
         }
         if rel.as_os_str().is_empty() || raw.ends_with(b"/") {
@@ -74,6 +103,8 @@ fn extract(f: File, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Re
         if let Some(parent) = rel.parent() {
             mkdirs(dir, parent, &mut made)?;
         }
+        files += 1;
+        limit(made.len(), files)?;
         let path = dir.join(&rel);
         let mut out = OpenOptions::new().write(true).create_new(true).mode(0o644).open(&path).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists { bad(format!("повтор пути {:?}", String::from_utf8_lossy(&raw))) } else { io_fail("файл модуля", e) }
@@ -83,7 +114,7 @@ fn extract(f: File, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Re
         let mut left = size;
         while left > 0 {
             let want = left.min(buf.len() as u64) as usize;
-            let k = e.read(&mut buf[..want]).map_err(read_fail)?;
+            let k = e.read(&mut buf[..want]).map_err(rd)?;
             if k == 0 {
                 return Err(bad("архив оборван посреди файла"));
             }
@@ -93,6 +124,17 @@ fn extract(f: File, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Re
         }
         out.sync_all().map_err(|e| io_fail("файл модуля", e))?;
     }
+    // Конец tar — два нулевых блока. Первый итератор уже прочитал (или упёрся в конец потока),
+    // второй обязан быть нулевым: иначе обрыв на границе записей выглядел бы целым архивом.
+    let mut end = [0u8; 512];
+    let zero = match ar.into_inner().read_exact(&mut end) {
+        Ok(()) => end.iter().all(|b| *b == 0),
+        Err(e) if os.get().is_some() => return Err(rd(e)),
+        Err(_) => false,
+    };
+    if !zero {
+        return Err(bad("у архива нет завершающих нулевых блоков tar"));
+    }
     // Каталоги снизу вверх (создавались родитель раньше потомка), затем родитель `dir`.
     for d in made.iter().rev() {
         File::open(d).and_then(|f| f.sync_all()).map_err(|e| io_fail("каталог распаковки", e))?;
@@ -101,6 +143,14 @@ fn extract(f: File, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Re
     File::open(parent).and_then(|f| f.sync_all()).map_err(|e| io_fail("каталог распаковки", e))?;
     on(sum, max).map_err(|e| io_fail("stdout", e))?;
     Ok(sum)
+}
+
+/// Предел на всё созданное: файлы и каталоги, явные и неявные (`dir` не в счёт).
+fn limit(dirs: usize, files: usize) -> Result<(), Fail> {
+    if dirs - 1 + files > ENTRIES_MAX {
+        return Err(bad(format!("файлов и каталогов в архиве больше {ENTRIES_MAX}")));
+    }
+    Ok(())
 }
 
 /// Относительный путь записи: ведущий `./` отброшен, остальное — обычные имена. Пусто — корень.
@@ -158,9 +208,18 @@ pub(crate) mod tests {
     }
 
     fn header(e: &Ent, size: u64) -> tar::Header {
-        let mut h = tar::Header::new_gnu();
-        let n = e.name.len();
-        h.as_old_mut().name[..n].copy_from_slice(e.name.as_bytes());
+        // Длинное имя — ustar: хвост в `name` (до 100 байт), остальное в `prefix`.
+        let (mut h, prefix, name) = if e.name.len() > 100 {
+            let i = e.name.bytes().enumerate().find(|(i, b)| *b == b'/' && e.name.len() - i - 1 <= 100).expect("делится по `/`").0;
+            (tar::Header::new_ustar(), &e.name[..i], &e.name[i + 1..])
+        } else {
+            (tar::Header::new_gnu(), "", e.name)
+        };
+        if !prefix.is_empty() {
+            h.as_ustar_mut().unwrap().prefix[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        }
+        let n = name.len();
+        h.as_old_mut().name[..n].copy_from_slice(name.as_bytes());
         h.as_old_mut().linkname[..e.link.len()].copy_from_slice(e.link.as_bytes());
         h.set_mode(e.mode);
         h.set_size(size);
@@ -404,5 +463,74 @@ pub(crate) mod tests {
         assert!(e.to_string().starts_with("stdout:"), "{e}");
         assert_eq!(calls, 1);
         assert!(!b.out().exists());
+    }
+
+    #[test]
+    fn unpack_refuses_implicit_dirs_over_limit() {
+        // 60 записей по одному файлу в цепочке из ~75 неявных каталогов: записей мало, создаётся ~4500.
+        let chain = "a/".repeat(74);
+        let names: Vec<String> = (0..60).map(|i| format!("d{i:02}/{chain}f")).collect();
+        let a = archive("implicit", &names.iter().map(|n| file(n, b"")).collect::<Vec<_>>());
+        assert!(a.len() < 2000, "{}", a.len());
+        let b = Box_::new("implicit", &a);
+        let t = b.refused(1 << 30);
+        assert!(t.contains("файлов и каталогов"), "{t}");
+    }
+
+    #[test]
+    fn unpack_refuses_dir_with_body() {
+        // Размер каталога в заголовке — произвольный и tar его прокручивает; тело есть, предел суммы 10 Б.
+        let body = vec![0u8; 100_000];
+        let b = Box_::new("dirbody", &archive("dirbody", &[Ent { name: "d/", kind: b'5', mode: 0o755, data: &body, link: "" }]));
+        let t = b.refused(10);
+        assert!(t.contains("каталога"), "{t}");
+    }
+
+    #[test]
+    fn unpack_reason_is_one_line() {
+        // Ошибка tar несёт имя записи: перевод строки и ESC в нём не должны попасть в stderr как есть.
+        let e = file("a\nb\x1b[31mc", b"x");
+        let mut h = header(&e, 1);
+        h.as_old_mut().size = *b"zzzzzzzzzzz\0";
+        h.set_cksum();
+        let mut t = h.as_bytes().to_vec();
+        t.resize(2048, 0);
+        let b = Box_::new("oneline", &zst("oneline", &t));
+        let r = b.refused(1 << 30);
+        assert!(!r.contains('\n') && !r.contains('\x1b'), "{r:?}");
+        assert!(r.contains("\\n") && r.contains("\\u{1b}"), "{r}");
+    }
+
+    #[test]
+    fn unpack_requires_tar_end() {
+        let full = tar_bytes(&[file("a", b"1"), file("b", b"2")]);
+        let n = full.len();
+        let mut bad_second = full[..n - 1024].to_vec();
+        bad_second.extend_from_slice(&[0; 512]);
+        bad_second.extend_from_slice(header(&file("c", b""), 0).as_bytes());
+        // Поток кончается ровно на границе записи; после одного нулевого блока; второй блок не нулевой.
+        let cases = [("noend", full[..n - 1024].to_vec()), ("oneblock", full[..n - 512].to_vec()), ("badsecond", bad_second)];
+        for (tag, t) in cases {
+            let b = Box_::new(tag, &zst(tag, &t));
+            let r = b.refused(1 << 30);
+            assert!(r.contains("нулевых блоков"), "{tag}: {r}");
+        }
+        // Два кадра zstd, граница между записями: второй кадр до tar не доходит.
+        let mut two = zst("fr1", &full[..512 + 512]);
+        two.extend(zst("fr2", &full[1024..]));
+        Box_::new("twoframes", &two).refused(1 << 30);
+        // Контроль: целый архив принимается.
+        assert_eq!(Box_::new("whole", &zst("whole", &full)).unpack(1 << 30).unwrap(), 2);
+    }
+
+    #[test]
+    fn unpack_read_error_is_not_bad_archive() {
+        // Каталог вместо файла: чтение даёт EISDIR от ОС — сбой носителя, а не «плохой архив».
+        let root = Tmp::new("unpack-eisdir");
+        std::fs::create_dir(&root.0).unwrap();
+        let e = unpack(&root.0, &root.0.join("out"), 1 << 30, &mut |_, _| Ok(())).unwrap_err();
+        assert!(matches!(e, Fail::Other(_)), "{e:?}");
+        assert_eq!(e.code(), 1);
+        assert!(!root.0.join("out").exists());
     }
 }

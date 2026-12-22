@@ -169,16 +169,29 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
             Source::Url(_) => &req.archive,
         };
         let mut up = Pace::new();
+        // `total` строки `unpack` — предел распакованного, не размер: промежуточные строки
+        // печатаем только при заданном `size`, иначе — одна итоговая.
+        let progress = req.size.is_some();
         let unpacked = unpack::unpack(src, &req.dir, req.max_unpacked, &mut |done, total| {
+            if !progress {
+                return Ok(());
+            }
             up.step(done, total).map_or(Ok(()), |(done, total)| emit_io(out, &Progress::Unpack { done, total }))
         })?;
-        if let Some((done, total)) = up.finish(unpacked) {
-            emit(out, &Progress::Unpack { done, total })?;
+        // `dir` создан этим запуском (иначе `unpack` отказал бы раньше): оборванный вывод его убирает.
+        let tail = (|| {
+            if let Some((done, total)) = up.finish(unpacked) {
+                emit(out, &Progress::Unpack { done, total })?;
+            }
+            if downloaded {
+                let _ = std::fs::remove_file(&req.archive);
+            }
+            emit(out, &Progress::Done { sha256: got.sha256.clone(), archive: got.bytes, unpacked })
+        })();
+        if tail.is_err() {
+            let _ = std::fs::remove_dir_all(&req.dir);
         }
-        if downloaded {
-            let _ = std::fs::remove_file(&req.archive);
-        }
-        emit(out, &Progress::Done { sha256: got.sha256.clone(), archive: got.bytes, unpacked })
+        tail
     });
     if r.is_err() && downloaded {
         let _ = tokio::fs::remove_file(&req.archive).await;
@@ -422,7 +435,7 @@ mod tests {
         let a = Tmp::new("m-sparse");
         let dir = Tmp::new("m-sparse-dir");
         let mut out = Vec::new();
-        run(with_dir(req(url(port), &a, Some(hex(&b)), None), &dir), &Opts::new(p.roots), &mut out).await.unwrap();
+        run(with_dir(req(url(port), &a, Some(hex(&b)), Some(len)), &dir), &Opts::new(p.roots), &mut out).await.unwrap();
         let d: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Download { .. })).collect();
         assert!(d.len() <= 21 && d.len() >= 2, "{}", d.len());
         assert_eq!(d.last(), Some(&Progress::Download { done: len, total: len }));
@@ -580,5 +593,64 @@ mod tests {
         run(with_dir(req(url(port), &a, Some(hex(&b)), Some(b.len() as u64)), &dir), &Opts::new(p.roots), &mut out).await.unwrap();
         let d: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Download { .. })).collect();
         assert!(d.len() > 2 && d.len() <= 21, "{}", d.len());
+    }
+
+    /// Писатель, отказывающий на куске, где есть `needle`.
+    struct FailOn(&'static str);
+    impl Write for FailOn {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if String::from_utf8_lossy(b).contains(self.0) { Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)) } else { Ok(b.len()) }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn module_stdout_failure_after_unpack_removes_dir() {
+        // Обрыв на итоговой `unpack` и на `done`: распаковка закончена, но `dir` убирается.
+        for needle in ["unpack", "done"] {
+            let b = pack(needle, 300);
+            let src = Tmp::new(&format!("m-tail-src-{needle}"));
+            std::fs::write(&src.0, &b).unwrap();
+            let a = Tmp::new("m-tail-arc");
+            let d = Tmp::new(&format!("m-tail-dir-{needle}"));
+            let r = with_dir(req(Source::File(src.0.clone()), &a, None, None), &d);
+            let e = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut FailOn(needle)).await.unwrap_err();
+            assert_eq!(e.code(), 1, "{needle}: {e:?}");
+            assert!(e.to_string().starts_with("stdout:"), "{e}");
+            assert!(!d.0.exists(), "{needle}: dir остался");
+            assert_eq!(std::fs::read(&src.0).unwrap(), b);
+        }
+        // Чужой существовавший `dir` не трогается: отказ раньше, чем что-то создано.
+        let b = pack("tail-keep", 10);
+        let src = Tmp::new("m-keep-src");
+        std::fs::write(&src.0, &b).unwrap();
+        let a = Tmp::new("m-keep-arc");
+        let d = Tmp::new("m-keep-dir");
+        std::fs::create_dir(&d.0).unwrap();
+        std::fs::write(d.0.join("keep"), "mine").unwrap();
+        run(with_dir(req(Source::File(src.0.clone()), &a, None, None), &d), &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
+        assert_eq!(std::fs::read(d.0.join("keep")).unwrap(), b"mine");
+    }
+
+    #[tokio::test]
+    async fn module_unpack_lines_need_declared_size() {
+        // `total` у `unpack` — предел, а не размер: без `size` строка одна, итоговая.
+        let n = 2 << 20;
+        let b = pack("tot", n);
+        let src = Tmp::new("m-tot-src");
+        std::fs::write(&src.0, &b).unwrap();
+        for (size, want_many) in [(None, false), (Some(b.len() as u64), true)] {
+            let a = Tmp::new("m-tot-arc");
+            let d = Tmp::new("m-tot-dir");
+            let mut r = with_dir(req(Source::File(src.0.clone()), &a, None, size), &d);
+            r.max_unpacked = n as u64;
+            let mut out = Vec::new();
+            run(r, &Opts::new(rustls::RootCertStore::empty()), &mut out).await.unwrap();
+            let u: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Unpack { .. })).collect();
+            assert_eq!(u.last(), Some(&Progress::Unpack { done: n as u64, total: n as u64 }));
+            assert_eq!(u.len() > 1, want_many, "{size:?}: {}", u.len());
+        }
     }
 }
