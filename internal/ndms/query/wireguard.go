@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -521,6 +522,7 @@ func (s *WGServerStore) fetchAll(ctx context.Context) ([]ndms.WireguardServer, e
 			}
 		}
 		for i := range servers {
+			fillConfiguredAddress(&servers[i].Address, &servers[i].Mask, tree[servers[i].ID])
 			byKey, err := s.peerRCByKey(servers[i].ID, tree[servers[i].ID])
 			if err != nil {
 				return nil, fmt.Errorf("enrich wireguard server %s: %w", servers[i].ID, err)
@@ -553,6 +555,7 @@ func (s *WGServerStore) fetchItem(ctx context.Context, name string) (*ndms.Wireg
 	if err != nil {
 		return nil, fmt.Errorf("enrich wireguard server %s: %w", name, err)
 	}
+	fillConfiguredAddress(&srv.Address, &srv.Mask, rc)
 	rcByKey, err := s.peerRCByKey(name, rc)
 	if err != nil {
 		return nil, fmt.Errorf("enrich wireguard server %s: %w", name, err)
@@ -563,6 +566,45 @@ func (s *WGServerStore) fetchItem(ctx context.Context, name string) (*ndms.Wireg
 		}
 	}
 	return &srv, nil
+}
+
+// fillConfiguredAddress ставит адрес и маску из записи дерева rc, если рабочих
+// нет: у выключенного интерфейса `show interface` их не отдаёт (стенд 5.2,
+// Wireguard0 в state down). Статического адреса в записи нет — остаётся пусто.
+func fillConfiguredAddress(address, mask *string, raw json.RawMessage) {
+	if *address != "" && *mask != "" {
+		return
+	}
+	// У прочих интерфейсов address бывает и не объектом (DHCP) — это «нет
+	// статического адреса», а не ошибка разбора.
+	var rc struct {
+		IP struct {
+			Address json.RawMessage `json:"address"`
+		} `json:"ip"`
+	}
+	var a struct {
+		Address string `json:"address"`
+		Mask    string `json:"mask"`
+	}
+	if json.Unmarshal(raw, &rc) != nil || json.Unmarshal(rc.IP.Address, &a) != nil || a.Address == "" || a.Mask == "" {
+		return
+	}
+	*address, *mask = a.Address, a.Mask
+}
+
+// WithConfiguredAddresses — копия списка интерфейсов, где у записей без
+// рабочего адреса стоит заданный в конфигурации: подсеть выключенного
+// интерфейса занята так же, как поднятого. Дерево rc не прочитано — ошибка.
+func (s *WGServerStore) WithConfiguredAddresses(ctx context.Context, ifaces []ndms.Interface) ([]ndms.Interface, error) {
+	tree, err := s.rcTree.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list interface configs: %w", err)
+	}
+	out := slices.Clone(ifaces)
+	for i := range out {
+		fillConfiguredAddress(&out[i].Address, &out[i].Mask, tree[out[i].ID])
+	}
+	return out, nil
 }
 
 type peerRCFields struct {

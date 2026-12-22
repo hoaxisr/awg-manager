@@ -174,7 +174,24 @@ func (s *Service) listUsedSubnets(ctx context.Context, excludeIface string) ([]u
 	if err != nil {
 		return nil, err
 	}
-	return usedSubnetsOf(snap.Records(), excludeIface), nil
+	ifaces, err := s.queries.WGServers.WithConfiguredAddresses(ctx, snap.Records())
+	if err != nil {
+		return nil, err
+	}
+	return usedSubnetsOf(ifaces, excludeIface), nil
+}
+
+// lanBridges — LAN-бриджи роутера, в том числе выключенные: сегмент,
+// выбранный у сервера, при их выключении не становится неизвестным.
+func (s *Service) lanBridges(ctx context.Context) ([]query.LANBridge, error) {
+	ifaces, err := s.queries.Interfaces.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ifaces, err = s.queries.WGServers.WithConfiguredAddresses(ctx, ifaces); err != nil {
+		return nil, err
+	}
+	return query.LANBridgesOf(ifaces), nil
 }
 
 // reserveServerSubnet — validateServerParams и резервация подсети и порта

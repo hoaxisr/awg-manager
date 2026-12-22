@@ -173,11 +173,6 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 		return nil, query.Confirmed{}, false, fmt.Errorf("list interfaces: %w", err)
 	}
 	var out occupiedSnap
-	subnetByID := map[string]*net.IPNet{}
-	for _, u := range usedSubnetsOf(ifaces, "") {
-		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: "интерфейс " + u.label}})
-		subnetByID[u.id] = u.cidr
-	}
 	for _, u := range inflight {
 		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: u.label}})
 	}
@@ -208,6 +203,15 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 	peersByID, err := s.queries.WGServers.PeersRCEach(ctx, read)
 	if err != nil {
 		return nil, query.Confirmed{}, false, err
+	}
+	// После чтения пиров: адреса выключенных берутся из того же дерева rc.
+	if ifaces, err = s.queries.WGServers.WithConfiguredAddresses(ctx, ifaces); err != nil {
+		return nil, query.Confirmed{}, false, err
+	}
+	subnetByID := map[string]*net.IPNet{}
+	for _, u := range usedSubnetsOf(ifaces, "") {
+		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: "интерфейс " + u.label}})
+		subnetByID[u.id] = u.cidr
 	}
 	onRouter := map[string]map[string]bool{}
 	for id, peers := range peersByID {
@@ -319,7 +323,7 @@ func (s *Service) PresetsFor(ctx context.Context, serverNet *net.IPNet, segments
 	if s.queries == nil || s.queries.Interfaces == nil {
 		return peersubnet.Presets{}, fmt.Errorf("interface store not wired")
 	}
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return peersubnet.Presets{}, fmt.Errorf("list LAN bridges: %w", err)
 	}

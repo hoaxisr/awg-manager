@@ -224,3 +224,48 @@ func TestSubnetChangeAndAddPeerShareLock(t *testing.T) {
 		})
 	}
 }
+
+// downWireguard — ответ `show interface` о выключенном сервере: адреса и маски
+// в нём нет (стенд 5.2), они только в конфигурации (downWireguardRC).
+const (
+	downWireguard   = `{"id":"Wireguard7","interface-name":"Wireguard7","type":"Wireguard","description":"Дача","state":"down","link":"down"}`
+	downWireguardRC = `{"ip":{"address":{"address":"172.16.6.1","mask":"255.255.255.0"}},"wireguard":{"listen-port":{"port":51999}}}`
+)
+
+// Выключенный интерфейс занимает свою подсеть: включат его — сети столкнутся.
+func TestDisabledInterfaceOccupiesSubnet(t *testing.T) {
+	svc, store, getter := newCreateTestService(t)
+	getter.foreign = map[string]string{"Wireguard7": downWireguard}
+	getter.foreignRC = map[string]string{"Wireguard7": downWireguardRC,
+		// Адрес по DHCP — не статический: чтение прочих записей он не ломает.
+		"GigabitEthernet1": `{"ip":{"address":"dhcp"}}`}
+	_, err := svc.Create(context.Background(), CreateServerRequest{Address: "172.16.6.129", Mask: "25", ListenPort: 51830})
+	if err == nil || !strings.Contains(err.Error(), "Дача") {
+		t.Fatalf("err = %v, нужен отказ по подсети выключенного интерфейса", err)
+	}
+	if posts := svc.transport.(*recordingPoster).posts; len(posts) != 0 || len(store.GetManagedServers()) != 0 {
+		t.Errorf("до отказа ушли команды: %v", posts)
+	}
+	occ, err := svc.OccupiedSubnets(context.Background(), PeerRef{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(occ)["172.16.6.0/24"]; got != "интерфейс Дача" {
+		t.Errorf("сеть за клиентом не увидит подсеть выключенного интерфейса: %v", labels(occ))
+	}
+}
+
+// Выбранный у сервера сегмент выключили (гостевая сеть): он не становится
+// неизвестным, и правка сервера проходит.
+func TestDisabledLANSegmentStaysKnown(t *testing.T) {
+	svc, _, getter := newCreateTestService(t)
+	getter.foreign = map[string]string{"Bridge1": `{"id":"Bridge1","type":"Bridge","description":"Guest","state":"down"}`}
+	getter.foreignRC = map[string]string{"Bridge1": `{"ip":{"address":{"address":"10.1.30.1","mask":"255.255.255.0"}}}`}
+	segs, err := svc.ListLANSegments(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segs) != 1 || segs[0].Subnet != "10.1.30.0/24" {
+		t.Errorf("сегменты: %+v", segs)
+	}
+}

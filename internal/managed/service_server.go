@@ -961,7 +961,7 @@ func (s *Service) applyLANSegmentsRaw(ctx context.Context, iface query.Confirmed
 	if s.queries.Interfaces == nil {
 		return fmt.Errorf("interface store not wired")
 	}
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return fmt.Errorf("list LAN bridges: %w", err)
 	}
@@ -1086,7 +1086,7 @@ func (s *Service) ListLANSegments(ctx context.Context) ([]LANSegmentDTO, error) 
 	if s.queries == nil || s.queries.Interfaces == nil {
 		return nil, fmt.Errorf("interface store not wired")
 	}
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return nil, err
 	}
