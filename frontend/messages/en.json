@@ -242,7 +242,7 @@
 	"settings_backup_snapshots_label": "Pre-update snapshots",
 	"settings_backup_snapshots_description": "Before installing an update, AWG Manager saves a copy of its data on the router. The last {keep} are kept, each for at most {days} days (the newest one until the next update); snapshots are deleted when the package is removed. If storage is low, no snapshot is taken and the update proceeds as usual. Can be turned off on the \"Updates\" tab.",
 	"settings_backup_snapshots_empty": "No snapshots yet — the first one will be taken at the next update.",
-	"settings_backup_snapshots_load_failed": "Failed to load snapshots: {error}",
+	"settings_backup_snapshots_load_failed": "Failed to load snapshots",
 	"settings_backup_snapshot_name": "{date} · version {version}",
 	"settings_backup_snapshot_confirm_message": "Data will be rolled back to the snapshot \"{name}\". Current data will be replaced, then AWG Manager will restart. The program version itself will not change. Continue?",
 	"settings_backup_snapshot_delete_title": "Delete snapshot?",
@@ -1535,7 +1535,6 @@
 	"subscriptions_group_modal_warn_invalid": "· the expression could not be parsed, estimate without a filter",
 	"subscriptions_tab_loading": "Loading subscriptions...",
 	"subscriptions_tab_load_failed": "Failed to load subscriptions",
-	"subscriptions_tab_load_failed_desc": "Check the connection to the router and reload the page.",
 	"subscriptions_tab_empty_title": "No subscriptions",
 	"subscriptions_tab_add": "Add subscription",
 	"subscriptions_servers_short": "{count} srv.",
@@ -7419,7 +7418,7 @@
 	"subscriptions_menu_delay_history": "Delay history",
 	"subscriptions_history_empty": "No measurements yet",
 	"subscriptions_servers_window_title": "{name} — servers",
-	"subscriptions_groups_load_failed": "Failed to load groups: {error}",
+	"subscriptions_groups_load_failed": "Failed to load groups",
 	"subscriptions_groups_section_title": "Server groups",
 	"subscriptions_page_desc": "sing-box subscriptions: server sets from a provider, updated automatically",
 	"subscriptions_page_unavailable_firc": "Subscriptions are unavailable: routing is managed by AWGM Route",
@@ -7623,7 +7622,6 @@
 	"tunnel_state_reason_no_reply": "the server does not respond",
 	"tunnel_state_reason_probe": "the check through the tunnel failed",
 	"tunnel_state_reason_conflict": "the address is used by another tunnel",
-	"tunnel_state_reason_failed_start": "failed to start",
 	"tunnel_state_reason_partial": "came up only partially",
 	"tunnel_state_reason_waiting": "waiting to start",
 	"tunnel_state_reason_stopping": "stopping",
@@ -7682,5 +7680,8 @@
 	"save_led_saving_desc": "The router is saving the changes. Do not reboot it until the indicator goes out.",
 	"save_led_error_desc": "The changes already work, but they could not be saved. The panel will try again — do not reboot the router until then.",
 	"save_led_failed_desc": "The changes work but will be lost if the router reboots. The panel will save them together with the next settings change.",
-	"tunnels_status_conflict": "Address in use"
+	"tunnels_status_conflict": "Address in use",
+	"tunnel_state_reason_last_link": "last link {ago}",
+	"tunnel_state_reason_not_running": "turned on, but not running",
+	"tunnel_status_load_failed": "Could not load the tunnel state"
 }

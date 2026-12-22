@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const error = vi.hoisted(() => vi.fn());
 vi.mock('$lib/stores/notifications', () => ({ notifications: { error } }));
 
+import { ApiNetworkError, ApiRawResponseError } from '$lib/api/clientCore';
 import { failure, notifyActionFailure, notifyDeleteFailure, notifyToggleFailure } from './failure';
 
 describe('failure', () => {
@@ -15,13 +16,19 @@ describe('failure', () => {
 	});
 
 	it('ответ не от API: код словами, тело — в подробности', () => {
-		expect(failure(new Error('Ошибка сервера (404): {"title":"Route not resolved"}'))).toEqual({
+		expect(failure(new ApiRawResponseError(404, '{"title":"Route not resolved"}'))).toEqual({
 			reason: 'Ошибка сервера (404)',
 			details: '{"title":"Route not resolved"}',
 		});
 	});
 
+	it('текст сервера, похожий на ответ с кодом, не режется', () => {
+		const text = 'Порт занят (443): остановите nginx';
+		expect(failure(new Error(text))).toEqual({ reason: text });
+	});
+
 	it('ответа не было', () => {
+		expect(failure(new ApiNetworkError())).toEqual({ reason: 'панель не отвечает' });
 		expect(failure(new TypeError('Failed to fetch'))).toEqual({ reason: 'панель не отвечает', details: 'Failed to fetch' });
 	});
 

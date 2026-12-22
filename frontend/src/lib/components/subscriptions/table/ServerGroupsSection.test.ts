@@ -102,10 +102,12 @@ describe('ServerGroupsSection', () => {
 		expect(screen.queryByText(/Нет сводных групп/)).toBeNull();
 	});
 
-	it('ошибка первой загрузки — текст ошибки', () => {
-		setState({ data: null, status: 'error', error: 'boom', lastFetchedAt: 0, consecutiveFailures: 1 });
+	it('ошибка первой загрузки — причина и «Повторить»', async () => {
+		setState({ data: null, status: 'error', error: new Error('boom'), lastFetchedAt: 0, consecutiveFailures: 1 });
 		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
-		expect(screen.getByText('Не удалось загрузить группы: boom')).toBeTruthy();
+		expect(screen.getByText('Не удалось загрузить группы: роутер вернул ошибку')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+		expect(h.invalidate).toHaveBeenCalled();
 		expect(screen.queryByText(/Нет сводных групп/)).toBeNull();
 	});
 

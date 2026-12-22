@@ -248,7 +248,7 @@
 	"settings_backup_snapshots_label": "Снимки перед обновлением",
 	"settings_backup_snapshots_description": "Перед установкой обновления AWG Manager сам сохраняет копию данных на роутере. Хранятся {keep} последних, каждый — не дольше {days} дн. (самый новый — до следующего обновления); при удалении пакета снимки удаляются. Если места мало, снимок не создаётся, а обновление идёт как обычно. Отключается на вкладке «Обновления».",
 	"settings_backup_snapshots_empty": "Снимков пока нет — первый появится при следующем обновлении.",
-	"settings_backup_snapshots_load_failed": "Не удалось загрузить список снимков: {error}",
+	"settings_backup_snapshots_load_failed": "Не удалось загрузить список снимков",
 	"settings_backup_snapshot_name": "{date} · версия {version}",
 	"settings_backup_snapshot_confirm_message": "Данные будут возвращены к снимку «{name}». Текущие данные будут заменены, затем AWG Manager перезапустится. Версия самой программы не изменится. Продолжить?",
 	"settings_backup_snapshot_delete_title": "Удалить снимок?",
@@ -1577,7 +1577,6 @@
 	"subscriptions_group_modal_warn_invalid": "· выражение не разобрано, оценка без фильтра",
 	"subscriptions_tab_loading": "Загружаем подписки...",
 	"subscriptions_tab_load_failed": "Не удалось загрузить подписки",
-	"subscriptions_tab_load_failed_desc": "Проверьте соединение с роутером и обновите страницу.",
 	"subscriptions_tab_empty_title": "Нет подписок",
 	"subscriptions_tab_add": "Добавить подписку",
 	"subscriptions_servers_short": "{count} серв.",
@@ -7673,7 +7672,7 @@
 	"subscriptions_menu_delay_history": "История задержек",
 	"subscriptions_history_empty": "Замеров пока нет",
 	"subscriptions_servers_window_title": "{name} — серверы",
-	"subscriptions_groups_load_failed": "Не удалось загрузить группы: {error}",
+	"subscriptions_groups_load_failed": "Не удалось загрузить группы",
 	"subscriptions_groups_section_title": "Группы серверов",
 	"subscriptions_page_desc": "Подписки sing-box: наборы серверов от провайдера, обновляются автоматически",
 	"subscriptions_page_unavailable_firc": "Подписки недоступны: маршрутизацией управляет AWGM Route",
@@ -7877,7 +7876,6 @@
 	"tunnel_state_reason_no_reply": "сервер не отвечает",
 	"tunnel_state_reason_probe": "проверка через туннель не прошла",
 	"tunnel_state_reason_conflict": "адрес занят другим туннелем",
-	"tunnel_state_reason_failed_start": "не запустился",
 	"tunnel_state_reason_partial": "поднялся не полностью",
 	"tunnel_state_reason_waiting": "ожидает запуска",
 	"tunnel_state_reason_stopping": "останавливается",
@@ -7936,5 +7934,8 @@
 	"save_led_saving_desc": "Роутер записывает изменения. Не перезагружайте его, пока значок не погаснет.",
 	"save_led_error_desc": "Изменения уже работают, но записать их не удалось. Панель попробует ещё раз — до этого не перезагружайте роутер.",
 	"save_led_failed_desc": "Изменения работают, но пропадут, если перезагрузить роутер. Панель запишет их вместе со следующим изменением настроек.",
-	"tunnels_status_conflict": "Адрес занят"
+	"tunnels_status_conflict": "Адрес занят",
+	"tunnel_state_reason_last_link": "последняя связь {ago}",
+	"tunnel_state_reason_not_running": "включён, но не запущен",
+	"tunnel_status_load_failed": "Не удалось загрузить состояние туннеля"
 }

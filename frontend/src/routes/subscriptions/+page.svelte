@@ -4,7 +4,7 @@
 	import { subscriptionGroupsStore, subscriptionsStore } from '$lib/stores/subscriptions';
 	import { subscriptionsAvailable } from '$lib/stores/subscriptionsAvailability';
 	import { triggerDelayCheck } from '$lib/stores/singbox';
-	import { PageContainer, PageHeader, EmptyState, LoadingSpinner } from '$lib/components/layout';
+	import { PageContainer, PageHeader, EmptyState, LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { Input, TrafficChartModal } from '$lib/components/ui';
 	import { SingboxInstallBanner } from '$lib/components/singbox';
 	import AddTunnelWizard from '$lib/components/subscriptions/AddTunnelWizard.svelte';
@@ -102,7 +102,7 @@
 			<LoadingSpinner size="md" message={m.subscriptions_tab_loading()} />
 		</div>
 	{:else if fetchFailed}
-		<EmptyState title={m.subscriptions_tab_load_failed()} description={subsSnap.error ?? m.subscriptions_tab_load_failed_desc()} />
+		<LoadError title={m.subscriptions_tab_load_failed()} error={subsSnap.error} onretry={() => subscriptionsStore.refetch()} />
 	{:else}
 		<div class="subs-search">
 			<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />

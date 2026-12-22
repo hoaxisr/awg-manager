@@ -1,5 +1,6 @@
 // Отказ для показа человеку: причина по-русски и отдельно — технический текст.
 import { locale, m } from '$lib/i18n';
+import { ApiNetworkError, ApiRawResponseError } from '$lib/api/clientCore';
 import { notifications } from '$lib/stores/notifications';
 
 export interface Failure {
@@ -11,11 +12,11 @@ export interface Failure {
 
 export function failure(e: unknown): Failure {
 	const text = (e instanceof Error ? e.message : String(e ?? '')).trim();
-	// fetch бросает TypeError, когда ответа не было вовсе.
+	// Ответа не было вовсе: общий клиент бросает своё, голый fetch — TypeError.
+	if (e instanceof ApiNetworkError) return { reason: m.failure_no_answer() };
 	if (e instanceof TypeError) return { reason: m.failure_no_answer(), details: text || undefined };
-	// Ответ не от API (clientCore: api_server_error_text) — тело ответа человеку ни к чему.
-	const raw = /^([^:]+ \(\d{3}\)): (.+)$/s.exec(text);
-	if (raw) return { reason: raw[1], details: raw[2] };
+	// Ответ не от API — его тело человеку ни к чему.
+	if (e instanceof ApiRawResponseError) return { reason: e.reason, details: e.body || undefined };
 	// Сервер смешивает тексты для человека (по-русски) и внутренние (латиницей).
 	if (text && (locale.current !== 'ru' || /[а-яё]/i.test(text))) return { reason: text };
 	return { reason: m.failure_technical(), details: text || undefined };
@@ -36,7 +37,7 @@ export function notifyDeleteFailure(name: string, e: unknown): void {
 	notifyFailure((reason) => m.tunnels_delete_failed({ name, reason }), e);
 }
 
-/** Действие без имени: «Не удалось обновить ключи Reality: причина». */
+/** Действие без имени: «Не удалось обновить ключи Reality: причина». action — фраза целиком. */
 export function notifyActionFailure(action: string, e: unknown): void {
 	notifyFailure((reason) => m.failure_action({ action, reason }), e);
 }
