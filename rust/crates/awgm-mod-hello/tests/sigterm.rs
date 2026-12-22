@@ -1,4 +1,4 @@
-//! B7 через настоящий бинарь: SIGTERM после `POST /ready` → код 0, файла сокета нет.
+//! B7 через настоящий бинарь: SIGTERM после `POST /ready` → код 0; файл сокета остаётся ядру.
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -41,5 +41,5 @@ async fn hello_b7_sigterm_real_binary() {
     assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
     let status = exited.await.unwrap();
     assert_eq!(status.code(), Some(0), "{status:?}");
-    assert!(!sock.exists());
+    assert!(sock.exists());
 }

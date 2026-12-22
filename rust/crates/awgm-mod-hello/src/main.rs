@@ -7,7 +7,7 @@ mod log;
 use std::fmt::Display;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::env::Env;
@@ -41,8 +41,8 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
         Ok(s) => s,
         Err(e) => return fail(exit::CONFIG, e),
     };
-    let (listener, sock) = match bind(&env.module_sock) {
-        Ok(b) => b,
+    let listener = match bind(&env.module_sock) {
+        Ok(l) => l,
         Err(e) => return fail(exit::CONFIG, e),
     };
     let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
@@ -60,11 +60,10 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
         () = stop => exit::OK,
         c = lifecycle(&core) => c,
     };
-    // B7: новых соединений нет, запросы в полёте дорабатывают; затем файл сокета снимается.
+    // B7: новых соединений нет, запросы в полёте дорабатывают. Файл сокета снимает ядро.
     let _ = down.send(());
     // Ошибка — только паника задачи сервера; её текст уже в stderr.
     let _ = server.await;
-    drop(sock);
     code
 }
 
@@ -120,27 +119,17 @@ async fn recount(core: &Core, last: &mut Option<usize>) {
     }
 }
 
-/// B1: старый файл сокета снимается, новый — 0600. Файл снимает `SockFile` при выходе (B7).
-fn bind(path: &Path) -> Result<(UnixListener, SockFile), String> {
+/// B1: старый файл сокета снимается, новый — 0600. При выходе файл не снимается (B7): по пути может лежать уже
+/// сокет следующего экземпляра.
+fn bind(path: &Path) -> Result<UnixListener, String> {
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
         _ => {}
     }
     let l = UnixListener::bind(path).map_err(err)?;
-    let sock = SockFile(path.to_owned());
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
-    Ok((l, sock))
-}
-
-struct SockFile(PathBuf);
-
-impl Drop for SockFile {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_file(&self.0) {
-            log::warn(format_args!("{}: {e}", self.0.display()));
-        }
-    }
+    Ok(l)
 }
 
 #[cfg(test)]
@@ -436,14 +425,15 @@ mod tests {
         assert_eq!(h.count("GET", "/events"), 2);
     }
 
-    // B7. Мутация: не удалять файл сокета → красный.
+    // B7. Мутации: снимать файл сокета при выходе → файла нет; не закрывать сокет → соединение
+    // принято — красный.
     #[tokio::test]
-    async fn hello_b7_sigterm_exits_0_and_removes_socket() {
+    async fn hello_b7_sigterm_exits_0_and_leaves_socket_file() {
         let h = H::new("b7").await;
         let m = h.started().await;
         assert!(h.sock().exists());
         assert_eq!(m.stop().await, exit::OK);
-        assert!(!h.sock().exists());
+        assert!(h.sock().exists());
         assert!(tokio::net::UnixStream::connect(h.sock()).await.is_err());
     }
 
@@ -492,7 +482,6 @@ mod tests {
         let m = h.spawn();
         assert_eq!(m.task.await.unwrap(), exit::CONFIG);
         assert!(has_error(&awgm_proto::log::take_lines(), &["version_mismatch"]));
-        assert!(!h.sock().exists());
     }
 
     // B10 (Q1). Мутация: любой отказ `ready` → 78 (прежнее правило) → красный.
@@ -504,7 +493,6 @@ mod tests {
         let m = h.spawn();
         assert_eq!(m.task.await.unwrap(), exit::CORE_GONE);
         assert!(has_error(&awgm_proto::log::take_lines(), &["ready", "internal"]));
-        assert!(!h.sock().exists());
     }
 
     // B11. Мутация: строка без имени переменной / код не 78 → красный.
