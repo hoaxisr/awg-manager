@@ -14,6 +14,8 @@
 		unreadable: boolean;
 		/** Почему не продлился ключ; '' — всё в порядке. */
 		renewError?: string;
+		/** Почему туннель ещё не переведён на новый ключ. */
+		moveError?: string;
 		targets: WarpTunnelRef[];
 		/** Маршрут запросов — маршрут сканера (подпись для пользователя). */
 		routeSummary: string;
@@ -21,7 +23,7 @@
 		ontargetschanged: () => Promise<void>;
 	}
 
-	let { account, unreadable, renewError = '', targets, routeSummary, onchanged, ontargetschanged }: Props = $props();
+	let { account, unreadable, renewError = '', moveError = '', targets, routeSummary, onchanged, ontargetschanged }: Props = $props();
 
 	let busy = $state(false);
 	let replacing = $state(false);
@@ -32,11 +34,11 @@
 	const certExpires = $derived(account?.source === 'free' ? parseGoTime(account.certExpires) : null);
 	const expired = $derived(!!certExpires && certExpires.getTime() <= Date.now());
 
-	async function run(fn: () => Promise<unknown>, ok: string, reloadTargets = false): Promise<void> {
+	async function run(fn: () => Promise<unknown>, ok: string | (() => string), reloadTargets = false): Promise<void> {
 		busy = true;
 		try {
 			await fn();
-			notifications.success(ok);
+			notifications.success(typeof ok === 'string' ? ok : ok());
 			replacing = false;
 			await (reloadTargets ? Promise.all([onchanged(), ontargetschanged()]) : onchanged());
 		} catch (e) {
@@ -50,6 +52,19 @@
 
 	function apply(req: WarpApplyRequest): void {
 		void run(() => api.warpscoutApply(req), req.action === 'create' ? m.proton_created() : m.proton_switched(), true);
+	}
+
+	/** Обновление может кончиться новым ключом: прежний Proton уже не продлевает. */
+	function refresh(): void {
+		const before = account?.publicKey;
+		let after: string | undefined;
+		void run(
+			async () => {
+				after = (await api.protonRefresh()).publicKey;
+			},
+			() => (after === before ? m.proton_refreshed() : m.proton_refreshed_rekeyed()),
+			true,
+		);
 	}
 
 	async function rekey(): Promise<void> {
@@ -70,7 +85,7 @@
 			{#if account}
 				<div class="actions">
 					{#if account.source === 'free'}
-						<Button size="sm" disabled={busy} onclick={() => run(() => api.protonRefresh(), m.proton_refreshed())}>
+						<Button size="sm" disabled={busy} onclick={refresh}>
 							{m.proton_refresh()}
 						</Button>
 						<Button size="sm" disabled={busy} onclick={() => (confirmRekey = true)}>
@@ -113,6 +128,9 @@
 				<div class="renew-error" role="alert">{m.proton_renew_failed({ reason: renewError })}</div>
 			{:else if expired}
 				<div class="renew-error" role="alert">{m.proton_expired_hint()}</div>
+			{/if}
+			{#if account.oldKeys?.length}
+				<div class="renew-error" role="alert">{moveError || m.proton_move_pending()}</div>
 			{/if}
 			{#if tunnel}
 				<div class="field-hint">{m.proton_delete_blocked({ name: tunnel.name })}</div>

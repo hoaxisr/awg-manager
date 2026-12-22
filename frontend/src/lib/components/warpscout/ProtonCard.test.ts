@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { ProtonAccount, WarpTunnelRef } from '$lib/types/warpscout';
 import { api } from '$lib/api/client';
+import { notifications } from '$lib/stores/notifications';
 import ProtonCard from './ProtonCard.svelte';
 import ProtonConnectForm from './ProtonConnectForm.svelte';
 import ProtonServerList from './ProtonServerList.svelte';
@@ -60,6 +61,33 @@ describe('ProtonCard', () => {
 		expect(screen.getByRole('alert').textContent).toContain('нет связи');
 		await view.rerender({ ...props(), renewError: '', account: { ...account, certExpires: '2020-01-01T00:00:00Z' } });
 		expect(screen.getByRole('alert').textContent).toMatch(/Сменить ключ|Change key/);
+	});
+
+	it('«Обновить» сообщает о новом ключе и перечитывает туннели', async () => {
+		const refresh = vi.spyOn(api, 'protonRefresh').mockResolvedValue({ ...account, publicKey: 'pubkey-new' });
+		const success = vi.spyOn(notifications, 'success');
+		const p = props();
+		render(ProtonCard, p);
+		await fireEvent.click(screen.getByRole('button', { name: /^(Обновить|Refresh)$/ }));
+		await vi.waitFor(() => expect(p.ontargetschanged).toHaveBeenCalled());
+		expect(success.mock.calls[0][0]).toMatch(/зарегистрирован новый|new one was registered/);
+		success.mockClear();
+		refresh.mockResolvedValue(account);
+		await fireEvent.click(screen.getByRole('button', { name: /^(Обновить|Refresh)$/ }));
+		await vi.waitFor(() => expect(success).toHaveBeenCalled());
+		expect(success.mock.calls[0][0]).toMatch(/сертификат обновлены|certificate refreshed/);
+		refresh.mockRestore();
+		success.mockRestore();
+	});
+
+	it('показывает незаконченный перевод туннеля на новый ключ', async () => {
+		const moving = { ...account, oldKeys: ['old'] };
+		const view = render(ProtonCard, { ...props(), account: moving });
+		expect(screen.getByRole('alert').textContent).toMatch(/ещё не переведён|not been moved/);
+		await view.rerender({ ...props(), account: moving, moveError: 'туннель занят' });
+		expect(screen.getByRole('alert').textContent).toContain('туннель занят');
+		await view.rerender({ ...props(), moveError: 'туннель занят' });
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });
 
