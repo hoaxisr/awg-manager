@@ -156,11 +156,11 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(screen.queryByRole('checkbox', { name: m.firc_pkg_webui() })).not.toBeInTheDocument();
 	});
 
-	it('статус не загрузился — текст ошибки и «Повторить» вместо вечного спиннера', async () => {
-		(fircStatusError as never as { set(v: unknown): void }).set('сеть недоступна');
+	it('статус не загрузился — причина словами и «Повторить» вместо вечного спиннера', async () => {
+		(fircStatusError as never as { set(v: unknown): void }).set(new TypeError('Failed to fetch'));
 		const { container } = render(FircRouterPanel);
 		expect(container.querySelector('.animate-spin')).toBeNull();
-		expect(screen.getByText(m.firc_router_load_failed({ error: 'сеть недоступна' }))).toBeInTheDocument();
+		expect(screen.getByText(`${m.firc_router_load_failed()}: ${m.failure_no_answer()}`)).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
 		expect(refreshFircStatus).toHaveBeenCalled();
 	});

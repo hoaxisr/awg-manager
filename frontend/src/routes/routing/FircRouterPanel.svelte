@@ -8,7 +8,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
 	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
-	import { LoadingSpinner } from '$lib/components/layout';
+	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
 	import { FircCatalogButton, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
@@ -89,10 +89,7 @@
 </script>
 
 {#if !st && $fircStatusError}
-	<div class="firc-load-error" role="alert">
-		<span>{m.firc_router_load_failed({ error: $fircStatusError })}</span>
-		<Button size="sm" variant="secondary" onclick={() => void refreshFircStatus().catch(() => undefined)}>{m.common_retry()}</Button>
-	</div>
+	<LoadError title={m.firc_router_load_failed()} error={$fircStatusError} onretry={() => refreshFircStatus().catch(() => undefined)} />
 {:else if !st}
 	<LoadingSpinner />
 {:else}
@@ -217,16 +214,6 @@
 		gap: 0.5rem 0.75rem;
 		flex-basis: 100%;
 		min-width: 0;
-	}
-
-	.firc-load-error {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 0.75rem;
-		margin-top: 0.25rem;
-		font-size: var(--fs-sm, 0.8125rem);
-		color: var(--danger, #f7768e);
 	}
 
 	.firc-webui-hint {

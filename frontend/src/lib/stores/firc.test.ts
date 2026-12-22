@@ -59,10 +59,10 @@ describe('watchFircStatus', () => {
 });
 
 describe('refreshFircStatus', () => {
-	it('сбой запроса — текст ошибки в fircStatusError, успех её снимает', async () => {
+	it('сбой запроса — ошибка как есть в fircStatusError, успех её снимает', async () => {
 		status.mockRejectedValueOnce(new Error('сеть')).mockResolvedValueOnce(st('ready', false));
 		await expect(refreshFircStatus()).rejects.toThrow('сеть');
-		expect(get(fircStatusError)).toBe('сеть');
+		expect(get(fircStatusError)).toEqual(new Error('сеть'));
 		await refreshFircStatus();
 		expect(get(fircStatusError)).toBeNull();
 		expect(get(fircStatus)?.state).toBe('ready');
