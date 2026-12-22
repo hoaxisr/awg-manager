@@ -61,7 +61,7 @@ func (s *Service) protonAuthed(ctx context.Context, c *http.Client, a *ProtonAcc
 // protonNewAccount — новая запись Free: свежий ключ, новая сессия, сертификат
 // и список серверов. Хранилище и туннели не трогает. Ключ всегда новый:
 // прежний принадлежит прежней учётной записи, и новой Proton его не отдаст.
-func (s *Service) protonNewAccount(ctx context.Context, c *http.Client) (*ProtonAccount, error) {
+func (s *Service) protonNewAccount(ctx context.Context, c *http.Client, refs []TunnelRef) (*ProtonAccount, error) {
 	seed := make([]byte, 32)
 	if _, err := rand.Read(seed); err != nil {
 		return nil, err
@@ -79,22 +79,24 @@ func (s *Service) protonNewAccount(ctx context.Context, c *http.Client) (*Proton
 	if err := protonRegisterCert(ctx, c, a, s.d.Now()); err != nil {
 		return nil, fmt.Errorf("сертификат ключа: %w", err)
 	}
-	if err := s.protonLoadServers(ctx, c, a); err != nil {
+	if err := s.protonLoadServers(ctx, c, a, refs, s.d.Store.Proton()); err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
-func (s *Service) protonLoadServers(ctx context.Context, c *http.Client, a *ProtonAccount) error {
-	list, err := protonFetchServers(ctx, c, &a.sec)
+// protonLoadServers обновляет список серверов a; refs — туннели, prev — запись,
+// на которой они стоят (при продлении — сама a).
+func (s *Service) protonLoadServers(ctx context.Context, c *http.Client, a *ProtonAccount, refs []TunnelRef, prev *ProtonAccount) error {
+	list, down, err := protonFetchServers(ctx, c, &a.sec)
 	if err != nil {
 		return fmt.Errorf("список серверов: %w", err)
 	}
 	if len(list) == 0 {
 		return errors.New("список серверов: бесплатных серверов в работе нет — повторите позже")
 	}
-	if list, err = s.protonServerList(ctx, list, a.Servers); err != nil {
-		return err
+	if prev != nil && prev.Source == ProtonSourceFree {
+		list = keepPing(append(list, protonUsedServers(refs, prev, list, down)...), prev.Servers)
 	}
 	a.Servers, a.ServersAt = list, s.d.Now()
 	return nil
@@ -107,10 +109,14 @@ func (s *Service) protonReplace(ctx context.Context, c *http.Client, byUser bool
 	if _, err := s.protonOwners(ctx, s.d.Store.ProtonKeys()); err != nil {
 		return nil, err
 	}
+	refs, err := s.d.Tunnels.List(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Выданную запись доводим до сохранения и при закрытой вкладке.
 	ctx, done := s.protonDetach(ctx)
 	defer done()
-	a, err := s.protonNewAccount(ctx, c)
+	a, err := s.protonNewAccount(ctx, c, refs)
 	if err == nil {
 		err = s.protonAdopt(ctx, a)
 	}
@@ -159,12 +165,7 @@ func (s *Service) protonOldKeys(pub string) []string {
 // protonAdopt сохраняет новую запись и переводит на её ключ туннели прежней.
 func (s *Service) protonAdopt(ctx context.Context, a *ProtonAccount) error {
 	a.OldKeys = s.protonOldKeys(a.PublicKey)
-	if cur := s.d.Store.Proton(); cur != nil && cur.Source == a.Source && a.Source == ProtonSourceFree {
-		var err error
-		if a.Servers, err = s.protonServerList(ctx, a.Servers, cur.Servers); err != nil {
-			return fmt.Errorf("новый ключ не сохранён, остаётся прежний: %w", err)
-		}
-	} else if cur != nil {
+	if cur := s.d.Store.Proton(); cur != nil {
 		a.Servers = keepPing(a.Servers, cur.Servers)
 	}
 	if err := s.d.Store.SetProton(a); err != nil {
@@ -369,7 +370,11 @@ func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAcco
 			}
 		}
 		if byUser || now.Sub(a.ServersAt) >= protonServersTTL || len(a.Servers) == 0 {
-			if err := s.protonAuthed(ctx, c, a, func() error { return s.protonLoadServers(ctx, c, a) }); err != nil {
+			refs, err := s.d.Tunnels.List(ctx)
+			if err != nil {
+				return err
+			}
+			if err := s.protonAuthed(ctx, c, a, func() error { return s.protonLoadServers(ctx, c, a, refs, a) }); err != nil {
 				return err
 			}
 			return s.d.Store.SetProton(a)
@@ -383,21 +388,27 @@ func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAcco
 	return a, err
 }
 
-// protonServerList — свежий список Free с измеренным пингом и серверами, на
-// которых стоят наши туннели. Proton каждый раз отдаёт другую часть серверов:
-// без этого смена ключа уводила бы туннель с рабочего сервера на случайный.
-func (s *Service) protonServerList(ctx context.Context, fresh, old []ProtonServer) ([]ProtonServer, error) {
-	refs, err := s.d.Tunnels.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, srv := range old {
-		used := slices.ContainsFunc(refs, func(r TunnelRef) bool { return r.IsProton && r.Endpoint == srv.Endpoint })
-		if used && !slices.ContainsFunc(fresh, func(f ProtonServer) bool { return f.Endpoint == srv.Endpoint }) {
-			fresh = append(fresh, srv)
+// protonUsedServers — серверы наших туннелей на записи Free prev, которых нет в
+// свежем списке fresh. Proton каждый раз отдаёт другую часть серверов: без них
+// смена ключа уводила бы туннель с рабочего сервера на случайный. Сервер, давно
+// выпавший и из prev, берётся из самого туннеля. Снятые с работы (down) — нет.
+func protonUsedServers(refs []TunnelRef, prev *ProtonAccount, fresh []ProtonServer, down map[string]bool) []ProtonServer {
+	have := &ProtonAccount{Servers: slices.Clone(fresh)}
+	var out []ProtonServer
+	for _, r := range refs {
+		if _, ok := have.server(r.Endpoint); ok || !r.IsProton || down[r.Endpoint] {
+			continue
 		}
+		srv, ok := prev.server(r.Endpoint)
+		if !ok {
+			if r.LocalPublicKey != prev.PublicKey || r.PeerPublicKey == "" {
+				continue // туннель ещё на ключе другой записи: её сервер Free не подойдёт
+			}
+			srv = ProtonServer{Name: r.Endpoint, Endpoint: r.Endpoint, PublicKey: r.PeerPublicKey}
+		}
+		out, have.Servers = append(out, srv), append(have.Servers, srv)
 	}
-	return keepPing(fresh, old), nil
+	return out
 }
 
 // keepPing переносит измеренный пинг на обновлённый список.

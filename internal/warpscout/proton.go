@@ -428,18 +428,26 @@ type protonLogical struct {
 
 // protonFetchServers — бесплатные серверы Proton в работе, по одному
 // адресу входа на логический сервер.
-func protonFetchServers(ctx context.Context, c *http.Client, sec *protonSecrets) ([]ProtonServer, error) {
+// Второй ответ — адреса, которые Proton сам отметил неработающими.
+func protonFetchServers(ctx context.Context, c *http.Client, sec *protonSecrets) ([]ProtonServer, map[string]bool, error) {
 	var r struct{ LogicalServers []protonLogical }
 	if err := protonDo(ctx, c, http.MethodGet, "/vpn/v1/logicals?WithEntriesForProtocols=WireGuardUDP", sec, nil, &r); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return freeServers(r.LogicalServers), nil
+	list, down := freeServers(r.LogicalServers)
+	return list, down, nil
 }
 
-func freeServers(logicals []protonLogical) []ProtonServer {
+func freeServers(logicals []protonLogical) ([]ProtonServer, map[string]bool) {
 	out := []ProtonServer{}
+	down := map[string]bool{}
 	seen := map[string]bool{}
 	for _, l := range logicals {
+		for _, s := range l.Servers {
+			if l.Status != 1 || s.Status != 1 {
+				down[net.JoinHostPort(strings.TrimSpace(s.EntryIP), strconv.Itoa(protonPort))] = true
+			}
+		}
 		if l.Tier != 0 || l.Status != 1 {
 			continue
 		}
@@ -463,7 +471,7 @@ func freeServers(logicals []protonLogical) []ProtonServer {
 	if len(out) > protonMaxServers {
 		out = out[:protonMaxServers]
 	}
-	return out
+	return out, down
 }
 
 // sortProtonServers — сначала измеренные по пингу (быстрые выше), затем по нагрузке.

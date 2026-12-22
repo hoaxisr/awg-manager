@@ -144,29 +144,79 @@ func TestProtonConnect_MovesTunnelToNewKey(t *testing.T) {
 	}
 }
 
-// Proton отдаёт каждый раз другую часть серверов. Ни обновление списка, ни смена
-// ключа не уводят туннель с сервера, которого в свежем списке нет.
-func TestProtonConnect_KeepsServerMissingFromFreshList(t *testing.T) {
-	s, api, tun := protonConnected(t)
-	moveKeys(tun)
-	ref := addProtonTunnel(s, tun)
-	api.set(func() { api.logicals = strings.ReplaceAll(api.logicals, "203.0.113.10", "203.0.113.77") })
-	if _, err := s.ProtonRefresh(context.Background(), ProtonIfaceRequest{}); err != nil {
-		t.Fatal(err)
+// Proton отдаёт каждый раз другую часть серверов. Смена ключа не уводит туннель
+// с сервера, которого нет в свежем списке; снятый с работы сервер меняется.
+func TestProtonConnect_ServerMissingFromFreshList(t *testing.T) {
+	const own = "203.0.113.10:51820"
+	for name, tc := range map[string]struct {
+		prep func(*Service, *fakeProtonAPI)
+		keep bool
+		name string
+	}{
+		"выпал при этой смене": {keep: true, name: "NL-FREE#1"},
+		"выпал при обновлении списка": {keep: true, name: "NL-FREE#1", prep: func(s *Service, _ *fakeProtonAPI) {
+			if _, err := s.ProtonRefresh(context.Background(), ProtonIfaceRequest{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"потерян прежней версией": {keep: true, name: own, prep: func(s *Service, _ *fakeProtonAPI) {
+			a := s.d.Store.Proton()
+			a.Servers = slices.DeleteFunc(a.Servers, func(p ProtonServer) bool { return p.Endpoint == own })
+			if err := s.d.Store.SetProton(a); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"снят с работы": {prep: func(_ *Service, api *fakeProtonAPI) {
+			api.set(func() {
+				api.logicals = strings.Replace(api.logicals, `{"EntryIP":"203.0.113.77","X25519PublicKey":"`+testKey(1)+`","Status":1}`,
+					`{"EntryIP":"203.0.113.10","X25519PublicKey":"`+testKey(1)+`","Status":0}`, 1)
+			})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, api, tun := protonConnected(t)
+			moveKeys(tun)
+			ref := addProtonTunnel(s, tun)
+			ref.PeerPublicKey = testKey(1)
+			api.set(func() { api.logicals = strings.ReplaceAll(api.logicals, "203.0.113.10", "203.0.113.77") })
+			if tc.prep != nil {
+				tc.prep(s, api)
+			}
+			a, err := s.ProtonConnect(context.Background(), ProtonConnectRequest{AcceptThirdParty: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ref.LocalPublicKey != a.PublicKey {
+				t.Fatal("туннель остался на прежнем ключе")
+			}
+			if (ref.Endpoint == own) != tc.keep || tc.keep && tun.swapOpts[0].PeerPublicKey != testKey(1) {
+				t.Fatalf("сервер туннеля: %s", ref.Endpoint)
+			}
+			if srv, _ := a.server(own); srv.Name != tc.name {
+				t.Fatalf("в списке сервер назван %q", srv.Name)
+			}
+			delete(tun.refs, key(TargetNative, "pv1"))
+			if a, err = s.ProtonRefresh(context.Background(), ProtonIfaceRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := a.server(own); ok {
+				t.Fatal("сервер без туннеля остался в списке")
+			}
+		})
 	}
-	a, err := s.ProtonConnect(context.Background(), ProtonConnectRequest{AcceptThirdParty: true})
+}
+
+// Туннель ещё на ключе своих конфигов: их сервер в список Free не попадает.
+func TestProtonRefresh_ForeignServerNotAdded(t *testing.T) {
+	s, _, tun := protonConnected(t)
+	ref := addProtonTunnel(s, tun)
+	ref.Endpoint, ref.PeerPublicKey, ref.LocalPublicKey = "198.51.100.7:51820", testKey(8), testKey(7)
+	a, err := s.ProtonRefresh(context.Background(), ProtonIfaceRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ref.LocalPublicKey != a.PublicKey || ref.Endpoint != "203.0.113.10:51820" || tun.swapOpts[0].PeerPublicKey != testKey(1) {
-		t.Fatalf("туннель увели на %s", ref.Endpoint)
-	}
-	delete(tun.refs, key(TargetNative, "pv1"))
-	if a, err = s.ProtonRefresh(context.Background(), ProtonIfaceRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := a.server("203.0.113.10:51820"); ok {
-		t.Fatal("сервер без туннеля остался в списке")
+	if _, ok := a.server(ref.Endpoint); ok {
+		t.Fatal("чужой сервер попал в список Free")
 	}
 }
 

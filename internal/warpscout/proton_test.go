@@ -385,7 +385,7 @@ func TestProtonDo_TriesNextAddress(t *testing.T) {
 		asked = append(asked, host)
 		return []net.IP{net.ParseIP("127.0.0.2"), net.ParseIP("127.0.0.1")}, nil // первый не слушает
 	}
-	list, err := protonFetchServers(context.Background(), http.DefaultClient, &protonSecrets{})
+	list, _, err := protonFetchServers(context.Background(), http.DefaultClient, &protonSecrets{})
 	if err != nil || len(list) != 3 || len(asked) != 1 || asked[0] != "api.proton.test" {
 		t.Fatalf("перебор адресов: err=%v servers=%d asked=%v", err, len(list), asked)
 	}
