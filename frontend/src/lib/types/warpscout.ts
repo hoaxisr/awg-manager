@@ -230,6 +230,8 @@ export interface WarpScoutState {
 	supportsKernelAwg31?: boolean;
 	proton?: ProtonAccount | null;
 	protonUnreadable?: boolean;
+	/** Почему не продлился ключ ProtonVPN и что с этим делать. */
+	protonError?: string;
 }
 
 export interface ProtonServer {

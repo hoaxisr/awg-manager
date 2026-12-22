@@ -394,6 +394,7 @@
 					<ProtonCard
 						account={ws.proton ?? null}
 						unreadable={ws.protonUnreadable ?? false}
+						renewError={ws.protonError ?? ''}
 						{targets}
 						{routeSummary}
 						onchanged={refreshNow}

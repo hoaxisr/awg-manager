@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import type { WarpTunnelRef } from '$lib/types/warpscout';
+import type { ProtonAccount, WarpTunnelRef } from '$lib/types/warpscout';
+import { api } from '$lib/api/client';
+import ProtonCard from './ProtonCard.svelte';
 import ProtonConnectForm from './ProtonConnectForm.svelte';
 import ProtonServerList from './ProtonServerList.svelte';
 import { profileTargetSelectable } from './warpscoutUi';
@@ -29,6 +31,35 @@ describe('ProtonConnectForm', () => {
 		await fireEvent.input(area, { target: { value: '[Interface]\nPrivateKey = a\n[Peer]\n\n[Interface]\nPrivateKey = b\n' } });
 		await fireEvent.click(screen.getByRole('button', { name: /\(2\)/ }));
 		expect(onimport.mock.calls[0][0]).toEqual(['[Interface]\nPrivateKey = a\n[Peer]', '[Interface]\nPrivateKey = b']);
+	});
+});
+
+describe('ProtonCard', () => {
+	const account: ProtonAccount = { source: 'free', publicKey: 'pubkey-1234567', certExpires: '2100-01-01T00:00:00Z', servers: [srv('NL-FREE#1', '203.0.113.10:51820')] };
+	const tunnel = { ...warp, id: 'pv1', name: 'Прага', isWarp: false, isProton: true };
+	const props = () => ({ account, unreadable: false, targets: [tunnel], routeSummary: 'WAN', onchanged: vi.fn(async () => {}), ontargetschanged: vi.fn(async () => {}) });
+
+	it('меняет ключ при живом туннеле и предупреждает, что с ним будет', async () => {
+		const connect = vi.spyOn(api, 'protonConnect').mockResolvedValue(account);
+		const p = props();
+		render(ProtonCard, p);
+		// Удаление закрыто туннелем — карточка объясняет почему.
+		expect(screen.getByText(/после удаления туннеля «Прага»|once tunnel "Прага" is deleted/)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: /^(Сменить ключ|Change key)$/ }));
+		expect(connect).not.toHaveBeenCalled();
+		expect(screen.getByText(/Туннель «Прага» получит новый ключ|Tunnel "Прага" gets the new key/)).toBeTruthy();
+		const buttons = screen.getAllByRole('button', { name: /^(Сменить ключ|Change key)$/ });
+		await fireEvent.click(buttons[buttons.length - 1]);
+		await vi.waitFor(() => expect(connect).toHaveBeenCalledWith(true));
+		await vi.waitFor(() => expect(p.ontargetschanged).toHaveBeenCalled());
+		connect.mockRestore();
+	});
+
+	it('показывает, почему ключ не продлён, и что срок истёк', async () => {
+		const view = render(ProtonCard, { ...props(), renewError: 'нет связи' });
+		expect(screen.getByRole('alert').textContent).toContain('нет связи');
+		await view.rerender({ ...props(), renewError: '', account: { ...account, certExpires: '2020-01-01T00:00:00Z' } });
+		expect(screen.getByRole('alert').textContent).toMatch(/Сменить ключ|Change key/);
 	});
 });
 
