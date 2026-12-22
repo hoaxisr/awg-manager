@@ -146,6 +146,7 @@
 		<span class="kv-value kd-cloud">
 			<Toggle
 				size="sm"
+				spinner="overlay"
 				checked={cloud?.enabled ?? false}
 				loading={saving}
 				disabled={!cloud}
