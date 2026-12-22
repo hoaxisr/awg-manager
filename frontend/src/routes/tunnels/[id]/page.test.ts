@@ -147,6 +147,18 @@ describe('карточка туннеля: несохранённые правк
 		expect(navigate('/servers?tab=a').cancel).not.toHaveBeenCalled();
 	});
 
+	it('ушли без сохранения на другой туннель — о его правках спрашиваем снова', async () => {
+		await open();
+		await fireEvent.input(nameField(), { target: { value: 'X' } });
+		navigate('/tunnels/t2');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Уйти без сохранения' }));
+		h.getTunnel.mockImplementation(async (id: string) => tunnel({ id, name: 'Второй' }));
+		h.page.set({ params: { id: 't2' }, url: new URL('http://router/tunnels/t2') });
+		await waitFor(() => expect(nameField().value).toBe('Второй'));
+		await fireEvent.input(nameField(), { target: { value: 'Y' } });
+		expect(navigate('/servers').cancel).toHaveBeenCalled();
+	});
+
 	it('вернули поле к прежнему — вопроса нет', async () => {
 		await open();
 		await fireEvent.input(nameField(), { target: { value: 'X' } });

@@ -119,6 +119,9 @@
 					}),
 	);
 
+	/** Уход уже разрешён: больше не спрашивать. */
+	let leaving = false;
+
 	async function loadTunnel(): Promise<void> {
 		const id = tunnelId;
 		loadError = null;
@@ -138,6 +141,8 @@
 
 	$effect(() => {
 		void tunnelId;
+		// Карточка другого туннеля — уход прежней состоялся, о её правках снова спрашиваем.
+		leaving = false;
 		untrack(() => void loadTunnel());
 	});
 
@@ -170,7 +175,6 @@
 	// ─── Уход со страницы ────────────────────────────────────────
 	/** Куда шли, когда спросили про несохранённые правки. */
 	let leaveTo = $state<(() => void) | null>(null);
-	let leaving = false;
 
 	beforeNavigate((nav) => {
 		if (leaving || !dirty) return;
