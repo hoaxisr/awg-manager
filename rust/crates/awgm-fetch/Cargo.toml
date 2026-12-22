@@ -6,6 +6,10 @@ edition.workspace = true
 # Помощник загрузок по HTTPS (модули, обновления). Отдельный бинарь, чтобы TLS
 # (~1,3 МБ на mipsel) не сидел в ядре постоянно — решение владельца 20.12.
 [dependencies]
+awgm-proto = { path = "../awgm-proto" }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+sha2 = "0.11"
+libc = "0.2"
 tokio = { version = "1", features = ["rt", "net", "time", "io-util", "fs"] }
 thiserror = "2"
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
@@ -16,6 +20,9 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12", "zeroize"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 webpki-roots = "1"
+# Архив модуля: zstd и tar на чистом Rust (на mips нет готового C).
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "sync"] }

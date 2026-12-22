@@ -20,6 +20,9 @@ pub struct Manifest {
     pub bin: String,
     pub executors: Vec<Executor>,
     pub requires: Requires,
+    /// Группа взаимоисключения; поля нет — модуль ни с кем не делит движок.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive: Option<Exclusive>,
     pub capabilities: Vec<Capability>,
     pub resources: Vec<String>,
     pub streams: Vec<String>,
@@ -50,6 +53,24 @@ pub struct Executor {
 pub struct Requires {
     pub modules: Vec<ModuleName>,
     pub kmod: bool,
+}
+
+/// Движок группы `group` одновременно включён только у одного модуля.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Exclusive {
+    pub group: String,
+    /// Замки (`flock`) служб вне AWGM, с которыми движок не уживается.
+    #[serde(default)]
+    pub locks: Vec<LockFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LockFile {
+    pub path: String,
+    /// Название службы для панели.
+    pub title: String,
 }
 
 /// Закрытый список прав (MODULES.md §3).
@@ -139,6 +160,15 @@ impl Manifest {
 
     fn check(&self) -> Result<(), ManifestError> {
         let bad = |field: String, v: &str, why: &str| Err(ManifestError::Invalid(format!("{field} = {v:?}: {why}")));
+        // П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
+        let v = self.version.as_bytes();
+        let v_ok = (1..=32).contains(&v.len())
+            && v[0].is_ascii_alphanumeric()
+            && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_-".contains(b))
+            && self.version != "current";
+        if !v_ok {
+            return bad("version".to_owned(), &self.version, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_-]{0,31}, не current");
+        }
         let key = format!("{}.", self.name);
         for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
             for (i, k) in list.iter().enumerate() {
@@ -173,6 +203,23 @@ impl Manifest {
         for (i, m) in self.menu.iter().enumerate() {
             if !m.href.starts_with('/') {
                 return bad(format!("menu[{i}].href"), &m.href, "адрес должен начинаться с /");
+            }
+        }
+        if let Some(x) = &self.exclusive {
+            if x.group.is_empty() || !x.group.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+                return bad("exclusive.group".to_owned(), &x.group, "символы группы — [a-z0-9-]");
+            }
+            for (i, l) in x.locks.iter().enumerate() {
+                let p = Path::new(&l.path);
+                if !p.is_absolute() || p.file_name().is_none() || p.components().any(|c| c == Component::ParentDir) {
+                    return bad(format!("exclusive.locks[{i}].path"), &l.path, "путь — абсолютный, к файлу, без ..");
+                }
+                if x.locks[..i].iter().any(|o| Path::new(&o.path) == p) {
+                    return bad(format!("exclusive.locks[{i}].path"), &l.path, "замок назван дважды");
+                }
+                if l.title.is_empty() {
+                    return bad(format!("exclusive.locks[{i}].title"), &l.title, "название обязательно");
+                }
             }
         }
         if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {
@@ -214,6 +261,7 @@ mod tests {
             bin: "awgm-mod-servers".into(),
             executors: vec![Executor { name: "xhttpd".into(), path: "bin/xhttpd".into() }],
             requires: Requires { modules: vec![], kmod: false },
+            exclusive: None,
             capabilities: vec![Capability::TunnelsRead, Capability::NdmsRead, Capability::NdmsWrite],
             resources: vec!["servers.list".into(), "servers.peers".into(), "servers.ingress".into()],
             streams: vec!["servers.peerTraffic".into()],
@@ -279,12 +327,29 @@ mod tests {
         assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(_))));
     }
 
+    // Мутация: не проверять первый символ (`v[0]`) → `.new`, `.staging` приняты, красный.
+    #[test]
+    fn manifest_version_is_one_component() {
+        let long = "1".repeat(33);
+        for bad in ["../../x", "a/b", "current", ".new", ".staging", "", long.as_str()] {
+            let src = with(|v| v["version"] = json!(bad));
+            match Manifest::parse(&src) {
+                Err(ManifestError::Invalid(e)) => assert!(e.starts_with("version"), "{bad:?}: {e}"),
+                r => panic!("{bad:?}: {r:?}"),
+            }
+        }
+        for ok in ["3.0.0", "dev-1+g0a", "origin.json", &"1".repeat(32)] {
+            let m = Manifest::parse(&with(|v| v["version"] = json!(ok))).unwrap();
+            assert_eq!(m.version, ok);
+        }
+    }
+
     // Мутация на каждое правило: снять проверку → свой случай красный (случаи независимы:
     // каждый ломает ровно одно правило).
     #[test]
     fn manifest_rules_reject() {
         type Case = (&'static str, fn(&mut Value));
-        let cases: [Case; 12] = [
+        let cases: [Case; 19] = [
             ("other.list", |v| v["resources"][1] = json!("other.list")),
             ("other.s", |v| v["streams"][0] = json!("other.s")),
             (r"servers.a\nb", |v| v["resources"][1] = json!("servers.a\nb")),
@@ -297,6 +362,13 @@ mod tests {
             ("servers/wg", |v| v["menu"][0]["href"] = json!("servers/wg")),
             ("srv", |v| v["ui"]["routes"][0] = json!("srv")),
             ("servers", |v| v["requires"]["modules"] = json!(["firc", "servers"])),
+            ("exclusive.group", |v| v["exclusive"] = json!({"group": ""})),
+            ("Routing", |v| v["exclusive"] = json!({"group": "Routing"})),
+            ("tmp/x.lock", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "tmp/x.lock", "title": "X"}]})),
+            ("/tmp/../x.lock", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/tmp/../x.lock", "title": "X"}]})),
+            ("exclusive.locks[0].path", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/", "title": "X"}]})),
+            ("exclusive.locks[0].title", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/tmp/x.lock", "title": ""}]})),
+            ("exclusive.locks[1].path", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/tmp/x.lock", "title": "X"}, {"path": "/tmp//x.lock", "title": "Y"}]})),
         ];
         for (bad, f) in cases {
             match Manifest::parse(&with(f)) {
@@ -310,8 +382,12 @@ mod tests {
             v["requires"]["modules"] = json!(["firc"]);
             v["streams"] = json!(["servers.Peer_1-x.y"]);
             v["executors"][0]["path"] = json!("./bin/x..y");
+            v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]});
         });
-        Manifest::parse(&ok).unwrap();
+        let x = Manifest::parse(&ok).unwrap().exclusive.unwrap();
+        assert_eq!((x.group.as_str(), x.locks[0].title.as_str()), ("routing", "FIRC"));
+        let m = Manifest::parse(&with(|v| v["exclusive"] = json!({"group": "routing"}))).unwrap();
+        assert!(m.exclusive.unwrap().locks.is_empty());
         // Закрытый список прав.
         let src = with(|v| v["capabilities"][0] = json!("ndms.admin"));
         assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("ndms.admin")));

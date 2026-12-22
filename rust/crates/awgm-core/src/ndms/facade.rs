@@ -1229,6 +1229,30 @@ mod tests {
         assert!(!d.spool().exists(), "spool не снят");
     }
 
+    // Чужой замок держателя группы взят, пока старт ещё ждёт первый список: служба вне AWGM,
+    // стартующая с роутером, не опередит ядро. Мутация: `exclusive.start()` после старта канала
+    // или без него → замок свободен, красный.
+    #[tokio::test]
+    async fn serve_takes_exclusive_locks_before_ndms() {
+        use crate::module::exclusive::tests::{member, service};
+        let d = Dirs::new();
+        std::fs::write(d.d.join("core.json"), r#"{"schema":1,"exclusive":{"routing":"shoes"}}"#).unwrap();
+        let rci = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = d.cfg(rci.local_addr().unwrap());
+        let mut env = crate::test_env(&d.d);
+        env.modules = crate::module::Registry::of(vec![member("shoes", true)]);
+        let root = env.root.clone();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(crate::serve_with(http_listener().await, cfg, env, async move {
+            let _ = stop_rx.await;
+        }));
+        let _conn = within(rci.accept()).await.unwrap();
+        assert!(service(&root).is_none());
+        stop_tx.send(()).unwrap();
+        within(task).await.unwrap().unwrap();
+        assert!(service(&root).is_some(), "замок пережил ядро");
+    }
+
     /// Журнал ядра — только через `log` (уровень в начале строки, P4 подменит приёмник в одном
     /// месте); печать в stderr — в самом `log.rs` и один раз в `main.rs`, итог выхода.
     // Мутация: `eprintln!` вместо `log::warn` в любом прод-файле → красный.
