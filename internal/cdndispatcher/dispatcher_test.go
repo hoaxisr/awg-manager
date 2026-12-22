@@ -742,6 +742,7 @@ func TestDispatcherHostAwareRouting_LoopbackReverseProxy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 			req.Host = tc.host
+			req.RemoteAddr = "127.0.0.1:43210" // nginx роутера
 			w := httptest.NewRecorder()
 
 			d.ServeHTTP(w, req)

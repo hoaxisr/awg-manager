@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
+	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
+	ndmstransport "github.com/hoaxisr/awg-manager/internal/ndms/transport"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
@@ -168,5 +173,38 @@ func TestLoadNormalizedKeenDNSCloudConfigWriteFailure(t *testing.T) {
 	}
 	if want := (keendnscloud.Config{Enabled: true, Interface: "opkgtun11"}); !ok || cfg != want {
 		t.Fatalf("cfg = %+v, %v; ждали %+v", cfg, ok, want)
+	}
+}
+
+// 404 в окне старта ndm не закрывает реле и адреса облака: следующий сбор
+// читает их заново, хотя для остальных потребителей пауза идёт. Источники — из
+// той же сборки, что уходит модулю.
+func TestKeenDNSCloudSources_FreshAfter404(t *testing.T) {
+	g := ndmsquery.NewFakeGetter()
+	for _, p := range []string{"/show/ndns", "/show/cloud"} {
+		g.SetError(p, &ndmstransport.HTTPError{Method: "GET", Path: p, Status: http.StatusNotFound})
+	}
+	a := &app{ndmsQueries: ndmsquery.NewQueries(ndmsquery.Deps{Getter: g, Logger: ndmsquery.NopLogger(), IsOS5: func() bool { return true }})}
+	deps := a.keendnsCloudDeps("")
+	ctx := context.Background()
+	_, _ = a.ndmsQueries.KeenDNS.Get(ctx) // другой потребитель поставил паузу
+	if _, _, err := deps.Relays(ctx); err == nil {
+		t.Error("404 реле принят за ответ")
+	}
+	if _, err := deps.CloudTargets(ctx); err == nil {
+		t.Error("404 облака принят за ответ")
+	}
+
+	g.SetError("/show/ndns", nil)
+	g.SetError("/show/cloud", nil)
+	g.SetRaw("/show/ndns", []byte(`{"booked":"example","domain":"example.io","ttp":{"tunnel":[{"target":"relay.example.io","target-remote":"203.0.113.4:443"}]}}`))
+	g.SetRaw("/show/cloud", []byte(`{"agent":{"service":{"state":"ACTIVE","target_list":"203.0.113.1","target_host":"203.0.113.1"}}}`))
+	relays, names, err := deps.Relays(ctx)
+	if err != nil || !slices.Contains(relays, netip.MustParseAddr("203.0.113.4")) || !slices.Equal(names, []string{"relay.example.io"}) {
+		t.Errorf("реле %v %v, ошибка %v", relays, names, err)
+	}
+	cloud, err := deps.CloudTargets(ctx)
+	if err != nil || !slices.Contains(cloud, netip.MustParseAddr("203.0.113.1")) {
+		t.Errorf("облако %v, ошибка %v", cloud, err)
 	}
 }
