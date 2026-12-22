@@ -144,6 +144,32 @@ func TestProtonConnect_MovesTunnelToNewKey(t *testing.T) {
 	}
 }
 
+// Proton отдаёт каждый раз другую часть серверов. Ни обновление списка, ни смена
+// ключа не уводят туннель с сервера, которого в свежем списке нет.
+func TestProtonConnect_KeepsServerMissingFromFreshList(t *testing.T) {
+	s, api, tun := protonConnected(t)
+	moveKeys(tun)
+	ref := addProtonTunnel(s, tun)
+	api.set(func() { api.logicals = strings.ReplaceAll(api.logicals, "203.0.113.10", "203.0.113.77") })
+	if _, err := s.ProtonRefresh(context.Background(), ProtonIfaceRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.ProtonConnect(context.Background(), ProtonConnectRequest{AcceptThirdParty: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref.LocalPublicKey != a.PublicKey || ref.Endpoint != "203.0.113.10:51820" || tun.swapOpts[0].PeerPublicKey != testKey(1) {
+		t.Fatalf("туннель увели на %s", ref.Endpoint)
+	}
+	delete(tun.refs, key(TargetNative, "pv1"))
+	if a, err = s.ProtonRefresh(context.Background(), ProtonIfaceRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.server("203.0.113.10:51820"); ok {
+		t.Fatal("сервер без туннеля остался в списке")
+	}
+}
+
 // Туннель не дал сменить ключ: он остаётся туннелем Proton, а ключ получает со
 // сменой сервера.
 func TestProtonConnect_FailedMoveFinishedBySwitch(t *testing.T) {

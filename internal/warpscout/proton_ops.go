@@ -93,7 +93,10 @@ func (s *Service) protonLoadServers(ctx context.Context, c *http.Client, a *Prot
 	if len(list) == 0 {
 		return errors.New("список серверов: бесплатных серверов в работе нет — повторите позже")
 	}
-	a.Servers, a.ServersAt = keepPing(list, a.Servers), s.d.Now()
+	if list, err = s.protonServerList(ctx, list, a.Servers); err != nil {
+		return err
+	}
+	a.Servers, a.ServersAt = list, s.d.Now()
 	return nil
 }
 
@@ -156,7 +159,12 @@ func (s *Service) protonOldKeys(pub string) []string {
 // protonAdopt сохраняет новую запись и переводит на её ключ туннели прежней.
 func (s *Service) protonAdopt(ctx context.Context, a *ProtonAccount) error {
 	a.OldKeys = s.protonOldKeys(a.PublicKey)
-	if cur := s.d.Store.Proton(); cur != nil {
+	if cur := s.d.Store.Proton(); cur != nil && cur.Source == a.Source && a.Source == ProtonSourceFree {
+		var err error
+		if a.Servers, err = s.protonServerList(ctx, a.Servers, cur.Servers); err != nil {
+			return fmt.Errorf("новый ключ не сохранён, остаётся прежний: %w", err)
+		}
+	} else if cur != nil {
 		a.Servers = keepPing(a.Servers, cur.Servers)
 	}
 	if err := s.d.Store.SetProton(a); err != nil {
@@ -373,6 +381,23 @@ func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAcco
 		return s.protonReplace(ctx, c, byUser)
 	}
 	return a, err
+}
+
+// protonServerList — свежий список Free с измеренным пингом и серверами, на
+// которых стоят наши туннели. Proton каждый раз отдаёт другую часть серверов:
+// без этого смена ключа уводила бы туннель с рабочего сервера на случайный.
+func (s *Service) protonServerList(ctx context.Context, fresh, old []ProtonServer) ([]ProtonServer, error) {
+	refs, err := s.d.Tunnels.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, srv := range old {
+		used := slices.ContainsFunc(refs, func(r TunnelRef) bool { return r.IsProton && r.Endpoint == srv.Endpoint })
+		if used && !slices.ContainsFunc(fresh, func(f ProtonServer) bool { return f.Endpoint == srv.Endpoint }) {
+			fresh = append(fresh, srv)
+		}
+	}
+	return keepPing(fresh, old), nil
 }
 
 // keepPing переносит измеренный пинг на обновлённый список.

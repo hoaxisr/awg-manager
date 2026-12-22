@@ -8398,7 +8398,7 @@
 	"proton_rekey": "Change key",
 	"proton_rekey_title": "Change the ProtonVPN key?",
 	"proton_rekey_confirm": "The warp-api.cfd service will issue a new temporary account, the router will create a new key for it and forget the old one. If the new key cannot be registered, the old one stays.",
-	"proton_rekey_tunnel": "Tunnel \"{name}\" gets the new key automatically: there is no need to recreate it, and its settings, routes and autopilot stay. The server changes only if it is no longer in the list. The tunnel will be down for a few seconds.",
+	"proton_rekey_tunnel": "Tunnel \"{name}\" gets the new key automatically: there is no need to recreate it, and its settings, routes and autopilot stay. The server stays the same. The tunnel will be down for a few seconds.",
 	"proton_rekeyed": "ProtonVPN key changed",
 	"proton_cert_expired": "Certificate expired {date}",
 	"proton_expired_hint": "The key has expired and ProtonVPN servers no longer accept it. Press \"Change key\".",
