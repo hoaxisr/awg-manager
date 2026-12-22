@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use awgm_proto::error::Code;
 use awgm_proto::events::{Blocked, CoreEvent, Publish, Ready};
+use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
@@ -31,6 +32,7 @@ use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::data::CoreData;
 use crate::grant::{Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
 use crate::http::{ApiError, Raw, body, id as tunnel_id, out, stopping};
+use crate::module::exclusive::{Exclusive, Refusal};
 use crate::module::{Modules, ReadyError};
 use crate::ndms::facade::{GuestError, Ndms, guest_rci};
 use crate::store::StoreHandle;
@@ -48,6 +50,7 @@ pub struct CoreSock {
     pub store: StoreHandle<CoreData>,
     pub bus: Bus,
     pub modules: Modules,
+    pub exclusive: Exclusive,
 }
 
 #[derive(Clone)]
@@ -81,6 +84,7 @@ pub fn router(s: CoreSock) -> Router {
     Router::new()
         .route("/ready", post(ready_h))
         .route("/blocked", post(blocked_h))
+        .route("/exclusive", get(exclusive_get).post(exclusive_take).delete(exclusive_free))
         .route("/events", get(events_get).post(events_post))
         .route("/tunnels", get(tunnels_list).post(tunnel_create))
         .route("/tunnels/{id}", get(tunnel_view).put(tunnel_edit))
@@ -192,6 +196,34 @@ async fn ready_h(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusC
 async fn blocked_h(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let r: Blocked = body(&b)?;
     st.s.modules.blocked(&c.name, r.dep).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn refused(e: Refusal) -> ApiError {
+    let (code, details) = match &e {
+        Refusal::Undeclared => (Code::Forbidden, None),
+        Refusal::Held(m) => (Code::Conflict, Some(serde_json::json!({ "holder": m }))),
+        Refusal::Busy(t) => (Code::Conflict, Some(serde_json::json!({ "lock": t }))),
+        Refusal::Internal(_) => (Code::Internal, None),
+    };
+    let a = ApiError::new(code, e.text());
+    match details {
+        Some(d) => a.with_details(d),
+        None => a,
+    }
+}
+
+async fn exclusive_get(State(st): State<St>, c: Caller) -> Result<Json<ExclusiveState>, ApiError> {
+    st.s.exclusive.get(&c.name).await.map(Json).map_err(refused)
+}
+
+async fn exclusive_take(State(st): State<St>, c: Caller) -> Result<StatusCode, ApiError> {
+    st.s.exclusive.take(&c.name).await.map_err(refused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn exclusive_free(State(st): State<St>, c: Caller) -> Result<StatusCode, ApiError> {
+    st.s.exclusive.free(&c.name).await.map_err(refused)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -404,6 +436,7 @@ mod tests {
         d: TmpDir,
         w: World,
         t: Tunnels,
+        x: Exclusive,
         sock: PathBuf,
         _hooks: mpsc::Sender<Hook>,
     }
@@ -419,9 +452,12 @@ mod tests {
         let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
         let run = d.join("run");
         let l = bind(&run).unwrap();
-        let cs = CoreSock { tunnels: t.clone(), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: Modules::fixed(mods) };
+        let installed: Vec<Installed> = mods.iter().map(|(i, _)| Installed { manifest: i.manifest.clone(), dir: i.dir.clone() }).collect();
+        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), &installed);
+        exclusive.start().await;
+        let cs = CoreSock { tunnels: t.clone(), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: Modules::fixed(mods), exclusive: exclusive.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
-        Cx { f, d, w, t, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
+        Cx { f, d, w, t, x: exclusive, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
     }
 
     async fn cx() -> Cx {
@@ -458,7 +494,7 @@ mod tests {
         async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
             let b = if body.is_null() { String::new() } else { body.to_string() };
             let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
-            let app = crate::http::App { tunnels: self.t.clone(), modules: Modules::fixed(Vec::new()), bus: self.w.bus.clone() };
+            let app = crate::http::App { tunnels: self.t.clone(), modules: Modules::fixed(Vec::new()), exclusive: self.x.clone(), bus: self.w.bus.clone() };
             let resp = crate::http::router(app).oneshot(req).await.unwrap();
             let s = resp.status().as_u16();
             (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
@@ -531,6 +567,33 @@ mod tests {
         // На байт короче — привязывается.
         let ok = t.join("d".repeat(SUN_PATH_MAX - base - 1));
         bind(&ok).unwrap();
+    }
+
+    // R015. Мутации: перепутать `details`; `Undeclared` не 403; `Internal` не 500 → красный.
+    #[tokio::test]
+    async fn coresock_exclusive() {
+        use crate::module::exclusive::tests::{member, service};
+        let mods = vec![(member("firc", false), me()), (member("shoes", true), me()), (installed("ro", &[], &[], &[]), me())];
+        let c = cx_on(FakeNdms::start(KN1810).await, None, mods).await;
+        let (firc, shoes) = (c.core("firc"), c.core("shoes"));
+        let refused = |r: Result<(), CoreError>| match r {
+            Err(CoreError::Api { status, body }) => (status, body.code, body.details.unwrap_or_default()),
+            r => panic!("{r:?}"),
+        };
+        let s = service(&c.d.join("root")).unwrap();
+        assert_eq!(refused(shoes.exclusive_take().await), (409, "conflict".into(), json!({"lock": "FIRC"})));
+        drop(s);
+        shoes.exclusive_take().await.unwrap();
+        assert_eq!(refused(firc.exclusive_take().await), (409, "conflict".into(), json!({"holder": "shoes"})));
+        assert_eq!(firc.exclusive().await.unwrap().holder, Some("shoes".parse().unwrap()));
+        assert_eq!(c.disk_json()["exclusive"], json!({"routing": "shoes"}));
+        shoes.exclusive_free().await.unwrap();
+        assert_eq!(c.call("GET", "/exclusive", "firc", Value::Null).await, (200, json!({"group": "routing"})));
+        assert_eq!(c.disk_json().get("exclusive"), None);
+        assert_eq!(refused(c.core("ro").exclusive_take().await).0, 403);
+        std::fs::remove_dir_all(c.d.join("root")).unwrap();
+        std::fs::write(c.d.join("root"), "").unwrap();
+        assert_eq!(refused(shoes.exclusive_take().await).0, 500);
     }
 
     // Мутация: не сравнивать pid → третий и четвёртый случаи 200, красный.

@@ -236,7 +236,8 @@ mod tests {
             let fake = fake.clone();
             tokio::spawn(async move { axum::serve(l, fake).await });
         }
-        let app = router(App { tunnels: t, modules: m.clone(), bus: w.bus.clone() });
+        let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), &[]);
+        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone() });
         Px { _f: f, _d: d, m, app, seen, sse, _hooks: hooks }
     }
 

@@ -10,6 +10,7 @@ use std::task::{Context, Poll, ready};
 
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
+use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::{L10n, MenuItem, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
@@ -24,6 +25,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::module::exclusive::Exclusive;
 use crate::module::{ActionError, ModuleInfo, Modules, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
@@ -33,6 +35,7 @@ use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 pub struct App {
     pub tunnels: Tunnels,
     pub modules: Modules,
+    pub exclusive: Exclusive,
     pub bus: Bus,
 }
 
@@ -285,11 +288,13 @@ struct ModuleOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     stderr_tail: Option<&'a [String]>,
     actions: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exclusive: Option<ExclusiveState>,
     menu: &'a [MenuItem],
     ui: &'a Ui,
 }
 
-fn module_out(i: &ModuleInfo) -> ModuleOut<'_> {
+fn module_out(i: &ModuleInfo, exclusive: Option<ExclusiveState>) -> ModuleOut<'_> {
     use ModuleState::*;
     let m = &i.manifest;
     let failed = i.state == Failed;
@@ -314,6 +319,7 @@ fn module_out(i: &ModuleInfo) -> ModuleOut<'_> {
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,
+        exclusive,
         menu: &m.menu,
         ui: &m.ui,
     }
@@ -321,7 +327,11 @@ fn module_out(i: &ModuleInfo) -> ModuleOut<'_> {
 
 async fn modules_list(State(a): State<App>) -> Response {
     let list = a.modules.list();
-    Json(list.iter().map(module_out).collect::<Vec<_>>()).into_response()
+    let mut out = Vec::with_capacity(list.len());
+    for i in &list {
+        out.push(module_out(i, a.exclusive.view(&i.manifest.name).await));
+    }
+    Json(out).into_response()
 }
 
 fn action_error(name: &str, e: ActionError) -> ApiError {
@@ -445,7 +455,8 @@ mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), bus: w.bus.clone() });
+        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), &[]);
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone() });
         Hx { _f: f, d, w, t, app, _hooks: hooks }
     }
 
@@ -487,8 +498,9 @@ mod tests {
         /// Модули-скрипты (задача 9) в каталоге теста; `app` — с ними.
         fn modules(&mut self, mods: Vec<Installed>) -> Modules {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
+            let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), &mods);
             let m = crate::module::spawn(mods, p, self.w.bus.clone(), self.t.clone());
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), bus: self.w.bus.clone() });
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone() });
             m
         }
 
@@ -586,7 +598,15 @@ mod tests {
         let mut wm = Manifest::clone(&waits.manifest);
         wm.requires.modules = vec!["aa".parse().unwrap()];
         let waits = Installed { manifest: Arc::new(wm), dir: waits.dir };
-        let m = x.modules(vec![bad, waits, test_module(&d, "cc", "exec sleep 1000"), test_module(&d, "dd", "exec sleep 1000")]);
+        let cc = test_module(&d, "cc", "exec sleep 1000");
+        let mut cm = Manifest::clone(&cc.manifest);
+        cm.exclusive = Some(awgm_proto::manifest::Exclusive { group: "routing".into(), locks: vec![] });
+        let cc = Installed { manifest: Arc::new(cm), dir: cc.dir };
+        x.w.store.update(|c| {
+            c.exclusive.insert("routing".into(), "cc".parse().unwrap());
+            Ok::<(), ()>(())
+        }).await.unwrap();
+        let m = x.modules(vec![bad, waits, cc, test_module(&d, "dd", "exec sleep 1000")]);
         m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
         until(&mut tap, &m, "aa", ModuleState::Failed).await;
         let (s, v) = x.call("GET", "/api/modules", None).await;
@@ -604,6 +624,8 @@ mod tests {
         assert_eq!(cc["state"], "running", "{cc}");
         assert_eq!(cc["actions"], json!(["stop"]));
         assert_eq!((&v[3]["state"], &v[3]["actions"]), (&json!("starting"), &json!(["stop"])));
+        assert_eq!(cc["exclusive"], json!({"group": "routing", "holder": "cc"}));
+        assert!(bb.get("exclusive").is_none(), "{bb}");
         for i in [bb, cc] {
             assert!(i.get("reason").is_none() && i.get("stderrTail").is_none(), "{i}");
         }

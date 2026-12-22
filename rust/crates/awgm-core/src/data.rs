@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 
 use crate::tunnel::record::Records;
@@ -13,11 +16,14 @@ pub struct CoreData {
     schema: u32,
     #[serde(default)]
     pub tunnels: Records,
+    /// Группа взаимоисключения → модуль с правом (`module/exclusive.rs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exclusive: BTreeMap<String, ModuleName>,
 }
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, tunnels: Records::default() }
+        Self { schema: CORE_SCHEMA, tunnels: Records::default(), exclusive: BTreeMap::new() }
     }
 }
 
