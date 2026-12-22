@@ -45,6 +45,7 @@
 		realityPublicHost: string;
 		realityResultLink: string;
 		realityResultError: unknown;
+		realityApplyFailed: boolean;
 		preflight: PreflightResponse | null;
 		planRecord: ServerPlanRecord | null;
 		jobStatus: JobStatusResponse | null;
@@ -80,6 +81,7 @@
 		realityPublicHost,
 		realityResultLink,
 		realityResultError,
+		realityApplyFailed,
 		preflight,
 		planRecord,
 		jobStatus,
@@ -413,7 +415,11 @@
 		{/if}
 		{#if usesReality}
 			<div style={!isRealityOnly ? 'margin-top: 14px;' : ''}>
-				<RealityLinkResult link={realityResultLink} error={realityResultError} />
+				<RealityLinkResult
+					link={realityResultLink}
+					error={realityResultError}
+					errorTitle={realityApplyFailed ? m.servers_ext_wiz_err_reality_apply() : undefined}
+				/>
 			</div>
 		{/if}
 		{#if !isRealityOnly}

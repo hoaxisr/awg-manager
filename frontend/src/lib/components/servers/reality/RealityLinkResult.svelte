@@ -11,10 +11,12 @@
 		link?: string;
 		/** Почему ссылки нет: ошибка запроса или готовый текст. */
 		error?: unknown;
+		/** Что не вышло, если дело не в самой ссылке. */
+		errorTitle?: string;
 		title?: string;
 	}
 
-	let { link = '', error = null, title }: Props = $props();
+	let { link = '', error = null, errorTitle, title }: Props = $props();
 
 	let qr = $state('');
 
@@ -54,7 +56,7 @@
 			</div>
 		</div>
 	{:else if error}
-		<SaveError title={m.servers_xray_reality_link_failed()} {error} />
+		<SaveError title={errorTitle ?? m.servers_xray_reality_link_failed()} {error} />
 	{:else}
 		<span class="rr-hint">{m.servers_xray_reality_link_loading()}</span>
 	{/if}

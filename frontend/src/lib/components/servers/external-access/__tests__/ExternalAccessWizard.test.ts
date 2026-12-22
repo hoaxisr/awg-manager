@@ -19,6 +19,10 @@ vi.mock('$lib/api/client', () => ({
 		applyWizardPlan: vi.fn(),
 		getWizardJob: vi.fn(),
 		cancelWizardJob: vi.fn(),
+		revealWizardCredentials: vi.fn(),
+		updateXrayReality: vi.fn(),
+		getXrayClientLinks: vi.fn(),
+		verifyWizard: vi.fn(),
 	},
 }));
 vi.mock('$lib/stores/notifications', () => ({
@@ -378,6 +382,27 @@ describe('ExternalAccessWizard', () => {
 		await fireEvent.click(toggle);
 		expect(screen.getByRole('alert').textContent).toContain(m.servers_port_required());
 		expect(button(m.proxy_wizard_next())?.disabled).toBe(true);
+	});
+
+	// Мутация: общий заголовок «Ссылки Reality нет» для обоих шагов.
+	it.each([
+		['Reality не применился', 'updateXrayReality', () => m.servers_ext_wiz_err_reality_apply()],
+		['Reality применился, ссылки нет', 'getXrayClientLinks', () => m.servers_xray_reality_link_failed()],
+	] as const)('%s — назван именно этот шаг', async (_name, failing, title) => {
+		vi.mocked(api.getXrayReality).mockResolvedValue({
+			settings: { enabled: true, port: 2053, transport: 'tcp', dest: 'www.example.com:443', server_names: ['www.example.com'], public_key: 'PBK', short_ids: ['ab'], fingerprint: 'chrome', public_host: '198.51.100.7' },
+			runtime: { running: true, active_conns: 0 }, server_enabled: true, clients_count: 0, wan_port_open: true,
+			network: { public_host: '198.51.100.7', white_ip: true, gray_ip: false }, dest_presets: [], port_candidates: [], suggested_port: 2053,
+		} as unknown as XrayRealityState);
+		vi.mocked(api.getWizardJob).mockResolvedValue({ id: 'job-1', phase: 'succeeded', progress: 100, current_step: '', result_available: true } as unknown as Job);
+		vi.mocked(api.revealWizardCredentials).mockResolvedValue({ kind: 'xray', uuid: 'u1' });
+		vi.mocked(api.verifyWizard).mockRejectedValue(new Error('не проверяем'));
+		vi.mocked(api.updateXrayReality).mockResolvedValue(null as unknown as XrayRealityState);
+		vi.mocked(api[failing]).mockRejectedValue(new Error('Порт занят'));
+		render(ExternalAccessWizard, { props: { open: true, initialKind: 'xray', onclose: vi.fn(), initialInput: xrayInput() } });
+		await toReview();
+		await fireEvent.click(button(m.common_apply())!);
+		expect(await screen.findByText(`${title()}: Порт занят`)).toBeTruthy();
 	});
 
 	it('MTProto на порту диспетчера — текст про диспетчер (поле видно)', async () => {

@@ -119,6 +119,8 @@
 	let realityPublicHost = $state('');
 	let realityResultLink = $state('');
 	let realityResultError = $state.raw<unknown>(null);
+	/** Reality не применился вовсе — до ссылки дело не дошло. */
+	let realityApplyFailed = $state(false);
 	let realityNetChecking = $state(false);
 
 	let wantXray = $derived(
@@ -1062,11 +1064,14 @@
 		revealLoading = true;
 		realityResultLink = '';
 		realityResultError = null;
+		realityApplyFailed = false;
 		try {
 			creds = await api.revealWizardCredentials(draft.selectedKind, jobStatus.id);
 			if (usesReality) {
 				try {
+					realityApplyFailed = true;
 					realityState = await api.updateXrayReality(buildRealityPayload());
+					realityApplyFailed = false;
 					let targetUuid = creds?.uuid || '';
 					if (!targetUuid) {
 						const xCfg = await api.getXrayServerConfig().catch(() => null);
@@ -1249,6 +1254,7 @@
 					{realityPublicHost}
 					{realityResultLink}
 					{realityResultError}
+					{realityApplyFailed}
 					{preflight}
 					{planRecord}
 					{jobStatus}
