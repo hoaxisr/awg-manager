@@ -39,6 +39,19 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
+func (a *app) newCDNDispatcher() *cdndispatcher.Dispatcher {
+	d := cdndispatcher.New(cdndispatcher.Config{
+		ListenAddr:     ":9009",
+		XrayTarget:     "http://127.0.0.1:9008",
+		TgTarget:       "http://127.0.0.1:8085",
+		PublicHostname: "",
+		XrayPathPrefix: "/cdn-bridge",
+	})
+	d.SetAppLogger(a.loggingService)
+	d.SetHTTPProxies(a.ndmsQueries.HTTPProxy, a.ndmsCommands.HTTPProxy)
+	return d
+}
+
 // setupServer registers routing snapshot providers and constructs the HTTP
 // server with its dependency set.
 func (a *app) setupServer() {
@@ -75,17 +88,7 @@ func (a *app) setupServer() {
 	}
 
 	// Initialize CDN Dispatcher, Xray Server and TG Web Proxy
-	cdnDisp := cdndispatcher.New(cdndispatcher.Config{
-		ListenAddr:     ":9009",
-		XrayTarget:     "http://127.0.0.1:9008",
-		TgTarget:       "http://127.0.0.1:8085",
-		PublicHostname: "",
-		XrayPathPrefix: "/cdn-bridge",
-	})
-	if a.ndmsTransportClient != nil {
-		cdnDisp.SetRCI(a.ndmsTransportClient)
-	}
-	a.cdnDispatcher = cdnDisp
+	a.cdnDispatcher = a.newCDNDispatcher()
 
 	onReload := func() {
 		a.bootLog.Info("ingress", "on_reload", "service state changed")

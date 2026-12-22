@@ -350,8 +350,8 @@ func TestMigrationStart_AfterUplinkAndKeenDNSMigrations(t *testing.T) {
 		a, d, steps := migrationApp(t)
 		close(a.uplinkRetired)
 		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		a.startFircInBackground(ctx)
+		done := a.startFircInBackground(ctx)
+		defer func() { cancel(); <-done }() // пишет в TempDir: дождаться до его уборки
 		testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "запуск демона сверки")
 		time.Sleep(100 * time.Millisecond) // sleep-ok: окно отрицательной проверки «переезд не пошёл»
 		untouched(t, a, steps, "во время сверки на старте")
@@ -367,8 +367,8 @@ func TestMigrationStart_AfterUplinkAndKeenDNSMigrations(t *testing.T) {
 		a, d, steps := migrationApp(t)
 		close(d.release)
 		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		a.startFircInBackground(ctx)
+		done := a.startFircInBackground(ctx)
+		defer func() { cancel(); <-done }() // пишет в TempDir: дождаться до его уборки
 		testutil.WaitFor(t, func() bool { return d.startCount() >= 1 }, "сверка на старте")
 		time.Sleep(100 * time.Millisecond) // sleep-ok: окно отрицательной проверки «переезд не пошёл»
 		untouched(t, a, steps, "до конца уборки Multi-WAN")
@@ -396,8 +396,8 @@ func TestMigrationStart_RetryInStartupWindow(t *testing.T) {
 		a, d, steps := migrationApp(t)
 		close(a.uplinkRetired)
 		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		a.startFircInBackground(ctx)
+		done := a.startFircInBackground(ctx)
+		defer func() { cancel(); <-done }() // пишет в TempDir: дождаться до его уборки
 		testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "запуск демона сверки")
 		a.kickFircMigration()
 		time.Sleep(100 * time.Millisecond) // sleep-ok: окно отрицательной проверки «переезд не пошёл»
@@ -917,8 +917,8 @@ func TestStartupSweep_BeforeStartupUnderEngineLock(t *testing.T) {
 	}}
 	a.fircSweep = sw.sweep
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.startFircInBackground(ctx)
+	done := a.startFircInBackground(ctx)
+	defer func() { cancel(); <-done }() // пишет в TempDir: дождаться до его уборки
 	testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "сверка на старте")
 	if sw.count() != 1 {
 		t.Fatalf("уборка вызвана %d раз", sw.count())
@@ -949,8 +949,8 @@ func TestStartupSweep_FailureLoggedNotFatal(t *testing.T) {
 	sw := &fakeStartupSweep{err: errors.New("iptables: занято")}
 	a.fircSweep = sw.sweep
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.startFircInBackground(ctx)
+	done := a.startFircInBackground(ctx)
+	defer func() { cancel(); <-done }() // пишет в TempDir: дождаться до его уборки
 	testutil.WaitFor(t, func() bool { return d.startCount() == 1 }, "сверка после сбоя уборки")
 	got, _ := logSvc.GetLogs(logging.BucketApp, "", "", "", time.Time{}, 10, 0)
 	if !strings.Contains(fmt.Sprintf("%+v", got), "iptables: занято") {

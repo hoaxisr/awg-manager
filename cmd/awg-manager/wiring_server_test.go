@@ -3,13 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
+	"github.com/hoaxisr/awg-manager/internal/logging"
+	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
+	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
@@ -127,5 +134,43 @@ func TestSetupServer_StartsIngressServices(t *testing.T) {
 	end := strings.Index(body[start:], "\n}\n")
 	if start < 0 || end < 0 || !strings.Contains(body[start:start+end], "a.startIngressServices(") {
 		t.Fatal("setupServer не поднимает серверы")
+	}
+}
+
+type chanPoster chan any
+
+func (p chanPoster) Post(_ context.Context, payload any) (json.RawMessage, error) {
+	p <- payload
+	return json.RawMessage(`{}`), nil
+}
+
+// Собранный диспетчер на старте сам доводит публикацию до preserve-host.
+// Мутация: убрать SetHTTPProxies из newCDNDispatcher → красный.
+func TestNewCDNDispatcher_ChecksPublications(t *testing.T) {
+	port := testutil.FreePort(t)
+	g := ndmsquery.NewFakeGetter()
+	g.SetRaw("/show/rc/ip/http", fmt.Appendf(nil, `{"proxy":{"vless":{"upstream":{"proto":"http","upstream":"127.0.0.1","port":"%d"}}}}`, port))
+	q := ndmsquery.NewQueries(ndmsquery.Deps{Getter: g, Logger: ndmsquery.NopLogger(), IsOS5: func() bool { return true }})
+	poster := make(chanPoster, 8)
+	save := ndmscommand.NewSaveCoordinator(poster, nopPublisher{}, time.Hour, time.Hour, 0, nil)
+	a := &app{
+		loggingService: logging.NewService(nil),
+		ndmsQueries:    q,
+		ndmsCommands:   ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Save: save, Queries: q, IsOS5: func() bool { return true }}),
+	}
+	t.Cleanup(a.loggingService.Stop)
+	d := a.newCDNDispatcher()
+	d.UpdateConfig(cdndispatcher.Config{ListenAddr: fmt.Sprintf("127.0.0.1:%d", port), Enabled: true})
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Stop() })
+	select {
+	case got := <-poster:
+		if want := map[string]any{"parse": "ip http proxy vless preserve-host"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("команда %v, ждали %v", got, want)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("публикация не проверена")
 	}
 }
