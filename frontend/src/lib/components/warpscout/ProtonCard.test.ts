@@ -70,12 +70,24 @@ describe('ProtonCard', () => {
 		render(ProtonCard, p);
 		await fireEvent.click(screen.getByRole('button', { name: /^(Обновить|Refresh)$/ }));
 		await vi.waitFor(() => expect(p.ontargetschanged).toHaveBeenCalled());
-		expect(success.mock.calls[0][0]).toMatch(/зарегистрирован новый|new one was registered/);
+		expect(success.mock.calls[0][0]).toMatch(/туннель переведён|tunnel moved/);
 		success.mockClear();
 		refresh.mockResolvedValue(account);
 		await fireEvent.click(screen.getByRole('button', { name: /^(Обновить|Refresh)$/ }));
 		await vi.waitFor(() => expect(success).toHaveBeenCalled());
 		expect(success.mock.calls[0][0]).toMatch(/сертификат обновлены|certificate refreshed/);
+		refresh.mockRestore();
+		success.mockRestore();
+	});
+
+	it('«Обновить» без туннеля не говорит, что он переведён', async () => {
+		const refresh = vi.spyOn(api, 'protonRefresh').mockResolvedValue({ ...account, publicKey: 'pubkey-new' });
+		const success = vi.spyOn(notifications, 'success');
+		render(ProtonCard, { ...props(), targets: [warp] });
+		await fireEvent.click(screen.getByRole('button', { name: /^(Обновить|Refresh)$/ }));
+		await vi.waitFor(() => expect(success).toHaveBeenCalled());
+		expect(success.mock.calls[0][0]).toMatch(/зарегистрирован новый|new one was registered/);
+		expect(success.mock.calls[0][0]).not.toMatch(/туннель|tunnel/i);
 		refresh.mockRestore();
 		success.mockRestore();
 	});

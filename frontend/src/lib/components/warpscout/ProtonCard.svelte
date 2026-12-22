@@ -57,12 +57,16 @@
 	/** Обновление может кончиться новым ключом: прежний Proton уже не продлевает. */
 	function refresh(): void {
 		const before = account?.publicKey;
+		const hadTunnel = !!tunnel;
 		let after: string | undefined;
 		void run(
 			async () => {
 				after = (await api.protonRefresh()).publicKey;
 			},
-			() => (after === before ? m.proton_refreshed() : m.proton_refreshed_rekeyed()),
+			() => {
+				if (after === before) return m.proton_refreshed();
+				return hadTunnel ? m.proton_refreshed_rekeyed() : m.proton_refreshed_new_key();
+			},
 			true,
 		);
 	}
