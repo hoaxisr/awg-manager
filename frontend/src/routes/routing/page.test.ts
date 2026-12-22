@@ -36,7 +36,7 @@ vi.mock('$lib/stores/singboxRouter', () => ({
 vi.mock('$lib/stores/system', () => ({ systemInfo: h.fresh({ singbox: { installed: true } }) }));
 vi.mock('$lib/stores/autolist', () => ({ autolistStatus: h.fresh(null) }));
 vi.mock('$lib/stores/settings', () => ({ settings: h.readable({}) }));
-vi.mock('$lib/stores/firc', () => ({ fircOwnsRouting: () => false, fircStatus: h.readable({ state: 'absent' }), watchFircStatus: () => () => {} }));
+vi.mock('$lib/stores/firc', () => ({ fircOwnsRouting: () => false, fircStatus: h.readable({ state: 'absent' }), fircStatusError: h.readable(null), watchFircStatus: () => () => {} }));
 vi.mock('$lib/stores/modeSwitch', () => ({ modeSwitch: h.modeSwitch, modeSwitchBusy: (s: { phase: string }) => s.phase !== 'idle' }));
 vi.mock('$lib/firc-ui/FircUiRoot.svelte', () => ({ hasUnsavedFircUi: () => false }));
 vi.mock('$lib/components/sb-router', () => ({ SingboxRouterRedesignPage: () => {} }));
