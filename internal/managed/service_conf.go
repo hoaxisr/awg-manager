@@ -65,7 +65,12 @@ func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost str
 	mtu := effectiveMTU(server.MTU)
 
 	// Numeric ASC params come from NDMS; the signature comes from the peer.
-	ascRaw, _ := s.GetASCParams(ctx, id)
+	// Сбой чтения не глотаем: файл без строк Jc/H1… выглядит правильным,
+	// а клиент с обфускацией не подключится (F800).
+	ascRaw, err := s.GetASCParams(ctx, id)
+	if err != nil {
+		return "", err
+	}
 
 	// Build .conf
 	var b strings.Builder
