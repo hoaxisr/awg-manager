@@ -1314,8 +1314,13 @@ func (r *Runner) testPingCheckHealth(t TunnelInfo) TestResult {
 	switch t.PingCheck.Status {
 	case "recovering":
 		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("Восстановление связи (%s, попытка #%d)",
-			t.PingCheck.Method, t.PingCheck.RestartCount)
+		// NativeWG перезапускает роутер, kernel-туннель — никто (#1474).
+		counter := "попытка"
+		if t.Backend == "nativewg" {
+			counter = "рестарт"
+		}
+		res.Detail = fmt.Sprintf("Восстановление связи (%s, %s #%d)",
+			t.PingCheck.Method, counter, t.PingCheck.RestartCount)
 	case "alive":
 		res.Status = StatusPass
 		res.Detail = fmt.Sprintf("Alive (%s)", t.PingCheck.Method)
