@@ -241,7 +241,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B33 - What the binary lacks.** Source: Q11. Fallback groups, desync clearing
   and the bandwidth test move into shoes. The library says which of them a given
-  version lacks: fallback groups came with `0.3.8-awgm.1`; desync clearing and
+  version lacks: fallback groups are in every build from `0.3.8-awgm.1`, which
+  has to be cut from a source that has them (B31); desync clearing and
   the bandwidth test are in no version yet. The module's API will report it
   (not in this part).
 
@@ -250,7 +251,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `BuildFallback`). Selector, url-test and fallback groups of tunnels, in the
   user's order; a rule or the fallback target may name one. The members are the
   `via.<tag>` groups of B14, so the controller lists `via.<tag>` in `all` and
-  `now`, and selecting takes that name. url-test and fallback check
+  `now`, and selecting takes that name (checked live). url-test and fallback check
   `https://www.gstatic.com/generate_204` every 60 s with `lazy: false`; url-test
   has a tolerance of 50 ms. 2.x lets the user change these three and starts a
   group made in the router editor with 3m
@@ -264,7 +265,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   on, `internal/singbox/operator_baseconfig.go`), so it survives a restart of
   sing-box. shoes keeps it across a reload, but across a restart only with a
   `cache_file_path`, which this module does not set: after a restart a selector
-  is at its first member again.
+  is at its first member again (both checked live).
 
 - **B35 - shoes downloads remote rule sets.** Source: Q10, shoes
   `src/rule_updater`, `docs/.../routing/remote-sources.md`. A remote set is
@@ -287,8 +288,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `src/dns/fake_ip/persistence.rs`. `fake_ip.state_file` is `fake-ip.json` in
   `AWGM_RUN_DIR` (tmpfs): a restart of shoes or of the module keeps the
   addresses, a reboot of the router does not. shoes refuses to start with a file
-  made for other pools, so before a start the module deletes it unless the live
-  configuration file shows the same ranges and number of names.
+  made for other pools or another TUN device, so before a start the module
+  deletes it unless the live configuration file shows the same device, ranges and
+  number of names.
 
 ## Start, stop, removal
 
