@@ -159,6 +159,7 @@
 
 			<Toggle
 				checked={policy.standalone}
+				controlled
 				onchange={toggleStandalone}
 				spinner="after"
 				label="Standalone"

@@ -484,7 +484,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_wan()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_wan_auto()}</span>
-          <Toggle checked={wanAuto} onchange={(checked) => toggleAutoDetect(checked)} />
+          <Toggle checked={wanAuto} controlled onchange={(checked) => toggleAutoDetect(checked)} />
         </div>
         {#if !wanAuto}
           <div class="field">
@@ -505,7 +505,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_sniff()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_sniff_enable()}</span>
-          <Toggle checked={cfg.snifferEnabled} onchange={(checked) => toggleSniffer(checked)} />
+          <Toggle checked={cfg.snifferEnabled} controlled onchange={(checked) => toggleSniffer(checked)} />
         </div>
         <p class="hint">{m.sb_router_status_sniff_hint()}</p>
         <div class="field">

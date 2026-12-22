@@ -149,6 +149,7 @@
 	</div>
 	<Toggle
 		checked={!settings.updates.snapshotDisabled}
+		controlled
 		ariaLabel={m.settings_update_snapshot_label()}
 		onchange={toggleSnapshot}
 		disabled={op.savingSnapshot}

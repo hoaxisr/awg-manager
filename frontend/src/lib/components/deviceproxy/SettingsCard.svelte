@@ -130,7 +130,7 @@
 					<div class="lbl">{m.device_proxy_server()}</div>
 					<div class="hint">{m.device_proxy_server_hint()}</div>
 				</div>
-				<Toggle checked={config.enabled} onchange={(v) => toggleEnabled(v)} loading={togglingEnabled} />
+				<Toggle checked={config.enabled} controlled onchange={(v) => toggleEnabled(v)} loading={togglingEnabled} />
 			</div>
 		</div>
 
@@ -204,6 +204,7 @@
 					<div class="setting-control setting-control-toggle">
 						<Toggle
 							checked={config.enabled}
+							controlled
 							onchange={(v) => toggleEnabled(v)}
 							loading={togglingEnabled}
 						/>
