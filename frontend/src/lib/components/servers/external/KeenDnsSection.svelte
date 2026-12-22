@@ -60,6 +60,7 @@
 		saving = true;
 		try {
 			cloud = await api.keenDnsCloudSave(enabled, next);
+			iface = cloud.interface || next;
 			if (enabled) notifications.info(m.keendns_cloud_reconnect_hint());
 		} catch (e) {
 			notifyActionFailure(m.keendns_cloud_save_failed(), e);
@@ -170,8 +171,8 @@
 					disabled={saving || !cloud}
 					fullWidth
 					onchange={(v) => {
-						iface = v;
 						if (cloud?.enabled) void save(true, v);
+						else iface = v;
 					}}
 				/>
 			</span>

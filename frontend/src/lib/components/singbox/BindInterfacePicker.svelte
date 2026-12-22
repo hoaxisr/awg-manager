@@ -56,12 +56,15 @@
 <Dropdown
 	{id}
 	label={label ?? m.singbox_bind_label()}
-	bind:value
+	{value}
 	{options}
 	{disabled}
 	hint={hint ?? m.singbox_bind_hint()}
 	fullWidth
 	placeholder={loading ? m.singbox_bind_loading() : m.singbox_bind_default()}
 	error={error}
-	onchange={(v) => onchange?.(v)}
+	onchange={(v) => {
+		if (onchange) onchange(v);
+		else value = v;
+	}}
 />

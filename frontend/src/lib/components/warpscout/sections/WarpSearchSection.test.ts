@@ -396,7 +396,7 @@ describe('WarpSearchSection', () => {
 			await waitFor(() =>
 				expect(screen.getByLabelText<HTMLButtonElement>(m.freevpn_route_label()).textContent).toContain('Provider'),
 			);
-			// Поле пересоздано — фокус на его новой кнопке, а не в body.
+			// На время сохранения список выключен: после отказа фокус снова на нём, а не в body.
 			await waitFor(() =>
 				expect(document.activeElement).toBe(screen.getByLabelText<HTMLButtonElement>(m.freevpn_route_label())),
 			);
