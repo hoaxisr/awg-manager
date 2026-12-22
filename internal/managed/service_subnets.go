@@ -36,7 +36,24 @@ type usedSubnet struct {
 	id    string // NDMS id интерфейса; пуст у синтетических записей
 	label string
 	cidr  *net.IPNet
+	// off — рабочего адреса у интерфейса нет, подсеть только в настройках: он
+	// выключен.
+	off bool
 }
+
+// neighbourScope — какие соседи по роутеру мешают подсети и порту сервера.
+type neighbourScope int
+
+const (
+	// anyNeighbour — новые подсеть и порт: занимает их и выключенный интерфейс.
+	anyNeighbour neighbourScope = iota
+	// workingNeighbour — восстановление: подсеть и порт уже выданы клиентам,
+	// выключенный сосед не повод оставить их без сервера.
+	workingNeighbour
+	// sameSubnet — правка, не меняющая подсеть: пересечение, возникшее раньше,
+	// не мешает менять остальное.
+	sameSubnet
+)
 
 // parseManagedSubnet converts (address, mask) — where mask is either
 // a CIDR prefix length or dotted notation — into the CIDR network the
@@ -174,11 +191,7 @@ func (s *Service) listUsedSubnets(ctx context.Context, excludeIface string) ([]u
 	if err != nil {
 		return nil, err
 	}
-	ifaces, err := s.queries.WGServers.WithConfiguredAddresses(ctx, snap.Records())
-	if err != nil {
-		return nil, err
-	}
-	return usedSubnetsOf(ifaces, excludeIface), nil
+	return s.usedSubnetsOf(ctx, snap.Records(), excludeIface)
 }
 
 // lanBridges — LAN-бриджи роутера, в том числе выключенные: сегмент,
@@ -204,11 +217,11 @@ func (s *Service) lanBridges(ctx context.Context) ([]query.LANBridge, error) {
 // или интерфейс снесён) и после записи в хранилище; лок release берёт только
 // ради карты. excludeIface — сервер правки ("" — создание). release вызвать
 // ровно один раз.
-func (s *Service) reserveServerSubnet(ctx context.Context, address, mask string, port int, excludeIface string) (release func(), err error) {
+func (s *Service) reserveServerSubnet(ctx context.Context, address, mask string, port int, excludeIface string, scope neighbourScope) (release func(), err error) {
 	s.serverSubnetMu.Lock()
 	defer s.serverSubnetMu.Unlock()
 	subs, ports := s.reservationsLocked()
-	if err := s.validateServerParams(ctx, address, mask, port, excludeIface, subs, ports); err != nil {
+	if err := s.validateServerParams(ctx, address, mask, port, excludeIface, scope, subs, ports); err != nil {
 		return nil, err
 	}
 	cidr, err := parseManagedSubnet(address, mask)
@@ -258,9 +271,13 @@ func (s *Service) reservationsLocked() ([]usedSubnet, []usedPort) {
 }
 
 // usedSubnetsOf — разбор listUsedSubnets над уже прочитанным списком.
-func usedSubnetsOf(all []ndms.Interface, excludeIface string) []usedSubnet {
+func (s *Service) usedSubnetsOf(ctx context.Context, all []ndms.Interface, excludeIface string) ([]usedSubnet, error) {
+	configured, err := s.queries.WGServers.WithConfiguredAddresses(ctx, all)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]usedSubnet, 0, len(all))
-	for _, iface := range all {
+	for i, iface := range configured {
 		if iface.Address == "" || iface.Mask == "" {
 			continue
 		}
@@ -278,9 +295,9 @@ func usedSubnetsOf(all []ndms.Interface, excludeIface string) []usedSubnet {
 		if label == "" {
 			label = iface.ID
 		}
-		out = append(out, usedSubnet{id: iface.ID, label: label, cidr: cidr})
+		out = append(out, usedSubnet{id: iface.ID, label: label, cidr: cidr, off: all[i].Address == ""})
 	}
-	return out
+	return out, nil
 }
 
 // findConflict returns the first occupied subnet that overlaps with
@@ -309,7 +326,7 @@ type usedPort struct {
 // cached view may still carry the port an edit has just replaced. The
 // interface whose name matches excludeIface is skipped so Update can keep its
 // current port.
-func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string) ([]usedPort, error) {
+func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string, scope neighbourScope) ([]usedPort, error) {
 	all := s.settings.GetManagedServers()
 	out := make([]usedPort, 0, len(all))
 	ours := map[string]bool{excludeIface: true}
@@ -333,7 +350,7 @@ func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string) 
 		}
 	}
 	for _, p := range router {
-		if ours[p.ID] || p.Port == shared {
+		if ours[p.ID] || p.Port == shared || p.Down && scope == workingNeighbour {
 			continue
 		}
 		owner := "интерфейс " + p.ID

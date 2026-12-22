@@ -33,6 +33,7 @@ type restoreLiveEntry struct {
 	Mask      string
 	PublicKey string
 	RC        string // запись дерева rc целиком; пусто — только ASC
+	List      string // запись списка целиком
 }
 
 func (g *restoreLiveGetter) Get(ctx context.Context, path string, out any) error {
@@ -79,6 +80,10 @@ func (g *restoreLiveGetter) Get(ctx context.Context, path string, out any) error
 	m := map[string]json.RawMessage{}
 	for name, ent := range g.live {
 		if !ent.Present {
+			continue
+		}
+		if ent.List != "" {
+			m[name] = json.RawMessage(ent.List)
 			continue
 		}
 		addr := ent.Address

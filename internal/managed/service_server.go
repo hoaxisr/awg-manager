@@ -47,7 +47,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 		return nil, err
 	}
 	// Validate; подсеть занята за этим созданием до выхода (F554).
-	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, "")
+	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, "", anyNeighbour)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +181,11 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 	}
 
 	// Новые подсеть и порт — за этой правкой до выхода, как у Create (F554).
-	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, server.InterfaceName)
+	scope := anyNeighbour
+	if req.Address == server.Address && s.resolveMask(req.Mask) == s.resolveMask(server.Mask) {
+		scope = sameSubnet
+	}
+	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, server.InterfaceName, scope)
 	if err != nil {
 		return err
 	}
@@ -734,7 +738,7 @@ func (s *Service) GetStats(ctx context.Context, id string) (*ManagedServerStats,
 // резервации серверов в создании или правке (F554), снятые ДО чтения списка:
 // операция, снявшая резервацию после этого, уже поставила адрес на роутере
 // (Invalidate) и запись в хранилище, и список и хранилище её видят.
-func (s *Service) validateServerParams(ctx context.Context, address, mask string, port int, excludeIface string, inflight []usedSubnet, inflightPorts []usedPort) error {
+func (s *Service) validateServerParams(ctx context.Context, address, mask string, port int, excludeIface string, scope neighbourScope, inflight []usedSubnet, inflightPorts []usedPort) error {
 	if net.ParseIP(address) == nil {
 		return fmt.Errorf("invalid IP address: %s", address)
 	}
@@ -761,7 +765,7 @@ func (s *Service) validateServerParams(ctx context.Context, address, mask string
 		return err
 	}
 
-	usedPorts, err := s.listUsedListenPorts(ctx, excludeIface)
+	usedPorts, err := s.listUsedListenPorts(ctx, excludeIface, scope)
 	if err != nil {
 		// Занятость не проверить — отказ, а не пропуск (как подсеть, F573).
 		return fmt.Errorf("проверка занятости порта: %w", err)
@@ -770,10 +774,16 @@ func (s *Service) validateServerParams(ctx context.Context, address, mask string
 		return fmt.Errorf("listen-port %d уже используется: %s", port, portConflict.owner)
 	}
 
+	if scope == sameSubnet {
+		return nil
+	}
 	used, err := s.listUsedSubnets(ctx, excludeIface)
 	if err != nil {
 		// Пересечение не проверить — отказ, а не пропуск (F573, решение 4).
 		return fmt.Errorf("проверка пересечения подсети: список интерфейсов: %w", err)
+	}
+	if scope == workingNeighbour {
+		used = slices.DeleteFunc(used, func(u usedSubnet) bool { return u.off })
 	}
 	used = append(used, inflight...)
 	if conflict := findConflict(cidr, used); conflict != nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -268,4 +269,123 @@ func TestDisabledLANSegmentStaysKnown(t *testing.T) {
 	if len(segs) != 1 || segs[0].Subnet != "10.1.30.0/24" {
 		t.Errorf("сегменты: %+v", segs)
 	}
+}
+
+// Сосед с той же подсетью и портом выключен: правка сервера, чьи подсеть и
+// порт не меняются, и его восстановление проходят. Работающий сосед
+// восстановлению мешает.
+func TestDisabledTwinDoesNotBlockServer(t *testing.T) {
+	const (
+		down     = `{"id":"Bridge7","type":"Bridge","description":"Guest","state":"down"}`
+		up       = `{"id":"Bridge7","type":"Bridge","description":"Guest","state":"up","address":"10.7.0.1","mask":"255.255.255.0"}`
+		rc       = `{"ip":{"address":{"address":"10.7.0.1","mask":"255.255.255.0"}}}`
+		wgDown   = `{"id":"Wireguard8","type":"Wireguard","state":"down"}`
+		wgDownRC = `{"wireguard":{"listen-port":{"port":51820}}}`
+	)
+	sv := storage.ManagedServer{InterfaceName: "Wireguard1", Address: "10.7.0.1", Mask: "255.255.255.0", ListenPort: 51820,
+		PrivateKey: validPrivateKey(3), Policy: "none", ASC: ascDisabled,
+		Peers: []storage.ManagedPeer{{PublicKey: validPeerKey(4), TunnelIP: "10.7.0.2/32", Enabled: true}}}
+	twin := func(g *stateAwareGetter, bridge string) {
+		g.foreign = map[string]string{"Bridge7": bridge, "Wireguard8": wgDown}
+		g.foreignRC = map[string]string{"Bridge7": rc, "Wireguard8": wgDownRC}
+	}
+
+	t.Run("правка имени", func(t *testing.T) {
+		svc, store, getter := newCreateTestService(t)
+		addTestServer(t, store, "10.7.0.1", "255.255.255.0")
+		twin(getter, down)
+		// Порт стоит вместе с соседом и на роутере, как у живого сервера.
+		getter.foreignRC["Wireguard1"] = `{"wireguard":{"listen-port":{"port":51820}}}`
+		name := "Дом"
+		req := UpdateServerRequest{Address: "10.7.0.1", Mask: "24", ListenPort: 51820, Description: &name}
+		if err := svc.Update(context.Background(), "Wireguard1", req); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := store.GetManagedServerByID("Wireguard1"); got.Description != name {
+			t.Errorf("имя %q", got.Description)
+		}
+		req.Mask = "25" // подсеть меняется — сосед мешает
+		if err := svc.Update(context.Background(), "Wireguard1", req); err == nil || !strings.Contains(err.Error(), "Guest") {
+			t.Errorf("смена маски: err = %v", err)
+		}
+	})
+	for _, tc := range []struct{ name, bridge, want string }{
+		{"импорт, сосед выключен", down, "created"},
+		{"импорт, сосед работает", up, "conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, getter := newCreateTestService(t)
+			twin(getter, tc.bridge)
+			out := svc.Restore(context.Background(), []ManagedServerExport{sv}, RestoreOptions{})
+			if len(out) != 1 || out[0].Action != tc.want {
+				t.Fatalf("outcomes: %+v", out)
+			}
+			if _, ok := store.GetManagedServerByID("Wireguard1"); ok != (tc.want == "created") {
+				t.Errorf("запись: %v", ok)
+			}
+		})
+	}
+	t.Run("восстановление", func(t *testing.T) {
+		live := map[string]restoreLiveEntry{"Wireguard8": {Present: true, List: wgDown, RC: `{"ip":{"address":{"address":"10.7.0.1","mask":"255.255.255.0"}},"wireguard":{"listen-port":{"port":51820}}}`}}
+		s, _, _, _, _ := newDriftService(t, live, sv)
+		drift, err := s.Drift(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := s.RestoreDrift(context.Background(), drift, RestoreOptions{}); len(out) != 1 || out[0].Action != "created" {
+			t.Fatalf("outcomes: %+v", out)
+		}
+	})
+	t.Run("импорт на живой сервер без записи", func(t *testing.T) {
+		live := map[string]restoreLiveEntry{"Wireguard1": {Present: true, Address: "10.7.0.1", Mask: "255.255.255.0", PublicKey: mustDerivePublicKey(t, sv.PrivateKey),
+			RC: `{"wireguard":{"listen-port":{"port":51820},"asc":{"jc":"0"}}}`}}
+		s, store, _, _, _ := newDriftService(t, live)
+		if out := s.Restore(context.Background(), []ManagedServerExport{sv}, RestoreOptions{}); len(out) != 1 || out[0].Action != "created" {
+			t.Fatalf("outcomes: %+v", out)
+		}
+		if _, ok := store.GetManagedServerByID("Wireguard1"); !ok {
+			t.Error("сервер не записан")
+		}
+	})
+}
+
+// Сети пира, с которыми пересекается выключенный интерфейс: правке остального
+// и восстановлению он не помеха, новой сети — помеха.
+func TestDisabledTwinDoesNotBlockPeerSubnets(t *testing.T) {
+	disable := func(t *testing.T, fg *query.FakeGetter) {
+		raw, err := fg.GetRaw(context.Background(), "/show/interface/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fg.SetJSON("/show/interface/", strings.TrimSuffix(strings.TrimSpace(string(raw)), "}")+`,"Bridge7":{"id":"Bridge7","type":"Bridge","description":"Склад","state":"down"}}`)
+		fg.SetRC("Bridge7", `{"ip":{"address":{"address":"192.168.90.1","mask":"255.255.255.0"}}}`)
+	}
+	t.Run("правка", func(t *testing.T) {
+		svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+		sim := newSimRouter(t, fg, poster, `[]`)
+		sim.seed("Wireguard1", "PEER1", "10.66.66.2/32", "192.168.90.0/24")
+		if err := store.UpdateManagedServer("Wireguard1", func(sv *storage.ManagedServer) error {
+			sv.Peers = []storage.ManagedPeer{{PublicKey: "PEER1", Description: "дача", TunnelIP: "10.66.66.2/32", Enabled: true, RemoteSubnets: []string{"192.168.90.0/24"}}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		disable(t, fg)
+		if err := svc.UpdatePeer(context.Background(), "Wireguard1", "PEER1", UpdatePeerRequest{Description: "дом", TunnelIP: "10.66.66.2/32", RemoteSubnets: &[]string{"192.168.90.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.AddPeer(context.Background(), "Wireguard1", AddPeerRequest{Description: "новый", RemoteSubnets: []string{"192.168.90.128/25"}}); err == nil {
+			t.Error("новая сеть поверх занятой принята")
+		}
+	})
+	t.Run("восстановление", func(t *testing.T) {
+		svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+		newSimRouter(t, fg, poster, `[]`)
+		disable(t, fg)
+		driftServerWithSubnetPeer(t, store)
+		restoreDrift(t, svc)
+		if sv, _ := store.GetManagedServerByID("Wireguard5"); len(sv.Peers[0].RemoteSubnets) != 1 {
+			t.Errorf("сеть за клиентом потеряна: %+v", sv.Peers)
+		}
+	})
 }

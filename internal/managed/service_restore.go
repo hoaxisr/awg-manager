@@ -315,8 +315,10 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		s.appLog.Full("managed-restore-renumber", sv.InterfaceName, fmt.Sprintf("Server will be restored as %s", target))
 	}
 
+	// Свой живой интерфейс — без записи (настройки потеряны) тоже: сам себе он
+	// не сосед.
 	excludeIface := ""
-	if storageSameIdentity && target == sv.InterfaceName {
+	if (storageSameIdentity || liveSameIdentity) && target == sv.InterfaceName {
 		excludeIface = sv.InterfaceName
 	}
 
@@ -332,7 +334,7 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 	// Подсеть — за этим восстановлением до выхода, как у Create (F554).
 	// preflight читал занятые без резервации: параллельное создание могло
 	// занять подсеть после него.
-	release, err := s.reserveServerSubnet(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface)
+	release, err := s.reserveServerSubnet(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface, workingNeighbour)
 	if err != nil {
 		outcome.Action = "conflict"
 		outcome.Conflicts = []string{err.Error()}
@@ -397,7 +399,7 @@ func (s *Service) preflight(ctx context.Context, sv ManagedServerExport, exclude
 
 	// Reuse Create-level server validation.
 	inflight, inflightPorts := s.reservations()
-	if err := s.validateServerParams(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface, inflight, inflightPorts); err != nil {
+	if err := s.validateServerParams(ctx, sv.Address, sv.Mask, sv.ListenPort, excludeIface, workingNeighbour, inflight, inflightPorts); err != nil {
 		reasons = append(reasons, err.Error())
 	}
 
@@ -679,7 +681,7 @@ func (s *Service) restorePeerSubnets(ctx context.Context, conf query.Confirmed, 
 		peer.RemoteSubnets = nil
 		return
 	}
-	occupied := append(snap.without(PeerRef{Iface: iface, PubKey: peer.PublicKey}), *taken...)
+	occupied := append(snap.working().without(PeerRef{Iface: iface, PubKey: peer.PublicKey}), *taken...)
 	var accepted []string
 	var acceptedNets []peersubnet.Occupied
 	for _, sn := range peer.RemoteSubnets {

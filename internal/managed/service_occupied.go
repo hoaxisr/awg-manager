@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
@@ -102,6 +103,8 @@ type occupiedEntry struct {
 	// orphanComment — метка нашего маршрута пира без записи (F529): сеть
 	// занята, а снять маршрут вправе операция на том же интерфейсе.
 	orphanComment string
+	// off — подсеть выключенного интерфейса (usedSubnet.off).
+	off bool
 }
 
 // occupiedSnap — все занятые сети роутера и записей; исключение правимого
@@ -109,18 +112,34 @@ type occupiedEntry struct {
 // одного потока (восстановление сервера).
 type occupiedSnap []occupiedEntry
 
+// working — без подсетей выключенных интерфейсов: восстановлению они не помеха
+// (см. workingNeighbour).
+func (sn occupiedSnap) working() occupiedSnap {
+	return slices.DeleteFunc(slices.Clone(sn), func(e occupiedEntry) bool { return e.off })
+}
+
 // without — занятые сети без собственных сетей пира ex. Статические маршруты
 // через интерфейс правимого пира не в счёт — чужую запись (N, I) на нём сверка
 // и так не перекрывает и своей не считает. Маршрут «без записи пира» с меткой
 // самого ex — его собственный (восстановление сервера: пира ещё нет на
-// роутере, а его маршрут пережил), сверка его переиспользует (F529).
+// роутере, а его маршрут пережил), сверка его переиспользует (F529). Подсеть
+// выключенного интерфейса, с которой сети ex уже пересекаются, — тоже: иначе
+// из-за неё не прошла бы ни одна правка пира (форма шлёт сети всегда).
 func (sn occupiedSnap) without(ex PeerRef) []peersubnet.Occupied {
 	var out []peersubnet.Occupied
 	own := ""
 	if ex.PubKey != "" {
 		own = peersubnet.RouteComment(ex.PubKey)
 	}
+	held := func(e occupiedEntry) bool {
+		return slices.ContainsFunc(sn, func(o occupiedEntry) bool {
+			return ex.PubKey != "" && o.iface == ex.Iface && o.pubkey == ex.PubKey && peersubnet.Overlaps(o.Net, e.Net)
+		})
+	}
 	for _, e := range sn {
+		if e.off && held(e) {
+			continue
+		}
 		if e.route && e.iface == ex.Iface || !e.route && e.pubkey != "" && e.iface == ex.Iface && e.pubkey == ex.PubKey ||
 			e.orphanComment != "" && e.orphanComment == own && e.iface == ex.Iface {
 			continue
@@ -205,12 +224,13 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 		return nil, query.Confirmed{}, false, err
 	}
 	// После чтения пиров: адреса выключенных берутся из того же дерева rc.
-	if ifaces, err = s.queries.WGServers.WithConfiguredAddresses(ctx, ifaces); err != nil {
+	used, err := s.usedSubnetsOf(ctx, ifaces, "")
+	if err != nil {
 		return nil, query.Confirmed{}, false, err
 	}
 	subnetByID := map[string]*net.IPNet{}
-	for _, u := range usedSubnetsOf(ifaces, "") {
-		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: "интерфейс " + u.label}})
+	for _, u := range used {
+		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: "интерфейс " + u.label}, off: u.off})
 		subnetByID[u.id] = u.cidr
 	}
 	onRouter := map[string]map[string]bool{}
