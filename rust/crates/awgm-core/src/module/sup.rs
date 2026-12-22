@@ -261,8 +261,9 @@ fn lock_path(paths: &Paths, name: &ModuleName) -> PathBuf {
     paths.run.join(format!("mod-{name}.lock"))
 }
 
-/// Файлы вышедшего процесса: своего и прежнего ядра.
+/// Файлы вышедшего процесса: своего и прежнего ядра. Звать, когда держателя замка нет.
 fn tidy(paths: &Paths, name: &ModuleName) {
+    orphan::settle(&lock_path(paths, name));
     // Упавший модуль оставил бы свой сокет; замок уже снят вместе с процессом.
     for f in [sock_path(&paths.run, name), lock_path(paths, name)] {
         if let Err(e) = std::fs::remove_file(&f)
@@ -1709,10 +1710,11 @@ sleep 1000 while 1'"#,
         let want = format!("r; прежний процесс модуля (pid {pid}) не завершился");
         assert_eq!(boot, (vec![Failed], want));
         assert_eq!(got, (Err(ActionError::Conflict(Failed)), true));
-        // Нового процесса здесь не запускать: потоки `released` от неудачных снятий могут ещё
-        // держать файл замка открытым, и его копия, закрытая `exec`, сняла бы замок потомка.
         let c = x.m.claim("hello").await.unwrap();
         assert!(!f.exists());
+        // Дескрипторы ожиданий закрыты, хотя запуска не будет. Мутация: `tidy` без `settle` → красный.
+        let fds = std::fs::read_dir("/proc/self/fd").unwrap().filter_map(|e| std::fs::read_link(e.unwrap().path()).ok());
+        assert_eq!(fds.filter(|l| l.to_string_lossy().starts_with(f.to_str().unwrap())).count(), 0);
         assert_eq!((x.m.state("hello"), x.reason("hello").as_str(), changes(&mut x, "hello")), (Some(Failed), "r", vec![Failed]));
         drop((c, h));
         x.fin().await;
@@ -2774,6 +2776,60 @@ while :; do sleep 1000 & wait; done"#;
         x.up("hello").await;
         drop(h);
         x.fin().await;
+    }
+
+    // Прежний процесс не снялся: его конца ещё ждёт поток с открытым файлом замка. Пока процесс
+    // жив, запуск, занятие и остановка отвечают сразу, без нового срока (часы стоят), — и если
+    // файл замка удалён. Вышел — новый процесс держит замок: копия дескриптора ожидания,
+    // закрытая `exec`, сняла бы его. Мутации: `hold` без `settle` → держателя нет или запуск
+    // отвергнут, красный; `holder` только по пути либо остановка с `settle` → ожидание живого
+    // процесса, тест висит.
+    #[tokio::test(start_paused = true)]
+    async fn module_start_after_unkillable_keeps_its_lock() {
+        for (unlinked, down) in [(false, false), (true, false), (false, true), (true, true)] {
+            let h = hold();
+            let mut old = None;
+            let mut x = mx(|d| {
+                let m = module(d, "hello", UP_SLEEP);
+                old = Some(stray(d, &unkillable()));
+                vec![m]
+            })
+            .await;
+            let (mut old, kid) = old.unwrap();
+            let f = x.d.join("run/mod-hello.lock");
+            x.expect("hello", Starting).await;
+            tokio::task::yield_now().await;
+            tokio::time::advance(STOP_BOUND).await;
+            wait_dead(old.id() as i32).await;
+            tokio::time::advance(STOP_BOUND).await;
+            x.expect("hello", Failed).await;
+            let t0 = Instant::now();
+            if unlinked {
+                std::fs::remove_file(&f).unwrap();
+            }
+            let started = (x.m.start("hello").await, x.next("hello").await, x.reason("hello"));
+            let claimed = x.m.claim("hello").await.map(drop);
+            if down {
+                x.m.clone().shutdown().await;
+            }
+            kill(kid, libc::SIGKILL);
+            wait_dead(kid).await;
+            old.wait().unwrap();
+            assert_eq!(started, (Ok(()), Failed, survived(old.id() as i32)), "{unlinked}");
+            assert_eq!(claimed, Err(ActionError::Conflict(Failed)));
+            if down {
+                assert_eq!(t0.elapsed(), Duration::ZERO, "{unlinked}");
+                continue;
+            }
+            while x.tap.try_recv().is_ok() {}
+            x.m.start("hello").await.unwrap();
+            x.expect("hello", Starting).await;
+            let pid = x.up("hello").await;
+            assert_eq!(orphan::holder(&f), Some(pid), "{unlinked}");
+            assert_eq!(t0.elapsed(), Duration::ZERO);
+            drop(h);
+            x.fin().await;
+        }
     }
 
     // R017 + R009. «Остановить», пока ждём прежний процесс: новый не запускается, а «Запустить»
