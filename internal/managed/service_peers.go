@@ -78,28 +78,6 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		return nil, fmt.Errorf("managed server not found: %s", id)
 	}
 
-	// An empty TunnelIP means "allocate": the first free host address in
-	// the server's subnet. The MCP tools rely on this — an address invented
-	// by a model either collides or lands outside the subnet.
-	if strings.TrimSpace(req.TunnelIP) == "" {
-		used := make([]string, 0, len(server.Peers))
-		for _, p := range server.Peers {
-			used = append(used, p.TunnelIP)
-		}
-		subnet, err := parseManagedSubnet(server.Address, server.Mask)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", peerip.ErrNoFree, err)
-		}
-		req.TunnelIP = peerip.NextFree(net.ParseIP(server.Address), subnet, used)
-		if req.TunnelIP == "" {
-			return nil, peerip.ErrNoFree
-		}
-	}
-
-	// Validate tunnel IP
-	if err := s.validateTunnelIP(server, req.TunnelIP); err != nil {
-		return nil, err
-	}
 	dns, err := ValidatePeerDNS(req.DNS)
 	if err != nil {
 		return nil, err
@@ -108,12 +86,6 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 	clientAllowed, err := peersubnet.ValidateClientAllowedIPs(req.ClientAllowedIPs)
 	if err != nil {
 		return nil, err
-	}
-	// Check tunnel IP not already used
-	for _, p := range server.Peers {
-		if p.TunnelIP == req.TunnelIP {
-			return nil, fmt.Errorf("tunnel IP %s already in use", req.TunnelIP)
-		}
 	}
 
 	// Generate keys
@@ -142,12 +114,6 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		return nil, fmt.Errorf("%w: %v", ErrSignatureGenerate, err)
 	}
 
-	// Parse tunnel IP
-	ip, _, err := net.ParseCIDR(req.TunnelIP)
-	if err != nil {
-		return nil, fmt.Errorf("invalid tunnel IP: %w", err)
-	}
-
 	ifaceName := server.InterfaceName
 
 	// Сети за клиентом: снимок занятых и валидация ДО RCI, после дешёвых локальных проверок — отказ чистый.
@@ -159,13 +125,40 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 	var aclEdit peerACLEdit
 	// Блокировка — после генерации ключей и сигнатуры (exec awg — не под ней).
 	// Сервер перечитывается уже под ней: параллельная правка могла сменить его
-	// подсеть (F1037) и сети соседей, по которым строится план ACL (F508).
+	// подсеть (F1037) и сети соседей, по которым строится план ACL (F508). Под
+	// ней же выбирается адрес: два запроса без адреса иначе получили бы один.
 	defer s.LockPeerSubnets()()
 	if server, ok = s.settings.GetManagedServerByID(id); !ok {
 		return nil, fmt.Errorf("managed server not found: %s", id)
 	}
+	// An empty TunnelIP means "allocate": the first free host address in
+	// the server's subnet. The MCP tools rely on this — an address invented
+	// by a model either collides or lands outside the subnet.
+	if strings.TrimSpace(req.TunnelIP) == "" {
+		used := make([]string, 0, len(server.Peers))
+		for _, p := range server.Peers {
+			used = append(used, p.TunnelIP)
+		}
+		subnet, err := parseManagedSubnet(server.Address, server.Mask)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", peerip.ErrNoFree, err)
+		}
+		req.TunnelIP = peerip.NextFree(net.ParseIP(server.Address), subnet, used)
+		if req.TunnelIP == "" {
+			return nil, peerip.ErrNoFree
+		}
+	}
 	if err := s.validateTunnelIP(server, req.TunnelIP); err != nil {
 		return nil, err
+	}
+	for _, p := range server.Peers {
+		if p.TunnelIP == req.TunnelIP {
+			return nil, fmt.Errorf("tunnel IP %s already in use", req.TunnelIP)
+		}
+	}
+	ip, _, err := net.ParseCIDR(req.TunnelIP)
+	if err != nil {
+		return nil, fmt.Errorf("invalid tunnel IP: %w", err)
 	}
 	if len(req.RemoteSubnets) == 0 {
 		if iface, err = s.requireServer(ctx, ifaceName); err != nil {
@@ -240,10 +233,8 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		SignatureProfile: sig.Profile,
 	}
 	if err := s.settings.UpdateManagedServer(id, func(sv *storage.ManagedServer) error {
-		// The "already in use" check above ran on a snapshot. Two
-		// concurrent adds without an explicit address both allocate the
-		// same one; re-checking under the store lock is what stops the
-		// second from persisting a duplicate.
+		// Проверка выше шла по копии; запись под блокировкой хранилища дубля
+		// адреса не пропускает, кто бы её ни поменял.
 		for _, p := range sv.Peers {
 			if p.TunnelIP == req.TunnelIP {
 				return fmt.Errorf("tunnel IP %s already in use", req.TunnelIP)
