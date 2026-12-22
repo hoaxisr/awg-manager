@@ -10,7 +10,6 @@ import {
 	sortFilterExternalList,
 	sortFilterSingboxTunnels,
 	sortFilterSystemList,
-	systemStatusLabel,
 	tunnelStatusBucket,
 } from './tunnelPageSelectors';
 import type {
@@ -75,15 +74,13 @@ describe('статусные хелперы', () => {
 		expect(isManagedTunnelOn(awg({ status: 'stopped' }))).toBe(false);
 	});
 
-	it('system/external статусы', () => {
-		expect(systemStatusLabel(sys({ status: 'down' }))).toBe('Выключен');
-		expect(systemStatusLabel(sys({ status: 'up', peer: { online: true } as SystemTunnel['peer'] }))).toBe('Активен');
+	it('externalStatusLabel', () => {
 		expect(externalStatusLabel(ext({}))).toBe('Неактивен');
 		// TUN без рукопожатия: живой по поднятому устройству (usque, #F784)
-		expect(externalStatusLabel(ext({ isAWG: false, up: true }))).toBe('Активен');
+		expect(externalStatusLabel(ext({ isAWG: false, up: true }))).toBe('Работает');
 		expect(externalStatusLabel(ext({ isAWG: false, up: false }))).toBe('Неактивен');
 		// AWG по-прежнему по рукопожатию, поднятое устройство его не оживляет
-		expect(externalStatusLabel(ext({ isAWG: true, lastHandshake: 'x' }))).toBe('Подключён');
+		expect(externalStatusLabel(ext({ isAWG: true, lastHandshake: 'x' }))).toBe('Работает');
 	});
 
 	it('matchQuery: пустой запрос всегда true, поиск без регистра', () => {

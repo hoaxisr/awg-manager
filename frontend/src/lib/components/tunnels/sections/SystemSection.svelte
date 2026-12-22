@@ -4,20 +4,22 @@
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { RowMenuItem } from '$lib/components/ui';
+	import { notifyFailure } from '$lib/utils/failure';
+	import { setSystemCheckOff, systemCheckOff } from '$lib/utils/tunnelActions';
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
 	import { awgTunnelTableSort, type AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 	import type { SystemTunnel } from '$lib/types';
 	import TunnelSection from '../table/TunnelSection.svelte';
 	import TunnelTable from '../table/TunnelTable.svelte';
 	import type { TunnelColumn, TunnelRowView } from '../table/types';
-	import { systemRows, type AwgRowView, type SystemRowHandlers } from './awgRows';
+	import { systemRows, type AwgRowView, type SystemSectionHandlers } from './awgRows';
 
 	interface Props {
 		/** Показываемые строки (после поиска). */
 		list: SystemTunnel[];
 		/** Все видимые системные туннели: проверки связи идут по ним, а не по `list`. */
 		pollList: SystemTunnel[];
-		handlers: SystemRowHandlers & { handleAwgSortChange(key: AwgTunnelSortKey): void };
+		handlers: SystemSectionHandlers;
 		view: AwgRowView;
 	}
 
@@ -27,35 +29,38 @@
 		{ id: 'type', label: m.tunnels_col_interface() },
 		{ id: 'server', label: m.tunnels_col_server(), sortKey: 'endpoint' },
 		{ id: 'state', label: m.tunnels_col_state(), sortKey: 'status' },
+		{ id: 'ping', label: m.tunnels_col_ping() },
 	];
 
 	// Проверка связи системных туннелей — как была у SystemTunnelCard: раз в 60 с,
-	// пока туннель поднят, спит в фоновой вкладке; выключается по туннелю,
-	// флаг в localStorage под прежним ключом.
-	const CC_KEY_PREFIX = 'systunnel_cc_disabled_';
+	// пока туннель поднят, спит в фоновой вкладке; выключается по туннелю.
 	let checkOffOverride = $state<Record<string, boolean>>({});
 	let results = $state<Record<string, { connected: boolean; latency: number | null }>>({});
 	let checking = $state<Record<string, boolean>>({});
 
 	function checkOff(id: string): boolean {
-		return checkOffOverride[id] ?? localStorage.getItem(CC_KEY_PREFIX + id) === 'true';
+		return checkOffOverride[id] ?? systemCheckOff(id);
 	}
 
 	function toggleCheckOff(id: string): void {
 		const off = !checkOff(id);
 		checkOffOverride[id] = off;
-		localStorage.setItem(CC_KEY_PREFIX + id, String(off));
+		setSystemCheckOff(id, off);
 		if (off) delete results[id];
 	}
 
-	async function check(id: string): Promise<void> {
+	/** manual — проверку попросил человек: об отказе сказать. */
+	async function check(id: string, manual = false): Promise<void> {
 		if (checking[id]) return;
 		checking[id] = true;
 		try {
 			const r = await api.checkSystemTunnelConnectivity(id);
 			results[id] = { connected: r.connected, latency: r.latency ?? null };
-		} catch {
+		} catch (e) {
+			// Отказ самой проверки — не «нет связи»: итога просто нет.
 			delete results[id];
+			const t = pollList.find((s) => s.id === id);
+			if (manual) notifyFailure((reason) => m.tunnel_check_failed({ name: t?.description || id, reason }), e);
 		} finally {
 			checking[id] = false;
 		}
@@ -88,7 +93,7 @@
 	});
 
 	const rows = $derived(
-		systemRows(list, handlers, { ...view, connectivity: new Map(Object.entries(results)), pingChecking: checking }),
+		systemRows(list, { ...handlers, checkEnabled: (id) => !checkOff(id), check: (id) => check(id, true) }, { ...view, connectivity: new Map(Object.entries(results)), pingChecking: checking }),
 	);
 	const byId = $derived(new Map(list.map((t) => [t.id, t])));
 </script>
@@ -97,11 +102,11 @@
 	{@const t = byId.get(row.key)}
 	{#if t}
 		{@const name = t.description || t.id}
-		<RowMenuItem {close} onclick={() => handlers.openDetail(t.id)}>{m.tunnels_menu_open()}</RowMenuItem>
 		<RowMenuItem {close} onclick={() => goto(`/system-tunnels/${t.id}`)}>{m.common_edit()}</RowMenuItem>
+		<RowMenuItem {close} onclick={() => handlers.openDetail(t.id)}>{m.tunnels_menu_traffic_chart()}</RowMenuItem>
 		{#if t.status === 'up'}
 			{#if !checkOff(t.id)}
-				<RowMenuItem {close} disabled={checking[t.id] ?? false} onclick={() => void check(t.id)}>
+				<RowMenuItem {close} disabled={checking[t.id] ?? false} onclick={() => void check(t.id, true)}>
 					{m.tunnels_menu_check()}
 				</RowMenuItem>
 			{/if}

@@ -17,7 +17,7 @@ import type {
 	AwgSectionHandlers,
 	EndpointScope,
 	ExternalRowHandlers,
-	SystemRowHandlers,
+	SystemSectionHandlers,
 } from '$lib/components/tunnels/sections/awgRows';
 import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
 import type {
@@ -29,13 +29,14 @@ import type {
 	TunnelListItem,
 	TunnelReferencedError,
 } from '$lib/types';
-import { nativewgUnavailableHint } from '$lib/utils/backendAvailability';
+import { autoBackend } from '$lib/utils/backendAvailability';
 import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
 import { liveActiveIds, watchLiveActives } from '$lib/utils/subscriptionLiveActives';
-import { isTunnelOn } from '$lib/utils/tunnelStatus';
+import { failure, notifyFailure } from '$lib/utils/failure';
+import { checkTunnelLink, importAndEnable, removeTunnel, toggleTunnel } from '$lib/utils/tunnelActions';
+import type { Connectivity } from '$lib/utils/tunnelState';
 
 type WizardPreselect = 'choose' | 'single' | 'inline' | 'url';
-type Connectivity = { connected: boolean; latency: number | null };
 
 export interface TunnelsPageSources {
 	awgList(): TunnelListItem[];
@@ -48,7 +49,7 @@ export interface TunnelsPageSources {
 }
 
 export class TunnelsPageState
-	implements TunnelPageModalsContext, AwgSectionHandlers, SystemRowHandlers, ExternalRowHandlers
+	implements TunnelPageModalsContext, AwgSectionHandlers, SystemSectionHandlers, ExternalRowHandlers
 {
 	#src: TunnelsPageSources;
 
@@ -74,7 +75,6 @@ export class TunnelsPageState
 	dragOver = $state(false);
 	importing = $state(false);
 	exporting = $state(false);
-	selectedBackend = $state<'nativewg' | 'kernel'>('nativewg');
 	createModalOpen = $state(false);
 	wizardPreselect = $state<WizardPreselect>('choose');
 	liveActives = $state<Record<string, string>>({});
@@ -84,12 +84,6 @@ export class TunnelsPageState
 		this.#src = src;
 
 		$effect(() => subscribeTraffic(() => (this.trafficTick += 1)));
-
-		// Нет NativeWG, есть ядро — импорт по умолчанию в ядро.
-		$effect(() => {
-			const avail = src.sysInfo()?.backendAvailability;
-			if (avail && !avail.nativewg && avail.kernel) this.selectedBackend = 'kernel';
-		});
 
 		const liveIds = $derived(liveActiveIds(src.subscriptionsList()));
 		$effect(() => watchLiveActives(liveIds, (actives) => (this.liveActives = actives)));
@@ -129,11 +123,6 @@ export class TunnelsPageState
 			})
 			.filter((x): x is SubscriptionActiveCardVM => x !== null),
 	);
-
-	readonly nativewgHint = $derived.by(() => {
-		const info = this.#src.sysInfo();
-		return info !== null && !info.backendAvailability?.nativewg ? nativewgUnavailableHint(info.nativewgReason) : '';
-	});
 
 	get rowView(): AwgRowView {
 		return {
@@ -226,51 +215,32 @@ export class TunnelsPageState
 			tunnels.invalidate();
 			notifications.success(m.tunnels_moved_to_servers({ name: id }));
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnels_move_to_servers_failed());
+			notifyFailure((reason) => m.tunnels_move_to_servers_failed({ name: id, reason }), e);
 		}
 	};
 
+	/** Имя для уведомлений: туннель могли уже убрать из списка. */
+	#name(id: string): string {
+		return this.awgList.find((t) => t.id === id)?.name || id;
+	}
+
 	/** Проверка связи без флага «идёт проверка» — для автопроверки при открытии. */
-	autoCheck = (id: string): void => {
-		void api
-			.checkConnectivity(id)
-			.then((r) => tunnels.updateConnectivity(id, r.connected, r.latency ?? null))
-			.catch(() => tunnels.updateConnectivity(id, false, null));
-	};
+	autoCheck = (id: string): void => void checkTunnelLink(id);
 
 	checkPing = async (id: string): Promise<void> => {
 		if (this.pingChecking[id]) return;
 		this.pingChecking[id] = true;
-		try {
-			const result = await api.checkConnectivity(id);
-			tunnels.updateConnectivity(id, result.connected, result.latency ?? null);
-		} catch {
-			tunnels.updateConnectivity(id, false, null);
-		} finally {
-			this.pingChecking[id] = false;
-		}
+		await checkTunnelLink(id, this.#name(id));
+		this.pingChecking[id] = false;
 	};
 
 	handleToggleOnOff = async (id: string): Promise<void> => {
 		const tunnel = this.awgList.find((t) => t.id === id);
 		if (!tunnel) return;
-		// needs_start — не «включён»: переключатель выключен, клик запускает.
-		const isOn = isTunnelOn(tunnel.status);
 		this.toggleLoading = { ...this.toggleLoading, [id]: true };
-		try {
-			if (isOn) {
-				await tunnels.stop(id);
-				notifications.success(m.tunnels_stopped_toast());
-			} else {
-				await tunnels.start(id);
-				notifications.success(m.tunnels_started_toast());
-			}
-		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.common_error());
-		} finally {
-			const { [id]: _, ...rest } = this.toggleLoading;
-			this.toggleLoading = rest;
-		}
+		await toggleTunnel(tunnel);
+		const { [id]: _, ...rest } = this.toggleLoading;
+		this.toggleLoading = rest;
 	};
 
 	requestDelete = (id: string): void => {
@@ -292,7 +262,7 @@ export class TunnelsPageState
 			await api.setTunnelLock(id, locked);
 			notifications.success(locked ? m.tunnels_lock_on_toast() : m.tunnels_lock_off_toast());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnels_lock_failed());
+			notifyFailure((reason) => m.tunnels_lock_failed({ name: this.#name(id), reason }), e);
 		}
 	}
 
@@ -305,21 +275,14 @@ export class TunnelsPageState
 	handleDelete = async (id: string): Promise<void> => {
 		this.deleteConfirmId = null;
 		this.deleteLoading = { ...this.deleteLoading, [id]: true };
-		try {
-			const result = await tunnels.remove(id);
-			if (result.success && result.verified) notifications.success(m.tunnels_deleted_toast());
-			else notifications.error(m.tunnels_delete_unverified());
-		} catch (e) {
-			if (e instanceof Error && e.message === 'tunnel_referenced') {
-				this.referencedDetails = (e as Error & { details: TunnelReferencedError }).details;
-				this.referencedTunnelName = this.awgList.find((t) => t.id === id)?.name ?? id;
-			} else {
-				notifications.error(e instanceof Error ? e.message : m.tunnels_delete_failed());
-			}
-		} finally {
-			const { [id]: _, ...rest } = this.deleteLoading;
-			this.deleteLoading = rest;
+		const name = this.#name(id);
+		const r = await removeTunnel({ id, name });
+		if (r !== 'deleted' && r !== 'failed') {
+			this.referencedDetails = r;
+			this.referencedTunnelName = name;
 		}
+		const { [id]: _, ...rest } = this.deleteLoading;
+		this.deleteLoading = rest;
 	};
 
 	// --- импорт и экспорт AWG ---
@@ -330,8 +293,8 @@ export class TunnelsPageState
 			const blob = await api.exportAllTunnels();
 			const { downloadBlob } = await import('$lib/utils/download');
 			downloadBlob(blob, 'awg-tunnels.zip');
-		} catch {
-			notifications.error(m.tunnels_export_failed());
+		} catch (e) {
+			notifyFailure((reason) => m.tunnels_export_failed({ reason }), e);
 		} finally {
 			this.exporting = false;
 		}
@@ -341,42 +304,34 @@ export class TunnelsPageState
 		event.preventDefault();
 		this.dragOver = false;
 		const file = event.dataTransfer?.files?.[0];
-		if (file) this.#readAndImport(file);
+		if (file) void this.#importFile(file);
 	};
 
 	handleDragOver = (event: DragEvent): void => {
 		event.preventDefault();
-		this.dragOver = true;
+		// Перетаскивают ссылку или выделенный текст — не наше.
+		this.dragOver = event.dataTransfer?.types.includes('Files') ?? false;
 	};
 
-	handleDragLeave = (): void => {
+	handleDragLeave = (event: DragEvent): void => {
+		// Переход между элементами самого раздела — не уход с него.
+		const to = event.relatedTarget;
+		if (to instanceof Node && (event.currentTarget as Node).contains(to)) return;
 		this.dragOver = false;
 	};
 
-	handleFileSelect = (event: Event): void => {
-		const file = (event.target as HTMLInputElement).files?.[0];
-		if (file) this.#readAndImport(file);
-	};
-
-	#readAndImport(file: File): void {
-		const reader = new FileReader();
-		reader.onload = async (e) => {
-			const content = e.target?.result as string;
-			if (!content?.trim()) return;
-			this.importing = true;
-			try {
-				const name = file.name.replace(/\.conf$/i, '');
-				const tunnel = await tunnels.importConfig({ content, name, backend: this.selectedBackend });
-				tunnel.warnings?.forEach((w) => notifications.warning(w));
-				notifications.success(m.tunnels_imported());
-				void goto(`/tunnels/${tunnel.id}`);
-			} catch (err) {
-				notifications.error(err instanceof Error ? err.message : m.tunnel_edit_import_error());
-			} finally {
-				this.importing = false;
-			}
-		};
-		reader.readAsText(file);
+	async #importFile(file: File): Promise<void> {
+		this.importing = true;
+		try {
+			const content = await file.text();
+			const name = file.name.replace(/\.conf$/i, '');
+			const tunnel = await importAndEnable({ content, name, backend: autoBackend(this.#src.sysInfo()) });
+			if (tunnel) void goto(`/tunnels/${tunnel.id}`);
+		} catch (e) {
+			notifyFailure((reason) => m.tunnel_import_failed({ reason }), e);
+		} finally {
+			this.importing = false;
+		}
 	}
 
 	// --- найденные интерфейсы ---
@@ -392,10 +347,11 @@ export class TunnelsPageState
 		try {
 			const adopted = await tunnels.adoptExternal(this.adoptingInterface, data.content, data.name);
 			adopted.warnings?.forEach((w) => notifications.warning(w));
-			notifications.success(m.tunnel_edit_imported());
+			notifications.success(m.tunnels_adopted({ name: adopted.name }));
 			this.adoptDialogOpen = false;
 		} catch (e) {
-			this.adoptError = e instanceof Error ? e.message : m.tunnels_adopt_failed();
+			const f = failure(e);
+			this.adoptError = m.tunnel_import_failed({ reason: [f.reason, f.details].filter(Boolean).join(': ') });
 		} finally {
 			this.adoptLoading = false;
 		}
@@ -425,9 +381,7 @@ export class TunnelsPageState
 			this.confirmExternalDelete = null;
 			await tunnels.refetch();
 		} catch (e) {
-			notifications.error(
-				m.tunnels_iface_delete_failed({ name: target.interfaceName, error: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((reason) => m.tunnels_iface_delete_failed({ name: target.interfaceName, error: reason }), e);
 		} finally {
 			this.confirmExternalDeleteBusy = false;
 		}
@@ -439,9 +393,7 @@ export class TunnelsPageState
 			notifications.success(m.tunnels_unmark_done({ name: interfaceName }));
 			await tunnels.refetch();
 		} catch (e) {
-			notifications.error(
-				m.tunnels_unmark_failed({ name: interfaceName, error: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((reason) => m.tunnels_unmark_failed({ name: interfaceName, error: reason }), e);
 		}
 	};
 

@@ -9,7 +9,7 @@
 	import TunnelDiagnosticsModal from '$lib/components/testing/TunnelDiagnosticsModal.svelte';
 	import { singboxDelayHistory, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
 	import { bandwidthCheck, bandwidthSupported, checkBandwidth } from '$lib/stores/memberBandwidth.svelte';
-	import { notifications } from '$lib/stores/notifications';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { singboxTunnelTableSort, type SingboxTunnelSortKey } from '$lib/stores/tunnelTableSort';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
@@ -65,7 +65,7 @@
 			singboxTunnels.applyMutationResponse(await api.singboxDeleteTunnel(tag));
 		} catch (e) {
 			if (!showOutboundReferencedError(e, tag, m.tunnels_referenced_entity_default())) {
-				notifications.error(e instanceof Error ? e.message : m.tunnels_delete_failed());
+				notifyFailure((reason) => m.tunnels_delete_failed({ name: tag, reason }), e);
 			}
 		} finally {
 			deleting[tag] = false;

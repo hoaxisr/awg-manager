@@ -5,12 +5,10 @@ import RebindCard from './RebindCard.svelte';
 import StaticRecordsCard from './StaticRecordsCard.svelte';
 import { locale } from '$lib/i18n';
 import { tunnelNameError } from '$lib/utils/tunnelName';
-import { awgPingStatusNote } from '$lib/utils/awgPingStatus';
 import { describeRouterReference } from '$lib/utils/tunnelRefs';
 import { editTunnelSchema } from '$lib/schemas/tunnel';
 import { awgParamHints } from '$lib/utils/awgParamHints';
 import { getPlannedTests } from './ChecksGroup.svelte';
-import type { TunnelListItem } from '$lib/types';
 
 afterEach(() => {
 	locale.set('ru');
@@ -47,18 +45,6 @@ describe('diagnostics i18n', () => {
 		expect(tunnelNameError(long)).toBe('имя туннеля длиннее 256 байт (ограничение роутера)');
 		locale.set('en');
 		expect(tunnelNameError(long)).toBe('tunnel name is longer than 256 bytes (router limit)');
-	});
-
-	it('awgPingStatusNote: подпись и параметр счётчика', () => {
-		const tunnel = {
-			status: 'running',
-			pingCheck: { status: 'recovering', restartCount: 3 },
-			statusDetails: '',
-		} as unknown as TunnelListItem;
-		expect(awgPingStatusNote(tunnel, 'full')?.text).toBe('Восстановление (3)');
-		expect(awgPingStatusNote(tunnel)?.text).toBe('Восст. (3)');
-		locale.set('en');
-		expect(awgPingStatusNote(tunnel, 'full')?.text).toBe('Recovering (3)');
 	});
 
 	it('describeRouterReference и подсказки AWG берут текст при вызове', () => {

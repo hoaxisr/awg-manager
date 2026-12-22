@@ -53,15 +53,6 @@ export function tunnelStatusBucket(status: string): 'running' | 'broken' | 'star
 	}
 }
 
-// Туннель включён, а запись NDMS опущена: так её оставляет откат
-// неудавшегося старта по существующей записи (подмена устройства только под
-// down-записью). «Выключен» здесь неправда — тумблер пользователя включён,
-// старт повторят бут, подъём WAN или кнопка; подпись —
-// m.tunnels_state_failed_start().
-export function isEnabledButDown(status: string, enabled: boolean | undefined): boolean {
-	return status === 'disabled' && enabled === true;
-}
-
 export function isManagedTunnelOn(tunnel: TunnelListItem): boolean {
 	return ['running', 'starting', 'broken'].includes(tunnel.status);
 }
@@ -75,11 +66,6 @@ export function managedRouteMeta(tunnel: TunnelListItem): string {
 	return m.tunnels_route_not_set();
 }
 
-export function systemStatusLabel(tunnel: SystemTunnel): string {
-	if (tunnel.status !== 'up') return m.tunnels_status_off();
-	return tunnel.peer?.online ? m.tunnels_status_active() : m.tunnels_status_no_handshake();
-}
-
 // AWG живой по рукопожатию; у TUN (usque, tunvless) рукопожатия нет —
 // он живой, пока устройство в ядре поднято.
 export function externalActive(tunnel: ExternalTunnel): boolean {
@@ -87,8 +73,7 @@ export function externalActive(tunnel: ExternalTunnel): boolean {
 }
 
 export function externalStatusLabel(tunnel: ExternalTunnel): string {
-	if (!externalActive(tunnel)) return m.tunnels_status_inactive();
-	return tunnel.isAWG ? m.tunnels_external_connected() : m.tunnels_status_active();
+	return externalActive(tunnel) ? m.tunnel_state_up() : m.tunnels_status_inactive();
 }
 
 export function matchQuery(values: Array<string | null | undefined>, query: string): boolean {

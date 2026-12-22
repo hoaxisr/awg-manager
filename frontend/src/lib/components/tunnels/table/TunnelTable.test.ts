@@ -38,15 +38,15 @@ function mount(rows: TunnelRowView[], extra: Record<string, unknown> = {}) {
 }
 
 describe('TunnelTable', () => {
-	it('значки у имени: not default и автопилот WARP', () => {
+	it('значки у имени: «Не для политик доступа» и автопилот WARP', () => {
 		mount([row({ notDefaultRoute: true, warpAutopilot: { state: 'degraded' } as TunnelRowView['warpAutopilot'] })]);
-		expect(screen.getByText('not default')).toBeTruthy();
+		expect(screen.getByText('Не для политик доступа')).toBeTruthy();
 		expect(document.querySelector('a.warp-autopilot-badge')).toBeTruthy();
 	});
 
 	it('без флагов значков нет', () => {
 		mount([row()]);
-		expect(screen.queryByText('not default')).toBeNull();
+		expect(screen.queryByText('Не для политик доступа')).toBeNull();
 		expect(document.querySelector('a.warp-autopilot-badge')).toBeNull();
 	});
 
@@ -86,6 +86,34 @@ describe('TunnelTable', () => {
 		mount([row({ onopen })]);
 		await fireEvent.click(screen.getByRole('button', { name: 'NL Amsterdam' }));
 		expect(onopen).toHaveBeenCalledTimes(1);
+	});
+
+	it('href: имя — ссылка в карточку, а не кнопка', () => {
+		mount([row({ href: '/tunnels/a', onopen: undefined })]);
+		expect(screen.getByRole('link', { name: 'NL Amsterdam' }).getAttribute('href')).toBe('/tunnels/a');
+		expect(screen.queryByRole('button', { name: 'NL Amsterdam' })).toBeNull();
+	});
+
+	it('пинг: значение в своей колонке, нажатие измеряет заново', async () => {
+		const onclick = vi.fn();
+		const ping = { label: '45 мс', state: 'ok', title: 't', checking: false, onclick } as const;
+		mount([row({ ping }), row({ key: 'b', name: 'B' })], { columns: [...columns, { id: 'ping', label: 'Пинг' }] });
+		const [withPing, without] = document.querySelectorAll('td.col-ping');
+		expect(withPing.textContent).toContain('45 мс');
+		expect(without.textContent!.trim()).toBe('');
+		await fireEvent.click(withPing.querySelector('button')!);
+		expect(onclick).toHaveBeenCalledOnce();
+	});
+
+	it('состояние: пояснение после подписи', () => {
+		mount([row({ state: { label: 'Нет связи', tone: 'danger', sub: 'сервер не отвечает' } })]);
+		expect(document.querySelector('td.col-state')!.textContent!.replace(/\u00a0/g, ' ')).toBe('Нет связи · сервер не отвечает');
+	});
+
+	it('телефон: состояние — своей строкой во всю ширину', () => {
+		mount([row()]);
+		const { areas } = phoneGrid(tableSource, document.querySelector('tbody tr')!);
+		expect(areas).toMatch(/'toggle state state menu'/);
 	});
 
 	it('меню открывается и закрывается', async () => {

@@ -91,7 +91,7 @@ function endOperation(id: string): void {
 
 // ─────────────────────────────────────────────
 // Connectivity side-channel — derived from the monitoring matrix snapshot.
-// The card reads `connectivityMap[tunnelId]`; the map is rebuilt on every
+// The card reads `connectivityMap[tunnelId]`; the map is updated on every
 // monitoring:matrix-update SSE event by picking the cell flagged isSelf
 // (the per-tunnel connectivity-check probe). updateConnectivity() is still
 // exported for the manual one-shot recheck button (api.checkConnectivity).
@@ -109,7 +109,9 @@ function updateConnectivity(id: string, connected: boolean, latency: number | nu
 }
 
 function applyMatrixSnapshot(snap: MonitoringSnapshot): void {
-	const next = new Map<string, { connected: boolean; latency: number | null }>();
+	// Поверх прежних итогов: у туннеля вне обхода (проверка по рукопожатию,
+	// исключён из мониторинга) ячейки нет, и его итог взять больше негде.
+	const next = new Map(get(connectivityMap));
 	for (const cell of snap.cells) {
 		if (!cell.isSelf) continue;
 		next.set(cell.tunnelId, {
@@ -118,6 +120,15 @@ function applyMatrixSnapshot(snap: MonitoringSnapshot): void {
 		});
 	}
 	connectivityMap.set(next);
+}
+
+// Туннель включили, выключили или удалили — прежний итог о нём уже неправда.
+function forgetConnectivity(id: string): void {
+	connectivityMap.update((m) => {
+		const next = new Map(m);
+		next.delete(id);
+		return next;
+	});
 }
 
 function clearConnectivity(): void {
@@ -206,11 +217,7 @@ async function remove(id: string): Promise<DeleteResult> {
 		const result = await api.deleteTunnel(id);
 		if (result.success && result.verified) {
 			clearTraffic(id);
-			connectivityMap.update((m) => {
-				const next = new Map(m);
-				next.delete(id);
-				return next;
-			});
+			forgetConnectivity(id);
 		}
 		basePolling.invalidate();
 		return result;
@@ -225,6 +232,7 @@ async function start(id: string): Promise<void> {
 	}
 	try {
 		await api.startTunnel(id);
+		forgetConnectivity(id);
 		basePolling.invalidate();
 	} finally {
 		endOperation(id);
@@ -237,6 +245,7 @@ async function stop(id: string): Promise<void> {
 	}
 	try {
 		await api.stopTunnel(id);
+		forgetConnectivity(id);
 		basePolling.invalidate();
 	} finally {
 		endOperation(id);
@@ -249,6 +258,7 @@ async function restart(id: string): Promise<void> {
 	}
 	try {
 		await api.restartTunnel(id);
+		forgetConnectivity(id);
 		basePolling.invalidate();
 	} finally {
 		endOperation(id);

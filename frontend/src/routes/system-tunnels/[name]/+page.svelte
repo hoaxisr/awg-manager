@@ -4,12 +4,15 @@
 	import { goto } from '$app/navigation';
 	import { notifications } from '$lib/stores/notifications';
 	import type { SystemTunnel, ASCParams } from '$lib/types';
-	import { PageContainer } from '$lib/components/layout';
+	import { LoadError, PageContainer } from '$lib/components/layout';
 	import { WarpAutopilotBadge } from '$lib/components/tunnels';
 	import { ASCEditor } from '$lib/components/asc';
 	import { ArrowLeft } from 'lucide-svelte';
-	import { Button } from '$lib/components/ui';
+	import { Badge, Button } from '$lib/components/ui';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { formatBytes } from '$lib/utils/format';
+	import { systemCheckOff } from '$lib/utils/tunnelActions';
+	import { systemTunnelState, TONE_BADGE, type Connectivity } from '$lib/utils/tunnelState';
 	import { m } from '$lib/i18n';
 
 	const name = $page.params.name!;
@@ -24,7 +27,11 @@
 	let isServer = $state(false);
 	let saving = $state(false);
 	let loading = $state(true);
-	let error = $state<string | null>(null);
+	let error = $state<unknown>(null);
+	let conn = $state<Connectivity | undefined>();
+
+	// У интерфейса-сервера проверять связь не с кем: поднят — значит работает.
+	const st = $derived(tunnel && systemTunnelState(tunnel, isServer ? { connected: true, latency: null } : conn));
 
 	$effect(() => {
 		loadData();
@@ -46,9 +53,17 @@
 			ascParams = asc;
 			isServer = (snap?.servers ?? []).some((s) => s.id === name);
 		} catch (e) {
-			error = e instanceof Error ? e.message : m.system_tunnels_load_failed();
+			error = e;
 		} finally {
 			loading = false;
+		}
+		// Та же проверка, что в списке: иначе состояние здесь и там разойдётся.
+		if (tunnel?.status !== 'up' || isServer || systemCheckOff(name)) return;
+		try {
+			const r = await api.checkSystemTunnelConnectivity(name);
+			conn = { connected: r.connected, latency: r.latency ?? null };
+		} catch {
+			// Отказ самой проверки — не «нет связи»: состояние остаётся по рукопожатию.
 		}
 	}
 
@@ -59,7 +74,7 @@
 			await api.setASCParams(name, ascParams);
 			notifications.success(m.system_tunnels_obfuscation_saved());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.system_tunnels_save_failed());
+			notifyFailure((reason) => m.system_tunnels_save_failed_reason({ name: tunnel?.description || name, reason }), e);
 		} finally {
 			saving = false;
 		}
@@ -95,14 +110,14 @@
 	{#if loading}
 		<div class="py-12 text-center text-surface-400">{m.tunnels_loading()}</div>
 	{:else if error}
-		<div class="py-12 text-center text-[var(--color-error)]">{error}</div>
-	{:else if tunnel && ascParams}
+		<LoadError title={m.tunnel_detail_load_failed()} {error} onretry={() => void loadData()} />
+	{:else if tunnel && ascParams && st}
 		<div class="section">
 			<h2 class="section-title">{m.system_tunnels_info()}</h2>
 			<div class="info-grid">
 				<div class="info-item">
 					<span class="info-label">{m.system_tunnels_status()}</span>
-					<span class="info-value">{tunnel.status === 'up' ? m.tunnels_status_active() : m.tunnels_status_inactive()}</span>
+					<span class="info-value state"><Badge state={TONE_BADGE[st.tone]}>{st.label}</Badge> {st.reason ?? ''}</span>
 				</div>
 				<div class="info-item">
 					<span class="info-label">{m.system_tunnels_interface()}</span>
@@ -128,7 +143,7 @@
 					<div class="info-item">
 						<span class="info-label">{m.system_tunnels_traffic()}</span>
 						<span class="info-value"
-							>RX: {formatBytes(tunnel.peer.rxBytes)} / TX: {formatBytes(tunnel.peer.txBytes)}</span
+							>{m.overview_traffic_rx()}: {formatBytes(tunnel.peer.rxBytes)} · {m.overview_traffic_tx()}: {formatBytes(tunnel.peer.txBytes)}</span
 						>
 					</div>
 				{/if}
@@ -221,6 +236,13 @@
 	.info-value {
 		font-size: 0.875rem;
 		color: var(--text-primary);
+	}
+
+	.state {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
 	}
 
 	@media (max-width: 640px) {

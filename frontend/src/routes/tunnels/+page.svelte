@@ -8,7 +8,7 @@
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { tunnelsSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
 	import { awgTunnelTableSort, singboxTunnelTableSort } from '$lib/stores/tunnelTableSort';
-	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
+	import { PageContainer, PageHeader, EmptyState, LoadError } from '$lib/components/layout';
 	import { Input } from '$lib/components/ui';
 	import { AwgSection, SystemSection, ExternalSection } from '$lib/components/tunnels';
 	import SingboxSection from '$lib/components/tunnels/sections/SingboxSection.svelte';
@@ -52,8 +52,9 @@
 
 	$effect(() => s.syncFromUrl($page.url));
 
-	// Ждём и системную информацию, и первый снимок туннелей — иначе мигает пустой список.
-	const loading = $derived(!sysInfo || tunnelSnap.status === 'idle' || tunnelSnap.status === 'loading');
+	// Ждём первый снимок туннелей — иначе мигает пустой список. Системная
+	// информация списку не нужна: не пришла — туннели показываем без неё.
+	const loading = $derived(!tunnelSnap.data && (tunnelSnap.status === 'idle' || tunnelSnap.status === 'loading'));
 	const showUnsupportedBlock = $derived(
 		sysInfo !== null && !sysInfo.kernelModuleExists && !sysInfo.kernelModuleLoaded && !sysInfo.backendAvailability?.nativewg,
 	);
@@ -167,7 +168,7 @@
 			{/each}
 		</div>
 	{:else if tunnelSnap.status === 'error' && !tunnelSnap.data}
-		<EmptyState title={m.tunnels_load_error_title()} description={tunnelSnap.error ?? m.tunnels_load_error_desc()} />
+		<LoadError title={m.tunnels_load_error_title()} error={tunnelSnap.error} onretry={() => void tunnels.refetch()} />
 	{:else}
 		<div class="tunnels-search">
 			<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
@@ -178,9 +179,6 @@
 				handlers={s}
 				view={s.rowView}
 				externals={externalList}
-				{sysInfo}
-				nativewgHint={s.nativewgHint}
-				bind:selectedBackend={s.selectedBackend}
 				dragOver={s.dragOver}
 				importing={s.importing}
 				exporting={s.exporting}
