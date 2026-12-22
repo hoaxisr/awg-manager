@@ -765,7 +765,7 @@ func (s *Service) validateServerParams(ctx context.Context, address, mask string
 		return err
 	}
 
-	usedPorts, err := s.listUsedListenPorts(ctx, excludeIface, scope)
+	usedPorts, err := s.listUsedListenPorts(ctx, excludeIface)
 	if err != nil {
 		// Занятость не проверить — отказ, а не пропуск (как подсеть, F573).
 		return fmt.Errorf("проверка занятости порта: %w", err)

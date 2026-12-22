@@ -456,7 +456,6 @@ type ListenPort struct {
 	ID          string
 	Description string
 	Port        int
-	Down        bool // интерфейс выключен: порт не слушается
 }
 
 // ListenPorts — порты всех WireguardN (серверов и туннелей) из уже имеющихся
@@ -479,7 +478,7 @@ func (s *WGServerStore) ListenPorts(ctx context.Context) ([]ListenPort, error) {
 			return nil, fmt.Errorf("interface %s: %w", id, err)
 		}
 		if d.Wireguard != nil && d.Wireguard.ListenPort != 0 {
-			out = append(out, ListenPort{ID: id, Description: d.Description, Port: d.Wireguard.ListenPort, Down: d.State == "down"})
+			out = append(out, ListenPort{ID: id, Description: d.Description, Port: d.Wireguard.ListenPort})
 		}
 		entry, ok := tree[id]
 		if !ok {
@@ -490,7 +489,7 @@ func (s *WGServerStore) ListenPorts(ctx context.Context) ([]ListenPort, error) {
 			return nil, fmt.Errorf("config of %s: %w", id, err)
 		}
 		if rc.Wireguard != nil && rc.Wireguard.ListenPort != nil && rc.Wireguard.ListenPort.Port != 0 {
-			out = append(out, ListenPort{ID: id, Description: d.Description, Port: rc.Wireguard.ListenPort.Port, Down: d.State == "down"})
+			out = append(out, ListenPort{ID: id, Description: d.Description, Port: rc.Wireguard.ListenPort.Port})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

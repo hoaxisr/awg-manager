@@ -41,13 +41,15 @@ type usedSubnet struct {
 	off bool
 }
 
-// neighbourScope — какие соседи по роутеру мешают подсети и порту сервера.
+// neighbourScope — какие соседи по роутеру мешают подсети сервера. Порт занят
+// всегда, и у выключенного: роутер назначить его второму не даёт, а подсеть —
+// даёт, отказывая лишь включить обоих сразу (KeeneticOS 5.2).
 type neighbourScope int
 
 const (
-	// anyNeighbour — новые подсеть и порт: занимает их и выключенный интерфейс.
+	// anyNeighbour — новая подсеть: занимает её и выключенный интерфейс.
 	anyNeighbour neighbourScope = iota
-	// workingNeighbour — восстановление: подсеть и порт уже выданы клиентам,
+	// workingNeighbour — восстановление: подсеть уже выдана клиентам,
 	// выключенный сосед не повод оставить их без сервера.
 	workingNeighbour
 	// sameSubnet — правка, не меняющая подсеть: пересечение, возникшее раньше,
@@ -326,7 +328,7 @@ type usedPort struct {
 // cached view may still carry the port an edit has just replaced. The
 // interface whose name matches excludeIface is skipped so Update can keep its
 // current port.
-func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string, scope neighbourScope) ([]usedPort, error) {
+func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string) ([]usedPort, error) {
 	all := s.settings.GetManagedServers()
 	out := make([]usedPort, 0, len(all))
 	ours := map[string]bool{excludeIface: true}
@@ -341,8 +343,9 @@ func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string, 
 	if err != nil {
 		return nil, err
 	}
-	// Порт, на котором правимый сервер уже стоит вместе с чужим (тот может быть
-	// выключен): правке остальных полей это не помеха.
+	// Порт, на котором правимый сервер уже стоит вместе с чужим: правке
+	// остальных полей это не помеха. KeeneticOS 5.2 такого не допускает,
+	// прежние прошивки не проверены.
 	shared := 0
 	for _, p := range router {
 		if p.ID == excludeIface {
@@ -350,7 +353,7 @@ func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string, 
 		}
 	}
 	for _, p := range router {
-		if ours[p.ID] || p.Port == shared || p.Down && scope == workingNeighbour {
+		if ours[p.ID] || p.Port == shared {
 			continue
 		}
 		owner := "интерфейс " + p.ID

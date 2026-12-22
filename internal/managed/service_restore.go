@@ -366,6 +366,7 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 	// запись — чужая, в том числе ещё не видимая памяти (ifcreated под
 	// нагрузкой опаздывает до ~7 с): ошибка без настроек (F574).
 	existingOK := liveSameIdentity && target == sv.InterfaceName
+	twins := s.disabledTwinsNote(ctx, sv, target)
 	var missingSegs []string
 	sv.LANSegments, missingSegs = s.presentLANSegments(ctx, sv.LANSegments)
 	if err := s.applyOne(ctx, target, sv, persistMode, existingOK); err != nil {
@@ -397,8 +398,42 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 	if note := s.lostPeerSubnetsNote(target, sv.Peers, nil); note != "" {
 		notes = append(notes, note)
 	}
+	if twins != "" {
+		notes = append(notes, twins)
+		s.appLog.Warn("managed-restore-disabled-twin", target, twins)
+	}
 	outcome.Warning = strings.Join(notes, " ")
 	return outcome
+}
+
+// disabledTwinsNote — выключенные интерфейсы с подсетью сервера. Восстановлению
+// они не помеха (workingNeighbour), но включить такой рядом с сервером роутер
+// откажет, и узнать об этом лучше сейчас. Пусто — таких нет.
+func (s *Service) disabledTwinsNote(ctx context.Context, sv ManagedServerExport, target string) string {
+	subnet, err := parseManagedSubnet(sv.Address, sv.Mask)
+	var used []usedSubnet
+	if err == nil {
+		used, err = s.listUsedSubnets(ctx, target)
+	}
+	if err != nil {
+		s.appLog.Warn("managed-restore-disabled-twin", target, "выключенные соседи не проверены: "+err.Error())
+		return ""
+	}
+	var twins []string
+	for _, u := range used {
+		if u.off && subnetsOverlap(subnet, u.cidr) {
+			name := u.id
+			if u.label != u.id {
+				name = fmt.Sprintf("«%s» (%s)", u.label, u.id)
+			}
+			twins = append(twins, name+" — "+u.cidr.String())
+		}
+	}
+	if len(twins) == 0 {
+		return ""
+	}
+	return "Подсеть сервера занимают и выключенные интерфейсы: " + strings.Join(twins, ", ") +
+		". Пока они выключены, всё работает; включить их вместе с сервером роутер не даст."
 }
 
 // preflight runs read-only conflict checks for one server. Returns a slice

@@ -276,26 +276,29 @@ func TestDisabledLANSegmentStaysKnown(t *testing.T) {
 // восстановлению мешает.
 func TestDisabledTwinDoesNotBlockServer(t *testing.T) {
 	const (
-		down     = `{"id":"Bridge7","type":"Bridge","description":"Guest","state":"down"}`
-		up       = `{"id":"Bridge7","type":"Bridge","description":"Guest","state":"up","address":"10.7.0.1","mask":"255.255.255.0"}`
-		rc       = `{"ip":{"address":{"address":"10.7.0.1","mask":"255.255.255.0"}}}`
-		wgDown   = `{"id":"Wireguard8","type":"Wireguard","state":"down"}`
-		wgDownRC = `{"wireguard":{"listen-port":{"port":51820}}}`
+		down = `{"id":"Bridge7","type":"Bridge","description":"Guest","state":"down"}`
+		up   = `{"id":"Bridge7","type":"Bridge","description":"Guest","state":"up","address":"10.7.0.1","mask":"255.255.255.0"}`
+		rc   = `{"ip":{"address":{"address":"10.7.0.1","mask":"255.255.255.0"}}}`
 	)
 	sv := storage.ManagedServer{InterfaceName: "Wireguard1", Address: "10.7.0.1", Mask: "255.255.255.0", ListenPort: 51820,
 		PrivateKey: validPrivateKey(3), Policy: "none", ASC: ascDisabled,
 		Peers: []storage.ManagedPeer{{PublicKey: validPeerKey(4), TunnelIP: "10.7.0.2/32", Enabled: true}}}
 	twin := func(g *stateAwareGetter, bridge string) {
-		g.foreign = map[string]string{"Bridge7": bridge, "Wireguard8": wgDown}
-		g.foreignRC = map[string]string{"Bridge7": rc, "Wireguard8": wgDownRC}
+		g.foreign = map[string]string{"Bridge7": bridge}
+		g.foreignRC = map[string]string{"Bridge7": rc}
+	}
+
+	warned := func(t *testing.T, o RestoreOutcome, want string) {
+		t.Helper()
+		if !strings.Contains(o.Warning, want) || !strings.Contains(o.Warning, "включить их вместе с сервером роутер не даст") {
+			t.Errorf("предупреждение: %q", o.Warning)
+		}
 	}
 
 	t.Run("правка имени", func(t *testing.T) {
 		svc, store, getter := newCreateTestService(t)
 		addTestServer(t, store, "10.7.0.1", "255.255.255.0")
 		twin(getter, down)
-		// Порт стоит вместе с соседом и на роутере, как у живого сервера.
-		getter.foreignRC["Wireguard1"] = `{"wireguard":{"listen-port":{"port":51820}}}`
 		name := "Дом"
 		req := UpdateServerRequest{Address: "10.7.0.1", Mask: "24", ListenPort: 51820, Description: &name}
 		if err := svc.Update(context.Background(), "Wireguard1", req); err != nil {
@@ -323,10 +326,23 @@ func TestDisabledTwinDoesNotBlockServer(t *testing.T) {
 			if _, ok := store.GetManagedServerByID("Wireguard1"); ok != (tc.want == "created") {
 				t.Errorf("запись: %v", ok)
 			}
+			if tc.want == "created" {
+				warned(t, out[0], ": «Guest» (Bridge7) — 10.7.0.0/24.")
+			}
 		})
 	}
+	t.Run("соседа нет", func(t *testing.T) {
+		svc, _, getter := newCreateTestService(t)
+		twin(getter, down)
+		getter.foreignRC = map[string]string{"Bridge7": `{"ip":{"address":{"address":"10.8.0.1","mask":"255.255.255.0"}}}`}
+		out := svc.Restore(context.Background(), []ManagedServerExport{sv}, RestoreOptions{})
+		if len(out) != 1 || out[0].Action != "created" || out[0].Warning != "" {
+			t.Fatalf("outcomes: %+v", out)
+		}
+	})
 	t.Run("восстановление", func(t *testing.T) {
-		live := map[string]restoreLiveEntry{"Wireguard8": {Present: true, List: wgDown, RC: `{"ip":{"address":{"address":"10.7.0.1","mask":"255.255.255.0"}},"wireguard":{"listen-port":{"port":51820}}}`}}
+		live := map[string]restoreLiveEntry{"Wireguard8": {Present: true, List: `{"id":"Wireguard8","type":"Wireguard","state":"down"}`,
+			RC: `{"ip":{"address":{"address":"10.7.0.1","mask":"255.255.255.0"}},"wireguard":{"listen-port":{"port":51821}}}`}}
 		s, _, _, _, _ := newDriftService(t, live, sv)
 		drift, err := s.Drift(context.Background())
 		if err != nil {
@@ -334,19 +350,53 @@ func TestDisabledTwinDoesNotBlockServer(t *testing.T) {
 		}
 		if out := s.RestoreDrift(context.Background(), drift, RestoreOptions{}); len(out) != 1 || out[0].Action != "created" {
 			t.Fatalf("outcomes: %+v", out)
+		} else {
+			warned(t, out[0], ": Wireguard8 — 10.7.0.0/24.")
 		}
 	})
-	t.Run("импорт на живой сервер без записи", func(t *testing.T) {
-		live := map[string]restoreLiveEntry{"Wireguard1": {Present: true, Address: "10.7.0.1", Mask: "255.255.255.0", PublicKey: mustDerivePublicKey(t, sv.PrivateKey),
-			RC: `{"wireguard":{"listen-port":{"port":51820},"asc":{"jc":"0"}}}`}}
-		s, store, _, _, _ := newDriftService(t, live)
-		if out := s.Restore(context.Background(), []ManagedServerExport{sv}, RestoreOptions{}); len(out) != 1 || out[0].Action != "created" {
-			t.Fatalf("outcomes: %+v", out)
-		}
-		if _, ok := store.GetManagedServerByID("Wireguard1"); !ok {
-			t.Error("сервер не записан")
-		}
-	})
+	// Порт выключенного роутер считает занятым (стенд, KeeneticOS 5.2).
+	for name, restore := range map[string]func(*testing.T, *Service) []RestoreOutcome{
+		"импорт": func(_ *testing.T, s *Service) []RestoreOutcome {
+			return s.Restore(context.Background(), []ManagedServerExport{sv}, RestoreOptions{})
+		},
+		"восстановление": func(t *testing.T, s *Service) []RestoreOutcome {
+			if err := s.settings.AddManagedServer(sv); err != nil {
+				t.Fatal(err)
+			}
+			return s.RestoreDrift(context.Background(), []ManagedServerExport{sv}, RestoreOptions{})
+		},
+	} {
+		t.Run("порт выключенного соседа, "+name, func(t *testing.T) {
+			s, _, _, poster, _ := newDriftService(t, map[string]restoreLiveEntry{"Wireguard6": {Present: true,
+				List: `{"id":"Wireguard6","type":"Wireguard","description":"Дача","state":"down","conf":"disabled","wireguard":{"listen-port":51820}}`,
+				RC:   `{"wireguard":{"listen-port":{"port":51820}}}`}})
+			out := restore(t, s)
+			if len(out) != 1 || out[0].Action != "conflict" || !strings.Contains(strings.Join(out[0].Conflicts, " "), "listen-port 51820 уже используется: интерфейс «Дача» (Wireguard6)") {
+				t.Fatalf("outcomes: %+v", out)
+			}
+			if len(poster.posts) != 0 {
+				t.Errorf("до отказа ушли команды: %v", poster.posts)
+			}
+		})
+	}
+	// Себе сервер не сосед — и работающий, и выключенный.
+	pub := mustDerivePublicKey(t, sv.PrivateKey)
+	for name, entry := range map[string]string{
+		"работает": `{"id":"Wireguard1","type":"Wireguard","state":"up","address":"10.7.0.1","mask":"255.255.255.0","wireguard":{"public-key":"` + pub + `"}}`,
+		"выключен": `{"id":"Wireguard1","type":"Wireguard","state":"down","wireguard":{"public-key":"` + pub + `"}}`,
+	} {
+		t.Run("импорт на живой сервер без записи, "+name, func(t *testing.T) {
+			live := map[string]restoreLiveEntry{"Wireguard1": {Present: true, List: entry, PublicKey: pub,
+				RC: `{"ip":{"address":{"address":"10.7.0.1","mask":"255.255.255.0"}},"wireguard":{"listen-port":{"port":51820},"asc":{"jc":"0"}}}`}}
+			s, store, _, _, _ := newDriftService(t, live)
+			if out := s.Restore(context.Background(), []ManagedServerExport{sv}, RestoreOptions{}); len(out) != 1 || out[0].Action != "created" || out[0].Warning != "" {
+				t.Fatalf("outcomes: %+v", out)
+			}
+			if _, ok := store.GetManagedServerByID("Wireguard1"); !ok {
+				t.Error("сервер не записан")
+			}
+		})
+	}
 }
 
 // Сети пира, с которыми пересекается выключенный интерфейс: правке остального
