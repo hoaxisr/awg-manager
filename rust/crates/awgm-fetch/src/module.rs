@@ -438,14 +438,14 @@ mod tests {
     async fn module_stdout_failure_stops_download() {
         let b = body(1 << 20);
         let p = pki(Validity::Ok);
-        // Тишина ограничена 2 с (не короче: под нагрузкой кусок может прийти не сразу).
+        // Тишина ограничена 10 с (не короче: под нагрузкой кусок может прийти не сразу).
         // Сервер отдал больше 5 % и замолчал: при докачке упёрлись бы в тишину (код 10),
         // при остановке по ошибке stdout — код 1.
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", b.len());
         let (port, _) = serve_once(p.server, Act::Stall(head, b[..100 << 10].to_vec())).await;
         let a = Tmp::new("m-stdout");
         let calls = Rc::new(Cell::new(0));
-        let e = run(req(url(port), &a, None, None), &Opts { idle_timeout: std::time::Duration::from_secs(2), ..Opts::new(p.roots) }, &mut Broken(calls.clone())).await.unwrap_err();
+        let e = run(req(url(port), &a, None, None), &Opts { idle_timeout: std::time::Duration::from_secs(10), ..Opts::new(p.roots) }, &mut Broken(calls.clone())).await.unwrap_err();
         assert_eq!(e.code(), 1, "{e:?}");
         assert!(e.to_string().starts_with("stdout:"), "{e}");
         assert_eq!(calls.get(), 1);
