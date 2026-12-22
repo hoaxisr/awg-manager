@@ -86,7 +86,11 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		for _, p := range server.Peers {
 			used = append(used, p.TunnelIP)
 		}
-		req.TunnelIP = peerip.NextFree(server.Address, used)
+		subnet, err := parseManagedSubnet(server.Address, server.Mask)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", peerip.ErrNoFree, err)
+		}
+		req.TunnelIP = peerip.NextFree(net.ParseIP(server.Address), subnet, used)
 		if req.TunnelIP == "" {
 			return nil, peerip.ErrNoFree
 		}
@@ -153,19 +157,22 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 	var remote []string
 	var router peersubnet.Router
 	var aclEdit peerACLEdit
+	// Блокировка — после генерации ключей и сигнатуры (exec awg — не под ней).
+	// Сервер перечитывается уже под ней: параллельная правка могла сменить его
+	// подсеть (F1037) и сети соседей, по которым строится план ACL (F508).
+	defer s.LockPeerSubnets()()
+	if server, ok = s.settings.GetManagedServerByID(id); !ok {
+		return nil, fmt.Errorf("managed server not found: %s", id)
+	}
+	if err := s.validateTunnelIP(server, req.TunnelIP); err != nil {
+		return nil, err
+	}
 	if len(req.RemoteSubnets) == 0 {
 		if iface, err = s.requireServer(ctx, ifaceName); err != nil {
 			return nil, err
 		}
 	} else {
 		// F508: занятые → валидация → роутер → запись под одной блокировкой.
-		// Берётся после генерации ключей и сигнатуры (exec awg — не под ней),
-		// а запись сервера перечитывается уже под ней: план ACL строится по
-		// сетям соседей, которые параллельная правка могла сменить.
-		defer s.LockPeerSubnets()()
-		if server, ok = s.settings.GetManagedServerByID(id); !ok {
-			return nil, fmt.Errorf("managed server not found: %s", id)
-		}
 		snap, c, ok, err := s.occupiedSnapshot(ctx, ifaceName)
 		if err != nil {
 			return nil, fmt.Errorf("occupied subnets: %w", err)
@@ -699,13 +706,12 @@ func (s *Service) validateTunnelIP(server *storage.ManagedServer, tunnelIP strin
 		return fmt.Errorf("tunnel IP %s must be a host address (/%d)", tunnelIP, bits)
 	}
 
-	// Check it's in the server's subnet
-	serverIP := net.ParseIP(server.Address)
-	serverMask := net.IPMask(net.ParseIP(server.Mask).To4())
-	if serverIP == nil || serverMask == nil {
-		return nil // Skip subnet check if server address is unparseable
+	// Check it's in the server's subnet. Подсеть не разобралась — отказ:
+	// проверить адрес не с чем (F1037).
+	serverNet, err := parseManagedSubnet(server.Address, server.Mask)
+	if err != nil {
+		return fmt.Errorf("подсеть сервера: %w", err)
 	}
-	serverNet := &net.IPNet{IP: serverIP.Mask(serverMask), Mask: serverMask}
 
-	return validatePeerTunnelIP(serverNet, serverIP, ip)
+	return validatePeerTunnelIP(serverNet, net.ParseIP(server.Address), ip)
 }

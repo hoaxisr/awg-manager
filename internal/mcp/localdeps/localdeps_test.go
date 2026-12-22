@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1933,7 +1934,8 @@ func (f *fakeManaged) AddPeer(_ context.Context, id string, req managed.AddPeerR
 			for _, p := range f.servers[i].Peers {
 				used = append(used, p.TunnelIP)
 			}
-			tunnelIP = peerip.NextFree(f.servers[i].Address, used)
+			mask := net.IPMask(net.ParseIP(f.servers[i].Mask).To4())
+			tunnelIP = peerip.NextFree(net.ParseIP(f.servers[i].Address), &net.IPNet{IP: net.ParseIP(f.servers[i].Address), Mask: mask}, used)
 		}
 		if tunnelIP == "" {
 			return nil, peerip.ErrNoFree

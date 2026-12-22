@@ -9,6 +9,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/peersubnet"
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // rfc1918Networks lists the private IPv4 ranges that are valid for a
@@ -204,7 +205,7 @@ func (s *Service) reserveServerSubnet(ctx context.Context, address, mask string,
 		label = "сервер " + excludeIface + " (правка)"
 	}
 	u := &usedSubnet{label: label, cidr: cidr}
-	pt := &usedPort{iface: label, port: port}
+	pt := &usedPort{owner: label, port: port}
 	if s.inflight == nil {
 		s.inflight = make(map[*usedSubnet]struct{})
 		s.inflightPorts = make(map[*usedPort]struct{})
@@ -276,32 +277,76 @@ func findConflict(candidate *net.IPNet, used []usedSubnet) *usedSubnet {
 	return nil
 }
 
-// usedPort pairs a Wireguard listen port with the interface name that
-// owns it; returned by listUsedListenPorts so the caller can produce
-// a useful error message if the candidate collides.
+// usedPort pairs a Wireguard listen port with a description of its owner;
+// returned by listUsedListenPorts so the caller can produce a useful error
+// message if the candidate collides.
 type usedPort struct {
-	iface string
+	owner string
 	port  int
 }
 
-// listUsedListenPorts returns the listen ports already claimed by other
-// AWGM-managed servers. Only the local ManagedServers slice is consulted
-// — system Wireguard servers are out of scope (the operator picks their
-// ports through Keenetic's own UI). The interface whose name matches
-// excludeIface is skipped so Update can keep its current port.
-func (s *Service) listUsedListenPorts(excludeIface string) []usedPort {
+// listUsedListenPorts returns the listen ports already claimed: by other
+// AWGM-managed servers (from storage) and by every other WireguardN on the
+// router — system servers and nativewg tunnels alike (F1037). The router's
+// view of our own servers is not consulted: storage is what we apply, and the
+// cached view may still carry the port an edit has just replaced. The
+// interface whose name matches excludeIface is skipped so Update can keep its
+// current port.
+func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string) ([]usedPort, error) {
 	all := s.settings.GetManagedServers()
 	out := make([]usedPort, 0, len(all))
+	ours := map[string]bool{excludeIface: true}
 	for _, sv := range all {
-		if sv.InterfaceName == excludeIface {
+		ours[sv.InterfaceName] = true
+		if sv.InterfaceName == excludeIface || sv.ListenPort == 0 {
 			continue
 		}
-		if sv.ListenPort == 0 {
-			continue
-		}
-		out = append(out, usedPort{iface: sv.InterfaceName, port: sv.ListenPort})
+		out = append(out, usedPort{owner: "сервер " + sv.InterfaceName, port: sv.ListenPort})
 	}
-	return out
+	router, err := s.queries.WGServers.ListenPorts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Порт, на котором правимый сервер уже стоит вместе с чужим (тот может быть
+	// выключен): правке остальных полей это не помеха.
+	shared := 0
+	for _, p := range router {
+		if p.ID == excludeIface {
+			shared = p.Port
+		}
+	}
+	for _, p := range router {
+		if ours[p.ID] || p.Port == shared {
+			continue
+		}
+		owner := "интерфейс " + p.ID
+		if p.Description != "" {
+			owner = fmt.Sprintf("интерфейс «%s» (%s)", p.Description, p.ID)
+		}
+		out = append(out, usedPort{owner: owner, port: p.Port})
+	}
+	return out, nil
+}
+
+// peersFitSubnet — годятся ли адреса пиров для новой подсети сервера. Роутер
+// разрешает пиру только его адрес, а в .conf он уже выдан: за сменой подсети
+// он не переедет, и клиент молча перестал бы работать (F1037).
+func peersFitSubnet(peers []storage.ManagedPeer, address, mask string) error {
+	subnet, err := parseManagedSubnet(address, mask)
+	if err != nil {
+		return err
+	}
+	stray := 0
+	for _, p := range peers {
+		ip, _, err := net.ParseCIDR(p.TunnelIP)
+		if err != nil || validatePeerTunnelIP(subnet, net.ParseIP(address), ip) != nil {
+			stray++
+		}
+	}
+	if stray > 0 {
+		return fmt.Errorf("подсеть не изменена: в %s не помещаются адреса клиентов: %d. Сначала смените эти адреса или удалите клиентов", subnet, stray)
+	}
+	return nil
 }
 
 // findPortConflict returns the first interface that already uses port,

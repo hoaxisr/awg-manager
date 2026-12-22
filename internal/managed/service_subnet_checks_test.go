@@ -1,0 +1,226 @@
+package managed
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/storage"
+)
+
+func addTestServer(t *testing.T, store *storage.SettingsStore, address, mask string, peerIPs ...string) {
+	t.Helper()
+	sv := storage.ManagedServer{InterfaceName: "Wireguard1", Address: address, Mask: mask, ListenPort: 51820, Policy: "none"}
+	for i, ip := range peerIPs {
+		sv.Peers = append(sv.Peers, storage.ManagedPeer{PublicKey: fmt.Sprintf("PUB%d", i), TunnelIP: ip, Enabled: true})
+	}
+	if err := store.AddManagedServer(sv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// F1037: свободный адрес — в подсети сервера по её маске, а не в /24 вокруг
+// его адреса.
+func TestAddPeer_AllocatesInsideServerMask(t *testing.T) {
+	first253 := make([]string, 0, 253)
+	for n := 2; n < 256; n++ {
+		first253 = append(first253, fmt.Sprintf("10.7.0.%d/32", n))
+	}
+	for _, tc := range []struct {
+		name, address, mask string
+		peers               []string
+		want                string // "" — адресов нет
+	}{
+		{"/28 не с начала октета", "10.7.0.17", "255.255.255.240", nil, "10.7.0.18/32"},
+		{"/30 занята", "10.7.0.17", "255.255.255.252", []string{"10.7.0.18/32"}, ""},
+		{"/16 за пределами октета", "10.7.0.1", "255.255.0.0", first253, "10.7.1.0/32"},
+		{"маска числом", "10.7.0.17", "28", nil, "10.7.0.18/32"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, _ := newCreateTestService(t)
+			addTestServer(t, store, tc.address, tc.mask, tc.peers...)
+			peer, err := svc.AddPeer(context.Background(), "Wireguard1", AddPeerRequest{Description: "phone"})
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("выдан %s", peer.TunnelIP)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if peer.TunnelIP != tc.want {
+				t.Errorf("выдан %s, нужен %s", peer.TunnelIP, tc.want)
+			}
+		})
+	}
+}
+
+// Адрес сервера не разобрался — проверить адрес пира не с чем: отказ без
+// команд на роутер.
+func TestAddPeer_UnparsableServerAddressRefuses(t *testing.T) {
+	svc, store, _ := newCreateTestService(t)
+	addTestServer(t, store, "мусор", "255.255.255.0")
+	if _, err := svc.AddPeer(context.Background(), "Wireguard1", AddPeerRequest{TunnelIP: "10.7.0.2/32"}); err == nil {
+		t.Fatal("пир добавлен без проверки подсети")
+	}
+	if posts := svc.transport.(*recordingPoster).posts; len(posts) != 0 {
+		t.Errorf("до отказа ушли команды: %v", posts)
+	}
+}
+
+// Смена подсети при пирах вне новой: отказ с их числом до команд на роутер.
+func TestUpdate_SubnetChangeKeepsPeersInside(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, mask string
+		peers               []string
+		wantErr             string // "" — правка проходит
+	}{
+		{"другая подсеть", "10.8.0.1", "24", []string{"10.7.0.2/32", "10.7.0.3/32"}, "клиентов: 2"},
+		{"маска уже", "10.7.0.1", "28", []string{"10.7.0.2/32", "10.7.0.99/32"}, "клиентов: 1"},
+		{"адрес сервера занят клиентом", "10.7.0.2", "24", []string{"10.7.0.2/32"}, "клиентов: 1"},
+		{"все внутри", "10.7.0.1", "16", []string{"10.7.0.2/32", "10.7.0.99/32"}, ""},
+		{"пиров нет", "10.8.0.1", "24", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, _ := newCreateTestService(t)
+			addTestServer(t, store, "10.7.0.1", "255.255.255.0", tc.peers...)
+			err := svc.Update(context.Background(), "Wireguard1", UpdateServerRequest{Address: tc.address, Mask: tc.mask, ListenPort: 51820})
+			posts := svc.transport.(*recordingPoster).posts
+			sv, _ := store.GetManagedServerByID("Wireguard1")
+			if tc.wantErr == "" {
+				if err != nil || sv.Address != tc.address {
+					t.Fatalf("err=%v, адрес %s", err, sv.Address)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err=%v, нужно %q", err, tc.wantErr)
+			}
+			if len(posts) != 0 || sv.Address != "10.7.0.1" {
+				t.Errorf("до отказа ушли команды %v, адрес %s", posts, sv.Address)
+			}
+		})
+	}
+}
+
+// Уже разъехавшийся сервер (подсеть сменили прежней версией) остаётся
+// правимым: подсеть не меняется — пиры ни при чём.
+func TestUpdate_StrayPeersDoNotBlockOtherFields(t *testing.T) {
+	svc, store, _ := newCreateTestService(t)
+	addTestServer(t, store, "10.8.0.1", "255.255.255.0", "10.7.0.2/32")
+	if err := svc.Update(context.Background(), "Wireguard1", UpdateServerRequest{Address: "10.8.0.1", Mask: "24", ListenPort: 51821}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Порт занят чужим WireGuard — системным сервером (поднятым или нет) или
+// туннелем nativewg: отказ до команд, с именем занявшего.
+func TestCreate_PortTakenOnRouter(t *testing.T) {
+	const port = 51830
+	for name, seed := range map[string]func(*stateAwareGetter){
+		"порт в работе": func(g *stateAwareGetter) {
+			g.foreign = map[string]string{"Wireguard7": `{"id":"Wireguard7","type":"Wireguard","description":"Дача","wireguard":{"listen-port":51830}}`}
+		},
+		"порт в настройках": func(g *stateAwareGetter) {
+			g.foreign = map[string]string{"Wireguard7": `{"id":"Wireguard7","type":"Wireguard","description":"Дача"}`}
+			g.foreignRC = map[string]string{"Wireguard7": `{"wireguard":{"listen-port":{"port":51830}}}`}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, store, getter := newCreateTestService(t)
+			seed(getter)
+			_, err := svc.Create(context.Background(), CreateServerRequest{Address: "10.9.0.1", Mask: "24", ListenPort: port})
+			if err == nil || !strings.Contains(err.Error(), "listen-port 51830") || !strings.Contains(err.Error(), "Дача") {
+				t.Fatalf("err = %v", err)
+			}
+			if posts := svc.transport.(*recordingPoster).posts; len(posts) != 0 || len(store.GetManagedServers()) != 0 {
+				t.Errorf("до отказа ушли команды: %v", posts)
+			}
+		})
+	}
+}
+
+// Порты роутера не прочитались — отказ, а не пропуск проверки (как F573).
+func TestCreate_PortsUnreadableRefuses(t *testing.T) {
+	svc, _, getter := newCreateTestService(t)
+	down := errors.New("rci down")
+	getter.rcHook = func() error { return down }
+	if _, err := svc.Create(context.Background(), CreateServerRequest{Address: "10.9.0.1", Mask: "24", ListenPort: 51830}); !errors.Is(err, down) {
+		t.Fatalf("err = %v, нужен отказ чтения", err)
+	}
+	if posts := svc.transport.(*recordingPoster).posts; len(posts) != 0 {
+		t.Errorf("до отказа ушли команды: %v", posts)
+	}
+}
+
+// Сервер уже делит порт с чужим интерфейсом (тот выключен): менять остальное
+// можно, а перейти на другой занятый порт — нет.
+func TestUpdate_AlreadySharedPortDoesNotBlock(t *testing.T) {
+	svc, store, getter := newCreateTestService(t)
+	addTestServer(t, store, "10.7.0.1", "255.255.255.0")
+	getter.foreign = map[string]string{
+		"Wireguard7": `{"id":"Wireguard7","type":"Wireguard"}`,
+		"Wireguard8": `{"id":"Wireguard8","type":"Wireguard"}`,
+	}
+	getter.foreignRC = map[string]string{
+		"Wireguard1": `{"wireguard":{"listen-port":{"port":51820}}}`,
+		"Wireguard7": `{"wireguard":{"listen-port":{"port":51820}}}`,
+		"Wireguard8": `{"wireguard":{"listen-port":{"port":51830}}}`,
+	}
+	req := UpdateServerRequest{Address: "10.7.0.1", Mask: "24", ListenPort: 51820}
+	if err := svc.Update(context.Background(), "Wireguard1", req); err != nil {
+		t.Errorf("прежний порт: %v", err)
+	}
+	req.ListenPort = 51830
+	if err := svc.Update(context.Background(), "Wireguard1", req); err == nil || !strings.Contains(err.Error(), "Wireguard8") {
+		t.Errorf("занятый порт: err = %v", err)
+	}
+}
+
+// Свой порт правке не мешает, даже если роутер его показывает.
+func TestUpdate_OwnPortOnRouterIsNotConflict(t *testing.T) {
+	svc, store, getter := newCreateTestService(t)
+	addTestServer(t, store, "10.7.0.1", "255.255.255.0")
+	getter.foreignRC = map[string]string{"Wireguard1": `{"wireguard":{"listen-port":{"port":51820}}}`}
+	desc := "Новое имя"
+	if err := svc.Update(context.Background(), "Wireguard1", UpdateServerRequest{Address: "10.7.0.1", Mask: "24", ListenPort: 51820, Description: &desc}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Смена подсети и добавление пира идут по одному: иначе пир, добавленный между
+// проверкой адресов и записью новой подсети, остался бы в прежней.
+func TestSubnetChangeAndAddPeerShareLock(t *testing.T) {
+	for name, act := range map[string]func(*Service) error{
+		"смена подсети": func(s *Service) error {
+			return s.Update(context.Background(), "Wireguard1", UpdateServerRequest{Address: "10.8.0.1", Mask: "24", ListenPort: 51820})
+		},
+		"добавление пира": func(s *Service) error {
+			_, err := s.AddPeer(context.Background(), "Wireguard1", AddPeerRequest{Description: "phone"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, store, _ := newCreateTestService(t)
+			addTestServer(t, store, "10.7.0.1", "255.255.255.0")
+			poster := svc.transport.(*recordingPoster)
+			apply, seen := poster.onPost, 0
+			poster.onPost = func(m map[string]interface{}) {
+				seen++
+				if !svc.PeerSubnetsLocked() {
+					t.Errorf("команда без блокировки: %v", m)
+				}
+				apply(m)
+			}
+			if err := act(svc); err != nil {
+				t.Fatal(err)
+			}
+			if seen == 0 {
+				t.Fatal("команд не было")
+			}
+		})
+	}
+}

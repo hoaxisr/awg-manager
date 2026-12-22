@@ -1022,9 +1022,11 @@ func (h *ServersHandler) validateServerPeerTunnelIP(server *ndms.WireguardServer
 		_, bits := ipNet.Mask.Size()
 		return fmt.Errorf("tunnel IP %s must be a host address (/%d)", tunnelIP, bits)
 	}
+	// Подсеть не разобралась — отказ, а не пропуск: проверить адрес не с чем
+	// (F1037, как у серверов панели).
 	serverNet := serverSubnetOf(server)
 	if serverNet == nil {
-		return nil
+		return fmt.Errorf("подсеть сервера неизвестна (адрес %q, маска %q)", server.Address, server.Mask)
 	}
 	serverIP := net.ParseIP(server.Address)
 	if !serverNet.Contains(ip) {

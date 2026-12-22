@@ -702,9 +702,9 @@ func TestValidateServerPeerTunnelIP(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", ip, err, want)
 		}
 	}
-	// Подсеть неизвестна — проверять не с чем.
-	if err := h.validateServerPeerTunnelIP(&ndms.WireguardServer{}, "10.9.1.2/32"); err != nil {
-		t.Errorf("unknown subnet: %v", err)
+	// Подсеть неизвестна — проверить не с чем: отказ (F1037).
+	if err := h.validateServerPeerTunnelIP(&ndms.WireguardServer{}, "10.9.1.2/32"); err == nil {
+		t.Error("адрес принят при неизвестной подсети сервера")
 	}
 }
 

@@ -429,6 +429,51 @@ func (s *WGServerStore) InterfaceRCRawRecent(ctx context.Context, id string, max
 	return raw, ok, nil
 }
 
+// ListenPort — порт WG-интерфейса роутера.
+type ListenPort struct {
+	ID          string
+	Description string
+	Port        int
+}
+
+// ListenPorts — порты всех WireguardN (серверов и туннелей) из уже имеющихся
+// снимка списка и дерева rc: рабочий порт и заданный в настройках — у
+// выключенного интерфейса рабочего может не быть. Сбой чтения — ошибка, а не
+// неполный список.
+func (s *WGServerStore) ListenPorts(ctx context.Context) ([]ListenPort, error) {
+	raw, err := s.wireguardInterfaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := s.rcTree.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list interface configs: %w", err)
+	}
+	var out []ListenPort
+	for id, data := range raw {
+		var d rciWireguardDetail
+		if err := json.Unmarshal(data, &d); err != nil {
+			return nil, fmt.Errorf("interface %s: %w", id, err)
+		}
+		if d.Wireguard != nil && d.Wireguard.ListenPort != 0 {
+			out = append(out, ListenPort{ID: id, Description: d.Description, Port: d.Wireguard.ListenPort})
+		}
+		entry, ok := tree[id]
+		if !ok {
+			continue
+		}
+		var rc rciRCInterface
+		if err := json.Unmarshal(entry, &rc); err != nil {
+			return nil, fmt.Errorf("config of %s: %w", id, err)
+		}
+		if rc.Wireguard != nil && rc.Wireguard.ListenPort != nil && rc.Wireguard.ListenPort.Port != 0 {
+			out = append(out, ListenPort{ID: id, Description: d.Description, Port: rc.Wireguard.ListenPort.Port})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
 func (s *WGServerStore) fetchAll(ctx context.Context) ([]ndms.WireguardServer, error) {
 	raw, err := s.wireguardInterfaces(ctx)
 	if err != nil {

@@ -188,6 +188,17 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 	defer release()
 
 	mask := s.resolveMask(req.Mask)
+	if req.Address != server.Address || mask != server.Mask {
+		// Подсеть и адреса пиров — под блокировкой правок пиров до выхода:
+		// добавленный параллельно пир остался бы в прежней подсети (F1037).
+		defer s.LockPeerSubnets()()
+		if server, ok = s.settings.GetManagedServerByID(id); !ok {
+			return fmt.Errorf("managed server not found: %s", id)
+		}
+		if err := peersFitSubnet(server.Peers, req.Address, mask); err != nil {
+			return err
+		}
+	}
 
 	// Build the set of NDMS-side mutations and send them in a single atomic
 	// RCI POST. Either every change applies or the whole payload is rejected,
@@ -251,19 +262,13 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 	// applyLANSegmentsRaw гарантирует, что невалидный запрос (неизвестный
 	// сегмент, недоступный каталог) не начнёт разрушать рабочий ACL.
 	if changes.addressChanged && len(server.LANSegments) > 0 {
-		// Сети пиров — свежие и под блокировкой их правок (см. SetLANSegments).
-		unlock := s.LockPeerSubnets()
-		var peerNets []string
-		if fresh, ok := s.settings.GetManagedServerByID(id); ok {
-			peerNets = serverPeerSubnets(fresh.Peers)
-		}
+		// Сети пиров прочитаны под блокировкой их правок (выше; см. SetLANSegments).
 		// Строки прежней подсети — наши: без этого они остались бы в списке.
 		var former []string
 		if old, err := parseManagedSubnet(changes.oldAddress, changes.oldMask); err == nil {
 			former = []string{old.String()}
 		}
-		err := s.applyLANSegmentsRaw(ctx, iface, req.Address, mask, server.LANSegments, peerNets, former)
-		unlock()
+		err := s.applyLANSegmentsRaw(ctx, iface, req.Address, mask, server.LANSegments, serverPeerSubnets(server.Peers), former)
 		if err != nil {
 			// Роутер уже сменил подсеть (rciUpdateServer выше), но storage ещё
 			// хранит старую — рассинхрон до следующего успешного Update. Это
@@ -754,8 +759,13 @@ func (s *Service) validateServerParams(ctx context.Context, address, mask string
 		return err
 	}
 
-	if portConflict := findPortConflict(port, append(s.listUsedListenPorts(excludeIface), inflightPorts...)); portConflict != nil {
-		return fmt.Errorf("listen-port %d уже используется managed-сервером %q", port, portConflict.iface)
+	usedPorts, err := s.listUsedListenPorts(ctx, excludeIface)
+	if err != nil {
+		// Занятость не проверить — отказ, а не пропуск (как подсеть, F573).
+		return fmt.Errorf("проверка занятости порта: %w", err)
+	}
+	if portConflict := findPortConflict(port, append(usedPorts, inflightPorts...)); portConflict != nil {
+		return fmt.Errorf("listen-port %d уже используется: %s", port, portConflict.owner)
 	}
 
 	used, err := s.listUsedSubnets(ctx, excludeIface)
