@@ -241,10 +241,10 @@ pub(crate) struct Owner {
     /// (`flying`): при молчащем NDMS события о туннеле проверок не копят.
     checks: JoinSet<(Dep, bool)>,
     flying: Vec<Check>,
-    /// Зависимость, по состоянию которой модуль уже запускали: состояние «выполнена» его не
-    /// устроило (ждёт, скажем, рукопожатия), второй такой запуск был бы горячим циклом.
-    /// Снимают `ready`, другая зависимость и «Запустить».
-    spent: Option<Dep>,
+    /// Зависимости, по состоянию которых модуль уже запускали с последнего `ready` или
+    /// «Запустить»: состояние «выполнена» его не устроило (ждёт, скажем, рукопожатия), второй
+    /// такой запуск был бы горячим циклом. Событие о зависимости до `/blocked` снимает её одну.
+    spent: Vec<Dep>,
     /// Текст последней строки `E ` этого запуска — причина выхода с 78.
     last_e: Option<String>,
     closing: bool,
@@ -303,7 +303,7 @@ impl Owner {
             wait: None,
             checks: JoinSet::new(),
             flying: Vec::new(),
-            spent: None,
+            spent: Vec::new(),
             last_e: None,
             closing: false,
             #[cfg(test)]
@@ -548,7 +548,7 @@ impl Owner {
         let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none() && !r.ready) else { return };
         r.ready = true;
         r.deadline = None;
-        self.spent = None;
+        self.spent.clear();
         self.set(ModuleState::Running, None);
     }
 
@@ -558,9 +558,6 @@ impl Owner {
         let running = dep.kind == DepKind::Module && self.peer_state(&dep.id) == Some(ModuleState::Running);
         let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none()) else { return };
         r.blocked = Some((dep.clone(), None));
-        if self.spent.as_ref().is_some_and(|d| *d != dep) {
-            self.spent = None;
-        }
         if running {
             self.met(&dep, Met::State);
         }
@@ -616,7 +613,7 @@ impl Owner {
     /// Зависимость выполнена: у живого — пометка, в `waiting` — запуск. По состоянию —
     /// только если такого запуска ещё не было (`spent`).
     fn met(&mut self, dep: &Dep, by: Met) {
-        if self.awaited() != Some(dep) || (by == Met::State && self.spent.as_ref() == Some(dep)) {
+        if self.awaited() != Some(dep) || (by == Met::State && self.spent.contains(dep)) {
             return;
         }
         match self.run.as_mut().and_then(|r| r.blocked.as_mut()) {
@@ -627,9 +624,17 @@ impl Owner {
 
     fn launch_met(&mut self, dep: Dep, by: Met) {
         if by == Met::State {
-            self.spent = Some(dep);
+            self.spent.push(dep);
         }
         self.launch();
+    }
+
+    /// Событие о зависимости пришло, пока модуль работает и `/blocked` ещё не прислал: он мог
+    /// решить раньше него — запуск по состоянию снова возможен.
+    fn renew(&mut self, dep: &Dep) {
+        if self.run.as_ref().is_some_and(|r| r.blocked.is_none()) {
+            self.spent.retain(|d| d != dep);
+        }
     }
 
     /// События шины — без ожиданий: `tap` без границы.
@@ -640,12 +645,15 @@ impl Owner {
             // Неизвестный или уже удалённый id — `is_up` даст «нет».
             CoreEvent::TunnelChanged { id } => {
                 let dep = Dep { kind: DepKind::Tunnel, id: id.to_string() };
+                self.renew(&dep);
                 if self.awaited() == Some(&dep) {
                     self.check(dep, Met::Event);
                 }
             }
             CoreEvent::ModuleChanged { name, state: ModuleState::Running } => {
-                self.met(&Dep { kind: DepKind::Module, id: name.to_string() }, Met::Event);
+                let dep = Dep { kind: DepKind::Module, id: name.to_string() };
+                self.renew(&dep);
+                self.met(&dep, Met::Event);
                 if matches!(self.wait, Some(Wait::Requires(_))) && self.manifest().requires.modules.contains(name) {
                     self.requires_or_launch();
                 }
@@ -663,7 +671,7 @@ impl Owner {
             (ModuleState::Waiting, Some(Wait::Blocked(_))) => true,
             (s, _) => return Err(ActionError::Conflict(s)),
         };
-        self.spent = None;
+        self.spent.clear();
         if blocked { self.launch() } else { self.begin() }
         Ok(())
     }
@@ -1355,8 +1363,8 @@ exit 0"#;
         x.w.ndms.ifaces().apply(h);
     }
 
-    /// `mx` с модулем `hello` и выключенным nativewg-туннелем `A`, чей интерфейс поднят.
-    async fn mx_tunnel() -> Mx {
+    /// `mx` с модулями `names` и выключенным nativewg-туннелем `A`, чей интерфейс поднят.
+    async fn mx_tunnel(names: &[&str]) -> Mx {
         let f = FakeNdms::start(KN1810).await;
         f.set_iface("Wireguard2", json!({"description": "tun [awgm:t-aaaaaa]", "state": "up", "summary": {"layer": {"conf": "running"}}, "conf-layer": "running"}));
         let mut data = CoreData::default();
@@ -1364,7 +1372,7 @@ exit 0"#;
         let mut seed = serde_json::to_value(&data).unwrap();
         seed["tunnels"][A]["owned"] = json!({"link": {"backend": "nativewg", "ndms": "Wireguard2", "kernel": "nwg2"}});
         let d = TmpDir::new("mod");
-        let mods = vec![module(&d, "hello", WAIT_CMD)];
+        let mods = names.iter().map(|n| module(&d, n, WAIT_CMD)).collect();
         let p = paths(&d);
         mx_on(f, d, Some(seed), p, mods).await
     }
@@ -1376,7 +1384,7 @@ exit 0"#;
     #[tokio::test]
     async fn module_blocked_then_dependency_event_starts() {
         let id: TunnelId = A.parse().unwrap();
-        let mut x = mx_tunnel().await;
+        let mut x = mx_tunnel(&["hello"]).await;
         let changed = |n: &str, h| CoreEvent::IfaceChanged { id: n.into(), hook: h };
 
         x.expect("hello", Starting).await;
@@ -1437,13 +1445,15 @@ exit 0"#;
     }
 
     // Туннель поднят, но модулю мало (ждёт рукопожатия): запуск по состоянию — один, дальше —
-    // по событию о туннеле, по одному на событие. Право на него возвращают `ready`, другая
-    // зависимость и «Запустить». Мутации: не помечать `spent` → `Starting` вместо `Waiting`
-    // (горячий цикл); не снимать его в `on_ready`, `on_blocked`, `start` → `Waiting` вместо
-    // `Starting` — красный; считать событие состоянием → запуска по событию нет, тест висит.
+    // по событию о туннеле, по одному на событие. Право на него возвращают `ready`, «Запустить»
+    // и событие между запуском и `/blocked`; другая зависимость — нет. Мутации: не помечать
+    // `spent` → `Starting` вместо `Waiting` (горячий цикл); не снимать его в `on_ready`,
+    // `start`, `renew` → `Waiting` вместо `Starting`; снимать при другой зависимости, по
+    // событию в `waiting` или после `/blocked` → `Starting` вместо `Waiting` — красный; считать событие состоянием →
+    // запуска по событию нет, тест висит.
     #[tokio::test]
     async fn module_blocked_on_met_tunnel_starts_once_then_by_event() {
-        let mut x = mx_tunnel().await;
+        let mut x = mx_tunnel(&["hello"]).await;
         x.t.sync().await;
         let id: TunnelId = A.parse().unwrap();
         x.w.store.update(move |d| record::set_enabled(d, &id, true)).await.unwrap();
@@ -1471,28 +1481,103 @@ exit 0"#;
         x.m.sync().await;
         x.say("hello", "69").await;
         x.expect("hello", Starting).await;
+        // Такое событие уже запустило модуль: права на запуск по состоянию не возвращает.
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Waiting).await;
+        x.publish(changed());
+        x.expect("hello", Starting).await;
         // `ready`.
         x.ready("hello").await;
         x.expect("hello", Running).await;
         blocked_exit(&x, DepKind::Tunnel, A).await;
         x.expect("hello", Starting).await;
-        // Другая зависимость.
+        // Другая зависимость права не возвращает.
         blocked_exit(&x, DepKind::Iface, "Wireguard9").await;
         x.expect("hello", Waiting).await;
         x.publish(CoreEvent::IfaceChanged { id: "Wireguard9".into(), hook: HookName::IfCreated });
         x.expect("hello", Starting).await;
         blocked_exit(&x, DepKind::Tunnel, A).await;
-        x.expect("hello", Starting).await;
-        // «Запустить».
-        blocked_exit(&x, DepKind::Tunnel, A).await;
         x.expect("hello", Waiting).await;
+        // «Запустить».
         x.m.start("hello").await.unwrap();
         x.expect("hello", Starting).await;
         blocked_exit(&x, DepKind::Tunnel, A).await;
         x.expect("hello", Starting).await;
+        // Событие между запуском и `/blocked` — ещё один немедленный запуск, один.
+        x.publish(changed());
+        x.m.sync().await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Waiting).await;
+        assert_eq!(x.count("hello"), 11);
+        x.fin().await;
+    }
+
+    // Модуль чередует две выполненные зависимости: немедленный запуск — один на каждую.
+    // Мутация: помнить только последнюю (`spent.clear()` перед `push`) → `Starting` вместо
+    // `Waiting`, красный.
+    #[tokio::test]
+    async fn module_blocked_alternating_met_dependencies_is_finite() {
+        let mut x = mx_tunnel(&["hello", "ro"]).await;
+        x.t.sync().await;
+        let id: TunnelId = A.parse().unwrap();
+        x.w.store.update(move |d| record::set_enabled(d, &id, true)).await.unwrap();
+        x.expect("ro", Starting).await;
+        x.ready("ro").await;
+        x.expect("ro", Running).await;
+        x.expect("hello", Starting).await;
+        x.m.sync().await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Module, "ro").await;
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Tunnel, A).await;
+        x.expect("hello", Waiting).await;
+        // Событие запускает один раз; вторая зависимость тоже уже потрачена.
+        x.publish(CoreEvent::TunnelChanged { id: A.parse().unwrap() });
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Module, "ro").await;
+        x.expect("hello", Waiting).await;
+        // `running` модуля между запуском и `/blocked` право возвращает — как у туннеля.
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Module, "ro").await;
+        x.expect("hello", Starting).await;
+        x.publish(CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: Running });
+        x.expect("ro", Running).await;
+        x.m.sync().await;
+        blocked_exit(&x, DepKind::Module, "ro").await;
+        x.expect("hello", Starting).await;
         x.say("hello", "0").await;
         x.expect("hello", Stopped).await;
-        assert_eq!(x.count("hello"), 10);
+        assert_eq!(x.count("hello"), 7);
+        x.fin().await;
+    }
+
+    // Зависимость потрачена, её проверка по состоянию в полёте, приходит событие: запуск — по
+    // проверке события. Мутация: `again` всегда `State` → запуска нет, красный.
+    #[tokio::test]
+    async fn module_event_during_state_check_starts() {
+        let x = mx_tunnel(&[]).await;
+        let id: TunnelId = A.parse().unwrap();
+        x.w.store.update(move |d| record::set_enabled(d, &id, true)).await.unwrap();
+        let slot = Slot { installed: module(&x.d, "hello", "exit 0"), sock: x.d.join("s"), sh: Mutex::new(Shared::new(None)) };
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let mut o = Owner::new(0, [slot].into(), Arc::new(paths(&x.d)), x.w.bus.clone(), x.t.clone(), rx, x.w.bus.tap());
+        let dep = Dep { kind: DepKind::Tunnel, id: A.into() };
+        o.spent.push(dep.clone());
+        o.wait = Some(Wait::Blocked(dep.clone()));
+        o.check(dep, Met::State);
+        o.on_event(&Event::Core(CoreEvent::TunnelChanged { id: A.parse().unwrap() }));
+        for started in [false, true] {
+            assert!(o.run.is_none());
+            let (dep, up) = o.checks.join_next().await.unwrap().unwrap();
+            assert!(up);
+            o.checked(&dep, up);
+            assert_eq!(o.run.is_some(), started);
+        }
+        o.run.take().unwrap().child.wait().unwrap();
         x.fin().await;
     }
 
