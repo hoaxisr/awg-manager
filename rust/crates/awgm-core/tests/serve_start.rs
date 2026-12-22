@@ -6,11 +6,30 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use awgm_devkit::TmpDir;
+
+/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
+/// провал (процесс ещё не подобран, pid его).
+fn exit_within(mut child: Child, bound: Duration) -> ExitStatus {
+    let pid = child.id();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(bound) {
+        Ok(s) => s.unwrap(),
+        Err(_) => {
+            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+            panic!("процесс {pid} не вышел за {bound:?}");
+        }
+    }
+}
 
 /// Каталог данных теста в target/ (не /tmp — там RAM), снимается и при панике.
 struct DataDir(PathBuf);
@@ -45,20 +64,10 @@ fn refused(name: &str, body: &[u8]) -> (String, PathBuf) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break s;
-        }
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            panic!("serve с негодным core.json не вышел");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(!status.success());
+    let mut stderr = child.stderr.take().unwrap();
+    assert!(!exit_within(child, Duration::from_secs(5)).success());
     let mut err = String::new();
-    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    stderr.read_to_string(&mut err).unwrap();
     assert_eq!(std::fs::read(&core).unwrap(), body, "файл изменён");
     let names: Vec<_> = std::fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, ["core.json"], "рядом что-то создано");
@@ -100,20 +109,10 @@ fn serve_fails_on_busy_port() {
         .spawn()
         .unwrap();
     // Зависание тоже провал, а не вечный тест.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break s;
-        }
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            panic!("serve on busy port did not exit");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(!status.success());
+    let mut stderr = child.stderr.take().unwrap();
+    assert!(!exit_within(child, Duration::from_secs(5)).success());
     let mut err = String::new();
-    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    stderr.read_to_string(&mut err).unwrap();
     assert!(err.contains(&addr), "{err}");
     assert!(err.starts_with("E "), "{err}");
 }
@@ -129,22 +128,12 @@ fn serve_bad_args_prints_bare_usage() {
 /// Срок-предохранитель ожиданий: зависание — провал, а не вечный тест.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// Короткий каталог теста (сокеты под `--sys-root` упираются в 108 байт `sun_path`).
-struct Tmp(PathBuf);
-
-impl Tmp {
-    fn new(name: &str) -> Tmp {
-        let d = std::env::temp_dir().join(format!("awgm-ss-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("root/sys/class/net")).unwrap();
-        Tmp(d)
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// Каталог теста (`TmpDir` — короткий путь: сокеты под `--sys-root` упираются в 108 байт
+/// `sun_path`) с `root/sys/class/net`.
+fn tmp(name: &str) -> TmpDir {
+    let t = TmpDir::new(name);
+    std::fs::create_dir_all(t.join("root/sys/class/net")).unwrap();
+    t
 }
 
 /// Фейк RCI: на всё `{}`; ответ на список интерфейсов ждёт `release`, пока `held`.
@@ -209,18 +198,18 @@ fn read_req(c: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 
 /// `serve` под `--sys-root <tmp>/root`; строки stderr — в канал, по мере появления.
 struct Core {
-    child: Child,
+    child: Option<Child>,
     lines: mpsc::Receiver<String>,
     seen: Vec<String>,
 }
 
 impl Core {
-    fn start(t: &Tmp, rci: &Rci) -> Core {
+    fn start(t: &TmpDir, rci: &Rci) -> Core {
         let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
             .args(["serve", "--listen", "127.0.0.1:0", "--rci", &rci.addr, "--data-dir"])
-            .arg(t.0.join("data"))
+            .arg(t.join("data"))
             .arg("--sys-root")
-            .arg(t.0.join("root"))
+            .arg(t.join("root"))
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -232,7 +221,7 @@ impl Core {
                 let _ = tx.send(l);
             }
         });
-        Core { child, lines, seen: Vec::new() }
+        Core { child: Some(child), lines, seen: Vec::new() }
     }
 
     /// Ждать строку журнала с префиксом; остаток строки.
@@ -248,28 +237,23 @@ impl Core {
 
     /// Выход процесса (после SIGTERM или отказа): успех и весь журнал.
     fn exit(mut self, term: bool) -> (bool, Vec<String>) {
+        let child = self.child.take().unwrap();
         if term {
-            let pid = self.child.id().to_string();
-            assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+            assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
         }
-        let deadline = Instant::now() + Duration::from_secs(120);
-        let status = loop {
-            if let Some(s) = self.child.try_wait().unwrap() {
-                break s;
-            }
-            assert!(Instant::now() < deadline, "serve не вышел: {:#?}", self.seen);
-            thread::sleep(Duration::from_millis(20));
-        };
+        let ok = exit_within(child, Duration::from_secs(120)).success();
         // Поток stderr дочитывает до EOF: процесс вышел.
         self.seen.extend(self.lines.iter());
-        (status.success(), std::mem::take(&mut self.seen))
+        (ok, std::mem::take(&mut self.seen))
     }
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(c) = self.child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
@@ -284,7 +268,7 @@ fn api(addr: &str, path: &str) -> (String, serde_json::Value) {
 // `facade::start` → строки `I HTTP:` до отпускания списка нет, `wait_line` — провал.
 #[test]
 fn serve_health_answers_while_first_list_pending() {
-    let (t, rci) = (Tmp::new("health"), Rci::start(true));
+    let (t, rci) = (tmp("health"), Rci::start(true));
     let mut core = Core::start(&t, &rci);
     let addr = core.wait_line("I HTTP: ");
     let (s, v) = api(&addr, "/api/health");
@@ -307,8 +291,8 @@ fn mode(p: &Path) -> u32 {
 // MODULES.md §8. Мутация: не удалять файл `core.sock` при остановке → файл остался, красный.
 #[test]
 fn serve_core_sock_modes_and_removed_on_stop() {
-    let (t, rci) = (Tmp::new("csock"), Rci::start(false));
-    let run = t.0.join("root/var/run/awgm-core");
+    let (t, rci) = (tmp("csock"), Rci::start(false));
+    let run = t.join("root/var/run/awgm-core");
     let sock = run.join("core.sock");
     for _ in 0..2 {
         let mut core = Core::start(&t, &rci);
@@ -327,8 +311,8 @@ fn serve_core_sock_modes_and_removed_on_stop() {
 // заменило файл (другой inode), красный.
 #[test]
 fn serve_second_core_keeps_first_core_sock() {
-    let (t, rci) = (Tmp::new("twice"), Rci::start(false));
-    let sock = t.0.join("root/var/run/awgm-core/core.sock");
+    let (t, rci) = (tmp("twice"), Rci::start(false));
+    let sock = t.join("root/var/run/awgm-core/core.sock");
     let mut first = Core::start(&t, &rci);
     first.wait_line("I ядро готово");
     let ino = std::fs::symlink_metadata(&sock).unwrap().ino();

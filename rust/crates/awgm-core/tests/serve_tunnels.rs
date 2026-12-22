@@ -4,9 +4,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,10 @@ impl Fake {
                 thread::spawn(move || {
                     while let Some((method, path, body)) = read_req(&mut c) {
                         s.lock().unwrap().push((method.clone(), body.clone()));
+                        // GET не будит: их шлёт и сама проверка условия (`wait_for`).
+                        if method != "GET" {
+                            tick();
+                        }
                         let reply = if method == "GET" {
                             if path == "/rci/show/interface/" { list.lock().unwrap().clone() } else { json!({}) }
                         } else {
@@ -185,7 +189,7 @@ fn bin() -> Command {
 /// Готовый `serve` (строка `I ядро готово`): адрес HTTP — из строки журнала, остальные
 /// строки копятся.
 struct Serve {
-    child: Child,
+    child: Option<Child>,
     addr: String,
     lines: Arc<Mutex<Vec<String>>>,
     reader: Option<thread::JoinHandle<()>>,
@@ -218,10 +222,12 @@ impl Serve {
                     let _ = tx.send(a);
                 }
                 sink.lock().unwrap().push(l);
+                tick();
             }
         });
         let addr = rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("serve не стал слушать: {:?}", lines.lock().unwrap()));
-        Serve { child, addr, lines, reader: Some(reader) }
+        watch_events(&addr);
+        Serve { child: Some(child), addr, lines, reader: Some(reader) }
     }
 
     fn api(&self, args: &[&str]) -> Output {
@@ -243,19 +249,9 @@ impl Serve {
 
     /// SIGTERM и код выхода.
     fn term(mut self) -> (bool, Vec<String>) {
-        let pid = self.child.id().to_string();
-        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
-        let deadline = Instant::now() + Duration::from_secs(120);
-        let status = loop {
-            if let Some(s) = self.child.try_wait().unwrap() {
-                break s;
-            }
-            if Instant::now() > deadline {
-                self.child.kill().unwrap();
-                panic!("serve не остановился: {:?}", self.lines.lock().unwrap());
-            }
-            thread::sleep(Duration::from_millis(50));
-        };
+        let child = self.child.take().unwrap();
+        assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+        let status = exit_within(child, Duration::from_secs(120));
         // Поток stderr дочитывает до EOF: процесс вышел, труба закрыта.
         self.reader.take().unwrap().join().unwrap();
         (status.success(), self.lines.lock().unwrap().clone())
@@ -264,17 +260,73 @@ impl Serve {
 
 impl Drop for Serve {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(c) = self.child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
-/// `s` — журнал ядра в сообщение отказа.
+/// Счётчик «что-то произошло»: запись у фейка RCI, строка журнала ядра, кадр `/api/events`.
+/// Общий на процесс теста: чужие события только лишний раз будят проверку.
+static TICK: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn tick() {
+    *TICK.0.lock().unwrap() += 1;
+    TICK.1.notify_all();
+}
+
+/// Поток `/api/events` ядра: каждый кадр (`\n\n`) — `tick`. Кончается с ядром.
+fn watch_events(addr: &str) {
+    let mut c = TcpStream::connect(addr).unwrap();
+    c.write_all(b"GET /api/events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    thread::spawn(move || {
+        let mut b = [0u8; 4096];
+        let mut last = 0u8;
+        while let Ok(n) = c.read(&mut b) {
+            if n == 0 {
+                return;
+            }
+            for &x in &b[..n] {
+                if x == b'\n' && last == b'\n' {
+                    tick();
+                }
+                last = x;
+            }
+        }
+    });
+}
+
+/// Условие проверяется заново на каждое событие, без опроса по таймеру; `WAIT` — только
+/// предохранитель. `s` — журнал ядра в сообщение отказа.
 fn wait_for(s: &Serve, what: &str, mut cond: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
-    while !cond() {
-        assert!(Instant::now() < deadline, "не дождались: {what}; журнал: {:#?}", s.lines.lock().unwrap());
-        thread::sleep(Duration::from_millis(50));
+    loop {
+        let seen = *TICK.0.lock().unwrap();
+        if cond() {
+            return;
+        }
+        let g = TICK.0.lock().unwrap();
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (_g, r) = TICK.1.wait_timeout_while(g, left, |t| *t == seen).unwrap();
+        assert!(!r.timed_out(), "не дождались: {what}; журнал: {:#?}", s.lines.lock().unwrap());
+    }
+}
+
+/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
+/// провал (процесс ещё не подобран, pid его).
+fn exit_within(mut child: Child, bound: Duration) -> ExitStatus {
+    let pid = child.id();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(bound) {
+        Ok(s) => s.unwrap(),
+        Err(_) => {
+            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+            panic!("процесс {pid} не вышел за {bound:?}");
+        }
     }
 }
 
@@ -292,20 +344,10 @@ fn create_body(backend: &str) -> String {
 /// Отказ старта: код ≠ 0 за срок, stderr.
 fn refused(args: &[&str]) -> String {
     let mut child = bin().args(args).stderr(Stdio::piped()).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break s;
-        }
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            panic!("serve не отказал");
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    assert!(!status.success());
+    let mut stderr = child.stderr.take().unwrap();
+    assert!(!exit_within(child, Duration::from_secs(10)).success());
     let mut err = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    stderr.read_to_string(&mut err).unwrap();
     err
 }
 
