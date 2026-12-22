@@ -191,8 +191,7 @@
 				// Повторить детект по тому же URL после ошибки должно быть можно.
 				lastDetectedUrl = '';
 				detectStatus = 'error';
-				detectedNotice =
-					e instanceof Error ? e.message : () => m.subscriptions_wizard_detect_failed();
+				detectedNotice = failureText(m.subscriptions_wizard_detect_failed(), e);
 			} finally {
 				if (seq === detectSeq) {
 					detectingHeaders = false;

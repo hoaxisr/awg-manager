@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
-  import { notifyFailure } from '$lib/utils/failure';
+  import { notifyFailure, reasonText } from '$lib/utils/failure';
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
@@ -129,7 +129,8 @@
   });
 
   function failureFor(id: string): string | undefined {
-    return lastFailures.find((f) => f.id === id)?.error;
+    const error = lastFailures.find((f) => f.id === id)?.error;
+    return error && reasonText(error);
   }
 </script>
 

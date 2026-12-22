@@ -4,7 +4,7 @@ import type { SystemFileEntry } from '$lib/api/client';
 import FileTable from './FileTable.svelte';
 
 it('размер файла — «МБ», как в остальной панели', () => {
-	const file = { name: 'a.bin', path: '/opt/a.bin', isDir: false, size: 1.5 * 1024 * 1024, mode: '-rw-r--r--', modTime: '' } as unknown as SystemFileEntry;
+	const file = { name: 'a.bin', path: '/opt/a.bin', isDir: false, size: 1.5 * 1024 * 1024, mode: '-rw-r--r--', modTime: '' };
 	const noop = vi.fn();
 	render(FileTable, {
 		props: {

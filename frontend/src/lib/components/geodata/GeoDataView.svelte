@@ -312,7 +312,7 @@
 				}
 			} catch (e: unknown) {
 				await onrefresh();
-				notes.push(e instanceof Error ? e.message : String(e));
+				notes.push(reasonText(e));
 			}
 
 			if (notes.length > 0) {
