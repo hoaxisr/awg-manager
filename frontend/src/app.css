@@ -1004,14 +1004,6 @@ input.api-key-input {
 	background: var(--color-bg-hover);
 }
 
-.settings-layout .toggle-container .toggle-slider {
-	background: var(--color-settings-control-bg);
-}
-
-.settings-layout .toggle-container:hover input:not(:checked) ~ .toggle-slider {
-	background: var(--color-bg-hover);
-}
-
 .settings-layout .segmented-control {
 	background: var(--color-settings-control-bg);
 }
