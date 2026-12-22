@@ -27,12 +27,20 @@ type fakeProtonAPI struct {
 	certAuth  []string
 	refreshes int
 	failNext  map[string]int // путь → сколько раз ответить 401
+	downNext  map[string]int // путь → сколько раз оборвать соединение
+	hits      map[string]int
+	owner     map[string]string // PEM ключа → uid учётной записи, на которую он зарегистрирован
+	expires   int64             // срок следующих сертификатов
 	logicals  string
 }
 
+// protonFar — срок сертификата, который за время теста не подходит.
+const protonFar = 4102444800
+
 func newFakeProtonAPI(t *testing.T) *fakeProtonAPI {
 	t.Helper()
-	f := &fakeProtonAPI{failNext: map[string]int{}, logicals: `{"Code":1000,"LogicalServers":[
+	f := &fakeProtonAPI{failNext: map[string]int{}, downNext: map[string]int{}, hits: map[string]int{}, owner: map[string]string{},
+		expires: protonFar, logicals: `{"Code":1000,"LogicalServers":[
 		{"Name":"NL-FREE#1","ExitCountry":"nl","City":"Amsterdam","Tier":0,"Status":1,"Load":50,"Servers":[
 			{"EntryIP":"203.0.113.10","X25519PublicKey":"` + testKey(1) + `","Status":1},
 			{"EntryIP":"203.0.113.11","X25519PublicKey":"` + testKey(9) + `","Status":1}]},
@@ -51,6 +59,11 @@ func newFakeProtonAPI(t *testing.T) *fakeProtonAPI {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
+		f.hits[r.URL.Path]++
+		if n := f.downNext[r.URL.Path]; n > 0 {
+			f.downNext[r.URL.Path] = n - 1
+			panic(http.ErrAbortHandler)
+		}
 		if n := f.failNext[r.URL.Path]; n > 0 {
 			f.failNext[r.URL.Path] = n - 1
 			w.WriteHeader(http.StatusUnauthorized)
@@ -67,11 +80,24 @@ func newFakeProtonAPI(t *testing.T) *fakeProtonAPI {
 			f.refreshes++
 			fmt.Fprintf(w, `{"Code":1000,"AccessToken":"atR%d","RefreshToken":"rtR%d"}`, f.refreshes, f.refreshes)
 		case "/vpn/v1/certificate":
-			var req map[string]string
+			var req struct {
+				ClientPublicKey string
+				Renew           bool
+			}
 			_ = json.Unmarshal(body, &req)
-			f.certPEM = append(f.certPEM, req["ClientPublicKey"])
+			// Ключ уже занят: чужой учётной записью или этой же, но без Renew
+			// (код и поле — из открытых клиентов Proton: win-app
+			// ResponseCodes.CLIENT_PUBLIC_KEY_CONFLICT, WebClients «Extend»).
+			uid := r.Header.Get("x-pm-uid")
+			if own, ok := f.owner[req.ClientPublicKey]; ok && (own != uid || !req.Renew) {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"Code":2500,"Error":"ClientPublicKey fingerprint conflict, please regenerate a new key"}`))
+				return
+			}
+			f.owner[req.ClientPublicKey] = uid
+			f.certPEM = append(f.certPEM, req.ClientPublicKey)
 			f.certAuth = append(f.certAuth, auth)
-			_, _ = w.Write([]byte(`{"Code":1000,"ExpirationTime":4102444800,"RefreshTime":4102358400}`))
+			fmt.Fprintf(w, `{"Code":1000,"ExpirationTime":%d,"RefreshTime":%d}`, f.expires, f.expires-86400)
 		case "/vpn/v1/logicals":
 			_, _ = w.Write([]byte(f.logicals))
 		default:
@@ -171,11 +197,6 @@ func TestProtonConnect_SessionFromServiceRestFromProton(t *testing.T) {
 	if a.Servers[1].Country != "NL" {
 		t.Fatalf("страна не нормализована: %+v", a.Servers[1])
 	}
-	// Повторное подключение сохраняет ключ.
-	a2, err := s.ProtonConnect(ctx, ProtonConnectRequest{AcceptThirdParty: true})
-	if err != nil || a2.PublicKey != a.PublicKey || api.sessions != 2 {
-		t.Fatalf("повтор: err=%v тот же ключ=%v сессий=%d", err, a2.PublicKey == a.PublicKey, api.sessions)
-	}
 	// Запись переживает перезапуск, секреты расшифровываются.
 	st2, err := NewStore(storeDir(s), plainCipher{})
 	if err != nil || st2.Proton() == nil || st2.Proton().sec.Seed == "" || st2.Proton().PublicKey != a.PublicKey {
@@ -204,14 +225,16 @@ func TestProtonRefresh_ExpiredTokenRefreshedAtProton(t *testing.T) {
 	if s.d.Store.Proton().sec.AccessToken != "atR1" {
 		t.Fatal("продлённый токен не сохранён")
 	}
-	// Отказ и продления — новая сессия у стороннего сервиса.
+	// Отказ и продления — новая сессия у стороннего сервиса и новый ключ:
+	// прежний зарегистрирован на прежнюю учётную запись.
+	before := s.d.Store.Proton().PublicKey
 	api.failNext["/vpn/v1/certificate"] = 1
 	api.failNext["/auth/v4/refresh"] = 1
 	if _, err := s.ProtonRefresh(ctx, ProtonIfaceRequest{}); err != nil {
 		t.Fatal(err)
 	}
-	if api.sessions != 2 {
-		t.Fatalf("ожидалась новая сессия, sessions=%d", api.sessions)
+	if api.sessions != 2 || s.d.Store.Proton().PublicKey == before {
+		t.Fatalf("ожидались новая сессия и новый ключ, sessions=%d", api.sessions)
 	}
 }
 
@@ -278,12 +301,9 @@ func TestApply_ProtonCreateAndSwap(t *testing.T) {
 	if _, err := s.Apply(ctx, ApplyRequest{Action: "swap", Provider: ProviderProton, Mode: TargetNative, TargetID: "awg10", Endpoint: "203.0.113.30:51820"}); !errors.Is(err, ErrNotProton) {
 		t.Fatalf("сервер Proton поставлен в WARP: %v", err)
 	}
-	// Ключ в работе — замена и удаление записи отклоняются.
+	// Ключ в работе — удаление записи отклоняется.
 	if err := s.ProtonDelete(ctx); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("запись удалена при живом туннеле: %v", err)
-	}
-	if _, err := s.ProtonConnect(ctx, ProtonConnectRequest{AcceptThirdParty: true}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("ключ заменён при живом туннеле: %v", err)
 	}
 }
 

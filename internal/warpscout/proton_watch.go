@@ -12,6 +12,122 @@ import (
 // protonSwapTries — сколько серверов перебирает одна замена автопилота.
 var protonSwapTries = 3
 
+// protonRenewEvery — как часто сверять срок ключа, за которым не следит автопилот.
+const protonRenewEvery = time.Hour
+
+func (a *ProtonAccount) expired(now time.Time) bool {
+	return a.Source == ProtonSourceFree && !a.CertExpires.IsZero() && !now.Before(a.CertExpires)
+}
+
+// setProtonResult запоминает исход продления: err показывает раздел ProtonVPN,
+// tried — обстоятельства, при которых новая попытка ничего не даст.
+func (s *Service) setProtonResult(tried string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.protonTried, s.protonErr = tried, ""
+	if err != nil {
+		s.protonErr = err.Error()
+	}
+}
+
+// protonRetry — обстоятельства сменились (вернулся интернет, туннель включили):
+// продление можно пробовать снова.
+func (s *Service) protonRetry() {
+	s.mu.Lock()
+	s.protonTried = ""
+	s.mu.Unlock()
+}
+
+// protonMaintain продлевает сертификат и список серверов Free по срокам.
+// После неудачи новая попытка — только когда что-то изменилось: маршрут,
+// связь через туннель (tunnelOK), наступил следующий срок. Повторять то же
+// самое каждой проверкой незачем.
+func (s *Service) protonMaintain(ctx context.Context, ifname string, tunnelOK bool) {
+	due := func() (*ProtonAccount, string) {
+		a, now := s.d.Store.Proton(), s.d.Now()
+		if a == nil || a.Source != ProtonSourceFree {
+			return nil, ""
+		}
+		cert, servers := !now.Before(a.CertRefresh), now.Sub(a.ServersAt) >= protonServersTTL
+		if !cert && !servers {
+			return nil, ""
+		}
+		return a, fmt.Sprint(s.resolveScanIface(ctx, ifname), tunnelOK, cert, servers, a.expired(now))
+	}
+	a, why := due()
+	if a == nil {
+		return
+	}
+	s.mu.Lock()
+	tried := s.protonTried == why
+	s.mu.Unlock()
+	if tried || !s.protonMu.TryLock() {
+		return
+	}
+	defer s.protonMu.Unlock()
+	if a, why = due(); a == nil {
+		return
+	}
+	c, err := s.protonHTTP(ctx, ifname)
+	if err == nil {
+		_, err = s.protonRenew(ctx, c, a, false)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if err == nil {
+		s.setProtonResult("", nil)
+		return
+	}
+	s.setProtonResult(why, err)
+	s.logWarn("proton", "ProtonVPN", "Продление ключа не удалось: "+err.Error())
+}
+
+// runProtonRenewal следит за сроком ключа без автопилота: иначе сертификат
+// через неделю истекал бы, и туннель молча переставал работать.
+func (s *Service) runProtonRenewal(ctx context.Context) {
+	timer := time.NewTimer(watchStartDelay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		s.renewUnwatchedProton(ctx)
+		timer.Reset(protonRenewEvery)
+	}
+}
+
+func (s *Service) renewUnwatchedProton(ctx context.Context) {
+	a := s.d.Store.Proton()
+	if a == nil || a.Source != ProtonSourceFree || s.d.Now().Before(a.CertRefresh) {
+		return
+	}
+	s.mu.Lock()
+	watched := false
+	for _, w := range s.watchers {
+		watched = watched || w.p.Provider == ProviderProton
+	}
+	s.mu.Unlock()
+	if watched {
+		return // продлевает проверка автопилота
+	}
+	if _, up := s.d.WAN(ctx); !up {
+		s.protonRetry()
+		return
+	}
+	via := ""
+	if list, err := s.d.Tunnels.List(ctx); err == nil {
+		for _, t := range list {
+			if t.IsProton {
+				via = t.ViaIface
+			}
+		}
+	}
+	s.protonMaintain(ctx, via, true)
+}
+
 // swapProton — замена сервера туннеля Proton: следующий из списка (страна —
 // из фильтра профиля, быстрые по пингу и менее нагруженные выше) с проверкой
 // трафика после каждой попытки.
@@ -19,6 +135,13 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 	p.Name = s.liveProfileName(p.ID, p.Name)
 	a := s.d.Store.Proton()
 	if a == nil {
+		return
+	}
+	if a.expired(s.d.Now()) {
+		// С истёкшим ключом не пустит ни один сервер.
+		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
+			ws.State, ws.Message = WatchDegraded, "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» в разделе ProtonVPN"
+		})
 		return
 	}
 	s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
@@ -36,7 +159,7 @@ func (s *Service) swapProton(ctx context.Context, p Profile, ref *TunnelRef, rea
 	swapped := false
 	for _, srv := range cands[:min(len(cands), protonSwapTries)] {
 		ev.NewEndpoint, ev.Loc, ev.PingMs = srv.Endpoint, srv.Country, srv.PingMs
-		if err := s.d.Tunnels.SwapEndpoint(ctx, p.TargetMode, p.TargetID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey}); err != nil {
+		if _, err := s.protonSwitch(ctx, p.TargetMode, p.TargetID, srv.Endpoint); err != nil {
 			lastErr = fmt.Errorf("смена сервера %s: %w", srv.Name, err)
 			continue
 		}

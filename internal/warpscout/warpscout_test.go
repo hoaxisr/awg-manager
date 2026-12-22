@@ -67,6 +67,7 @@ type fakeTunnels struct {
 	listCalls     int
 	listKeysCalls int
 	createErr     error
+	swapErr       error
 	onSwap        func(r *TunnelRef)
 	onCreate      func(r *TunnelRef)
 	beforeCreate  func() // барьер до создания: f.mu не держит, список туннелей доступен
@@ -173,6 +174,9 @@ func (f *fakeTunnels) SwapEndpoint(_ context.Context, m TargetMode, id, ep strin
 	r, ok := f.refs[key(m, id)]
 	if !ok {
 		return errors.New("нет")
+	}
+	if f.swapErr != nil {
+		return f.swapErr
 	}
 	r.Endpoint = ep
 	f.swaps = append(f.swaps, ep)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -35,69 +36,33 @@ func (s *Service) protonHTTP(ctx context.Context, ifname string) (*http.Client, 
 	return s.d.HTTP(s.resolveScanIface(ctx, ifname))
 }
 
-// protonKeyReplaceable — ключ cur можно заменить другим, только если на нём
-// не работает туннель: иначе туннель перестал бы считаться туннелем Proton.
-func (s *Service) protonKeyReplaceable(ctx context.Context, cur *ProtonAccount, newPub string) error {
-	if cur == nil || cur.PublicKey == newPub {
-		return nil
-	}
-	inUse, owner, err := s.isAccountKeyInUse(ctx, cur.PublicKey)
-	if err != nil {
-		return err
-	}
-	if inUse {
-		return fmt.Errorf("%w: ключ ProtonVPN использует туннель %q — сначала удалите туннель", ErrInvalidInput, owner)
-	}
-	return nil
-}
-
-// protonAuthed выполняет fn с сессией; на отказе авторизации продлевает
-// сессию у Proton, а если и это не вышло — берёт новую у стороннего сервиса.
-func protonAuthed(ctx context.Context, c *http.Client, a *ProtonAccount, fn func() error) error {
+// protonAuthed выполняет fn с сессией a; на отказе авторизации обновляет
+// токен у Proton и повторяет один раз.
+func (s *Service) protonAuthed(ctx context.Context, c *http.Client, a *ProtonAccount, fn func() error) error {
 	err := fn()
 	if !isProtonAuthError(err) {
 		return err
 	}
-	if protonRefreshToken(ctx, c, &a.sec) != nil {
-		sec, serr := protonFreeSession(ctx, c)
-		if serr != nil {
-			return fmt.Errorf("%v; новая сессия: %w", err, serr)
-		}
-		a.sec.UID, a.sec.AccessToken, a.sec.RefreshToken = sec.UID, sec.AccessToken, sec.RefreshToken
+	if err := protonRefreshToken(ctx, c, &a.sec); err != nil {
+		return err
+	}
+	// Refresh-токен одноразовый: сохраняем до повтора, иначе сбой fn
+	// оставил бы на диске уже использованный.
+	if err := s.d.Store.SetProton(a); err != nil {
+		return err
 	}
 	return fn()
 }
 
-// ProtonConnect подключает ProtonVPN Free. Повторный вызов сохраняет ключ:
-// берёт новую сессию, перевыпускает сертификат и обновляет список серверов.
-func (s *Service) ProtonConnect(ctx context.Context, req ProtonConnectRequest) (*ProtonAccount, error) {
-	if !req.AcceptThirdParty {
-		return nil, fmt.Errorf("%w: нужно согласие на использование стороннего сервиса", ErrInvalidInput)
-	}
-	s.protonMu.Lock()
-	defer s.protonMu.Unlock()
-	cur := s.d.Store.Proton()
-	a := &ProtonAccount{Source: ProtonSourceFree}
-	if cur != nil && cur.Source == ProtonSourceFree {
-		a = cur
-	} else {
-		seed := make([]byte, 32)
-		if _, err := rand.Read(seed); err != nil {
-			return nil, err
-		}
-		a.sec.Seed = base64.StdEncoding.EncodeToString(seed)
-	}
-	seed, err := base64.StdEncoding.DecodeString(a.sec.Seed)
-	if err != nil {
+// protonNewAccount — новая запись Free: свежий ключ, новая сессия, сертификат
+// и список серверов. Хранилище и туннели не трогает. Ключ всегда новый:
+// прежний принадлежит прежней учётной записи, и новой Proton его не отдаст.
+func (s *Service) protonNewAccount(ctx context.Context, c *http.Client) (*ProtonAccount, error) {
+	seed := make([]byte, 32)
+	if _, err := rand.Read(seed); err != nil {
 		return nil, err
 	}
-	if a.sec.PrivateKey, a.PublicKey, _, err = protonKeys(seed); err != nil {
-		return nil, err
-	}
-	if err := s.protonKeyReplaceable(ctx, cur, a.PublicKey); err != nil {
-		return nil, err
-	}
-	c, err := s.protonHTTP(ctx, req.Ifname)
+	priv, pub, _, err := protonKeys(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -105,37 +70,179 @@ func (s *Service) ProtonConnect(ctx context.Context, req ProtonConnectRequest) (
 	if err != nil {
 		return nil, err
 	}
-	a.sec.UID, a.sec.AccessToken, a.sec.RefreshToken = sec.UID, sec.AccessToken, sec.RefreshToken
-	if err := s.protonRenew(ctx, c, a, true); err != nil {
+	sec.Seed, sec.PrivateKey = base64.StdEncoding.EncodeToString(seed), priv
+	a := &ProtonAccount{Source: ProtonSourceFree, PublicKey: pub, sec: sec}
+	if err := protonRegisterCert(ctx, c, a, s.d.Now()); err != nil {
+		return nil, fmt.Errorf("сертификат ключа: %w", err)
+	}
+	if err := s.protonLoadServers(ctx, c, a); err != nil {
 		return nil, err
 	}
-	s.logInfo("proton", "ProtonVPN", fmt.Sprintf("Подключён ProtonVPN Free: %d серверов, сертификат до %s", len(a.Servers), a.CertExpires.Format("02.01.2006")))
 	return a, nil
 }
 
-// protonRenew перевыпускает сертификат и обновляет серверы (force — без
-// оглядки на сроки) и сохраняет запись. Только для Free, под protonMu.
-func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAccount, force bool) error {
+func (s *Service) protonLoadServers(ctx context.Context, c *http.Client, a *ProtonAccount) error {
+	list, err := protonFetchServers(ctx, c, &a.sec)
+	if err != nil {
+		return fmt.Errorf("список серверов: %w", err)
+	}
+	if len(list) == 0 {
+		return errors.New("список серверов: бесплатных серверов в работе нет — повторите позже")
+	}
+	a.Servers, a.ServersAt = keepPing(list, a.Servers), s.d.Now()
+	return nil
+}
+
+// protonReplace регистрирует новую запись Free и переводит на неё туннели.
+// Под protonMu. Отказ до сохранения записи ничего не меняет.
+func (s *Service) protonReplace(ctx context.Context, c *http.Client) (*ProtonAccount, error) {
+	if _, err := s.protonOwners(ctx, s.d.Store.ProtonKeys()); err != nil {
+		return nil, err
+	}
+	a, err := s.protonNewAccount(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.protonAdopt(ctx, a); err != nil {
+		return nil, err
+	}
+	s.logInfo("proton", "ProtonVPN", fmt.Sprintf("Зарегистрирован новый ключ ProtonVPN Free: %d серверов, сертификат до %s", len(a.Servers), a.CertExpires.Format("02.01.2006")))
+	return a, nil
+}
+
+// protonOwners — туннели на ключах keys. Туннель, которому ключ не сменить,
+// — ошибка: проверяется до регистрации, чтобы не остаться с двумя ключами.
+func (s *Service) protonOwners(ctx context.Context, keys []string) ([]*TunnelRef, error) {
+	list, hasInv, err := s.listTunnelKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []*TunnelRef
+	for _, k := range keys {
+		for _, o := range s.keyOwnersInList(list, hasInv, k) {
+			if o.Mode == TargetSystem {
+				return nil, fmt.Errorf("%w: ключ ProtonVPN стоит в системном туннеле %q — сменить его там нельзя, удалите туннель", ErrInvalidInput, o.Name)
+			}
+			ref, err := s.d.Tunnels.Get(ctx, o.Mode, o.ID)
+			if err != nil {
+				return nil, fmt.Errorf("туннель %q: %w", o.Name, err)
+			}
+			if ref.Protected {
+				return nil, fmt.Errorf("%w: ключ туннеля %q сменить нельзя: %s — снимите защиту и повторите", ErrInvalidInput, ref.Name, ref.ProtectReason)
+			}
+			out = append(out, ref)
+		}
+	}
+	return out, nil
+}
+
+// protonOldKeys — ключи хранимой записи, которые сменит pub.
+func (s *Service) protonOldKeys(pub string) []string {
+	return slices.DeleteFunc(s.d.Store.ProtonKeys(), func(k string) bool { return k == pub })
+}
+
+// protonAdopt сохраняет новую запись и переводит на её ключ туннели прежней.
+func (s *Service) protonAdopt(ctx context.Context, a *ProtonAccount) error {
+	a.OldKeys = s.protonOldKeys(a.PublicKey)
+	if cur := s.d.Store.Proton(); cur != nil {
+		a.Servers = keepPing(a.Servers, cur.Servers)
+	}
+	if err := s.d.Store.SetProton(a); err != nil {
+		return err
+	}
+	s.setProtonResult("", nil)
+	return s.protonMoveTunnels(ctx, a)
+}
+
+// protonMoveTunnels ставит туннелям на прежних ключах ключ записи a. Сервер
+// остаётся прежним; если в списке записи его нет — первый из списка.
+func (s *Service) protonMoveTunnels(ctx context.Context, a *ProtonAccount) error {
+	if len(a.OldKeys) == 0 {
+		return nil
+	}
+	refs, err := s.protonOwners(ctx, a.OldKeys)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		srv, ok := a.server(ref.Endpoint)
+		if !ok {
+			srv = a.Servers[0]
+		}
+		if err := s.d.Tunnels.SwapEndpoint(ctx, ref.Mode, ref.ID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
+			return fmt.Errorf("новый ключ зарегистрирован, но туннель %q остался на прежнем: %w — переключите в нём сервер, ключ обновится вместе с ним", ref.Name, err)
+		}
+		s.noteManualSwap(ref.Mode, ref.ID, srv.Endpoint)
+		s.logInfo("proton", ref.Name, "Туннель переведён на новый ключ ProtonVPN, сервер "+srv.Name)
+	}
+	a.OldKeys = nil
+	if err := s.d.Store.SetProton(a); err != nil {
+		return err
+	}
+	s.setProtonResult("", nil)
+	return nil
+}
+
+// protonSwitch ставит туннелю сервер endpoint и действующий ключ записи. Под
+// protonMu: смена, начатая до замены ключа, не вернёт туннелю прежний.
+func (s *Service) protonSwitch(ctx context.Context, mode TargetMode, id, endpoint string) (ProtonServer, error) {
+	s.protonMu.Lock()
+	defer s.protonMu.Unlock()
+	a, srv, err := s.protonServerFor(endpoint)
+	if err != nil {
+		return srv, err
+	}
+	if err := s.d.Tunnels.SwapEndpoint(ctx, mode, id, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
+		return srv, err
+	}
+	if err := s.protonMoveTunnels(ctx, a); err != nil {
+		s.logWarn("proton", "ProtonVPN", err.Error())
+	}
+	return srv, nil
+}
+
+// ProtonConnect подключает ProtonVPN Free: новая учётная запись и новый ключ.
+// Туннели прежнего ключа переходят на новый.
+func (s *Service) ProtonConnect(ctx context.Context, req ProtonConnectRequest) (*ProtonAccount, error) {
+	if !req.AcceptThirdParty {
+		return nil, fmt.Errorf("%w: нужно согласие на использование стороннего сервиса", ErrInvalidInput)
+	}
+	s.protonMu.Lock()
+	defer s.protonMu.Unlock()
+	c, err := s.protonHTTP(ctx, req.Ifname)
+	if err != nil {
+		return nil, err
+	}
+	return s.protonReplace(ctx, c)
+}
+
+// protonRenew продлевает сертификат и обновляет серверы (force — без оглядки
+// на сроки), сохраняя каждый шаг. Если прежний ключ продлить нельзя,
+// регистрирует новый. Только для Free, под protonMu.
+func (s *Service) protonRenew(ctx context.Context, c *http.Client, a *ProtonAccount, force bool) (*ProtonAccount, error) {
 	now := s.d.Now()
-	if force || !now.Before(a.CertRefresh) {
-		if err := protonAuthed(ctx, c, a, func() error { return protonRegisterCert(ctx, c, a, now) }); err != nil {
-			return fmt.Errorf("сертификат ключа: %w", err)
+	err := func() error {
+		if force || !now.Before(a.CertRefresh) {
+			if err := s.protonAuthed(ctx, c, a, func() error { return protonRegisterCert(ctx, c, a, now) }); err != nil {
+				return fmt.Errorf("сертификат ключа: %w", err)
+			}
+			if err := s.d.Store.SetProton(a); err != nil {
+				return err
+			}
 		}
+		if force || now.Sub(a.ServersAt) >= protonServersTTL || len(a.Servers) == 0 {
+			if err := s.protonAuthed(ctx, c, a, func() error { return s.protonLoadServers(ctx, c, a) }); err != nil {
+				return err
+			}
+			return s.d.Store.SetProton(a)
+		}
+		return nil
+	}()
+	if protonNeedsNewKey(err) {
+		s.logWarn("proton", "ProtonVPN", "Прежний ключ продлить нельзя, регистрирую новый: "+err.Error())
+		return s.protonReplace(ctx, c)
 	}
-	if force || now.Sub(a.ServersAt) >= protonServersTTL || len(a.Servers) == 0 {
-		var list []ProtonServer
-		if err := protonAuthed(ctx, c, a, func() (err error) {
-			list, err = protonFetchServers(ctx, c, &a.sec)
-			return err
-		}); err != nil {
-			return fmt.Errorf("список серверов: %w", err)
-		}
-		if len(list) == 0 {
-			return errors.New("список серверов: бесплатных серверов в работе нет")
-		}
-		a.Servers, a.ServersAt = keepPing(list, a.Servers), now
-	}
-	return s.d.Store.SetProton(a)
+	return a, err
 }
 
 // keepPing переносит измеренный пинг на обновлённый список.
@@ -166,40 +273,15 @@ func (s *Service) ProtonRefresh(ctx context.Context, req ProtonIfaceRequest) (*P
 	if err != nil {
 		return nil, err
 	}
-	if err := s.protonRenew(ctx, c, a, true); err != nil {
+	if a, err = s.protonRenew(ctx, c, a, true); err != nil {
 		return nil, err
 	}
-	return a, nil
+	s.setProtonResult("", nil)
+	return a, s.protonMoveTunnels(ctx, a)
 }
 
-// protonMaintain продлевает сертификат и список серверов Free по срокам —
-// из проверки автопилота. Ошибка только в журнал: туннель пока работает.
-func (s *Service) protonMaintain(ctx context.Context, ifname string) {
-	a := s.d.Store.Proton()
-	if a == nil || a.Source != ProtonSourceFree {
-		return
-	}
-	now := s.d.Now()
-	if now.Before(a.CertRefresh) && now.Sub(a.ServersAt) < protonServersTTL {
-		return
-	}
-	if !s.protonMu.TryLock() {
-		return
-	}
-	defer s.protonMu.Unlock()
-	if a = s.d.Store.Proton(); a == nil || a.Source != ProtonSourceFree {
-		return
-	}
-	c, err := s.protonHTTP(ctx, ifname)
-	if err == nil {
-		err = s.protonRenew(ctx, c, a, false)
-	}
-	if err != nil {
-		s.logWarn("proton", "ProtonVPN", "Продление не удалось: "+err.Error())
-	}
-}
-
-// ProtonImport заменяет запись Proton своими конфигами.
+// ProtonImport заменяет запись Proton своими конфигами; туннели прежнего
+// ключа переходят на новый.
 func (s *Service) ProtonImport(ctx context.Context, req ProtonImportRequest) (*ProtonAccount, error) {
 	if len(req.Confs) == 0 || len(req.Confs) > protonMaxConfs {
 		return nil, fmt.Errorf("%w: нужно от 1 до %d конфигов", ErrInvalidInput, protonMaxConfs)
@@ -224,14 +306,10 @@ func (s *Service) ProtonImport(ctx context.Context, req ProtonImportRequest) (*P
 	}
 	s.protonMu.Lock()
 	defer s.protonMu.Unlock()
-	cur := s.d.Store.Proton()
-	if err := s.protonKeyReplaceable(ctx, cur, a.PublicKey); err != nil {
+	if _, err := s.protonOwners(ctx, s.protonOldKeys(a.PublicKey)); err != nil {
 		return nil, err
 	}
-	if cur != nil && cur.PublicKey == a.PublicKey {
-		a.Servers = keepPing(a.Servers, cur.Servers)
-	}
-	if err := s.d.Store.SetProton(a); err != nil {
+	if err := s.protonAdopt(ctx, a); err != nil {
 		return nil, err
 	}
 	s.logInfo("proton", "ProtonVPN", fmt.Sprintf("Импортированы свои конфиги ProtonVPN: %d серверов", len(a.Servers)))
@@ -271,10 +349,20 @@ func (s *Service) ProtonPing(ctx context.Context, req ProtonIfaceRequest) (*Prot
 func (s *Service) ProtonDelete(ctx context.Context) error {
 	s.protonMu.Lock()
 	defer s.protonMu.Unlock()
-	if err := s.protonKeyReplaceable(ctx, s.d.Store.Proton(), ""); err != nil {
+	for _, k := range s.d.Store.ProtonKeys() {
+		inUse, owner, err := s.isAccountKeyInUse(ctx, k)
+		if err != nil {
+			return err
+		}
+		if inUse {
+			return fmt.Errorf("%w: ключ ProtonVPN использует туннель %q — сначала удалите туннель; для нового ключа удалять ничего не нужно, нажмите «Сменить ключ»", ErrInvalidInput, owner)
+		}
+	}
+	if err := s.d.Store.SetProton(nil); err != nil {
 		return err
 	}
-	return s.d.Store.SetProton(nil)
+	s.setProtonResult("", nil)
+	return nil
 }
 
 // checkProtonTarget — туннель годится для смены сервера Proton.
@@ -310,12 +398,17 @@ func (s *Service) createProtonTunnel(ctx context.Context, mode TargetMode, name 
 	defer s.protonMu.Unlock()
 	if cur := s.d.Store.Proton(); cur == nil || cur.PublicKey != a.PublicKey {
 		return nil, fmt.Errorf("%w: учётная запись ProtonVPN сменилась — повторите", ErrInvalidInput)
+	} else if cur.expired(s.d.Now()) {
+		return nil, fmt.Errorf("%w: срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и создайте туннель снова", ErrInvalidInput)
 	}
-	inUse, owner, err := s.isAccountKeyInUse(ctx, a.PublicKey)
-	if err != nil {
-		return nil, err
-	}
-	if inUse {
+	for _, k := range s.d.Store.ProtonKeys() {
+		inUse, owner, err := s.isAccountKeyInUse(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		if !inUse {
+			continue
+		}
 		return nil, fmt.Errorf("%w: ключ ProtonVPN уже использует туннель %q — смените сервер в нём", ErrInvalidInput, owner)
 	}
 	return s.d.Tunnels.Create(ctx, mode, name, conf, opts)

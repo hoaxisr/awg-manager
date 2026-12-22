@@ -50,6 +50,8 @@ type SwapOptions struct {
 	AWG      AWGParams
 	// PeerPublicKey — новый ключ сервера (смена сервера ProtonVPN); "" — ключ прежний.
 	PeerPublicKey string
+	// PrivateKey — новый ключ самого туннеля (смена ключа ProtonVPN); "" — прежний.
+	PrivateKey string
 }
 
 // TunnelKeyRef — облегчённая запись туннеля для проверки занятости ключей.
@@ -216,6 +218,8 @@ type State struct {
 	SupportsKernelAWG31  bool                `json:"supportsKernelAwg31"`
 	Proton               *ProtonAccount      `json:"proton"`
 	ProtonUnreadable     bool                `json:"protonUnreadable,omitempty"`
+	// ProtonError — почему не продлился ключ ProtonVPN и что с этим делать.
+	ProtonError string `json:"protonError,omitempty"`
 }
 
 // ApplyRequest — применить найденный эндпоинт.
@@ -323,6 +327,8 @@ type Service struct {
 	testBeforeApplySave func() // барьер только для тестов конкурентности
 	watch               map[string]*WatchStatus
 	stats               map[string]*ProfileStats
+	protonTried         string // обстоятельства неудачного продления ProtonVPN (см. protonMaintain)
+	protonErr           string
 	statsDirty          bool // в stats есть изменения, не дошедшие до диска
 	watchers            map[string]*watcher
 	rootCtx             context.Context
@@ -363,6 +369,11 @@ func New(d Deps) *Service {
 // Start поднимает сторожей включённых профилей.
 func (s *Service) Start() {
 	s.reconcileWatchers(s.d.Store.Config())
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.runProtonRenewal(s.rootCtx)
+	}()
 }
 
 // Stop останавливает скан и сторожей и ждёт их выхода.
@@ -415,6 +426,7 @@ func (s *Service) State() State {
 	s.mu.Lock()
 	scan := cloneScanStatus(s.scan)
 	findJunk := cloneFindJunkStatus(s.findJunk)
+	protonErr := s.protonErr
 	watch := make([]WatchStatus, 0, len(cfg.Profiles))
 	stats := make([]ProfileStats, 0, len(cfg.Profiles))
 	for _, p := range cfg.Profiles {
@@ -481,6 +493,7 @@ func (s *Service) State() State {
 		SupportsKernelAWG31:  s.supportsKernelAWG31(),
 		Proton:               s.d.Store.Proton(),
 		ProtonUnreadable:     s.d.Store.ProtonUnreadable(),
+		ProtonError:          protonErr,
 	}
 }
 
@@ -2326,11 +2339,8 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 			if err := checkProtonTarget(cur); err != nil {
 				return nil, err
 			}
-			_, srv, err := s.protonServerFor(req.Endpoint)
+			srv, err := s.protonSwitch(ctx, req.Mode, req.TargetID, req.Endpoint)
 			if err != nil {
-				return nil, err
-			}
-			if err := s.d.Tunnels.SwapEndpoint(ctx, req.Mode, req.TargetID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey}); err != nil {
 				return nil, err
 			}
 			s.noteManualSwap(req.Mode, req.TargetID, srv.Endpoint)

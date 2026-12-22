@@ -84,12 +84,7 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		Tunnels:             h.tunnelsHandler,
 		SupportsASC3:        ndmsinfo.SupportsWireguardASC3,
 		SupportsKernelAWG31: supportsKernelAWG31,
-		ProtonKey: func() string {
-			if a := store.Proton(); a != nil {
-				return a.PublicKey
-			}
-			return ""
-		},
+		ProtonKeys:          store.ProtonKeys,
 	}
 	deps := warpscout.Deps{
 		Store:   store,
