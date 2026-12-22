@@ -253,6 +253,25 @@ fn survived(pid: i32) -> String {
     format!("прежний процесс модуля (pid {pid}) не завершился")
 }
 
+/// Причина `failed` вместо `survived`, когда того процесса не стало.
+const PRIOR_GONE: &str = "прежний процесс модуля завершился, модуль можно запустить";
+
+/// Конец процесса, пережившего SIGKILL. Нет ожидания или оно уже сработало — не кончается.
+async fn next_gone(gone: &mut Option<oneshot::Receiver<()>>) {
+    match gone {
+        Some(g) if !g.is_terminated() => drop(g.await),
+        _ => std::future::pending().await,
+    }
+}
+
+/// Ожидание конца держателя: прежнее, пока оно идёт, — второе завело бы ещё поток и файл.
+fn waiting<'a>(gone: &'a mut Option<oneshot::Receiver<()>>, lock_file: &Path) -> &'a mut oneshot::Receiver<()> {
+    if gone.as_mut().is_some_and(|g| g.try_recv() != Err(oneshot::error::TryRecvError::Empty)) {
+        *gone = None;
+    }
+    gone.get_or_insert_with(|| orphan::released(lock_file))
+}
+
 fn run_path(paths: &Paths, name: &ModuleName) -> PathBuf {
     paths.run.join(module_run_dir(name))
 }
@@ -296,16 +315,12 @@ fn prior(paths: &Paths, name: &ModuleName) -> Option<i32> {
 }
 
 /// Остановка прежнего процесса по тем же правилам, что своего: SIGTERM, через `STOP_BOUND`
-/// SIGKILL группе и процессу. `Err` — кто держит замок и после этого. `gone` — ожидание прошлой
-/// попытки: пока процесс жив, оно продолжается, а не заводится второе (поток и открытый файл).
+/// SIGKILL группе и процессу. `Err` — кто держит замок и после этого; его конца ждёт `gone`.
 async fn evict(paths: &Paths, name: &ModuleName, pid: i32, gone: &mut Option<oneshot::Receiver<()>>) -> Result<(), i32> {
     let f = lock_path(paths, name);
     log::warn(format_args!("модуль {name}: остановка процесса {pid}, оставшегося от прежнего ядра"));
     // Ожидание — раньше сигнала: замок открыт, пока файл точно тот же.
-    if gone.as_mut().is_some_and(|g| g.try_recv() != Err(oneshot::error::TryRecvError::Empty)) {
-        *gone = None;
-    }
-    let gone = gone.get_or_insert_with(|| orphan::released(&f));
+    let gone = waiting(gone, &f);
     kill(pid, libc::SIGTERM);
     if timeout(STOP_BOUND, &mut *gone).await.is_err() {
         kill(-pid, libc::SIGKILL);
@@ -333,7 +348,18 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
     if !closed() {
         oust_broken(&slot, &paths, &bus, &mut gone).await;
     }
-    while let Some(cmd) = rx.recv().await {
+    loop {
+        let cmd = tokio::select! {
+            biased;
+            cmd = rx.recv() => cmd,
+            () = next_gone(&mut gone) => {
+                if prior(&paths, &slot.name).is_none() {
+                    broken_reason(&slot, &bus, None);
+                }
+                continue;
+            }
+        };
+        let Some(cmd) = cmd else { return };
         match cmd {
             Cmd::Start(r) | Cmd::Stop(r) | Cmd::Reset(r) => drop(r.send(Err(ActionError::Conflict(slot.state())))),
             // Просьба, которую уже не ждут, не исполняется.
@@ -359,7 +385,7 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
     }
 }
 
-/// `false` — процесс не вышел и после SIGKILL: его pid — в причине рядом с повреждением.
+/// `false` — процесс не вышел и после SIGKILL.
 async fn oust_broken(slot: &Slot, paths: &Paths, bus: &Bus, gone: &mut Option<oneshot::Receiver<()>>) -> bool {
     let left = match prior(paths, &slot.name) {
         None => None,
@@ -367,6 +393,12 @@ async fn oust_broken(slot: &Slot, paths: &Paths, bus: &Bus, gone: &mut Option<on
         Some(pid) if pid <= 1 => Some(pid),
         Some(pid) => evict(paths, &slot.name, pid, gone).await.err(),
     };
+    broken_reason(slot, bus, left);
+    left.is_none()
+}
+
+/// Причина повреждённого: pid оставшегося процесса — рядом с повреждением.
+fn broken_reason(slot: &Slot, bus: &Bus, left: Option<i32>) {
     let reason = match left {
         None => slot.broken.clone(),
         Some(pid) => format!("{}; {}", slot.broken, survived(pid)),
@@ -377,7 +409,6 @@ async fn oust_broken(slot: &Slot, paths: &Paths, bus: &Bus, gone: &mut Option<on
     if lock(&slot.sh).reason.replace(reason.clone()) != Some(reason) {
         bus.publish(Event::Core(CoreEvent::ModuleChanged { name: slot.name.clone(), state: slot.state() }));
     }
-    left.is_none()
 }
 
 pub(crate) struct Owner {
@@ -404,6 +435,9 @@ pub(crate) struct Owner {
     spent: Vec<Dep>,
     /// Текст последней строки `E ` этого запуска — причина выхода с 78.
     last_e: Option<String>,
+    /// Прежний процесс, который не снялся: ожидание его конца и pid из причины `failed`.
+    gone: Option<oneshot::Receiver<()>>,
+    survivor: Option<i32>,
     closing: bool,
     #[cfg(test)]
     syncs: Vec<oneshot::Sender<()>>,
@@ -416,18 +450,22 @@ enum Wake {
     Run(RunEv),
     Event(Arc<Event>),
     Check(Result<(Dep, bool), tokio::task::JoinError>),
+    Gone,
 }
 
-/// Процесс, шина или проверка — что готово первым, без приоритета между ними.
+/// Процесс, шина, проверка или конец прежнего процесса — что готово первым, без приоритета
+/// между ними.
 async fn wake(
     run: &mut Option<Run>,
     tap: &mut mpsc::UnboundedReceiver<Arc<Event>>,
     checks: &mut JoinSet<(Dep, bool)>,
+    gone: &mut Option<oneshot::Receiver<()>>,
 ) -> Wake {
     tokio::select! {
         ev = next_run(run) => Wake::Run(ev),
         Some(e) = tap.recv() => Wake::Event(e),
         Some(r) = checks.join_next(), if !checks.is_empty() => Wake::Check(r),
+        () = next_gone(gone) => Wake::Gone,
     }
 }
 
@@ -455,6 +493,8 @@ impl Owner {
             flying: Vec::new(),
             spent: Vec::new(),
             last_e: None,
+            gone: None,
+            survivor: None,
             closing: false,
             #[cfg(test)]
             syncs: Vec::new(),
@@ -484,9 +524,10 @@ impl Owner {
                 biased;
                 // Все `Modules` брошены без `shutdown` — то же, что остановка.
                 cmd = self.rx.recv(), if !self.closing => self.on_cmd(cmd.unwrap_or(Cmd::Shutdown)),
-                w = wake(&mut self.run, &mut self.tap, &mut self.checks) => match w {
+                w = wake(&mut self.run, &mut self.tap, &mut self.checks, &mut self.gone) => match w {
                     Wake::Run(ev) => self.on_run(ev),
                     Wake::Event(e) => self.on_event(&e),
+                    Wake::Gone => drop(self.prior()),
                     Wake::Check(r) => {
                         // Паника проверки в выпуске — конец процесса (`panic = "abort"`).
                         if let Ok((dep, up)) = r {
@@ -546,9 +587,10 @@ impl Owner {
     /// ожидания модуль остановили (и, может быть, снова запустили).
     async fn oust(&mut self) -> bool {
         // Номер не наш (`holder`): скажет `spawn_proc`.
-        let Some(pid) = prior(&self.paths, self.name()).filter(|p| *p > 1) else { return true };
+        let Some(pid) = self.prior().filter(|p| *p > 1) else { return true };
         self.set(ModuleState::Starting, None);
-        if let Err(pid) = evict(&self.paths, self.name(), pid, &mut None).await {
+        if let Err(pid) = evict(&self.paths, &self.me.manifest.name, pid, &mut self.gone).await {
+            self.survivor = Some(pid);
             self.failed(survived(pid));
         }
         // Команды, пришедшие за время ожидания. Остановка ядра среди них — раньше запуска.
@@ -564,6 +606,24 @@ impl Owner {
             }
         }
         self.run.is_none() && self.state() == ModuleState::Starting
+    }
+
+    /// `prior`; процесса, названного в причине `failed`, больше нет — причина это и говорит.
+    /// Другая причина остаётся.
+    fn prior(&mut self) -> Option<i32> {
+        let pid = prior(&self.paths, self.name());
+        if pid.is_none()
+            && let Some(was) = self.survivor.take()
+        {
+            let mut s = lock(&self.slot.sh);
+            if s.reason == Some(survived(was)) {
+                s.reason = Some(PRIOR_GONE.to_owned());
+                let state = s.state;
+                drop(s);
+                self.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: self.name().clone(), state }));
+            }
+        }
+        pid
     }
 
     fn peer_state(&self, name: &str) -> Option<ModuleState> {
@@ -665,10 +725,13 @@ impl Owner {
 
     /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба. `bound` —
     /// срок до SIGTERM.
-    fn spawn_proc(&self, args: &[&str], bound: Duration) -> Result<Run, String> {
+    fn spawn_proc(&mut self, args: &[&str], bound: Duration) -> Result<Run, String> {
         check_sock_len(&self.sock())?;
         crate::create_data_dir(&self.paths.data)?;
-        if let Some(pid) = orphan::holder(&self.lock_file()) {
+        let f = self.lock_file();
+        if let Some(pid) = orphan::holder(&f) {
+            waiting(&mut self.gone, &f);
+            self.survivor = Some(pid);
             return Err(survived(pid));
         }
         // Процесса нет: каталог и файл замка после отказа никто больше не снимет.
@@ -972,7 +1035,7 @@ impl Owner {
             return;
         }
         // Прежний процесс, не снятый на старте, мог выйти сам: его файлы больше никто не уберёт.
-        if prior(&self.paths, self.name()).is_some() {
+        if self.prior().is_some() {
             let _ = reply.send(Err(ActionError::Conflict(self.state())));
             return;
         }
@@ -1688,8 +1751,8 @@ sleep 1000 while 1'"#,
     // во время него) — занят, причина прежняя, следов нет. Ожидание конца процесса — одно на все
     // попытки, и следующему процессу оно не мешает. Мутации: `claim` повреждённого без снятия →
     // `Ok`; причина без pid; не возвращена; смена причины без события; ожидание на каждую
-    // попытку → второй дескриптор; конченое ожидание не сброшено → нового процесса не ждут —
-    // красный или висит.
+    // попытку → второй дескриптор; конченое ожидание не сброшено → нового процесса не ждут;
+    // владелец не ждёт конца сам → причина не сменится — красный или висит.
     #[tokio::test(start_paused = true)]
     async fn claim_broken_ousts_live_process() {
         for during in [false, true] {
@@ -1706,8 +1769,9 @@ sleep 1000 while 1'"#,
             tokio::time::advance(STOP_BOUND).await;
             x.m.sync().await;
             let boot = (changes(&mut x, "hello"), x.reason("hello"));
+            let m = x.m.clone();
             let claim = || {
-                let m = x.m.clone();
+                let m = m.clone();
                 tokio::spawn(async move { m.claim("hello").await })
             };
             // Держатель — потомок: SIGTERM и SIGKILL уходят прежнему номеру, замок не отпущен.
@@ -1733,9 +1797,11 @@ sleep 1000 while 1'"#,
             let want = format!("r; прежний процесс модуля (pid {pid}) не завершился");
             assert_eq!(boot, (vec![Failed], want));
             assert_eq!(got, (Err(ActionError::Conflict(Failed)), true, 1));
+            // До занятия: о конце процесса владелец узнаёт сам.
+            let own = !during && x.next("hello").await == Failed && x.reason("hello") == "r" && !f.exists();
             let c = asked.unwrap_or_else(claim).await.unwrap().unwrap();
-            assert!(!f.exists());
-            assert_eq!((x.m.state("hello"), x.reason("hello").as_str(), changes(&mut x, "hello")), (Some(Failed), "r", vec![Failed]));
+            assert!(own != during && !f.exists());
+            assert_eq!((x.m.state("hello"), x.reason("hello").as_str(), changes(&mut x, "hello").len()), (Some(Failed), "r", usize::from(during)));
             drop(c);
             // Новый процесс получает свой срок: выходит сам, когда ему разрешат.
             std::fs::create_dir_all(x.d.join("hello")).unwrap();
@@ -2804,6 +2870,8 @@ while :; do sleep 1000 & wait; done"#;
         wait_dead(kid).await;
         old.wait().unwrap();
         assert_eq!(got, (Failed, Err(ActionError::Conflict(Failed)), true, Ok(()), Failed));
+        // Процесс вышел сам: причина сменилась, модуль не запущен.
+        x.expect("hello", Failed).await;
         assert_eq!(x.count("hello"), 0);
         x.m.start("hello").await.unwrap();
         x.expect("hello", Starting).await;
@@ -2812,59 +2880,146 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
-    // Прежний процесс не снялся: пока он жив, запуск и занятие отказывают сразу и файл замка не
-    // трогают. Вышел сам — запущенный процесс держит замок, хотя прежний файл у ядра ещё открыт
-    // (здесь — тестом, в жизни — потоком `released`); занятие снимает его замок, сокет и рабочий
-    // каталог. Мутации: `hold` без удаления файла → копия дескриптора, закрытая `exec`, сняла
-    // замок; `spawn_proc` без проверки держателя → запуск, файл другой; `vacate` с `holder` →
-    // файлы остались — красный.
+    /// Прежний процесс `hello` не снялся на старте ядра: `failed` с его pid.
+    async fn stuck_hello(edits: impl FnOnce(&mut Manifest)) -> (Mx, Child, i32) {
+        let mut old = None;
+        let mut x = mx(|d| {
+            let m = edit(module(d, "hello", UP_SLEEP), edits);
+            old = Some(stray(d, &unkillable()));
+            vec![m]
+        })
+        .await;
+        let (old, kid) = old.unwrap();
+        x.expect("hello", Starting).await;
+        tokio::task::yield_now().await;
+        tokio::time::advance(STOP_BOUND).await;
+        wait_dead(old.id() as i32).await;
+        tokio::time::advance(STOP_BOUND).await;
+        x.expect("hello", Failed).await;
+        (x, old, kid)
+    }
+
+    // Прежний процесс не снялся: пока он жив, запуск и занятие отказывают сразу, файл замка не
+    // трогают и второго ожидания не заводят. Вышел сам — `failed` остаётся, причина говорит, что
+    // процесса нет, файлов его нет; узнаёт об этом владелец сам, на занятии или на запуске.
+    // Запущенный процесс держит замок, хотя прежний файл у ядра ещё открыт (здесь — тестом, в
+    // жизни — потоком `released`). Мутации: `hold` без удаления файла → копия дескриптора,
+    // закрытая `exec`, сняла замок; `spawn_proc` без проверки держателя → запуск, файл другой;
+    // `vacate` с `holder` → файлы и причина остались; `spawn_proc` заводит ожидание каждый раз →
+    // лишний дескриптор; владелец не ждёт конца, смена причины без события → красный или висит.
     #[tokio::test(start_paused = true)]
     async fn module_after_unkillable_exits_on_its_own() {
-        for claim in [false, true] {
+        for first in ["event", "claim", "start"] {
             let h = hold();
-            let mut old = None;
-            let mut x = mx(|d| {
-                let m = module(d, "hello", UP_SLEEP);
-                old = Some(stray(d, &unkillable()));
-                vec![m]
-            })
-            .await;
-            let (mut old, kid) = old.unwrap();
+            let (mut x, mut old, kid) = stuck_hello(|_| {}).await;
             let run = x.d.join("run");
             let f = run.join("mod-hello.lock");
             std::fs::create_dir(run.join("mod-hello")).unwrap();
             std::fs::write(run.join("mod-hello/conf"), "secret").unwrap();
             std::fs::write(run.join("mod-hello.sock"), "").unwrap();
             let prev = std::fs::File::open(&f).unwrap();
-            x.expect("hello", Starting).await;
-            tokio::task::yield_now().await;
-            tokio::time::advance(STOP_BOUND).await;
-            wait_dead(old.id() as i32).await;
-            tokio::time::advance(STOP_BOUND).await;
-            x.expect("hello", Failed).await;
             let t0 = Instant::now();
             let started = (x.m.start("hello").await, x.next("hello").await, x.reason("hello"));
             let claimed = x.m.claim("hello").await.map(drop);
             let same = std::fs::metadata(&f).is_ok_and(|m| m.ino() == prev.metadata().unwrap().ino());
+            let fds = opened(&f);
+            // Просьба — в очереди раньше, чем владелец узнает о конце процесса.
+            let held = x.m.hold("hello");
+            let m = x.m.clone();
+            let asked = tokio::spawn(async move {
+                match first {
+                    "claim" => m.claim("hello").await.map(Some),
+                    "start" => m.start("hello").await.map(|()| None),
+                    _ => Ok(None),
+                }
+            });
+            tokio::task::yield_now().await;
+            // Ответ на просьбу проверяется до следующего шага владельца.
+            let after = x.m.hold("hello");
             kill(kid, libc::SIGKILL);
             wait_dead(kid).await;
             old.wait().unwrap();
+            drop(held);
+            let asked = asked.await.unwrap();
             assert_eq!(started, (Ok(()), Failed, survived(old.id() as i32)));
-            assert_eq!((claimed, same), (Err(ActionError::Conflict(Failed)), true));
-            if claim {
-                x.m.claim("hello").await.map(drop).unwrap();
-                let left = std::fs::read_dir(&run).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().starts_with("mod-"));
-                assert_eq!(left.collect::<Vec<_>>(), Vec::<std::ffi::OsString>::new());
+            assert_eq!((claimed, same, fds), (Err(ActionError::Conflict(Failed)), true, 2));
+            if first == "event" {
+                drop(after);
+                x.expect("hello", Failed).await;
+            } else if first == "claim" {
+                assert_eq!(changes(&mut x, "hello"), [Failed]);
+                drop((asked.unwrap(), after));
             } else {
-                x.m.start("hello").await.unwrap();
+                asked.unwrap();
                 x.expect("hello", Starting).await;
+                drop(after);
                 let pid = x.up("hello").await;
-                assert_eq!(orphan::holder(&f), Some(pid));
+                x.m.sync().await;
+                assert_eq!((orphan::holder(&f), changes(&mut x, "hello")), (Some(pid), vec![]));
+                drop((h, prev));
+                x.fin().await;
+                continue;
             }
+            x.m.sync().await;
+            let i = x.info("hello");
+            assert_eq!((i.state, i.reason.as_deref(), i.startable), (Failed, Some(PRIOR_GONE), true));
+            let left = std::fs::read_dir(&run).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().starts_with("mod-"));
+            assert_eq!(left.collect::<Vec<_>>(), Vec::<std::ffi::OsString>::new());
+            assert_eq!((x.count("hello"), changes(&mut x, "hello")), (0, vec![]));
+            x.m.start("hello").await.unwrap();
+            x.expect("hello", Starting).await;
+            x.up("hello").await;
             assert_eq!(t0.elapsed(), Duration::ZERO);
             drop((h, prev));
             x.fin().await;
         }
+    }
+
+    // Конец прежнего процесса чужую причину `failed` не меняет. Мутация: `prior` владельца не
+    // сверяет причину → красный.
+    #[tokio::test(start_paused = true)]
+    async fn module_prior_exit_keeps_other_reason() {
+        let h = hold();
+        let (mut x, mut old, kid) = stuck_hello(|m| m.requires.modules = req("nosuch")).await;
+        assert_eq!(x.reason("hello"), survived(old.id() as i32));
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Failed).await;
+        kill(kid, libc::SIGKILL);
+        wait_dead(kid).await;
+        old.wait().unwrap();
+        drop(x.m.claim("hello").await.unwrap());
+        x.m.sync().await;
+        assert!(!x.d.join("run/mod-hello.lock").exists());
+        assert_eq!((x.reason("hello").as_str(), changes(&mut x, "hello")), ("нет модуля nosuch", vec![]));
+        drop(h);
+        x.fin().await;
+    }
+
+    // Замок с чужим номером (здесь — OFD, `l_pid` = -1): сигнал слать некому, но конца держателя
+    // владелец ждёт. Мутация: `spawn_proc` не заводит ожидания → причина не сменится, тест висит.
+    #[tokio::test]
+    async fn module_foreign_lock_released_updates_reason() {
+        let mut own = None;
+        let mut x = mx(|d| {
+            std::fs::create_dir_all(d.join("run")).unwrap();
+            let f = std::fs::File::create(d.join("run/mod-hello.lock")).unwrap();
+            // SAFETY: `flock` — POD; указатель на живую переменную, дескриптор открыт.
+            let rc = unsafe {
+                let mut l: libc::flock = std::mem::zeroed();
+                l.l_type = libc::F_WRLCK as _;
+                libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::F_OFD_SETLK, &mut l)
+            };
+            assert_eq!(rc, 0);
+            own = Some(f);
+            vec![module(d, "hello", UP_SLEEP)]
+        })
+        .await;
+        x.expect("hello", Failed).await;
+        assert_eq!(x.reason("hello"), survived(-1));
+        drop(own);
+        x.expect("hello", Failed).await;
+        assert_eq!((x.reason("hello").as_str(), x.count("hello")), (PRIOR_GONE, 0));
+        x.fin().await;
     }
 
     // R017 + R009. «Остановить», пока ждём прежний процесс: новый не запускается, а «Запустить»
