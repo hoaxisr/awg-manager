@@ -281,9 +281,9 @@
 		padding: 1px 5px;
 		border-radius: 4px;
 	}
-	.proto-tcp { background: var(--color-accent-tint); color: var(--color-accent); }
-	.proto-udp { background: var(--color-warning-tint); color: var(--color-warning); }
-	.proto-icmp { background: var(--color-info-tint); color: var(--color-info); }
+	.proto-tcp { background: var(--color-accent-tint); color: var(--ndwu-color-brand-70); }
+	.proto-udp { background: var(--color-warning-tint); color: var(--ndwu-color-yellow-70); }
+	.proto-icmp { background: var(--color-info-tint); color: var(--ndwu-color-brand-70); }
 	.rule-badge { margin-left: 0.25rem; }
 	.c-bytes { text-align: right; font-variant-numeric: tabular-nums; }
 	/* Бейдж — не текстовый узел, поэтому ellipsis у .cell на него не действует:

@@ -375,11 +375,6 @@
 	.info-link {
 		font-size: 0.8125rem;
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.info-link:hover {
-		text-decoration: underline;
 	}
 
 	.more-box {

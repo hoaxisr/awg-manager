@@ -720,11 +720,11 @@
 	}
 	.type-geosite {
 		background: rgba(122, 162, 247, 0.15);
-		color: var(--accent);
+		color: var(--color-accent-hover);
 	}
 	.type-geoip {
 		background: rgba(125, 207, 255, 0.15);
-		color: var(--info);
+		color: var(--color-accent-hover);
 	}
 
 	.file-name {

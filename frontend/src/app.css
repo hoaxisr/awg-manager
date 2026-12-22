@@ -86,6 +86,10 @@
   --color-error: var(--ndwu-color-red-50);
   --color-warning: var(--ndwu-color-yellow-60);
   --color-info: var(--ndwu-color-brand-50);
+  /* Текст на сплошной заливке: белый, в тёмной теме — тёмный (заливка там светлая). */
+  --color-accent-contrast: var(--ndwu-color-gray-0);
+  --color-success-contrast: var(--ndwu-color-gray-0);
+  --color-warning-contrast: var(--ndwu-color-gray-0);
 
   /* Surfaces: фон страницы → карточка/шапка → подложка → наведение */
   --color-bg-primary: var(--ndwu-color-gray-10);
@@ -192,7 +196,7 @@
   --awgm-state-off-fg: #6e6e6e;
   --awgm-state-off-bg: #f3f3f3;
   --awgm-state-off-border: #e0e0e0;
-  --awgm-state-warn-fg: #c77700;
+  --awgm-state-warn-fg: #8f5600;
   --awgm-state-warn-bg: #fff4e0;
   --awgm-state-warn-border: #f6dfb5;
   /* Ошибка — из палитры ndw: те же имена токенов дают и светлую, и тёмную тему. */
@@ -232,32 +236,33 @@
   --border: var(--color-border);
   --border-hover: var(--color-border-hover);
 
-  /* Log subgroup family palette — fg/bg/border per family. */
-  --family-routing-fg:           #5b8def;
+  /* Log subgroup family palette — fg/bg/border per family. Текст — не ниже 4,5:1
+     на своей подложке; для тёмной темы fg переопределён после блока. */
+  --family-routing-fg:           #1556d7;
   --family-routing-bg:           rgba(91, 141, 239, 0.12);
   --family-routing-bd:           rgba(91, 141, 239, 0.32);
 
-  --family-lifecycle-fg:         #e89243;
+  --family-lifecycle-fg:         #945012;
   --family-lifecycle-bg:         rgba(232, 146, 67, 0.12);
   --family-lifecycle-bd:         rgba(232, 146, 67, 0.32);
 
-  --family-network-fg:           #4caf78;
+  --family-network-fg:           #2f6d4b;
   --family-network-bg:           rgba(76, 175, 120, 0.12);
   --family-network-bd:           rgba(76, 175, 120, 0.32);
 
-  --family-policy-fg:            #a874e0;
+  --family-policy-fg:            #8033d2;
   --family-policy-bg:            rgba(168, 116, 224, 0.12);
   --family-policy-bd:            rgba(168, 116, 224, 0.32);
 
-  --family-system-fg:            #8a9099;
+  --family-system-fg:            #5c6169;
   --family-system-bg:            rgba(138, 144, 153, 0.12);
   --family-system-bd:            rgba(138, 144, 153, 0.32);
 
-  --family-feature-fg:           #2dbdb6;
+  --family-feature-fg:           #1a6d69;
   --family-feature-bg:           rgba(45, 189, 182, 0.12);
   --family-feature-bd:           rgba(45, 189, 182, 0.32);
 
-  --family-singbox-runtime-fg:   #c46b8a;
+  --family-singbox-runtime-fg:   #9e3f60;
   --family-singbox-runtime-bg:   rgba(196, 107, 138, 0.12);
   --family-singbox-runtime-bd:   rgba(196, 107, 138, 0.32);
 
@@ -313,6 +318,15 @@
   /* ─── sb-router: line heights ─── */
   --lh-tight: 1.2;
   --lh-body:  1.5;
+}
+[data-theme='dark'] {
+  --family-routing-fg: #8eb1f4;
+  --family-lifecycle-fg: #eba25e;
+  --family-network-fg: #72c295;
+  --family-policy-fg: #c3a0ea;
+  --family-system-fg: #acb0b7;
+  --family-feature-fg: #2fc7c0;
+  --family-singbox-runtime-fg: #d89cb1;
 }
 
 /* List mode rem scale — see tunnel-layout.css */
@@ -376,6 +390,20 @@ a {
 
 a:hover {
   color: var(--color-accent-hover);
+}
+
+/* Ссылка отличается не только цветом: подчёркнута при наведении и фокусе,
+   а в сплошном тексте — всегда. Кнопки, меню и строки-ссылки снимают это своим
+   text-decoration: none. */
+a:hover,
+a:focus-visible,
+.kv-link:hover:not(:disabled),
+.kv-link:focus-visible,
+.name-link:hover,
+.name-link:focus-visible,
+p a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* Form elements */
@@ -1869,6 +1897,7 @@ input.api-key-input {
 	border-radius: var(--radius-sm);
 	font-size: 0.74rem;
 	line-height: 1.4;
+	overflow-wrap: anywhere;
 	color: var(--color-warning);
 	background: var(--color-warning-tint);
 	border: 1px solid var(--color-warning-border);
@@ -1944,15 +1973,16 @@ input.api-key-input {
 	color: var(--color-accent);
 	cursor: pointer;
 }
-.kv-link:hover:not(:disabled) {
-	text-decoration: underline;
-}
 .kv-link:disabled {
 	color: var(--color-text-muted);
 	cursor: not-allowed;
 }
 .kv-link-danger:not(:disabled) {
 	color: var(--color-error);
+}
+/* Необратимое — отдельно, у правого края: рядом с «Перезапустить» его задевали. */
+.kv-links > .kv-link-danger {
+	margin-left: auto;
 }
 /* Подраздел с таблицей («Точки входа», «Клиенты»): заголовок h3 (счётчик —
    .kv-muted внутри) и справа инструменты (.kv-sub-tools: поиск, кнопка). */
@@ -2002,6 +2032,7 @@ input.api-key-input {
 	background: var(--color-bg-tertiary);
 	color: var(--color-text-muted);
 	font-size: 14px;
+	overflow-wrap: anywhere;
 }
 .kv-plate b {
 	color: var(--color-text-primary);
@@ -2094,6 +2125,21 @@ input.api-key-input {
 	outline-offset: 2px;
 }
 
+/* Палец: мельче 40 px промахивается. */
+@media (pointer: coarse) {
+	.row-menu-btn {
+		width: 40px;
+		height: 40px;
+	}
+	.kv-links {
+		row-gap: 0;
+	}
+	.kv-link {
+		min-width: 40px;
+		min-height: 40px;
+	}
+}
+
 /* ─── Chip primitive (filter pills, action pills, level toggles) ─── */
 .chip {
 	display: inline-flex;
@@ -2132,7 +2178,7 @@ input.api-key-input {
 
 .chip-level-error.chip-active {
 	background: var(--color-error-tint);
-	color: var(--color-error);
+	color: var(--ndwu-color-red-60);
 	border-color: var(--color-error-border);
 }
 .chip-level-warn.chip-active {
@@ -2142,12 +2188,12 @@ input.api-key-input {
 }
 .chip-level-info.chip-active {
 	background: var(--color-accent-tint);
-	color: var(--color-accent);
+	color: var(--color-accent-hover);
 	border-color: var(--color-accent-border);
 }
 .chip-level-full.chip-active {
 	background: var(--color-info-tint);
-	color: var(--color-info);
+	color: var(--color-accent-hover);
 	border-color: var(--color-info-border);
 }
 .chip-level-debug.chip-active {
@@ -2164,7 +2210,7 @@ input.api-key-input {
 
 .chip-group-singbox.chip-active {
 	background: var(--color-info-tint, var(--color-bg-tertiary));
-	color: var(--color-info, var(--color-accent));
+	color: var(--color-accent-hover);
 	border-color: var(--color-info, var(--color-accent));
 }
 

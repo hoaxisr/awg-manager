@@ -126,7 +126,7 @@
   {:else if geoFileCount === 0}
     <p class="hint">
       {m.sb_router_bypass_geo_no_files_pre()} <code class="mono">geoip.dat</code> {m.sb_router_bypass_geo_no_files_post()}
-      <a class="geo-link" href="/routing?tab=geodata">{m.sb_router_bypass_geo_no_files_link()}</a>.
+      <a href="/routing?tab=geodata">{m.sb_router_bypass_geo_no_files_link()}</a>.
     </p>
   {:else}
     <input
@@ -234,8 +234,6 @@
   }
   .hint { margin: 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.4; }
   .hint.warn { color: var(--color-warning, #dab856); }
-  .geo-link { color: var(--accent); text-decoration: none; }
-  .geo-link:hover { text-decoration: underline; }
   .inp {
     padding: 6px 10px;
     border-radius: var(--radius-sm);

@@ -78,10 +78,6 @@
 		display: inline-block;
 		margin-top: 0.5rem;
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-	.all:hover {
-		text-decoration: underline;
 	}
 	.empty {
 		padding: 1.5rem;

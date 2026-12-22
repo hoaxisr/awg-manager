@@ -1144,7 +1144,6 @@
 		text-align: center;
 		font-size: 0.8125rem;
 		color: var(--text-muted);
-		text-decoration: none;
 		margin-top: auto;
 		padding: 0.25rem;
 		border-radius: var(--radius-sm);

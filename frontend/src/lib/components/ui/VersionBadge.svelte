@@ -51,11 +51,12 @@
 
   .tone-accent {
     background: var(--color-accent-tint);
-    color: var(--color-accent);
+    /* Сам акцент на своей подложке — 3,5:1; ступень темнее (в тёмной теме — светлее). */
+    color: var(--ndwu-color-brand-70);
   }
 
   .tone-muted {
     background: var(--color-bg-tertiary);
-    color: var(--color-text-muted);
+    color: var(--color-text-secondary);
   }
 </style>

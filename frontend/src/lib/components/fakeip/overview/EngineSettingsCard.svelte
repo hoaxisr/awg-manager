@@ -292,11 +292,11 @@
 
 		<!-- Подсказка: policy-exit через opkgtun. -->
 		<div class="erow erow-hint">
-			<span class="policy-hint">
+			<p class="policy-hint">
 				{m.fakeip_engine_policy_hint_before()}
-				<a href="/routing?tab=policy" class="policy-link">{m.fakeip_engine_policy_hint_link()}</a>
+				<a href="/routing?tab=policy">{m.fakeip_engine_policy_hint_link()}</a>
 				{m.fakeip_engine_policy_hint_after()}
-			</span>
+			</p>
 		</div>
 
 		<!-- fakeip-пул v4. -->
@@ -450,15 +450,6 @@
 		color: var(--text-muted);
 		font-size: 0.8125rem;
 		line-height: 1.4;
-	}
-
-	.policy-link {
-		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.policy-link:hover {
-		text-decoration: underline;
 	}
 
 	.iface {

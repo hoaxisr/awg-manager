@@ -138,7 +138,6 @@
 	.name a {
 		overflow: hidden;
 		color: var(--color-text-primary);
-		text-decoration: none;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -182,9 +181,5 @@
 	}
 	.all {
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-	.all:hover {
-		text-decoration: underline;
 	}
 </style>
