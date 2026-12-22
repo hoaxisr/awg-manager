@@ -176,7 +176,7 @@
 			<span class="restart-label">{m.pingcheck_restart_label()}</span>
 			<span class="restart-hint">{m.pingcheck_restart_hint()}</span>
 		</div>
-		<FormToggle bind:checked={restart} size="sm" />
+		<FormToggle bind:checked={restart} size="sm" ariaLabel={m.pingcheck_restart_label()} />
 	</div>
 
 	{#snippet footer()}

@@ -14,6 +14,11 @@ describe('FormToggle', () => {
 		expect(onchange).toHaveBeenCalledExactlyOnceWith(true);
 	});
 
+	it('без видимой подписи имя берётся из ariaLabel', () => {
+		render(FormToggle, { props: { checked: true, ariaLabel: 'Перезапуск' } });
+		expect(screen.getByRole('checkbox', { name: 'Перезапуск' })).toBeTruthy();
+	});
+
 	it('занятое поле нажатие на подпись не меняет', async () => {
 		const onchange = vi.fn();
 		render(FormToggle, { props: { checked: false, label: 'Свой', disabled: true, onchange } });

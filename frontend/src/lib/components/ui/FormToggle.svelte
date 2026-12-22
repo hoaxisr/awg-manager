@@ -8,6 +8,8 @@
         disabled?: boolean;
         label?: string;
         hint?: string;
+        /** Имя переключателя без видимой подписи. */
+        ariaLabel?: string;
         size?: 'sm' | 'md';
     }
 
@@ -17,8 +19,9 @@
         disabled = false,
         label = '',
         hint = '',
+        ariaLabel = '',
         size = 'md',
     }: Props = $props();
 </script>
 
-<Toggle bind:checked {disabled} {label} {hint} {size} spinner="none" onchange={(v) => onchange?.(v)} />
+<Toggle bind:checked {disabled} {label} {hint} {ariaLabel} {size} spinner="none" onchange={(v) => onchange?.(v)} />
