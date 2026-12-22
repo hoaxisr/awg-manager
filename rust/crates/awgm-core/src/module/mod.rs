@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::bus::{Bus, Event};
+use crate::log;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
 #[cfg(test)]
@@ -184,6 +185,13 @@ impl Slot {
     fn state(&self) -> ModuleState {
         lock(&self.sh).state
     }
+
+    /// Повреждённый — причиной в журнал: владельца, который её напечатал бы, нет.
+    fn log_broken(&self) {
+        if self.installed.is_none() {
+            log::error(format_args!("модуль {}: {}", self.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
+        }
+    }
 }
 
 /// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
@@ -222,9 +230,12 @@ struct Env {
 pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
     let env = Env { paths: Arc::new(paths), bus, tunnels };
     let m = Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: Some(env) }) };
-    for i in m.x.reg.slots().iter().filter_map(|s| s.installed.clone()) {
-        // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
-        let _ = m.adopt(Found::Ok(i));
+    for s in m.x.reg.slots() {
+        s.log_broken();
+        if let Some(i) = s.installed.clone() {
+            // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
+            let _ = m.adopt(Found::Ok(i));
+        }
     }
     m
 }
@@ -254,8 +265,9 @@ impl Modules {
                 let owner = sup::Owner::new(i.clone(), slot.clone(), self.x.reg.clone(), env, rx);
                 hands.insert(slot.name.clone(), Hand { tx, task: tokio::spawn(owner.run()) });
             }
-            r.slots.insert(slot.name.clone(), slot);
+            r.slots.insert(slot.name.clone(), slot.clone());
         }
+        slot.log_broken();
         env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "added".to_owned() });
         Ok(())
     }

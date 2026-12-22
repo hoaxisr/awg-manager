@@ -371,7 +371,7 @@ fn right(core_json: &Path) -> serde_json::Value {
     serde_json::from_slice::<serde_json::Value>(&std::fs::read(core_json).unwrap()).unwrap()["exclusive"]["routing"].clone()
 }
 
-// B14. Мутации: `find` не вызван; отказ старта на повреждённом → красный.
+// B14. Мутации: `find` не вызван; отказ старта на повреждённом; причина не в журнале → красный.
 #[test]
 fn serve_starts_with_broken_module_b14() {
     let (t, rci) = (tmp("broken"), Rci::start(false));
@@ -390,6 +390,8 @@ fn serve_starts_with_broken_module_b14() {
     assert_eq!((good["name"].as_str(), good["source"].as_str(), good["state"].as_str()), (Some("good"), Some("catalog"), Some("starting")), "{v}");
     let (ok, lines) = core.exit(true);
     assert!(ok, "{lines:#?}");
+    let logged: Vec<_> = lines.iter().filter(|l| l.starts_with("E модуль bad: ")).collect();
+    assert_eq!(logged, [&format!("E модуль bad: {}", bad["reason"].as_str().unwrap())], "{lines:#?}");
 }
 
 // П5. Каталог модулей не прочитан — ядро работает, а право держателя, которого не видно, цело;

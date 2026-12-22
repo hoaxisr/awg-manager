@@ -319,8 +319,8 @@ impl Owner {
     }
 
     pub(crate) async fn run(mut self) {
-        let begin = self.oust().await;
-        if self.closing {
+        let begin = !self.closed() && self.oust().await;
+        if self.closed() {
             self.set(ModuleState::Stopped, None);
         } else if begin {
             self.begin();
@@ -357,6 +357,11 @@ impl Owner {
                 },
             }
         }
+    }
+
+    /// Остановка вызвана: сам `Shutdown` может ещё стоять в очереди.
+    fn closed(&self) -> bool {
+        self.closing || self.reg.lock().closed
     }
 
     fn manifest(&self) -> Arc<Manifest> {
@@ -734,7 +739,7 @@ impl Owner {
     }
 
     fn start(&mut self) -> Result<(), ActionError> {
-        if self.closing {
+        if self.closed() {
             return Err(ActionError::Closed);
         }
         let blocked = match (self.state(), &self.wait) {
@@ -1184,6 +1189,52 @@ pub(crate) mod tests {
         assert_eq!(x.m.start("hello").await, Err(ActionError::Closed));
     }
 
+    /// Смены состояния модуля `name`, уже пришедшие на шину.
+    fn changes(x: &mut Mx, name: &str) -> Vec<ModuleState> {
+        std::iter::from_fn(|| x.tap.try_recv().ok())
+            .filter_map(|e| match &*e {
+                Event::Core(CoreEvent::ModuleChanged { name: n, state }) if n.as_str() == name => Some(*state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Остановка вызвана раньше, чем владелец начал: процесса нет и `Starting` нет; процесс от
+    // прежнего ядра не трогаем — его снимет следующий старт. Мутации: `begin` без проверки
+    // «закрыт» → запуск; `oust` без неё → `Starting` и SIGTERM прежнему — красный.
+    #[tokio::test]
+    async fn shutdown_before_first_poll_starts_nothing() {
+        for orphan in [false, true] {
+            let mut x = mx(|_| Vec::new()).await;
+            let i = module(&x.d, "hello", UP_SLEEP);
+            let old = orphan.then(|| stray(&x.d, "echo 0; exec sleep 1000").0);
+            x.adopt(i).unwrap();
+            x.m.clone().shutdown().await;
+            let survived = old.map(|mut c| {
+                let alive = c.try_wait().unwrap().is_none();
+                c.kill().unwrap();
+                c.wait().unwrap();
+                alive
+            });
+            assert_eq!(changes(&mut x, "hello"), [Stopped]);
+            assert_eq!((x.count("hello"), survived.unwrap_or(true)), (0, true));
+        }
+    }
+
+    // «Запустить» в очереди раньше `Shutdown`, а остановка уже вызвана: отказ, запуска нет.
+    // Мутация: `start` смотрит только на `closing` → `Ok` и `Starting`, красный.
+    #[tokio::test]
+    async fn start_queued_before_shutdown_starts_nothing() {
+        let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
+        let (tx, rx) = oneshot::channel();
+        x.m.tx("hello").unwrap().send(Cmd::Start(tx)).ok().unwrap();
+        x.m.clone().shutdown().await;
+        assert_eq!(rx.await, Ok(Err(ActionError::Closed)));
+        assert_eq!((changes(&mut x, "hello"), x.count("hello")), (vec![], 1));
+    }
+
     // Мутация: `peer_state` по снимку на момент `spawn` → «нет модуля aa» и после `adopt`, красный.
     #[tokio::test]
     async fn requires_sees_adopted_peer() {
@@ -1203,11 +1254,17 @@ pub(crate) mod tests {
         x.fin().await;
     }
 
-    // B14. Мутации: `Stopped` у повреждённой записи; нет владельца — всегда `Closed` → красный.
+    // B14. Причина — одной строкой журнала, при вводе записи: отвергнутый повтор её не печатает.
+    // Мутации: `Stopped` у повреждённой записи; нет владельца — всегда `Closed`; `adopt` не
+    // печатает; печать до проверки имени → красный.
     #[tokio::test]
     async fn broken_entry_listed_failed() {
         let x = mx(|_| Vec::new()).await;
-        x.m.adopt(Found::Broken(Broken { name: "aa".parse().unwrap(), reason: "файлы модуля повреждены: x".into() })).unwrap();
+        let bad = || Found::Broken(Broken { name: "aa".parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
+        crate::log::take_lines();
+        x.m.adopt(bad()).unwrap();
+        assert_eq!(x.m.adopt(bad()), Err(ActionError::Conflict(Failed)));
+        assert_eq!(crate::log::take_lines(), ["E модуль aa: файлы модуля повреждены: x"]);
         let i = x.info("aa");
         assert_eq!((i.state, i.reason.as_deref(), i.startable), (Failed, Some("файлы модуля повреждены: x"), false));
         assert!(i.manifest.is_none() && x.m.manifest("aa").is_none());
