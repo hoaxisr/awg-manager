@@ -313,10 +313,11 @@ impl FircdProcess {
     /// буферизуется, не логируется и не используется как признак жизни или
     /// готовности, поэтому память не зависит от его объёма, а pipe не может
     /// переполниться. Readiness-FD создаётся отдельным pipe: write-end
-    /// передаётся как `--ready-fd`, в родителе остаётся только read-end.
-    /// Родительский write-end закрывается сразу после spawn, а в дочернем
-    /// процессе write-end переносится на fd 3 (>= 3) и CLOEXEC снимается
-    /// только с него. Новая сессия и группа процессов не создаются. Успешный
+    /// передаётся как `--ready-fd <fd>` на свободном дескрипторе >= 3, в
+    /// родителе остаётся только read-end. Родительский write-end закрывается
+    /// сразу после spawn, а в дочернем процессе CLOEXEC снимается только с
+    /// readiness-FD; унаследованные не-CLOEXEC дескрипторы (lock-FD ядра) не
+    /// затрагиваются. Новая сессия и группа процессов не создаются. Успешный
     /// возврат означает только запуск процесса, не готовность демона.
     pub fn spawn(spec: LaunchSpec) -> Result<Self, SpawnError> {
         let executable = spec.executable.clone();
@@ -325,6 +326,13 @@ impl FircdProcess {
             source,
         })?;
         let ready_fd = write_fd.as_raw_fd();
+        // Родитель видит в таблице дескрипторов и унаследованный lock-FD
+        // ядра (без CLOEXEC), поэтому выбирается только свободный или
+        // закрывающийся при exec дескриптор.
+        let target_fd = choose_disposable_fd(3..=4096).map_err(|source| SpawnError {
+            executable: executable.clone(),
+            source,
+        })?;
         let mut command = Command::new(&spec.executable);
         command
             .arg("--config")
@@ -332,32 +340,33 @@ impl FircdProcess {
             .arg("--output-floor")
             .arg("error")
             .arg("--ready-fd")
-            .arg("3")
+            .arg(target_fd.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // SAFETY: замыкание выполняется в ребёнке между fork и exec; оно
         // вызывает только async-signal-safe dup2/fcntl/close, не аллоцирует и
-        // не трогает группу процессов. Readiness-FD переносится на fd 3,
-        // чтобы не зависеть от числа открытых fd в родителе; CLOEXEC на нём
-        // снимается только в ребёнке.
+        // не трогает группу процессов. `target_fd` выбран в родителе как
+        // свободный или CLOEXEC, поэтому dup2 не перекрывает унаследованный
+        // lock-FD ядра; CLOEXEC снимается только с readiness-FD.
         unsafe {
             command.pre_exec(move || {
-                if ready_fd == 3 {
-                    let flags = libc::fcntl(3, libc::F_GETFD);
-                    if flags < 0 {
+                if ready_fd != target_fd {
+                    if libc::dup2(ready_fd, target_fd) < 0 {
                         return Err(io::Error::last_os_error());
                     }
-                    if flags & libc::FD_CLOEXEC != 0
-                        && libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
-                    {
+                    if libc::close(ready_fd) < 0 {
                         return Err(io::Error::last_os_error());
                     }
-                } else {
-                    if libc::dup2(ready_fd, 3) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    let _ = libc::close(ready_fd);
+                }
+                let flags = libc::fcntl(target_fd, libc::F_GETFD);
+                if flags < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if flags & libc::FD_CLOEXEC != 0
+                    && libc::fcntl(target_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
+                {
+                    return Err(io::Error::last_os_error());
                 }
                 Ok(())
             });
@@ -542,6 +551,38 @@ fn ensure_fd_at_least_3(fd: OwnedFd) -> io::Result<OwnedFd> {
     }
     // SAFETY: moved — свежий дескриптор, которым теперь владеет OwnedFd.
     Ok(unsafe { OwnedFd::from_raw_fd(moved) })
+}
+
+/// Свободный или закрывающийся при `exec` дескриптор: его можно безопасно
+/// занять readiness-FD в дочернем процессе, не задев унаследованный
+/// не-CLOEXEC дескриптор (lock-FD ядра).
+fn is_disposable_fd(fd: RawFd) -> io::Result<bool> {
+    // SAFETY: fcntl с F_GETFD не разыменовывает память.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::EBADF) => Ok(true),
+            _ => Err(error),
+        };
+    }
+    Ok(flags & libc::FD_CLOEXEC != 0)
+}
+
+fn choose_disposable_fd(range: std::ops::RangeInclusive<RawFd>) -> io::Result<RawFd> {
+    choose_disposable_fd_with(range, is_disposable_fd)
+}
+
+fn choose_disposable_fd_with(
+    range: std::ops::RangeInclusive<RawFd>,
+    mut probe: impl FnMut(RawFd) -> io::Result<bool>,
+) -> io::Result<RawFd> {
+    for fd in range {
+        if probe(fd)? {
+            return Ok(fd);
+        }
+    }
+    Err(io::Error::from_raw_os_error(libc::EMFILE))
 }
 
 fn create_ready_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -1222,6 +1263,83 @@ done
         );
         // SAFETY: kill с сигналом 0 проверяет существование процесса.
         assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, 0) });
+    }
+
+    // B35: выбор fd для readiness-FD пропускает унаследованный не-CLOEXEC
+    // дескриптор (lock-FD ядра) и не перекрывает его.
+    #[test]
+    fn b35_choose_disposable_fd_skips_inherited_lock_fd() {
+        let mut seen = Vec::new();
+        let fd = choose_disposable_fd_with(3..=6, |fd| {
+            seen.push(fd);
+            Ok(fd != 3 && fd != 4)
+        })
+        .unwrap();
+        assert_eq!(fd, 5);
+        assert_eq!(seen, [3, 4, 5]);
+        assert!(choose_disposable_fd_with(3..=4, |_| Ok(false)).is_err());
+    }
+
+    // B35: в отдельном процессе с унаследованным lock-FD на fd 3 (без CLOEXEC)
+    // spawn передаёт readiness-FD на другой дескриптор и не затирает lock-FD.
+    #[test]
+    fn b35_spawn_preserves_inherited_lock_fd() {
+        let dir = TempDir::new();
+        let lock = dir.path.join("lock");
+        fs::write(&lock, "LOCK\n").expect("lock-файл");
+        let script = dir.ready_script(
+            "lock-fd.sh",
+            "IFS= read -r lock_byte <&3 || exit 17\n\
+             [ \"$lock_byte\" = LOCK ] || exit 17\n\
+             eval \"printf '1' >&$ready_fd\"\n\
+             eval \"exec $ready_fd>&-\"\n\
+             exec /bin/sleep 30",
+        );
+        let exe = std::env::current_exe().expect("путь тест-бинарника");
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exec 3< \"$1\" || exit 91; shift; exec \"$@\"")
+            .arg("sh")
+            .arg(&lock)
+            .arg(&exe)
+            .arg("--exact")
+            .arg("process::tests::b35_spawn_preserves_inherited_lock_fd_helper")
+            .arg("--nocapture")
+            .env("AWGM_TEST_LOCK_SCRIPT", &script)
+            .env("AWGM_TEST_LOCK_CONFIG", dir.path.join("firc.conf"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("запуск процесса-помощника");
+        assert!(
+            out.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn b35_spawn_preserves_inherited_lock_fd_helper() {
+        let Ok(script) = std::env::var("AWGM_TEST_LOCK_SCRIPT") else {
+            return;
+        };
+        let config = std::env::var("AWGM_TEST_LOCK_CONFIG").expect("путь конфига");
+        let spec = LaunchSpec::authorize(
+            script,
+            config,
+            &PackageInfo::Ready {
+                version: READY_VERSION.to_owned(),
+            },
+        )
+        .expect("спек");
+        let process = FircdProcess::spawn(spec).expect("запуск с унаследованным lock-FD");
+        let process = process
+            .wait_ready(Instant::now() + Duration::from_secs(30))
+            .expect("готовая служба");
+        assert_eq!(
+            process.shutdown().expect("остановка").signal(),
+            Some(libc::SIGTERM)
+        );
     }
 
     // B35: ранний выход до готовности различает код и сигнал и перехватывается.

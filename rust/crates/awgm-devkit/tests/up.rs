@@ -1,6 +1,6 @@
-//! `awgm-devkit up` целиком: ядро dev-сборки и модуль hello против фейков devkit. Бинари
+//! `awgm-devkit up` целиком: ядро dev-сборки и модули hello/firc против фейков devkit. Бинари
 //! собираются заранее (`cargo build --manifest-path rust/Cargo.toml -p awgm-core -p
-//! awgm-mod-hello --features awgm-core/dev`): `cargo test` их в нужном виде не обещает.
+//! awgm-mod-hello -p awgm-mod-firc --features awgm-core/dev`): `cargo test` их в нужном виде не обещает.
 #![cfg(feature = "e2e")]
 
 use std::collections::VecDeque;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 /// Граница каждого ожидания (READY_BOUND ядра).
 const WAIT: Duration = Duration::from_secs(60);
-const BUILD: &str = "cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-mod-hello --features awgm-core/dev";
+const BUILD: &str = "cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-mod-hello -p awgm-mod-firc --features awgm-core/dev";
 
 fn bins() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_awgm-devkit")).parent().unwrap().to_owned()
@@ -46,7 +46,7 @@ fn newer_source(bin: &Path) -> Option<PathBuf> {
 fn check_bins() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
     assert_eq!(bins().canonicalize().unwrap(), repo.join("rust/target/debug"), "up берёт бинари из rust/target/debug");
-    for b in ["awgm-core", "awgm-mod-hello"] {
+    for b in ["awgm-core", "awgm-mod-hello", "awgm-mod-firc"] {
         let bin = bins().join(b);
         assert!(bin.is_file(), "нет {b}: соберите — {BUILD}");
         if let Some(f) = newer_source(&bin) {
@@ -302,11 +302,15 @@ fn invalidated(resource: &str, reason: &str) -> Value {
     json!({"resource": resource, "reason": reason})
 }
 
-fn hello_state(addr: &str) -> Value {
+fn module_state(addr: &str, name: &str) -> Value {
     let (st, b) = call(addr, "GET", "/api/modules", None);
     assert_eq!(st, 200, "{b}");
     let list: Vec<Value> = serde_json::from_str(&b).unwrap();
-    list.into_iter().find(|m| m["name"] == "hello").unwrap_or_else(|| panic!("hello нет: {b}"))["state"].clone()
+    list.into_iter().find(|m| m["name"] == name).unwrap_or_else(|| panic!("{name} нет: {b}"))["state"].clone()
+}
+
+fn hello_state(addr: &str) -> Value {
+    module_state(addr, "hello")
 }
 
 /// Команда devkit до её выхода.
@@ -400,6 +404,63 @@ fn up_hello_end_to_end() {
     assert!(!d.join(".up.json").exists());
     let run = d.join("root/var/run/awgm-core");
     for f in ["core.sock", "mod-hello.sock", "mod-hello"] {
+        assert!(!run.join(f).exists(), "{f} остался");
+    }
+}
+
+#[test]
+fn up_firc_status_end_to_end() {
+    check_bins();
+    let d = TmpDir::new("up-firc");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_awgm-devkit"))
+        .args(["up", "--module", "firc", "--listen", "127.0.0.1:0", "--dir"])
+        .arg(&*d)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rx = lines(&mut c);
+    let mut up = Up::new(c);
+    let mut seen = Vec::new();
+    let mut addr = None;
+    let mut ready = false;
+    while addr.is_none() || !ready {
+        let l = until_line(&rx, &mut seen, |l| Some(l.to_owned()));
+        if let Some(a) = l.strip_prefix("API: http://") {
+            addr = Some(a.trim_end_matches('/').to_owned());
+        }
+        ready |= l == "I ядро готово";
+    }
+    let addr = addr.unwrap();
+    let ev = events(&addr);
+    assert_eq!(ev.recv_timeout(WAIT).unwrap().0, "connected");
+    if module_state(&addr, "firc") != "running" {
+        until_event(&ev, invalidated("modules", "running"));
+    }
+    assert_eq!(module_state(&addr, "firc"), "running");
+    let (st, b) = call(&addr, "GET", "/api/m/firc/status", None);
+    assert_eq!(st, 200, "{b}");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(v["minVersion"], "0.9.1", "{v}");
+    assert_eq!(v["running"], false, "{v}");
+    assert!(matches!(v["state"].as_str(), Some("absent" | "ready" | "unsupported")), "{v}");
+    assert!(!d.join("data/modules/firc.json").exists(), "файл данных не создан при старте");
+    let sock = d.join("root/var/run/awgm-core/mod-firc.sock");
+    let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&sock).unwrap().permissions()) & 0o777;
+    assert_eq!(mode, 0o600, "права сокета модуля");
+    let core = child_named(up.pid, "awgm-core");
+    let module = child_named(core, "awgm-mod-firc");
+    kill("-TERM", up.pid);
+    let st = up.wait();
+    assert!(st.success(), "{st}; вывод up: {seen:#?}");
+    for p in [core, module] {
+        assert!(!Path::new(&format!("/proc/{p}")).exists(), "процесс {p} жив");
+    }
+    assert!(!d.join(".up.json").exists());
+    let run = d.join("root/var/run/awgm-core");
+    for f in ["core.sock", "mod-firc.sock", "mod-firc"] {
         assert!(!run.join(f).exists(), "{f} остался");
     }
 }
