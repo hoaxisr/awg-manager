@@ -460,3 +460,41 @@ func TestASCNotApplied_ErrorHasNoValues(t *testing.T) {
 		t.Fatalf("не названо несовпавшее поле: %v", err)
 	}
 }
+
+// Конфигурацию роутера сохранили мимо панели: ASC в записи догоняет роутер, хотя
+// дерево rc уже в кэше, а хука о смене ASC нет. Пока идёт восстановление или
+// правка пиров, сверка ждёт — одна, сколько бы сохранений ни было.
+func TestSyncServerASC_ForeignSave(t *testing.T) {
+	sv := driftedServer(`{"jc":9}`)
+	s, store, getter, _, _ := newDriftService(t, map[string]restoreLiveEntry{"Wireguard0": {
+		Present: true, PublicKey: mustDerivePublicKey(t, sv.PrivateKey),
+	}}, sv)
+	router := func(jc string) {
+		getter.asc = map[string]map[string]string{"Wireguard0": {"jc": jc, "jmin": "10", "jmax": "50", "s1": "15", "s2": "25",
+			"s3": "35", "s4": "45", "h1": "5", "h2": "6", "h3": "7", "h4": "8"}}
+	}
+	router("4")
+	s.MigrateServerASC(context.Background()) // дерево rc — в кэше
+	router("5")
+	reads := 0
+	getter.onRC = func() {
+		reads++
+		if !s.PeerSubnetsLocked() {
+			t.Error("сверка без блокировки: увидит недовосстановленный сервер")
+		}
+	}
+
+	unlock := s.LockPeerSubnets()
+	done := make(chan struct{})
+	go func() { s.SyncServerASC(context.Background()); close(done) }()
+	eventually(t, "сверка ждёт блокировку", s.ascWaiting.Load)
+	s.SyncServerASC(context.Background()) // вторая слилась с ждущей: не виснет
+	unlock()
+	<-done
+	if got, _ := store.GetManagedServerByID("Wireguard0"); ascMap(t, got.ASC)["jc"] != 5.0 {
+		t.Errorf("в записи прежний ASC: %s", got.ASC)
+	}
+	if reads != 1 {
+		t.Errorf("чтений конфигурации %d, нужно 1", reads)
+	}
+}

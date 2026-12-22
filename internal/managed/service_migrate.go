@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
+
+// syncASCTimeout — срок одной сверки SyncServerASC, от получения блокировки.
+const syncASCTimeout = time.Minute
 
 // resolveFn is the interface-store-name-resolver indirection used by tests.
 type resolveFn func(ctx context.Context, ndmsName string) string
@@ -52,6 +56,26 @@ func (s *Service) MigrateServerASC(ctx context.Context) {
 			s.sysLog().Warn("migrate-server-asc: save failed", "interface", sv.InterfaceName, "error", err)
 		}
 	}
+}
+
+// SyncServerASC — MigrateServerASC по событию: конфигурацию роутера сохранили
+// мимо панели, и ASC сервера мог смениться. Иначе сброс NDMS до перезапуска
+// демона вернул бы сервер с прежним ASC. Дерево rc перечитывается: хука о
+// смене ASC нет, и кэш её не видит.
+//
+// Блокировка пиров — от восстановления сервера: его интерфейс, ещё не
+// получивший ASC, сошёл бы за сервер без обфускации. Одна сверка идёт, не
+// больше одной ждёт.
+func (s *Service) SyncServerASC(ctx context.Context) {
+	if len(s.settings.GetManagedServers()) == 0 || !s.ascWaiting.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.LockPeerSubnets()()
+	s.ascWaiting.Store(false)
+	ctx, cancel := context.WithTimeout(ctx, syncASCTimeout)
+	defer cancel()
+	s.queries.WGServers.InvalidateAll()
+	s.MigrateServerASC(ctx)
 }
 
 // readServerASC — ASC сервера с роутера в форме записи. Интерфейс обязан быть

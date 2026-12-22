@@ -70,6 +70,18 @@ func TestBoot_BothBranchesSyncManagedServers(t *testing.T) {
 	}
 }
 
+// ASC сервера, изменённый мимо панели, догоняет запись по чужому сохранению
+// конфигурации: без проводки он терялся бы при сбросе NDMS до перезапуска.
+func TestWiring_ForeignSaveSyncsServerASC(t *testing.T) {
+	src, err := os.ReadFile("wiring_routing.go")
+	if err != nil {
+		t.Fatalf("чтение проводки: %v", err)
+	}
+	if !strings.Contains(string(src), "\ta.ndmsSaveCoord.SetForeignSaved(func() { a.managedService.SyncServerASC(") {
+		t.Fatal("чужое сохранение конфигурации не сверяет ASC серверов")
+	}
+}
+
 // П22: вердикт «свой хук» выносит точка входа spool по кредитам стора
 // интерфейсов. Без claimer'а (nil-безопасен, п.10) каждый свой хук — чужой:
 // список и публикация на каждое своё создание/снятие, проба и замок

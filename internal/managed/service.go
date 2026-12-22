@@ -110,6 +110,8 @@ type Service struct {
 	// natWaiting — пересчёт static NAT уже ждёт natMu; natSkipped — сервер →
 	// причина последнего отказа, под natMu (см. ReconcileStaticNAT).
 	natWaiting atomic.Bool
+	// ascWaiting — сверка ASC уже ждёт peerSubnetsMu (см. SyncServerASC).
+	ascWaiting atomic.Bool
 	natSkipped map[string]string
 	// serverSubnetMu — см. reserveServerSubnet; inflight/inflightPorts —
 	// подсети и порты серверов в создании или правке (до записи в
