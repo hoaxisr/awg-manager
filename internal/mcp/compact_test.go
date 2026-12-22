@@ -440,6 +440,24 @@ func TestCompact_ResultTypeMatchesTheServer(t *testing.T) {
 	}
 }
 
+// Отказ по ключу только для чтения тоже собирает не сервер SDK (#1456).
+func TestScope_RefusalCarriesResultType(t *testing.T) {
+	wire := &wireTap{}
+	readOnly := true
+	s, _ := compactSessionVia(t, &readOnly, wire)
+	for via, inner := range map[string]string{
+		mcpsrv.ToolCallChange:    "control_tunnel",
+		mcpsrv.ToolCallSensitive: "export_tunnel_config",
+	} {
+		if res, _ := proxied(t, s, via, inner, map[string]any{}); !res.IsError {
+			t.Fatalf("%s прошёл с ключом только для чтения", inner)
+		}
+		if !bytes.Contains(wire.last, []byte(`"resultType":"complete"`)) {
+			t.Errorf("%s: отказ без resultType: %s", inner, wire.last)
+		}
+	}
+}
+
 // A model may skip describe_tool and guess the arguments. When the guess
 // fails validation the answer carries the schema, so the retry costs one
 // round trip to the router instead of two.

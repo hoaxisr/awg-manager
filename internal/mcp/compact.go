@@ -326,17 +326,17 @@ func CompactTools(engine EngineFunc) mcp.Middleware {
 	}
 }
 
-func compactError(session *mcp.ServerSession, format string, args ...any) *mcp.CallToolResult {
-	res := compactText(session, fmt.Sprintf(format, args...))
+func errorResult(session *mcp.ServerSession, format string, args ...any) *mcp.CallToolResult {
+	res := textResult(session, fmt.Sprintf(format, args...))
 	res.IsError = true
 	return res
 }
 
-// compactText is an answer the catalogue gives itself, past the SDK's
+// textResult is an answer our middleware gives itself, past the SDK's
 // server. That server is what stamps resultType, which clients on the
 // 2026-07-28 protocol require and older ones do not get (#1456). The SDK
 // keeps the field private; decoding the result is the one way to set it.
-func compactText(session *mcp.ServerSession, text string) *mcp.CallToolResult {
+func textResult(session *mcp.ServerSession, text string) *mcp.CallToolResult {
 	res := &mcp.CallToolResult{}
 	if p := session.InitializeParams(); p == nil || p.ProtocolVersion >= "2026-07-28" {
 		_ = json.Unmarshal([]byte(`{"resultType":"complete"}`), res)
@@ -359,11 +359,11 @@ func describeTools(session *mcp.ServerSession, c *compactCatalogue, raw json.Raw
 		Names []string `json:"names"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil || len(in.Names) == 0 {
-		return compactError(session, "%s needs \"names\": a list of tool names from the descriptions of %s, %s and %s.",
+		return errorResult(session, "%s needs \"names\": a list of tool names from the descriptions of %s, %s and %s.",
 			ToolDescribe, ToolCallRead, ToolCallChange, ToolCallSensitive)
 	}
 	if len(in.Names) > MaxDescribeTools {
-		return compactError(session, "%s takes at most %d names per call, got %d.", ToolDescribe, MaxDescribeTools, len(in.Names))
+		return errorResult(session, "%s takes at most %d names per call, got %d.", ToolDescribe, MaxDescribeTools, len(in.Names))
 	}
 	out := struct {
 		Tools   []describedTool `json:"tools"`
@@ -379,9 +379,9 @@ func describeTools(session *mcp.ServerSession, c *compactCatalogue, raw json.Raw
 	}
 	text, err := json.Marshal(out)
 	if err != nil {
-		return compactError(session, "%s could not encode the answer.", ToolDescribe)
+		return errorResult(session, "%s could not encode the answer.", ToolDescribe)
 	}
-	return compactText(session, string(text))
+	return textResult(session, string(text))
 }
 
 // proxyCall turns a call_* request into a call of the real tool. The
@@ -394,25 +394,25 @@ func proxyCall(ctx context.Context, next mcp.MethodHandler, c *compactCatalogue,
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(call.Params.Arguments, &in); err != nil || in.Name == "" {
-		return compactError(session, "%s needs \"name\" (a tool from its list) and, when the tool takes any, \"arguments\" (an object). Nothing was run.", via), nil
+		return errorResult(session, "%s needs \"name\" (a tool from its list) and, when the tool takes any, \"arguments\" (an object). Nothing was run.", via), nil
 	}
 	tool, ok := c.byName[in.Name]
 	if !ok {
-		return compactError(session, "There is no tool %q. The names are in the descriptions of %s, %s and %s. Nothing was run.",
+		return errorResult(session, "There is no tool %q. The names are in the descriptions of %s, %s and %s. Nothing was run.",
 			in.Name, ToolCallRead, ToolCallChange, ToolCallSensitive), nil
 	}
 	// Exact tier, both ways. Up: a write must not run on an approval the
 	// host gave for a read. Down: what the host showed the user as a
 	// destructive call must not turn out to be something else.
 	if want := c.tier[in.Name]; want != via {
-		return compactError(session, "Tool %q runs through %s, not %s. Nothing was run.", in.Name, want, via), nil
+		return errorResult(session, "Tool %q runs through %s, not %s. Nothing was run.", in.Name, want, via), nil
 	}
 	args := in.Arguments
 	switch {
 	case len(args) == 0, string(args) == "null":
 		args = nil
 	case args[0] != '{':
-		return compactError(session, "\"arguments\" of %s must be an object with the arguments of %q. Nothing was run.", via, in.Name), nil
+		return errorResult(session, "\"arguments\" of %s must be an object with the arguments of %q. Nothing was run.", via, in.Name), nil
 	}
 	call.Params.Name = in.Name
 	call.Params.Arguments = args

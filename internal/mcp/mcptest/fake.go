@@ -1924,9 +1924,9 @@ func (f *Fake) SingboxStaging(context.Context) (mcpsrv.SingboxStaging, error) {
 }
 
 // knownOutbound mirrors the service's validation: a rule may target a
-// composite group, a configured proxy, or the two built-ins.
+// composite group, a configured proxy, or the built-in direct.
 func (f *Fake) knownOutbound(tag string) bool {
-	if tag == "direct" || tag == "block" {
+	if tag == "direct" {
 		return true
 	}
 	for _, o := range f.RouterOutbounds {
