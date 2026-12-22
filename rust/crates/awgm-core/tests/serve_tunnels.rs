@@ -313,9 +313,8 @@ fn wait_for(s: &Serve, what: &str, cond: impl FnMut() -> bool) {
     assert!(wait_until(WAIT, cond), "не дождались: {what}; журнал: {:#?}", s.lines.lock().unwrap());
 }
 
-// Мутация: без последней проверки по истечении срока → `false`, красный. Срок нулевой —
-// граница выходит сразу, без настенных часов.
 /// Ядро приняло соединение и молчит: `watch_events` падает по сроку, а не висит.
+// Мутация: без `set_read_timeout` чтение статуса ждёт вечно — тест висит.
 #[test]
 #[should_panic(expected = "нет статуса")]
 fn watch_events_bounded_on_silent_core() {
@@ -323,6 +322,8 @@ fn watch_events_bounded_on_silent_core() {
     watch_events(&l.local_addr().unwrap().to_string(), Duration::from_millis(1));
 }
 
+// Мутация: без последней проверки по истечении срока → `false`, красный. Срок нулевой —
+// граница выходит сразу, без настенных часов.
 #[test]
 fn wait_until_rechecks_after_bound() {
     let mut n = 0;
