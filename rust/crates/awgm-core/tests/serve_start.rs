@@ -6,30 +6,13 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use awgm_devkit::TmpDir;
-
-/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
-/// провал (процесс ещё не подобран, pid его).
-fn exit_within(mut child: Child, bound: Duration) -> ExitStatus {
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    match rx.recv_timeout(bound) {
-        Ok(s) => s.unwrap(),
-        Err(_) => {
-            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-            panic!("процесс {pid} не вышел за {bound:?}");
-        }
-    }
-}
+use awgm_devkit::{TmpDir, exit_within};
 
 /// Каталог данных теста в target/ (не /tmp — там RAM), снимается и при панике.
 struct DataDir(PathBuf);

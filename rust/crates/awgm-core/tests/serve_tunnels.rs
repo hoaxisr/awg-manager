@@ -4,41 +4,18 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use awgm_devkit::{TmpDir, exit_within};
 use serde_json::{Value, json};
 
 const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
 const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const WAIT: Duration = Duration::from_secs(60);
-
-/// Каталог теста, снимается и при панике. Короткий путь во временном каталоге, а не в
-/// target/: сокет шины под `--sys-root` упёрся бы в SUN_LEN (108 байт). Файлы в нём — единицы
-/// байт.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("awgm-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
-    }
-
-    fn join(&self, p: &str) -> PathBuf {
-        self.0.join(p)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Принятый фейком запрос: метод и тело (у GET — `Null`).
 type Seen = Arc<Mutex<Vec<(String, Value)>>>;
@@ -167,7 +144,7 @@ fn read_req(c: &mut TcpStream) -> Option<(String, String, Value)> {
 
 /// `--sys-root`: WAN `ppp0` в sysfs, пустые `sys/module` и `proc`; `components` — тело
 /// `etc/components.xml` (`None` — файла нет).
-fn sys_root(d: &Dir, components: Option<&str>) -> PathBuf {
+fn sys_root(d: &TmpDir, components: Option<&str>) -> PathBuf {
     let root = d.join("root");
     for p in ["sys/class/net/ppp0", "sys/module", "proc", "etc"] {
         std::fs::create_dir_all(root.join(p)).unwrap();
@@ -196,7 +173,7 @@ struct Serve {
 }
 
 impl Serve {
-    fn start(d: &Dir, root: &Path, rci: SocketAddr) -> Serve {
+    fn start(d: &TmpDir, root: &Path, rci: SocketAddr) -> Serve {
         let mut child = bin()
             .args(["serve", "--listen", "127.0.0.1:0", "--rci", &rci.to_string(), "--data-dir"])
             .arg(d.join("data"))
@@ -280,6 +257,15 @@ fn tick() {
 fn watch_events(addr: &str) {
     let mut c = TcpStream::connect(addr).unwrap();
     c.write_all(b"GET /api/events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    // Отказ (401, 503) — провал сразу, а не ожидание до предохранителя.
+    let mut status = Vec::new();
+    let mut b = [0u8; 1];
+    while !status.ends_with(b"\r\n") {
+        assert_eq!(c.read(&mut b).unwrap(), 1, "/api/events: соединение закрыто до статуса");
+        status.push(b[0]);
+    }
+    let status = String::from_utf8_lossy(&status);
+    assert!(status.starts_with("HTTP/1.1 200 "), "/api/events: {status}");
     thread::spawn(move || {
         let mut b = [0u8; 4096];
         let mut last = 0u8;
@@ -297,37 +283,40 @@ fn watch_events(addr: &str) {
     });
 }
 
-/// Условие проверяется заново на каждое событие, без опроса по таймеру; `WAIT` — только
-/// предохранитель. `s` — журнал ядра в сообщение отказа.
-fn wait_for(s: &Serve, what: &str, mut cond: impl FnMut() -> bool) {
-    let deadline = Instant::now() + WAIT;
+/// Условие проверяется заново на каждое событие, без опроса по таймеру; `bound` — только
+/// предохранитель, по его истечении — последняя проверка (условие могло стать истинным без
+/// события). `false` — не дождались.
+fn wait_until(bound: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + bound;
     loop {
         let seen = *TICK.0.lock().unwrap();
         if cond() {
-            return;
+            return true;
         }
         let g = TICK.0.lock().unwrap();
         let left = deadline.saturating_duration_since(Instant::now());
         let (_g, r) = TICK.1.wait_timeout_while(g, left, |t| *t == seen).unwrap();
-        assert!(!r.timed_out(), "не дождались: {what}; журнал: {:#?}", s.lines.lock().unwrap());
+        if r.timed_out() {
+            return cond();
+        }
     }
 }
 
-/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
-/// провал (процесс ещё не подобран, pid его).
-fn exit_within(mut child: Child, bound: Duration) -> ExitStatus {
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    match rx.recv_timeout(bound) {
-        Ok(s) => s.unwrap(),
-        Err(_) => {
-            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-            panic!("процесс {pid} не вышел за {bound:?}");
-        }
-    }
+/// `s` — журнал ядра в сообщение отказа.
+fn wait_for(s: &Serve, what: &str, cond: impl FnMut() -> bool) {
+    assert!(wait_until(WAIT, cond), "не дождались: {what}; журнал: {:#?}", s.lines.lock().unwrap());
+}
+
+// Мутация: без последней проверки по истечении срока → `false`, красный. Срок нулевой —
+// граница выходит сразу, без настенных часов.
+#[test]
+fn wait_until_rechecks_after_bound() {
+    let mut n = 0;
+    assert!(wait_until(Duration::ZERO, || {
+        n += 1;
+        n > 1
+    }));
+    assert_eq!(n, 2);
 }
 
 fn create_body(backend: &str) -> String {
@@ -354,7 +343,7 @@ fn refused(args: &[&str]) -> String {
 // Р2. Мутация: без проверки loopback → serve стартует (ждёт сигнала), отказа нет, красный.
 #[test]
 fn serve_refuses_non_loopback_listen() {
-    let (d, f) = (Dir::new("listen"), Fake::start());
+    let (d, f) = (TmpDir::new("listen"), Fake::start());
     let root = sys_root(&d, None);
     let data = d.join("data");
     let err = refused(&[
@@ -368,7 +357,7 @@ fn serve_refuses_non_loopback_listen() {
 
 #[test]
 fn serve_refuses_firmware_below_5() {
-    let (d, f) = (Dir::new("fw4"), Fake::start());
+    let (d, f) = (TmpDir::new("fw4"), Fake::start());
     let root = sys_root(&d, Some(&components("4.03.C.6.3-9")));
     let err = refused(&[
         "serve", "--listen", "127.0.0.1:0", "--rci", &f.addr.to_string(),
@@ -395,7 +384,7 @@ fn serve_refuses_firmware_below_5() {
 
 #[test]
 fn serve_kernel_without_module_is_error_and_silent() {
-    let (d, f) = (Dir::new("kernel"), Fake::start());
+    let (d, f) = (TmpDir::new("kernel"), Fake::start());
     let root = sys_root(&d, None);
     let s = Serve::start(&d, &root, f.addr);
     let id = s.ok(&["POST", "/api/tunnels", &create_body("kernel")])["id"].as_str().unwrap().to_owned();
@@ -410,8 +399,8 @@ fn serve_kernel_without_module_is_error_and_silent() {
 }
 
 /// nativewg создан и поднят через API: `link` на `Wireguard2`, фейк видел `up:true`.
-fn native_up(name: &str) -> (Dir, Fake, Serve, String) {
-    let (d, f) = (Dir::new(name), Fake::start());
+fn native_up(name: &str) -> (TmpDir, Fake, Serve, String) {
+    let (d, f) = (TmpDir::new(name), Fake::start());
     let root = sys_root(&d, Some(&components("5.02.C.2.0-1")));
     let s = Serve::start(&d, &root, f.addr);
     let id = s.ok(&["POST", "/api/tunnels", &create_body("nativewg")])["id"].as_str().unwrap().to_owned();

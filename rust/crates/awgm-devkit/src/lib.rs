@@ -51,6 +51,23 @@ impl Drop for TmpDir {
     }
 }
 
+/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
+/// провал (процесс ещё не подобран, pid его). Для тестов, запускающих бинари.
+pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::process::ExitStatus {
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(bound) {
+        Ok(s) => s.unwrap(),
+        Err(_) => {
+            let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+            panic!("процесс {pid} не вышел за {bound:?}");
+        }
+    }
+}
+
 /// Один запрос: голова в нижнем регистре и тело по Content-Length. `None` — клиент закрыл.
 pub async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::new();
