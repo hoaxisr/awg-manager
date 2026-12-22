@@ -1,0 +1,650 @@
+//! The one owner of shoes, of the TUN interface and of the routes. It works on
+//! its own thread, because stopping and checking shoes block, and takes one
+//! message at a time: events of the core, commands of the API, words of shoes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use awgm_proto::core::{Core, CoreError};
+use awgm_proto::error::Code;
+use awgm_proto::events::Publish;
+use awgm_proto::tunnel::TunnelId;
+use awgm_store::StoreHandle;
+use serde::Serialize;
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+
+use crate::api::Fail;
+use crate::config::{EngineConfig, Secret};
+use crate::controller::Client;
+use crate::data::{Data, Owned};
+use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
+use crate::log;
+use crate::process::{ConfigFile, Host, LaunchSpec};
+use crate::rulelist;
+use crate::supervise::{ApplyError, Exited, Reload, SettleError, Supervisor};
+use crate::tun::{self, Iface};
+
+pub const MODEL: &str = "shoes.model";
+pub const STATE: &str = "shoes.state";
+
+pub enum Msg {
+    /// An event of the core or a change of the model.
+    Converge,
+    /// The convergence of the start: answered when it is done.
+    Initial(oneshot::Sender<()>),
+    IfaceDestroyed(String),
+    Enable(oneshot::Sender<Result<(), Fail>>),
+    Disable(oneshot::Sender<Result<(), Fail>>),
+    /// shoes could not download the list with this hash.
+    ListFailed {
+        hash: String,
+        error: String,
+    },
+    Settled(u64),
+    Exited(u64),
+    Shutdown(oneshot::Sender<()>),
+}
+
+/// What the API reads without waiting for the manager.
+#[derive(Default)]
+pub struct Shared {
+    pub snapshot: Snapshot,
+    /// The controller of the shoes that runs and has answered.
+    pub client: Option<Arc<Client>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub running: bool,
+    pub ready: bool,
+    pub interface: Option<InterfaceState>,
+    pub client_dns: Option<String>,
+    pub unavailable_tunnels: Vec<TunnelId>,
+    pub last_error: Option<LastError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InterfaceState {
+    pub id: String,
+    pub kernel: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastError {
+    pub code: &'static str,
+    pub message: String,
+    pub rule_list: Option<FailedList>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FailedList {
+    pub tag: String,
+    pub url: String,
+    pub via: Option<TunnelId>,
+}
+
+pub fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().expect("nothing panics under this lock")
+}
+
+/// The lines and ends of shoes, passed to the manager.
+struct ToManager(Sender<Msg>);
+
+impl Host for ToManager {
+    fn log(&self, line: &str) {
+        log::info(line.strip_prefix("I ").unwrap_or(line));
+        if let Some((hash, error)) = rulelist::bootstrap_failure(line) {
+            let (hash, error) = (hash.to_owned(), error.to_owned());
+            let _ = self.0.send(Msg::ListFailed { hash, error });
+        }
+    }
+
+    fn settled(&self, run: u64) {
+        let _ = self.0.send(Msg::Settled(run));
+    }
+
+    fn exited(&self, run: u64) {
+        let _ = self.0.send(Msg::Exited(run));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_host(tx: Sender<Msg>) -> impl Host {
+    ToManager(tx)
+}
+
+pub struct Manager {
+    core: Core,
+    store: StoreHandle<Data>,
+    rt: Handle,
+    host: Arc<ToManager>,
+    shared: Arc<Mutex<Shared>>,
+    executable: PathBuf,
+    run_dir: PathBuf,
+    secret: Secret,
+    supervisor: Option<Supervisor<ToManager>>,
+    /// The configuration last given to the supervisor.
+    wanted: Option<EngineConfig>,
+    /// A configuration that failed: events do not send it again (B46).
+    failed: Option<EngineConfig>,
+    /// A started shoes has not answered yet; a change waits for it.
+    starting: bool,
+    dirty: bool,
+    answered: bool,
+    iface: Option<Iface>,
+    configured: Option<String>,
+    /// The routes this process added; `None` while it does not know them.
+    routed: Option<BTreeSet<String>>,
+    /// Disable could not remove the system objects: nothing starts shoes.
+    teardown_failed: bool,
+    unavailable: Vec<TunnelId>,
+    last_error: Option<LastError>,
+}
+
+pub struct Setup {
+    pub core: Core,
+    pub store: StoreHandle<Data>,
+    pub shared: Arc<Mutex<Shared>>,
+    pub executable: PathBuf,
+    pub run_dir: PathBuf,
+    pub secret: Secret,
+}
+
+/// Starts the manager thread. It ends after [`Msg::Shutdown`].
+pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Result<()> {
+    let mut manager = Manager {
+        core: setup.core,
+        store: setup.store,
+        rt: Handle::current(),
+        host: Arc::new(ToManager(tx)),
+        shared: setup.shared,
+        executable: setup.executable,
+        run_dir: setup.run_dir,
+        secret: setup.secret,
+        supervisor: None,
+        wanted: None,
+        failed: None,
+        starting: false,
+        dirty: false,
+        answered: false,
+        iface: None,
+        configured: None,
+        routed: None,
+        teardown_failed: false,
+        unavailable: Vec::new(),
+        last_error: None,
+    };
+    std::thread::Builder::new()
+        .name("shoes-manager".to_owned())
+        .spawn(move || manager.run(rx))
+        .map(drop)
+}
+
+impl Manager {
+    fn run(&mut self, rx: Receiver<Msg>) {
+        for msg in rx {
+            let mut reply: Box<dyn FnOnce()> = Box::new(|| {});
+            let mut command = false;
+            match msg {
+                Msg::Converge => self.converge(),
+                Msg::Initial(done) => {
+                    self.converge();
+                    reply = Box::new(move || {
+                        let _ = done.send(());
+                    });
+                }
+                Msg::IfaceDestroyed(id) => self.iface_destroyed(&id),
+                Msg::Enable(done) => {
+                    let result = self.enable();
+                    command = true;
+                    reply = Box::new(move || drop(done.send(result)));
+                }
+                Msg::Disable(done) => {
+                    let result = self.disable();
+                    command = true;
+                    reply = Box::new(move || drop(done.send(result)));
+                }
+                Msg::ListFailed { hash, error } => self.list_failed(&hash, &error),
+                Msg::Settled(run) => self.settled(run),
+                Msg::Exited(run) => self.exited(run),
+                Msg::Shutdown(done) => {
+                    self.stop_engine();
+                    let _ = done.send(());
+                    return;
+                }
+            }
+            // The state is there before the answer to the command.
+            self.show(command);
+            reply();
+        }
+    }
+
+    fn block<T>(&self, work: impl Future<Output = T>) -> T {
+        self.rt.block_on(work)
+    }
+
+    /// Puts the state where the API reads it and tells the panel of a change.
+    fn show(&mut self, command: bool) {
+        let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
+        let snapshot = Snapshot {
+            running,
+            ready: running && self.answered,
+            interface: self.iface.as_ref().map(|i| InterfaceState {
+                id: i.id.clone(),
+                kernel: i.kernel.clone(),
+            }),
+            client_dns: self.iface.as_ref().map(|_| tun::CLIENT_DNS.to_owned()),
+            unavailable_tunnels: self.unavailable.clone(),
+            last_error: self.last_error.clone(),
+        };
+        let changed = {
+            let mut shared = lock(&self.shared);
+            shared.client = match (&self.wanted, snapshot.ready) {
+                (Some(config), true) => shared
+                    .client
+                    .take()
+                    .or_else(|| Some(Arc::new(Client::new(&config.controller)))),
+                _ => None,
+            };
+            let changed = shared.snapshot != snapshot;
+            shared.snapshot = snapshot;
+            changed
+        };
+        if changed || command {
+            publish(&self.rt, &self.core, STATE);
+        }
+    }
+
+    fn problem(&mut self, code: &'static str, message: impl std::fmt::Display) {
+        let error = LastError {
+            code,
+            message: message.to_string(),
+            rule_list: None,
+        };
+        if self.last_error.as_ref() != Some(&error) {
+            log::warn(format_args!("{code}: {}", error.message));
+        }
+        self.last_error = Some(error);
+    }
+
+    /// A failure of shoes: a list it could not download says more.
+    fn engine_problem(&mut self, code: &'static str, message: impl std::fmt::Display) {
+        if self
+            .last_error
+            .as_ref()
+            .is_none_or(|e| e.code != "shoes.rule_list")
+        {
+            self.problem(code, message);
+        }
+    }
+
+    /// Brings the system to what the right, the tunnels and the model give (B45).
+    fn converge(&mut self) {
+        if self.teardown_failed {
+            return;
+        }
+        match self.block(self.core.exclusive()) {
+            Ok(state)
+                if state
+                    .holder
+                    .as_ref()
+                    .is_some_and(|h| h.to_string() == "shoes") =>
+            {
+                self.engage()
+            }
+            Ok(_) => self.release(),
+            Err(CoreError::Api { status, body }) => {
+                self.stop_engine();
+                let code = if status == 409 {
+                    "shoes.lock_held"
+                } else {
+                    "shoes.right_unavailable"
+                };
+                self.problem(code, body.message);
+            }
+            Err(e) => log::warn(format_args!("the exclusion right was not read: {e}")),
+        }
+    }
+
+    /// shoes, the interface and the configuration, as the holder of the right.
+    fn engage(&mut self) {
+        let engine = match detect(&self.executable, MINIMUM_VERSION) {
+            Ok(engine @ EngineInfo::Ready { .. }) => engine,
+            Ok(other) => {
+                self.stop_engine();
+                return self.problem("shoes.not_ready", format_args!("{other:?}"));
+            }
+            Err(e) => {
+                self.stop_engine();
+                return self.problem("shoes.not_ready", e);
+            }
+        };
+        let tunnels = match self.block(self.core.tunnels()) {
+            Ok(tunnels) => tunnels,
+            Err(e) => return self.problem("shoes.core", e),
+        };
+        let links: BTreeMap<TunnelId, String> = tunnels
+            .into_iter()
+            .filter_map(|t| Some((t.id, t.link?.kernel)))
+            .collect();
+        let iface = match self.interface() {
+            Ok(iface) => iface,
+            Err(e) => return self.problem("shoes.ndms", e),
+        };
+        let model = self.store.get().model.clone();
+        self.unavailable = model
+            .tunnels()
+            .into_iter()
+            .filter(|id| !links.contains_key(id))
+            .collect();
+        let config = match model.engine_config(&links, &iface.kernel, &self.run_dir, &self.secret) {
+            Ok(config) => config,
+            Err(e) => return self.problem("shoes.config", e),
+        };
+        if self.failed.as_ref() == Some(&config) {
+            return;
+        }
+        if self.starting {
+            self.dirty = true;
+            return;
+        }
+        if self.supervisor.is_none() {
+            let file = ConfigFile::in_dir(&self.run_dir);
+            match LaunchSpec::authorize(&self.executable, file, &engine) {
+                Ok(spec) => self.supervisor = Some(Supervisor::new(spec, Arc::clone(&self.host))),
+                Err(e) => return self.problem("shoes.not_ready", e),
+            }
+        }
+        let supervisor = self.supervisor.as_mut().expect("made above");
+        match supervisor.apply(config.clone()) {
+            Ok(crate::supervise::Applied::Started) => {
+                self.wanted = Some(config);
+                self.failed = None;
+                self.starting = true;
+                self.answered = false;
+            }
+            Ok(crate::supervise::Applied::Reloaded) => {
+                self.wanted = Some(config);
+                self.failed = None;
+            }
+            Ok(crate::supervise::Applied::Unchanged) => {
+                if self.answered {
+                    self.sync_routes();
+                }
+            }
+            Err(e) => {
+                // A signal that was not delivered is sent again by the next try.
+                if !matches!(e, ApplyError::Signal(_)) {
+                    self.failed = Some(config);
+                }
+                self.problem("shoes.config", e);
+            }
+        }
+    }
+
+    /// The interface, made and set up.
+    fn interface(&mut self) -> Result<Iface, CoreError> {
+        let iface = self.block(tun::ensure(&self.core))?;
+        if self.store.get().owned.tun.as_deref() != Some(&iface.id) {
+            let id = iface.id.clone();
+            self.record(move |owned| owned.tun = Some(id))?;
+        }
+        if self.configured.as_deref() != Some(&iface.id) {
+            self.block(tun::configure(&self.core, &iface.id))?;
+            self.configured = Some(iface.id.clone());
+            self.routed = None;
+        }
+        self.iface = Some(iface.clone());
+        Ok(iface)
+    }
+
+    fn record(&self, change: impl FnOnce(&mut Owned) + Send + 'static) -> Result<(), CoreError> {
+        let update = self.store.update(move |data| {
+            change(&mut data.owned);
+            Ok::<(), std::convert::Infallible>(())
+        });
+        self.block(update)
+            .map(drop)
+            .map_err(|e| CoreError::Transport(format!("the data file was not written: {e:?}")))
+    }
+
+    /// Routes follow the model (B51). Each is recorded before it is asked for.
+    fn sync_routes(&mut self) {
+        let Some(iface) = self.iface.clone() else {
+            return;
+        };
+        let wanted = self.store.get().model.routes();
+        if self.routed.as_ref() == Some(&wanted) {
+            return;
+        }
+        if let Err(e) = self.write_routes(&iface.id, &wanted) {
+            return self.problem("shoes.ndms", e);
+        }
+        self.routed = Some(wanted);
+    }
+
+    fn write_routes(&mut self, id: &str, wanted: &BTreeSet<String>) -> Result<(), CoreError> {
+        let owned: BTreeSet<String> = self.store.get().owned.routes.iter().cloned().collect();
+        let all: Vec<String> = owned.union(wanted).cloned().collect();
+        self.record(move |o| o.routes = all)?;
+        let gone: Vec<String> = owned.difference(wanted).cloned().collect();
+        self.block(tun::route(&self.core, id, &gone, false))?;
+        let new: Vec<String> = match &self.routed {
+            Some(routed) => wanted.difference(routed).cloned().collect(),
+            None => wanted.iter().cloned().collect(),
+        };
+        self.block(tun::route(&self.core, id, &new, true))?;
+        let kept: Vec<String> = wanted.iter().cloned().collect();
+        self.record(move |o| o.routes = kept)
+    }
+
+    fn stop_engine(&mut self) {
+        if let Some(supervisor) = &mut self.supervisor
+            && let Err(e) = supervisor.stop()
+        {
+            log::error(format_args!("shoes was not stopped: {e}"));
+        }
+        self.starting = false;
+        self.dirty = false;
+        self.answered = false;
+        self.wanted = None;
+    }
+
+    /// Removes the routes and the interface.
+    fn teardown(&mut self) -> Result<(), CoreError> {
+        let found = self.block(tun::find(&self.core))?;
+        let owned = self.store.get().owned.clone();
+        if let Some(id) = &owned.tun {
+            self.block(tun::route(&self.core, id, &owned.routes, false))?;
+        }
+        for iface in found {
+            self.block(tun::delete(&self.core, &iface.id))?;
+        }
+        if owned != Owned::default() {
+            self.record(|o| *o = Owned::default())?;
+        }
+        self.iface = None;
+        self.configured = None;
+        self.routed = None;
+        self.unavailable.clear();
+        Ok(())
+    }
+
+    /// The right is not ours: no shoes and nothing of it in the system (B43).
+    fn release(&mut self) {
+        self.stop_engine();
+        self.failed = None;
+        match self.teardown() {
+            Ok(()) => self.last_error = None,
+            Err(e) => self.problem("shoes.teardown_failed", e),
+        }
+    }
+
+    fn enable(&mut self) -> Result<(), Fail> {
+        if !matches!(
+            detect(&self.executable, MINIMUM_VERSION),
+            Ok(EngineInfo::Ready { .. })
+        ) {
+            return Err(Fail::module(
+                409,
+                "shoes.not_ready",
+                "shoes is not ready to run",
+            ));
+        }
+        self.block(self.core.exclusive_take())
+            .map_err(Fail::from_core)?;
+        self.failed = None;
+        self.teardown_failed = false;
+        self.last_error = None;
+        self.converge();
+        Ok(())
+    }
+
+    fn disable(&mut self) -> Result<(), Fail> {
+        self.stop_engine();
+        self.failed = None;
+        if let Err(e) = self.teardown() {
+            self.teardown_failed = true;
+            self.problem("shoes.teardown_failed", &e);
+            return Err(Fail::module(502, "shoes.teardown_failed", e.to_string()));
+        }
+        self.teardown_failed = false;
+        self.last_error = None;
+        self.block(self.core.exclusive_free())
+            .map_err(Fail::from_core)
+    }
+
+    fn iface_destroyed(&mut self, id: &str) {
+        if self.iface.as_ref().is_some_and(|i| i.id == id) {
+            // Not one of ours when the module removed it: it has no `iface` then.
+            self.stop_engine();
+            self.iface = None;
+            self.configured = None;
+            self.routed = None;
+            self.converge();
+        }
+    }
+
+    fn list_failed(&mut self, hash: &str, error: &str) {
+        let model = self.store.get().model.clone();
+        let set = model
+            .rule_sets
+            .iter()
+            .find(|s| rulelist::identity(s) == hash);
+        let list = set.map(|s| FailedList {
+            tag: s.tag.clone(),
+            url: rulelist::shown_url(&s.url),
+            via: s.via.clone(),
+        });
+        let mut error = error.to_owned();
+        if let (Some(set), Some(list)) = (set, &list) {
+            error = error.replace(&set.url, &list.url);
+        }
+        let name = list.as_ref().map_or("?", |l| l.tag.as_str());
+        let message = format!(
+            "the rule list {name} could not be downloaded: {error}. A list can be downloaded through a tunnel"
+        );
+        self.problem("shoes.rule_list", message);
+        if let Some(last) = &mut self.last_error {
+            last.rule_list = list;
+        }
+    }
+
+    fn settled(&mut self, run: u64) {
+        let Some(supervisor) = &mut self.supervisor else {
+            return;
+        };
+        if supervisor.run() != Some(run) {
+            return;
+        }
+        self.starting = false;
+        match supervisor.on_settled(run) {
+            Ok(Some(Reload::Refused(e))) => {
+                self.failed = self.wanted.clone();
+                self.engine_problem(
+                    "shoes.refused",
+                    format_args!("shoes refused the configuration ({}, {})", e.stage, e.kind),
+                );
+            }
+            Ok(Some(Reload::Applied) | None) => {
+                self.answered = true;
+                self.last_error = None;
+                self.sync_routes();
+            }
+            Err(e @ SettleError::Restore { .. }) => {
+                self.failed = self.wanted.clone();
+                self.problem("shoes.refused", e);
+            }
+            Err(e) => self.problem("shoes.controller", e),
+        }
+        if std::mem::take(&mut self.dirty) {
+            self.converge();
+        }
+    }
+
+    fn exited(&mut self, run: u64) {
+        let Some(supervisor) = &mut self.supervisor else {
+            return;
+        };
+        match supervisor.on_exited(run) {
+            Ok(Exited::Expected) => {}
+            Ok(Exited::Restarted(status)) => {
+                self.starting = true;
+                self.answered = false;
+                self.engine_problem(
+                    "shoes.exited",
+                    format_args!("shoes exited ({status}) and was started again"),
+                );
+            }
+            Ok(Exited::ReloadGivenUp(status)) => {
+                self.failed = self.wanted.clone();
+                self.starting = true;
+                self.answered = false;
+                self.engine_problem(
+                    "shoes.exited",
+                    format_args!("shoes exited ({status}) during a reload and runs the previous configuration"),
+                );
+            }
+            Ok(Exited::Failed(status)) => {
+                self.failed = self.wanted.clone();
+                self.starting = false;
+                self.dirty = false;
+                self.answered = false;
+                self.engine_problem(
+                    "shoes.exited",
+                    format_args!("shoes exited again ({status}) and stays stopped"),
+                );
+            }
+            Err(e) => {
+                self.starting = supervisor.id().is_some();
+                self.answered = false;
+                self.problem("shoes.exited", e);
+            }
+        }
+    }
+}
+
+/// An invalidation for the panel. A failure is a warning: the change happened.
+pub fn publish(rt: &Handle, core: &Core, resource: &str) {
+    rt.block_on(publish_async(core, resource));
+}
+
+pub async fn publish_async(core: &Core, resource: &str) {
+    let publish = Publish::Invalidate {
+        resource: resource.to_owned(),
+        reason: "changed".to_owned(),
+    };
+    if let Err(e) = core.publish(&publish).await {
+        log::warn(format_args!("{resource} was not published: {e}"));
+    }
+}
+
+/// The answer of a manager that is gone.
+pub fn gone() -> Fail {
+    Fail::common(Code::Unavailable, "the module is stopping")
+}

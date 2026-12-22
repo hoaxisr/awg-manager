@@ -30,7 +30,7 @@ pub(crate) const GROUP_PREFIX: &str = "via.";
 
 /// The check of url-test and fallback groups, as `DefaultURLTestConfig` of AWG
 /// Manager 2.x has it (`internal/singbox/subscription/types.go`).
-const GROUP_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
+pub(crate) const GROUP_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
 const GROUP_CHECK_INTERVAL_SECS: u32 = 60;
 const URL_TEST_TOLERANCE_MS: u16 = 50;
 

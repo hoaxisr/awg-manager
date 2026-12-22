@@ -1,0 +1,1056 @@
+//! The module against a fake core, a stand-in shoes and its fake controller.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::UnixListener as StdListener;
+use std::path::PathBuf;
+
+use awgm_proto::events::{CoreEvent, HookName};
+use awgm_proto::manifest::{Capability, Manifest, stamp};
+use awgm_proto::testkit::{FakeCore, Recorded};
+use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use super::*;
+use crate::process::Host;
+use crate::testdir::TestDir;
+
+/// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. A
+/// file `fail` makes a start print it and exit; `refuse` makes `check` fail.
+const SHOES: &str = r#"D=$(dirname "$0")/../..
+case "$1" in
+-V) echo 'shoes 0.3.8-awgm.1+gtest' ;;
+check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
+*)
+  echo $$ >> "$D/starts"
+  if [ -f "$D/fail" ]; then cat "$D/fail"; exit 1; fi
+  trap 'echo >> "$D/hups"; echo "Servers ready"' HUP
+  trap '[ -z "$S" ] || kill $S; exit 0' TERM
+  echo 'Servers ready'
+  while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
+esac"#;
+
+/// `/proxies` of the fake controller.
+const PROXIES: &str = r#"{"proxies":{
+  "t-aaaaaa":{"type":"Direct","name":"t-aaaaaa","history":[{"time":"2026-01-01T00:00:00Z","delay":41}]},
+  "auto":{"type":"Selector","name":"auto","now":"via.t-aaaaaa","all":["via.t-aaaaaa","via.t-bbbbbb"],"history":[]}}}"#;
+
+struct H {
+    d: TestDir,
+    fake: FakeCore,
+    env: HashMap<&'static str, String>,
+    published: mpsc::UnboundedReceiver<String>,
+    controller: std::sync::mpsc::Receiver<(String, String)>,
+}
+
+struct Running {
+    task: JoinHandle<u8>,
+    stop: oneshot::Sender<()>,
+}
+
+impl Running {
+    async fn stop(self) -> u8 {
+        self.stop.send(()).expect("runs");
+        self.task.await.expect("no panic")
+    }
+}
+
+/// Answers like the controller of shoes: the accepted file is the live one.
+fn controller(run: PathBuf) -> std::sync::mpsc::Receiver<(String, String)> {
+    let listener = StdListener::bind(run.join("clash.sock")).expect("a free socket");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a connection");
+            let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
+            let mut request = String::new();
+            reader.read_line(&mut request).expect("a request line");
+            let (mut line, mut length) = (String::new(), 0);
+            while line != "\r\n" {
+                line.clear();
+                reader.read_line(&mut line).expect("a header line");
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().expect("a length");
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("a body");
+            let path = request.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
+            let _ = tx.send((path.clone(), String::from_utf8(body).expect("text")));
+            let (status, answer) = if path == "GET /configs" {
+                let yaml = std::fs::read(run.join("shoes.yaml")).unwrap_or_default();
+                let sha: String = Sha256::digest(yaml)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let reload =
+                    json!({"generation": 1, "configSha256": [sha], "attempts": 0, "last": null});
+                ("200 OK", json!({ "shoesReload": reload }).to_string())
+            } else if path == "GET /proxies" {
+                ("200 OK", PROXIES.to_owned())
+            } else if path.starts_with("GET /proxies/") {
+                ("200 OK", r#"{"delay":57}"#.to_owned())
+            } else if path.starts_with("GET /group/") {
+                ("200 OK", r#"{"via.t-aaaaaa":12}"#.to_owned())
+            } else {
+                ("204 No Content", String::new())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    rx
+}
+
+fn iface(description: &str) -> Value {
+    json!({"id": "OpkgTun0", "type": "OpkgTun", "description": description, "state": "up",
+           "linkUp": true, "conf": "running", "address": "172.18.0.1", "kernel": "opkgtun0"})
+}
+
+/// The tunnel of `MODULES.md` §1 under these ids, each with this kernel device.
+fn tunnels(list: &[(&str, Option<&str>)]) -> Value {
+    let base: Value =
+        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).expect("json");
+    Value::Array(
+        list.iter()
+            .map(|(id, kernel)| {
+                let mut t = base.clone();
+                t["id"] = json!(id);
+                t["name"] = json!(format!("name of {id}"));
+                t["link"] = kernel.map_or(Value::Null, |k| json!({"ndms": "X", "kernel": k}));
+                t
+            })
+            .collect(),
+    )
+}
+
+fn model(changes: Value) -> Value {
+    let mut value = serde_json::to_value(crate::data::Model::default()).expect("serializes");
+    for (key, change) in changes.as_object().expect("an object") {
+        value[key] = change.clone();
+    }
+    value
+}
+
+fn one_rule() -> Value {
+    model(json!({"rules": [{"ipCidrs": ["203.0.113.0/24"], "target": {"tunnel": "t-aaaaaa"}}]}))
+}
+
+fn alive(pid: &str) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid.parse().expect("a pid"), 0) == 0 }
+}
+
+impl H {
+    /// The right is nobody's; no tunnel is known but `t-aaaaaa`.
+    async fn new() -> H {
+        let d = TestDir::new("app");
+        for dir in ["data", "run", "mod/bin"] {
+            std::fs::create_dir_all(d.path().join(dir)).expect("a directory");
+        }
+        let script = d.script("shoes", SHOES);
+        std::fs::rename(script, d.path().join("mod/bin/shoes")).expect("moved");
+        let fake = FakeCore::start(&d.path().join("c.sock")).await;
+        let p = |s: &str| d.path().join(s).to_string_lossy().into_owned();
+        let env = HashMap::from([
+            (ev::CORE_SOCK, p("c.sock")),
+            (ev::MODULE_SOCK, p("m.sock")),
+            (ev::MODULE_DIR, p("mod")),
+            (ev::DATA_FILE, p("data/shoes.json")),
+            (ev::RUN_DIR, p("run")),
+            (ev::CORE_VERSION, VERSION.to_owned()),
+        ]);
+        let (tx, published) = mpsc::unbounded_channel();
+        fake.on("POST", "/events", move |r| {
+            let _ = tx.send(r.body["resource"].as_str().expect("a resource").to_owned());
+        });
+        fake.rule("GET", "/exclusive", 200, json!({"group": "routing"}));
+        fake.rule("POST", "/exclusive", 204, Value::Null);
+        fake.rule("DELETE", "/exclusive", 204, Value::Null);
+        fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            tunnels(&[("t-aaaaaa", Some("nwg0"))]),
+        );
+        fake.rule("GET", "/ndms/interfaces", 200, json!([]));
+        fake.rule(
+            "POST",
+            "/ndms/interfaces",
+            201,
+            json!({"id": "OpkgTun0", "kernel": "opkgtun0"}),
+        );
+        fake.rule("DELETE", "/ndms/interfaces", 204, Value::Null);
+        fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        let f = fake.clone();
+        fake.on("POST", "/ndms/interfaces", move |_| {
+            f.rule(
+                "GET",
+                "/ndms/interfaces",
+                200,
+                json!([iface("AWG Manager shoes [awgm:shoes/tun]")]),
+            );
+        });
+        let controller = controller(d.path().join("run"));
+        H {
+            d,
+            fake,
+            env,
+            published,
+            controller,
+        }
+    }
+
+    async fn holder() -> H {
+        let h = H::new().await;
+        h.hold();
+        h
+    }
+
+    fn hold(&self) {
+        self.fake.rule(
+            "GET",
+            "/exclusive",
+            200,
+            json!({"group": "routing", "holder": "shoes"}),
+        );
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.d.path().join(name)
+    }
+
+    fn store(&self, model: &Value) {
+        let data = json!({"schema": 1, "model": model, "owned": {"tun": null, "routes": []}});
+        std::fs::write(self.path("data/shoes.json"), data.to_string()).expect("written");
+    }
+
+    fn data(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.path("data/shoes.json")).expect("a file"))
+            .expect("json")
+    }
+
+    fn yaml(&self) -> String {
+        std::fs::read_to_string(self.path("run/shoes.yaml")).expect("a configuration")
+    }
+
+    fn starts(&self) -> Vec<String> {
+        let starts = std::fs::read_to_string(self.path("starts")).unwrap_or_default();
+        starts.lines().map(str::to_owned).collect()
+    }
+
+    fn hups(&self) -> usize {
+        std::fs::read_to_string(self.path("hups")).map_or(0, |s| s.lines().count())
+    }
+
+    fn spawn(&self) -> Running {
+        let env = self.env.clone();
+        let (stop, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(run(move |k| env.get(k).cloned(), async move {
+            let _ = rx.await;
+        }));
+        Running { task, stop }
+    }
+
+    /// The module after its `POST /ready`.
+    async fn started(&self) -> Running {
+        let mut ready = self.hits("POST", "/ready");
+        let mut m = self.spawn();
+        tokio::select! {
+            _ = ready.recv() => {}
+            c = &mut m.task => panic!("the module ended before ready: {c:?}"),
+        }
+        m
+    }
+
+    fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.fake.on(method, path, move |r| {
+            let _ = tx.send(r.clone());
+        });
+        rx
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.fake
+            .requests()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.path))
+            .collect()
+    }
+
+    fn count(&self, request: &str) -> usize {
+        self.requests().iter().filter(|r| *r == request).count()
+    }
+
+    /// Every command of every `POST /ndms/write` so far.
+    fn commands(&self) -> Vec<Value> {
+        self.fake
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/ndms/write")
+            .flat_map(|r| r.body["cmds"].as_array().expect("commands").clone())
+            .collect()
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        version: Option<&str>,
+        body: &str,
+    ) -> (u16, Value) {
+        let s = tokio::net::UnixStream::connect(self.path("m.sock"))
+            .await
+            .expect("the module listens");
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
+            .await
+            .expect("http");
+        tokio::spawn(conn);
+        let uri = format!("/api/m/shoes/{path}");
+        let mut req = hyper::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "localhost");
+        if let Some(v) = version {
+            req = req.header(HEADER_CORE_VERSION, v);
+        }
+        let req = req
+            .body(Full::new(Bytes::from(body.to_owned())))
+            .expect("a request");
+        let resp = tx.send_request(req).await.expect("an answer");
+        let status = resp.status().as_u16();
+        let b = resp.into_body().collect().await.expect("a body").to_bytes();
+        let body = if b.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&b).expect("json")
+        };
+        (status, body)
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        self.call("GET", path, Some(VERSION), "").await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.call("POST", path, Some(VERSION), &body.to_string())
+            .await
+    }
+
+    async fn put_model(&self, model: &Value) -> (u16, Value) {
+        self.call("PUT", "model", Some(VERSION), &model.to_string())
+            .await
+    }
+
+    /// The state once `wanted` holds; each change of it is published.
+    async fn state_where(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let (status, state) = self.get("state").await;
+            assert_eq!(status, 200, "{state}");
+            if wanted(&state) {
+                return state;
+            }
+            while self.published.recv().await.expect("a publication") != "shoes.state" {}
+        }
+    }
+
+    async fn serving(&mut self) -> Value {
+        self.state_where(|s| s["ready"] == true).await
+    }
+
+    /// Sends `count` tunnel events and waits until the module has dealt with
+    /// them: one more shows that the one before it is done.
+    async fn events(&self, count: usize) {
+        let mut seen = self.hits("GET", "/exclusive");
+        for _ in 0..=count {
+            self.fake.emit(CoreEvent::TunnelChanged {
+                id: "t-aaaaaa".parse().expect("an id"),
+            });
+        }
+        for _ in 0..=count {
+            seen.recv().await.expect("a convergence");
+        }
+    }
+}
+
+// B38. Mutations: another resource in the manifest or the code, a right more
+// or less, another lock: red.
+#[test]
+fn b38_the_manifest_matches_the_code() {
+    let m = Manifest::parse(&stamp(include_bytes!("../manifest.json"), VERSION).expect("stamps"))
+        .expect("valid");
+    assert_eq!(m.name.as_str(), NAME);
+    assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
+    assert_eq!(m.resources, [manager::MODEL, manager::STATE]);
+    assert_eq!(
+        m.capabilities,
+        [
+            Capability::TunnelsRead,
+            Capability::NdmsRead,
+            Capability::NdmsWrite
+        ]
+    );
+    assert_eq!(m.schema, SCHEMA);
+    let v: Value = serde_json::from_slice(include_bytes!("../manifest.json")).expect("json");
+    assert_eq!(
+        v["executors"],
+        json!([{"name": "shoes", "path": "bin/shoes"}])
+    );
+    assert_eq!(
+        v["exclusive"],
+        json!({"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]})
+    );
+    assert_eq!((&v["menu"], &v["ui"]), (&json!([]), &json!({"routes": []})));
+}
+
+// B39, B43. Without the right nothing is started or made; the socket is 0600
+// before `ready`.
+#[tokio::test]
+async fn b39_start_order_without_the_right() {
+    let h = H::new().await;
+    let sock = h.path("m.sock");
+    std::fs::write(&sock, b"old").expect("written");
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    h.fake.on("POST", "/ready", move |_| {
+        let m = std::fs::metadata(&sock)
+            .ok()
+            .map(|m| (m.file_type().is_socket(), m.permissions().mode() & 0o777));
+        let _ = tx.send(m);
+    });
+    let m = h.started().await;
+    assert_eq!(seen.recv().await.expect("ready"), Some((true, 0o600)));
+    assert_eq!(
+        h.requests(),
+        [
+            "GET /events",
+            "GET /exclusive",
+            "GET /ndms/interfaces",
+            "POST /ready"
+        ]
+    );
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(h.starts().is_empty());
+    assert!(!h.path("data/shoes.json").exists());
+}
+
+// B39. SIGTERM stops shoes and leaves the interface, the routes and the right.
+#[tokio::test]
+async fn b39_stop_leaves_the_interface_and_the_right() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    assert!(alive(&h.starts()[0]));
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(!alive(&h.starts()[0]));
+    assert!(!h.requests().iter().any(|r| r.starts_with("DELETE")));
+    assert!(h.commands().iter().all(|c| c["ip"]["route"]["no"] != true));
+}
+
+// B39. Exit codes.
+#[tokio::test]
+async fn b39_exit_codes() {
+    let h = H::new().await;
+    let get = |k: &str| {
+        if k == ev::MODULE_SOCK {
+            None
+        } else {
+            h.env.get(k).cloned()
+        }
+    };
+    assert_eq!(run(get, std::future::pending()).await, exit::CONFIG);
+    for bytes in [
+        &br#"{"schema":1,"model":"#[..],
+        br#"{"schema":2}"#,
+        br#"{"schema":1,"enabled":true}"#,
+    ] {
+        std::fs::write(h.path("data/shoes.json"), bytes).expect("written");
+        let get = |k: &str| h.env.get(k).cloned();
+        assert_eq!(run(get, std::future::pending()).await, exit::CONFIG);
+        assert_eq!(
+            std::fs::read(h.path("data/shoes.json")).expect("a file"),
+            bytes
+        );
+    }
+    assert!(h.requests().is_empty());
+    std::fs::remove_file(h.path("data/shoes.json")).expect("removed");
+    for (status, code) in [(409, exit::CONFIG), (500, exit::CORE_GONE)] {
+        h.fake.rule(
+            "POST",
+            "/ready",
+            status,
+            json!({"code": "x", "message": "m"}),
+        );
+        assert_eq!(h.spawn().task.await.expect("no panic"), code, "{status}");
+    }
+    h.fake.rule("POST", "/ready", 204, Value::Null);
+    let m = h.started().await;
+    h.fake.refuse_events(true);
+    h.fake.drop_events();
+    assert_eq!(m.task.await.expect("no panic"), exit::CORE_GONE);
+}
+
+// B40: a line of shoes keeps its own prefix.
+#[test]
+fn b40_lines_of_shoes_are_journal_lines() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host = manager::test_host(tx);
+    awgm_proto::log::take_lines();
+    host.log("I shoes: Servers ready");
+    assert_eq!(awgm_proto::log::take_lines(), ["I shoes: Servers ready"]);
+    assert!(rx.try_recv().is_err());
+}
+
+// B43, B50, B51: the holder gets the interface, set up as 2.x does, shoes on it
+// and, once shoes answers, the routes, each written down before it is asked for.
+#[tokio::test]
+async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let (tx, mut at_write) = mpsc::unbounded_channel();
+    let data = h.path("data/shoes.json");
+    h.fake.on("POST", "/ndms/write", move |r| {
+        let _ = tx.send((
+            r.body.clone(),
+            std::fs::read_to_string(&data).expect("a file"),
+        ));
+    });
+    let m = h.started().await;
+    let state = h.serving().await;
+    assert_eq!(
+        state["interface"],
+        json!({"id": "OpkgTun0", "kernel": "opkgtun0"})
+    );
+    assert_eq!(state["clientDns"], "172.18.0.2");
+    assert_eq!(state["right"]["held"], true);
+    assert_eq!(state["engine"]["version"], "0.3.8-awgm.1");
+    assert_eq!(state["missing"], json!(["desyncReset", "bandwidthTest"]));
+    assert!(h.yaml().contains("device_name: \"opkgtun0\""));
+    assert!(h.yaml().contains("bind_interface: \"nwg0\""));
+    let create = h
+        .fake
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "POST" && r.path == "/ndms/interfaces")
+        .expect("made");
+    assert_eq!(
+        create.body,
+        json!({"class": "OpkgTun", "ownId": "tun", "description": "AWG Manager shoes"})
+    );
+
+    let (setup, _) = at_write.recv().await.expect("the settings");
+    let set = |v: Value| json!({"interface": {"OpkgTun0": v}});
+    let parse = |line: &str| json!({ "parse": line });
+    assert_eq!(
+        setup["cmds"],
+        json!([
+            set(json!({"security-level": {"public": true}})),
+            set(json!({"ip": {"address": {"no": true}}})),
+            set(json!({"ip": {"address": {"address": "172.18.0.1", "mask": "255.255.255.252"}}})),
+            set(json!({"ipv6": {"address": [{"no": true}, {"block": "fdfe:dcba:9876::1/128"}]}})),
+            parse("access-list _WEBADMIN_OpkgTun0 permit ip 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0"),
+            parse("interface OpkgTun0 ip access-group _WEBADMIN_OpkgTun0 in"),
+            parse("access-list _WEBADMIN_OpkgTun0 auto-delete"),
+            parse("ipv6 access-list _WEBADMIN_OpkgTun0 permit ipv6 ::/0 ::/0"),
+            parse("interface OpkgTun0 ipv6 access-group _WEBADMIN_OpkgTun0 in"),
+            parse("ipv6 access-list _WEBADMIN_OpkgTun0 auto-delete"),
+            set(json!({"ip": {"mtu": 1500, "tcp": {"adjust-mss": {"pmtu": true}}}})),
+            set(json!({"up": true})),
+        ])
+    );
+    let (routes, at) = at_write.recv().await.expect("the routes");
+    assert_eq!(routes["cmds"].as_array().expect("commands").len(), 3);
+    let at: Value = serde_json::from_str(&at).expect("json");
+    let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
+    assert_eq!(at["owned"], json!({"tun": "OpkgTun0", "routes": all}));
+
+    // A change of the model: the route that is gone is removed, the new one added.
+    let before = h.commands().len();
+    let changed = model(json!({"rules": [{"ipCidrs": ["192.0.2.0/24"], "target": "block"}]}));
+    assert_eq!(h.put_model(&changed).await.0, 204);
+    loop {
+        let (body, _) = at_write.recv().await.expect("a write");
+        if body["cmds"][0]["ip"]["route"]["network"] == "192.0.2.0" {
+            break;
+        }
+    }
+    h.events(0).await;
+    let new = h.commands().split_off(before);
+    assert_eq!(
+        new,
+        [
+            json!({"ip": {"route": {"interface": "OpkgTun0", "no": true, "network": "203.0.113.0", "mask": "255.255.255.0"}}}),
+            json!({"ip": {"route": {"interface": "OpkgTun0", "auto": true, "network": "192.0.2.0", "mask": "255.255.255.0", "comment": "awgm shoes"}}}),
+        ]
+    );
+    assert_eq!(
+        h.data()["owned"]["routes"],
+        json!(["192.0.2.0/24", "198.18.0.0/15", "fc00::/18"])
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B43: a busy lock and a lock that cannot be opened keep shoes off; the module
+// keeps serving.
+#[tokio::test]
+async fn b43_a_lock_keeps_shoes_off() {
+    let mut h = H::new().await;
+    h.fake.rule(
+        "GET",
+        "/exclusive",
+        409,
+        json!({"code": "conflict", "message": "busy", "details": {"lock": "FIRC"}}),
+    );
+    let m = h.started().await;
+    let state = h.state_where(|s| !s["lastError"].is_null()).await;
+    assert_eq!(
+        state["right"],
+        json!({"held": true, "holder": "shoes", "lock": "FIRC", "error": null})
+    );
+    assert_eq!(
+        (&state["lastError"]["code"], &state["running"]),
+        (&json!("shoes.lock_held"), &json!(false))
+    );
+    h.fake.rule(
+        "GET",
+        "/exclusive",
+        500,
+        json!({"code": "internal", "message": "cannot open"}),
+    );
+    h.events(1).await;
+    let state = h
+        .state_where(|s| s["lastError"]["code"] == "shoes.right_unavailable")
+        .await;
+    assert_eq!(state["right"]["error"], "cannot open");
+    assert!(h.starts().is_empty());
+    assert_eq!(h.count("POST /ndms/interfaces"), 0);
+    assert_eq!(h.get("model").await.0, 200);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B43: the right is lost: shoes stops, the routes and the interface go.
+#[tokio::test]
+async fn b43_losing_the_right_removes_everything() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    h.serving().await;
+    h.fake.rule(
+        "GET",
+        "/exclusive",
+        200,
+        json!({"group": "routing", "holder": "other"}),
+    );
+    let before = h.commands().len();
+    h.events(1).await;
+    assert!(!alive(&h.starts()[0]));
+    let gone = h.commands().split_off(before);
+    assert_eq!(gone.len(), 3, "{gone:?}");
+    assert!(
+        gone.iter()
+            .all(|c| c["ip"]["route"]["no"] == true || c["ipv6"]["route"]["no"] == true)
+    );
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    let state = h.state_where(|s| s["running"] == false).await;
+    assert_eq!(state["right"]["holder"], "other");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B44: what keeps enable from starting shoes is passed on.
+#[tokio::test]
+async fn b44_enable_passes_refusals_on() {
+    let h = H::new().await;
+    let m = h.started().await;
+    std::fs::rename(h.path("mod/bin/shoes"), h.path("kept")).expect("moved");
+    let (status, body) = h.post("enable", json!({})).await;
+    assert_eq!((status, &body["code"]), (409, &json!("shoes.not_ready")));
+    assert_eq!(h.count("POST /exclusive"), 0);
+    std::fs::rename(h.path("kept"), h.path("mod/bin/shoes")).expect("moved");
+    for (status, details) in [
+        (409, json!({"holder": "other"})),
+        (409, json!({"lock": "FIRC"})),
+        (500, Value::Null),
+    ] {
+        let mut answer = json!({"code": "conflict", "message": "no"});
+        if !details.is_null() {
+            answer["details"] = details;
+        }
+        h.fake.rule("POST", "/exclusive", status, answer.clone());
+        assert_eq!(h.post("enable", json!({})).await, (status, answer));
+    }
+    assert!(h.starts().is_empty());
+    assert_eq!(h.count("POST /ndms/interfaces"), 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B44: enable takes the right and starts; disable gives it back only when shoes
+// is gone and the routes and the interface are removed.
+#[tokio::test]
+async fn b44_enable_then_disable() {
+    let mut h = H::new().await;
+    let m = h.started().await;
+    let f = h.fake.clone();
+    h.fake.on("POST", "/exclusive", move |_| {
+        f.rule(
+            "GET",
+            "/exclusive",
+            200,
+            json!({"group": "routing", "holder": "shoes"}),
+        );
+    });
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    h.serving().await;
+    let pid = h.starts()[0].clone();
+    let (tx, mut at_free) = mpsc::unbounded_channel();
+    let f = h.fake.clone();
+    h.fake.on("DELETE", "/exclusive", move |_| {
+        let done: Vec<String> = f
+            .requests()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.path))
+            .collect();
+        let _ = tx.send((alive(&pid), done));
+    });
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    let (running, done) = at_free.recv().await.expect("the right is given back");
+    assert!(!running);
+    assert!(
+        done.contains(&"DELETE /ndms/interfaces/OpkgTun0".to_owned()),
+        "{done:?}"
+    );
+    assert_eq!(
+        h.commands()
+            .iter()
+            .filter(|c| c["ip"]["route"]["no"] == true)
+            .count(),
+        1
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B44: what cannot be removed keeps the right, and nothing starts shoes again.
+#[tokio::test]
+async fn b44_a_failed_teardown_keeps_the_right() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    h.fake.rule(
+        "DELETE",
+        "/ndms/interfaces",
+        502,
+        json!({"code": "ndms_rejected", "message": "no"}),
+    );
+    let (status, body) = h.post("disable", json!({})).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (502, &json!("shoes.teardown_failed"))
+    );
+    assert_eq!(h.count("DELETE /exclusive"), 0);
+    let asked = h.count("GET /exclusive");
+    h.fake.emit(CoreEvent::TunnelChanged {
+        id: "t-aaaaaa".parse().expect("an id"),
+    });
+    // A second command goes through the manager after the event.
+    let mut events = h.hits("GET", "/events");
+    h.fake.drop_events();
+    events.recv().await.expect("reconnected");
+    h.fake.rule("DELETE", "/ndms/interfaces", 204, Value::Null);
+    assert_eq!(h.post("disable", json!({})).await.0, 204);
+    assert_eq!(h.count("GET /exclusive"), asked);
+    assert_eq!(h.starts().len(), 1);
+    assert_eq!(h.count("DELETE /exclusive"), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45, B47: a link that appears or goes changes the configuration and reloads
+// it; an event that changes nothing does not.
+#[tokio::test]
+async fn b45_b47_tunnel_events_reconfigure_only_on_a_difference() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    h.fake
+        .rule("GET", "/tunnels", 200, tunnels(&[("t-aaaaaa", None)]));
+    let m = h.started().await;
+    let state = h.serving().await;
+    assert_eq!(state["unavailableTunnels"], json!(["t-aaaaaa"]));
+    assert!(h.yaml().contains("bind_interface: \"awgm.nolink\""));
+    h.events(2).await;
+    assert_eq!(h.hups(), 0);
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        tunnels(&[("t-aaaaaa", Some("nwg7"))]),
+    );
+    h.events(1).await;
+    h.state_where(|s| s["unavailableTunnels"] == json!([]))
+        .await;
+    assert!(h.yaml().contains("bind_interface: \"nwg7\""));
+    h.events(1).await;
+    assert_eq!(h.starts().len(), 1);
+    // Deleted in the core: still not direct.
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.events(1).await;
+    h.state_where(|s| s["unavailableTunnels"] == json!(["t-aaaaaa"]))
+        .await;
+    assert!(h.yaml().contains("bind_interface: \"awgm.nolink\""));
+    assert!(h.yaml().contains("client_chain: \"via.t-aaaaaa\""));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B46, B48: a start that fails is restarted once and then left alone; the list
+// it failed on is named. A new model is tried.
+#[tokio::test]
+async fn b46_b48_a_failed_list_is_named_and_not_retried() {
+    let mut h = H::holder().await;
+    let url = "https://user:pw@lists.example/a.srs?token=secret";
+    let set =
+        json!({"tag": "ads", "url": url, "format": "srs", "updateInterval": null, "via": null});
+    let stored =
+        model(json!({"ruleSets": [set], "rules": [{"ruleSets": ["ads"], "target": "block"}]}));
+    h.store(&stored);
+    let hash = crate::rulelist::identity(&serde_json::from_value(set).expect("a set"));
+    std::fs::write(
+        h.path("fail"),
+        format!("shoes: rule bootstrap remote:{hash}.rules: GET {url}: 404; no direct fallback\n"),
+    )
+    .expect("written");
+    let m = h.started().await;
+    let state = h
+        .state_where(|s| s["lastError"]["code"] == "shoes.rule_list" && s["running"] == false)
+        .await;
+    let list = &state["lastError"]["ruleList"];
+    assert_eq!(
+        *list,
+        json!({"tag": "ads", "url": "https://lists.example/a.srs", "via": null})
+    );
+    let message = state["lastError"]["message"].as_str().expect("text");
+    assert!(
+        message.contains("through a tunnel") && message.contains("404"),
+        "{message}"
+    );
+    assert!(!state.to_string().contains("secret"), "{state}");
+    h.events(3).await;
+    assert_eq!(h.starts().len(), 2);
+    std::fs::remove_file(h.path("fail")).expect("removed");
+    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    let state = h.serving().await;
+    assert_eq!(state["lastError"], Value::Null);
+    assert_eq!(h.starts().len(), 3);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B42: what is refused leaves the file as it was.
+#[tokio::test]
+async fn b42_a_bad_model_is_not_written() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    let kept = h.data()["model"].clone();
+    let mut unknown = one_rule();
+    unknown["colour"] = json!(1);
+    let (status, body) = h.put_model(&unknown).await;
+    assert_eq!((status, &body["code"]), (400, &json!("invalid_body")));
+    let stranger = model(json!({"fallback": {"tunnel": "t-zzzzzz"}}));
+    let no_group = model(json!({"fallback": {"group": "none"}}));
+    let no_set = model(json!({"rules": [{"ruleSets": ["x"], "target": "block"}]}));
+    for bad in [&stranger, &no_group, &no_set] {
+        let (status, body) = h.put_model(bad).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (400, &json!("shoes.invalid_model")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        h.put_model(&no_set).await.1["details"],
+        json!({"field": "rules[0].ruleSets"})
+    );
+    std::fs::write(h.path("refuse"), "shoes: no such thing\n").expect("written");
+    let (status, body) = h
+        .put_model(&model(json!({"dnsServers": ["udp://9.9.9.9"]})))
+        .await;
+    assert_eq!(
+        (status, &body["code"]),
+        (400, &json!("shoes.invalid_model"))
+    );
+    assert!(
+        body["message"]
+            .as_str()
+            .expect("text")
+            .contains("no such thing"),
+        "{body}"
+    );
+    assert_eq!(h.data()["model"], kept);
+    // A tunnel that is stored and was deleted since stays valid.
+    std::fs::remove_file(h.path("refuse")).expect("removed");
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    let mut again = one_rule();
+    again["dnsServers"] = json!(["udp://9.9.9.9"]);
+    assert_eq!(h.put_model(&again).await.0, 204);
+    let (status, read) = h.get("model").await;
+    assert_eq!(
+        (status, &read["dnsServers"], &read["rules"][0]["ipCidrs"]),
+        (200, &again["dnsServers"], &again["rules"][0]["ipCidrs"])
+    );
+    assert_eq!(h.data()["model"], read);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B50: an interface removed from outside is made again, with its routes, and
+// shoes started on it.
+#[tokio::test]
+async fn b50_a_destroyed_interface_is_made_again() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    let mut made = h.hits("POST", "/ndms/interfaces");
+    h.fake.rule("GET", "/ndms/interfaces", 200, json!([]));
+    h.fake.emit(CoreEvent::IfaceChanged {
+        id: "OpkgTun5".into(),
+        hook: HookName::IfDestroyed,
+    });
+    h.fake.emit(CoreEvent::IfaceChanged {
+        id: "OpkgTun0".into(),
+        hook: HookName::IfDestroyed,
+    });
+    made.recv().await.expect("made again");
+    // Until the manager is done with it, the state is still that of before.
+    h.events(0).await;
+    let starts = h.path("starts");
+    h.state_where(|s| {
+        let started = std::fs::read_to_string(&starts).map_or(0, |s| s.lines().count());
+        s["ready"] == true && started == 2
+    })
+    .await;
+    assert_eq!(h.starts().len(), 2);
+    assert_eq!(h.count("POST /ndms/interfaces"), 2);
+    assert_eq!(
+        h.commands()
+            .iter()
+            .filter(|c| c["ip"]["route"]["auto"] == true)
+            .count(),
+        2
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B53: tunnels by id, the choice of a group without `via.`, tests and selection.
+#[tokio::test]
+async fn b53_nodes_delay_and_select() {
+    let mut h = H::holder().await;
+    h.store(&model(json!({
+        "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]},
+                   {"tag": "best", "kind": "urlTest", "members": ["t-aaaaaa"]}],
+        "fallback": {"group": "auto"}
+    })));
+    let m = h.started().await;
+    h.serving().await;
+    let (status, nodes) = h.get("nodes").await;
+    assert_eq!(status, 200, "{nodes}");
+    assert_eq!(
+        nodes["tunnels"],
+        json!([{"id": "t-aaaaaa", "name": "name of t-aaaaaa", "delayMs": 41},
+               {"id": "t-bbbbbb", "name": null, "delayMs": null}])
+    );
+    assert_eq!(
+        nodes["groups"][0],
+        json!({"tag": "auto", "kind": "selector", "now": "t-aaaaaa", "members": ["t-aaaaaa", "t-bbbbbb"]})
+    );
+    assert!(!nodes.to_string().contains("via."));
+    assert_eq!(
+        h.post("delay", json!({"tunnel": "t-aaaaaa"})).await,
+        (200, json!({"outcome": "ok", "delayMs": 57}))
+    );
+    assert_eq!(
+        h.post(
+            "delay",
+            json!({"group": "auto", "url": "http://x.example/"})
+        )
+        .await,
+        (200, json!({"members": {"t-aaaaaa": 12}}))
+    );
+    assert_eq!(h.post("delay", json!({"tunnel": "t-zzzzzz"})).await.0, 404);
+    assert_eq!(h.post("delay", json!({})).await.0, 400);
+    while h.controller.try_recv().is_ok() {}
+    assert_eq!(
+        h.post("select", json!({"group": "auto", "tunnel": "t-bbbbbb"}))
+            .await,
+        (204, Value::Null)
+    );
+    assert_eq!(
+        h.controller.try_recv().expect("a request"),
+        (
+            "PUT /proxies/auto".to_owned(),
+            r#"{"name":"via.t-bbbbbb"}"#.to_owned()
+        )
+    );
+    let (status, body) = h
+        .post("select", json!({"group": "best", "tunnel": "t-aaaaaa"}))
+        .await;
+    assert_eq!(
+        (status, &body["code"]),
+        (400, &json!("shoes.not_selectable"))
+    );
+    assert_eq!(
+        h.post("select", json!({"group": "auto", "tunnel": "t-zzzzzz"}))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(h.post("disable", json!({})).await.0, 204);
+    let (status, body) = h.get("nodes").await;
+    assert_eq!((status, &body["code"]), (409, &json!("shoes.not_running")));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B54.
+#[tokio::test]
+async fn b54_another_version_is_refused() {
+    let h = H::new().await;
+    let m = h.started().await;
+    for version in [Some("0.0.0"), None] {
+        let (status, body) = h.call("POST", "enable", version, "").await;
+        assert_eq!((status, &body["code"]), (409, &json!("version_mismatch")));
+    }
+    assert_eq!(h.count("POST /exclusive"), 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// Only `log.rs` prints. Mutation: `eprintln!` elsewhere: red.
+#[test]
+fn prints_only_via_log() {
+    let prints = |code: &str| {
+        ["println", "eprintln", "print", "eprint", "dbg"]
+            .iter()
+            .any(|m| code.contains(&format!("{m}!(")))
+    };
+    assert!(prints(&format!("{}!(1)", "dbg")));
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(src).expect("src") {
+        let path = entry.expect("an entry").path();
+        // Stand-in scripts of the tests are not the module.
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("a name")
+            .to_owned();
+        if name.ends_with(".rs") && name != "log.rs" && name != "testdir.rs" {
+            let code = std::fs::read_to_string(&path).expect("text");
+            let code = code.split("#[cfg(test)]").next().expect("a first part");
+            assert!(!prints(code), "{name}");
+        }
+    }
+}

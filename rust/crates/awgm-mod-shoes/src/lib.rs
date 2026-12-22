@@ -3,8 +3,10 @@
 //! Library part: detecting the shoes executor and its version, rendering its
 //! YAML configuration from the module's routing model, owning the child process
 //! (start, reload, stop, restart after a crash), and reading and steering it
-//! through its Clash controller. The core socket and the module API come later.
+//! through its Clash controller. [`run`] is the module the core starts.
 
+mod api;
+mod app;
 mod config;
 mod controller;
 mod data;
@@ -12,6 +14,7 @@ mod engine;
 mod http;
 mod lines;
 mod log;
+mod manager;
 mod process;
 mod rulelist;
 mod supervise;
@@ -19,6 +22,7 @@ mod supervise;
 mod testdir;
 mod tun;
 
+pub use app::run;
 pub use config::{
     Apply, ConfigError, Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, Rewrite, Rule,
     RuleSet, RuleSetFormat, Secret, Target, Tun, Tunnel, apply_kind, render,

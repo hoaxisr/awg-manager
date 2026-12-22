@@ -260,6 +260,11 @@ impl<H: Host> Supervisor<H> {
         self.running.as_ref().map(|running| running.process.id())
     }
 
+    /// The number of the running process, as the host got it.
+    pub fn run(&self) -> Option<u64> {
+        self.running.as_ref().map(|running| running.run)
+    }
+
     /// Brings shoes to `wanted`: starts it when it is stopped, otherwise does
     /// as little as the difference needs. The new file passes `shoes check`
     /// before the running process is touched.
