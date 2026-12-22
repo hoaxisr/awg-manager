@@ -5,6 +5,7 @@ pub mod core;
 pub mod env;
 pub mod error;
 pub mod events;
+pub mod exclusive;
 pub mod exit;
 pub mod log;
 pub mod manifest;

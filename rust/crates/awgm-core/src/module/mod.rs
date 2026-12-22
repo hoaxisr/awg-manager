@@ -2,6 +2,7 @@
 //! Процесс модуля, сроки и коды выхода ведёт задача-владелец (`sup.rs`); здесь — то, что
 //! читают `core.sock` (опознание по pid) и HTTP (список, действия).
 
+pub mod exclusive;
 mod orphan;
 pub mod proxy;
 mod sup;
@@ -193,6 +194,12 @@ impl Modules {
     /// `Conflict` (П16).
     pub async fn start(&self, name: &str) -> Result<(), ActionError> {
         self.act(name, Cmd::Start).await
+    }
+
+    /// «Остановить»: из `starting`, `running`, `waiting`; возврат — когда процесса уже нет.
+    /// Перезапуск ядра остановку не помнит.
+    pub async fn stop(&self, name: &str) -> Result<(), ActionError> {
+        self.act(name, Cmd::Stop).await
     }
 
     /// «Сбросить настройки модуля»: только без процесса; удаляет `<имя>.json`, состояние не

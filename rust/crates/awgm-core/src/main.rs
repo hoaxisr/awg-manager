@@ -27,6 +27,7 @@ use cli::USAGE;
 use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
 use http::App;
+use module::exclusive::Exclusive;
 use module::{Installed, Modules, Paths};
 use ndms::bus::BUS_SOCKET;
 use ndms::facade::{self, NdmsConfig};
@@ -292,6 +293,8 @@ pub(crate) struct TunnelEnv {
     /// Установленные модули; в выпускной сборке — пусто, в dev — из `--module`.
     pub modules: Vec<Installed>,
     pub paths: Paths,
+    /// `--sys-root`: под ним чужие замки групп взаимоисключения.
+    pub root: PathBuf,
 }
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
@@ -348,6 +351,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         bus: bus::Bus::new(instance_id),
         modules,
         paths: Paths { run, data: a.data_dir.join("modules") },
+        root: root.clone(),
     };
     let cfg = NdmsConfig {
         rci,
@@ -408,6 +412,10 @@ pub(crate) async fn serve_with(
             .await
     });
     log::info(format_args!("HTTP: {addr}"));
+    // До старта канала (он ждёт NDMS до 75 с): служба вне AWGM стартует вместе с роутером и за
+    // это время заняла бы замок.
+    let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root, &env.modules);
+    exclusive.start().await;
     let sysfs = cfg.sysfs.clone();
     let started = tokio::select! {
         r = facade::start(cfg) => r.map_err(|e| e.to_string()),
@@ -452,14 +460,14 @@ pub(crate) async fn serve_with(
         }
         Ok(cl) => {
             let modules = module::spawn(env.modules, env.paths, bus.clone(), tunnels.clone());
-            let r = coresock::router(CoreSock { tunnels: tunnels.clone(), ndms, store, bus: bus.clone(), modules: modules.clone() });
+            let r = coresock::router(CoreSock { tunnels: tunnels.clone(), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
                 coresock::serve(cl, r, async move {
                     let _ = rx.await;
                 })
             });
-            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), bus: bus.clone() }));
+            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone() }));
             log::info("ядро готово");
             tokio::select! {
                 () = &mut stop => {}
@@ -494,6 +502,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         bus: bus::Bus::new("test".into()),
         modules: Vec::new(),
         paths: Paths { run: dir.join("run"), data: dir.join("modules") },
+        root: dir.join("root"),
     }
 }
 

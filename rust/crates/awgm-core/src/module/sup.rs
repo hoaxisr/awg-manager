@@ -47,6 +47,7 @@ pub(crate) enum Cmd {
     Blocked(Dep, oneshot::Sender<()>),
     Start(oneshot::Sender<Result<(), ActionError>>),
     Reset(oneshot::Sender<Result<(), ActionError>>),
+    Stop(oneshot::Sender<Result<(), ActionError>>),
     Shutdown,
     #[cfg(test)]
     Sync(oneshot::Sender<()>),
@@ -65,6 +66,7 @@ enum Wait {
 #[derive(Clone, Copy)]
 enum Why {
     Deadline,
+    User,
     Shutdown,
 }
 
@@ -72,6 +74,8 @@ enum Why {
 struct Stop {
     kill_at: Option<Instant>,
     why: Why,
+    /// Кто ждёт конца процесса («Остановить»).
+    acks: Vec<oneshot::Sender<Result<(), ActionError>>>,
 }
 
 /// Процесс модуля этого запуска.
@@ -226,6 +230,11 @@ pub(super) fn kill(target: i32, sig: libc::c_int) {
     unsafe { libc::kill(target, sig) };
 }
 
+/// Причина `failed`: прежний процесс держит замок и после SIGKILL.
+fn survived(pid: i32) -> String {
+    format!("прежний процесс модуля (pid {pid}) не завершился")
+}
+
 pub(crate) struct Owner {
     me: usize,
     slots: Arc<[Slot]>,
@@ -314,10 +323,10 @@ impl Owner {
     }
 
     pub(crate) async fn run(mut self) {
-        self.oust().await;
+        let begin = self.oust().await;
         if self.closing {
             self.set(ModuleState::Stopped, None);
-        } else {
+        } else if begin {
             self.begin();
         }
         while !(self.closing && self.run.is_none()) {
@@ -382,18 +391,21 @@ impl Owner {
 
     /// Процесс модуля, переживший прежнее ядро (R009): остановка по тем же правилам, что
     /// своего, — SIGTERM, через `STOP_BOUND` SIGKILL группе и процессу. Не вышел и после —
-    /// запуск откажет на занятом замке (`spawn_proc`).
-    async fn oust(&mut self) {
+    /// `failed`: второго экземпляра не будет.
+    /// `false` — запускать не надо: прежний процесс не вышел, ядро останавливается или за время
+    /// ожидания модуль остановили (и, может быть, снова запустили).
+    async fn oust(&mut self) -> bool {
         let f = self.lock_file();
         if !f.exists() {
-            return;
+            return true;
         }
         let Some(pid) = orphan::holder(&f) else {
             orphan::sweep(&f);
-            return self.tidy();
+            self.tidy();
+            return true;
         };
         if pid <= 1 {
-            return;
+            return true;
         }
         log::warn(format_args!("модуль {}: остановка процесса {pid}, оставшегося от прежнего ядра", self.name()));
         self.set(ModuleState::Starting, None);
@@ -407,13 +419,23 @@ impl Owner {
         }
         // Исполнители, оставшиеся в группе.
         kill(-pid, libc::SIGKILL);
-        if orphan::holder(&f).is_none() {
-            self.tidy();
+        match orphan::holder(&f) {
+            None => self.tidy(),
+            Some(pid) => self.failed(survived(pid)),
         }
-        // Команды, пришедшие за время ожидания: остановка ядра — раньше запуска.
-        while let Ok(cmd) = self.rx.try_recv() {
-            self.on_cmd(cmd);
+        // Команды, пришедшие за время ожидания. Остановка ядра среди них — раньше запуска.
+        let cmds: Vec<Cmd> = std::iter::from_fn(|| self.rx.try_recv().ok()).collect();
+        self.closing = cmds.iter().any(|c| matches!(c, Cmd::Shutdown));
+        for cmd in cmds {
+            match cmd {
+                // Вторая просьба остановить: обе ждали одного процесса.
+                Cmd::Stop(reply) if self.state() == ModuleState::Stopped => {
+                    let _ = reply.send(Ok(()));
+                }
+                cmd => self.on_cmd(cmd),
+            }
         }
+        self.run.is_none() && self.state() == ModuleState::Starting
     }
 
     fn peer_state(&self, name: &str) -> Option<ModuleState> {
@@ -518,7 +540,7 @@ impl Owner {
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
         let lock_file = self.lock_file();
         if let Some(pid) = orphan::holder(&lock_file) {
-            return Err(format!("прежний процесс модуля (pid {pid}) не завершился"));
+            return Err(survived(pid));
         }
         let run_dir = self.run_dir();
         match std::fs::remove_dir_all(&run_dir) {
@@ -577,6 +599,7 @@ impl Owner {
                 let r = self.reset();
                 let _ = reply.send(r);
             }
+            Cmd::Stop(reply) => self.halt(reply),
             Cmd::Shutdown => {
                 self.closing = true;
                 self.stop(Why::Shutdown);
@@ -750,7 +773,32 @@ impl Owner {
         let Some(r) = self.run.as_mut().filter(|r| r.stop.is_none()) else { return };
         kill(r.pid, libc::SIGTERM);
         r.deadline = None;
-        r.stop = Some(Stop { kill_at: Some(Instant::now() + STOP_BOUND), why });
+        r.stop = Some(Stop { kill_at: Some(Instant::now() + STOP_BOUND), why, acks: Vec::new() });
+    }
+
+    /// «Остановить»: ответ — когда процесса уже нет. Остановка по сроку готовности, если уже
+    /// идёт, становится остановкой по просьбе. Без процесса — снять ожидание (или запуск,
+    /// отложенный до конца прежнего процесса).
+    fn halt(&mut self, reply: oneshot::Sender<Result<(), ActionError>>) {
+        if self.closing {
+            let _ = reply.send(Err(ActionError::Closed));
+            return;
+        }
+        self.stop(Why::User);
+        if let Some(s) = self.run.as_mut().and_then(|r| r.stop.as_mut()) {
+            s.why = Why::User;
+            s.acks.push(reply);
+            return;
+        }
+        let r = match self.state() {
+            ModuleState::Waiting | ModuleState::Starting => {
+                self.wait = None;
+                self.set(ModuleState::Stopped, None);
+                Ok(())
+            }
+            s => Err(ActionError::Conflict(s)),
+        };
+        let _ = reply.send(r);
     }
 
     fn on_run(&mut self, ev: RunEv) {
@@ -832,10 +880,14 @@ impl Owner {
         let status = reap(&mut r.child, &self.slot().sh);
         self.tidy();
         if let Some(s) = r.stop {
-            return match s.why {
+            match s.why {
                 Why::Deadline => self.failed(format!("не готов за {} с", READY_BOUND.as_secs())),
-                Why::Shutdown => self.set(ModuleState::Stopped, None),
-            };
+                Why::User | Why::Shutdown => self.set(ModuleState::Stopped, None),
+            }
+            for a in s.acks {
+                let _ = a.send(Ok(()));
+            }
+            return;
         }
         let code = status.and_then(|s| s.code());
         let is = |c: u8| code == Some(i32::from(c));
@@ -1483,6 +1535,7 @@ while :; do wait; done"#;
         x.expect("hello", Failed).await;
         assert_eq!(x.reason("hello"), format!("прежний процесс модуля (pid {}) не завершился", old.id()));
         assert_eq!(x.m.reset("hello").await, Err(ActionError::Conflict(Failed)));
+        assert_eq!(x.m.stop("hello").await, Err(ActionError::Conflict(Failed)));
         assert!(x.d.join("data/hello.json").exists());
         old.kill().unwrap();
         old.wait().unwrap();
@@ -1521,9 +1574,225 @@ kill 9, $k; waitpid $k, 0; $| = 1; print "$$\n"; sleep 1000 while 1'"#;
         x.fin().await;
     }
 
-    // Остановка ядра, пока ждём прежний процесс: новый не запускается, файлы прежнего сняты. Мутация: `begin` без
-    // проверки `closing` → остановка не кончается, тест висит;
-    // без `tidy` в `oust` → каталог на месте, красный.
+    // R017. Ответ — после конца процесса; код выхода не важен, перезапуска нет. Мутации: ответ
+    // сразу → процесс жив; `why` не `User` в `on_exit` (общий разбор кода) → `Starting` вместо
+    // `Stopped` — красный.
+    #[tokio::test]
+    async fn module_stop_running_no_restart() {
+        let body = r#"trap 'exit 3' TERM
+echo $$ > "$AWGM_MODULE_DIR/up"
+while :; do sleep 1000 & wait; done"#;
+        let mut x = mx(|d| vec![module(d, "hello", body)]).await;
+        x.expect("hello", Starting).await;
+        let pid = x.up("hello").await;
+        x.ready("hello").await;
+        x.expect("hello", Running).await;
+        assert_eq!(x.m.stop("hello").await, Ok(()));
+        assert!(!alive(pid));
+        assert_eq!(x.m.state("hello"), Some(Stopped));
+        x.expect("hello", Stopped).await;
+        assert_eq!(x.count("hello"), 1);
+        assert_eq!(x.m.stop("hello").await, Err(ActionError::Conflict(Stopped)));
+        assert_eq!(x.m.stop("zz").await, Err(ActionError::NotFound));
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Starting).await;
+        x.up("hello").await;
+        x.fin().await;
+    }
+
+    // R017. Ожидание снято: событие о зависимости модуль не запускает. Мутация: не снимать
+    // `wait` → второй запуск, красный.
+    #[tokio::test]
+    async fn module_stop_waiting_forgets_dependency() {
+        let mut x = mx(|d| {
+            vec![
+                module(d, "base", WAIT_CMD),
+                module(d, "hello", WAIT_CMD),
+                edit(module(d, "user", WAIT_CMD), |m| m.requires.modules = vec!["base".parse().unwrap()]),
+            ]
+        })
+        .await;
+        x.expect("user", Waiting).await;
+        x.expect("hello", Starting).await;
+        blocked_exit(&x, DepKind::Iface, "Wireguard2").await;
+        x.expect("hello", Waiting).await;
+        for n in ["hello", "user"] {
+            assert_eq!(x.m.stop(n).await, Ok(()));
+            x.expect(n, Stopped).await;
+        }
+        x.ready("base").await;
+        x.publish(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: HookName::IfCreated });
+        x.m.sync().await;
+        for (n, runs) in [("hello", 1), ("user", 0)] {
+            assert_eq!((x.m.state(n), x.count(n)), (Some(Stopped), runs), "{n}");
+            assert_eq!(x.info(n).waiting_for, None);
+        }
+        x.fin().await;
+    }
+
+    // R017. Глухой к SIGTERM, не готов за срок: «Остановить» во время этой остановки — итог
+    // `stopped`, ответ получают оба просивших. Мутации: не менять `why` → `Failed`; ответ
+    // только первому → `Closed` у второго — красный.
+    #[tokio::test(start_paused = true)]
+    async fn module_stop_joins_running_stop() {
+        let h = hold();
+        let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
+echo $$ > "$AWGM_MODULE_DIR/up"
+while :; do sleep 1000 & wait; done"#;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", body);
+            mkfifo(&d.join("hello/term"));
+            vec![m]
+        })
+        .await;
+        x.expect("hello", Starting).await;
+        x.up("hello").await;
+        let term = read_fifo(x.d.join("hello/term"));
+        tokio::time::advance(READY_BOUND).await;
+        assert_eq!(term.await, "t\n");
+        let ask = || {
+            let m = x.m.clone();
+            tokio::spawn(async move { m.stop("hello").await })
+        };
+        let (a, b) = (ask(), ask());
+        // Обе просьбы у владельца: `sync` встаёт в очередь за ними.
+        tokio::task::yield_now().await;
+        x.m.sync().await;
+        assert!(!a.is_finished() && !b.is_finished());
+        tokio::time::advance(STOP_BOUND).await;
+        assert_eq!((a.await.unwrap(), b.await.unwrap()), (Ok(()), Ok(())));
+        assert_eq!(x.m.state("hello"), Some(Stopped));
+        drop(h);
+        x.fin().await;
+    }
+
+    // R017. Не готов и глух к SIGTERM: на выход — 5 с от первой просьбы, вторая их не продлевает,
+    // срок готовности больше не действует. Мутации: `Conflict` из `starting`; SIGKILL сразу →
+    // `term` не прочитать, тест висит; вторая просьба сдвигает `kill_at` → тест висит; `stop`
+    // не снимает `deadline` → строка «не готов» — красный.
+    #[tokio::test(start_paused = true)]
+    async fn module_stop_starting_bound_5s() {
+        let h = hold();
+        let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
+echo $$ > "$AWGM_MODULE_DIR/up"
+while :; do sleep 1000 & wait; done"#;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", body);
+            mkfifo(&d.join("hello/term"));
+            vec![m]
+        })
+        .await;
+        x.expect("hello", Starting).await;
+        let pid = x.up("hello").await;
+        tokio::time::advance(READY_BOUND - Duration::from_millis(1)).await;
+        crate::log::take_lines();
+        let ask = || {
+            let m = x.m.clone();
+            tokio::spawn(async move { m.stop("hello").await })
+        };
+        let term = read_fifo(x.d.join("hello/term"));
+        let a = ask();
+        assert_eq!(term.await, "t\n");
+        tokio::time::advance(STOP_BOUND - Duration::from_millis(1)).await;
+        let b = ask();
+        tokio::task::yield_now().await;
+        x.m.sync().await;
+        assert!(alive(pid) && !a.is_finished() && !b.is_finished());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!((a.await.unwrap(), b.await.unwrap()), (Ok(()), Ok(())));
+        assert!(!crate::log::take_lines().iter().any(|l| l.contains("не готов")));
+        drop(h);
+        x.fin().await;
+    }
+
+    // R009 + R017. Прежний процесс не выходит и от SIGKILL: замок держит потомок с общей
+    // таблицей дескрипторов, вне группы. «Остановить» честно отказывает, файл замка цел, второй
+    // экземпляр не запускается. Мутации: `tidy` без проверки держателя → файла нет, запуск;
+    // без `failed` → «Остановить» отвечает `Ok` — красный.
+    #[tokio::test(start_paused = true)]
+    async fn module_orphan_unkillable_fails_and_keeps_lock() {
+        let h = hold();
+        let mut old = None;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", UP_SLEEP);
+            let body = format!(
+                r#"exec perl -e '
+$SIG{{TERM}} = "IGNORE"; $| = 1; my $k = syscall({}, {}, 0, 0, 0, 0);
+if (!$k) {{ setpgrp(0, 0); print "$$\n"; sleep 1000 while 1 }}
+sleep 1000 while 1'"#,
+                libc::SYS_clone,
+                libc::CLONE_FILES | libc::SIGCHLD
+            );
+            old = Some(stray(d, &body));
+            vec![m]
+        })
+        .await;
+        let (mut old, kid) = old.unwrap();
+        let f = x.d.join("run/mod-hello.lock");
+        x.expect("hello", Starting).await;
+        let m = x.m.clone();
+        let asked = tokio::spawn(async move { m.stop("hello").await });
+        tokio::task::yield_now().await;
+        tokio::time::advance(STOP_BOUND).await;
+        // SIGKILL отправлен — вторая граница уже взведена.
+        wait_dead(old.id() as i32).await;
+        tokio::time::advance(STOP_BOUND).await;
+        let got = (x.next("hello").await, asked.await.unwrap(), f.exists(), x.m.start("hello").await, x.next("hello").await);
+        kill(kid, libc::SIGKILL);
+        wait_dead(kid).await;
+        old.wait().unwrap();
+        assert_eq!(got, (Failed, Err(ActionError::Conflict(Failed)), true, Ok(()), Failed));
+        assert_eq!(x.count("hello"), 0);
+        x.m.start("hello").await.unwrap();
+        x.expect("hello", Starting).await;
+        x.up("hello").await;
+        drop(h);
+        x.fin().await;
+    }
+
+    // R017 + R009. «Остановить», пока ждём прежний процесс: новый не запускается, а «Запустить»
+    // следом запускает один. Мутации: `oust` всегда `true` → лишний запуск; вторая просьба общим путём →
+    // `Conflict` — красный.
+    #[tokio::test(start_paused = true)]
+    async fn module_stop_while_orphan_dies() {
+        for again in [false, true] {
+            let h = hold();
+            let mut old = None;
+            let mut x = mx(|d| {
+                let m = module(d, "hello", UP_SLEEP);
+                mkfifo(&d.join("hello/term"));
+                old = Some(stray(d, r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#));
+                vec![m]
+            })
+            .await;
+            let term = read_fifo(x.d.join("hello/term"));
+            x.expect("hello", Starting).await;
+            assert_eq!(term.await, "t\n");
+            let m = x.m.clone();
+            let asked = tokio::spawn(async move {
+                let stopped = async { tokio::join!(m.stop("hello"), m.stop("hello")) };
+                if again { tokio::join!(stopped, m.start("hello")) } else { (stopped.await, Ok(())) }
+            });
+            tokio::task::yield_now().await;
+            tokio::time::advance(STOP_BOUND).await;
+            assert_eq!(asked.await.unwrap(), ((Ok(()), Ok(())), Ok(())));
+            old.unwrap().0.wait().unwrap();
+            x.m.sync().await;
+            if again {
+                x.up("hello").await;
+            }
+            assert_eq!(x.count("hello"), usize::from(again));
+            assert_eq!(x.m.state("hello"), Some(if again { Starting } else { Stopped }));
+            drop(h);
+            x.fin().await;
+        }
+    }
+
+    // Остановка ядра, пока ждём прежний процесс: новый не запускается и по «Запустить»,
+    // пришедшему раньше неё, файлы прежнего сняты, `Stopped` — один раз. Мутации: `begin` без
+    // проверки `closing` → остановка не кончается, тест висит; без `tidy` в `oust` → каталог на
+    // месте; `closing` только в очереди → запуск и лишний `Stopped`; `halt` без `closing` →
+    // ответ `Ok` — красный.
     #[tokio::test(start_paused = true)]
     async fn module_shutdown_while_orphan_dies() {
         let h = hold();
@@ -1540,13 +1809,19 @@ kill 9, $k; waitpid $k, 0; $| = 1; print "$$\n"; sleep 1000 while 1'"#;
         let term = read_fifo(x.d.join("hello/term"));
         x.expect("hello", Starting).await;
         assert_eq!(term.await, "t\n");
+        let m = x.m.clone();
+        let asked = tokio::spawn(async move { tokio::join!(m.stop("hello"), m.start("hello")) });
+        tokio::task::yield_now().await;
         let sd = tokio::spawn(x.m.clone().shutdown());
         tokio::time::advance(STOP_BOUND).await;
         sd.await.unwrap();
+        assert_eq!(asked.await.unwrap(), (Err(ActionError::Closed), Err(ActionError::Closed)));
         drop(h);
         old.unwrap().0.wait().unwrap();
         assert_eq!(x.count("hello"), 0);
         assert_eq!(x.m.state("hello"), Some(Stopped));
+        x.expect("hello", Stopped).await;
+        assert!(x.tap.try_recv().is_err(), "лишняя смена состояния");
         assert_eq!(std::fs::read_dir(x.d.join("run")).unwrap().count(), 0);
     }
 
@@ -1928,11 +2203,20 @@ kill 9, $k; waitpid $k, 0; $| = 1; print "$$\n"; sleep 1000 while 1'"#;
         assert!(f.exists());
     }
 
-    // Мутация: без сверки версии → запуск, красный.
+    // Файлы прежнего ядра сняты и без запуска. Мутации: без сверки версии → запуск; без `tidy`,
+    // когда держателя замка нет, → каталог ядра не пуст — красный.
     #[tokio::test]
     async fn module_outdated_never_started() {
-        let mut x = mx(|d| vec![edit(module(d, "hello", "exit 0"), |m| m.version = "0.0.1".into())]).await;
+        let mut x = mx(|d| {
+            std::fs::create_dir_all(d.join("run/mod-hello")).unwrap();
+            std::fs::write(d.join("run/mod-hello/conf"), "secret").unwrap();
+            std::fs::write(d.join("run/mod-hello.lock"), "").unwrap();
+            vec![edit(module(d, "hello", "exit 0"), |m| m.version = "0.0.1".into())]
+        })
+        .await;
         x.expect("hello", Outdated).await;
+        assert_eq!(std::fs::read_dir(x.d.join("run")).unwrap().count(), 0);
+        assert_eq!(x.m.stop("hello").await, Err(ActionError::Conflict(Outdated)));
         assert_eq!(x.count("hello"), 0);
         assert_eq!(x.m.start("hello").await, Err(ActionError::Conflict(Outdated)));
         assert_eq!(x.m.reset("hello").await, Ok(()));

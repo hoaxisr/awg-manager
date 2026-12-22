@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 
 use crate::env::Env;
 use crate::error::ErrorBody;
+use crate::exclusive::ExclusiveState;
 use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
 use crate::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
@@ -145,6 +146,23 @@ impl Core {
 
     pub async fn ndms_delete_iface(&self, id: &str) -> Result<(), CoreError> {
         self.call(Method::DELETE, &format!("/ndms/interfaces/{}", path_arg(id)?), None::<&()>).await.map(drop)
+    }
+
+    /// Состояние своей группы. Держателю с занятым чужим замком — 409 `conflict`,
+    /// `details.lock`: движок не включать.
+    pub async fn exclusive(&self) -> Result<ExclusiveState, CoreError> {
+        self.json(Method::GET, "/exclusive", None::<&()>).await
+    }
+
+    /// Взять право группы — до включения движка. Занято — 409, `details.holder` или
+    /// `details.lock`.
+    pub async fn exclusive_take(&self) -> Result<(), CoreError> {
+        self.call(Method::POST, "/exclusive", None::<&()>).await.map(drop)
+    }
+
+    /// Вернуть право — когда движок остановлен и его правила сняты.
+    pub async fn exclusive_free(&self) -> Result<(), CoreError> {
+        self.call(Method::DELETE, "/exclusive", None::<&()>).await.map(drop)
     }
 
     async fn json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<T, CoreError> {
