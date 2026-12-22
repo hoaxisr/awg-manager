@@ -417,6 +417,8 @@
     pointer-events: auto;
     flex-shrink: 0;
   }
+  /* Зона нажатия «?» растёт только вверх и вбок: ниже — само поле. */
+  .field-label :global(.hit-area::after) { bottom: 0; }
 
   .required {
     color: var(--ndwu-color-red-40);
