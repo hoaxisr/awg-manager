@@ -792,6 +792,10 @@ func (h *ServersHandler) ServerPeerConf(w http.ResponseWriter, r *http.Request, 
 		response.MethodNotAllowed(w)
 		return
 	}
+	endpoint, ok := queryEndpointHost(w, r)
+	if !ok {
+		return
+	}
 	server, ok := h.requireListedServer(r.Context(), w, name)
 	if !ok {
 		return
@@ -805,12 +809,23 @@ func (h *ServersHandler) ServerPeerConf(w http.ResponseWriter, r *http.Request, 
 		response.Error(w, "ключ клиента недоступен (создан вне AWG Manager или через KeenDNS)", "CONF_UNAVAILABLE")
 		return
 	}
-	conf, err := h.generateServerPeerConf(r.Context(), server, pubkey, sec, r.URL.Query().Get("endpoint"))
+	conf, err := h.generateServerPeerConf(r.Context(), server, pubkey, sec, endpoint)
 	if err != nil {
 		response.Error(w, err.Error(), "CONF_FAILED")
 		return
 	}
 	response.Success(w, map[string]string{"conf": conf})
+}
+
+// queryEndpointHost — ?endpoint= ручек conf: уходит в файл клиента дословно,
+// поэтому только хост. Отказ уже записан в w.
+func queryEndpointHost(w http.ResponseWriter, r *http.Request) (string, bool) {
+	host, err := managed.NormalizeEndpointHost(r.URL.Query().Get("endpoint"))
+	if err != nil {
+		response.Error(w, err.Error(), "INVALID_REQUEST")
+		return "", false
+	}
+	return host, true
 }
 
 // generateServerPeerConf: непустой endpointHost идёт в [Peer] Endpoint без
