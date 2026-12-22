@@ -297,7 +297,8 @@
 							policyKnown: policyOpen,
 							api,
 						});
-			if (res.unverified) notifications.warning(m.servers_wg_asc_unverified(), { details: res.unverified instanceof Error ? res.unverified.message : undefined });
+			// Без id сервера в списке нет — о нём скажет «Не сохранено», а не «создан».
+			if (res.unverified && res.id) notifications.warning(m.servers_wg_asc_unverified(), { details: res.unverified instanceof Error ? res.unverified.message : undefined });
 			if (res.ok) {
 				notifications.success(creating ? m.servers_page_created() : m.servers_wg_saved());
 				onclose();

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick, type ComponentProps } from 'svelte';
 import { m } from '$lib/i18n';
+import { notifications } from '$lib/stores/notifications';
 import type { ServersSnapshot } from '$lib/stores/servers';
 import type { ManagedServer, WireguardServer } from '$lib/types';
 
@@ -334,6 +335,24 @@ describe('WgServerEditor: создание', () => {
 		await save();
 		expect(screen.getByText(m.servers_edit_mtu_range({ min: 1280, max: 1500 }))).toBeTruthy();
 		expect(api.createManagedServer).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['не нашёлся в списке — только «Не сохранено»', [], 0],
+		['нашёлся — предупреждение о маскировке', [{ interfaceName: 'Wireguard7', address: '10.9.0.1', listenPort: 51821 }], 1],
+	])('маскировка не сверена, а сервер %s', async (_name, list, warnings) => {
+		const warning = vi.spyOn(notifications, 'warning');
+		api.createManagedServer.mockRejectedValue(Object.assign(new Error('asc'), { body: { code: 'ASC_UNVERIFIED' } }));
+		api.getManagedServers.mockResolvedValue(list);
+		const { onclose } = mount({ serverId: null });
+		await waitFor(() =>
+			expect(screen.getByLabelText<HTMLInputElement>(m.servers_edit_label_ip()).value).toBe('10.9.0.1'),
+		);
+		await save();
+		await waitFor(() => expect(onclose.mock.calls.length + screen.queryAllByRole('alert').length).toBe(1));
+		expect(onclose).toHaveBeenCalledTimes(warnings);
+		expect(warning).toHaveBeenCalledTimes(warnings);
+		warning.mockRestore();
 	});
 
 	it('подсказка свободного адреса, свободный порт, после сбоя — правка созданного', async () => {
