@@ -2,6 +2,8 @@
 //! Крейт — только для тестов и devkit; в выпуск ядра не входит. /tmp здесь — RAM: брошенные
 //! каталоги копятся, поэтому `TmpDir` удаляется вместе с содержимым и при панике (Drop на раскрутке).
 
+pub mod auth;
+
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::ops::Deref;
@@ -152,7 +154,11 @@ struct FakeState {
     get_rules: Vec<(String, Reply)>,
     /// Задержка ответа на GET списка интерфейсов.
     list_delay: Duration,
+    /// `on_created`: с ним голая форма создания создаёт запись.
+    on_created: Option<OnCreated>,
 }
+
+type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Фейк RCI роутера (`127.0.0.1:0`). `conf` записи списка — `summary.layer.conf` фикстуры
 /// (на живой 5.02.C.2 он есть у каждой записи: `running` у включённой, `disabled` у выключенной);
@@ -224,6 +230,14 @@ impl FakeState {
                 self.set_iface(id, &json!({"description": d}));
             }
         }
+    }
+
+    /// Id голой формы создания (`{"interface":{"<id>":{}}}`, `forms::create` ядра), которого
+    /// нет в списке.
+    fn bare_create(&self, cmd: &Value) -> Option<String> {
+        let ifs = cmd.as_object().filter(|o| o.len() == 1)?.get("interface")?.as_object().filter(|o| o.len() == 1)?;
+        let (id, v) = ifs.iter().next()?;
+        (v.as_object().is_some_and(|o| o.is_empty()) && self.key_of(id).is_none()).then(|| id.clone())
     }
 
     fn rule_for(&self, cmd: &Value) -> Reply {
@@ -343,6 +357,13 @@ impl FakeNdms {
         self.st.lock().unwrap().set_iface(id, &patch);
     }
 
+    /// Голая форма создания записи, которой нет в списке, без совпавшего правила — как у NDMS:
+    /// фраза `"<id>" interface created`, запись в списке, затем `f(id)` — до ответа, так что
+    /// ответ клиент получает уже после действий `f`. Без `on_created` такая форма — `Ok`.
+    pub fn on_created(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        self.st.lock().unwrap().on_created = Some(Arc::new(f));
+    }
+
     pub fn drop_iface(&self, id: &str) {
         let mut st = self.st.lock().unwrap();
         if let Some(k) = st.key_of(id) {
@@ -367,6 +388,13 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
         let mut line = head.lines().next().unwrap().split_whitespace();
         let (method, path) = (line.next().unwrap().to_uppercase(), line.next().unwrap().to_owned());
         let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap() };
+        // Ручка devkit (`awgm-devkit ndms`), не RCI: в принятые не пишется.
+        if method == "GET" && path == "/devkit/requests" {
+            let posts: Vec<Value> = st.lock().unwrap().reqs.iter().filter(|r| r.method == "POST").map(|r| r.body.clone()).collect();
+            s.write_all(resp("200 OK", "", &Value::Array(posts).to_string()).as_bytes()).await.unwrap();
+            continue;
+        }
+        let mut created = Vec::new();
         let (wait, text) = {
             let mut g = st.lock().unwrap();
             g.reqs.push(Req { method: method.clone(), path: path.clone(), body: body.clone(), at: Instant::now() });
@@ -391,6 +419,15 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                 let mut whole = None;
                 for c in &cmds {
                     let r = g.rule_for(c);
+                    if matches!(r, Reply::Ok)
+                        && let Some(f) = g.on_created.clone()
+                        && let Some(id) = g.bare_create(c)
+                    {
+                        g.set_iface(&id, &json!({}));
+                        out.push(json!({"interface": {"status": [{"status": "message", "message": format!("\"{id}\" interface created.")}]}}));
+                        created.push((f, id));
+                        continue;
+                    }
                     wait = wait.max(delay_of(&r));
                     match reply_json(&r) {
                         Some(j) => out.push(j),
@@ -405,6 +442,10 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                 (wait, text)
             }
         };
+        // Вне замка: `f` делает своё (файлы), фейк тем временем отвечает другим.
+        for (f, id) in created {
+            f(&id);
+        }
         let Some(text) = text else {
             // shutdown, а не drop: EOF сразу (implementer-common).
             let _ = s.shutdown().await;
@@ -443,12 +484,19 @@ impl Spool {
 
     /// Строка хука в формате скрипта; `kind` — `ifcreated`, `ifdestroyed`, `iflayerchanged`, `ifipchanged`.
     pub fn push_line(&self, kind: &str, id: &str, system_name: &str, layer: &str, level: &str, address: &str) {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.file()).unwrap();
-        // Одним write: строка не рвётся между писателями.
-        let line = format!("type={kind}&id={id}&system_name={system_name}&layer={layer}&level={level}&address={address}&t=0.00\n");
-        f.write_all(line.as_bytes()).unwrap();
+        push_hook_line(&self.file(), kind, id, system_name, layer, level, address).unwrap();
     }
+}
+
+/// Строка хука в файл spool `file` — как `Spool::push_line`, но в чужой spool (`awgm-devkit
+/// hook`, создание в `up`). Как у скрипта хука: каталог не создаётся — ядро не читает, строку
+/// не копим (отказ).
+pub fn push_hook_line(file: &Path, kind: &str, id: &str, system_name: &str, layer: &str, level: &str, address: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    // Одним write: строка не рвётся между писателями.
+    let line = format!("type={kind}&id={id}&system_name={system_name}&layer={layer}&level={level}&address={address}&t=0.00\n");
+    f.write_all(line.as_bytes())
 }
 
 impl Default for Spool {
@@ -599,6 +647,37 @@ mod tests {
         assert_eq!(call(f.addr(), "GET", "/rci/show/version", "").await.1, r#"{"release":"5.02"}"#);
         assert_eq!(call(f.addr(), "GET", "/rci/show/raw/x", "").await.1, "не json");
         assert!(list(&f).await.contains_key("OpkgTun10"));
+    }
+
+    // Мутация: отдавать принятые в обратном порядке (или GET вместе с POST) → красный.
+    #[tokio::test]
+    async fn fake_devkit_requests_lists_posts() {
+        let f = FakeNdms::start(KN1810).await;
+        let (a, b) = (json!({"interface":{"A":{"up":true}}}), json!([{"interface":{"B":{}}}]));
+        post(&f, a.clone()).await;
+        call(f.addr(), "GET", "/rci/show/interface/", "").await;
+        post(&f, b.clone()).await;
+        let (st, body) = call(f.addr(), "GET", "/devkit/requests", "").await;
+        assert!(st.contains("200"), "{st}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!([a, b]));
+    }
+
+    // Мутация: звать замыкание на любой POST интерфейса → после `up` вызовов два, красный.
+    #[tokio::test]
+    async fn fake_on_created_called_with_id() {
+        let f = FakeNdms::start(KN1810).await;
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let s = seen.clone();
+        f.on_created(move |id| s.lock().unwrap().push(id.to_owned()));
+        assert!(!list(&f).await.contains_key("Wireguard5"));
+        let r = post(&f, json!({"interface":{"Wireguard5":{}}})).await;
+        assert_eq!(r["interface"]["status"][0]["message"], "\"Wireguard5\" interface created.", "{r}");
+        assert_eq!(list(&f).await["Wireguard5"]["type"], "Wireguard");
+        // Не голая форма — и для id, которого нет в списке.
+        post(&f, json!({"interface":{"Wireguard6":{"up":true}}})).await;
+        // Уже есть в списке: голая форма не создаёт заново.
+        post(&f, json!({"interface":{"Wireguard5":{}}})).await;
+        assert_eq!(*seen.lock().unwrap(), ["Wireguard5"]);
     }
 
     #[tokio::test]
