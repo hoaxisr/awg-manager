@@ -385,7 +385,16 @@ impl Owner {
     /// запуск откажет на занятом замке (`spawn_proc`).
     async fn oust(&mut self) {
         let f = self.lock_file();
-        let Some(pid) = orphan::holder(&f) else { return orphan::sweep(&f) };
+        if !f.exists() {
+            return;
+        }
+        let Some(pid) = orphan::holder(&f) else {
+            orphan::sweep(&f);
+            return self.tidy();
+        };
+        if pid <= 1 {
+            return;
+        }
         log::warn(format_args!("модуль {}: остановка процесса {pid}, оставшегося от прежнего ядра", self.name()));
         self.set(ModuleState::Starting, None);
         // Ожидание — раньше сигнала: замок открыт, пока файл точно тот же.
@@ -398,6 +407,9 @@ impl Owner {
         }
         // Исполнители, оставшиеся в группе.
         kill(-pid, libc::SIGKILL);
+        if orphan::holder(&f).is_none() {
+            self.tidy();
+        }
         // Команды, пришедшие за время ожидания: остановка ядра — раньше запуска.
         while let Ok(cmd) = self.rx.try_recv() {
             self.on_cmd(cmd);
@@ -793,12 +805,8 @@ impl Owner {
         push_tail(&mut lock(&self.slot().sh).tail, text);
     }
 
-    fn on_exit(&mut self) {
-        let Some(mut r) = self.run.take() else { return };
-        // П5: исполнитель не переживает модуль — после любого конца, не только по границе.
-        kill(-r.pid, libc::SIGKILL);
-        r.drain().into_iter().for_each(|l| self.line(l));
-        let status = reap(&mut r.child, &self.slot().sh);
+    /// Файлы вышедшего процесса: своего и прежнего ядра.
+    fn tidy(&self) {
         // Упавший модуль оставил бы свой сокет; замок уже снят вместе с процессом.
         for f in [&self.slot().sock, &self.lock_file()] {
             if let Err(e) = std::fs::remove_file(f)
@@ -814,6 +822,15 @@ impl Owner {
         {
             log::warn(format_args!("{}: {e}", run_dir.display()));
         }
+    }
+
+    fn on_exit(&mut self) {
+        let Some(mut r) = self.run.take() else { return };
+        // П5: исполнитель не переживает модуль — после любого конца, не только по границе.
+        kill(-r.pid, libc::SIGKILL);
+        r.drain().into_iter().for_each(|l| self.line(l));
+        let status = reap(&mut r.child, &self.slot().sh);
+        self.tidy();
         if let Some(s) = r.stop {
             return match s.why {
                 Why::Deadline => self.failed(format!("не готов за {} с", READY_BOUND.as_secs())),
@@ -1475,8 +1492,38 @@ while :; do wait; done"#;
         x.fin().await;
     }
 
-    // Остановка ядра, пока ждём прежний процесс: новый не запускается. Мутация: `begin` без
-    // проверки `closing` → остановка не кончается, тест висит.
+    // R009: прежний лидер вне своей группы и глух к SIGTERM. Мутация: без SIGKILL по pid в
+    // `oust` → тест висит.
+    #[tokio::test(start_paused = true)]
+    async fn module_orphan_leader_outside_its_group_killed() {
+        let h = hold();
+        let mut old = None;
+        let mut x = mx(|d| {
+            let m = module(d, "hello", UP_SLEEP);
+            let body = r#"exec perl -e '
+$SIG{TERM} = "IGNORE"; my $k = fork; if (!$k) { sleep 1000; exit }
+setpgrp($k, $k) and setpgrp(0, $k) or die "setpgrp: $!";
+kill 9, $k; waitpid $k, 0; $| = 1; print "$$\n"; sleep 1000 while 1'"#;
+            old = Some(stray(d, body).0);
+            vec![m]
+        })
+        .await;
+        x.expect("hello", Starting).await;
+        for _ in 0..2 {
+            tokio::time::advance(STOP_BOUND).await;
+        }
+        let mut old = old.unwrap();
+        let got = x.next("hello").await;
+        old.kill().unwrap();
+        old.wait().unwrap();
+        assert_eq!(got, Starting, "{}", x.reason("hello"));
+        drop(h);
+        x.fin().await;
+    }
+
+    // Остановка ядра, пока ждём прежний процесс: новый не запускается, файлы прежнего сняты. Мутация: `begin` без
+    // проверки `closing` → остановка не кончается, тест висит;
+    // без `tidy` в `oust` → каталог на месте, красный.
     #[tokio::test(start_paused = true)]
     async fn module_shutdown_while_orphan_dies() {
         let h = hold();
@@ -1484,6 +1531,8 @@ while :; do wait; done"#;
         let mut x = mx(|d| {
             let m = module(d, "hello", UP_SLEEP);
             mkfifo(&d.join("hello/term"));
+            std::fs::create_dir_all(d.join("run/mod-hello")).unwrap();
+            std::fs::write(d.join("run/mod-hello/conf"), "secret").unwrap();
             old = Some(stray(d, r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#));
             vec![m]
         })
@@ -1498,6 +1547,7 @@ while :; do wait; done"#;
         old.unwrap().0.wait().unwrap();
         assert_eq!(x.count("hello"), 0);
         assert_eq!(x.m.state("hello"), Some(Stopped));
+        assert_eq!(std::fs::read_dir(x.d.join("run")).unwrap().count(), 0);
     }
 
     fn create_body(name: &str) -> Value {

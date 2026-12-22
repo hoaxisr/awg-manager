@@ -1230,13 +1230,13 @@ mod tests {
     }
 
     /// Журнал ядра — только через `log` (уровень в начале строки, P4 подменит приёмник в одном
-    /// месте); `eprintln!` — в самом `log.rs` и один раз в `main.rs`, итог выхода.
+    /// месте); печать в stderr — в самом `log.rs` и один раз в `main.rs`, итог выхода.
     // Мутация: `eprintln!` вместо `log::warn` в любом прод-файле → красный.
     #[test]
     fn log_eprintln_only_in_log_and_main_exit() {
         let mut found = Vec::new();
         for (rel, code) in prod_sources() {
-            let n = code.matches("eprintln!").count();
+            let n = code.matches("eprintln!").count() + code.matches("io::stderr()").count();
             let allowed = match rel.as_str() {
                 "log.rs" | "main.rs" => 1,
                 _ => 0,

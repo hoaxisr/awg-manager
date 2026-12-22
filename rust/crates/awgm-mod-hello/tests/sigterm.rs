@@ -9,7 +9,7 @@ use awgm_proto::testkit::FakeCore;
 use awgm_proto::VERSION;
 
 // Мутации: `stop` не ждёт `term.recv()` → выход до ready; обработчик не SIGTERM → смерть по
-// сигналу, не 0 — красный.
+// сигналу, не 0; `eprintln!` в `awgm_proto::log` → паника на первой строке — красный.
 #[tokio::test]
 async fn hello_b7_sigterm_real_binary() {
     let d = TmpDir::new("b7bin");
@@ -19,6 +19,9 @@ async fn hello_b7_sigterm_real_binary() {
         let _ = tx.send(());
     });
     let sock = d.join("m.sock");
+    // Читателя stderr нет, как после смерти ядра.
+    let (r, stderr) = std::io::pipe().unwrap();
+    drop(r);
     let child = Command::new(env!("CARGO_BIN_EXE_awgm-mod-hello"))
         .env_clear()
         .env(ev::CORE_SOCK, d.join("c.sock"))
@@ -28,6 +31,7 @@ async fn hello_b7_sigterm_real_binary() {
         .env(ev::RUN_DIR, d.join("run"))
         .env(ev::CORE_VERSION, VERSION)
         .stdout(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .unwrap();
     let pid = child.id().to_string();

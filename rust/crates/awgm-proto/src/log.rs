@@ -3,6 +3,7 @@
 //! `testkit` строки ещё и копятся в thread-local: тест модуля считает напечатанное.
 
 use std::fmt::Display;
+use std::io::Write;
 
 pub fn error(msg: impl Display) {
     line('E', msg);
@@ -18,7 +19,8 @@ pub fn info(msg: impl Display) {
 
 fn line(level: char, msg: impl Display) {
     let line = format!("{level} {msg}");
-    eprintln!("{line}");
+    // Не `eprintln!`: он паникует, когда читателя трубы нет (ядро умерло).
+    let _ = writeln!(std::io::stderr(), "{line}");
     #[cfg(feature = "testkit")]
     LINES.with(|l| l.borrow_mut().push(line));
 }

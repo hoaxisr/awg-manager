@@ -5,6 +5,7 @@
 //! однопоточные — задачи рантайма пишут в тот же поток.
 
 use std::fmt::Display;
+use std::io::Write;
 
 pub(crate) fn error(msg: impl Display) {
     line('E', msg);
@@ -20,7 +21,8 @@ pub(crate) fn info(msg: impl Display) {
 
 fn line(level: char, msg: impl Display) {
     let line = format!("{level} {msg}");
-    eprintln!("{line}");
+    // Не `eprintln!`: он паникует, когда читателя трубы нет.
+    let _ = writeln!(std::io::stderr(), "{line}");
     #[cfg(test)]
     LINES.with(|l| l.borrow_mut().push(line));
 }
