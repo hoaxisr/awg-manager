@@ -440,12 +440,14 @@ func protonFetchServers(ctx context.Context, c *http.Client, sec *protonSecrets)
 
 func freeServers(logicals []protonLogical) ([]ProtonServer, map[string]bool) {
 	out := []ProtonServer{}
-	down := map[string]bool{}
+	working, down := map[string]bool{}, map[string]bool{}
 	seen := map[string]bool{}
 	for _, l := range logicals {
 		for _, s := range l.Servers {
-			if l.Status != 1 || s.Status != 1 {
-				down[net.JoinHostPort(strings.TrimSpace(s.EntryIP), strconv.Itoa(protonPort))] = true
+			// Один адрес бывает у нескольких записей: снят, только если не работает ни одна.
+			ep := net.JoinHostPort(strings.TrimSpace(s.EntryIP), strconv.Itoa(protonPort))
+			if up := l.Status == 1 && s.Status == 1; up || !working[ep] {
+				working[ep], down[ep] = up, !up
 			}
 		}
 		if l.Tier != 0 || l.Status != 1 {

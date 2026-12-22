@@ -166,6 +166,12 @@ func TestProtonConnect_ServerMissingFromFreshList(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		"снят в одной записи, работает в другой": {keep: true, name: "NL-FREE#1", prep: func(_ *Service, api *fakeProtonAPI) {
+			api.set(func() {
+				api.logicals = strings.Replace(api.logicals, `"203.0.113.50"`, `"203.0.113.10"`, 1) // у неработающего DE-FREE#4
+				api.logicals = strings.Replace(api.logicals, `"203.0.113.11"`, `"203.0.113.10"`, 1) // второй в NL-FREE#1, в список не попадает
+			})
+		}},
 		"снят с работы": {prep: func(_ *Service, api *fakeProtonAPI) {
 			api.set(func() {
 				api.logicals = strings.Replace(api.logicals, `{"EntryIP":"203.0.113.77","X25519PublicKey":"`+testKey(1)+`","Status":1}`,
@@ -203,6 +209,27 @@ func TestProtonConnect_ServerMissingFromFreshList(t *testing.T) {
 				t.Fatal("сервер без туннеля остался в списке")
 			}
 		})
+	}
+}
+
+// Переход со своих конфигов на Free: сервер из конфига бесплатному ключу не подходит.
+func TestProtonConnect_CustomServerNotAdded(t *testing.T) {
+	const custom = "198.51.100.7:51820"
+	s, _, tun := protonConnected(t)
+	moveKeys(tun)
+	a := s.d.Store.Proton()
+	a.Source, a.Servers = ProtonSourceCustom, []ProtonServer{{Name: "NL#7", Endpoint: custom, PublicKey: testKey(8)}}
+	if err := s.d.Store.SetProton(a); err != nil {
+		t.Fatal(err)
+	}
+	ref := addProtonTunnel(s, tun)
+	ref.Endpoint, ref.PeerPublicKey = custom, testKey(8)
+	a, err := s.ProtonConnect(context.Background(), ProtonConnectRequest{AcceptThirdParty: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.server(custom); ok || ref.Endpoint == custom {
+		t.Fatalf("туннель остался на сервере своих конфигов: %s", ref.Endpoint)
 	}
 }
 
