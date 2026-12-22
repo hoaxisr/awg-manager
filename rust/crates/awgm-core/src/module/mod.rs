@@ -145,7 +145,7 @@ impl Modules {
         self.slot(name).and_then(|s| lock(&s.sh).pid)
     }
 
-        pub fn list(&self) -> Vec<ModuleInfo> {
+    pub fn list(&self) -> Vec<ModuleInfo> {
         self.x
             .slots
             .iter()
@@ -163,12 +163,12 @@ impl Modules {
             .collect()
     }
 
-        pub fn state(&self, name: &str) -> Option<ModuleState> {
+    pub fn state(&self, name: &str) -> Option<ModuleState> {
         self.slot(name).map(|s| lock(&s.sh).state)
     }
 
     /// Путь `mod-<имя>.sock`.
-        pub fn sock(&self, name: &str) -> Option<PathBuf> {
+    pub fn sock(&self, name: &str) -> Option<PathBuf> {
         self.slot(name).map(|s| s.sock.clone())
     }
 
@@ -185,25 +185,29 @@ impl Modules {
 
     /// «Запустить»: `stopped`/`failed`, ожидание по `/blocked`. Ожидание `requires.modules` —
     /// `Conflict` (П16).
-        pub async fn start(&self, name: &str) -> Result<(), ActionError> {
+    pub async fn start(&self, name: &str) -> Result<(), ActionError> {
         self.act(name, Cmd::Start).await
     }
 
     /// «Сбросить настройки модуля»: только без процесса; удаляет `<имя>.json`, состояние не
     /// меняется.
-        pub async fn reset(&self, name: &str) -> Result<(), ActionError> {
+    pub async fn reset(&self, name: &str) -> Result<(), ActionError> {
         self.act(name, Cmd::Reset).await
     }
 
     /// Остановка всех модулей одновременно; ожидание зависимостей и запуск по событию
-    /// прекращаются.
-        pub async fn shutdown(self) {
+    /// прекращаются. Команда уходит владельцам в момент вызова, ожидание — в возвращённом
+    /// будущем: вызвавший до закрытия шины знает, что `Shutdown` в очереди раньше любого
+    /// выхода модуля, вызванного концом потока событий.
+    pub fn shutdown(self) -> impl Future<Output = ()> {
         for tx in self.x.txs.iter().flatten() {
             let _ = tx.send(Cmd::Shutdown);
         }
         let tasks = std::mem::take(&mut *self.x.tasks.lock().unwrap_or_else(PoisonError::into_inner));
-        for t in tasks {
-            let _ = t.await;
+        async move {
+            for t in tasks {
+                let _ = t.await;
+            }
         }
     }
 

@@ -276,6 +276,10 @@ impl Owner {
                 let _ = h.await;
             }
             tokio::select! {
+                // Команды — первыми: `Shutdown`, отправленный до закрытия шины, разбирается
+                // раньше выхода модуля, увидевшего конец потока событий (иначе код 75 дал бы
+                // `failed` вместо `stopped`).
+                biased;
                 // Все `Modules` брошены без `shutdown` — то же, что остановка.
                 cmd = self.rx.recv(), if !self.closing => self.on_cmd(cmd.unwrap_or(Cmd::Shutdown)),
                 Some(e) = self.tap.recv() => self.on_event(&e),
@@ -1111,6 +1115,32 @@ while :; do wait; done"#;
         assert!(!alive(pid));
         wait_dead(kid).await;
         x.expect("hello", Stopped).await;
+    }
+
+    // Остановка ядра: `Shutdown` в очереди владельца раньше, чем модуль, увидевший конец
+    // потока событий, выходит с 75. Владелец держится (`hold`), пока оба события не готовы.
+    // Мутация: без `biased;` в цикле владельца выбор случаен — `failed` «потерял поток» в одном
+    // из 8 прогонов (на замере — красный каждый раз из 3 запусков).
+    #[tokio::test]
+    async fn module_core_gone_after_shutdown_is_stopped() {
+        let body = r#"echo $$ > "$AWGM_MODULE_DIR/up"; read c < "$AWGM_MODULE_DIR/cmd"; exit "$c""#;
+        for _ in 0..8 {
+            let mut x = mx(|d| vec![module(d, "hello", body)]).await;
+            x.expect("hello", Starting).await;
+            x.ready("hello").await;
+            x.expect("hello", Running).await;
+            let pid = x.up("hello").await;
+            let h = x.m.hold("hello");
+            let down = x.m.clone().shutdown();
+            x.say("hello", "75").await;
+            wait_dead(pid).await;
+            // Отложенная задача ждёт оборота драйвера: SIGCHLD разослан, у владельца готовы оба.
+            tokio::task::yield_now().await;
+            drop(h);
+            down.await;
+            x.expect("hello", Stopped).await;
+            assert_eq!(x.info("hello").reason, None);
+        }
     }
 
     // Review Focus 1, П5. Мутация: группе SIGKILL только по границе → ребёнок жив,

@@ -1,7 +1,9 @@
 //! Прокси `/api/m/<имя>/*` к сокету модуля: метод, путь, строка запроса и
 //! тело — без изменений; удостоверения клиента (`Cookie`, `Authorization`) и заголовки ядра
 //! модулю не уходят. Тела — потоком: SSE модуля доходит до клиента по событию, обрыв
-//! клиента закрывает соединение с модулем.
+//! клиента закрывает соединение с модулем. Ответ модуля приходит на origin панели: куки он
+//! не ставит, а HTML в нём не исполняется (`nosniff`, CSP `sandbox`) — интерфейс модуля идёт
+//! только через подписанный канал `ui/`.
 
 use std::path::Path;
 
@@ -31,8 +33,17 @@ const HOP_BY_HOP: [HeaderName; 8] = [
     header::UPGRADE,
 ];
 
+/// Снимает заголовки соединения, названные в `Connection` (имена собираются до его снятия),
+/// и `extra`.
 fn strip(h: &mut HeaderMap, extra: &[&str]) {
-    for n in &HOP_BY_HOP {
+    let named: Vec<HeaderName> = h
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|t| HeaderName::from_bytes(t.trim().as_bytes()).ok())
+        .collect();
+    for n in HOP_BY_HOP.iter().chain(&named) {
         h.remove(n);
     }
     for n in extra {
@@ -79,7 +90,9 @@ async fn send(sock: &Path, req: Request) -> Option<Response> {
     parts.version = Version::HTTP_11;
     let resp = tx.send_request(Request::from_parts(parts, body)).await.ok()?;
     let (mut parts, body) = resp.into_parts();
-    strip(&mut parts.headers, &[]);
+    strip(&mut parts.headers, &["set-cookie"]);
+    parts.headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    parts.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     Some(Response::from_parts(parts, Body::new(body)))
 }
 
@@ -187,7 +200,18 @@ mod tests {
             let (p, body) = req.into_parts();
             let b = body.collect().await.unwrap().to_bytes();
             s.lock().unwrap().push((p.method, p.uri.to_string(), p.headers, b));
-            ([("x-mod", "1"), ("connection", "keep-alive")], "ok")
+            (
+                [
+                    ("x-mod", "1"),
+                    ("connection", "keep-alive, x-hop"),
+                    ("x-hop", "1"),
+                    ("keep-alive", "timeout=5"),
+                    ("set-cookie", "sid=evil"),
+                    ("content-type", "text/html"),
+                    ("content-security-policy", "default-src *"),
+                ],
+                "<script>alert(1)</script>",
+            )
         };
         let fake = Router::new()
             .route("/api/m/hello/err409", any(|| async { (StatusCode::CONFLICT, r#"{"code":"version_mismatch","message":"m"}"#) }))
@@ -248,11 +272,51 @@ mod tests {
         assert_eq!(r.headers().get("x-mod").map(|v| v.as_bytes()), Some(&b"1"[..]));
         assert!(r.headers().get("connection").is_none(), "{:?}", r.headers());
         let b = r.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&b[..], b"ok");
+        assert_eq!(&b[..], b"<script>alert(1)</script>");
         let seen = x.seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1);
         let (m, uri, _, body) = &seen[0];
         assert_eq!((m.as_str(), uri.as_str(), &body[..]), ("PUT", "/api/m/hello/note?x=1", "тело\u{0}байты".as_bytes()));
+        x.fin().await;
+    }
+
+    // Ответ модуля на origin панели: куки не ставятся, HTML не исполняется; hop-by-hop и
+    // названные в `Connection` — сняты. Мутация: не снимать `Set-Cookie` / без `nosniff` /
+    // без CSP / без разбора `Connection` → красный.
+    #[tokio::test]
+    async fn proxy_response_cannot_act_on_panel_origin() {
+        let x = px().await;
+        let r = x.send(Request::builder().uri("/api/m/hello/page"), "").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let h = r.headers();
+        for gone in ["set-cookie", "x-hop", "keep-alive", "connection"] {
+            assert!(h.get(gone).is_none(), "{gone}: {h:?}");
+        }
+        assert_eq!(h.get("content-type").unwrap(), "text/html");
+        assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(h.get_all("content-security-policy").iter().collect::<Vec<_>>(), ["sandbox"]);
+        x.fin().await;
+    }
+
+    // Мутация: без разбора `Connection` → `x-secret` у модуля; без списка hop-by-hop →
+    // `keep-alive`/`te`/`proxy-authorization` у модуля. Красный.
+    #[tokio::test]
+    async fn proxy_strips_request_hop_by_hop() {
+        let x = px().await;
+        let req = Request::builder()
+            .uri("/api/m/hello/x")
+            .header("Connection", "keep-alive, X-Secret")
+            .header("X-Secret", "1")
+            .header("Keep-Alive", "timeout=5")
+            .header("TE", "trailers")
+            .header("Proxy-Authorization", "Basic eDp5")
+            .header("X-Custom", "1");
+        assert_eq!(x.send(req, "").await.status(), StatusCode::OK);
+        let h = x.seen.lock().unwrap()[0].2.clone();
+        for gone in ["connection", "x-secret", "keep-alive", "te", "proxy-authorization"] {
+            assert!(h.get(gone).is_none(), "{gone}: {h:?}");
+        }
+        assert_eq!(h.get("x-custom").unwrap(), "1");
         x.fin().await;
     }
 

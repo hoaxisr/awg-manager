@@ -180,14 +180,16 @@ impl Server {
     }
 }
 
-/// Остановка серверов и модулей по причине (сигнал, конец читателя spool). Шина
-/// закрывается первой: потоки событий (панель, модули) кончаются по ней, и плавная остановка
-/// не ждёт их до границы. Дренаж HTTP и остановка модулей — одновременно (П10); затем
+/// Остановка серверов и модулей по причине (сигнал, конец читателя spool). Модулям —
+/// `Shutdown`, затем закрытие шины: потоки событий (панель, модули) кончаются по ней, и
+/// плавная остановка не ждёт их до границы. Дренаж HTTP и остановка модулей — одновременно (П10); затем
 /// `core.sock` — в том же окне `HTTP_DRAIN_BOUND` от причины — и снятие его файла.
 async fn halt(bus: &bus::Bus, http: (Server, &str), modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
     let deadline = Instant::now() + HTTP_DRAIN_BOUND;
+    // `Shutdown` владельцам — до закрытия шины (см. `Modules::shutdown`).
+    let modules_down = modules.shutdown();
     bus.close();
-    let (served, ()) = tokio::join!(http.0.stop_logged(deadline, http.1), modules.shutdown());
+    let (served, ()) = tokio::join!(http.0.stop_logged(deadline, http.1), modules_down);
     let cs = cs.stop_logged(deadline, &format!("core.sock {}", cs_path.display())).await;
     if let Err(e) = std::fs::remove_file(cs_path)
         && e.kind() != std::io::ErrorKind::NotFound
