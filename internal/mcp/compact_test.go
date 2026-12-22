@@ -1,8 +1,10 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -28,12 +30,17 @@ var callTools = []string{mcpsrv.ToolCallRead, mcpsrv.ToolCallChange, mcpsrv.Tool
 // no authentication at all, as in cmd/mcp-dev.
 func compactSession(t *testing.T, readOnly *bool) (*sdk.ClientSession, *mcptest.Fake) {
 	t.Helper()
+	return compactSessionVia(t, readOnly, http.DefaultTransport)
+}
+
+func compactSessionVia(t *testing.T, readOnly *bool, rt http.RoundTripper) (*sdk.ClientSession, *mcptest.Fake) {
+	t.Helper()
 	fake := mcptest.New()
 	srv := mcpsrv.NewServer(fake, "test")
 	srv.AddReceivingMiddleware(mcpsrv.RequireWriteScope())
 	srv.AddReceivingMiddleware(mcpsrv.CompactTools(fake.FIRCSelected))
 	handler := mcpsrv.NewHTTPHandler(srv)
-	httpClient := &http.Client{}
+	httpClient := &http.Client{Transport: rt}
 	if readOnly != nil {
 		handler = mcpsrv.KeyMiddleware(mcpsrv.AuthConfig{
 			Enabled: func() bool { return true },
@@ -41,7 +48,7 @@ func compactSession(t *testing.T, readOnly *bool) (*sdk.ClientSession, *mcptest.
 				return mcpsrv.KeyInfo{ID: "k1", Name: "agent", ReadOnly: *readOnly}, tok == "awgm_good"
 			},
 		}, handler)
-		httpClient.Transport = bearer{http.DefaultTransport}
+		httpClient.Transport = bearer{rt}
 	}
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
@@ -365,6 +372,71 @@ func TestCompact_DescribeToolReturnsInputSchemaAndTier(t *testing.T) {
 	}
 	if res, _ := callTool(t, s, mcpsrv.ToolDescribe, map[string]any{}); !res.IsError {
 		t.Fatal("describe_tool accepted no names")
+	}
+}
+
+// wireTap хранит тело последнего ответа как оно пришло по сети: resultType
+// из CallToolResult SDK наружу не отдаёт. legacy отвечает 404 на
+// server/discover — клиент SDK откатывается на прежний протокол.
+type wireTap struct {
+	legacy bool
+	last   []byte
+}
+
+func (w *wireTap) RoundTrip(r *http.Request) (*http.Response, error) {
+	if w.legacy && r.Header.Get("Mcp-Method") == "server/discover" {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+	}
+	res, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	// Ответ приходит событием SSE: полезная нагрузка — в строке data.
+	if _, data, ok := bytes.Cut(body, []byte("data: ")); ok {
+		body, _, _ = bytes.Cut(data, []byte("\n"))
+	}
+	w.last = body
+	return res, nil
+}
+
+// Ответы, которые каталог собирает сам, минуют сервер SDK, а поле resultType
+// ставит он: клиенту 2026-07-28 оно обязательно, прежним версиям не шлётся
+// (#1456). Образец — ответ настоящего инструмента в той же сессии.
+func TestCompact_ResultTypeMatchesTheServer(t *testing.T) {
+	for version, want := range map[string]string{"2026-07-28": "complete", "2025-11-25": ""} {
+		t.Run(version, func(t *testing.T) {
+			wire := &wireTap{legacy: want == ""}
+			s, _ := compactSessionVia(t, nil, wire)
+			if got := s.InitializeResult().ProtocolVersion; got != version {
+				t.Fatalf("версия протокола %s, ждали %s", got, version)
+			}
+			for name, args := range map[string]map[string]any{
+				"list_tunnels":           nil,
+				mcpsrv.ToolDescribe:      {"names": []string{"get_tunnel"}},
+				mcpsrv.ToolCallRead:      {"name": "no_such_tool"},
+				mcpsrv.ToolCallChange:    {"name": "list_tunnels"},
+				mcpsrv.ToolCallSensitive: {},
+			} {
+				callTool(t, s, name, args)
+				var reply struct {
+					Result struct {
+						ResultType string `json:"resultType"`
+					} `json:"result"`
+				}
+				if err := json.Unmarshal(wire.last, &reply); err != nil {
+					t.Fatalf("%s: %v\n%s", name, err, wire.last)
+				}
+				if reply.Result.ResultType != want {
+					t.Errorf("%s: resultType = %q, ждали %q", name, reply.Result.ResultType, want)
+				}
+			}
+		})
 	}
 }
 
