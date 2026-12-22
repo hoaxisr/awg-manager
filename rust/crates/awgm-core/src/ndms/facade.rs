@@ -2,7 +2,7 @@
 //! только `Ndms::write`/`write_batch`: каждая заказывает сохранение и метит карту «грязной».
 
 use awgm_proto::name::{ModuleName, OwnId};
-use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, labeled, owner_of};
+use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN, labeled, owner_of};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io;
@@ -377,7 +377,7 @@ impl Ndms {
         taken: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<Created, GuestError> {
         // Метку и строку журнала задаёт ядро: в тексте модуля их не подделать (раунд 5).
-        if description.contains(guest::LABEL_OPEN) || description.chars().any(char::is_control) {
+        if description.contains(LABEL_OPEN) || description.chars().any(char::is_control) {
             return Err(GuestError::Invalid("описание: управляющие символы и «[awgm:» запрещены".to_owned()));
         }
         let label = labeled(description, module, own)
@@ -1692,6 +1692,9 @@ mod tests {
             vec![json!({"interface":{"Wireguard2":{"no ":true}}})],
             vec![json!({"parse":"no\u{b}interface Wireguard2"})],
             vec![json!({"no":{"interface":{"Wireguard2":{}}}})],
+            vec![json!({"interface":"Wireguard2"})],
+            vec![ok.clone(), json!({"interface":"Wireguard9"})],
+            vec![json!({"no":{"interface":"Wireguard2"}})],
             // Раунд 4: описание своего интерфейса пишет только ядро.
             vec![json!({"interface":{"Wireguard2":{"descr":"x"}}})],
             vec![json!({"parse":"interface Wireguard2 description x"})],
@@ -1714,6 +1717,11 @@ mod tests {
             json!({"interface":{"Wireguard2":{"wireguard":{"peer":[{"no":true,"key":"K"}]}}}}),
             json!({"parse":"interface Wireguard2 up"}),
             json!({"parse":"ip route 1.2.3.4 255.255.255.255 Wireguard2"}),
+            // Интерфейс назван значением — косвенная команда, не обращение к нему.
+            json!({"ip":{"route":{"host":"1.2.3.4","interface":"Wireguard2"}}}),
+            json!({"ip":{"name-server":[{"address":"1.1.1.1","interface":"Wireguard2"}]}}),
+            json!({"ip":{"policy":{"P":{"permit":[{"interface":"ISP","global":true}]}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":[{"acl":"x","in":true}]}}}}),
         ];
         for cmd in &sent {
             gw(&c, std::slice::from_ref(cmd), &[]).await.unwrap_or_else(|e| panic!("{cmd}: {e:?}"));

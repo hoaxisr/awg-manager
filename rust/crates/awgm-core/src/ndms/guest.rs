@@ -1,23 +1,21 @@
 //! Проверки чужого (модульного) payload'а записи и пути чтения NDMS — до отправки (В4, В5,
 //! П15). Снос и создание интерфейса модулю доступны только через `create_guest`/`remove_guest`.
 
+use awgm_proto::ndms::LABEL_OPEN;
 use serde_json::Value;
 
 use super::write::walk;
 
-/// Начало метки владельца: модульную метку пишет только ядро (`create_guest`), туннельную —
-/// только туннель ядра.
-pub(super) const LABEL_OPEN: &str = "[awgm:";
-
 /// Отказ payload'у `POST /ndms/write` — строго, на границе доверия к модулю (ревью задачи 6):
 /// NDMS принимает сокращения команд и ключей (П15), поэтому ключ — «команда», если он любое
 /// непустое начало слова без учёта регистра.
-/// - метка `[awgm:` в любом ключе или строке (подделка владельца, ревью I1);
+/// - метка `[awgm:` в любом ключе или строке (подделка владельца, ревью I1): модульную пишет
+///   только ядро (`create_guest`), туннельную — только туннель ядра;
 /// - `show` верхним ключом команды и `parse` с первым токеном `show` (чтение мимо В4);
 /// - снос интерфейса: ключ `no` прямо у объекта интерфейса (на любой глубине самого объекта
 ///   `interface`; `no` глубже — снятие пира — не отказ) или `parse` `no interface …` (П15);
-/// - `parse` не строкой, с управляющим символом кроме `\t` или с кавычкой `"` (токены не
-///   делятся надёжно).
+/// - `parse` не строкой (объект под сокращением — имя вроде политики `P`, не команда), с
+///   управляющим символом кроме `\t` или с кавычкой `"` (токены не делятся надёжно).
 ///
 /// Сначала — форма (`shape`, ревью задачи 6, раунд 2): что не разобрать однозначно, не
 /// уходит вовсе (fail-closed), а не ищется по чёрному списку.
@@ -55,7 +53,7 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
                     why = Some(format!("описание интерфейса {id:?} пишет только ядро"));
                     return;
                 }
-                if cmd(k, "parse") {
+                if cmd(k, "parse") && (!v.is_object() || k.eq_ignore_ascii_case("parse")) {
                     why = parse_refused(v);
                     if why.is_some() {
                         return;
@@ -70,11 +68,17 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
 /// Форма одной команды: объект; ключи на любой глубине непусты, без пробельных и
 /// управляющих символов (NDMS мог бы отрезать их — `"interface "` стал бы `interface`);
 /// значение ключа интерфейса — объект, значения его id — не массивы; ключ `no` (любое
-/// начало слова) на верхнем уровне — нет.
+/// начало слова) на верхнем уровне — нет. Скаляр под ключом интерфейса глубже корня — ссылка
+/// на интерфейс (маршрут, сервер имён, политика; `in` у access-group), а не обращение к нему:
+/// косвенные команды фильтр не разбирает. В корне скаляр — обращение по имени (NDMS создал бы
+/// интерфейс); `no` над ним уже отказан.
 fn shape(c: &Value) -> Option<String> {
     let Value::Object(top) = c else { return Some("cmds: элемент — не объект".to_owned()) };
     if let Some(k) = top.keys().find(|k| cmd(k, "no")) {
         return Some(format!("{k:?} верхним ключом запрещён"));
+    }
+    if let Some(k) = top.iter().find(|(k, v)| cmd(k, "interface") && !v.is_object()).map(|(k, _)| k) {
+        return Some(format!("{k:?}: нужен объект интерфейсов"));
     }
     shape_in(c)
 }
@@ -87,8 +91,12 @@ fn shape_in(v: &Value) -> Option<String> {
                 return Some(format!("ключ {k:?}: пустой, с пробелом или управляющим символом"));
             }
             if cmd(k, "interface") {
-                let Value::Object(ifs) = c else { return Some(format!("{k:?}: нужен объект интерфейсов")) };
-                if let Some(id) = ifs.iter().find(|(_, v)| v.is_array()).map(|(id, _)| id) {
+                if c.is_array() {
+                    return Some(format!("{k:?}: нужен объект интерфейсов"));
+                }
+                if let Value::Object(ifs) = c
+                    && let Some(id) = ifs.iter().find(|(_, v)| v.is_array()).map(|(id, _)| id)
+                {
                     return Some(format!("интерфейс {id:?}: массив вместо объекта"));
                 }
             }
@@ -227,7 +235,9 @@ mod tests {
     use serde_json::json;
 
     // Мутация: `no` на любой глубине → снятие пира отклонено, красный; без проверки `no`
-    // у интерфейса / без разбора `parse` / без отказа на `\n` → свой случай красный.
+    // у интерфейса / без разбора `parse` / без отказа на `\n` → свой случай красный. Скаляр под
+    // `interface`: отказ на любой глубине → косвенные формы, без отказа в корне → `"interface":"X"`
+    // — красный.
     #[test]
     fn guest_refuse_rules() {
         for c in [
@@ -280,6 +290,14 @@ mod tests {
             json!({"parse":"ip x\u{c}"}),
             json!({"no":{"interface":{"Wireguard2":{}}}}),
             json!({"N":true}),
+            // Скаляр в корне и под `no` в корне создаёт или сносит; массив — ни в каком месте.
+            json!({"interface":"Wireguard2"}),
+            json!({"In":"Wireguard2"}),
+            json!({"interface":null}),
+            json!({"no":{"interface":"Wireguard2"}}),
+            json!({"ip":{"route":{"interface":["Wireguard2"]}}}),
+            json!({"x":{"P":["no interface Wireguard2"]}}),
+            json!({"x":{"Parse":{}}}),
             json!([{"show":{"interface":{}}}]),
             json!("x"),
         ] {
@@ -300,6 +318,11 @@ mod tests {
             json!({"parse":"ip route 1.2.3.4/32 Wireguard2 auto"}),
             json!({"parse":"ip host a_b.example.com 10.0.0.1, x@y +1 k=v"}),
             json!({"interface":{"Wireguard2":{"up":true,"mtu":1420}}}),
+            // Интерфейс назван значением — косвенная команда, не обращение к нему.
+            json!({"ip":{"route":{"host":"1.2.3.4","interface":"Wireguard2"}}}),
+            json!({"ip":{"name-server":[{"address":"1.1.1.1","interface":"Wireguard2"}]}}),
+            json!({"ip":{"policy":{"P":{"permit":[{"interface":"ISP","global":true}]}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":[{"acl":"x","in":true}]}}}}),
         ] {
             assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");
         }
