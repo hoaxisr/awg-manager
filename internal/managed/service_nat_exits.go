@@ -79,6 +79,9 @@ func (s *Service) ReconcileStaticNAT(ctx context.Context) {
 	// Интерфейса сервера нет — ставить правила некому, выходы не читаются.
 	servers = slices.DeleteFunc(servers, func(sv natServer) bool {
 		rec, err := s.queries.Interfaces.Get(ctx, sv.id)
+		if err != nil {
+			s.natSkip(sv.id, "интерфейс сервера не прочитан: "+err.Error())
+		}
 		return err != nil || rec == nil
 	})
 	if len(servers) == 0 {
@@ -148,13 +151,7 @@ func (s *Service) reconcileServerExits(ctx context.Context, sv natServer, exits 
 		return next
 	}
 	if why := s.natServerForeign(ctx, sv, next); why != "" {
-		if s.natSkipped[sv.id] != why { // хуки идут пачками — причина один раз
-			if s.natSkipped == nil {
-				s.natSkipped = map[string]string{}
-			}
-			s.natSkipped[sv.id] = why
-			s.appLog.Warn("nat", sv.id, "static NAT не пересчитан: "+why)
-		}
+		s.natSkip(sv.id, why)
 		return nil
 	}
 	delete(s.natSkipped, sv.id)
@@ -183,6 +180,19 @@ func (s *Service) reconcileServerExits(ctx context.Context, sv natServer, exits 
 		next = append(next, m)
 	}
 	return next
+}
+
+// natSkip пишет в журнал, почему сервер id пропущен: хуки идут пачками,
+// поэтому причина — один раз. Под natMu.
+func (s *Service) natSkip(id, why string) {
+	if s.natSkipped[id] == why {
+		return
+	}
+	if s.natSkipped == nil {
+		s.natSkipped = map[string]string{}
+	}
+	s.natSkipped[id] = why
+	s.appLog.Warn("nat", id, "static NAT не пересчитан: "+why)
 }
 
 // natServerForeign — почему интерфейс под именем сервера нельзя считать этим

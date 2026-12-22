@@ -357,6 +357,20 @@ func TestReconcileStaticNAT_MissingServerReadsNothing(t *testing.T) {
 	}
 }
 
+// Интерфейс сервера не прочитался — сервер пропущен не молча.
+func TestReconcileStaticNAT_UnreadServerIsLogged(t *testing.T) {
+	f := query.NewFakeNDMS()
+	svc := newServiceWithOracle(t, f, nil, internetOnlyServer("PPPoE0"))
+	log := &recAppLog{}
+	svc.appLog = logging.NewScopedLogger(log, logging.GroupServer, logging.SubManaged)
+	f.FailList(errors.New("rci down"))
+	svc.ReconcileStaticNAT(context.Background())
+	svc.ReconcileStaticNAT(context.Background())
+	if len(log.entries) != 1 || !strings.Contains(log.entries[0], "rci down") {
+		t.Errorf("журнал: %q, нужна одна строка с причиной", log.entries)
+	}
+}
+
 // Пачка хуков при занятой блокировке: ждёт один пересчёт, прочие сливаются с
 // ним, и срок он отсчитывает от своей очереди, а не от вызова.
 func TestReconcileStaticNAT_CoalescesWhileWaiting(t *testing.T) {
