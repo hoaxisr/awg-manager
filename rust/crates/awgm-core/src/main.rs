@@ -188,9 +188,14 @@ fn main() -> ExitCode {
 /// которого SIGKILL: сохранение успевает закончиться или упасть по своей границе. Сигнал во
 /// время старта канала (первый список ждёт до 45 + 30 с) старт бросает сразу — время старта
 /// в эту сумму не входит. П10: остановка модулей идёт одновременно с дренажем и в том же окне:
-/// через `STOP_BOUND` 5 с — SIGKILL, не вышедших и после него (процесс завис в ядре ОС) не ждём.
-/// Сервер `core.sock` останавливается после них — тоже в окне от сигнала: сумма не растёт.
+/// через `STOP_BOUND` 5 с — SIGKILL, не вышедших и после него (процесс завис в ядре ОС) не ждём
+/// дольше `MODULES_DOWN_BOUND`. Сервер `core.sock` останавливается после них — тоже в окне от
+/// сигнала: сумма не растёт.
 const HTTP_DRAIN_BOUND: Duration = Duration::from_secs(10);
+
+/// Срок модулей от сигнала: остаток окна `HTTP_DRAIN_BOUND` — серверу `core.sock`, чтобы он
+/// успел закрыть простаивающие соединения и предупреждал только о незакрытых.
+const MODULES_DOWN_BOUND: Duration = Duration::from_secs(9);
 
 /// Сервер в своей задаче: HTTP отвечает и во время старта канала (R001), `core.sock` — пока
 /// останавливаются модули.
@@ -237,19 +242,22 @@ impl Server {
 
 /// Остановка серверов и модулей по причине (сигнал, конец читателя spool). Модулям —
 /// `Shutdown`, затем закрытие шины: потоки событий (панель, модули) кончаются по ней, и
-/// плавная остановка не ждёт их до границы. Дренаж HTTP и остановка модулей — одновременно (П10); затем
-/// `core.sock` — всё в одном окне `HTTP_DRAIN_BOUND` от причины — и снятие его файла. Модуль,
-/// не вышедший за окно, остановку туннелей и сохранение конфигурации не держит.
+/// плавная остановка не ждёт их до границы. Дренаж HTTP — одновременно с остановкой модулей и,
+/// после них, `core.sock` (П10): всё в одном окне `HTTP_DRAIN_BOUND` от причины; затем — снятие
+/// файла `core.sock`. Модуль, не вышедший за `MODULES_DOWN_BOUND`, остановку туннелей и сохранение конфигурации не держит.
 async fn halt(bus: &bus::Bus, http: (Server, &str), modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
-    let deadline = Instant::now() + HTTP_DRAIN_BOUND;
+    let now = Instant::now();
+    let deadline = now + HTTP_DRAIN_BOUND;
     // `Shutdown` владельцам — до закрытия шины (см. `Modules::shutdown`).
     let modules_down = modules.shutdown();
     bus.close();
-    let (served, down) = tokio::join!(http.0.stop_logged(deadline, http.1), tokio::time::timeout_at(deadline, modules_down));
-    if down.is_err() {
-        log::warn(format_args!("остановка: модули не вышли за {HTTP_DRAIN_BOUND:?} — их не ждём"));
-    }
-    let cs = cs.stop_logged(deadline, &format!("core.sock {}", cs_path.display())).await;
+    let modules_then_cs = async {
+        if tokio::time::timeout_at(now + MODULES_DOWN_BOUND, modules_down).await.is_err() {
+            log::warn(format_args!("остановка: модули не вышли за {MODULES_DOWN_BOUND:?} — их не ждём"));
+        }
+        cs.stop_logged(deadline, &format!("core.sock {}", cs_path.display())).await
+    };
+    let (served, cs) = tokio::join!(http.0.stop_logged(deadline, http.1), modules_then_cs);
     if let Err(e) = std::fs::remove_file(cs_path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -722,18 +730,25 @@ mod tests {
         assert!(e.contains(&d.display().to_string()), "{e}");
     }
 
-    /// Сервер с одним соединением, которое клиент не закрывает: запрос без конца заголовков.
+    /// Сервер с одним запросом в полёте, который не кончается.
     async fn hung_core_sock(t: &crate::testutil::TmpDir) -> (Server, PathBuf, tokio::net::UnixStream) {
         use tokio::io::AsyncWriteExt;
         let run = t.join("run");
         let l = coresock::bind(&run).unwrap();
-        let r = axum::Router::new();
+        let (entered, mut in_flight) = tokio::sync::mpsc::unbounded_channel();
+        let hang = axum::routing::get(move || async move {
+            let _ = entered.send(());
+            std::future::pending::<()>().await
+        });
+        let r = axum::Router::new().route("/x", hang);
         let cs = Server::spawn(|rx| coresock::serve(l, r, async move {
             let _ = rx.await;
         }));
         let path = run.join(CORE_SOCK_FILE);
         let mut c = tokio::net::UnixStream::connect(&path).await.unwrap();
-        c.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+        c.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        // Соединение принято, запрос в обработчике: иначе остановка его не застала бы.
+        in_flight.recv().await.unwrap();
         (cs, path, c)
     }
 
@@ -747,7 +762,7 @@ mod tests {
         })
     }
 
-    // Незакрытое клиентом соединение core.sock держит остановку не дольше HTTP_DRAIN_BOUND от
+    // Незаконченный запрос core.sock держит остановку не дольше HTTP_DRAIN_BOUND от
     // сигнала, файл сокета снят. Мутация: `core.sock` без границы (`task.await`) → внешний
     // срок, красный; без `remove_file` → файл остался, красный.
     #[tokio::test(start_paused = true)]
@@ -764,7 +779,9 @@ mod tests {
     }
 
     // Процесс модуля пережил SIGKILL: его владелец не кончается, а остановка идёт дальше — по
-    // границе и с предупреждением. Мутация: ждать модули без `timeout_at` → внешний срок, красный.
+    // границе и с предупреждением — только о модулях: соединений у `core.sock` нет. Мутации:
+    // ждать модули без `timeout_at` → внешний срок; ждать их всё окно → ложное предупреждение о
+    // `core.sock` — красный.
     #[tokio::test(start_paused = true)]
     async fn serve_halt_does_not_wait_stuck_module() {
         let t = crate::testutil::TmpDir::new("halt-stuck");
@@ -780,9 +797,28 @@ mod tests {
         let b = bus::Bus::new("x".into());
         let halted = halt(&b, (http, "HTTP"), Modules::stuck(), cs, &path);
         assert!(tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halted).await.expect("остановка ждёт модуль").is_ok());
-        assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
-        assert!(log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("модули не вышли")));
+        assert_eq!(t0.elapsed(), MODULES_DOWN_BOUND);
+        let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
+        assert!(matches!(&warns[..], [w] if w.contains("модули не вышли")), "{warns:?}");
         assert!(!path.exists(), "core.sock остался");
+    }
+
+    // HTTP занял всё окно, у `core.sock` соединений нет: предупреждение — только об HTTP.
+    // Мутация: останавливать `core.sock` после дренажа HTTP → и о `core.sock`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn serve_halt_hung_http_does_not_blame_core_sock() {
+        let t = crate::testutil::TmpDir::new("halt-http");
+        let run = t.join("run");
+        let cl = coresock::bind(&run).unwrap();
+        let cs = Server::spawn(|rx| coresock::serve(cl, axum::Router::new(), async move {
+            let _ = rx.await;
+        }));
+        let http = Server::spawn(|_| std::future::pending());
+        log::take_lines();
+        let b = bus::Bus::new("x".into());
+        assert_eq!(halt(&b, (http, "HTTP"), Modules::fixed(Vec::new()), cs, &run.join(CORE_SOCK_FILE)).await, Ok(()));
+        let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
+        assert!(matches!(&warns[..], [w] if w.contains("соединения HTTP")), "{warns:?}");
     }
 
     // Потоки событий (панель и модуль) кончаются по закрытию шины, а не по границе. Мутация:
