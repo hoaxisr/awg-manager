@@ -15,7 +15,7 @@ pub const MINIMUM_VERSION: Version = Version {
     major: 0,
     minor: 3,
     patch: 8,
-    awgm: 2,
+    awgm: 3,
 };
 
 /// A shoes version; build metadata after `+` does not order.
@@ -243,11 +243,11 @@ mod tests {
         let dir = TestDir::new("engine");
         let script = dir.script(
             "shoes",
-            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.2+g6d999799abcd'\necho 'target: x'",
+            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.3+g6d999799abcd'\necho 'target: x'",
         );
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
-            ready(MINIMUM_VERSION, "0.3.8-awgm.2+g6d999799abcd")
+            ready(MINIMUM_VERSION, "0.3.8-awgm.3+g6d999799abcd")
         );
     }
 
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn b2_old_version_is_unsupported() {
         let dir = TestDir::new("engine");
-        let script = dir.script("shoes", "echo 'shoes 0.3.8-awgm.1'");
+        let script = dir.script("shoes", "echo 'shoes 0.3.8-awgm.2'");
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
             EngineInfo::Unsupported(UnsupportedReason::VersionBelowMinimum {
@@ -263,7 +263,7 @@ mod tests {
                     major: 0,
                     minor: 3,
                     patch: 8,
-                    awgm: 1
+                    awgm: 2
                 },
                 minimum: MINIMUM_VERSION,
             })

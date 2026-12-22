@@ -2,8 +2,10 @@ use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -216,10 +218,14 @@ impl LaunchSpec {
     }
 }
 
-/// The two lines of shoes (`src/process.rs`) after which its reload status is
-/// final: it serves, or it refused the file it was told to read.
-fn ends_a_start_or_reload(line: &str) -> bool {
-    line == "Servers ready" || line.starts_with("Reload rejected;")
+/// The line of shoes (`src/process.rs`) once it serves, after the start and
+/// after each reload that was applied.
+const SERVING: &str = "Servers ready";
+
+/// The two lines of shoes after which its reload status is final: it serves, or
+/// it refused the file it was told to read.
+fn ends_a_reload(line: &str) -> bool {
+    line == SERVING || line.starts_with("Reload rejected;")
 }
 
 fn redacted(line: &str, secret: &Secret) -> String {
@@ -324,8 +330,8 @@ pub trait Host: Send + Sync + 'static {
     /// the core's journal expects on the module's stderr.
     fn log(&self, line: &str);
 
-    /// The process with this run number finished starting or reloading: it
-    /// printed the line that ends either. Comes after [`Self::log`] of it.
+    /// The process with this run number finished starting, as it said on
+    /// `--ready-fd`, or reloading: it printed the line that ends a reload.
     fn settled(&self, run: u64);
 
     /// The process with this run number closed its output, which it does by
@@ -351,8 +357,11 @@ pub struct ShoesProcess {
 }
 
 impl ShoesProcess {
-    /// Starts `shoes --no-reload <config>`.
+    /// Starts `shoes --no-reload --ready-fd <fd> <config>`.
     ///
+    /// The descriptor is the write end of a pipe: shoes writes `1` to it once
+    /// the start serves, and a pipe closed without it means the start failed
+    /// (B58). It is close-on-exec in this process, so only this child has it.
     /// `--no-reload` turns off shoes' own file watch (a five second debounce):
     /// the only reload is the SIGHUP from [`Self::reload`], sent right after
     /// the file changed. stdout and stderr go to `host` line by line with the
@@ -371,33 +380,66 @@ impl ShoesProcess {
         };
         let (output, stdout) = io::pipe().map_err(failed)?;
         let stderr = stdout.try_clone().map_err(failed)?;
-        let child = Command::new(&spec.executable)
+        let (mut ready, writer) = io::pipe().map_err(failed)?;
+        let fd = writer.as_raw_fd();
+        let mut command = Command::new(&spec.executable);
+        command
             .arg("--no-reload")
+            .arg("--ready-fd")
+            .arg(fd.to_string())
             .arg(spec.config.path())
             .stdin(Stdio::null())
             .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-            .map_err(failed)?;
-        // The Command, and with it this process's copies of the write end,
-        // is gone here: the reader sees EOF when shoes exits.
+            .stderr(stderr);
+        // SAFETY: between fork and exec only fcntl runs, which is
+        // async-signal-safe. It clears close-on-exec in the child alone.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(fd, libc::F_SETFD, 0) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        let child = command.spawn().map_err(failed)?;
+        // This process's copies of the write ends go: the readers see EOF when
+        // shoes closes its own.
+        drop((command, writer));
         let mut process = Self {
             pid: child.id(),
             child: Some(child),
             log: None,
         };
-        // Without the reader nobody would learn of the exit: on an error the
+        // Without the readers nobody would learn of the exit: on an error the
         // process is dropped, which stops it.
+        let started = Arc::clone(&host);
+        let report = thread::Builder::new()
+            .name("shoes-ready".to_owned())
+            .spawn(move || {
+                let mut byte = [0u8; 1];
+                let serves = ready.read_exact(&mut byte).is_ok() && byte == *b"1";
+                if serves {
+                    started.settled(run);
+                }
+                serves
+            })
+            .map_err(failed)?;
         process.log = Some(
             thread::Builder::new()
                 .name("shoes-log".to_owned())
                 .spawn(move || {
+                    // The first such line belongs to the start, which the
+                    // descriptor reports.
+                    let mut serving = false;
                     let _ = for_each_line(output, |line| {
                         host.log(&format!("I shoes: {}", redacted(line, &secret)));
-                        if ends_a_start_or_reload(line) {
+                        if line == SERVING && !serving {
+                            serving = true;
+                        } else if ends_a_reload(line) {
                             host.settled(run);
                         }
                     });
+                    if !report.join().unwrap_or(false) {
+                        host.log("W shoes ended without saying that it was ready");
+                    }
                     host.exited(run);
                 })
                 .map_err(failed)?,
@@ -500,7 +542,7 @@ mod tests {
     fn ready() -> EngineInfo {
         EngineInfo::Ready {
             version: MINIMUM_VERSION,
-            build: "0.3.8-awgm.2".to_owned(),
+            build: "0.3.8-awgm.3".to_owned(),
         }
     }
 
@@ -518,6 +560,10 @@ mod tests {
 
     fn line(text: &str) -> Event {
         Event::Line(format!("I shoes: {text}"))
+    }
+
+    fn not_ready() -> Event {
+        Event::Line("W shoes ended without saying that it was ready".to_owned())
     }
 
     fn assert_reaped(pid: u32) {
@@ -630,7 +676,49 @@ mod tests {
         ));
     }
 
-    // B8, B9: shoes gets `--no-reload <config>`; stdout and stderr both reach
+    // B58: the byte `1` is the readiness, whatever is printed; a pipe closed
+    // without it, or with another byte, is a failed start.
+    #[test]
+    fn b58_only_the_byte_ends_a_start() {
+        for (run, told) in [
+            ("printf 1 >\"/dev/fd/$3\"", Event::Settled(7)),
+            ("printf 0 >\"/dev/fd/$3\"", not_ready()),
+            (":", not_ready()),
+        ] {
+            let dir = TestDir::new("process");
+            let script = dir.script("shoes", run);
+            let (process, events) = start(&spec(&dir, &script));
+            process.wait().expect("wait works");
+            assert_eq!(
+                events.try_iter().collect::<Vec<_>>(),
+                [told, Event::Exited(7)],
+                "{run}"
+            );
+        }
+    }
+
+    // B58: the descriptor is a pipe in shoes, and another child of the module
+    // does not have it.
+    #[test]
+    fn b58_only_shoes_gets_the_descriptor() {
+        let dir = TestDir::new("process");
+        let script = dir.script("shoes", &format!("readlink \"/proc/$$/fd/$3\"\n{DAEMON}"));
+        let (process, events) = start(&spec(&dir, &script));
+        let Ok(Event::Line(pipe)) = events.recv() else {
+            panic!("shoes says what the descriptor is");
+        };
+        let pipe = pipe.trim_start_matches("I shoes: ").to_owned();
+        assert!(pipe.starts_with("pipe:["), "{pipe}");
+        let other = Command::new("ls")
+            .args(["-l", "/proc/self/fd"])
+            .output()
+            .expect("ls runs");
+        let held = String::from_utf8_lossy(&other.stdout);
+        assert!(!held.contains(&pipe), "{held}");
+        process.shutdown().expect("stops");
+    }
+
+    // B8, B9, B58: shoes gets `--no-reload --ready-fd <fd> <config>`; stdout and stderr both reach
     // the host as `I shoes: ...` lines; the secret is cut out; the exit is told
     // once, after the last line, and before wait returns the status.
     #[test]
@@ -638,7 +726,9 @@ mod tests {
         let dir = TestDir::new("process");
         let script = dir.script(
             "shoes",
-            &format!("echo \"args: $*\"\necho 'to stderr {SECRET}' >&2\nexit 7"),
+            &format!(
+                "[ \"$3\" -ge 3 ] && echo \"args: $1 $2 $4\"\necho 'to stderr {SECRET}' >&2\nexit 7"
+            ),
         );
         let spec = spec(&dir, &script);
         let (process, events) = start(&spec);
@@ -650,24 +740,27 @@ mod tests {
             events.try_iter().collect::<Vec<_>>(),
             [
                 line(&format!(
-                    "args: --no-reload {}",
+                    "args: --no-reload --ready-fd {}",
                     spec.config().path().display()
                 )),
                 line("to stderr ***"),
+                not_ready(),
                 Event::Exited(7),
             ]
         );
     }
 
-    // B37: only the line that ends a start or a reload is told to the host, after
-    // the line itself; a deferred reload is not over.
+    // B37, B58: the first `Servers ready` belongs to the start and is not told;
+    // the lines that end a reload are, after the line itself; a deferred reload
+    // is not over.
     #[test]
-    fn b37_the_line_that_ends_a_start_or_reload_is_told() {
+    fn b37_b58_the_line_that_ends_a_reload_is_told() {
         let dir = TestDir::new("process");
         let script = dir.script(
             "shoes",
             "echo 'Servers ready'\necho 'Reload deferred until network recovery: x'\n\
-             echo 'not Servers ready'\necho 'Reload rejected; current servers retained: x' >&2",
+             echo 'not Servers ready'\necho 'Servers ready'\n\
+             echo 'Reload rejected; current servers retained: x' >&2",
         );
         let (process, events) = start(&spec(&dir, &script));
         process.wait().expect("wait works");
@@ -675,11 +768,13 @@ mod tests {
             events.try_iter().collect::<Vec<_>>(),
             [
                 line("Servers ready"),
-                Event::Settled(7),
                 line("Reload deferred until network recovery: x"),
                 line("not Servers ready"),
+                line("Servers ready"),
+                Event::Settled(7),
                 line("Reload rejected; current servers retained: x"),
                 Event::Settled(7),
+                not_ready(),
                 Event::Exited(7),
             ]
         );
@@ -730,6 +825,7 @@ mod tests {
         let (process, events) = start(&spec(&dir, &script));
         assert_eq!(events.recv().expect("first line"), line("ready"));
         drop(process);
+        assert_eq!(events.recv().expect("the report"), not_ready());
         assert_eq!(events.recv().expect("the exit"), Event::Exited(7));
     }
 }

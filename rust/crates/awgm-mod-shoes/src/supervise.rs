@@ -465,7 +465,7 @@ mod tests {
             );
             let engine = EngineInfo::Ready {
                 version: MINIMUM_VERSION,
-                build: "0.3.8-awgm.2".to_owned(),
+                build: "0.3.8-awgm.3".to_owned(),
             };
             let spec = LaunchSpec::authorize(script, ConfigFile::in_dir(dir.path()), &engine)
                 .expect("a ready engine is authorized");
@@ -661,7 +661,7 @@ mod tests {
     /// the status decides, not the wording.
     const SERVING: &str = "trap 'echo \"Reload rejected; current servers retained: x\"' HUP\n\
                            trap '[ -z \"$S\" ] || kill $S; exit 0' TERM\n\
-                           echo 'Servers ready'\n\
+                           echo 'Servers ready'; printf 1 >\"/dev/fd/$3\"\n\
                            while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done";
 
     /// `shoesReload`: the accepted file, the attempts and the latest of them.

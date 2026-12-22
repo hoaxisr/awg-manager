@@ -6,14 +6,15 @@ behaviour below was read from its source at `6d999799` (branch `awg-manager`),
 the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
 reload status of B37, and what B17, B22 and B35 say about shoes, are from the
 same branch at `d6d54d69`; `close_on_failure` and `dns_https_records` are at
-`9ca464dd`, version `0.3.8-awgm.2`, the oldest the module runs. Both were
+`9ca464dd`, version `0.3.8-awgm.2`; `--ready-fd` is at `dd291094` and belongs
+to `0.3.8-awgm.3`, the oldest the module runs (B58). The first two were
 checked through the module in the devkit: `shoes check` takes them, a reload
 switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
 answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
 Status: Q1-Q16, Q18 and Q20 are decided (2026-12-21 and 2026-12-22); Q17, Q19,
 Q21 and Q22 are open.
-B1-B37 cover the library part, B38-B57 the module; both follow the agreed scope.
+B1-B37 cover the library part, B38-B58 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
 
@@ -37,8 +38,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
   unrecognized output, no marker whatever the number, version below the minimum
-  `0.3.8-awgm.2`: `0.3.8-awgm.1` refuses `close_on_failure` (B34) and
-  `dns_https_records` (B17) as unknown fields). Versions compare by number, the marker's last; the build part
+  `0.3.8-awgm.3`: `0.3.8-awgm.2` has no `--ready-fd` (B58), and
+  `0.3.8-awgm.1` also refuses `close_on_failure` (B34) and `dns_https_records`
+  (B17) as unknown fields). Versions compare by number, the marker's last; the build part
   does not count. Failure: a path that cannot be examined is an error, not
   "absent".
 - **B3 - TUN is the only capture method.** Source: agreed scope. No tproxy,
@@ -59,9 +61,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   refusal returns the last 20 lines of its output without the secret; the
   running process and the live file are not touched. The check also proves that
   this build knows every option used.
-- **B8 - Launch.** Source: shoes `src/cli.rs`. `shoes --no-reload <file>`, stdin
-  closed, no new session or process group. `--no-reload` turns off shoes' own
-  file watch. Success means the process exists, not that it is ready.
+- **B8 - Launch.** Source: shoes `src/cli.rs`. `shoes --no-reload --ready-fd
+  <fd> <file>`, stdin closed, no new session or process group. `--no-reload`
+  turns off shoes' own file watch. Success means the process exists, not that it
+  is ready: B58 tells that.
 
 - **B9 - Output goes to the journal.** Source: `MODULES.md` §1. Every line of
   stdout and stderr is passed on as `I shoes: <text>`, cut at 1024 bytes, with
@@ -85,8 +88,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `rust/AGENTS.md`, Q1. An exit nobody asked for, whatever its status, is
   answered with one restart at once. The first answer of the new run's
   controller renews that attempt, and so does a start on request. The module
-  asks when the new run prints `Servers ready` (shoes `src/process.rs`), which
-  comes after its controller listens: the question is the status read of B37. A
+  asks when the new run says it is ready (B58), which comes after its controller
+  listens: the question is the status read of B37. A
   second crash before an answer leaves shoes stopped and reports the exit
   status. A reload renews nothing. No timer, no pause. So a shoes that crashes
   again and again, each time after it served, is restarted each time. The
@@ -582,6 +585,21 @@ tunnel interfaces that already exist, and never passes through the module itself
   of the group is not given back: the removal of the module erases it
   (`MODULES.md` §2). `fircd --release` is not undone: FIRC takes its traffic back
   when it starts.
+
+- **B58 - A start is reported on a descriptor.** Source: decision of
+  2026-12-22, shoes `src/ready.rs` and `docs/.../operations/cli.md` at
+  `dd291094`. The module gives shoes the write end of a pipe as `--ready-fd`.
+  The byte `1` means the start serves; then the controller is asked (B12, B37).
+  A pipe closed without it means the start failed: it is noted in the journal,
+  and the exit of shoes is handled as B12 says. The module sends no signal for
+  it: shoes closes the pipe on its way out and may still be saying why. Nothing
+  of the output is read for the start; a reload writes nothing to the
+  descriptor, and its end is still read from the output (B37, Q22). The end of
+  the pipe is close-on-exec in the module and cleared in the child of shoes
+  alone, so `shoes check`, `shoes -V` and `fircd` do not get it, and shoes does
+  not pass it on. Failure: a shoes that neither writes nor closes stays not
+  ready until a stop, with no time limit, as before with a line that did not
+  come.
 
 ## Start, stop, removal
 

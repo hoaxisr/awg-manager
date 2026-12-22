@@ -42,11 +42,13 @@ impl Host for TestHost {
     }
 }
 
-/// A stand-in that reports its signals on stdout and runs until SIGTERM.
+/// A stand-in that reports its signals on stdout and runs until SIGTERM. It
+/// never says that it is ready, so what it starts holds `--ready-fd` as well:
+/// hence the short sleep.
 pub(crate) const DAEMON: &str = "trap 'echo reloaded' HUP\n\
                                  trap '[ -z \"$S\" ] || kill $S; exit 0' TERM\n\
                                  echo ready\n\
-                                 while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done";
+                                 while :; do sleep 1 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done";
 
 pub(crate) struct TestDir {
     path: PathBuf,
