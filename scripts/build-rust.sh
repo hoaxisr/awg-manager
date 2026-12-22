@@ -16,11 +16,11 @@ PKGS=("${BINS[@]/#/--package=}")
 # -Z build-std ломается между nightly: дата закреплена.
 NIGHTLY="${NIGHTLY:-nightly-2026-12-10}"
 CORE_BUDGET=3145728 # бюджет ядра mipsel, байт (дизайн 2026-12-20)
-# Флаги размера. `panic = "abort"` в профиле: таблицы раскрутки (force-unwind-tables)
-# и backtrace в std нужны лишь символизированному стеку при панике; сообщение паники
-# и место (file:line) остаются. Общие для ядра и для пробы паники (source этого файла).
+# Флаги размера для mips/mipsel (build-std). `panic = "abort"` в профиле: таблицы
+# раскрутки (force-unwind-tables) и backtrace в std нужны лишь символизированному стеку
+# при панике; сообщение паники и место (file:line) остаются.
 MIPS_BUILD_STD=(-Z build-std=std,panic_abort -Z build-std-features=)
-SIZE_RUSTFLAGS="-C force-unwind-tables=no"
+MIPS_SIZE_RUSTFLAGS="-C force-unwind-tables=no"
 
 AWGM_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 [[ -n "$AWGM_VERSION" ]] || { echo "ERROR: VERSION is empty" >&2; exit 1; }
@@ -54,7 +54,7 @@ build_mips_family() { # $1 = mipsel|mips
     ln -sf "$("$cc" -print-file-name=libgcc_eh.a)" "$shim/libunwind.a"
     var="$(echo "$triple" | tr 'a-z-' 'A-Z_')"
     env "CARGO_TARGET_${var}_LINKER=$cc" \
-        "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim $SIZE_RUSTFLAGS" \
+        "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim $MIPS_SIZE_RUSTFLAGS" \
         cargo "+$NIGHTLY" build -q --locked --manifest-path "$MANIFEST" "${MIPS_BUILD_STD[@]}" \
         --release --target "$triple" "${PKGS[@]}"
     for bin in "${BINS[@]}"; do
@@ -65,15 +65,13 @@ build_mips_family() { # $1 = mipsel|mips
 build_aarch64() {
     local triple=aarch64-unknown-linux-musl bin
     need_toolchain stable "$triple"
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static $SIZE_RUSTFLAGS" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static" \
         cargo +stable build -q --locked --manifest-path "$MANIFEST" --release --target "$triple" "${PKGS[@]}"
     for bin in "${BINS[@]}"; do
         install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$bin-aarch64" 01
     done
 }
 
-# `source` отдаёт только переменные и функции (проба паники берёт флаги отсюда).
-[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 case "${1:-all}" in
     mipsel|mips) build_mips_family "$1" ;;
     aarch64) build_aarch64 ;;
