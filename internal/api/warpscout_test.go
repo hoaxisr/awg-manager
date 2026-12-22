@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2129,5 +2130,22 @@ func TestWarpTunnelOps_ProtectedExternalTunnelBlocksScanAndReissue(t *testing.T)
 	}
 	if err := svc.DeleteAccountLocal(ctx); !errors.Is(err, warpscout.ErrInvalidInput) {
 		t.Fatalf("expected DeleteAccountLocal blocked with ErrInvalidInput when external tunnel holds key, got %v", err)
+	}
+}
+
+// Адрес выключенного системного туннеля занят: WARP с ним столкнулся бы, как
+// только туннель включат. Рабочего адреса у выключенного роутер не отдаёт.
+func TestWarpOps_UsedIPv4_DisabledSystemTunnel(t *testing.T) {
+	fg := ndmsquery.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard3":{"id":"Wireguard3","type":"Wireguard","description":"VPN","state":"down","link":"down"}}`)
+	fg.SetRC("Wireguard3", `{"ip":{"address":{"address":"172.16.0.2","mask":"255.255.255.255"}}}`)
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+	ops := &WarpTunnelOps{System: systemtunnel.New(queries, nil, nil, nil)}
+	if used := ops.UsedIPv4(context.Background()); !slices.Contains(used, "172.16.0.2") {
+		t.Errorf("занятые: %v", used)
+	}
+	one, err := queries.WGServers.GetSystemTunnel(context.Background(), "Wireguard3")
+	if err != nil || one.Address != "172.16.0.2" || one.Mask != "255.255.255.255" {
+		t.Errorf("карточка: %+v, %v", one, err)
 	}
 }

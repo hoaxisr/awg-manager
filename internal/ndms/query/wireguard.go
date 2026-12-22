@@ -273,6 +273,7 @@ func (s *WGServerStore) fetchSystemTunnels(ctx context.Context) ([]ndms.SystemWi
 		return nil, fmt.Errorf("list system wireguard: %w", err)
 	}
 	var tunnels []ndms.SystemWireguardTunnel
+	noAddress := false
 	for id, data := range raw {
 		var typeCheck struct {
 			Type        string `json:"type"`
@@ -297,7 +298,19 @@ func (s *WGServerStore) fetchSystemTunnels(ctx context.Context) ([]ndms.SystemWi
 		t := rciToSystemTunnel(detail)
 		t.ID = id
 		t.InterfaceName = s.resolveSystemName(ctx, id)
+		noAddress = noAddress || t.Address == ""
 		tunnels = append(tunnels, t)
+	}
+	// Адрес выключенного — из дерева rc: по нему его видит занятым подбор
+	// адреса WARP. Дерево дорогое, без выключенных оно не нужно.
+	if noAddress {
+		tree, err := s.rcTree.List(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list system wireguard: %w", err)
+		}
+		for i := range tunnels {
+			fillConfiguredAddress(&tunnels[i].Address, &tunnels[i].Mask, tree[tunnels[i].ID])
+		}
 	}
 	sort.Slice(tunnels, func(i, j int) bool { return tunnels[i].ID < tunnels[j].ID })
 	return tunnels, nil
@@ -308,8 +321,16 @@ func (s *WGServerStore) GetSystemTunnel(ctx context.Context, name string) (*ndms
 	// Интерфейса нет в снимке списка — пустой снимок без ошибки, как прежде
 	// давал конверт «unable to find». По имени NDMS не спрашивают (F546).
 	var detail rciWireguardDetail
-	if _, err := s.snapshotDetail(ctx, name, &detail); err != nil {
+	ok, err := s.snapshotDetail(ctx, name, &detail)
+	if err != nil {
 		return nil, fmt.Errorf("get system wireguard %s: %w", name, err)
+	}
+	if ok && detail.Address == "" {
+		raw, _, err := s.rcFor(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("get system wireguard %s: %w", name, err)
+		}
+		fillConfiguredAddress(&detail.Address, &detail.Mask, raw)
 	}
 	t := rciToSystemTunnel(detail)
 	t.ID = name
