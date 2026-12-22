@@ -195,6 +195,12 @@ impl Modules {
         self.act(name, Cmd::Start).await
     }
 
+    /// «Остановить»: из `starting`, `running`, `waiting`; возврат — когда процесса уже нет.
+    /// Перезапуск ядра остановку не помнит.
+    pub async fn stop(&self, name: &str) -> Result<(), ActionError> {
+        self.act(name, Cmd::Stop).await
+    }
+
     /// «Сбросить настройки модуля»: только без процесса; удаляет `<имя>.json`, состояние не
     /// меняется.
     pub async fn reset(&self, name: &str) -> Result<(), ActionError> {

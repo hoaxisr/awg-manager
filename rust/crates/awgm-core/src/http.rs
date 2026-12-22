@@ -58,6 +58,7 @@ pub fn router(app: App) -> Router {
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/{name}/start", post(module_start))
+        .route("/api/modules/{name}/stop", post(module_stop))
         .route("/api/modules/{name}/reset", post(module_reset))
         .route("/api/events", get(events))
         .route("/api/m/{name}", any(module_proxy))
@@ -297,6 +298,9 @@ fn module_out(i: &ModuleInfo) -> ModuleOut<'_> {
     if i.startable {
         actions.push("start");
     }
+    if matches!(i.state, Starting | Running | Waiting) {
+        actions.push("stop");
+    }
     if matches!(i.state, Stopped | Failed | Waiting | Outdated) {
         actions.push("reset");
     }
@@ -332,6 +336,11 @@ fn action_error(name: &str, e: ActionError) -> ApiError {
 
 async fn module_start(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
     a.modules.start(&name).await.map_err(|e| action_error(&name, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn module_stop(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.modules.stop(&name).await.map_err(|e| action_error(&name, e))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -591,9 +600,9 @@ mod tests {
         assert!(aa.get("waitingFor").is_none(), "{aa}");
         assert_eq!(bb["state"], "waiting", "{bb}");
         assert_eq!(bb["waitingFor"], json!({"kind": "module", "id": "aa"}));
-        assert_eq!(bb["actions"], json!(["reset"]));
+        assert_eq!(bb["actions"], json!(["stop", "reset"]));
         assert_eq!(cc["state"], "running", "{cc}");
-        assert_eq!(cc["actions"], json!([]));
+        assert_eq!(cc["actions"], json!(["stop"]));
         for i in [bb, cc] {
             assert!(i.get("reason").is_none() && i.get("stderrTail").is_none(), "{i}");
         }
@@ -622,6 +631,10 @@ mod tests {
         assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
         let (s, v) = x.call("POST", "/api/modules/cc/start", None).await;
         assert_eq!((s, v["code"].as_str(), v["details"]["state"].as_str()), (StatusCode::CONFLICT, Some("conflict"), Some("running")), "{v}");
+        let (s, v) = x.call("POST", "/api/modules/cc/stop", None).await;
+        assert_eq!((s, m.state("cc")), (StatusCode::NO_CONTENT, Some(ModuleState::Stopped)), "{v}");
+        let (s, v) = x.call("POST", "/api/modules/cc/stop", None).await;
+        assert_eq!((s, v["details"]["state"].as_str()), (StatusCode::CONFLICT, Some("stopped")), "{v}");
         let (s, v) = x.call("POST", "/api/modules/zz/reset", None).await;
         assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
         m.shutdown().await;
