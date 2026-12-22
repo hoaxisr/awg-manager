@@ -1717,7 +1717,7 @@ while :; do sleep 1000 & wait; done"#;
             let m = module(d, "hello", UP_SLEEP);
             let body = format!(
                 r#"exec perl -e '
-$| = 1; my $k = syscall({}, {}, 0, 0, 0, 0);
+$SIG{{TERM}} = "IGNORE"; $| = 1; my $k = syscall({}, {}, 0, 0, 0, 0);
 if (!$k) {{ setpgrp(0, 0); print "$$\n"; sleep 1000 while 1 }}
 sleep 1000 while 1'"#,
                 libc::SYS_clone,
