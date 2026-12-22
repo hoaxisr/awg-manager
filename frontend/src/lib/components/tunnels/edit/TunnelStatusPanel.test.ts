@@ -38,7 +38,7 @@ const show = (over: Partial<TunnelListItem> = {}, ondeleted = vi.fn()) => {
 	render(TunnelStatusPanel, { props: { tunnel: row(over), ondeleted } });
 	return ondeleted;
 };
-const toggle = () => screen.getByRole('checkbox', { name: 'NL' }) as HTMLInputElement;
+const toggle = () => screen.getByRole('checkbox', { name: 'NL' });
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -73,7 +73,7 @@ describe('TunnelStatusPanel', () => {
 	it('защищён: ни переключить, ни удалить, и сказано почему', () => {
 		show({ locked: true });
 		expect(toggle().disabled).toBe(true);
-		expect((screen.getByRole('button', { name: 'Удалить' }) as HTMLButtonElement).disabled).toBe(true);
+		expect((screen.getByRole('button', { name: 'Удалить' })).disabled).toBe(true);
 		expect(screen.getByText('Туннель защищён от изменений')).toBeTruthy();
 	});
 

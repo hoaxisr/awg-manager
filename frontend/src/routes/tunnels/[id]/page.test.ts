@@ -54,7 +54,7 @@ const info = (up: boolean) => ({ opkgTunExists: up, processRunning: up, interfac
 const tunnel = (over: Partial<AWGTunnel> = {}): AWGTunnel => ({
 	id: 't1', name: 'NL', type: 'awg', enabled: true, defaultRoute: false, backend: 'kernel', state: 'running', stateInfo: info(true),
 	interface: { privateKey: 'k', address: '10.0.0.2/32', mtu: 1280 } as AWGTunnel['interface'],
-	peer: { publicKey: 'p', endpoint: 'nl.example:51820', allowedIPs: ['0.0.0.0/0'], persistentKeepalive: 25 } as AWGTunnel['peer'],
+	peer: { publicKey: 'p', endpoint: 'nl.example:51820', allowedIPs: ['0.0.0.0/0'], persistentKeepalive: 25 },
 	...over,
 });
 const row = (over: Partial<TunnelListItem> = {}): TunnelListItem => ({
@@ -70,7 +70,7 @@ function navigate(to: string, over: Partial<Nav> = {}) {
 	h.before!(nav);
 	return nav;
 }
-const nameField = () => screen.getByLabelText('Название туннеля') as HTMLInputElement;
+const nameField = () => screen.getByLabelText('Название туннеля');
 const addressField = () => document.querySelector<HTMLInputElement>('#address-v4')!;
 async function open() {
 	render(Page);
