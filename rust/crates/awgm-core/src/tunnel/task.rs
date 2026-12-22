@@ -2832,6 +2832,20 @@ mod tests {
         }
     }
 
+    // Стенд 22.12: задача уже простаивает, `up` ушёл, хука `conf running` ещё нет —
+    // `Starting`. Мутация: без `unconfirmed` в ветке `enabled` → `Stopped`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_observe_unconfirmed_start_is_starting() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.go();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert_eq!(x.ups(), [true], "{be:?}");
+            assert_eq!(x.observed().await, State::Starting, "{be:?}");
+        }
+    }
+
     // Решение владельца 21.12 (пересмотр Р5, Go #183): включён не нами вне своего окна и
     // через `CONF_SETTLE` всё ещё `running` — намерение «включён» и приём своего без
     // второго `up`. kernel над `tun` (после нашего «Стоп») — холодный старт: подмена

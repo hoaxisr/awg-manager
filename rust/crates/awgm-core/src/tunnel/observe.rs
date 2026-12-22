@@ -87,6 +87,7 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
             let iface = t.link().and_then(|l| map.get(l.ndms()));
             let dev = t.link().map_or(DevKind::Absent, |l| netdev::kind(&w.sysfs, l.kernel()));
             let running = iface.is_some_and(|i| i.conf == "running");
+            let unconfirmed = mem.unconfirmed.is_some_and(|u| Instant::now() < u);
             if t.enabled() && admin_up(t, iface, &dev) {
                 let running = match t.backend() {
                     // В12: слой `link` ведёт хук NDMS (`link running` — после рукопожатия,
@@ -97,10 +98,11 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
                     Backend::Kernel => handshake.is_some_and(fresh),
                 };
                 if running { State::Running } else { State::Starting }
-            } else if (t.enabled() && mem.busy) || (running && mem.raising) {
-                // «Старт» записан, шаг ещё идёт (финальное ревью, minor): не `Stopped`.
+            } else if (t.enabled() && (mem.busy || unconfirmed)) || (running && mem.raising) {
+                // «Старт» записан, шаг ещё идёт (финальное ревью, minor) или `up` ушёл, а хук
+                // `conf` не дошёл (стенд 22.12: ~1 с): не `Stopped`.
                 State::Starting
-            } else if !t.enabled() && running && !mem.busy && mem.unconfirmed.is_none_or(|u| Instant::now() >= u) {
+            } else if !t.enabled() && running && !mem.busy && !unconfirmed {
                 // Устройство не спрашивается (ревью N6): после нашего «Стоп» у kernel оно
                 // `tun`, и поднятая не нами запись иначе не была бы видна.
                 State::External
