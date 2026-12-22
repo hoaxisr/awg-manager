@@ -7,6 +7,8 @@
     import { browser } from '$app/environment';
     import { page } from '$app/stores';
     import {
+        accessPoliciesStore,
+        clientRoutesStore,
         routing,
         subscribeRouting,
         invalidateAllRouting,
@@ -225,19 +227,20 @@
     }
 
     // Derived: tab badges
-    // null — ещё не прочитано.
-    let geoFileCount = $state<number | null>(null);
+    // null — ещё не прочитано, undefined — прочитать не вышло.
+    let geoFileCount = $state<number | null | undefined>(null);
 
     async function loadGeoFileCount() {
         try {
             const files = await api.getGeoFiles();
             geoFileCount = files?.length ?? 0;
         } catch {
-            geoFileCount = 0;
+            geoFileCount = undefined;
         }
     }
-    let clientActiveCount = $derived(clientRoutes.filter(r => r.enabled).length);
-    let policyCount = $derived(accessPolicies.length);
+    // Пока данных нет (грузятся или отказ), числа нет: «0» читалось бы как «пусто».
+    let clientActiveCount = $derived($clientRoutesStore.data?.filter(r => r.enabled).length);
+    let policyCount = $derived($accessPoliciesStore.data?.length);
 
     type TabChildItem = {
         id: string;
@@ -264,7 +267,7 @@
     }
 
     const singboxRouterStatus = singboxRouterStore.status;
-    let singboxRuleCount = $derived($singboxRouterStatus?.ruleCount ?? 0);
+    let singboxRuleCount = $derived($singboxRouterStatus?.ruleCount);
 
     // Работает только один из движков: при включённом AWGM Route разделы
     // sing-box (TProxy, FakeIP, Автолист) не показываем.
@@ -319,7 +322,7 @@
             // Файлы нужны sing-box, но и без него скачанное должно быть видно:
             // только здесь их удаляют и выключают автообновление.
             singboxInstalled || (geoFileCount ?? 0) > 0
-                ? { id: 'geodata', label: navLabel('geodata'), badge: geoFileCount ?? 0, separatorBefore: true }
+                ? { id: 'geodata', label: navLabel('geodata'), badge: geoFileCount ?? undefined, separatorBefore: true }
                 : null,
         ] as (TabItem | null)[])
             .filter((t): t is TabItem => t !== null)

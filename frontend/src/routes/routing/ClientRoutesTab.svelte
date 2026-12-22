@@ -161,7 +161,7 @@
         <span class="section-summary">
             {#if bodyLoading}
                 …
-            {:else}
+            {:else if $clientRoutesStore.data}
                 {m.routing_rules_count({ count: clientRoutes.length })}
             {/if}
         </span>

@@ -14,6 +14,8 @@ const h = await vi.hoisted(async () => {
 		goto: (to: string | URL) => page.set({ url: new URL(to, 'http://router') }),
 		staging: writable<{ hasDraft: boolean } | null>(null),
 		modeSwitch: writable({ phase: 'idle' }),
+		policies: writable<{ data: unknown[] | null }>({ data: null }),
+		clients: writable<{ data: unknown[] | null }>({ data: null }),
 		blank: { default: () => {} },
 	};
 });
@@ -23,6 +25,8 @@ vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$lib/api/client', () => ({ api: { getGeoFiles: async () => [], refreshRouting: async () => ({ missing: [] }) } }));
 vi.mock('$lib/stores/routing', () => ({
 	routing: h.readable({ accessPolicies: [], policyDevices: [], policyInterfaces: [], clientRoutes: [], tunnels: [], missing: [] }),
+	accessPoliciesStore: h.policies,
+	clientRoutesStore: h.clients,
 	subscribeRouting: () => () => {},
 	invalidateAllRouting: () => {},
 	routingClientVpnTabReady: h.readable(true),
@@ -93,6 +97,23 @@ describe('любимая вкладка', () => {
 	it('без любимой адрес AWGM Route — голый путь', async () => {
 		open('/routing?tab=firc');
 		await waitFor(() => expect(tab()).toBeNull());
+	});
+});
+
+describe('счётчики вкладок', () => {
+	/** Подпись вкладки вместе с числом (строка замера рисует все вкладки всегда). */
+	const label = (name: string) =>
+		[...document.querySelectorAll('button.tab')].map((b) => b.textContent!.replace(/\s+/g, ' ').trim()).find((s) => s.startsWith(name));
+
+	it('данных нет — нет и числа; пришли — число на месте', async () => {
+		open('/routing');
+		expect(label('VPN для устройств')).toBe('VPN для устройств');
+		expect(label('Политики доступа')).toBe('Политики доступа');
+
+		h.clients.set({ data: [{ enabled: true }, { enabled: false }] });
+		h.policies.set({ data: [{}, {}, {}] });
+		await waitFor(() => expect(label('VPN для устройств')).toMatch(/^VPN для устройств ?1$/));
+		expect(label('Политики доступа')).toMatch(/^Политики доступа ?3$/);
 	});
 });
 

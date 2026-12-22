@@ -165,7 +165,9 @@
     <div class="section-header">
         {#if !policySelectionMode}
             <span class="section-summary">
-                {m.routing_policies_devices_summary({ policies: policyCount, devices: policyDeviceCount })}
+                {#if $accessPoliciesStore.data}
+                    {m.routing_policies_devices_summary({ policies: policyCount, devices: policyDeviceCount })}
+                {/if}
             </span>
             <div class="section-buttons">
                 <StoreStatusBadge store={accessPoliciesStore} />
