@@ -497,4 +497,10 @@ func TestSyncServerASC_ForeignSave(t *testing.T) {
 	if reads != 1 {
 		t.Errorf("чтений конфигурации %d, нужно 1", reads)
 	}
+
+	router("6")
+	s.SyncServerASC(context.Background()) // сверка не одноразовая
+	if got, _ := store.GetManagedServerByID("Wireguard0"); ascMap(t, got.ASC)["jc"] != 6.0 {
+		t.Errorf("вторая сверка не прошла: %s", got.ASC)
+	}
 }
