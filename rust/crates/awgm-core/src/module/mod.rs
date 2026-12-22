@@ -178,7 +178,8 @@ impl Shared {
 
 pub(crate) struct Slot {
     name: ModuleName,
-    /// `None` — файлы повреждены: владельца нет, состояние не меняется.
+    /// `None` — файлы повреждены: состояние — всегда `failed`, владелец (`sup::broken`) только
+    /// снимает процесс прежнего ядра.
     installed: Option<Installed>,
     /// Чем повреждён; у исправного — пусто.
     broken: String,
@@ -201,7 +202,7 @@ impl Slot {
         lock(&self.sh).state
     }
 
-    /// Повреждённый — причиной в журнал: владельца, который её напечатал бы, нет.
+    /// Повреждённый — причиной в журнал.
     fn log_broken(&self) {
         if self.installed.is_none() {
             log::error(format_args!("модуль {}: {}", self.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
@@ -246,16 +247,17 @@ struct Env {
     tunnels: Tunnels,
 }
 
-/// Записи реестра — через `adopt`: задача-владелец на каждый исправный модуль, запуск — в ней.
+/// Записи реестра — через `adopt`: задача-владелец на каждый модуль, запуск — в ней.
 pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
     let env = Env { paths: Arc::new(paths), bus, tunnels };
     let m = Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: Some(env) }) };
     for s in m.x.reg.slots() {
-        s.log_broken();
-        if let Some(i) = s.installed.clone() {
-            // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
-            let _ = m.adopt(Found::Ok(i));
-        }
+        let f = match &s.installed {
+            Some(i) => Found::Ok(i.clone()),
+            None => Found::Broken(Broken { name: s.name.clone(), reason: s.broken.clone() }),
+        };
+        // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
+        let _ = m.adopt(f);
     }
     m
 }
@@ -274,17 +276,19 @@ impl Modules {
                 return Err(ActionError::Closed);
             }
             let mut hands = lock(&self.x.hands);
-            // Исправная запись без владельца — из `spawn`: он её сейчас и получает.
+            // Запись без владельца — из `spawn`: он её сейчас и получает.
             if let Some(old) = r.slots.get(&slot.name)
-                && (old.installed.is_none() || hands.contains_key(&slot.name))
+                && hands.contains_key(&slot.name)
             {
                 return Err(ActionError::Conflict(old.state()));
             }
-            if let Some(i) = &slot.installed {
-                let (tx, rx) = mpsc::unbounded_channel();
-                let owner = sup::Owner::new(i.clone(), slot.clone(), self.x.reg.clone(), env, rx);
-                hands.insert(slot.name.clone(), Hand { tx, task: tokio::spawn(owner.run()) });
-            }
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (me, reg) = (slot.clone(), self.x.reg.clone());
+            let task = match &slot.installed {
+                Some(i) => tokio::spawn(sup::Owner::new(i.clone(), me, reg, env, rx).run()),
+                None => tokio::spawn(sup::broken(me, reg, env.paths.clone(), env.bus.clone(), rx)),
+            };
+            hands.insert(slot.name.clone(), Hand { tx, task });
             r.slots.insert(slot.name.clone(), slot.clone());
         }
         slot.log_broken();
@@ -338,13 +342,10 @@ impl Modules {
         lock(&self.x.hands).iter().find(|(n, _)| n.as_str() == name).map(|(_, h)| h.tx.clone())
     }
 
-    /// Команда владельцу и его ответ; владельца нет: остановлены — `Closed`, повреждён —
-    /// `Conflict`.
+    /// Команда владельцу и его ответ; владельца нет — остановлены, `Closed`.
     async fn act(&self, name: &str, cmd: fn(oneshot::Sender<Result<(), ActionError>>) -> Cmd) -> Result<(), ActionError> {
         let Some(owner) = self.tx(name) else {
-            let r = self.x.reg.lock();
-            let s = r.slots.values().find(|s| s.name.as_str() == name).ok_or(ActionError::NotFound)?;
-            return Err(if r.closed { ActionError::Closed } else { ActionError::Conflict(s.state()) });
+            return Err(if self.x.reg.slot(name).is_some() { ActionError::Closed } else { ActionError::NotFound });
         };
         let (tx, rx) = oneshot::channel();
         if owner.send(cmd(tx)).is_err() {
@@ -374,8 +375,7 @@ impl Modules {
     /// Остановить и занять: пока `Claim` жив, модуль не запускают ни «Запустить», ни событие, и
     /// настройки не сбрасывают. Ответ — когда процесса нет. Занят уже — `Conflict`, как и если
     /// процесс прежнего ядра не снялся; после `shutdown` — `Closed`. Отмена: начатая остановка
-    /// доводится до конца, модуль свободен и остаётся `stopped`; у повреждённого — свободен,
-    /// когда она кончится.
+    /// доводится до конца, модуль свободен и остаётся `stopped`.
     #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
     pub async fn claim(&self, name: &str) -> Result<Claim, ActionError> {
         let claim = {
@@ -392,12 +392,7 @@ impl Modules {
             // До ожидания: брошенное будущее отпускает модуль само.
             Claim { m: self.clone(), slot: slot.clone(), retired: false }
         };
-        let claim = if claim.slot.installed.is_some() {
-            claim.vacate().await?;
-            claim
-        } else {
-            claim.oust().await?
-        };
+        self.act(name, Cmd::Claim).await?;
         // Остановка ядра, начатая за время ожидания: дальше занявшему делать нечего.
         if self.x.reg.lock().closed { Err(ActionError::Closed) } else { Ok(claim) }
     }
@@ -500,43 +495,12 @@ pub struct Claim {
 
 #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
 impl Claim {
-    /// Владелец снял процесс; у повреждённого модуля владельца нет.
-    async fn vacate(&self) -> Result<(), ActionError> {
-        if self.slot.installed.is_none() {
-            return Ok(());
-        }
-        self.m.act(self.slot.name.as_str(), Cmd::Claim).await
-    }
-
-    /// Процесс повреждённого модуля, переживший прежнее ядро, — по тем же правилам, что у
-    /// исправного. Своя задача держит `Claim`: отмена не обрывает остановку на SIGTERM, а
-    /// уборка файлов не встретится с новой записью того же имени.
-    async fn oust(self) -> Result<Claim, ActionError> {
-        let Some(paths) = self.m.x.env.as_ref().map(|e| e.paths.clone()) else { return Ok(self) };
-        let task = tokio::spawn(async move {
-            let left = sup::oust_broken(&paths, &self.slot.name).await;
-            let reason = match left {
-                Ok(()) => self.slot.broken.clone(),
-                Err(pid) => format!("{}; {}", self.slot.broken, sup::survived(pid)),
-            };
-            if left.is_err() {
-                log::error(format_args!("модуль {}: {reason}", self.slot.name));
-            }
-            lock(&self.slot.sh).reason = Some(reason);
-            left.map_err(|_| ActionError::Conflict(ModuleState::Failed)).map(|()| self)
-        });
-        task.await.unwrap_or(Err(ActionError::Closed))
-    }
-
     /// Хук удаления (MODULES.md §9): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
     /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
     /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают.
     pub async fn hook(&self) -> Result<(), HookError> {
         if self.m.x.reg.lock().closed {
             return Err(HookError::Closed);
-        }
-        if self.slot.installed.is_none() {
-            return Err(HookError::Failed("файлы модуля повреждены".to_owned()));
         }
         // Владельца нет или он кончился, не ответив, — ядро останавливается.
         let owner = self.m.tx(self.slot.name.as_str()).ok_or(HookError::Closed)?;
@@ -552,7 +516,7 @@ impl Claim {
     /// трогает — они уже могут быть у новой записи с тем же именем.
     pub async fn retire(mut self) -> Result<(), ActionError> {
         // Хук, брошенный вызвавшим.
-        self.vacate().await?;
+        self.m.act(self.slot.name.as_str(), Cmd::Claim).await?;
         let x = self.m.x.clone();
         let hand = {
             let mut r = x.reg.lock();
