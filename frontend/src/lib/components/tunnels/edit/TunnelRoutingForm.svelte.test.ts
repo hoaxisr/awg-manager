@@ -22,8 +22,12 @@ import TunnelRoutingForm from './TunnelRoutingForm.svelte';
 
 const tunnel = { id: 't1', name: 'NL', defaultRoute: false, ispInterface: '' } as AWGTunnel;
 const other = { id: 't2', name: 'DE' } as TunnelListItem;
-const show = (over: Record<string, unknown> = {}) =>
-	render(TunnelRoutingForm, { props: { tunnel: { ...tunnel }, allTunnels: [{ ...other, id: 't1', name: 'NL' }, other], isOS5: true, locked: false, ...over } });
+/** Форма правит поля tunnel, поэтому он реактивный — как на странице карточки. */
+function show(over: Record<string, unknown> = {}) {
+	const live = $state({ ...tunnel });
+	render(TunnelRoutingForm, { props: { tunnel: live, allTunnels: [{ ...other, id: 't1', name: 'NL' }, other], isOS5: true, locked: false, ...over } });
+	return live;
+}
 const picker = () => document.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!;
 const options = () => screen.getAllByRole('option').map((o) => o.textContent!.trim());
 // Первый переключатель — все интерфейсы, второй — маршрут по умолчанию.
@@ -62,6 +66,13 @@ describe('TunnelRoutingForm', () => {
 		await fireEvent.click(await screen.findByRole('option', { name: 'DE' }));
 		await waitFor(() => expect(h.error.mock.calls[0]?.[0]).toMatch(/«NL»: Туннель занят$/));
 		expect(picker().textContent).toContain('Провайдер');
+	});
+
+	it('через туннель: в подписи — имя цели, без слова «Через»', async () => {
+		show();
+		await fireEvent.click(picker());
+		await fireEvent.click(await screen.findByRole('option', { name: 'DE' }));
+		expect(h.api.updateTunnel).toHaveBeenCalledWith('t1', { ispInterface: 'tunnel:t2', ispInterfaceLabel: 'DE' });
 	});
 
 	it('маршрут по умолчанию: показывает ответ роутера; отказ оставляет прежнее', async () => {

@@ -7679,5 +7679,6 @@
 	"singbox_routing_slot_discard_error": "Could not discard the draft",
 	"singbox_routing_json_download_failed": "Could not download the config",
 	"singbox_routing_inspector_check_failed_title": "Could not check the route",
-	"singbox_edit_link_failed": "Could not get the link"
+	"singbox_edit_link_failed": "Could not get the link",
+	"tunnels_route_via": "Via {name}"
 }

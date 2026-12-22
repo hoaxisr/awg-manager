@@ -77,7 +77,7 @@
 			if (value.startsWith('tunnel:')) {
 				const targetId = value.replace('tunnel:', '');
 				const target = allTunnels.find(t => t.id === targetId);
-				ispLabel = target ? `Через ${target.name}` : value;
+				ispLabel = target?.name ?? value;
 			} else if (value !== 'auto' && value !== '') {
 				const iface = wanInterfaces.find(i => i.name === value)
 					|| allInterfaces.find(i => i.name === value);

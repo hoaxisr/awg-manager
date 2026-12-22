@@ -4,12 +4,14 @@ import {
 	filterSubscriptionsActiveCards,
 	externalStatusLabel,
 	isManagedTunnelOn,
+	managedRouteMeta,
 	matchQuery,
 	sortFilterAwgList,
 	sortFilterExternalList,
 	sortFilterSingboxTunnels,
 	sortFilterSystemList,
 } from './tunnelPageSelectors';
+import { locale } from '$lib/i18n';
 import type {
 	TunnelListItem,
 	SystemTunnel,
@@ -55,6 +57,17 @@ describe('статусные хелперы', () => {
 		expect(isManagedTunnelOn(awg({ status: 'running' }))).toBe(true);
 		expect(isManagedTunnelOn(awg({ status: 'broken' }))).toBe(true);
 		expect(isManagedTunnelOn(awg({ status: 'stopped' }))).toBe(false);
+	});
+
+	it('managedRouteMeta: маршрут через туннель — «Через» один раз и на языке панели', () => {
+		const via = (label: string, over = {}) => managedRouteMeta(awg({ ispInterface: 'tunnel:awg2', ispInterfaceLabel: label, ...over }));
+		expect(via('DE')).toBe('Через DE');
+		expect(via('Через DE')).toBe('Через DE');
+		expect(via('')).toBe('Через awg2');
+		expect(via('Через DE', { resolvedIspInterface: 'nwg2', resolvedIspInterfaceLabel: 'Через DE' })).toBe('Через DE (nwg2)');
+		locale.set('en');
+		expect(via('Через DE')).toBe('Via DE');
+		locale.set('ru');
 	});
 
 	it('externalStatusLabel', () => {

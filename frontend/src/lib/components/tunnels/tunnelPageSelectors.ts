@@ -38,8 +38,14 @@ export function isManagedTunnelOn(tunnel: TunnelListItem): boolean {
 }
 
 export function managedRouteMeta(tunnel: TunnelListItem): string {
-	const iface = tunnel.resolvedIspInterface || tunnel.ispInterface || '';
-	const label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || '';
+	const viaTunnel = tunnel.ispInterface?.startsWith('tunnel:') ?? false;
+	const iface = tunnel.resolvedIspInterface || (viaTunnel ? '' : tunnel.ispInterface) || '';
+	let label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || '';
+	if (viaTunnel) {
+		// Бэкенд и записи прежних версий отдают «Через <имя>», новые записи — само имя.
+		const name = label.replace(/^Через /, '') || tunnel.ispInterface!.slice('tunnel:'.length);
+		label = m.tunnels_route_via({ name });
+	}
 	if (label && iface) return label === iface ? label : `${label} (${iface})`;
 	if (label) return label;
 	if (iface) return iface;

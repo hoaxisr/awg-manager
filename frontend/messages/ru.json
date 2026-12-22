@@ -7933,5 +7933,6 @@
 	"singbox_routing_slot_discard_error": "Не удалось отменить черновик",
 	"singbox_routing_json_download_failed": "Не удалось скачать конфиг",
 	"singbox_routing_inspector_check_failed_title": "Не удалось проверить маршрут",
-	"singbox_edit_link_failed": "Не удалось получить ссылку"
+	"singbox_edit_link_failed": "Не удалось получить ссылку",
+	"tunnels_route_via": "Через {name}"
 }
