@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { notifyDeleteFailure } from '$lib/utils/failure';
+	import { notifyActionFailure, notifyDeleteFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, ConfirmModal } from '$lib/components/ui';
@@ -42,15 +42,21 @@
 
 	async function confirmDelete(): Promise<void> {
 		if (deleteIndex === null) return;
+		const pattern = rewrites[deleteIndex]?.pattern ?? '';
 		deleteBusy = true;
 		try {
 			await api.singboxRouterDeleteDNSRewrite(deleteIndex);
-			deleteIndex = null;
-			await onChange();
 		} catch (e) {
-			notifyDeleteFailure(rewrites[deleteIndex ?? -1]?.pattern ?? '', e);
+			notifyDeleteFailure(pattern, e);
+			return;
 		} finally {
 			deleteBusy = false;
+		}
+		deleteIndex = null;
+		try {
+			await onChange();
+		} catch (e) {
+			notifyActionFailure(m.routing_singbox_rewrite_deleted_reload_failed(), e);
 		}
 	}
 </script>
