@@ -8,7 +8,7 @@ reload status of B37, and what B17, B22 and B35 say about shoes, are from the
 same branch at `d6d54d69`. The library was run against that build on Linux, in
 network namespaces; no router.
 Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q19 are open.
-B1-B37 cover the library part, B38-B56 the module; both follow the agreed scope.
+B1-B37 cover the library part, B38-B54 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
 
