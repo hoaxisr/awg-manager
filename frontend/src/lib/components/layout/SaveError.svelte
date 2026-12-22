@@ -18,7 +18,7 @@
 </script>
 
 {#if f}
-	<div class="field-callout-warn" role="alert">
+	<div class="field-callout-warn save-error" role="alert">
 		<p>{title ?? m.save_error_title()}: {f.reason}</p>
 		{#if note}<p>{note}</p>{/if}
 		{#if f.details}
@@ -31,6 +31,10 @@
 {/if}
 
 <style>
+	.save-error {
+		font-size: 13px;
+	}
+
 	p {
 		margin: 0;
 	}

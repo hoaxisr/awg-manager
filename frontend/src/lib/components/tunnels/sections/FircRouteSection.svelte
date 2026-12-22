@@ -139,6 +139,7 @@
 
 <style>
 	.firc-unavailable {
+		margin-bottom: 24px;
 		padding: 12px 16px;
 		border: 1px solid var(--color-border);
 		border-radius: 8px;
