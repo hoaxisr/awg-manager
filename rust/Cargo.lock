@@ -134,10 +134,18 @@ dependencies = [
 name = "awgm-mod-shoes"
 version = "3.0.0"
 dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
 ]
 
 [[package]]

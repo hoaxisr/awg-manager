@@ -37,7 +37,7 @@ const URL_TEST_TOLERANCE_MS: u16 = 50;
 /// Destinations that always go direct: what sing-box `ip_is_private` matches,
 /// `!N.IsPublicAddr` of `hoaxisr/sing` `v0.9.7-awgm.4`
 /// (`common/network/addr.go`), the version `hoaxisr/awgm-box` uses.
-const PRIVATE_RANGES: [&str; 12] = [
+pub(crate) const PRIVATE_RANGES: [&str; 12] = [
     "10.0.0.0/8",
     "172.16.0.0/12",
     "192.168.0.0/16",
@@ -668,12 +668,7 @@ fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, C
             update_interval,
             via,
         } => {
-            let valid = ["http://", "https://"].iter().any(|scheme| {
-                url.strip_prefix(scheme).is_some_and(|rest| {
-                    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_graphic())
-                })
-            });
-            if !valid {
+            if !valid_url(url) {
                 return Err(ConfigError::InvalidRuleSetUrl { rule: index });
             }
             let interface = match via {
@@ -700,6 +695,14 @@ fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, C
             ))
         }
     }
+}
+
+/// An HTTP(S) URL that shoes takes for a rule set.
+pub(crate) fn valid_url(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        url.strip_prefix(scheme)
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_graphic()))
+    })
 }
 
 fn cidrs(index: usize, values: &[String]) -> Result<Vec<String>, ConfigError> {

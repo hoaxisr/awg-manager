@@ -374,9 +374,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B40 - Journal.** Source: `MODULES.md` §1. Lines of the module and of shoes go
   through `awgm_proto::log`; a line of shoes reads `I shoes: <text>` (B9).
 
-- **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `rules`, `groups`,
-  `ruleSets` (remote lists, B35), `rewrites`, `dnsServers`, `fakeIp`, `fallback`,
-  `ruleCacheDir`, and `owned` (the interface and the routes, B50, B51). A tunnel
+- **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `model`, which
+  has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
+  `dnsServers`, `fakeIp`, `fallback` and `ruleCacheDir`, and `owned` (the
+  interface and the routes, B50, B51). A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
@@ -459,8 +460,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   the Fake DNS pools when Fake DNS is on, and the addresses of rules that send
   them to a tunnel, group or block and have no source or QUIC condition. Left
   out, because shoes itself would dial them into its own TUN: private ranges
-  (B32), `/0`, ranges with an upstream DNS server, and ranges that an earlier
-  direct rule may catch by address (Q17). Routes are added once shoes answers,
+  (B32), `/0`, ranges with an upstream DNS server, ranges that overlap the
+  addresses of an earlier direct rule, and everything after a direct rule that
+  has a rule set or no destination, since it may take any address (Q17). Routes are added once shoes answers,
   written to `owned` before they are sent, and follow the model. The addresses
   inside rule sets get no route (Q16).
 

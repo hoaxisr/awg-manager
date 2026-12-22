@@ -7,9 +7,11 @@
 
 mod config;
 mod controller;
+mod data;
 mod engine;
 mod http;
 mod lines;
+mod log;
 mod process;
 mod supervise;
 #[cfg(test)]
