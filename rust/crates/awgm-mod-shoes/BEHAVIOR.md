@@ -12,7 +12,7 @@ switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
 answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
 Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q21 are open.
-B1-B37 cover the library part, B38-B56 the module; both follow the agreed scope.
+B1-B37 cover the library part, B38-B57 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
 
@@ -557,9 +557,30 @@ tunnel interfaces that already exist, and never passes through the module itself
     files from `shoes-rules` when shoes has settled on the model without it, at
     the next start at the latest, and only while the model uses that directory.
     Files in a directory the model names, and `shoes-rules` after the model
-    switched to another one or to none, stay until the user deletes them.
+    switched to another one or to none, stay until the user deletes them;
+    `shoes-rules` goes when the module is uninstalled (B57).
   - "Reset module settings" removes the data file only: the lists stay and are
     used again. A backup of the data directory contains them.
+
+- **B57 - Uninstall.** Source: `MODULES.md` §9. The core stops the module, so
+  shoes is stopped too, and runs `bin uninstall` with the module's environment
+  and access to `core.sock`; the limit of 60 s is the core's. What the module
+  changed outside its own directories is undone:
+
+  - the routes it added, then every interface that carries its label and the
+    one in `owned`; `owned` is cleared;
+  - `shoes-rules` beside the data file, whole;
+  - in a directory the model names, the files of the model's lists only: what
+    else is there, files of removed lists included, stays.
+
+  Exit 0: all of it is gone or there was nothing. Exit 1: something stays, each
+  thing in a line of the log, and the rest is removed anyway. Repeating it, and
+  running it after a cleanup that was cut short, is safe. A data file that cannot
+  be read does not stop it: the interface is found by its label and the default
+  directory by its name; a directory the model named is then not known. The right
+  of the group is not given back: the removal of the module erases it
+  (`MODULES.md` §2). `fircd --release` is not undone: FIRC takes its traffic back
+  when it starts.
 
 ## Start, stop, removal
 
@@ -570,8 +591,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   next start converges. Meanwhile the routes lead to a device that is gone, and
   the router sends such traffic by its other routes (Q17).
 - Disable and loss of the right: routes, then the interface (B44).
-- Removal of the module: the core's uninstall hook does not exist yet
-  (`MODULES.md` §9); disable first.
+- Removal of the module: B57.
 - Exit codes: B39. When the core is gone shoes is stopped before the exit.
 
 ## Data

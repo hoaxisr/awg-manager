@@ -36,12 +36,24 @@ pub fn identity(set: &RuleSetModel) -> String {
 /// itself never deletes (B56). Its files are `<identity>.rules` and, beside
 /// each, its own sidecars under longer names.
 pub fn prune(dir: &Path, sets: &[RuleSetModel]) -> io::Result<()> {
+    let kept: BTreeSet<String> = sets.iter().map(identity).collect();
+    remove_files(dir, |hash| !kept.contains(hash))
+}
+
+/// Removes the files of these lists.
+pub fn remove(dir: &Path, sets: &[RuleSetModel]) -> io::Result<()> {
+    let gone: BTreeSet<String> = sets.iter().map(identity).collect();
+    remove_files(dir, |hash| gone.contains(hash))
+}
+
+/// Removes the files of shoes whose list `gone` names; a missing directory has
+/// none.
+fn remove_files(dir: &Path, gone: impl Fn(&str) -> bool) -> io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let kept: BTreeSet<String> = sets.iter().map(identity).collect();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -49,7 +61,7 @@ pub fn prune(dir: &Path, sets: &[RuleSetModel]) -> io::Result<()> {
             continue;
         };
         let ours = rest.starts_with(".rules") && hash.bytes().all(|b| b.is_ascii_hexdigit());
-        if ours && !kept.contains(hash) {
+        if ours && gone(hash) {
             fs::remove_file(entry.path())?;
         }
     }

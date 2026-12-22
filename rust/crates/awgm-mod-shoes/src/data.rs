@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use awgm_proto::tunnel::TunnelId;
 use serde::{Deserialize, Serialize};
@@ -206,6 +206,23 @@ impl std::fmt::Display for Invalid {
 }
 
 impl Model {
+    /// Where shoes keeps the copies of the rule lists (B56); a relative path
+    /// is inside the directory of the data file.
+    pub fn cache_dir(&self, data_dir: &Path) -> Result<Option<PathBuf>, Invalid> {
+        let Some(dir) = &self.rule_cache_dir else {
+            return Ok(None);
+        };
+        let dir = Path::new(dir);
+        let inside = dir.components().all(|c| matches!(c, Component::Normal(_)));
+        if dir.is_absolute() {
+            Ok(Some(dir.to_owned()))
+        } else if inside && dir.components().next().is_some() {
+            Ok(Some(data_dir.join(dir)))
+        } else {
+            Err(Invalid::at("ruleCacheDir", "not a directory path"))
+        }
+    }
+
     /// Every tunnel the model names.
     pub fn tunnels(&self) -> BTreeSet<TunnelId> {
         let targets = self
@@ -300,21 +317,7 @@ impl Model {
                 target: target(&rule.target),
             });
         }
-        let rule_cache_dir = self
-            .rule_cache_dir
-            .as_ref()
-            .map(|dir| {
-                let dir = Path::new(dir);
-                let inside = dir.components().all(|c| matches!(c, Component::Normal(_)));
-                if dir.is_absolute() {
-                    Ok(dir.to_owned())
-                } else if inside && dir.components().next().is_some() {
-                    Ok(data_dir.join(dir))
-                } else {
-                    Err(Invalid::at("ruleCacheDir", "not a directory path"))
-                }
-            })
-            .transpose()?;
+        let rule_cache_dir = self.cache_dir(data_dir)?;
         let config = EngineConfig {
             tun: Tun {
                 device: device.to_owned(),
@@ -476,7 +479,6 @@ pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
     use crate::config::{Apply, apply_kind};

@@ -6,6 +6,10 @@ fn main() {
         .build()
         .expect("a tokio runtime");
     let code = rt.block_on(async {
+        // The hook of the core: the module is stopped, this run only cleans up.
+        if std::env::args().nth(1).as_deref() == Some("uninstall") {
+            return awgm_mod_shoes::uninstall(|k| std::env::var(k).ok()).await;
+        }
         // Set up before the start: SIGTERM during it ends the module in order.
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("a SIGTERM handler");

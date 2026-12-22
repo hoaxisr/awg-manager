@@ -1401,3 +1401,121 @@ fn prints_only_via_log() {
         }
     }
 }
+
+/// Runs `bin uninstall` with the environment of the module.
+async fn uninstall(h: &H) -> u8 {
+    crate::uninstall(|k| h.env.get(k).cloned()).await
+}
+
+/// A model with one list, the file of that list, and what the module made.
+fn installed(h: &H, cache: Value) -> String {
+    let list = json!({"tag": "ads", "url": "https://lists.example/a.srs", "format": "srs",
+                      "updateInterval": null, "via": null});
+    let set = serde_json::from_value(list.clone()).expect("a list");
+    let data = json!({"schema": 1,
+                      "model": model(json!({"ruleSets": [list], "ruleCacheDir": cache})),
+                      "owned": {"tun": "OpkgTun0", "routes": ["203.0.113.0/24"]}});
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    h.fake.rule(
+        "GET",
+        "/ndms/interfaces",
+        200,
+        json!([iface("AWG Manager shoes [awgm:shoes/tun]")]),
+    );
+    format!("{}.rules", crate::rulelist::identity(&set))
+}
+
+fn fill(dir: &std::path::Path, names: &[&str]) {
+    std::fs::create_dir_all(dir).expect("made");
+    for name in names {
+        std::fs::write(dir.join(name), "x").expect("written");
+    }
+}
+
+// B57: the routes, the interface and the lists go; the right and the events of
+// the core are not touched; a second run has nothing to do.
+#[tokio::test]
+async fn b57_uninstall_removes_what_is_outside_the_module() {
+    let h = H::holder().await;
+    let used = installed(&h, json!("shoes-rules"));
+    let dir = h.path("data/shoes-rules");
+    fill(&dir, &[&used, "owner.lock"]);
+    assert_eq!(uninstall(&h).await, exit::OK);
+    assert!(!dir.exists());
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
+    let commands = h.commands();
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert_eq!(commands[0]["ip"]["route"]["no"], true);
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+
+    h.fake.rule("GET", "/ndms/interfaces", 200, json!([]));
+    assert_eq!(uninstall(&h).await, exit::OK);
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
+    assert_eq!(h.commands().len(), 1);
+    let requests = h.requests();
+    assert!(
+        requests.iter().all(|r| r.contains(" /ndms/")),
+        "{requests:?}"
+    );
+}
+
+// B57: of a directory the user named, only the files of the model's lists go.
+#[tokio::test]
+async fn b57_a_named_directory_keeps_what_is_not_the_models() {
+    let h = H::new().await;
+    let dir = h.path("lists");
+    let used = installed(&h, json!(dir.to_str().expect("text")));
+    let other = format!("{}.rules", "0".repeat(64));
+    fill(&dir, &[&used, &other, "owner.lock", "notes.txt"]);
+    assert_eq!(uninstall(&h).await, exit::OK);
+    assert!(!dir.join(&used).exists());
+    for kept in [other.as_str(), "owner.lock", "notes.txt"] {
+        assert!(dir.join(kept).exists(), "{kept}");
+    }
+}
+
+// B57: what cannot be removed is a failure, and the rest still goes. The next
+// run finishes.
+#[tokio::test]
+async fn b57_what_is_left_is_a_failure() {
+    let h = H::new().await;
+    let used = installed(&h, json!("shoes-rules"));
+    let dir = h.path("data/shoes-rules");
+    fill(&dir, &[&used]);
+    let no = json!({"code": "ndms_rejected", "message": "no"});
+    h.fake.rule("DELETE", "/ndms/interfaces", 502, no.clone());
+    assert_eq!(uninstall(&h).await, 1);
+    assert!(!dir.exists());
+    assert_eq!(h.data()["owned"]["tun"], "OpkgTun0");
+    h.fake.rule("DELETE", "/ndms/interfaces", 204, Value::Null);
+    assert_eq!(uninstall(&h).await, exit::OK);
+    assert_eq!(h.data()["owned"]["tun"], Value::Null);
+
+    // The list of interfaces cannot be read.
+    h.fake.rule("GET", "/ndms/interfaces", 502, no.clone());
+    assert_eq!(uninstall(&h).await, 1);
+
+    // Routes of an interface that is not the module's any more.
+    installed(&h, json!(null));
+    h.fake.rule("GET", "/ndms/interfaces", 200, json!([]));
+    h.fake.rule("POST", "/ndms/write", 502, no);
+    assert_eq!(uninstall(&h).await, 1);
+}
+
+// B57: a data file that cannot be read does not keep the module installed: the
+// interface has the label and the default directory its name.
+#[tokio::test]
+async fn b57_a_broken_data_file_still_cleans() {
+    let h = H::new().await;
+    installed(&h, json!("shoes-rules"));
+    std::fs::write(h.path("data/shoes.json"), "{").expect("written");
+    let dir = h.path("data/shoes-rules");
+    fill(&dir, &["owner.lock"]);
+    assert_eq!(uninstall(&h).await, exit::OK);
+    assert!(!dir.exists());
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
+    assert_eq!(
+        std::fs::read(h.path("data/shoes.json")).expect("a file"),
+        b"{"
+    );
+}
