@@ -220,18 +220,52 @@ func TestApply_RejectsBadInterface(t *testing.T) {
 }
 
 // Перезапуск панели с тем же выходом не сбрасывает облако.
+// routerIP отвечает как ip на KeeneticOS 5.2: «rule show» аргументов не принимает.
+func routerIP(rule string) func(context.Context, string, ...string) (string, error) {
+	return func(_ context.Context, _ string, args ...string) (string, error) {
+		if !slices.Equal(args, []string{"-4", "rule", "show"}) {
+			return "", errors.New(`"ip rule show" does not take any arguments.`)
+		}
+		return "0:\tfrom all lookup local \n" + rule + "32766:\tfrom all lookup main \n", nil
+	}
+}
+
 func TestApply_RestartSameIfaceKeepsFlows(t *testing.T) {
 	hook := filepath.Join(t.TempDir(), "hook.sh")
 	if err := os.WriteFile(hook, []byte(hookScript("nwg1")), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	f := &fakeHost{up: map[string]bool{"nwg1": true}}
-	m := New(f.deps(hook))
+	d := f.deps(hook)
+	d.Output = routerIP("1095:\tfrom all fwmark 0x80000000/0x80000000 lookup 1095 \n")
+	m := New(d)
 	if err := m.Apply(context.Background(), Config{Enabled: true, Interface: "nwg1"}); err != nil {
 		t.Fatal(err)
 	}
 	if f.resets != 0 || slices.ContainsFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, "conntrack") }) {
 		t.Errorf("flows reset on restart: resets=%d", f.resets)
+	}
+	if slices.ContainsFunc(f.cmds, func(c string) bool { return strings.Contains(c, "rule add") || strings.Contains(c, "rule del") }) {
+		t.Errorf("standing rule replaced: %v", f.cmds)
+	}
+}
+
+// Перезагрузка роутера: файл хука на месте, правил нет. Облако успело
+// соединиться мимо туннеля — эти потоки сбрасываются.
+func TestApply_RouterRebootSameIfaceResetsFlows(t *testing.T) {
+	hook := filepath.Join(t.TempDir(), "hook.sh")
+	if err := os.WriteFile(hook, []byte(hookScript("nwg1")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeHost{up: map[string]bool{"nwg1": true}}
+	d := f.deps(hook)
+	d.Output = routerIP("")
+	m := New(d)
+	if err := m.Apply(context.Background(), Config{Enabled: true, Interface: "nwg1"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.resets != 1 || !slices.ContainsFunc(f.cmds, func(c string) bool { return strings.HasPrefix(c, "conntrack -D") }) {
+		t.Errorf("flows kept after reboot: resets=%d", f.resets)
 	}
 }
 

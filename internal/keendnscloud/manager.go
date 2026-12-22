@@ -151,7 +151,9 @@ func (m *Manager) Teardown(ctx context.Context) {
 func (m *Manager) installLocked(ctx context.Context, iface string) error {
 	if m.installed == "" && m.d.HookPath != "" {
 		// Правила прошлого запуска под тот же выход: не дёргать облако заново.
-		if cur, err := os.ReadFile(m.d.HookPath); err == nil && string(cur) == hookScript(iface) {
+		// Файл хука переживает и перезагрузку роутера, а правило — нет: без
+		// него облако уже соединилось мимо туннеля, потоки надо сбросить.
+		if cur, err := os.ReadFile(m.d.HookPath); err == nil && string(cur) == hookScript(iface) && m.ruleStandsLocked(ctx) {
 			m.installed = iface
 			m.active = m.d.Usable(iface)
 		}
@@ -198,13 +200,30 @@ func (m *Manager) installLocked(ctx context.Context, iface string) error {
 	return nil
 }
 
+// ruleStandsLocked — в ядре ровно одно правило pref 1095.
+func (m *Manager) ruleStandsLocked(ctx context.Context) bool {
+	if m.d.Output == nil {
+		return false
+	}
+	// Отбор по pref не годится: ip из Entware на KeeneticOS 5.2 отвечает
+	// «"ip rule show" does not take any arguments».
+	out, err := m.d.Output(ctx, "/opt/sbin/ip", "-4", "rule", "show")
+	if err != nil {
+		return false
+	}
+	n := 0
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, Priority+":") && strings.Contains(line, "lookup "+Table) {
+			n++
+		}
+	}
+	return n == 1
+}
+
 // ensureRuleLocked держит ровно одно правило pref 1095.
 func (m *Manager) ensureRuleLocked(ctx context.Context) error {
-	if m.d.Output != nil {
-		if out, err := m.d.Output(ctx, "/opt/sbin/ip", "-4", "rule", "show", "pref", Priority); err == nil &&
-			strings.Count(out, "lookup "+Table) == 1 {
-			return nil
-		}
+	if m.ruleStandsLocked(ctx) {
+		return nil
 	}
 	for range 8 {
 		if m.ip(ctx, "-4", "rule", "del", "pref", Priority, "fwmark", markMatch, "lookup", Table) != nil {
