@@ -71,8 +71,8 @@
 	<button type="button" class="save-led" aria-label={label} popovertarget="save-led-info">
 		<StatusDot {variant} size="sm" pulse={saveState === 'saving'} />
 	</button>
-	<div id="save-led-info" class="save-led-info" popover="auto">
-		<b>{label}</b>
+	<div id="save-led-info" class="save-led-info" popover="auto" role="dialog" aria-labelledby="save-led-title">
+		<b id="save-led-title">{label}</b>
 		<p>{meaning}</p>
 		{#if reason}
 			<p>{m.save_led_last_error({ error: reason.reason })}</p>
@@ -127,6 +127,19 @@
 		color: var(--color-text-primary);
 		font-size: 13px;
 		line-height: 1.45;
+	}
+
+	/* Браузер без popover показывал бы окошко всегда: открываем его наведением и фокусом. */
+	@supports not selector(:popover-open) {
+		.save-led-info {
+			display: none;
+		}
+
+		.save-led:hover + .save-led-info,
+		.save-led:focus + .save-led-info,
+		.save-led-info:hover {
+			display: block;
+		}
 	}
 
 	.save-led-info p {

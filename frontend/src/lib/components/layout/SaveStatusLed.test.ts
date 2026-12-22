@@ -76,6 +76,9 @@ describe('SaveStatusLed', () => {
 		// Кнопка открывает именно это окошко.
 		const info = container.querySelector(`#${led?.getAttribute('popovertarget')}`);
 		expect(info?.hasAttribute('popover')).toBe(true);
+		// Диктор называет окошко его же заголовком.
+		expect(info?.getAttribute('role')).toBe('dialog');
+		expect(info?.querySelector(`#${info.getAttribute('aria-labelledby')}`)?.textContent).toContain('не сохранена');
 		expect(info?.textContent).toContain('не перезагружайте роутер');
 	});
 
