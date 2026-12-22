@@ -302,3 +302,33 @@ func TestCollect_DropsRelayGoneFromAnswer(t *testing.T) {
 		t.Errorf("ушедшее реле осталось в наборе: %v", got)
 	}
 }
+
+// Адреса облака идут в набор рядом с реле и с тем же отбором; отказ одного
+// источника не трогает остальные и не стирает его прошлый ответ.
+func TestCollect_CloudTargets(t *testing.T) {
+	addr := netip.MustParseAddr
+	var relayErr, cloudErr error
+	relays := []netip.Addr{addr("203.0.113.70")}
+	m := New(Deps{
+		Relays: func(context.Context) ([]netip.Addr, []string, error) { return relays, nil, relayErr },
+		CloudTargets: func(context.Context) ([]netip.Addr, error) {
+			if cloudErr != nil {
+				return nil, cloudErr
+			}
+			return []netip.Addr{addr("203.0.113.1"), addr("192.168.1.1"), addr("198.18.0.5"), addr("2001:db8::1")}, nil
+		},
+	})
+	check := func(step string, want ...string) {
+		t.Helper()
+		got := slices.DeleteFunc(m.collect(context.Background()), func(s string) bool { return slices.Contains(staticSubnets, s) })
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v, ждали %v", step, got, want)
+		}
+	}
+	relayErr = errors.New("rci")
+	check("реле молчат", "203.0.113.1")
+	relayErr, cloudErr = nil, errors.New("rci")
+	check("облако молчит", "203.0.113.1", "203.0.113.70")
+	relays = nil
+	check("реле ушло, облако молчит", "203.0.113.1")
+}

@@ -33,53 +33,7 @@ func (a *app) setupKeenDNSCloud() {
 			hook = keendnsCloudHookPath
 		}
 	}
-	m := keendnscloud.New(keendnscloud.Deps{
-		Run: func(ctx context.Context, stdin, name string, args ...string) error {
-			opts := exec.Options{Timeout: 10 * time.Second}
-			if stdin != "" {
-				opts.Stdin = bytes.NewBufferString(stdin)
-			}
-			_, err := exec.RunWithOptions(ctx, name, args, opts)
-			return err
-		},
-		Relays: func(ctx context.Context) ([]netip.Addr, []string, error) {
-			if a.ndmsQueries == nil || a.ndmsQueries.KeenDNS == nil {
-				return nil, nil, nil
-			}
-			info, err := a.ndmsQueries.KeenDNS.Get(ctx)
-			if err != nil || info == nil {
-				return nil, nil, err
-			}
-			var out []netip.Addr
-			for _, ep := range info.RelayEndpoints {
-				out = append(out, ep.Addr())
-			}
-			for _, s := range info.RelayIPs {
-				if ip, err := netip.ParseAddr(s); err == nil {
-					out = append(out, ip)
-				}
-			}
-			return out, info.RelayDomains, nil
-		},
-		Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
-		},
-		ResetAgent: func(ctx context.Context) { _, _ = cloudagent.Reset(ctx) },
-		Output: func(ctx context.Context, name string, args ...string) (string, error) {
-			res, err := exec.Run(ctx, name, args...)
-			if res == nil {
-				return "", err
-			}
-			return res.Stdout, err
-		},
-		Usable:   keendnsIfaceUsable,
-		HookPath: hook,
-		Warn: func(msg string) {
-			if a.bootLog != nil {
-				a.bootLog.Warn("keendns-cloud", "", msg)
-			}
-		},
-	})
+	m := keendnscloud.New(a.keendnsCloudDeps(hook))
 	a.srv.SetKeenDNSCloudHandler(api.NewKeenDNSCloudHandler(a.settingsStore, m, a.keendnsCloudCandidates))
 	// Переезд — до запуска sing-box: прежний слот облака не должен попасть в его конфиг.
 	legacyLeft := a.migrateLegacyKeenDNS(a.shutdownCtx)
@@ -109,6 +63,69 @@ func (a *app) setupKeenDNSCloud() {
 		}
 		m.Run(a.shutdownCtx)
 	}()
+}
+
+// keendnsCloudDeps — всё, чем модуль облака обращается к роутеру.
+func (a *app) keendnsCloudDeps(hook string) keendnscloud.Deps {
+	return keendnscloud.Deps{
+		Run: func(ctx context.Context, stdin, name string, args ...string) error {
+			opts := exec.Options{Timeout: 10 * time.Second}
+			if stdin != "" {
+				opts.Stdin = bytes.NewBufferString(stdin)
+			}
+			_, err := exec.RunWithOptions(ctx, name, args, opts)
+			return err
+		},
+		Relays:       a.keendnsRelays,
+		CloudTargets: a.keendnsCloudTargets,
+		Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+		},
+		ResetAgent: func(ctx context.Context) { _, _ = cloudagent.Reset(ctx) },
+		Output: func(ctx context.Context, name string, args ...string) (string, error) {
+			res, err := exec.Run(ctx, name, args...)
+			if res == nil {
+				return "", err
+			}
+			return res.Stdout, err
+		},
+		Usable:   keendnsIfaceUsable,
+		HookPath: hook,
+		Warn: func(msg string) {
+			if a.bootLog != nil {
+				a.bootLog.Warn("keendns-cloud", "", msg)
+			}
+		},
+	}
+}
+
+// keendnsRelays — реле из /show/ndns: адреса и имена.
+func (a *app) keendnsRelays(ctx context.Context) ([]netip.Addr, []string, error) {
+	if a.ndmsQueries == nil || a.ndmsQueries.KeenDNS == nil {
+		return nil, nil, nil
+	}
+	info, err := a.ndmsQueries.KeenDNS.GetFresh(ctx)
+	if err != nil || info == nil {
+		return nil, nil, err
+	}
+	var out []netip.Addr
+	for _, ep := range info.RelayEndpoints {
+		out = append(out, ep.Addr())
+	}
+	for _, s := range info.RelayIPs {
+		if ip, err := netip.ParseAddr(s); err == nil {
+			out = append(out, ip)
+		}
+	}
+	return out, info.RelayDomains, nil
+}
+
+// keendnsCloudTargets — адреса серверов облака из /show/cloud.
+func (a *app) keendnsCloudTargets(ctx context.Context) ([]netip.Addr, error) {
+	if a.ndmsQueries == nil || a.ndmsQueries.KeenDNS == nil {
+		return nil, nil
+	}
+	return a.ndmsQueries.KeenDNS.GetCloudTargets(ctx)
 }
 
 // loadNormalizedKeenDNSCloudConfig атомарно нормализует устаревшее NDMS-имя

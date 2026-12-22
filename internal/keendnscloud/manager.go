@@ -36,9 +36,11 @@ type Deps struct {
 	Output func(ctx context.Context, name string, args ...string) (string, error)
 	// Relays — реле из NDMS: адреса (target-remote) и имена (target);
 	// имена разрешаются через Lookup.
-	Relays     func(ctx context.Context) ([]netip.Addr, []string, error)
-	Lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
-	ResetAgent func(ctx context.Context)
+	Relays func(ctx context.Context) ([]netip.Addr, []string, error)
+	// CloudTargets — адреса серверов облака, с которыми работает агент роутера.
+	CloudTargets func(ctx context.Context) ([]netip.Addr, error)
+	Lookup       func(ctx context.Context, host string) ([]netip.Addr, error)
+	ResetAgent   func(ctx context.Context)
 	// Usable — выход поднят и у него есть IPv4: без адреса NAT подставить нечего.
 	Usable func(name string) bool
 	// HookPath — хук netfilter.d; пусто — хук не пишется (тесты).
@@ -79,10 +81,11 @@ type Manager struct {
 
 	// Последний успешный ответ каждого источника (F990): сбой DNS или RCI не
 	// сужает набор. Размер ограничен самими источниками — домены фиксированы,
-	// реле приходят одним ответом NDMS. Свой лок: collect идёт без m.mu.
+	// реле и адреса облака приходят одним ответом NDMS. Свой лок: collect идёт без m.mu.
 	cacheMu    sync.Mutex
 	lastRelays []netip.Addr
 	lastNames  []string
+	lastCloud  []netip.Addr
 	lastLookup map[string][]netip.Addr
 }
 
@@ -292,7 +295,12 @@ func (m *Manager) collect(ctx context.Context) []string {
 			m.lastRelays, m.lastNames = addrs, names
 		}
 	}
-	extra := slices.Clone(m.lastRelays)
+	if m.d.CloudTargets != nil {
+		if addrs, err := m.d.CloudTargets(ctx); err == nil {
+			m.lastCloud = addrs
+		}
+	}
+	extra := slices.Concat(m.lastRelays, m.lastCloud)
 	hosts := append(slices.Clone(baseDomains), m.lastNames...)
 	next := make(map[string][]netip.Addr, len(hosts))
 	for _, h := range hosts {
