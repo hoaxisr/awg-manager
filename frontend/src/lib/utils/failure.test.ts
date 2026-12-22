@@ -14,6 +14,13 @@ describe('failure', () => {
 		expect(failure(new Error('wan down: ndmc exit 1'))).toEqual({ reason: 'роутер вернул ошибку', details: 'wan down: ndmc exit 1' });
 	});
 
+	it('ответ не от API: код словами, тело — в подробности', () => {
+		expect(failure(new Error('Ошибка сервера (404): {"title":"Route not resolved"}'))).toEqual({
+			reason: 'Ошибка сервера (404)',
+			details: '{"title":"Route not resolved"}',
+		});
+	});
+
 	it('ответа не было', () => {
 		expect(failure(new TypeError('Failed to fetch'))).toEqual({ reason: 'панель не отвечает', details: 'Failed to fetch' });
 	});

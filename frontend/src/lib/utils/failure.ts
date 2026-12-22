@@ -13,6 +13,9 @@ export function failure(e: unknown): Failure {
 	const text = (e instanceof Error ? e.message : String(e ?? '')).trim();
 	// fetch бросает TypeError, когда ответа не было вовсе.
 	if (e instanceof TypeError) return { reason: m.failure_no_answer(), details: text || undefined };
+	// Ответ не от API (clientCore: api_server_error_text) — тело ответа человеку ни к чему.
+	const raw = /^([^:]+ \(\d{3}\)): (.+)$/s.exec(text);
+	if (raw) return { reason: raw[1], details: raw[2] };
 	// Сервер смешивает тексты для человека (по-русски) и внутренние (латиницей).
 	if (text && (locale.current !== 'ru' || /[а-яё]/i.test(text))) return { reason: text };
 	return { reason: m.failure_technical(), details: text || undefined };
