@@ -1,0 +1,18 @@
+[package]
+name = "awgm-devkit"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json = { version = "1", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "process", "signal", "macros"] }
+awgm-proto = { path = "../awgm-proto" }
+md-5 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "test-util"] }
+
+[features]
+# Сквозной тест `tests/up.rs`: нужны заранее собранные `awgm-core` (dev) и `awgm-mod-hello`.
+e2e = []

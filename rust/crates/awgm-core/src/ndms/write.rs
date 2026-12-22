@@ -22,6 +22,9 @@ pub enum WriteError {
     Batch { failures: Vec<(usize, String)>, results: Vec<Value> },
     #[error("ndms: форма ответа: {msg}")]
     Shape { msg: String },
+    /// Канал останавливается (`Running::shutdown`): запись не отправлена.
+    #[error("ndms: ядро останавливается")]
+    Closed,
 }
 
 /// Все объекты, у которых `status` — `"error"` (без учёта регистра), скаляром или
@@ -41,8 +44,8 @@ pub fn status_errors(resp: &Value) -> Vec<String> {
     out
 }
 
-/// Обход всех объектов дерева ответа на любой глубине.
-fn walk(v: &Value, f: &mut impl FnMut(&serde_json::Map<String, Value>)) {
+/// Обход всех объектов дерева на любой глубине.
+pub(super) fn walk(v: &Value, f: &mut impl FnMut(&serde_json::Map<String, Value>)) {
     match v {
         Value::Object(o) => {
             f(o);
@@ -128,8 +131,9 @@ pub(crate) async fn post_batch_checked(
 /// Строка журнала отправки (приёмка, задача 17): пути листьев через запятую, без значений —
 /// в телах ключи и пароли. Значение — только у булевых листьев (`…up=true`), у листа
 /// `interface` (id интерфейса лежит значением в формах маршрута и сервера имён) и у `parse`
-/// (текст команды) — если в нём нет `key`/`preshared`: сегодня секретов в формах `parse` нет,
-/// но форма с ключом не должна молча утечь в журнал. Элементы массива — под путём массива.
+/// (текст команды) — если в нём нет ни одного слова `awgm_proto::ndms::SECRET_KEYS` (без
+/// учёта регистра): `parse` пишут и модули, форма с секретом не должна утечь в журнал.
+/// Элементы массива — под путём массива.
 pub(crate) fn post_line(cmds: &[Value]) -> String {
     let mut out = Vec::new();
     cmds.iter().for_each(|c| leaves(c, "", "", &mut out));
@@ -140,20 +144,51 @@ fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<String>) {
     match v {
         Value::Object(o) if !o.is_empty() => {
             for (k, c) in o {
-                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                let e = pct(k, ",.=");
+                let p = if path.is_empty() { e } else { format!("{path}.{e}") };
                 leaves(c, &p, k, out);
             }
         }
         Value::Array(a) if !a.is_empty() => a.iter().for_each(|c| leaves(c, path, key, out)),
         Value::Bool(b) => out.push(format!("{path}={b}")),
-        Value::String(s) if key == "interface" || (key == "parse" && !secret_words(s)) => out.push(format!("{path}={s}")),
+        Value::String(s) if key == "interface" || (key == "parse" && !secret_words(s)) => out.push(format!("{path}={}", pct(s, ","))),
         _ => out.push(path.to_owned()),
     }
 }
 
+/// Ключ или значение в строке журнала: управляющие символы, `%` и символы разметки строки
+/// (`extra`: у ключа — `,` `.` `=`, у значения — `,`) — `%XX` по байтам UTF-8: payload
+/// модуля не начнёт новую строку журнала и не подделает путь или следующий лист.
+fn pct(s: &str, extra: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() || c == '%' || extra.contains(c) {
+            let mut b = [0; 4];
+            c.encode_utf8(&mut b).bytes().for_each(|x| out.push_str(&format!("%{x:02X}")));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Текст для журнала (отказ NDMS может повторить присланное модулем): управляющие символы —
+/// экранированными (`\n`, `\u{1b}`), строка журнала не рвётся.
+pub(crate) fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn secret_words(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
-    s.contains("key") || s.contains("preshared")
+    awgm_proto::ndms::SECRET_KEYS.iter().any(|k| s.contains(k))
 }
 
 /// Все `message` ответа на любой глубине — текст для `NotCreated` (у импорта — `status[]`
@@ -349,5 +384,24 @@ mod tests {
         let f = intolerable(&resp, tolerate_none);
         assert_eq!(f, vec!["unable to set private key <ключ>"]);
         assert!(!messages(&resp)[0].contains(K));
+    }
+
+    // Мутация: без `pct` у ключа (или у значения) → перевод строки / подделанный лист в
+    // строке журнала, красный.
+    #[test]
+    fn rci_post_line_escapes_control_chars() {
+        let l = post_line(&[json!({"interface":{"Wireguard2\nI fake":{"up":true}}}), json!({"parse":"ip x\r\u{1b}[2J,a=1"})]);
+        assert_eq!(l, "ndms: POST interface.Wireguard2%0AI fake.up=true,parse=ip x%0D%1B[2J%2Ca=1");
+        assert!(!l.chars().any(char::is_control), "{l:?}");
+        // Ключ не подделывает путь и соседний лист.
+        let l = post_line(&[json!({"interface":{"X":{"a.b=true,c":1}}})]);
+        assert_eq!(l, "ndms: POST interface.X.a%2Eb%3Dtrue%2Cc");
+        assert_eq!(post_line(&[json!({"ip":{"route":{"interface":"GigabitEthernet0/Vlan2","host":"1.2.3.4"}}})]), "ndms: POST ip.route.host,ip.route.interface=GigabitEthernet0/Vlan2");
+    }
+
+    // Мутация: без `escape` → управляющий символ в тексте, красный.
+    #[test]
+    fn rci_log_text_escaped() {
+        assert_eq!(escape("a\nI fake\u{1b}"), r"a\nI fake\u{1b}");
     }
 }

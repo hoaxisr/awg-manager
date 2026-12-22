@@ -7933,5 +7933,11 @@
 	"servers_vless_autotunnel_desc": "Подключить к этому серверу другой роутер или туннель на этом роутере по ссылке клиента.",
 	"servers_vless_autotunnel_target": "Что подключаем",
 	"servers_vless_ep_gone": "Точку входа уже удалили в другом окне — закройте окно и откройте заново",
-	"servers_xray_reality_sni_required_ip": "Для IP-адреса сайта-маскировки укажите SNI — домен этого сайта"
+	"servers_xray_reality_sni_required_ip": "Для IP-адреса сайта-маскировки укажите SNI — домен этого сайта",
+	"m_hello_title": "Заметка",
+	"m_hello_note_label": "Заметка",
+	"m_hello_save": "Сохранить",
+	"m_hello_tunnels_running": "Работающих туннелей: {count}",
+	"m_hello_note_too_long": "Заметка слишком длинная: не более 200 байт",
+	"m_hello_saved": "Сохранено"
 }

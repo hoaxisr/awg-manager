@@ -58,6 +58,26 @@ jobs:
       - name: cargo clippy
         run: cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 
+      - name: build core (dev) and hello for e2e
+        # Сквозной тест devkit берёт готовые бинари: обычный `cargo test` их в нужном виде не обещает.
+        run: cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-mod-hello --features awgm-core/dev
+
+      - name: cargo test (dev, e2e)
+        run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
+
+      - name: cargo clippy (dev, e2e)
+        run: cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings
+
+      - name: dev gate
+        # Выпускная сборка проходит гейт, dev-сборка обязана на нём упасть с кодом 1.
+        run: |
+          cargo +1.96.0 build --release --locked --manifest-path rust/Cargo.toml -p awgm-core
+          scripts/rust-dev-gate.sh rust/target/release/awgm-core
+          cargo +1.96.0 build --release --locked --manifest-path rust/Cargo.toml -p awgm-core --features dev
+          rc=0
+          scripts/rust-dev-gate.sh rust/target/release/awgm-core || rc=$?
+          test "$rc" -eq 1
+
   go:
     name: Go checks
     # До этой джобы Go-код на PR не проверял никто: go test шёл только в
@@ -269,3 +289,13 @@ jobs:
       - name: vitest
         working-directory: frontend
         run: npm test
+
+      - name: Разрез интерфейса на оболочку и модули
+        # Разрез опирается на внутренности SvelteKit (ADR-0018): проверяется на
+        # настоящей сборке, чтобы его обновление не потеряло куски модулей.
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          node --test ../scripts/split-ui.test.mjs
+          npm run build:split
+          node ../scripts/split-ui.mjs . --check

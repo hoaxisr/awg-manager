@@ -8,24 +8,39 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use awgm_proto::SPOOL_DIR;
 use serde_json::Value;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::ndms::bus::{self, BUS_SOCKET};
 use crate::ndms::firmware::{self, COMPONENTS_XML};
-use crate::ndms::hooks::{self, NDM_DIR, SPOOL_DIR, SPOOL_FILE};
+use crate::ndms::hooks::{self, NDM_DIR, SPOOL_FILE};
 use crate::ndms::save::{self, SaveClose};
 use crate::ndms::token::SysNdmc;
 use crate::ndms::transport::{self, RciConfig};
 use crate::ndms::write::{WriteError, post_checked, tolerate_none};
 
-pub(crate) const USAGE: &str = "usage: awgm-core --version
-       awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
+/// Текст usage; `$serve` — флаги `serve` сверх общих (у dev-сборки — `--module`).
+macro_rules! usage {
+    ($serve:literal) => {
+        concat!(
+            "usage: awgm-core --version
+       awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]",
+            $serve,
+            "
        awgm-core api --listen <addr> <METHOD> <path> [json]
        awgm-core ndms get <path> [--rci <addr>] [--token]
        awgm-core ndms post <json> [--rci <addr>] [--token]
        awgm-core ndms save [--rci <addr>] [--token]
-       awgm-core ndms watch";
+       awgm-core ndms watch"
+        )
+    };
+}
+
+#[cfg(not(feature = "dev"))]
+pub(crate) const USAGE: &str = usage!("");
+#[cfg(feature = "dev")]
+pub(crate) const USAGE: &str = usage!(" [--module <имя>=<каталог>]...");
 
 pub(crate) const CLI_TOKEN_DESCRIPTION: &str = "awgm-core-cli";
 

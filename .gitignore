@@ -33,6 +33,7 @@ Thumbs.db
 # Frontend
 node_modules/
 frontend/build/
+frontend/build-modules/
 frontend/.macos-frontend-build.sha256
 frontend/.svelte-kit/
 frontend/static/openapi.yaml

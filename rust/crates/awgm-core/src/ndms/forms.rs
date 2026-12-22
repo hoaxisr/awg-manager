@@ -17,6 +17,19 @@ pub(crate) fn import(conf_base64: &str, filename: &str) -> Value {
     json!({"interface": {"wireguard": {"import": conf_base64, "name": "", "filename": filename}}})
 }
 
+/// Описание чужого (модульного) интерфейса — без доказательства `OwnedIface`. Тело совпадает
+/// с `tunnel/own/forms::set_description` намеренно: граница F517 (формы своего интерфейса —
+/// только `tunnel/own`) держится видимостью, а модульная запись своей ядру не становится.
+pub(crate) fn describe(n: &str, text: &str) -> Value {
+    json!({"interface": {n: {"description": text}}})
+}
+
+/// Отказ NDMS на создание: номер класса за пределом прошивки (`index N is too large`) —
+/// «нет свободного номера» (В3), следующий номер не пробуется.
+pub fn index_too_large(msg: &str) -> bool {
+    msg.to_ascii_lowercase().contains("is too large")
+}
+
 /// Снятие отсутствующей записи: `unable to find interface` (rci B9).
 pub fn tolerate_missing_interface(msg: &str) -> bool {
     msg.to_ascii_lowercase().contains("unable to find interface")
@@ -59,6 +72,8 @@ mod tests {
         }
         assert!(!tolerate_missing_interface("file exists"));
         assert!(!tolerate_file_exists("unable to find interface"));
+        assert!(index_too_large("Network::Interface::Repository: index 17 is TOO large."));
+        assert!(!index_too_large("unable to find interface"));
     }
 
     #[test]

@@ -1,0 +1,170 @@
+//! Типы ручек NDMS на `core.sock` (MODULES.md §1 «NDMS») и метка владельца интерфейса модуля.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::name::{ModuleName, OwnId};
+
+/// Тело `POST /ndms/write`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WriteReq {
+    pub cmds: Vec<Value>,
+    /// Подстроки отказов, которые модуль считает успехом.
+    #[serde(default)]
+    pub tolerate: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteReply {
+    pub replies: Vec<Value>,
+}
+
+/// Класс создаваемого интерфейса — имена классов NDMS дословно.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IfaceClass {
+    Wireguard,
+    Proxy,
+    OpkgTun,
+}
+
+impl IfaceClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IfaceClass::Wireguard => "Wireguard",
+            IfaceClass::Proxy => "Proxy",
+            IfaceClass::OpkgTun => "OpkgTun",
+        }
+    }
+}
+
+/// Тело `POST /ndms/interfaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CreateIface {
+    pub class: IfaceClass,
+    pub own_id: OwnId,
+    pub description: String,
+}
+
+/// Ответ 201 на `POST /ndms/interfaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedIface {
+    pub id: String,
+    pub kernel: String,
+}
+
+/// Элемент `GET /ndms/interfaces` — поля карты интерфейсов ядра (`ndms/ifaces.rs` `Iface`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IfaceOut {
+    pub id: String,
+    pub r#type: String,
+    pub description: String,
+    pub state: String,
+    pub link_up: bool,
+    pub conf: String,
+    pub address: String,
+    pub kernel: Option<String>,
+}
+
+/// Ключи, значения которых маскируются в журнале ядра (MODULES.md §8).
+pub const SECRET_KEYS: [&str; 5] = ["private-key", "preshared-key", "key", "password", "secret"];
+
+/// Предел описания интерфейса NDMS вместе с меткой, байт: длиннее — прошивка оставляет описание
+/// пустым.
+pub const DESCRIPTION_MAX: usize = 256;
+
+/// Начало метки владельца в описании интерфейса: модульной (`labeled`) и туннельной.
+pub const LABEL_OPEN: &str = "[awgm:";
+
+/// Описание с меткой владельца ` [awgm:<модуль>/<ownId>]`; пустое описание — метка без
+/// ведущего пробела (П17). Длиннее `DESCRIPTION_MAX` — `None`: описание не режется, решает
+/// модуль.
+pub fn labeled(description: &str, module: &ModuleName, own: &OwnId) -> Option<String> {
+    let label = format!("{LABEL_OPEN}{module}/{own}]");
+    let d = if description.is_empty() { label } else { format!("{description} {label}") };
+    if d.len() > DESCRIPTION_MAX { None } else { Some(d) }
+}
+
+/// Владелец интерфейса модуля по описанию. Метка — только в самом конце и только в форме
+/// `labeled`; метка туннеля ядра (`[awgm:t-…]`, без `/`) — не модульная.
+pub fn owner_of(description: &str) -> Option<(ModuleName, OwnId)> {
+    let (before, inner) = description.strip_suffix(']')?.rsplit_once(LABEL_OPEN)?;
+    if !(before.is_empty() || before.ends_with(' ')) {
+        return None;
+    }
+    let (module, own) = inner.split_once('/')?;
+    Some((module.parse().ok()?, own.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn m(s: &str) -> ModuleName {
+        s.parse().unwrap()
+    }
+
+    fn own(s: &str) -> OwnId {
+        s.parse().unwrap()
+    }
+
+    // Мутация: `>` → `>=` в сравнении длины → 256 даёт None, красный.
+    #[test]
+    fn label_roundtrip_and_limits() {
+        let (hello, srv) = (m("hello"), own("srv-1"));
+        let d = labeled("srv", &hello, &srv).unwrap();
+        assert_eq!(d, "srv [awgm:hello/srv-1]");
+        assert_eq!(owner_of(&d), Some((hello.clone(), srv.clone())));
+        assert_eq!(owner_of("a [awgm:hello/x] b"), None);
+        // Метка — отдельным словом, как её пишет `labeled`.
+        assert_eq!(owner_of("a[awgm:hello/x]"), None);
+        assert_eq!(owner_of("t [awgm:t-abcdef]"), None);
+        assert_eq!(owner_of("a [awgm:Hello/x]"), None);
+        assert_eq!(owner_of("a [awgm:hello/X]"), None);
+        // " [awgm:hello/srv-1]" — 19 байт.
+        let label = " [awgm:hello/srv-1]".len();
+        assert_eq!(labeled(&"x".repeat(DESCRIPTION_MAX - label + 1), &hello, &srv), None);
+        let d = labeled(&"x".repeat(DESCRIPTION_MAX - label), &hello, &srv).unwrap();
+        assert_eq!(d.len(), DESCRIPTION_MAX);
+        assert_eq!(owner_of(&d), Some((hello.clone(), srv.clone())));
+        // П17: пустое описание — метка без ведущего пробела.
+        let d = labeled("", &hello, &srv).unwrap();
+        assert_eq!(d, "[awgm:hello/srv-1]");
+        assert_eq!(owner_of(&d), Some((hello, srv)));
+    }
+
+    #[test]
+    fn wire_shapes() {
+        let w: WriteReq = serde_json::from_str(r#"{"cmds":[{"a":1}]}"#).unwrap();
+        assert_eq!(w, WriteReq { cmds: vec![json!({"a":1})], tolerate: vec![] });
+        let e = serde_json::from_str::<WriteReq>(r#"{"cmds":[],"tolerat":[]}"#).unwrap_err();
+        assert!(e.to_string().contains("tolerat"), "{e}");
+        let c: CreateIface = serde_json::from_str(r#"{"class":"OpkgTun","ownId":"srv-1","description":"d"}"#).unwrap();
+        assert_eq!(c, CreateIface { class: IfaceClass::OpkgTun, own_id: own("srv-1"), description: "d".into() });
+        assert!(serde_json::from_str::<CreateIface>(r#"{"class":"OpkgTun","ownId":"SRV","description":"d"}"#).is_err());
+        assert!(serde_json::from_str::<CreateIface>(r#"{"class":"Wireguard","ownId":"s","description":"d","x":1}"#).is_err());
+        assert!(serde_json::from_str::<CreateIface>(r#"{"class":"wireguard","ownId":"s","description":"d"}"#).is_err());
+        for (c, s) in [(IfaceClass::Wireguard, "Wireguard"), (IfaceClass::Proxy, "Proxy"), (IfaceClass::OpkgTun, "OpkgTun")] {
+            assert_eq!((c.as_str(), serde_json::to_value(c).unwrap()), (s, json!(s)));
+        }
+        let o = IfaceOut {
+            id: "Wireguard2".into(),
+            r#type: "Wireguard".into(),
+            description: String::new(),
+            state: "up".into(),
+            link_up: true,
+            conf: "running".into(),
+            address: String::new(),
+            kernel: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&o).unwrap(),
+            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","kernel":null})
+        );
+    }
+}

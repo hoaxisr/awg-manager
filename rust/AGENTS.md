@@ -13,20 +13,33 @@ rust/
   Cargo.toml             workspace; release profile (opt-level "z", fat LTO, panic=abort, strip)
   crates/awgm-core/      the core: HTTP API, tunnels, NDMS channel, storage
     src/log.rs           the only place that prints log lines (E / W / I prefixes, stderr)
-    src/store.rs         atomic JSON store: owner task, update(|data| …) with a pure mutator
-    src/testutil.rs      test harness: temp dir, fake RCI, hook spool, source guards
+    src/bus.rs           event bus: modules, the panel, the module supervisor
+    src/coresock.rs      core.sock: the API modules call (caller identity, capabilities)
+    src/http.rs          public HTTP API, /api/events
+    src/module/          module supervisor and the /api/m/<name>/* proxy
+    src/testutil.rs      core-only test helpers (hook captures, source guards)
     src/ndms/            the single channel to the router (RCI), save coordination, hooks
     src/tunnel/          tunnel lifecycle
     tests/               integration tests against the built binary
   crates/awgm-fetch/     HTTPS download helper, a separate binary so TLS stays out of the core
+  crates/awgm-proto/     the module contract as types: wire formats, manifest, environment, exit
+                         codes, the `Core` client, module log; feature `testkit` = fake core.sock
+  crates/awgm-store/     atomic JSON store: owner task, update(|data| …) with a pure mutator
+  crates/awgm-devkit/    dev tool and test library: fake RCI, fake /auth, hook spool, temp dir;
+                         `up` / `hook` / `ndms` commands. Not shipped
+  crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
+  crates/awgm-mod-firc/  FIRC module logic without the socket (package, versions, fircd process);
+                         not wired to the core yet
+frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
-scripts/rust-size-gate.sh
+scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `dev` feature
+scripts/split-ui.mjs     splits one frontend build into the shell and module parts
 ```
 
-Not in the tree yet (planned, see the status table in `MODULES.md`): `awgm-proto`, `awgm-store`,
-`awgm-devkit`, `awgm-mod-hello`, `core.sock`, the module supervisor. Do not invent stand-ins for
-them. What you can do today: the behaviour document, and module logic that does not need the
-socket (config parsing and rendering, RCI payload builders, data types, validation), with tests.
+Not in the tree yet (see the status table and §9 in `MODULES.md`): login and origin checks, serving
+the panel from the core, module packaging / installation / update, the panel shell on the 3.0 API.
+Do not invent stand-ins for them. A module can be written and run against the core on your machine
+today — `MODULES.md` §7.
 
 ## Build and checks
 
@@ -37,10 +50,23 @@ cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
 
-Both must pass. Do not silence clippy with `#[allow]` unless a comment next to it says why.
+CI then repeats both with the `dev` feature of the core and the devkit end-to-end test. That test
+starts ready-made binaries, so build them first:
+
+```
+cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-mod-hello --features awgm-core/dev
+cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
+cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings
+```
+
+All of them must pass. The `dev` feature only allows running an unsigned module; it must never
+reach a release binary (`scripts/rust-dev-gate.sh`). Do not silence clippy with `#[allow]` unless a
+comment next to it says why.
 
 Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/rust/<bin>-<arch>`,
-static musl.
+static musl. It ships `awgm-core` and `awgm-fetch` only and selects them with `-p`: without `-p`
+cargo builds the whole workspace and merges the dependency features of modules and devkit into the
+core. Do the same when you measure the size by hand.
 - `aarch64` builds on stable with `rust-lld`.
 - `mipsel` / `mips` are tier 3: a pinned nightly (`nightly-2026-12-10`, `-Z build-std`) with the
   `rust-src` component, plus a musl soft-float cross GCC at
@@ -54,7 +80,8 @@ in the PR; turn off default features; no TLS, no async runtime other than tokio,
 needs a C toolchain on MIPS (`ring`, `aws-lc`).
 
 Frontend (module pages): `cd frontend && npm run check && npm run test && npm run lint`. Do not run
-`prettier --write` — there is no project config, and it reformats whole files.
+`prettier --write` — there is no project config, and it reformats whole files. Do not run `cargo fmt`
+on existing files either: the tree is not rustfmt-formatted, match the neighbouring code by hand.
 
 ## Method
 
@@ -88,7 +115,8 @@ Stop and ask when the request has several readings, or something is unclear. Sta
 - **Secrets never leave.** Not in logs, not in API responses, not in events, not in command-line
   arguments. Response types simply have no secret fields — the compiler holds this, not a filter.
 - **Prefer shapes the compiler enforces** over conventions a reviewer must remember.
-- **Log only through the crate's `log` module** (`log::error` / `warn` / `info`). No `println!`,
+- **Log only through the crate's `log` module** (`log::error` / `warn` / `info`; a module re-exports
+  `awgm_proto::log`, see `awgm-mod-hello/src/log.rs`). No `println!`,
   `eprintln!` or `dbg!` elsewhere. `E` = failure, `W` = degraded, `I` = information.
 - **No backward compatibility in runtime code.** No migrations from 2.x formats, no fallback
   parsers, no "legacy" branches. What Go kept for compatibility goes into the document's

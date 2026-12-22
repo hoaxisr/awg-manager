@@ -1,16 +1,14 @@
 //! Связь записи с системой и метка владения (ADR-0010). Имена интерфейсов строятся и
 //! разбираются ТОЛЬКО здесь: остальной код берёт их из `Link` (страж ниже).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN};
 
 use serde::{Deserialize, Serialize};
 
 use super::record::{Backend, Records, TunnelId};
 use crate::ndms::ifaces::Iface;
-
-/// Описание NDMS длиннее — пустое описание (tunnels B2, F531).
-const DESCRIPTION_MAX: usize = 256;
-const LABEL_OPEN: &str = "[awgm:";
 
 /// Интерфейс туннеля в системе: id NDMS и имя ядра, как их назвала система.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,27 +60,41 @@ pub fn owner(description: &str) -> Option<TunnelId> {
     description.strip_suffix(']')?.rsplit_once(LABEL_OPEN)?.1.parse().ok()
 }
 
-/// Индексы OpkgTun, которые берёт ядро (ADR-0010).
-pub const OPKGTUN_POOL: std::ops::Range<u32> = 0..16;
-
-/// Младший свободный `OpkgTun<N>`: нет записи NDMS с таким id, нет устройства
-/// `opkgtun<N>` — живое устройство без записи создание не переживёт (rci B7), — и id
-/// не держит `link` другого туннеля: запись могла пропасть мимо нас (потерянный
-/// IfDestroyed), и новый туннель на том же id стал бы «чужим» для прежнего (F517). Не
-/// держит и `creating` другого туннеля: номер выбран им и создаётся сейчас (или его
-/// создание прервалось, Р22).
-pub fn free_opkgtun(listed: &BTreeMap<String, Iface>, records: &Records, device_exists: &dyn Fn(&str) -> bool) -> Option<String> {
-    let linked = |id: &str| records.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id) || t.creating() == Some(id));
-    OPKGTUN_POOL
-        .map(|n| (format!("OpkgTun{n}"), format!("opkgtun{n}")))
-        .find(|(id, dev)| !listed.contains_key(id) && !linked(id) && !device_exists(dev))
-        .map(|(id, _)| id)
+/// Младший свободный номер класса (В3): `<Класс><N>` нет в свежем списке `listed`, не
+/// `taken` (`link`/`creating` туннелей ядра) и у `OpkgTun` нет устройства `opkgtun<N>` —
+/// живое устройство без записи создание не переживёт (rci B7). Таблиц пределов нет: предел
+/// знает прошивка (`index N is too large`). Верхней границы нет — `listed` конечен, цикл
+/// кончается.
+pub fn guest_free(class: IfaceClass, listed: &BTreeMap<String, Iface>, taken: &dyn Fn(&str) -> bool, device_exists: &dyn Fn(&str) -> bool) -> String {
+    let free = |n: u32| {
+        let id = format!("{}{n}", class.as_str());
+        let busy = listed.contains_key(&id) || taken(&id) || (class == IfaceClass::OpkgTun && device_exists(&format!("opkgtun{n}")));
+        (!busy).then_some(id)
+    };
+    (0..).find_map(free).expect("номер найдётся: занятых конечное число")
 }
 
-/// Живые устройства пула `OpkgTun` — снимок для `free_opkgtun` внутри мутатора хранилища
-/// (там sysfs не читаем: мутатор чистый и быстрый).
-pub fn live_opkgtun_devices(device_exists: &dyn Fn(&str) -> bool) -> std::collections::BTreeSet<String> {
-    OPKGTUN_POOL.map(|n| format!("opkgtun{n}")).filter(|d| device_exists(d)).collect()
+/// Младший свободный `OpkgTun<N>` туннеля ядра — правило `guest_free`; id занят и `link`
+/// другого туннеля: запись могла пропасть мимо нас (потерянный IfDestroyed), и новый туннель
+/// на том же id стал бы «чужим» для прежнего (F517), — и `creating` другого туннеля: номер
+/// выбран им и создаётся сейчас (или его создание прервалось, Р22).
+pub fn free_opkgtun(listed: &BTreeMap<String, Iface>, records: &Records, device_exists: &dyn Fn(&str) -> bool) -> String {
+    guest_free(IfaceClass::OpkgTun, listed, &|id| taken_by_tunnels(records, id), device_exists)
+}
+
+/// id NDMS занят туннелем ядра: его `link` или его `creating` (пул общий с модулями, В3).
+pub fn taken_by_tunnels(records: &Records, id: &str) -> bool {
+    records.iter().any(|(_, t)| t.link().is_some_and(|l| l.ndms() == id) || t.creating() == Some(id))
+}
+
+/// Устройства `opkgtun<N>` из перечня sysfs — снимок для `free_opkgtun` внутри мутатора
+/// хранилища (там sysfs не читаем: мутатор чистый и быстрый).
+pub fn live_opkgtun_devices(sysfs_names: &[String]) -> BTreeSet<String> {
+    sysfs_names
+        .iter()
+        .filter(|d| d.strip_prefix("opkgtun").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -125,6 +137,13 @@ mod tests {
         }
     }
 
+    // Метка интерфейса модуля (`awgm_proto::ndms::labeled`) туннелю ядра не принадлежит.
+    // Мутация: `TunnelId::from_str` принимает любую строку → `Some`, красный.
+    #[test]
+    fn tunnels_module_label_is_not_tunnel_owner() {
+        assert_eq!(owner("x [awgm:hello/srv-1]"), None);
+    }
+
     // Мутация: без проверки устройства → OpkgTun1, красный.
     #[test]
     fn tunnels_adr10_free_opkgtun_skips_listed_and_live_devices() {
@@ -134,13 +153,37 @@ mod tests {
         i.id = "OpkgTun0".into();
         m.insert(i.id.clone(), i);
         let none = Records::default();
-        assert_eq!(free_opkgtun(&m, &none, &|d| d == "opkgtun1").as_deref(), Some("OpkgTun2"));
-        for n in OPKGTUN_POOL {
+        assert_eq!(free_opkgtun(&m, &none, &|d| d == "opkgtun1"), "OpkgTun2");
+    }
+
+    // В3: пула нет — заняты `OpkgTun0…16` → `OpkgTun17`. Мутация: вернуть границу 16 → красный.
+    #[test]
+    fn tunnels_opkgtun_number_has_no_pool_limit() {
+        let mut m = map_from_fixture(KN1810);
+        for n in 0..=16 {
             let mut i = m["OpkgTun10"].clone();
             i.id = format!("OpkgTun{n}");
             m.insert(i.id.clone(), i);
         }
-        assert_eq!(free_opkgtun(&m, &none, &|_| false), None);
+        assert_eq!(free_opkgtun(&m, &Records::default(), &|_| false), "OpkgTun17");
+        let names = ["opkgtun3", "opkgtun20", "eth0", "opkgtun", "opkgtunx"].map(String::from);
+        assert_eq!(live_opkgtun_devices(&names), ["opkgtun3".to_owned(), "opkgtun20".to_owned()].into());
+    }
+
+    // В3: пул общий с туннелями ядра. Мутация: не спрашивать `taken` → OpkgTun1, красный.
+    #[test]
+    fn guest_free_shared_pool() {
+        let mut m = map_from_fixture(KN1810);
+        let mut i = m["OpkgTun10"].clone();
+        i.id = "OpkgTun0".into();
+        m.insert(i.id.clone(), i);
+        let taken = |id: &str| id == "OpkgTun1" || id == "Wireguard1";
+        assert_eq!(guest_free(IfaceClass::OpkgTun, &m, &taken, &|d| d == "opkgtun2"), "OpkgTun3");
+        // Подряд занято до 40 — границы нет.
+        assert_eq!(guest_free(IfaceClass::OpkgTun, &m, &|id| id != "OpkgTun40" && id != "OpkgTun10", &|d| d == "opkgtun10"), "OpkgTun40");
+        assert!(m.contains_key("Wireguard0"));
+        assert_eq!(guest_free(IfaceClass::Wireguard, &m, &taken, &|_| true), "Wireguard2");
+        assert_eq!(guest_free(IfaceClass::Proxy, &m, &taken, &|_| true), "Proxy0");
     }
 
     // Мутация: без проверки `link` записей → OpkgTun2, красный.
@@ -152,15 +195,14 @@ mod tests {
         m.insert(i.id.clone(), i);
         let mut d = CoreData::default();
         for (n, t) in ["t-aaaaaa", "t-bbbbbb"].into_iter().enumerate() {
-            record::create(&mut d, id(t), record::sample(&format!("tun{n}")), 1).unwrap();
+            record::create(&mut d, id(t), record::sample(&format!("tun{n}")), None, 1).unwrap();
         }
         let l = Link::from_system(Backend::Kernel, "OpkgTun1".into(), "opkgtun1".into());
         record::set_link(&mut d, &id("t-aaaaaa"), Some(l)).unwrap();
-        assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2").as_deref(), Some("OpkgTun3"));
+        assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2"), "OpkgTun3");
         // Номер, выбранный другим туннелем (`creating`), тоже занят.
         record::set_creating(&mut d, &id("t-bbbbbb"), Some("OpkgTun3".into())).unwrap();
-        assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2").as_deref(), Some("OpkgTun4"));
-        assert_eq!(live_opkgtun_devices(&|d| d == "opkgtun2" || d == "eth0"), ["opkgtun2".to_owned()].into());
+        assert_eq!(free_opkgtun(&m, &d.tunnels, &|d| d == "opkgtun2"), "OpkgTun4");
     }
 
     const NAMES: [&str; 7] = ["OpkgTun", "opkgtun", "Wireguard", "nwg", "wg", "awg", "t2s"];

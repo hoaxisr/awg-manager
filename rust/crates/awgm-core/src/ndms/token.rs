@@ -763,6 +763,7 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert_eq!(
             found,
             vec![
+                at("module/sup.rs", "process::Command"),
                 at("ndms/token.rs", "/bin/ndmc"),
                 at("ndms/token.rs", "process::Command"),
                 at("ndms/token.rs", "tokio::process"),

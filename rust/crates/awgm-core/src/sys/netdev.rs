@@ -55,6 +55,12 @@ pub fn tun_holder(proc: &Path, dev: &str) -> Option<u32> {
     None
 }
 
+/// Имена устройств из перечня sysfs (`/sys/class/net` — tmpfs ядра, не флеш). Не-UTF-8 имя
+/// пропускается: имена, которые мы сверяем (`opkgtun<N>`), — ASCII.
+pub fn names(sysfs: &Path) -> std::io::Result<Vec<String>> {
+    Ok(std::fs::read_dir(sysfs)?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +72,18 @@ mod tests {
         for (f, body) in files {
             std::fs::write(d.join(name).join(f), body).unwrap();
         }
+    }
+
+    // Мутация: `names` отдаёт пустой перечень → красный.
+    #[test]
+    fn netdev_names_lists_sysfs() {
+        let d = TmpDir::new("netdev-names");
+        dev(&d, "opkgtun3", &[]);
+        dev(&d, "eth0", &[]);
+        let mut n = names(&d).unwrap();
+        n.sort();
+        assert_eq!(n, ["eth0", "opkgtun3"]);
+        assert!(names(&d.join("none")).is_err());
     }
 
     #[test]
@@ -92,6 +110,24 @@ mod tests {
         assert_eq!(kind(&d.join("missing"), "opkgtun0"), DevKind::Absent);
     }
 
+    /// Каталог без прав до конца области: и при панике `TmpDir` сможет его удалить.
+    struct Locked(std::path::PathBuf);
+
+    impl Locked {
+        fn new(p: std::path::PathBuf) -> Locked {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            Locked(p)
+        }
+    }
+
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    // Права у `88/fdinfo` возвращает `Locked` — и при провале проверки. Мутация: провал
+    // проверки между ними и `Locked` без `Drop` → каталог в /tmp остаётся.
     #[test]
     fn tunnels_b3_tun_holder_found_by_fdinfo() {
         let d = TmpDir::new("proc");
@@ -109,7 +145,7 @@ mod tests {
         std::fs::create_dir_all(d.join("77/fdinfo/1")).unwrap();
         // Каталог fdinfo без прав (чужой uid): держатель не доказан.
         fd("88", "5", "iff:\topkgtun6\n");
-        std::fs::set_permissions(d.join("88/fdinfo"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let locked = Locked::new(d.join("88/fdinfo"));
         let readable = std::fs::read_dir(d.join("88/fdinfo")).is_ok();
         assert_eq!(tun_holder(&d, "opkgtun3"), Some(41));
         assert_eq!(tun_holder(&d, "opkgtun30"), Some(55));
@@ -120,6 +156,7 @@ mod tests {
         if !readable {
             assert_eq!(tun_holder(&d, "opkgtun6"), None, "нечитаемый fdinfo");
         }
-        std::fs::set_permissions(d.join("88/fdinfo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(locked);
+        assert_eq!(std::fs::metadata(d.join("88/fdinfo")).unwrap().permissions().mode() & 0o777, 0o755);
     }
 }
