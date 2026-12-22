@@ -8,7 +8,7 @@ reload status of B37, and what B17, B22 and B35 say about shoes, are from the
 same branch at `d6d54d69`; `close_on_failure` and `dns_https_records` are at
 `9ca464dd`, version `0.3.8-awgm.2`, the oldest the module runs. The library was run against that build on Linux, in
 network namespaces; no router.
-Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q19 are open.
+Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q21 are open.
 B1-B37 cover the library part, B38-B54 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
@@ -689,6 +689,60 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   or the module offers to set the DNS server of a segment or policy; this is a new
   behaviour, not a port. Recommendation: (a) until the servers module, which
   brings the redirect. Decision: - .
+
+- **Q20 - A start before the network is there.** The right is kept across a
+  reboot and the core starts modules without waiting for WAN, so shoes can start
+  first. With a remote list, no cache (B35, the default) and no network, the
+  download fails, the one restart of B12 fails at once too, and by B46 no event
+  sends that configuration again: routing stays off until the user acts. Seen in
+  the devkit with a list server that started later: two attempts, then tunnel
+  events caused no request, and enable recovered. Not seen on a router. The
+  exception is an event that changes the configuration, such as a tunnel of the
+  model getting its `link` after the failure. 2.x covered this by restarting on
+  its watchdog; it also kept `cache.db`, where sing-box holds downloaded lists,
+  on flash by default (`operator_baseconfig.go`). Options:
+  (a) accept. Costs nothing; after a power cut routing can stay off until the
+  user notices.
+  (b) after a failed list download, and only then, let an event that can mean new
+  connectivity allow one new start: `iface.changed` with `ifipchanged` or
+  `iflayerchanged`, or `tunnel.changed` of the tunnel the list goes through. The
+  core publishes `iface.changed` for every NDMS hook of every interface, each
+  layer separately, and the module is not told which interface is WAN: dozens at
+  boot, then one group for each client VPN connect, Wi-Fi or lease change (read
+  from the code and `MODULES.md`, not counted on a router). A `nativewg` tunnel
+  also sends `tunnel.changed` when its handshake is lost (about 3 minutes
+  without one) or regained. A list that is simply gone costs two downloads and a
+  start of shoes on each of them, for ever; and an address can appear before DNS
+  or the clock is good, which may spend the attempt.
+  (c) a cache directory by default, beside the data file. shoes then starts from
+  the last good copy, whatever its age, without the network, and refreshes it
+  later. Costs space and writes on the router's storage, about the size of the
+  lists each time one changes; the first start with a new list still needs the
+  network, when the user is there to see it; a list can be stale until it is
+  refreshed.
+  Recommendation: (c). It covers the reboot without any new rule about events.
+  Decision: - .
+- **Q21 - A routed range can contain a tunnel's endpoint.** B51 then routes the
+  encrypted packets of that tunnel towards the TUN too. For a `kernel` tunnel
+  the core puts a host route to the endpoint past the tunnel into main
+  (`tunnel/route.rs`, core B16 and B18), and the longer prefix wins over the
+  range. It does not help when the range is exactly that `/32` or `/128`: the
+  module's NDMS route and the core's line then have the same prefix, and which
+  stays is not known. For a `nativewg` tunnel the core adds no route
+  (`tunnel/native.rs` has none), and no code here shows that NDMS adds one for a
+  peer's endpoint. If it does not, a range sent to that tunnel is a loop: its own
+  packets enter the TUN and shoes sends them into the tunnel again, so it never
+  connects; the endpoint of another tunnel in the range ends up inside this one.
+  2.x was the same: host routes for kernel tunnels only (`SetupEndpointRoute`),
+  and `desiredTunCIDRs` leaves out private ranges, not endpoints. Not checked on
+  a router, nor how policy tables treat the router's own packets. Options:
+  (a) accept, as 2.x; (b) the module routes such a range without the endpoint
+  addresses that `GET /tunnels` gives, split into the prefixes around them, again
+  on `tunnel.changed`, and says so in the state; (c) the module leaves the whole
+  range out, or refuses it, and the rest of the range goes direct; (d) the core
+  puts the host route for `nativewg` too, which also covers routes the user adds.
+  Recommendation: (d) after `ip route get <endpoint>` on a router shows that it
+  is needed, else nothing. Decision: - .
 
 ## Go tests
 
