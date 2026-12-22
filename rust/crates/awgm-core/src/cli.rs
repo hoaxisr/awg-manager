@@ -19,23 +19,27 @@ use crate::ndms::token::SysNdmc;
 use crate::ndms::transport::{self, RciConfig};
 use crate::ndms::write::{WriteError, post_checked, tolerate_none};
 
-#[cfg(not(feature = "dev"))]
-pub(crate) const USAGE: &str = "usage: awgm-core --version
-       awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
+/// Текст usage; `$serve` — флаги `serve` сверх общих (у dev-сборки — `--module`).
+macro_rules! usage {
+    ($serve:literal) => {
+        concat!(
+            "usage: awgm-core --version
+       awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]",
+            $serve,
+            "
        awgm-core api --listen <addr> <METHOD> <path> [json]
        awgm-core ndms get <path> [--rci <addr>] [--token]
        awgm-core ndms post <json> [--rci <addr>] [--token]
        awgm-core ndms save [--rci <addr>] [--token]
-       awgm-core ndms watch";
+       awgm-core ndms watch"
+        )
+    };
+}
 
+#[cfg(not(feature = "dev"))]
+pub(crate) const USAGE: &str = usage!("");
 #[cfg(feature = "dev")]
-pub(crate) const USAGE: &str = "usage: awgm-core --version
-       awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>] [--module <имя>=<каталог>]...
-       awgm-core api --listen <addr> <METHOD> <path> [json]
-       awgm-core ndms get <path> [--rci <addr>] [--token]
-       awgm-core ndms post <json> [--rci <addr>] [--token]
-       awgm-core ndms save [--rci <addr>] [--token]
-       awgm-core ndms watch";
+pub(crate) const USAGE: &str = usage!(" [--module <имя>=<каталог>]...");
 
 pub(crate) const CLI_TOKEN_DESCRIPTION: &str = "awgm-core-cli";
 

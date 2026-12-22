@@ -120,6 +120,21 @@ fn serve_module_flag_unknown_without_dev() {
     assert!(!err.lines().any(|l| l.starts_with("E ")), "{err}");
 }
 
+// Dev-сборка флаг знает: в usage он есть, негодный `--module` — отказ старта строкой `E `,
+// а не usage. Мутации: dev-USAGE без `--module`; `"--module" => return None` → красный.
+#[cfg(feature = "dev")]
+#[test]
+fn serve_module_flag_known_with_dev() {
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve"]).output().unwrap();
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("usage: ") && err.contains("[--module <имя>=<каталог>]..."), "{err}");
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--listen", "127.0.0.1:0", "--module", "hello=/x"]).output().unwrap();
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("E --module hello=/x: ") && !err.contains("usage"), "{err}");
+}
+
 /// Срок-предохранитель ожиданий: зависание — провал, а не вечный тест.
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -318,4 +333,19 @@ fn serve_second_core_keeps_first_core_sock() {
     std::os::unix::net::UnixStream::connect(&sock).expect("сокет первого ядра не принимает");
     let (ok, lines) = first.exit(true);
     assert!(ok, "{lines:#?}");
+}
+
+// Dev-сборка говорит о себе при старте — до готовности ядра. Мутация: без строки
+// `сборка dev` в `serve` → красный.
+#[cfg(feature = "dev")]
+#[test]
+fn serve_dev_build_warns_on_start() {
+    let (t, rci) = (tmp("devwarn"), Rci::start(false));
+    let mut core = Core::start(&t, &rci);
+    core.wait_line("I ядро готово");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    let w = "W сборка dev (AWGM-DEV-UNSIGNED-MODULES): неподписанные модули разрешены";
+    let at = lines.iter().position(|l| l == w).unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(at < lines.iter().position(|l| l == "I ядро готово").unwrap(), "{lines:#?}");
 }

@@ -42,6 +42,15 @@ use crate::tunnel::supervisor::{TunnelError, Tunnels};
 /// Предел `sun_path` (с завершающим нулём): путь в 108 байт и длиннее не привязать.
 pub(crate) const SUN_PATH_MAX: usize = 108;
 
+/// Путь сокета помещается в `sun_path`; иначе отказ с путём и длиной.
+pub(crate) fn check_sock_len(path: &Path) -> Result<(), String> {
+    let len = path.as_os_str().len();
+    if len >= SUN_PATH_MAX {
+        return Err(format!("{}: путь сокета {len} байт, предел sun_path — меньше {SUN_PATH_MAX}", path.display()));
+    }
+    Ok(())
+}
+
 pub struct CoreSock {
     pub tunnels: Tunnels,
     pub ndms: Ndms,
@@ -62,10 +71,7 @@ struct St {
 /// spool с другими правами), старый файл снимается, сокет 0600 (MODULES.md §8).
 pub fn bind(run_dir: &Path) -> Result<UnixListener, String> {
     let path = run_dir.join(CORE_SOCK_FILE);
-    let len = path.as_os_str().len();
-    if len >= SUN_PATH_MAX {
-        return Err(format!("{}: путь сокета {len} байт, предел sun_path — меньше {SUN_PATH_MAX}", path.display()));
-    }
+    check_sock_len(&path)?;
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_dir).map_err(|e| err(run_dir, e))?;
     // `mode` у `DirBuilder` режется umask и не касается существующего каталога.

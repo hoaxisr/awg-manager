@@ -28,7 +28,7 @@ use tokio::time::{Instant, sleep_until};
 
 use super::{ActionError, Paths, Shared, Slot, lock};
 use crate::bus::{Bus, Event};
-use crate::coresock::SUN_PATH_MAX;
+use crate::coresock::check_sock_len;
 use crate::log;
 use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::Tunnels;
@@ -436,10 +436,7 @@ impl Owner {
     fn spawn_proc(&self) -> Result<Run, String> {
         let slot = self.slot();
         let (m, dir, sock) = (&slot.installed.manifest, &slot.installed.dir, &slot.sock);
-        let len = sock.as_os_str().len();
-        if len >= SUN_PATH_MAX {
-            return Err(format!("{}: путь сокета {len} байт, предел sun_path — меньше {SUN_PATH_MAX}", sock.display()));
-        }
+        check_sock_len(sock)?;
         crate::create_data_dir(&self.paths.data)?;
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
         let run_dir = self.paths.run.join(module_run_dir(&m.name));
@@ -734,6 +731,7 @@ impl Owner {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::coresock::SUN_PATH_MAX;
     use crate::data::CoreData;
     use crate::module::{Installed, ModuleInfo, Modules, ReadyError};
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};

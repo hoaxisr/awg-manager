@@ -105,7 +105,9 @@ fn load_dev_module(spec: &str, run: &Path) -> Result<Installed, String> {
     let fail = |why: String| format!("--module {spec}: {why}");
     let (name, dir) = spec.split_once('=').ok_or_else(|| fail("нужно <имя>=<каталог>".to_owned()))?;
     let name: awgm_proto::name::ModuleName = name.parse().map_err(fail)?;
-    let dir = PathBuf::from(dir);
+    // Канонический путь: `bin` проверяется и запускается один и тот же (относительный `bin`
+    // без каталога `Command` искал бы в PATH), `AWGM_MODULE_DIR` не зависит от cwd.
+    let dir = std::fs::canonicalize(dir).map_err(|e| fail(format!("каталог {dir:?}: {e}")))?;
     let mf = dir.join("manifest.json");
     let bytes = std::fs::read(&mf).map_err(|e| fail(format!("{}: {e}", mf.display())))?;
     let manifest = awgm_proto::manifest::Manifest::parse(&bytes).map_err(|e| fail(format!("{}: {e}", mf.display())))?;
@@ -117,11 +119,7 @@ fn load_dev_module(spec: &str, run: &Path) -> Result<Installed, String> {
     if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
         return Err(fail(format!("{} — не исполняемый файл", bin.display())));
     }
-    let sock = module::sock_path(run, &name);
-    let len = sock.as_os_str().len();
-    if len >= coresock::SUN_PATH_MAX {
-        return Err(fail(format!("{}: путь сокета {len} байт, предел sun_path — меньше {}", sock.display(), coresock::SUN_PATH_MAX)));
-    }
+    coresock::check_sock_len(&module::sock_path(run, &name)).map_err(fail)?;
     Ok(Installed { manifest: Arc::new(manifest), dir })
 }
 
@@ -518,28 +516,78 @@ mod tests {
         assert!(found[0].0 == "ndms/save.rs" && found[0].1.starts_with("pub fn status("), "{found:?}");
     }
 
-    // Без feature `dev` маркер dev-сборки живёт только в строке сразу за
+    // Без feature `dev` маркер dev-сборки живёт только в элементах под
     // `#[cfg(feature = "dev")]`: в выпуск он не попадает. Мутация: снять cfg у `DEV_MARKER`
     // → красный (и сборка выпуска ломается на `--module`).
     #[cfg(not(feature = "dev"))]
     #[test]
     fn release_sources_have_no_marker_outside_cfg() {
-        /// Строки с маркером не сразу за `#[cfg(feature = "dev")]`: (файл, номер строки).
+        /// Строки с маркером вне элементов под `#[cfg(feature = "dev")]`: (файл, номер строки).
+        /// Элемент — строки за cfg до баланса скобок и конца на `;`, `,` или `}`; строки
+        /// следующих атрибутов (`#[…]`) так не кончаются и входят в элемент. Страж по тексту:
+        /// скобки внутри строковых литералов он тоже считает.
         fn outside(files: &[(String, String)]) -> Vec<(String, usize)> {
             let mut out = Vec::new();
             for (rel, code) in files {
                 let lines: Vec<&str> = code.lines().collect();
-                for (i, l) in lines.iter().enumerate() {
-                    if l.contains("AWGM-DEV-UNSIGNED-MODULES") && (i == 0 || lines[i - 1].trim() != "#[cfg(feature = \"dev\")]") {
+                let mut i = 0;
+                while i < lines.len() {
+                    if lines[i].trim() == "#[cfg(feature = \"dev\")]" {
+                        i += 1;
+                        let mut depth = 0i32;
+                        while i < lines.len() {
+                            let l = lines[i];
+                            i += 1;
+                            for c in l.chars() {
+                                match c {
+                                    '(' | '[' | '{' => depth += 1,
+                                    ')' | ']' | '}' => depth -= 1,
+                                    _ => {}
+                                }
+                            }
+                            if depth <= 0 && l.trim_end().ends_with([';', ',', '}']) {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if lines[i].contains("AWGM-DEV-UNSIGNED-MODULES") {
                         out.push((rel.clone(), i + 1));
                     }
+                    i += 1;
                 }
             }
             out
         }
         let m = "\"AWGM-DEV-UNSIGNED-MODULES\"";
-        let planted = [("x.rs".to_owned(), format!("const A: &str = {m};\n#[cfg(feature = \"dev\")]\nconst B: &str = {m};\nconst C: &str = {m};\n"))];
-        assert_eq!(outside(&planted), [("x.rs".to_owned(), 1), ("x.rs".to_owned(), 4)]);
+        let cfg = "#[cfg(feature = \"dev\")]";
+        let planted = [(
+            "x.rs".to_owned(),
+            [
+                format!("const A: &str = {m};"),
+                cfg.to_owned(),
+                format!("const B: &str = {m};"),
+                cfg.to_owned(),
+                "fn f() {".to_owned(),
+                format!("    g({m});"),
+                "}".to_owned(),
+                cfg.to_owned(),
+                "#[inline]".to_owned(),
+                format!("fn h() -> &'static str {{ {m} }}"),
+                cfg.to_owned(),
+                "log(format_args!(".to_owned(),
+                format!("    {m},"),
+                "));".to_owned(),
+                cfg.to_owned(),
+                "const L: &[&str] = &[".to_owned(),
+                "    \"x\",".to_owned(),
+                format!("    {m},"),
+                "];".to_owned(),
+                format!("const C: &str = {m};"),
+            ]
+            .join("\n"),
+        )];
+        assert_eq!(outside(&planted), [("x.rs".to_owned(), 1), ("x.rs".to_owned(), 20)]);
         let src = crate::testutil::prod_sources();
         assert!(src.iter().any(|(_, c)| c.contains("AWGM-DEV-UNSIGNED-MODULES")), "сканер не видит маркер");
         assert_eq!(outside(&src), []);
@@ -560,8 +608,8 @@ mod tests {
     }
 
     // Каждая проверка `--module` отказывает с понятным текстом; сокет — ровно на границе
-    // `sun_path`. Мутации: без проверки имени, `manifest.name`, файла `bin`, бита x;
-    // `>` вместо `>=` у длины сокета → красный.
+    // `sun_path`; каталог — канонический. Мутации: без проверки имени, `manifest.name`,
+    // `is_file`, бита x; `>` вместо `>=` у длины сокета; без `canonicalize` → красный.
     #[cfg(feature = "dev")]
     #[test]
     fn dev_module_spec_checked() {
@@ -575,12 +623,26 @@ mod tests {
         assert!(e.contains("имя модуля \"Hello\""), "{e}");
         let none = t.join("none");
         let e = err(&format!("hello={}", none.display()), &run);
-        assert!(e.contains(&none.join("manifest.json").display().to_string()), "{e}");
+        assert!(e.contains(&format!("каталог {:?}", none.display().to_string())), "{e}");
+        let empty = t.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let e = err(&format!("hello={}", empty.display()), &run);
+        assert!(e.contains(&empty.join("manifest.json").display().to_string()), "{e}");
         let e = err(&format!("other={ok}"), &run);
         assert!(e.contains("имя hello, а не other"), "{e}");
         let noexec = dev_dir(&t, "noexec", "hello", 0o644);
         let e = err(&format!("hello={noexec}"), &run);
         assert!(e.contains("не исполняемый"), "{e}");
+        let bindir = dev_dir(&t, "bindir", "hello", 0o755);
+        let bin = Path::new(&bindir).join("awgm-mod-hello");
+        std::fs::remove_file(&bin).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = err(&format!("hello={bindir}"), &run);
+        assert!(e.contains("не исполняемый"), "{e}");
+        // Пустой каталог — не cwd: отказ, а не `./manifest.json` и `bin` из PATH.
+        let e = err("hello=", &run);
+        assert!(e.contains("каталог \"\""), "{e}");
         let nobin = dev_dir(&t, "nobin", "hello", 0o755);
         let bin = Path::new(&nobin).join("awgm-mod-hello");
         std::fs::remove_file(&bin).unwrap();
@@ -591,8 +653,15 @@ mod tests {
         let e = err(&format!("hello={ok}"), &at(108));
         assert!(e.contains("108 байт"), "{e}");
         load_dev_module(&format!("hello={ok}"), &at(107)).unwrap();
+        let canon = std::fs::canonicalize(&ok).unwrap();
         let i = load_dev_module(&format!("hello={ok}"), &run).unwrap();
-        assert_eq!((i.manifest.name.as_str(), i.dir.as_path()), ("hello", Path::new(&ok)));
+        assert_eq!((i.manifest.name.as_str(), &i.dir), ("hello", &canon));
+        // Относительный каталог (от cwd теста) становится абсолютным.
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+        let rel = format!("{up}{}", canon.strip_prefix("/").unwrap().display());
+        assert!(Path::new(&rel).is_relative());
+        let i = load_dev_module(&format!("hello={rel}"), &run).unwrap();
+        assert_eq!(i.dir, canon);
     }
 
     // `--module` повторяется: два флага — два модуля по порядку; одно имя дважды — отказ.
