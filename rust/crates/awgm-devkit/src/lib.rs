@@ -21,6 +21,10 @@ pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_in
 /// `testutil_spool_file_name_matches_core`.
 pub const SPOOL_FILE: &str = "ndm-hooks";
 
+/// Каталог в `std::env::temp_dir()`, а не в `target/`: под ним как под `--sys-root` лежат
+/// сокеты (`var/run/awgm-core/core.sock`, `mod-<имя>.sock`, шина ndm), а путь сокета короче
+/// 108 байт `sun_path` (SUN_LEN). Имя `awgm-<pid>-<n>-<name>` в `/tmp` даёт 65 байт до
+/// `core.sock` и 81 до `mod-<16 букв>.sock`; в `rust/target/tmp` того же — 137, за пределом.
 pub struct TmpDir(PathBuf);
 
 impl TmpDir {

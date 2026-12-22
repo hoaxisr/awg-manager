@@ -202,9 +202,11 @@ impl Serve {
                 tick();
             }
         });
-        let addr = rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("serve не стал слушать: {:?}", lines.lock().unwrap()));
-        watch_events(&addr);
-        Serve { child: Some(child), addr, lines, reader: Some(reader) }
+        // Страж — до первого возможного провала: его Drop подбирает процесс `serve`.
+        let mut s = Serve { child: Some(child), addr: String::new(), lines, reader: Some(reader) };
+        s.addr = rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("serve не стал слушать: {:?}", s.lines.lock().unwrap()));
+        watch_events(&s.addr, WAIT);
+        s
     }
 
     fn api(&self, args: &[&str]) -> Output {
@@ -254,16 +256,20 @@ fn tick() {
 }
 
 /// Поток `/api/events` ядра: каждый кадр (`\n\n`) — `tick`. Кончается с ядром.
-fn watch_events(addr: &str) {
+fn watch_events(addr: &str, bound: Duration) {
     let mut c = TcpStream::connect(addr).unwrap();
     c.write_all(b"GET /api/events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
-    // Отказ (401, 503) — провал сразу, а не ожидание до предохранителя.
+    // Отказ (401, 503) — провал сразу, а не ожидание до предохранителя; молчание — провал
+    // по `bound`. Дальше поток читается без срока: кончается с ядром.
+    c.set_read_timeout(Some(bound)).unwrap();
     let mut status = Vec::new();
     let mut b = [0u8; 1];
     while !status.ends_with(b"\r\n") {
-        assert_eq!(c.read(&mut b).unwrap(), 1, "/api/events: соединение закрыто до статуса");
+        let n = c.read(&mut b).unwrap_or_else(|e| panic!("/api/events: нет статуса за {bound:?}: {e}"));
+        assert_eq!(n, 1, "/api/events: соединение закрыто до статуса");
         status.push(b[0]);
     }
+    c.set_read_timeout(None).unwrap();
     let status = String::from_utf8_lossy(&status);
     assert!(status.starts_with("HTTP/1.1 200 "), "/api/events: {status}");
     thread::spawn(move || {
@@ -309,6 +315,14 @@ fn wait_for(s: &Serve, what: &str, cond: impl FnMut() -> bool) {
 
 // Мутация: без последней проверки по истечении срока → `false`, красный. Срок нулевой —
 // граница выходит сразу, без настенных часов.
+/// Ядро приняло соединение и молчит: `watch_events` падает по сроку, а не висит.
+#[test]
+#[should_panic(expected = "нет статуса")]
+fn watch_events_bounded_on_silent_core() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    watch_events(&l.local_addr().unwrap().to_string(), Duration::from_millis(1));
+}
+
 #[test]
 fn wait_until_rechecks_after_bound() {
     let mut n = 0;
