@@ -173,26 +173,28 @@
     try {
       const editIndex = get(wizardEditRuleIndex);
       if (editIndex !== null && get(wizardEditMode)) {
-        await submitWizardEdit({
-          ruleIndex: editIndex,
-          editMode: get(wizardEditMode)!,
-          selectedTemplates: Array.from(get(templatesSelection)),
-          customFields: get(wizardCustom),
-          outboundCategory: get(wizardOutboundCategory)!,
-          tunnelTags: get(wizardTunnelTags),
-          compositeMode: get(wizardCompositeMode),
-          groups,
-          presets: get(presets),
-          existingRuleSetTags: get(ruleSets).map((r) => r.tag),
-          existingOutbounds: get(outbounds),
-          existingInlineRuleSetTag: get(wizardExistingInlineRuleSetTag),
-          wasInlineText: get(wizardWasInlineText),
+        const ruleIndex = editIndex;
+        await singboxRouterStore.editRows(async () => {
+          await submitWizardEdit({
+            ruleIndex,
+            editMode: get(wizardEditMode)!,
+            selectedTemplates: Array.from(get(templatesSelection)),
+            customFields: get(wizardCustom),
+            outboundCategory: get(wizardOutboundCategory)!,
+            tunnelTags: get(wizardTunnelTags),
+            compositeMode: get(wizardCompositeMode),
+            groups,
+            presets: get(presets),
+            existingRuleSetTags: get(ruleSets).map((r) => r.tag),
+            existingOutbounds: get(outbounds),
+            existingInlineRuleSetTag: get(wizardExistingInlineRuleSetTag),
+            wasInlineText: get(wizardWasInlineText),
+          });
+          await syncDnsAfterSave();
+          notifications.success(m.sb_router_wizard_rule_updated());
+          clearSelection();
+          closeAddWizard();
         });
-        await syncDnsAfterSave();
-        notifications.success(m.sb_router_wizard_rule_updated());
-        clearSelection();
-        closeAddWizard();
-        await singboxRouterStore.loadAll();
         return;
       }
 

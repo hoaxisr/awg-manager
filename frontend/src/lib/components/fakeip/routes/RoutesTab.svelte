@@ -159,16 +159,17 @@
 	}
 
 	// FakeIP staging не завязан на этот bulk-эндпоинт — backend сам делает один
-	// reload после применения, поэтому здесь достаточно fakeipConfig.loadAll().
+	// reload после применения, поэтому здесь достаточно fakeipConfig.editRows().
 	async function applyBulkOutbound(value: string): Promise<void> {
 		if (selected.size === 0 || bulkBusy) return;
 		bulkBusy = true;
 		try {
-			const { updated } = await api.singboxFakeIPBulkOutbound([...selected], value);
-			notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
-			selectMode = false;
-			selected = new Set();
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(async () => {
+				const { updated } = await api.singboxFakeIPBulkOutbound([...selected], value);
+				notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
+				selectMode = false;
+				selected = new Set();
+			});
 		} catch (e) {
 			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
@@ -281,8 +282,7 @@
 			const snapshot = get(fakeipConfig.rules);
 			fakeipConfig.applyRules(reorder(snapshot, from, to));
 			try {
-				await api.singboxFakeIPMoveRule(from, to);
-				await fakeipConfig.loadAll();
+				await fakeipConfig.editRows(() => api.singboxFakeIPMoveRule(from, to));
 			} catch (e) {
 				fakeipConfig.applyRules(snapshot);
 				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
@@ -319,14 +319,15 @@
 
 	// ── Handlers ─────────────────────────────────────────────────────────────
 	async function handleRuleSave(rule: SingboxRouterRule): Promise<void> {
-		if (ruleEditIdx !== null) {
-			await api.singboxFakeIPUpdateRule(ruleEditIdx, rule);
-		} else {
-			await api.singboxFakeIPAddRule(rule);
-		}
-		ruleEditIdx = null;
-		ruleAddOpen = false;
-		await fakeipConfig.loadAll();
+		await fakeipConfig.editRows(async () => {
+			if (ruleEditIdx !== null) {
+				await api.singboxFakeIPUpdateRule(ruleEditIdx, rule);
+			} else {
+				await api.singboxFakeIPAddRule(rule);
+			}
+			ruleEditIdx = null;
+			ruleAddOpen = false;
+		});
 	}
 
 	async function confirmDelete(): Promise<void> {
@@ -334,10 +335,11 @@
 		const idx = deleteIdx;
 		deleteBusy = true;
 		try {
-			await api.singboxFakeIPDeleteRule(idx);
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(async () => {
+				await api.singboxFakeIPDeleteRule(idx);
+				deleteIdx = null;
+			});
 			notifications.success(m.sb_router_rules_deleted());
-			deleteIdx = null;
 		} catch (e) {
 			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {

@@ -134,8 +134,7 @@
 			const snapshot = get(fakeipConfig.dnsServers);
 			fakeipConfig.applyDNSServers(reorder(snapshot, from, to));
 			try {
-				await api.singboxFakeIPMoveDNSServer(from, to);
-				await fakeipConfig.loadAll();
+				await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSServer(from, to));
 			} catch (e) {
 				fakeipConfig.applyDNSServers(snapshot);
 				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
@@ -147,8 +146,7 @@
 		const snapshot = get(fakeipConfig.dnsRules);
 		fakeipConfig.applyDNSRules(reorder(snapshot, from, to));
 		try {
-			await api.singboxFakeIPMoveDNSRule(from, to);
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSRule(from, to));
 		} catch (e) {
 			fakeipConfig.applyDNSRules(snapshot);
 			notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
@@ -268,24 +266,25 @@
 	}
 
 	async function handleDnsRuleAddSave(rule: SingboxRouterDNSRule): Promise<void> {
-		await api.singboxFakeIPAddDNSRule(rule);
-		dnsRuleAddOpen = false;
-		await fakeipConfig.loadAll();
+		await fakeipConfig.editRows(async () => {
+			await api.singboxFakeIPAddDNSRule(rule);
+			dnsRuleAddOpen = false;
+		});
 	}
 	async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule): Promise<void> {
-		if (dnsRuleEditIdx !== null) {
-			await api.singboxFakeIPUpdateDNSRule(dnsRuleEditIdx, rule);
-		}
-		dnsRuleEditIdx = null;
-		await fakeipConfig.loadAll();
+		await fakeipConfig.editRows(async () => {
+			if (dnsRuleEditIdx !== null) {
+				await api.singboxFakeIPUpdateDNSRule(dnsRuleEditIdx, rule);
+			}
+			dnsRuleEditIdx = null;
+		});
 	}
 	function handleDeleteDNSRule(idx: number): void {
 		pendingConfirm = { kind: 'rule', idx };
 	}
 	async function deleteDnsRule(idx: number): Promise<void> {
 		try {
-			await api.singboxFakeIPDeleteDNSRule(idx);
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteDNSRule(idx));
 			notifications.success(m.sb_router_expert_dns_rule_deleted());
 		} catch (e) {
 			notifyFailure((message) => m.sb_router_common_error({ message }), e);

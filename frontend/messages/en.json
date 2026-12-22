@@ -5307,8 +5307,7 @@
 	"device_proxy_deleted": "Proxy deleted",
 	"device_proxy_deleted_pending_apply": "The proxy was removed from the config, but sing-box has not been updated yet — the change will apply when the service is available again.",
 	"diag_checks_global_group": "Global",
-	"singbox_router_load_failed": "Could not load singbox-router",
-	"fakeip_config_load_failed": "Could not load the fakeip config",
+	"singbox_router_load_failed": "Could not load the sing-box routing settings",
 	"device_proxy_outbound_unavailable_via": "outbound unavailable — via {via}",
 	"bind_interface_label": "{label} · {name}",
 	"bind_interface_label_absent": "{label} · {name} (not in the system)",
@@ -7680,9 +7679,12 @@
 	"singbox_edit_link_failed": "Could not get the link",
 	"tunnels_route_via": "Via {name}",
 	"servers_ext_wiz_err_reality_apply": "Could not apply Reality",
-	"routing_singbox_rewrite_deleted_reload_failed": "The rewrite was deleted, but the list was not refreshed",
 	"diag_checks_report_failed": "Could not download the report",
 	"tunnel_state_idle": "Idle",
 	"access_policy_load_failed": "Could not load policies",
-	"routing_client_load_failed": "Could not load client rules"
+	"routing_client_load_failed": "Could not load client rules",
+	"singbox_list_stale": "The list was not refreshed, editing is disabled",
+	"singbox_list_outdated": "the list on screen is out of date, refresh it first",
+	"singbox_list_refreshing": "the list is still refreshing, try again in a few seconds",
+	"routing_singbox_rewrite_deleted": "The rewrite “{pattern}” was deleted"
 }

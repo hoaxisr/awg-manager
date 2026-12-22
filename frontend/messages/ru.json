@@ -5555,8 +5555,7 @@
 	"device_proxy_deleted": "Прокси удалён",
 	"device_proxy_deleted_pending_apply": "Прокси удалён из конфига, но sing-box ещё не обновлён — изменение применится, когда сервис снова будет доступен.",
 	"diag_checks_global_group": "Глобальные",
-	"singbox_router_load_failed": "Не удалось загрузить singbox-router",
-	"fakeip_config_load_failed": "Не удалось загрузить fakeip-конфиг",
+	"singbox_router_load_failed": "Не удалось загрузить настройки маршрутизации sing-box",
 	"device_proxy_outbound_unavailable_via": "выход недоступен — через {via}",
 	"bind_interface_label": "{label} · {name}",
 	"bind_interface_label_absent": "{label} · {name} (нет в системе)",
@@ -7934,9 +7933,12 @@
 	"singbox_edit_link_failed": "Не удалось получить ссылку",
 	"tunnels_route_via": "Через {name}",
 	"servers_ext_wiz_err_reality_apply": "Не удалось применить Reality",
-	"routing_singbox_rewrite_deleted_reload_failed": "Перезапись удалена, но список не обновился",
 	"diag_checks_report_failed": "Не удалось скачать отчёт",
 	"tunnel_state_idle": "Простаивает",
 	"access_policy_load_failed": "Не удалось загрузить политики",
-	"routing_client_load_failed": "Не удалось загрузить правила клиентов"
+	"routing_client_load_failed": "Не удалось загрузить правила клиентов",
+	"singbox_list_stale": "Список не обновился, правки отключены",
+	"singbox_list_outdated": "список на экране устарел, сначала обновите его",
+	"singbox_list_refreshing": "список ещё обновляется, повторите через несколько секунд",
+	"routing_singbox_rewrite_deleted": "Перезапись «{pattern}» удалена"
 }

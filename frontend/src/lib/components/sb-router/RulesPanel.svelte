@@ -18,6 +18,7 @@
   import { openAddWizard, openEditWizard } from './addWizardStore';
   import RuleCard from './RuleCard.svelte';
   import BulkSelectBar from './BulkSelectBar.svelte';
+  import StaleListGuard from './StaleListGuard.svelte';
   import { isSystemRule, singboxRuleToCard } from './adapters';
   import { classifyRuleSimplicity } from './simpleRule';
   import { prefillWizardFromRule } from './ruleWizardPrefill';
@@ -42,6 +43,8 @@
   const outbounds = singboxRouterStore.outbounds;
   const presets = singboxRouterStore.presets;
   const options = singboxRouterStore.options;
+  const listError = singboxRouterStore.error;
+  const listLoaded = singboxRouterStore.loaded;
 
   const rowElements = new Map<string, HTMLElement>();
 
@@ -170,11 +173,12 @@
     if (selected.size === 0 || bulkBusy) return;
     bulkBusy = true;
     try {
-      const { updated } = await api.singboxRouterBulkOutbound([...selected], value);
-      notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
-      selectMode = false;
-      selected = new Set();
-      await singboxRouterStore.loadAll();
+      await singboxRouterStore.editRows(async () => {
+        const { updated } = await api.singboxRouterBulkOutbound([...selected], value);
+        notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
+        selectMode = false;
+        selected = new Set();
+      });
     } catch (e) {
       notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
@@ -307,15 +311,16 @@
     const target = deleteTarget;
     deleteBusy = true;
     try {
-      await api.singboxRouterDeleteRule(target.index);
-      deleteIndex = null;
-      deleteTarget = null;
-      try {
-        await syncTunnelDnsRule();
-      } catch (e) {
-        notifyFailure((message) => m.sb_router_dns_sync_failed({ message }), e);
-      }
-      await singboxRouterStore.loadAll();
+      await singboxRouterStore.editRows(async () => {
+        await api.singboxRouterDeleteRule(target.index);
+        deleteIndex = null;
+        deleteTarget = null;
+        try {
+          await syncTunnelDnsRule();
+        } catch (e) {
+          notifyFailure((message) => m.sb_router_dns_sync_failed({ message }), e);
+        }
+      });
       notifications.success(m.sb_router_rules_deleted());
     } catch (e) {
       notifyFailure((message) => m.sb_router_common_error({ message }), e);
@@ -325,10 +330,10 @@
   }
 
   async function handleTextMatchersSave(rule: (typeof $rules)[number]) {
-    if (textMatchersEditIndex === null) return;
+    const index = textMatchersEditIndex;
+    if (index === null) return;
     try {
-      await api.singboxRouterUpdateRule(textMatchersEditIndex, rule);
-      await singboxRouterStore.loadAll();
+      await singboxRouterStore.editRows(() => api.singboxRouterUpdateRule(index, rule));
       notifications.success(m.sb_router_rules_addresses_updated());
       textMatchersEditIndex = null;
     } catch (e) {
@@ -585,8 +590,7 @@
     singboxRouterStore.applyRules(reorderRules(snapshot, fromIndex, to));
     cleanupDrag();
     try {
-      await api.singboxRouterMoveRule(fromIndex, to);
-      await singboxRouterStore.loadAll();
+      await singboxRouterStore.editRows(() => api.singboxRouterMoveRule(fromIndex, to));
     } catch (e) {
       singboxRouterStore.applyRules(snapshot);
       notifyFailure((message) => m.sb_router_rules_move_failed({ message }), e);
@@ -847,6 +851,7 @@
   }
 </script>
 
+<StaleListGuard error={$listError} loaded={$listLoaded} onretry={singboxRouterStore.loadAll}>
 <section class="rules-panel" bind:this={panelEl}>
   <header class="panel-header">
     <div class="title-group">
@@ -948,6 +953,7 @@
     />
   {/if}
 </section>
+</StaleListGuard>
 
 <ConfirmModal
   open={deleteIndex !== null}

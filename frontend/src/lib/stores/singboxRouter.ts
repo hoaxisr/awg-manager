@@ -1,7 +1,7 @@
-import { m } from '$lib/i18n';
 import { writable, derived, get } from 'svelte/store';
 import { api } from '$lib/api/client';
 import { awgTags } from './awgTags';
+import { createListFreshness } from './listFreshness';
 import { subscriptionsStore } from './subscriptions';
 import { singboxTunnels } from './singbox';
 import { buildOutboundOptions, type OutboundGroup } from '$lib/components/routing/singboxRouter/outboundOptions';
@@ -37,9 +37,6 @@ function createSingboxRouterStore() {
 	const dnsRewrites = writable<SingboxRouterDNSRewrite[]>([]);
 	const dnsGlobals = writable<SingboxRouterDNSGlobals>({ final: '', strategy: '' });
 	const staging = writable<RouterStagingStatusResponse | null>(null);
-	const loading = writable(false);
-	const initialized = writable(false);
-	const error = writable<string | null>(null);
 
 	// options — unified outbound dropdown groups for sub-tabs and wizard.
 	// Combines awgTags + sing-box tunnels + composite outbounds, with
@@ -83,22 +80,20 @@ function createSingboxRouterStore() {
 		ruleSets.set(normalizeRuleSetsForUI(next));
 	}
 
-	async function loadAll(): Promise<void> {
-		loading.set(true);
-		error.set(null);
-		try {
-			const [st, s, r, rs, o, p, ds, dr, drw, dg] = await Promise.all([
-				api.singboxRouterStatus(),
-				api.singboxRouterGetSettings(),
-				api.singboxRouterListRules(),
-				api.singboxRouterListRuleSets(),
-				api.singboxRouterListOutbounds(),
-				api.singboxRouterListPresets(),
-				api.singboxRouterListDNSServers(),
-				api.singboxRouterListDNSRules(),
-				api.singboxRouterListDNSRewrites(),
-				api.singboxRouterGetDNSGlobals(),
-			]);
+	const list = createListFreshness(async () => {
+		const [st, s, r, rs, o, p, ds, dr, drw, dg] = await Promise.all([
+			api.singboxRouterStatus(),
+			api.singboxRouterGetSettings(),
+			api.singboxRouterListRules(),
+			api.singboxRouterListRuleSets(),
+			api.singboxRouterListOutbounds(),
+			api.singboxRouterListPresets(),
+			api.singboxRouterListDNSServers(),
+			api.singboxRouterListDNSRules(),
+			api.singboxRouterListDNSRewrites(),
+			api.singboxRouterGetDNSGlobals(),
+		]);
+		return () => {
 			status.set(st);
 			settings.set(s);
 			setRulesWithKeys(r);
@@ -109,14 +104,8 @@ function createSingboxRouterStore() {
 			dnsRules.set(dr);
 			dnsRewrites.set(drw);
 			dnsGlobals.set(dg);
-		} catch (e) {
-			error.set(e instanceof Error ? e.message : m.singbox_router_load_failed());
-		} finally {
-			loading.set(false);
-			initialized.set(true);
-		}
-		void loadStaging();
-	}
+		};
+	}, () => void loadStaging());
 
 	async function loadStaging(): Promise<void> {
 		try {
@@ -213,10 +202,7 @@ function createSingboxRouterStore() {
 		staging: { subscribe: staging.subscribe } as import('svelte/store').Readable<RouterStagingStatusResponse | null>,
 		options: { subscribe: options.subscribe },
 		optionsReady: { subscribe: optionsReady.subscribe },
-		loading: { subscribe: loading.subscribe },
-		initialized: { subscribe: initialized.subscribe },
-		error: { subscribe: error.subscribe },
-		loadAll,
+		...list,
 		reloadStatus,
 		reloadSettings,
 		loadStaging,

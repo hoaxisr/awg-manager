@@ -116,7 +116,7 @@ describe('fakeipConfig store', () => {
 		await fakeipConfig.loadAll();
 
 		expect(get(fakeipConfig.initialized)).toBe(true);
-		expect(get(fakeipConfig.error)).toBe('network error');
+		expect(get(fakeipConfig.error)).toEqual(new Error('network error'));
 	});
 
 	it('ruleUiKeys has same length as rules after loadAll', async () => {
