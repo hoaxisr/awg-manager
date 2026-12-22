@@ -7,9 +7,9 @@ the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
 reload status of B37, and what B17, B22 and B35 say about shoes, are from the
 same branch at `d6d54d69`. The library was run against that build on Linux, in
 network namespaces; no router.
-Status: under decision: Q1-Q15 are decided, one part of Q11 and one of Q15 are open. B1-B37
-cover the library part and follow the agreed scope; anything that depends on an
-open question has no code.
+Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22). B1-B37 cover the library
+part and follow the agreed scope; what a decision adds to shoes or to later parts
+is named in it and has no code yet.
 
 ## Purpose
 
@@ -295,6 +295,8 @@ tunnel interfaces that already exist, and never passes through the module itself
     invalid is refused.
   - Without a cache a start needs the network: when a list cannot be downloaded,
     shoes does not start, the one restart of B12 fails too and routing is off.
+    Accepted by the maintainer on 2026-12-22, as in 2.x: the user has to see the
+    error, and the remedy is to download the list through a tunnel.
     A reload that cannot download is refused and the old lists keep serving
     (B37).
   - Adding, changing or removing the cache directory takes a restart (B10).
@@ -379,9 +381,14 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 ## Manifest
 
-The manifest declares the module's exclusion group and the core does not start a
-second engine module of that group while one runs (Q3). The user chooses by
-enabling a module. The field's format is not fixed yet.
+The manifest declares the module's exclusion group (`exclusive`, `MODULES.md` §2
+and §3, Q3). Engine modules of one group all run; one of them holds the right to
+have its engine on. This module takes the right (`POST /exclusive`) before it
+starts shoes, asks for it (`GET /exclusive`) on every start, and gives it back
+(`DELETE /exclusive`) only when shoes has stopped and its rules are gone. The
+holder is the user's choice of engine; the module keeps no "enabled" of its own.
+`exclusive.locks` names `/tmp/firc/fircd.lock`, so a `fircd` outside AWGM does not
+start beside shoes.
 
 ## API and events
 
@@ -427,7 +434,8 @@ None in this part. `public`: none.
   only one may do so at a time; the contract has no way to say it. Recommendation:
   the core owns the choice, by one mechanism for both modules. Decision: mutual
   exclusion of modules: each declares an exclusion group in its manifest and the
-  core enforces it, see Manifest.
+  core enforces it. Made precise on 2026-12-22: what is excluded is a second
+  enabled engine, not the module's process; see Manifest.
 - **Q4 - Outcome of a reload.** SIGHUP has no answer: when shoes refuses a
   configuration that passed the check, the old one keeps running and only a log
   line says so. Options: (a) accept; (b) shoes reports the active generation
@@ -463,7 +471,7 @@ None in this part. `public`: none.
     does it. Options: (a) accept that they stay; (b) add it to shoes, closing them
     only when their member fails, not when the first member returns.
     Recommendation: (b), because after a failure they hang until their own
-    timeout. Decision: - .
+    timeout. Decision: (b); the change belongs to shoes.
 - **Q12 - Traffic history with the panel closed.** Go reads the stream all the time
   and feeds the speed graphs even when nobody watches (`traffic.go`). With Q9 the
   graph is empty when the panel opens. Options: (a) accept; (b) keep the stream
@@ -475,7 +483,8 @@ None in this part. `public`: none.
   such a group. Decision: (a) and (b).
 - **Q14 - Groups.** Selecting (B26) and group tests (B25) need groups in the
   configuration. Decision: selector, url-test and fallback as in 2.x, with the
-  2.x check address, interval and tolerance where shoes has them, B34.
+  2.x check address, interval and tolerance where shoes has them, B34. Tunnels
+  are enough as members; `direct` and nested groups are not carried over.
 
 - **Q15 - `HTTPS` answers give away real addresses.** shoes forwards `HTTPS` and
   `SVCB` queries by default (`fake_ip.https_records: forward`), so a name that
@@ -488,8 +497,9 @@ None in this part. `public`: none.
   names Fake DNS covers, tunnelled and blocked, not for a `0.0.0.0` rewrite of a
   name Fake DNS does not cover; (c) (b) and a shoes change for rewritten names.
   Recommendation: (b) now, (c) if blocking by rewrite has to be complete.
-  Decision: (b), B16. Asked of the maintainer, not decided: whether names
-  rewritten to `0.0.0.0` outside Fake DNS need the same in shoes.
+  Decision: (b), B16; for the other names the maintainer suggests one global
+  setting, "suppress HTTPS", which answers every such query empty, as a sing-box
+  DNS rule can. It needs a shoes option and a setting in the model.
 
 ## Go tests
 
@@ -518,7 +528,7 @@ are not reviewed yet and belong to later parts.
 | `TestBuildSelector`, `_DefaultsToFirstWhenEmpty`, `TestBuildURLTest`, `_AppliesDefaultsForZeroValues`, `TestBuildFallback`, `TestBuildGroupOutbound_DispatchesByMode` | ported: B34 |
 | `TestBuildURLTest_AcceptsZeroToleranceAsMeaningful` | not ported: the tolerance is not configurable yet, B34 |
 | `TestBuildGroupOutbound_CollapsesDuplicateMembers` | B34: refused, not collapsed (B19) |
-| `TestAggregateFallbackDirectFirst` | not ported: `direct` is not a member yet, B34 |
+| `TestAggregateFallbackDirectFirst` | not ported: only tunnels are members, B34 |
 | `TestCompositeOutboundIdleTimeoutGuard` | not needed: shoes has no idle timeout for groups |
 | `TestBuildMixedInbound`, `TestBuildRouteRule`, `TestBuildGroupOutboundPreservesInputAcrossWANRebuilds` | later: subscriptions |
 | `TestEnsureFakeIPOverlay_StackNoGSOOrEIN`, `TestEnsureFakeIPOverlay_ScalarLockedBits`, `TestEnsureFakeIPOverlay_Idempotent` | not needed: sing-box keys; the file is always written whole |
