@@ -46,6 +46,30 @@ func TestWiring_RoutingChangedReconcilesStaticNAT(t *testing.T) {
 	}
 }
 
+// На старте — в обеих ветках, на загрузке роутера и на перезапуске демона, —
+// ASC серверов сверяется с роутером, а следом пересчитываются выходы static
+// NAT. Пропавший вызов сборка и тесты managed не заметят.
+// Мутация: убрать любой из четырёх → красный.
+func TestBoot_BothBranchesSyncManagedServers(t *testing.T) {
+	src, err := os.ReadFile("boot.go")
+	if err != nil {
+		t.Fatalf("чтение старта: %v", err)
+	}
+	cold, warm, ok := strings.Cut(string(src), "// Not booting — mark done immediately.")
+	if !ok {
+		t.Fatal("ветка перезапуска демона не найдена — проверку надо переписать")
+	}
+	for name, body := range map[string]string{"загрузка роутера": cold, "перезапуск демона": warm} {
+		_, after, ok := strings.Cut(body, "\ta.managedService.MigrateServerASC(")
+		if !ok {
+			t.Errorf("%s: ASC серверов не сверяется с роутером", name)
+		}
+		if !strings.Contains(after, "\ta.managedService.ReconcileStaticNAT(") {
+			t.Errorf("%s: static NAT серверов не пересчитывается", name)
+		}
+	}
+}
+
 // П22: вердикт «свой хук» выносит точка входа spool по кредитам стора
 // интерфейсов. Без claimer'а (nil-безопасен, п.10) каждый свой хук — чужой:
 // список и публикация на каждое своё создание/снятие, проба и замок

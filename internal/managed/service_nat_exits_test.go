@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/ndms/events"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -68,6 +70,8 @@ func newNATExitsService(t *testing.T, server string, exits ...string) (*Service,
 	t.Helper()
 	svc, store, getter := newCreateTestService(t)
 	getter.wans = append([]string{server}, exits...)
+	// Интерфейс сервера панели узнаётся по ключу (internetOnlyServer).
+	getter.foreign = map[string]string{server: liveServerJSON(t, server, validPrivateKey(2))}
 	r := &natRouter{server: server, exits: exits, rules: append([]string(nil), exits...)}
 	svc.queries.RunningConfig = query.NewRunningConfigStore(r, query.NopLogger())
 	svc.queries.StaticNAT = query.NewStaticNATStore(r, query.NopLogger())
@@ -82,9 +86,13 @@ func newNATExitsService(t *testing.T, server string, exits ...string) (*Service,
 	return svc, store, poster, r, getter
 }
 
+func liveServerJSON(t *testing.T, id, privateKey string) string {
+	return `{"id":"` + id + `","type":"Wireguard","wireguard":{"public-key":"` + mustDerivePublicKey(t, privateKey) + `"}}`
+}
+
 func internetOnlyServer(wans ...string) storage.ManagedServer {
 	return storage.ManagedServer{InterfaceName: "Wireguard0", Address: "10.66.66.1", Mask: "255.255.255.0",
-		ListenPort: 51820, Policy: "none", NATMode: "internet-only", NATStaticWANs: wans}
+		ListenPort: 51820, PrivateKey: validPrivateKey(2), Policy: "none", NATMode: "internet-only", NATStaticWANs: wans}
 }
 
 func eventually(t *testing.T, what string, ok func() bool) {
@@ -169,7 +177,7 @@ func TestReconcileStaticNAT_RecreatedTunnel(t *testing.T) {
 func TestReconcileStaticNAT_NoChangeWritesNothing(t *testing.T) {
 	svc, store, poster, r, getter := newNATExitsService(t, "Wireguard0", "GigabitEthernet1", "OpkgTun0")
 	getter.wans = []string{"OpkgTun0"}
-	getter.foreign = map[string]string{"GigabitEthernet1": `{"id":"GigabitEthernet1","interface-name":"ISP","type":"GigabitEthernet"}`}
+	getter.foreign["GigabitEthernet1"] = `{"id":"GigabitEthernet1","interface-name":"ISP","type":"GigabitEthernet"}`
 	r.rules = []string{"ISP", "OpkgTun0"}
 	// Второй — запись старой версии с одним выходом: не повод переписывать файл.
 	legacy := internetOnlyServer()
@@ -257,21 +265,123 @@ func TestReconcileStaticNAT_FailedRuleNotRecorded(t *testing.T) {
 	}
 }
 
-// Ни одно правило не встало — запись прежняя: у системного сервера пустой
-// список означал бы другой режим, и следующий хук его бы уже не пересчитал.
+// Ни одно правило не встало — запись прежняя: что снимать при уходе из режима,
+// по пустому списку не узнать.
 func TestReconcileStaticNAT_AllRulesFailedKeepsRecord(t *testing.T) {
-	svc, store, poster, r, _ := newNATExitsService(t, "Wireguard5", "PPPoE0")
+	svc, store, poster, r, _ := newNATExitsService(t, "Wireguard0", "PPPoE0")
+	if err := store.AddManagedServer(internetOnlyServer("PPPoE0")); err != nil {
+		t.Fatal(err)
+	}
+	r.rules = nil
+	poster.failOn = func(map[string]interface{}) error { return errors.New("boom") }
+	svc.ReconcileStaticNAT(context.Background())
+	if sv, _ := store.GetManagedServerByID("Wireguard0"); !reflect.DeepEqual(sv.NATStaticWANs, []string{"PPPoE0"}) {
+		t.Errorf("запись: %v", sv.NATStaticWANs)
+	}
+	if len(snapshotPosts(poster)) == 0 {
+		t.Error("команды не отправлялись — проверять нечего")
+	}
+}
+
+// После сброса NDMS под именем сервера стоит чужое подключение: ни команд, ни
+// записи, в журнале — одна строка на причину, сколько бы хуков ни пришло.
+func TestReconcileStaticNAT_ForeignInterfaceUntouched(t *testing.T) {
+	system := func(store *storage.SettingsStore) error {
+		return store.UpdateServerInterfaceMeta("Wireguard0", func(m *storage.ServerInterfaceMeta) error {
+			m.NATStaticWANs = []string{"PPPoE0"}
+			return nil
+		})
+	}
+	panel := func(sv storage.ManagedServer) func(*storage.SettingsStore) error {
+		return func(store *storage.SettingsStore) error { return store.AddManagedServer(sv) }
+	}
+	noKey := internetOnlyServer("PPPoE0")
+	noKey.PrivateKey = ""
+	for name, tc := range map[string]struct {
+		seed func(*storage.SettingsStore) error
+		why  string
+	}{
+		"панель: другой ключ":        {panel(internetOnlyServer("PPPoE0")), "другой ключ"},
+		"панель: ключа в записи нет": {panel(noKey), "не с чем сверить"},
+		"системный: правил нет":      {system, "ни одного правила из записи"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, store, poster, r, getter := newNATExitsService(t, "Wireguard0", "PPPoE0", "OpkgTun0")
+			log := &recAppLog{}
+			svc.appLog = logging.NewScopedLogger(log, logging.GroupServer, logging.SubManaged)
+			getter.foreign["Wireguard0"] = liveServerJSON(t, "Wireguard0", validPrivateKey(9))
+			if err := tc.seed(store); err != nil {
+				t.Fatal(err)
+			}
+			r.rules = nil
+			svc.ReconcileStaticNAT(context.Background())
+			svc.ReconcileStaticNAT(context.Background())
+			if posts := snapshotPosts(poster); len(posts) != 0 {
+				t.Errorf("команды чужому интерфейсу: %v", posts)
+			}
+			if len(log.entries) != 1 || !strings.Contains(log.entries[0], tc.why) {
+				t.Errorf("журнал: %q, нужна одна строка %q", log.entries, tc.why)
+			}
+			// Причина ушла и вернулась — это снова новость.
+			if tc.why == "другой ключ" {
+				getter.mu.Lock()
+				getter.foreign["Wireguard0"] = liveServerJSON(t, "Wireguard0", validPrivateKey(2))
+				getter.mu.Unlock()
+				svc.queries.Interfaces.Invalidate("Wireguard0") // хуки пересоздания
+				svc.queries.WGServers.InvalidateAll()
+				svc.ReconcileStaticNAT(context.Background())
+				if len(snapshotPosts(poster)) != 2 {
+					t.Errorf("свой интерфейс вернулся, а правила не поставлены: %v", snapshotPosts(poster))
+				}
+				if len(svc.natSkipped) != 0 {
+					t.Errorf("причина не забыта: %v", svc.natSkipped)
+				}
+			}
+		})
+	}
+}
+
+// Интерфейса сервера нет в NDMS — ни чтения выходов, ни команд.
+func TestReconcileStaticNAT_MissingServerReadsNothing(t *testing.T) {
+	svc, store, poster, r, getter := newNATExitsService(t, "Wireguard5", "PPPoE0")
+	getter.wans, getter.foreign = []string{"PPPoE0"}, nil
 	if err := store.UpdateServerInterfaceMeta("Wireguard5", func(m *storage.ServerInterfaceMeta) error {
 		m.NATStaticWANs = []string{"PPPoE0"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.rules = nil
-	poster.failOn = func(map[string]interface{}) error { return errors.New("boom") }
 	svc.ReconcileStaticNAT(context.Background())
-	if m, _ := store.GetServerInterfaceMeta("Wireguard5"); !reflect.DeepEqual(m.NATStaticWANs, []string{"PPPoE0"}) {
-		t.Errorf("запись: %v", m.NATStaticWANs)
+	if len(snapshotPosts(poster)) != 0 || r.reads != 0 {
+		t.Errorf("команды %v, чтений роутера %d", snapshotPosts(poster), r.reads)
+	}
+}
+
+// Пачка хуков при занятой блокировке: ждёт один пересчёт, прочие сливаются с
+// ним, и срок он отсчитывает от своей очереди, а не от вызова.
+func TestReconcileStaticNAT_CoalescesWhileWaiting(t *testing.T) {
+	svc, store, _, r, _ := newNATExitsService(t, "Wireguard0", "PPPoE0")
+	if err := store.AddManagedServer(internetOnlyServer("PPPoE0")); err != nil {
+		t.Fatal(err)
+	}
+	unlock := svc.LockNATMode()
+	var waiting sync.WaitGroup
+	waiting.Add(1)
+	go func() { defer waiting.Done(); svc.ReconcileStaticNAT(context.Background()) }()
+	eventually(t, "первый пересчёт в очереди", svc.natWaiting.Load)
+	for range 5 {
+		svc.ReconcileStaticNAT(context.Background()) // не ждёт: иначе тест повис бы на своей же блокировке
+	}
+	if r.reads != 0 {
+		t.Errorf("ждущий пересчёт уже читал роутер: %d", r.reads)
+	}
+	unlock()
+	waiting.Wait()
+	if r.reads != 2 { // выходы и правила — по разу
+		t.Errorf("чтений роутера %d, нужно на один пересчёт", r.reads)
+	}
+	if svc.natWaiting.Load() {
+		t.Error("место в очереди не освобождено")
 	}
 }
 
@@ -301,7 +411,15 @@ func TestNATModeChangesHoldLock(t *testing.T) {
 	for name, act := range map[string]func(*Service) error{
 		"смена режима": func(s *Service) error { return s.SetNATMode(context.Background(), "Wireguard0", "full") },
 		"удаление":     func(s *Service) error { return s.Delete(context.Background(), "Wireguard0") },
-		"пересчёт":     func(s *Service) error { s.ReconcileStaticNAT(context.Background()); return nil },
+		"восстановление": func(s *Service) error {
+			sv := internetOnlyServer()
+			sv.InterfaceName, sv.Address, sv.ListenPort, sv.PrivateKey = "Wireguard1", "10.67.67.1", 51821, validPrivateKey(3)
+			if out := s.Restore(context.Background(), []ManagedServerExport{sv}, RestoreOptions{}); out[0].Action != "created" {
+				return fmt.Errorf("итог: %+v", out)
+			}
+			return nil
+		},
+		"пересчёт": func(s *Service) error { s.ReconcileStaticNAT(context.Background()); return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc, store, poster, r, _ := newNATExitsService(t, "Wireguard0", "PPPoE0", "OpkgTun0")
@@ -312,8 +430,7 @@ func TestNATModeChangesHoldLock(t *testing.T) {
 			apply, seen := poster.onPost, 0
 			poster.onPost = func(m map[string]interface{}) {
 				seen++
-				if svc.natMu.TryLock() {
-					svc.natMu.Unlock()
+				if !svc.NATModeLocked() {
 					t.Errorf("команда без блокировки: %v", m)
 				}
 				apply(m)

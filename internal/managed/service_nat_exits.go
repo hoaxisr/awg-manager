@@ -3,6 +3,7 @@ package managed
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -17,23 +18,53 @@ func (s *Service) LockNATMode() (unlock func()) {
 	return s.natMu.Unlock
 }
 
+// NATModeLocked — занята ли блокировка LockNATMode прямо сейчас. Только для
+// тестов, как PeerSubnetsLocked.
+func (s *Service) NATModeLocked() bool {
+	if !s.natMu.TryLock() {
+		return true
+	}
+	s.natMu.Unlock()
+	return false
+}
+
+// natReconcileTimeout — срок одного пересчёта, от получения блокировки.
+const natReconcileTimeout = time.Minute
+
+// natServer — сервер в режиме internet-only. managed — запись панели, у
+// системного сервера её нет.
+type natServer struct {
+	id      string
+	wans    []string // выходы из записи
+	managed *storage.ManagedServer
+}
+
 // ReconcileStaticNAT — выходы static NAT серверов в режиме internet-only вслед
 // за составом интерфейсов (F1038): режим ставит правила на выходы, какие есть в
 // момент выбора, и туннель, поднятый позже, оставался без подмены источника.
-// Зовётся по хукам NDMS. Добавляет недостающие правила; из записи уходят те,
-// которых на роутере больше нет, — их NDMS снял вместе с интерфейсом. Правило
-// на интерфейс, переставший быть выходом, остаётся: трафика в нём нет.
+// Зовётся по хукам NDMS и на старте демона. Добавляет недостающие правила; из
+// записи уходят те, которых на роутере больше нет, — их NDMS снял вместе с
+// интерфейсом. Правило на интерфейс, переставший быть выходом, остаётся:
+// трафика в нём нет.
 //
 // Сверка — с роутером, а не с записью: туннель, пересозданный под тем же
 // именем, в записи есть, а правило ушло с прежним интерфейсом.
+//
+// Один пересчёт идёт, не больше одного ждёт: ждущий ещё ничего не прочитал и
+// увидит изменения всех, кто пришёл после него.
 func (s *Service) ReconcileStaticNAT(ctx context.Context) {
+	if !s.natWaiting.CompareAndSwap(false, true) {
+		return
+	}
 	defer s.LockNATMode()()
+	s.natWaiting.Store(false)
+	ctx, cancel := context.WithTimeout(ctx, natReconcileTimeout)
+	defer cancel()
 
-	stored := map[string][]string{} // сервер → выходы из записи
-	system := map[string]bool{}
+	var servers []natServer
 	for _, sv := range s.settings.GetManagedServers() {
 		if sv.NATMode == "internet-only" {
-			stored[sv.InterfaceName] = sv.StaticNATList()
+			servers = append(servers, natServer{id: sv.InterfaceName, wans: sv.StaticNATList(), managed: &sv})
 		}
 	}
 	if st, err := s.settings.Get(); err == nil {
@@ -41,11 +72,16 @@ func (s *Service) ReconcileStaticNAT(ctx context.Context) {
 			// У системного сервера список и есть признак режима: прочие его
 			// очищают (ServersHandler.SetNAT).
 			if wans := meta.StaticNATList(); len(wans) > 0 {
-				stored[id], system[id] = wans, true
+				servers = append(servers, natServer{id: id, wans: wans})
 			}
 		}
 	}
-	if len(stored) == 0 {
+	// Интерфейса сервера нет — ставить правила некому, выходы не читаются.
+	servers = slices.DeleteFunc(servers, func(sv natServer) bool {
+		rec, err := s.queries.Interfaces.Get(ctx, sv.id)
+		return err != nil || rec == nil
+	})
+	if len(servers) == 0 {
 		return
 	}
 
@@ -64,36 +100,35 @@ func (s *Service) ReconcileStaticNAT(ctx context.Context) {
 		s.appLog.Warn("nat", "internet-only", "выходы не пересчитаны, правила static NAT недоступны: "+err.Error())
 		return
 	}
-	for id, wans := range stored {
-		next := s.reconcileServerExits(ctx, id, wans, exits, rules)
-		if next == nil || slices.Equal(next, wans) {
+	for _, sv := range servers {
+		next := s.reconcileServerExits(ctx, sv, exits, rules)
+		if next == nil || slices.Equal(next, sv.wans) {
 			continue
 		}
-		if system[id] {
-			err = s.settings.UpdateServerInterfaceMeta(id, func(m *storage.ServerInterfaceMeta) error {
-				m.NATStaticWANs, m.NATStaticWAN = next, ""
+		if sv.managed != nil {
+			err = s.settings.UpdateManagedServer(sv.id, func(t *storage.ManagedServer) error {
+				t.NATStaticWANs, t.NATStaticWAN = next, ""
 				return nil
 			})
 		} else {
-			err = s.settings.UpdateManagedServer(id, func(sv *storage.ManagedServer) error {
-				sv.NATStaticWANs, sv.NATStaticWAN = next, ""
+			err = s.settings.UpdateServerInterfaceMeta(sv.id, func(m *storage.ServerInterfaceMeta) error {
+				m.NATStaticWANs, m.NATStaticWAN = next, ""
 				return nil
 			})
 		}
 		if err != nil {
-			s.appLog.Warn("nat", id, "выходы static NAT пересчитаны, но не записаны: "+err.Error())
+			s.appLog.Warn("nat", sv.id, "выходы static NAT пересчитаны, но не записаны: "+err.Error())
 		}
 	}
 }
 
-// reconcileServerExits ставит серверу id недостающие правила на выходы exits и
+// reconcileServerExits ставит серверу недостающие правила на выходы exits и
 // отдаёт список выходов, на которых правило стоит. nil — записи не менять:
-// правил не осталось вовсе (у системного сервера пустой список — другой режим)
-// или сервера нет в NDMS.
-func (s *Service) reconcileServerExits(ctx context.Context, id string, stored, exits []string, rules []query.StaticNATEntry) []string {
+// интерфейс не этого сервера или правил не осталось вовсе (ни одно не встало).
+func (s *Service) reconcileServerExits(ctx context.Context, sv natServer, exits []string, rules []query.StaticNATEntry) []string {
 	var missing, next []string
-	server := s.ndmsNames(ctx, id)
-	candidates := slices.Clone(stored)
+	server := s.ndmsNames(ctx, sv.id)
+	candidates := slices.Clone(sv.wans)
 	for _, e := range exits {
 		if !slices.Contains(candidates, e) {
 			candidates = append(candidates, e)
@@ -109,15 +144,29 @@ func (s *Service) reconcileServerExits(ctx context.Context, id string, stored, e
 			missing = append(missing, c)
 		}
 	}
+	if len(missing) == 0 && slices.Equal(next, sv.wans) {
+		return next
+	}
+	if why := s.natServerForeign(ctx, sv, next); why != "" {
+		if s.natSkipped[sv.id] != why { // хуки идут пачками — причина один раз
+			if s.natSkipped == nil {
+				s.natSkipped = map[string]string{}
+			}
+			s.natSkipped[sv.id] = why
+			s.appLog.Warn("nat", sv.id, "static NAT не пересчитан: "+why)
+		}
+		return nil
+	}
+	delete(s.natSkipped, sv.id)
 	if len(missing) == 0 {
 		return next
 	}
-	present, err := s.confirmWANs(ctx, append([]string{id}, missing...))
+	present, err := s.confirmWANs(ctx, append([]string{sv.id}, missing...))
 	if err != nil {
-		s.appLog.Warn("nat", id, "выходы static NAT не пересчитаны: "+err.Error())
+		s.appLog.Warn("nat", sv.id, "выходы static NAT не пересчитаны: "+err.Error())
 		return nil
 	}
-	iface, ok := present[id]
+	iface, ok := present[sv.id]
 	if !ok {
 		return nil
 	}
@@ -127,13 +176,37 @@ func (s *Service) reconcileServerExits(ctx context.Context, id string, stored, e
 			continue
 		}
 		if err := s.rciSetStaticNAT(ctx, iface, wan, true); err != nil {
-			s.appLog.Warn("nat", id, "static NAT на выход "+m+" не поставлен: "+err.Error())
+			s.appLog.Warn("nat", sv.id, "static NAT на выход "+m+" не поставлен: "+err.Error())
 			continue
 		}
-		s.appLog.Info("nat", id, "static NAT поставлен на новый выход "+m)
+		s.appLog.Info("nat", sv.id, "static NAT поставлен на новый выход "+m)
 		next = append(next, m)
 	}
 	return next
+}
+
+// natServerForeign — почему интерфейс под именем сервера нельзя считать этим
+// сервером; "" — он. После сброса NDMS под тем же именем может стоять чужое
+// подключение, и правило увело бы его трафик под подмену источника. Сервер
+// панели узнаётся по ключу. Ключа системного сервера в записи нет: он узнаётся
+// по уже стоящему правилу из записи (stands) — сброс и снос интерфейса уносят
+// их все.
+func (s *Service) natServerForeign(ctx context.Context, sv natServer, stands []string) string {
+	if sv.managed == nil {
+		if !slices.ContainsFunc(stands, func(w string) bool { return slices.Contains(sv.wans, w) }) {
+			return "на роутере нет ни одного правила из записи — выберите режим NAT заново"
+		}
+		return ""
+	}
+	if sv.managed.PrivateKey == "" {
+		return "ключ сервера не записан, интерфейс не с чем сверить"
+	}
+	if _, same, err := s.liveInterfaceIdentity(ctx, *sv.managed); err != nil {
+		return "интерфейс сервера не прочитан: " + err.Error()
+	} else if !same {
+		return "интерфейс на роутере не этого сервера (другой ключ)"
+	}
+	return ""
 }
 
 // ndmsNames — имена, которыми роутер называет интерфейс: id и метка (`ISP` у

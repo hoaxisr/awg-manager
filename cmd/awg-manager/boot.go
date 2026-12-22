@@ -243,6 +243,8 @@ func (a *app) startBootSequence() {
 				// ASC серверов, созданных до появления поля в записи. После
 				// ключей: свой интерфейс узнаётся по ключу сервера.
 				a.managedService.MigrateServerASC(a.shutdownCtx)
+				// Туннели, поднятые или снятые без нас: хука об этом уже не будет.
+				a.managedService.ReconcileStaticNAT(a.shutdownCtx)
 			}()
 			go func() {
 				defer bgDone.Done()
@@ -325,6 +327,8 @@ func (a *app) startBootSequence() {
 		// И здесь: обновление пакета перезапускает демон без перезагрузки
 		// роутера, а параметры нужны в записи до ближайшего сброса NDMS.
 		a.managedService.MigrateServerASC(context.Background())
+		// Туннели, поднятые или снятые, пока демон не работал: хука уже не будет.
+		a.managedService.ReconcileStaticNAT(context.Background())
 
 		if backup.ConsumePostRestoreMarker(a.dataDir) {
 			a.bootLog.Info("startup", "",
