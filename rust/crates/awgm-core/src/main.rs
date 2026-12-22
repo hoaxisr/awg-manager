@@ -22,12 +22,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use awgm_proto::catalog::Catalog;
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
 use cli::USAGE;
 use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
 use http::App;
-use module::disk::{self, MODULES_DIR};
+use module::disk::{self, CATALOG_FILE, MODULES_DIR};
 use module::exclusive::Exclusive;
 #[cfg(feature = "dev")]
 use module::{Found, Installed, Source};
@@ -297,6 +298,10 @@ pub(crate) struct TunnelEnv {
     pub modules: Registry,
     /// Каталог модулей прочитан; `false` — чего нет в реестре, может быть на диске.
     pub modules_read: bool,
+    /// Каталог модулей: его убирает старт под замком spool.
+    pub modules_dir: PathBuf,
+    /// Каталог выпуска (`catalog.json`).
+    pub catalog: Catalog,
     pub paths: Paths,
     /// `--sys-root`: под ним чужие замки групп взаимоисключения.
     pub root: PathBuf,
@@ -337,6 +342,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     #[cfg(feature = "dev")]
     let found = found.into_iter().chain(flags.into_iter().map(Found::Ok)).collect();
     let modules = Registry::new(found)?;
+    let catalog = disk::load_catalog(&under(root, CATALOG_FILE));
     create_data_dir(&a.data_dir)?;
     let mut rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
     // Номер экземпляра ядра (`connected`): модуль по нему видит рестарт ядра.
@@ -363,6 +369,8 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         bus: bus::Bus::new(instance_id),
         modules,
         modules_read: unread.is_none(),
+        modules_dir: modules_dir.clone(),
+        catalog,
         paths: Paths { run, data: a.data_dir.join("modules") },
         root: root.clone(),
     };
@@ -447,10 +455,15 @@ pub(crate) async fn serve_with(
             return Err(e);
         }
     };
-    // Замок spool взят: `core.json` больше никто не ведёт. Каталог модулей не прочитан — модуль,
-    // которого не видно, может быть установлен: его право не трогаем.
+    // Замок spool взят: `core.json` и каталог модулей больше никто не ведёт. Каталог модулей не
+    // прочитан — модуль, которого не видно, может быть установлен: его право не трогаем, мусор
+    // не убираем. Уборка — до запуска модулей.
     if env.modules_read {
         exclusive.forget_absent().await;
+        let dir = env.modules_dir;
+        if let Err(e) = tokio::task::spawn_blocking(move || disk::sweep(&dir)).await {
+            log::error(format_args!("уборка каталога модулей: {e}"));
+        }
     }
     let bus = env.bus.clone();
     let w = World {
@@ -488,7 +501,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone() }));
+            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), catalog: Arc::new(env.catalog) }));
             log::info("ядро готово");
             tokio::select! {
                 () = &mut stop => {}
@@ -523,6 +536,8 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         bus: bus::Bus::new("test".into()),
         modules: Registry::of(Vec::new()),
         modules_read: true,
+        modules_dir: dir.join("modules_dir"),
+        catalog: disk::empty_catalog(),
         paths: Paths { run: dir.join("run"), data: dir.join("modules") },
         root: dir.join("root"),
     }

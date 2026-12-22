@@ -237,7 +237,7 @@ mod tests {
             tokio::spawn(async move { axum::serve(l, fake).await });
         }
         let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone() });
+        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), catalog: Arc::new(crate::module::disk::empty_catalog()) });
         Px { _f: f, _d: d, m, app, seen, sse, _hooks: hooks }
     }
 

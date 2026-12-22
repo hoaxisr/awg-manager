@@ -475,3 +475,99 @@ fn serve_dev_build_warns_on_start() {
     let at = lines.iter().position(|l| l == w).unwrap_or_else(|| panic!("{lines:#?}"));
     assert!(at < lines.iter().position(|l| l == "I ядро готово").unwrap(), "{lines:#?}");
 }
+
+/// Мусор в каталоге модулей: недокачанная установка `aa/.new/x` и `.staging`.
+fn plant_garbage(d: &Path) -> [PathBuf; 2] {
+    let g = [d.join("aa/.new/x"), d.join(".staging/y")];
+    for f in &g {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "x").unwrap();
+    }
+    g
+}
+
+// B16. Уборка — после замка и первого списка NDMS: пока фейк молчит, мусор цел, и модуль уже
+// прочитан; после готовности — убран, а установленный модуль на месте. Мутация: `sweep` рядом
+// с `find` → мусор убран до сигнала, красный.
+#[test]
+fn serve_sweeps_after_spool_lock() {
+    let (t, rci) = (tmp("sweep"), Rci::start(true));
+    let d = modules_dir(&t);
+    put_module(&d, "good");
+    let garbage = plant_garbage(&d);
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    for g in &garbage {
+        assert!(g.exists(), "убрано до замка spool: {}", g.display());
+    }
+    rci.release();
+    core.wait_line("I ядро готово");
+    for g in &garbage {
+        assert!(!g.exists(), "не убрано: {}", g.display());
+    }
+    assert!(!d.join("aa").exists() && !d.join(".staging").exists());
+    let (_, v) = api(&addr, "/api/modules");
+    assert_eq!((v[0]["name"].as_str(), v[0]["state"].as_str()), (Some("good"), Some("starting")), "{v}");
+    assert_eq!(std::fs::read_link(d.join("good/current")).unwrap(), Path::new("1"));
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+}
+
+// Второе ядро замок не берёт — чужую установку не убирает. Мутация: `sweep` до
+// `facade::start` → мусор убран вторым ядром, красный.
+#[test]
+fn serve_second_core_keeps_garbage() {
+    let (t, rci) = (tmp("sweep2"), Rci::start(false));
+    let mut first = Core::start(&t, &rci);
+    first.wait_line("I ядро готово");
+    let garbage = plant_garbage(&modules_dir(&t));
+    let (ok, lines) = Core::start(&t, &rci).exit(false);
+    assert!(!ok && lines.iter().any(|l| l.contains("занят другим процессом")), "{lines:#?}");
+    for g in &garbage {
+        assert!(g.exists(), "{lines:#?}");
+    }
+    let (ok, lines) = first.exit(true);
+    assert!(ok, "{lines:#?}");
+}
+
+/// Каталог выпуска под `--sys-root` с записью `aa`.
+fn put_catalog(t: &TmpDir, version: &str) -> PathBuf {
+    let f = t.join("root/opt/lib/awg-manager/catalog.json");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let h = "0".repeat(64);
+    let c = serde_json::json!({"version": version, "modules": [{
+        "name": "aa", "title": {"ru": "Альфа", "en": "Alpha"}, "description": {"ru": "", "en": ""}, "requires": [],
+        "archives": {"mipsel": {"url": "https://h/a.tar.zst", "size": 1, "unpackedSize": 1, "sha256": h}}
+    }]});
+    std::fs::write(&f, c.to_string()).unwrap();
+    f
+}
+
+// П10, B14: `catalog.json` ядро читает под `--sys-root`: повреждённый модуль показан названием
+// из каталога; битый файл — `E` и ядро работает. Мутации: каталог не читается (пустой) → название
+// — имя; строка `E` не пишется → красный.
+#[test]
+fn serve_reads_catalog_and_survives_broken_one() {
+    let (t, rci) = (tmp("catalog"), Rci::start(false));
+    let d = modules_dir(&t);
+    std::fs::create_dir_all(d.join("aa")).unwrap();
+    std::os::unix::fs::symlink("2.0", d.join("aa/current")).unwrap();
+    let file = put_catalog(&t, awgm_proto::VERSION);
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    core.wait_line("I ядро готово");
+    let (_, v) = api(&addr, "/api/modules");
+    assert_eq!((v[0]["name"].as_str(), &v[0]["title"], v[0]["state"].as_str()), (Some("aa"), &serde_json::json!({"ru": "Альфа", "en": "Alpha"}), Some("failed")), "{v}");
+    let (ok, lines) = core.exit(true);
+    assert!(ok && !lines.iter().any(|l| l.contains("каталог выпуска")), "{lines:#?}");
+
+    std::fs::write(&file, "{").unwrap();
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    core.wait_line("I ядро готово");
+    let (_, v) = api(&addr, "/api/modules");
+    assert_eq!(&v[0]["title"], &serde_json::json!({"ru": "aa", "en": "aa"}), "{v}");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with("E каталог выпуска ") && l.contains("catalog.json")), "{lines:#?}");
+}
