@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 )
 
@@ -23,7 +25,7 @@ func (s *Service) GetASCParams(ctx context.Context, id string) (json.RawMessage,
 
 // SetASCParams sets ASC parameters on the managed server's interface.
 // I1-I5 из тела отбрасываются перед отправкой в NDMS и больше нигде не
-// сохраняются: сигнатура принадлежит пиру.
+// сохраняются: сигнатура принадлежит пиру. Применённое записывается в сервер.
 func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMessage) error {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
@@ -37,16 +39,36 @@ func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMe
 	if err != nil {
 		return err
 	}
-	if err := s.applyASCParams(ctx, iface, params); err != nil {
+	applied, err := s.applyASCParams(ctx, iface, params)
+	if err != nil {
 		// ErrASCUnverified отдаём как есть: handler публикует изменение (R44).
 		if !s.ascUnverified("set-asc", server.InterfaceName, err) {
 			s.appLog.Warn("set-asc", server.InterfaceName, "Failed to set ASC params: "+err.Error())
 		}
+		// Что теперь на роутере — неизвестно: прежние параметры в записи
+		// восстановили бы сервер молча не тем. Пустое поле дочитает
+		// MigrateServerASC на следующем старте.
+		if len(server.ASC) > 0 && (errors.Is(err, ErrASCNotApplied) || errors.Is(err, ErrASCUnverified)) {
+			if serr := s.storeASC(id, nil); serr != nil {
+				s.appLog.Warn("set-asc", server.InterfaceName, "прежние параметры ASC остались в записи сервера: "+serr.Error())
+			}
+		}
 		return err
+	}
+	if err := s.storeASC(id, applied); err != nil {
+		return fmt.Errorf("save to storage: %w", err)
 	}
 
 	s.appLog.Full("set-asc", server.InterfaceName, "ASC params updated")
 	return nil
+}
+
+// storeASC записывает параметры обфускации сервера; nil — «неизвестно».
+func (s *Service) storeASC(id string, asc json.RawMessage) error {
+	return s.settings.UpdateManagedServer(id, func(sv *storage.ManagedServer) error {
+		sv.ASC = asc
+		return nil
+	})
 }
 
 // marshalNoEscape marshals v to JSON without HTML escaping (<, >, &).

@@ -33,7 +33,14 @@ type RestoreOutcome struct {
 	AddedPeers int      `json:"addedPeers,omitempty"` // for merged
 	Conflicts  []string `json:"conflicts,omitempty"`  // human-readable reasons
 	Error      string   `json:"error,omitempty"`      // only for failed
+	// Warning — сервер восстановлен, но не целиком: ASC не был сохранён.
+	Warning string `json:"warning,omitempty"`
 }
+
+// warnASCNotSaved — RestoreOutcome.Warning: ASC в записи или бэкапе нет, и
+// какой она была, неизвестно.
+const warnASCNotSaved = "Параметры обфускации сервера не сохранились, он восстановлен без них. " +
+	"Если обфускация была включена, прежние конфигурации клиентов не подключатся — выдайте новые конфигурации."
 
 type restorePersistMode int
 
@@ -270,6 +277,10 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		outcome.Action = "created"
 		s.sysLog().Info("managed restore server created", "interface", target)
 	}
+	if len(sv.ASC) == 0 {
+		outcome.Warning = warnASCNotSaved
+		s.appLog.Warn("managed-restore-no-asc", target, warnASCNotSaved)
+	}
 	return outcome
 }
 
@@ -443,8 +454,14 @@ func (s *Service) applyOne(ctx context.Context, target string, sv ManagedServerE
 	if err := s.applyPolicy(ctx, iface, sv.Policy); err != nil {
 		return fmt.Errorf("set policy: %w", err)
 	}
-	if len(sv.ASC) > 0 {
-		if err := s.applyASCParams(ctx, iface, sv.ASC); err != nil && !s.ascUnverified("managed-restore", iface.Name(), err) {
+	// Запись хранит ASC, под который выпущены конфигурации клиентов, — в том
+	// числе когда сверка не прочиталась. Сервер без обфускации на только что
+	// созданном интерфейсе: снимать нечего, команда не нужна.
+	storedASC := ascDisabled
+	if len(sv.ASC) == 0 {
+		storedASC = nil
+	} else if !owned || !isASCDisabledRaw(sv.ASC) {
+		if storedASC, err = s.applyASCParams(ctx, iface, sv.ASC); err != nil && !s.ascUnverified("managed-restore", iface.Name(), err) {
 			return fmt.Errorf("set ASC params: %w", err)
 		}
 	}
@@ -481,7 +498,7 @@ func (s *Service) applyOne(ctx context.Context, target string, sv ManagedServerE
 	// Persist to settings.json under the (possibly renamed) target.
 	saved := sv
 	saved.InterfaceName = target
-	saved.ASC = nil
+	saved.ASC = storedASC
 	// Сигнатура из ASC-снимка старого бэкапа принадлежала серверу — раздаём
 	// её пирам, у которых своей нет, и у сервера не сохраняем (V36).
 	saved.Peers = peers
@@ -724,8 +741,12 @@ func (s *Service) applyMergePeers(ctx context.Context, iface query.Confirmed, ex
 
 func (s *Service) applyASCOnMerge(ctx context.Context, iface query.Confirmed, asc json.RawMessage) error {
 	ifaceName := iface.Name()
-	if err := s.applyASCParams(ctx, iface, asc); err != nil && !s.ascUnverified("managed-restore-merge", ifaceName, err) {
+	applied, err := s.applyASCParams(ctx, iface, asc)
+	if err != nil && !s.ascUnverified("managed-restore-merge", ifaceName, err) {
 		return fmt.Errorf("apply ASC params on merge: %w", err)
+	}
+	if err := s.storeASC(ifaceName, applied); err != nil {
+		return fmt.Errorf("persist ASC on merge: %w", err)
 	}
 	i1, i2, i3, i4, i5, err := extractASCSignatures(asc)
 	if err != nil {

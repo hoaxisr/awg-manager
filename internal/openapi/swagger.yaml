@@ -3129,6 +3129,9 @@ definitions:
       newName:
         example: Wireguard2
         type: string
+      warning:
+        description: Warning — сервер восстановлен, но не полностью; текст для пользователя.
+        type: string
     type: object
   api.RouterDetails:
     properties:

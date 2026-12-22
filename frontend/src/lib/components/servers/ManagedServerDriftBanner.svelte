@@ -53,6 +53,9 @@
 		{#each lastResult as r}
 			<span class="drift-pill drift-{r.action}">{r.name}: {r.action}</span>
 		{/each}
+		{#each lastResult.filter((r) => r.warning) as r}
+			<div class="drift-warning">{r.newName ?? r.name}: {r.warning}</div>
+		{/each}
 	</div>
 {/if}
 
@@ -82,6 +85,10 @@
 		gap: 0.5rem;
 		flex-wrap: wrap;
 		font-size: 0.8125rem;
+	}
+	.drift-warning {
+		flex-basis: 100%;
+		color: var(--color-warning);
 	}
 	.drift-pill {
 		padding: 0.125rem 0.5rem;

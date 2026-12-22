@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"strings"
@@ -150,6 +151,11 @@ func isASCDisabledState(obj map[string]json.RawMessage) bool {
 	return true
 }
 
+func isASCDisabledRaw(raw json.RawMessage) bool {
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(raw, &obj) == nil && isASCDisabledState(obj)
+}
+
 func validateASCParamsRequired(raw json.RawMessage) error {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
@@ -256,49 +262,50 @@ func (s *Service) generateDefaultASCParams(mode string) (json.RawMessage, error)
 	return generateASCParamsRaw(extended, hRanges, rand.NewSource(time.Now().UnixNano()))
 }
 
-func (s *Service) applyASCParams(ctx context.Context, iface query.Confirmed, raw json.RawMessage) error {
+// ascDisabled — ASC сервера без обфускации: в записи он значит «обфускации
+// нет», а пустое поле — «неизвестно».
+var ascDisabled = json.RawMessage(`{"jc":0,"jmin":0,"jmax":0,"s1":0,"s2":0,"h1":"","h2":"","h3":"","h4":""}`)
+
+// applyASCParams применяет ASC и сверяет чтением. applied — отправленное на
+// роутер (без I1–I5, с сохранёнными параметрами 3.x) для записи сервера; оно
+// не пустое и при ErrASCUnverified — решает вызывающий.
+func (s *Service) applyASCParams(ctx context.Context, iface query.Confirmed, raw json.RawMessage) (applied json.RawMessage, err error) {
 	ifaceName := iface.Name()
 	if err := validateASCParamsRequired(raw); err != nil {
-		return err
+		return nil, err
 	}
 
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return fmt.Errorf("parse ASC params: %w", err)
+		return nil, fmt.Errorf("parse ASC params: %w", err)
 	}
 
 	if isASCDisabledState(obj) {
 		if err := s.rciClearASCParams(ctx, iface); err != nil {
-			return fmt.Errorf("clear ASC params: %w (%w)", err, ErrASCNotApplied)
+			return nil, fmt.Errorf("clear ASC params: %w (%w)", err, ErrASCNotApplied)
 		}
-		if err := s.verifyASCParamsApplied(ctx, ifaceName, raw); err != nil {
-			return err
-		}
-		return nil
+		return ascDisabled, s.verifyASCParamsApplied(ctx, ifaceName, raw)
 	}
 
 	stripped, err := stripASCSignatures(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Форма managed шлёт только поля 2.0, а запись без 3.x их снимает (5.02.A.11).
 	if s.queries == nil || s.queries.WGServers == nil {
-		return fmt.Errorf("cannot read ASC params: WGServers query store is not initialized")
+		return nil, fmt.Errorf("cannot read ASC params: WGServers query store is not initialized")
 	}
 	current, err := s.queries.WGServers.ASC3Fields(ctx, ifaceName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if stripped, err = ndms.KeepASC3(stripped, current); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.rciSetASCParams(ctx, iface, stripped); err != nil {
-		return fmt.Errorf("set ASC params: %w (%w)", err, ErrASCNotApplied)
+		return nil, fmt.Errorf("set ASC params: %w (%w)", err, ErrASCNotApplied)
 	}
-	if err := s.verifyASCParamsApplied(ctx, ifaceName, raw); err != nil {
-		return err
-	}
-	return nil
+	return stripped, s.verifyASCParamsApplied(ctx, ifaceName, raw)
 }
 
 // hasASC3 — в ASC есть параметры 3.x (снимок сервера 3.1).
@@ -442,7 +449,7 @@ func (s *Service) verifyASCParamsApplied(ctx context.Context, ifaceName string, 
 		return fmt.Errorf("%w: %v", ErrASCUnverified, readErr)
 	}
 	if !ascReadbackMatches(want, wantDisabled, actual) {
-		return fmt.Errorf("%w: want=%v got=%v", ErrASCNotApplied, want, actual)
+		return fmt.Errorf("%w: %s", ErrASCNotApplied, ascMismatch(want, actual))
 	}
 	return nil
 }
@@ -497,4 +504,21 @@ func ascReadbackMatches(want map[string]string, wantDisabled bool, actual map[st
 		}
 	}
 	return true
+}
+
+// ascMismatch — несовпавшие поля сверки «поле: отправлено/прочитано». Ошибка
+// уходит в журнал, ответ API и MCP, поэтому ключ защиты заголовков — без
+// значения.
+func ascMismatch(want, actual map[string]string) string {
+	var diff []string
+	for _, k := range slices.Sorted(maps.Keys(want)) {
+		switch {
+		case actual[k] == want[k]:
+		case k == "header-protection-key":
+			diff = append(diff, k)
+		default:
+			diff = append(diff, fmt.Sprintf("%s: %q/%q", k, want[k], actual[k]))
+		}
+	}
+	return strings.Join(diff, ", ")
 }

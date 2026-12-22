@@ -240,6 +240,9 @@ func (a *app) startBootSequence() {
 				// populated entries are skipped. Must run AFTER the NDMS interface
 				// cache is ready so kernel-name resolution works.
 				a.managedService.MigratePrivateKeys(a.shutdownCtx)
+				// ASC серверов, созданных до появления поля в записи. После
+				// ключей: свой интерфейс узнаётся по ключу сервера.
+				a.managedService.MigrateServerASC(a.shutdownCtx)
 			}()
 			go func() {
 				defer bgDone.Done()
@@ -319,6 +322,9 @@ func (a *app) startBootSequence() {
 		// allow-ips. Flag-gated, best-effort. Without this the migration
 		// would only fire on a cold router boot (isBoot branch above).
 		a.managedService.MigratePeerAllowIPs(context.Background())
+		// И здесь: обновление пакета перезапускает демон без перезагрузки
+		// роутера, а параметры нужны в записи до ближайшего сброса NDMS.
+		a.managedService.MigrateServerASC(context.Background())
 
 		if backup.ConsumePostRestoreMarker(a.dataDir) {
 			a.bootLog.Info("startup", "",

@@ -92,6 +92,8 @@ type RestoreOutcomeDTO struct {
 	AddedPeers int      `json:"addedPeers,omitempty" example:"2"`
 	Conflicts  []string `json:"conflicts,omitempty"`
 	Error      string   `json:"error,omitempty"`
+	// Warning — сервер восстановлен, но не полностью; текст для пользователя.
+	Warning string `json:"warning,omitempty"`
 }
 
 // ManagedServerImportRequest is the body of POST /api/managed/import.
@@ -195,6 +197,7 @@ func outcomesToDTO(in []managed.RestoreOutcome) []RestoreOutcomeDTO {
 			AddedPeers: o.AddedPeers,
 			Conflicts:  o.Conflicts,
 			Error:      o.Error,
+			Warning:    o.Warning,
 		}
 	}
 	return out
@@ -274,13 +277,13 @@ func (h *ManagedServerBackupHandler) Export(w http.ResponseWriter, r *http.Reque
 	for i, s := range servers {
 		dtos[i] = managedServerToBackupDTO(s)
 		asc, err := h.svc.GetASCParams(r.Context(), s.InterfaceName)
-		if err != nil || isEmptyASC(asc) {
+		if err == nil && !isEmptyASC(asc) {
+			dtos[i].ASC = asc
+		} else if len(s.ASC) == 0 { // иначе в файл идут параметры из записи
 			warnings = append(warnings, BackupWarningDTO{
 				InterfaceName: s.InterfaceName,
 				Message:       "ASC params could not be exported",
 			})
-		} else {
-			dtos[i].ASC = asc
 		}
 		if s.PrivateKey == "" {
 			warnings = append(warnings, BackupWarningDTO{
@@ -382,6 +385,9 @@ func (h *ManagedServerBackupHandler) Drift(w http.ResponseWriter, r *http.Reques
 	dtos := make([]ManagedServerBackupDTO, len(drift))
 	for i, s := range drift {
 		dtos[i] = managedServerToBackupDTO(s)
+		// ASC несёт ключ защиты заголовков; списку пропавших серверов он не
+		// нужен, восстановление берёт его из записи само.
+		dtos[i].ASC = nil
 	}
 	response.Success(w, ManagedServerDriftResponse{Drift: dtos})
 }

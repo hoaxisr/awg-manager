@@ -1173,6 +1173,7 @@ const api_RestoreOutcomeDTO: v.GenericSchema = v.looseObject({
 	error: v.optional(v.nullable(v.string())),
 	name: v.optional(v.nullable(v.string())),
 	newName: v.optional(v.nullable(v.string())),
+	warning: v.optional(v.nullable(v.string())),
 });
 
 const api_RouterDetails: v.GenericSchema = v.looseObject({

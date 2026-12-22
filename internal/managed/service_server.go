@@ -104,18 +104,20 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	// сохраняется, но Create отвечает ErrASCUnverified ВМЕСТЕ с сервером:
 	// успехом это не является, handler говорит об этом пользователю (L4).
 	var unverified error
+	storedASC := ascDisabled
 	if req.ShouldGenerateASC() {
 		asc, err := s.generateDefaultASCParams(req.Mode)
 		if err != nil {
 			s.cleanupInterface(ctx, iface)
 			return nil, fmt.Errorf("generate ASC params: %w", err)
 		}
-		if err := s.applyASCParams(ctx, iface, asc); err != nil {
+		if storedASC, err = s.applyASCParams(ctx, iface, asc); err != nil {
 			if !s.ascUnverified("create", ifaceName, err) {
 				s.cleanupInterface(ctx, iface)
 				return nil, fmt.Errorf("apply ASC params: %w", err)
 			}
 			unverified = fmt.Errorf("сервер %s создан, но ASC не сверен: %w", ifaceName, err)
+			storedASC = nil // что встало на роутере, неизвестно — дочитает MigrateServerASC
 		}
 	}
 
@@ -133,6 +135,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 		NATMode:       "full",
 		PrivateKey:    privateKey,
 		Peers:         []storage.ManagedPeer{},
+		ASC:           storedASC,
 	}
 	if err := s.settings.AddManagedServer(server); err != nil {
 		s.cleanupInterface(ctx, iface)

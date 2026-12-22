@@ -555,8 +555,12 @@ func TestCreate_ASCUnverifiedKeepsServer(t *testing.T) {
 	if !strings.Contains(err.Error(), server.InterfaceName+" создан") {
 		t.Fatalf("ошибка не говорит, что сервер создан: %v", err)
 	}
-	if _, ok := store.GetManagedServerByID(server.InterfaceName); !ok {
+	stored, ok := store.GetManagedServerByID(server.InterfaceName)
+	if !ok {
 		t.Fatal("сервер не сохранён")
+	}
+	if len(stored.ASC) != 0 { // что встало на роутере, неизвестно — дочитает MigrateServerASC
+		t.Fatalf("в записи непроверенный ASC: %s", stored.ASC)
 	}
 	for _, p := range poster.posts {
 		if intf, ok := p["interface"].(map[string]interface{}); ok {

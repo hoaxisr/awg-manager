@@ -2,6 +2,7 @@ package managed
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
@@ -23,6 +24,49 @@ type resolveFn func(ctx context.Context, ndmsName string) string
 // arrive with the key already set and are no-ops here.
 func (s *Service) MigratePrivateKeys(ctx context.Context) {
 	s.migratePrivateKeysWith(ctx, s.resolveKernelName, s.wgRun)
+}
+
+// MigrateServerASC дочитывает с роутера ASC серверов, у которых он в записи
+// пуст (созданы до появления поля или запись ASC осталась несверенной), —
+// один проход на старте демона. Не прочиталось — поле остаётся пустым. Интерфейс
+// обязан быть этим сервером (по публичному ключу): после сброса NDMS под тем
+// же именем может стоять чужой, и его параметры испортили бы восстановление.
+func (s *Service) MigrateServerASC(ctx context.Context) {
+	for _, sv := range s.settings.GetManagedServers() {
+		if len(sv.ASC) > 0 {
+			continue
+		}
+		asc, err := s.readServerASC(ctx, sv)
+		if err != nil {
+			s.sysLog().Warn("migrate-server-asc: not read", "interface", sv.InterfaceName, "error", err)
+			continue
+		}
+		if err := s.settings.UpdateManagedServer(sv.InterfaceName, func(target *storage.ManagedServer) error {
+			if len(target.ASC) == 0 {
+				target.ASC = asc
+			}
+			return nil
+		}); err != nil {
+			s.sysLog().Warn("migrate-server-asc: save failed", "interface", sv.InterfaceName, "error", err)
+		}
+	}
+}
+
+func (s *Service) readServerASC(ctx context.Context, sv storage.ManagedServer) (json.RawMessage, error) {
+	if _, same, err := s.liveInterfaceIdentity(ctx, sv); err != nil {
+		return nil, err
+	} else if !same {
+		return nil, fmt.Errorf("интерфейса нет или он не этого сервера")
+	}
+	raw, err := s.GetASCParams(ctx, sv.InterfaceName)
+	if err != nil {
+		return nil, err
+	}
+	// Непригодное к записи обратно не сохраняем: восстановление с ним отказало бы.
+	if err := validateASCParamsRequired(raw); err != nil {
+		return nil, err
+	}
+	return stripASCSignatures(raw)
 }
 
 // MigratePeerAllowIPs performs the one-time NDMS sweep that strips the legacy

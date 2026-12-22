@@ -235,6 +235,8 @@ export interface RestoreOutcome {
 	addedPeers?: number;
 	conflicts?: string[];
 	error?: string;
+	/** Сервер восстановлен, но не полностью (не сохранились параметры обфускации). */
+	warning?: string;
 }
 
 export interface ManagedServerRestoreResponse {
