@@ -79,6 +79,9 @@ type WireguardServerDTO struct {
 	NATMode       string                   `json:"natMode,omitempty" example:"full"`
 	Policy        string                   `json:"policy,omitempty" example:"Policy0"`
 	KeenDNSDomain string                   `json:"keenDnsDomain,omitempty" example:"home.keenetic.pro"`
+	// KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+	// тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+	KeenDNSDirect bool `json:"keenDnsDirect,omitempty" example:"true"`
 	// Endpoint is the user-configured connect host for client .conf files.
 	// Empty = WAN IP at generation time.
 	Endpoint string `json:"endpoint,omitempty" example:"203.0.113.42"`

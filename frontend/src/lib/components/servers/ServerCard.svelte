@@ -469,7 +469,7 @@
 				endpoint={server.endpoint}
 				listenPort={server.listenPort}
 				wanIP={builtinWanIP}
-				keenDnsDomain={server.keenDnsDomain}
+				keenDnsDomain={server.keenDnsDirect ? server.keenDnsDomain : ''}
 				loadingWanIP={loadingBuiltinWanIP}
 			/>
 		</ServerSettingsPanel>

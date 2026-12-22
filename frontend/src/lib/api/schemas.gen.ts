@@ -2786,6 +2786,7 @@ const api_WireguardServerDTO: v.GenericSchema = v.looseObject({
 	endpoint: v.optional(v.nullable(v.string())),
 	id: v.optional(v.nullable(v.string())),
 	interfaceName: v.optional(v.nullable(v.string())),
+	keenDnsDirect: v.optional(v.nullable(v.boolean())),
 	keenDnsDomain: v.optional(v.nullable(v.string())),
 	listenPort: v.optional(v.nullable(v.number())),
 	mask: v.optional(v.nullable(v.string())),

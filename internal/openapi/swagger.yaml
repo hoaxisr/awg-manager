@@ -7852,6 +7852,12 @@ definitions:
       interfaceName:
         example: Wireguard0
         type: string
+      keenDnsDirect:
+        description: |-
+          KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+          тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+        example: true
+        type: boolean
       keenDnsDomain:
         example: home.keenetic.pro
         type: string

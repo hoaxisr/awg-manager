@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -777,5 +778,21 @@ func TestAddServerPeer_DisabledServer(t *testing.T) {
 				t.Errorf("сервер по имени: %+v, %v", srv, err)
 			}
 		})
+	}
+}
+
+// Имя KeenDNS остаётся и при облачном доступе (ссылка на карточке), а годность
+// для .conf — отдельным признаком: тем же, по которому хост выбирает генератор.
+func TestEnrichServerDTO_KeenDNSDirect(t *testing.T) {
+	for access, direct := range map[string]bool{"direct": true, "cloud": false} {
+		h := newServerConfHarness(t, `{"jc":"0"}`, `{"booked":"router","domain":"keenetic.link","access":"`+access+`"}`)
+		dto := h.enrichServerDTO(context.Background(), ndms.WireguardServer{ID: harnessServerID})
+		if dto.KeenDNSDomain != "router.keenetic.link" || dto.KeenDNSDirect != direct {
+			t.Errorf("%s: domain=%q direct=%v", access, dto.KeenDNSDomain, dto.KeenDNSDirect)
+		}
+		raw, _ := json.Marshal(dto)
+		if strings.Contains(string(raw), `"keenDnsDirect":true`) != direct {
+			t.Errorf("%s: %s", access, raw)
+		}
 	}
 }

@@ -1096,6 +1096,7 @@ func (h *ServersHandler) enrichServerDTO(ctx context.Context, srv ndms.Wireguard
 	if h.queries != nil && h.queries.KeenDNS != nil {
 		if info, err := h.queries.KeenDNS.Get(ctx); err == nil && info != nil {
 			dto.KeenDNSDomain = info.Domain
+			dto.KeenDNSDirect = info.DirectAccess()
 		}
 	}
 	if meta, ok := h.settings.GetServerInterfaceMeta(srv.ID); ok {

@@ -18,6 +18,8 @@ export interface WireguardServer {
 	natMode?: 'full' | 'internet-only' | 'none';
 	policy?: string;
 	keenDnsDomain?: string;
+	/** Имя KeenDNS ведёт на сам роутер: только тогда оно попадает в .conf. */
+	keenDnsDirect?: boolean;
 	/** User-configured connect host for client .conf; empty = WAN IP at generation. */
 	endpoint?: string;
 	builtIn?: boolean;
