@@ -442,6 +442,22 @@ func TestValidateSameSlotGroupCycle(t *testing.T) {
 	}
 }
 
+// Зависимости бывают и не из членов: default группы и detour endpoint'а.
+func TestValidateCycleThroughDefaultAndEndpoint(t *testing.T) {
+	for name, slot := range map[string]string{
+		"default":  `{"outbounds":[{"type":"vless","tag":"t1","detour":"g"},{"type":"vless","tag":"m1"},{"type":"selector","tag":"g","outbounds":["m1"],"default":"t1"}]}`,
+		"endpoint": `{"outbounds":[{"type":"vless","tag":"t1","detour":"ep"}],"endpoints":[{"type":"wireguard","tag":"ep","detour":"t1"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, dir := newDetourTestOrch(t)
+			writeSlot(t, dir, "10-tunnels.json", slot)
+			if res := o.Validate(); !strings.Contains(res.Error(), "circular-outbound") {
+				t.Fatalf("цикл не найден: %s", res.Error())
+			}
+		})
+	}
+}
+
 // Shared targets without a back edge (diamond) are not a cycle.
 func TestValidateDiamondIsNotCycle(t *testing.T) {
 	o, dir := newDetourTestOrch(t)

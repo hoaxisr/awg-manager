@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"reflect"
 	"testing"
 
@@ -43,18 +44,21 @@ func TestBuildKeenDNSCloudCandidatesResolvesSystemKernelIfaces(t *testing.T) {
 			{ID: "system:Wireguard0", Name: "WG Home", Iface: "Wireguard0", Type: "system", Status: "up"},
 			{ID: "system:Wireguard1", Name: "WG Server", Iface: "Wireguard1", Type: "system", Server: true},
 			{ID: "system:OpenVPN0", Name: "Unresolved VPN", Iface: "OpenVPN0", Type: "system", Status: "up"},
+			{ID: "system:OpkgTun12", Name: "Bad name", Iface: "OpkgTun12", Type: "system", Status: "up"},
 			{ID: "wan:eth3", Name: "WAN", Iface: "eth3", Type: "wan", Status: "up"},
 		},
 		kernelNames: map[string]string{
 			"system:OpkgTun11":  "opkgtun11",
 			"system:Proxy0":     "t2s0",
 			"system:Wireguard0": "nwg0",
+			"system:OpkgTun12":  "opkgtun12 -j ACCEPT",
 		},
 	}
 	netIfaces := []net.Interface{
 		{Name: "t2s0", Flags: net.FlagUp | net.FlagRunning},      // already covered by system:Proxy0
 		{Name: "tunvless0", Flags: net.FlagUp | net.FlagRunning}, // AWGM Route extra
 		{Name: "t2s1", Flags: net.FlagUp | net.FlagRunning},      // extra sing-box proxy without ProxyN
+		{Name: "t2s2", Flags: net.FlagUp},                        // поднят, но непригоден: без адреса
 		{Name: "eth3", Flags: net.FlagUp | net.FlagRunning},      // non-tunnel ignored
 	}
 	usableSet := map[string]bool{
@@ -75,6 +79,7 @@ func TestBuildKeenDNSCloudCandidatesResolvesSystemKernelIfaces(t *testing.T) {
 		{Iface: "t2s0", Label: "123", Up: true},
 		{Iface: "nwg0", Label: "WG Home", Up: false},
 		{Iface: "t2s1", Label: "sing-box · t2s1", Up: true},
+		{Iface: "t2s2", Label: "sing-box · t2s2", Up: false},
 		{Iface: "tunvless0", Label: "AWGM Route · tunvless0", Up: true},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -138,5 +143,30 @@ func TestLoadNormalizedKeenDNSCloudConfigCopyOnWriteAndAtomic(t *testing.T) {
 	})
 	if !ok2 || cfg2 != wantCfg || len(warnings) != 0 {
 		t.Fatalf("second load = (%+v, %v, warnings=%v), want (%+v, true, [])", cfg2, ok2, warnings, wantCfg)
+	}
+}
+
+// Запись не удалась (носитель только для чтения) — облако всё равно
+// применяется с именем ядра.
+func TestLoadNormalizedKeenDNSCloudConfigWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	store := storage.NewSettingsStore(dir)
+	if err := store.Update(func(s *storage.Settings) error {
+		s.KeenDNSCloud = &storage.KeenDNSCloudSettings{Enabled: true, Interface: "OpkgTun11"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	var warnings int
+	cfg, ok := loadNormalizedKeenDNSCloudConfig(store, func(string) { warnings++ })
+	if warnings == 0 {
+		t.Skip("запись прошла: тест запущен от root")
+	}
+	if want := (keendnscloud.Config{Enabled: true, Interface: "opkgtun11"}); !ok || cfg != want {
+		t.Fatalf("cfg = %+v, %v; ждали %+v", cfg, ok, want)
 	}
 }
