@@ -36,9 +36,11 @@ type Deps struct {
 	Output func(ctx context.Context, name string, args ...string) (string, error)
 	// Relays — реле из NDMS: адреса (target-remote) и имена (target);
 	// имена разрешаются через Lookup.
-	Relays     func(ctx context.Context) ([]netip.Addr, []string, error)
-	Lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
-	ResetAgent func(ctx context.Context)
+	Relays func(ctx context.Context) ([]netip.Addr, []string, error)
+	// CloudTargets — адреса серверов облака, с которыми работает агент роутера.
+	CloudTargets func(ctx context.Context) ([]netip.Addr, error)
+	Lookup       func(ctx context.Context, host string) ([]netip.Addr, error)
+	ResetAgent   func(ctx context.Context)
 	// Usable — выход поднят и у него есть IPv4: без адреса NAT подставить нечего.
 	Usable func(name string) bool
 	// HookPath — хук netfilter.d; пусто — хук не пишется (тесты).
@@ -79,10 +81,11 @@ type Manager struct {
 
 	// Последний успешный ответ каждого источника (F990): сбой DNS или RCI не
 	// сужает набор. Размер ограничен самими источниками — домены фиксированы,
-	// реле приходят одним ответом NDMS. Свой лок: collect идёт без m.mu.
+	// реле и адреса облака приходят одним ответом NDMS. Свой лок: collect идёт без m.mu.
 	cacheMu    sync.Mutex
 	lastRelays []netip.Addr
 	lastNames  []string
+	lastCloud  []netip.Addr
 	lastLookup map[string][]netip.Addr
 }
 
@@ -148,7 +151,9 @@ func (m *Manager) Teardown(ctx context.Context) {
 func (m *Manager) installLocked(ctx context.Context, iface string) error {
 	if m.installed == "" && m.d.HookPath != "" {
 		// Правила прошлого запуска под тот же выход: не дёргать облако заново.
-		if cur, err := os.ReadFile(m.d.HookPath); err == nil && string(cur) == hookScript(iface) {
+		// Файл хука переживает и перезагрузку роутера, а правило — нет: без
+		// него облако уже соединилось мимо туннеля, потоки надо сбросить.
+		if cur, err := os.ReadFile(m.d.HookPath); err == nil && string(cur) == hookScript(iface) && m.ruleStandsLocked(ctx) {
 			m.installed = iface
 			m.active = m.d.Usable(iface)
 		}
@@ -195,13 +200,30 @@ func (m *Manager) installLocked(ctx context.Context, iface string) error {
 	return nil
 }
 
+// ruleStandsLocked — в ядре ровно одно правило pref 1095.
+func (m *Manager) ruleStandsLocked(ctx context.Context) bool {
+	if m.d.Output == nil {
+		return false
+	}
+	// Отбор по pref не годится: ip из Entware на KeeneticOS 5.2 отвечает
+	// «"ip rule show" does not take any arguments».
+	out, err := m.d.Output(ctx, "/opt/sbin/ip", "-4", "rule", "show")
+	if err != nil {
+		return false
+	}
+	n := 0
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, Priority+":") && strings.Contains(line, "lookup "+Table) {
+			n++
+		}
+	}
+	return n == 1
+}
+
 // ensureRuleLocked держит ровно одно правило pref 1095.
 func (m *Manager) ensureRuleLocked(ctx context.Context) error {
-	if m.d.Output != nil {
-		if out, err := m.d.Output(ctx, "/opt/sbin/ip", "-4", "rule", "show", "pref", Priority); err == nil &&
-			strings.Count(out, "lookup "+Table) == 1 {
-			return nil
-		}
+	if m.ruleStandsLocked(ctx) {
+		return nil
 	}
 	for range 8 {
 		if m.ip(ctx, "-4", "rule", "del", "pref", Priority, "fwmark", markMatch, "lookup", Table) != nil {
@@ -292,7 +314,12 @@ func (m *Manager) collect(ctx context.Context) []string {
 			m.lastRelays, m.lastNames = addrs, names
 		}
 	}
-	extra := slices.Clone(m.lastRelays)
+	if m.d.CloudTargets != nil {
+		if addrs, err := m.d.CloudTargets(ctx); err == nil {
+			m.lastCloud = addrs
+		}
+	}
+	extra := slices.Concat(m.lastRelays, m.lastCloud)
 	hosts := append(slices.Clone(baseDomains), m.lastNames...)
 	next := make(map[string][]netip.Addr, len(hosts))
 	for _, h := range hosts {

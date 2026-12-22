@@ -250,6 +250,12 @@ func TestExposureGuard_CheckReportsRetryNeeded(t *testing.T) {
 		t.Error("check = true on an unreadable config, want false (retry sooner)")
 	}
 
+	odd := fakeHTTPProxy{entries: []ndmsquery.HTTPProxyEntry{{Name: "app", Incomplete: true}}}
+	g3, _ := guardWithPort(t, 2222, fakeStaticNAT{}, odd, routerIfaces())
+	if g3.check(context.Background()) {
+		t.Error("check = true with a proxy entry that was not fully read, want false")
+	}
+
 	g2, _ := guardWithPort(t, 2222, fakeStaticNAT{}, fakeHTTPProxy{}, routerIfaces())
 	if !g2.check(context.Background()) {
 		t.Error("check = false on a readable config, want true (regular interval)")
