@@ -208,7 +208,7 @@ fn up_with_core(repo: &Path, core: &str) -> (Up, Receiver<String>, Vec<String>) 
     let rx = lines(&mut c);
     let up = Up::new(c);
     let mut seen = Vec::new();
-    until_line(&rx, &mut seen, |l| l.starts_with("панель: ").then_some(()));
+    until_line(&rx, &mut seen, |l| l.starts_with("API: ").then_some(()));
     (up, rx, seen)
 }
 
@@ -335,7 +335,7 @@ fn up_hello_end_to_end() {
     let mut ready = false;
     while addr.is_none() || !ready {
         let l = until_line(&rx, &mut seen, |l| Some(l.to_owned()));
-        if let Some(a) = l.strip_prefix("панель: http://") {
+        if let Some(a) = l.strip_prefix("API: http://") {
             addr = Some(a.trim_end_matches('/').to_owned());
         }
         ready |= l == "I ядро готово";
@@ -399,7 +399,7 @@ fn up_hello_end_to_end() {
     }
     assert!(!d.join(".up.json").exists());
     let run = d.join("root/var/run/awgm-core");
-    for f in ["core.sock", "mod-hello.sock"] {
+    for f in ["core.sock", "mod-hello.sock", "mod-hello"] {
         assert!(!run.join(f).exists(), "{f} остался");
     }
 }

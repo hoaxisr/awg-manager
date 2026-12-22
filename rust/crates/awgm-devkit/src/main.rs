@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use awgm_devkit::auth::FakeAuth;
 use awgm_devkit::{FakeNdms, KN1810, Reply, SPOOL_FILE, push_hook_line};
 use awgm_proto::name::ModuleName;
-use awgm_proto::{RUN_DIR, SPOOL_DIR, SUN_PATH_MAX, VERSION, module_sock_file};
+use awgm_proto::{RUN_DIR, SPOOL_DIR, VERSION, module_sock_file};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
@@ -132,14 +132,7 @@ fn sources(repo: &Path, name: &ModuleName) -> Result<Sources, String> {
 /// Сокет модуля под `<dir>/root` — самый длинный путь сокета ядра (`module::sock_path`).
 fn check_sock_len(dir: &Path, name: &ModuleName) -> Result<(), String> {
     let sock = dir.join("root").join(RUN_DIR.trim_start_matches('/')).join(module_sock_file(name));
-    let len = sock.as_os_str().len();
-    if len >= SUN_PATH_MAX {
-        return Err(format!(
-            "{}: путь сокета {len} байт, предел sun_path — меньше {SUN_PATH_MAX}; задайте каталог короче: --dir",
-            sock.display()
-        ));
-    }
-    Ok(())
+    awgm_proto::check_sock_len(&sock).map_err(|e| format!("{e}; задайте каталог короче: --dir"))
 }
 
 /// Каталог занят до закрытия файла; занят другим `up` — отказ. Умерший `up` отпускает сам.
@@ -235,6 +228,10 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
     let src = sources(repo, name)?;
     // До первой записи в каталог и до выхода: работающий `up` чужих правок не видит.
     let _lock = lock_dir(&dir)?;
+    // Файл прошлого `up`, убитого без остановки: до адресов этого запуска `hook` и `ndms` ходили
+    // бы по чужим.
+    let up_file = dir.join(UP_FILE);
+    remove_up(&up_file)?;
     let (data, root) = (dir.join("data"), dir.join("root"));
     let net = root.join("sys/class/net");
     // Список фейка на каждом запуске свежий — устройства прошлого запуска были бы лишними.
@@ -247,14 +244,19 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
     }
     prepare_module(&dir, &src)?;
     let (ndms, auth) = start_fakes(root.clone()).await;
-    let up_file = dir.join(UP_FILE);
     let r = run_core(&src, &a, &dir, ndms.addr(), auth.addr(), &up_file).await;
-    if let Err(e) = std::fs::remove_file(&up_file)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::err(format_args!("{}: {e}", up_file.display()));
+    if let Err(e) = remove_up(&up_file) {
+        log::err(e);
     }
     r
+}
+
+/// Снять `.up.json`; файла нет — не отказ.
+fn remove_up(p: &Path) -> Result<(), String> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", p.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Ядро до его выхода; SIGINT/SIGTERM — SIGTERM ядру и ожидание. stderr ядра — как есть;
@@ -301,7 +303,7 @@ async fn run_core(src: &Sources, a: &UpArgs, dir: &Path, rci: SocketAddr, auth: 
                         signalled = term_core(pid);
                         continue;
                     }
-                    log::out(format_args!("панель: http://{listen}/"));
+                    log::out(format_args!("API: http://{listen}/"));
                     log::out(format_args!("/auth: http://{auth}/auth"));
                     log::out(format_args!("учётная запись: {LOGIN} / {PASSWORD}"));
                 }
@@ -528,6 +530,19 @@ mod tests {
         std::fs::write(net.join("nwg5/uevent"), "DEVTYPE=wireguard\n").unwrap();
         up(&repo, up_args(&repo.join("dev"))).await.unwrap();
         assert_eq!(std::fs::read_dir(&net).unwrap().count(), 0);
+    }
+
+    // Мутация: не снимать `.up.json` до запуска → ядро-заглушка его видит, красный.
+    #[tokio::test]
+    async fn up_removes_stale_up_file_before_core() {
+        let repo = fake_repo(true, true);
+        let dir = repo.join("dev");
+        let (stale, seen) = (dir.join(UP_FILE), repo.join("seen"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&stale, "{}").unwrap();
+        stub_core(&repo, &format!("[ -e '{}' ] && echo stale >'{seen}' || echo none >'{seen}'\nexit 0", stale.display(), seen = seen.display()));
+        up(&repo, up_args(&dir)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "none\n");
     }
 
     // Мутация: без замка → манифест переписан, `.up.json` удалён, красный.
