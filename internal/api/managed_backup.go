@@ -48,6 +48,12 @@ type ManagedServerBackupDTO struct {
 	PrivateKey    string           `json:"privateKey,omitempty" example:"oA..."`
 	Policy        string           `json:"policy" example:"none"`
 	Peers         []ManagedPeerDTO `json:"peers"`
+	// NATMode пуст в старых файлах: режим выводится из natEnabled.
+	// NATStaticWANs — выходы internet-only исходного роутера; при импорте
+	// правила ставятся на выходы, какие есть на этом.
+	NATMode       string   `json:"natMode,omitempty" example:"internet-only"`
+	NATStaticWANs []string `json:"natStaticWans,omitempty" example:"PPPoE0"`
+	LANSegments   []string `json:"lanSegments,omitempty" example:"Bridge0"`
 	// Серверные i1..i5 из старых бэкапов, когда сигнатура была общей на весь
 	// сервер. Только на чтение: при импорте раздаются клиентам без своей
 	// сигнатуры, в новые бэкапы не пишутся.
@@ -161,6 +167,8 @@ func managedServerToBackupDTO(s storage.ManagedServer) ManagedServerBackupDTO {
 			Description:      p.Description,
 			TunnelIP:         p.TunnelIP,
 			DNS:              p.DNS,
+			ClientAllowedIPs: p.ClientAllowedIPs,
+			RemoteSubnets:    p.RemoteSubnets,
 			Enabled:          p.Enabled,
 			I1:               p.I1,
 			I2:               p.I2,
@@ -180,6 +188,9 @@ func managedServerToBackupDTO(s storage.ManagedServer) ManagedServerBackupDTO {
 		DNS:           s.DNS,
 		MTU:           s.MTU,
 		NATEnabled:    s.NATEnabled,
+		NATMode:       s.NATMode,
+		NATStaticWANs: s.StaticNATList(),
+		LANSegments:   s.LANSegments,
 		PrivateKey:    s.PrivateKey,
 		Policy:        s.Policy,
 		Peers:         peers,
@@ -221,6 +232,8 @@ func backupDTOToManagedServer(d ManagedServerBackupDTO) storage.ManagedServer {
 			Description:      p.Description,
 			TunnelIP:         p.TunnelIP,
 			DNS:              p.DNS,
+			ClientAllowedIPs: p.ClientAllowedIPs,
+			RemoteSubnets:    p.RemoteSubnets,
 			Enabled:          p.Enabled,
 			I1:               p.I1,
 			I2:               p.I2,
@@ -240,6 +253,9 @@ func backupDTOToManagedServer(d ManagedServerBackupDTO) storage.ManagedServer {
 		DNS:           d.DNS,
 		MTU:           d.MTU,
 		NATEnabled:    d.NATEnabled,
+		NATMode:       d.NATMode,
+		NATStaticWANs: d.NATStaticWANs,
+		LANSegments:   d.LANSegments,
 		PrivateKey:    d.PrivateKey,
 		Policy:        d.Policy,
 		Peers:         peers,

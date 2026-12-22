@@ -1549,3 +1549,110 @@ func TestLiveInterfaceIdentity_AbsentIsNotError(t *testing.T) {
 		t.Fatalf("exists=%v same=%v err=%v", exists, same, err)
 	}
 }
+
+// Файл бэкапа с другого роутера: выхода из natStaticWans, LAN-сегмента и
+// свободной сети может не быть — сервер поднимается с тем, что есть, итог
+// называет остальное.
+func TestRestore_BackupFromOtherRouter(t *testing.T) {
+	svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+	sim := newSimRouter(t, fg, poster, `[]`)
+	setRunningConfig(fg, "interface Wireguard2", "    ip global 32000", "!")
+	k1, k2 := validPeerKey(71), validPeerKey(72)
+	out := svc.Restore(context.Background(), []ManagedServerExport{{
+		InterfaceName: "Wireguard5", Address: "10.77.0.1", Mask: "255.255.255.0", ListenPort: 51825,
+		PrivateKey: validPrivateKey(9), Policy: "none", ASC: ascDisabled,
+		NATMode:       "internet-only",
+		NATStaticWANs: []string{"PPPoE0", "Bridge1"}, // первого нет, второй здесь не выход
+		LANSegments:   []string{"Bridge0", "Bridge9"},
+		Peers: []storage.ManagedPeer{
+			{PublicKey: k1, Description: "телефон", TunnelIP: "10.77.0.2/32", Enabled: true, ClientAllowedIPs: "10.77.0.0/24,fd00::/8"},
+			{PublicKey: k2, Description: "дача", TunnelIP: "10.77.0.3/32", Enabled: true, ClientAllowedIPs: "10.77.0.0/24\nPostUp = id",
+				RemoteSubnets: []string{"172.16.5.0/24", "192.168.90.0/24"}}, // первая занята сервером Wireguard0
+		},
+	}}, RestoreOptions{})
+	if len(out) != 1 || out[0].Action != "created" {
+		t.Fatalf("outcomes: %+v", out)
+	}
+	for _, want := range []string{"Bridge9", "«дача»", "AllowedIPs"} {
+		if !strings.Contains(out[0].Warning, want) {
+			t.Errorf("итог не называет %q: %q", want, out[0].Warning)
+		}
+	}
+	for _, not := range []string{"Bridge0", "«телефон»", "обфускации"} {
+		if strings.Contains(out[0].Warning, not) {
+			t.Errorf("итог зря называет %q: %q", not, out[0].Warning)
+		}
+	}
+
+	var static []string
+	for _, p := range postsJSON(poster) {
+		if strings.Contains(p, `"static"`) {
+			static = append(static, p)
+		}
+	}
+	if want := `{"ip":{"static":{"interface":"Wireguard5","to-interface":"Wireguard2"}}}`; len(static) != 1 || static[0] != want {
+		t.Errorf("static NAT: %q, нужно одно правило %s", static, want)
+	}
+	if allow, _ := sim.state("Wireguard5", k2, ""); !reflect.DeepEqual(allow, []string{"10.77.0.3/255.255.255.255", "192.168.90.0/255.255.255.0"}) {
+		t.Errorf("allow-ips пира: %v", allow)
+	}
+	if acl := strings.Join(aclParses(poster), "\n"); !strings.Contains(acl, "AWGM_Wireguard5 permit ip 10.77.0.0 255.255.255.0 "+segBr0) {
+		t.Errorf("доступ к сегменту не открыт: %q", acl)
+	}
+
+	sv, _ := store.GetManagedServerByID("Wireguard5")
+	if sv.NATMode != "internet-only" || sv.NATEnabled || !reflect.DeepEqual(sv.NATStaticWANs, []string{"Wireguard2"}) ||
+		!reflect.DeepEqual(sv.LANSegments, []string{"Bridge0"}) {
+		t.Errorf("запись: %+v", sv)
+	}
+	if sv.Peers[0].ClientAllowedIPs != "10.77.0.0/24, fd00::/8" || sv.Peers[1].ClientAllowedIPs != "" ||
+		!reflect.DeepEqual(sv.Peers[1].RemoteSubnets, []string{"192.168.90.0/24"}) {
+		t.Errorf("пиры: %+v", sv.Peers)
+	}
+}
+
+// Мерж трогает только добавленных пиров: сети бывшего пира, которых нет в
+// записи, — не потеря восстановления.
+func TestRestore_MergeNamesOnlyAddedPeers(t *testing.T) {
+	svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+	newSimRouter(t, fg, poster, `[]`)
+	priv, old, added := validPrivateKey(58), validPeerKey(60), validPeerKey(61)
+	if err := store.UpdateManagedServer("Wireguard1", func(sv *storage.ManagedServer) error {
+		sv.PrivateKey = priv
+		sv.Peers = []storage.ManagedPeer{{PublicKey: old, TunnelIP: "10.66.66.2/32", Enabled: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setListPublicKey(t, fg, "Wireguard1", mustDerivePublicKey(t, priv))
+	out := svc.Restore(context.Background(), []ManagedServerExport{{
+		InterfaceName: "Wireguard1", Address: "10.66.66.1", Mask: "255.255.255.0", ListenPort: 51821, PrivateKey: priv, Policy: "none",
+		Peers: []storage.ManagedPeer{
+			{PublicKey: old, Description: "старый", TunnelIP: "10.66.66.2/32", RemoteSubnets: []string{"192.168.90.0/24"}},
+			{PublicKey: added, Description: "новый", TunnelIP: "10.66.66.3/32", RemoteSubnets: []string{"172.16.5.0/24"}},
+		},
+	}}, RestoreOptions{})
+	if len(out) != 1 || out[0].Action != "merged" || !strings.Contains(out[0].Warning, "«новый»") || strings.Contains(out[0].Warning, "«старый»") {
+		t.Fatalf("outcomes: %+v", out)
+	}
+}
+
+// Старый файл без natMode: режим — по natEnabled, static NAT не ставится.
+func TestRestore_OldBackupNATFromEnabledFlag(t *testing.T) {
+	for enabled, want := range map[bool]struct{ mode, cmd string }{
+		true:  {"full", `{"ip":{"nat":{"interface":"Wireguard5"}}}`},
+		false: {"none", `{"ip":{"nat":[{"interface":"Wireguard5","no":true}]}}`},
+	} {
+		svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+		newSimRouter(t, fg, poster, `[]`)
+		out := svc.Restore(context.Background(), []ManagedServerExport{{InterfaceName: "Wireguard5", Address: "10.77.0.1", Mask: "255.255.255.0",
+			ListenPort: 51825, PrivateKey: validPrivateKey(9), Policy: "none", ASC: ascDisabled, NATEnabled: enabled}}, RestoreOptions{})
+		if len(out) != 1 || out[0].Action != "created" || out[0].Warning != "" {
+			t.Fatalf("natEnabled=%v: %+v", enabled, out)
+		}
+		posts := strings.Join(postsJSON(poster), "\n")
+		if sv, _ := store.GetManagedServerByID("Wireguard5"); sv.NATMode != want.mode || !strings.Contains(posts, want.cmd) || strings.Contains(posts, `"static"`) {
+			t.Errorf("natEnabled=%v: режим %q, команды:\n%s", enabled, sv.NATMode, posts)
+		}
+	}
+}

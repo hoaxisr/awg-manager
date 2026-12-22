@@ -2275,6 +2275,12 @@ definitions:
       interfaceName:
         example: Wireguard1
         type: string
+      lanSegments:
+        example:
+        - Bridge0
+        items:
+          type: string
+        type: array
       listenPort:
         example: 51821
         type: integer
@@ -2287,6 +2293,19 @@ definitions:
       natEnabled:
         example: true
         type: boolean
+      natMode:
+        description: |-
+          NATMode пуст в старых файлах: режим выводится из natEnabled.
+          NATStaticWANs — выходы internet-only исходного роутера; при импорте
+          правила ставятся на выходы, какие есть на этом.
+        example: internet-only
+        type: string
+      natStaticWans:
+        example:
+        - PPPoE0
+        items:
+          type: string
+        type: array
       peers:
         items:
           $ref: '#/definitions/api.ManagedPeerDTO'

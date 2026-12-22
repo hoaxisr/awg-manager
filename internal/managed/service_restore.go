@@ -34,7 +34,7 @@ type RestoreOutcome struct {
 	AddedPeers int      `json:"addedPeers,omitempty"` // for merged
 	Conflicts  []string `json:"conflicts,omitempty"`  // human-readable reasons
 	Error      string   `json:"error,omitempty"`      // only for failed
-	// Warning — сервер восстановлен, но не целиком: ASC не был сохранён.
+	// Warning — сервер восстановлен, но не целиком: что именно, текстом.
 	Warning string `json:"warning,omitempty"`
 }
 
@@ -43,7 +43,7 @@ type RestoreOutcome struct {
 const warnASCNotSaved = "Параметры обфускации сервера не сохранились, он восстановлен без них. " +
 	"Если обфускация была включена, прежние конфигурации клиентов не подключатся — выдайте новые конфигурации."
 
-// dropBadClientFields убирает из бэкапа адрес и DNS, которые нельзя записать в
+// dropBadClientFields убирает из бэкапа адрес, DNS и AllowedIPs, которые нельзя записать в
 // .conf клиента (уходят туда дословно, F1036), и поясняет, что убрано.
 // Отказывать в восстановлении из-за них нечего: сервер работает и без них.
 func dropBadClientFields(sv ManagedServerExport) (ManagedServerExport, string) {
@@ -52,7 +52,7 @@ func dropBadClientFields(sv ManagedServerExport) (ManagedServerExport, string) {
 	if sv.Endpoint, err = NormalizeEndpointHost(sv.Endpoint); err != nil {
 		notes = append(notes, "адрес сервера для клиентов не восстановлен ("+err.Error()+")")
 	}
-	badDNS := false
+	badDNS, badAllowed := false, false
 	if sv.DNS, err = normalizeServerDNS(sv.DNS); err != nil {
 		badDNS = true
 	}
@@ -61,14 +61,69 @@ func dropBadClientFields(sv ManagedServerExport) (ManagedServerExport, string) {
 		if sv.Peers[i].DNS, err = normalizeServerDNS(sv.Peers[i].DNS); err != nil {
 			badDNS = true
 		}
+		if sv.Peers[i].ClientAllowedIPs, err = peersubnet.ValidateClientAllowedIPs(sv.Peers[i].ClientAllowedIPs); err != nil {
+			badAllowed = true
+		}
 	}
 	if badDNS {
 		notes = append(notes, "часть DNS не восстановлена ("+errInvalidServerDNS.Error()+")")
+	}
+	if badAllowed {
+		notes = append(notes, "AllowedIPs части клиентов не восстановлены — в их конфигурации весь трафик ("+peersubnet.ErrInvalidClientAllowedIPs.Error()+")")
 	}
 	if len(notes) == 0 {
 		return sv, ""
 	}
 	return sv, "Проверьте настройки сервера: " + strings.Join(notes, "; ") + "."
+}
+
+// presentLANSegments — сегменты, какие есть на этом роутере, и отдельно каких
+// нет: бэкап мог прийти с другого роутера, а после сброса NDMS гостевой сегмент
+// пропадает вместе с сервером. Ронять из-за них восстановление нечего. Список
+// бриджей не прочитался — отдаёт как есть, об этом скажет applyLANSegmentsRaw.
+func (s *Service) presentLANSegments(ctx context.Context, segments []string) (present, missing []string) {
+	if len(segments) == 0 || s.queries == nil || s.queries.Interfaces == nil || s.queries.WGServers == nil {
+		return segments, nil
+	}
+	bridges, err := s.lanBridges(ctx)
+	if err != nil {
+		return segments, nil
+	}
+	for _, seg := range segments {
+		if slices.ContainsFunc(bridges, func(b query.LANBridge) bool { return b.Name == seg }) {
+			present = append(present, seg)
+		} else {
+			missing = append(missing, seg)
+		}
+	}
+	return present, missing
+}
+
+// lostPeerSubnetsNote — у каких пиров want сети за клиентом встали не все
+// (restorePeerSubnets убирает их из записи и пишет причину в журнал); had —
+// пиры, бывшие до мержа: их восстановление не трогает.
+func (s *Service) lostPeerSubnetsNote(iface string, want, had []storage.ManagedPeer) string {
+	saved, ok := s.settings.GetManagedServerByID(iface)
+	if !ok {
+		return ""
+	}
+	restored := make(map[string]int, len(saved.Peers))
+	for _, p := range saved.Peers {
+		restored[p.PublicKey] = len(p.RemoteSubnets)
+	}
+	for _, p := range had {
+		delete(restored, p.PublicKey)
+	}
+	var names []string
+	for _, p := range want {
+		if n, ok := restored[p.PublicKey]; ok && n < len(p.RemoteSubnets) {
+			names = append(names, "«"+peerName(p.Description, p.PublicKey)+"»")
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Сети за клиентом восстановлены не полностью: " + strings.Join(names, ", ") + ". Причины — в журнале."
 }
 
 type restorePersistMode int
@@ -221,6 +276,7 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		}
 		outcome.Action = "merged"
 		outcome.AddedPeers = added
+		outcome.Warning = s.lostPeerSubnetsNote(sv.InterfaceName, sv.Peers, existingStorage.Peers)
 		s.sysLog().Info("managed restore merged peers", "interface", sv.InterfaceName, "addedPeers", added)
 		return outcome
 	}
@@ -299,6 +355,8 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 	// запись — чужая, в том числе ещё не видимая памяти (ifcreated под
 	// нагрузкой опаздывает до ~7 с): ошибка без настроек (F574).
 	existingOK := liveSameIdentity && target == sv.InterfaceName
+	var missingSegs []string
+	sv.LANSegments, missingSegs = s.presentLANSegments(ctx, sv.LANSegments)
 	if err := s.applyOne(ctx, target, sv, persistMode, existingOK); err != nil {
 		outcome.Action = "failed"
 		outcome.Error = err.Error()
@@ -315,10 +373,20 @@ func (s *Service) restoreOne(ctx context.Context, sv ManagedServerExport, opts R
 		outcome.Action = "created"
 		s.sysLog().Info("managed restore server created", "interface", target)
 	}
+	var notes []string
 	if len(sv.ASC) == 0 {
-		outcome.Warning = warnASCNotSaved
+		notes = append(notes, warnASCNotSaved)
 		s.appLog.Warn("managed-restore-no-asc", target, warnASCNotSaved)
 	}
+	if len(missingSegs) > 0 {
+		note := "Доступ к LAN-сегментам не восстановлен, на роутере их нет: " + strings.Join(missingSegs, ", ") + "."
+		notes = append(notes, note)
+		s.appLog.Warn("managed-restore-lan-segments", target, note)
+	}
+	if note := s.lostPeerSubnetsNote(target, sv.Peers, nil); note != "" {
+		notes = append(notes, note)
+	}
+	outcome.Warning = strings.Join(notes, " ")
 	return outcome
 }
 
@@ -483,7 +551,11 @@ func (s *Service) applyOne(ctx context.Context, target string, sv ManagedServerE
 	}
 	sv.NATMode = mode // персист (saved := sv ниже)
 	sv.NATEnabled = mode == "full"
-	wans, err := s.applyNATModeRaw(ctx, iface, mode, sv.StaticNATList())
+	var prevWANs []string
+	if !owned { // на только что созданном интерфейсе правил нет — снимать нечего
+		prevWANs = sv.StaticNATList()
+	}
+	wans, err := s.applyNATModeRaw(ctx, iface, mode, prevWANs)
 	if err != nil {
 		return fmt.Errorf("set NAT mode: %w", err)
 	}

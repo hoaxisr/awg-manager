@@ -203,6 +203,9 @@ export interface ManagedServerExport {
 	dns?: string;
 	mtu?: number;
 	natEnabled?: boolean;
+	natMode?: 'full' | 'internet-only' | 'none';
+	natStaticWans?: string[];
+	lanSegments?: string[];
 	policy?: string;
 	privateKey?: string;
 	i1?: string;
