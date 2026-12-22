@@ -30,6 +30,7 @@ use data::{CORE_SCHEMA, CoreData};
 use http::App;
 use module::disk::{self, CATALOG_FILE, MODULES_DIR};
 use module::exclusive::Exclusive;
+use module::install::{self, Installer};
 #[cfg(feature = "dev")]
 use module::{Found, Installed, Source};
 use module::{Modules, Paths, Registry};
@@ -245,19 +246,25 @@ impl Server {
     }
 }
 
-/// Остановка серверов и модулей по причине (сигнал, конец читателя spool). Модулям —
-/// `Shutdown`, затем закрытие шины: потоки событий (панель, модули) кончаются по ней, и
+/// Остановка серверов, установщика и модулей по причине (сигнал, конец читателя spool).
+/// Установщику и модулям — команда сразу обоим и общее окно: идущий хук удаления снимает
+/// владелец модуля. Затем закрытие шины: потоки событий (панель, модули) кончаются по ней, и
 /// плавная остановка не ждёт их до границы. Дренаж HTTP — одновременно с остановкой модулей и,
 /// после них, `core.sock` (П10): всё в одном окне `HTTP_DRAIN_BOUND` от причины; затем — снятие
 /// файла `core.sock`. Модуль, не вышедший за `MODULES_DOWN_BOUND`, остановку туннелей и сохранение конфигурации не держит.
-async fn halt(bus: &bus::Bus, http: (Server, &str), modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
+async fn halt(bus: &bus::Bus, http: (Server, &str), installer: Installer, modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
     let now = Instant::now();
     let deadline = now + HTTP_DRAIN_BOUND;
     // `Shutdown` владельцам — до закрытия шины (см. `Modules::shutdown`).
-    let modules_down = modules.shutdown();
+    let (installer_down, modules_down) = (installer.shutdown(), modules.shutdown());
     bus.close();
     let modules_then_cs = async {
-        if tokio::time::timeout_at(now + MODULES_DOWN_BOUND, modules_down).await.is_err() {
+        let bound = now + MODULES_DOWN_BOUND;
+        let (i, m) = tokio::join!(tokio::time::timeout_at(bound, installer_down), tokio::time::timeout_at(bound, modules_down));
+        if i.is_err() {
+            log::warn(format_args!("остановка: операция над модулем не закончилась за {MODULES_DOWN_BOUND:?} — её не ждём"));
+        }
+        if m.is_err() {
             log::warn(format_args!("остановка: модули не вышли за {MODULES_DOWN_BOUND:?} — их не ждём"));
         }
         cs.stop_logged(deadline, &format!("core.sock {}", cs_path.display())).await
@@ -440,7 +447,7 @@ pub(crate) async fn serve_with(
     // это время заняла бы замок.
     let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root, env.modules.clone());
     exclusive.start().await;
-    let sysfs = cfg.sysfs.clone();
+    let (sysfs, ndm) = (cfg.sysfs.clone(), cfg.ndm_dir.clone());
     let started = tokio::select! {
         r = facade::start(cfg) => r.map_err(|e| e.to_string()),
         () = &mut stop => {
@@ -460,7 +467,7 @@ pub(crate) async fn serve_with(
     // не убираем. Уборка — до запуска модулей.
     if env.modules_read {
         exclusive.forget_absent().await;
-        let dir = env.modules_dir;
+        let dir = env.modules_dir.clone();
         if let Err(e) = tokio::task::spawn_blocking(move || disk::sweep(&dir)).await {
             log::error(format_args!("уборка каталога модулей: {e}"));
         }
@@ -493,7 +500,9 @@ pub(crate) async fn serve_with(
             Err(e)
         }
         Ok(cl) => {
+            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog) };
             let modules = module::spawn(env.modules, env.paths, bus.clone(), tunnels.clone());
+            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ndms: ndms.clone(), bus: bus.clone() });
             let r = coresock::router(CoreSock { tunnels: tunnels.clone(), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
@@ -501,7 +510,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), catalog: Arc::new(env.catalog) }));
+            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), installer: installer.clone() }));
             log::info("ядро готово");
             tokio::select! {
                 () = &mut stop => {}
@@ -510,7 +519,7 @@ pub(crate) async fn serve_with(
                     died = true;
                 }
             }
-            halt(&bus, (http, &what), modules, cs, &cs_path).await
+            halt(&bus, (http, &what), installer, modules, cs, &cs_path).await
         }
     };
     tunnels.shutdown().await;
@@ -562,23 +571,15 @@ mod tests {
         out
     }
 
-    // Всё P3 и надзор модулей (задача 10) подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4) и у занятия и удаления модуля (потребитель —
-    // установщик). Мутация: вернуть метку на `coresock::bind` → красный.
+    // Всё P3, надзор модулей и установщик подключены к `serve`: метка — только у `Saver::status`
+    // (потребитель — статус сохранения в UI, P4). Мутация: вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
-        let mut found = dead_code_markers(&crate::testutil::prod_sources());
-        let want = [
-            ("module/disk.rs", "pub fn remove_hook_files("),
-            ("module/mod.rs", "pub async fn claim("),
-            ("module/mod.rs", "impl Claim {"),
-            ("ndms/facade.rs", "pub(crate) async fn remove_labeled("),
-            ("ndms/save.rs", "pub fn status("),
-        ];
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        assert!(found.len() == want.len() && found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
+        let found = dead_code_markers(&crate::testutil::prod_sources());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == "ndms/save.rs" && found[0].1.starts_with("pub fn status("), "{found:?}");
     }
 
     // Без feature `dev` маркер dev-сборки живёт только в элементах под
@@ -825,7 +826,7 @@ mod tests {
         let http = http_server(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), axum::Router::new());
         let (bus, modules) = (bus::Bus::new("x".into()), Modules::fixed(Vec::new()));
         let t0 = Instant::now();
-        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), modules, cs, &path)).await.expect("остановка без границы");
+        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), modules, cs, &path)).await.expect("остановка без границы");
         assert_eq!(r, Ok(()));
         assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
         assert!(!path.exists(), "core.sock остался");
@@ -848,7 +849,7 @@ mod tests {
         log::take_lines();
         let t0 = Instant::now();
         let b = bus::Bus::new("x".into());
-        let halted = halt(&b, (http, "HTTP"), Modules::stuck(), cs, &path);
+        let halted = halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::stuck(), cs, &path);
         assert!(tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halted).await.expect("остановка ждёт модуль").is_ok());
         assert_eq!(t0.elapsed(), MODULES_DOWN_BOUND);
         let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
@@ -869,7 +870,7 @@ mod tests {
         let http = Server::spawn(|_| std::future::pending());
         log::take_lines();
         let b = bus::Bus::new("x".into());
-        assert_eq!(halt(&b, (http, "HTTP"), Modules::fixed(Vec::new()), cs, &run.join(CORE_SOCK_FILE)).await, Ok(()));
+        assert_eq!(halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &run.join(CORE_SOCK_FILE)).await, Ok(()));
         let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
         assert!(matches!(&warns[..], [w] if w.contains("соединения HTTP")), "{warns:?}");
     }
@@ -919,7 +920,7 @@ mod tests {
         let r2 = tx2.send_request(req()).await.unwrap();
         assert_eq!((r1.status().as_u16(), r2.status().as_u16()), (200, 200));
         let t0 = Instant::now();
-        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Modules::fixed(Vec::new()), cs, &path)).await.unwrap();
+        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &path)).await.unwrap();
         assert_eq!(r, Ok(()));
         assert!(t0.elapsed() < HTTP_DRAIN_BOUND, "{:?}", t0.elapsed());
         // Тела кончились штатно (конец потока), а не обрывом.

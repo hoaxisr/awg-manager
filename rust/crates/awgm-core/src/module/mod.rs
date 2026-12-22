@@ -4,6 +4,7 @@
 
 pub mod disk;
 pub mod exclusive;
+pub mod install;
 mod orphan;
 pub mod proxy;
 mod sup;
@@ -142,6 +143,8 @@ pub enum ReadyError {
 pub enum ActionError {
     NotFound,
     Conflict(ModuleState),
+    /// Прежний процесс держит замок и не снялся; готовая причина.
+    Prior(ModuleState, String),
     /// Модули остановлены (`shutdown`).
     Closed,
     /// Отказ системы: файл данных не удалён; не проверить, жив ли прежний процесс.
@@ -376,7 +379,6 @@ impl Modules {
     /// настройки не сбрасывают. Ответ — когда процесса нет. Занят уже — `Conflict`, как и если
     /// процесс прежнего ядра не снялся; после `shutdown` — `Closed`. Отмена: начатая остановка
     /// доводится до конца, модуль свободен и остаётся `stopped`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
     pub async fn claim(&self, name: &str) -> Result<Claim, ActionError> {
         let claim = {
             let r = self.x.reg.lock();
@@ -493,7 +495,6 @@ pub struct Claim {
     retired: bool,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
 impl Claim {
     /// Хук удаления (MODULES.md §9): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
     /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль

@@ -23,11 +23,13 @@ use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::module::disk::ARCH;
 use crate::module::exclusive::Exclusive;
+use crate::module::install::{Installer, OpError, Refused, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
@@ -39,7 +41,7 @@ pub struct App {
     pub modules: Modules,
     pub exclusive: Exclusive,
     pub bus: Bus,
-    pub catalog: Arc<Catalog>,
+    pub installer: Installer,
 }
 
 impl FromRef<App> for Tunnels {
@@ -63,6 +65,8 @@ pub fn router(app: App) -> Router {
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/modules", get(modules_list))
+        .route("/api/modules/catalog", get(modules_catalog))
+        .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
         .route("/api/modules/{name}/stop", post(module_stop))
         .route("/api/modules/{name}/reset", post(module_reset))
@@ -154,6 +158,12 @@ impl From<TunnelError> for ApiError {
             TunnelError::Failed(_) | TunnelError::Closed => Code::Unavailable,
         };
         ApiError::new(code, e.to_string())
+    }
+}
+
+impl From<ApiError> for OpError {
+    fn from(e: ApiError) -> OpError {
+        OpError { code: e.code, message: e.message, details: e.details }
     }
 }
 
@@ -307,7 +317,8 @@ const NOT_IN_RELEASE: &str = "в этом выпуске модуля нет";
 /// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
 const CATALOG_UNREAD: &str = "каталог выпуска не прочитан";
 
-fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog: &'a Catalog) -> ModuleOut<'a> {
+/// `busy` — над модулем идёт операция: действий у него нет (В1).
+fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog) -> ModuleOut<'a> {
     use ModuleState::*;
     static NO_TEXT: L10n = L10n { ru: String::new(), en: String::new() };
     static NO_UI: Ui = Ui { routes: Vec::new() };
@@ -323,6 +334,12 @@ fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog:
     }
     if m.is_some() && matches!(i.state, Stopped | Failed | Waiting | Outdated) {
         actions.push("reset");
+    }
+    if i.source == Source::Disk {
+        actions.push("uninstall");
+    }
+    if busy {
+        actions.clear();
     }
     ModuleOut {
         name: &i.name,
@@ -352,18 +369,84 @@ fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog:
 
 async fn modules_list(State(a): State<App>) -> Response {
     let list = a.modules.list();
+    let op = a.installer.view().operation;
     let mut out = Vec::with_capacity(list.len());
     for i in &list {
-        out.push(module_out(i, a.exclusive.view(&i.name).await, &a.catalog));
+        let busy = op.as_ref().is_some_and(|(n, _)| *n == i.name);
+        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, a.installer.catalog()));
     }
     Json(out).into_response()
 }
 
-fn action_error(name: &str, e: ActionError) -> ApiError {
+/// Строка `GET /api/modules/catalog` (В1): модуль, у которого есть архив под это ядро.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryOut<'a> {
+    name: &'a ModuleName,
+    title: &'a L10n,
+    description: &'a L10n,
+    requires: &'a [ModuleName],
+    size: u64,
+    unpacked_size: u64,
+    installed: bool,
+}
+
+async fn modules_catalog(State(a): State<App>) -> Response {
+    let modules: Vec<EntryOut> = a.installer.catalog().modules.iter().filter_map(|e| {
+        let ar = e.archives.get(ARCH)?;
+        Some(EntryOut {
+            name: &e.name,
+            title: &e.title,
+            description: &e.description,
+            requires: &e.requires,
+            size: ar.size,
+            unpacked_size: ar.unpacked_size,
+            installed: a.modules.state(e.name.as_str()).is_some(),
+        })
+    }).collect();
+    let v = a.installer.view();
+    let mut out = serde_json::json!({ "modules": modules, "errors": v.errors });
+    if let Some((name, kind)) = v.operation {
+        out["operation"] = serde_json::json!({ "name": name, "kind": kind });
+    }
+    Json(out).into_response()
+}
+
+/// Тело `POST /api/modules/{name}/uninstall`; `force` — «Удалить всё равно» (Q3).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Uninstall {
+    settings: Settings,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn module_uninstall(State(a): State<App>, Path(name): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    let u: Uninstall = body(&b)?;
+    a.installer.uninstall(&name, u.settings, u.force).await.map_err(|e| refused(&name, e))?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn refused(name: &str, e: Refused) -> ApiError {
+    match e {
+        Refused::NotFound => action_error(name, ActionError::NotFound),
+        Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над модулями"),
+        Refused::Dependents(v) => {
+            let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
+            ApiError::new(Code::Conflict, format!("модуль {name} нужен модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
+        }
+        #[cfg(feature = "dev")]
+        Refused::Flag => ApiError::new(Code::Conflict, format!("модуль {name} задан флагом --module")),
+        Refused::Closed => action_error(name, ActionError::Closed),
+    }
+}
+
+pub(crate) fn action_error(name: &str, e: ActionError) -> ApiError {
     match e {
         ActionError::NotFound => ApiError::new(Code::NotFound, format!("модуля {name} нет")),
         ActionError::Conflict(state) => ApiError::new(Code::Conflict, format!("модуль {name}: действие не применимо в этом состоянии"))
             .with_details(serde_json::json!({ "state": state })),
+        ActionError::Prior(state, why) => ApiError::new(Code::Conflict, why).with_details(serde_json::json!({ "state": state })),
         ActionError::Closed => ApiError::new(Code::Unavailable, "модули остановлены"),
         ActionError::Io(m) => ApiError::new(Code::Internal, m),
     }
@@ -482,7 +565,7 @@ mod tests {
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), catalog: Arc::new(crate::module::disk::empty_catalog()) });
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()) });
         Hx { _f: f, d, w, t, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
     }
 
@@ -530,7 +613,7 @@ mod tests {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), self.t.clone());
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), catalog: Arc::new(self.catalog.clone()) });
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()) });
             m
         }
 
@@ -646,14 +729,14 @@ mod tests {
         let (aa, bb, cc) = (&v[0], &v[1], &v[2]);
         assert_eq!((aa["state"].as_str(), aa["reason"].as_str()), (Some("failed"), Some("код 1")), "{aa}");
         assert_eq!(aa["stderrTail"], json!(["E boom"]), "{aa}");
-        assert_eq!(aa["actions"], json!(["start", "reset"]));
+        assert_eq!(aa["actions"], json!(["start", "reset", "uninstall"]));
         assert!(aa.get("waitingFor").is_none(), "{aa}");
         assert_eq!(bb["state"], "waiting", "{bb}");
         assert_eq!(bb["waitingFor"], json!({"kind": "module", "id": "aa"}));
-        assert_eq!(bb["actions"], json!(["stop", "reset"]));
+        assert_eq!(bb["actions"], json!(["stop", "reset", "uninstall"]));
         assert_eq!(cc["state"], "running", "{cc}");
-        assert_eq!(cc["actions"], json!(["stop"]));
-        assert_eq!((&v[3]["state"], &v[3]["actions"]), (&json!("starting"), &json!(["stop"])));
+        assert_eq!(cc["actions"], json!(["stop", "uninstall"]));
+        assert_eq!((&v[3]["state"], &v[3]["actions"]), (&json!("starting"), &json!(["stop", "uninstall"])));
         assert_eq!(cc["exclusive"], json!({"group": "routing", "holder": "cc"}));
         assert!(bb.get("exclusive").is_none(), "{bb}");
         for i in [bb, cc] {
@@ -680,7 +763,7 @@ mod tests {
         let none = json!({"ru": "", "en": ""});
         let want = json!({
             "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
-            "reason": "файлы модуля повреждены: x", "stderrTail": [], "actions": [], "menu": [], "ui": {"routes": []}
+            "reason": "файлы модуля повреждены: x", "stderrTail": [], "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[0], want);
         assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));

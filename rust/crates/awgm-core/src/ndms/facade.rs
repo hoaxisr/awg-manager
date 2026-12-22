@@ -463,7 +463,6 @@ impl Ndms {
     /// метку ставит последней — список читается после него, под замком создания. Возврат —
     /// снятые id. Отказ NDMS по одному интерфейсу остальные не держит, возвращается первый; нет
     /// ответа или связи — дальше не идём.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
     pub(crate) async fn remove_labeled(&self, module: &ModuleName) -> Result<Vec<String>, GuestError> {
         let map = {
             let _flight = self.creation_flight().await;

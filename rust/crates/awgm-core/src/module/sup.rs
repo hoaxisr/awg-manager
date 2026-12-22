@@ -279,7 +279,7 @@ impl Left {
     /// Ответ на действие.
     fn refusal(self, state: ModuleState) -> ActionError {
         match self {
-            Left::Pid(_) => ActionError::Conflict(state),
+            Left::Pid(pid) => ActionError::Prior(state, survived(pid)),
             Left::Unknown(why) => ActionError::Io(why),
         }
     }
@@ -410,7 +410,7 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
                 };
                 let _ = r.send(res);
             }
-            Cmd::Hook(r) => drop(r.send(Err(HookError::Failed("файлы модуля повреждены".to_owned())))),
+            Cmd::Hook(r) => drop(r.send(Err(hook_failed(&slot.name, "файлы модуля повреждены".to_owned())))),
             Cmd::Ready(ack) | Cmd::Blocked(_, ack) => drop(ack.send(())),
             Cmd::Shutdown => return,
             #[cfg(test)]
@@ -419,6 +419,12 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
             Cmd::Hold(h) => drop(h.await),
         }
     }
+}
+
+/// Отказ хука удаления — в журнал и вызвавшему.
+fn hook_failed(name: &ModuleName, why: String) -> HookError {
+    log::error(format_args!("модуль {name}: хук удаления: {why}"));
+    HookError::Failed(why)
 }
 
 /// `prior` повреждённого; живой процесс снимается.
@@ -1120,14 +1126,9 @@ impl Owner {
                 self.run = Some(Run { hook: Some(vec![reply]), ..run });
             }
             Err(e) => {
-                let _ = reply.send(Err(self.hook_failed(e)));
+                let _ = reply.send(Err(hook_failed(self.name(), e)));
             }
         }
-    }
-
-    fn hook_failed(&self, why: String) -> HookError {
-        log::error(format_args!("модуль {}: хук удаления: {why}", self.name()));
-        HookError::Failed(why)
     }
 
     fn on_run(&mut self, ev: RunEv) {
@@ -1209,7 +1210,7 @@ impl Owner {
                         _ => ended(status),
                     };
                     let how = self.last_e.take().unwrap_or(how);
-                    Err(self.hook_failed(how))
+                    Err(hook_failed(self.name(), how))
                 }
             };
             for a in acks {
@@ -1292,7 +1293,7 @@ pub(crate) mod tests {
     /// Скрипт сообщает свой pid (`up`) и живёт, пока его не убьют.
     const UP_SLEEP: &str = r#"echo $$ > "$AWGM_MODULE_DIR/up"; exec sleep 1000"#;
 
-    fn mkfifo(p: &Path) {
+    pub(crate) fn mkfifo(p: &Path) {
         let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
         // SAFETY: строка с завершающим нулём живёт до конца вызова.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{p:?}");
@@ -1317,7 +1318,7 @@ pub(crate) mod tests {
         Installed { manifest: Arc::new(m), dir, source: Source::Disk }
     }
 
-    fn edit(i: Installed, f: impl FnOnce(&mut Manifest)) -> Installed {
+    pub(crate) fn edit(i: Installed, f: impl FnOnce(&mut Manifest)) -> Installed {
         let mut m = Manifest::clone(&i.manifest);
         f(&mut m);
         Installed { manifest: Arc::new(m), ..i }
@@ -1452,7 +1453,7 @@ pub(crate) mod tests {
         tokio::task::spawn_blocking(move || std::fs::read_to_string(p).unwrap()).await.unwrap()
     }
 
-    fn alive(pid: i32) -> bool {
+    pub(crate) fn alive(pid: i32) -> bool {
         // SAFETY: kill(2) с сигналом 0 — только проверка существования.
         unsafe { libc::kill(pid, 0) == 0 }
     }
@@ -1477,7 +1478,7 @@ pub(crate) mod tests {
     }
 
     /// Удержание приостановленных часов: пока задача в полёте, рантайм их сам не переводит.
-    fn hold() -> std::sync::mpsc::Sender<()> {
+    pub(crate) fn hold() -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         tokio::task::spawn_blocking(move || {
             let _ = rx.recv();
@@ -1642,7 +1643,7 @@ pub(crate) mod tests {
     }
 
     /// Скрипт: обычный запуск — `run`, хук удаления — `hook`.
-    fn with_hook(run: &str, hook: &str) -> String {
+    pub(crate) fn with_hook(run: &str, hook: &str) -> String {
         format!("if [ \"$1\" = uninstall ]; then\n{hook}\nexit 0\nfi\n{run}")
     }
 
@@ -1847,7 +1848,7 @@ sleep 1000 while 1'"#,
             old.wait().unwrap();
             let want = format!("r; прежний процесс модуля (pid {pid}) не завершился");
             assert_eq!(boot, (vec![Failed], want));
-            assert_eq!(got, (Err(ActionError::Conflict(Failed)), true, 1));
+            assert_eq!(got, (Err(ActionError::Prior(Failed, survived(pid))), true, 1));
             // До занятия: о конце процесса владелец узнаёт сам.
             let own = !during && x.next("hello").await == Failed && x.reason("hello") == "r" && !f.exists();
             let c = asked.unwrap_or_else(claim).await.unwrap().unwrap();
@@ -1965,7 +1966,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         x.expect("hello", Starting).await;
         x.expect("hello", Stopped).await;
         let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
-        assert_eq!(x.m.claim("hello").await.err(), Some(ActionError::Conflict(Stopped)));
+        assert_eq!(x.m.claim("hello").await.err(), Some(ActionError::Prior(Stopped, survived(old.id() as i32))));
         old.kill().unwrap();
         old.wait().unwrap();
         // Отказ занятым не оставил.
@@ -2721,7 +2722,7 @@ while :; do wait; done"#;
         x.m.start("hello").await.unwrap();
         x.expect("hello", Failed).await;
         assert_eq!(x.reason("hello"), format!("прежний процесс модуля (pid {}) не завершился", old.id()));
-        assert_eq!(x.m.reset("hello").await, Err(ActionError::Conflict(Failed)));
+        assert_eq!(x.m.reset("hello").await, Err(ActionError::Prior(Failed, survived(old.id() as i32))));
         assert_eq!(x.m.stop("hello").await, Err(ActionError::Conflict(Failed)));
         assert!(x.d.join("data/hello.json").exists());
         old.kill().unwrap();
@@ -2993,7 +2994,7 @@ while :; do sleep 1000 & wait; done"#;
             drop(held);
             let asked = asked.await.unwrap();
             assert_eq!(started, (Ok(()), Failed, survived(old.id() as i32)));
-            assert_eq!((claimed, same, fds), (Err(ActionError::Conflict(Failed)), true, 2));
+            assert_eq!((claimed, same, fds), (Err(ActionError::Prior(Failed, survived(old.id() as i32))), true, 2));
             if first == "event" {
                 drop(after);
                 x.expect("hello", Failed).await;
@@ -3151,7 +3152,7 @@ while :; do sleep 1000 & wait; done"#;
             assert!(old.try_wait().unwrap().is_none());
             hide(&x.d, false);
             if by_claim {
-                assert_eq!(x.m.claim("hello").await.map(drop), Err(ActionError::Conflict(Failed)));
+                assert_eq!(x.m.claim("hello").await.map(drop), Err(ActionError::Prior(Failed, survived(pid))));
             } else {
                 x.m.start("hello").await.unwrap();
             }

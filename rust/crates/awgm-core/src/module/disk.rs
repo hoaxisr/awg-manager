@@ -18,6 +18,18 @@ pub const MODULES_DIR: &str = "/opt/lib/awg-manager/modules";
 /// Каталог выпуска: какие модули в нём есть и откуда их качать.
 pub const CATALOG_FILE: &str = "/opt/lib/awg-manager/catalog.json";
 
+/// Архитектура сборки ядра — ключ архива в каталоге выпуска.
+#[cfg(all(target_arch = "mips", target_endian = "little"))]
+pub const ARCH: &str = "mipsel";
+#[cfg(all(target_arch = "mips", target_endian = "big"))]
+pub const ARCH: &str = "mips";
+#[cfg(target_arch = "aarch64")]
+pub const ARCH: &str = "aarch64";
+#[cfg(target_arch = "x86_64")]
+pub const ARCH: &str = "x86_64";
+#[cfg(not(any(target_arch = "mips", target_arch = "aarch64", target_arch = "x86_64")))]
+compile_error!("архитектура без архивов в каталоге выпуска");
+
 /// Каталог выпуска без модулей.
 pub fn empty_catalog() -> Catalog {
     Catalog { version: crate::VERSION.to_owned(), modules: Vec::new() }
@@ -137,7 +149,7 @@ fn sweep_module(home: &Path) {
 }
 
 /// Путь удаляется как есть: каталог — с содержимым, всё прочее, и ссылка, — одним unlink.
-fn remove(path: &Path) {
+pub(super) fn remove(path: &Path) {
     let r = match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return,
         Err(e) => Err(e),
@@ -149,12 +161,48 @@ fn remove(path: &Path) {
     }
 }
 
+fn at(p: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", p.display()))
+}
+
+/// Настоящий каталог на месте ссылки `current` — не наша раскладка (B2): что в нём, неизвестно, и
+/// удалению он не подлежит. Блокирующее.
+pub(super) fn check_current(home: &Path) -> io::Result<()> {
+    let p = home.join("current");
+    match std::fs::symlink_metadata(&p) {
+        Ok(m) if m.is_dir() => Err(io::Error::other(format!("{} — каталог, а не ссылка: ядро его не удаляет", p.display()))),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(at(&p, e)),
+        _ => Ok(()),
+    }
+}
+
+/// Модуль больше не установлен (B3). Ссылки уже нет — успех. Каталог на её месте не удаляется:
+/// `unlink` на нём отказывает. Отказ `fsync` — не отказ: ссылки нет, а вернётся она после потери
+/// питания — модуль повреждён, и удаление повторяется. Блокирующее.
+pub(super) fn remove_current(home: &Path) -> io::Result<()> {
+    let p = home.join("current");
+    match std::fs::remove_file(&p) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        r => r.map_err(|e| at(&p, e))?,
+    }
+    if let Err(e) = std::fs::File::open(home).and_then(|d| d.sync_all()) {
+        log::warn(format_args!("{}: fsync: {e}", home.display()));
+    }
+    Ok(())
+}
+
+/// Файл настроек модуля; его нет — успех. Блокирующее.
+pub(super) fn remove_data(p: &Path) -> io::Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(at(p, e)),
+        _ => Ok(()),
+    }
+}
+
 /// Файлы хуков NDM, оставленные модулем (MODULES.md §8): `<ndm>/*.d/NN-awgm-<модуль>-*`, `NN` —
 /// две цифры. Возврат — удалённые. Отказ по одному пути остальные не держит; возвращается
 /// первый. Блокирующее.
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
 pub fn remove_hook_files(ndm: &Path, module: &ModuleName) -> io::Result<Vec<PathBuf>> {
-    let at = |p: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
     let list = |p: &Path| -> io::Result<Vec<std::fs::DirEntry>> {
         match std::fs::read_dir(p) {
             // `NotADirectory` — файл с именем `*.d`.
