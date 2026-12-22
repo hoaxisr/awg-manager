@@ -3,11 +3,12 @@
 	// Черновик и сохранённое берутся один раз при открытии: обновления списка
 	// (SSE) не трогают поля и не решают, что «изменено».
 	import { untrack } from 'svelte';
-	import { m, uiText, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import type { ManagedPeer, ManagedServer, WireguardServer, WireguardServerPeer } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { servers } from '$lib/stores/servers';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, EditorShell, Input, Toggle } from '$lib/components/ui';
 	import {
 		protocols,
@@ -126,11 +127,11 @@
 	const sigOver = $derived(sigShown && calcTotalChars(draft.sigPackets) > MAX_SIGNATURE_CHARS);
 
 	let busy = $state(false);
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 	// Правка полей снимает сообщение прошлой попытки.
 	$effect(() => {
 		JSON.stringify(draft);
-		untrack(() => (saveError = ''));
+		untrack(() => (saveError = null));
 	});
 
 	function loadPresets() {
@@ -142,7 +143,7 @@
 	async function save(): Promise<void> {
 		if (busy) return;
 		busy = true;
-		saveError = '';
+		saveError = null;
 		const d = $state.snapshot(draft) as Draft;
 		const { serverId, publicKey } = opened;
 		const nets = {
@@ -193,8 +194,7 @@
 			props.onclose();
 			if (created) props.oncreated?.(created, d.description);
 		} catch (e) {
-			const error = e instanceof Error ? e.message : creating ? m.servers_peer_add_failed() : m.system_tunnels_save_failed();
-			saveError = () => m.servers_wg_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -266,9 +266,7 @@
 			}}
 		/>
 	{/if}
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button

@@ -12,7 +12,6 @@ import type { XrayStatus, TgWebProxyStatus, CDNDispatcherConfig } from '$lib/typ
 
 type StatusKey = 'xray' | 'tg' | 'dispatcher';
 
-const errorText = (e: unknown) => (e instanceof Error ? e.message : m.common_error());
 
 export class IngressData {
 	xray = $state<XrayStatus | null>(null);
@@ -23,7 +22,7 @@ export class IngressData {
 	/** singboxIngress прочитан хотя бы раз: до этого «выкл» — не данные, а пустое начальное значение. */
 	ingressLoaded = $state(false);
 	lanSegments = $state<{ value: string; label: string }[]>([]);
-	loadError = $state<Record<StatusKey, string | null>>({ xray: null, tg: null, dispatcher: null });
+	loadError = $state.raw<Record<StatusKey, unknown>>({ xray: null, tg: null, dispatcher: null });
 
 	/** Последовательная запись ingressInterfaces (чтение-правка-запись без потерь). */
 	readonly ingressLock = createIngressMutationLock();
@@ -42,9 +41,9 @@ export class IngressData {
 			const v = await fetch();
 			if (my !== this.#seq[key]) return;
 			apply(v);
-			this.loadError[key] = null;
+			this.loadError = { ...this.loadError, [key]: null };
 		} catch (e) {
-			if (my === this.#seq[key]) this.loadError[key] = errorText(e);
+			if (my === this.#seq[key]) this.loadError = { ...this.loadError, [key]: e };
 		}
 	}
 

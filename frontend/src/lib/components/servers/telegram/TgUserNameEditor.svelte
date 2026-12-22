@@ -6,8 +6,9 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import type { TelegramUser } from '$lib/types';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, EditorShell, Input } from '$lib/components/ui';
-	import { isValidSecretInput, tgErrorText } from '../telegram-proxy/tgProxyModel';
+	import { isValidSecretInput, tgError } from '../telegram-proxy/tgProxyModel';
 
 	interface Props {
 		/** Переименовать этого пользователя; null — создать нового. */
@@ -30,11 +31,12 @@
 	let busy = $state(false);
 	let nameError = $state<UiText>('');
 	let secretError = $state<UiText>('');
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 
 	async function save(): Promise<void> {
 		if (busy) return;
-		nameError = secretError = saveError = '';
+		nameError = secretError = '';
+		saveError = null;
 		const remark = name.trim();
 		const sec = secret.trim();
 		if (target) {
@@ -65,9 +67,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const msg =
-				tgErrorText(e, target ? m.servers_tg_user_rename_error() : m.servers_tg_user_add_error());
-			saveError = () => m.servers_tg_save_failed({ error: msg });
+			saveError = tgError(e);
 		} finally {
 			busy = false;
 		}
@@ -101,9 +101,7 @@
 			bind:value={secret}
 		/>
 	{/if}
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={save} loading={busy}>{m.common_save()}</Button>

@@ -6,9 +6,9 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
+	import { m, formatLocale } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
-	import { notifyActionFailure, notifyDeleteFailure } from '$lib/utils/failure';
+	import { failure, notifyActionFailure, notifyDeleteFailure } from '$lib/utils/failure';
 	import {
 		lastServerVerification,
 		recordServerVerification,
@@ -149,7 +149,7 @@
 	// Быстрая проверка: итог в строке «Проверка», подробности — в окне.
 	let checking = $state(false);
 	let report = $state<VerificationReport | null>(null);
-	let checkError = $state<UiText>('');
+	let checkError = $state.raw<unknown>(null);
 
 	$effect(() => {
 		const shared = $lastServerVerification.tgwebproxy;
@@ -158,28 +158,28 @@
 		const next = pickFresherVerificationReport(shared, cur);
 		if (next && next !== cur) {
 			report = next;
-			checkError = '';
+			checkError = null;
 		}
 	});
 
 	async function runCheck(): Promise<void> {
 		checking = true;
-		checkError = '';
+		checkError = null;
 		try {
 			const res = await api.verifyWizard('tgwebproxy');
 			report = res;
 			recordServerVerification('tgwebproxy', res);
 		} catch (e) {
-			checkError = e instanceof Error ? e.message : () => m.servers_tg_check_run_error();
+			checkError = e;
 		} finally {
 			checking = false;
 		}
 	}
 
+	const checkFailure = $derived(checkError ? failure(checkError) : null);
 	const checkText = $derived.by(() => {
 		if (checking) return m.servers_tg_check_running();
-		const err = uiText(checkError);
-		if (err) return m.servers_tg_check_error({ error: err });
+		if (checkFailure) return m.servers_tg_check_error({ error: checkFailure.reason });
 		if (!report) return m.servers_tg_check_never();
 		let time = '';
 		try {
@@ -192,7 +192,7 @@
 		return m.servers_tg_check_failed({ time });
 	});
 	const checkWarn = $derived(
-		!checking && !uiText(checkError) && (report?.overall_status === 'warning' || report?.overall_status === 'blocked'),
+		!checking && !checkFailure && (report?.overall_status === 'warning' || report?.overall_status === 'blocked'),
 	);
 
 	let acting = $state(false);
@@ -274,7 +274,7 @@
 	/** Сброс прошёл: прежняя проверка и раскрытые ссылки больше не актуальны. */
 	async function afterReset(): Promise<void> {
 		report = null;
-		checkError = '';
+		checkError = null;
 		clearServerVerification('tgwebproxy');
 		reveal?.reset();
 		await changed();
@@ -380,6 +380,12 @@
 			<span class="kv-value">
 				{#if checkWarn}<Badge state="warn">{checkText}</Badge>{:else}{checkText}{/if}
 				<button type="button" class="kv-link" onclick={() => (checkOpen = true)}>{m.servers_tg_details()}</button>
+				{#if checkFailure?.details}
+					<details class="check-raw">
+						<summary>{m.failure_details()}</summary>
+						{checkFailure.details}
+					</details>
+				{/if}
 			</span>
 		</div>
 		<div class="kv-links">
@@ -501,5 +507,16 @@
 		flex-wrap: wrap;
 		gap: 10px;
 		margin-bottom: 8px;
+	}
+
+	.check-raw {
+		flex-basis: 100%;
+		font-size: 12px;
+		overflow-wrap: anywhere;
+		color: var(--color-text-muted);
+	}
+
+	.check-raw summary {
+		cursor: pointer;
 	}
 </style>

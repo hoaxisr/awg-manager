@@ -7,6 +7,7 @@
 	import { api } from '$lib/api/client';
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Dropdown, EditorShell, Input, RadioGroup } from '$lib/components/ui';
 	import type { XrayEndpointConfig, XHTTPPreset } from '$lib/types';
 	import type { XrayRealityState, XrayRealityTransport, XrayRealityUpdate } from '$lib/types/xray';
@@ -133,12 +134,21 @@
 	let pristine = $state(untrack(snapshot));
 	const dirty = $derived(snapshot() !== pristine);
 
+	let realityLoadError = $state.raw<unknown>(null);
+	// Без ответа роутера не отличить правку Reality от добавления: форма и «Сохранить» ждут его.
+	const realityUnread = $derived(scheme === 'reality' && !realityState);
+
+	async function loadReality(): Promise<void> {
+		realityLoadError = null;
+		try {
+			applyFreshReality(await api.getXrayReality(editReality));
+		} catch (e) {
+			realityLoadError = e;
+		}
+	}
+
 	onMount(() => {
-		if (realityState) return;
-		void api
-			.getXrayReality(editReality)
-			.then((fresh) => applyFreshReality(fresh))
-			.catch(() => {});
+		if (!realityState) void loadReality();
 	});
 
 	function applyFreshReality(fresh: XrayRealityState): void {
@@ -210,19 +220,20 @@
 
 	let busy = $state(false);
 	let keysBusy = $state(false);
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 	let domainError = $state<UiText>('');
 	let realityError = $state<UiText>('');
 
 	// Правка поля снимает прежнюю ошибку сохранения.
 	$effect(() => {
 		snapshot();
-		untrack(() => (saveError = ''));
+		untrack(() => (saveError = null));
 	});
 
 	async function save(): Promise<void> {
 		if (busy) return;
-		saveError = domainError = realityError = '';
+		saveError = null;
+		domainError = realityError = '';
 		// Правка без изменений — просто закрыть. Добавление (новая точка, Reality
 		// без ключей) и без правок создаёт запись с умолчаниями формы.
 		if (!dirty && (scheme === 'reality' ? !addingReality() : editingId !== null)) {
@@ -288,8 +299,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const error = e instanceof Error ? e.message : m.servers_xray_reality_save_failed();
-			saveError = () => m.servers_vless_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -342,8 +352,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const error = e instanceof Error ? e.message : m.servers_xray_route_save_failed();
-			saveError = () => m.servers_vless_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -367,18 +376,24 @@
 				{m.servers_xray_ep_reality_parallel({ name: openedEndpoint?.name || openedEndpoint?.public_domain || '' })}
 			</p>
 		{/if}
-		<RealityFields
-			rs={realityState}
-			dispatcherPort={config.dispatcher_port || 9009}
-			bind:port={rf.port}
-			bind:transport={rf.transport}
-			bind:dest={rf.dest}
-			bind:serverName={rf.serverName}
-			bind:publicHost={rf.publicHost}
-			showTransport={false}
-			surface="modal"
-			onrefreshed={(fresh) => (realityState = fresh)}
-		/>
+		{#if realityLoadError}
+			<LoadError title={m.servers_ext_published_reality_load_error()} error={realityLoadError} onretry={loadReality} />
+		{:else if realityUnread}
+			<LoadingSpinner size="sm" message={m.common_loading()} />
+		{:else}
+			<RealityFields
+				rs={realityState}
+				dispatcherPort={config.dispatcher_port || 9009}
+				bind:port={rf.port}
+				bind:transport={rf.transport}
+				bind:dest={rf.dest}
+				bind:serverName={rf.serverName}
+				bind:publicHost={rf.publicHost}
+				showTransport={false}
+				surface="modal"
+				onrefreshed={(fresh) => (realityState = fresh)}
+			/>
+		{/if}
 		{#if realityError}
 			<p class="field-callout-warn">{uiText(realityError)}</p>
 		{/if}
@@ -441,12 +456,10 @@
 		</div>
 	{/if}
 
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
-		<Button variant="primary" onclick={save} loading={busy}>{m.common_save()}</Button>
+		<Button variant="primary" onclick={save} loading={busy} disabled={realityUnread}>{m.common_save()}</Button>
 		<Button variant="ghost" disabled={busy} onclick={cancel}>{m.common_cancel()}</Button>
 	{/snippet}
 </EditorShell>

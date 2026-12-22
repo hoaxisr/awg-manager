@@ -10,9 +10,19 @@ import { maskToPrefix, resolveNatMode, type NatMode } from '$lib/utils/network';
 
 export type WgSaveGroup = 'basic' | 'nat' | 'lan' | 'policy' | 'ingress';
 
+/** unverified — сервер создан, но роутер не подтвердил маскировку; здесь его ответ. */
 export type WgSaveResult =
-	| { ok: true; id: string; warning?: string }
-	| { ok: false; id: string | null; error: string; applied: WgSaveGroup[]; warning?: string };
+	| { ok: true; id: string; unverified?: unknown }
+	| {
+			ok: false;
+			id: string | null;
+			/** Исходная ошибка запроса. */
+			error: unknown;
+			applied: WgSaveGroup[];
+			/** Что не отправлено вовсе: значение не прочитано с роутера. */
+			held?: string;
+			unverified?: unknown;
+	  };
 
 export interface WgServerDraft {
 	description: string;
@@ -146,7 +156,6 @@ export function changedGroups(draft: WgServerDraft, saved: WgServerDraft): WgSav
 	return GROUPS.filter((g) => changed[g]);
 }
 
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const errorCode = (e: unknown) => (e as { body?: { code?: string } }).body?.code;
 
 /** Цепочка запросов по группам; останов на первой ошибке. */
@@ -155,17 +164,17 @@ async function runGroups(
 	id: string,
 	applied: WgSaveGroup[],
 	step: (g: WgSaveGroup) => Promise<void>,
-	warning?: string,
+	unverified?: unknown,
 ): Promise<WgSaveResult> {
 	for (const g of groups) {
 		try {
 			await step(g);
 		} catch (e) {
-			return { ok: false, id, error: errorText(e), applied, ...(warning ? { warning } : {}) };
+			return { ok: false, id, error: e, applied, ...(unverified ? { unverified } : {}) };
 		}
 		applied.push(g);
 	}
-	return { ok: true, id, ...(warning ? { warning } : {}) };
+	return { ok: true, id, ...(unverified ? { unverified } : {}) };
 }
 
 export async function saveManagedServer(
@@ -177,7 +186,7 @@ export async function saveManagedServer(
 	const applied: WgSaveGroup[] = [];
 	let id = deps.id;
 	let base = saved;
-	let warning: string | undefined;
+	let unverified: unknown;
 
 	if (base === null) {
 		try {
@@ -196,8 +205,8 @@ export async function saveManagedServer(
 		} catch (e) {
 			// Сервер создан, не сверен только ASC (F594): повтор упёрся бы в
 			// занятые адрес/порт — берём id из перечитанного списка и продолжаем.
-			if (errorCode(e) !== 'ASC_UNVERIFIED') return { ok: false, id: null, error: errorText(e), applied };
-			warning = errorText(e);
+			if (errorCode(e) !== 'ASC_UNVERIFIED') return { ok: false, id: null, error: e, applied };
+			unverified = e;
 			try {
 				const list = await api.getManagedServers();
 				id =
@@ -207,7 +216,7 @@ export async function saveManagedServer(
 				id = null;
 			}
 			// Не нашли — повтор упёрся бы в занятые адрес/порт: сказать прямо.
-			if (!id) return { ok: false, id: null, error: m.servers_wg_created_not_found({ error: warning }), applied };
+			if (!id) return { ok: false, id: null, error: new Error(m.servers_wg_created_not_found()), applied, unverified };
 		}
 		applied.push('basic');
 		base = afterCreate(draft);
@@ -247,7 +256,7 @@ export async function saveManagedServer(
 				await deps.setIngress(serverId, draft.ingress);
 		}
 	};
-	return runGroups(changedGroups(draft, prev), serverId, applied, step, warning);
+	return runGroups(changedGroups(draft, prev), serverId, applied, step, unverified);
 }
 
 function pickBasic(d: WgServerDraft) {
@@ -312,5 +321,5 @@ export async function saveSystemServer(
 	// умолчать о ней, если упал и другой шаг.
 	const fields = unsent.map((g) => (g === 'nat' ? m.servers_wg_nat_label() : m.servers_policy_title())).join(', ');
 	const held = m.servers_wg_unsent_unread({ fields });
-	return { ok: false, id, error: res.ok ? held : `${res.error}; ${held}`, applied };
+	return res.ok ? { ok: false, id, error: new Error(held), applied } : { ...res, held };
 }

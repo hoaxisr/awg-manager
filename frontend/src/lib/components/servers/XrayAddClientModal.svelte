@@ -3,6 +3,7 @@
 	import { api } from '$lib/api/client';
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, EditorShell, Input } from '$lib/components/ui';
 
 	interface Props {
@@ -15,11 +16,11 @@
 	let name = $state('');
 	let busy = $state(false);
 	let nameError = $state<UiText>('');
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 
 	async function add(): Promise<void> {
 		if (busy) return;
-		saveError = '';
+		saveError = null;
 		const remark = name.trim();
 		nameError = remark ? '' : () => m.servers_xray_device_name_required();
 		if (nameError) return;
@@ -30,8 +31,7 @@
 			onadded();
 			onclose();
 		} catch (e) {
-			const error = e instanceof Error ? e.message : m.servers_xray_device_add_failed();
-			saveError = () => m.servers_vless_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -61,9 +61,7 @@
 			bind:value={name}
 		/>
 	</form>
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={add} loading={busy}>{m.common_add()}</Button>

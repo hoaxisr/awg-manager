@@ -15,16 +15,15 @@
 
 	// Разведка KeenDNS — один запрос за открытие страницы, без опроса.
 	let discovery = $state<KeenDNSDiscovery | null>(null);
-	let discoveryError = $state('');
+	let discoveryError = $state.raw<unknown>(null);
 
-	function loadDiscovery(): void {
-		api.getWizardKeenDNS('xray').then(
-			(d) => {
-				discovery = d;
-				discoveryError = '';
-			},
-			(e) => (discoveryError = e instanceof Error ? e.message : m.common_error()),
-		);
+	async function loadDiscovery(): Promise<void> {
+		try {
+			discovery = await api.getWizardKeenDNS('xray');
+			discoveryError = null;
+		} catch (e) {
+			discoveryError = e;
+		}
 	}
 
 	onMount(() => {
@@ -32,7 +31,7 @@
 		void data.loadXray();
 		void data.loadTg();
 		void data.loadDispatcher();
-		loadDiscovery();
+		void loadDiscovery();
 		return unsub;
 	});
 
@@ -76,9 +75,9 @@
 
 	<PublishedTable
 		xrayStatus={data.xray}
-		xrayError={data.loadError.xray ?? ''}
+		xrayError={data.loadError.xray}
 		tgStatus={data.tg}
-		tgError={data.loadError.tg ?? ''}
+		tgError={data.loadError.tg}
 		keendnsDiscovery={discovery}
 		onadd={() => (wizardOpen = true)}
 		onopenwizard={() => (wizardOpen = true)}
@@ -91,8 +90,8 @@
 			<DispatcherSection
 				config={data.dispatcher}
 				onsaved={() => void data.loadDispatcher()}
-				onrefresh={() => void data.loadDispatcher()}
-				error={data.loadError.dispatcher ?? ''}
+				onrefresh={() => data.loadDispatcher()}
+				error={data.loadError.dispatcher}
 			/>
 		{/if}
 	{:else if data.loadError.dispatcher}
@@ -113,7 +112,7 @@
 			void data.loadDispatcher();
 			if (wizardApplied) {
 				wizardApplied = false;
-				loadDiscovery();
+				void loadDiscovery();
 			}
 		}}
 		onapplied={() => {

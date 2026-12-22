@@ -150,7 +150,7 @@ describe('WgServerEditor: managed', () => {
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 		await save();
 
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeTruthy());
 		expect(onclose).not.toHaveBeenCalled();
 		expect(api.updateManagedServer).toHaveBeenCalledTimes(1);
 
@@ -168,8 +168,8 @@ describe('WgServerEditor: managed', () => {
 		const { onclose } = mount();
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 		await save();
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_failed({ error: 'NAT занят' }))).toBeTruthy());
-		expect(screen.queryByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeNull();
+		await waitFor(() => expect(screen.getByText(`${m.save_error_title()}: NAT занят`)).toBeTruthy());
+		expect(screen.queryByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeNull();
 		expect(onclose).not.toHaveBeenCalled();
 	});
 
@@ -348,7 +348,7 @@ describe('WgServerEditor: создание', () => {
 
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 		await save();
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeTruthy());
 		expect(onclose).not.toHaveBeenCalled();
 
 		// Окно — уже правка созданного: create второй раз не идёт.
@@ -391,7 +391,7 @@ describe('WgServerEditor: создание', () => {
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 
 		await save();
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeTruthy());
 		setStore(snapshot({ managed: [managed({ interfaceName: 'Wireguard7', natMode: 'full' })] }));
 		await tick();
 		expect(toggle().checked).toBe(true);
@@ -482,8 +482,8 @@ describe('WgServerEditor: системный', () => {
 		await save();
 		const error = m.servers_wg_unsent_unread({ fields: m.servers_wg_nat_label() });
 		// Ничего не применилось — без «уже применённое осталось в силе».
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_failed({ error }))).toBeTruthy());
-		expect(screen.queryByText(m.servers_wg_save_partial({ error }))).toBeNull();
+		await waitFor(() => expect(screen.getByText(`${m.save_error_title()}: ${error}`)).toBeTruthy());
+		expect(screen.queryByText(`${m.servers_wg_save_partial()}: ${error}`)).toBeNull();
 		expect(onclose).not.toHaveBeenCalled();
 		expect(api.setWireguardServerNATEnabled).not.toHaveBeenCalled();
 	});

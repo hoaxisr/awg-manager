@@ -60,7 +60,7 @@ function cloud(over: Partial<KeenDnsCloudData> = {}): KeenDnsCloudData {
 const onretry = vi.fn();
 
 function mount(props: { discovery: KeenDNSDiscovery | null; error?: string }) {
-	render(KeenDnsSection, { props: { error: '', onretry, ...props } });
+	render(KeenDnsSection, { props: { error: null, onretry, ...props } });
 }
 
 const row = (label: string) => screen.getByText(label).closest('.kv-row')!;

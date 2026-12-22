@@ -2,8 +2,9 @@
 	import { onMount, untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+	import { SaveError } from '$lib/components/layout';
 	import { Button } from '$lib/components/ui';
-	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
+	import { m, formatLocale } from '$lib/i18n';
 	import {
 		lastServerVerification,
 		recordServerVerification,
@@ -41,7 +42,7 @@
 	}: Props = $props();
 
 	let loading = $state(false);
-	let errorMsg = $state<UiText>('');
+	let checkError = $state.raw<unknown>(null);
 	let report = $state<VerificationReport | null>(null);
 	let checkedUIStateFingerprint = $state('');
 	let liveBackendFingerprint = $state('');
@@ -123,7 +124,7 @@
 
 	export async function runVerification() {
 		loading = true;
-		errorMsg = '';
+		checkError = null;
 		try {
 			const res = await api.verifyWizard(kind);
 			report = res;
@@ -131,7 +132,7 @@
 			checkedUIStateFingerprint = currentFingerprint;
 			liveBackendFingerprint = res.state_fingerprint || '';
 		} catch (e) {
-			errorMsg = e instanceof Error ? e.message : () => m.servers_wizard_checks_failed();
+			checkError = e;
 		} finally {
 			loading = false;
 		}
@@ -187,12 +188,7 @@
 		</Button>
 	</div>
 
-	{#if errorMsg}
-		<div class="checks-error">
-			<XCircle size={15} />
-			<span>{uiText(errorMsg)}</span>
-		</div>
-	{/if}
+	<SaveError title={m.servers_wizard_checks_failed()} error={checkError} />
 
 	{#if report}
 		<div class="scope-banner">
@@ -302,20 +298,6 @@
 	.scope-banner > span {
 		min-width: 0;
 		flex: 1;
-	}
-	.checks-error {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 12px;
-		color: var(--color-error);
-		background: var(--color-error-tint);
-		border: 1px solid var(--color-error-border);
-		padding: 8px 10px;
-		border-radius: var(--radius-sm);
-	}
-	.checks-error > :global(svg) {
-		flex-shrink: 0;
 	}
 	.checks-grid {
 		display: flex;

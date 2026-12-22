@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Шаг 5 мастера внешнего доступа: сводка перед применением, ход применения
 	// и результат с данными подключения.
-	import { m, uiText, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import { Input } from '$lib/components/ui';
 	import type {
 		EgressOption,
@@ -44,7 +44,7 @@
 		realityServerName: string;
 		realityPublicHost: string;
 		realityResultLink: string;
-		realityResultError: UiText | null;
+		realityResultError: unknown;
 		preflight: PreflightResponse | null;
 		planRecord: ServerPlanRecord | null;
 		jobStatus: JobStatusResponse | null;
@@ -413,7 +413,7 @@
 		{/if}
 		{#if usesReality}
 			<div style={!isRealityOnly ? 'margin-top: 14px;' : ''}>
-				<RealityLinkResult link={realityResultLink} error={realityResultError ? uiText(realityResultError) : null} />
+				<RealityLinkResult link={realityResultLink} error={realityResultError} />
 			</div>
 		{/if}
 		{#if !isRealityOnly}

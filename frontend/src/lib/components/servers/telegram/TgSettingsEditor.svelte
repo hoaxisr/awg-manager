@@ -11,7 +11,7 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { notifyActionFailure } from '$lib/utils/failure';
-	import { LoadError } from '$lib/components/layout';
+	import { LoadError, SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal, EditorShell, Input } from '$lib/components/ui';
 	import type { TgWebProxyConfig, TgWebProxyStatus, TelegramUpstream, WebProxyEndpoint } from '$lib/types';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
@@ -29,7 +29,6 @@
 		upstreamsDraftError,
 		type EgressEntry,
 		tgError,
-		tgErrorText,
 	} from '../telegram-proxy/tgProxyModel';
 	import TgDiagnostics from './TgDiagnostics.svelte';
 	import TgEndpointsFields from './TgEndpointsFields.svelte';
@@ -131,12 +130,13 @@
 	let portError = $state<UiText>('');
 	let tlsError = $state<UiText>('');
 	let upstreamError = $state<UiText>('');
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 	let shell = $state<{ requestClose: (then?: () => void) => void } | null>(null);
 
 	async function save(): Promise<void> {
 		if (busy) return;
-		portError = tlsError = upstreamError = saveError = '';
+		portError = tlsError = upstreamError = '';
+		saveError = null;
 		if (!draft || !dirty) {
 			onclose();
 			return;
@@ -181,8 +181,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const error = tgErrorText(e, m.servers_tg_settings_save_error());
-			saveError = () => m.servers_tg_save_failed({ error });
+			saveError = tgError(e);
 		} finally {
 			busy = false;
 		}
@@ -353,9 +352,7 @@
 			</button>
 		</div>
 
-		{#if saveError}
-			<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-		{/if}
+		<SaveError error={saveError} />
 	{/if}
 
 	{#snippet actions(cancel)}

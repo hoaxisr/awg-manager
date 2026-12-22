@@ -53,9 +53,9 @@ function setup() {
 function mount(over: { xrayStatus?: XrayStatus | null; xrayError?: string; tgStatus?: TgWebProxyStatus | null; tgError?: string } = {}) {
 	const props = {
 		xrayStatus: status({ pid: 42 }),
-		xrayError: '',
+		xrayError: null,
 		tgStatus: tgStatus(),
-		tgError: '',
+		tgError: null,
 		keendnsDiscovery: discovery,
 		onadd: vi.fn(),
 		onopenwizard: vi.fn(),

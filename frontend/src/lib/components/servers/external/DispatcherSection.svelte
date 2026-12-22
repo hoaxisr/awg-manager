@@ -15,12 +15,12 @@
 		/** Запись прошла — перечитать конфиг. */
 		onsaved: () => void;
 		/** «Обновить»: состояние порта меняется без событий (падение, bind) — перечитать вручную. */
-		onrefresh: () => void;
+		onrefresh: () => unknown;
 		/** Последнее чтение не удалось (данные выше — прежние). */
-		error?: string;
+		error?: unknown;
 	}
 
-	let { config, onsaved, onrefresh, error = '' }: Props = $props();
+	let { config, onsaved, onrefresh, error }: Props = $props();
 
 	const port = $derived(dispatcherPort(config.listen_addr));
 	const running = $derived(Boolean(config.running));

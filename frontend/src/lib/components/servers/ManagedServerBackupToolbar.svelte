@@ -105,7 +105,9 @@
 				pendingFile = parsed;
 				importModalOpen = true;
 			} catch (e) {
-				notifications.error(m.servers_backup_read_failed({ error: (e as Error).message }));
+				// Не JSON — просто не тот файл; иначе его не отдал браузер.
+				if (e instanceof SyntaxError) notifications.error(m.servers_backup_not_backup_file());
+				else notifications.error(m.servers_backup_read_failed(), { details: (e as Error).message });
 			}
 		};
 		input.click();

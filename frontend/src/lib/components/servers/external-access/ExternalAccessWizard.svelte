@@ -5,7 +5,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Button, Modal, WizardSteps } from '$lib/components/ui';
-	import { m, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import type {
 		WizardKind,
 		CapabilitiesResponse,
@@ -118,7 +118,7 @@
 	let realityServerName = $state('');
 	let realityPublicHost = $state('');
 	let realityResultLink = $state('');
-	let realityResultError = $state<UiText | null>(null);
+	let realityResultError = $state.raw<unknown>(null);
 	let realityNetChecking = $state(false);
 
 	let wantXray = $derived(
@@ -1076,10 +1076,10 @@
 						const l = await api.getXrayClientLinks(targetUuid, undefined, 'reality');
 						realityResultLink = l.vless_url || '';
 					} else {
-						realityResultError = () => m.servers_ext_wiz_err_no_device();
+						realityResultError = new Error(m.servers_ext_wiz_err_no_device());
 					}
 				} catch (re) {
-					realityResultError = re instanceof Error ? re.message : () => m.servers_ext_wiz_err_reality_apply();
+					realityResultError = re;
 				}
 			} else if (wantXray && realityInitiallyEnabled) {
 				try {

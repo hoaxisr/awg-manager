@@ -18,9 +18,9 @@
 		/** Разведка KeenDNS; null — ещё не пришла или не удалась (тогда error). */
 		discovery: KeenDNSDiscovery | null;
 		/** Причина неудачной разведки; пусто — ошибки нет. */
-		error: string;
+		error: unknown;
 		/** Повторить разведку. */
-		onretry: () => void;
+		onretry: () => unknown;
 	}
 
 	let { discovery, error, onretry }: Props = $props();
@@ -38,7 +38,7 @@
 
 	// Облако через туннель — поведение прежней вкладки «Инструментов».
 	let cloud = $state<KeenDnsCloudData | null>(null);
-	let cloudError = $state('');
+	let cloudError = $state.raw<unknown>(null);
 	let saving = $state(false);
 	let iface = $state('');
 
@@ -46,9 +46,9 @@
 		try {
 			cloud = await api.keenDnsCloud();
 			iface = cloud.interface || iface;
-			cloudError = '';
+			cloudError = null;
 		} catch (e) {
-			cloudError = e instanceof Error ? e.message : m.common_error();
+			cloudError = e;
 		}
 	}
 
@@ -157,7 +157,7 @@
 		</span>
 	</div>
 	{#if cloudError && !cloud}
-		<LoadError title={m.servers_ext_keendns_cloud_load_error()} error={cloudError} onretry={() => void load()} />
+		<LoadError title={m.servers_ext_keendns_cloud_load_error()} error={cloudError} onretry={load} />
 	{:else}
 		<div class="kv-row">
 			<span class="kv-label">{m.keendns_cloud_iface_label()}</span>
