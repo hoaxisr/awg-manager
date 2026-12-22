@@ -34,13 +34,34 @@ vi.mock('$lib/modules/hello', async (orig) => ({
 	getNote: h.getNote,
 	putNote: h.putNote,
 }));
-vi.mock('$lib/stores/storeRegistry', () => ({
+// Подмены частичные: layout-компоненты (SaveStatusLed → saveStatus.ts) тянут из этих
+// модулей registerStore, subscribe и прочее — заменяется только нужное странице.
+vi.mock('$lib/stores/storeRegistry', async (orig) => ({
+	...(await orig<typeof import('$lib/stores/storeRegistry')>()),
 	onResourceInvalidated: (_: string, fn: (reason?: string) => void) => {
 		h.invalidate = fn;
 		return () => {};
 	},
 }));
-vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success } }));
+vi.mock('$lib/stores/notifications', async (orig) => {
+	const real = await orig<typeof import('$lib/stores/notifications')>();
+	return { ...real, notifications: { ...real.notifications, success: h.success } };
+});
+// Окружение, которого требует barrel layout (как в соседних page.test.ts).
+vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+vi.stubGlobal(
+	'ResizeObserver',
+	class {
+		observe() {}
+		unobserve() {}
+		disconnect() {}
+	},
+);
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/stores', async () => {
+	const { readable } = await import('svelte/store');
+	return { page: readable({ url: new URL('http://localhost/hello') }) };
+});
 
 import { HelloApiError } from '$lib/modules/hello';
 
