@@ -3,35 +3,50 @@
 	import { m } from '$lib/i18n';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import { Button, Card, Input } from '$lib/components/ui';
+	import { notifications } from '$lib/stores/notifications';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { getNote, putNote, HelloApiError } from '$lib/modules/hello';
 
 	let note = $state('');
+	// Последнее значение заметки, известное с сервера: поле, которое пользователь
+	// не менял относительно него, обновляется из ответа, правленое — нет.
+	let serverNote = '';
 	let tunnelsRunning = $state(0);
+	let loaded = $state(false);
 	let loadError = $state('');
 	let saveError = $state('');
 	let saving = $state(false);
+	// Номер последнего load(): ответ более раннего вызова отбрасывается.
+	let loadSeq = 0;
 
 	function errorText(e: unknown): string {
 		return e instanceof Error ? e.message : String(e);
 	}
 
 	async function load() {
+		const seq = ++loadSeq;
 		try {
 			const r = await getNote();
-			note = r.note;
+			if (seq !== loadSeq) return;
 			tunnelsRunning = r.tunnelsRunning;
+			if (note === serverNote) note = r.note;
+			serverNote = r.note;
+			loaded = true;
 			loadError = '';
 		} catch (e) {
+			if (seq !== loadSeq) return;
 			loadError = errorText(e);
 		}
 	}
 
 	async function save() {
+		const sent = note;
 		saving = true;
 		saveError = '';
 		try {
-			await putNote(note);
+			await putNote(sent);
+			serverNote = sent;
+			notifications.success(m.m_hello_saved());
 		} catch (e) {
 			saveError = e instanceof HelloApiError && e.code === 'hello.note_too_long'
 				? m.m_hello_note_too_long()
@@ -61,13 +76,22 @@
 				void save();
 			}}
 		>
-			<Input label={m.m_hello_note_label()} bind:value={note} error={saveError} fullWidth />
-			<p>{m.m_hello_tunnels_running({ count: tunnelsRunning })}</p>
+			<Input
+				label={m.m_hello_note_label()}
+				bind:value={note}
+				error={saveError}
+				disabled={!loaded}
+				oninput={() => (saveError = '')}
+				fullWidth
+			/>
+			{#if loaded}
+				<p>{m.m_hello_tunnels_running({ count: tunnelsRunning })}</p>
+			{/if}
 			{#if loadError}
 				<p class="text-error" role="alert">{loadError}</p>
 			{/if}
 			<div>
-				<Button type="submit" loading={saving}>{m.m_hello_save()}</Button>
+				<Button type="submit" loading={saving} disabled={!loaded}>{m.m_hello_save()}</Button>
 			</div>
 		</form>
 	</Card>

@@ -70,7 +70,10 @@ export default tseslint.config(
 		rules: {
 			'@typescript-eslint/no-explicit-any': 'error',
 		},
-	},	...moduleNames.map((x) => ({
+	},
+	// Ограничение: относительный импорт чужого модуля ('../other/api') правило не
+	// ловит — паттерн '../*' запретил бы и законные импорты внутри своего каталога.
+	...moduleNames.map((x) => ({
 		files: [`src/lib/modules/${x}/**`, `src/routes/(m-${x})/**`],
 		rules: {
 			'no-restricted-imports': [

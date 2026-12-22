@@ -7938,5 +7938,6 @@
 	"m_hello_note_label": "Заметка",
 	"m_hello_save": "Сохранить",
 	"m_hello_tunnels_running": "Работающих туннелей: {count}",
-	"m_hello_note_too_long": "Заметка слишком длинная: не более 200 байт"
+	"m_hello_note_too_long": "Заметка слишком длинная: не более 200 байт",
+	"m_hello_saved": "Сохранено"
 }

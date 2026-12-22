@@ -7684,5 +7684,6 @@
 	"m_hello_note_label": "Note",
 	"m_hello_save": "Save",
 	"m_hello_tunnels_running": "Running tunnels: {count}",
-	"m_hello_note_too_long": "The note is too long: 200 bytes at most"
+	"m_hello_note_too_long": "The note is too long: 200 bytes at most",
+	"m_hello_saved": "Saved"
 }
