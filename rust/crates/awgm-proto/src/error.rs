@@ -22,6 +22,11 @@ pub enum Code {
     UnknownResource,
     VersionMismatch,
     ModuleUnavailable,
+    NoSpace,
+    DownloadFailed,
+    HashMismatch,
+    BadArchive,
+    HookFailed,
 }
 
 impl Code {
@@ -42,6 +47,11 @@ impl Code {
             Code::UnknownResource => "unknown_resource",
             Code::VersionMismatch => "version_mismatch",
             Code::ModuleUnavailable => "module_unavailable",
+            Code::NoSpace => "no_space",
+            Code::DownloadFailed => "download_failed",
+            Code::HashMismatch => "hash_mismatch",
+            Code::BadArchive => "bad_archive",
+            Code::HookFailed => "hook_failed",
         }
     }
 
@@ -50,12 +60,12 @@ impl Code {
             Code::NotFound => 404,
             Code::InvalidBody | Code::UnknownResource => 400,
             Code::BodyTooLarge => 413,
-            Code::Conflict | Code::VersionMismatch => 409,
+            Code::Conflict | Code::VersionMismatch | Code::NoSpace => 409,
             Code::Unavailable | Code::ModuleUnavailable => 503,
             Code::Forbidden | Code::CapabilityMissing | Code::NotOwned => 403,
-            Code::Internal => 500,
+            Code::Internal | Code::HookFailed => 500,
             Code::MethodNotAllowed => 405,
-            Code::NdmsRejected => 502,
+            Code::NdmsRejected | Code::DownloadFailed | Code::HashMismatch | Code::BadArchive => 502,
             Code::NdmsTimeout => 504,
         }
     }
@@ -106,6 +116,11 @@ mod tests {
             (Code::UnknownResource, 400, "unknown_resource"),
             (Code::VersionMismatch, 409, "version_mismatch"),
             (Code::ModuleUnavailable, 503, "module_unavailable"),
+            (Code::NoSpace, 409, "no_space"),
+            (Code::DownloadFailed, 502, "download_failed"),
+            (Code::HashMismatch, 502, "hash_mismatch"),
+            (Code::BadArchive, 502, "bad_archive"),
+            (Code::HookFailed, 500, "hook_failed"),
         ];
         for (code, status, s) in table {
             assert_eq!((code.status(), code.as_str()), (status, s), "{code:?}");

@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Paths, Shared, Slot, lock, orphan};
+use super::{ActionError, Env, Installed, Paths, Registry, Shared, Slot, lock, orphan, sock_path};
 use crate::bus::{Bus, Event};
 use crate::log;
 use crate::tunnel::record::TunnelId;
@@ -236,8 +236,11 @@ fn survived(pid: i32) -> String {
 }
 
 pub(crate) struct Owner {
-    me: usize,
-    slots: Arc<[Slot]>,
+    me: Installed,
+    /// Запись модуля в реестре.
+    slot: Arc<Slot>,
+    /// Другие модули: их состояние.
+    reg: Registry,
     paths: Arc<Paths>,
     bus: Bus,
     tunnels: Tunnels,
@@ -291,23 +294,16 @@ async fn next_run(run: &mut Option<Run>) -> RunEv {
 }
 
 impl Owner {
-    pub(crate) fn new(
-        me: usize,
-        slots: Arc<[Slot]>,
-        paths: Arc<Paths>,
-        bus: Bus,
-        tunnels: Tunnels,
-        rx: mpsc::UnboundedReceiver<Cmd>,
-        tap: mpsc::UnboundedReceiver<Arc<Event>>,
-    ) -> Owner {
+    pub(super) fn new(me: Installed, slot: Arc<Slot>, reg: Registry, env: &Env, rx: mpsc::UnboundedReceiver<Cmd>) -> Owner {
         Owner {
             me,
-            slots,
-            paths,
-            bus,
-            tunnels,
+            slot,
+            reg,
+            paths: env.paths.clone(),
+            bus: env.bus.clone(),
+            tunnels: env.tunnels.clone(),
             rx,
-            tap,
+            tap: env.bus.tap(),
             run: None,
             wait: None,
             checks: JoinSet::new(),
@@ -323,8 +319,8 @@ impl Owner {
     }
 
     pub(crate) async fn run(mut self) {
-        let begin = self.oust().await;
-        if self.closing {
+        let begin = !self.closed() && self.oust().await;
+        if self.closed() {
             self.set(ModuleState::Stopped, None);
         } else if begin {
             self.begin();
@@ -363,16 +359,21 @@ impl Owner {
         }
     }
 
-    fn slot(&self) -> &Slot {
-        &self.slots[self.me]
+    /// Остановка вызвана: сам `Shutdown` может ещё стоять в очереди.
+    fn closed(&self) -> bool {
+        self.closing || self.reg.lock().closed
     }
 
     fn manifest(&self) -> Arc<Manifest> {
-        self.slot().installed.manifest.clone()
+        self.me.manifest.clone()
     }
 
     fn name(&self) -> &ModuleName {
-        &self.slot().installed.manifest.name
+        &self.me.manifest.name
+    }
+
+    fn sock(&self) -> PathBuf {
+        sock_path(&self.paths.run, self.name())
     }
 
     fn data_file(&self) -> PathBuf {
@@ -439,11 +440,11 @@ impl Owner {
     }
 
     fn peer_state(&self, name: &str) -> Option<ModuleState> {
-        self.slots.iter().find(|s| s.installed.manifest.name.as_str() == name).map(|s| lock(&s.sh).state)
+        self.reg.slot(name).map(|s| s.state())
     }
 
     fn state(&self) -> ModuleState {
-        lock(&self.slot().sh).state
+        self.slot.state()
     }
 
     /// Смена состояния: `waiting_for` и `startable` — из `wait`; событие на шину.
@@ -459,7 +460,7 @@ impl Owner {
             log::error(format_args!("модуль {}: {r}", self.name()));
         }
         {
-            let mut s = lock(&self.slot().sh);
+            let mut s = lock(&self.slot.sh);
             s.state = state;
             s.reason = reason;
             s.waiting_for = waiting_for;
@@ -511,7 +512,7 @@ impl Owner {
         self.wait = None;
         self.last_e = None;
         {
-            let mut s = lock(&self.slot().sh);
+            let mut s = lock(&self.slot.sh);
             match crash {
                 Some(how) => push_tail(&mut s.tail, format!("--- перезапуск после падения ({how}) ---")),
                 None => s.tail.clear(),
@@ -523,7 +524,7 @@ impl Owner {
                 // нет (между `spawn` и этой строкой нет `await`, обработчик `core.sock` не
                 // вклинится); на многопоточном — микросекунды, и первый запрос модуля в них
                 // получил бы 403 «запрос не от процесса модуля».
-                lock(&self.slot().sh).pid = Some(run.pid);
+                lock(&self.slot.sh).pid = Some(run.pid);
                 self.run = Some(run);
                 self.set(ModuleState::Starting, None);
             }
@@ -533,9 +534,8 @@ impl Owner {
 
     /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба.
     fn spawn_proc(&self) -> Result<Run, String> {
-        let slot = self.slot();
-        let (m, dir, sock) = (&slot.installed.manifest, &slot.installed.dir, &slot.sock);
-        check_sock_len(sock)?;
+        let (m, dir, sock) = (&self.me.manifest, &self.me.dir, self.sock());
+        check_sock_len(&sock)?;
         crate::create_data_dir(&self.paths.data)?;
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
         let lock_file = self.lock_file();
@@ -559,7 +559,7 @@ impl Owner {
         cmd.process_group(0)
             .env_clear()
             .env(env::CORE_SOCK, self.paths.run.join(CORE_SOCK_FILE))
-            .env(env::MODULE_SOCK, sock)
+            .env(env::MODULE_SOCK, &sock)
             .env(env::RUN_DIR, &run_dir)
             .env(env::DATA_FILE, self.data_file())
             .env(env::MODULE_DIR, dir)
@@ -739,7 +739,7 @@ impl Owner {
     }
 
     fn start(&mut self) -> Result<(), ActionError> {
-        if self.closing {
+        if self.closed() {
             return Err(ActionError::Closed);
         }
         let blocked = match (self.state(), &self.wait) {
@@ -850,14 +850,14 @@ impl Owner {
         } else {
             log::info(format_args!("[{name}] {}", text.strip_prefix("I ").unwrap_or(&text)));
         }
-        push_tail(&mut lock(&self.slot().sh).tail, text);
+        push_tail(&mut lock(&self.slot.sh).tail, text);
     }
 
     /// Файлы вышедшего процесса: своего и прежнего ядра.
     fn tidy(&self) {
         // Упавший модуль оставил бы свой сокет; замок уже снят вместе с процессом.
-        for f in [&self.slot().sock, &self.lock_file()] {
-            if let Err(e) = std::fs::remove_file(f)
+        for f in [self.sock(), self.lock_file()] {
+            if let Err(e) = std::fs::remove_file(&f)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 log::warn(format_args!("{}: {e}", f.display()));
@@ -877,7 +877,7 @@ impl Owner {
         // П5: исполнитель не переживает модуль — после любого конца, не только по границе.
         kill(-r.pid, libc::SIGKILL);
         r.drain().into_iter().for_each(|l| self.line(l));
-        let status = reap(&mut r.child, &self.slot().sh);
+        let status = reap(&mut r.child, &self.slot.sh);
         self.tidy();
         if let Some(s) = r.stop {
             match s.why {
@@ -930,7 +930,7 @@ impl Owner {
 pub(crate) mod tests {
     use super::*;
     use crate::data::CoreData;
-    use crate::module::{Installed, ModuleInfo, Modules, ReadyError};
+    use crate::module::{Broken, Found, ModuleInfo, Modules, ReadyError, Source};
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::State;
@@ -972,13 +972,13 @@ pub(crate) mod tests {
         let mut m = crate::grant::manifest(&[]);
         m.name = name.parse().unwrap();
         m.bin = "run.sh".into();
-        Installed { manifest: Arc::new(m), dir }
+        Installed { manifest: Arc::new(m), dir, source: Source::Disk }
     }
 
     fn edit(i: Installed, f: impl FnOnce(&mut Manifest)) -> Installed {
         let mut m = Manifest::clone(&i.manifest);
         f(&mut m);
-        Installed { manifest: Arc::new(m), dir: i.dir }
+        Installed { manifest: Arc::new(m), ..i }
     }
 
     fn paths(d: &Path) -> Paths {
@@ -991,14 +991,19 @@ pub(crate) mod tests {
         w: World,
         t: Tunnels,
         m: Modules,
+        reg: Registry,
         tap: mpsc::UnboundedReceiver<Arc<Event>>,
         /// Смены других модулей, прочитанные `next`.
         seen: VecDeque<(ModuleName, ModuleState)>,
         /// `up` и `cmd` модулей, открытые на чтение и запись до конца теста: строка в FIFO не
         /// пропадёт. Иначе копия конца, на миг живущая в чужом `fork` параллельного теста,
         /// открывала бы FIFO без настоящей второй стороны — и та ждала бы вечно.
-        _fifos: Vec<std::fs::File>,
+        fifos: Vec<std::fs::File>,
         _hooks: mpsc::Sender<Hook>,
+    }
+
+    fn fifos(m: &Installed) -> [std::fs::File; 2] {
+        ["up", "cmd"].map(|f| std::fs::OpenOptions::new().read(true).write(true).open(m.dir.join(f)).unwrap())
     }
 
     /// Мир на `FakeNdms`, туннели и модули; `seed` — `core.json` до старта.
@@ -1010,10 +1015,10 @@ pub(crate) mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
         let tap = w.bus.tap();
-        let fifos = mods.iter().flat_map(|m| [m.dir.join("up"), m.dir.join("cmd")]);
-        let _fifos = fifos.map(|p| std::fs::OpenOptions::new().read(true).write(true).open(p).unwrap()).collect();
-        let m = crate::module::spawn(mods, p, w.bus.clone(), t.clone());
-        Mx { f, d, w, t, m, tap, seen: VecDeque::new(), _fifos, _hooks: hooks }
+        let fifos = mods.iter().flat_map(fifos).collect();
+        let reg = Registry::of(mods);
+        let m = crate::module::spawn(reg.clone(), p, w.bus.clone(), t.clone());
+        Mx { f, d, w, t, m, reg, tap, seen: VecDeque::new(), fifos, _hooks: hooks }
     }
 
     async fn mx(mods: impl FnOnce(&Path) -> Vec<Installed>) -> Mx {
@@ -1024,6 +1029,11 @@ pub(crate) mod tests {
     }
 
     impl Mx {
+        fn adopt(&mut self, i: Installed) -> Result<(), ActionError> {
+            self.fifos.extend(fifos(&i));
+            self.m.adopt(Found::Ok(i))
+        }
+
         /// Следующая смена состояния модуля `name` по событию `module.changed`.
         async fn next(&mut self, name: &str) -> ModuleState {
             if let Some(i) = self.seen.iter().position(|(n, _)| n.as_str() == name) {
@@ -1080,7 +1090,7 @@ pub(crate) mod tests {
         }
 
         fn info(&self, name: &str) -> ModuleInfo {
-            self.m.list().into_iter().find(|i| i.manifest.name.as_str() == name).unwrap()
+            self.m.list().into_iter().find(|i| i.name.as_str() == name).unwrap()
         }
 
         fn reason(&self, name: &str) -> String {
@@ -1135,6 +1145,158 @@ pub(crate) mod tests {
 
     fn mode(p: &Path) -> u32 {
         std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn req(n: &str) -> Vec<ModuleName> {
+        vec![n.parse().unwrap()]
+    }
+
+    // Модуль, принятый при работающем ядре, живёт как поставленный до старта; занятое имя —
+    // отказ, второго процесса нет; панель узнаёт о новом. Мутации: `run` без `begin` → `Starting`
+    // не приходит, тест висит; без проверки имени → вторая запись, `Ok`; без публикации — красный.
+    #[tokio::test]
+    async fn registry_adopt_starts_module_like_boot() {
+        let mut x = mx(|_| Vec::new()).await;
+        let i = module(&x.d, "aa", UP_SLEEP);
+        x.adopt(i.clone()).unwrap();
+        let added = Event::Invalidated { resource: "modules".into(), reason: "added".into() };
+        assert!(std::iter::from_fn(|| x.tap.try_recv().ok()).any(|e| *e == added));
+        x.expect("aa", Starting).await;
+        let pid = x.up("aa").await;
+        assert_eq!((x.m.pid("aa"), x.count("aa")), (Some(pid), 1));
+        assert_eq!(x.adopt(i), Err(ActionError::Conflict(Starting)));
+        let bad = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), reason: "r".into() });
+        assert_eq!(x.m.adopt(bad("aa")), Err(ActionError::Conflict(Starting)));
+        assert_eq!((x.m.pid("aa"), x.count("aa")), (Some(pid), 1));
+        x.m.adopt(bad("bb")).unwrap();
+        let i = module(&x.d, "bb", UP_SLEEP);
+        assert_eq!(x.adopt(i), Err(ActionError::Conflict(Failed)));
+        x.fin().await;
+        assert!(!alive(pid));
+    }
+
+    // Review Focus 3. Остановка объявлена, но ещё не ожидалась: нового процесса уже не будет.
+    // Мутация: признак ставится после ожидания задач → `Ok`, красный.
+    #[tokio::test]
+    async fn registry_closed_refuses_adopt() {
+        let mut x = mx(|d| vec![module(d, "hello", UP_SLEEP)]).await;
+        x.expect("hello", Starting).await;
+        let down = x.m.clone().shutdown();
+        let i = module(&x.d, "aa", UP_SLEEP);
+        assert_eq!(x.adopt(i), Err(ActionError::Closed));
+        down.await;
+        assert_eq!((x.count("aa"), x.m.state("aa"), x.m.state("hello")), (0, None, Some(Stopped)));
+        assert_eq!(x.m.start("hello").await, Err(ActionError::Closed));
+    }
+
+    /// Смены состояния модуля `name`, уже пришедшие на шину.
+    fn changes(x: &mut Mx, name: &str) -> Vec<ModuleState> {
+        std::iter::from_fn(|| x.tap.try_recv().ok())
+            .filter_map(|e| match &*e {
+                Event::Core(CoreEvent::ModuleChanged { name: n, state }) if n.as_str() == name => Some(*state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Остановка вызвана раньше, чем владелец начал: процесса нет и `Starting` нет; процесс от
+    // прежнего ядра не трогаем — его снимет следующий старт. Мутации: `begin` без проверки
+    // «закрыт» → запуск; `oust` без неё → `Starting` и SIGTERM прежнему — красный.
+    #[tokio::test]
+    async fn shutdown_before_first_poll_starts_nothing() {
+        for orphan in [false, true] {
+            let mut x = mx(|_| Vec::new()).await;
+            let i = module(&x.d, "hello", UP_SLEEP);
+            let old = orphan.then(|| stray(&x.d, "echo 0; exec sleep 1000").0);
+            x.adopt(i).unwrap();
+            x.m.clone().shutdown().await;
+            let survived = old.map(|mut c| {
+                let alive = c.try_wait().unwrap().is_none();
+                c.kill().unwrap();
+                c.wait().unwrap();
+                alive
+            });
+            assert_eq!(changes(&mut x, "hello"), [Stopped]);
+            assert_eq!((x.count("hello"), survived.unwrap_or(true)), (0, true));
+        }
+    }
+
+    // «Запустить» в очереди раньше `Shutdown`, а остановка уже вызвана: отказ, запуска нет.
+    // Мутация: `start` смотрит только на `closing` → `Ok` и `Starting`, красный.
+    #[tokio::test]
+    async fn start_queued_before_shutdown_starts_nothing() {
+        let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
+        x.expect("hello", Starting).await;
+        x.expect("hello", Stopped).await;
+        let (tx, rx) = oneshot::channel();
+        x.m.tx("hello").unwrap().send(Cmd::Start(tx)).ok().unwrap();
+        x.m.clone().shutdown().await;
+        assert_eq!(rx.await, Ok(Err(ActionError::Closed)));
+        assert_eq!((changes(&mut x, "hello"), x.count("hello")), (vec![], 1));
+    }
+
+    // Мутация: `peer_state` по снимку на момент `spawn` → «нет модуля aa» и после `adopt`, красный.
+    #[tokio::test]
+    async fn requires_sees_adopted_peer() {
+        let mut x = mx(|d| vec![edit(module(d, "bb", UP_SLEEP), |m| m.requires.modules = req("aa"))]).await;
+        x.expect("bb", Failed).await;
+        assert_eq!(x.reason("bb"), "нет модуля aa");
+        let i = module(&x.d, "aa", UP_SLEEP);
+        x.adopt(i).unwrap();
+        x.expect("aa", Starting).await;
+        x.m.start("bb").await.unwrap();
+        x.expect("bb", Waiting).await;
+        assert_eq!(x.info("bb").waiting_for, Some(Dep { kind: DepKind::Module, id: "aa".into() }));
+        x.ready("aa").await;
+        x.expect("bb", Starting).await;
+        x.up("bb").await;
+        assert_eq!(x.count("bb"), 1);
+        x.fin().await;
+    }
+
+    // B14. Причина — одной строкой журнала, при вводе записи: отвергнутый повтор её не печатает.
+    // Мутации: `Stopped` у повреждённой записи; нет владельца — всегда `Closed`; `adopt` не
+    // печатает; печать до проверки имени → красный.
+    #[tokio::test]
+    async fn broken_entry_listed_failed() {
+        let x = mx(|_| Vec::new()).await;
+        let bad = || Found::Broken(Broken { name: "aa".parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
+        crate::log::take_lines();
+        x.m.adopt(bad()).unwrap();
+        assert_eq!(x.m.adopt(bad()), Err(ActionError::Conflict(Failed)));
+        assert_eq!(crate::log::take_lines(), ["E модуль aa: файлы модуля повреждены: x"]);
+        let i = x.info("aa");
+        assert_eq!((i.state, i.reason.as_deref(), i.startable), (Failed, Some("файлы модуля повреждены: x"), false));
+        assert!(i.manifest.is_none() && x.m.manifest("aa").is_none());
+        for r in [x.m.start("aa").await, x.m.stop("aa").await, x.m.reset("aa").await] {
+            assert_eq!(r, Err(ActionError::Conflict(Failed)));
+        }
+        assert_eq!(x.m.start("bb").await, Err(ActionError::NotFound));
+        x.fin().await;
+    }
+
+    // Мутация: повтор молча заменяет запись → `Ok`, красный.
+    #[test]
+    fn registry_repeated_name_refused() {
+        let broken = || Found::Broken(Broken { name: "aa".parse().unwrap(), reason: String::new() });
+        let e = Registry::new(vec![broken(), broken()]).err().unwrap();
+        assert!(e.contains("aa") && e.contains("дважды"), "{e}");
+    }
+
+    // Право группы читает тот же реестр. Мутация: `Exclusive` со своей копией манифестов на
+    // момент `new` → `Undeclared` и после `adopt`, красный.
+    #[tokio::test]
+    async fn exclusive_reads_registry() {
+        let mut x = mx(|_| Vec::new()).await;
+        let ex = crate::module::exclusive::Exclusive::new(x.w.store.clone(), x.w.bus.clone(), x.d.join("root"), x.reg.clone());
+        let aa: ModuleName = "aa".parse().unwrap();
+        assert_eq!(ex.take(&aa).await, Err(crate::module::exclusive::Refusal::Undeclared));
+        let decl = awgm_proto::manifest::Exclusive { group: "routing".into(), locks: vec![] };
+        let i = edit(module(&x.d, "aa", "exit 0"), |m| m.exclusive = Some(decl));
+        x.adopt(i).unwrap();
+        ex.take(&aa).await.unwrap();
+        assert_eq!(x.w.store.get().exclusive.get("routing"), Some(&aa));
+        x.fin().await;
     }
 
     // П6, §0. Мутации: без `env_clear` → в файле `HOME`; не чистить каталог перед запуском →
@@ -2051,9 +2213,11 @@ sleep 1000 while 1'"#,
         let x = mx_tunnel(&[]).await;
         let id: TunnelId = A.parse().unwrap();
         x.w.store.update(move |d| record::set_enabled(d, &id, true)).await.unwrap();
-        let slot = Slot { installed: module(&x.d, "hello", "exit 0"), sock: x.d.join("s"), sh: Mutex::new(Shared::new(None)) };
+        let me = module(&x.d, "hello", "exit 0");
+        let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
         let (_tx, rx) = mpsc::unbounded_channel();
-        let mut o = Owner::new(0, [slot].into(), Arc::new(paths(&x.d)), x.w.bus.clone(), x.t.clone(), rx, x.w.bus.tap());
+        let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: x.t.clone() };
+        let mut o = Owner::new(me, slot, x.reg.clone(), &env, rx);
         let dep = Dep { kind: DepKind::Tunnel, id: A.into() };
         o.spent.push(dep.clone());
         o.wait = Some(Wait::Blocked(dep.clone()));
@@ -2076,9 +2240,11 @@ sleep 1000 while 1'"#,
     #[tokio::test]
     async fn module_tunnel_checks_do_not_pile_up() {
         let x = mx(|_| Vec::new()).await;
-        let slot = Slot { installed: module(&x.d, "hello", "exit 0"), sock: x.d.join("s"), sh: Mutex::new(Shared::new(None)) };
+        let me = module(&x.d, "hello", "exit 0");
+        let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
         let (_tx, rx) = mpsc::unbounded_channel();
-        let mut o = Owner::new(0, [slot].into(), Arc::new(paths(&x.d)), x.w.bus.clone(), x.t.clone(), rx, x.w.bus.tap());
+        let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: x.t.clone() };
+        let mut o = Owner::new(me, slot, x.reg.clone(), &env, rx);
         // Такого туннеля нет: ответ — «не поднят».
         o.wait = Some(Wait::Blocked(Dep { kind: DepKind::Tunnel, id: A.into() }));
         let e = Event::Core(CoreEvent::TunnelChanged { id: A.parse().unwrap() });
@@ -2123,7 +2289,6 @@ sleep 1000 while 1'"#,
     #[tokio::test]
     async fn module_requires_order() {
         let mut x = mx(|d| {
-            let req = |n: &str| vec![n.parse::<ModuleName>().unwrap()];
             vec![
                 module(d, "base", WAIT_CMD),
                 edit(module(d, "user", WAIT_CMD), |m| m.requires.modules = req("base")),

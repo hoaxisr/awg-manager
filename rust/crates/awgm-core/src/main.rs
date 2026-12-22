@@ -22,13 +22,17 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use awgm_proto::catalog::Catalog;
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
 use cli::USAGE;
 use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
 use http::App;
+use module::disk::{self, CATALOG_FILE, MODULES_DIR};
 use module::exclusive::Exclusive;
-use module::{Installed, Modules, Paths};
+#[cfg(feature = "dev")]
+use module::{Found, Installed, Source};
+use module::{Modules, Paths, Registry};
 use ndms::bus::BUS_SOCKET;
 use ndms::facade::{self, NdmsConfig};
 use ndms::firmware::{self, COMPONENTS_XML, Release};
@@ -121,7 +125,7 @@ fn load_dev_module(spec: &str, run: &Path) -> Result<Installed, String> {
         return Err(fail(format!("{} — не исполняемый файл", bin.display())));
     }
     awgm_proto::check_sock_len(&module::sock_path(run, &name)).map_err(fail)?;
-    Ok(Installed { manifest: Arc::new(manifest), dir })
+    Ok(Installed { manifest: Arc::new(manifest), dir, source: Source::Flag })
 }
 
 /// Все `--module`: одно имя дважды — отказ (у двух модулей был бы один сокет).
@@ -290,8 +294,14 @@ pub(crate) struct TunnelEnv {
     /// Источник id туннелей (`/dev/urandom`).
     pub rand: Box<dyn Read + Send>,
     pub bus: bus::Bus,
-    /// Установленные модули; в выпускной сборке — пусто, в dev — из `--module`.
-    pub modules: Vec<Installed>,
+    /// Установленные модули; в dev-сборке — и из `--module`.
+    pub modules: Registry,
+    /// Каталог модулей прочитан; `false` — чего нет в реестре, может быть на диске.
+    pub modules_read: bool,
+    /// Каталог модулей: его убирает старт под замком spool.
+    pub modules_dir: PathBuf,
+    /// Каталог выпуска (`catalog.json`).
+    pub catalog: Catalog,
     pub paths: Paths,
     /// `--sys-root`: под ним чужие замки групп взаимоисключения.
     pub root: PathBuf,
@@ -307,9 +317,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let root = &a.sys_root;
     let run = under(root, RUN_DIR);
     #[cfg(feature = "dev")]
-    let modules = dev_modules(&a.modules, &run)?;
-    #[cfg(not(feature = "dev"))]
-    let modules = Vec::new();
+    let flags = dev_modules(&a.modules, &run)?;
     let components = under(root, COMPONENTS_XML);
     // Q6: < 5.0 — отказ до NDMS. Выпуск не прочитался (нет файла, модели, стадии) — старт:
     // отказывать нечем, а без версии nativewg отказывает сам (Unsupported), модуль ядра не
@@ -325,6 +333,16 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // работой: задач ещё нет, ждать некому.
     // Битый или чужой файл — отказ старта до NDMS, файл не трогаем (ADR-0011).
     let store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).map_err(|e| e.to_string())?;
+    // До замка spool диск только читается: установку может вести другое ядро.
+    let modules_dir = under(root, MODULES_DIR);
+    let (found, unread) = match disk::find(&modules_dir) {
+        Ok(f) => (f, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    #[cfg(feature = "dev")]
+    let found = found.into_iter().chain(flags.into_iter().map(Found::Ok)).collect();
+    let modules = Registry::new(found)?;
+    let catalog = disk::load_catalog(&under(root, CATALOG_FILE));
     create_data_dir(&a.data_dir)?;
     let mut rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
     // Номер экземпляра ядра (`connected`): модуль по нему видит рестарт ядра.
@@ -350,6 +368,9 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         rand: Box::new(rand),
         bus: bus::Bus::new(instance_id),
         modules,
+        modules_read: unread.is_none(),
+        modules_dir: modules_dir.clone(),
+        catalog,
         paths: Paths { run, data: a.data_dir.join("modules") },
         root: root.clone(),
     };
@@ -374,6 +395,9 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     log::warn(format_args!("сборка dev ({DEV_MARKER}): неподписанные модули разрешены"));
     if unknown_release {
         log::warn(format_args!("версия прошивки не прочитана ({}): nativewg и модуль ядра недоступны", components.display()));
+    }
+    if let Some(e) = unread {
+        log::error(format_args!("каталог модулей {}: {e}; ядро работает без его модулей", modules_dir.display()));
     }
     let stop = async move {
         tokio::select! {
@@ -414,7 +438,7 @@ pub(crate) async fn serve_with(
     log::info(format_args!("HTTP: {addr}"));
     // До старта канала (он ждёт NDMS до 75 с): служба вне AWGM стартует вместе с роутером и за
     // это время заняла бы замок.
-    let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root, &env.modules);
+    let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root, env.modules.clone());
     exclusive.start().await;
     let sysfs = cfg.sysfs.clone();
     let started = tokio::select! {
@@ -431,6 +455,16 @@ pub(crate) async fn serve_with(
             return Err(e);
         }
     };
+    // Замок spool взят: `core.json` и каталог модулей больше никто не ведёт. Каталог модулей не
+    // прочитан — модуль, которого не видно, может быть установлен: его право не трогаем, мусор
+    // не убираем. Уборка — до запуска модулей.
+    if env.modules_read {
+        exclusive.forget_absent().await;
+        let dir = env.modules_dir;
+        if let Err(e) = tokio::task::spawn_blocking(move || disk::sweep(&dir)).await {
+            log::error(format_args!("уборка каталога модулей: {e}"));
+        }
+    }
     let bus = env.bus.clone();
     let w = World {
         ndms: running.ndms.clone(),
@@ -467,7 +501,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone() }));
+            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), catalog: Arc::new(env.catalog) }));
             log::info("ядро готово");
             tokio::select! {
                 () = &mut stop => {}
@@ -500,7 +534,10 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         release: None,
         rand: Box::new(std::fs::File::open("/dev/urandom").unwrap()),
         bus: bus::Bus::new("test".into()),
-        modules: Vec::new(),
+        modules: Registry::of(Vec::new()),
+        modules_read: true,
+        modules_dir: dir.join("modules_dir"),
+        catalog: disk::empty_catalog(),
         paths: Paths { run: dir.join("run"), data: dir.join("modules") },
         root: dir.join("root"),
     }
@@ -697,7 +734,7 @@ mod tests {
         let names: Vec<String> = dev_modules(&args.modules, &run).unwrap().iter().map(|i| i.manifest.name.to_string()).collect();
         assert_eq!(names, ["hello", "other"]);
         let args = parse_serve(&["--module", &a, "--listen", "127.0.0.1:0", "--module", &a]).unwrap();
-        let e = dev_modules(&args.modules, &run).err().expect("повтор принят");
+        let e = dev_modules(&args.modules, &run).expect_err("повтор принят");
         assert!(e.contains("hello") && e.contains("дважды"), "{e}");
     }
 

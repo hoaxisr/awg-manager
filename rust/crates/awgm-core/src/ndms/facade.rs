@@ -1240,7 +1240,7 @@ mod tests {
         let rci = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cfg = d.cfg(rci.local_addr().unwrap());
         let mut env = crate::test_env(&d.d);
-        env.modules = vec![member("shoes", true)];
+        env.modules = crate::module::Registry::of(vec![member("shoes", true)]);
         let root = env.root.clone();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let task = tokio::spawn(crate::serve_with(http_listener().await, cfg, env, async move {

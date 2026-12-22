@@ -1,12 +1,14 @@
 //! Контракт модуля awg-manager 3.0 (`rust/MODULES.md`): имена, коды, окружение, манифест,
 //! типы провода между ядром и модулями.
 
+pub mod catalog;
 pub mod core;
 pub mod env;
 pub mod error;
 pub mod events;
 pub mod exclusive;
 pub mod exit;
+pub mod fetch;
 pub mod log;
 pub mod manifest;
 pub mod name;

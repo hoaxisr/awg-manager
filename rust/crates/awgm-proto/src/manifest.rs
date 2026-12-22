@@ -160,6 +160,15 @@ impl Manifest {
 
     fn check(&self) -> Result<(), ManifestError> {
         let bad = |field: String, v: &str, why: &str| Err(ManifestError::Invalid(format!("{field} = {v:?}: {why}")));
+        // П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
+        let v = self.version.as_bytes();
+        let v_ok = (1..=32).contains(&v.len())
+            && v[0].is_ascii_alphanumeric()
+            && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_-".contains(b))
+            && self.version != "current";
+        if !v_ok {
+            return bad("version".to_owned(), &self.version, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_-]{0,31}, не current");
+        }
         let key = format!("{}.", self.name);
         for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
             for (i, k) in list.iter().enumerate() {
@@ -316,6 +325,23 @@ mod tests {
             v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": "В", "en": "V"}, "icon": "g", "x": 1});
         });
         assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(_))));
+    }
+
+    // Мутация: не проверять первый символ (`v[0]`) → `.new`, `.staging` приняты, красный.
+    #[test]
+    fn manifest_version_is_one_component() {
+        let long = "1".repeat(33);
+        for bad in ["../../x", "a/b", "current", ".new", ".staging", "", long.as_str()] {
+            let src = with(|v| v["version"] = json!(bad));
+            match Manifest::parse(&src) {
+                Err(ManifestError::Invalid(e)) => assert!(e.starts_with("version"), "{bad:?}: {e}"),
+                r => panic!("{bad:?}: {r:?}"),
+            }
+        }
+        for ok in ["3.0.0", "dev-1+g0a", "origin.json", &"1".repeat(32)] {
+            let m = Manifest::parse(&with(|v| v["version"] = json!(ok))).unwrap();
+            assert_eq!(m.version, ok);
+        }
     }
 
     // Мутация на каждое правило: снять проверку → свой случай красный (случаи независимы:
