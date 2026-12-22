@@ -12,7 +12,7 @@ switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
 answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
 Status: Q1-Q15 are decided (2026-12-21 and 2026-12-22), Q16-Q21 are open.
-B1-B37 cover the library part, B38-B54 the module; both follow the agreed scope.
+B1-B37 cover the library part, B38-B55 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
 
@@ -413,7 +413,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   removed. Without the right the module keeps running and serves its API.
 
 - **B44 - Enable and disable.** Enable: a binary that is not ready refuses with
-  409 and the right is not taken; else `POST /exclusive`, 409 (`details.holder`
+  409 and the right is not taken; else, after B55, `POST /exclusive`, 409 (`details.holder`
   or `details.lock`) and 500 are passed on; then the engine is started. A start
   that fails keeps the right, and the state shows why. Disable: stop shoes,
   remove the routes and the interface, then `DELETE /exclusive`. When the removal
@@ -504,6 +504,36 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B54 - Version of the caller.** `MODULES.md` §4: a request without the
   module's own `Awgm-Core-Version` is answered 409 `version_mismatch`.
 
+- **B55 - FIRC is released before the right is taken.** Source: core
+  `awgm-mod-firc` B25 and B28, `docs/release.md` in `hoaxisr/firc`, decision of
+  the maintainer. A stopped or killed `fircd` leaves rules that no other engine
+  may start on top of. In enable, before `POST /exclusive`: `GET /exclusive`, and
+  when anybody holds the right, shoes included, nothing is run. When it is free
+  and `/opt/bin/fircd` exists, the module runs
+  `/opt/bin/fircd --config /opt/etc/firc/firc.conf --release` and takes the right
+  only after status 0. Every other outcome refuses the enable; the answer and the
+  state give the reason, and nothing is repeated by itself:
+
+  | Outcome | Answer |
+  |---|---|
+  | status 1: `fircd` still runs, or not everything is removed | 409 `shoes.firc_not_released`; enable can be repeated |
+  | status 2: a `fircd` without the command | 409 `shoes.firc_outdated`, «Обновите FIRC» |
+  | another status, a signal, a failed start of the command | 502 `shoes.firc_release_failed` |
+
+  The command is never run after the right is taken, when the core holds the lock
+  of FIRC, and never with `--purge`. What it prints goes to the module's journal
+  as `fircd: <line>`.
+
+  It has no time limit and nothing polls it. The API answers meanwhile; a second
+  enable waits for the same run. A disable answers the waiting enables with 409
+  `shoes.enable_cancelled` and lets the command finish: stopped halfway it would
+  leave part of what it removes, and its result then changes nothing. On SIGTERM
+  the module does not wait: it ends, the enables are answered 503 or their
+  connection closes, and the core kills the process group (`MODULES.md` §4),
+  `fircd --release` included. The next enable runs it again. No FIRC release has
+  the command yet: an installed FIRC without it refuses every enable until it is
+  updated.
+
 ## Start, stop, removal
 
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
@@ -547,7 +577,7 @@ Under `/api/m/shoes`:
 | Request | Answer | Domain errors |
 |---|---|---|
 | `GET state` | B49 | |
-| `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed` |
+| `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` |
 | `GET nodes` | B53 | 409 `shoes.not_running` |
 | `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 404 |
@@ -562,7 +592,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 - RCI forms (none confirmed on a router): interface settings and ACL commands of
   B50; `ip route` and `ipv6 route` of B51, removal with `no`, tolerating
   `no such interface` and `file exists`.
-- Files outside the module's directories: none.
+- Files outside the module's directories: none are written. `fircd` of another
+  package is run (B55).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
 
 ## Dropped

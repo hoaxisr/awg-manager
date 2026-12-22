@@ -11,6 +11,7 @@ mod config;
 mod controller;
 mod data;
 mod engine;
+mod firc;
 mod http;
 mod lines;
 mod log;
@@ -35,6 +36,7 @@ pub use engine::{
     DetectError, EngineInfo, Feature, MINIMUM_VERSION, UnsupportedReason, Version, detect,
     missing_features,
 };
+pub use firc::Firc;
 pub use process::{
     CheckError, ConfigFile, Host, LaunchRefused, LaunchSpec, ShoesProcess, ShutdownError,
     SignalError, SpawnError, WaitError,

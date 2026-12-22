@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use crate::api;
 use crate::config::Secret;
 use crate::data::SCHEMA;
+use crate::firc::Firc;
 use crate::log;
 use crate::manager::{self, Msg, Setup, Shared};
 
@@ -25,7 +26,11 @@ const NAME: &str = "shoes";
 
 /// The module from reading the environment to its end; the result is the exit
 /// code (`MODULES.md` §4).
-pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+pub async fn run(
+    get: impl Fn(&str) -> Option<String>,
+    firc: Firc,
+    stop: impl Future<Output = ()>,
+) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
         Err(e) => return fail(exit::CONFIG, e),
@@ -53,6 +58,7 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
         executable: executable.clone(),
         run_dir: env.run_dir.clone(),
         secret,
+        firc,
     };
     if let Err(e) = manager::spawn(setup, tx.clone(), rx) {
         return fail(exit::CONFIG, e);

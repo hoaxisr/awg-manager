@@ -3,7 +3,10 @@
 //! message at a time: events of the core, commands of the API, words of shoes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -21,6 +24,7 @@ use crate::config::{EngineConfig, Secret};
 use crate::controller::Client;
 use crate::data::{Data, Owned};
 use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
+use crate::firc::Firc;
 use crate::log;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
@@ -36,7 +40,9 @@ pub enum Msg {
     /// The convergence of the start: answered when it is done.
     Initial(oneshot::Sender<()>),
     IfaceDestroyed(String),
-    Enable(oneshot::Sender<Result<(), Fail>>),
+    Enable(Done),
+    /// `fircd --release` ended.
+    Released(io::Result<ExitStatus>),
     Disable(oneshot::Sender<Result<(), Fail>>),
     /// shoes could not download the list with this hash.
     ListFailed {
@@ -46,6 +52,20 @@ pub enum Msg {
     Settled(u64),
     Exited(u64),
     Shutdown(oneshot::Sender<()>),
+}
+
+/// Where the answer to a command goes.
+type Done = oneshot::Sender<Result<(), Fail>>;
+
+/// What is left to do once the state is where the API reads it.
+type Answer = Box<dyn FnOnce()>;
+
+fn answer(waiters: Vec<Done>, result: Result<(), Fail>) -> Answer {
+    Box::new(move || {
+        for done in waiters {
+            let _ = done.send(result.clone());
+        }
+    })
 }
 
 /// What the API reads without waiting for the manager.
@@ -143,6 +163,10 @@ pub struct Manager {
     /// A disable was asked for and did not complete, whichever step failed:
     /// while the right is still ours, nothing starts shoes.
     disable_incomplete: bool,
+    firc: Firc,
+    /// `fircd --release` runs: the enables that wait for it. A disable empties
+    /// the list and leaves the command running.
+    releasing: Option<Vec<Done>>,
     unavailable: Vec<TunnelId>,
     last_error: Option<LastError>,
 }
@@ -154,6 +178,7 @@ pub struct Setup {
     pub executable: PathBuf,
     pub run_dir: PathBuf,
     pub secret: Secret,
+    pub firc: Firc,
 }
 
 /// Starts the manager thread. It ends after [`Msg::Shutdown`].
@@ -177,6 +202,8 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         configured: None,
         routed: None,
         disable_incomplete: false,
+        firc: setup.firc,
+        releasing: None,
         unavailable: Vec::new(),
         last_error: None,
     };
@@ -189,7 +216,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
 impl Manager {
     fn run(&mut self, rx: Receiver<Msg>) {
         for msg in rx {
-            let mut reply: Box<dyn FnOnce()> = Box::new(|| {});
+            let mut reply: Answer = Box::new(|| {});
             let mut command = false;
             match msg {
                 Msg::Converge => self.converge(),
@@ -201,9 +228,12 @@ impl Manager {
                 }
                 Msg::IfaceDestroyed(id) => self.iface_destroyed(&id),
                 Msg::Enable(done) => {
-                    let result = self.enable();
+                    reply = self.enable(done);
                     command = true;
-                    reply = Box::new(move || drop(done.send(result)));
+                }
+                Msg::Released(ended) => {
+                    reply = self.released(ended);
+                    command = true;
                 }
                 Msg::Disable(done) => {
                     let result = self.disable();
@@ -499,22 +529,100 @@ impl Manager {
         self.stop_engine();
         self.failed = None;
         match self.teardown() {
-            Ok(()) => self.last_error = None,
+            // Why the last enable did not take the right stays to be read.
+            Ok(()) => {
+                self.last_error = self
+                    .last_error
+                    .take()
+                    .filter(|e| e.code.starts_with("shoes.firc"));
+            }
             Err(e) => self.problem("shoes.teardown_failed", e),
         }
     }
 
-    fn enable(&mut self) -> Result<(), Fail> {
+    /// B44, B55. The answer waits while `fircd --release` runs.
+    fn enable(&mut self, done: Done) -> Answer {
         if !matches!(
             detect(&self.executable, MINIMUM_VERSION),
             Ok(EngineInfo::Ready { .. })
         ) {
-            return Err(Fail::module(
-                409,
-                "shoes.not_ready",
-                "shoes is not ready to run",
-            ));
+            let fail = Fail::module(409, "shoes.not_ready", "shoes is not ready to run");
+            return answer(vec![done], Err(fail));
         }
+        if let Some(waiters) = &mut self.releasing {
+            waiters.push(done);
+            return Box::new(|| {});
+        }
+        match self.block(self.core.exclusive()) {
+            // Before the right is taken: with it the core holds the lock of
+            // FIRC and the command would refuse.
+            Ok(state) if state.holder.is_none() => {
+                let tx = self.host.0.clone();
+                match self.firc.release(move |ended| {
+                    let _ = tx.send(Msg::Released(ended));
+                }) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        self.releasing = Some(vec![done]);
+                        self.last_error = None;
+                        return Box::new(|| {});
+                    }
+                    Err(e) => return answer(vec![done], Err(self.not_released(Err(e)))),
+                }
+            }
+            // Only the holder is answered with an error about the locks.
+            Ok(_) | Err(CoreError::Api { .. }) => {}
+            Err(e) => return answer(vec![done], Err(Fail::from_core(e))),
+        }
+        let result = self.take_right();
+        answer(vec![done], result)
+    }
+
+    fn released(&mut self, ended: io::Result<ExitStatus>) -> Answer {
+        let waiters = self.releasing.take().unwrap_or_default();
+        if waiters.is_empty() {
+            log::info(format!("fircd --release ended after a disable: {ended:?}"));
+            return Box::new(|| {});
+        }
+        let result = match ended {
+            Ok(status) if status.success() => self.take_right(),
+            ended => Err(self.not_released(ended)),
+        };
+        answer(waiters, result)
+    }
+
+    /// Why FIRC still has the traffic: the state keeps it, the caller gets it.
+    fn not_released(&mut self, ended: io::Result<ExitStatus>) -> Fail {
+        let (status, code, message) = match ended {
+            Ok(exit) if exit.code() == Some(1) => (
+                409,
+                "shoes.firc_not_released",
+                "FIRC was not released: fircd still runs, or not everything was removed. \
+                 Enable can be repeated"
+                    .to_owned(),
+            ),
+            Ok(exit) if exit.code() == Some(2) => {
+                (409, "shoes.firc_outdated", "Обновите FIRC".to_owned())
+            }
+            Ok(exit) => (
+                502,
+                "shoes.firc_release_failed",
+                match exit.signal() {
+                    Some(signal) => format!("fircd --release was ended by signal {signal}"),
+                    None => format!("fircd --release ended with {exit}"),
+                },
+            ),
+            Err(e) => (
+                502,
+                "shoes.firc_release_failed",
+                format!("fircd --release could not be run: {e}"),
+            ),
+        };
+        self.problem(code, &message);
+        Fail::module(status, code, message)
+    }
+
+    fn take_right(&mut self) -> Result<(), Fail> {
         self.block(self.core.exclusive_take())
             .map_err(Fail::from_core)?;
         self.failed = None;
@@ -525,6 +633,12 @@ impl Manager {
     }
 
     fn disable(&mut self) -> Result<(), Fail> {
+        // The command goes on: stopped halfway it would leave part of what it
+        // removes. Its enables are answered now.
+        if let Some(waiters) = &mut self.releasing {
+            let fail = Fail::module(409, "shoes.enable_cancelled", "a disable came first");
+            answer(std::mem::take(waiters), Err(fail))();
+        }
         self.disable_incomplete = true;
         self.stop_engine();
         self.failed = None;

@@ -65,7 +65,7 @@ pub fn router(st: St) -> Router {
 }
 
 /// An error body of the contract (`MODULES.md` §0) with its status.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Fail(StatusCode, ErrorBody);
 
 impl Fail {

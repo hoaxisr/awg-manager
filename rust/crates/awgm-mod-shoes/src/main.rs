@@ -9,7 +9,8 @@ fn main() {
         // Set up before the start: SIGTERM during it ends the module in order.
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("a SIGTERM handler");
-        awgm_mod_shoes::run(|k| std::env::var(k).ok(), async move {
+        let firc = awgm_mod_shoes::Firc::default();
+        awgm_mod_shoes::run(|k| std::env::var(k).ok(), firc, async move {
             term.recv().await;
         })
         .await
