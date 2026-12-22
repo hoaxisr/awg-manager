@@ -50,6 +50,8 @@ type SwapOptions struct {
 	AWG      AWGParams
 	// PeerPublicKey — новый ключ сервера (смена сервера ProtonVPN); "" — ключ прежний.
 	PeerPublicKey string
+	// PrivateKey — новый ключ самого туннеля (смена ключа ProtonVPN); "" — прежний.
+	PrivateKey string
 }
 
 // TunnelKeyRef — облегчённая запись туннеля для проверки занятости ключей.
@@ -216,6 +218,10 @@ type State struct {
 	SupportsKernelAWG31  bool                `json:"supportsKernelAwg31"`
 	Proton               *ProtonAccount      `json:"proton"`
 	ProtonUnreadable     bool                `json:"protonUnreadable,omitempty"`
+	// ProtonError — почему не продлился ключ ProtonVPN и что с этим делать.
+	ProtonError string `json:"protonError,omitempty"`
+	// ProtonMoveError — почему туннель ещё на прежнем ключе (Proton.OldKeys).
+	ProtonMoveError string `json:"protonMoveError,omitempty"`
 }
 
 // ApplyRequest — применить найденный эндпоинт.
@@ -323,8 +329,21 @@ type Service struct {
 	testBeforeApplySave func() // барьер только для тестов конкурентности
 	watch               map[string]*WatchStatus
 	stats               map[string]*ProfileStats
-	statsDirty          bool // в stats есть изменения, не дошедшие до диска
+	protonTried         string // обстоятельства неудачного продления ProtonVPN (см. protonMaintain)
+	protonErr           string
+	protonIface         string          // маршрут идущей или неудавшейся попытки
+	protonNoAuto        bool            // новый ключ сам не зарегистрировался (см. protonStopAuto)
+	protonReasons       int             // причин повторить (см. protonRetry)
+	protonDown          map[string]bool // что проверки видели выключенным (см. protonSeen)
+	protonMoveErr       string
+	protonMoveTried     string    // причины, при которых перевод уже не удался (см. protonMoveKey)
+	protonMoveIDs       []string  // туннели последней попытки перевода
+	protonFreed         int       // сколько раз они освобождались
+	protonMoving        bool      // попытка идёт
+	protonMoveAt        time.Time // когда закончилась последняя
+	statsDirty          bool      // в stats есть изменения, не дошедшие до диска
 	watchers            map[string]*watcher
+	protonWake          chan struct{} // будит runProtonRenewal
 	rootCtx             context.Context
 	rootCancel          context.CancelFunc
 	wg                  sync.WaitGroup
@@ -356,6 +375,7 @@ func New(d Deps) *Service {
 		d: d, scan: ScanStatus{Hits: []Hit{}},
 		findJunk: FindJunkStatus{Attempts: []JunkAttempt{}},
 		watch:    map[string]*WatchStatus{}, stats: statsMap, watchers: map[string]*watcher{},
+		protonWake: make(chan struct{}, 1), protonDown: map[string]bool{},
 		rootCtx: ctx, rootCancel: cancel,
 	}
 }
@@ -363,9 +383,31 @@ func New(d Deps) *Service {
 // Start поднимает сторожей включённых профилей.
 func (s *Service) Start() {
 	s.reconcileWatchers(s.d.Store.Config())
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.runProtonRenewal(s.rootCtx)
+	}()
 }
 
-// Stop останавливает скан и сторожей и ждёт их выхода.
+// stopGrace — сколько после остановки ещё живут запрос, выдающий токен или
+// ключ Proton, и правка туннеля; stopWait — предел ожидания в Stop. Обычный
+// ответ — секунда-другая, он успевает дойти и сохраниться. Предел меньше
+// serveShutdownTimeout (10 с), в который Stop входит вместе с закрытием HTTP.
+// Не уложились — не беда: перевод продолжит OldKeys после запуска, а вместо
+// сессии с потерянным токеном заведётся новая.
+var stopGrace, stopWait = 5 * time.Second, 7 * time.Second
+
+// protonDetach — контекст работы, которую нельзя бросить на полпути: отмена
+// ctx её не касается, а остановка сервиса обрывает через stopGrace.
+func (s *Service) protonDetach(ctx context.Context) (context.Context, func()) {
+	c, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	grace := stopGrace
+	unhook := context.AfterFunc(s.rootCtx, func() { time.AfterFunc(grace, cancel) })
+	return c, func() { unhook(); cancel() }
+}
+
+// Stop останавливает скан и сторожей и ждёт их выхода, но не дольше stopWait.
 func (s *Service) Stop() {
 	s.rootCancel()
 	s.mu.Lock()
@@ -376,7 +418,18 @@ func (s *Service) Stop() {
 		s.findJunkCancel()
 	}
 	s.mu.Unlock()
-	s.wg.Wait()
+	idle := make(chan struct{})
+	go func() {
+		defer close(idle)
+		s.wg.Wait()
+		s.protonMu.Lock() // операция с ключом, начатая кнопкой
+		defer s.protonMu.Unlock()
+	}()
+	select {
+	case <-idle:
+	case <-time.After(stopWait):
+		s.logWarn("service", "stop", "Фоновая работа не закончилась вовремя, остановка без неё")
+	}
 	s.mu.Lock()
 	dirty := s.statsDirty
 	s.mu.Unlock()
@@ -415,6 +468,7 @@ func (s *Service) State() State {
 	s.mu.Lock()
 	scan := cloneScanStatus(s.scan)
 	findJunk := cloneFindJunkStatus(s.findJunk)
+	protonErr, protonMoveErr, protonTried := s.protonErr, s.protonMoveErr, s.protonTried
 	watch := make([]WatchStatus, 0, len(cfg.Profiles))
 	stats := make([]ProfileStats, 0, len(cfg.Profiles))
 	for _, p := range cfg.Profiles {
@@ -449,6 +503,15 @@ func (s *Service) State() State {
 			obfSources = src
 		}
 	}
+	proton := s.d.Store.Proton()
+	if proton == nil || len(proton.OldKeys) == 0 {
+		protonMoveErr = ""
+	}
+	if proton != nil && proton.NeedKey != "" {
+		protonErr = proton.NeedKey
+	} else if proton != nil && protonErr == "" && protonTried != "" && proton.expired(s.d.Now()) {
+		protonErr = protonClockHint
+	}
 	acct := s.d.Store.Account()
 	accountKeyInUseBy := ""
 	accountKeyCheckError := ""
@@ -479,8 +542,10 @@ func (s *Service) State() State {
 		History:              s.d.Store.History(),
 		SupportsASC3:         s.supportsASC3(),
 		SupportsKernelAWG31:  s.supportsKernelAWG31(),
-		Proton:               s.d.Store.Proton(),
+		Proton:               proton,
 		ProtonUnreadable:     s.d.Store.ProtonUnreadable(),
+		ProtonError:          protonErr,
+		ProtonMoveError:      protonMoveErr,
 	}
 }
 
@@ -2326,15 +2391,16 @@ func (s *Service) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, er
 			if err := checkProtonTarget(cur); err != nil {
 				return nil, err
 			}
-			_, srv, err := s.protonServerFor(req.Endpoint)
-			if err != nil {
-				return nil, err
-			}
-			if err := s.d.Tunnels.SwapEndpoint(ctx, req.Mode, req.TargetID, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey}); err != nil {
+			srv, err := s.protonSwitch(ctx, req.Mode, req.TargetID, req.Endpoint)
+			var me *protonMoveError
+			if err != nil && !errors.As(err, &me) {
 				return nil, err
 			}
 			s.noteManualSwap(req.Mode, req.TargetID, srv.Endpoint)
 			s.logInfo("apply", cur.Name, fmt.Sprintf("Сервер ProtonVPN заменён вручную: %s → %s (%s)", cur.Endpoint, srv.Endpoint, srv.Name))
+			if err != nil {
+				return nil, err // сервер сменён, не сохранилась запись
+			}
 			if ref, _ = s.d.Tunnels.Get(ctx, req.Mode, req.TargetID); ref == nil {
 				ref = cur
 			}

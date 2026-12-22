@@ -230,6 +230,10 @@ export interface WarpScoutState {
 	supportsKernelAwg31?: boolean;
 	proton?: ProtonAccount | null;
 	protonUnreadable?: boolean;
+	/** Почему не продлился ключ ProtonVPN и что с этим делать. */
+	protonError?: string;
+	/** Почему туннель ещё на прежнем ключе ProtonVPN. */
+	protonMoveError?: string;
 }
 
 export interface ProtonServer {
@@ -249,6 +253,8 @@ export interface ProtonAccount {
 	certRefresh?: string;
 	servers: ProtonServer[] | null;
 	serversAt?: string;
+	/** Прежние ключи, с которых переведены ещё не все туннели. */
+	oldKeys?: string[];
 }
 
 export interface WarpFindJunkRequest {
