@@ -29,14 +29,14 @@ fn read_fail(e: io::Error) -> Fail {
 }
 
 /// Читатель файла, запоминающий код ОС первой ошибки: декодер оборачивает ошибки источника,
-/// и без этого сбой носителя выглядел бы как «плохой архив».
-struct Probe(File, Rc<Cell<Option<i32>>>);
+/// и без этого сбой носителя выглядел бы как «плохой архив». `EINTR` — не сбой: чтение повторят.
+struct Probe<R>(R, Rc<Cell<Option<i32>>>);
 
-impl Read for Probe {
+impl<R: Read> Read for Probe<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read(buf).inspect_err(|e| {
-            if let Some(c) = e.raw_os_error() {
-                self.1.set(Some(c));
+            if e.kind() != io::ErrorKind::Interrupted {
+                self.1.set(self.1.get().or(e.raw_os_error()));
             }
         })
     }
@@ -59,7 +59,7 @@ pub(crate) fn unpack(archive: &Path, dir: &Path, max_unpacked: u64, on: &mut dyn
     r
 }
 
-fn extract(f: File, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Result<()>) -> Result<u64, Fail> {
+fn extract(f: impl Read, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> io::Result<()>) -> Result<u64, Fail> {
     let os = Rc::new(Cell::new(None));
     // Ошибка чтения: с кодом ОС — сбой носителя, иначе — негодный архив.
     let os_fail = || os.get().map(|c| io_fail("архив", io::Error::from_raw_os_error(c)));
@@ -532,5 +532,36 @@ pub(crate) mod tests {
         assert!(matches!(e, Fail::Other(_)), "{e:?}");
         assert_eq!(e.code(), 1);
         assert!(!root.0.join("out").exists());
+    }
+
+    /// Сначала ошибки ОС по порядку, затем байты.
+    struct Flaky(Vec<i32>, io::Cursor<Vec<u8>>);
+
+    impl Read for Flaky {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() { self.1.read(buf) } else { Err(io::Error::from_raw_os_error(self.0.remove(0))) }
+        }
+    }
+
+    // Мутация: запоминать и `EINTR` → код 1 вместо 12, красный.
+    #[test]
+    fn unpack_eintr_does_not_hide_bad_archive() {
+        let b = Box_::new("eintr", b"");
+        let mut cut = archive("eintr", &[file("a", &rnd(100_000, 5))]);
+        cut.truncate(50_000);
+        let f = Flaky(vec![libc::EINTR], io::Cursor::new(cut));
+        let e = extract(f, &b.root.0, 1 << 30, &mut |_, _| Ok(())).unwrap_err();
+        assert_eq!(e.code(), 12, "{e:?}");
+    }
+
+    // Мутация: запоминать последнюю → `ENOSPC`, красный.
+    #[test]
+    fn unpack_probe_keeps_first_os_error() {
+        let code = Rc::new(Cell::new(None));
+        let mut p = Probe(Flaky(vec![libc::EINTR, libc::EIO, libc::ENOSPC], io::Cursor::default()), code.clone());
+        for _ in 0..3 {
+            p.read(&mut [0]).unwrap_err();
+        }
+        assert_eq!(code.get(), Some(libc::EIO));
     }
 }
