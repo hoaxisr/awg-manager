@@ -51,8 +51,8 @@ pub(crate) fn io_fail(what: &str, e: std::io::Error) -> Fail {
 
 /// Запрос из stdin. Текст ошибки serde несёт значения полей (в них ссылка), поэтому
 /// в причину идёт только место разбора.
-pub(crate) fn parse_request(s: &str) -> Result<Request, Fail> {
-    serde_json::from_str(s).map_err(|e| Fail::Usage(format!("запрос не разобран: строка {}, столбец {}", e.line(), e.column())))
+pub(crate) fn parse_request(s: &[u8]) -> Result<Request, Fail> {
+    serde_json::from_slice(s).map_err(|e| Fail::Usage(format!("запрос не разобран: строка {}, столбец {}", e.line(), e.column())))
 }
 
 /// Какие из строк `download` печатать: на каждые 5 % и последняя.
@@ -84,31 +84,25 @@ impl Pace {
     }
 }
 
+fn emit_io(out: &mut dyn Write, p: &Progress) -> std::io::Result<()> {
+    writeln!(out, "{p}").and_then(|()| out.flush())
+}
+
 fn emit(out: &mut dyn Write, p: &Progress) -> Result<(), Fail> {
-    writeln!(out, "{p}").and_then(|()| out.flush()).map_err(|e| io_fail("stdout", e))
+    emit_io(out, p).map_err(|e| io_fail("stdout", e))
 }
 
 fn host_of(url: &str) -> String {
     url.parse::<hyper::Uri>().ok().and_then(|u| u.host().map(str::to_owned)).unwrap_or_else(|| "?".into())
 }
 
-/// Тексты hyper/rustls могут повторить адрес; убираем его и путь с запросом.
-fn scrub(msg: &str, url: &str) -> String {
-    let mut m = msg.replace(url, "…");
-    if let Some(pq) = url.parse::<hyper::Uri>().ok().and_then(|u| u.path_and_query().map(|p| p.as_str().to_owned()))
-        && pq.len() > 1
-    {
-        m = m.replace(&pq, "…");
-    }
-    m
-}
-
-fn download_fail(url: &str, e: FetchError, size_limited: bool) -> Fail {
-    let host = host_of(url);
+/// `host` — узел, давший отказ (после перенаправлений); пуст, если до соединения не дошло.
+fn download_fail(url: &str, host: &str, e: FetchError, size_limited: bool) -> Fail {
+    let host = if host.is_empty() { host_of(url) } else { host.to_owned() };
     match e {
-        FetchError::Io(e) if e.raw_os_error() == Some(libc::ENOSPC) => io_fail("запись архива", e),
+        FetchError::Fs(e) => io_fail("запись", e),
         FetchError::TooLarge if size_limited => Fail::Hash(format!("{host}: тело больше заявленного размера")),
-        e => Fail::Download(format!("{host}: {}", scrub(&e.to_string(), url))),
+        e => Fail::Download(format!("{host}: {e}")),
     }
 }
 
@@ -130,26 +124,36 @@ async fn read_file(path: &Path, max: u64) -> Result<Got, Fail> {
 }
 
 pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Result<(), Fail> {
-    let max = req.size.map_or(req.max_archive, |s| s.min(req.max_archive));
+    if let Some(size) = req.size
+        && size > req.max_archive
+    {
+        return Err(Fail::Archive(format!("заявленный размер {size} больше предела {}", req.max_archive)));
+    }
+    let max = req.size.unwrap_or(req.max_archive);
     let mut pace = Pace::new();
     let (got, downloaded) = match &req.source {
         Source::Url(url) => {
-            let mut werr = None;
-            let r = fetch::download(url, &req.archive, opts, max, &mut |done, total| {
-                if let Some(p) = pace.step(done, total)
-                    && werr.is_none()
-                    && let Err(e) = emit(out, &p)
-                {
-                    werr = Some(e);
-                }
-            })
+            let mut host = String::new();
+            let r = fetch::download_from(
+                url,
+                &req.archive,
+                opts,
+                max,
+                &mut |done, total| {
+                    // Без Content-Length долю считаем от заявленного размера.
+                    let total = if total == 0 { req.size.unwrap_or(0) } else { total };
+                    pace.step(done, total).map_or(Ok(()), |p| emit_io(out, &p))
+                },
+                &mut host,
+            )
             .await;
-            if let Some(e) = werr {
-                let _ = tokio::fs::remove_file(&req.archive).await;
-                return Err(e);
+            match r {
+                Ok(got) => (got, true),
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&req.archive).await;
+                    return Err(download_fail(url, &host, e, req.size.is_some()));
+                }
             }
-            let size_limited = req.size.is_some_and(|s| s <= req.max_archive);
-            (r.map_err(|e| download_fail(url, e, size_limited))?, true)
         }
         Source::File(path) => (read_file(path, req.max_archive).await?, false),
     };
@@ -184,6 +188,7 @@ mod tests {
     use super::*;
     use crate::fetch::part_path;
     use crate::fetch::tests::{Act, Tmp, Validity, ok, pki, serve_once};
+    use std::{cell::Cell, rc::Rc};
     use awgm_proto::fetch::{Progress, Source};
     use sha2::{Digest, Sha256};
     use std::path::PathBuf;
@@ -192,10 +197,6 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
-    }
-
-    fn resp(body: &[u8]) -> Act {
-        Act::Respond(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()), body.to_vec())
     }
 
     fn body(n: usize) -> Vec<u8> {
@@ -226,7 +227,7 @@ mod tests {
     async fn module_download_verified() {
         let b = body(300);
         let p = pki(Validity::Ok);
-        let (port, _) = serve_once(p.server, resp(&b)).await;
+        let (port, _) = serve_once(p.server, ok(&b)).await;
         let a = Tmp::new("m-ok");
         let mut out = Vec::new();
         let r = req(url(port), &a, Some(hex(&b)), Some(300));
@@ -246,7 +247,7 @@ mod tests {
         let mut bad = good.clone();
         bad.replace_range(0..1, if good.starts_with('0') { "1" } else { "0" });
         let p = pki(Validity::Ok);
-        let (port, _) = serve_once(p.server, resp(&b)).await;
+        let (port, _) = serve_once(p.server, ok(&b)).await;
         let a = Tmp::new("m-hash");
         let mut out = Vec::new();
         let e = run(req(url(port), &a, Some(bad.clone()), None), &Opts::new(p.roots), &mut out).await.unwrap_err();
@@ -263,7 +264,7 @@ mod tests {
         for (n, size) in [(300usize, 299u64), (300, 301), (301, 300)] {
             let b = body(n);
             let p = pki(Validity::Ok);
-            let (port, _) = serve_once(p.server, resp(&b)).await;
+            let (port, _) = serve_once(p.server, ok(&b)).await;
             let a = Tmp::new("m-size");
             let mut out = Vec::new();
             let e = run(req(url(port), &a, Some(hex(&b)), Some(size)), &Opts::new(p.roots), &mut out).await.unwrap_err();
@@ -336,12 +337,17 @@ mod tests {
 
     #[test]
     fn module_bad_request_is_usage_without_values() {
-        let e = parse_request(r#"{"source":"https://h/p/SECRET"}"#).unwrap_err();
+        let e = parse_request(br#"{"source":"https://h/p/SECRET"}"#).unwrap_err();
         assert!(matches!(e, Fail::Usage(_)), "{e:?}");
         assert_eq!(e.code(), 2);
         assert!(!e.to_string().contains("SECRET"), "{e}");
-        let ok = r#"{"source":{"file":"/x"},"archive":"/a","dir":"/d","maxArchive":1,"maxUnpacked":2}"#;
-        assert!(parse_request(ok).is_ok());
+        let good = r#"{"source":{"file":"/x"},"archive":"/a","dir":"/d","maxArchive":1,"maxUnpacked":2}"#;
+        assert!(parse_request(good.as_bytes()).is_ok());
+        // Не UTF-8, даже внутри строки: молча подменять нельзя.
+        let bad = b"{\"source\":{\"file\":\"/x\xff\"},\"archive\":\"/a\",\"dir\":\"/d\",\"maxArchive\":1,\"maxUnpacked\":2}";
+        let e = parse_request(bad).unwrap_err();
+        assert_eq!(e.code(), 2, "{e:?}");
+        assert_eq!(parse_request(b"\xff\xfe").unwrap_err().code(), 2);
     }
 
     #[test]
@@ -359,7 +365,7 @@ mod tests {
         let b = body(1 << 20);
         let p = pki(Validity::Ok);
         // Кусками по 1 КиБ: на проводе это сотни кусков.
-        let (port, _) = serve_once(p.server, resp(&b)).await;
+        let (port, _) = serve_once(p.server, ok(&b)).await;
         let a = Tmp::new("m-sparse");
         let mut out = Vec::new();
         run(req(url(port), &a, Some(hex(&b)), None), &Opts::new(p.roots), &mut out).await.unwrap();
@@ -397,5 +403,88 @@ mod tests {
         let e = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
         assert_eq!(e.code(), 11);
         assert_eq!(std::fs::read(&src.0).unwrap(), b);
+    }
+
+    #[tokio::test]
+    async fn module_missing_archive_dir_is_code_1() {
+        let p = pki(Validity::Ok);
+        let (port, _) = serve_once(p.server, ok("hello")).await;
+        let mut a = Tmp::new("m-nodir");
+        a.0 = std::env::temp_dir().join(format!("awgm-fetch-nodir-{}/a", std::process::id()));
+        let e = run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+        assert!(matches!(e, Fail::Other(_)), "{e:?}");
+        assert_eq!(e.code(), 1);
+    }
+
+    /// Писатель, отказывающий сразу; считает обращения.
+    struct Broken(Rc<Cell<u32>>);
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            self.0.set(self.0.get() + 1);
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn module_stdout_failure_stops_download() {
+        let b = body(1 << 20);
+        let p = pki(Validity::Ok);
+        let (port, _) = serve_once(p.server, ok(&b)).await;
+        let a = Tmp::new("m-stdout");
+        let calls = Rc::new(Cell::new(0));
+        let e = run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Broken(calls.clone())).await.unwrap_err();
+        assert_eq!(e.code(), 1, "{e:?}");
+        assert_eq!(calls.get(), 1);
+        assert!(!a.0.exists() && !part_path(&a.0).exists());
+    }
+
+    #[tokio::test]
+    async fn module_declared_size_over_limit_is_code_12() {
+        // Сервера нет: отказ до сети.
+        let a = Tmp::new("m-limit");
+        let mut r = req(Source::Url("https://localhost:1/x".into()), &a, None, Some(101));
+        r.max_archive = 100;
+        let e = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
+        assert!(matches!(e, Fail::Archive(_)), "{e:?}");
+        assert_eq!(e.code(), 12);
+        assert!(e.to_string().contains("101") && e.to_string().contains("100"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn module_reason_names_redirect_target() {
+        let p = pki(Validity::Ok);
+        let to = "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n".to_string();
+        let (port, _) = serve_once(p.server, Act::Respond(to, vec![])).await;
+        let a = Tmp::new("m-target");
+        let e = run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+        let t = e.to_string();
+        assert!(t.contains("127.0.0.1") && !t.contains("localhost"), "{t}");
+    }
+
+    #[tokio::test]
+    async fn module_failed_download_removes_stale_archive() {
+        let p = pki(Validity::Ok);
+        let nf = Act::Respond("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(), vec![]);
+        let (port, _) = serve_once(p.server, nf).await;
+        let a = Tmp::new("m-stale");
+        std::fs::write(&a.0, "old").unwrap();
+        run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+        assert!(!a.0.exists());
+    }
+
+    #[tokio::test]
+    async fn module_total_falls_back_to_declared_size() {
+        let b = body(1 << 20);
+        let p = pki(Validity::Ok);
+        // Без Content-Length: тело до закрытия соединения.
+        let (port, _) = serve_once(p.server, Act::Respond("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(), b.clone())).await;
+        let a = Tmp::new("m-nolen");
+        let mut out = Vec::new();
+        run(req(url(port), &a, Some(hex(&b)), Some(1 << 20)), &Opts::new(p.roots), &mut out).await.unwrap();
+        let d: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Download { .. })).collect();
+        assert!(d.len() > 2 && d.len() <= 21, "{}", d.len());
     }
 }

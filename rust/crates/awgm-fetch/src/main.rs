@@ -35,9 +35,9 @@ fn module_cmd(args: &[String]) -> ExitCode {
     if !args.is_empty() {
         return fail(module::Fail::Usage("usage: awgm-fetch module < запрос.json".into()));
     }
-    let mut s = String::new();
+    let mut s = Vec::new();
     // Запрос — несколько сотен байт; мегабайта с запасом.
-    if let Err(e) = std::io::stdin().take(1 << 20).read_to_string(&mut s) {
+    if let Err(e) = std::io::stdin().take(1 << 20).read_to_end(&mut s) {
         return fail(module::io_fail("stdin", e));
     }
     let req = match module::parse_request(&s) {

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::BodyExt;
-use sha2::{Digest, Sha256};
 use hyper_util::rt::TokioIo;
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
@@ -25,8 +25,12 @@ pub enum FetchError {
     TooLarge,
     #[error("too many redirects")]
     TooManyRedirects,
+    /// Сеть: соединение, рукопожатие, чтение ответа.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// Файловые операции: create, write, sync, rename, fsync каталога.
+    #[error("fs: {0}")]
+    Fs(std::io::Error),
 }
 
 pub(crate) struct Opts {
@@ -79,21 +83,35 @@ pub(crate) struct Got {
 }
 
 pub(crate) async fn fetch_with(url: &str, out: &Path, opts: &Opts) -> Result<u64, FetchError> {
-    Ok(download(url, out, opts, opts.max_bytes, &mut |_, _| {}).await?.bytes)
+    Ok(download(url, out, opts, opts.max_bytes, &mut |_, _| Ok(())).await?.bytes)
 }
 
 /// Как `fetch_with`: sha256 считается по ходу записи, предел тела — `max`,
-/// `on(сделано, Content-Length или 0)` вызывается на каждом куске.
+/// `on(сделано, Content-Length или 0)` вызывается на каждом куске; ошибка `on` прекращает загрузку.
 pub(crate) async fn download(
     url: &str,
     out: &Path,
     opts: &Opts,
     max: u64,
-    on: &mut dyn FnMut(u64, u64),
+    on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
+) -> Result<Got, FetchError> {
+    download_from(url, out, opts, max, on, &mut String::new()).await
+}
+
+/// `download`, который ещё и называет узел, с которым говорил последним (после перенаправлений).
+pub(crate) async fn download_from(
+    url: &str,
+    out: &Path,
+    opts: &Opts,
+    max: u64,
+    on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
+    host: &mut String,
 ) -> Result<Got, FetchError> {
     let mut uri = parse(url)?;
     let mut redirects = 0u8;
     let resp = loop {
+        host.clear();
+        host.push_str(uri.host().unwrap_or_default());
         let resp = timeout(opts.connect_timeout, request(&uri, opts))
             .await
             .map_err(|_| FetchError::Timeout)??;
@@ -109,7 +127,7 @@ pub(crate) async fn download(
             .get(hyper::header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .ok_or(FetchError::Http(resp.status().as_u16()))?;
-        uri = parse(loc)?;
+        uri = resolve(&uri, loc)?;
     };
     if !resp.status().is_success() {
         return Err(FetchError::Http(resp.status().as_u16()));
@@ -123,6 +141,10 @@ pub(crate) async fn download(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    // До создания файла: заведомо большое тело на диск не идёт.
+    if total > max {
+        return Err(FetchError::TooLarge);
+    }
     let r = save(resp.into_body(), &part, opts, max, total, on).await;
     let r = match r {
         Ok(got) => rename_durable(&part, out).await.map(|()| got),
@@ -132,6 +154,23 @@ pub(crate) async fn download(
         let _ = tokio::fs::remove_file(&part).await;
     }
     r
+}
+
+/// `Location` относительно текущего адреса: абсолютный, `//узел/…`, `/путь` и путь от каталога
+/// текущего. Схема всегда https: `http://…` по-прежнему отказ.
+fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
+    let Some(auth) = base.authority() else { return Err(FetchError::InvalidUrl) };
+    if loc.starts_with("//") {
+        return parse(&format!("https:{loc}"));
+    }
+    if loc.starts_with('/') {
+        return parse(&format!("https://{auth}{loc}"));
+    }
+    if loc.contains("://") {
+        return parse(loc);
+    }
+    let dir = &base.path()[..base.path().rfind('/').map_or(0, |i| i + 1)];
+    parse(&format!("https://{auth}{}{loc}", if dir.is_empty() { "/" } else { dir }))
 }
 
 fn parse(url: &str) -> Result<hyper::Uri, FetchError> {
@@ -173,45 +212,63 @@ async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper:
     tokio::spawn(conn);
     let req = hyper::Request::get(path)
         .header(hyper::header::HOST, host_hdr)
-        .header(hyper::header::USER_AGENT, concat!("awgm-fetch/", env!("CARGO_PKG_VERSION")))
+        .header(hyper::header::USER_AGENT, "awgm-fetch")
         .body(http_body_util::Empty::<hyper::body::Bytes>::new())
         .map_err(io_err)?;
     Ok(sender.send_request(req).await.map_err(io_err)?)
 }
 
 async fn save(
-    mut body: hyper::body::Incoming,
+    body: hyper::body::Incoming,
     part: &Path,
     opts: &Opts,
     max: u64,
     total: u64,
-    on: &mut dyn FnMut(u64, u64),
+    on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
 ) -> Result<Got, FetchError> {
-    let mut file = tokio::fs::File::create(part).await?;
+    let mut file = tokio::fs::File::create(part).await.map_err(FetchError::Fs)?;
+    write_body(body, &mut file, opts.idle_timeout, max, total, on).await
+}
+
+/// Тело в открытый файл. Обрыв до Content-Length hyper отдаёт ошибкой кадра — файл не доходит
+/// до rename. `flush` обязателен: `write_all` у tokio возвращается, пока запись ещё в фоне, а
+/// её ошибка (нет места) иначе всплывает не на этом файле, и обрезанный архив проходит сверку.
+async fn write_body<B>(
+    mut body: B,
+    file: &mut tokio::fs::File,
+    idle: Duration,
+    max: u64,
+    total: u64,
+    on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
+) -> Result<Got, FetchError>
+where
+    B: hyper::body::Body<Data = hyper::body::Bytes> + Unpin,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     let mut n = 0u64;
     let mut sha = Sha256::new();
-    // Обрыв до Content-Length hyper отдаёт ошибкой кадра — файл не доходит до rename.
-    while let Some(frame) = timeout(opts.idle_timeout, body.frame()).await.map_err(|_| FetchError::Timeout)? {
+    while let Some(frame) = timeout(idle, body.frame()).await.map_err(|_| FetchError::Timeout)? {
         if let Ok(data) = frame.map_err(io_err)?.into_data() {
             n += data.len() as u64;
             if n > max {
                 return Err(FetchError::TooLarge);
             }
             sha.update(&data);
-            file.write_all(&data).await?;
-            on(n, total);
+            file.write_all(&data).await.map_err(FetchError::Fs)?;
+            on(n, total).map_err(FetchError::Fs)?;
         }
     }
-    file.sync_all().await?;
+    file.flush().await.map_err(FetchError::Fs)?;
+    file.sync_all().await.map_err(FetchError::Fs)?;
     Ok(Got { bytes: n, sha256: hex(&sha.finalize()) })
 }
 
 /// rename + fsync каталога: на флеше переименование иначе может не пережить
 /// отключение питания.
 async fn rename_durable(from: &Path, to: &Path) -> Result<(), FetchError> {
-    tokio::fs::rename(from, to).await?;
+    tokio::fs::rename(from, to).await.map_err(FetchError::Fs)?;
     let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    tokio::fs::File::open(dir).await?.sync_all().await?;
+    tokio::fs::File::open(dir).await.map_err(FetchError::Fs)?.sync_all().await.map_err(FetchError::Fs)?;
     Ok(())
 }
 
@@ -291,41 +348,53 @@ pub(crate) mod tests {
 
     /// Один запрос; возвращает порт и текст полученного запроса.
     pub(crate) async fn serve_once(server: rustls::ServerConfig, act: Act) -> (u16, tokio::sync::oneshot::Receiver<String>) {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = l.local_addr().unwrap().port();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let acc = tokio_rustls::TlsAcceptor::from(Arc::new(server));
-        tokio::spawn(async move {
-            let (s, _) = l.accept().await.unwrap();
-            if let Act::Silent = act {
-                tokio::time::sleep(Duration::from_secs(3600)).await;
-                drop(s);
-                return;
-            }
-            let Ok(mut tls) = acc.accept(s).await else { return };
-            let mut buf = [0u8; 4096];
-            let n = tls.read(&mut buf).await.unwrap_or(0);
-            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
-            match act {
-                Act::Respond(head, body) => {
-                    let _ = tls.write_all(head.as_bytes()).await;
-                    let _ = tls.write_all(&body).await;
-                    let _ = tls.shutdown().await;
-                }
-                Act::Stall(head, body) => {
-                    let _ = tls.write_all(head.as_bytes()).await;
-                    let _ = tls.write_all(&body).await;
-                    let _ = tls.flush().await;
-                    tokio::time::sleep(Duration::from_secs(3600)).await;
-                }
-                Act::Silent => unreachable!(),
-            }
-        });
-        (port, rx)
+        let (port, mut rx) = serve_seq(server, vec![act]).await;
+        (port, rx.remove(0))
     }
 
-    pub(crate) fn ok(body: &str) -> Act {
-        Act::Respond(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()), body.as_bytes().to_vec())
+    /// По соединению на каждое действие, по порядку.
+    pub(crate) async fn serve_seq(
+        server: rustls::ServerConfig,
+        acts: Vec<Act>,
+    ) -> (u16, Vec<tokio::sync::oneshot::Receiver<String>>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (txs, rxs): (Vec<_>, Vec<_>) = acts.iter().map(|_| tokio::sync::oneshot::channel()).unzip();
+        let acc = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+        tokio::spawn(async move {
+            for (act, tx) in acts.into_iter().zip(txs) {
+                let (s, _) = l.accept().await.unwrap();
+                if let Act::Silent = act {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    drop(s);
+                    return;
+                }
+                let Ok(mut tls) = acc.accept(s).await else { return };
+                let mut buf = [0u8; 4096];
+                let n = tls.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                match act {
+                    Act::Respond(head, body) => {
+                        let _ = tls.write_all(head.as_bytes()).await;
+                        let _ = tls.write_all(&body).await;
+                        let _ = tls.shutdown().await;
+                    }
+                    Act::Stall(head, body) => {
+                        let _ = tls.write_all(head.as_bytes()).await;
+                        let _ = tls.write_all(&body).await;
+                        let _ = tls.flush().await;
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                    }
+                    Act::Silent => unreachable!(),
+                }
+            }
+        });
+        (port, rxs)
+    }
+
+    pub(crate) fn ok(body: impl AsRef<[u8]>) -> Act {
+        let body = body.as_ref();
+        Act::Respond(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()), body.to_vec())
     }
 
     /// Временный путь; удаляет файл и `.part` при выходе из теста.
@@ -349,6 +418,73 @@ pub(crate) mod tests {
 
     pub(crate) fn fast(roots: rustls::RootCertStore) -> Opts {
         Opts { connect_timeout: Duration::from_millis(300), idle_timeout: Duration::from_millis(300), ..Opts::new(roots) }
+    }
+
+    #[tokio::test]
+    async fn fetch_user_agent_has_no_version() {
+        let p = pki(Validity::Ok);
+        let (port, rx) = serve_once(p.server, ok("x")).await;
+        let out = Tmp::new("ua");
+        fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots)).await.unwrap();
+        let req = rx.await.unwrap().to_ascii_lowercase();
+        assert!(req.contains("user-agent: awgm-fetch\r\n"), "{req}");
+    }
+
+    #[test]
+    fn resolve_location_forms() {
+        let base: hyper::Uri = "https://h:8443/a/b/c?q=1".parse().unwrap();
+        let r = |l: &str| resolve(&base, l).map(|u| u.to_string());
+        assert_eq!(r("https://x/y").unwrap(), "https://x/y");
+        assert_eq!(r("//x:1/y").unwrap(), "https://x:1/y");
+        assert_eq!(r("/y?k=1").unwrap(), "https://h:8443/y?k=1");
+        assert_eq!(r("y").unwrap(), "https://h:8443/a/b/y");
+        assert_eq!(r("y/z").unwrap(), "https://h:8443/a/b/y/z");
+        let root: hyper::Uri = "https://h".parse().unwrap();
+        assert_eq!(resolve(&root, "y").unwrap().to_string(), "https://h/y");
+        assert!(matches!(r("http://x/y"), Err(FetchError::Scheme)));
+        assert!(matches!(r("ftp://x/y"), Err(FetchError::Scheme)));
+    }
+
+    #[tokio::test]
+    async fn fetch_follows_relative_redirects() {
+        let p = pki(Validity::Ok);
+        let redir = |l: &str| Act::Respond(format!("HTTP/1.1 302 Found\r\nLocation: {l}\r\nContent-Length: 0\r\n\r\n"), vec![]);
+        // `/путь` — на тот же узел: второе соединение к тому же серверу.
+        let (a, rx) = serve_seq(p.server.clone(), vec![redir("/g/h"), ok("same")]).await;
+        let out = Tmp::new("rel-path");
+        let n = fetch_with(&format!("https://localhost:{a}/f"), &out.0, &Opts::new(p.roots.clone())).await.unwrap();
+        assert_eq!((n, std::fs::read(&out.0).unwrap()), (4, b"same".to_vec()));
+        let second = rx.into_iter().nth(1).unwrap().await.unwrap();
+        assert!(second.starts_with("GET /g/h HTTP/1.1"), "{second}");
+        // `//узел` — на другой узел, схема https.
+        let (b, _) = serve_once(p.server.clone(), ok("other")).await;
+        let (a, _) = serve_once(p.server.clone(), redir(&format!("//localhost:{b}/g"))).await;
+        let out = Tmp::new("rel-host");
+        fetch_with(&format!("https://localhost:{a}/f"), &out.0, &Opts::new(p.roots.clone())).await.unwrap();
+        assert_eq!(std::fs::read(&out.0).unwrap(), b"other");
+        // http по-прежнему запрещён, и в абсолютной, и в относительной форме не обойти.
+        let (a, _) = serve_once(p.server, redir("http://localhost:1/g")).await;
+        let r = fetch_with(&format!("https://localhost:{a}/f"), &out.0, &Opts::new(p.roots)).await;
+        assert!(matches!(r, Err(FetchError::Scheme)), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn fetch_rejects_declared_size_before_creating_file() {
+        let p = pki(Validity::Ok);
+        let (port, _) = serve_once(p.server, ok("hello")).await;
+        // Каталога нет: создание файла дало бы Fs, а не TooLarge.
+        let out = std::env::temp_dir().join(format!("awgm-fetch-nodir-{}/a", std::process::id()));
+        let r = download(&format!("https://localhost:{port}/f"), &out, &Opts::new(p.roots), 3, &mut |_, _| Ok(())).await;
+        assert!(matches!(r, Err(FetchError::TooLarge)), "{:?}", r.err());
+    }
+
+    #[tokio::test]
+    async fn write_body_reports_enospc_of_last_write() {
+        // /dev/full: каждая запись — ENOSPC, но write_all у tokio этого не видит, пока не flush.
+        let mut f = tokio::fs::OpenOptions::new().write(true).open("/dev/full").await.unwrap();
+        let body = http_body_util::Full::new(hyper::body::Bytes::from(vec![7u8; 5000]));
+        let r = write_body(body, &mut f, Duration::from_secs(5), 1 << 20, 5000, &mut |_, _| Ok(())).await;
+        assert!(matches!(&r, Err(FetchError::Fs(e)) if e.raw_os_error() == Some(libc::ENOSPC)), "{:?}", r.err());
     }
 
     #[test]
