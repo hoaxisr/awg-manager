@@ -348,12 +348,13 @@
 		err = '';
 		try {
 			await api.deleteGeoFile(f.path);
-			pendingDelete = null;
 			onrefresh();
 		} catch (e: unknown) {
 			err = () => m.tunnels_delete_failed({ name: fileName(f.path), reason: reasonText(e) });
 		} finally {
 			busy = null;
+			// И при отказе: причина — на странице, окно её закрывало бы.
+			pendingDelete = null;
 		}
 	}
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { locale } from '$lib/i18n';
 import type { GeoFileEntry } from '$lib/types';
@@ -29,6 +29,8 @@ describe('GeoDataView', () => {
 
 		expect(await screen.findByText(/^Не удалось удалить «geoip\.dat»: панель не отвечает/)).toBeTruthy();
 		expect(onrefresh).not.toHaveBeenCalled();
+		// Окно не заслоняет причину.
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		locale.set('en');
 		flushSync();
 		expect(screen.getByText(/geoip\.dat.*not responding|not responding.*geoip\.dat/i)).toBeTruthy();
