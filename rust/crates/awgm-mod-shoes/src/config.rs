@@ -28,6 +28,12 @@ const TUN_NAME: &str = "awgm.tun";
 /// Start of the name of the group around each tunnel. Tags have no dot.
 pub(crate) const GROUP_PREFIX: &str = "via.";
 
+/// The check of url-test and fallback groups, as `DefaultURLTestConfig` of AWG
+/// Manager 2.x has it (`internal/singbox/subscription/types.go`).
+const GROUP_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
+const GROUP_CHECK_INTERVAL_SECS: u32 = 60;
+const URL_TEST_TOLERANCE_MS: u16 = 50;
+
 /// Destinations that always go direct: what sing-box `ip_is_private` matches,
 /// `!N.IsPublicAddr` of `hoaxisr/sing` `v0.9.7-awgm.4`
 /// (`common/network/addr.go`), the version `hoaxisr/awgm-box` uses.
@@ -56,8 +62,6 @@ pub struct EngineConfig {
     pub controller: Controller,
     pub dns: Dns,
     pub tunnels: Vec<Tunnel>,
-    /// Groups the routing model has. None is rendered so far: a configuration
-    /// with one is refused rather than run without it.
     pub groups: Vec<Group>,
     /// Ordered: the first matching rule decides, as in sing-box.
     pub rules: Vec<Rule>,
@@ -140,17 +144,21 @@ pub struct Tunnel {
     pub interface: String,
 }
 
-/// A group of outbounds under one tag.
+/// A group of tunnels under one tag, which shares the namespace of tunnel tags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub tag: String,
     pub kind: GroupKind,
+    /// Tags of tunnels, in the user's order. In the controller each is
+    /// `via.<tag>`.
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupKind {
     Selector,
     UrlTest,
+    /// Refused: AWG Manager does not set up load balancing.
     LoadBalance,
     /// The first member that works, in order.
     Fallback,
@@ -213,6 +221,8 @@ pub enum Target {
     Block,
     /// Out through the tunnel with this tag.
     Tunnel(String),
+    /// Out through the member the group with this tag chooses.
+    Group(String),
 }
 
 /// Why a configuration cannot be rendered. `rule` is a zero-based index.
@@ -251,7 +261,16 @@ pub enum ConfigError {
     },
     UnsupportedGroup {
         tag: String,
-        kind: GroupKind,
+    },
+    EmptyGroup {
+        tag: String,
+    },
+    DuplicateGroupMember {
+        group: String,
+        tag: String,
+    },
+    UnknownGroup {
+        tag: String,
     },
     EmptyRule {
         rule: usize,
@@ -301,12 +320,17 @@ impl fmt::Display for ConfigError {
             Self::InvalidFakeRange { value } => write!(f, "{value:?} is not a Fake DNS range"),
             Self::InvalidTunnelTag { tag } => write!(f, "{tag:?} is not a tunnel tag"),
             Self::DuplicateTunnelTag { tag } => write!(f, "tunnel tag {tag:?} is used twice"),
-            Self::UnsupportedGroup { tag, kind } => {
+            Self::UnsupportedGroup { tag } => {
                 write!(
                     f,
-                    "group {tag:?} ({kind:?}): the shoes module does not set up groups yet"
+                    "group {tag:?}: the shoes module does not set up load balancing"
                 )
             }
+            Self::EmptyGroup { tag } => write!(f, "group {tag:?} has no member"),
+            Self::DuplicateGroupMember { group, tag } => {
+                write!(f, "group {group:?} has tunnel {tag:?} twice")
+            }
+            Self::UnknownGroup { tag } => write!(f, "there is no group {tag:?}"),
             Self::EmptyRule { rule } => write!(f, "rule {rule} has no condition"),
             Self::UnknownTunnel { tag } => write!(f, "there is no tunnel {tag:?}"),
             Self::InvalidCidr { rule, value } => {
@@ -372,32 +396,11 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     if secret.is_empty() || !printable || secret.trim() != secret {
         return Err(ConfigError::InvalidSecret);
     }
-    if let Some(group) = config.groups.first() {
-        return Err(ConfigError::UnsupportedGroup {
-            tag: group.tag.clone(),
-            kind: group.kind,
-        });
-    }
-
     let mut tags: Vec<&str> = Vec::new();
     let mut groups = String::new();
     for tunnel in &config.tunnels {
         let tag = tunnel.tag.as_str();
-        let valid = (1..=32).contains(&tag.len())
-            && tag
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-            && !RESERVED_TAGS.contains(&tag);
-        if !valid {
-            return Err(ConfigError::InvalidTunnelTag {
-                tag: tag.to_owned(),
-            });
-        }
-        if tags.contains(&tag) {
-            return Err(ConfigError::DuplicateTunnelTag {
-                tag: tag.to_owned(),
-            });
-        }
+        new_tag(tag, &tags)?;
         tags.push(tag);
         // A client and its group share one controller namespace, so the
         // group cannot carry the tag itself. A tag has no dot: no collision.
@@ -411,6 +414,15 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
         .expect("writing to a String");
     }
 
+    let mut group_tags: Vec<&str> = Vec::new();
+    for group in &config.groups {
+        let tag = group.tag.as_str();
+        new_tag(tag, &tags)?;
+        new_tag(tag, &group_tags)?;
+        group_tags.push(tag);
+        groups.push_str(&client_group(group, &tags)?);
+    }
+
     let mut rules = String::new();
     let mut fake_names: Vec<String> = Vec::new();
     // Ahead of the user's rules, as AWG Manager 2.x has it.
@@ -419,6 +431,7 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
         &leaf("ip_cidr", &PRIVATE_RANGES.map(str::to_owned)),
         &Target::Direct,
         &tags,
+        &group_tags,
     )?;
     rules.push_str("      no_resolve: true\n");
     for (index, rule) in config.rules.iter().enumerate() {
@@ -440,7 +453,13 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
         if all.is_empty() {
             return Err(ConfigError::EmptyRule { rule: index });
         }
-        policy(&mut rules, &combined("all", all), &rule.target, &tags)?;
+        policy(
+            &mut rules,
+            &combined("all", all),
+            &rule.target,
+            &tags,
+            &group_tags,
+        )?;
         // sing-box does not resolve a name to try it against addresses; shoes
         // does, and a failed lookup would drop the flow.
         if !rule.ip_cidrs.is_empty() || !rule.rule_sets.is_empty() {
@@ -461,6 +480,7 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
         "{any_destination: true}",
         &config.fallback,
         &tags,
+        &group_tags,
     )?;
 
     let dns = dns(&config.dns)?;
@@ -507,12 +527,74 @@ fn group_name(tag: &str) -> String {
     format!("{GROUP_PREFIX}{tag}")
 }
 
+/// A tag of a tunnel or a group that none of `taken` has yet.
+fn new_tag(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
+    let valid = (1..=32).contains(&tag.len())
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        && !RESERVED_TAGS.contains(&tag);
+    if !valid {
+        return Err(ConfigError::InvalidTunnelTag {
+            tag: tag.to_owned(),
+        });
+    }
+    if taken.contains(&tag) {
+        return Err(ConfigError::DuplicateTunnelTag {
+            tag: tag.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The shoes group of a user's group: the `via.<tag>` groups of its members.
+fn client_group(group: &Group, tunnels: &[&str]) -> Result<String, ConfigError> {
+    let tag = || group.tag.clone();
+    let check = format!(
+        "  url: {}\n  interval: {GROUP_CHECK_INTERVAL_SECS}\n",
+        quoted(GROUP_CHECK_URL)
+    );
+    // A lazy group stops checking when it is quiet and would learn that an
+    // earlier member is back only with the next connection.
+    let kind = match group.kind {
+        GroupKind::Selector => "selector\n".to_owned(),
+        GroupKind::UrlTest => {
+            format!("url-test\n{check}  tolerance: {URL_TEST_TOLERANCE_MS}\n  lazy: false\n")
+        }
+        GroupKind::Fallback => format!("fallback\n{check}  lazy: false\n"),
+        GroupKind::LoadBalance => return Err(ConfigError::UnsupportedGroup { tag: tag() }),
+    };
+    if group.members.is_empty() {
+        return Err(ConfigError::EmptyGroup { tag: tag() });
+    }
+    let mut members = String::new();
+    for (index, member) in group.members.iter().enumerate() {
+        if !tunnels.contains(&member.as_str()) {
+            return Err(ConfigError::UnknownTunnel {
+                tag: member.clone(),
+            });
+        }
+        if group.members[..index].contains(member) {
+            return Err(ConfigError::DuplicateGroupMember {
+                group: tag(),
+                tag: member.clone(),
+            });
+        }
+        writeln!(members, "    - chain: {}", quoted(&group_name(member))).expect("String");
+    }
+    Ok(format!(
+        "- client_group: {}\n  type: {kind}  client_chains:\n{members}\n",
+        quoted(&group.tag)
+    ))
+}
+
 /// Appends one policy: a condition and where its flows go.
 fn policy(
     out: &mut String,
     conditions: &str,
     target: &Target,
     tags: &[&str],
+    groups: &[&str],
 ) -> Result<(), ConfigError> {
     writeln!(out, "    - conditions: {conditions}").expect("writing to a String");
     match target {
@@ -523,6 +605,12 @@ fn policy(
                 return Err(ConfigError::UnknownTunnel { tag: tag.clone() });
             }
             writeln!(out, "      client_chain: {}", quoted(&group_name(tag))).expect("String");
+        }
+        Target::Group(tag) => {
+            if !groups.contains(&tag.as_str()) {
+                return Err(ConfigError::UnknownGroup { tag: tag.clone() });
+            }
+            writeln!(out, "      client_chain: {}", quoted(tag)).expect("String");
         }
     }
     Ok(())
@@ -589,7 +677,7 @@ fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, C
                         .ok_or_else(|| ConfigError::UnknownTunnel { tag: tag.clone() })?;
                     format!("bind_interface: {}, ", quoted(&tunnel.interface))
                 }
-                Target::Block => {
+                Target::Block | Target::Group(_) => {
                     return Err(ConfigError::UnsupportedDownloadRoute { rule: index });
                 }
             };
@@ -1727,27 +1815,113 @@ pub(crate) mod tests {
         assert_eq!(apply_kind(&running, &wanted), Apply::Restart);
     }
 
-    // B31: a group is refused with its tag and the reason, never left out.
-    #[test]
-    fn b31_groups_are_refused() {
-        let refused = |kind| {
-            let mut config = minimal();
-            config.groups = vec![Group {
-                tag: "g-1".to_owned(),
-                kind,
-            }];
-            error(&config).to_string()
-        };
-        for (kind, name) in [
-            (GroupKind::Selector, "Selector"),
-            (GroupKind::UrlTest, "UrlTest"),
-            (GroupKind::LoadBalance, "LoadBalance"),
-            (GroupKind::Fallback, "Fallback"),
-        ] {
-            assert_eq!(
-                refused(kind),
-                format!("group \"g-1\" ({name}): the shoes module does not set up groups yet")
-            );
+    fn group(tag: &str, kind: GroupKind, members: &[&str]) -> Group {
+        Group {
+            tag: tag.to_owned(),
+            kind,
+            members: strings(members),
         }
+    }
+
+    fn with_groups(groups: Vec<Group>) -> EngineConfig {
+        let mut config = full(Path::new("/run/x"));
+        config.groups = groups;
+        config
+    }
+
+    // B34: the three kinds of 2.x with its check address, interval and
+    // tolerance, never lazy; rules and the fallback target reach them.
+    #[test]
+    fn b34_groups_are_written_as_2x_has_them() {
+        let members = ["t-work", "t-7f3k2q"];
+        let mut config = with_groups(vec![
+            group("pick", GroupKind::Selector, &members),
+            group("fast", GroupKind::UrlTest, &members),
+            group("spare", GroupKind::Fallback, &members),
+        ]);
+        config.rules[3].target = Target::Group("fast".to_owned());
+        config.fallback = Target::Group("spare".to_owned());
+        let yaml = render(&config).expect("renders");
+        let chains =
+            "  client_chains:\n    - chain: \"via.t-work\"\n    - chain: \"via.t-7f3k2q\"\n\n";
+        let check = "  url: \"https://www.gstatic.com/generate_204\"\n  interval: 60\n";
+        assert!(
+            yaml.contains(&format!(
+                "- client_group: \"pick\"\n  type: selector\n{chains}\
+                 - client_group: \"fast\"\n  type: url-test\n{check}  tolerance: 50\n  lazy: false\n{chains}\
+                 - client_group: \"spare\"\n  type: fallback\n{check}  lazy: false\n{chains}"
+            )),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains(
+                "{domain_suffix: [\"example.com\", \"example.org\"]}\n      client_chain: \"fast\"\n"
+            ),
+            "{yaml}"
+        );
+        assert!(
+            yaml.ends_with("{any_destination: true}\n      client_chain: \"spare\"\n"),
+            "{yaml}"
+        );
+    }
+
+    // B34: a group shoes could not run as meant refuses the configuration.
+    #[test]
+    fn b34_refused_groups() {
+        let refused = |groups| error(&with_groups(groups));
+        let one = |tag: &str, kind, members: &[&str]| refused(vec![group(tag, kind, members)]);
+        let selector = GroupKind::Selector;
+        assert_eq!(
+            one("g", GroupKind::LoadBalance, &["t-work"]),
+            ConfigError::UnsupportedGroup {
+                tag: "g".to_owned()
+            }
+        );
+        assert_eq!(
+            one("g", selector, &[]),
+            ConfigError::EmptyGroup {
+                tag: "g".to_owned()
+            }
+        );
+        assert_eq!(
+            one("g", selector, &["gone"]),
+            ConfigError::UnknownTunnel {
+                tag: "gone".to_owned()
+            }
+        );
+        assert_eq!(
+            one("g", selector, &["t-work", "t-work"]),
+            ConfigError::DuplicateGroupMember {
+                group: "g".to_owned(),
+                tag: "t-work".to_owned()
+            }
+        );
+        assert_eq!(
+            one("has.dot", selector, &["t-work"]),
+            ConfigError::InvalidTunnelTag {
+                tag: "has.dot".to_owned()
+            }
+        );
+        let taken = |tag: &str| ConfigError::DuplicateTunnelTag {
+            tag: tag.to_owned(),
+        };
+        assert_eq!(one("t-work", selector, &["t-work"]), taken("t-work"));
+        let twice = group("g", selector, &["t-work"]);
+        assert_eq!(refused(vec![twice.clone(), twice]), taken("g"));
+
+        let mut config = minimal();
+        config.fallback = Target::Group("gone".to_owned());
+        assert_eq!(
+            error(&config),
+            ConfigError::UnknownGroup {
+                tag: "gone".to_owned()
+            }
+        );
+        let url = "https://lists.example/a.srs";
+        let through_a_group = remote(url, None, Target::Group("g".to_owned()));
+        assert_eq!(
+            error(&with_remote(through_a_group)),
+            ConfigError::UnsupportedDownloadRoute { rule: 0 }
+        );
     }
 }
