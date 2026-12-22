@@ -51,6 +51,11 @@
 		overflow-wrap: anywhere;
 	}
 
+	/* Дальше идёт строка «подпись — значение» без своего отступа. */
+	.load-error + :global(.kv-row) {
+		margin-top: 12px;
+	}
+
 	.load-error-title {
 		margin: 0;
 		color: var(--color-text-primary);
