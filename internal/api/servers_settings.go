@@ -130,11 +130,25 @@ func (h *ServersHandler) SetNAT(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 
-	meta, _ := h.settings.GetServerInterfaceMeta(name)
-	wans, err := h.managedSvc.ApplyNATModeToInterface(r.Context(), name, mode, meta.StaticNATList())
-	if err != nil {
-		response.Error(w, err.Error(), "NAT_FAILED")
+	if code, err := h.applyServerNATMode(r.Context(), name, mode); err != nil {
+		response.Error(w, err.Error(), code)
 		return
+	}
+
+	h.invalidateSystemServerCaches(name)
+	h.bus.PublishInvalidated(events.ResourceServers, "server-nat-changed")
+	h.writeAll(w, r)
+}
+
+// applyServerNATMode применяет режим и записывает выходы под одной блокировкой:
+// с записью сверяется пересчёт выходов (managed.ReconcileStaticNAT, F1038).
+// code — код ответа при ошибке.
+func (h *ServersHandler) applyServerNATMode(ctx context.Context, name, mode string) (code string, err error) {
+	defer h.managedSvc.LockNATMode()()
+	meta, _ := h.settings.GetServerInterfaceMeta(name)
+	wans, err := h.managedSvc.ApplyNATModeToInterface(ctx, name, mode, meta.StaticNATList())
+	if err != nil {
+		return "NAT_FAILED", err
 	}
 	if err := h.settings.UpdateServerInterfaceMeta(name, func(m *storage.ServerInterfaceMeta) error {
 		if mode == "internet-only" {
@@ -145,13 +159,9 @@ func (h *ServersHandler) SetNAT(w http.ResponseWriter, r *http.Request, name str
 		m.NATStaticWAN = "" // источник правды теперь список
 		return nil
 	}); err != nil {
-		response.Error(w, err.Error(), "SAVE_FAILED")
-		return
+		return "SAVE_FAILED", err
 	}
-
-	h.invalidateSystemServerCaches(name)
-	h.bus.PublishInvalidated(events.ResourceServers, "server-nat-changed")
-	h.writeAll(w, r)
+	return "", nil
 }
 
 // SetPolicy sets the ip hotspot policy on a built-in/marked WireGuard server.

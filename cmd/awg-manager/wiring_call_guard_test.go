@@ -28,6 +28,24 @@ func TestSetupEventWiring_WiresExistencePublisher(t *testing.T) {
 	}
 }
 
+// F1038: выходы static NAT серверов пересчитываются по хукам NDMS. Пропавший
+// вызов сборка и тесты managed не заметят.
+// Мутация: убрать вызов → красный.
+func TestWiring_RoutingChangedReconcilesStaticNAT(t *testing.T) {
+	src, err := os.ReadFile("wiring_core.go")
+	if err != nil {
+		t.Fatalf("чтение проводки: %v", err)
+	}
+	_, body, ok := strings.Cut(string(src), "SetRoutingChanged(func() {")
+	if !ok {
+		t.Fatal("слушатель SetRoutingChanged не найден — проверку надо переписать")
+	}
+	body, _, _ = strings.Cut(body, "\n\t})\n")
+	if !strings.Contains(body, "a.managedService.ReconcileStaticNAT(") {
+		t.Fatal("хуки NDMS не пересчитывают static NAT: новый туннель останется без подмены источника")
+	}
+}
+
 // П22: вердикт «свой хук» выносит точка входа spool по кредитам стора
 // интерфейсов. Без claimer'а (nil-безопасен, п.10) каждый свой хук — чужой:
 // список и публикация на каждое своё создание/снятие, проба и замок

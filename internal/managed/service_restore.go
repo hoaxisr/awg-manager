@@ -111,6 +111,7 @@ func (s *Service) restoreWithMode(ctx context.Context, in []ManagedServerExport,
 	// той же блокировкой, что правки пиров. Берётся здесь, на весь проход:
 	// мьютекс нерекурсивный, а restorePeerSubnets зовётся из глубины.
 	defer s.LockPeerSubnets()()
+	defer s.LockNATMode()()
 	out := make([]RestoreOutcome, 0, len(in))
 	for _, sv := range in {
 		dropped := ""

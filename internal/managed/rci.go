@@ -243,6 +243,9 @@ func (s *Service) rciSetNAT(ctx context.Context, iface query.Confirmed, enabled 
 // для интерфейса. wan — WAN (to-interface, трекает динамический адрес); оба
 // подтверждены: ссылка на отсутствующий из `ip static` — E в журнале ndm.
 func (s *Service) rciSetStaticNAT(ctx context.Context, iface, wan query.Confirmed, enabled bool) error {
+	if s.queries != nil && s.queries.StaticNAT != nil {
+		defer s.queries.StaticNAT.InvalidateAll() // по списку сверяется ReconcileStaticNAT
+	}
 	if enabled {
 		return s.rciPost(ctx, map[string]interface{}{
 			"ip": map[string]interface{}{

@@ -104,6 +104,8 @@ type Service struct {
 	keyGen keyGenerator
 	// peerSubnetsMu — см. LockPeerSubnets.
 	peerSubnetsMu sync.Mutex
+	// natMu — см. LockNATMode.
+	natMu sync.Mutex
 	// serverSubnetMu — см. reserveServerSubnet; inflight/inflightPorts —
 	// подсети и порты серверов в создании или правке (до записи в
 	// хранилище), под serverSubnetMu (F554).

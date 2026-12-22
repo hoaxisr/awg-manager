@@ -451,6 +451,7 @@ func (s *Service) applyNATModeRaw(ctx context.Context, iface query.Confirmed, mo
 
 // SetNATMode sets the NAT mode (full/internet-only/none) on the managed server.
 func (s *Service) SetNATMode(ctx context.Context, id, mode string) error {
+	defer s.LockNATMode()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
 		return fmt.Errorf("managed server not found: %s", id)
@@ -603,6 +604,7 @@ func (s *Service) RestartOrStart(ctx context.Context, id string) error {
 // NAT снимаются best-effort (errors logged via appLog, visible in /logs),
 // затем `no interface`; `down` не шлём — интерфейс уходит целиком.
 func (s *Service) Delete(ctx context.Context, id string) error {
+	defer s.LockNATMode()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
 		return fmt.Errorf("managed server not found: %s", id)

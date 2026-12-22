@@ -133,6 +133,13 @@ func (a *app) setupNDMS() {
 		} {
 			a.eventBus.PublishInvalidated(key, "ndms-change")
 		}
+		// Туннель поднялся или снят — серверам в режиме internet-only нужны
+		// правила на новый состав выходов (F1038). `ip global` ставится до up,
+		// поэтому к грани conf=running выход уже в running-config. shutdownCtx
+		// создаётся позже запуска диспетчера.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		a.managedService.ReconcileStaticNAT(ctx)
 	})
 
 	a.ndmsHookSink = api.NewHookSink(a.ndmsDispatcher, a.ndmsQueries.Interfaces)
