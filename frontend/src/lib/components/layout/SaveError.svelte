@@ -22,10 +22,8 @@
 		<p>{title ?? m.save_error_title()}: {f.reason}</p>
 		{#if note}<p>{note}</p>{/if}
 		{#if f.details}
-			<details>
-				<summary>{m.failure_details()}</summary>
-				{f.details}
-			</details>
+			<!-- Без переносов в разметке: pre-wrap показал бы их перед текстом. -->
+			<details><summary>{m.failure_details()}</summary>{f.details}</details>
 		{/if}
 	</div>
 {/if}
@@ -37,6 +35,12 @@
 
 	p {
 		margin: 0;
+	}
+
+	/* Вывод команды — построчно, даже если окно выравнивает текст по центру. */
+	details {
+		white-space: pre-wrap;
+		text-align: left;
 	}
 
 	summary {
