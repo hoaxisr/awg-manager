@@ -2356,6 +2356,12 @@ definitions:
       policy:
         type: string
     type: object
+  api.ManagedServerDriftDTO:
+    properties:
+      interfaceName:
+        example: Wireguard1
+        type: string
+    type: object
   api.ManagedServerDriftEnvelope:
     properties:
       data:
@@ -2368,7 +2374,7 @@ definitions:
     properties:
       drift:
         items:
-          $ref: '#/definitions/api.ManagedServerBackupDTO'
+          $ref: '#/definitions/api.ManagedServerDriftDTO'
         type: array
     type: object
   api.ManagedServerExportEnvelope:

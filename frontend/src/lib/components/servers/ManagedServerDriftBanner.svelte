@@ -4,9 +4,9 @@
 	import { Button } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import type { ManagedServerExport, RestoreOutcome } from '$lib/types';
+	import type { ManagedServerDriftResponse, RestoreOutcome } from '$lib/types';
 
-	let drift = $state<ManagedServerExport[]>([]);
+	let drift = $state<ManagedServerDriftResponse['drift']>([]);
 	let restoring = $state(false);
 	let lastResult = $state<RestoreOutcome[] | null>(null);
 

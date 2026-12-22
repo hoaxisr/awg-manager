@@ -847,13 +847,17 @@ const api_ManagedServerDTO: v.GenericSchema = v.looseObject({
 	policy: v.optional(v.nullable(v.string())),
 });
 
+const api_ManagedServerDriftDTO: v.GenericSchema = v.looseObject({
+	interfaceName: v.optional(v.nullable(v.string())),
+});
+
 const api_ManagedServerDriftEnvelope: v.GenericSchema = v.looseObject({
 	data: v.optional(v.nullable(v.lazy(() => api_ManagedServerDriftResponse))),
 	success: v.optional(v.nullable(v.boolean())),
 });
 
 const api_ManagedServerDriftResponse: v.GenericSchema = v.looseObject({
-	drift: v.optional(v.nullable(v.array(v.lazy(() => api_ManagedServerBackupDTO)))),
+	drift: v.optional(v.nullable(v.array(v.lazy(() => api_ManagedServerDriftDTO)))),
 });
 
 const api_ManagedServerExportEnvelope: v.GenericSchema = v.looseObject({

@@ -45,6 +45,10 @@ func TestManagedServerASC_NotInResponses(t *testing.T) {
 			t.Errorf("%s отдаёт ASC сервера: %s", name, body)
 		}
 	}
+	// Списку пропавших хватает имени: остальное баннер не показывает.
+	if body, want := get(b.Drift), `"drift":[{"interfaceName":"Wireguard7"}]`; !strings.Contains(body, want) {
+		t.Errorf("пропавшие: %s, нужно %s", body, want)
+	}
 
 	// Интерфейса нет, живой ASC не прочитать — в файл идут параметры из записи,
 	// и предупреждать о потере нечего.

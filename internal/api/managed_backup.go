@@ -114,9 +114,15 @@ type ManagedServerRestoreResponse struct {
 	Outcomes []RestoreOutcomeDTO `json:"outcomes"`
 }
 
+// ManagedServerDriftDTO — пропавший с роутера сервер: только имя интерфейса.
+// Остальное /restore-drift берёт из записи сам.
+type ManagedServerDriftDTO struct {
+	InterfaceName string `json:"interfaceName" example:"Wireguard1"`
+}
+
 // ManagedServerDriftResponse is the response of GET /api/managed/drift.
 type ManagedServerDriftResponse struct {
-	Drift []ManagedServerBackupDTO `json:"drift"`
+	Drift []ManagedServerDriftDTO `json:"drift"`
 }
 
 // ── Wire envelopes (swag-only) ──
@@ -382,12 +388,9 @@ func (h *ManagedServerBackupHandler) Drift(w http.ResponseWriter, r *http.Reques
 		response.InternalError(w, "drift: "+err.Error())
 		return
 	}
-	dtos := make([]ManagedServerBackupDTO, len(drift))
+	dtos := make([]ManagedServerDriftDTO, len(drift))
 	for i, s := range drift {
-		dtos[i] = managedServerToBackupDTO(s)
-		// ASC несёт ключ защиты заголовков; списку пропавших серверов он не
-		// нужен, восстановление берёт его из записи само.
-		dtos[i].ASC = nil
+		dtos[i] = ManagedServerDriftDTO{InterfaceName: s.InterfaceName}
 	}
 	response.Success(w, ManagedServerDriftResponse{Drift: dtos})
 }

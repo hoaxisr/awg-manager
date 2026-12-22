@@ -244,7 +244,7 @@ export interface ManagedServerRestoreResponse {
 }
 
 export interface ManagedServerDriftResponse {
-	drift: ManagedServerExport[];
+	drift: { interfaceName: string }[];
 }
 
 // #endregion
