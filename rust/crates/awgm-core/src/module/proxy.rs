@@ -2,8 +2,8 @@
 //! тело — без изменений; удостоверения клиента (`Cookie`, `Authorization`) и заголовки ядра
 //! модулю не уходят. Тела — потоком: SSE модуля доходит до клиента по событию, обрыв
 //! клиента закрывает соединение с модулем. Ответ модуля приходит на origin панели: куки он
-//! не ставит, а HTML в нём не исполняется (`nosniff`, CSP `sandbox`) — интерфейс модуля идёт
-//! только через подписанный канал `ui/`.
+//! не ставит, чужим origin (CORS) его не открывает, а HTML в нём не исполняется (`nosniff`,
+//! CSP `sandbox`) — интерфейс модуля идёт только через подписанный канал `ui/`.
 
 use std::path::Path;
 
@@ -91,6 +91,10 @@ async fn send(sock: &Path, req: Request) -> Option<Response> {
     let resp = tx.send_request(Request::from_parts(parts, body)).await.ok()?;
     let (mut parts, body) = resp.into_parts();
     strip(&mut parts.headers, &["set-cookie"]);
+    let cors: Vec<HeaderName> = parts.headers.keys().filter(|n| n.as_str().starts_with("access-control-")).cloned().collect();
+    for n in &cors {
+        parts.headers.remove(n);
+    }
     parts.headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     parts.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     Some(Response::from_parts(parts, Body::new(body)))
@@ -207,6 +211,8 @@ mod tests {
                     ("x-hop", "1"),
                     ("keep-alive", "timeout=5"),
                     ("set-cookie", "sid=evil"),
+                    ("access-control-allow-origin", "*"),
+                    ("access-control-allow-credentials", "true"),
                     ("content-type", "text/html"),
                     ("content-security-policy", "default-src *"),
                 ],
@@ -282,14 +288,14 @@ mod tests {
 
     // Ответ модуля на origin панели: куки не ставятся, HTML не исполняется; hop-by-hop и
     // названные в `Connection` — сняты. Мутация: не снимать `Set-Cookie` / без `nosniff` /
-    // без CSP / без разбора `Connection` → красный.
+    // без CSP / без разбора `Connection` / не снимать `access-control-*` → красный.
     #[tokio::test]
     async fn proxy_response_cannot_act_on_panel_origin() {
         let x = px().await;
         let r = x.send(Request::builder().uri("/api/m/hello/page"), "").await;
         assert_eq!(r.status(), StatusCode::OK);
         let h = r.headers();
-        for gone in ["set-cookie", "x-hop", "keep-alive", "connection"] {
+        for gone in ["set-cookie", "x-hop", "keep-alive", "connection", "access-control-allow-origin", "access-control-allow-credentials"] {
             assert!(h.get(gone).is_none(), "{gone}: {h:?}");
         }
         assert_eq!(h.get("content-type").unwrap(), "text/html");

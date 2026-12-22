@@ -14,7 +14,7 @@ use awgm_proto::manifest::{L10n, MenuItem, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
-use axum::extract::{FromRef, Path, Request, State};
+use axum::extract::{FromRef, FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
@@ -150,6 +150,21 @@ impl From<TunnelError> for ApiError {
     }
 }
 
+/// Тело запроса целиком. Отказ экстрактора axum — текстом, здесь — в форме контракта: сверх
+/// предела (`DefaultBodyLimit`, без своего у маршрута — 2 МБ) — 413 `body_too_large`.
+pub(crate) struct Raw(pub Bytes);
+
+impl<S: Send + Sync> FromRequest<S> for Raw {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, s: &S) -> Result<Raw, ApiError> {
+        Bytes::from_request(req, s).await.map(Raw).map_err(|e| match e.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(Code::BodyTooLarge, "тело запроса длиннее предела"),
+            _ => ApiError::new(Code::InvalidBody, e.body_text()),
+        })
+    }
+}
+
 /// Тело разбирается здесь, а не экстрактором `Json`: отказ — в формате ADR-0008, с текстом
 /// serde (у неизвестного поля — его имя), и без требования `Content-Type`.
 pub(crate) fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
@@ -214,13 +229,13 @@ async fn view(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Respons
     Ok(Json(out(&v)).into_response())
 }
 
-async fn create(State(t): State<Tunnels>, b: Bytes) -> Result<Response, ApiError> {
+async fn create(State(t): State<Tunnels>, Raw(b): Raw) -> Result<Response, ApiError> {
     let c: TunnelCreate = body(&b)?;
     let id = t.create(c).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
-async fn edit(State(t): State<Tunnels>, Path(s): Path<String>, b: Bytes) -> Result<StatusCode, ApiError> {
+async fn edit(State(t): State<Tunnels>, Path(s): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let id = id(&s)?;
     let e: TunnelEdit = body(&b)?;
     t.edit(&id, e).await?;
@@ -507,6 +522,18 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(v["version"], crate::VERSION);
         assert_eq!(v["ready"], true);
+    }
+
+    // Мутация: экстрактор `Bytes` вместо `Raw` → 413 текстом, не JSON, красный.
+    #[tokio::test]
+    async fn http_body_over_limit_is_contract_413() {
+        let x = hx().await;
+        let big = " ".repeat(2 * 1024 * 1024 + 1);
+        for (m, p) in [("POST", "/api/tunnels"), ("PUT", "/api/tunnels/t-aaaaaa")] {
+            let (s, text) = x.raw(m, p, &big).await;
+            let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{m} {p}: {e}: {text}"));
+            assert_eq!((s, v["code"].as_str()), (StatusCode::PAYLOAD_TOO_LARGE, Some("body_too_large")), "{m} {p}");
+        }
     }
 
     // R001. Мутация: `ready` всегда `true` или полный API без шлюза → красный.

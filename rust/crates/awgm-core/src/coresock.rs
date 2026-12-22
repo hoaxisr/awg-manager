@@ -17,9 +17,8 @@ use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
 use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, check_sock_len};
 use axum::Router;
-use axum::body::Bytes;
 use axum::extract::connect_info::{ConnectInfo, Connected};
-use axum::extract::{FromRequestParts, Path as UrlPath, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::sse::{self, Sse};
@@ -31,13 +30,17 @@ use tokio::net::UnixListener;
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::data::CoreData;
 use crate::grant::{Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
-use crate::http::{ApiError, body, id as tunnel_id, out, stopping};
+use crate::http::{ApiError, Raw, body, id as tunnel_id, out, stopping};
 use crate::module::{Modules, ReadyError};
 use crate::ndms::facade::{GuestError, Ndms, guest_rci};
 use crate::store::StoreHandle;
 use crate::tunnel::link;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit};
 use crate::tunnel::supervisor::{TunnelError, Tunnels};
+
+/// Предел тела `POST /events`: событие — ключ и малые данные, оно копируется каждому
+/// подписчику панели.
+const EVENT_BODY_MAX: usize = 16 * 1024;
 
 pub struct CoreSock {
     pub tunnels: Tunnels,
@@ -78,7 +81,7 @@ pub fn router(s: CoreSock) -> Router {
     Router::new()
         .route("/ready", post(ready_h))
         .route("/blocked", post(blocked_h))
-        .route("/events", get(events_get).post(events_post))
+        .route("/events", get(events_get).post(events_post).layer(DefaultBodyLimit::max(EVENT_BODY_MAX)))
         .route("/tunnels", get(tunnels_list).post(tunnel_create))
         .route("/tunnels/{id}", get(tunnel_view).put(tunnel_edit))
         .route("/ndms/interfaces", get(ifaces_list).post(iface_create))
@@ -176,7 +179,7 @@ async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, GuestErro
     }
 }
 
-async fn ready_h(State(st): State<St>, c: Caller, b: Bytes) -> Result<StatusCode, ApiError> {
+async fn ready_h(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let r: Ready = body(&b)?;
     match st.s.modules.ready(&c.name, &r.version).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
@@ -186,7 +189,7 @@ async fn ready_h(State(st): State<St>, c: Caller, b: Bytes) -> Result<StatusCode
     }
 }
 
-async fn blocked_h(State(st): State<St>, c: Caller, b: Bytes) -> Result<StatusCode, ApiError> {
+async fn blocked_h(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let r: Blocked = body(&b)?;
     st.s.modules.blocked(&c.name, r.dep).await;
     Ok(StatusCode::NO_CONTENT)
@@ -230,7 +233,7 @@ async fn events_get(State(st): State<St>, c: Caller) -> Response {
     Sse::new(ModuleEvents { head, sub, me: c.name }).into_response()
 }
 
-async fn events_post(State(st): State<St>, c: Caller, b: Bytes) -> Result<StatusCode, ApiError> {
+async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let unknown = |k: &str| ApiError::new(Code::UnknownResource, format!("{k} нет в манифесте модуля {}", c.name));
     let e = match body::<Publish>(&b)? {
         Publish::Invalidate { resource, reason } if c.manifest.resources.contains(&resource) => Event::Invalidated { resource, reason },
@@ -254,13 +257,13 @@ async fn tunnel_view(State(st): State<St>, g: Granted<TunnelsRead>, UrlPath(s): 
 
 /// Тело и проверки — как у `POST /api/tunnels`; создатель — опознанный модуль. Удаления и
 /// вкл/выкл у модуля нет — это действия пользователя.
-async fn tunnel_create(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, b: Bytes) -> Result<Response, ApiError> {
+async fn tunnel_create(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, Raw(b): Raw) -> Result<Response, ApiError> {
     let tc: TunnelCreate = body(&b)?;
     let id = st.s.tunnels.create_by(&g, &c.name, tc).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
-async fn tunnel_edit(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, UrlPath(s): UrlPath<String>, b: Bytes) -> Result<StatusCode, ApiError> {
+async fn tunnel_edit(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, UrlPath(s): UrlPath<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let id = tunnel_id(&s)?;
     let e: TunnelEdit = body(&b)?;
     st.s.tunnels.edit_by(&g, &c.name, &id, e).await?;
@@ -290,7 +293,7 @@ async fn rci_read(State(st): State<St>, c: Caller, g: Granted<NdmsRead>, UrlPath
     st.s.ndms.read_guest(&g, &c.name, &path).await.map(Json).map_err(guest_error)
 }
 
-async fn ndms_write(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, b: Bytes) -> Result<Json<WriteReply>, ApiError> {
+async fn ndms_write(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, Raw(b): Raw) -> Result<Json<WriteReply>, ApiError> {
     let r: WriteReq = body(&b)?;
     let n = st.s.ndms.clone();
     let replies = detached(async move { n.write_guest(&g, &c.name, &r.cmds, &r.tolerate).await }).await?;
@@ -310,7 +313,7 @@ impl Drop for Creating {
     }
 }
 
-async fn iface_create(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, b: Bytes) -> Result<Response, ApiError> {
+async fn iface_create(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, Raw(b): Raw) -> Result<Response, ApiError> {
     let r: CreateIface = body(&b)?;
     if !st.creating.lock().unwrap_or_else(PoisonError::into_inner).insert(c.name.clone()) {
         return Err(ApiError::new(Code::Conflict, "создание интерфейса этим модулем уже идёт"));
@@ -342,6 +345,7 @@ mod tests {
     use awgm_proto::events::ModuleState;
     use awgm_proto::ndms::IfaceClass;
     use awgm_proto::tunnel::TunnelId;
+    use axum::body::Bytes;
     use http_body_util::{BodyExt, Full};
     use hyper_util::rt::TokioIo;
     use serde_json::{Value, json};
@@ -663,6 +667,24 @@ mod tests {
         let (s, v) = c.call("POST", "/events", "hello", json!({"resource": "hello.note"})).await;
         assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
         assert!(tap.try_recv().is_err());
+    }
+
+    // Мутации: снять слой `DefaultBodyLimit` у `/events` → 204; вернуть экстрактор `Bytes` →
+    // тело 413 — текст — красный.
+    #[tokio::test]
+    async fn coresock_post_events_body_limited() {
+        let c = cx().await;
+        let mut tap = c.w.bus.tap();
+        // Хвост из пробелов: JSON годен при любой длине.
+        let sized = |n: usize| format!("{:<n$}", json!({"resource": "hello.note", "reason": "r"}).to_string());
+        assert_eq!(c.raw("POST", "/events", Some("hello"), &sized(EVENT_BODY_MAX)).await, (204, String::new()));
+        assert!(tap.try_recv().is_ok());
+        let (s, b) = c.raw("POST", "/events", Some("hello"), &sized(EVENT_BODY_MAX + 1)).await;
+        assert_eq!((s, serde_json::from_str(&b).as_ref().map(err).unwrap()), (413, "body_too_large"), "{b}");
+        assert!(tap.try_recv().is_err());
+        // Предел — только у событий.
+        let (s, v) = c.call("POST", "/ndms/write", "hello", json!({"cmds": [], "tolerate": ["x".repeat(EVENT_BODY_MAX)]})).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
     }
 
     // Мутация: `Rejected` → 500 / без `details.errors` → красный.
