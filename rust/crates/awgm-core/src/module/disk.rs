@@ -58,12 +58,18 @@ pub fn load_catalog(path: &Path) -> Catalog {
 /// Уборка каталога модулей (B16): остаются каталоги с годным именем модуля; в них без ссылки
 /// `current` не остаётся ничего, со ссылкой — только она и её цель. Звать только под замком
 /// spool (после `facade::start`), до запуска модулей, и если `find` не вернул `Err`. Блокирующее.
-/// Ссылки не разыменовываются: ссылка удаляется как ссылка, наружу уборка не заходит. Отказ
-/// удаления одного пути — строка `E`, остальное убирается дальше.
+/// Ссылки не разыменовываются: ни внутри, ни сам `modules` (ссылка вместо каталога — `W` и
+/// выход), ссылка удаляется как ссылка. Отказ удаления одного пути — строка `E`, остальное
+/// убирается дальше.
 pub fn sweep(modules: &Path) {
+    match std::fs::symlink_metadata(modules) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return log::warn(format_args!("уборка {}: не каталог (ссылка или файл), не тронут", modules.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => return,
+        Err(e) => return log::error(format_args!("уборка {}: {e}", modules.display())),
+    }
     let dir = match std::fs::read_dir(modules) {
         Ok(d) => d,
-        Err(e) if e.kind() == ErrorKind::NotFound => return,
         Err(e) => return log::error(format_args!("уборка {}: {e}", modules.display())),
     };
     for e in dir {
@@ -90,7 +96,8 @@ pub fn sweep(modules: &Path) {
 
 /// Один `<имя>/`. «Без ссылки» — только `ENOENT` от `lstat`: иной отказ не повод удалять
 /// установленное. `current` не ссылка или указывает не на каталог рядом — модуль негоден (B14),
-/// что в нём цело, неизвестно: каталог не трогается.
+/// что в нём цело, неизвестно: каталог не трогается. Цель — настоящий каталог или её нет (`ENOENT`,
+/// B14): ссылка или файл с её именем (`1.0 → 1.0-real`, `current → current`) — каталог не трогается.
 fn sweep_module(home: &Path) {
     let current = home.join("current");
     match std::fs::symlink_metadata(&current) {
@@ -106,6 +113,12 @@ fn sweep_module(home: &Path) {
     // Тот же один компонент, что требует `load`: иначе цель может лежать глубже или снаружи.
     if to.file_name() != Some(to.as_os_str()) {
         return;
+    }
+    let target = home.join(&to);
+    match std::fs::symlink_metadata(&target) {
+        Ok(m) if !m.is_dir() => return,
+        Err(e) if e.kind() != ErrorKind::NotFound => return log::error(format_args!("уборка {}: {e}", target.display())),
+        _ => {}
     }
     let dir = match std::fs::read_dir(home) {
         Ok(d) => d,
@@ -368,7 +381,7 @@ mod tests {
     }
 
     // Цель — имя целиком: `1`, `1.0.1`, `10` рядом с `1.0` — мусор. Мутация: сравнение по
-    // префиксу имени → остаются `1.0.1` и `1.0.1` не удаляется, красный.
+    // префиксу имени → остаются `1.0.1` и `1.0.old`, красный.
     #[test]
     fn sweep_keeps_exactly_the_target() {
         let t = TmpDir::new("sweep");
@@ -447,8 +460,8 @@ mod tests {
     }
 
     // Отказ удаления одного пути пишется в журнал и не прерывает остальное. Мутация: `return`
-    // после первого отказа → остаётся часть `j*`, красный (три отказа среди десяти файлов:
-    // пропустить мутацию — один шанс из ~300). Под root прав не отнять: тест пуст.
+    // после первого отказа → строк `E` одна вместо трёх, красный (при любом порядке readdir).
+    // Под root прав не отнять: тест выходит до `sweep`.
     #[test]
     fn sweep_removal_failure_logged_and_continues() {
         use std::os::unix::fs::PermissionsExt;
@@ -461,8 +474,13 @@ mod tests {
             std::fs::write(d.join("x"), "x").unwrap();
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o500)).unwrap();
         }
-        let root = std::fs::File::create(ro[0].join("y")).is_ok();
-        for i in 0..10 {
+        if std::fs::File::create(ro[0].join("y")).is_ok() {
+            for d in &ro {
+                std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            return;
+        }
+        for i in 0..2 {
             std::fs::write(t.join(format!("aa/j{i}")), "x").unwrap();
         }
         crate::log::take_lines();
@@ -471,15 +489,59 @@ mod tests {
         for d in &ro {
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        if root {
-            return;
-        }
         assert_eq!(tree(&t).iter().filter(|p| p.file_name().is_some_and(|n| n.to_str().unwrap().starts_with('j'))).count(), 0);
         let e: Vec<_> = lines.iter().filter(|l| l.starts_with("E уборка ")).collect();
         assert_eq!(e.len(), 3, "{lines:?}");
         for d in &ro {
             assert!(e.iter().any(|l| l.contains(&d.display().to_string())), "{lines:?}");
         }
+    }
+
+    // Корень уборки — ссылка на чужой каталог: не разыменовывается, `W`, чужое цело. Мутация:
+    // проверка корня снята → чужие файлы и каталоги стёрты, красный.
+    #[test]
+    fn sweep_root_link_untouched() {
+        let t = TmpDir::new("sweep");
+        std::fs::create_dir_all(t.join("out/Bad-Name")).unwrap();
+        std::fs::write(t.join("out/junk"), "x").unwrap();
+        symlink("out", t.join("modules")).unwrap();
+        crate::log::take_lines();
+        sweep(&t.join("modules"));
+        assert_eq!(tree(&t.join("out")), [t.join("out/Bad-Name"), t.join("out/junk")]);
+        let lines = crate::log::take_lines();
+        assert!(lines.len() == 1 && lines[0].starts_with("W уборка "), "{lines:?}");
+    }
+
+    // Цель `current` — ссылка или она сама: стирать нечем, не разыменовывая, — каталог цел.
+    // Мутация: `lstat` цели снят → стёрт `1.0-real` у `aa`, все версии у `bb`, красный.
+    #[test]
+    fn sweep_target_is_link_leaves_dir_alone() {
+        let t = TmpDir::new("sweep");
+        link(&t, "aa", "1.0");
+        std::fs::create_dir_all(t.join("aa/1.0-real")).unwrap();
+        symlink("1.0-real", t.join("aa/1.0")).unwrap();
+        link(&t, "bb", "current");
+        std::fs::create_dir_all(t.join("bb/1.0")).unwrap();
+        let before = tree(&t);
+        crate::log::take_lines();
+        sweep(&t);
+        assert_eq!(tree(&t), before);
+        assert_eq!(crate::log::take_lines(), Vec::<String>::new());
+    }
+
+    // Иной отказ `lstat` цели (имя длиннее NAME_MAX) — `E` и каталог цел. Мутация: любой отказ
+    // как `ENOENT` → `junk` стёрт, красный.
+    #[test]
+    fn sweep_target_lstat_failure_keeps_dir() {
+        let t = TmpDir::new("sweep");
+        link(&t, "aa", &"x".repeat(300));
+        std::fs::write(t.join("aa/junk"), "x").unwrap();
+        let before = tree(&t);
+        crate::log::take_lines();
+        sweep(&t);
+        assert_eq!(tree(&t), before);
+        let lines = crate::log::take_lines();
+        assert!(lines.len() == 1 && lines[0].starts_with("E уборка "), "{lines:?}");
     }
 
     // Каталога модулей нет — тихо. Мутация: `NotFound` как отказ → строка `E`, красный.

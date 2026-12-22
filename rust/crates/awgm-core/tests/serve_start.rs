@@ -396,7 +396,8 @@ fn serve_starts_with_broken_module_b14() {
 
 // П5. Каталог модулей не прочитан — ядро работает, а право держателя, которого не видно, цело;
 // каталога нет — держателя и правда нет, право снято. Мутации: `Err` как пустой список → право
-// стёрто; без `forget_absent` в `serve` → не стёрто во втором случае — красный.
+// стёрто; без `forget_absent` в `serve` → не стёрто во втором случае; `sweep` вне `modules_read`
+// → строка `уборка` в журнале — красный.
 #[test]
 fn serve_unreadable_modules_dir_keeps_rights() {
     let (t, rci) = (tmp("unread"), Rci::start(false));
@@ -409,6 +410,8 @@ fn serve_unreadable_modules_dir_keeps_rights() {
     let (ok, lines) = core.exit(true);
     assert!(ok, "{lines:#?}");
     assert!(lines.iter().any(|l| l.starts_with("E каталог модулей ") && l.contains(&d.display().to_string())), "{lines:#?}");
+    // Не прочитан — не убираем: `sweep` вне условия `modules_read` оставил бы здесь строку.
+    assert!(!lines.iter().any(|l| l.contains("уборка")), "{lines:#?}");
     assert_eq!(right(&core_json), "aa");
     assert_eq!(std::fs::read(&d).unwrap(), b"x");
 

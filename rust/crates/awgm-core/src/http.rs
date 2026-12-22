@@ -303,6 +303,9 @@ struct ModuleOut<'a> {
 
 /// B20: прежняя версия модуля, которого в этом выпуске нет, — только удалить.
 const NOT_IN_RELEASE: &str = "в этом выпуске модуля нет";
+/// Каталог выпуска пуст — не прочитан (нет файла, битый, чужая версия, П10): «модуля нет» было
+/// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
+const CATALOG_UNREAD: &str = "каталог выпуска не прочитан";
 
 fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog: &'a Catalog) -> ModuleOut<'a> {
     use ModuleState::*;
@@ -336,7 +339,8 @@ fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog:
         },
         description: m.map_or(&NO_TEXT, |m| &m.description),
         state: i.state,
-        reason: i.reason.as_deref().filter(|_| failed).or((i.state == Outdated && catalog.get(i.name.as_str()).is_none()).then_some(NOT_IN_RELEASE)),
+        reason: i.reason.as_deref().filter(|_| failed).or((i.state == Outdated && catalog.get(i.name.as_str()).is_none())
+            .then_some(if catalog.modules.is_empty() { CATALOG_UNREAD } else { NOT_IN_RELEASE })),
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,
@@ -718,6 +722,21 @@ mod tests {
         assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
         assert_eq!((&oo["state"], &oo["reason"]), (&json!("outdated"), &json!("в этом выпуске модуля нет")), "{oo}");
         assert_eq!((&pp["state"], pp.get("reason")), (&json!("outdated"), None), "{pp}");
+        m.shutdown().await;
+    }
+
+    // M5: каталог не прочитан — `outdated` получает «каталог выпуска не прочитан», а не «модуля
+    // нет». Мутация: причина всегда «в этом выпуске модуля нет» → красный.
+    #[tokio::test]
+    async fn modules_list_outdated_with_unread_catalog() {
+        let mut x = hx().await;
+        let mut old = test_module(&x.d.join("mods"), "oo", "exec sleep 1000");
+        Arc::make_mut(&mut old.manifest).version = "0.0.1".into();
+        let mut tap = x.w.bus.tap();
+        let m = x.modules(vec![old]);
+        until(&mut tap, &m, "oo", ModuleState::Outdated).await;
+        let (_, v) = x.call("GET", "/api/modules", None).await;
+        assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!("каталог выпуска не прочитан")), "{v}");
         m.shutdown().await;
     }
 
