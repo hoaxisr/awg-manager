@@ -1,0 +1,241 @@
+//! Каталог выпуска (installer.md): какие модули есть, откуда их качать и чем проверять.
+//! Разбирается строго: неизвестное поле — отказ, правила, которых не выражает serde,
+//! проверяет `Catalog::parse`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::manifest::L10n;
+use crate::name::ModuleName;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Catalog {
+    pub version: String,
+    pub modules: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Entry {
+    pub name: ModuleName,
+    pub title: L10n,
+    pub description: L10n,
+    pub requires: Vec<ModuleName>,
+    /// Ключ — архитектура сборки модуля.
+    pub archives: BTreeMap<String, Archive>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Archive {
+    pub url: String,
+    pub size: u64,
+    pub unpacked_size: u64,
+    pub sha256: String,
+}
+
+impl Catalog {
+    pub fn parse(bytes: &[u8]) -> Result<Catalog, String> {
+        let c: Catalog = serde_json::from_slice(bytes).map_err(|e| format!("каталог: {e}"))?;
+        c.check()?;
+        Ok(c)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Entry> {
+        self.modules.iter().find(|e| e.name.as_str() == name)
+    }
+
+    /// `names` и их зависимости без повторов, зависимости первыми. Имя вне каталога остаётся
+    /// в списке как есть: решает вызывающий (`get` вернёт `None`).
+    pub fn order(&self, names: &[ModuleName]) -> Vec<ModuleName> {
+        fn visit(c: &Catalog, n: &ModuleName, out: &mut Vec<ModuleName>) {
+            if out.contains(n) {
+                return;
+            }
+            if let Some(e) = c.get(n.as_str()) {
+                for d in &e.requires {
+                    visit(c, d, out);
+                }
+            }
+            out.push(n.clone());
+        }
+        let mut out = Vec::new();
+        for n in names {
+            visit(self, n, &mut out);
+        }
+        out
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        for e in &self.modules {
+            if !seen.insert(e.name.as_str()) {
+                return Err(format!("каталог: modules.name = {:?}: имя повторено", e.name.as_str()));
+            }
+        }
+        for e in &self.modules {
+            for r in &e.requires {
+                if *r == e.name {
+                    return Err(format!("каталог: {}.requires = {:?}: модуль не зависит от себя", e.name, r.as_str()));
+                }
+                if self.get(r.as_str()).is_none() {
+                    return Err(format!("каталог: {}.requires = {:?}: модуля нет в каталоге", e.name, r.as_str()));
+                }
+            }
+            for (arch, a) in &e.archives {
+                let at = format!("каталог: {}.archives.{arch}", e.name);
+                if !(a.url.starts_with("https://") || a.url.starts_with("file:///")) {
+                    return Err(format!("{at}.url = {:?}: нужен https:// или file:///", a.url));
+                }
+                if a.sha256.len() != 64 || !a.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                    return Err(format!("{at}.sha256 = {:?}: нужно 64 символа [0-9a-f]", a.sha256));
+                }
+                if a.size == 0 {
+                    return Err(format!("{at}.size = 0: размер больше нуля"));
+                }
+                if a.unpacked_size == 0 {
+                    return Err(format!("{at}.unpackedSize = 0: размер больше нуля"));
+                }
+            }
+        }
+        // Цикл: обход в глубину по `requires`, `path` — текущая цепочка.
+        fn walk<'a>(c: &'a Catalog, n: &'a ModuleName, path: &mut Vec<&'a str>, done: &mut BTreeSet<&'a str>) -> Result<(), String> {
+            if done.contains(n.as_str()) {
+                return Ok(());
+            }
+            if let Some(i) = path.iter().position(|p| *p == n.as_str()) {
+                let mut ring = path[i..].to_vec();
+                ring.push(n.as_str());
+                return Err(format!("каталог: requires: цикл {}", ring.join(" -> ")));
+            }
+            path.push(n.as_str());
+            if let Some(e) = c.get(n.as_str()) {
+                for d in &e.requires {
+                    walk(c, d, path, done)?;
+                }
+            }
+            path.pop();
+            done.insert(n.as_str());
+            Ok(())
+        }
+        let mut done = BTreeSet::new();
+        for e in &self.modules {
+            walk(self, &e.name, &mut Vec::new(), &mut done)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const H: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn sample() -> Value {
+        let ar = |u: &str| json!({"url": u, "size": 1000, "unpackedSize": 4000, "sha256": H});
+        json!({
+            "version": "3.0.1",
+            "modules": [
+                {"name": "firc", "title": {"ru": "FIRC", "en": "FIRC"}, "description": {"ru": "р", "en": "d"},
+                 "requires": [],
+                 "archives": {"mipsel": ar("https://h/firc-mipsel.tar.zst"), "mips": ar("https://h/firc-mips.tar.zst"),
+                              "aarch64": ar("file:///opt/firc-aarch64.tar.zst")}},
+                {"name": "servers", "title": {"ru": "Серверы", "en": "Servers"}, "description": {"ru": "р", "en": "d"},
+                 "requires": ["firc"],
+                 "archives": {"mipsel": ar("https://h/servers-mipsel.tar.zst")}}
+            ]
+        })
+    }
+
+    fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut v = sample();
+        f(&mut v);
+        serde_json::to_vec(&v).unwrap()
+    }
+
+    fn n(s: &str) -> ModuleName {
+        s.parse().unwrap()
+    }
+
+    // Мутация на правило: снять проверку → свой случай красный.
+    #[test]
+    fn catalog_parses_and_rejects() {
+        let l = |ru: &str, en: &str| L10n { ru: ru.into(), en: en.into() };
+        let ar = |u: &str| Archive { url: u.into(), size: 1000, unpacked_size: 4000, sha256: H.into() };
+        let want = Catalog {
+            version: "3.0.1".into(),
+            modules: vec![
+                Entry {
+                    name: n("firc"),
+                    title: l("FIRC", "FIRC"),
+                    description: l("р", "d"),
+                    requires: vec![],
+                    archives: BTreeMap::from([
+                        ("mipsel".into(), ar("https://h/firc-mipsel.tar.zst")),
+                        ("mips".into(), ar("https://h/firc-mips.tar.zst")),
+                        ("aarch64".into(), ar("file:///opt/firc-aarch64.tar.zst")),
+                    ]),
+                },
+                Entry {
+                    name: n("servers"),
+                    title: l("Серверы", "Servers"),
+                    description: l("р", "d"),
+                    requires: vec![n("firc")],
+                    archives: BTreeMap::from([("mipsel".into(), ar("https://h/servers-mipsel.tar.zst"))]),
+                },
+            ],
+        };
+        let got = Catalog::parse(&with(|_| {})).unwrap();
+        assert_eq!(got, want);
+        assert_eq!(got.get("servers").unwrap().requires, vec![n("firc")]);
+        assert!(got.get("nope").is_none());
+
+        type Case = (&'static str, fn(&mut Value));
+        let cases: [Case; 10] = [
+            ("повтор имени", |v| {
+                v["modules"][1]["name"] = json!("firc");
+                v["modules"][1]["requires"] = json!([]);
+            }),
+            ("63 символа", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(&H[..63])),
+            ("SHA заглавными", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(H.to_uppercase())),
+            ("http://", |v| v["modules"][0]["archives"]["mips"]["url"] = json!("http://h/a")),
+            ("зависимость от отсутствующего", |v| v["modules"][1]["requires"] = json!(["ghost"])),
+            ("цикл", |v| {
+                v["modules"][0]["requires"] = json!(["servers"]);
+            }),
+            ("size 0", |v| v["modules"][0]["archives"]["mips"]["size"] = json!(0)),
+            ("unpackedSize 0", |v| v["modules"][0]["archives"]["mips"]["unpackedSize"] = json!(0)),
+            ("лишнее поле", |v| v["modules"][0]["colour"] = json!("red")),
+            ("себя", |v| v["modules"][1]["requires"] = json!(["servers"])),
+        ];
+        let wants = [
+            "имя повторено", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\"", "ABCDEF", "http://h/a",
+            "\"ghost\": модуля нет в каталоге", "цикл firc -> servers -> firc", "archives.mips.size", "archives.mips.unpackedSize",
+            "colour", "servers.requires = \"servers\": модуль не зависит от себя",
+        ];
+        for ((what, f), want) in cases.into_iter().zip(wants) {
+            let e = Catalog::parse(&with(f)).unwrap_err();
+            assert!(e.contains(want), "{what}: {e}");
+        }
+        assert!(Catalog::parse(b"{").is_err());
+    }
+
+    // Мутация: вернуть `names` → красный.
+    #[test]
+    fn catalog_order_dependencies_first() {
+        let e = |name: &str, req: &[&str]| {
+            json!({"name": name, "title": {"ru": "т", "en": "t"}, "description": {"ru": "р", "en": "d"},
+                   "requires": req, "archives": {}})
+        };
+        let mut v = sample();
+        v["modules"] = json!([e("aa", &["bb"]), e("bb", &["cc"]), e("cc", &[])]);
+        let c = Catalog::parse(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(c.order(&[n("aa")]), vec![n("cc"), n("bb"), n("aa")]);
+        assert_eq!(c.order(&[n("aa"), n("cc")]), vec![n("cc"), n("bb"), n("aa")]);
+        assert_eq!(c.order(&[n("cc"), n("aa")]), vec![n("cc"), n("bb"), n("aa")]);
+    }
+}
