@@ -3,24 +3,19 @@
 
 	export type GroupLed = 'gray' | 'green' | 'yellow' | 'red' | 'running';
 
-	interface KindStyle {
-		label: string;
-		color: string;
-		bg: string;
-	}
-
-	const KIND_STYLES: Record<string, KindStyle> = {
-		'wg':     { label: 'WG',      color: '#7aa2f7', bg: 'rgba(122,162,247,0.14)' },
-		'awg':    { label: 'AWG',     color: '#7aa2f7', bg: 'rgba(122,162,247,0.14)' },
-		'awg1.0': { label: 'AWG 1.0', color: '#7aa2f7', bg: 'rgba(122,162,247,0.14)' },
-		'awg1.5': { label: 'AWG 1.5', color: '#7dcfff', bg: 'rgba(125,207,255,0.14)' },
-		'awg2.0': { label: 'AWG 2.0', color: '#7dcfff', bg: 'rgba(125,207,255,0.14)' },
-		'awg3':   { label: 'AWG 3.0', color: '#bb9af7', bg: 'rgba(187,154,247,0.14)' },
-		'awg3.1': { label: 'AWG 3.1', color: '#bb9af7', bg: 'rgba(187,154,247,0.14)' },
-		'xray':   { label: 'XRAY',    color: '#bb9af7', bg: 'rgba(187,154,247,0.14)' },
-		'vless':  { label: 'VLESS',   color: '#bb9af7', bg: 'rgba(187,154,247,0.14)' },
-		'hy2':    { label: 'HY2',     color: '#f7768e', bg: 'rgba(247,118,142,0.14)' },
-		'ss':     { label: 'SS',      color: '#9ece6a', bg: 'rgba(158,206,106,0.14)' },
+	/** Цвет значка — семейство палитры `--family-*` (app.css): в обеих темах не ниже 4,5:1. */
+	const KINDS: Record<string, { label: string; family: string }> = {
+		'wg':     { label: 'WG', family: 'routing' },
+		'awg':    { label: 'AWG', family: 'routing' },
+		'awg1.0': { label: 'AWG 1.0', family: 'routing' },
+		'awg1.5': { label: 'AWG 1.5', family: 'feature' },
+		'awg2.0': { label: 'AWG 2.0', family: 'feature' },
+		'awg3':   { label: 'AWG 3.0', family: 'policy' },
+		'awg3.1': { label: 'AWG 3.1', family: 'policy' },
+		'xray':   { label: 'XRAY', family: 'policy' },
+		'vless':  { label: 'VLESS', family: 'policy' },
+		'hy2':    { label: 'HY2', family: 'singbox-runtime' },
+		'ss':     { label: 'SS', family: 'network' },
 	};
 
 	// Функция, а не константа: подписи берутся из словаря при вызове,
@@ -108,7 +103,7 @@
 		highlight = false,
 	}: Props = $props();
 
-	const kindStyle = $derived(kind ? KIND_STYLES[kind] : null);
+	const kindBadge = $derived(kind ? KINDS[kind] : null);
 	const isSingbox = $derived(!isGlobal && !kind?.startsWith('awg') && kind !== 'wg');
 	const plannedTests = $derived(getPlannedTests(isGlobal, isSingbox));
 	const showPlanned = $derived(expanded && !body && tests.length === 0);
@@ -124,11 +119,11 @@
 			aria-expanded={expanded}
 		>
 			<span class="led led-{led}"></span>
-			{#if kindStyle}
+			{#if kindBadge}
 				<span
 					class="kind-badge"
-					style="color:{kindStyle.color};background:{kindStyle.bg};border-color:{kindStyle.color}22"
-				>{kindStyle.label}</span>
+					style="color:var(--family-{kindBadge.family}-fg);background:var(--family-{kindBadge.family}-bg);border-color:var(--family-{kindBadge.family}-bd)"
+				>{kindBadge.label}</span>
 			{/if}
 			<span class="name">{name}</span>
 			{#if subtitle}<span class="subtitle">{subtitle}</span>{/if}
@@ -274,6 +269,18 @@
 		font-size: 11px;
 		color: var(--color-text-muted);
 		flex-shrink: 0;
+	}
+
+	/* Телефон: имя уходит под значок, иначе от него остаётся «DE Fran…». */
+	@media (max-width: 480px) {
+		.title-btn {
+			flex-wrap: wrap;
+			row-gap: 2px;
+		}
+		.name {
+			white-space: normal;
+			overflow-wrap: anywhere;
+		}
 	}
 
 	.chev {

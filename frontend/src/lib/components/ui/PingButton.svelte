@@ -116,7 +116,7 @@
 		background: none;
 		border: 1px solid transparent;
 		color: var(--color-text-muted);
-		font-family: var(--font-mono, monospace);
+		font-family: inherit;
 		font-size: 12px;
 		font-weight: 500;
 		padding: 2px 6px;

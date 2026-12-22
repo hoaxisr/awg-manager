@@ -36,6 +36,7 @@
 		padding: 16px;
 		border-radius: 8px;
 		background: var(--color-bg-tertiary);
+		overflow-wrap: anywhere;
 	}
 
 	.load-error-title {
@@ -47,7 +48,6 @@
 		max-width: 100%;
 		font-size: 12px;
 		color: var(--color-text-muted);
-		overflow-wrap: anywhere;
 	}
 
 	.load-error-details summary {

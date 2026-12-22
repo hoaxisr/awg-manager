@@ -100,6 +100,15 @@
 		cursor: pointer;
 	}
 
+	@media (pointer: coarse) {
+		.burger {
+			min-width: 40px;
+			min-height: 40px;
+			align-items: center;
+			justify-content: center;
+		}
+	}
+
 	@media (max-width: 960px) {
 		.app-header {
 			padding: 0 16px;

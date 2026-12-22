@@ -32,7 +32,9 @@
 </div>
 
 <style>
+    /* Длинное слово без пробелов (имя, адрес, ответ сервера) переносится, а не раздвигает страницу. */
     .empty-state {
+        overflow-wrap: anywhere;
         display: flex;
         flex-direction: column;
         align-items: center;

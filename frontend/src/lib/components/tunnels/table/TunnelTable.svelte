@@ -37,6 +37,7 @@
 	const hasPing = $derived(columns.some((c) => c.id === 'ping'));
 </script>
 
+<div class="table-box">
 <table class="tunnel-table" aria-label={ariaLabel}>
 	<thead>
 		<tr>
@@ -224,8 +225,20 @@
 		{/each}
 	</tbody>
 </table>
+</div>
 
 <style>
+	/* Складывается по ширине своего места, а не окна: рядом с меню страница уже окна. */
+	.table-box {
+		container-type: inline-size;
+	}
+
+	/* Контейнер — отдельный слой: меню нижней строки иначе ушло бы под следующий раздел. */
+	.table-box:has(:global(.row-menu-list)) {
+		position: relative;
+		z-index: 1;
+	}
+
 	.tunnel-table {
 		width: 100%;
 		border-collapse: collapse;
@@ -268,11 +281,6 @@
 		color: var(--color-accent);
 		cursor: pointer;
 		text-align: left;
-		text-decoration: none;
-	}
-
-	.name-link:hover {
-		text-decoration: underline;
 	}
 
 	.name-text {
@@ -321,7 +329,7 @@
 		background: var(--color-bg-secondary);
 	}
 
-	.col-server {
+	td.col-server {
 		font-family: var(--font-mono);
 	}
 
@@ -379,14 +387,14 @@
 		color: var(--color-text-muted);
 	}
 
-	@media (min-width: 1181px) {
+	@container (min-width: 871px) {
 		.masked {
 			white-space: nowrap;
 		}
 	}
 
-	/* Планшет и узкое окно: без этого таблица не помещается рядом с меню. */
-	@media (max-width: 1180px) {
+	/* Планшет и узкое окно: без этого таблица не помещается. */
+	@container (max-width: 870px) {
 		.wide-only {
 			display: none;
 		}
@@ -397,8 +405,8 @@
 		}
 	}
 
-	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX; CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
-	@media (max-width: 760px) {
+	/* Узкое место (телефон, планшет, окно 1024 рядом с меню): строка = [переключатель | две линии | ⋮]. */
+	@container (max-width: 760px) {
 		thead,
 		.col-server:not(.col-phone),
 		.col-node:not(.col-phone),
