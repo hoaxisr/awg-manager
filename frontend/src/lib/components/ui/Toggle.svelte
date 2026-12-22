@@ -272,7 +272,7 @@
         position: relative;
         width: 26px;
         height: 42px;
-        background: var(--color-bg-tertiary);
+        background: var(--color-border);
         border-radius: var(--radius-sm);
         box-shadow:
             inset 0 2px 4px rgba(0, 0, 0, 0.3),
