@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use awgm_proto::SPOOL_DIR;
 use serde_json::Value;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::ndms::bus::{self, BUS_SOCKET};
 use crate::ndms::firmware::{self, COMPONENTS_XML};
-use crate::ndms::hooks::{self, NDM_DIR, SPOOL_DIR, SPOOL_FILE};
+use crate::ndms::hooks::{self, NDM_DIR, SPOOL_FILE};
 use crate::ndms::save::{self, SaveClose};
 use crate::ndms::token::SysNdmc;
 use crate::ndms::transport::{self, RciConfig};

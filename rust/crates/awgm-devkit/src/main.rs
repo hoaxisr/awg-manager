@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use awgm_devkit::auth::FakeAuth;
 use awgm_devkit::{FakeNdms, KN1810, Reply, SPOOL_FILE, push_hook_line};
 use awgm_proto::name::ModuleName;
-use awgm_proto::{RUN_DIR, VERSION, module_sock_file};
+use awgm_proto::{RUN_DIR, SPOOL_DIR, SUN_PATH_MAX, VERSION, module_sock_file};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
@@ -35,10 +35,11 @@ const USAGE: &str = "usage: awgm-devkit up --module <имя> [--dir <катал�
 const LOGIN: &str = "admin";
 const PASSWORD: &str = "keenetic-dev";
 const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
-/// Предел `sun_path` (SUN_LEN) — тот же, что у `coresock::check_sock_len` ядра.
-const SUN_PATH_MAX: usize = 108;
 /// Файл запущенного `up` в его каталоге: адреса фейков для `hook` и `ndms`.
 const UP_FILE: &str = ".up.json";
+/// Замок каталога: держит работающий `up`. Файл не удаляется — замок на удалённом иноде
+/// никого не исключает.
+const LOCK_FILE: &str = ".up.lock";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -141,6 +142,18 @@ fn check_sock_len(dir: &Path, name: &ModuleName) -> Result<(), String> {
     Ok(())
 }
 
+/// Каталог занят до закрытия файла; занят другим `up` — отказ. Умерший `up` отпускает сам.
+fn lock_dir(dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let p = dir.join(LOCK_FILE);
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    f.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => format!("{}: каталог занят другим `awgm-devkit up`; задайте свой: --dir", dir.display()),
+        std::fs::TryLockError::Error(e) => format!("{}: {e}", p.display()),
+    })?;
+    Ok(f)
+}
+
 /// `<dir>/module`: манифест с `version` (В2, `stamp`) и ссылка на бинарь модуля.
 fn prepare_module(dir: &Path, src: &Sources) -> Result<(), String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
@@ -170,9 +183,9 @@ fn system_name(id: &str) -> Option<String> {
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{prefix}{n}"))
 }
 
-/// Spool хуков под `root`: каталог — `ndms::hooks::SPOOL_DIR` ядра (`<RUN_DIR>/hooks`).
+/// Spool хуков под `root`.
 fn spool_file(root: &Path) -> PathBuf {
-    root.join(RUN_DIR.trim_start_matches('/')).join("hooks").join(SPOOL_FILE)
+    root.join(SPOOL_DIR.trim_start_matches('/')).join(SPOOL_FILE)
 }
 
 /// Запись, созданная в фейке: устройство в sysfs под `root` и хук `ifcreated`, как у NDMS.
@@ -220,8 +233,16 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
     // Отказы — до любых действий: ни каталогов, ни процессов.
     check_sock_len(&dir, name)?;
     let src = sources(repo, name)?;
+    // До первой записи в каталог и до выхода: работающий `up` чужих правок не видит.
+    let _lock = lock_dir(&dir)?;
     let (data, root) = (dir.join("data"), dir.join("root"));
-    for d in [&data, &root.join("sys/class/net")] {
+    let net = root.join("sys/class/net");
+    // Список фейка на каждом запуске свежий — устройства прошлого запуска были бы лишними.
+    match std::fs::remove_dir_all(&net) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", net.display())),
+        _ => {}
+    }
+    for d in [&data, &net] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     prepare_module(&dir, &src)?;
@@ -255,13 +276,21 @@ async fn run_core(src: &Sources, a: &UpArgs, dir: &Path, rci: SocketAddr, auth: 
         .spawn()
         .map_err(|e| format!("{}: {e}", src.core.display()))?;
     let pid = child.id().expect("pid до ожидания");
-    let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).lines();
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr piped"));
+    // Байтами: строка не-UTF-8 — не конец stderr. Начало строки, прочитанное до сигнала,
+    // остаётся здесь до следующего `read_until`.
+    let mut buf = Vec::new();
     let (mut rejected, mut signalled, mut fail) = (false, false, None);
     loop {
         tokio::select! {
-            l = lines.next_line() => {
+            r = stderr.read_until(b'\n', &mut buf) => {
+                r.map_err(|e| format!("stderr ядра: {e}"))?;
                 // Конец stderr — ядро вышло.
-                let Ok(Some(l)) = l else { break };
+                if buf.is_empty() {
+                    break;
+                }
+                let line = std::mem::take(&mut buf);
+                let l = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line));
                 log::err(&l);
                 rejected |= l.starts_with("usage:");
                 if let Some(listen) = l.strip_prefix("I HTTP: ") {
@@ -284,7 +313,7 @@ async fn run_core(src: &Sources, a: &UpArgs, dir: &Path, rci: SocketAddr, auth: 
     let st = child.wait().await.map_err(|e| format!("ожидание ядра: {e}"))?;
     if let Some(e) = fail {
         Err(e)
-    } else if signalled || st.success() {
+    } else if st.success() {
         Ok(())
     } else if rejected {
         Err(format!("ядро отвергло --module: собрано без feature dev; соберите — {}", build_cmd(&a.module)))
@@ -294,11 +323,19 @@ async fn run_core(src: &Sources, a: &UpArgs, dir: &Path, rci: SocketAddr, auth: 
 }
 
 /// SIGTERM ядру (pid — наш потомок, ещё не подобранный: ожидание — после конца stderr).
+/// `false` — не отправлен: следующий сигнал повторит попытку.
 fn term_core(pid: u32) -> bool {
-    if let Err(e) = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status() {
-        log::err(format_args!("kill -TERM {pid}: {e}"));
+    match std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status() {
+        Ok(st) if st.success() => true,
+        Ok(st) => {
+            log::err(format_args!("kill -TERM {pid}: {st}"));
+            false
+        }
+        Err(e) => {
+            log::err(format_args!("kill -TERM {pid}: {e}"));
+            false
+        }
     }
-    true
 }
 
 /// `--module <имя>` или `--dir <каталог>` (ровно один) в начале; остальное — позиционные.
@@ -344,6 +381,10 @@ fn hook(args: &[&str]) -> Result<(), String> {
         }
     }
     let sysname = sysname.ok_or_else(|| format!("{id}: имя устройства не выводится по id — задайте system_name="))?;
+    // `&` и перевод строки дали бы лишнее поле или вторую строку в spool.
+    if let Some(v) = [*id, &sysname, layer, level, address].into_iter().find(|v| v.contains(|c: char| c == '&' || c.is_control())) {
+        return Err(format!("{v:?}: `&` и управляющие символы в строке хука недопустимы"));
+    }
     let up = read_up(&dir)?;
     let root = PathBuf::from(up["dir"].as_str().ok_or("в .up.json нет dir")?).join("root");
     let file = spool_file(&root);
@@ -381,7 +422,7 @@ async fn ndms(args: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::{Spool, TmpDir};
+    use awgm_devkit::TmpDir;
 
     fn hello() -> ModuleName {
         "hello".parse().unwrap()
@@ -450,15 +491,81 @@ mod tests {
         r
     }
 
-    // Review Focus 2. Мутация: проверка длины после проверки бинарей → отказ «нет бинаря», красный.
+    /// Заглушка `awgm-core` в `fake_repo`. Исполняемый файл пишет `install`, не этот процесс:
+    /// копия нашего дескриптора записи в чужом `fork` параллельного теста дала бы ETXTBSY.
+    fn stub_core(repo: &Path, body: &str) {
+        let src = repo.join("core.src");
+        std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let ok = std::process::Command::new("install").arg("-m755").arg(&src).arg(repo.join("rust/target/debug/awgm-core")).status().unwrap();
+        assert!(ok.success());
+    }
+
+    // Мутация: не смотреть на `usage:` → «ядро вышло» без команды сборки, красный.
+    #[tokio::test]
+    async fn up_core_without_dev_refused() {
+        let repo = fake_repo(true, true);
+        stub_core(&repo, "echo 'usage: awgm-core serve' >&2\nexit 1");
+        let e = up(&repo, up_args(&repo.join("dev"))).await.unwrap_err();
+        assert!(e.contains("без feature dev") && e.contains(&build_cmd(&hello())), "{e}");
+    }
+
+    // Мутация: чтение строками UTF-8 → первая строка обрывает чтение, `usage:` не увидена, красный.
+    #[tokio::test]
+    async fn up_reads_stderr_past_non_utf8() {
+        let repo = fake_repo(true, true);
+        stub_core(&repo, "printf '\\377\\nusage: x\\n' >&2\nexit 1");
+        let e = up(&repo, up_args(&repo.join("dev"))).await.unwrap_err();
+        assert!(e.contains("без feature dev"), "{e}");
+    }
+
+    // Мутация: не чистить `sys/class/net` → устройство прошлого запуска на месте, красный.
+    #[tokio::test]
+    async fn up_drops_devices_of_previous_run() {
+        let repo = fake_repo(true, true);
+        stub_core(&repo, "exit 0");
+        let net = repo.join("dev/root/sys/class/net");
+        std::fs::create_dir_all(net.join("nwg5")).unwrap();
+        std::fs::write(net.join("nwg5/uevent"), "DEVTYPE=wireguard\n").unwrap();
+        up(&repo, up_args(&repo.join("dev"))).await.unwrap();
+        assert_eq!(std::fs::read_dir(&net).unwrap().count(), 0);
+    }
+
+    // Мутация: без замка → манифест переписан, `.up.json` удалён, красный.
+    #[tokio::test]
+    async fn up_busy_dir_refused_untouched() {
+        let repo = fake_repo(true, true);
+        stub_core(&repo, "exit 0");
+        let dir = repo.join("dev");
+        let _held = lock_dir(&dir).unwrap();
+        let files = [dir.join(UP_FILE), dir.join("module/manifest.json"), dir.join("root/sys/class/net/nwg5/uevent")];
+        for f in &files {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "чужое").unwrap();
+        }
+        let e = up(&repo, up_args(&dir)).await.unwrap_err();
+        assert!(e.contains(&dir.display().to_string()) && e.contains("занят"), "{e}");
+        for f in &files {
+            assert_eq!(std::fs::read_to_string(f).unwrap(), "чужое", "{}", f.display());
+        }
+        assert_eq!(std::fs::read_dir(dir.join("module")).unwrap().count(), 1, "ссылка на бинарь создана");
+    }
+
+    // Review Focus 2. Мутации: проверка длины после проверки бинарей → отказ «нет бинаря»;
+    // предел 109 или 107 → красный.
     #[tokio::test]
     async fn up_long_dir_refused() {
         let repo = fake_repo(false, false);
-        let dir = repo.join("d".repeat(100));
+        let sock = |dir: &Path| dir.join("root/var/run/awgm-core/mod-hello.sock").as_os_str().len();
+        let dir = repo.join("d".repeat(1 + 108 - sock(&repo.join("d"))));
+        assert_eq!(sock(&dir), 108);
         let e = up(&repo, up_args(&dir)).await.unwrap_err();
-        let want = dir.join("root/var/run/awgm-core/mod-hello.sock").as_os_str().len();
-        assert!(e.contains(&format!("{want} байт")) && e.contains("--dir"), "{e}");
+        assert!(e.contains("108 байт") && e.contains("--dir"), "{e}");
         assert!(!dir.exists(), "каталог создан до отказа");
+        // На байт короче длина проходит: отказ — следующий, по манифесту.
+        let dir = repo.join("d".repeat(108 - sock(&repo.join("d"))));
+        assert_eq!(sock(&dir), 107);
+        let e = up(&repo, up_args(&dir)).await.unwrap_err();
+        assert!(e.contains("нет манифеста"), "{e}");
     }
 
     // F23. Мутация: не проверять манифест → отказ по бинарю без пути манифеста, красный.
@@ -482,7 +589,8 @@ mod tests {
         assert!(!dir.exists());
     }
 
-    // Мутация: другой порядок полей (или `system_name` не по типу id) → красный.
+    // Литерал — строка скрипта хука (`ndms/hook-script.sh`) при `t` из одних нулей. Мутация:
+    // другой порядок полей (или `system_name` не по типу id) → красный.
     #[test]
     fn hook_line_roundtrip() {
         let d = TmpDir::new("hook");
@@ -490,10 +598,28 @@ mod tests {
         std::fs::create_dir_all(spool_file(&d.join("root")).parent().unwrap()).unwrap();
         hook(&["--dir", d.to_str().unwrap(), "ifcreated", "Wireguard2", "level=running"]).unwrap();
         let got = std::fs::read_to_string(spool_file(&d.join("root"))).unwrap();
-        let s = Spool::new();
-        s.push_line("ifcreated", "Wireguard2", "nwg2", "", "running", "");
-        assert_eq!(got, std::fs::read_to_string(s.file()).unwrap());
-        assert!(got.starts_with("type=ifcreated&id=Wireguard2&system_name=nwg2&"), "{got}");
+        assert_eq!(got, "type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=running&address=&t=0.00\n");
+    }
+
+    // Мутация: без проверки (или проверка не всех полей) → строка в spool, красный.
+    #[test]
+    fn hook_field_separators_refused() {
+        let d = TmpDir::new("hook-sep");
+        std::fs::write(d.join(UP_FILE), json!({"dir": &*d}).to_string()).unwrap();
+        let spool = spool_file(&d.join("root"));
+        std::fs::create_dir_all(spool.parent().unwrap()).unwrap();
+        for bad in ["a&level=up", "a\ntype=ifcreated", "a\r"] {
+            for field in ["id", "system_name", "layer", "level", "address"] {
+                let pair = format!("{field}={bad}");
+                let args = match field {
+                    "id" => vec!["--dir", d.to_str().unwrap(), "ifcreated", bad, "system_name=nwg2"],
+                    _ => vec!["--dir", d.to_str().unwrap(), "ifcreated", "Wireguard2", &pair],
+                };
+                let e = hook(&args).unwrap_err();
+                assert!(e.contains(&format!("{bad:?}")), "{pair:?}: {e}");
+            }
+        }
+        assert!(!spool.exists());
     }
 
     #[test]

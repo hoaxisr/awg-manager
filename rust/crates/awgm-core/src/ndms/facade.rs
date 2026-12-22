@@ -531,7 +531,7 @@ impl NdmsConfig {
         Self {
             rci: RciConfig::router(),
             bus_socket: PathBuf::from(bus::BUS_SOCKET),
-            spool_dir: PathBuf::from(hooks::SPOOL_DIR),
+            spool_dir: PathBuf::from(awgm_proto::SPOOL_DIR),
             ndm_dir: PathBuf::from(hooks::NDM_DIR),
             sysfs: PathBuf::from("/sys/class/net"),
             uptime: save::read_uptime,

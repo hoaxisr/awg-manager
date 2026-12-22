@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use awgm_proto::{CORE_SOCK_FILE, RUN_DIR};
+use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
 use cli::USAGE;
 use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
@@ -31,7 +31,7 @@ use module::{Installed, Modules, Paths};
 use ndms::bus::BUS_SOCKET;
 use ndms::facade::{self, NdmsConfig};
 use ndms::firmware::{self, COMPONENTS_XML, Release};
-use ndms::hooks::{NDM_DIR, SPOOL_DIR};
+use ndms::hooks::NDM_DIR;
 use ndms::token::SysNdmc;
 use ndms::transport::RciConfig;
 use store::StoreHandle;

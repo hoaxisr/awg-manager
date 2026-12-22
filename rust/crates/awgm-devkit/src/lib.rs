@@ -240,6 +240,10 @@ impl FakeState {
         (v.as_object().is_some_and(|o| o.is_empty()) && self.key_of(id).is_none()).then(|| id.clone())
     }
 
+    fn posts(&self) -> Vec<Value> {
+        self.reqs.iter().filter(|r| r.method == "POST").map(|r| r.body.clone()).collect()
+    }
+
     fn rule_for(&self, cmd: &Value) -> Reply {
         let text = cmd.to_string();
         self.rules.iter().find(|(s, r)| !matches!(r, Reply::FailList) && text.contains(s.as_str())).map_or(Reply::Ok, |(_, r)| r.clone())
@@ -316,7 +320,7 @@ impl FakeNdms {
 
     /// Тела POST по порядку; батч — одним элементом-массивом, как пришёл.
     pub fn posts(&self) -> Vec<Value> {
-        self.st.lock().unwrap().reqs.iter().filter(|r| r.method == "POST").map(|r| r.body.clone()).collect()
+        self.st.lock().unwrap().posts()
     }
 
     pub fn gets(&self, path_prefix: &str) -> usize {
@@ -390,7 +394,7 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
         let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap() };
         // Ручка devkit (`awgm-devkit ndms`), не RCI: в принятые не пишется.
         if method == "GET" && path == "/devkit/requests" {
-            let posts: Vec<Value> = st.lock().unwrap().reqs.iter().filter(|r| r.method == "POST").map(|r| r.body.clone()).collect();
+            let posts = st.lock().unwrap().posts();
             s.write_all(resp("200 OK", "", &Value::Array(posts).to_string()).as_bytes()).await.unwrap();
             continue;
         }

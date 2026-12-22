@@ -28,6 +28,10 @@ pub const HEADER_CORE_VERSION: &str = "Awgm-Core-Version";
 /// Каталог сокетов и рабочих каталогов модулей на роутере (tmpfs).
 pub const RUN_DIR: &str = "/var/run/awgm-core";
 pub const CORE_SOCK_FILE: &str = "core.sock";
+/// Каталог spool хуков ndm: создаёт читатель ядра, пишет скрипт хука.
+pub const SPOOL_DIR: &str = "/var/run/awgm-core/hooks";
+/// Предел `sun_path` (с завершающим нулём): путь в 108 байт и длиннее не привязать.
+pub const SUN_PATH_MAX: usize = 108;
 
 /// Имя файла сокета модуля в `RUN_DIR`.
 pub fn module_sock_file(name: &ModuleName) -> String {

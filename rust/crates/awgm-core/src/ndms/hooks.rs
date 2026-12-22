@@ -14,7 +14,6 @@ use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-pub const SPOOL_DIR: &str = "/var/run/awgm-core/hooks";
 pub const SPOOL_FILE: &str = "ndm-hooks";
 pub const SCRIPT_NAME: &str = "50-awgm-core.sh";
 pub const NDM_DIR: &str = "/opt/etc/ndm";

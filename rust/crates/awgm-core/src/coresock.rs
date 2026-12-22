@@ -15,7 +15,7 @@ use awgm_proto::events::{Blocked, CoreEvent, Publish, Ready};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
-use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE};
+use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, SUN_PATH_MAX};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::connect_info::{ConnectInfo, Connected};
@@ -38,9 +38,6 @@ use crate::store::StoreHandle;
 use crate::tunnel::link;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit};
 use crate::tunnel::supervisor::{TunnelError, Tunnels};
-
-/// Предел `sun_path` (с завершающим нулём): путь в 108 байт и длиннее не привязать.
-pub(crate) const SUN_PATH_MAX: usize = 108;
 
 /// Путь сокета помещается в `sun_path`; иначе отказ с путём и длиной.
 pub(crate) fn check_sock_len(path: &Path) -> Result<(), String> {

@@ -5,9 +5,9 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -27,20 +27,53 @@ fn mtime(p: &Path) -> SystemTime {
     std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// Бинари — соседи devkit, и это те, что возьмёт `up` (`rust/target/debug`); hello не
+/// Исходник новее бинаря `bin`. Список — из dep-файла cargo рядом с бинарём: ровно то, из чего
+/// он собран, вместе с общими библиотеками и без файлов одних тестов — их правка бинарь не
+/// пересобирает.
+fn newer_source(bin: &Path) -> Option<PathBuf> {
+    let deps = bin.with_extension("d");
+    let text = std::fs::read_to_string(&deps).unwrap_or_else(|e| panic!("{}: {e}", deps.display()));
+    let (_, list) = text.lines().next().unwrap().split_once(": ").unwrap();
+    let built = mtime(bin);
+    // Удалённый исходник — бинарь тоже устарел.
+    let newer = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).map_or(true, |t| t > built);
+    // Пробел в пути cargo пишет как `\ `.
+    list.replace("\\ ", "\0").split(' ').map(|p| PathBuf::from(p.replace('\0', " "))).find(newer)
+}
+
+/// Бинари — соседи devkit, и это те, что возьмёт `up` (`rust/target/debug`); ни один не
 /// старше своих исходников. Иначе — провал с командой сборки.
 fn check_bins() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
     assert_eq!(bins().canonicalize().unwrap(), repo.join("rust/target/debug"), "up берёт бинари из rust/target/debug");
     for b in ["awgm-core", "awgm-mod-hello"] {
-        assert!(bins().join(b).is_file(), "нет {b}: соберите — {BUILD}");
+        let bin = bins().join(b);
+        assert!(bin.is_file(), "нет {b}: соберите — {BUILD}");
+        if let Some(f) = newer_source(&bin) {
+            panic!("{b} старше {}: соберите — {BUILD}", f.display());
+        }
     }
-    let built = mtime(&bins().join("awgm-mod-hello"));
-    let src = repo.join("rust/crates/awgm-mod-hello/src");
-    for f in std::fs::read_dir(&src).unwrap() {
-        let f = f.unwrap().path();
-        assert!(mtime(&f) <= built, "awgm-mod-hello старше {}: соберите — {BUILD}", f.display());
-    }
+}
+
+// Мутация: смотреть только первый исходник списка → красный.
+#[test]
+fn newer_source_checks_every_dep() {
+    let d = TmpDir::new("deps");
+    let t = SystemTime::now();
+    let file = |name: &str, at: SystemTime| {
+        let f = std::fs::File::create(d.join(name)).unwrap();
+        f.set_modified(at).unwrap();
+        d.join(name)
+    };
+    let (bin, a) = (file("bin", t), file("a.rs", t - Duration::from_secs(1)));
+    let b = file("b c.rs", t);
+    let escaped = b.display().to_string().replace(' ', "\\ ");
+    std::fs::write(d.join("bin.d"), format!("{}: {} {escaped}\n", bin.display(), a.display())).unwrap();
+    assert_eq!(newer_source(&bin), None);
+    file("b c.rs", t + Duration::from_secs(1));
+    assert_eq!(newer_source(&bin), Some(b.clone()));
+    std::fs::remove_file(&b).unwrap();
+    assert_eq!(newer_source(&bin), Some(b));
 }
 
 /// Дети `pid` по `/proc/<n>/stat`: pid и `comm`.
@@ -145,6 +178,68 @@ fn until_line<T>(rx: &Receiver<String>, seen: &mut Vec<String>, f: impl Fn(&str)
     }
 }
 
+/// Исполняемый скрипт: пишет `install`, не этот процесс — копия нашего дескриптора записи в
+/// чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
+fn script(path: &Path, body: &str) {
+    let src = path.with_extension("src");
+    std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
+    assert!(Command::new("install").arg("-m755").arg(&src).arg(path).status().unwrap().success());
+}
+
+/// `up` в репозитории-заготовке `repo` со скриптом `core` вместо `awgm-core`; `<repo>/bin`
+/// впереди в PATH. Возврат — после строки `I HTTP:` ядра.
+fn up_with_core(repo: &Path, core: &str) -> (Up, Receiver<String>, Vec<String>) {
+    for p in ["rust/crates/awgm-mod-hello", "rust/target/debug", "bin"] {
+        std::fs::create_dir_all(repo.join(p)).unwrap();
+    }
+    for (f, text) in [("rust/Cargo.toml", ""), ("rust/crates/awgm-mod-hello/manifest.json", "{}"), ("rust/target/debug/awgm-mod-hello", "")] {
+        std::fs::write(repo.join(f), text).unwrap();
+    }
+    script(&repo.join("rust/target/debug/awgm-core"), core);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_awgm-devkit"))
+        .args(["up", "--module", "hello", "--dir", "dev"])
+        .current_dir(repo)
+        .env("PATH", format!("{}:{}", repo.join("bin").display(), std::env::var("PATH").unwrap()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rx = lines(&mut c);
+    let up = Up::new(c);
+    let mut seen = Vec::new();
+    until_line(&rx, &mut seen, |l| l.starts_with("панель: ").then_some(()));
+    (up, rx, seen)
+}
+
+/// Ядро-заглушка: «слушает» и живёт до сигнала; один процесс.
+const IDLE_CORE: &str = "echo 'I HTTP: 127.0.0.1:1' >&2\nexec tail -f /dev/null";
+
+// `tail` умирает от SIGTERM, то есть ядро остановилось не чисто. Мутация: после сигнала код
+// ядра не смотреть → `up` вышел с 0, красный.
+#[test]
+fn up_reports_unclean_core_exit_after_signal() {
+    let repo = TmpDir::new("unclean");
+    let (mut up, rx, mut seen) = up_with_core(&repo, IDLE_CORE);
+    kill("-TERM", up.pid);
+    let st = up.wait();
+    assert_eq!(st.code(), Some(1), "{seen:#?}");
+    until_line(&rx, &mut seen, |l| l.starts_with("ядро вышло: ").then_some(()));
+}
+
+// Первый `kill` отказывает, второй шлёт сигнал. Мутация: `term_core` всегда true → второй
+// сигнал не принят, `up` не вышел, красный.
+#[test]
+fn up_retries_term_after_failed_kill() {
+    let repo = TmpDir::new("retry");
+    let (mut up, rx, mut seen) = up_with_core(&repo, IDLE_CORE);
+    script(&repo.join("bin/kill"), "if [ -e \"$0.failed\" ]; then kill \"$@\"; else : >\"$0.failed\"; exit 1; fi");
+    kill("-TERM", up.pid);
+    until_line(&rx, &mut seen, |l| l.starts_with("kill -TERM ").then_some(()));
+    kill("-TERM", up.pid);
+    up.wait();
+}
+
 /// HTTP/1.0: ответ без chunked, тело — до закрытия.
 fn call(addr: &str, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
     let mut s = TcpStream::connect(addr).unwrap();
@@ -214,6 +309,11 @@ fn hello_state(addr: &str) -> Value {
     list.into_iter().find(|m| m["name"] == "hello").unwrap_or_else(|| panic!("hello нет: {b}"))["state"].clone()
 }
 
+/// Команда devkit до её выхода.
+fn devkit(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_awgm-devkit")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).stdin(Stdio::null()).output().unwrap()
+}
+
 #[test]
 fn up_hello_end_to_end() {
     check_bins();
@@ -261,6 +361,27 @@ fn up_hello_end_to_end() {
     let file = std::fs::read_to_string(d.join("data/modules/hello.json")).unwrap();
     assert!(file.contains("e2e"), "{file}");
     until_event(&ev, invalidated("hello.note", "saved"));
+    // Второй `up` с тем же каталогом — отказ, работающий не задет.
+    let up_file = std::fs::read(d.join(".up.json")).unwrap();
+    let second = devkit(&["up", "--module", "hello", "--listen", "127.0.0.1:0", "--dir", d.to_str().unwrap()]);
+    assert!(!second.status.success());
+    let text = String::from_utf8(second.stderr).unwrap();
+    assert!(text.contains(d.to_str().unwrap()) && text.contains("занят"), "{text}");
+    assert_eq!(std::fs::read(d.join(".up.json")).unwrap(), up_file);
+    // `ndms`: запись, принятая фейком, — отдельной строкой.
+    let rci: Value = serde_json::from_slice(&up_file).unwrap();
+    let post = json!({"interface": {"E2e0": {"description": "ndms"}}});
+    let want = post.to_string();
+    let mut s = TcpStream::connect(rci["rci"].as_str().unwrap()).unwrap();
+    s.write_all(format!("POST /rci/ HTTP/1.1\r\ncontent-length: {}\r\n\r\n{want}", want.len()).as_bytes()).unwrap();
+    // Фейк закрывает соединение по концу запросов клиента.
+    s.shutdown(Shutdown::Write).unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+    let out = devkit(&["ndms", "--dir", d.to_str().unwrap()]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success() && text.lines().any(|l| l == want), "{text}");
     // 5. Падение модуля после готовности — один перезапуск.
     let core = child_named(up.pid, "awgm-core");
     let module = child_named(core, "awgm-mod-hello");

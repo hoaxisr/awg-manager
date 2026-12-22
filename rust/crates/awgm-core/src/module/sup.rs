@@ -731,7 +731,6 @@ impl Owner {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::coresock::SUN_PATH_MAX;
     use crate::data::CoreData;
     use crate::module::{Installed, ModuleInfo, Modules, ReadyError};
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
@@ -740,6 +739,7 @@ pub(crate) mod tests {
     use crate::tunnel::record::{self, TunnelCreate};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::{World, test_world};
+    use awgm_proto::SUN_PATH_MAX;
     use awgm_proto::events::HookName;
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, VecDeque};
