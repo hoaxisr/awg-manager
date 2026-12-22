@@ -19,8 +19,8 @@
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
 	import DownloadErrorNotice from '$lib/components/downloads/DownloadErrorNotice.svelte';
 	import { Link } from 'lucide-svelte';
-	import { m, uiText, type UiText } from '$lib/i18n';
-	import { reasonText } from '$lib/utils/failure';
+	import { m } from '$lib/i18n';
+	import { notifyDeleteFailure, reasonText } from '$lib/utils/failure';
 
 	interface Props {
 		files: GeoFileEntry[];
@@ -32,7 +32,6 @@
 	let addUrl = $state('');
 	let addType = $state<'geoip' | 'geosite'>('geosite');
 	let busy = $state<string | null>(null);
-	let err = $state<UiText>('');
 	// URL of the in-flight add — captured at submit time so the progress
 	// bar in the Add section keeps tracking the original download even
 	// if the user starts typing a different URL into the input or the
@@ -190,7 +189,6 @@
 		if (!submitted) return;
 		const op = captureDownloadOperation('add', submitted);
 		busy = 'add';
-		err = '';
 		lastDownload = null;
 		inFlightAddUrl = submitted;
 		activeDownload = op;
@@ -221,7 +219,6 @@
 		if (!routeSettingsReady || routeSettingsError) return;
 		const op = captureDownloadOperation('preset', url);
 		busy = 'add';
-		err = '';
 		lastDownload = null;
 		inFlightAddUrl = url;
 		activeDownload = op;
@@ -251,7 +248,6 @@
 		if (!routeSettingsReady || routeSettingsError) return;
 		const op = captureDownloadOperation('update', path);
 		busy = path;
-		err = '';
 		lastDownload = null;
 		activeDownload = op;
 		try {
@@ -295,7 +291,6 @@
 		if (!routeSettingsReady || routeSettingsError) return;
 		const op = captureDownloadOperation('sync', 'all');
 		busy = 'sync';
-		err = '';
 		lastDownload = null;
 		activeDownload = op;
 		const notes: string[] = [];
@@ -345,15 +340,13 @@
 		if (!pendingDelete) return;
 		const f = pendingDelete;
 		busy = f.path;
-		err = '';
 		try {
 			await api.deleteGeoFile(f.path);
 			onrefresh();
 		} catch (e: unknown) {
-			err = () => m.tunnels_delete_failed({ name: fileName(f.path), reason: reasonText(e) });
+			notifyDeleteFailure(fileName(f.path), e);
 		} finally {
 			busy = null;
-			// И при отказе: причина — на странице, окно её закрывало бы.
 			pendingDelete = null;
 		}
 	}
@@ -404,8 +397,6 @@
 			</Button>
 		</div>
 	</header>
-
-	{#if err}<div class="error-banner">{uiText(err)}</div>{/if}
 
     <div>
 		{#if routeSettingsError}
@@ -659,15 +650,6 @@
 	}
 	.pane-meta {
 		color: var(--text-muted);
-		font-size: 0.8125rem;
-	}
-
-	.error-banner {
-		background: rgba(247, 118, 142, 0.1);
-		border-left: 3px solid var(--error);
-		color: var(--error);
-		padding: 8px 12px;
-		border-radius: 4px;
 		font-size: 0.8125rem;
 	}
 
