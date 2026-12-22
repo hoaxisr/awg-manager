@@ -2123,21 +2123,28 @@ mod tests {
     }
 
     // Создание, начатое модулем до остановки, доводится и без него, а метка ложится последней:
-    // список до его конца интерфейса своим не назовёт. Мутация: без `creation_flight` → список
-    // не ждёт, красный.
+    // список читается после неё. Мутация: без `creation_flight` → список взят до метки, снесён
+    // только `Wireguard1`, красный.
     #[tokio::test]
     async fn remove_labeled_waits_creation_in_flight() {
         let f = FakeNdms::start(KN1810).await;
         f.set_iface("Wireguard1", json!({"description": "[awgm:aa/s1]"}));
+        f.set_iface("Wireguard2", json!({"description": ""}));
         let c = chan_on(f).await;
-        let before = c.f.gets("/rci/show/interface");
         let flight = c.r.ndms.creation_flight().await;
-        let n = c.r.ndms.clone();
-        let rm = tokio::spawn(async move { n.remove_labeled(&aa()).await });
-        // Одноместный замок ждут: `rm` дошёл до него, а не до списка.
-        assert!(tokio::time::timeout(Duration::from_millis(200), async { while c.f.gets("/rci/show/interface") == before { tokio::task::yield_now().await } }).await.is_err());
+        let module = aa();
+        let mut rm = std::pin::pin!(c.r.ndms.remove_labeled(&module));
+        tokio::select! {
+            biased;
+            r = &mut rm => panic!("{r:?}"),
+            () = std::future::ready(()) => {}
+        }
+        // Очередь владельца списка одна: запрос `rm`, будь он отправлен, исполнен раньше этого.
+        c.r.ndms.ifaces().confirm_all().await.unwrap();
+        c.f.set_iface("Wireguard2", json!({"description": "[awgm:aa/s2]"}));
         drop(flight);
-        assert_eq!(within(rm).await.unwrap(), Ok(vec!["Wireguard1".to_owned()]));
+        assert_eq!(rm.await, Ok(vec!["Wireguard1".to_owned(), "Wireguard2".to_owned()]));
+        assert_eq!(cmds(&c.f), ["Wireguard1", "Wireguard2"].map(forms::remove));
     }
 
     // В4. Мутация: чёрный список вместо белого → `show/a b` уходит, красный.

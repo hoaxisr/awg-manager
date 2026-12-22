@@ -180,6 +180,8 @@ pub(crate) struct Slot {
     name: ModuleName,
     /// `None` — файлы повреждены: владельца нет, состояние не меняется.
     installed: Option<Installed>,
+    /// Чем повреждён; у исправного — пусто.
+    broken: String,
     sh: Mutex<Shared>,
 }
 
@@ -187,9 +189,10 @@ impl Slot {
     fn new(f: Found) -> Slot {
         let sh = Shared::new(None);
         match f {
-            Found::Ok(i) => Slot { name: i.manifest.name.clone(), installed: Some(i), sh: Mutex::new(sh) },
+            Found::Ok(i) => Slot { name: i.manifest.name.clone(), installed: Some(i), broken: String::new(), sh: Mutex::new(sh) },
             Found::Broken(b) => {
-                Slot { name: b.name, installed: None, sh: Mutex::new(Shared { state: ModuleState::Failed, reason: Some(b.reason), ..sh }) }
+                let sh = Shared { state: ModuleState::Failed, reason: Some(b.reason.clone()), ..sh };
+                Slot { name: b.name, installed: None, broken: b.reason, sh: Mutex::new(sh) }
             }
         }
     }
@@ -204,6 +207,11 @@ impl Slot {
             log::error(format_args!("модуль {}: {}", self.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
         }
     }
+}
+
+/// Модуль отпущен: состояние прежнее, а «Запустить» снова применимо.
+fn released() -> Event {
+    Event::Invalidated { resource: "modules".to_owned(), reason: "released".to_owned() }
 }
 
 /// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
@@ -309,7 +317,8 @@ impl Modules {
                     reason: sh.reason.clone(),
                     waiting_for: sh.waiting_for.clone(),
                     stderr_tail: sh.tail.iter().cloned().collect(),
-                    startable: sh.startable && !sh.claimed,
+                    // Процесс при `startable` — только хук, брошенный вызвавшим.
+                    startable: sh.startable && !sh.claimed && sh.pid.is_none(),
                 }
             })
             .collect()
@@ -364,9 +373,9 @@ impl Modules {
 
     /// Остановить и занять: пока `Claim` жив, модуль не запускают ни «Запустить», ни событие, и
     /// настройки не сбрасывают. Ответ — когда процесса нет. Занят уже — `Conflict`, как и если
-    /// процесс прежнего ядра не снялся; после `shutdown` — `Closed`. У повреждённого
-    /// останавливать нечего. Отмена: занятость снята; начатая остановка доводится до конца, и
-    /// модуль остаётся `stopped`.
+    /// процесс прежнего ядра не снялся; после `shutdown` — `Closed`. Отмена: начатая остановка
+    /// доводится до конца, модуль свободен и остаётся `stopped`; у повреждённого — свободен,
+    /// когда она кончится.
     #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
     pub async fn claim(&self, name: &str) -> Result<Claim, ActionError> {
         let claim = {
@@ -383,7 +392,12 @@ impl Modules {
             // До ожидания: брошенное будущее отпускает модуль само.
             Claim { m: self.clone(), slot: slot.clone(), retired: false }
         };
-        claim.vacate().await?;
+        let claim = if claim.slot.installed.is_some() {
+            claim.vacate().await?;
+            claim
+        } else {
+            claim.oust().await?
+        };
         // Остановка ядра, начатая за время ожидания: дальше занявшему делать нечего.
         if self.x.reg.lock().closed { Err(ActionError::Closed) } else { Ok(claim) }
     }
@@ -475,7 +489,8 @@ impl Modules {
 }
 
 /// Занятый модуль (`Modules::claim`): процесса нет и без `hook` не будет. Брошен — модуль
-/// свободен и остаётся остановленным.
+/// свободен и остаётся остановленным, панель узнаёт об этом инвалидацией `modules`. О самом
+/// занятии публикует вызвавший — вместе с началом своей операции.
 pub struct Claim {
     m: Modules,
     slot: Arc<Slot>,
@@ -491,6 +506,26 @@ impl Claim {
             return Ok(());
         }
         self.m.act(self.slot.name.as_str(), Cmd::Claim).await
+    }
+
+    /// Процесс повреждённого модуля, переживший прежнее ядро, — по тем же правилам, что у
+    /// исправного. Своя задача держит `Claim`: отмена не обрывает остановку на SIGTERM, а
+    /// уборка файлов не встретится с новой записью того же имени.
+    async fn oust(self) -> Result<Claim, ActionError> {
+        let Some(paths) = self.m.x.env.as_ref().map(|e| e.paths.clone()) else { return Ok(self) };
+        let task = tokio::spawn(async move {
+            let left = sup::oust_broken(&paths, &self.slot.name).await;
+            let reason = match left {
+                Ok(()) => self.slot.broken.clone(),
+                Err(pid) => format!("{}; {}", self.slot.broken, sup::survived(pid)),
+            };
+            if left.is_err() {
+                log::error(format_args!("модуль {}: {reason}", self.slot.name));
+            }
+            lock(&self.slot.sh).reason = Some(reason);
+            left.map_err(|_| ActionError::Conflict(ModuleState::Failed)).map(|()| self)
+        });
+        task.await.unwrap_or(Err(ActionError::Closed))
     }
 
     /// Хук удаления (MODULES.md §9): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
@@ -543,6 +578,9 @@ impl Drop for Claim {
     fn drop(&mut self) {
         if !self.retired {
             lock(&self.slot.sh).claimed = false;
+            if let Some(env) = &self.m.x.env {
+                env.bus.publish(released());
+            }
         }
     }
 }
