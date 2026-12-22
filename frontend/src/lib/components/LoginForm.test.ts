@@ -51,15 +51,19 @@ describe('LoginForm: ввод', () => {
 
 	it('неверный пароль: форма на месте, логин сохранён, курсор в пустом пароле', async () => {
 		await auth.logout(); // снимает начальный loading
-		vi.spyOn(api, 'login').mockRejectedValue(new Error('Неверный логин или пароль'));
+		let refuse!: (e: Error) => void;
+		vi.spyOn(api, 'login').mockReturnValue(new Promise<never>((_, reject) => (refuse = reject)));
 		render(LoginForm);
 		const login = screen.getByLabelText<HTMLInputElement>('Логин');
 		const password = screen.getByLabelText<HTMLInputElement>('Пароль');
 		await fireEvent.input(login, { target: { value: 'admin' } });
 		await fireEvent.input(password, { target: { value: 'wrong' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Войти' }));
-		// isLoading прячет форму целиком (+layout): во время входа он молчит.
+		// Ответа ещё нет. isLoading прячет форму целиком (+layout) — во время входа он молчит.
+		expect(api.login).toHaveBeenCalledOnce();
 		expect(get(isLoading)).toBe(false);
+		expect(login.value).toBe('admin');
+		refuse(new Error('Неверный логин или пароль'));
 		expect((await screen.findByRole('alert')).textContent).toContain('Неверный логин или пароль');
 		await waitFor(() => expect(document.activeElement).toBe(password));
 		expect(login.value).toBe('admin');
