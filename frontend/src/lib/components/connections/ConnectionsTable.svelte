@@ -206,7 +206,8 @@
 	}
 	.thead {
 		position: sticky;
-		top: 0;
+		/* Шапка панели закреплена поверх страницы. */
+		top: var(--app-header-height);
 		z-index: 2;
 		background: var(--color-bg-secondary);
 		border-radius: 6px 6px 0 0;
