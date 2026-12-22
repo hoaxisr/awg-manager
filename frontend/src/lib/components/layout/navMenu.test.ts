@@ -94,7 +94,9 @@ describe('navMenu', () => {
 		expect(title('/diagnostics?tab=system&view=ports')).toBe('Система');
 		expect(title('/routing')).toBe('AWGM Route');
 		expect(title('/settings?tab=access')).toBe('Настройки панели');
-		expect(title('/settings?tab=system')).toBe('Резервные копии');
+		expect(title('/settings?tab=system')).toBe('Система и резервные копии');
+		expect(title('/settings?tab=updates')).toBe('Обновления и компоненты');
+		expect(title('/settings?tab=components')).toBe('Компоненты');
 		expect(title('/tunnels/abc')).toBe('');
 	});
 

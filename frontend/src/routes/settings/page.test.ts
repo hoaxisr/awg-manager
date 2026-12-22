@@ -102,7 +102,7 @@ describe('страница настроек: вкладки', () => {
 	});
 
 	it.each([
-		['/settings?tab=system', 'Резервные копии', '/settings#awgm-update', 'Обновления'],
+		['/settings?tab=system', 'Система и резервные копии', '/settings#awgm-update', 'Обновления'],
 		['/settings?tab=logs', 'Журнал и проверки', '/settings?feedbackFab', 'Обновления'],
 	])('ссылка поверх другой вкладки переключает её: %s (%s) → %s (%s)', async (from, before, link, after) => {
 		const { container } = open(from);
