@@ -266,6 +266,20 @@ describe('submitWizard', () => {
     expect(r.failures).toEqual([{ id: 'custom', error: 'bad rule' }]);
   });
 
+  it('правило не принято — созданный для него набор убран', async () => {
+    vi.mocked(api.singboxRouterAddRuleSet).mockResolvedValue(undefined);
+    vi.mocked(api.singboxRouterAddRule).mockRejectedValueOnce(new Error('bad rule'));
+    vi.mocked(api.singboxRouterDeleteRuleSet).mockResolvedValue(undefined);
+    const r = await submitWizard({
+      selectedTemplates: [],
+      customFields: { rulesList: 'domain:example.com' },
+      outboundCategory: 'direct', tunnelTags: [], groups,
+      existingRuleSetTags: ['custom-1'], existingOutbounds: [],
+    });
+    expect(api.singboxRouterDeleteRuleSet).toHaveBeenCalledExactlyOnceWith('custom-2');
+    expect(r.failures).toEqual([{ id: 'custom', error: 'bad rule' }]);
+  });
+
   it('tunnel category без tunnelTags → throws', async () => {
     await expect(submitWizard({
       selectedTemplates: ['svc:netflix'], customFields: emptyCustom,
@@ -289,6 +303,7 @@ describe('submitWizardEdit', () => {
   const baseInlineArgs = {
     ruleIndex: 3,
     expectedRule: OPENED_RULE,
+    onRuleSaved: vi.fn(),
     editMode: 'inline' as const,
     selectedTemplates: [] as string[],
     customFields: { rulesList: 'new.example.com' },
@@ -305,6 +320,7 @@ describe('submitWizardEdit', () => {
     await submitWizardEdit({
       ruleIndex: 1,
       expectedRule: OPENED_RULE,
+      onRuleSaved: vi.fn(),
       editMode: 'external',
       selectedTemplates: ['svc:netflix'],
       customFields: emptyCustom,
@@ -328,6 +344,7 @@ describe('submitWizardEdit', () => {
     await submitWizardEdit({
       ruleIndex: 2,
       expectedRule: OPENED_RULE,
+      onRuleSaved: vi.fn(),
       editMode: 'external',
       selectedTemplates: ['rs:geoip-ru'],
       customFields: emptyCustom,
@@ -350,6 +367,7 @@ describe('submitWizardEdit', () => {
     await submitWizardEdit({
       ruleIndex: 0,
       expectedRule: OPENED_RULE,
+      onRuleSaved: vi.fn(),
       editMode: 'external',
       selectedTemplates: ['svc:netflix'],
       customFields: emptyCustom,
@@ -371,6 +389,7 @@ describe('submitWizardEdit', () => {
       submitWizardEdit({
         ruleIndex: 0,
         expectedRule: OPENED_RULE,
+        onRuleSaved: vi.fn(),
         editMode: 'external',
         selectedTemplates: ['svc:netflix', 'rs:geoip-ru'],
         customFields: emptyCustom,
@@ -389,6 +408,7 @@ describe('submitWizardEdit', () => {
       submitWizardEdit({
         ruleIndex: 0,
         expectedRule: OPENED_RULE,
+        onRuleSaved: vi.fn(),
         editMode: 'external',
         selectedTemplates: ['svc:missing'],
         customFields: emptyCustom,
@@ -459,6 +479,27 @@ describe('submitWizardEdit', () => {
     vi.mocked(api.singboxRouterDeleteRuleSet).mockImplementation(del);
     await expect(submitWizardEdit({ ...baseInlineArgs, wasInlineText: true })).rejects.toThrow('список изменился');
     expect(api.singboxRouterDeleteRuleSet).toHaveBeenCalledExactlyOnceWith('custom-2');
+  });
+
+  it('правило записано, набор не принят — повтор сверяется с записанным правилом', async () => {
+    vi.mocked(api.singboxRouterUpdateRule).mockResolvedValue(undefined);
+    vi.mocked(api.singboxRouterUpdateRuleSet).mockRejectedValueOnce(new Error('занято')).mockResolvedValue(undefined);
+    let expectedRule = OPENED_RULE;
+    const save = () =>
+      submitWizardEdit({
+        ...baseInlineArgs,
+        expectedRule,
+        onRuleSaved: (rule) => (expectedRule = rule),
+        existingInlineRuleSetTag: 'custom-1',
+        wasInlineText: false,
+      });
+    await expect(save()).rejects.toThrow('занято');
+    await save();
+    const written = { rule_set: ['custom-1'], action: 'route', outbound: 'warp' };
+    expect(vi.mocked(api.singboxRouterUpdateRule).mock.calls).toEqual([
+      [3, written, OPENED_RULE],
+      [3, written, written],
+    ]);
   });
 
   it('inline: block → reject на rule', async () => {

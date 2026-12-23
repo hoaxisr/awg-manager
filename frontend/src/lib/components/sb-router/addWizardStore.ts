@@ -123,6 +123,11 @@ export function openEditWizard(
   pushWizardUrl();
 }
 
+/** Мастер записал правило, но правка ещё не закончена: повтор сверяется с записанным. */
+export function setWizardEditRule(rule: SingboxRouterRule): void {
+  editRuleW.update((edit) => edit && { ...edit, rule });
+}
+
 export function closeAddWizard(): void {
   const wasOpen = get(openW);
   resetWizardOnly();

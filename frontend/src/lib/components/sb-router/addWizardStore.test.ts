@@ -184,6 +184,17 @@ describe('addWizardStore', () => {
     expect(get(m.wizardOutboundCategory)).toBe('block');
   });
 
+  it('setWizardEditRule: номер прежний, правило — записанное; закрытый мастер не трогает', async () => {
+    const m = await import('./addWizardStore');
+    const saved: SingboxRouterRule = { rule_set: ['custom-1'], action: 'route', outbound: 'warp' };
+    m.openEditWizard(5, OPENED_RULE, { editMode: 'inline', rulesList: 'a.com', outboundCategory: 'direct', tunnelTags: [] });
+    m.setWizardEditRule(saved);
+    expect(get(m.wizardEditRule)).toEqual({ index: 5, rule: saved });
+    m.closeAddWizard();
+    m.setWizardEditRule(saved);
+    expect(get(m.wizardEditRule)).toBe(null);
+  });
+
   it('closeAddWizard clears edit state', async () => {
     const m = await import('./addWizardStore');
     m.openEditWizard(1, OPENED_RULE, {

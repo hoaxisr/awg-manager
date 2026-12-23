@@ -31,6 +31,7 @@
     wizardOutboundCategory, wizardTunnelTags, wizardCompositeMode, wizardCustom,
     wizardEditRule, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
     closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, resetWizardState,
+    setWizardEditRule,
     type WizardCompositeMode,
   } from './addWizardStore';
   import {
@@ -175,6 +176,7 @@
         await submitWizardEdit({
           ruleIndex: edit.index,
           expectedRule: edit.rule,
+          onRuleSaved: setWizardEditRule,
           editMode: get(wizardEditMode)!,
           selectedTemplates: Array.from(get(templatesSelection)),
           customFields: get(wizardCustom),
