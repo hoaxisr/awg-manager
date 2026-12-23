@@ -93,6 +93,8 @@ pub struct Tunnels {
 struct Inner {
     w: World,
     wan: Arc<Mutex<WanModel>>,
+    /// Сколько раз поднимался WAN (`Tunnels::wan_ups`).
+    wan_ups: watch::Sender<u64>,
     /// `None` — остановлен (`shutdown`): приём событий закрыт.
     tasks: Mutex<Option<BTreeMap<TunnelId, TaskHandle>>>,
     notify: mpsc::UnboundedSender<Notice>,
@@ -125,6 +127,7 @@ pub fn spawn(w: World, hooks: mpsc::Receiver<Hook>, rand: Box<dyn Read + Send>, 
     let x = Arc::new(Inner {
         w,
         wan,
+        wan_ups: watch::channel(0).0,
         tasks: Mutex::new(Some(tasks)),
         notify,
         msgs: msgs.clone(),
@@ -331,6 +334,12 @@ impl Tunnels {
     async fn observed(&self, id: &TunnelId, t: &Tunnel, map: Option<&BTreeMap<String, Iface>>) -> TunnelView {
         let mem = self.x.mem(id);
         TunnelView { id: id.clone(), tunnel: t.clone(), observed: observe_on(&self.x.w, t, &mem, map).await }
+    }
+
+    /// Растёт на каждом подъёме WAN. WAN, поднятый уже к старту ядра, не считается: повод тогда —
+    /// сам старт.
+    pub fn wan_ups(&self) -> watch::Receiver<u64> {
+        self.x.wan_ups.subscribe()
     }
 
     pub fn kmod(&self) -> KmodStatus {
@@ -546,6 +555,13 @@ impl Inner {
         lock(&self.wan).update(map, &own, &|i| ifaces.kernel_name(i))
     }
 
+    fn count_ups(&self, changes: &[WanChange]) {
+        let ups = changes.iter().filter(|c| matches!(c, WanChange::Up(_))).count() as u64;
+        if ups > 0 {
+            self.wan_ups.send_modify(|n| *n += ups);
+        }
+    }
+
     fn gateway_up(&self) -> bool {
         lock(&self.wan).preferred().is_some()
     }
@@ -613,7 +629,8 @@ struct Boot {
 
 async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices: mpsc::UnboundedReceiver<Notice>) {
     let mut boot = Boot::default();
-    boot.try_start(&x).await;
+    // WAN, поднятый к старту, — не подъём (`Tunnels::wan_ups`).
+    let _ = boot.try_start(&x).await;
     loop {
         let at = boot.deadline;
         let stable = async move {
@@ -670,12 +687,13 @@ async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices:
 
 impl Boot {
     /// Первый список. Не прочитан — задачам ничего (состояние `error` считает `observe`,
-    /// Р19); повтор — по следующему хуку любого интерфейса, не по таймеру.
-    async fn try_start(&mut self, x: &Inner) {
-        let Ok(map) = x.w.ndms.ifaces().snapshot(Duration::MAX).await else { return };
+    /// Р19); повтор — по следующему хуку любого интерфейса, не по таймеру. Возврат — переходы
+    /// первой модели.
+    async fn try_start(&mut self, x: &Inner) -> Vec<WanChange> {
+        let Ok(map) = x.w.ndms.ifaces().snapshot(Duration::MAX).await else { return Vec::new() };
         self.started = true;
-        // Переходы первой модели — не события: задачи ещё ничего не приняли, `Boot` впереди.
-        x.update_wan(&map);
+        // Задачам это не события: они ещё ничего не приняли, `Boot` впереди.
+        let changes = x.update_wan(&map);
         let gateway = x.gateway_up();
         let snap = x.w.store.get();
         for (id, t) in snap.tunnels.iter() {
@@ -691,6 +709,7 @@ impl Boot {
         if !self.waiting.is_empty() {
             self.deadline = Some(Instant::now() + GATEWAY_STABLE);
         }
+        changes
     }
 
     /// Пачка хуков (Q2) в порядке приёмника. Карта — одна на пачку и без списка: её ведут
@@ -700,7 +719,8 @@ impl Boot {
     async fn hooks(&mut self, x: &Inner, batch: Vec<Hook>) {
         x.publish_hooks(&batch);
         if !self.started {
-            return self.try_start(x).await;
+            // Список на старте не прочитался: сети тогда могло и не быть.
+            return x.count_ups(&self.try_start(x).await);
         }
         let snap = x.w.store.get();
         // Список — только на появление чужой записи: модели WAN нужны её тип и уровень
@@ -728,6 +748,7 @@ impl Boot {
         let map = if exist { ifaces.snapshot(Duration::MAX).await } else { ifaces.current().await };
         if let Ok(map) = map {
             let changes = x.update_wan(&map);
+            x.count_ups(&changes);
             // Переход WAN внутри срока его перезапускает; поднятого не осталось — ждём `Up`.
             if !changes.is_empty() && !self.waiting.is_empty() {
                 self.deadline = x.gateway_up().then(|| Instant::now() + GATEWAY_STABLE);
@@ -1288,6 +1309,50 @@ mod tests {
         tokio::time::sleep_until(t0 + GATEWAY_STABLE + Duration::from_millis(100)).await;
         x.sync().await;
         assert_eq!(x.ups(), [true]);
+    }
+
+    // B18 установщика. Поднятый к старту WAN — не подъём, а найденный первым хуком (список на
+    // старте не прочитался) — подъём: попытка старта могла пройти без сети. Мутации: счёт и в
+    // первой модели старта → 1; счёт любых переходов → больше; первая модель по хуку не
+    // считается → 0 — красный.
+    #[tokio::test(start_paused = true)]
+    async fn wan_ups_counts_only_up() {
+        let mut x = sx().await;
+        x.go();
+        let ups = x.t().wan_ups();
+        let count = || *ups.borrow();
+        x.sync().await;
+        assert_eq!(count(), 0);
+        x.wan(false).await;
+        x.sync().await;
+        assert_eq!(count(), 0);
+        for _ in 0..2 {
+            x.wan(true).await;
+            x.sync().await;
+            assert_eq!(count(), 1);
+        }
+        let addr = Hook { kind: HookKind::IfIpChanged, address: "203.0.113.77".into(), ..layer("PPPoE0", "ppp0", "", "") };
+        x.f.set_iface("PPPoE0", json!({"address": "203.0.113.77"}));
+        x.hook(addr).await;
+        x.sync().await;
+        assert_eq!(count(), 1);
+        for up in [false, true] {
+            x.wan(up).await;
+            x.sync().await;
+        }
+        assert_eq!(count(), 2);
+
+        let mut x = sx().await;
+        x.f.rule("", Reply::FailList);
+        x.w.ndms.ifaces().mark_dirty();
+        x.go();
+        x.sync().await;
+        let ups = x.t().wan_ups();
+        assert_eq!(*ups.borrow(), 0);
+        x.f.clear_rules();
+        x.hook(layer("Bridge0", "br0", "link", "running")).await;
+        x.sync().await;
+        assert_eq!(*ups.borrow(), 1);
     }
 
     #[tokio::test(start_paused = true)]

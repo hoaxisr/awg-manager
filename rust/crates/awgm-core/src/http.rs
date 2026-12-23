@@ -66,6 +66,7 @@ pub fn router(app: App) -> Router {
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
+        .route("/api/modules/update", post(modules_update))
         .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
@@ -423,6 +424,12 @@ struct Uninstall {
     settings: Settings,
     #[serde(default)]
     force: bool,
+}
+
+/// Кнопка «Обновить» (B18).
+async fn modules_update(State(a): State<App>) -> StatusCode {
+    a.installer.update();
+    StatusCode::ACCEPTED
 }
 
 async fn module_install(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {

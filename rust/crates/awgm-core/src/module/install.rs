@@ -1,4 +1,4 @@
-//! Установщик модулей (installer.md B5–B17, B22): одна операция на всё ядро. Отказ до начала —
+//! Установщик модулей (installer.md B5–B22): одна операция на всё ядро. Отказ до начала —
 //! сразу в ответе; сама операция — в задаче, обрыв HTTP-клиента её не трогает, а её отказ лежит
 //! в `View` под именем модуля. Качает, сверяет и распаковывает `awgm-fetch` (B7): сеть, zstd и
 //! запись исполняемых файлов — не в ядре.
@@ -127,13 +127,35 @@ fn archive<'a>(c: &'a Catalog, name: &ModuleName) -> Option<&'a Archive> {
     c.get(name.as_str())?.archives.get(disk::ARCH)
 }
 
+/// Модуль годен и стоит в версии ядра. Модуль из `--module` — всегда: файлы не наши.
+fn ready(m: &ModuleInfo) -> bool {
+    m.source != Source::Disk || m.manifest.as_ref().is_some_and(|m| m.version == crate::VERSION)
+}
+
 /// Что ставить ради `root`: зависимости первыми (B11), кроме уже стоящих в этой версии, затем он
-/// сам. Модуль из `--module` не ставится: файлы не наши.
+/// сам.
 fn plan(c: &Catalog, list: &[ModuleInfo], root: &ModuleName) -> Vec<ModuleName> {
-    let ready = |m: &ModuleInfo| m.source != Source::Disk || m.manifest.as_ref().is_some_and(|m| m.version == crate::VERSION);
     let mut v = c.order(std::slice::from_ref(root));
     v.retain(|n| n == root || !list.iter().any(|m| m.name == *n && ready(m)));
     v
+}
+
+/// Что ставить после обновления ядра (B18): модули каталога прежних версий и недостающее им,
+/// зависимости первыми. Манифест прежней версии новое ядро может не разобрать — тогда версию
+/// называет ссылка `current`. Повреждённый модуль версии ядра не входит: его переустанавливает
+/// пользователь.
+async fn outdated(ctx: &Ctx) -> Vec<ModuleName> {
+    let (c, root, list) = (ctx.cfg.catalog.clone(), ctx.cfg.modules.clone(), ctx.modules.list());
+    let read = move || {
+        let linked = |m: &ModuleInfo| std::fs::read_link(root.join(m.name.as_str()).join("current")).is_ok_and(|to| to == Path::new(crate::VERSION));
+        let (own, old): (Vec<_>, Vec<_>) = list.into_iter().partition(|m| ready(m) || m.manifest.is_none() && linked(m));
+        // Нет архива под это ядро — модуля в выпуске нет (B20).
+        let old: Vec<_> = old.into_iter().map(|m| m.name).filter(|n| archive(&c, n).is_some()).collect();
+        let mut todo = c.order(&old);
+        todo.retain(|n| !own.iter().any(|m| m.name == *n));
+        todo
+    };
+    spawn_blocking(read).await.unwrap_or_default()
 }
 
 /// Хватает ли места (B9, П9): `Ok(true)` — только если прежнюю версию срезать до скачивания,
@@ -346,6 +368,42 @@ async fn install_all(ctx: &Ctx, view: &Mutex<View>, root: &ModuleName, stop: &mu
     Ok(())
 }
 
+/// Проход обновления (B18): каждому модулю — одна попытка. Отказ держит только тех, кому модуль
+/// нужен, и лежит под его именем. Ядро останавливается — следующий модуль не начинается, а
+/// прерванный — не отказ: своё доделает следующий старт.
+async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleName>, stop: &mut watch::Receiver<()>) {
+    let mut failed = Vec::new();
+    for name in todo {
+        if stop.has_changed().is_err() {
+            return;
+        }
+        if ctx.cfg.catalog.get(name.as_str()).is_some_and(|e| e.requires.iter().any(|n| failed.contains(n))) {
+            failed.push(name);
+            continue;
+        }
+        lock(view).begin(&name, "install");
+        ctx.bus.publish(changed("install"));
+        match install(ctx, &name, stop).await {
+            Ok(()) => {}
+            // `Closed`: другого источника у этого кода здесь нет.
+            Err(e) if e.code == Code::Unavailable => return,
+            Err(e) => {
+                fail(view, "обновление", name.clone(), e);
+                failed.push(name);
+            }
+        }
+    }
+}
+
+/// Отказ операции `what` над модулем: в журнал и в `View`.
+fn fail(view: &Mutex<View>, what: &str, name: ModuleName, e: OpError) {
+    // Отказ хука в журнал уже написал владелец модуля.
+    if e.code != Code::HookFailed {
+        log::error(format_args!("модуль {name}: {what}: {}", escape(&e.message)));
+    }
+    lock(view).errors.insert(name, e);
+}
+
 /// Удаление модуля (B22) — общее для ручки и `cleanup`. Отказ до удаления `current` оставляет
 /// модуль установленным и свободным: его запускают или удаляют снова. `force` пропускает хук, а
 /// отказ снятия по меткам сводит к `W` (В6); прочие отказы останавливают и его.
@@ -397,6 +455,8 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
 enum Op {
     Install(ModuleName),
     Uninstall { name: ModuleName, settings: Settings, force: bool },
+    /// Повод обновить модули: заявка или подъём WAN. В очередь не ставится.
+    Update,
 }
 
 /// Очередь задачи и снимок `View`.
@@ -410,6 +470,8 @@ struct Inner {
     /// Каталог модулей.
     root: PathBuf,
     space: Space,
+    /// Заявка обновления (`update`).
+    want: watch::Sender<()>,
     view: Arc<Mutex<View>>,
     /// `None` — `shutdown` вызван. Берётся раньше `view`.
     hand: Mutex<Option<Hand>>,
@@ -426,34 +488,73 @@ fn changed(reason: &str) -> Event {
     Event::Invalidated { resource: "modules".to_owned(), reason: reason.to_owned() }
 }
 
-pub fn spawn(ctx: Ctx) -> Installer {
+/// Установщик. Старт ядра — первый повод обновить модули (B18); `wan_ups` — `Tunnels::wan_ups`.
+pub fn spawn(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
+    let i = launch(ctx, wan_ups);
+    i.update();
+    i
+}
+
+fn launch(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
     let view = Arc::<Mutex<View>>::default();
     let (tx, rx) = mpsc::unbounded_channel();
     let (_stop, stop) = watch::channel(());
+    let (want, wanted) = watch::channel(());
     let (modules, bus, catalog) = (ctx.modules.clone(), ctx.bus.clone(), ctx.cfg.catalog.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
-    let task = tokio::spawn(run(ctx, view.clone(), rx, stop));
-    Installer(Arc::new(Inner { modules, bus, catalog, root, space, view, hand: Mutex::new(Some(Hand { tx, _stop, task })) }))
+    let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, wan_ups));
+    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, task })) }))
 }
 
-/// Очередь закрыта (`shutdown`) — задача кончается после начатой операции.
-async fn run(ctx: Ctx, view: Arc<Mutex<View>>, mut rx: mpsc::UnboundedReceiver<Op>, mut stop: watch::Receiver<()>) {
-    while let Some(op) = rx.recv().await {
-        let (what, res) = match op {
-            Op::Install(name) => ("установка", install_all(&ctx, &view, &name, &mut stop).await),
-            Op::Uninstall { name, settings, force } => ("удаление", remove(&ctx, &name, settings, force).await.map_err(|e| (name, e))),
+/// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `wan_ups` —
+/// поводы обновить модули: пришедшие во время операции ждут её конца и дают один проход (П15).
+/// Операция пользователя — раньше прохода: она уже принята.
+async fn run(
+    ctx: Ctx,
+    view: Arc<Mutex<View>>,
+    mut rx: mpsc::UnboundedReceiver<Op>,
+    mut stop: watch::Receiver<()>,
+    mut want: watch::Receiver<()>,
+    mut wan_ups: watch::Receiver<u64>,
+) {
+    loop {
+        let op = tokio::select! {
+            biased;
+            op = rx.recv() => op,
+            Ok(()) = want.changed() => Some(Op::Update),
+            Ok(()) = wan_ups.changed() => Some(Op::Update),
         };
-        {
-            let mut v = lock(&view);
-            v.operation = None;
-            if let Err((name, e)) = res {
-                // Отказ хука в журнал уже написал владелец модуля.
-                if e.code != Code::HookFailed {
-                    log::error(format_args!("модуль {name}: {what}: {}", escape(&e.message)));
+        let Some(op) = op else { return };
+        match op {
+            Op::Install(name) => {
+                if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await {
+                    fail(&view, "установка", name, e);
                 }
-                v.errors.insert(name, e);
+            }
+            Op::Uninstall { name, settings, force } => {
+                if let Err(e) = remove(&ctx, &name, settings, force).await {
+                    fail(&view, "удаление", name, e);
+                }
+            }
+            Op::Update => {
+                // Этот проход — на все поводы до него; пришедшие позже дадут следующий.
+                want.mark_unchanged();
+                wan_ups.mark_unchanged();
+                let todo = outdated(&ctx).await;
+                let Some(first) = todo.first() else { continue };
+                {
+                    let mut v = lock(&view);
+                    if v.operation.is_some() {
+                        // Принята, пока читался диск, и уже в очереди: сначала она.
+                        want.mark_changed();
+                        continue;
+                    }
+                    v.begin(first, "install");
+                }
+                update_all(&ctx, &view, todo, &mut stop).await;
             }
         }
+        lock(&view).operation = None;
         ctx.bus.publish(changed("finished"));
     }
 }
@@ -518,6 +619,12 @@ impl Installer {
         Ok(())
     }
 
+    /// Поставить свои версии всем модулям прежних (B18). Идёт операция — заявка запоминается, одна
+    /// на все поводы за это время (П15).
+    pub fn update(&self) {
+        self.0.want.send_replace(());
+    }
+
     pub fn view(&self) -> View {
         lock(&self.0.view).clone()
     }
@@ -543,7 +650,7 @@ impl Installer {
     pub(crate) fn idle(catalog: Catalog) -> Installer {
         let (modules, bus) = (Modules::fixed(Vec::new()), Bus::new("idle".into()));
         let (catalog, root) = (Arc::new(catalog), PathBuf::new());
-        Installer(Arc::new(Inner { modules, bus, catalog, root, space: |_| None, view: Arc::default(), hand: Mutex::new(None) }))
+        Installer(Arc::new(Inner { modules, bus, catalog, root, space: |_| None, want: watch::channel(()).0, view: Arc::default(), hand: Mutex::new(None) }))
     }
 }
 
@@ -590,6 +697,8 @@ mod tests {
         inst: Installer,
         app: axum::Router,
         tap: mpsc::UnboundedReceiver<Arc<Event>>,
+        /// Счёт подъёмов WAN.
+        wan: watch::Sender<u64>,
         /// FIFO открыты на чтение и запись до конца теста (см. `sup::tests::Mx`).
         _fifos: Vec<File>,
         _hooks: mpsc::Sender<Hook>,
@@ -674,15 +783,43 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
 
     fn catalog() -> Catalog {
         let other = if disk::ARCH == "mipsel" { "mips" } else { "mipsel" };
+        catalog_of(&[("aa", disk::ARCH, &[]), ("bb", disk::ARCH, &["aa"]), ("cc", other, &[])])
+    }
+
+    /// Каталог выпуска: имя, архитектура архива, `requires`.
+    fn catalog_of(mods: &[(&str, &str, &[&str])]) -> Catalog {
         let ar = json!({"url": "https://h/a?key=SECRET", "size": 7, "unpackedSize": 9, "sha256": "0".repeat(64)});
-        let entry = |n: &str, arch: &str, req: Value| {
-            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "requires": req, "archives": {arch: ar}})
+        let entry = |(n, arch, req): &(&str, &str, &[&str])| {
+            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "requires": req, "archives": {*arch: ar}})
         };
-        let c = json!({"version": crate::VERSION, "modules": [entry("aa", disk::ARCH, json!([])), entry("bb", disk::ARCH, json!(["aa"])), entry("cc", other, json!([]))]});
+        let c = json!({"version": crate::VERSION, "modules": mods.iter().map(entry).collect::<Vec<_>>()});
         Catalog::parse(c.to_string().as_bytes()).unwrap()
     }
 
+    /// Установщик без обновления на старте.
     async fn ix(mods: impl FnOnce(&Path) -> Vec<Found>) -> Ix {
+        ix_of(catalog(), launch, mods).await
+    }
+
+    /// Старт ядра с каталогом `mods` (имя и `requires`): `spawn` уже подал заявку обновления, но
+    /// до первого ожидания теста она не исполняется — `fetch` и `space` ещё можно задать.
+    async fn ux(mods: &[(&str, &[&str])], found: impl FnOnce(&Path) -> Vec<Found>) -> Ix {
+        let mods: Vec<_> = mods.iter().map(|(n, req)| (*n, disk::ARCH, *req)).collect();
+        ix_of(catalog_of(&mods), spawn, found).await
+    }
+
+    /// Модуль прежней версии `0.9` и архив новой.
+    fn stale(d: &Path, n: &str) -> Found {
+        tree(d, n, |_| {});
+        Found::Ok(put_at(d, n, "0.9", "exit 0", |m| m.version = "0.9".into()))
+    }
+
+    /// Помощник отказывает модулю `n`, прочим — удача.
+    fn refuse(n: &str) -> String {
+        format!("[ $n = {n} ] && {{ echo 'E сеть' >&2; exit 10; }}\n{GOT}")
+    }
+
+    async fn ix_of(catalog: Catalog, start: fn(Ctx, watch::Receiver<u64>) -> Installer, mods: impl FnOnce(&Path) -> Vec<Found>) -> Ix {
         let d = TmpDir::new("inst");
         let mods = mods(&d);
         let mut fifos = Vec::new();
@@ -711,11 +848,12 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let ex = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg.clone());
         let p = Paths { run: d.join("run"), data: d.join("data") };
         let m = crate::module::spawn(reg, p, w.bus.clone(), t.clone());
-        let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog()), fetch: d.join("awgm-fetch"), space };
-        let inst = spawn(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() });
+        let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
+        let wan = watch::channel(0).0;
+        let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
         let app = http::router(App { tunnels: t, modules: m.clone(), exclusive: ex.clone(), bus: w.bus.clone(), installer: inst.clone() });
         crate::log::take_lines();
-        Ix { f, d, w, m, ex, inst, app, tap, _fifos: fifos, _hooks: hooks }
+        Ix { f, d, w, m, ex, inst, app, tap, wan, _fifos: fifos, _hooks: hooks }
     }
 
     impl Ix {
@@ -763,9 +901,37 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             self.w.store.get().exclusive.get("routing").map(|n| n.as_str().to_owned())
         }
 
-        /// Конец операции; возврат — её отказ.
-        async fn done(&mut self, n: &str) -> Option<OpError> {
+        /// Сколько операций начато, судя по ещё не прочитанным событиям.
+        fn begun(&mut self) -> usize {
+            std::iter::from_fn(|| self.tap.try_recv().ok()).filter(|e| **e == changed("install")).count()
+        }
+
+        /// Час без повода после `finished`: установщик ничего не начал. Часы сами идут, только когда рантайму нечего
+        /// делать; `h` — их удержание.
+        async fn quiet(&mut self, h: std::sync::mpsc::Sender<()>) -> std::sync::mpsc::Sender<()> {
+            drop(h);
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            assert_eq!(self.begun(), 0);
+            hold()
+        }
+
+        fn wan_up(&self) {
+            self.wan.send_modify(|n| *n += 1);
+        }
+
+        /// Модуль остался прежним.
+        fn old(&self, n: &str) {
+            assert_eq!((self.link(n).as_deref(), self.has(&format!("mods/{n}/0.9/run.sh"))), (Some("0.9"), true));
+        }
+
+        /// Конец операции; следом уже могла начаться другая.
+        async fn finished(&mut self) {
             while *self.tap.recv().await.unwrap() != changed("finished") {}
+        }
+
+        /// Конец операции, за которой другой нет; возврат — её отказ.
+        async fn done(&mut self, n: &str) -> Option<OpError> {
+            self.finished().await;
             assert!(self.inst.view().operation.is_none());
             self.inst.view().errors.get(&name(n)).cloned()
         }
@@ -2060,6 +2226,361 @@ while :; do sleep 1000 & wait; done"#;
         assert!(!x.row("aa").await.unwrap()["actions"].as_array().unwrap().contains(&json!("install")));
         assert_eq!(x.install("bb").await, None);
         assert_eq!(x.fetched(), ["bb"]);
+        x.fin().await;
+    }
+
+    // B18. Мутации: `spawn` без заявки → висит; прежний каталог не удаляется → `0.9` на месте,
+    // красный.
+    #[tokio::test]
+    async fn update_on_start_installs_own_version_b18() {
+        let mut x = ux(&[("aa", &[])], |d| vec![stale(d, "aa")]).await;
+        assert_eq!(x.done("aa").await, None);
+        assert_eq!(x.fetched(), ["aa"]);
+        x.fresh("aa");
+        assert_eq!(x.row("aa").await.unwrap()["version"], crate::VERSION);
+        x.fin().await;
+    }
+
+    // Q2: на событие — одна попытка, без события — ни одной. Мутации: повтор по таймеру; `wan_ups`
+    // или ручка ни к чему не ведут → висит, красный.
+    #[tokio::test(start_paused = true)]
+    async fn update_one_attempt_per_event_q2() {
+        let mut h = hold();
+        let mut x = ux(&[("aa", &[])], |d| vec![stale(d, "aa")]).await;
+        x.fetch(&refuse("aa"));
+        for n in 1..=3 {
+            match n {
+                1 => {}
+                2 => x.wan_up(),
+                _ => assert_eq!(x.call("POST", "/api/modules/update", "").await, (202, Value::Null)),
+            }
+            assert_eq!(x.done("aa").await.map(|e| e.code), Some(Code::DownloadFailed));
+            h = x.quiet(h).await;
+            assert_eq!(x.reqs().len(), n);
+            x.old("aa");
+        }
+        x.fin().await;
+    }
+
+    // П15: сколько бы поводов ни пришло во время операции — чужой или самого прохода, — следом
+    // один проход. Мутации: заявка при занятом теряется → висит; каждый повод — свой проход →
+    // `quiet` красный.
+    #[tokio::test(start_paused = true)]
+    async fn update_remembered_while_busy_p15() {
+        let mut h = hold();
+        let mut x = ux(&[("aa", &[]), ("bb", &[])], |d| {
+            tree(d, "bb", |_| {});
+            vec![stale(d, "aa")]
+        })
+        .await;
+        x.fetch(&format!("echo $n > \"$D/at\"; read g < \"$D/gate\"\n{}", refuse("aa")));
+        // Проход старта; за ним — чужая установка; за ней — проход.
+        for n in ["aa", "bb", "aa"] {
+            assert_eq!(x.line("at").await, n);
+            assert_eq!(x.inst.install("bb").await, Err(Refused::Busy));
+            if n == "bb" {
+                x.wan_up();
+                x.wan_up();
+                x.inst.update();
+            }
+            x.gate();
+            x.finished().await;
+            if n == "aa" {
+                h = x.quiet(h).await;
+            }
+            if x.reqs().len() == 1 {
+                x.inst.install("bb").await.unwrap();
+            }
+        }
+        assert_eq!(x.fetched(), ["aa", "bb", "aa"]);
+        // Поводы посреди самого прохода.
+        x.inst.update();
+        x.line("at").await;
+        x.wan_up();
+        x.wan_up();
+        x.inst.update();
+        x.gate();
+        x.finished().await;
+        assert_eq!(x.line("at").await, "aa");
+        x.gate();
+        x.done("aa").await;
+        x.quiet(h).await;
+        assert_eq!(x.reqs().len(), 5);
+        x.fin().await;
+    }
+
+    // B5: операцию пользователя приняли, пока проход читал диск: она первая, заявка остаётся.
+    // Мутации: занятость не смотреть → первым идёт проход; заявку не вернуть → висит — красный.
+    #[test]
+    fn update_yields_to_accepted_operation_b5() {
+        // Один поток на файловые шаги: пока он занят, проход стоит на чтении диска.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            let mut x = ux(&[("aa", &[]), ("bb", &[])], |d| vec![stale(d, "aa"), stale(d, "bb")]).await;
+            let h = hold();
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            x.inst.uninstall("aa", Settings::Keep, true).await.unwrap();
+            drop(h);
+            x.finished().await;
+            assert_eq!((x.has("mods/aa"), x.link("bb").as_deref()), (false, Some("0.9")));
+            x.done("bb").await;
+            assert_eq!(x.fetched(), ["bb"]);
+            x.fresh("bb");
+            x.fin().await;
+        });
+    }
+
+    // Заявка во время удаления: удалённый не возвращается. Мутация: обновлять всё из каталога →
+    // `aa` скачан, красный.
+    #[tokio::test]
+    async fn update_during_uninstall_skips_removed() {
+        let hook = with_hook("exit 0", "echo hook > \"$D/at\"; read x < \"$D/gate\"");
+        let mut x = ux(&[("aa", &[]), ("bb", &[])], |d| {
+            tree(d, "aa", |_| {});
+            vec![Found::Ok(put_at(d, "aa", "0.9", &hook, |m| m.version = "0.9".into())), stale(d, "bb")]
+        })
+        .await;
+        x.fetch("exit 10");
+        x.done("aa").await;
+        x.fetch(GOT);
+        x.inst.uninstall("aa", Settings::Keep, false).await.unwrap();
+        x.line("at").await;
+        x.inst.update();
+        x.gate();
+        x.finished().await;
+        x.done("bb").await;
+        assert_eq!((x.fetched(), x.has("mods/aa")), (vec!["aa".to_owned(), "bb".into(), "bb".into()], false));
+        x.fresh("bb");
+        x.fin().await;
+    }
+
+    // Противоречие 11. Мутации: стирать ошибки началом любой операции; остановиться на первом
+    // отказе → одно имя; журнал без `escape` — красный.
+    #[tokio::test]
+    async fn update_errors_kept_per_module() {
+        let mut x = ux(&[("aa", &[]), ("cc", &[])], |d| vec![stale(d, "aa"), stale(d, "cc")]).await;
+        x.fetch("printf 'h: сеть %s\\033\\n' $n >&2; exit 10");
+        x.done("aa").await;
+        let v = x.inst.view();
+        let got: Vec<_> = v.errors.iter().map(|(n, e)| (n.as_str(), e.code, e.message.as_str())).collect();
+        assert_eq!(got, [("aa", Code::DownloadFailed, "h: сеть aa\u{1b}"), ("cc", Code::DownloadFailed, "h: сеть cc\u{1b}")]);
+        let want = ["aa", "cc"].map(|n| format!("E модуль {n}: обновление: h: сеть {n}\\u{{1b}}"));
+        assert_eq!(x.errors(), want);
+        for n in ["aa", "cc"] {
+            x.old(n);
+        }
+        x.fin().await;
+    }
+
+    // B11: `aa` требует `bb`, `ee` — `aa`; `dd` нужен `bb`, но ещё не установлен. Мутации: порядок
+    // имён → `aa` раньше `bb`; отказ держит только прямых зависимых → `ee` скачан; отказ
+    // останавливает проход → `cc` прежний; недостающее не ставить → без `dd` — красный.
+    #[tokio::test]
+    async fn update_dependency_order_and_isolation() {
+        let mut x = ux(&[("aa", &["bb"]), ("bb", &["dd"]), ("cc", &[]), ("dd", &[]), ("ee", &["aa"])], |d| {
+            tree(d, "dd", |_| {});
+            ["aa", "bb", "cc", "ee"].map(|n| stale(d, n)).into()
+        })
+        .await;
+        x.fetch(&refuse("bb"));
+        assert_eq!(x.done("bb").await.map(|e| e.code), Some(Code::DownloadFailed));
+        assert_eq!(x.fetched(), ["dd", "bb", "cc"]);
+        assert_eq!(x.inst.view().errors.len(), 1);
+        x.fresh("cc");
+        x.fresh("dd");
+        for n in ["aa", "bb", "ee"] {
+            x.old(n);
+        }
+        x.fetch(GOT);
+        x.inst.update();
+        assert_eq!(x.done("bb").await, None);
+        assert_eq!(x.fetched()[3..], ["bb", "aa", "ee"]);
+        x.fresh("ee");
+        x.fin().await;
+    }
+
+    // Q9. Мутации: без среза → в `0.9` всё; срез и когда места нет и с ним → `run.sh` нет — красный.
+    #[tokio::test]
+    async fn update_strips_old_dir_when_short_q9() {
+        let mut x = ux(&[("aa", &[])], |d| vec![stale(d, "aa")]).await;
+        let need = 16 + disk::SPACE_RESERVE;
+        let short = need - disk::freed(&x.d.join("mods/aa/0.9"), false) - 1;
+        let at = x.d.join("space");
+        let have = |n: u64| std::fs::write(&at, n.to_string()).unwrap();
+        have(short);
+        let e = x.done("aa").await.unwrap();
+        assert_eq!((e.code, e.details), (Code::NoSpace, Some(json!({"need": need, "have": short}))));
+        assert_eq!(x.reqs().len(), 0);
+        x.old("aa");
+        have(short + 1);
+        x.fetch("ls -A \"$D/mods/aa/0.9\" >> \"$D/log\"; exit 10");
+        x.inst.update();
+        assert_eq!(x.done("aa").await.map(|e| e.code), Some(Code::DownloadFailed));
+        assert_eq!(x.log(), ["manifest.json"]);
+        x.until("aa", ModuleState::Outdated).await;
+        assert_eq!(x.row("aa").await.unwrap()["state"], "outdated");
+        // От прежней версии один манифест — обновляется и так.
+        have(need);
+        x.fetch(GOT);
+        x.inst.update();
+        assert_eq!(x.done("aa").await, None);
+        x.fresh("aa");
+        x.fin().await;
+    }
+
+    // B19. Мутации: `forget` при каждой установке → права нет; удалять файл данных → красный.
+    #[tokio::test]
+    async fn update_keeps_right_and_data_b19() {
+        let mut x = ux(&[("aa", &[])], |d| vec![stale(d, "aa")]).await;
+        x.fetch(&format!("echo x > \"$D/at\"; read g < \"$D/gate\"\n{GOT}"));
+        x.line("at").await;
+        std::fs::write(x.d.join("data/aa.json"), "настройки").unwrap();
+        x.w.store.update(|c| {
+            c.exclusive.insert("routing".into(), name("aa"));
+            Ok::<(), ()>(())
+        }).await.unwrap();
+        x.gate();
+        assert_eq!(x.done("aa").await, None);
+        x.fresh("aa");
+        assert_eq!(x.right().as_deref(), Some("aa"));
+        assert_eq!(std::fs::read_to_string(x.d.join("data/aa.json")).unwrap(), "настройки");
+        x.fin().await;
+    }
+
+    // B20: вне каталога, без архива под это ядро и из `--module` — не тронуты и без ошибки. Мутации:
+    // пробовать и их → ошибка под их именем; `--module` — как обычный → `ff` скачан — красный.
+    #[tokio::test]
+    async fn update_skips_absent_and_flag_b20() {
+        let old = |d: &Path, n: &str| put_at(d, n, "0.9", "exit 0", |m| m.version = "0.9".into());
+        let other = if disk::ARCH == "mipsel" { "mips" } else { "mipsel" };
+        let cat = catalog_of(&[("bb", disk::ARCH, &[]), ("cc", other, &[]), ("ff", disk::ARCH, &[])]);
+        let mut x = ix_of(cat, spawn, |d| {
+            tree(d, "ff", |_| {});
+            let v = vec![Found::Ok(old(d, "aa")), stale(d, "bb"), Found::Ok(old(d, "cc"))];
+            #[cfg(feature = "dev")]
+            let v = v.into_iter().chain([Found::Ok(Installed { source: Source::Flag, ..old(d, "ff") })]).collect();
+            v
+        })
+        .await;
+        x.done("bb").await;
+        assert_eq!((x.fetched(), x.inst.view().errors.len()), (vec!["bb".to_owned()], 0));
+        x.fresh("bb");
+        x.old("aa");
+        x.old("cc");
+        assert_eq!(x.has("mods/ff/0.9/run.sh"), cfg!(feature = "dev"));
+        x.fin().await;
+    }
+
+    // Манифест прежней версии новое ядро может не разобрать, а цель `current` может пропасть:
+    // версию называет ссылка. Повреждённый модуль версии ядра чинит пользователь — и если он нужен
+    // обновляемому. Мутации: только разобранные → `aa` прежний; любой повреждённый → `bb` скачан —
+    // красный.
+    #[tokio::test]
+    async fn update_takes_version_from_link_when_manifest_unread() {
+        let mut x = ux(&[("aa", &["bb"]), ("bb", &[]), ("cc", &[])], |d| {
+            let break_at = |n: &str, v: &str| {
+                tree(d, n, |_| {});
+                put_at(d, n, v, "exit 0", |_| {});
+                std::fs::write(d.join("mods").join(n).join(v).join("manifest.json"), r#"{"novel":1}"#).unwrap();
+            };
+            break_at("aa", "0.9");
+            break_at("bb", crate::VERSION);
+            tree(d, "cc", |_| {});
+            std::fs::create_dir_all(d.join("mods/cc")).unwrap();
+            std::os::unix::fs::symlink("2.0", d.join("mods/cc/current")).unwrap();
+            let v = disk::find(&d.join("mods")).unwrap();
+            assert!(v.len() == 3 && v.iter().all(|f| matches!(f, Found::Broken(_))));
+            v
+        })
+        .await;
+        x.done("aa").await;
+        assert_eq!((x.fetched(), x.inst.view().errors.len()), (vec!["aa".to_owned(), "cc".into()], 0));
+        x.fresh("aa");
+        x.fresh("cc");
+        assert_eq!(x.m.state("bb"), Some(ModuleState::Failed));
+        x.fin().await;
+    }
+
+    // Не наша раскладка: `<имя>` — ссылка (`aa`), `current` — настоящий каталог (`bb`). Отказ под
+    // своим именем, файлы целы, `cc` обновлён. Мутации: без `check_layout`; `current`-не-ссылку
+    // пропускать молча → красный.
+    #[tokio::test]
+    async fn update_refuses_unfit_layout() {
+        let mut x = ux(&[("aa", &[]), ("bb", &[]), ("cc", &[])], |d| {
+            tree(d, "bb", |_| {});
+            std::fs::create_dir_all(d.join("mods/bb/current")).unwrap();
+            std::fs::write(d.join("mods/bb/current/keep"), "k").unwrap();
+            let mut v = disk::find(&d.join("mods")).unwrap();
+            v.extend([stale(d, "aa"), stale(d, "cc")]);
+            v
+        })
+        .await;
+        away(&x);
+        x.done("cc").await;
+        let v = x.inst.view().errors;
+        let why = |n: &str| v.get(&name(n)).map(|e| (e.code, e.message.split(" — ").nth(1).unwrap_or_default()));
+        assert_eq!(why("aa"), Some((Code::Internal, "не каталог")));
+        assert_eq!(why("bb"), Some((Code::Internal, "каталог, а не ссылка: ядро его не удаляет")));
+        assert_eq!((x.fetched(), v.len()), (vec!["cc".to_owned()], 2));
+        assert_eq!((x.ls("mods/out"), x.ls("mods/bb"), x.has("mods/bb/current/keep")), (vec![".keep".into(), "0.9".into(), "current".into()], vec!["current".to_owned()], true));
+        x.fresh("cc");
+        x.fin().await;
+    }
+
+    // Остановка ядра посреди скачивания: помощник снят, следующий модуль не начат, ни ошибки, ни
+    // строки `E`. Мутация: `Closed` — обычный отказ → ошибка под `aa`, красный.
+    #[tokio::test]
+    async fn update_shutdown_ends_pass() {
+        let mut x = ux(&[("aa", &[]), ("cc", &[])], |d| vec![stale(d, "aa"), stale(d, "cc")]).await;
+        x.fetch("echo $$ > \"$D/at\"; exec sleep 1000");
+        let pid = x.line("at").await.parse().unwrap();
+        x.wan_up();
+        x.inst.clone().shutdown().await;
+        assert_eq!((alive(pid), x.begun(), x.reqs().len()), (false, 1, 1));
+        let v = x.inst.view();
+        assert_eq!((v.operation, v.errors.len(), x.errors().len()), (None, 0, 0));
+        x.old("aa");
+        x.old("cc");
+        x.fin().await;
+    }
+
+    // Остановка застала конец установки: она доведена, следующий модуль не начат. Мутация: без
+    // проверки перед следующим → начато два, красный.
+    #[tokio::test]
+    async fn update_shutdown_between_modules() {
+        let mut x = ux(&[("aa", &[]), ("cc", &[])], |d| vec![stale(d, "aa"), stale(d, "cc")]).await;
+        let _panel = x.w.bus.subscribe(SubKind::Panel);
+        // Скачано и проверено, а занять модуль владелец ещё не дал.
+        let owner = x.m.hold("aa");
+        let mut begun = 0;
+        loop {
+            match &*x.tap.recv().await.unwrap() {
+                Event::Stream { data, .. } if data["step"] == "start" => break,
+                e => begun += usize::from(*e == changed("install")),
+            }
+        }
+        let i = x.inst.clone().shutdown();
+        drop(owner);
+        i.await;
+        assert_eq!((begun + x.begun(), x.inst.view().errors.len()), (1, 0));
+        x.fresh("aa");
+        x.old("cc");
+        x.fin().await;
+    }
+
+    // `Closed` от самого модуля. Мутация: продолжать после него → начат `cc`, висит.
+    #[tokio::test]
+    async fn update_claim_closed_ends_pass() {
+        let mut x = ux(&[("aa", &[]), ("cc", &[])], |d| vec![stale(d, "aa"), stale(d, "cc")]).await;
+        x.fetch(&format!("echo x > \"$D/at\"; read g < \"$D/gate\"\n{GOT}"));
+        x.line("at").await;
+        x.m.clone().shutdown().await;
+        x.gate();
+        x.done("aa").await;
+        assert_eq!((x.fetched(), x.inst.view().errors.len(), x.errors().len()), (vec!["aa".to_owned()], 0, 0));
+        x.old("aa");
         x.fin().await;
     }
 }
