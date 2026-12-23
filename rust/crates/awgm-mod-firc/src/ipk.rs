@@ -8,12 +8,16 @@ use std::path::{Path, PathBuf};
 use flate2::read::GzDecoder;
 use tar::{Archive, Entry, EntryType};
 
+/// Предел размера самого файла ipk; его же получает загрузчик (B31). Пакет 0.9.2 — 2,2 МиБ на всех
+/// трёх архитектурах, а лежит файл в памяти роутера (tmpfs): у младших её 128 МиБ.
+pub(crate) const MAX_IPK: u64 = 8 << 20;
 /// Предел одного читаемого члена архива, как `io.LimitReader(tr, 1<<20)` в Go.
 const MEMBER_LIMIT: u64 = 1 << 20;
 /// Предел числа tar-заголовков, включая расширенные, до нужного члена.
 const MAX_HEADERS: usize = 1024;
-/// Предел суммарного распакованного потока внешнего `.ipk` tar.gz.
-const OUTER_DECOMPRESSED_LIMIT: u64 = 8 << 20;
+/// Предел суммарного распакованного потока внешнего `.ipk` tar.gz. Члены в нём уже сжаты, и
+/// распакованный он почти не больше файла: файл в пределах [`MAX_IPK`] сюда укладывается.
+const OUTER_DECOMPRESSED_LIMIT: u64 = 2 * MAX_IPK;
 /// Предел суммарного распакованного потока вложенного `control.tar.gz`.
 const INNER_DECOMPRESSED_LIMIT: u64 = 4 << 20;
 /// Предел одного расширенного tar-заголовка (GNU longname/PAX).
@@ -650,6 +654,30 @@ mod tests {
                 if message.contains("control.tar.gz") && message.contains("предел")),
             "{error}"
         );
+    }
+
+    // B34, B31: файл в пределах загрузки не упирается в предел распакованного, даже если
+    // распаковывается в больший объём.
+    #[test]
+    fn b34_accepts_any_package_the_download_limit_allows() {
+        let control_tgz = tar_gz(&[("control", b"Version: 9.9.9\n")]);
+        // Несжимаемое почти на весь файл и мегабайт сжимаемого.
+        let mut x = 1u64;
+        let mut data: Vec<u8> = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        })
+        .take(MAX_IPK as usize / 8 - 16 * 1024)
+        .flatten()
+        .collect();
+        data.resize(data.len() + (1 << 20), 0);
+        let package = tar_gz(&[("./data.tar.gz", &data), ("./control.tar.gz", &control_tgz)]);
+        let len = package.len() as u64;
+        assert!(len <= MAX_IPK && len > MAX_IPK - (256 << 10) && data.len() as u64 > MAX_IPK, "{len}");
+        let file = TempFile::with_bytes("limit.ipk", &package);
+        assert_eq!(version_from_ipk(&file.path).unwrap(), "9.9.9");
     }
 
     // B34: чрезмерное расширение вложенного control.tar.gz ограничено пределом.

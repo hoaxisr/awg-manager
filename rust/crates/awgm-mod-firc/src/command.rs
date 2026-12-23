@@ -15,9 +15,19 @@ use crate::process::ExitInfo;
 /// Предел текста вывода команды в ошибке, байт (как `clip(out, 2048)` в Go).
 pub(crate) const OUTPUT_MAX: usize = 2048;
 
+/// Сроки команды.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) bound: Duration,
+    /// Сколько ждать после SIGINT, прежде чем снять SIGKILL; `None` — SIGKILL сразу.
+    pub(crate) grace: Option<Duration>,
+}
+
 /// Законченная команда. Вывод хранится целиком: разбор `opkg info` не зависит от усечения.
 #[derive(Debug)]
 pub(crate) struct Output {
+    /// Команда снята, а не кончилась сама: почему.
+    pub(crate) cut: Option<String>,
     pub(crate) status: ExitStatus,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
@@ -44,7 +54,7 @@ impl Output {
 }
 
 /// Запустить и дождаться конца. `request` — stdin; без него — `/dev/null`. По сроку команда
-/// снимается вместе с потомками, ответ — отказ.
+/// снимается вместе с потомками, см. [`Output::cut`].
 ///
 /// Команда идёт в своём сеансе: снять можно всю её группу, а SIGKILL группе модуля (MODULES.md §4)
 /// до неё не доходит — `opkg` заканчивает работу и без модуля. `awgm-fetch` модуль не переживает:
@@ -53,7 +63,7 @@ impl Output {
 ///
 /// Ввод и вывод — файлы без имени в `dir`, а не трубы: запись в трубу умершего модуля убила бы
 /// `opkg`, а служба, запущенная `postinst`, держала бы трубу открытой и после конца `opkg`.
-pub(crate) fn run(mut command: Command, request: Option<&[u8]>, bound: Duration, dir: &Path) -> Result<Output, String> {
+pub(crate) fn run(mut command: Command, request: Option<&[u8]>, limits: Limits, dir: &Path) -> Result<Output, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let failed = |e: io::Error| format!("{program}: {e}");
     let unnamed = || File::options().read(true).write(true).custom_flags(libc::O_TMPFILE).open(dir);
@@ -70,9 +80,16 @@ pub(crate) fn run(mut command: Command, request: Option<&[u8]>, bound: Duration,
         .stdin(stdin)
         .stdout(stdout.try_clone().map_err(failed)?)
         .stderr(stderr.try_clone().map_err(failed)?);
-    // SAFETY: между `fork` и `exec` — один системный вызов без указателей.
+    // SAFETY: между `fork` и `exec` — только системные вызовы без указателей.
     unsafe {
-        command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+        command.pre_exec(|| {
+            // Игнорирование SIGINT наследуется через `exec`: у модуля, запущенного из фона
+            // оболочки, оно стоит, и сценарии `opkg` SIGINT не заметили бы.
+            if libc::setsid() < 0 || libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
     let mut child = command.spawn().map_err(failed)?;
     let pid = child.id();
@@ -85,28 +102,33 @@ pub(crate) fn run(mut command: Command, request: Option<&[u8]>, bound: Duration,
         };
         // Поток не создан — `tx` закрыт, ждать нечем: процесс снимается сразу.
         let _ = thread::Builder::new().spawn_scoped(scope, wait);
-        let cut = match ended.recv_timeout(bound) {
+        let cut = match ended.recv_timeout(limits.bound) {
             Ok(()) => return None,
-            Err(RecvTimeoutError::Timeout) => format!("не закончилась за {} с, снята", bound.as_secs()),
+            Err(RecvTimeoutError::Timeout) => format!("не закончилась за {} с, снята", limits.bound.as_secs()),
             Err(RecvTimeoutError::Disconnected) => "снята: нет потока для ожидания".to_owned(),
         };
         // SAFETY: системный вызов без указателей. Процесс ещё не подобран, номер группы — его.
-        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        let signal = |signal| unsafe { libc::kill(-(pid as libc::pid_t), signal) };
+        if let Some(grace) = limits.grace {
+            signal(libc::SIGINT);
+            let _ = ended.recv_timeout(grace);
+        }
+        // И после конца самой команды: потомок мог SIGINT не послушаться.
+        signal(libc::SIGKILL);
         Some(cut)
     });
     let status = child.wait().map_err(failed)?;
-    let out = Output {
+    Ok(Output {
+        cut,
         status,
         stdout: text(&mut stdout).map_err(failed)?,
         stderr: text(&mut stderr).map_err(failed)?,
-    };
-    match cut {
-        None => Ok(out),
-        Some(cut) => Err(match out.tail() {
-            t if t.is_empty() => format!("{program}: {cut}"),
-            t => format!("{program}: {cut}: {t}"),
-        }),
-    }
+    })
+}
+
+/// `что: подробность`, а без подробности — только `что`.
+pub(crate) fn with_detail(what: &str, detail: &str) -> String {
+    if detail.is_empty() { what.to_owned() } else { format!("{what}: {detail}") }
 }
 
 /// Дождаться конца процесса, не подбирая его: номер остаётся за ним.

@@ -19,8 +19,9 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -29,8 +30,8 @@ use std::time::Duration;
 use awgm_proto::fetch::{FileRequest, exit, is_sha256};
 use flate2::read::MultiGzDecoder;
 
-use crate::command::{self, Output};
-use crate::ipk::version_from_ipk;
+use crate::command::{self, Limits, Output, with_detail};
+use crate::ipk::{MAX_IPK, version_from_ipk};
 use crate::opkg::{PackageRecord, newest_record};
 use crate::oplock::{Action, OpGuard, OpLock};
 use crate::package::{
@@ -43,17 +44,27 @@ const OPKG_CONF_DIR: &str = "opt/etc/opkg";
 /// Имя скачанного ipk: одно на все версии, поэтому `awgm-fetch` сам удаляет
 /// недокачанное от прежней версии, а в каталоге не больше одного ipk.
 const IPK: &str = "firc.ipk";
-/// Предел размера ipk. Пакет 0.9.2 — 2,2 МиБ на всех трёх архитектурах; файл
-/// лежит в памяти роутера (tmpfs), у младших её 128 МиБ.
-const MAX_IPK: u64 = 16 << 20;
 /// Предел распакованного списка фида: у Entware он 1,6 МиБ.
 const MAX_LIST: u64 = 16 << 20;
-/// Срок одной команды `opkg`, как в Go: `install` ещё качает зависимости.
-const OPKG_BOUND: Duration = Duration::from_secs(10 * 60);
+/// Срок одной команды `opkg` (в Go 10 минут давалось на всю операцию): `install`
+/// ещё качает зависимости.
+///
+/// По сроку — SIGINT, а SIGKILL через 10 с: базу состояния `opkg install` пишет
+/// один раз, в конце, а по SIGINT дописывает её и выходит (opkg-lede,
+/// `libopkg/opkg_cmd.c`: `sigint_handler`, `opkg_install_cmd`). Снятый сразу
+/// SIGKILL оставил бы файлы поставленных зависимостей без записи в базе, и
+/// следующая установка упёрлась бы в «чужие» файлы.
+const OPKG_LIMITS: Limits = Limits {
+    bound: Duration::from_secs(10 * 60),
+    grace: Some(Duration::from_secs(10)),
+};
 /// Срок загрузки: своего у `awgm-fetch file` нет (MODULES.md §8). Молчащий узел
 /// он бросает сам через 30 с, здесь — предел для медленного: 2,2 МиБ на 4 КБ/с.
-/// Не успевшее следующая попытка докачает.
-const FETCH_BOUND: Duration = Duration::from_secs(10 * 60);
+/// Не успевшее следующая попытка докачает, поэтому SIGKILL — сразу.
+const FETCH_LIMITS: Limits = Limits {
+    bound: Duration::from_secs(10 * 60),
+    grace: None,
+};
 
 /// Отказ пакетной операции.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,13 +126,15 @@ pub struct PackageOps {
     opkg: PathBuf,
     fetch: Option<PathBuf>,
     lock: Arc<OpLock>,
-    opkg_bound: Duration,
-    fetch_bound: Duration,
+    opkg_limits: Limits,
+    fetch_limits: Limits,
 }
 
 impl PackageOps {
     /// `dir` — каталог для ipk. Не `AWGM_RUN_DIR`: тот ядро стирает после выхода
-    /// модуля, а `opkg install`, переживший модуль, свой ipk ещё читает.
+    /// модуля, а `opkg install`, переживший модуль, свой ipk ещё читает. И не
+    /// прямо в общем `/tmp`: из каталога ставится пакет, рядом с ним должны
+    /// писать только мы. Нет его — создаётся с правами 0700.
     /// `fetch` — `Env::fetch`. `lock` — общий с остальными изменяющими операциями.
     pub fn new(
         root: impl Into<PathBuf>,
@@ -136,8 +149,8 @@ impl PackageOps {
             opkg: opkg.into(),
             fetch,
             lock,
-            opkg_bound: OPKG_BOUND,
-            fetch_bound: FETCH_BOUND,
+            opkg_limits: OPKG_LIMITS,
+            fetch_limits: FETCH_LIMITS,
         }
     }
 
@@ -157,7 +170,7 @@ impl PackageOps {
         action: Action,
         installed: impl FnOnce() -> Result<Option<String>, PackageOpError>,
     ) -> Result<Prepared<'_>, PackageOpError> {
-        let guard = self.lock.begin(action).ok_or(PackageOpError::Busy)?;
+        let mut guard = self.lock.begin(action).ok_or(PackageOpError::Busy)?;
         let mut update = None;
         match installed().and_then(|installed| self.obtain(installed.as_deref(), &mut update)) {
             Ok((ipk, version)) => Ok(Prepared {
@@ -223,7 +236,10 @@ impl PackageOps {
         let fetch = self.fetch.as_deref().ok_or_else(|| {
             PackageOpError::Refused("загрузчик awgm-fetch неизвестен: нет AWGM_FETCH".to_owned())
         })?;
-        fs::create_dir_all(&self.dir)
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)
             .map_err(|e| PackageOpError::State(format!("{}: {e}", self.dir.display())))?;
 
         // Ровно один update на действие пользователя. Его код — число фидов, списки
@@ -274,14 +290,23 @@ impl PackageOps {
     fn opkg<const N: usize>(&self, args: [&OsStr; N]) -> Result<Output, String> {
         let mut command = Command::new(&self.opkg);
         command.args(args);
-        command::run(command, None, self.opkg_bound, &self.dir)
+        let out = command::run(command, None, self.opkg_limits, &self.dir)?;
+        match &out.cut {
+            Some(cut) => Err(with_detail(cut, &out.tail())),
+            None => Ok(out),
+        }
     }
 
     fn download(&self, fetch: &Path, request: &FileRequest) -> Result<(), String> {
         let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
         let mut command = Command::new(fetch);
         command.arg("file");
-        let out = command::run(command, Some(&body), self.fetch_bound, &self.dir)?;
+        let out = command::run(command, Some(&body), self.fetch_limits, &self.dir)?;
+        // Только stderr: в stdout — ход загрузки.
+        let why = command::tail(&out.stderr);
+        if let Some(cut) = &out.cut {
+            return Err(with_detail(cut, &why));
+        }
         if out.status.success() {
             return Ok(());
         }
@@ -293,9 +318,7 @@ impl PackageOps {
             Some(exit::TLS) => "сертификат узла не принят",
             _ => "сбой загрузчика",
         };
-        // Только stderr: в stdout — ход загрузки.
-        let why = command::tail(&out.stderr);
-        Err(format!("{what} ({}){}{why}", out.exit(), if why.is_empty() { "" } else { ": " }))
+        Err(with_detail(&format!("{what} ({})", out.exit()), &why))
     }
 
     /// Адрес пакета — по фиду, в списке которого есть эта запись.
@@ -341,8 +364,9 @@ impl PackageOps {
         let mut feeds = Vec::new();
         let mut lists_dir = None;
         for file in files {
-            let text = match fs::read_to_string(&file) {
-                Ok(text) => text,
+            // `opkg` читает байты: не-UTF-8 в комментарии — не повод для отказа.
+            let text = match fs::read(&file) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(PackageOpError::State(format!("{}: {e}", file.display()))),
             };
@@ -422,25 +446,29 @@ pub struct Prepared<'a> {
     guard: OpGuard<'a>,
 }
 
-impl Prepared<'_> {
+impl<'a> Prepared<'a> {
     /// Поставить подготовленный пакет и сверить состояние после `opkg`.
-    pub fn install(self) -> Result<(), PackageOpError> {
+    ///
+    /// Замок возвращается в обоих исходах: операция не кончилась, пока вызывающий
+    /// не запустил или не восстановил `fircd` (B31). Отказ установки в нём уже
+    /// записан.
+    #[must_use = "вместе с замком кончается операция: сначала запустить или восстановить fircd"]
+    pub fn install(self) -> (Result<(), PackageOpError>, OpGuard<'a>) {
         let Self {
             ops,
             version,
             update,
             ipk,
-            guard,
+            mut guard,
         } = self;
         let result = ops
             .install(&ipk.0, &version)
             .map_err(|e| e.after_update(update.as_deref()));
-        // Раньше замка — как при уничтожении `Prepared`.
         drop(ipk);
         if let Err(e) = &result {
             guard.fail(e.to_string());
         }
-        result
+        (result, guard)
     }
 }
 
@@ -684,7 +712,7 @@ mod tests {
         }
 
         fn install(&self) -> Result<(), PackageOpError> {
-            self.ops().prepare_install()?.install()
+            install(&self.ops())
         }
 
         fn ipk(&self) -> PathBuf {
@@ -713,6 +741,13 @@ mod tests {
             let install = format!("opkg install {}", self.ipk().display());
             LOOKUP.into_iter().chain(["awgm-fetch file", &install]).map(str::to_owned).collect()
         }
+    }
+
+    /// Операция целиком: замок отпущен сразу после установки.
+    fn install(ops: &PackageOps) -> Result<(), PackageOpError> {
+        let (result, guard) = ops.prepare_install()?.install();
+        drop(guard);
+        result
     }
 
     fn ops_at(d: &Path, lock: Arc<OpLock>) -> PackageOps {
@@ -754,15 +789,19 @@ mod tests {
             let ready = ready.unwrap();
             assert_eq!(fx.calls(), fx.whole()[..3]);
             assert_eq!(fx.left(), ["firc.ipk"]);
-            assert_eq!(fx.lock.status(), OpStatus { busy: true, action: Some(action), error: None });
-            ready.install().unwrap();
+            let going = OpStatus { busy: true, action: Some(action), error: None };
+            assert_eq!(fx.lock.status(), going);
+            let (result, guard) = ready.install();
+            result.unwrap();
+            assert_eq!((fx.left(), fx.lock.status()), (vec![], going));
+            drop(guard);
             assert_eq!(fx.calls(), fx.whole());
             assert_eq!(
                 fx.requests(),
                 [FileRequest {
                     url: URL.into(),
                     out: fx.ipk(),
-                    max: 16 << 20,
+                    max: 8 << 20,
                     sha256: Some(SHA.into()),
                     size: Some(2244868),
                     headers: BTreeMap::new(),
@@ -1078,10 +1117,10 @@ mod tests {
                     let (seen, ours) = fifo(&fx.d.join("seen"));
                     fx.hook(step, "echo шум >&2; ( printf x; sleep 5; printf late ) > \"$D/seen\" & wait");
                     let mut ops = fx.ops();
-                    let bound = if step == "fetch" { &mut ops.fetch_bound } else { &mut ops.opkg_bound };
-                    *bound = Duration::from_secs(1);
-                    let e = ops.prepare_install().and_then(Prepared::install).unwrap_err().to_string();
-                    assert!(e.contains("не закончилась за 1 с, снята"), "{step}: {e}");
+                    let limits = if step == "fetch" { &mut ops.fetch_limits } else { &mut ops.opkg_limits };
+                    limits.bound = Duration::from_secs(2);
+                    let e = install(&ops).unwrap_err().to_string();
+                    assert!(e.ends_with(": не закончилась за 2 с, снята: шум"), "{step}: {e}");
                     drop(ours);
                     // Чтение кончается, когда пишущих нет: живой потомок дописал бы `late`.
                     let seen = rest(seen);
@@ -1091,7 +1130,78 @@ mod tests {
                 });
             }
         });
-        assert_eq!((OPKG_BOUND, FETCH_BOUND), (Duration::from_secs(600), Duration::from_secs(600)));
+        assert_eq!((OPKG_LIMITS.bound, FETCH_LIMITS.bound), (Duration::from_secs(600), Duration::from_secs(600)));
+    }
+
+    // B31: `opkg` по сроку получает SIGINT и дописывает базу — и тогда, когда сам модуль запущен с
+    // игнорированием SIGINT. Не послушался — снят SIGKILL после второго срока.
+    #[test]
+    fn b31_overdue_opkg_is_interrupted_first() {
+        // SAFETY: системный вызов без указателей. Наследуют это только дочерние процессы тестов, и
+        // каждый, кому SIGINT важен, запущен здесь.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        let fx = Fx::new("interrupt");
+        fx.hook("install", "trap 'echo база > \"$D/base\"; exit 130' INT; while :; do sleep 1; done");
+        let mut ops = fx.ops();
+        ops.opkg_limits.bound = Duration::from_secs(2);
+        assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 2 с, снята".into())));
+        assert_eq!(fs::read_to_string(fx.d.join("base")).unwrap(), "база\n");
+
+        fx.hook("install", "trap 'echo INT >> \"$D/ints\"' INT; while :; do sleep 1; done");
+        ops.opkg_limits.grace = Some(Duration::from_secs(2));
+        assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 2 с, снята".into())));
+        assert_eq!(fs::read_to_string(fx.d.join("ints")).unwrap(), "INT\n");
+        assert_eq!(OPKG_LIMITS.grace, Some(Duration::from_secs(10)));
+    }
+
+    // B31: загрузчика по сроку снимает сразу SIGKILL; ход загрузки в текст отказа не идёт.
+    #[test]
+    fn b31_overdue_fetch_is_killed_without_progress_in_text() {
+        let fx = Fx::new("slow");
+        fx.hook("fetch", "trap 'echo INT > \"$D/ints\"' INT; echo download 5 9; while :; do sleep 1; done");
+        let mut ops = fx.ops();
+        ops.fetch_limits.bound = Duration::from_secs(2);
+        assert_eq!(install(&ops), Err(PackageOpError::Fetch("не закончилась за 2 с, снята".into())));
+        assert!(!fx.d.join("ints").exists());
+    }
+
+    // B31: каталог списков — из `lists_dir` в любом из двух видов, без него — умолчание opkg.
+    #[test]
+    fn b31_lists_dir_is_taken_from_config() {
+        for (line, dir) in [
+            ("lists_dir ext /opt/lists", "opt/lists"),
+            ("option lists_dir /opt/lists", "opt/lists"),
+            ("option overlay_root /opt/lists", "opt/var/opkg-lists"),
+        ] {
+            let fx = Fx::new("lists");
+            fx.write("root/opt/etc/opkg.conf", format!("dest root /\n{line}\n"));
+            let lists = fx.d.join("root/opt/var/opkg-lists");
+            let to = fx.d.join("root").join(dir);
+            fs::rename(&lists, fx.d.join("moved")).unwrap();
+            fs::rename(fx.d.join("moved"), to).unwrap();
+            assert_eq!(fx.install(), Ok(()), "{line}");
+            assert_eq!(fx.requests()[0].url, URL, "{line}");
+        }
+    }
+
+    // B31: из каталога opkg читаются только `*.conf` — как это делает opkg; байты не в UTF-8 в них
+    // не мешают.
+    #[test]
+    fn b31_only_conf_files_are_read_and_any_bytes_are_fine() {
+        let fx = Fx::new("conf");
+        fx.write("root/opt/etc/opkg/zz.conf.bak", "lists_dir ext /opt/nowhere\n");
+        fx.write("root/opt/etc/opkg/awg_manager.conf", [b"# \xcf\xf0\xe8\xe2\xe5\xf2\n", OUR_CONF.as_bytes()].concat());
+        fx.install().unwrap();
+        assert_eq!(fx.requests()[0].url, URL);
+    }
+
+    // B31: каталог ipk создаёт слой, доступ к нему — только владельцу.
+    #[test]
+    fn b31_ipk_dir_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new("private");
+        fx.install().unwrap();
+        assert_eq!(fs::metadata(fx.d.join("ipk")).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
     // B31: модуль со всей группой убит посреди `opkg install` — opkg пишет вывод дальше и
@@ -1100,7 +1210,7 @@ mod tests {
     fn b31_opkg_outlives_module() {
         const DIR: &str = "AWGM_FIRC_TEST_MODULE";
         if let Some(d) = std::env::var_os(DIR) {
-            let _ = ops_at(Path::new(&d), Arc::default()).prepare_install().unwrap().install();
+            let _ = install(&ops_at(Path::new(&d), Arc::default()));
             return;
         }
         let fx = Fx::new("outlives");
@@ -1159,9 +1269,27 @@ mod tests {
             drop(release);
             let ready = op.join().unwrap().unwrap();
             busy(3);
-            ready.install().unwrap();
+            let (result, guard) = ready.install();
+            result.unwrap();
+            busy(4);
+            drop(guard);
         });
-        assert_eq!((fx.lock.status(), fx.calls().len()), (OpStatus::default(), 4));
+        assert_eq!(fx.lock.status(), OpStatus::default());
+    }
+
+    // B33, B31: отказ установки замка не отпускает — `fircd` ещё не восстановлен; ошибка видна с
+    // концом операции.
+    #[test]
+    fn b33_lock_outlives_failed_install() {
+        let fx = Fx::new("held");
+        fx.hook("install", "exit 1");
+        let ops = fx.ops();
+        let (result, guard) = ops.prepare_install().unwrap().install();
+        assert_eq!(result, Err(PackageOpError::Install("код 1".into())));
+        assert_eq!(ops.prepare_upgrade().unwrap_err(), PackageOpError::Busy);
+        assert!(fx.lock.begin(Action::Install).is_none() && fx.lock.status().busy);
+        drop(guard);
+        assert_eq!(fx.lock.status(), OpStatus { error: Some("opkg install: код 1".into()), ..OpStatus::default() });
     }
 
     // B33: брошенная подготовка удаляет ipk и освобождает замок, установки нет.
@@ -1187,7 +1315,8 @@ mod tests {
         let ops = fx.ops();
         let ready = ops.prepare_install().unwrap();
         assert_eq!(fx.lock.status().error, None);
-        ready.install().unwrap();
+        drop(ready);
+        install(&ops).unwrap();
         assert_eq!(fx.lock.status(), OpStatus::default());
     }
 }

@@ -61,8 +61,8 @@ pub struct OpGuard<'a> {
 }
 
 impl OpGuard<'_> {
-    /// Закончить отказом: текст остаётся в [`OpStatus::error`].
-    pub fn fail(mut self, error: String) {
+    /// Операция кончится отказом: с её концом текст попадёт в [`OpStatus::error`].
+    pub fn fail(&mut self, error: String) {
         self.error = Some(error);
     }
 }
