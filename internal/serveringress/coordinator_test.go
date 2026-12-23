@@ -1916,7 +1916,7 @@ func TestUpdateTelegramConfig_DispatcherFollowsPort(t *testing.T) {
 // открытой до смены порта, могли остаться прежние: при запуске и при сохранении
 // маршрутов диспетчер ведёт на действующие.
 func TestDispatcherTargetsFollowServices(t *testing.T) {
-	const stale = `{"xray_target":"http://127.0.0.1:9008","tg_target":"http://127.0.0.1:8085","routes":`
+	const stale = `{"default_action":"404","xray_target":"http://127.0.0.1:9008","tg_target":"http://127.0.0.1:8085","routes":`
 	const route = `[{"id":"r","domain":"tg.example.com","route_telegram":true,"enabled":true,"telegram_target":"http://127.0.0.1:8085"}]}`
 	fromFile := func(t *testing.T, coord *Coordinator, saved string) {
 		t.Helper()
@@ -1936,8 +1936,14 @@ func TestDispatcherTargetsFollowServices(t *testing.T) {
 		onDisk        bool
 	}{
 		"запуск, маршруты в файле": {saved: stale + route, apply: fromFile, onDisk: true},
-		"запуск, маршрутов нет":    {saved: stale + `[]}`, domain: "tg.example.com", apply: fromFile, onDisk: true},
-		"запуск, нет и доменов":    {saved: stale + `[]}`, apply: fromFile},
+		"запуск, устарел только порт Telegram": {
+			saved: strings.ReplaceAll(stale+route, ":9008", ":19008"), apply: fromFile, onDisk: true,
+		},
+		"запуск, устарел только порт VLESS": {
+			saved: strings.ReplaceAll(stale+route, ":8085", ":18500"), apply: fromFile, onDisk: true,
+		},
+		"запуск, маршрутов нет": {saved: stale + `[]}`, domain: "tg.example.com", apply: fromFile, onDisk: true},
+		"запуск, нет и доменов": {saved: stale + `[]}`, apply: fromFile},
 		"сохранение из карточки": {saved: stale + route, onDisk: true, apply: func(t *testing.T, coord *Coordinator, saved string) {
 			var cfg cdndispatcher.Config
 			if err := json.Unmarshal([]byte(saved), &cfg); err != nil {

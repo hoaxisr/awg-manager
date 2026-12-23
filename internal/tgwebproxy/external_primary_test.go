@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
@@ -69,7 +70,8 @@ func checkServedBy(t *testing.T, step string, svc *Service, host string, externa
 		t.Fatal(err)
 	}
 	req.Host = host
-	resp, err := http.DefaultClient.Do(req)
+	// Со сроком: порт, который никто не обслуживает, может принять соединение и молчать.
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatalf("%s: %s: %v", step, host, err)
 	}
