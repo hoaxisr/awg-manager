@@ -1,7 +1,7 @@
 # Модуль `mcp` — описание поведения
 
 Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/api/mcp_keys.go`,
-`internal/server/server_routes.go` (`registerMcpRoutes`) — справочник. Статус: на решении (открыт Q10).
+`internal/server/server_routes.go` (`registerMcpRoutes`) — справочник. Статус: принято; Q1–Q10 решены.
 
 ## Назначение
 
@@ -17,6 +17,9 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 
 ### Адрес MCP
 
+- **B47** — пока транспорта MCP нет, адрес не обслуживается: `/api/m/mcp/rpc` получает тот же 404
+  `not_found`, что и любой незнакомый путь, с ключом и без, включён модуль или нет. Ключ не читается.
+  B1–B11 и B37 начнут действовать вместе с транспортом: наполовину работающий адрес не выдаётся.
 - **B1** — модуль по умолчанию выключен. Пока он выключен, адрес MCP отвечает 404 `not_found` и не
   подсказывает, что существует. Источник: `internal/mcp/auth.go:106`, `TestMcpEnabled_DefaultFalse`.
 - **B2** — у включённого модуля адрес MCP требует ключ. Сессия панели ключ не заменяет, настройка входа в
@@ -59,16 +62,17 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - **B14** — список идёт в порядке создания; ни ключа, ни хэша в нём нет. Источник: `mcp_keys.go:327`.
 - **B15** — отзыв удаляет ровно названный ключ, следующий запрос с ним получает 401. На неизвестный id
   ответ 404 `not_found`, файл не меняется. Источник: `mcp_keys.go:386`.
-- **B16** — если файл не записался, ответ 500 `internal`, а ключи остаются прежними: новый не действует,
-  отзываемый действует. Источник: `TestMcpKeyStore_CreateRollsBackOnSaveFailure`,
+- **B16** — если файл не записался, ответ 500 `internal` и строка `E`, а ключи и настройка остаются
+  прежними: новый ключ не действует, отзываемый действует. Источник: `TestMcpKeyStore_CreateRollsBackOnSaveFailure`,
   `…_RevokeRollsBackOnSaveFailure`.
 - **B17** — присланный ключ сверяется по SHA-256. Источник: `mcp_keys.go:411`.
 - **B18** — если `readOnly` при создании не указан, ключ полный
   (`TestMcpKeys_CreateDefaultsToFullAccess`). В файле поле обязательно: без него файл не загружается, и
   ключ не становится полным незаметно.
 - **B19** — после создания и отзыва публикуется `mcp.keys`, после смены настройки публикуется
-  `mcp.settings`. Источник: `TestMcpKeys_MutationsPublishInvalidation`.
+  `mcp.settings`. Настройка не изменилась или в запросе отказано — события нет. Источник: `TestMcpKeys_MutationsPublishInvalidation`.
 - **B20** — время последнего вызова ключа видно в списке; хранится только в памяти (§5 контракта).
+  Отмечать его будет транспорт: пока вызовов нет, поля в списке нет.
 
 ### Область ключа
 
@@ -123,28 +127,36 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 
 ## Старт, остановка, удаление
 
-- Старт (`MODULES.md` §4): файл данных → сокет `AWGM_MODULE_SOCK` (0600) → `GET /events` до
-  `connected` → каталог из `GET /mcp/tools` → `POST /ready` `{"version","contract"}`. В системе модуль
-  ничего не создаёт, приводить нечего. Каталог пересобирается по `connected` и `module.changed`.
+- **B44** — старт (`MODULES.md` §4): файл данных → сокет `AWGM_MODULE_SOCK` (старый файл сокета
+  снимается, права 0600) → `GET /events` до `connected` → `POST /ready` `{"version","contract"}`.
+  Файла данных нет — значения по умолчанию, и до первой правки он не создаётся. В системе модуль
+  ничего не создаёт, приводить нечего. Каталог из `GET /mcp/tools` (и его пересборка по `connected`
+  и `module.changed`) встанет перед `ready` вместе с ручкой в ядре.
 - **B40** — запрос прокси с `Awgm-Core-Version` не своей версии получает 409 `version_mismatch`.
   Источник: `MODULES.md` §4; образец — `awgm-mod-hello`.
 - **B41** — на 409 `version_mismatch` от `POST /ready` модуль выходит с кодом 78, на любой другой отказ
   или обрыв — с кодом 75. Источник: `MODULES.md` §4.
 - **B42** — запуск с аргументом `uninstall` выходит с кодом 0 сразу: вне своих каталогов модуль ничего
   не менял. Ни сокета, ни `core.sock` для этого не нужно. Источник: `MODULES.md` §4, «Удаление».
-- Остановка: B9; по SIGTERM выход с 0, снимать нечего.
+- **B45** — по SIGTERM модуль закрывает сокет и выходит с 0; снимать нечего, файл сокета удаляет
+  ядро. Идущие вызовы инструментов обрывает B9.
 - Удаление модуля: дополнительно ничего (B42).
-- Коды выхода: 78 — файл данных не читается, битый или новее, либо B41; 75 — поток событий ядра не
-  восстановился, либо B41. Кода 69 нет: без других модулей каталог короче, но модуль работает.
+- **B46** — код 78: файл данных не читается, битый или новее (файл не трогается), нет переменной
+  окружения или сокет модуля не открылся. Код 75: поток событий ядра не восстановился. Отказ
+  `ready` — B41. Кода 69 нет: без других модулей каталог короче, но модуль работает.
 - Строки журнала — только через `awgm_proto::log` (`src/log.rs`, как у `hello`).
 
 ## Манифест и страница
 
 Манифест (`MODULES.md` §3): `name` `mcp`; `bin` `awgm-mod-mcp`; `requires` — `{"modules":[],"kmod":false}`;
-`capabilities` — `["mcp.tools"]`; `resources` — `["mcp.keys","mcp.settings"]`; `streams` — `[]`;
-`public` — `["/api/m/mcp/rpc"]`; `menu` — один пункт в разделе `system` на `/system/mcp`; `ui.routes` —
-`["/system/mcp"]`; `schema` — 1. Права `mcp.tools` в закрытом списке `awgm-proto` пока нет, поэтому
-файл манифеста появится вместе с ним.
+`resources` — `["mcp.keys","mcp.settings"]`; `streams` — `[]`; `schema` — 1. Остальное появляется
+вместе с тем, что его использует:
+
+| Поле | Сейчас | Станет | Когда |
+|---|---|---|---|
+| `capabilities` | `[]` | `["mcp.tools"]` | права нет в закрытом списке `awgm-proto` |
+| `public` | `[]` | `["/api/m/mcp/rpc"]` | с транспортом (B47) |
+| `menu`, `ui.routes` | `[]` | пункт в разделе `system` на `/system/mcp` | со страницей (B43) |
 
 - **B43** — страница ключей (в 2.x — карточка «MCP-сервер» в настройках,
   `frontend/src/lib/components/settings/McpCard.svelte`): включить и выключить модуль; список ключей с
@@ -165,7 +177,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - `GET /api/m/mcp/keys` → массив `{"id","name","createdAt","readOnly","lastUsedAt"?}`.
 - `POST /api/m/mcp/keys` `{"name","readOnly"?}` → 201, запись ключа и поле `key` с открытым текстом.
 - `DELETE /api/m/mcp/keys/{id}` → 204.
-- `POST /api/m/mcp/rpc` — адрес MCP.
+- `POST /api/m/mcp/rpc` — адрес MCP; вместе с транспортом (B47).
 - Доменные коды: `mcp.invalid_name`.
 - `resources`: `mcp.keys`, `mcp.settings` (B19). `streams`: нет.
 - `public`: `/api/m/mcp/rpc` — у агента нет сессии панели, его пускает ключ (B2).
@@ -187,10 +199,12 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   - `Authorization` ядро передаёт как есть и ключ MCP ключом панели не считает, `Cookie` срезает (Q1);
   - запрос без `Origin` проходит: клиент MCP — не страница браузера;
   - `/api/m/mcp/rpc` покрывает себя и `/api/m/mcp/rpc/…` (B5, B6), но не `/api/m/mcp/rpcx`;
-  - запрос с именем роутера в `Host` проходит: сейчас ядро отказывает не-IP и не-`localhost`
-    (`MODULES.md` §4), а клиент снаружи приходит с именем KeenDNS.
-- Доходит ли `Authorization` через KeenDNS, не проверено: сопровождающий проверит на роутере; не
-  доходит — ключ понадобится принимать и в отдельном заголовке.
+  - запрос с именем KeenDNS в `Host` проходит: сейчас ядро отказывает не-IP и не-`localhost`
+    (`MODULES.md` §4), а клиент снаружи приходит с этим именем. Это сделает сопровождающий в ядре
+    вместе со входом в панель.
+- Через KeenDNS `Authorization`, скорее всего, приходит пустым: nginx прошивки 5.2 ставит его пустым
+  (по конфигу, запросом не проверено). Вероятно, ключ придётся принимать и в отдельном заголовке;
+  кода под это нет, пока сопровождающий не проверит.
 - Формы RCI: нет.
 - Вне своих каталогов: ничего.
 - Исполнители: нет.
@@ -201,7 +215,8 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 ## Инструменты 2.x
 
 Всего 117: чтений 45, чтений с секретами 3, обратимых записей 58, необратимых
-11. Владелец `core` — 32, `firc` — 8, не назначен — 77 (sing-box 51, маршрутизация 26).
+11. Владелец `core` — 32, `firc` — 8, не назначен — 77 (sing-box 51, маршрутизация 26): владелец появляется вместе с переносом
+функции (Q10).
 
 Как считали: `develop` на 684e520ef, `mcp.NewServer` из `internal/mcp` с фейком `mcptest`, ответ
 `tools/list` без компактного каталога; область — из аннотаций и `credentialTools` (`scope.go`). Число
@@ -215,41 +230,41 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 
 | Инструмент | Владелец | Область | Переносится |
 |---|---|---|---|
-| `add_dns_route` | — (Q10) | запись | не решено: маршрутизация |
+| `add_dns_route` | — (Q10) | запись | с функцией: маршрутизация |
 | `add_firc_rule` | firc | запись | да |
 | `add_server_peer` | core | запись | да |
-| `add_singbox_dns_rewrite` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_ruleset` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_rule` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_subscription_server` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_tunnel` | — (Q10) | запись | не решено: sing-box |
-| `add_static_route` | — (Q10) | запись | не решено: маршрутизация |
-| `apply_singbox_staging` | — (Q10) | запись | не решено: sing-box |
-| `apply_singbox_user_config` | — (Q10) | запись | не решено: sing-box |
-| `assign_device_policy` | — (Q10) | запись | не решено: маршрутизация |
+| `add_singbox_dns_rewrite` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_ruleset` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_rule` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_subscription_server` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_tunnel` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_static_route` | — (Q10) | запись | с функцией: маршрутизация |
+| `apply_singbox_staging` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `apply_singbox_user_config` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `assign_device_policy` | — (Q10) | запись | с функцией: маршрутизация |
 | `check_ip` | core | чтение | да |
 | `control_firc` | firc | запись | да |
-| `control_singbox` | — (Q10) | запись | не решено: sing-box |
+| `control_singbox` | — (Q10) | запись | не один в один: модуль движка опишет свои |
 | `control_tunnel` | core | запись | да |
-| `create_access_policy` | — (Q10) | запись | не решено: маршрутизация |
-| `create_singbox_outbound_group` | — (Q10) | запись | не решено: sing-box |
-| `create_singbox_subscription_group` | — (Q10) | запись | не решено: sing-box |
-| `create_singbox_subscription` | — (Q10) | запись | не решено: sing-box |
+| `create_access_policy` | — (Q10) | запись | с функцией: маршрутизация |
+| `create_singbox_outbound_group` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `create_singbox_subscription_group` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `create_singbox_subscription` | — (Q10) | запись | не один в один: модуль движка опишет свои |
 | `create_tunnel` | core | запись | да |
 | `create_wireguard_server` | core | запись | да |
-| `delete_access_policy` | — (Q10) | необратимая запись | не решено: маршрутизация |
-| `delete_singbox_dns_rewrite` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_ruleset` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_rule` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_subscription` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_tunnel` | — (Q10) | необратимая запись | не решено: sing-box |
-| `discard_singbox_staging` | — (Q10) | необратимая запись | не решено: sing-box |
-| `discard_singbox_user_config` | — (Q10) | необратимая запись | не решено: sing-box |
-| `exclude_singbox_subscription_servers` | — (Q10) | запись | не решено: sing-box |
-| `explain_route` | — (Q10) | чтение | не решено: маршрутизация |
+| `delete_access_policy` | — (Q10) | необратимая запись | с функцией: маршрутизация |
+| `delete_singbox_dns_rewrite` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_ruleset` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_rule` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_subscription` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_tunnel` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `discard_singbox_staging` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `discard_singbox_user_config` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `exclude_singbox_subscription_servers` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `explain_route` | — (Q10) | чтение | с функцией: маршрутизация |
 | `export_tunnel_config` | core | секреты | да |
 | `get_diagnostics` | core | чтение | да |
-| `get_dns_route` | — (Q10) | чтение | не решено: маршрутизация |
+| `get_dns_route` | — (Q10) | чтение | с функцией: маршрутизация |
 | `get_firc_events` | firc | чтение | да |
 | `get_firc_group` | firc | чтение | да |
 | `get_firc_status` | firc | чтение | да |
@@ -258,78 +273,78 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `get_monitoring_matrix` | core | чтение | да |
 | `get_pingcheck_logs` | core | чтение | да |
 | `get_server_peer_config` | core | секреты | да |
-| `get_singbox_outbound` | — (Q10) | чтение | не решено: sing-box |
-| `get_singbox_router_status` | — (Q10) | чтение | не решено: sing-box |
-| `get_singbox_staging` | — (Q10) | чтение | не решено: sing-box |
-| `get_singbox_user_config` | — (Q10) | секреты | не решено: sing-box |
+| `get_singbox_outbound` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `get_singbox_router_status` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `get_singbox_staging` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `get_singbox_user_config` | — (Q10) | секреты | не один в один: модуль движка опишет свои |
 | `get_system_status` | core | чтение | да |
 | `get_tunnel` | core | чтение | да |
 | `get_wireguard_server` | core | чтение | да |
-| `list_access_policies` | — (Q10) | чтение | не решено: маршрутизация |
-| `list_client_routes` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_access_policies` | — (Q10) | чтение | с функцией: маршрутизация |
+| `list_client_routes` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_connections` | core | чтение | да |
-| `list_devices` | — (Q10) | чтение | не решено: маршрутизация |
-| `list_dns_routes` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_devices` | — (Q10) | чтение | с функцией: маршрутизация |
+| `list_dns_routes` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_firc_tunnels` | firc | чтение | да |
-| `list_geo_files` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_geo_files` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_managed_servers` | core | чтение | да |
-| `list_policy_interfaces` | — (Q10) | чтение | не решено: маршрутизация |
-| `list_routing_targets` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_policy_interfaces` | — (Q10) | чтение | с функцией: маршрутизация |
+| `list_routing_targets` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_server_peers` | core | чтение | да |
-| `list_singbox_awg_outbounds` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_connections` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_dns_rewrites` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_dns_rules` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_dns_servers` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_outbounds` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_rulesets` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_rules` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_subscriptions` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_tunnels` | — (Q10) | чтение | не решено: sing-box |
-| `list_static_routes` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_singbox_awg_outbounds` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_connections` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_dns_rewrites` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_dns_rules` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_dns_servers` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_outbounds` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_rulesets` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_rules` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_subscriptions` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_tunnels` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_static_routes` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_tunnels` | core | чтение | да |
 | `list_wireguard_server_options` | core | чтение | да |
-| `move_singbox_rule` | — (Q10) | запись | не решено: sing-box |
-| `refresh_singbox_subscription` | — (Q10) | запись | не решено: sing-box |
-| `remove_dns_route` | — (Q10) | необратимая запись | не решено: маршрутизация |
+| `move_singbox_rule` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `refresh_singbox_subscription` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `remove_dns_route` | — (Q10) | необратимая запись | с функцией: маршрутизация |
 | `remove_firc_rule` | firc | необратимая запись | да |
-| `remove_static_route` | — (Q10) | необратимая запись | не решено: маршрутизация |
+| `remove_static_route` | — (Q10) | необратимая запись | с функцией: маршрутизация |
 | `replace_tunnel_config` | core | запись | да |
-| `restore_singbox_subscription_servers` | — (Q10) | запись | не решено: sing-box |
+| `restore_singbox_subscription_servers` | — (Q10) | запись | не один в один: модуль движка опишет свои |
 | `run_diagnostics_with_restart` | core | запись | да |
 | `run_diagnostics` | core | чтение | да |
 | `run_pingcheck` | core | запись | да |
 | `run_tunnel_diagnostics` | core | чтение | да |
-| `save_singbox_user_config` | — (Q10) | запись | не решено: sing-box |
-| `set_access_policy_interface` | — (Q10) | запись | не решено: маршрутизация |
-| `set_client_route_enabled` | — (Q10) | запись | не решено: маршрутизация |
-| `set_client_route` | — (Q10) | запись | не решено: маршрутизация |
-| `set_dns_route_enabled` | — (Q10) | запись | не решено: маршрутизация |
+| `save_singbox_user_config` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_access_policy_interface` | — (Q10) | запись | с функцией: маршрутизация |
+| `set_client_route_enabled` | — (Q10) | запись | с функцией: маршрутизация |
+| `set_client_route` | — (Q10) | запись | с функцией: маршрутизация |
+| `set_dns_route_enabled` | — (Q10) | запись | с функцией: маршрутизация |
 | `set_server_peer_enabled` | core | запись | да |
-| `set_singbox_dns_server_detour` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_outbound_group_members` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_route_final` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_router_mode` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_router_settings` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_rule_outbound` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_ruleset_detour` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_active_member` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_enabled` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_mode` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_settings` | — (Q10) | запись | не решено: sing-box |
-| `set_static_route_enabled` | — (Q10) | запись | не решено: маршрутизация |
+| `set_singbox_dns_server_detour` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_outbound_group_members` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_route_final` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_router_mode` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_router_settings` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_rule_outbound` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_ruleset_detour` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_active_member` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_enabled` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_mode` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_settings` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_static_route_enabled` | — (Q10) | запись | с функцией: маршрутизация |
 | `set_wireguard_server_access` | core | запись | да |
 | `set_wireguard_server_enabled` | core | запись | да |
 | `set_wireguard_server_obfuscation` | core | запись | да |
-| `singbox_delay_check` | — (Q10) | чтение | не решено: sing-box |
+| `singbox_delay_check` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
 | `sync_firc_group` | firc | запись | да |
 | `test_connectivity` | core | чтение | да |
-| `update_access_policy` | — (Q10) | запись | не решено: маршрутизация |
-| `update_dns_route` | — (Q10) | запись | не решено: маршрутизация |
-| `update_geo_files` | — (Q10) | запись | не решено: маршрутизация |
-| `update_singbox_dns_rewrite` | — (Q10) | запись | не решено: sing-box |
-| `update_singbox_rule` | — (Q10) | запись | не решено: sing-box |
-| `update_static_route` | — (Q10) | запись | не решено: маршрутизация |
+| `update_access_policy` | — (Q10) | запись | с функцией: маршрутизация |
+| `update_dns_route` | — (Q10) | запись | с функцией: маршрутизация |
+| `update_geo_files` | — (Q10) | запись | с функцией: маршрутизация |
+| `update_singbox_dns_rewrite` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `update_singbox_rule` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `update_static_route` | — (Q10) | запись | с функцией: маршрутизация |
 | `update_tunnel_settings` | core | запись | да |
 | `update_wireguard_server` | core | запись | да |
 
@@ -353,9 +368,9 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - **Q1** — ключ не доходит до модуля. Где: `MODULES.md` §4 — прокси срезает `Authorization`. Чем грозит:
   MCP в модуле невозможен. Варианты: (а) на путях `public` заголовок не срезается; (б) ключи проверяет
   ядро. Рекомендация: (а) — ядро не узнаёт о чужих ключах. Решение: (а): на `public` ядро передаёт
-  `Authorization` как есть, `Cookie` срезает; `/rpc` покрывает `/rpc/…`, но не `/rpcx`. Если через
-  KeenDNS заголовок не доходит, ключ понадобится принимать и в отдельном заголовке — проверка на
-  роутере за сопровождающим, кода под это нет.
+  `Authorization` как есть, `Cookie` срезает; `/rpc` покрывает `/rpc/…`, но не `/rpcx`. Через KeenDNS
+  заголовок, скорее всего, не дойдёт (nginx прошивки 5.2), и ключ придётся принимать ещё и в
+  отдельном заголовке — проверка за сопровождающим, кода под это нет.
 - **Q2** — инструменты других модулей. Где: `MODULES.md` §0 — запросов модуль → модуль нет. Чем грозит:
   MCP видит только туннели, без маршрутизации, sing-box и серверов. Варианты: (а) вызовы через ядро;
   (б) MCP в ядре рукописным слоем без `rmcp`: в прототипе около 42 КБ, но протокол придётся вести самим;
@@ -378,7 +393,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   Варианты: (а) уникальность имён модулей выпуска проверяет тест сборки по всем `mcp.json`,
   инструменты `x-…` не берутся; (б) имя получает префикс модуля. Рекомендация: (а) — имена
   инструментов 2.x сохраняются. Решение: (а), в первой версии; свои инструменты модуль описывает в
-  `mcp.json`.
+  `mcp.json`. Из двух одноимённых не берётся ни один (B35).
 - **Q6** — запрос с заголовком `Origin`. Go его принимает. Клиенты MCP — не страницы браузера, `Origin`
   означает чужую страницу. Варианты: (а) 403; (б) принимать. Рекомендация: (а). Решение: (а).
 - **Q7** — журнал и диагностика ядра (`get_logs`, `get_system_status`): на `core.sock` ручек нет,
@@ -399,13 +414,17 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   называет описание того модуля, который берёт подсистему (sing-box — вместе с вопросом, заменяет ли
   его `shoes`), а таблица дополняется тогда; (б) маршрутные списки и политики NDMS тоже отдать `core`.
   Рекомендация: (а) — модулю MCP перечень владельцев не нужен, он берёт то, что отдаёт
-  `GET /mcp/tools`. Решение: — .
+  `GET /mcp/tools`. Решение: (а): инструмент даёт тот модуль, который
+  забирает себе саму функцию, и появляется он вместе с ней; заранее все 77 не расписываются.
+  Инструменты sing-box один в один не переезжают: модуль движка опишет свои. `list_connections` —
+  `core`.
 
-Ещё не написано: сокет модуля, `/ready`, `uninstall` и API ключей (следующий PR); транспорт MCP,
-вызов инструментов и манифест — после ручек `mcp.tools` в ядре.
+Ещё не написано: транспорт MCP и адрес (B1–B11, B37 — код допуска есть, к сокету не подключён),
+каталог из ядра и вызов инструментов (после ручек `mcp.tools`), страница (B43), приём ключа в своём
+заголовке (после проверки на роутере).
 Не выяснено: как модуль узнаёт выбранный движок, от которого в 2.x зависит список частых инструментов
-(B25; `GET /exclusive` модулю без `exclusive` отвечает 403); доходит ли `Authorization` через KeenDNS;
-какие версии протокола нужны клиентам; сколько памяти модуль занимает на mipsel (прототип на arm64 —
+(B25; `GET /exclusive` модулю без `exclusive` отвечает 403); доходит ли `Authorization` через KeenDNS
+(скорее нет, Q1); какие версии протокола нужны клиентам; сколько памяти модуль занимает на mipsel (прототип на arm64 —
 1,4 МБ RSS в простое).
 
 ## Учёт Go-тестов
@@ -414,19 +433,19 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 
 | Go-тест | Итог |
 |---|---|
-| `TestMcpKeys_CreateListRevoke` | с кодом адреса и API: B13–B15 |
-| `TestMcpKeys_Validation` | перенесён: B12 (код ответа — с API) |
-| `TestMcpKeys_StorageErrorsSurfaceAs500` | с кодом адреса и API: B16 |
-| `TestMcpKeys_MutationsPublishInvalidation` | с кодом адреса и API: B19 |
-| `TestMcpKeys_CreateReadOnlyKey` | перенесён: B13 |
-| `TestMcpKeys_CreateDefaultsToFullAccess` | с кодом адреса и API: B18 |
+| `TestMcpKeys_CreateListRevoke` | перенесён: B13–B15 |
+| `TestMcpKeys_Validation` | перенесён: B12 |
+| `TestMcpKeys_StorageErrorsSurfaceAs500` | перенесён: B16 |
+| `TestMcpKeys_MutationsPublishInvalidation` | перенесён: B19 |
+| `TestMcpKeys_CreateReadOnlyKey` | перенесён: B13, B18 |
+| `TestMcpKeys_CreateDefaultsToFullAccess` | перенесён: B18 |
 | `TestKeyMiddleware_LoopbackSkipsThrottle` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_LanClientStillThrottled` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_Matrix` | перенесён: B1, B2, B4 (код ответа — с адресом) |
 | `TestKeyMiddleware_EnabledNil` | не нужен: `enabled` всегда есть |
 | `TestKeyMiddleware_VerifyNil` | не нужен: проверка всегда есть |
 | `TestKeyMiddleware_DuplicateAuthorizationHeaders` | перенесён: B3 |
-| `TestKeyMiddleware_TouchCalledOnce` | с кодом адреса и API: B20 |
+| `TestKeyMiddleware_TouchCalledOnce` | с кодом адреса: B20 (хранение и показ времени — перенесены) |
 | `TestKeyMiddleware_ThrottleSlotReleasedBeforeHandler` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_Throttle` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_LogsBlockTransitionAndThrottledRequests` | не нужен: блокировки нет (Q3) |
@@ -442,7 +461,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestCompact_WrongTierIsRefusedAndNothingRuns` | перенесён: B29 |
 | `TestCompact_ReadOnlyKeyStillCannotWriteThroughTheProxies` | перенесён: B32 |
 | `TestCompact_DescribeToolReturnsInputSchemaAndTier` | перенесён: B28 |
-| `TestCompact_ValidationFailureReturnsTheInputSchema` | с кодом адреса и API: B33 |
+| `TestCompact_ValidationFailureReturnsTheInputSchema` | с кодом адреса: B33 |
 | `TestCompact_BadProxyRequestsAreRefused` | перенесён: B30 |
 | `TestCompact_UnlistedToolIsStillCallableByName` | перенесён: B31 |
 | `TestCompact_InstructionsExplainTheCatalogue` | перенесён: B34 |
@@ -465,22 +484,22 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestScope_ReadOnlyKeyAndAccessPolicies` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
 | `TestServer_ListsToolsWithAnnotations` | с первым набором инструментов: B27 |
 | `TestServer_GetSystemStatus` | у владельца: core |
-| `TestServer_ToolErrorIsNotProtocolError` | с кодом адреса и API: B23 |
+| `TestServer_ToolErrorIsNotProtocolError` | с кодом адреса: B23 |
 | `TestServer_OpenAPIResource` | не нужен: ресурс отброшен (Q8) |
-| `TestCallDeadline_BoundsHangingTool` | с кодом адреса и API: B8 |
-| `TestCallDeadline_ShutdownCancelsInFlightCalls` | с кодом адреса и API: B9 |
-| `TestCallDeadline_LeavesOtherMethodsAlone` | с кодом адреса и API: B8 |
+| `TestCallDeadline_BoundsHangingTool` | с кодом адреса: B8 |
+| `TestCallDeadline_ShutdownCancelsInFlightCalls` | с кодом адреса: B9 |
+| `TestCallDeadline_LeavesOtherMethodsAlone` | с кодом адреса: B8 |
 | `TestServer_PointsAtSubscriptions` | у владельца: sing-box |
 | `TestRegisterMcpRoutes_SkippedWithoutKeyStore` | не нужен: хранилище есть всегда |
-| `TestRegisterMcpRoutes_RegistersKeyManagement` | с кодом адреса и API: B12–B15 |
-| `TestMcpEndpoint_NotFoundWhenDisabled` | с кодом адреса и API: B1 |
-| `TestMcpEndpoint_UnauthorizedWithoutValidKey` | с кодом адреса и API: B2, B4 |
-| `TestMcpEndpoint_TrailingSlashIsGuarded` | с кодом адреса и API: B5 |
+| `TestRegisterMcpRoutes_RegistersKeyManagement` | перенесён: B12–B15 |
+| `TestMcpEndpoint_NotFoundWhenDisabled` | с кодом адреса: B1 |
+| `TestMcpEndpoint_UnauthorizedWithoutValidKey` | с кодом адреса: B2, B4 |
+| `TestMcpEndpoint_TrailingSlashIsGuarded` | с кодом адреса: B5 |
 | `TestSkipSlowRequestLogCoversMcp` | не нужен: журнала медленных запросов в ядре нет |
 | `TestOAuthProtectedResourceMetadataIs404` | в ядре: «Что нужно от ядра» |
 | `TestOAuthDiscoveryVariantsAre404` | в ядре: «Что нужно от ядра» |
 | `TestOAuthProtectedResourceMetadataHidesHintWhenMcpDisabled` | не нужен: ответ ядра один и подсказки не несёт |
-| `TestMcpEndpoint_LazyServerAnswersToolsList` | с кодом адреса и API: B25 |
+| `TestMcpEndpoint_LazyServerAnswersToolsList` | с кодом адреса: B25 |
 | `TestMcpEndpoint_ReadOnlyKeyThroughCompactProxies` | перенесён: B32 |
 | `TestLazyHandler_BuildsOnceOnFirstRequest` | не нужен: ленивой сборки нет |
 | `TestRegisterMcpRoutes_DisabledDoesNotBuildServer` | не нужен: ленивой сборки нет |
@@ -490,10 +509,10 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestMcpKeyStore_ListHidesHashAndPersists` | перенесён: B14 (запись — `awgm-store`) |
 | `TestMcpKeyStore_CreateRejectsBadName` | перенесён: B12 |
 | `TestMcpKeyStore_CreateBadNameWrapsSentinel` | перенесён: B12 (`NameError`) |
-| `TestMcpKeyStore_CreateSaveFailureDoesNotWrapInvalidName` | с кодом адреса и API: B16 |
+| `TestMcpKeyStore_CreateSaveFailureDoesNotWrapInvalidName` | перенесён: B16 |
 | `TestMcpKeyStore_PlaintextNeverPersisted` | перенесён: B13 |
-| `TestMcpKeyStore_CreateRollsBackOnSaveFailure` | с кодом адреса и API: B16 |
-| `TestMcpKeyStore_RevokeRollsBackOnSaveFailure` | с кодом адреса и API: B16 |
+| `TestMcpKeyStore_CreateRollsBackOnSaveFailure` | перенесён: B16 |
+| `TestMcpKeyStore_RevokeRollsBackOnSaveFailure` | перенесён: B16 |
 | `TestMcpKeyStore_TouchThrottled` | не нужен: время вызова на диск не пишется (B20) |
 | `TestMcpKeyStore_NewerFileVersionIsReadOnly` | в `awgm-store`: отказ загрузки (78) или значения по умолчанию |
 | `TestMcpKeyStore_CorruptFileRestoresFromBackup` | не нужен: карантина и копии нет (§5) |
@@ -513,7 +532,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestMcpKeyStore_ScopedKeysAreWrittenAsANewerFileVersion` | не нужен: версии формата 2.x |
 | `TestMcpKeyStore_FileVersionStaysOldWithoutScopedKeys` | не нужен: версии формата 2.x |
 | `TestMcpEnabled_DefaultFalse` | перенесён: B1 |
-| `TestMcpEnabled_PatchRoundTrip` | с кодом адреса и API: `PUT /settings` |
+| `TestMcpEnabled_PatchRoundTrip` | перенесён: B1, B19 (`PUT /settings`) |
 | `TestTextResult_ResultTypeWithoutInitialize` | перенесён: B38 |
 | `TestCompact_ResultTypeMatchesTheServer` | B38: свои ответы — перенесён; прежние версии протокола — с транспортом |
 | `TestScope_RefusalCarriesResultType` | перенесён: B38 |

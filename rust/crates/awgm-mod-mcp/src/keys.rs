@@ -1,8 +1,10 @@
 //! Ключи MCP: выпуск, проверка, разбор заголовка. Открытый текст ключа живёт только в ответе
 //! на создание; в файле — SHA-256.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::{self, Read};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -37,6 +39,25 @@ pub struct KeyOut<'a> {
 impl<'a> From<&'a Key> for KeyOut<'a> {
     fn from(k: &'a Key) -> Self {
         Self { id: &k.id, name: &k.name, created_at: k.created_at, read_only: k.read_only }
+    }
+}
+
+/// Время последнего вызова по id ключа (B20): только в памяти, перезапуск модуля его стирает.
+#[derive(Default)]
+pub struct LastUsed(Mutex<HashMap<String, u64>>);
+
+impl LastUsed {
+    pub fn touch(&self, id: &str, now: u64) {
+        self.lock().insert(id.to_owned(), now);
+    }
+
+    pub fn get(&self, id: &str) -> Option<u64> {
+        self.lock().get(id).copied()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+        // Под замком только вставка и чтение: паники там нет.
+        self.0.lock().expect("замок LastUsed")
     }
 }
 
