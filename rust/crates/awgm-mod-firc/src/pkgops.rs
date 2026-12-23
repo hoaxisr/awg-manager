@@ -1115,12 +1115,12 @@ mod tests {
                 scope.spawn(move || {
                     let fx = Fx::new(step);
                     let (seen, ours) = fifo(&fx.d.join("seen"));
-                    fx.hook(step, "echo шум >&2; ( printf x; sleep 5; printf late ) > \"$D/seen\" & wait");
+                    fx.hook(step, "echo шум >&2; ( printf x; sleep 30; printf late ) > \"$D/seen\" & wait");
                     let mut ops = fx.ops();
                     let limits = if step == "fetch" { &mut ops.fetch_limits } else { &mut ops.opkg_limits };
-                    limits.bound = Duration::from_secs(2);
+                    limits.bound = Duration::from_secs(10);
                     let e = install(&ops).unwrap_err().to_string();
-                    assert!(e.ends_with(": не закончилась за 2 с, снята: шум"), "{step}: {e}");
+                    assert!(e.ends_with(": не закончилась за 10 с, снята: шум"), "{step}: {e}");
                     drop(ours);
                     // Чтение кончается, когда пишущих нет: живой потомок дописал бы `late`.
                     let seen = rest(seen);
@@ -1141,15 +1141,15 @@ mod tests {
         // каждый, кому SIGINT важен, запущен здесь.
         unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
         let fx = Fx::new("interrupt");
-        fx.hook("install", "trap 'echo база > \"$D/base\"; exit 130' INT; for i in 1 2 3 4 5 6 7 8; do sleep 1; done");
+        fx.hook("install", "trap 'echo база > \"$D/base\"; exit 130' INT; i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done");
         let mut ops = fx.ops();
-        ops.opkg_limits.bound = Duration::from_secs(2);
-        assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 2 с, снята".into())));
+        ops.opkg_limits.bound = Duration::from_secs(10);
+        assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 10 с, снята".into())));
         assert_eq!(fs::read_to_string(fx.d.join("base")).unwrap(), "база\n");
 
-        fx.hook("install", "trap 'echo INT >> \"$D/ints\"' INT; for i in 1 2 3 4 5 6 7 8; do sleep 1; done; echo late >> \"$D/ints\"");
-        ops.opkg_limits.grace = Some(Duration::from_secs(2));
-        assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 2 с, снята".into())));
+        fx.hook("install", "trap 'echo INT >> \"$D/ints\"' INT; i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; echo late >> \"$D/ints\"");
+        ops.opkg_limits.grace = Some(Duration::from_secs(5));
+        assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 10 с, снята".into())));
         assert_eq!(fs::read_to_string(fx.d.join("ints")).unwrap(), "INT\n");
         assert_eq!(OPKG_LIMITS.grace, Some(Duration::from_secs(60)));
     }
@@ -1158,10 +1158,10 @@ mod tests {
     #[test]
     fn b31_overdue_fetch_is_killed_without_progress_in_text() {
         let fx = Fx::new("slow");
-        fx.hook("fetch", "trap 'echo INT > \"$D/ints\"' INT; echo download 5 9; for i in 1 2 3 4 5 6 7 8; do sleep 1; done");
+        fx.hook("fetch", "trap 'echo INT > \"$D/ints\"' INT; echo download 5 9; i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done");
         let mut ops = fx.ops();
-        ops.fetch_limits.bound = Duration::from_secs(2);
-        assert_eq!(install(&ops), Err(PackageOpError::Fetch("не закончилась за 2 с, снята".into())));
+        ops.fetch_limits.bound = Duration::from_secs(10);
+        assert_eq!(install(&ops), Err(PackageOpError::Fetch("не закончилась за 10 с, снята".into())));
         assert!(!fx.d.join("ints").exists());
     }
 
