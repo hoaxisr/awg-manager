@@ -1,9 +1,8 @@
-//! `awgm-devkit up` целиком: ядро dev-сборки и модуль hello против фейков devkit. Бинари
-//! собираются заранее (`cargo build --manifest-path rust/Cargo.toml -p awgm-core -p
-//! awgm-mod-hello --features awgm-core/dev`): `cargo test` их в нужном виде не обещает.
+//! `awgm-devkit up` целиком: ядро dev-сборки и модуль hello против фейков devkit — из исходников
+//! и установкой из архива. Бинари собираются заранее (`BUILD`): `cargo test` их в нужном виде не
+//! обещает.
 #![cfg(feature = "e2e")]
 
-use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
@@ -12,12 +11,13 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::{FakeNdms, KN1810, TmpDir, exit_within};
+use awgm_proto::VERSION;
 use serde_json::{Value, json};
 
 /// Граница каждого ожидания (READY_BOUND ядра).
 const WAIT: Duration = Duration::from_secs(60);
-const BUILD: &str = "cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-mod-hello --features awgm-core/dev";
+const BUILD: &str = "cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-devkit --features awgm-core/dev";
 
 fn bins() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_awgm-devkit")).parent().unwrap().to_owned()
@@ -46,7 +46,7 @@ fn newer_source(bin: &Path) -> Option<PathBuf> {
 fn check_bins() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
     assert_eq!(bins().canonicalize().unwrap(), repo.join("rust/target/debug"), "up берёт бинари из rust/target/debug");
-    for b in ["awgm-core", "awgm-mod-hello"] {
+    for b in ["awgm-core", "awgm-fetch", "awgm-mod-hello", "awgm-devkit"] {
         let bin = bins().join(b);
         assert!(bin.is_file(), "нет {b}: соберите — {BUILD}");
         if let Some(f) = newer_source(&bin) {
@@ -243,6 +243,8 @@ fn up_retries_term_after_failed_kill() {
 /// HTTP/1.0: ответ без chunked, тело — до закрытия.
 fn call(addr: &str, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
     let mut s = TcpStream::connect(addr).unwrap();
+    // Ядро, замолчавшее посреди ответа, — провал, а не вечный тест.
+    s.set_read_timeout(Some(WAIT)).unwrap();
     let body = body.map_or(String::new(), |b| b.to_string());
     let req = format!("{method} {path} HTTP/1.0\r\nhost: {addr}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).unwrap();
@@ -285,16 +287,17 @@ fn events(addr: &str) -> Receiver<(String, Value)> {
     rx
 }
 
-/// До кадра `resource:invalidated` с этим телом; пропущенные — в сообщение провала.
-fn until_event(rx: &Receiver<(String, Value)>, want: Value) {
+/// До кадра `resource:invalidated` с этим телом; пропущенные — в сообщение провала и вызвавшему.
+/// Ядро умерло — поток кончился, и ожидание тоже.
+fn until_event(rx: &Receiver<(String, Value)>, want: Value) -> Vec<(String, Value)> {
     let end = Instant::now() + WAIT;
-    let mut seen = VecDeque::new();
+    let mut seen = Vec::new();
     loop {
         let e = rx.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap_or_else(|e| panic!("{e}: ждали {want}, были {seen:?}"));
         if e.0 == "resource:invalidated" && e.1 == want {
-            return;
+            return seen;
         }
-        seen.push_back(e);
+        seen.push(e);
     }
 }
 
@@ -302,35 +305,59 @@ fn invalidated(resource: &str, reason: &str) -> Value {
     json!({"resource": resource, "reason": reason})
 }
 
-fn hello_state(addr: &str) -> Value {
+fn modules(addr: &str) -> Vec<Value> {
     let (st, b) = call(addr, "GET", "/api/modules", None);
     assert_eq!(st, 200, "{b}");
-    let list: Vec<Value> = serde_json::from_str(&b).unwrap();
-    list.into_iter().find(|m| m["name"] == "hello").unwrap_or_else(|| panic!("hello нет: {b}"))["state"].clone()
+    serde_json::from_str(&b).unwrap()
 }
 
-/// Команда devkit до её выхода.
-fn devkit(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_awgm-devkit")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).stdin(Stdio::null()).output().unwrap()
+fn hello_state(addr: &str) -> Value {
+    let list = modules(addr);
+    list.iter().find(|m| m["name"] == "hello").unwrap_or_else(|| panic!("hello нет: {list:?}"))["state"].clone()
 }
 
-#[test]
-fn up_hello_end_to_end() {
-    check_bins();
-    let d = TmpDir::new("up");
+/// Поток открыт до чтения: переход в `running` после чтения придёт событием.
+fn until_running(addr: &str, ev: &Receiver<(String, Value)>) {
+    if hello_state(addr) != "running" {
+        until_event(ev, invalidated("modules", "running"));
+    }
+    assert_eq!(hello_state(addr), "running");
+}
+
+fn note(addr: &str) -> Value {
+    let (st, b) = call(addr, "GET", "/api/m/hello/note", None);
+    assert_eq!(st, 200, "{b}");
+    serde_json::from_str(&b).unwrap()
+}
+
+/// `up` с `args` в каталоге `d` до готовности ядра: процесс, его вывод, адрес API и поток
+/// событий, открытый до возврата.
+struct Dev {
+    up: Up,
+    seen: Vec<String>,
+    addr: String,
+    ev: Receiver<(String, Value)>,
+    rx: Receiver<String>,
+}
+
+fn start_up(args: &[&str], d: &Path) -> Dev {
     let mut c = Command::new(env!("CARGO_BIN_EXE_awgm-devkit"))
-        .args(["up", "--module", "hello", "--listen", "127.0.0.1:0", "--dir"])
-        .arg(&*d)
+        .arg("up")
+        .args(args)
+        .args(["--listen", "127.0.0.1:0", "--dir"])
+        .arg(d)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
+        // Каталог теста — в окружении всех потомков: по нему их ищет `alive`.
+        .env("AWGM_TEST_DIR", d)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let rx = lines(&mut c);
-    let mut up = Up::new(c);
+    let up = Up::new(c);
     let mut seen = Vec::new();
-    // 1. Адрес — из строки `up`; готовность — строка ядра (порядок двух потоков не задан).
+    // Адрес — из строки `up`; готовность — строка ядра (порядок двух потоков не задан).
     let mut addr = None;
     let mut ready = false;
     while addr.is_none() || !ready {
@@ -344,20 +371,45 @@ fn up_hello_end_to_end() {
     let ev = events(&addr);
     let first = ev.recv_timeout(WAIT).unwrap();
     assert_eq!(first.0, "connected", "{first:?}");
-    // 2. Поток открыт до чтения: переход в `running` после чтения придёт событием.
-    if hello_state(&addr) != "running" {
-        until_event(&ev, invalidated("modules", "running"));
+    Dev { up, seen, addr, ev, rx }
+}
+
+/// Ядро остановилось само, а не убито: его файлов и файлов модуля в каталоге сокетов нет.
+fn stopped_clean(d: &Path) {
+    for f in ["core.sock", "mod-hello.sock", "mod-hello"] {
+        assert!(!d.join("root/var/run/awgm-core").join(f).exists(), "{f} остался");
     }
-    assert_eq!(hello_state(&addr), "running");
+}
+
+/// Имена живых процессов, у которых в окружении есть каталог `d`: `up`, ядро и `awgm-fetch` —
+/// по `AWGM_TEST_DIR`, модуль — по путям, которые дало ему ядро. У умершего окружение пусто.
+fn alive(d: &Path) -> Vec<String> {
+    let dir = d.as_os_str().as_encoded_bytes();
+    let mut out: Vec<String> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| {
+        let env = std::fs::read(e.path().join("environ")).ok()?;
+        env.windows(dir.len()).any(|w| w == dir).then_some(())?;
+        Some(std::fs::read_to_string(e.path().join("comm")).ok()?.trim_end().to_owned())
+    }).collect();
+    out.sort();
+    out
+}
+
+/// Команда devkit до её выхода.
+fn devkit(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_awgm-devkit")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).stdin(Stdio::null()).output().unwrap()
+}
+
+#[test]
+fn up_hello_end_to_end() {
+    check_bins();
+    let d = TmpDir::new("up");
+    // 1–2.
+    let Dev { mut up, seen, addr, ev, rx: _rx } = start_up(&["--module", "hello"], &d);
+    until_running(&addr, &ev);
     // 3–4.
     let (st, b) = call(&addr, "PUT", "/api/m/hello/note", Some(json!({"note": "e2e"})));
     assert_eq!(st, 204, "{b}");
-    let note = || {
-        let (st, b) = call(&addr, "GET", "/api/m/hello/note", None);
-        assert_eq!(st, 200, "{b}");
-        serde_json::from_str::<Value>(&b).unwrap()
-    };
-    assert_eq!(note(), json!({"note": "e2e", "tunnelsRunning": 0}));
+    assert_eq!(note(&addr), json!({"note": "e2e", "tunnelsRunning": 0}));
     let file = std::fs::read_to_string(d.join("data/modules/hello.json")).unwrap();
     assert!(file.contains("e2e"), "{file}");
     until_event(&ev, invalidated("hello.note", "saved"));
@@ -388,7 +440,7 @@ fn up_hello_end_to_end() {
     kill("-KILL", module);
     until_event(&ev, invalidated("modules", "starting"));
     until_event(&ev, invalidated("modules", "running"));
-    assert_eq!(note()["note"], "e2e");
+    assert_eq!(note(&addr)["note"], "e2e");
     let module = child_named(core, "awgm-mod-hello");
     // 6. SIGTERM `up`: ядро и модуль вышли, следов в каталоге нет.
     kill("-TERM", up.pid);
@@ -398,8 +450,122 @@ fn up_hello_end_to_end() {
         assert!(!Path::new(&format!("/proc/{p}")).exists(), "процесс {p} жив");
     }
     assert!(!d.join(".up.json").exists());
-    let run = d.join("root/var/run/awgm-core");
-    for f in ["core.sock", "mod-hello.sock", "mod-hello"] {
-        assert!(!run.join(f).exists(), "{f} остался");
+    stopped_clean(&d);
+}
+
+/// Код выхода и журнал `awgm-core cleanup`. Всё — под `d`: без `--sys-root` он снял бы файлы этой
+/// машины, а RCI — фейк. Шины ndm у фейка нет: конец сохранения ядро ждёт по своей границе (10 с).
+fn cleanup(d: &Path) -> (Option<i32>, String) {
+    let log = d.join("cleanup.log");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let code = rt.block_on(async {
+        let ndms = FakeNdms::start(KN1810).await;
+        let child = Command::new(bins().join("awgm-core"))
+            .args(["cleanup", "--rci", &ndms.addr().to_string(), "--data-dir"])
+            .arg(d.join("data"))
+            .arg("--sys-root")
+            .arg(d.join("root"))
+            .stdin(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        tokio::task::spawn_blocking(move || exit_within(child, WAIT)).await.unwrap().code()
+    });
+    (code, std::fs::read_to_string(log).unwrap())
+}
+
+// B2, B5–B7, B12, B13, B17, B22, B26: `hello` из архива `pack-modules.sh` — настоящие ядро,
+// `awgm-fetch` и модуль. Мутации: ядро ищет `awgm-fetch` не рядом с собой; hello не знает
+// `uninstall`; удаление стирает файл данных; `up` по SIGINT выходит, убив ядро → красный.
+#[test]
+fn up_release_install_end_to_end() {
+    check_bins();
+    let d = TmpDir::new("rel");
+    let pack = d.join("pack");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let out = Command::new("bash")
+        .arg(repo.join("scripts/pack-modules.sh"))
+        .args(["--arch", std::env::consts::ARCH, "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
+        .arg(bins())
+        .arg("--out")
+        .arg(&pack)
+        .arg("hello")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let Dev { mut up, mut seen, addr, ev, rx } = start_up(&["--release", pack.to_str().unwrap()], &d);
+    let catalog = || {
+        let (st, b) = call(&addr, "GET", "/api/modules/catalog", None);
+        assert_eq!(st, 200, "{b}");
+        serde_json::from_str::<Value>(&b).unwrap()
+    };
+    // Операция целиком: принята, прошла без отказа. Возврат — события до её конца.
+    let run = |op: &str, body: Option<Value>| {
+        let (st, b) = call(&addr, "POST", &format!("/api/modules/hello/{op}"), body);
+        assert_eq!(st, 202, "{b}");
+        let seen = until_event(&ev, invalidated("modules", "finished"));
+        assert_eq!(catalog()["errors"], json!({}), "{op}");
+        seen
+    };
+    assert_eq!(modules(&addr), [] as [Value; 0]);
+    let c = catalog();
+    assert_eq!((c["modules"][0]["name"].as_str(), &c["modules"][0]["installed"]), (Some("hello"), &json!(false)), "{c}");
+
+    // Установка: ход, раскладка, модуль работает.
+    let mut steps: Vec<String> = Vec::new();
+    for (name, data) in run("install", None) {
+        if name == "modules:progress" {
+            assert_eq!(data["name"], "hello");
+            steps.push(data["step"].as_str().unwrap().to_owned());
+        }
     }
+    steps.dedup();
+    assert_eq!(steps, ["download", "verify", "unpack", "start"]);
+    let home = d.join("root/opt/lib/awg-manager/modules/hello");
+    assert_eq!(std::fs::read_link(home.join("current")).unwrap(), Path::new(VERSION));
+    until_running(&addr, &ev);
+    assert_eq!(catalog()["modules"][0]["installed"], true);
+    let (st, b) = call(&addr, "PUT", "/api/m/hello/note", Some(json!({"note": "e2e"})));
+    assert_eq!(st, 204, "{b}");
+    let file = d.join("data/modules/hello.json");
+    let saved = std::fs::read(&file).unwrap();
+    assert!(String::from_utf8_lossy(&saved).contains("e2e"));
+
+    // Переустановка: процесс новый, заметка прежняя.
+    let core = child_named(up.pid, "awgm-core");
+    let first = child_named(core, "awgm-mod-hello");
+    run("install", None);
+    until_running(&addr, &ev);
+    assert_ne!(child_named(core, "awgm-mod-hello"), first);
+    assert_eq!(note(&addr)["note"], "e2e");
+
+    // Удаление с настройками на месте: процесса и каталога нет, файл данных цел.
+    run("uninstall", Some(json!({"settings": "keep"})));
+    assert_eq!(modules(&addr), [] as [Value; 0]);
+    assert_eq!(children(core), []);
+    assert!(!home.exists());
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+    // Снова установлен — заметка прежняя (B13); SIGINT при работающем модуле не оставляет никого.
+    run("install", None);
+    until_running(&addr, &ev);
+    assert_eq!(note(&addr)["note"], "e2e");
+    assert_eq!(alive(&d), ["awgm-core", "awgm-devkit", "awgm-mod-hello"]);
+    kill("-INT", up.pid);
+    let st = up.wait();
+    seen.extend(rx.try_iter());
+    assert_eq!(st.code(), Some(0), "{seen:#?}");
+    assert_eq!(alive(&d), [] as [&str; 0]);
+    stopped_clean(&d);
+
+    // Удаление пакета: модуль снят своим хуком, без отказов; файл данных цел.
+    assert!(home.join("current").exists());
+    let (code, log) = cleanup(&d);
+    assert_eq!(code, Some(0), "{log}");
+    assert!(log.lines().any(|l| l == "I модуль hello удалён") && !log.lines().any(|l| l.starts_with("E ")), "{log}");
+    assert!(!home.parent().unwrap().exists());
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert_eq!(alive(&d), [] as [&str; 0]);
 }

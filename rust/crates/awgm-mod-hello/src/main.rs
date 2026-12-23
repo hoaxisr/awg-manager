@@ -18,6 +18,10 @@ use tokio::net::UnixListener;
 const NAME: &str = "hello";
 
 fn main() {
+    // B12: вне своих каталогов модуль ничего не создаёт — снимать нечего.
+    if std::env::args().nth(1).as_deref() == Some("uninstall") {
+        return;
+    }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("рантайм tokio");
     let code = rt.block_on(async {
         // Обработчик — до старта: SIGTERM во время старта идёт в `stop`, а не убивает процесс.
