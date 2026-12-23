@@ -199,7 +199,9 @@ describe('WarpScoutTab', () => {
 		);
 		await waitFor(() => expect(container.querySelector('.top-bar')).not.toBeNull());
 
-		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		// Законченный поиск оставляет полный прогресс, поздний ответ вернул бы 25 % и ход.
+		expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('100');
+		expect(container.querySelector('.scan-progress .bar.running')).toBeNull();
 		expect(chip(container, 0).textContent).toContain('stun');
 	});
 

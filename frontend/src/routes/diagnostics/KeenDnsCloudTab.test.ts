@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import '@testing-library/jest-dom/vitest';
 
 const h = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), error: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { keenDnsCloud: h.load, keenDnsCloudSave: h.save } }));
