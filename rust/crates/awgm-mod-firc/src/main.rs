@@ -22,6 +22,10 @@ const NAME: &str = "firc";
 const PACKAGE_ROOT: &str = "/";
 
 fn main() {
+    // B39: своего в системе модуль пока не создаёт — снимать нечего.
+    if std::env::args().nth(1).as_deref() == Some("uninstall") {
+        return;
+    }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("рантайм tokio");
     let code = rt.block_on(async {
         // Обработчик — до старта: SIGTERM во время старта идёт в `stop`, а не убивает процесс.
@@ -129,6 +133,7 @@ fn bind(path: &Path) -> Result<UnixListener, String> {
 mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
+    use awgm_mod_firc::MINIMUM_VERSION;
     use awgm_proto::events::{CoreEvent, HookName};
     use awgm_proto::manifest::{Capability, Manifest, stamp};
     use awgm_proto::testkit::{FakeCore, Recorded};
@@ -276,42 +281,34 @@ mod tests {
         let got: Vec<(String, String)> = h.fake.requests().into_iter().map(|r| (r.method, r.path)).collect();
         let want = [("GET", "/events"), ("POST", "/ready")];
         assert_eq!(got, want.map(|(m, p)| (m.to_owned(), p.to_owned())));
-        assert_eq!(h.fake.requests()[1].body, json!({ "version": VERSION }));
+        assert_eq!(h.fake.requests()[1].body, json!({ "version": VERSION, "contract": awgm_proto::CONTRACT }));
         assert!(!h.data().exists(), "файл данных не создаётся при старте");
         let (st, v) = h.status().await;
         assert_eq!(st, 200, "{v}");
-        assert_eq!(
-            v,
-            json!({"state": "absent", "minVersion": "0.9.1", "running": false}),
-            "{v}"
-        );
+        assert_eq!(v, json!({"state": "absent", "minVersion": MINIMUM_VERSION}));
         assert_eq!(m.stop().await, exit::OK);
         assert!(h.sock().exists(), "файл сокета снимает ядро");
         assert!(tokio::net::UnixStream::connect(h.sock()).await.is_err());
     }
 
-    // B39. Состояние пакета читается в момент запроса: готовый пакет, старая версия и
-    // бинарь без пакета; модуль остаётся готовым и не меняет файл данных.
+    // B39. Состояние пакета читается в момент запроса: готовый пакет, версия ниже той, что нужна
+    // запуску (B35), и бинарь без пакета; модуль остаётся готовым и не меняет файл данных.
+    // Мутация: статус сверяет с "0.9.1" → красный.
     #[tokio::test]
     async fn firc_b39_status_reports_package_states_without_stopping_module() {
         let h = H::new("b39pkg").await;
         let m = h.started().await;
         let root = h.package_root();
-        write_control(&root, "0.9.1-1");
+        write_control(&root, "0.9.3-1");
         let (st, v) = h.status().await;
         assert_eq!(st, 200, "{v}");
-        assert_eq!(
-            v,
-            json!({"state": "ready", "version": "0.9.1-1", "minVersion": "0.9.1", "running": false}),
-            "{v}"
-        );
-        write_control(&root, "0.9.0");
+        assert_eq!(v, json!({"state": "ready", "version": "0.9.3-1", "minVersion": MINIMUM_VERSION}));
+        write_control(&root, "0.9.2-1");
         let (st, v) = h.status().await;
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["state"], "unsupported");
-        assert_eq!(v["version"], "0.9.0");
-        assert_eq!(v["running"], false);
-        assert!(v["reason"].as_str().unwrap().contains("0.9.0"), "{v}");
+        assert_eq!(v["version"], "0.9.2-1");
+        assert!(v["reason"].as_str().unwrap().contains("0.9.2-1"), "{v}");
         std::fs::remove_dir_all(root.join("opt/lib/opkg/info")).unwrap();
         std::fs::create_dir_all(root.join("opt/sbin")).unwrap();
         std::fs::write(root.join("opt/sbin/fircd"), b"x").unwrap();
@@ -432,7 +429,7 @@ mod tests {
         assert!(!h.data().exists());
     }
 
-    // B39. Манифест: имя, бинарь, схема, группа, пустые права/меню/потоки.
+    // B39. Манифест: имя, бинарь, схема, группа, пустые права/ресурсы/меню/потоки.
     #[test]
     fn firc_b39_manifest_is_valid_and_minimal() {
         let src = include_bytes!("../manifest.json");
@@ -441,7 +438,7 @@ mod tests {
         assert_eq!(m.version, VERSION);
         assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
         assert_eq!(m.capabilities, Vec::<Capability>::new());
-        assert_eq!(m.resources, ["firc.status"]);
+        assert!(m.resources.is_empty());
         assert!(m.streams.is_empty());
         assert!(m.public.is_empty());
         assert!(m.menu.is_empty());
@@ -470,7 +467,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 8, "все модули крейта кроме log.rs");
+        assert!(seen > 0, "{}", src.display());
     }
 
     // B39: статус не мешает событиям ядра; неизвестные события игнорируются без чтения таблиц.

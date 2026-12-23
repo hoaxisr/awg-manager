@@ -68,42 +68,21 @@ struct StatusOut {
     min_version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    /// Дочерний процесс `fircd` на этом этапе не запускается: готовность
-    /// Rust-модуля не равна готовности FIRC (B9, B35, B39).
-    running: bool,
 }
 
 /// B39: состояние пакета читается при каждом запросе, без кэша (B12).
 async fn status(State(st): State<St>) -> Result<Json<StatusOut>, Fail> {
-    let info = detect(&st.root, MINIMUM_VERSION)
-        .map_err(|e| Fail::common(Code::Internal, e.to_string()))?;
-    let out = match info {
-        PackageInfo::Absent => StatusOut {
-            state: "absent",
-            version: None,
-            min_version: MINIMUM_VERSION,
-            reason: None,
-            running: false,
-        },
-        PackageInfo::Ready { version } => StatusOut {
-            state: "ready",
-            version: Some(version),
-            min_version: MINIMUM_VERSION,
-            reason: None,
-            running: false,
-        },
-        PackageInfo::Unsupported(reason) => StatusOut {
-            state: "unsupported",
-            version: match &reason {
-                UnsupportedReason::VersionBelowMinimum { version, .. } if !version.is_empty() => {
-                    Some(version.clone())
-                }
+    let info = detect(&st.root, MINIMUM_VERSION).map_err(|e| Fail::common(Code::Internal, e.to_string()))?;
+    let (state, version, reason) = match info {
+        PackageInfo::Absent => ("absent", None, None),
+        PackageInfo::Ready { version } => ("ready", Some(version), None),
+        PackageInfo::Unsupported(reason) => {
+            let version = match &reason {
+                UnsupportedReason::VersionBelowMinimum { version, .. } if !version.is_empty() => Some(version.clone()),
                 _ => None,
-            },
-            min_version: MINIMUM_VERSION,
-            reason: Some(reason.to_string()),
-            running: false,
-        },
+            };
+            ("unsupported", version, Some(reason.to_string()))
+        }
     };
-    Ok(Json(out))
+    Ok(Json(StatusOut { state, version, min_version: MINIMUM_VERSION, reason }))
 }

@@ -10,7 +10,7 @@
   "requires": {"modules": [], "kmod": false},
   "exclusive": {"group": "routing"},
   "capabilities": [],
-  "resources": ["firc.status"],
+  "resources": [],
   "streams": [],
   "public": [],
   "menu": [],
