@@ -112,13 +112,11 @@ function createFakeipConfigStore() {
 			dnsServers.set(ds);
 			dnsRules.set(dr);
 			dnsGlobals.set(dg);
-			error.set(null);
 		} catch (e) {
 			if (again) return;
 			const message = e instanceof Error ? e.message : String(e);
 			// На экране остаётся прежний список — без сообщения он выглядит свежим.
-			// Одновременные загрузки с одной причиной сообщают о ней один раз.
-			if (!isAbortError(e) && get(error) !== message) {
+			if (!isAbortError(e)) {
 				notifications.error(`${m.fakeip_config_load_failed()}: ${message}`);
 			}
 			error.set(message);
