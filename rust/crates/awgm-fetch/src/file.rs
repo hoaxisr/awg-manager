@@ -199,12 +199,18 @@ async fn kept(job: &Job) -> Result<Option<(File, Sum)>, Stop> {
         f => f.map_err(io)?,
     };
     let len = f.metadata().map_err(io)?.len();
-    if len > 0 && len >= job.limit() {
-        return Err(spoiled(Fail::Download("недокачанный файл не меньше ожидаемого, удалён".into())));
+    if len > job.limit() {
+        return Err(spoiled(Fail::Download("недокачанный файл больше ожидаемого, удалён".into())));
     }
     let mut f = File::from_std(f);
     let sum = module::sum_file(&mut f, len).await.map_err(io)?;
     Ok(Some((f, sum)))
+}
+
+/// Имеющееся — загрузка целиком: до диска, а сверка и переименование — в `settle`.
+async fn whole(f: &File, sum: Sum) -> Result<Got, Stop> {
+    f.sync_all().await.map_err(|e| spoiled(io_fail("временный файл", e)))?;
+    Ok(sum.got())
 }
 
 /// `Content-Range` продолжения с байта `from` до конца файла; возврат — размер файла.
@@ -224,7 +230,11 @@ impl Job {
 }
 
 async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pace) -> Result<Got, Stop> {
-    let left = if job.sha256.is_some() { kept(job).await? } else { None };
+    let mut left = if job.sha256.is_some() { kept(job).await? } else { None };
+    // Прошлая попытка не дошла до переименования: спрашивать сервер не о чем.
+    if let Some((f, sum)) = left.take_if(|(_, s)| job.size == Some(s.bytes)) {
+        return whole(&f, sum).await;
+    }
     let from = left.as_ref().map_or(0, |(_, s)| s.bytes);
     let mut host = String::new();
     let deadline = || Instant::now() + job.http.timeout;
@@ -232,6 +242,16 @@ async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pa
     let refuse = |m: &str| Fail::Download(format!("{host}: {m}"));
     let header = |n: HeaderName| resp.headers().get(n).and_then(|v| v.to_str().ok());
     let status = resp.status();
+    if from > 0 && status.as_u16() == 416 {
+        // Дальше байт нет: имеющееся — либо весь файл, либо не тот.
+        if let Some((f, sum)) = left {
+            let got = whole(&f, sum).await?;
+            if job.sha256.as_ref() == Some(&got.sha256) {
+                return Ok(got);
+            }
+        }
+        return Err(spoiled(refuse("http 416 на докачку")));
+    }
     let resumed = from > 0 && status.as_u16() == 206;
     let total = if resumed {
         match header(CONTENT_RANGE).and_then(|v| rest_of(v, from)) {
@@ -239,8 +259,6 @@ async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pa
             // Оставить файл — следующая попытка получит то же.
             None => return Err(spoiled(refuse("неверный Content-Range"))),
         }
-    } else if from > 0 && status.as_u16() == 416 {
-        return Err(spoiled(refuse("http 416 на докачку")));
     } else if !status.is_success() || status.as_u16() == 206 {
         return Err(cut(refuse(&format!("http {}", status.as_u16()))));
     } else {
@@ -472,24 +490,55 @@ mod tests {
         assert!(d.untouched(), "{:?}", d.ls());
     }
 
-    // B19. Мутация: 416 — как прочие статусы; сравнивать с `size` строго больше → файл остался, красный.
+    // B19: `.part` уже целый — прошлая попытка не дошла до переименования. Мутации: ровно `size` —
+    // отказ или запрос к серверу; не сверять сумму → красный.
     #[tokio::test]
-    async fn file_drops_part_on_416_or_enough() {
+    async fn file_whole_part_needs_no_request() {
+        let (p, d, b) = (pki(Validity::Ok), Dir::new("whole"), body(500));
+        for b in [&b[..], b""] {
+            std::fs::write(d.at("a.bin"), "old").unwrap();
+            std::fs::write(d.at(&part(b)), b).unwrap();
+            // Узел не отвечает: до сети не доходит.
+            let (r, steps) = go(&d.job(1, json!({"sha256": sha(b), "size": b.len()})), &p).await;
+            r.unwrap();
+            assert_eq!((d.ls(), d.read("a.bin")), (vec!["a.bin".to_owned()], b.to_vec()));
+            let n = b.len() as u64;
+            assert_eq!(steps, [Progress::Download { done: n, total: n }, Progress::Verify, Progress::Saved { sha256: sha(b), size: n }]);
+        }
+        std::fs::write(d.at("a.bin"), "old").unwrap();
+        std::fs::write(d.at(&part(&b)), &body(501)[1..]).unwrap();
+        let (code, why) = refused(&d.job(1, json!({"sha256": sha(&b), "size": 500})), &p).await;
+        assert!(code == 11 && why.contains(&sha(&body(501)[1..])), "{code} {why}");
+        assert!(d.untouched(), "{:?}", d.ls());
+    }
+
+    // B19. Мутации: 416 — как прочие статусы (файл остался); не сверять сумму имеющегося; всегда отказ;
+    // не смотреть на превышение → красный.
+    #[tokio::test]
+    async fn file_416_or_oversized_part() {
         let (p, d, b) = (pki(Validity::Ok), Dir::new("416"), body(500));
-        std::fs::write(d.at(&part(&b)), &b).unwrap();
-        let (port, _) = serve_once(p.server.clone(), reply("416 Range Not Satisfiable", "Content-Range: bytes */500\r\nContent-Length: 0\r\n", b"")).await;
+        let act = || reply("416 Range Not Satisfiable", "Content-Range: bytes */500\r\nContent-Length: 0\r\n", b"");
+        // Не тот файл той же длины.
+        std::fs::write(d.at(&part(&b)), &body(501)[1..]).unwrap();
+        let (port, _) = serve_once(p.server.clone(), act()).await;
         let (code, why) = refused(&d.job(port, json!({"sha256": sha(&b)})), &p).await;
         assert!(code == 10 && why.contains("416"), "{code} {why}");
         assert!(d.untouched(), "{:?}", d.ls());
-        // Не меньше заявленного (или предела): до сети — узел не отвечает.
-        for more in [json!({"size": 500}), json!({"max": 499})] {
+        // Больше заявленного или предела: до сети.
+        for more in [json!({"size": 499}), json!({"max": 499})] {
             std::fs::write(d.at(&part(&b)), &b).unwrap();
-            let mut job = d.job(1, json!({"sha256": sha(&b)}));
-            (job.size, job.max) = (more["size"].as_u64(), more["max"].as_u64().unwrap_or(job.max));
-            let (code, why) = refused(&job, &p).await;
+            let mut more = more;
+            more["sha256"] = json!(sha(&b));
+            let (code, why) = refused(&d.job(1, more), &p).await;
             assert!(code == 10 && why.contains("удалён"), "{code} {why}");
             assert!(d.untouched(), "{:?}", d.ls());
         }
+        // Весь файл уже здесь; ровно предел — не превышение.
+        std::fs::write(d.at(&part(&b)), &b).unwrap();
+        let (port, rx) = serve_once(p.server.clone(), act()).await;
+        go(&d.job(port, json!({"sha256": sha(&b), "max": 500})), &p).await.0.unwrap();
+        assert_eq!((d.ls(), d.read("a.bin")), (vec!["a.bin".to_owned()], b));
+        assert_eq!(range_of(&rx.await.unwrap()).as_deref(), Some("bytes=500-"));
     }
 
     // B18, B19. Мутации: не сверять сумму; ставить `out` до сверки; оставить `.part` → красный.
