@@ -149,8 +149,11 @@ function createSingboxRouterStore() {
 			setRuleSetsForUI(rs);
 			outbounds.set(o);
 			status.set(st);
-		} catch {
-			// silent — stale data is better than an uncaught error
+		} catch (e) {
+			// На экране остаётся прежний список — без сообщения он выглядит применённым.
+			if (!isAbortError(e)) {
+				notifications.error(`${m.singbox_router_load_failed()}: ${e instanceof Error ? e.message : String(e)}`);
+			}
 		}
 	}
 

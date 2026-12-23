@@ -8,6 +8,7 @@ vi.mock('$lib/api/client', () => ({
     singboxRouterAddOutbound: vi.fn(),
     singboxRouterUpdateRule: vi.fn(),
     singboxRouterUpdateRuleSet: vi.fn(),
+    singboxRouterDeleteRuleSet: vi.fn(),
     expandGeoTag: vi.fn(),
   },
 }));
@@ -437,6 +438,27 @@ describe('submitWizardEdit', () => {
       outbound: 'warp',
     }, OPENED_RULE);
     expect(api.singboxRouterUpdateRuleSet).not.toHaveBeenCalled();
+  });
+
+  it('правило не принято — домены в существующем наборе прежние', async () => {
+    vi.mocked(api.singboxRouterUpdateRule).mockRejectedValue(new Error('список изменился'));
+    await expect(
+      submitWizardEdit({ ...baseInlineArgs, existingInlineRuleSetTag: 'custom-1', wasInlineText: false }),
+    ).rejects.toThrow('список изменился');
+    expect(api.singboxRouterUpdateRuleSet).not.toHaveBeenCalled();
+    // Набор был до правки — его не удаляем.
+    expect(api.singboxRouterDeleteRuleSet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { cleanup: 'удался', del: () => Promise.resolve() },
+    { cleanup: 'не удался', del: () => Promise.reject(new Error('набор занят')) },
+  ])('правило не принято — новый набор убран, показана причина отказа правила (откат $cleanup)', async ({ del }) => {
+    vi.mocked(api.singboxRouterAddRuleSet).mockResolvedValue(undefined);
+    vi.mocked(api.singboxRouterUpdateRule).mockRejectedValue(new Error('список изменился'));
+    vi.mocked(api.singboxRouterDeleteRuleSet).mockImplementation(del);
+    await expect(submitWizardEdit({ ...baseInlineArgs, wasInlineText: true })).rejects.toThrow('список изменился');
+    expect(api.singboxRouterDeleteRuleSet).toHaveBeenCalledExactlyOnceWith('custom-2');
   });
 
   it('inline: block → reject на rule', async () => {

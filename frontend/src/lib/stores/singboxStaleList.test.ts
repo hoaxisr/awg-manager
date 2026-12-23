@@ -85,4 +85,13 @@ describe('список не загрузился', () => {
 		await store.loadAll();
 		expect(errorTexts()).toHaveLength(2);
 	});
+
+	it('router: перечитывание после применения или отмены черновика тоже сообщает об отказе', async () => {
+		serve(() => Response.json({ error: true, message: 'config unreadable' }, { status: 500 }));
+
+		await singboxRouter.loadRulesSnapshot();
+
+		expect(errorTexts()).toEqual([`${m.singbox_router_load_failed()}: config unreadable`]);
+		expect(get(singboxRouter.rules)).toEqual([SEEN]);
+	});
 });

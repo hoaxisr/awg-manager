@@ -202,13 +202,23 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
 
   if (args.existingInlineRuleSetTag && !args.wasInlineText) {
     const tag = args.existingInlineRuleSetTag;
-    await api.singboxRouterUpdateRuleSet(tag, { tag, type: 'inline', rules: customRules });
+    // Сначала правило: его сервер сверяет с открытым и может отказать — тогда
+    // домены в наборе остаются прежними.
     await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
+    await api.singboxRouterUpdateRuleSet(tag, { tag, type: 'inline', rules: customRules });
     return;
   }
 
   const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
   const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
   await api.singboxRouterAddRuleSet(rs);
-  await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
+  try {
+    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
+  } catch (e) {
+    // Набор добавлен ради этого правила — без него он лишний. Если правило всё
+    // же записалось (потерялся ответ), сервер откажет: набор занят. Показываем
+    // причину отказа правила, а не уборки.
+    await api.singboxRouterDeleteRuleSet(tag).catch(() => {});
+    throw e;
+  }
 }
