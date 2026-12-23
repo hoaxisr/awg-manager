@@ -34,6 +34,8 @@ rust/
   crates/awgm-mod-firc/  FIRC module: wired to the core, reports the package status; does not start
                          fircd yet
   crates/awgm-mod-terminal/  router shell on a panel page: session, WebSocket, close; no page yet
+  crates/awgm-mod-mcp/   MCP module: keys, data file, request admission and tool catalogue only;
+                         no binary yet
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
