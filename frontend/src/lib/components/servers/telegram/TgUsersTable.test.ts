@@ -69,7 +69,9 @@ describe('TgUsersTable', () => {
 		api.tgWebProxyAction.mockRejectedValue(new Error('nope'));
 		const props = mount([tgUser()]);
 		await fireEvent.click(within(screen.getByText('Mom').closest('tr')!).getByRole('checkbox'));
-		await waitFor(() => expect(notify.error).toHaveBeenCalledWith('nope'));
+		await waitFor(() =>
+			expect(notify.error).toHaveBeenCalledWith(m.tunnels_stop_failed({ name: 'Mom', reason: m.failure_technical() }), { details: 'nope' }),
+		);
 		expect(props.onchanged).not.toHaveBeenCalled();
 	});
 });

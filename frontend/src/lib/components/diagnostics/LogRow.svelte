@@ -211,12 +211,12 @@
     border-radius: var(--radius-sm);
     border: 1px solid var(--color-border);
     background: var(--color-bg-secondary);
-    color: var(--color-text-muted);
+    color: var(--color-text-secondary);
     white-space: nowrap;
   }
 
   .time {
-    color: var(--color-text-muted);
+    color: var(--color-text-secondary);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
@@ -237,11 +237,11 @@
   }
   .level-chip:hover { text-decoration: underline; }
 
-  .level-chip-error { color: var(--color-error); }
+  .level-chip-error { color: var(--ndwu-color-red-60); }
   .level-chip-warn { color: var(--color-warning); }
-  .level-chip-info { color: var(--color-accent); }
-  .level-chip-full { color: var(--color-info); }
-  .level-chip-debug { color: var(--color-text-muted); }
+  .level-chip-info { color: var(--color-accent-hover); }
+  .level-chip-full { color: var(--color-accent-hover); }
+  .level-chip-debug { color: var(--color-text-secondary); }
 
   .scope-chip {
     display: inline-flex;
@@ -250,7 +250,7 @@
     background: transparent;
     border: none;
     font: inherit;
-    color: var(--color-text-muted);
+    color: var(--color-text-secondary);
     padding: 0;
     cursor: pointer;
     white-space: nowrap;
@@ -258,19 +258,19 @@
   .scope-chip:hover .scope-group { color: var(--color-accent); text-decoration: underline; }
 
   .scope-group {
-    color: var(--color-text-muted);
+    color: var(--color-text-secondary);
   }
 
   .action { color: var(--color-text-secondary); white-space: nowrap; }
   .target { color: var(--color-text-primary); white-space: nowrap; }
-  .arrow { color: var(--color-text-muted); }
+  .arrow { color: var(--color-text-secondary); }
 
   .message {
     flex: 1;
     color: var(--color-text-primary);
     word-break: break-word;
   }
-  .row.level-debug .message { color: var(--color-text-muted); }
+  .row.level-debug .message { color: var(--color-text-secondary); }
 
   .truncate {
     overflow: hidden;

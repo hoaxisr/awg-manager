@@ -5,7 +5,7 @@
 
 import { api, type SystemFileEntry, type FileSystemScriptStatus } from '$lib/api/client';
 import { notifications } from '$lib/stores/notifications';
-import { errorMessage } from '$lib/utils/errorMessage';
+import { notifyActionFailure } from '$lib/utils/failure';
 import { m } from '$lib/i18n';
 import { getFileTypeInfo } from './fileIcons';
 import type { ScriptAction } from './types';
@@ -71,7 +71,7 @@ export function createScriptStatuses(): ScriptStatusesController {
 				const st = await api.systemFilesScriptStatus(entry.path);
 				statuses = { ...statuses, [entry.path]: st };
 			} catch (e) {
-				notifications.error(errorMessage(e, m.system_files_script_error()));
+				notifyActionFailure(m.system_files_script_error(), e);
 			} finally {
 				runningPath = null;
 			}

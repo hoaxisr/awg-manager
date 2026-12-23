@@ -7,6 +7,7 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import type { TgWebProxyConfig, TelegramUpstream } from '$lib/types';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, EditorShell } from '$lib/components/ui';
 	import TelegramUpstreamsEditor from '../TelegramUpstreamsEditor.svelte';
 	import {
@@ -15,7 +16,7 @@
 		primaryDirectDevice,
 		upstreamsDraftError,
 		type EgressChoice,
-		tgErrorText,
+		tgError,
 	} from './tgProxyModel';
 
 	interface Props {
@@ -34,18 +35,20 @@
 	const dirty = $derived(JSON.stringify(upstreams) !== saved);
 
 	let busy = $state(false);
-	let error = $state<UiText>('');
+	let draftError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 
 	async function save(): Promise<void> {
 		if (busy) return;
-		error = '';
+		draftError = '';
+		saveError = null;
 		if (!dirty) {
 			onclose();
 			return;
 		}
 		const invalid = upstreamsDraftError(upstreams);
 		if (invalid) {
-			error = invalid;
+			draftError = invalid;
 			return;
 		}
 		busy = true;
@@ -56,8 +59,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const msg = tgErrorText(e, m.servers_tg_egress_save_error());
-			error = () => m.servers_tg_save_failed({ error: msg });
+			saveError = tgError(e);
 		} finally {
 			busy = false;
 		}
@@ -69,9 +71,10 @@
 		<p class="field-callout-warn">{m.servers_tg_egress_current_unavailable()}</p>
 	{/if}
 	<TelegramUpstreamsEditor bind:upstreams {egressOptions} disabled={busy} />
-	{#if error}
-		<p class="field-callout-warn" role="alert">{uiText(error)}</p>
+	{#if draftError}
+		<p class="field-callout-warn" role="alert">{uiText(draftError)}</p>
 	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={save} loading={busy}>{m.common_save()}</Button>

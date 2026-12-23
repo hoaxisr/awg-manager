@@ -100,14 +100,15 @@ describe('WireGuard', () => {
 		serversState({ status: 'loading' });
 		const { container } = render(Wireguard);
 		expect(skeleton(container)).not.toBeNull();
-		expect(screen.queryByText(m.servers_page_load_error())).toBeNull();
+		expect(screen.queryByText(new RegExp(m.servers_page_load_error()))).toBeNull();
 	});
 
-	it('ошибка без данных — EmptyState с текстом ошибки', () => {
+	it('ошибка без данных — причина словами, ответ сервера в подробностях, «Повторить»', () => {
 		serversState({ status: 'error', error: 'servers 500' });
 		const { container } = render(Wireguard);
-		expect(screen.getByText(m.servers_page_load_error())).toBeTruthy();
-		expect(screen.getByText('servers 500')).toBeTruthy();
+		expect(screen.getByText(`${m.servers_page_load_error()}: ${m.failure_technical()}`)).toBeTruthy();
+		expect(screen.getByText('servers 500').tagName).toBe('DETAILS');
+		expect(screen.getByRole('button', { name: m.common_retry() })).toBeTruthy();
 		expect(skeleton(container)).toBeNull();
 	});
 
@@ -237,23 +238,25 @@ describe('WireGuard', () => {
 });
 
 type StatusMethod = 'getXrayServerStatus' | 'getTgWebProxyStatus';
-const STATUS_PAGES: [string, Component, StatusMethod][] = [
-	['VLESS', Vless, 'getXrayServerStatus'],
-	['Telegram', Telegram, 'getTgWebProxyStatus'],
+const STATUS_PAGES: [string, Component, StatusMethod, () => string][] = [
+	['VLESS', Vless, 'getXrayServerStatus', m.servers_xray_load_failed],
+	['Telegram', Telegram, 'getTgWebProxyStatus', m.servers_tg_load_error],
 ];
 
-describe.each(STATUS_PAGES)('%s', (_name, Page, method) => {
+describe.each(STATUS_PAGES)('%s', (_name, Page, method, failed) => {
 	it('скелетон, пока статус грузится', () => {
 		const { container } = render(Page);
 		expect(skeleton(container)).not.toBeNull();
 		expect(api[method]).toHaveBeenCalled();
 	});
 
-	it('ошибка загрузки — EmptyState с текстом ошибки', async () => {
+	it('ошибка загрузки — что не загрузилось, «Повторить», ответ сервера в подробностях', async () => {
 		api[method] = vi.fn().mockRejectedValue(new Error('status 502'));
 		const { container } = render(Page);
-		await waitFor(() => expect(screen.getByText('status 502')).toBeTruthy());
-		expect(screen.getByText(m.servers_page_load_error())).toBeTruthy();
+		await waitFor(() => expect(screen.getByText('status 502').tagName).toBe('DETAILS'));
+		expect(screen.getByText(`${failed()}: ${m.failure_technical()}`)).toBeTruthy();
 		expect(skeleton(container)).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
+		expect(api[method]).toHaveBeenCalledTimes(2);
 	});
 });

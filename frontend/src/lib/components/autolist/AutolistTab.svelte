@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { formatAutolistBytes, formatAutolistDuration, formatAutolistTime } from './time';
 	import { autolistStatus } from '$lib/stores/autolist';
 	import { notifications } from '$lib/stores/notifications';
@@ -17,7 +18,6 @@
 	} from './configPayload';
 	import { autolistRiskItems } from './autoAddRisks';
 	import { buildDnsOptions, buildTunnelInterfaceOptions } from './options';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { clientName } from './clientName';
 	import AutolistSetupWizard from './AutolistSetupWizard.svelte';
 	import RecheckModal from './RecheckModal.svelte';
@@ -359,7 +359,7 @@
 			notifications.success(upgrade ? m.autolist_update_ok() : m.autolist_install_ok());
 			autolistStatus.invalidate();
 		} catch (e) {
-			notifications.error(errorMessage(e, upgrade ? m.autolist_update_err() : m.autolist_install_err()));
+			notifyActionFailure(upgrade ? m.autolist_update_err() : m.autolist_install_err(), e);
 		} finally {
 			lifecycleBusy = false;
 		}
@@ -373,7 +373,7 @@
 			notifications.success(enabled ? m.autolist_enable_ok() : m.autolist_disable_ok());
 			autolistStatus.invalidate();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.autolist_control_err()));
+			notifyActionFailure(m.autolist_control_err(), e);
 		} finally {
 			lifecycleBusy = false;
 		}
@@ -421,7 +421,7 @@
 			afterListMutation();
 			return true;
 		} catch (e) {
-			notifications.error(errorMessage(e, err()));
+			notifyActionFailure(err(), e);
 			return false;
 		} finally {
 			setBusy(id, false);
@@ -477,7 +477,7 @@
 			}
 			afterListMutation();
 		} catch (e) {
-			notifications.error(errorMessage(e, errText()));
+			notifyActionFailure(errText(), e);
 		} finally {
 			for (const id of ids) setBusy(id, false);
 			bulkBusy = false;
@@ -546,7 +546,7 @@
 			selectedIds = new Set([...selectedIds].filter((id) => !ids.includes(id)));
 			afterListMutation();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.autolist_bulk_exclude_err()));
+			notifyActionFailure(m.autolist_bulk_exclude_err(), e);
 		} finally {
 			bulkBusy = false;
 		}
@@ -755,9 +755,8 @@
 			// 409 от бэкенда («сателлит работает») переводим в понятный текст;
 			// request() кладёт HTTP-статус в поле status ошибки.
 			const status = e instanceof Error ? (e as Error & { status?: number }).status : undefined;
-			notifications.error(
-				status === 409 ? m.autolist_teardown_err_running() : errorMessage(e, m.autolist_teardown_err()),
-			);
+			if (status === 409) notifications.error(m.autolist_teardown_err_running());
+			else notifyActionFailure(m.autolist_teardown_err(), e);
 		} finally {
 			teardownBusy = false;
 		}
@@ -796,13 +795,8 @@
 			autolistStatus.invalidate();
 		} catch (e) {
 			const status = e instanceof Error ? (e as Error & { status?: number }).status : undefined;
-			notifications.error(
-				status === 409
-					? running
-						? m.autolist_backup_err_running()
-						: m.autolist_backup_err_exists()
-					: errorMessage(e, m.autolist_backup_err()),
-			);
+			if (status === 409) notifications.error(running ? m.autolist_backup_err_running() : m.autolist_backup_err_exists());
+			else notifyActionFailure(m.autolist_backup_err(), e);
 		} finally {
 			backupRestoreBusy = false;
 		}
@@ -819,7 +813,7 @@
 			backupCapturedAt = undefined;
 			autolistStatus.invalidate();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.autolist_backup_err()));
+			notifyActionFailure(m.autolist_backup_err(), e);
 		} finally {
 			backupDiscardBusy = false;
 		}
@@ -984,7 +978,7 @@
 			afterListMutation();
 			void fetchSkippedRuleSets(draftAtSave.excludeRuleSets ?? []);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.autolist_cfg_save_err());
+			notifyActionFailure(m.autolist_cfg_save_err(), e);
 		} finally {
 			busy = false;
 		}
@@ -1005,7 +999,7 @@
 			historyClearConfirmOpen = false;
 			afterListMutation();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.autolist_history_clear_err()));
+			notifyActionFailure(m.autolist_history_clear_err(), e);
 		} finally {
 			historyClearBusy = false;
 		}
@@ -1203,9 +1197,8 @@
 <div class="flex flex-col gap-4">
 	<header class="autolist-header">
 		<div class="autolist-title-block">
-			<div class="autolist-title-row">
-				<h1 class="autolist-title">{m.autolist_tab_title()}</h1>
-				{#if running}
+			{#if running}
+				<div class="autolist-title-row">
 					<span class="autolist-pill is-running">
 						<StatusDot variant="success" size="sm" />
 						{m.autolist_running()}
@@ -1213,8 +1206,8 @@
 							<span class="autolist-pill-extra">· {m.autolist_version()} {status.version}</span>
 						{/if}
 					</span>
-				{/if}
-			</div>
+				</div>
+			{/if}
 			<p class="autolist-subtitle">{m.autolist_tab_desc()}</p>
 		</div>
 
@@ -1992,13 +1985,6 @@
 		align-items: center;
 		gap: 0.625rem;
 		flex-wrap: wrap;
-	}
-	.autolist-title {
-		margin: 0;
-		font-size: var(--fs-h3, 1.125rem);
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.25;
 	}
 	.autolist-pill {
 		display: inline-flex;

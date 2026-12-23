@@ -341,18 +341,19 @@ describe('TgSettingsEditor: восстановление', () => {
 		const { props } = await mount();
 		await fireEvent.input(input(m.servers_tg_direct_host_label()), { target: { value: 'other.example.com' } });
 		await save();
-		expect(await screen.findByText(m.servers_tg_save_failed({ error: m.servers_tg_recovery_error() }))).toBeTruthy();
+		expect(await screen.findByText(`${m.save_error_title()}: ${m.servers_tg_recovery_error()}`)).toBeTruthy();
 		expect(screen.queryByText(raw, { exact: false })).toBeNull();
 		expect(props.onclose).not.toHaveBeenCalled();
 	});
 
-	it('текст без кода — как есть, по тексту не угадываем', async () => {
+	it('текст без кода — по нему не угадываем, дословно под «Подробности»', async () => {
 		const raw = 'recovery_required: looks like recovery, but no code';
 		setup();
 		api.updateTgWebProxyConfig.mockRejectedValue(apiError(raw, 'SERVER_ERROR'));
 		await mount();
 		await fireEvent.input(input(m.servers_tg_direct_host_label()), { target: { value: 'other.example.com' } });
 		await save();
-		expect(await screen.findByText(m.servers_tg_save_failed({ error: raw }))).toBeTruthy();
+		expect(await screen.findByText(`${m.save_error_title()}: ${m.failure_technical()}`)).toBeTruthy();
+		expect(screen.getByText(raw).tagName).toBe('DETAILS');
 	});
 });

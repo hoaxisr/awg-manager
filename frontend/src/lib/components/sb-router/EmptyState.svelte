@@ -3,6 +3,7 @@
 -->
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { get } from 'svelte/store';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
@@ -68,7 +69,7 @@
       selectedTunnel = null;
       await singboxRouterStore.loadAll();
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       finishing = false;
     }

@@ -1,12 +1,15 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Dropdown, RadioGroup, Toggle } from '$lib/components/ui';
+	import { Button, Dropdown, RadioGroup } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
+	import { systemInfo } from '$lib/stores/system';
 	import type { ProtonServer, WarpApplyRequest, WarpTargetMode } from '$lib/types/warpscout';
+	import { backendUnavailable } from '$lib/utils/backendAvailability';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
-	import { warpErrorMessage } from '../warpscoutUi';
+	import WarpWatchToggle from '../WarpWatchToggle.svelte';
+	import { modeLabel, protonCert } from '../warpscoutUi';
 
 	interface Props {
 		st: FreeVpnState;
@@ -14,18 +17,19 @@
 
 	let { st }: Props = $props();
 
-	let mode = $state<WarpTargetMode>('native');
-	let viaKey = $state('');
-	let autopilot = $state(true);
-
+	const create = $derived(st.protonCreate);
 	const servers = $derived(st.ws?.proton?.servers ?? []);
 	// Туннель на ключе Proton, если уже создан: сервер меняется в нём.
 	const tunnel = $derived(st.targets.find((t) => t.isProton) ?? null);
 
-	const modeOptions: { value: WarpTargetMode; label: string }[] = [
-		{ value: 'native', label: 'Native WG' },
-		{ value: 'kernel', label: 'Kernel' },
-	];
+	const kernelOff = $derived(backendUnavailable('kernel', $systemInfo.data));
+	const nativeOff = $derived(backendUnavailable('nativewg', $systemInfo.data));
+	const mode = $derived<WarpTargetMode>(create.mode ?? (nativeOff && !kernelOff ? 'kernel' : 'native'));
+	const modeOff = $derived(mode === 'kernel' ? kernelOff : nativeOff);
+	const modeOptions = $derived<{ value: WarpTargetMode; label: string; disabled?: boolean }[]>([
+		{ value: 'native', label: modeLabel('native'), disabled: !!nativeOff },
+		{ value: 'kernel', label: modeLabel('kernel'), disabled: !!kernelOff },
+	]);
 
 	// Каскад через WARP — только Native: внешний туннель WARP верхнего уровня.
 	const viaOptions = $derived<DropdownOption[]>([
@@ -35,6 +39,18 @@
 			.map((t) => ({ value: `${t.mode}:${t.id}`, label: t.name })),
 	]);
 
+	// Выбранный туннель WARP могли удалить, пока была открыта другая вкладка.
+	const viaKey = $derived(viaOptions.some((o) => o.value === create.via) ? create.via : '');
+
+	/** Почему сервер сейчас не выбрать; пусто — можно. */
+	const blocked = $derived(
+		protonCert(st.ws?.proton)?.expired
+			? m.proton_servers_expired()
+			: !tunnel && modeOff
+				? m.tunnel_edit_kind_unavailable({ name: modeLabel(mode), reason: modeOff })
+				: '',
+	);
+
 	async function apply(srv: ProtonServer): Promise<void> {
 		let req: WarpApplyRequest;
 		if (tunnel) {
@@ -42,17 +58,17 @@
 		} else {
 			const ix = viaKey.indexOf(':');
 			const via = mode === 'native' && ix > 0 ? { viaMode: viaKey.slice(0, ix) as WarpTargetMode, viaId: viaKey.slice(ix + 1) } : {};
-			req = { action: 'create', provider: 'proton', endpoint: srv.endpoint, mode, enableAutopilot: autopilot, ...via };
+			req = { action: 'create', provider: 'proton', endpoint: srv.endpoint, mode, enableAutopilot: create.watch, ...via };
 		}
-		st.protonBusy = true;
-		try {
-			await api.warpscoutApply(req);
-			notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
-			await Promise.all([st.reload(), st.reloadTargets()]);
-		} catch (e) {
-			notifications.error(warpErrorMessage(e));
-		} finally {
-			st.protonBusy = false;
+		const res = await st.runProton(
+			() => api.warpscoutApply(req),
+			req.action === 'swap' ? m.freevpn_fail_proton_switch : m.freevpn_fail_create,
+			'server',
+		);
+		if (!res.ok) return;
+		notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
+		if (req.enableAutopilot && !res.value.profileId) {
+			notifications.warning(m.freevpn_watch_not_enabled({ name: res.value.tunnel?.name || 'ProtonVPN' }));
 		}
 	}
 </script>
@@ -61,16 +77,12 @@
 	<h2 class="kv-title">{m.freevpn_proton_servers_title()}</h2>
 	<p class="kv-desc">{m.freevpn_proton_servers_desc()}</p>
 
-	{#if tunnel}
+	{#if st.targetsUnknown}
+		<!-- Есть ли уже туннель, неизвестно: второй заводить нельзя. -->
+		<p class="kv-muted">{st.targetsPending ? m.common_loading() : m.proton_servers_unknown()}</p>
+	{:else if tunnel}
 		<p class="kv-muted">{m.proton_tunnel_exists({ name: tunnel.name, endpoint: tunnel.endpoint || '—' })}</p>
 	{:else}
-		<RadioGroup
-			label={m.proton_create_mode()}
-			name="proton-create-mode"
-			value={mode}
-			options={modeOptions}
-			onchange={(v) => (mode = v)}
-		/>
 		{#if mode === 'native'}
 			<div class="via">
 				<Dropdown
@@ -79,51 +91,75 @@
 					value={viaKey}
 					options={viaOptions}
 					fullWidth
-					onchange={(v) => (viaKey = v)}
+					onchange={(v) => (create.via = v)}
 				/>
 			</div>
 		{/if}
-		<Toggle checked={autopilot} size="sm" spinner="none" label={m.proton_create_autopilot()} onchange={(v) => (autopilot = v)} />
+		<WarpWatchToggle {st} proton checked={create.watch} cascade={mode === 'native' && !!viaKey} onchange={(v) => (create.watch = v)} />
+		<details class="kv-more">
+			<summary>{m.tunnel_edit_advanced()}</summary>
+			<RadioGroup
+				label={m.proton_create_mode()}
+				name="proton-create-mode"
+				value={mode}
+				options={modeOptions}
+				onchange={(v) => (create.mode = v)}
+			/>
+			{#if kernelOff}
+				<p class="kv-muted">{m.tunnel_edit_kind_unavailable({ name: modeLabel('kernel'), reason: kernelOff })}</p>
+			{/if}
+			{#if nativeOff}
+				<p class="kv-muted">{m.tunnel_edit_kind_unavailable({ name: modeLabel('native'), reason: nativeOff })}</p>
+			{/if}
+		</details>
 	{/if}
 
-	<div class="proton-table-wrap">
-		<table class="kv-table" aria-label={m.freevpn_proton_servers_title()}>
-			<thead>
-				<tr>
-					<th>{m.proton_col_server()}</th>
-					<th>{m.proton_col_country()}</th>
-					<th>{m.proton_col_load()}</th>
-					<th>{m.proton_col_ping()}</th>
-					<th class="col-act"></th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each servers as srv (srv.endpoint)}
-					{@const current = tunnel?.endpoint === srv.endpoint}
-					<tr class:current>
-						<td class="col-srv">
-							<div>{srv.name}</div>
-							<div class="sub">{srv.endpoint}</div>
-						</td>
-						<td class="col-geo">{srv.country}{srv.city ? ` · ${srv.city}` : ''}</td>
-						<td class="col-load">{srv.load ? `${srv.load}%` : '—'}</td>
-						<td class="col-ping">{srv.pingMs ? m.warpscout_ms({ ms: srv.pingMs }) : '—'}</td>
-						<td class="col-act">
-							<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={st.protonBusy || current} onclick={() => apply(srv)}>
-								{current ? m.proton_current() : tunnel ? m.proton_switch() : m.proton_create()}
-							</Button>
-						</td>
+	{#if servers.length > 0 && blocked}<p class="field-callout-warn blocked">{blocked}</p>{/if}
+	{#if servers.length === 0}
+		<div class="kv-plate">{m.proton_servers_empty()}</div>
+	{:else}
+		<div class="proton-table-wrap">
+			<table class="kv-table" aria-label={m.freevpn_proton_servers_title()}>
+				<thead>
+					<tr>
+						<th>{m.proton_col_server()}</th>
+						<th>{m.proton_col_country()}</th>
+						<th>{m.proton_col_load()}</th>
+						<th>{m.proton_col_ping()}</th>
+						<th class="col-act"></th>
 					</tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
+				</thead>
+				<tbody>
+					{#each servers as srv (srv.endpoint)}
+						{@const current = tunnel?.endpoint === srv.endpoint}
+						<tr class:current>
+							<td class="col-srv">
+								<div>{srv.name}</div>
+								<div class="sub">{srv.endpoint}</div>
+							</td>
+							<td class="col-geo">{srv.country}{srv.city ? ` · ${srv.city}` : ''}</td>
+							<td class="col-load"><span class="phone-label">{m.proton_col_load()}</span> {srv.load ? `${srv.load}%` : '—'}</td>
+							<td class="col-ping"><span class="phone-label">{m.proton_col_ping()}</span> {srv.pingMs ? m.warpscout_ms({ ms: srv.pingMs }) : '—'}</td>
+							<td class="col-act">
+								<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={st.protonBusy || st.targetsUnknown || current || !!blocked} onclick={() => apply(srv)}>
+									{current ? m.proton_current() : tunnel ? m.proton_switch() : m.proton_create()}
+								</Button>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	{/if}
 </section>
 
 <style>
 	.via {
 		max-width: 350px;
-		margin: 6px 0;
+		margin: 12px 0;
+	}
+	.kv-more {
+		margin-bottom: 16px;
 	}
 	.proton-table-wrap {
 		max-height: 24rem;
@@ -139,6 +175,14 @@
 		font-size: 12px;
 		color: var(--color-text-muted);
 	}
+	/* Размер — как у плашек отказа (SaveError). */
+	.blocked {
+		margin-top: 8px;
+		font-size: 13px;
+	}
+	.phone-label {
+		display: none;
+	}
 	.col-load,
 	.col-ping,
 	.col-act {
@@ -152,17 +196,22 @@
 		background: color-mix(in srgb, var(--color-accent) 8%, transparent);
 	}
 
-	/* Телефон: [сервер | действие], [страна · нагрузка · пинг]. */
+	/* Телефон: сервер, страна, нагрузка с пингом — столбцом, справа действие. */
 	@media (max-width: 760px) {
 		.proton-table-wrap {
 			max-height: none;
 			overflow: visible;
 		}
+		/* Шапки таблицы на телефоне нет: что за число, говорит подпись. */
+		.phone-label {
+			display: inline;
+		}
 		tbody tr {
-			grid-template-columns: minmax(0, 1fr) auto auto auto;
+			grid-template-columns: auto minmax(0, 1fr) auto;
 			grid-template-areas:
-				'srv srv srv act'
-				'geo load ping act';
+				'srv srv act'
+				'geo geo act'
+				'load ping act';
 		}
 		.col-srv {
 			grid-area: srv;

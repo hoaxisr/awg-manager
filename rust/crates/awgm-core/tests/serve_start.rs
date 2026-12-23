@@ -35,7 +35,7 @@ impl Drop for DataDir {
 /// Запуск `serve` с `core.json` = `body`; RCI — слушающий сокет, на который не должно
 /// прийти ни одного соединения. Возвращает stderr; код выхода обязан быть ≠ 0.
 fn refused(name: &str, body: &[u8]) -> (String, PathBuf) {
-    let d = DataDir::new(name);
+    let (d, t) = (DataDir::new(name), tmp(name));
     let core = d.0.join("core.json");
     std::fs::write(&core, body).unwrap();
     let rci = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -43,6 +43,8 @@ fn refused(name: &str, body: &[u8]) -> (String, PathBuf) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
         .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
         .arg(&d.0)
+        .arg("--sys-root")
+        .arg(t.join("root"))
         .args(["--rci", &rci.local_addr().unwrap().to_string()])
         .stderr(Stdio::piped())
         .spawn()
@@ -85,9 +87,12 @@ fn serve_fails_on_busy_port() {
     // Каталог данных по умолчанию (/opt/etc/awg-manager) на машине сборки не создать:
     // отказ случился бы раньше порта. core.json там нет — каталог не трогается.
     let data = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let t = tmp("port");
     let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
         .args(["serve", "--listen", &addr, "--data-dir"])
         .arg(data)
+        .arg("--sys-root")
+        .arg(t.join("root"))
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -129,7 +134,8 @@ fn serve_module_flag_known_with_dev() {
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.starts_with("usage: ") && err.contains("[--module <имя>=<каталог>]..."), "{err}");
-    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--listen", "127.0.0.1:0", "--module", "hello=/x"]).output().unwrap();
+    let t = tmp("flag");
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--listen", "127.0.0.1:0", "--module", "hello=/x", "--sys-root"]).arg(t.join("root")).output().unwrap();
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.starts_with("E --module hello=/x: ") && !err.contains("usage"), "{err}");
@@ -316,9 +322,9 @@ fn serve_core_sock_modes_and_removed_on_stop() {
     }
 }
 
-// `bind` снимает файл сокета — только под замком spool: второе ядро отказывает на замке и
-// сокет работающего не трогает. Мутация: `coresock::bind` до `facade::start` → второе ядро
-// заменило файл (другой inode), красный.
+// Замок — первое действие: второе ядро отказывает на нём, а не на `core.json`, который первое
+// может переписывать в эту минуту, и сокет работающего не трогает. Мутация: замок после
+// `load_core` → отказ разбора вместо «занят», красный.
 #[test]
 fn serve_second_core_keeps_first_core_sock() {
     let (t, rci) = (tmp("twice"), Rci::start(false));
@@ -326,6 +332,8 @@ fn serve_second_core_keeps_first_core_sock() {
     let mut first = Core::start(&t, &rci);
     first.wait_line("I ядро готово");
     let ino = std::fs::symlink_metadata(&sock).unwrap().ino();
+    std::fs::create_dir_all(t.join("data")).unwrap();
+    std::fs::write(t.join("data/core.json"), "{").unwrap();
     let (ok, lines) = Core::start(&t, &rci).exit(false);
     assert!(!ok, "{lines:#?}");
     assert!(lines.iter().any(|l| l.starts_with("E ") && l.contains("занят другим процессом")), "{lines:#?}");
@@ -333,6 +341,134 @@ fn serve_second_core_keeps_first_core_sock() {
     std::os::unix::net::UnixStream::connect(&sock).expect("сокет первого ядра не принимает");
     let (ok, lines) = first.exit(true);
     assert!(ok, "{lines:#?}");
+}
+
+/// `<sys-root>/opt/lib/awg-manager/modules`.
+fn modules_dir(t: &TmpDir) -> PathBuf {
+    let d = t.join("root/opt/lib/awg-manager/modules");
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Модуль-скрипт `<каталог>/<имя>/1/` и `current` на него.
+fn put_module(modules: &Path, name: &str) {
+    let v = modules.join(name).join("1");
+    std::fs::create_dir_all(&v).unwrap();
+    let m = serde_json::json!({
+        "name": name, "version": awgm_proto::VERSION, "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""},
+        "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},
+        "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
+    });
+    std::fs::write(v.join("manifest.json"), m.to_string()).unwrap();
+    std::fs::write(v.join("run.src"), "#!/bin/sh\nexec sleep 1000\n").unwrap();
+    // Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой
+    // `fork` параллельного теста и дал бы ETXTBSY при запуске.
+    assert!(Command::new("install").arg("-m755").arg(v.join("run.src")).arg(v.join("run.sh")).status().unwrap().success());
+    std::os::unix::fs::symlink("1", modules.join(name).join("current")).unwrap();
+}
+
+/// `core.json` до старта: право группы `routing` у `aa`.
+fn seed_right(t: &TmpDir) -> PathBuf {
+    std::fs::create_dir_all(t.join("data")).unwrap();
+    let f = t.join("data/core.json");
+    std::fs::write(&f, r#"{"schema":1,"exclusive":{"routing":"aa"}}"#).unwrap();
+    f
+}
+
+fn right(core_json: &Path) -> serde_json::Value {
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(core_json).unwrap()).unwrap()["exclusive"]["routing"].clone()
+}
+
+// B14. Мутации: `find` не вызван; отказ старта на повреждённом; причина не в журнале → красный.
+#[test]
+fn serve_starts_with_broken_module_b14() {
+    let (t, rci) = (tmp("broken"), Rci::start(false));
+    let d = modules_dir(&t);
+    put_module(&d, "good");
+    std::fs::create_dir(d.join("bad")).unwrap();
+    std::os::unix::fs::symlink("2.0", d.join("bad/current")).unwrap();
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    core.wait_line("I ядро готово");
+    let (s, v) = api(&addr, "/api/modules");
+    assert_eq!((s.as_str(), v.as_array().map(Vec::len)), ("200", Some(2)), "{v}");
+    let (bad, good) = (&v[0], &v[1]);
+    assert_eq!((bad["name"].as_str(), bad["state"].as_str()), (Some("bad"), Some("failed")), "{v}");
+    assert!(bad["reason"].as_str().unwrap().starts_with("файлы модуля повреждены: "), "{v}");
+    assert_eq!((good["name"].as_str(), good["source"].as_str(), good["state"].as_str()), (Some("good"), Some("catalog"), Some("starting")), "{v}");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    let logged: Vec<_> = lines.iter().filter(|l| l.starts_with("E модуль bad: ")).collect();
+    assert_eq!(logged, [&format!("E модуль bad: {}", bad["reason"].as_str().unwrap())], "{lines:#?}");
+}
+
+// П5. Каталог модулей не прочитан — ядро работает, а право держателя, которого не видно, цело;
+// каталога нет — держателя и правда нет, право снято. Мутации: `Err` как пустой список → право
+// стёрто; без `forget_absent` в `serve` → не стёрто во втором случае; `sweep` вне `modules_read`
+// → строка `уборка` в журнале — красный.
+#[test]
+fn serve_unreadable_modules_dir_keeps_rights() {
+    let (t, rci) = (tmp("unread"), Rci::start(false));
+    let core_json = seed_right(&t);
+    let d = modules_dir(&t);
+    std::fs::remove_dir(&d).unwrap();
+    std::fs::write(&d, "x").unwrap();
+    let mut core = Core::start(&t, &rci);
+    core.wait_line("I ядро готово");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with("E каталог модулей ") && l.contains(&d.display().to_string())), "{lines:#?}");
+    // Не прочитан — не убираем: `sweep` вне условия `modules_read` оставил бы здесь строку.
+    assert!(!lines.iter().any(|l| l.contains("уборка")), "{lines:#?}");
+    assert_eq!(right(&core_json), "aa");
+    assert_eq!(std::fs::read(&d).unwrap(), b"x");
+
+    std::fs::remove_file(&d).unwrap();
+    let mut core = Core::start(&t, &rci);
+    core.wait_line("I ядро готово");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with("W модуль aa не установлен")), "{lines:#?}");
+    assert_eq!(right(&core_json), serde_json::Value::Null);
+}
+
+// Второй процесс без замка права не трогает. Мутация: `flock` не берётся → право стёрто, красный.
+#[test]
+fn serve_second_core_keeps_rights() {
+    let (t, rci) = (tmp("twicer"), Rci::start(false));
+    let mut first = Core::start(&t, &rci);
+    first.wait_line("I ядро готово");
+    let core_json = seed_right(&t);
+    let (ok, lines) = Core::start(&t, &rci).exit(false);
+    assert!(!ok && lines.iter().any(|l| l.contains("занят другим процессом")), "{lines:#?}");
+    assert_eq!(right(&core_json), "aa");
+    let (ok, lines) = first.exit(true);
+    assert!(ok, "{lines:#?}");
+}
+
+// П12: один модуль и флагом, и на диске — отказ старта: у двух был бы один сокет. Мутация:
+// `Registry::new` молча берёт последний → ядро стартует, красный (по сроку).
+#[cfg(feature = "dev")]
+#[test]
+fn serve_module_flag_and_disk_same_name_refused() {
+    let t = tmp("both");
+    let d = modules_dir(&t);
+    put_module(&d, "aa");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
+        .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
+        .arg(t.join("data"))
+        .arg("--sys-root")
+        .arg(t.join("root"))
+        .arg("--module")
+        .arg(format!("aa={}", d.join("aa/1").display()))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    assert!(!exit_within(child, WAIT).success());
+    let mut err = String::new();
+    stderr.read_to_string(&mut err).unwrap();
+    assert!(err.starts_with("E модуль aa задан дважды"), "{err}");
 }
 
 // Dev-сборка говорит о себе при старте — до готовности ядра. Мутация: без строки
@@ -348,4 +484,100 @@ fn serve_dev_build_warns_on_start() {
     let w = "W сборка dev (AWGM-DEV-UNSIGNED-MODULES): неподписанные модули разрешены";
     let at = lines.iter().position(|l| l == w).unwrap_or_else(|| panic!("{lines:#?}"));
     assert!(at < lines.iter().position(|l| l == "I ядро готово").unwrap(), "{lines:#?}");
+}
+
+/// Мусор в каталоге модулей: недокачанная установка `aa/.new/x` и `.staging`.
+fn plant_garbage(d: &Path) -> [PathBuf; 2] {
+    let g = [d.join("aa/.new/x"), d.join(".staging/y")];
+    for f in &g {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "x").unwrap();
+    }
+    g
+}
+
+// B16. Уборка — после замка и первого списка NDMS: пока фейк молчит, мусор цел, и модуль уже
+// прочитан; после готовности — убран, а установленный модуль на месте. Мутация: `sweep` рядом
+// с `find` → мусор убран до сигнала, красный.
+#[test]
+fn serve_sweeps_after_spool_lock() {
+    let (t, rci) = (tmp("sweep"), Rci::start(true));
+    let d = modules_dir(&t);
+    put_module(&d, "good");
+    let garbage = plant_garbage(&d);
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    for g in &garbage {
+        assert!(g.exists(), "убрано до замка spool: {}", g.display());
+    }
+    rci.release();
+    core.wait_line("I ядро готово");
+    for g in &garbage {
+        assert!(!g.exists(), "не убрано: {}", g.display());
+    }
+    assert!(!d.join("aa").exists() && !d.join(".staging").exists());
+    let (_, v) = api(&addr, "/api/modules");
+    assert_eq!((v[0]["name"].as_str(), v[0]["state"].as_str()), (Some("good"), Some("starting")), "{v}");
+    assert_eq!(std::fs::read_link(d.join("good/current")).unwrap(), Path::new("1"));
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+}
+
+// Второе ядро замок не берёт — чужую установку не убирает. Мутация: `flock` не берётся → мусор
+// убран вторым ядром, красный.
+#[test]
+fn serve_second_core_keeps_garbage() {
+    let (t, rci) = (tmp("sweep2"), Rci::start(false));
+    let mut first = Core::start(&t, &rci);
+    first.wait_line("I ядро готово");
+    let garbage = plant_garbage(&modules_dir(&t));
+    let (ok, lines) = Core::start(&t, &rci).exit(false);
+    assert!(!ok && lines.iter().any(|l| l.contains("занят другим процессом")), "{lines:#?}");
+    for g in &garbage {
+        assert!(g.exists(), "{lines:#?}");
+    }
+    let (ok, lines) = first.exit(true);
+    assert!(ok, "{lines:#?}");
+}
+
+/// Каталог выпуска под `--sys-root` с записью `aa`.
+fn put_catalog(t: &TmpDir, version: &str) -> PathBuf {
+    let f = t.join("root/opt/lib/awg-manager/catalog.json");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let h = "0".repeat(64);
+    let c = serde_json::json!({"version": version, "modules": [{
+        "name": "aa", "title": {"ru": "Альфа", "en": "Alpha"}, "description": {"ru": "", "en": ""}, "requires": [],
+        "archives": {"mipsel": {"url": "https://h/a.tar.zst", "size": 1, "unpackedSize": 1, "sha256": h}}
+    }]});
+    std::fs::write(&f, c.to_string()).unwrap();
+    f
+}
+
+// П10, B14: `catalog.json` ядро читает под `--sys-root`: повреждённый модуль показан названием
+// из каталога; битый файл — `E` и ядро работает. Мутации: каталог не читается (пустой) → название
+// — имя; строка `E` не пишется → красный.
+#[test]
+fn serve_reads_catalog_and_survives_broken_one() {
+    let (t, rci) = (tmp("catalog"), Rci::start(false));
+    let d = modules_dir(&t);
+    std::fs::create_dir_all(d.join("aa")).unwrap();
+    std::os::unix::fs::symlink("2.0", d.join("aa/current")).unwrap();
+    let file = put_catalog(&t, awgm_proto::VERSION);
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    core.wait_line("I ядро готово");
+    let (_, v) = api(&addr, "/api/modules");
+    assert_eq!((v[0]["name"].as_str(), &v[0]["title"], v[0]["state"].as_str()), (Some("aa"), &serde_json::json!({"ru": "Альфа", "en": "Alpha"}), Some("failed")), "{v}");
+    let (ok, lines) = core.exit(true);
+    assert!(ok && !lines.iter().any(|l| l.contains("каталог выпуска")), "{lines:#?}");
+
+    std::fs::write(&file, "{").unwrap();
+    let mut core = Core::start(&t, &rci);
+    let addr = core.wait_line("I HTTP: ");
+    core.wait_line("I ядро готово");
+    let (_, v) = api(&addr, "/api/modules");
+    assert_eq!(&v[0]["title"], &serde_json::json!({"ru": "aa", "en": "aa"}), "{v}");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with("E каталог выпуска ") && l.contains("catalog.json")), "{lines:#?}");
 }

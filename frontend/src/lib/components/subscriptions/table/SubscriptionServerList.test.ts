@@ -169,7 +169,7 @@ describe('SubscriptionServerList', () => {
 		h.api.setSubscriptionActiveMember.mockRejectedValueOnce(new Error('boom'));
 		mount();
 		await fireEvent.click(screen.getByRole('radio', { name: /Bravo/ }));
-		await waitFor(() => expect(error).toHaveBeenCalledWith('boom'));
+		await waitFor(() => expect(error).toHaveBeenCalledWith('Не удалось переключить: роутер вернул ошибку', { details: 'boom' }));
 	});
 
 	it('фильтр протокола скрывает серверы снятого протокола', async () => {

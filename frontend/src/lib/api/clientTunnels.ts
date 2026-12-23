@@ -18,6 +18,7 @@ import type {
 	MonitorPeriod,
 	TrafficMonitorData,
 	TunnelListItem,
+	TunnelPingStatus,
 	TunnelReferencedError
 } from '$lib/types';
 import type { TrafficPeriod } from './clientCore';
@@ -252,6 +253,12 @@ export class TunnelsClient extends CoreClient {
 
 	async triggerPingCheck(): Promise<{ message: string }> {
 		return this.request('/pingcheck/check-now', { method: 'POST' });
+	}
+
+	/** Ответ — `{ enabled, tunnels }`; отдаём сам список. */
+	async getPingCheckStatus(): Promise<TunnelPingStatus[]> {
+		const res = await this.request<{ tunnels?: TunnelPingStatus[] | null } | null>('/pingcheck/status');
+		return Array.isArray(res?.tunnels) ? res.tunnels : [];
 	}
 
 	async getPingCheckLogs(tunnelId?: string): Promise<PingLogEntry[]> {

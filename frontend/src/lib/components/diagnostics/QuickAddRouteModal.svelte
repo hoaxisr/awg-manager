@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import type { FircGroup } from '$lib/types/firc';
 	import { Badge, Button, Modal } from '$lib/components/ui';
@@ -174,9 +175,7 @@
 				return;
 			}
 		} catch (e) {
-			notifications.error(
-				e instanceof Error && e.message ? e.message : m.ip_inspect_quick_add_failed(),
-			);
+			notifyActionFailure(m.ip_inspect_quick_add_failed(), e);
 		} finally {
 			saving = false;
 		}

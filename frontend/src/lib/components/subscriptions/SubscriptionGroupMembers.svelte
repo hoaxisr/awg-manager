@@ -5,14 +5,13 @@
 	import { Button, Tabs } from '$lib/components/ui';
 	import { PageHeader } from '$lib/components/layout';
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { bandwidthCheck, bandwidthKbps, bandwidthSupported, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
-	import { notifications } from '$lib/stores/notifications';
 	import { appendDelaySample, singboxDelayHistory } from '$lib/stores/singbox';
 	import { singboxProxies } from '$lib/stores/singboxProxies';
 	import { subscriptionMembersTableSort as sort } from '$lib/stores/tunnelTableSort';
 	import type { SubscriptionGroup, SubscriptionMember } from '$lib/types';
 	import { runWithConcurrency } from '$lib/utils/runWithConcurrency';
-	import { errText } from '$lib/utils/errorMessage';
 	import SubscriptionMemberList from './SubscriptionMemberList.svelte';
 	import { filterAndSortMembers } from './memberSelectors';
 
@@ -80,7 +79,7 @@
 			await api.singboxRouterSelectProxy({ group: group.tag, member: tag });
 			singboxProxies.invalidate();
 		} catch (e) {
-			notifications.error(m.fakeip_outbounds_select_failed({ message: errText(e) }));
+			notifyFailure((message) => m.fakeip_outbounds_select_failed({ message }), e);
 		} finally {
 			switching = null;
 		}

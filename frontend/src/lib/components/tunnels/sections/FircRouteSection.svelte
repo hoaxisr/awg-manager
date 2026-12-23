@@ -2,10 +2,10 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
+	import { notifyFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { Button, RowMenuItem } from '$lib/components/ui';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
-	import { notifications } from '$lib/stores/notifications';
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
 	import type { FircRouteState, FircRouteTunnel } from '$lib/types/firc';
 	import TunnelSection from '../table/TunnelSection.svelte';
@@ -59,7 +59,7 @@
 		try {
 			await setFircRouteEnable(api, id, !current.enable);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyToggleFailure(routeName(id), !current.enable, e);
 		} finally {
 			// Список читается всегда: при сбое переключатель возвращается к фактическому enable.
 			await loadTunnels();
@@ -67,11 +67,16 @@
 		}
 	}
 
+	function routeName(id: string): string {
+		const t = routeTunnels?.find((r) => r.id === id);
+		return t?.description || t?.device || id;
+	}
+
 	async function restart(id: string): Promise<void> {
 		try {
 			await api.fircRestartRouteTunnel(id);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyFailure((reason) => m.tunnels_restart_failed({ name: routeName(id), reason }), e);
 		}
 	}
 
@@ -134,6 +139,7 @@
 
 <style>
 	.firc-unavailable {
+		margin-bottom: 24px;
 		padding: 12px 16px;
 		border: 1px solid var(--color-border);
 		border-radius: 8px;

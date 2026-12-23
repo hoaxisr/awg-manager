@@ -101,7 +101,7 @@ describe('IngressData', () => {
 		api.getTgWebProxyStatus.mockRejectedValueOnce(new Error('boom'));
 		await d.loadTg();
 		expect(d.tg).toBeNull();
-		expect(d.loadError).toEqual({ xray: null, tg: 'boom', dispatcher: null });
+		expect(d.loadError).toEqual({ xray: null, tg: new Error('boom'), dispatcher: null });
 		await d.loadTg();
 		expect(d.tg).toEqual({ running: false });
 		expect(d.loadError.tg).toBeNull();

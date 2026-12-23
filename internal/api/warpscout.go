@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,14 +56,15 @@ type WarpTunnelOps struct {
 	// (`awg set <iface> listen-port 0`), чтобы сбросить блокировку ТСПУ
 	// по паре (IP клиента, исходный UDP-порт). В тестах подменяется.
 	RotateKernelPort func(ctx context.Context, iface string) error
-	// ProtonKey — открытый ключ подключённой учётной записи ProtonVPN ("" — нет).
-	ProtonKey func() string
+	// ProtonKeys — открытые ключи учётной записи ProtonVPN: действующий и
+	// прежние, с которых туннели ещё не переведены.
+	ProtonKeys func() []string
 }
 
 // isProtonKey — туннель с локальным ключом pub работает на учётной записи ProtonVPN.
 func (o *WarpTunnelOps) isProtonKey(pub string) bool {
 	pub = strings.TrimSpace(pub)
-	return pub != "" && o.ProtonKey != nil && pub == o.ProtonKey()
+	return pub != "" && o.ProtonKeys != nil && slices.Contains(o.ProtonKeys(), pub)
 }
 
 func (o *WarpTunnelOps) supportsASC3() bool {
@@ -1086,7 +1088,8 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	desiredObf := desiredWarpObfuscation(existing.Interface.AWGObfuscation, opts, allowAWG3, allowAWG31)
 	desiredKA := desiredKAFor(existing.Peer.PersistentKeepalive, existing.Backend)
 	epChanged := existing.Peer.Endpoint != endpoint ||
-		(opts.PeerPublicKey != "" && existing.Peer.PublicKey != opts.PeerPublicKey)
+		(opts.PeerPublicKey != "" && existing.Peer.PublicKey != opts.PeerPublicKey) ||
+		(opts.PrivateKey != "" && existing.Interface.PrivateKey != opts.PrivateKey)
 	obfChanged := existing.Interface.AWGObfuscation != desiredObf
 	kaChanged := existing.Peer.PersistentKeepalive != desiredKA
 	cfgChanged := obfChanged || kaChanged
@@ -1102,9 +1105,13 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 			curAllowAWG3 := cur.Backend != "nativewg" || o.supportsASC3()
 			curAllowAWG31 := (cur.Backend != "nativewg" && o.supportsKernelAWG31()) || (cur.Backend == "nativewg" && o.supportsASC3())
 			curDesired := desiredWarpObfuscation(cur.Interface.AWGObfuscation, opts, curAllowAWG3, curAllowAWG31)
-			if cur.Interface.AWGObfuscation != curDesired {
+			newKey := opts.PrivateKey != "" && cur.Interface.PrivateKey != opts.PrivateKey
+			if newKey || cur.Interface.AWGObfuscation != curDesired {
 				iface := cur.Interface
 				iface.AWGObfuscation = curDesired
+				if newKey {
+					iface.PrivateKey = opts.PrivateKey
+				}
 				return storage.AWGTunnel{Interface: iface, Peer: peer}, nil
 			}
 			return storage.AWGTunnel{Peer: peer}, nil

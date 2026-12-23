@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure, failureText } from '$lib/utils/failure';
 	import type { Snippet } from 'svelte';
 	import { formatAutolistDuration, formatAutolistTime } from './time';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import type { AutolistCandidate } from '$lib/types';
 	import { Modal, Button } from '$lib/components/ui';
 	import { RotateCw } from 'lucide-svelte';
@@ -47,9 +47,9 @@
 				notifications.success(m.autolist_recheck_ok());
 			} catch (e) {
 				if (runId !== current) return;
-				failure = errorMessage(e, m.autolist_recheck_err());
+				failure = failureText(m.autolist_recheck_err(), e);
 				phase = 'error';
-				notifications.error(failure);
+				notifyActionFailure(m.autolist_recheck_err(), e);
 			}
 		})();
 	});
@@ -74,9 +74,9 @@
 			notifications.success(m.autolist_recheck_ok());
 		} catch (e) {
 			if (runId !== current) return;
-			failure = errorMessage(e, m.autolist_recheck_err());
+			failure = failureText(m.autolist_recheck_err(), e);
 			phase = 'error';
-			notifications.error(failure);
+			notifyActionFailure(m.autolist_recheck_err(), e);
 		}
 	}
 

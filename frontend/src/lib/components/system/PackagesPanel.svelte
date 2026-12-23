@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { onMount } from 'svelte';
 	import { api, type SystemOpkgPackage } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, Card, ConfirmModal, SegmentedControl } from '$lib/components/ui';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { RefreshCw, Download, ArrowUpCircle, Trash2 } from 'lucide-svelte';
 
 	type PkgTab = 'available' | 'installed' | 'updates';
@@ -47,7 +47,7 @@
 		try {
 			installed = await api.systemOpkgInstalled();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_load_installed_failed()));
+			notifyActionFailure(m.system_packages_load_installed_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -58,7 +58,7 @@
 		try {
 			upgradable = await api.systemOpkgUpgradable();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_load_updates_failed()));
+			notifyActionFailure(m.system_packages_load_updates_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -76,7 +76,7 @@
 			available = res.items;
 			availableTotal = res.total;
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_load_catalog_failed()));
+			notifyActionFailure(m.system_packages_load_catalog_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -100,7 +100,7 @@
 			if (tab === 'installed') await loadInstalled();
 			if (tab === 'updates') await loadUpgradable();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_update_failed()));
+			notifyActionFailure(m.system_packages_update_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -116,7 +116,7 @@
 			await loadUpgradable();
 			await loadInstalled();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_upgrade_failed()));
+			notifyActionFailure(m.system_packages_upgrade_failed(), e);
 		} finally {
 			busy = false;
 			confirmUpgradeAll = false;
@@ -132,7 +132,7 @@
 			await loadUpgradable();
 			await loadInstalled();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_pkg_upgrade_failed()));
+			notifyActionFailure(m.system_packages_pkg_upgrade_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -146,7 +146,7 @@
 			notifications.success(m.system_packages_pkg_installed({ name: pkg.name }));
 			await loadInstalled();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_pkg_install_failed()));
+			notifyActionFailure(m.system_packages_pkg_install_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -162,7 +162,7 @@
 			removeTarget = null;
 			await loadInstalled();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_packages_pkg_remove_failed()));
+			notifyActionFailure(m.system_packages_pkg_remove_failed(), e);
 		} finally {
 			busy = false;
 		}

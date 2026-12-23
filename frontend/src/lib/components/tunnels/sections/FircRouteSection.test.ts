@@ -22,6 +22,7 @@ vi.mock('$lib/utils/visiblePoll', () => ({
 }));
 
 import { goto } from '$app/navigation';
+import { ApiNetworkError } from '$lib/api/clientCore';
 import FircRouteSection from './FircRouteSection.svelte';
 import type { FircRouteState, FircRouteTunnel } from '$lib/types/firc';
 
@@ -102,7 +103,7 @@ describe('FircRouteSection', () => {
 		await screen.findByText('Desc a');
 		const reads = api.fircGetRouteTunnels.mock.calls.length;
 		await fireEvent.click(switches()[0]);
-		await waitFor(() => expect(notifications.error).toHaveBeenCalledWith('boom'));
+		await waitFor(() => expect(notifications.error).toHaveBeenCalledWith('Не удалось включить «Desc a»: роутер вернул ошибку', { details: 'boom' }));
 		await waitFor(() => expect(api.fircGetRouteTunnels.mock.calls.length).toBeGreaterThan(reads + 1));
 		await waitFor(() => expect(switches()[0].checked).toBe(false));
 	});
@@ -125,6 +126,19 @@ describe('FircRouteSection', () => {
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Действия' })[0]);
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Перезапустить' }));
 		expect(api.fircRestartRouteTunnel).toHaveBeenCalledWith('a');
+		expect(notifications.error).not.toHaveBeenCalled();
+	});
+
+	it('перезапуск не вышел: имя туннеля и причина, а не голый текст', async () => {
+		setup();
+		api.fircRestartRouteTunnel.mockRejectedValue(new ApiNetworkError());
+		render(FircRouteSection, { props: { query: '' } });
+		await screen.findByText('Desc a');
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Действия' })[0]);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Перезапустить' }));
+		await waitFor(() =>
+			expect(notifications.error).toHaveBeenCalledWith('Не удалось перезапустить «Desc a»: панель не отвечает', { details: undefined }),
+		);
 	});
 
 	it('размонтирование останавливает опрос', async () => {

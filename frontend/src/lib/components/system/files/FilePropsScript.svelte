@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api, type SystemFileEntry, type FileSystemScriptStatus } from '$lib/api/client';
 	import { Button } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { Play, RotateCw, Square, Terminal } from 'lucide-svelte';
 	import type { ScriptAction } from './types';
 
@@ -48,7 +48,7 @@
 			await checkScript(entry.path);
 			onUpdated?.();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_fps_exec_failed()));
+			notifyActionFailure(m.system_files_fps_exec_failed(), e);
 		} finally {
 			runningScript = false;
 		}

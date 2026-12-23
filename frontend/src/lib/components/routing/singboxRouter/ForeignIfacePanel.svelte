@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { Button, Input, StatusDot } from '$lib/components/ui';
 	import type { ForeignIfaceCandidate } from '$lib/types';
@@ -25,7 +26,7 @@
 		try {
 			candidates = await api.listForeignIfaceCandidates();
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			error = failureText(m.failure_not_done(), e);
 		} finally {
 			loading = false;
 		}
@@ -41,7 +42,7 @@
 			// Сервер пишет каноническое имя (OpkgTun7 → opkgtun7) — выбираем его.
 			onpicked(res.name || target);
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			error = failureText(m.failure_not_done(), e);
 		} finally {
 			busy = false;
 		}

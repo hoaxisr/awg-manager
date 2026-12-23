@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api, type SystemServiceItem } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, Modal } from '$lib/components/ui';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { Trash2, AlertTriangle } from 'lucide-svelte';
 
 	interface Props {
@@ -26,7 +26,7 @@
 			onclose();
 			await onDeleted();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_services_d_failed()));
+			notifyActionFailure(m.system_services_d_failed(), e);
 		} finally {
 			deleting = false;
 		}

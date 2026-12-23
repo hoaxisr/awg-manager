@@ -6,7 +6,8 @@ type Invalidator<T> = (value?: T) => void;
 export type PollingState<T> = {
     data: T | null;
     status: 'idle' | 'loading' | 'fresh' | 'stale' | 'error';
-    error: string | null;
+    /** Ошибка как есть: по её классу показ отличает «нет ответа» от отказа сервера. */
+    error: unknown;
     lastFetchedAt: number; // ms epoch; 0 if never
     consecutiveFailures: number;
 };
@@ -102,7 +103,6 @@ export function createPollingStore<T>(
             } catch (e) {
                 state.update(s => {
                     const fails = s.consecutiveFailures + 1;
-                    const message = e instanceof Error ? e.message : String(e);
                     let status: PollingState<T>['status'];
                     if (!s.data) {
                         status = 'error';
@@ -111,8 +111,8 @@ export function createPollingStore<T>(
                     } else {
                         status = 'stale';
                     }
-                    if (s.status === status && s.error === message && s.consecutiveFailures === fails) return s;
-                    return { ...s, status, error: message, consecutiveFailures: fails };
+                    if (s.status === status && s.error === e && s.consecutiveFailures === fails) return s;
+                    return { ...s, status, error: e, consecutiveFailures: fails };
                 });
             } finally {
                 inflight = null;

@@ -33,6 +33,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
 	import { createReorderDrag } from '$lib/components/sb-router/reorderDrag.svelte';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
@@ -133,13 +134,10 @@
 			const snapshot = get(fakeipConfig.dnsServers);
 			fakeipConfig.applyDNSServers(reorder(snapshot, from, to));
 			try {
-				await api.singboxFakeIPMoveDNSServer(from, to);
-				await fakeipConfig.loadAll();
+				await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSServer(from, to));
 			} catch (e) {
 				fakeipConfig.applyDNSServers(snapshot);
-				notifications.error(
-					m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }),
-				);
+				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
 			}
 		},
 	});
@@ -148,13 +146,10 @@
 		const snapshot = get(fakeipConfig.dnsRules);
 		fakeipConfig.applyDNSRules(reorder(snapshot, from, to));
 		try {
-			await api.singboxFakeIPMoveDNSRule(from, to);
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSRule(from, to));
 		} catch (e) {
 			fakeipConfig.applyDNSRules(snapshot);
-			notifications.error(
-				m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
 		}
 	}
 
@@ -266,7 +261,7 @@
 			await fakeipConfig.loadAll();
 			notifications.success(m.sb_router_expert_dns_server_deleted());
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		}
 	}
 
@@ -276,22 +271,22 @@
 		await fakeipConfig.loadAll();
 	}
 	async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule): Promise<void> {
-		if (dnsRuleEditIdx !== null) {
-			await api.singboxFakeIPUpdateDNSRule(dnsRuleEditIdx, rule);
-		}
-		dnsRuleEditIdx = null;
-		await fakeipConfig.loadAll();
+		await fakeipConfig.editRows(async () => {
+			if (dnsRuleEditIdx !== null) {
+				await api.singboxFakeIPUpdateDNSRule(dnsRuleEditIdx, rule);
+			}
+			dnsRuleEditIdx = null;
+		});
 	}
 	function handleDeleteDNSRule(idx: number): void {
 		pendingConfirm = { kind: 'rule', idx };
 	}
 	async function deleteDnsRule(idx: number): Promise<void> {
 		try {
-			await api.singboxFakeIPDeleteDNSRule(idx);
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteDNSRule(idx));
 			notifications.success(m.sb_router_expert_dns_rule_deleted());
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		}
 	}
 

@@ -2,11 +2,18 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/backup"
+	ndmsevents "github.com/hoaxisr/awg-manager/internal/ndms/events"
+	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
+	"github.com/hoaxisr/awg-manager/internal/orchestrator"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
 
@@ -55,4 +62,69 @@ func TestKmodVersionAtLeast(t *testing.T) {
 			t.Errorf("kmodVersionAtLeast(%q, 3, 1) = %v, want %v", tc.ver, got, tc.want)
 		}
 	}
+}
+
+type protonEventsSpy struct{ got chan string }
+
+func (p protonEventsSpy) ProtonWANChanged()             { p.got <- "wan" }
+func (p protonEventsSpy) ProtonRouteUp(f func() string) { p.got <- "up " + f() }
+func (p protonEventsSpy) ProtonTunnelFreed(id string)   { p.got <- "freed " + id }
+
+type wanModelSvc struct {
+	api.TunnelService
+	m *wan.Model
+}
+
+func (s wanModelSvc) WANModel() *wan.Model { return s.m }
+
+type ifaceListGetter struct{ ndmsquery.Getter }
+
+func (ifaceListGetter) Get(_ context.Context, _ string, out any) error {
+	return json.Unmarshal([]byte(`{"Wireguard1":{"id":"Wireguard1","type":"Wireguard"}}`), out)
+}
+
+// Проводка причин до ключа ProtonVPN: хук NDMS (переход WAN, подъём
+// интерфейса) и освобождение туннеля оркестратором.
+func TestRegisterRoutes_ProtonEventsWired(t *testing.T) {
+	s, _ := newGuardServer(t)
+	model := wan.NewModel()
+	model.Populate([]wan.Interface{{Name: "eth3", ID: "ISP"}})
+	s.tunnelService = wanModelSvc{m: model}
+	s.ndmsQueries.Interfaces = ndmsquery.NewInterfaceStore(ifaceListGetter{}, nil)
+	s.orch = orchestrator.New(s.tunnels, nil, nil, nil, model, nil)
+	s.hookSink = api.NewHookSink(nil, nil)
+	s.registerRoutes(http.NewServeMux())
+	t.Cleanup(s.warpScout.Stop)
+	if s.protonEvents != protonEvents(s.warpScout) {
+		t.Fatal("события идут не в собранный сканер")
+	}
+	spy := protonEventsSpy{got: make(chan string, 8)}
+	s.protonEvents = spy
+	want := func(event string) {
+		t.Helper()
+		select {
+		case got := <-spy.got:
+			if got != event {
+				t.Fatalf("дошло %q вместо %q", got, event)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%q не дошло", event)
+		}
+	}
+	s.hookSink.Handle(ndmsevents.Event{Type: ndmsevents.EventIfLayerChanged, ID: "ISP", SystemName: "eth3", Layer: "ipv4", Level: "pending"})
+	model.SetUp("eth3", true)
+	s.hookSink.Handle(ndmsevents.Event{Type: ndmsevents.EventIfLayerChanged, ID: "ISP", SystemName: "eth3", Layer: "ipv4", Level: "pending"})
+	want("wan")
+	s.hookSink.Handle(ndmsevents.Event{Type: ndmsevents.EventIfLayerChanged, ID: "Wireguard1", SystemName: "nwg1", Layer: "ipv4", Level: "running"})
+	want("up nwg1")
+	err := s.orch.WithTunnelLock(context.Background(), "awg12", "держатель", func() error {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_ = s.orch.WithTunnelLock(ctx, "awg12", "перевод", func() error { return nil })
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want("freed awg12")
 }

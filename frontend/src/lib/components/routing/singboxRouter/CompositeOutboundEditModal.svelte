@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Button, Dropdown, SegmentedControl, type DropdownOption } from '$lib/components/ui';
 	import { X, ChevronUp, ChevronDown } from 'lucide-svelte';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
@@ -290,7 +291,7 @@
 				errorKind = 'awg-iface';
 				return;
 			}
-			error = (e as Error).message;
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			busy = false;
 		}

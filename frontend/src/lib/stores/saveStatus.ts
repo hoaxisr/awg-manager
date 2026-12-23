@@ -14,6 +14,7 @@
  * Subscribe from any header/footer component that renders the save
  * indicator and read `$saveStatus.data?.state`.
  */
+import { api } from '$lib/api/client';
 import { createPollingStore, type PollingStore } from './polling';
 import { registerStore } from './storeRegistry';
 
@@ -25,15 +26,8 @@ export interface SaveStatus {
 	pendingCount: number;
 }
 
-async function fetchSaveStatus(): Promise<SaveStatus> {
-	const res = await fetch('/api/ndms/save-status');
-	if (!res.ok) throw new Error(`saveStatus ${res.status}`);
-	const body = await res.json();
-	return body.data as SaveStatus;
-}
-
 export const saveStatus: PollingStore<SaveStatus> = createPollingStore<SaveStatus>(
-	fetchSaveStatus,
+	() => api.getSaveStatus(),
 	{
 		staleTime: 30_000,
 		// Без таймера (F983): ручка отдаёт только состояние нашего координатора

@@ -4,9 +4,10 @@
 	// «Сохранить» кладёт изменённое поверх свежего чтения — PUT заменяет конфиг
 	// целиком, и снимок с открытия окна откатил бы чужую правку.
 	import { untrack } from 'svelte';
-	import { m, uiText, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, Dropdown, EditorShell, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
@@ -39,7 +40,7 @@
 	/** Окно узла: route — правка, null — новый. */
 	let routeTarget = $state<{ route: CDNRouteRule | null } | null>(null);
 	let busy = $state(false);
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 
 	const columns = $derived<TunnelColumn[]>([
 		{ id: 'text', key: 'description', label: m.servers_cdn_col_description() },
@@ -78,7 +79,7 @@
 			return;
 		}
 		busy = true;
-		saveError = '';
+		saveError = null;
 		try {
 			const fresh = await api.getDispatcherConfig();
 			const updated = await api.updateDispatcherConfig({
@@ -91,8 +92,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.servers_cdn_save_error();
-			saveError = () => m.servers_ext_dispatcher_save_failed({ error: msg });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -124,9 +124,7 @@
 			{/snippet}
 		</TunnelTable>
 	{/if}
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet aside()}
 		<Dropdown

@@ -1,14 +1,15 @@
 <script lang="ts">
-	// Окно «Обфускация» нашего сервера — бывшая страница /servers/managed-asc.
+	// Окно «Маскировка» нашего сервера — бывшая страница /servers/managed-asc.
 	// Параметры читаются один раз при открытии; «Сохранить» — прежний запрос
 	// setManagedServerASC.
 	import { onMount, untrack } from 'svelte';
-	import { m, uiText, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { servers } from '$lib/stores/servers';
 	import type { ASCParams, ASCParamsExtended, SystemInfo } from '$lib/types';
 	import { ASCEditor } from '$lib/components/asc';
+	import { LoadError, SaveError } from '$lib/components/layout';
 	import { Button, EditorShell, VersionBadge } from '$lib/components/ui';
 	import { applyDisabledASCState, isZeroASCState, validateASCBeforeSave } from '$lib/utils/asc-validation';
 	import { generateASCParams } from '$lib/utils/asc-generator';
@@ -32,8 +33,8 @@
 	let loadedJson = $state('');
 	let systemInfo = $state<SystemInfo | null>(null);
 	let loading = $state(true);
-	let loadError = $state<UiText>('');
-	let saveError = $state<UiText>('');
+	let loadError = $state.raw<unknown>(null);
+	let saveError = $state.raw<unknown>(null);
 	let busy = $state(false);
 
 	// Параметры 3.x (#688) задаются при создании и общие для всех клиентов: смена
@@ -48,19 +49,25 @@
 	// Правка параметров снимает сообщение прошлой попытки.
 	$effect(() => {
 		JSON.stringify(params);
-		untrack(() => (saveError = ''));
+		untrack(() => (saveError = null));
 	});
 
-	onMount(() => {
-		Promise.all([api.getManagedServerASC(serverId), api.getSystemInfo()])
-			.then(([asc, info]) => {
-				params = asc;
-				loadedJson = JSON.stringify(asc);
-				systemInfo = info;
-			})
-			.catch((e) => (loadError = e instanceof Error ? e.message : () => m.servers_asc_load_failed()))
-			.finally(() => (loading = false));
-	});
+	async function load(): Promise<void> {
+		loading = true;
+		loadError = null;
+		try {
+			const [asc, info] = await Promise.all([api.getManagedServerASC(serverId), api.getSystemInfo()]);
+			params = asc;
+			loadedJson = JSON.stringify(asc);
+			systemInfo = info;
+		} catch (e) {
+			loadError = e;
+		} finally {
+			loading = false;
+		}
+	}
+
+	onMount(load);
 
 	function generate(): void {
 		if (!params) return;
@@ -107,11 +114,11 @@
 		if (!params || busy) return;
 		const errors = validateASCBeforeSave(params);
 		if (errors.length > 0) {
-			saveError = errors.join('; ');
+			saveError = new Error(errors.join('; '));
 			return;
 		}
 		busy = true;
-		saveError = '';
+		saveError = null;
 		try {
 			servers.applyMutationResponse(await api.setManagedServerASC(serverId, $state.snapshot(params) as ASCParams));
 			notifications.success(m.system_tunnels_obfuscation_saved());
@@ -119,8 +126,7 @@
 			onsaved?.();
 			onclose();
 		} catch (e) {
-			const error = e instanceof Error ? e.message : m.system_tunnels_save_failed();
-			saveError = () => m.servers_wg_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -138,13 +144,11 @@
 	{#if loading}
 		<p class="kv-muted">{m.tunnels_loading()}</p>
 	{:else if loadError}
-		<p class="field-callout-warn" role="alert">{uiText(loadError)}</p>
+		<LoadError title={m.servers_asc_load_failed()} error={loadError} onretry={load} />
 	{:else if params}
 		<ASCEditor bind:params signatureModes="none" idPrefix="managed-" />
 	{/if}
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={save} loading={busy} disabled={!params || busy}>{m.common_save()}</Button>

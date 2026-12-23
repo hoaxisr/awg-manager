@@ -159,11 +159,6 @@
 
 	.footer-link-group a {
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.footer-link-group a:hover {
-		text-decoration: underline;
 	}
 
 	@media (min-width: 700px) {

@@ -1,4 +1,4 @@
-<!-- Панель по шестерёнке (как выезжающая справа панель роутера): язык, тема, терминал,
+<!-- Панель по шестерёнке (как выезжающая справа панель роутера): язык, тема,
      справка, поддержка проекта; внизу версия и выход. -->
 <script lang="ts">
 	import { SideDrawer, SegmentedControl, Button } from '$lib/components/ui';
@@ -52,9 +52,8 @@
 		</label>
 
 		<nav class="links">
-			<a href="/terminal" onclick={onClose}>{m.drawer_terminal()}</a>
-			<a href="/terms" onclick={onClose}>{m.drawer_terms()}</a>
-			<button type="button" onclick={onOpenDonate}>{m.header_donate()}</button>
+			<a class="kv-link" href="/terms" onclick={onClose}>{m.drawer_terms()}</a>
+			<button type="button" class="kv-link" onclick={onOpenDonate}>{m.header_donate()}</button>
 		</nav>
 
 		<div class="spacer"></div>
@@ -99,17 +98,6 @@
 		flex-direction: column;
 		align-items: flex-start;
 		gap: 12px;
-	}
-
-	.links a,
-	.links button {
-		padding: 0;
-		border: none;
-		background: none;
-		color: var(--color-accent);
-		font: inherit;
-		text-decoration: none;
-		cursor: pointer;
 	}
 
 	.spacer {

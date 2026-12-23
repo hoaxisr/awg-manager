@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { FircStatus } from '$lib/types/firc';
 
 const { api, fircUiRoot, pageUrl } = vi.hoisted(() => ({
@@ -86,7 +86,7 @@ describe('отчёт о переносе маршрутов NDMS', () => {
 		setStatus(base({}));
 		api.routesMigrationGet.mockResolvedValue({ pending: true, fircBlocked: false, rules: [], report: null });
 		render(FircRouterPanel);
-		await screen.findByText(m.firc_router_title());
+		await waitFor(() => expect(api.routesMigrationGet).toHaveBeenCalled());
 		expect(screen.queryByText(m.routes_migration_report_link())).toBeNull();
 		api.routesMigrationGet.mockResolvedValue({
 			pending: false,
@@ -102,7 +102,7 @@ describe('отчёт о переносе маршрутов NDMS', () => {
 		setStatus(base({}));
 		api.routesMigrationGet.mockResolvedValue({ pending: false, fircBlocked: false, rules: [], report: null });
 		render(FircRouterPanel);
-		await screen.findByText(m.firc_router_title());
+		await waitFor(() => expect(api.routesMigrationGet).toHaveBeenCalled());
 		expect(screen.queryByText(m.routes_migration_report_link())).toBeNull();
 	});
 });
@@ -156,11 +156,11 @@ describe('вкладка AWGM Route по состоянию пакета', () =>
 		expect(screen.queryByRole('checkbox', { name: m.firc_pkg_webui() })).not.toBeInTheDocument();
 	});
 
-	it('статус не загрузился — текст ошибки и «Повторить» вместо вечного спиннера', async () => {
-		(fircStatusError as never as { set(v: unknown): void }).set('сеть недоступна');
+	it('статус не загрузился — причина словами и «Повторить» вместо вечного спиннера', async () => {
+		(fircStatusError as never as { set(v: unknown): void }).set(new TypeError('Failed to fetch'));
 		const { container } = render(FircRouterPanel);
 		expect(container.querySelector('.animate-spin')).toBeNull();
-		expect(screen.getByText(m.firc_router_load_failed({ error: 'сеть недоступна' }))).toBeInTheDocument();
+		expect(screen.getByText(`${m.firc_router_load_failed()}: ${m.failure_no_answer()}`)).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
 		expect(refreshFircStatus).toHaveBeenCalled();
 	});

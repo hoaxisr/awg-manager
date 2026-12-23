@@ -9,6 +9,7 @@
  * refetch of only the affected section.
  */
 import { derived, type Readable } from 'svelte/store';
+import { api } from '$lib/api/client';
 import { createPollingStore, type PollingStore, type PollingState } from './polling';
 import { registerStore, type ResourceKey } from './storeRegistry';
 import type {
@@ -19,43 +20,20 @@ import type {
 	RoutingTunnel,
 } from '$lib/types';
 
-function createSection<T>(url: string, resourceKey: ResourceKey): PollingStore<T> {
-	const store = createPollingStore<T>(
-		async () => {
-			const res = await fetch(url);
-			if (!res.ok) throw new Error(`${resourceKey} ${res.status}`);
-			const body = await res.json();
-			return (body.data ?? []) as T;
-		},
-		{
-			staleTime: 30_000,
-			pollInterval: 0,
-		}
-	);
+function createSection<T>(load: () => Promise<T[]>, resourceKey: ResourceKey): PollingStore<T[]> {
+	const store = createPollingStore<T[]>(async () => (await load()) ?? [], {
+		staleTime: 30_000,
+		pollInterval: 0,
+	});
 	registerStore(resourceKey, store);
 	return store;
 }
 
-export const accessPoliciesStore = createSection<AccessPolicy[]>(
-	'/api/routing/access-policies',
-	'routing.accessPolicies'
-);
-export const policyDevicesStore = createSection<PolicyDevice[]>(
-	'/api/routing/policy-devices',
-	'routing.policyDevices'
-);
-export const policyInterfacesStore = createSection<PolicyGlobalInterface[]>(
-	'/api/routing/policy-interfaces',
-	'routing.policyInterfaces'
-);
-export const clientRoutesStore = createSection<ClientRoute[]>(
-	'/api/routing/client-routes',
-	'routing.clientRoutes'
-);
-export const routingTunnelsStore = createSection<RoutingTunnel[]>(
-	'/api/routing/tunnels',
-	'routing.tunnels'
-);
+export const accessPoliciesStore = createSection<AccessPolicy>(() => api.listAccessPolicies(), 'routing.accessPolicies');
+export const policyDevicesStore = createSection<PolicyDevice>(() => api.listPolicyDevices(), 'routing.policyDevices');
+export const policyInterfacesStore = createSection<PolicyGlobalInterface>(() => api.listPolicyInterfaces(), 'routing.policyInterfaces');
+export const clientRoutesStore = createSection<ClientRoute>(() => api.listClientRoutes(), 'routing.clientRoutes');
+export const routingTunnelsStore = createSection<RoutingTunnel>(() => api.listRoutingTunnels(), 'routing.tunnels');
 
 /** First successful fetch or terminal error — section can render cached/empty body. */
 function sectionFetched(s: PollingState<unknown>): boolean {

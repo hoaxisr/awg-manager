@@ -17,7 +17,7 @@ use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
 use crate::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
 use crate::tunnel::{Tunnel, TunnelId};
-use crate::{HEADER_MODULE, VERSION};
+use crate::{CONTRACT, HEADER_MODULE, VERSION};
 
 /// Срока на запросы нет: смерть ядра закрывает сокет, вызов кончается обрывом
 /// (`Transport`), поток событий — `CoreGone` (MODULES.md §2).
@@ -85,7 +85,7 @@ impl Core {
     }
 
     pub async fn ready(&self) -> Result<(), CoreError> {
-        self.call(Method::POST, "/ready", Some(&Ready { version: VERSION.to_owned() })).await.map(drop)
+        self.call(Method::POST, "/ready", Some(&Ready { version: VERSION.to_owned(), contract: CONTRACT })).await.map(drop)
     }
 
     pub async fn blocked(&self, dep: Dep) -> Result<(), CoreError> {
@@ -281,7 +281,7 @@ impl Events {
 #[cfg(all(test, feature = "testkit"))]
 mod tests {
     use super::*;
-    use crate::VERSION;
+    use crate::{CONTRACT, VERSION};
     use crate::events::{DepKind, HookName};
     use crate::ndms::IfaceClass;
     use crate::testkit::FakeCore;
@@ -412,12 +412,12 @@ mod tests {
         assert!(matches!(core.ndms_interfaces().await, Err(CoreError::Transport(_))));
     }
 
-    // Мутация: версия не `VERSION` → красный.
+    // Мутации: версия не `VERSION`; номер контракта не `CONTRACT` → красный.
     #[tokio::test]
     async fn core_ready_sends_own_version() {
         let (_s, fake, core) = setup().await;
         core.ready().await.unwrap();
-        assert_eq!(fake.requests()[0].body, json!({ "version": VERSION }));
+        assert_eq!(fake.requests()[0].body, json!({ "version": VERSION, "contract": CONTRACT }));
     }
 
     // Кадры приходят и по одному, и по два в куске, и кадр — двумя кусками (в том числе по

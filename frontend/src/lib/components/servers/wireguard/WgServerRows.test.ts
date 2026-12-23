@@ -53,7 +53,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('WgServerRows: системный', () => {
-	it('адрес и порт; NAT включён; политика по умолчанию; строки обфускации нет', () => {
+	it('адрес и порт; NAT включён; политика по умолчанию; строки маскировки нет', () => {
 		render(WgServerRows, { props: { kind: 'system', server: system(), ...common } });
 		expect(value(m.servers_wg_row_address())).toBe(`172.16.6.1/24 · ${m.servers_wg_port({ port: 41495 })}`);
 		expect(value(m.servers_wg_row_endpoint())).toBe('203.0.113.7:41495');
@@ -93,13 +93,13 @@ describe('WgServerRows: системный', () => {
 });
 
 describe('WgServerRows: наш сервер', () => {
-	it('только интернет; обфускации нет — «без обфускации»', async () => {
+	it('только интернет; маскировки нет — «без маскировки»', async () => {
 		render(WgServerRows, { props: { kind: 'managed', server: managed, ...common } });
 		expect(value(m.servers_wg_row_egress())).toBe(m.servers_wg_egress_internet());
 		await waitFor(() => expect(screen.getByText(m.servers_wg_obf_none())).toBeTruthy());
 	});
 
-	it('ascRev вырос (окно обфускации записало) — сводка перечитывается', async () => {
+	it('ascRev вырос (окно маскировки записало) — сводка перечитывается', async () => {
 		const view = render(WgServerRows, { props: { kind: 'managed', server: managed, ...common } });
 		await waitFor(() => expect(api.getManagedServerASC).toHaveBeenCalledTimes(1));
 		api.getManagedServerASC.mockResolvedValue({ jc: 5, jmin: 40, jmax: 70, s1: 1, s2: 2, h1: '1', h2: '2', h3: '3', h4: '4' });

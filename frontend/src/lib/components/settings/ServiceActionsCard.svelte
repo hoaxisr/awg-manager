@@ -1,6 +1,7 @@
 <!-- Карточка «Действия»: перезапуск демона панели. -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Button, Modal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { readBackendInstanceId, requestDaemonRestart, waitForDaemonRestart } from '$lib/utils/daemonRestart';
@@ -31,7 +32,7 @@
 			}
 			location.reload();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_restart_failed());
+			notifyActionFailure(m.settings_page_restart_failed(), e);
 			op.restarting = false;
 		}
 	}

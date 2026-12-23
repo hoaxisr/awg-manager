@@ -13,6 +13,8 @@ export interface CenterEntry {
   type: CenterType;
   message: string;
   action?: CenterAction;
+  /** Технический текст последнего случая. */
+  details?: string;
   firstTs: number;
   lastTs: number;
   count: number;
@@ -23,6 +25,7 @@ export interface RecordInput {
   type: CenterType;
   message: string;
   action?: CenterAction;
+  details?: string;
   ts: number;
 }
 
@@ -125,6 +128,7 @@ export function createNotificationCenterStore() {
           count: existing.count + 1,
           read: false,
           action: input.action ?? existing.action,
+          details: input.details ?? existing.details,
         };
         next = [merged, ...entries.slice(0, idx), ...entries.slice(idx + 1)];
       } else {
@@ -134,6 +138,7 @@ export function createNotificationCenterStore() {
             type: input.type,
             message: input.message,
             action: input.action,
+            details: input.details,
             firstTs: input.ts,
             lastTs: input.ts,
             count: 1,

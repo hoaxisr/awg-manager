@@ -105,8 +105,11 @@
 		align-items: flex-start;
 		gap: 4px;
 	}
-	li a:hover .name {
+	/* Строка-ссылка подчёркивает своё название, а не описание. */
+	li a:hover .name,
+	li a:focus-visible .name {
 		color: var(--color-accent);
+		text-decoration: underline;
 	}
 	.name {
 		font-size: 1rem;
@@ -125,9 +128,5 @@
 		display: inline-block;
 		margin-top: 0.5rem;
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-	.all:hover {
-		text-decoration: underline;
 	}
 </style>

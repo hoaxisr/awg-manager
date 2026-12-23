@@ -4,6 +4,7 @@
 	import { page } from '$app/stores';
 	import { api } from '$lib/api/client';
 	import { LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
+	import { navLabel } from '$lib/components/layout/navMenu';
 	import {
 		PukhososPatrol,
 		SettingsAccessTab,
@@ -18,6 +19,7 @@
 	import { SettingsEditor } from '$lib/components/settings/settingsEditor.svelte';
 	import { Tabs } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure, notifyFailure } from '$lib/utils/failure';
 	import { notifications } from '$lib/stores/notifications';
 	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 	import {
@@ -42,7 +44,7 @@
 		{ id: 'components', label: m.settings_tab_components() },
 		{ id: 'access', label: m.settings_tab_access() },
 		{ id: 'logs', label: m.settings_tab_logs() },
-		{ id: 'system', label: m.settings_tab_system() },
+		{ id: 'system', label: navLabel('backup') },
 	] satisfies Array<{ id: SettingsTab; label: string }>);
 
 	/** Куда привела глубокая ссылка; до ручной смены вкладки. */
@@ -74,9 +76,7 @@
 			await api.serverListenConfirm(token);
 			notifications.success(m.settings_http_confirmed_saved());
 		} catch (e) {
-			notifications.error(
-				m.settings_http_confirm_failed({ error: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((error) => m.settings_http_confirm_failed({ error }), e);
 		}
 	}
 
@@ -97,19 +97,15 @@
 			setGlobalSettings(settings);
 			editor = new SettingsEditor(settings);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_load_failed());
+			notifyActionFailure(m.settings_page_load_failed(), e);
 		} finally {
 			loading = false;
 		}
 	});
 </script>
 
-<svelte:head>
-	<title>{m.settings_page_document_title()}</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_settings()} />
+	<PageHeader />
 	<!-- Пока в адресе ссылка, Tabs его не читает и не пишет: иначе прежняя вкладка
 	     вернулась бы в адрес наперегонки с её разбором. -->
 	<Tabs {tabs} active={activeTab} onchange={selectTab} urlParam={link ? undefined : 'tab'} defaultTab="general" />

@@ -3,8 +3,9 @@
 	import { api } from '$lib/api/client';
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Button, Modal, WizardSteps } from '$lib/components/ui';
-	import { m, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import type {
 		WizardKind,
 		CapabilitiesResponse,
@@ -117,7 +118,9 @@
 	let realityServerName = $state('');
 	let realityPublicHost = $state('');
 	let realityResultLink = $state('');
-	let realityResultError = $state<UiText | null>(null);
+	let realityResultError = $state.raw<unknown>(null);
+	/** Reality не применился вовсе — до ссылки дело не дошло. */
+	let realityApplyFailed = $state(false);
 	let realityNetChecking = $state(false);
 
 	let wantXray = $derived(
@@ -510,7 +513,7 @@
 				prefillMtprotoDirectHostIfEmpty();
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_ext_wiz_err_wan_check());
+			notifyActionFailure(m.servers_ext_wiz_err_wan_check(), e);
 		} finally {
 			realityNetChecking = false;
 		}
@@ -536,9 +539,7 @@
 			return res;
 		} catch (e) {
 			if (reqSeq === capsSeq) {
-				notifications.error(
-					e instanceof Error ? e.message : m.servers_ext_wiz_err_caps()
-				);
+				notifyActionFailure(m.servers_ext_wiz_err_caps(), e);
 			}
 			return null;
 		} finally {
@@ -560,9 +561,7 @@
 				prefillMtprotoDirectHostIfEmpty();
 			}
 		} catch (e) {
-			notifications.error(
-				e instanceof Error ? e.message : m.servers_ext_wiz_err_keendns()
-			);
+			notifyActionFailure(m.servers_ext_wiz_err_keendns(), e);
 		} finally {
 			checkingFacts = false;
 		}
@@ -882,9 +881,7 @@
 			return true;
 		} catch (e) {
 			if (seq !== planSeq) return false;
-			notifications.error(
-				e instanceof Error ? e.message : m.servers_ext_wiz_err_plan()
-			);
+			notifyActionFailure(m.servers_ext_wiz_err_plan(), e);
 			return false;
 		} finally {
 			if (seq === planSeq) planLoading = false;
@@ -980,7 +977,7 @@
 				onapplied?.();
 				onsettled?.();
 			} catch (e) {
-				notifications.error(e instanceof Error ? e.message : m.servers_ext_wiz_err_reality_setup());
+				notifyActionFailure(m.servers_ext_wiz_err_reality_setup(), e);
 			} finally {
 				planLoading = false;
 			}
@@ -1011,13 +1008,8 @@
 		} catch (e) {
 			// «Нужно восстановление» бэкенд помечает кодом, текст у него английский.
 			const code = (e as { body?: { code?: unknown } }).body?.code;
-			notifications.error(
-				code === 'RECOVERY_REQUIRED'
-					? m.servers_ext_wiz_err_recovery()
-					: e instanceof Error
-						? e.message
-						: m.servers_ext_wiz_err_apply_start()
-			);
+			if (code === 'RECOVERY_REQUIRED') notifications.error(m.servers_ext_wiz_err_recovery());
+			else notifyActionFailure(m.servers_ext_wiz_err_apply_start(), e);
 		} finally {
 			planLoading = false;
 		}
@@ -1061,9 +1053,7 @@
 		try {
 			await api.cancelWizardJob(draft.selectedKind, jobStatus.id);
 		} catch (e) {
-			notifications.error(
-				e instanceof Error ? e.message : m.servers_ext_wiz_err_cancel()
-			);
+			notifyActionFailure(m.servers_ext_wiz_err_cancel(), e);
 		} finally {
 			cancelling = false;
 		}
@@ -1074,11 +1064,14 @@
 		revealLoading = true;
 		realityResultLink = '';
 		realityResultError = null;
+		realityApplyFailed = false;
 		try {
 			creds = await api.revealWizardCredentials(draft.selectedKind, jobStatus.id);
 			if (usesReality) {
 				try {
+					realityApplyFailed = true;
 					realityState = await api.updateXrayReality(buildRealityPayload());
+					realityApplyFailed = false;
 					let targetUuid = creds?.uuid || '';
 					if (!targetUuid) {
 						const xCfg = await api.getXrayServerConfig().catch(() => null);
@@ -1088,10 +1081,10 @@
 						const l = await api.getXrayClientLinks(targetUuid, undefined, 'reality');
 						realityResultLink = l.vless_url || '';
 					} else {
-						realityResultError = () => m.servers_ext_wiz_err_no_device();
+						realityResultError = new Error(m.servers_ext_wiz_err_no_device());
 					}
 				} catch (re) {
-					realityResultError = re instanceof Error ? re.message : () => m.servers_ext_wiz_err_reality_apply();
+					realityResultError = re;
 				}
 			} else if (wantXray && realityInitiallyEnabled) {
 				try {
@@ -1101,9 +1094,7 @@
 				}
 			}
 		} catch (e) {
-			notifications.error(
-				e instanceof Error ? e.message : m.servers_ext_wiz_err_reveal()
-			);
+			notifyActionFailure(m.servers_ext_wiz_err_reveal(), e);
 		} finally {
 			revealLoading = false;
 		}
@@ -1263,6 +1254,7 @@
 					{realityPublicHost}
 					{realityResultLink}
 					{realityResultError}
+					{realityApplyFailed}
 					{preflight}
 					{planRecord}
 					{jobStatus}

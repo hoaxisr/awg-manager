@@ -550,8 +550,6 @@
   }
   .buffer-link {
     color: var(--color-text-muted);
-    text-decoration: none;
-    border-bottom: 1px dotted var(--color-border);
   }
   .buffer-link:hover {
     color: var(--color-text-primary);

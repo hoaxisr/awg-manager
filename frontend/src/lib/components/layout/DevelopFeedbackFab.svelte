@@ -129,11 +129,6 @@
 
 	.body a {
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.body a:hover {
-		text-decoration: underline;
 	}
 
 	.feedback-actions {

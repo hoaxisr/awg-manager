@@ -7,6 +7,7 @@ import { m } from '$lib/i18n';
 import { get, writable } from 'svelte/store';
 import { api } from '$lib/api/client';
 import { fakeipTransition, type FakeIPMode } from '$lib/stores/fakeipTransition';
+import { failureText } from '$lib/utils/failure';
 import { singboxRouter } from '$lib/stores/singboxRouter';
 import type { SingboxRouterStatus, SingboxRouterSettings } from '$lib/types';
 
@@ -128,7 +129,7 @@ function createModeSwitch() {
 			// watchdog подстраховывает потерянный терминальный event.
 			startWatchdog(target);
 		} catch (e) {
-			fakeipTransition.fail(e instanceof Error ? e.message : m.mode_switch_failed());
+			fakeipTransition.fail(failureText(m.mode_switch_failed(), e));
 		}
 	}
 

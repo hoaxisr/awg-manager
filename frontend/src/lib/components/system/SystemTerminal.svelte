@@ -6,7 +6,7 @@
 	import { Button, Card } from '$lib/components/ui';
 	import { TerminalInstall, TerminalView, TerminalCredentialsBar } from '$lib/components/terminal';
 	import type { TerminalStatus } from '$lib/types';
-	import { errorMessage } from '$lib/utils/errorMessage';
+	import { notifyActionFailure, notifyFailure } from '$lib/utils/failure';
 	import {
 		loadTerminalAutoLogin,
 		type TerminalAutoLogin,
@@ -23,8 +23,7 @@
 
 	let pageState = $state<PageState>('loading');
 	let installing = $state(false);
-	// Текст ошибки установки; пустое message подменяется при отрисовке (язык может смениться).
-	let installError = $state<{ message: string } | null>(null);
+	let installError = $state.raw<unknown>(null);
 	let autoLogin = $state<Pick<TerminalAutoLogin, 'login' | 'password'> | null>(null);
 	// ownedSession is true only when THIS component started the ttyd session.
 	// Used to decide whether onDestroy should stop the session: when another
@@ -69,7 +68,7 @@
 			notifications.success(m.terminal_ttyd_installed());
 			await startTerminal();
 		} catch (e) {
-			installError = { message: errorMessage(e, '') };
+			installError = e;
 		} finally {
 			installing = false;
 		}
@@ -82,7 +81,7 @@
 			ownedSession = true;
 			pageState = 'active';
 		} catch (e) {
-			notifications.error(m.terminal_start_failed({ error: errorMessage(e, '') }));
+			notifyFailure((error) => m.terminal_start_failed({ error }), e);
 			pageState = 'error';
 		}
 	}
@@ -94,7 +93,7 @@
 			pageState = 'idle';
 			notifications.info(m.system_terminal_stopped_toast());
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_terminal_stop_failed()));
+			notifyActionFailure(m.system_terminal_stop_failed(), e);
 		}
 	}
 
@@ -149,7 +148,7 @@
 	{:else if pageState === 'not-installed'}
 		<TerminalInstall
 				{installing}
-				error={installError ? installError.message || m.terminal_unknown_error() : null}
+				error={installError}
 				oninstall={handleInstall}
 			/>
 	{:else if pageState === 'session-busy'}

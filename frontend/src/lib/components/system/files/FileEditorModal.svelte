@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api, type FileSystemScriptStatus } from '$lib/api/client';
 	import { Modal, Button } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { formatBytes } from '$lib/utils/format';
 	import { Save, FileText, Play, RotateCw, Square, Check, Terminal, AlertCircle, X } from 'lucide-svelte';
 
@@ -56,7 +56,7 @@
 			onSaved?.();
 			if (path) void checkScriptStatus(path);
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_editor_save_failed()));
+			notifyActionFailure(m.system_files_editor_save_failed(), e);
 		} finally {
 			saving = false;
 		}
@@ -78,7 +78,7 @@
 			}
 			await checkScriptStatus(path);
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_editor_run_failed()));
+			notifyActionFailure(m.system_files_editor_run_failed(), e);
 		} finally {
 			runningAction = false;
 		}

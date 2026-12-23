@@ -2,6 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { reasonText } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { fircStatus, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { Badge, Button, Modal } from '$lib/components/ui';
@@ -69,8 +70,8 @@
 			await fn();
 		} catch (e) {
 			if (dead) return;
-			const message = (e as Error).message;
-			error = () => m.routes_migration_err_failed({ error: message });
+			const reason = reasonText(e);
+			error = () => m.routes_migration_err_failed({ error: reason });
 			// Исход неизвестен (409 из другой вкладки, обрыв сети): перечитываем состояние.
 			onchange?.();
 		} finally {

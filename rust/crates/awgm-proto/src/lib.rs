@@ -1,12 +1,14 @@
 //! Контракт модуля awg-manager 3.0 (`rust/MODULES.md`): имена, коды, окружение, манифест,
 //! типы провода между ядром и модулями.
 
+pub mod catalog;
 pub mod core;
 pub mod env;
 pub mod error;
 pub mod events;
 pub mod exclusive;
 pub mod exit;
+pub mod fetch;
 pub mod log;
 pub mod manifest;
 pub mod name;
@@ -22,6 +24,10 @@ use name::ModuleName;
 /// Версия выпуска из файла VERSION (через build.rs или AWGM_VERSION сборщика). Ядро и модули
 /// выходят одним выпуском: версия одна.
 pub const VERSION: &str = env!("AWGM_VERSION");
+
+/// Номер контракта (Q11): `core.sock`, манифест и жизненный цикл. Растёт только при несовместимой
+/// правке; по нему ядро узнаёт годность стороннего модуля.
+pub const CONTRACT: u32 = 1;
 
 /// Имя модуля в каждом запросе на `core.sock`.
 pub const HEADER_MODULE: &str = "Awgm-Module";

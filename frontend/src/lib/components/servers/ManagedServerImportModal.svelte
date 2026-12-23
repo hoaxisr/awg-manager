@@ -2,7 +2,7 @@
 	import { m } from '$lib/i18n';
 	import { Button, Modal, Toggle } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
-	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { ManagedServerBackupFile, RestoreOutcome } from '$lib/types';
 
 	interface Props {
@@ -27,7 +27,7 @@
 			});
 			outcomes = resp.outcomes;
 		} catch (e) {
-			notifications.error((e as Error).message);
+			notifyActionFailure(m.servers_backup_restore_failed(), e);
 		} finally {
 			importing = false;
 		}

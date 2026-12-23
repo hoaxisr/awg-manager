@@ -5,6 +5,7 @@
 	import { untrack } from 'svelte';
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, Dropdown, EditorShell, Input, RadioGroup, Toggle, type DropdownOption } from '$lib/components/ui';
 	import type { XrayConfig } from '$lib/types';
 	import type { EgressOption } from '$lib/types/serverWizard';
@@ -81,12 +82,13 @@
 	}
 
 	let busy = $state(false);
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 	let ifaceError = $state<UiText>('');
 
 	async function save(): Promise<void> {
 		if (busy) return;
-		saveError = ifaceError = '';
+		saveError = null;
+		ifaceError = '';
 		if (!dirty) {
 			onclose();
 			return;
@@ -109,8 +111,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const error = e instanceof Error ? e.message : m.servers_xray_egress_save_failed();
-			saveError = () => m.servers_vless_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -174,9 +175,7 @@
 		onchange={(v) => (draft.allowLan = v)}
 	/>
 
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={save} loading={busy}>{m.common_save()}</Button>

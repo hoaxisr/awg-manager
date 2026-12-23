@@ -5,6 +5,7 @@
 	import { Button } from '$lib/components/ui';
 	import { Plus } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { singboxStatus } from '$lib/stores/singbox';
 	import {
@@ -32,7 +33,7 @@
 		// loadAll(). On direct navigation to /fakeip the store may still be cold
 		// (settings === null → routingMode undefined → 'not-fakeip'), so prime it
 		// once. Idempotent; refreshes status too.
-		if (!get(singboxRouter.initialized)) void singboxRouter.loadAll();
+		if (!get(singboxRouter.loaded)) void singboxRouter.loadAll();
 	});
 
 	// FE-spec §3: fixed order + labels of the 8 FakeIP sub-pages. Real chip
@@ -114,8 +115,7 @@
 			await api.singboxControl('restart');
 			notifications.success(m.fakeip_restart_started());
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.fakeip_restart_failed();
-			notifications.error(msg);
+			notifyActionFailure(m.fakeip_restart_failed(), e);
 		}
 	}
 </script>

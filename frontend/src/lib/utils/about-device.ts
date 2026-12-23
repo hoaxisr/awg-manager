@@ -130,7 +130,7 @@ function connectionSummary(): string {
 	if (!conn) return m.about_device_value_connection_unavailable();
 	const parts: string[] = [];
 	if (conn.effectiveType) parts.push(conn.effectiveType);
-	if (conn.downlink != null) parts.push(`${conn.downlink} Mbps`);
+	if (conn.downlink != null) parts.push(`${conn.downlink} ${m.format_bitrate_mbit()}`);
 	if (conn.rtt != null) parts.push(`RTT ${conn.rtt} ms`);
 	return parts.length ? parts.join(', ') : '—';
 }

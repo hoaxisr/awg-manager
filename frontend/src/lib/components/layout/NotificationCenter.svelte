@@ -109,6 +109,7 @@
 									<span class="notif-dot" class:hidden={e.read}></span>
 									<span class="notif-body">
 										<span class="notif-msg">{e.message}</span>
+										{#if e.details}<span class="notif-meta">{e.details}</span>{/if}
 										<span class="notif-meta">{meta(e)}</span>
 									</span>
 								</button>
@@ -178,6 +179,14 @@
 		width: 28px;
 	}
 
+	@media (pointer: coarse) {
+		.notif-chip,
+		.notif-trigger:not(.has-unread) .notif-chip {
+			min-width: 40px;
+			height: 40px;
+		}
+	}
+
 	.notif-trigger:hover .notif-chip {
 		background: var(--color-bg-hover);
 		color: var(--color-accent);
@@ -186,7 +195,7 @@
 	.notif-trigger.has-unread.is-error .notif-chip {
 		background: var(--color-error-tint);
 		border-color: var(--color-error-border);
-		color: var(--color-error);
+		color: var(--ndwu-color-red-60);
 		padding-inline: 0.45rem 0.55rem;
 	}
 
@@ -380,7 +389,6 @@
 
 	.notif-journal {
 		color: var(--color-accent);
-		text-decoration: none;
 		white-space: nowrap;
 	}
 </style>

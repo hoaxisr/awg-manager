@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { page } from '$app/stores';
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
@@ -64,7 +65,7 @@
 			await api.restoreSubscriptionMembers(id, tags);
 			loadStream();
 		} catch (e) {
-			error = e instanceof Error ? e.message : () => m.subscriptions_page_restore_failed();
+			error = failureText(m.subscriptions_page_restore_failed(), e);
 		} finally {
 			excludedRestoring = false;
 		}

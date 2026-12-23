@@ -30,6 +30,7 @@
 	import { Toggle, Dropdown, Input, type DropdownOption } from '$lib/components/ui';
 	import { RotateCw, TriangleAlert } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { mergeAndSaveSettings } from '$lib/components/sb-router/settingsActions';
@@ -133,8 +134,7 @@
 		try {
 			await mergeAndSaveSettings(patch);
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.fakeip_engine_save_failed();
-			notifications.error(msg);
+			notifyActionFailure(m.fakeip_engine_save_failed(), e);
 		} finally {
 			saving = false;
 		}
@@ -269,6 +269,7 @@
 			<span class="val">
 				<Toggle
 					checked={snifferEnabled}
+					controlled
 					size="sm"
 					loading={saving}
 					onchange={handleSniffer}
@@ -292,11 +293,11 @@
 
 		<!-- Подсказка: policy-exit через opkgtun. -->
 		<div class="erow erow-hint">
-			<span class="policy-hint">
+			<p class="policy-hint">
 				{m.fakeip_engine_policy_hint_before()}
-				<a href="/routing?tab=policy" class="policy-link">{m.fakeip_engine_policy_hint_link()}</a>
+				<a href="/routing?tab=policy">{m.fakeip_engine_policy_hint_link()}</a>
 				{m.fakeip_engine_policy_hint_after()}
-			</span>
+			</p>
 		</div>
 
 		<!-- fakeip-пул v4. -->
@@ -450,15 +451,6 @@
 		color: var(--text-muted);
 		font-size: 0.8125rem;
 		line-height: 1.4;
-	}
-
-	.policy-link {
-		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.policy-link:hover {
-		text-decoration: underline;
 	}
 
 	.iface {

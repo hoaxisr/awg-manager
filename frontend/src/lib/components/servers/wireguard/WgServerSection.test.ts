@@ -14,11 +14,13 @@ const api = vi.hoisted(() => ({
 	setWireguardServerEnabled: vi.fn(),
 	getServerConfig: vi.fn(),
 	getASCParams: vi.fn(),
+	addManagedPeer: vi.fn(),
 	getManagedPeerConf: vi.fn(async () => '[Interface]\nPrivateKey = sk\n'),
 	getSystemServerPeerConf: vi.fn(async () => '[Interface]\n'),
 	getSystemInfo: vi.fn(async () => ({ supportsExtendedASC: false, supportsHRanges: false })),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
+vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/png;base64,') } }));
 const goto = vi.hoisted(() => vi.fn());
 vi.mock('$app/navigation', () => ({ goto }));
 vi.mock('$lib/stores/servers', async () => {
@@ -122,7 +124,7 @@ describe('WgServerSection: managed', () => {
 		expect(link(m.common_restart())).toBeNull();
 	});
 
-	it('строки: адрес и порт, адрес для клиентов, выход клиентов, политика, обфускация', async () => {
+	it('строки: адрес и порт, адрес для клиентов, выход клиентов, политика, маскировка', async () => {
 		mountManaged();
 		expect(screen.getByText(m.servers_wg_row_address())).toBeTruthy();
 		expect(screen.getByText(`10.8.0.1/24 · ${m.servers_wg_port({ port: 51820 })}`)).toBeTruthy();
@@ -148,7 +150,7 @@ describe('WgServerSection: managed', () => {
 	});
 
 	// I2: каждое событие servers приносит новый объект сервера; ASC — запрос к NDMS.
-	it('сводка обфускации не перечитывается на каждое обновление сервера', async () => {
+	it('сводка маскировки не перечитывается на каждое обновление сервера', async () => {
 		const { rerender } = mountManaged();
 		await waitFor(() => expect(api.getManagedServerASC).toHaveBeenCalledTimes(1));
 		await rerender({ server: managed({ peers: [] }), stats: { status: 'up', peers: [] } });
@@ -156,7 +158,7 @@ describe('WgServerSection: managed', () => {
 		expect(api.getManagedServerASC).toHaveBeenCalledTimes(1);
 	});
 
-	it('ссылки «Настроить · Обфускация · Перезапустить · Удалить»', async () => {
+	it('ссылки «Настроить · Маскировка · Перезапустить · Удалить»', async () => {
 		const { onconfigure } = mountManaged();
 		const names = [...document.querySelectorAll('.kv-links .kv-link')].map((b) => b.textContent?.trim());
 		expect(names).toEqual([
@@ -169,7 +171,7 @@ describe('WgServerSection: managed', () => {
 		expect(onconfigure).toHaveBeenCalledTimes(1);
 	});
 
-	it('«Обфускация» открывает окно, а не уходит на страницу', async () => {
+	it('«Маскировка» открывает окно, а не уходит на страницу', async () => {
 		mountManaged();
 		await fireEvent.click(link(m.tunnel_detail_tab_obfuscation())!);
 		expect(await screen.findByText(m.servers_wg_obf_editor_title({ name: 'Дом' }))).toBeTruthy();
@@ -182,6 +184,17 @@ describe('WgServerSection: managed', () => {
 		await fireEvent.click(screen.getByRole('button', { name: m.servers_peer_add_title() }));
 		expect(await screen.findByRole('dialog')).toBeTruthy();
 		expect(screen.getByLabelText<HTMLInputElement>('Tunnel IP (CIDR)').value).toBe('10.8.0.2/32');
+	});
+
+	it('после «Добавить» сразу открыта конфигурация нового клиента с QR', async () => {
+		api.addManagedPeer.mockResolvedValue({ publicKey: 'NEW=', description: 'Телефон', tunnelIP: '10.8.0.2/32', enabled: true });
+		mountManaged();
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_peer_add_title() }));
+		await fireEvent.input(await screen.findByLabelText(m.servers_peer_label_desc()), { target: { value: 'Телефон' } });
+		await fireEvent.click(screen.getByRole('button', { name: m.common_add() }));
+		await waitFor(() => expect(api.getManagedPeerConf).toHaveBeenCalledWith('Wireguard5', 'NEW='));
+		expect(await screen.findByText(m.servers_conf_title({ name: 'Телефон' }))).toBeTruthy();
+		expect(await screen.findByAltText(m.servers_conf_qr_alt())).toBeTruthy();
 	});
 
 	it('клиент: «Конфигурация и QR» — готовый .conf нашего сервера', async () => {

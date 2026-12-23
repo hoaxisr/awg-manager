@@ -352,6 +352,13 @@ export function translateKnownError(raw: string): string {
 	return translated ? line + translated : text;
 }
 
+/** Ошибка с переведённым текстом; незнакомая — та же самая, со своим классом. */
+export function knownError(e: unknown): unknown {
+	const raw = e instanceof Error ? e.message.trim() : '';
+	const known = translateKnownError(raw);
+	return known === raw ? e : new Error(known);
+}
+
 function capitalize(s: string): string {
 	return s ? s[0].toUpperCase() + s.slice(1) : s;
 }

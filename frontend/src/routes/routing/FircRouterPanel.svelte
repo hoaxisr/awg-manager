@@ -2,12 +2,13 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
 	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
-	import { LoadingSpinner } from '$lib/components/layout';
+	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
 	import { FircCatalogButton, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
@@ -63,7 +64,7 @@
 			if (next) fircStatus.set(next);
 			if (ok) notifications.success(ok);
 		} catch (e) {
-			notifications.error((e as Error).message || m.firc_router_daemon_control_failed());
+			notifyActionFailure(m.firc_router_daemon_control_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -88,17 +89,13 @@
 </script>
 
 {#if !st && $fircStatusError}
-	<div class="firc-load-error" role="alert">
-		<span>{m.firc_router_load_failed({ error: $fircStatusError })}</span>
-		<Button size="sm" variant="secondary" onclick={() => void refreshFircStatus().catch(() => undefined)}>{m.common_retry()}</Button>
-	</div>
+	<LoadError title={m.firc_router_load_failed()} error={$fircStatusError} onretry={() => refreshFircStatus().catch(() => undefined)} />
 {:else if !st}
 	<LoadingSpinner />
 {:else}
 	<div class="firc-panel">
 		<header class="firc-strip">
 			<div class="firc-strip-title">
-				<h1 class="title">{m.firc_router_title()}</h1>
 				<Badge variant={st.state === 'ready' ? 'default' : st.state === 'unsupported' ? 'warning' : 'muted'} size="xs" mono>
 					{STATE_LABEL[st.state](st)}
 				</Badge>
@@ -137,7 +134,7 @@
 			</div>
 			{#if ready && !st.conflict}
 				<div class="firc-webui">
-					<Toggle checked={st.webUi.enabled} onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
+					<Toggle checked={st.webUi.enabled} controlled onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
 					{#if !st.webUi.enabled}
 						<span class="firc-webui-hint">{m.firc_pkg_webui_off_hint()}</span>
 					{:else if webUrl}
@@ -195,14 +192,6 @@
 		min-width: 0;
 	}
 
-	.title {
-		margin: 0;
-		font-size: var(--fs-h3, 1.125rem);
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.25;
-	}
-
 	.firc-run {
 		display: inline-flex;
 		align-items: center;
@@ -225,16 +214,6 @@
 		gap: 0.5rem 0.75rem;
 		flex-basis: 100%;
 		min-width: 0;
-	}
-
-	.firc-load-error {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 0.75rem;
-		margin-top: 0.25rem;
-		font-size: var(--fs-sm, 0.8125rem);
-		color: var(--danger, #f7768e);
 	}
 
 	.firc-webui-hint {

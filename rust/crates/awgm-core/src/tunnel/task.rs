@@ -3236,6 +3236,8 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(10)).await;
         x.intent(false).await;
         x.ev(Event::Disable);
+        // Намерение задача читает при разборе события: `Disable` — раньше следующей записи.
+        x.sync().await;
         x.intent(true).await;
         x.ev(Event::Enable);
         x.sync().await;

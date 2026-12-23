@@ -68,7 +68,18 @@ describe('editTunnelSchema endpoint', () => {
         expect(endpointErr('[2001:db8::1]:0')).toBeDefined();
         expect(endpointErr('[2001:db8::1]:65536')).toBeDefined();
         expect(endpointErr('[2001:db8::1]:x')).toBeDefined();
-        expect(endpointErr('[2001:db8::1]:51820 ')).toBeDefined(); // trailing junk
+        expect(endpointErr('[2001:db8::1]:51820x')).toBeDefined(); // trailing junk
+        expect(endpointErr('vpn.example.com:0')).toBeDefined();
+        expect(endpointErr('vpn.example.com:65536')).toBeDefined();
+    });
+
+    it('без порта — подсказка про порт, а не про скобки', () => {
+        expect(endpointErr('vpn.example.com')).toBe('Нужен адрес сервера с портом: vpn.example.com:51820');
+        expect(endpointErr('1.2.3.4:')).toBe('Нужен адрес сервера с портом: vpn.example.com:51820');
+    });
+
+    it('пробелы по краям вставленного адреса не мешают', () => {
+        expect(endpointErr(' vpn.example.com:51820 ')).toBeUndefined();
     });
 });
 

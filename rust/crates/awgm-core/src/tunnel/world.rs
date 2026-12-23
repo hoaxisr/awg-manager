@@ -73,7 +73,7 @@ pub(crate) async fn test_world(
     let cfg = NdmsConfig {
         rci: RciConfig { addr: fake.addr(), ..RciConfig::router() },
         bus_socket: dir.join("no-bus.sock"),
-        spool_dir: dir.join("spool"),
+        spool: Arc::new(crate::ndms::hooks::SpoolLock::take(dir.join("spool")).unwrap()),
         ndm_dir: dir.join("ndm"),
         sysfs: sysfs.clone(),
         uptime: || Some(100.0),

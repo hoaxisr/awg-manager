@@ -62,7 +62,7 @@ describe('FircCatalogButton', () => {
 		expect(posts).toHaveLength(2);
 		expect(JSON.parse(posts[1][1].body)).toMatchObject({ name: 'b', interface: 'opkgtun0' });
 		expect(notifications.error).toHaveBeenCalledTimes(1);
-		expect(notifications.error).toHaveBeenCalledWith(m.firc_catalog_failed({ name: 'a', error: '400 bad' }));
+		expect(notifications.error).toHaveBeenCalledWith(m.firc_catalog_failed({ name: 'a', error: 'роутер вернул ошибку' }), { details: '400 bad' });
 		expect(notifications.success).toHaveBeenCalledTimes(1);
 	});
 });

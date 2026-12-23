@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m, formatLocale } from '$lib/i18n';
+	import { formatBytes } from '$lib/utils/format';
 	import type { SystemFileEntry, FileSystemScriptStatus } from '$lib/api/client';
 	import { Folder, FileText } from 'lucide-svelte';
 	import { getFileTypeInfo } from './fileIcons';
@@ -41,12 +42,6 @@
 		onEdit,
 		onDelete,
 	}: Props = $props();
-
-	function formatSize(n: number): string {
-		if (n < 1024) return `${n} B`;
-		if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-		return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-	}
 
 	function formatTime(iso: string): string {
 		if (!iso) return '—';
@@ -117,7 +112,7 @@
 								</div>
 							</td>
 							<td class="col-size">
-								{entry.isDir ? '—' : formatSize(entry.size)}
+								{entry.isDir ? '—' : formatBytes(entry.size, 1)}
 							</td>
 							<td class="col-time">
 								{formatTime(entry.modTime)}

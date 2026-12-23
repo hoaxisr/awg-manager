@@ -35,6 +35,8 @@
          * tabs[0]?.id.
          */
         defaultTab?: string;
+        /** Keep the param for the default tab too: a bare URL opens another tab here (a pinned favorite). */
+        keepDefaultInUrl?: boolean;
         /** Wait for installation/permission-dependent tabs before restoring. */
         memoryReady?: boolean;
         /** Opt in to remembering this row with a stable, feature-specific key. */
@@ -47,7 +49,7 @@
         disabled?: boolean;
     }
 
-    let { tabs, active, onchange, urlParam, defaultTab, memoryReady = true, persistKey, skipMemorySearchParams = [], restoreMemory = true, disabled = false }: Props = $props();
+    let { tabs, active, onchange, urlParam, defaultTab, keepDefaultInUrl = false, memoryReady = true, persistKey, skipMemorySearchParams = [], restoreMemory = true, disabled = false }: Props = $props();
 
     let containerEl: HTMLDivElement | undefined = $state();
     let measureEl: HTMLDivElement | undefined = $state();
@@ -163,7 +165,7 @@
         if (!urlParam) return;
         const url = new URL($page.url);
         const fallback = defaultTab ?? tabs[0]?.id;
-        if (id === fallback) {
+        if (id === fallback && !keepDefaultInUrl) {
             url.searchParams.delete(urlParam);
         } else {
             url.searchParams.set(urlParam, id);

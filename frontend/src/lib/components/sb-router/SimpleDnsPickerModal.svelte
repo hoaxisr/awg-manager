@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { failureText } from '$lib/utils/failure';
   import { Modal, SegmentedControl, Input, Button } from '$lib/components/ui';
   import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
   import { api } from '$lib/api/client';
@@ -66,7 +67,7 @@
       await singboxRouter.loadAll();
       onsaved();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = failureText(m.save_error_title(), e);
     } finally {
       busy = false;
     }

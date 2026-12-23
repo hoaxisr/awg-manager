@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount, tick } from 'svelte';
 	import { auth } from '$lib/stores/auth';
 	import { createPersistedStore } from '$lib/stores/persisted';
 	import { Button, SegmentedControl } from '$lib/components/ui';
@@ -10,6 +11,10 @@
 	let login = $state('');
 	let password = $state('');
 	let submitting = $state(false);
+	let loginInput: HTMLInputElement | undefined = $state();
+	let passwordInput: HTMLInputElement | undefined = $state();
+
+	onMount(() => loginInput?.focus());
 
 	// $derived, а не константа: подписи пересчитываются при смене языка.
 	const methodOptions: SegmentedOption<LoginMethod>[] = $derived([
@@ -36,8 +41,13 @@
 		if (!login || !password) return;
 
 		submitting = true;
-		await auth.login(login, password, $method);
+		const ok = await auth.login(login, password, $method);
 		submitting = false;
+		if (ok) return;
+		// Отказ: логин остаётся, курсор — в пустом пароле (поле до tick отключено).
+		password = '';
+		await tick();
+		passwordInput?.focus();
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -69,7 +79,7 @@
 		</div>
 
 		{#if $auth.error}
-			<div class="login-error">
+			<div class="login-error" role="alert">
 				{$auth.error}
 			</div>
 		{/if}
@@ -94,6 +104,7 @@
 				<input
 					id="login"
 					type="text"
+					bind:this={loginInput}
 					bind:value={login}
 					oninput={() => auth.clearError()}
 					onkeydown={handleKeydown}
@@ -108,6 +119,7 @@
 				<input
 					id="password"
 					type="password"
+					bind:this={passwordInput}
 					bind:value={password}
 					oninput={() => auth.clearError()}
 					onkeydown={handleKeydown}

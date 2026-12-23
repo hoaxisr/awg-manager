@@ -2,6 +2,7 @@
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import {
 		protocols,
@@ -72,7 +73,7 @@
 					: m.servers_sig_generated({ name: protocols[target].name }),
 			);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_sig_generate_failed());
+			notifyActionFailure(m.servers_sig_generate_failed(), e);
 		} finally {
 			generating = false;
 		}
