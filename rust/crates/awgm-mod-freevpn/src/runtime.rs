@@ -56,12 +56,12 @@ impl SnapshotDir {
                         .account
                         .as_ref()
                         .is_some_and(|a| a.peer_public_key == t.peer.public_key));
-            // П. 3: не приписываем ключ основного слота туннелю без записи в tunnel_accounts.
+            // Не приписываем ключ основного слота туннелю без записи в tunnel_accounts.
             let local_public_key = account
                 .map(|ta| ta.account.public_key.clone())
                 .unwrap_or_default();
             let protected = !owned && is_warp;
-            // П. 7: для маршрутизации awgm-fetch нужно имя интерфейса ядра (link.kernel).
+            // Для маршрутизации awgm-fetch нужно имя интерфейса ядра (link.kernel).
             let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
             let address_v4 = t
                 .interface
@@ -151,7 +151,7 @@ impl SnapshotDir {
             .collect()
     }
 
-    /// П. 2: ищет незавершённое создание только по `createdBy == "freevpn"` и отсутствию в `exclude_ids`
+    /// Ищет незавершённое создание только по `createdBy == "freevpn"` и отсутствию в `exclude_ids`
     /// (незавершённое создание всегда одно, туннель могли переименовать или изменить).
     pub fn find_created_tunnel(&self, exclude_ids: &BTreeSet<String>) -> Option<TunnelRef> {
         self.raw.iter().find_map(|raw| {
@@ -326,7 +326,10 @@ struct EditPeer {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EditSwapBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<EditInterface>,
     peer: EditPeer,
@@ -380,8 +383,13 @@ pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
         .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
 }
 
-/// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` (п. 9).
-pub fn build_swap_body(t: &Tunnel, endpoint: &str, opts: &SwapOptions) -> EditSwapBody {
+/// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
+pub fn build_swap_body(
+    t: &Tunnel,
+    endpoint: &str,
+    new_name: Option<&str>,
+    opts: &SwapOptions,
+) -> EditSwapBody {
     let clears_wg = opts.protocol == Some(Protocol::Wg);
     let interface = if clears_wg || opts.awg.is_some() {
         let awg = if clears_wg {
@@ -409,6 +417,7 @@ pub fn build_swap_body(t: &Tunnel, endpoint: &str, opts: &SwapOptions) -> EditSw
         None
     };
     EditSwapBody {
+        name: new_name.map(str::to_owned),
         interface,
         peer: EditPeer {
             public_key: t.peer.public_key.clone(),

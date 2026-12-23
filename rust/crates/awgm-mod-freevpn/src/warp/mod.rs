@@ -654,6 +654,7 @@ pub enum CloudflareApiError {
         message: String,
         retryable: bool,
         ambiguous: bool,
+        cancelled: bool,
     },
     Parse(String),
 }
@@ -673,12 +674,17 @@ impl CloudflareApiError {
         Self::Transport {
             retryable: err.is_retryable(),
             ambiguous: err.is_ambiguous(),
+            cancelled: matches!(err, FetchError::Cancelled),
             message: err.message().to_owned(),
         }
     }
 
     pub fn is_not_found(&self) -> bool {
         matches!(self, Self::Http { status: 404, .. })
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Transport { cancelled: true, .. })
     }
 
     /// Могла ли удалённая мутация (`PATCH`) уже примениться на сервере до этой ошибки.

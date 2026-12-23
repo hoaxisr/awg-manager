@@ -207,7 +207,7 @@ pub fn normalize_awg_params(mut a: AwgParams) -> AwgParams {
     a
 }
 
-/// Строгая проверка и нормализация `AwgParams`: допустимы только `"none"` и `"custom"` (п. 6).
+/// Строгая проверка и нормализация `AwgParams`: допустимы только `"none"` и `"custom"`.
 pub fn validate_awg_params(mut input: AwgParams) -> Result<AwgParams, FreeVpnError> {
     input.content_padding = normalize_content_padding(&input.content_padding)?;
     let prof = input.signature_profile.trim().to_ascii_lowercase();

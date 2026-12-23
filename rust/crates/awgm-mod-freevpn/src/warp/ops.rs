@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::data::ModuleData;
+use crate::data::{ModuleData, same_account_identity};
 use crate::error::FreeVpnError;
 use crate::warp_import::parse_account_import;
 
@@ -92,7 +92,7 @@ pub fn key_owners_in_list(
     owners
 }
 
-/// Проверяет, что IPv4-адрес не занят ни одним туннелем ядра (B14, п. 10).
+/// Проверяет, что IPv4-адрес не занят ни одним туннелем ядра (B14).
 pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<(), FreeVpnError> {
     let Some(cand_host) = bare_ip_host(candidate) else {
         return Ok(());
@@ -268,14 +268,16 @@ pub fn import_account(
     }
 
     let public = acct.to_public();
+    data.remove_pending_retire(&acct);
     data.account = Some(acct);
+    data.pending_key = None;
 
     let retired_account = old.filter(|prev| {
-        !old_in_use
-            && prev.can_retire_remotely()
-            && prev.id != public.id
-            && prev.public_key.trim() != public.public_key.trim()
+        !old_in_use && prev.can_retire_remotely() && !data.is_primary_account(prev)
     });
+    if let Some(prev) = &retired_account {
+        data.push_pending_retire(prev.clone());
+    }
     Ok(AccountChangeOutcome {
         account: public,
         retired_account,
@@ -321,7 +323,12 @@ pub fn delete_account(
         }
     }
     data.account = None;
-    Ok(old.filter(WarpAccount::can_retire_remotely))
+    data.pending_key = None;
+    let retired = old.filter(WarpAccount::can_retire_remotely);
+    if let Some(prev) = &retired {
+        data.push_pending_retire(prev.clone());
+    }
+    Ok(retired)
 }
 
 /// Частичное обновление настроек `POST /config` (B37): не затирает неуказанные поля.
@@ -490,6 +497,10 @@ impl ExecutedWarpCreate {
             tunnel_id: self.tunnel_id.clone(),
             account: self.tunnel_account.clone(),
         });
+        data.remove_pending_retire(&self.tunnel_account);
+        for old in &self.retired_accounts {
+            data.push_pending_retire(old.clone());
+        }
         self.result.clone()
     }
 }
@@ -501,7 +512,7 @@ pub(crate) fn collect_stale_tunnels(
 ) -> (BTreeSet<String>, Vec<WarpAccount>) {
     let alive: BTreeSet<&str> = tunnels.iter().map(|t| t.id.as_str()).collect();
     let mut stale_tunnel_ids = BTreeSet::new();
-    let mut retired_accounts = Vec::new();
+    let mut retired_accounts: Vec<WarpAccount> = Vec::new();
     for id in &data.owned {
         if !alive.contains(id.as_str()) {
             stale_tunnel_ids.insert(id.clone());
@@ -510,19 +521,29 @@ pub(crate) fn collect_stale_tunnels(
     for ta in &data.tunnel_accounts {
         if !alive.contains(ta.tunnel_id.as_str()) {
             stale_tunnel_ids.insert(ta.tunnel_id.clone());
-            let same_as_primary = (!ta.account.public_key.trim().is_empty()
-                && ta.account.public_key.trim() == primary.public_key.trim())
-                || (!ta.account.id.trim().is_empty()
-                    && ta.account.id.trim() == primary.id.trim());
-            if ta.account.can_retire_remotely() && !same_as_primary {
-                retired_accounts.push(ta.account.clone());
+            if !ta.account.can_retire_remotely() || same_account_identity(primary, &ta.account) {
+                continue;
             }
+            let used_by_alive = data.tunnel_accounts.iter().any(|other| {
+                alive.contains(other.tunnel_id.as_str())
+                    && same_account_identity(&other.account, &ta.account)
+            });
+            if used_by_alive {
+                continue;
+            }
+            if retired_accounts
+                .iter()
+                .any(|seen| same_account_identity(seen, &ta.account))
+            {
+                continue;
+            }
+            retired_accounts.push(ta.account.clone());
         }
     }
     (stale_tunnel_ids, retired_accounts)
 }
 
-/// Проверяет и вычисляет IPv4-адрес создаваемого туннеля с проверкой занятости (п. 10).
+/// Проверяет и вычисляет IPv4-адрес создаваемого туннеля с проверкой занятости.
 pub(crate) fn resolve_create_address_v4(
     raw_override: &str,
     fallback_addr: &str,

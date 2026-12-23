@@ -330,7 +330,7 @@ impl FetchClient {
         Err(cut)
     }
 
-    fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         self.stop.as_ref().is_some_and(|rx| *rx.borrow())
     }
 }

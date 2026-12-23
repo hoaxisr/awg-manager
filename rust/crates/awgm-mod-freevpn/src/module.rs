@@ -1,6 +1,6 @@
 //! Жизненный цикл модуля `freevpn` (MODULES.md §4):
 //! данные → сокет → `/events` → сведение под `op_lock` → `/ready` → цикл чтения событий
-//! (без блокировки на `op_lock`, п. 5) и фоновое снятие регистраций Cloudflare после `ready`.
+//! (без блокировки на `op_lock`) и фоновое снятие регистраций Cloudflare после `ready`.
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -21,16 +21,16 @@ use tokio::task::JoinHandle;
 use crate::api::{self, St};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
-use crate::fetch::{FetchClient, FetchRoute};
+use crate::fetch::FetchClient;
 use crate::log;
 use crate::runtime::{self, SnapshotDir};
 use crate::warp::{TunnelAccount, WarpAccount};
-use crate::warp_http;
 
 pub const NAME: &str = "freevpn";
 
 /// Задача снятия регистраций у Cloudflare: запускается только после `POST /ready`,
-/// работает вне `op_lock`, вне цикла событий и берёт актуальный маршрут из `config.warpApiRoute` (п. 4).
+/// работает вне `op_lock`, вне цикла событий, берёт актуальный маршрут из `config.warpApiRoute`
+/// и убирает запись из `pending_retire` только после подтверждённого `DELETE` (2xx / 404).
 struct RetireQueue {
     task: Option<JoinHandle<()>>,
 }
@@ -45,17 +45,14 @@ impl RetireQueue {
         st.set_retire_tx(Some(tx));
         let task = tokio::spawn(async move {
             while let Some(acct) = rx.recv().await {
-                let route = st
-                    .data()
-                    .config
-                    .warp_api_route
-                    .as_ref()
-                    .map(FetchRoute::to_tuple);
-                if let Err(err) = warp_http::retire_account(&st.fetch, &acct, route).await {
-                    log::warn(format_args!(
-                        "регистрация WARP не снята удалённо: {}",
-                        err.short_reason()
-                    ));
+                if st.fetch.is_stopped() {
+                    break;
+                }
+                if st
+                    .retire_pending_account(&acct, None, "регистрация WARP не снята удалённо")
+                    .await
+                {
+                    st.publish("account_retired").await;
                 }
             }
         });
@@ -164,8 +161,8 @@ fn fail(code: u8, e: impl Display) -> u8 {
     code
 }
 
-/// Сводит незавершённое создание `pending_create` со снимком ядра по `createdBy` и `!owned` (п. 2).
-/// Возвращает брошенный временный аккаунт (если туннель так и не был создан).
+/// Сводит незавершённое создание `pending_create` со снимком ядра по `createdBy` и `!owned`.
+/// Брошенный временный аккаунт переносится в `pending_retire` на диске (не стирается до `DELETE`).
 pub(crate) fn reconcile_pending_create(
     d: &mut ModuleData,
     snapshot: &SnapshotDir,
@@ -184,6 +181,7 @@ pub(crate) fn reconcile_pending_create(
             .iter()
             .any(|ta| ta.tunnel_mode == found.mode && ta.tunnel_id == found.id);
         if !already {
+            d.remove_pending_retire(&pending.account);
             d.tunnel_accounts.push(TunnelAccount {
                 tunnel_mode: found.mode,
                 tunnel_id: found.id,
@@ -191,17 +189,30 @@ pub(crate) fn reconcile_pending_create(
             });
         }
         Vec::new()
-    } else if pending.temp_created && pending.account.can_retire_remotely() {
+    } else if pending.temp_created && d.push_pending_retire(pending.account.clone()) {
         vec![pending.account]
     } else {
         Vec::new()
     }
 }
 
-/// Сводит `owned`/`tunnel_accounts`/`pending_create` с `GET /tunnels` под `op_lock`.
+/// Переносит брошенный черновик `pending_register` в долговечную очередь `pending_retire`,
+/// не затрагивая рабочий основной слот.
+pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> Vec<WarpAccount> {
+    let Some(draft) = d.pending_register.take() else {
+        return Vec::new();
+    };
+    if d.push_pending_retire(draft.clone()) {
+        vec![draft]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register` с `GET /tunnels` под `op_lock`.
 ///
-/// Запросы к Cloudflare здесь не выполняются: возвращённый список аккаунтов передаётся
-/// фоновой задаче снятия регистраций уже после освобождения `op_lock` и после `ready`.
+/// Запросы к Cloudflare здесь не выполняются: все аккаунты к снятию сохраняются в `pending_retire`
+/// на диске до успешного `DELETE` и передаются фоновой очереди уже после освобождения `op_lock` и `/ready`.
 async fn converge(core: &Core, st: &St) -> Result<Vec<WarpAccount>, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
     let data = st.data();
@@ -210,18 +221,19 @@ async fn converge(core: &Core, st: &St) -> Result<Vec<WarpAccount>, FreeVpnError
     let core_owned = snapshot.owned_by_core_ids();
 
     let apply_converge = move |d: &mut ModuleData| -> Vec<WarpAccount> {
-        let mut to_retire = reconcile_pending_create(d, &snapshot);
+        let _ = reconcile_pending_create(d, &snapshot);
+        let _ = reconcile_pending_register(d);
         for id in &core_owned {
             d.mark_owned(id.clone());
         }
-        to_retire.extend(d.reconcile_owned(&alive));
-        to_retire
+        let _ = d.reconcile_owned(&alive);
+        d.pending_retire.clone()
     };
 
     let mut preview = data.clone();
     let _ = apply_converge(&mut preview);
     if preview == data {
-        return Ok(Vec::new());
+        return Ok(data.pending_retire);
     }
 
     st.update(move |d| Ok(apply_converge(d))).await
@@ -331,7 +343,7 @@ async fn lifecycle(
     }
     st.publish("ready").await;
 
-    // П. 5: обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
+    // Обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<EventJob>();
     *event_worker = Some(tokio::spawn(run_event_worker(
         core.clone(),

@@ -609,7 +609,7 @@ pub(crate) fn parse_registration_response_with_patch(
 }
 
 /// Разбирает ответ успешного `PATCH /reg/{id} {"key": ...}`.
-/// Пустое тело (например 204 или 200 `""`) принимается, как в 2.x (п. 8).
+/// Пустое тело (например 204 или 200 `""`) принимается, как в 2.x.
 pub(crate) fn parse_rotation_account_response(
     body: &[u8],
     existing: &WarpAccount,

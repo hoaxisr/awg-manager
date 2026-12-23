@@ -1,6 +1,6 @@
 //! HTTP API модуля `freevpn` за прокси ядра (`/api/m/freevpn/*`, только WARP).
 //! Ответы — голый JSON (`camelCase`), ошибки — `{"code","message","details"?}` без секретов.
-//! Все мутирующие операции вынесены в `tokio::spawn`, чтобы переживать обрыв запроса клиентом (п. 1).
+//! Все мутирующие операции вынесены в `tokio::spawn`, чтобы переживать обрыв запроса клиентом.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::data::{ModuleData, PendingCreate, read_store, update_store};
+use crate::data::{ModuleData, PendingCreate, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::log;
@@ -34,7 +34,7 @@ use crate::runtime::{self, CoreWriteError};
 use crate::warp::{
     self, ApplyRequest, ApplyResult, AwgParams, ConfigPatch, ExportRequest, ExportResult,
     FreeVpnConfig, PreparedWarpSwap, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
-    TargetsSnapshot, WarpAccount,
+    TargetsSnapshot, WarpAccount, WarpCreatePlan,
 };
 use crate::warp_http::{self, CreateNewParams, RegisterParams};
 
@@ -51,6 +51,20 @@ pub struct St {
     pub(crate) fetch: FetchClient,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<WarpAccount>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
+    retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
+}
+
+struct RetireInFlightGuard {
+    retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    id: String,
+}
+
+impl Drop for RetireInFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.retiring_ids.lock() {
+            set.remove(&self.id);
+        }
+    }
 }
 
 impl St {
@@ -68,6 +82,7 @@ impl St {
             fetch,
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
+            retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
         }
     }
 
@@ -104,7 +119,74 @@ impl St {
         if let Ok(guard) = self.retire_tx.lock()
             && let Some(tx) = guard.as_ref()
         {
-            let _ = tx.send(account);
+            if tx.send(account).is_err() {
+                log::warn("очередь снятия регистраций WARP закрыта; снятие отложено");
+            }
+        } else {
+            log::warn("очередь снятия регистраций WARP не запущена; снятие отложено");
+        }
+    }
+
+    /// Единый безопасный путь снятия регистрации вне `op_lock` (общий для `RetireQueue` и HTTP-хвостов):
+    /// атомарно проверяет в задаче хранилища, что запись не стала рабочим аккаунтом или аккаунтом
+    /// живого туннеля и всё ещё находится в `pending_retire`, помечает ID как снимаемый на время
+    /// сетевого `DELETE`, и убирает из `pending_retire` только после подтверждённого 2xx / 404.
+    pub(crate) async fn retire_pending_account(
+        &self,
+        account: &WarpAccount,
+        explicit_route: Option<(String, Vec<String>)>,
+        context: &str,
+    ) -> bool {
+        if self.fetch.is_stopped() || !account.can_retire_remotely() {
+            return false;
+        }
+        let check = account.clone();
+        let retiring = self.retiring_ids.clone();
+        let claim = self
+            .update(move |d| {
+                if d.is_primary_account(&check) || d.uses_tunnel_account(&check) {
+                    d.remove_pending_retire(&check);
+                    return Ok(None);
+                }
+                if !d.has_pending_retire(&check) {
+                    return Ok(None);
+                }
+                let id = check.id.trim().to_owned();
+                {
+                    let mut set = retiring.lock().unwrap_or_else(|e| e.into_inner());
+                    if !set.insert(id.clone()) {
+                        return Ok(None);
+                    }
+                }
+                let route = effective_warp_route(explicit_route, &d.config);
+                Ok(Some((
+                    RetireInFlightGuard {
+                        retiring_ids: retiring,
+                        id,
+                    },
+                    route,
+                )))
+            })
+            .await;
+        let Ok(Some((_in_flight, route))) = claim else {
+            return false;
+        };
+
+        if !warp_http::retire_account_confirmed(&self.fetch, account, route, context).await {
+            return false;
+        }
+        let done = account.clone();
+        match self
+            .update(move |d| Ok(d.remove_pending_retire(&done)))
+            .await
+        {
+            Ok(removed) => removed,
+            Err(e) => {
+                log::warn(format_args!(
+                    "не удалось убрать снятую регистрацию WARP из pendingRetire: {e}"
+                ));
+                false
+            }
         }
     }
 
@@ -234,7 +316,7 @@ fn parse_optional_route(
         .map_err(|e| FreeVpnError::InvalidInput(e).into())
 }
 
-/// П. 4: маршрут берётся только из текущего запроса или из настроек `config.warpApiRoute`.
+/// Маршрут берётся только из текущего запроса или из настроек `config.warpApiRoute`.
 fn effective_warp_route(
     explicit: Option<(String, Vec<String>)>,
     config: &FreeVpnConfig,
@@ -242,7 +324,7 @@ fn effective_warp_route(
     explicit.or_else(|| config.warp_api_route.as_ref().map(FetchRoute::to_tuple))
 }
 
-/// П. 1: выносит мутирующую операцию вместе с записью в отдельную задачу Tokio;
+/// Выносит мутирующую операцию вместе с записью в отдельную задачу Tokio;
 /// закрытие HTTP-соединения клиентом отбрасывает только ожидание `JoinHandle`.
 /// Удерживает `op_guard`, чтобы остановка модуля дождалась завершения отцепленной операции.
 async fn spawn_op<T, F, Fut>(st: St, f: F) -> Result<T, Fail>
@@ -262,17 +344,21 @@ where
     .map_err(Fail::from)
 }
 
-/// Под `op_lock` сводит незавершённое `pending_create` со снимком ядра до проверок
-/// занятости ключа и владения, затем перечитывает состояние и снимок.
+/// Под `op_lock` сводит незавершённые `pending_create` и `pending_register` со снимком ядра
+/// до проверок занятости ключа и владения, затем перечитывает состояние и снимок.
 async fn reconcile_pending_if_any(
     st: &St,
     data: &mut ModuleData,
     snapshot: &mut runtime::SnapshotDir,
 ) -> Result<(), FreeVpnError> {
-    if data.pending_create.is_some() {
+    if data.pending_create.is_some() || data.pending_register.is_some() {
         let snap_rec = snapshot.clone();
         let retired = st
-            .update(move |d| Ok(module::reconcile_pending_create(d, &snap_rec)))
+            .update(move |d| {
+                let mut out = module::reconcile_pending_create(d, &snap_rec);
+                out.extend(module::reconcile_pending_register(d));
+                Ok(out)
+            })
             .await?;
         for acct in retired {
             st.enqueue_retire(acct);
@@ -281,6 +367,54 @@ async fn reconcile_pending_if_any(
         *snapshot = runtime::snapshot(&st.core, data).await?;
     }
     Ok(())
+}
+
+/// Под `op_lock` переносит брошенный черновик `pending_register` в `pending_retire` (без `GET /tunnels`).
+async fn reconcile_pending_register_if_any(
+    st: &St,
+    data: &mut ModuleData,
+) -> Result<(), FreeVpnError> {
+    if data.pending_register.is_some() {
+        let retired = st
+            .update(|d| Ok(module::reconcile_pending_register(d)))
+            .await?;
+        for acct in retired {
+            st.enqueue_retire(acct);
+        }
+        *data = st.data();
+    }
+    Ok(())
+}
+
+/// Единый откат неудавшегося создания туннеля под `op_lock`: при временной регистрации сначала
+/// выполняет `DELETE /reg/{id}` и стирает `pending_create` только после подтверждённого снятия;
+/// при сбое `DELETE` оставляет запись на диске для последующего сведения.
+async fn abort_pending_create(
+    st: &St,
+    lock: tokio::sync::MutexGuard<'_, ()>,
+    plan: &WarpCreatePlan,
+    create_route: Option<(String, Vec<String>)>,
+    abandoned: Vec<WarpAccount>,
+) {
+    let can_clear = if plan.temp_created() && plan.tunnel_account().can_retire_remotely() {
+        warp_http::rollback_create_plan(&st.fetch, plan, create_route).await
+    } else {
+        true
+    };
+    if can_clear
+        && let Err(ce) = st
+            .update(|d| {
+                d.pending_create = None;
+                Ok(())
+            })
+            .await
+    {
+        log::warn(format_args!("маркер pending создания не снят: {ce}"));
+    }
+    drop(lock);
+    for acct in abandoned {
+        st.enqueue_retire(acct);
+    }
 }
 
 #[derive(Serialize)]
@@ -368,7 +502,7 @@ async fn account_register(
     warp::normalize_relay_base_url(&body.relay_url)?;
 
     let public = spawn_op(st, move |st| async move {
-        let (outcome, config_for_retire) = {
+        let outcome = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
             if let Some(existing) = &data.account
@@ -386,6 +520,7 @@ async fn account_register(
                 reconcile_pending_if_any(&st, &mut data, &mut snap).await?;
                 Some(snap)
             } else {
+                reconcile_pending_register_if_any(&st, &mut data).await?;
                 None
             };
             let secret = warp_http::random_secret_bytes()?;
@@ -394,7 +529,7 @@ async fn account_register(
                 .as_ref()
                 .map(runtime::SnapshotDir::tunnels)
                 .unwrap_or(&[]);
-            let outcome = warp_http::register_account(
+            warp_http::register_account(
                 &st.fetch,
                 &st.store,
                 RegisterParams {
@@ -405,21 +540,19 @@ async fn account_register(
                     route,
                 },
             )
-            .await?;
-            (outcome, data.config)
+            .await?
         };
 
         for acct in outcome.abandoned {
             st.enqueue_retire(acct);
         }
         if let Some(old) = &outcome.retired_account {
-            let retire_route = effective_warp_route(explicit_route, &config_for_retire);
-            if let Err(err) = warp_http::retire_account(&st.fetch, old, retire_route).await {
-                log::warn(format_args!(
-                    "прежняя регистрация WARP не снята удалённо: {}",
-                    err.short_reason()
-                ));
-            }
+            st.retire_pending_account(
+                old,
+                explicit_route,
+                "прежняя регистрация WARP не снята удалённо",
+            )
+            .await;
         }
         st.publish("account_registered").await;
         Ok(outcome.account)
@@ -447,35 +580,60 @@ async fn account_import(
     let now = unix_now();
 
     let account = spawn_op(st, move |st| async move {
-        let (account, retired, config_for_retire) = {
+        let (account, retired, stale_retired) = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
             let mut snapshot = runtime::snapshot(&st.core, &data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let raw = body.raw;
-            // П. 4: маршрут, указанный при импорте, сохраняем в config.warpApiRoute.
+            let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
+            let retiring_in = st.retiring_ids.clone();
+            // Маршрут, указанный при импорте, сохраняем в config.warpApiRoute.
             let save_route = explicit_route.as_ref().map(|(ifname, dns)| FetchRoute {
                 ifname: ifname.clone(),
                 dns: dns.clone(),
             });
             st.update(move |d| {
+                let parsed = warp::parse_account_import(&raw, now)?;
+                let in_flight = {
+                    let retiring = retiring_in.lock().unwrap_or_else(|e| e.into_inner());
+                    d.pending_retire.iter().any(|p| {
+                        retiring.contains(p.id.trim()) && same_account_identity(p, &parsed)
+                    })
+                };
+                if in_flight {
+                    return Err(FreeVpnError::Conflict(
+                        "снятие этой регистрации WARP ещё выполняется, повторите позже".to_owned(),
+                    ));
+                }
                 let out = warp::import_account(d, snapshot.tunnels(), &raw, now)?;
+                let stale = d.reconcile_owned(&alive);
+                if let Some(prev) = &out.retired_account {
+                    d.push_pending_retire(prev.clone());
+                }
                 if let Some(route) = save_route {
                     d.config.warp_api_route = Some(route);
                 }
-                Ok((out.account, out.retired_account, d.config.clone()))
+                Ok((out.account, out.retired_account, stale))
             })
             .await?
         };
 
-        if let Some(old) = &retired {
-            let retire_route = effective_warp_route(explicit_route, &config_for_retire);
-            if let Err(err) = warp_http::retire_account(&st.fetch, old, retire_route).await {
-                log::warn(format_args!(
-                    "прежняя регистрация WARP не снята удалённо: {}",
-                    err.short_reason()
-                ));
+        for acct in stale_retired {
+            if retired
+                .as_ref()
+                .is_none_or(|r| !same_account_identity(r, &acct))
+            {
+                st.enqueue_retire(acct);
             }
+        }
+        if let Some(old) = &retired {
+            st.retire_pending_account(
+                old,
+                explicit_route,
+                "прежняя регистрация WARP не снята удалённо",
+            )
+            .await;
         }
         st.publish("account_imported").await;
         Ok(account)
@@ -559,25 +717,38 @@ async fn account_delete(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     spawn_op(st, move |st| async move {
-        let (retired, config_for_retire) = {
+        let (retired, stale_retired) = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
             let mut snapshot = runtime::snapshot(&st.core, &data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
-            let retired = st
-                .update(move |d| warp::delete_account(d, snapshot.tunnels()))
-                .await?;
-            (retired, data.config)
+            let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
+            st.update(move |d| {
+                let retired = warp::delete_account(d, snapshot.tunnels())?;
+                let stale = d.reconcile_owned(&alive);
+                if let Some(prev) = &retired {
+                    d.push_pending_retire(prev.clone());
+                }
+                Ok((retired, stale))
+            })
+            .await?
         };
 
-        if let Some(old) = &retired {
-            let retire_route = effective_warp_route(explicit_route, &config_for_retire);
-            if let Err(err) = warp_http::retire_account(&st.fetch, old, retire_route).await {
-                log::warn(format_args!(
-                    "удалённая регистрация WARP не снята удалённо: {}",
-                    err.short_reason()
-                ));
+        for acct in stale_retired {
+            if retired
+                .as_ref()
+                .is_none_or(|r| !same_account_identity(r, &acct))
+            {
+                st.enqueue_retire(acct);
             }
+        }
+        if let Some(old) = &retired {
+            st.retire_pending_account(
+                old,
+                explicit_route,
+                "удалённая регистрация WARP не снята удалённо",
+            )
+            .await;
         }
         st.publish("account_deleted").await;
         Ok(())
@@ -604,7 +775,7 @@ async fn config_post(
     Ok(Json(saved))
 }
 
-/// П. 5: `/export` только читает снимок состояния и не берёт `op_lock`.
+/// `/export` только читает снимок состояния и не берёт `op_lock`.
 async fn export_post(
     State(st): State<St>,
     b: Result<Bytes, BytesRejection>,
@@ -735,12 +906,12 @@ async fn warp_create(
     explicit_route: Option<(String, Vec<String>)>,
     now: i64,
 ) -> Result<ApplyResult, FreeVpnError> {
-    let (result, retired_accounts, abandoned_accounts, config_for_retire) = {
+    let (result, retired_accounts, abandoned_accounts) = {
         let _lock = st.op_lock.lock().await;
         let mut data = st.data();
         let mut snapshot = runtime::snapshot(&st.core, &data).await?;
 
-        // П. 1: под op_lock другого активного создания нет — если на диске остался хвост
+        // Под op_lock другого активного создания нет — если на диске остался хвост
         // pending_create от прежнего сбоя, сводим его с ядром вместо ложного 409.
         reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
 
@@ -754,7 +925,6 @@ async fn warp_create(
                 &req,
             )?;
             let pending = PendingCreate {
-                tunnel_mode: plan.mode(),
                 account: plan.tunnel_account().clone(),
                 temp_created: false,
             };
@@ -784,17 +954,7 @@ async fn warp_create(
         let body = match runtime::build_create_body(&plan) {
             Ok(body) => body,
             Err(err) => {
-                let _ = st
-                    .update(|d| {
-                        d.pending_create = None;
-                        Ok(())
-                    })
-                    .await;
-                drop(_lock);
-                for acct in abandoned {
-                    st.enqueue_retire(acct);
-                }
-                warp_http::rollback_create_plan(&st.fetch, &plan, create_route).await;
+                abort_pending_create(st, _lock, &plan, create_route, abandoned).await;
                 return Err(err);
             }
         };
@@ -803,20 +963,7 @@ async fn warp_create(
             Ok(id) => runtime::created_tunnel_ref(plan.mode(), &id.to_string(), plan.name()),
             Err(e) => match runtime::write_error(e) {
                 CoreWriteError::Definite(err) => {
-                    if let Err(ce) = st
-                        .update(|d| {
-                            d.pending_create = None;
-                            Ok(())
-                        })
-                        .await
-                    {
-                        log::warn(format_args!("маркер pending создания не снят: {ce}"));
-                    }
-                    drop(_lock);
-                    for acct in abandoned {
-                        st.enqueue_retire(acct);
-                    }
-                    warp_http::rollback_create_plan(&st.fetch, &plan, create_route).await;
+                    abort_pending_create(st, _lock, &plan, create_route, abandoned).await;
                     return Err(err);
                 }
                 CoreWriteError::Ambiguous(err) => {
@@ -826,22 +973,7 @@ async fn warp_create(
                             if let Some(found) = fresh.find_created_tunnel(&known_ids) {
                                 found
                             } else {
-                                if let Err(ce) = st
-                                    .update(|d| {
-                                        d.pending_create = None;
-                                        Ok(())
-                                    })
-                                    .await
-                                {
-                                    log::warn(format_args!(
-                                        "маркер pending создания не снят: {ce}"
-                                    ));
-                                }
-                                drop(_lock);
-                                for acct in abandoned {
-                                    st.enqueue_retire(acct);
-                                }
-                                warp_http::rollback_create_plan(&st.fetch, &plan, create_route)
+                                abort_pending_create(st, _lock, &plan, create_route, abandoned)
                                     .await;
                                 return Err(err);
                             }
@@ -877,20 +1009,19 @@ async fn warp_create(
                 return Err(err);
             }
         };
-        (result, retired_accounts, abandoned, data.config)
+        (result, retired_accounts, abandoned)
     };
 
     for acct in abandoned_accounts {
         st.enqueue_retire(acct);
     }
     for old in &retired_accounts {
-        let retire_route = effective_warp_route(explicit_route.clone(), &config_for_retire);
-        if let Err(err) = warp_http::retire_account(&st.fetch, old, retire_route).await {
-            log::warn(format_args!(
-                "прежняя регистрация WARP не снята удалённо: {}",
-                err.short_reason()
-            ));
-        }
+        st.retire_pending_account(
+            old,
+            explicit_route.clone(),
+            "прежняя регистрация WARP не снята удалённо",
+        )
+        .await;
     }
     st.publish("apply_create").await;
     Ok(result)
@@ -912,8 +1043,12 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
                 FreeVpnError::TunnelsUnavailable("туннель исчез из снимка перед обновлением".to_owned())
             })?;
         let tunnel_id = runtime::tunnel_id(&prepared.target_id)?;
-        let body =
-            runtime::build_swap_body(&raw_t, &prepared.target_endpoint, &prepared.swap_opts);
+        let body = runtime::build_swap_body(
+            &raw_t,
+            &prepared.target_endpoint,
+            prepared.new_name.as_deref(),
+            &prepared.swap_opts,
+        );
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
 
@@ -923,20 +1058,429 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
             };
         }
 
-        let mut final_name = prepared.current_name.clone();
-        if let Some(new_name) = &prepared.new_name {
-            match st
-                .core
-                .edit_tunnel(&tunnel_id, &json!({"name": new_name}))
-                .await
-            {
-                Ok(()) => final_name = new_name.clone(),
-                Err(e) => log::warn(format_args!("туннель переименован не в ядре: {e}")),
-            }
-        }
+        let final_name = prepared
+            .new_name
+            .clone()
+            .unwrap_or_else(|| prepared.current_name.clone());
         prepared.finish(final_name)
     };
 
     st.publish("apply_swap").await;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::OpenOptions;
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use awgm_devkit::TmpDir;
+    use awgm_proto::core::Core;
+    use awgm_proto::testkit::FakeCore;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use serde_json::{Value, json};
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::{NAME, St, account_register, apply_post, spawn_op};
+    use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
+    use crate::fetch::FetchClient;
+    use crate::warp::{self, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount};
+
+    async fn test_state(name: &str) -> (TmpDir, FakeCore, St) {
+        test_state_with_fetch(name, FetchClient::new(None, None)).await
+    }
+
+    async fn test_state_with_fetch(name: &str, fetch: FetchClient) -> (TmpDir, FakeCore, St) {
+        let dir = TmpDir::new(name);
+        let fake = FakeCore::start(&dir.join("c.sock")).await;
+        let core = Core::new(dir.join("c.sock"), NAME.parse().unwrap());
+        let store = awgm_store::load::<ModuleData>(
+            dir.join("freevpn.json"),
+            DATA_SCHEMA_VERSION,
+            |_| {},
+        )
+        .unwrap();
+        let st = St::new(store, core, Arc::new(AtomicBool::new(true)), fetch);
+        (dir, fake, st)
+    }
+
+    struct UnitFetch {
+        _dir: TmpDir,
+        client: FetchClient,
+        calls: Arc<Mutex<Vec<Value>>>,
+        wake_req: Option<std::fs::File>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl UnitFetch {
+        fn new<F>(name: &str, responder: F) -> Self
+        where
+            F: Fn(&Value) -> (u16, String) + Send + Sync + 'static,
+        {
+            let dir = TmpDir::new(name);
+            let req_fifo = dir.join("req.fifo");
+            let resp_fifo = dir.join("resp.fifo");
+            for fifo in [&req_fifo, &resp_fifo] {
+                let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
+                assert!(st.success(), "mkfifo failed");
+            }
+            let req_rw = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&req_fifo)
+                .expect("open req.fifo");
+            let wake_req = req_rw.try_clone().expect("clone req.fifo");
+            let mut resp_rw = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&resp_fifo)
+                .expect("open resp.fifo");
+
+            let src = dir.join("fake-fetch.sh.src");
+            let script: PathBuf = dir.join("fake-fetch.sh");
+            std::fs::write(
+                &src,
+                format!(
+                    "#!/bin/sh\n\
+                     IFS= read -r line\n\
+                     printf '%s\\n' \"$line\" > '{}'\n\
+                     IFS= read -r rfile < '{}'\n\
+                     cat \"$rfile\"\n",
+                    req_fifo.display(),
+                    resp_fifo.display()
+                ),
+            )
+            .unwrap();
+            let st = Command::new("install")
+                .arg("-m755")
+                .arg(&src)
+                .arg(&script)
+                .status()
+                .expect("install -m755");
+            assert!(st.success(), "install -m755 failed");
+
+            let reply_dir = dir.join("replies");
+            std::fs::create_dir(&reply_dir).unwrap();
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let calls_in = calls.clone();
+            let seq = AtomicUsize::new(1);
+            let worker = std::thread::spawn(move || {
+                let br = BufReader::new(req_rw);
+                for line in br.lines() {
+                    let Ok(line) = line else { break };
+                    if line == "__DONE__" {
+                        break;
+                    }
+                    let req: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
+                    calls_in.lock().unwrap().push(req.clone());
+                    let (status, body) = responder(&req);
+                    let n = seq.fetch_add(1, Ordering::Relaxed);
+                    let rfile = reply_dir.join(format!("r{n}.out"));
+                    let head = json!({"status": status, "headers": {}}).to_string();
+                    std::fs::write(&rfile, format!("{head}\n{body}")).unwrap();
+                    let _ = writeln!(resp_rw, "{}", rfile.display());
+                    let _ = resp_rw.flush();
+                }
+            });
+            Self {
+                _dir: dir,
+                client: FetchClient::new(Some(script), None),
+                calls,
+                wake_req: Some(wake_req),
+                worker: Some(worker),
+            }
+        }
+
+        fn calls(&self) -> Vec<Value> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for UnitFetch {
+        fn drop(&mut self) {
+            if let Some(mut f) = self.wake_req.take() {
+                let _ = f.write_all(b"__DONE__\n");
+                let _ = f.flush();
+            }
+            if let Some(handle) = self.worker.take() {
+                let res = handle.join();
+                if !std::thread::panicking() {
+                    res.expect("поток UnitFetch завершился с паникой");
+                }
+            }
+        }
+    }
+
+    fn unit_reg_ok(id: &str, token: &str) -> String {
+        json!({
+            "id": id,
+            "token": token,
+            "warp_enabled": true,
+            "account": {"account_type": "free", "warp_plus": false, "license": ""},
+            "config": {
+                "client_id": "AQID",
+                "peers": [{"public_key": WARP_PEER_PUBLIC_KEY}],
+                "interface": {"addresses": {"v4": "172.16.0.2"}}
+            }
+        })
+        .to_string()
+    }
+
+    fn sample_account(id: &str) -> WarpAccount {
+        let (priv_k, pub_k) = warp::keypair_from_secret_bytes([51u8; 32]);
+        WarpAccount {
+            id: id.to_owned(),
+            token: "tok-unit".to_owned(),
+            private_key: priv_k,
+            public_key: pub_k,
+            peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
+            address_v4: "172.16.0.2".to_owned(),
+            address_v6: String::new(),
+            client_id: "AQID".to_owned(),
+            account_type: "free".to_owned(),
+            warp_plus: false,
+            license_unverified: false,
+            has_token: true,
+            imported: false,
+            license: String::new(),
+            created_at_unix: 100,
+            token_origin: TokenOrigin::Official,
+        }
+    }
+
+    // Отмена вызывающей HTTP-задачи не прерывает `spawn_op`, а `op_guard` удерживает
+    // канал дренажа до завершения записи на диск (без `sleep`).
+    #[tokio::test]
+    async fn spawn_op_survives_caller_abort_and_drains_op_guard() {
+        let (_dir, _fake, st) = test_state("fv-api-spawn").await;
+        let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
+        st.set_op_tx(Some(ops_tx));
+
+        let (entered_tx, entered_rx) = oneshot::channel::<()>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let st_call = st.clone();
+        let caller = tokio::spawn(async move {
+            let _ = spawn_op(st_call, move |st_in| async move {
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+                st_in
+                    .update(|d| {
+                        d.config.auto_rename = false;
+                        Ok(())
+                    })
+                    .await
+            })
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+            .await
+            .expect("таймаут входа в spawn_op")
+            .unwrap();
+
+        // Детерминированно отменяем ожидающий HTTP-обработчик.
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+
+        // Сбрасываем ссылку на отправитель в `St`: канал должен остаться открытым,
+        // пока отцепленная задача удерживает свой `op_guard`.
+        st.set_op_tx(None);
+        assert!(
+            matches!(ops_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "канал дренажа не должен закрываться до завершения отцепленной операции"
+        );
+
+        release_tx.send(()).unwrap();
+        let drained = tokio::time::timeout(Duration::from_secs(5), ops_rx.recv())
+            .await
+            .expect("таймаут дренажа spawn_op");
+        assert!(drained.is_none(), "после завершения задачи канал обязан закрыться");
+        assert!(
+            !st.data().config.auto_rename,
+            "отцепленная операция обязана довести запись в хранилище до конца"
+        );
+    }
+
+    // `enqueue_retire` без активной очереди или при закрытой очереди пишет предупреждение в журнал.
+    #[tokio::test]
+    async fn enqueue_retire_without_queue_logs_warning() {
+        let (_dir, _fake, st) = test_state("fv-api-retire-log").await;
+        awgm_proto::log::take_lines();
+        st.enqueue_retire(sample_account("no-queue"));
+        let lines1 = awgm_proto::log::take_lines();
+        assert!(
+            lines1
+                .iter()
+                .any(|l| l.starts_with("W ") && l.contains("не запущена")),
+            "ожидалось предупреждение в журнале при отсутствующей очереди: {lines1:?}"
+        );
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(rx);
+        st.set_retire_tx(Some(tx));
+        st.enqueue_retire(sample_account("closed-queue"));
+        let lines2 = awgm_proto::log::take_lines();
+        assert!(
+            lines2
+                .iter()
+                .any(|l| l.starts_with("W ") && l.contains("закрыта")),
+            "ожидалось предупреждение в журнале при закрытой очереди: {lines2:?}"
+        );
+    }
+
+    // Детерминированная проверка реальных обработчиков `account_register` (пустой слот и PATCH
+    // ротации) и `apply_post` (`create`, `reuseAccount=false`): явный `caller.abort()` отменяет
+    // HTTP-обработчик ДО освобождения ответа Cloudflare, но `spawn_op` доводит запись до конца
+    // и удерживает `op_guard` до завершения.
+    #[tokio::test]
+    async fn real_handlers_survive_caller_abort_and_drain_op_guard() {
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
+        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let reg_n = AtomicUsize::new(0);
+
+        let uf = UnitFetch::new("fv-api-abort-fetch", move |req| {
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let _ = entered_tx.send(method.clone());
+            let _ = release_rx.lock().unwrap().recv();
+            if method == "PATCH" {
+                (204, String::new())
+            } else {
+                let n = reg_n.fetch_add(1, Ordering::Relaxed) + 1;
+                (200, unit_reg_ok(&format!("abort-{n}"), &format!("tok-ab-{n}")))
+            }
+        });
+        let release_tx = release_tx_init;
+
+        let (_dir, fake, st) = test_state_with_fetch("fv-api-abort-st", uf.client.clone()).await;
+        fake.rule("GET", "/tunnels", 200, json!([]));
+        fake.rule("POST", "/tunnels", 201, json!({"id": "t-abrt22"}));
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<String>();
+        fake.on("POST", "/events", move |rec| {
+            if let Some(reason) = rec.body["reason"].as_str() {
+                let _ = ev_tx.send(reason.to_owned());
+            }
+        });
+        let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
+        st.set_op_tx(Some(ops_tx));
+
+        // 1. account_register на пустом слоте: отменяем обработчик во время POST /reg.
+        let st1 = st.clone();
+        let caller1 = tokio::spawn(async move {
+            let _ = account_register(State(st1), Ok(Bytes::from("{}"))).await;
+        });
+        let m1 = tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("таймаут POST /reg")
+            .unwrap();
+        assert_eq!(m1, "POST");
+        caller1.abort();
+        assert!(caller1.await.unwrap_err().is_cancelled());
+        release_tx.send(()).unwrap();
+        let ev1 = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv())
+            .await
+            .expect("таймаут события account_registered")
+            .unwrap();
+        assert_eq!(ev1, "account_registered");
+        let after1 = st.data().account.expect("аккаунт обязан сохраниться");
+        assert_eq!(after1.id, "abort-1");
+        let old_pub = after1.public_key.clone();
+
+        // 2. account_register {force:true}: отменяем обработчик во время PATCH /reg/abort-1.
+        let st2 = st.clone();
+        let caller2 = tokio::spawn(async move {
+            let _ = account_register(State(st2), Ok(Bytes::from(r#"{"force":true}"#))).await;
+        });
+        let m2 = tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("таймаут PATCH /reg/abort-1")
+            .unwrap();
+        assert_eq!(m2, "PATCH");
+        let mid2 = st.data();
+        assert_eq!(mid2.account.as_ref().unwrap().public_key, old_pub);
+        let pending_pub = mid2
+            .pending_key
+            .as_ref()
+            .expect("pendingKey обязан быть записан до PATCH")
+            .public_key
+            .clone();
+        assert_ne!(pending_pub, old_pub);
+        caller2.abort();
+        assert!(caller2.await.unwrap_err().is_cancelled());
+        release_tx.send(()).unwrap();
+        let ev2 = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv())
+            .await
+            .expect("таймаут события ротации")
+            .unwrap();
+        assert_eq!(ev2, "account_registered");
+        let after2 = st.data();
+        assert_eq!(after2.account.unwrap().public_key, pending_pub);
+        assert!(after2.pending_key.is_none());
+
+        // 3. apply_post (create, reuseAccount=false): отменяем обработчик, закрываем op_tx
+        //    и проверяем, что канал дренажа остаётся открытым до завершения отцепленной операции.
+        let st3 = st.clone();
+        let body3 = json!({
+            "action": "create",
+            "endpoint": "162.159.192.1:2408",
+            "mode": "kernel",
+            "reuseAccount": false
+        })
+        .to_string();
+        let caller3 = tokio::spawn(async move {
+            let _ = apply_post(State(st3), Ok(Bytes::from(body3))).await;
+        });
+        let m3 = tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("таймаут POST /reg в apply create")
+            .unwrap();
+        assert_eq!(m3, "POST");
+        caller3.abort();
+        assert!(caller3.await.unwrap_err().is_cancelled());
+        st.set_op_tx(None);
+        assert!(
+            matches!(ops_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "op_guard обязан удерживать канал дренажа до завершения отцепленного apply_post"
+        );
+        release_tx.send(()).unwrap();
+        let drained = tokio::time::timeout(Duration::from_secs(5), ops_rx.recv())
+            .await
+            .expect("таймаут дренажа apply_post");
+        assert!(drained.is_none(), "после завершения apply_post канал обязан закрыться");
+        let after3 = st.data();
+        assert_eq!(after3.owned, ["t-abrt22"]);
+        assert_eq!(after3.tunnel_accounts.len(), 1);
+        assert_eq!(after3.tunnel_accounts[0].account.id, "abort-2");
+        assert_eq!(uf.calls().len(), 3);
+    }
+
+    // `retire_pending_account` вне `op_lock` не отправляет `DELETE`, если аккаунт снова стал
+    // основным или отсутствует в `pending_retire`.
+    #[tokio::test]
+    async fn retire_pending_account_skips_active_and_missing_pending() {
+        let uf = UnitFetch::new("fv-api-retire-guard", |req| {
+            panic!("DELETE не должен вызываться для активного или снятого из очереди аккаунта: {req}")
+        });
+        let (_dir, _fake, st) = test_state_with_fetch("fv-api-retire-guard-st", uf.client.clone()).await;
+
+        let active = sample_account("active-1");
+        let missing = sample_account("not-in-pending");
+        let active_in = active.clone();
+        st.update(move |d| {
+            d.account = Some(active_in);
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        assert!(!st.retire_pending_account(&active, None, "test").await);
+        assert!(!st.retire_pending_account(&missing, None, "test").await);
+        assert!(uf.calls().is_empty());
+    }
 }
