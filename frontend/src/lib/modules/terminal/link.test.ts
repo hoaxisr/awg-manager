@@ -384,14 +384,24 @@ describe('terminal link: подтверждения скрытой вкладк�
 	it('link_hidden_acks_up_to_8mib_unprocessed', () => {
 		const r = hidden();
 		r.last().bytes(1);
-		r.last().bytes(LIMIT - 1);
-		r.last().bytes(2);
-		expect(acks(r.last())).toEqual([1, LIMIT]);
-		// Разобран один байт: очередь — всё ещё больше предела.
+		r.last().bytes(LIMIT - 32);
+		r.last().bytes(33);
+		expect(acks(r.last())).toEqual([1, LIMIT - 31]);
+		// Разобрана первая порция: очередь — всё ещё больше предела.
 		r.dones.shift()?.();
-		expect(acks(r.last())).toEqual([1, LIMIT]);
+		expect(acks(r.last())).toEqual([1, LIMIT - 31]);
 		r.dones.shift()?.();
-		expect(acks(r.last())).toEqual([1, LIMIT, LIMIT + 2]);
+		expect(acks(r.last())).toEqual([1, LIMIT - 31, LIMIT + 2]);
+	});
+
+	it('link_hidden_small_chunk_counts_as_32_bytes', () => {
+		const r = hidden();
+		r.last().bytes(1);
+		r.last().bytes(LIMIT - 32);
+		r.last().bytes(1);
+		expect(acks(r.last())).toEqual([1, LIMIT - 31]);
+		r.dones.shift()?.();
+		expect(acks(r.last())).toEqual([1, LIMIT - 31, LIMIT - 30]);
 	});
 
 	it('link_hidden_over_limit_acks_processed', () => {

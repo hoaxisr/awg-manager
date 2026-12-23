@@ -8,6 +8,8 @@ const CLIENT_KEY = 'awgm.terminal.client';
 const INPUT_FRAME = 16_384;
 /** Сколько неразобранного вывода скрытая вкладка принимает, байт (B26): предел памяти браузера. */
 const HIDDEN_QUEUE = 8 * 1024 * 1024;
+/** Меньше этого порция в очереди не стоит, байт: запись в ней занимает память и сама. */
+const CHUNK_COST = 32;
 
 export interface Deps {
 	socket(url: string): WebSocket;
@@ -95,7 +97,7 @@ export function createLink(deps: Deps): Link {
 	let have = 0;
 	/** Подтверждено этому соединению. */
 	let acked = 0;
-	/** Отдано терминалу и ещё не разобрано, байт; вместе с выводом прежних соединений. */
+	/** Отдано терминалу и ещё не разобрано, в счёт `HIDDEN_QUEUE`; вместе с выводом прежних соединений. */
 	let queued = 0;
 	/** Чей вывод на экране. */
 	let shown: string | undefined;
@@ -211,12 +213,13 @@ export function createLink(deps: Deps): Link {
 
 	function onBytes(data: Uint8Array) {
 		have += data.length;
-		queued += data.length;
+		const cost = Math.max(data.length, CHUNK_COST);
+		queued += cost;
 		const n = have;
 		const mine = gen;
 		const at = view;
 		deps.screen.write(data, () => {
-			queued -= data.length;
+			queued -= cost;
 			at.seen = n;
 			if (mine === gen) ack(n);
 			ackHidden();
