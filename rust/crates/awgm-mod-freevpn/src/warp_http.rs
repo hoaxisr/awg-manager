@@ -249,8 +249,15 @@ async fn rollback_failed_registration(
 async fn persist_target_account(
     store: &StoreHandle<ModuleData>,
     target: &PersistTarget,
+    state: &NewRegState,
     mut account: WarpAccount,
 ) -> Result<WarpAccount, FreeVpnError> {
+    // Черновик прежнего хоста нужен дальше, только если его `DELETE` не подтверждён.
+    let unretired: BTreeSet<String> = state
+        .abandoned
+        .lock()
+        .map(|list| list.iter().map(|a| a.id.clone()).collect())
+        .unwrap_or_default();
     match target {
         PersistTarget::PendingRegister { custom_ipv4 } => {
             if let Some(v4) = custom_ipv4 {
@@ -259,7 +266,7 @@ async fn persist_target_account(
             let saved = account.clone();
             update_store(store, move |d| {
                 if let Some(prev) = d.pending_register.take()
-                    && prev.id != saved.id
+                    && unretired.contains(&prev.id)
                 {
                     d.push_pending_retire(prev);
                 }
@@ -276,8 +283,7 @@ async fn persist_target_account(
             };
             update_store(store, move |d| {
                 if let Some(prev) = d.pending_create.take()
-                    && prev.temp_created
-                    && prev.account.id != entry.account.id
+                    && unretired.contains(&prev.account.id)
                 {
                     d.push_pending_retire(prev.account);
                 }
@@ -347,7 +353,7 @@ async fn register_new_on_base(
             input.now_unix,
             origin.clone(),
         );
-        let prelim = match persist_target_account(store, &input.target, prelim.clone()).await {
+        let prelim = match persist_target_account(store, &input.target, state, prelim.clone()).await {
             Ok(saved) => {
                 state.wrote_disk.store(true, Ordering::Relaxed);
                 saved
@@ -403,7 +409,7 @@ async fn register_new_on_base(
     ) {
         Ok((mut account, _)) => {
             account.token_origin = origin;
-            match persist_target_account(store, &input.target, account.clone()).await {
+            match persist_target_account(store, &input.target, state, account.clone()).await {
                 Ok(saved) => {
                     state.wrote_disk.store(true, Ordering::Relaxed);
                     Ok(saved)

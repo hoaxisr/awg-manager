@@ -221,19 +221,19 @@ async fn converge(core: &Core, st: &St) -> Result<Vec<WarpAccount>, FreeVpnError
     let core_owned = snapshot.owned_by_core_ids();
 
     let apply_converge = move |d: &mut ModuleData| -> Vec<WarpAccount> {
-        let _ = reconcile_pending_create(d, &snapshot);
-        let _ = reconcile_pending_register(d);
+        let mut fresh = reconcile_pending_create(d, &snapshot);
+        fresh.extend(reconcile_pending_register(d));
         for id in &core_owned {
             d.mark_owned(id.clone());
         }
-        let _ = d.reconcile_owned(&alive);
-        d.pending_retire.clone()
+        fresh.extend(d.reconcile_owned(&alive));
+        fresh
     };
 
     let mut preview = data.clone();
     let _ = apply_converge(&mut preview);
     if preview == data {
-        return Ok(data.pending_retire);
+        return Ok(Vec::new());
     }
 
     st.update(move |d| Ok(apply_converge(d))).await
@@ -313,17 +313,14 @@ async fn lifecycle(
             Err(gone) => return fail(exit::CORE_GONE, gone),
         }
     }
-    let startup_retired = match converge(core, st).await {
-        Ok(retired) => retired,
-        Err(e) => {
-            let code = if matches!(e, FreeVpnError::Storage(_)) {
-                exit::CONFIG
-            } else {
-                exit::CORE_GONE
-            };
-            return fail(code, format_args!("сведение с ядром не удалось: {e}"));
-        }
-    };
+    if let Err(e) = converge(core, st).await {
+        let code = if matches!(e, FreeVpnError::Storage(_)) {
+            exit::CONFIG
+        } else {
+            exit::CORE_GONE
+        };
+        return fail(code, format_args!("сведение с ядром не удалось: {e}"));
+    }
 
     st.ready.store(true, Ordering::SeqCst);
     if let Err(e) = core.ready().await {
@@ -338,7 +335,7 @@ async fn lifecycle(
 
     // Фоновое снятие регистраций запускается строго после `POST /ready`.
     retire_queue.start(st.clone());
-    for acct in startup_retired {
+    for acct in st.data().pending_retire.clone() {
         st.enqueue_retire(acct);
     }
     st.publish("ready").await;

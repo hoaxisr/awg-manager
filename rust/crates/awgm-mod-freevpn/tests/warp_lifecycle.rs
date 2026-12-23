@@ -579,6 +579,80 @@ async fn warp_item5_patch_failure_rolls_back_then_falls_back_to_alt() {
     );
 }
 
+// B2, B62: черновик, чей `DELETE` на основном хосте подтверждён, после успеха на запасном хосте
+// не попадает в `pendingRetire` — ни при регистрации, ни при создании туннеля.
+#[tokio::test]
+async fn warp_retired_draft_is_not_queued_again() {
+    let responder = |call: &RecordedCall| match (call.method.as_str(), call.url.as_str()) {
+        ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+            FakeReply::ok(200, reg_ok_json("half", "tok-half", false, "free", ""))
+        }
+        ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/half") => FakeReply::ok(503, "down"),
+        ("DELETE", u) if u == format!("{API_BASE_PRIMARY}/reg/half") => FakeReply::ok(204, ""),
+        ("POST", u) if u == format!("{API_BASE_ALT}/reg") => {
+            FakeReply::ok(200, reg_ok_json("alt-ok", "tok-alt", true, "free", ""))
+        }
+        other => panic!("неожиданный вызов: {other:?}"),
+    };
+
+    let d1 = TmpDir::new("fv-dr-reg-s");
+    let (p1, st1) = open_store(&d1, None);
+    let f1 = FakeFetch::new("fv-dr-reg-f", responder);
+    warp_http::register_account(
+        f1.client(),
+        &st1,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest::default(),
+            secret: [71u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
+    )
+    .await
+    .unwrap();
+    let disk1 = read_disk_data(&p1);
+    assert_eq!(disk1.account.unwrap().id, "alt-ok");
+    assert_eq!(disk1.pending_retire, []);
+
+    let d2 = TmpDir::new("fv-dr-create-s");
+    let init = ModuleData {
+        account: Some(sample_official_account("prim", "tok-prim", [72u8; 32])),
+        ..ModuleData::default()
+    };
+    let (p2, st2) = open_store(&d2, Some(&init));
+    let f2 = FakeFetch::new("fv-dr-create-f", responder);
+    let req = ApplyRequest {
+        action: "create".to_owned(),
+        endpoint: "162.159.192.1:2408".to_owned(),
+        colo: String::new(),
+        mode: TargetMode::Kernel,
+        target_id: String::new(),
+        name: "WARP".to_owned(),
+        address_v4: String::new(),
+        protocol: "awg".to_owned(),
+        awg: None,
+        reuse_account: false,
+    };
+    warp_http::prepare_create_new_account(
+        f2.client(),
+        &st2,
+        CreateNewParams {
+            tunnels: &[],
+            used_ipv4: &[],
+            req: &req,
+            secret: [73u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
+    )
+    .await
+    .unwrap();
+    let disk2 = read_disk_data(&p2);
+    assert_eq!(disk2.pending_create.unwrap().account.id, "alt-ok");
+    assert_eq!(disk2.pending_retire, []);
+}
+
 // B3, B4, B5:
 // - при ротации новый ключ пишется в отдельное поле `pendingKey` ДО PATCH, основной слот
 //   остаётся рабочим до HTTP 2xx;

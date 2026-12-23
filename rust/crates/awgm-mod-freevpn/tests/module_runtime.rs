@@ -703,6 +703,59 @@ async fn freevpn_items_1_2_retire_after_ready_and_on_tunnel_deleted() {
     );
 }
 
+// B62: `tunnel.changed` приходит на каждый хук интерфейса — неудавшийся `DELETE` он не повторяет.
+#[tokio::test]
+async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {
+    let mut h = H::new("fv-no-repeat").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "DELETE");
+        if req["url"].as_str().unwrap().ends_with("/reg/stuck") {
+            (503, "cf down".to_owned())
+        } else {
+            (204, String::new())
+        }
+    });
+    let init = ModuleData {
+        pending_retire: vec![sample_acct("stuck", "tok-stuck", [61u8; 32])],
+        owned: vec!["t-fresh2".into()],
+        tunnel_accounts: vec![TunnelAccount {
+            tunnel_mode: TargetMode::Kernel,
+            tunnel_id: "t-fresh2".into(),
+            account: sample_acct("fresh", "tok-fresh", [62u8; 32]),
+        }],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([tunnel_json("t-fresh2", "WARP", "162.159.192.1:2408", Some("freevpn"))]),
+    );
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    let id = "t-fresh2".parse::<TunnelId>().unwrap();
+    for _ in 0..5 {
+        h.fake.emit(CoreEvent::TunnelChanged { id: id.clone() });
+        wait_event_reason(&mut events_rx, "tunnel_changed").await;
+    }
+
+    // Очередь снятия последовательна: снятие удалённого туннеля идёт после всего, что в ней было.
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.emit(CoreEvent::TunnelDeleted { id });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    let stuck = fs
+        .calls()
+        .iter()
+        .filter(|c| c["url"].as_str().unwrap().ends_with("/reg/stuck"))
+        .count();
+    assert_eq!(stuck, 2, "одна попытка на старте модуля: основной и запасной хосты");
+    assert_eq!(m.stop().await, exit::OK);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(disk.pending_retire.len(), 1);
+    assert_eq!(disk.pending_retire[0].id, "stuck");
+}
+
 // Сквозной HTTP API WARP: state, targets (link.kernel), частичный config, импорт с маршрутом
 // в warpApiRoute, лицензия + пустая лицензия 400, addressV4 при создании, reuse + 409,
 // swap с сохранением qlen и persistentKeepalive, один PUT при переименовании + чужой 403,
