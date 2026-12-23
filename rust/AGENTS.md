@@ -63,7 +63,7 @@ All of them must pass. The `dev` feature only allows running an unsigned module;
 reach a release binary (`scripts/rust-dev-gate.sh`). Do not silence clippy with `#[allow]` unless a
 comment next to it says why.
 
-Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/rust/<bin>-<arch>`,
+Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/rust/<arch>/<bin>`,
 static musl. It ships `awgm-core` and `awgm-fetch` only and selects them with `-p`: without `-p`
 cargo builds the whole workspace and merges the dependency features of modules and devkit into the
 core. Do the same when you measure the size by hand.
