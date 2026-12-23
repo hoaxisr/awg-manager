@@ -560,11 +560,9 @@ impl Drop for Changed<'_> {
 pub struct NdmsConfig {
     pub rci: RciConfig,
     pub bus_socket: PathBuf,
-    /// Замок процесса; `start` отдаёт его читателю spool.
+    /// Замок процесса; `start` отдаёт его читателю spool, `connect` — отпускает.
     pub spool: Arc<SpoolLock>,
     pub ndm_dir: PathBuf,
-    /// Ставить ли скрипты хуков: `cleanup` их снимает.
-    pub scripts: bool,
     pub sysfs: PathBuf,
     pub uptime: fn() -> Option<f64>,
 }
@@ -584,6 +582,16 @@ pub struct Running {
     reader_end: Arc<Notify>,
 }
 
+/// Канал без хуков (`cleanup`): ни читателя spool, ни скриптов. Карта интерфейсов обновляется только
+/// списком — снос идёт по свежему.
+pub fn connect(cfg: NdmsConfig) -> Ndms {
+    let rci = transport::spawn(cfg.rci);
+    let bus = bus::spawn(cfg.bus_socket);
+    let saver = save::spawn(rci.clone(), bus, cfg.uptime);
+    let ifaces = ifaces::spawn(rci.clone(), cfg.sysfs.clone());
+    Ndms::new(rci, ifaces, saver, Watchers::default(), cfg.sysfs)
+}
+
 /// Порядок (rci B13): читатель spool → насос хуков в карту → первый полный список →
 /// скрипты хуков. Читатель до списка: событие между списком и чтением не теряется;
 /// скрипты после: до каталога spool они пишут в никуда.
@@ -596,16 +604,13 @@ pub struct Running {
 /// NDMS (`create`, `hold_lists`, `snapshot`…) — их она передаёт другим задачам. Медленный
 /// читатель останавливает и карту: насос, ждущий место в приёмнике, хуки не применяет.
 pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), StartError> {
-    let rci = transport::spawn(cfg.rci);
-    let bus = bus::spawn(cfg.bus_socket);
-    let saver = save::spawn(rci.clone(), bus.clone(), cfg.uptime);
-    let sysfs = cfg.sysfs.clone();
-    let ifaces = ifaces::spawn(rci.clone(), cfg.sysfs);
+    let (spool, ndm_dir) = (cfg.spool.clone(), cfg.ndm_dir.clone());
+    let spool_file = spool.spool_dir().join(hooks::SPOOL_FILE);
+    let ndms = connect(cfg);
     // Каталог и файл spool — tmpfs, не флеш: синхронно.
-    let (reader, mut rx) = hooks::spawn_reader(cfg.spool.clone()).map_err(StartError::Spool)?;
+    let (reader, mut rx) = hooks::spawn_reader(spool).map_err(StartError::Spool)?;
     let (out_tx, out_rx) = mpsc::channel(hooks::HOOKS_CAP);
-    let watchers = Watchers::default();
-    let (pump, pump_watchers) = (ifaces.clone(), watchers.clone());
+    let (pump, pump_watchers) = (ndms.ifaces.clone(), ndms.watchers.clone());
     let reader_end = Arc::new(Notify::new());
     let pump_end = reader_end.clone();
     // Насос кончается вместе с читателем: тот при остановке или своём конце закрывает канал.
@@ -645,13 +650,11 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
         pump_end.notify_one();
     });
     // Р6: ndm мог ещё грузиться — карта остаётся «грязной», следующий snapshot спросит снова.
-    if let Err(e) = ifaces.snapshot(Duration::ZERO).await {
+    if let Err(e) = ndms.ifaces.snapshot(Duration::ZERO).await {
         crate::log::warn(format_args!("ndms: первый список интерфейсов: {e}"));
     }
-    let spool_file = cfg.spool.spool_dir().join(hooks::SPOOL_FILE);
-    let (ndm_dir, scripts) = (cfg.ndm_dir, cfg.scripts);
     // Скрипты лежат на флеше: запись — не на потоке рантайма.
-    let installed = tokio::task::spawn_blocking(move || if scripts { hooks::install(&ndm_dir, &spool_file) } else { Ok(()) })
+    let installed = tokio::task::spawn_blocking(move || hooks::install(&ndm_dir, &spool_file))
         .await
         .unwrap_or_else(|e| Err(io::Error::other(e)));
     if let Err(e) = installed {
@@ -659,7 +662,7 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
         reader.stop().await;
         return Err(StartError::Hooks(e));
     }
-    Ok((Running { ndms: Ndms::new(rci, ifaces, saver, watchers, sysfs), reader, reader_end }, out_rx))
+    Ok((Running { ndms, reader, reader_end }, out_rx))
 }
 
 impl Ndms {
@@ -675,6 +678,27 @@ impl Ndms {
             held: false,
         }
     }
+
+    /// Закрыть приём записей (новая — `WriteError::Closed`) → дождаться записей в полёте
+    /// (R001: их заказ сохранения встанет до `flush`) → сохранение несохранённого; всё — в
+    /// границе `SHUTDOWN_FLUSH_BOUND`.
+    pub async fn close(&self) -> Result<(), SaveError> {
+        self.inflight.send_modify(|s| s.closed = true);
+        let drained = async {
+            // Отправитель жив (`self`): ожидание кончается только нулём.
+            let _ = self.inflight.subscribe().wait_for(|s| s.n == 0).await;
+            self.saver.flush().await
+        };
+        match tokio::time::timeout(SHUTDOWN_FLUSH_BOUND, drained).await {
+            Ok(r) => r,
+            Err(_) => {
+                // Печатается здесь и только здесь: `serve` сообщает лишь итог для кода выхода.
+                let e = SaveError(format!("остановка: сохранение не закончилось за {SHUTDOWN_FLUSH_BOUND:?}"));
+                crate::log::error(&e);
+                Err(e)
+            }
+        }
+    }
 }
 
 impl Running {
@@ -685,27 +709,10 @@ impl Running {
         async move { end.notified().await }
     }
 
-    /// Закрыть приём записей (новая — `WriteError::Closed`) → дождаться записей в полёте
-    /// (R001: их заказ сохранения встанет до `flush`) → сохранение несохранённого; всё — в
-    /// границе `SHUTDOWN_FLUSH_BOUND`. Затем остановка читателя — каталог spool снят.
-    /// Читатель останавливается и при сбое сохранения.
+    /// `Ndms::close`, затем остановка читателя — каталог spool снят. Читатель останавливается и
+    /// при сбое сохранения.
     pub async fn shutdown(self) -> Result<(), SaveError> {
-        let n = &self.ndms;
-        n.inflight.send_modify(|s| s.closed = true);
-        let drained = async {
-            // Отправитель жив (`n`): ожидание кончается только нулём.
-            let _ = n.inflight.subscribe().wait_for(|s| s.n == 0).await;
-            n.saver.flush().await
-        };
-        let r = match tokio::time::timeout(SHUTDOWN_FLUSH_BOUND, drained).await {
-            Ok(r) => r,
-            Err(_) => {
-                // Печатается здесь и только здесь: `serve` сообщает лишь итог для кода выхода.
-                let e = SaveError(format!("остановка: сохранение не закончилось за {SHUTDOWN_FLUSH_BOUND:?}"));
-                crate::log::error(&e);
-                Err(e)
-            }
-        };
+        let r = self.ndms.close().await;
         self.reader.stop().await;
         r
     }
@@ -889,7 +896,6 @@ mod tests {
                 bus_socket: self.d.join("no-bus.sock"),
                 spool: self.lock(),
                 ndm_dir: self.ndm(),
-                scripts: true,
                 sysfs: self.d.join("sysfs"),
                 uptime: up,
             }
@@ -1347,7 +1353,6 @@ mod tests {
             bus_socket: d.join("no-bus.sock"),
             spool: Arc::new(SpoolLock::take(sp.dir().to_owned()).unwrap()),
             ndm_dir: d.join("ndm"),
-            scripts: true,
             sysfs: d.join("sysfs"),
             uptime: up,
         };

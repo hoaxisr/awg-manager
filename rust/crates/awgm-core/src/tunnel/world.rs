@@ -75,7 +75,6 @@ pub(crate) async fn test_world(
         bus_socket: dir.join("no-bus.sock"),
         spool: Arc::new(crate::ndms::hooks::SpoolLock::take(dir.join("spool")).unwrap()),
         ndm_dir: dir.join("ndm"),
-        scripts: true,
         sysfs: sysfs.clone(),
         uptime: || Some(100.0),
     };

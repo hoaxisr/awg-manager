@@ -398,9 +398,9 @@ async fn cleanup_clears_traces_without_module() {
     assert_eq!(writes, [json!({"interface": {"Wireguard9": {"no": true}}})], "{log}");
 }
 
-// Скрипт хука не поставить и не снять (на его месте каталог), `core.sock` не поднять:
-// код 1, а модуль, его следы, право, каталог и остальные скрипты сняты. Мутации: `cleanup` ставит
-// скрипты → канал не поднялся, модуль на месте; отказ `bind` — выход → то же; отказ `hooks::remove`
+// Скрипт хука не поставить и не снять (на его месте каталог), `core.sock` не поднять, spool не
+// читать: код 1, а модуль, его следы, право, каталог и остальные скрипты сняты. Мутации: `start`
+// вместо `connect` → канал не поднялся, модуль на месте; отказ `bind` — выход → то же; отказ `hooks::remove`
 // или `bind` не в итоге → нет в строке — красный.
 #[tokio::test]
 async fn cleanup_blocked_script_and_sock_still_clears() {
@@ -413,6 +413,7 @@ async fn cleanup_blocked_script_and_sock_still_clears() {
     std::fs::remove_file(x.t.join(script)).unwrap();
     write(x.t.join(script).join("x"), "x");
     write(x.t.join("root/var/run/awgm-core/core.sock/x"), "x");
+    write(x.t.join(format!("root{}", awgm_proto::SPOOL_DIR)), "x");
     let (code, log) = x.cleanup().await;
     assert_eq!((code, x.text("hooks").as_str()), (Some(1), "aa\n"), "{log}");
     let last = log.lines().last().unwrap();
@@ -447,6 +448,32 @@ async fn cleanup_undeletable_modules_dir_fails() {
     assert!(log.lines().last().is_some_and(|l| l.starts_with(&want) && l.contains("os error 13")), "{log}");
     assert_eq!((x.mods().exists(), x.no_scripts(), x.rights()), (true, true, json!({"routing": "aa"})), "{log}");
     assert!(x.posts().last().is_some_and(is_save), "{log}");
+}
+
+// Не удалён каталог одного модуля: другой модуль и остатки установок сняты, код 1 с путём. Мутации:
+// `remove_dir_all` на весь каталог; выход на первом отказе → остатки уцелели — красный. Порядок
+// `readdir` любой, поэтому остатков много: `aa` не окажется последним.
+#[tokio::test]
+async fn cleanup_undeletable_module_does_not_hold_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let x = Cx::new("keepone").await;
+    x.put("bb", awgm_proto::VERSION, NONE, |_| {});
+    let junk = (0..50).map(|i| format!(".old{i}/x")).chain([".staging/x".into(), "cc/.new/x".into()]);
+    let junk: Vec<PathBuf> = junk.map(|p| write(x.mods().join(p), "x")).collect();
+    let locked = x.mods().join("aa/1.0");
+    write(locked.join("x"), "x");
+    let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    // Под root права не держат.
+    if File::create(locked.join("проба")).is_ok() {
+        return;
+    }
+    let (code, log) = x.cleanup().await;
+    mode(0o700);
+    assert_eq!(code, Some(1), "{log}");
+    let want = format!("E каталог модулей {}: ", x.mods().join("aa").display());
+    assert!(log.lines().last().is_some_and(|l| l.starts_with(&want) && l.contains("os error 13")), "{log}");
+    assert_eq!((junk.iter().any(|p| p.exists()), x.mods().join("bb").exists(), locked.exists()), (false, false, true), "{log}");
 }
 
 // Право не снято (`core.json` не записать: на месте `.part` — каталог): код 1, остальное снято.

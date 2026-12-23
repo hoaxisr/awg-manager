@@ -169,13 +169,33 @@ pub(super) fn remove(path: &Path) {
 }
 
 /// `remove` с отказом вместо строки журнала; пути нет — успех.
-pub fn try_remove(path: &Path) -> io::Result<()> {
+fn try_remove(path: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
     }
+}
+
+/// Каталог модулей целиком (`cleanup`). `remove_dir_all` встал бы на первом отказе, поэтому записи
+/// каталога удаляются по одной, сам он — если отказов нет. Ссылка на его месте снимается сама, без
+/// того, что за ней. Возврат — отказы, каждый с путём. Блокирующее.
+pub fn remove_modules(modules: &Path) -> Vec<io::Error> {
+    let mut failed = Vec::new();
+    if std::fs::symlink_metadata(modules).is_ok_and(|m| m.is_dir()) {
+        match std::fs::read_dir(modules) {
+            Err(e) => failed.push(at(modules, e)),
+            Ok(dir) => failed.extend(dir.filter_map(|e| match e {
+                Ok(e) => try_remove(&e.path()).map_err(|err| at(&e.path(), err)).err(),
+                Err(e) => Some(at(modules, e)),
+            })),
+        }
+    }
+    if failed.is_empty() {
+        failed.extend(try_remove(modules).map_err(|e| at(modules, e)).err());
+    }
+    failed
 }
 
 /// Место под установку (B9): архив, распакованное и запас. `statfs` на ubifs сжатия не

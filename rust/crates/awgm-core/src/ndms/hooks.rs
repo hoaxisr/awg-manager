@@ -202,8 +202,8 @@ impl SpoolLock {
         };
         let parent_created = std::fs::symlink_metadata(parent).is_err();
         // 0700: в этом же каталоге `core.sock` (MODULES.md §8); замок создаёт его первым.
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
-        let lock = lock_exclusive(parent)?;
+        let dir = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
+        let lock = dir.and_then(|()| lock_exclusive(parent)).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", parent.display())))?;
         Ok(SpoolLock { spool_dir, parent_created, lock })
     }
 
@@ -281,7 +281,7 @@ fn lock_exclusive(dir: &Path) -> io::Result<File> {
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
         let e = io::Error::last_os_error();
         if e.kind() == io::ErrorKind::WouldBlock {
-            return Err(io::Error::new(e.kind(), format!("{}: занят другим процессом awgm-core: ядром, `cleanup` или `ndms watch`", dir.display())));
+            return Err(io::Error::new(e.kind(), "занят другим процессом awgm-core: ядром, `cleanup` или `ndms watch`"));
         }
         return Err(e);
     }
@@ -294,7 +294,7 @@ fn lock_exclusive(dir: &Path) -> io::Result<File> {
 fn locked_at(f: File, dir: &Path) -> io::Result<File> {
     let (held, at) = (f.metadata()?, std::fs::metadata(dir)?);
     if (held.dev(), held.ino()) != (at.dev(), at.ino()) {
-        return Err(io::Error::other(format!("spool {}: каталог заменён во время захвата", dir.display())));
+        return Err(io::Error::other("каталог заменён во время захвата"));
     }
     Ok(f)
 }
@@ -593,6 +593,17 @@ mod tests {
     }
     fn spawn_reader_with(d: PathBuf, cap: u64) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
         super::spawn_reader_with(Arc::new(SpoolLock::take(d)?), cap)
+    }
+
+    // Причина без пути не говорит, что чинить. Мутация: без `map_err` в `take` → пути нет, красный.
+    #[test]
+    fn spool_lock_error_names_path() {
+        let t = TmpDir::new("lock-path");
+        std::fs::write(t.join("run"), "x").unwrap();
+        for d in ["run", "run/awgm-core"] {
+            let e = SpoolLock::take(t.join(d).join("spool")).map(drop).unwrap_err();
+            assert!(e.to_string().starts_with(&format!("{}: ", t.join(d).display())), "{e}");
+        }
     }
 
     fn ino(p: &Path) -> u64 {

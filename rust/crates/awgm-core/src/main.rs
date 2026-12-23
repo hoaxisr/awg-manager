@@ -366,7 +366,6 @@ fn ndms_config(root: &Path, rci: Option<SocketAddr>, firmware: Option<Firmware>,
         bus_socket: under(root, BUS_SOCKET),
         spool,
         ndm_dir: under(root, NDM_DIR),
-        scripts: true,
         sysfs: under(root, "/sys/class/net"),
         uptime: ndms::save::read_uptime,
     }
@@ -618,16 +617,15 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let bus = bus::Bus::new("cleanup".to_owned());
     let exclusive = Exclusive::new(store.clone(), bus.clone(), root.to_owned(), reg.clone());
     let (ndm, ndmc, fw) = (cfg.ndm_dir.clone(), cfg.rci.ndmc.clone(), cfg.rci.firmware);
-    // Скрипты не ставятся: на каталоге, куда не записать, снять модули всё равно нужно. Приёмник хуков
-    // не нужен: карту интерфейсов насос ведёт и без него.
-    let (running, _) = facade::start(NdmsConfig { scripts: false, ..cfg }).await.map_err(|e| e.to_string())?;
+    // Без хуков: события здесь никто не ждёт, а отказ spool или скриптов отменил бы удаление.
+    let ndms = facade::connect(cfg);
     let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules") };
     let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
     let listener = coresock::bind(&paths.run);
     let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
     let cs = match listener {
         Ok(cl) => {
-            let r = coresock::router(CoreSock { tunnels: None, ndms: running.ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
+            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
             Some(Server::spawn(|rx| coresock::serve(cl, r, async move {
                 let _ = rx.await;
             })))
@@ -640,25 +638,25 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     };
     // Каталог выпуска и помощник — для установки: её здесь нет.
     let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ndms: running.ndms.clone(), bus };
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ndms: ndms.clone(), bus };
     install::remove_all(&ctx).await;
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
     }
+    // Под маску файлов попадают и скрипты панели 2.x (`51-awgm-tunnel-fw.sh`): рядом с 3.0 они лишние.
     failed.extend(install::unmark_all(&ctx).await.err().map(|e| format!("хуки модулей: {}", e.message)));
     if read {
-        // Ссылка на месте каталога снимается сама, без того, что за ней.
-        let d = dir.clone();
-        match blocking(move || disk::try_remove(&d)).await {
-            Err(e) => failed.push(format!("каталог модулей {}: {e}", dir.display())),
+        let left = tokio::task::spawn_blocking(move || disk::remove_modules(&dir)).await.unwrap_or_else(|e| vec![e.into()]);
+        if left.is_empty() {
             // Модулей больше нет — права тоже. После каталога: на полном `/opt` место для записи
             // `core.json` освобождает он.
-            Ok(()) => failed.extend(exclusive.forget_all().await.into_iter().map(|(n, e)| format!("право модуля {n}: {}", e.text()))),
+            failed.extend(exclusive.forget_all().await.into_iter().map(|(n, e)| format!("право модуля {n}: {}", e.text())));
         }
+        failed.extend(left.into_iter().map(|e| format!("каталог модулей {e}")));
     }
     // Снятое прежним `cleanup`, который прервали до сохранения, иначе вернулось бы с перезагрузкой.
-    running.ndms.saver().request();
-    if running.shutdown().await.is_err() {
+    ndms.saver().request();
+    if ndms.close().await.is_err() {
         failed.push("конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
     }
     failed.extend(blocking(move || hooks::remove(&ndm)).await.err().map(|e| format!("скрипты хуков ndm: {e}")));
@@ -1225,6 +1223,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cleanup_does_not_start_modules_or_tunnels() {
         use module::{hold_clock, mkfifo};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::unix::pipe;
         let (t, f, _tokens, cfg) = cleanup_env().await;
         put(t.join("root/etc/components.xml"), r#"<components version="5.02.C.2.0-1" model="KN-1810"></components>"#);
         // Поднятый WAN: без него супервизор туннель не запускает.
@@ -1253,21 +1253,30 @@ mod tests {
         }
         mkfifo(&t.join("at"));
         mkfifo(&t.join("gate"));
-        let (at, gate, g) = (t.join("at"), t.join("gate"), f.clone());
+        // Оба конца открыты здесь: `open` FIFO не ждёт другой стороны, и упавший тест не повиснет на нём.
+        let mut both = pipe::OpenOptions::new();
+        both.read_write(true);
+        let (mut at, mut gate) = (both.open_receiver(t.join("at")).unwrap(), both.open_sender(t.join("gate")).unwrap());
         let removed = |id: &str| json!({"interface": {id: {"no": true}}});
         let (aa, bb) = (removed("Wireguard8"), removed("Wireguard9"));
-        let last = bb.clone();
-        let hook = tokio::spawn(async move {
-            tokio::task::spawn_blocking(move || std::fs::read(at).unwrap()).await.unwrap();
-            tokio::time::sleep(supervisor::GATEWAY_STABLE + Duration::from_secs(1)).await;
-            // Дальше работают процессы, а не сроки: часы стоят, пока оба модуля не сняты.
+        let hook = async {
+            // Пока работают процессы, а не сроки, часы стоят.
             let clock = hold_clock();
-            tokio::task::spawn_blocking(move || std::fs::write(gate, "x\n").unwrap()).await.unwrap();
-            g.wait_post(&last).await;
+            at.read_u8().await.unwrap();
             drop(clock);
-        });
-        cleanup_with(&t.join("data"), &t.join("root"), cfg).await.unwrap();
-        hook.await.unwrap();
+            tokio::time::sleep(supervisor::GATEWAY_STABLE + Duration::from_secs(1)).await;
+            let clock = hold_clock();
+            gate.write_all(b"x\n").await.unwrap();
+            f.wait_post(&bb).await;
+            drop(clock);
+        };
+        let (data, root) = (t.join("data"), t.join("root"));
+        let mut clean = std::pin::pin!(cleanup_with(&data, &root, cfg));
+        tokio::select! {
+            biased;
+            () = hook => clean.await.unwrap(),
+            r = &mut clean => panic!("cleanup кончился раньше хука: {r:?}"),
+        }
         assert_eq!(std::fs::read_to_string(t.join("runs")).unwrap_or_default(), "");
         let flat = f.posts().into_iter().flat_map(|p| match p {
             serde_json::Value::Array(a) => a,

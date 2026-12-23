@@ -1481,10 +1481,11 @@ pub(crate) mod tests {
     }
 
     /// Удержание приостановленных часов: пока задача в полёте, рантайм их сам не переводит.
+    /// Срок — предохранитель: сломанный код доходит до своих сроков и роняет тест, а не вешает его.
     pub(crate) fn hold() -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         tokio::task::spawn_blocking(move || {
-            let _ = rx.recv();
+            let _ = rx.recv_timeout(Duration::from_secs(60));
         });
         tx
     }
