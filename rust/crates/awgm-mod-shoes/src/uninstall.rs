@@ -120,7 +120,7 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
     };
     let mut ids = found.clone();
     ids.extend(owned.tun.clone());
-    let mut routes = None;
+    let mut kept = BTreeSet::new();
     for id in &ids {
         // The record is of the recorded interface.
         let recorded = match &owned.tun {
@@ -128,23 +128,21 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
             _ => &[],
         };
         let all = known_routes(core, id, recorded).await;
-        if let Err(e) = remove_routes(core, store, id, &all).await
-            && owned.tun.as_ref() == Some(id)
-        {
-            routes = Some(e);
+        // An interface removed under a rejecting route can leave the refusal
+        // in the kernel until a reboot (F758): it stays, with its routes.
+        if let Err(e) = remove_routes(core, store, id, &all).await {
+            kept.insert(id.clone());
+            left.push(if found.contains(id) {
+                format!("the interface {id} stays, its routes were not removed: {e}")
+            } else {
+                format!("the routes to {id} may stay: {e}")
+            });
         }
     }
-    for id in &ids {
+    for id in ids.difference(&kept) {
         if let Err(e) = tun::delete(core, id).await {
             left.push(format!("the interface {id} stays: {e}"));
         }
-    }
-    // Routes go with their interface. One that does not carry the label is not
-    // removed, so what was routed to it may still be there.
-    if let (Some(e), Some(id)) = (routes, &owned.tun)
-        && !found.contains(id)
-    {
-        left.push(format!("the routes to {id} may stay: {e}"));
     }
     left
 }

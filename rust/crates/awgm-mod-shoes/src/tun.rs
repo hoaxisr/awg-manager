@@ -116,6 +116,13 @@ pub async fn configure(core: &Core, id: &str) -> Result<(), CoreError> {
     write(core, cmds, &tolerate).await
 }
 
+/// Whether routes are added as rejecting ones, the `reject` of 2.x
+/// (`routes.go`, `addRoutePayload`), so that while shoes does not take the
+/// traffic it does not go past it either (Q17). That `reject` acts only while
+/// the interface is unavailable is an assumption, and 2.x notes the opposite of
+/// its stand; if it acts always, this is what to change.
+const REJECT: bool = true;
+
 /// The comment of every route of the module.
 const COMMENT: &str = "awgm shoes";
 
@@ -197,6 +204,9 @@ fn route_command(id: &str, net: Net, add: bool) -> Value {
         route["no"] = json!(true);
     } else {
         route["auto"] = json!(true);
+        if REJECT {
+            route["reject"] = json!(true);
+        }
         // By it the module knows its routes again (B51). 2.x comments IPv4
         // routes only; its stand has NDMS keeping one on IPv6 too.
         route["comment"] = json!(COMMENT);
@@ -308,14 +318,16 @@ mod tests {
         );
     }
 
-    // B51: the forms of 2.x for both families.
+    // B51, B63: the forms of 2.x for both families. An addition rejects; a
+    // removal names the route without `reject`, as 2.x does.
     #[test]
     fn b51_route_commands() {
         let net = |s| Net::parse(s).expect("a range");
         assert_eq!(
             route_command("OpkgTun0", net("198.18.0.0/15"), true),
-            json!({"ip": {"route": {"interface": "OpkgTun0", "auto": true, "network": "198.18.0.0",
-                                    "mask": "255.254.0.0", "comment": "awgm shoes"}}})
+            json!({"ip": {"route": {"interface": "OpkgTun0", "auto": true, "reject": true,
+                                    "network": "198.18.0.0", "mask": "255.254.0.0",
+                                    "comment": "awgm shoes"}}})
         );
         assert_eq!(
             route_command("OpkgTun0", net("198.18.0.0/15"), false),
@@ -324,8 +336,8 @@ mod tests {
         );
         assert_eq!(
             route_command("OpkgTun0", net("fc00::/18"), true),
-            json!({"ipv6": {"route": {"interface": "OpkgTun0", "auto": true, "prefix": "fc00::/18",
-                                      "comment": "awgm shoes"}}})
+            json!({"ipv6": {"route": {"interface": "OpkgTun0", "auto": true, "reject": true,
+                                      "prefix": "fc00::/18", "comment": "awgm shoes"}}})
         );
         assert_eq!(
             route_command("OpkgTun0", net("fc00::/18"), false),

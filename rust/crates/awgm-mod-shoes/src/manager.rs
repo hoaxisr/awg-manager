@@ -57,6 +57,8 @@ pub enum Msg {
         watch: u64,
         told: Result<Lists, ControllerError>,
     },
+    /// Set the routes while no shoes answers.
+    Unserved,
     /// Write the next batch of routes.
     Routes,
     Settled(u64),
@@ -100,6 +102,8 @@ pub struct Snapshot {
     pub rule_lists: Vec<ListState>,
     /// Why the ranges of the lists are not followed.
     pub rule_lists_error: Option<String>,
+    /// Destinations the router rejects while shoes does not take them (Q17).
+    pub blocked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -311,6 +315,11 @@ impl Manager {
                 }
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
                 Msg::Lists { watch, told } => self.lists_told(watch, told),
+                Msg::Unserved => {
+                    if !self.answered {
+                        self.sync_routes();
+                    }
+                }
                 Msg::Routes => {
                     self.routes.queued = false;
                     self.route_step();
@@ -349,6 +358,7 @@ impl Manager {
             pending_routes: self.routes.pending(),
             rule_lists: self.list_states.clone(),
             rule_lists_error: self.lists_error.clone(),
+            blocked: self.blocked(running && self.answered),
         };
         let changed = {
             let mut shared = lock(&self.shared);
@@ -366,6 +376,19 @@ impl Manager {
         if changed || command {
             publish(&self.rt, &self.core, STATE);
         }
+    }
+
+    /// What can be on the router is what is recorded, whichever process
+    /// wrote it.
+    fn blocked(&self, serving: bool) -> Vec<String> {
+        if serving {
+            return Vec::new();
+        }
+        let recorded = self.store.get().owned.routes.clone();
+        recorded
+            .into_iter()
+            .filter(|r| !self.routes.refused.contains(r))
+            .collect()
     }
 
     fn problem(&mut self, code: &'static str, message: impl std::fmt::Display) {
@@ -421,8 +444,20 @@ impl Manager {
         }
     }
 
-    /// shoes, the interface and the configuration, as the holder of the right.
+    /// The interface, shoes and the routes, as the holder of the right.
     fn engage(&mut self) {
+        let iface = self.interface();
+        self.run_engine(iface);
+        // Without a shoes that answers, the routes follow the model at once:
+        // they reject (Q17). With one, when it has taken the configuration. A
+        // message of its own: no answer waits for the writes.
+        if !self.answered {
+            let _ = self.host.0.send(Msg::Unserved);
+        }
+    }
+
+    /// shoes and its configuration.
+    fn run_engine(&mut self, iface: Result<Iface, CoreError>) {
         let engine = match detect(&self.executable, MINIMUM_VERSION) {
             Ok(engine @ EngineInfo::Ready { .. }) => engine,
             Ok(other) => {
@@ -442,7 +477,7 @@ impl Manager {
             .into_iter()
             .filter_map(|t| Some((t.id, t.link?.kernel)))
             .collect();
-        let iface = match self.interface() {
+        let iface = match iface {
             Ok(iface) => iface,
             Err(e) => return self.problem("shoes.ndms", e),
         };
@@ -616,13 +651,15 @@ impl Manager {
             return;
         }
         let model = self.store.get().model.clone();
-        // Without the lists their routes would be taken for unwanted: wait for
-        // the report, unless none is coming.
-        if model.routes_by_lists() && self.lists.is_none() && self.lists_error.is_none() {
-            return;
-        }
+        // Without the lists their routes would be taken for unwanted, and what
+        // they reject would go direct: until the lists are read, what is
+        // recorded stays.
+        let unread = model.routes_by_lists() && self.lists.is_none();
         let none = Lists::new();
-        let (wanted, states) = model.routes(self.lists.as_ref().unwrap_or(&none));
+        let (mut wanted, states) = model.routes(self.lists.as_ref().unwrap_or(&none));
+        if unread {
+            wanted.extend(self.store.get().owned.routes.iter().cloned());
+        }
         for list in &states {
             if let Some(why) = &list.over_limit
                 && !self.list_states.contains(list)
@@ -910,9 +947,22 @@ impl Manager {
             error = error.replace(&set.url, &list.url);
         }
         let name = list.as_ref().map_or("?", |l| l.tag.as_str());
-        let message = format!(
-            "the rule list {name} could not be downloaded: {error}. A list can be downloaded through a tunnel"
-        );
+        // The routes reject while shoes does not run, and a list is fetched
+        // before its TUN (Q25). The address of the server is not known here, so
+        // the words hold whether it is routed or not.
+        let advice = match list.as_ref().and_then(|l| l.via.as_ref()) {
+            None => {
+                "It can be downloaded through a tunnel. If rules route or block the address \
+                     of its server, a direct download is rejected while shoes does not run: put a \
+                     direct rule with that address before them and enable again"
+            }
+            Some(_) => {
+                "Check the tunnel. If rules route or block the IPv6 address of its server \
+                        and the tunnel has no IPv6 route, the download is rejected while shoes does \
+                        not run: put a direct rule with that address before them and enable again"
+            }
+        };
+        let message = format!("the rule list {name} could not be downloaded: {error}. {advice}");
         self.problem("shoes.rule_list", message);
         if let Some(last) = &mut self.last_error {
             last.rule_list = list;

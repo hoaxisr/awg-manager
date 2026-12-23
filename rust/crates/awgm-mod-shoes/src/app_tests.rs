@@ -693,7 +693,7 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
         new,
         [
             json!({"ip": {"route": {"interface": "OpkgTun0", "no": true, "network": "203.0.113.0", "mask": "255.255.255.0"}}}),
-            json!({"ip": {"route": {"interface": "OpkgTun0", "auto": true, "network": "192.0.2.0", "mask": "255.255.255.0", "comment": "awgm shoes"}}}),
+            json!({"ip": {"route": {"interface": "OpkgTun0", "auto": true, "reject": true, "network": "192.0.2.0", "mask": "255.255.255.0", "comment": "awgm shoes"}}}),
         ]
     );
     assert_eq!(
@@ -1242,6 +1242,11 @@ async fn b46_b48_a_failed_list_is_named_and_not_retried() {
         message.contains("through a tunnel") && message.contains("404"),
         "{message}"
     );
+    // The routes may be what keeps the list away (Q25).
+    assert!(
+        message.contains("rejected while shoes does not run") && message.contains("direct rule"),
+        "{message}"
+    );
     assert!(!state.to_string().contains("secret"), "{state}");
     h.events(3).await;
     assert_eq!(h.starts().len(), 2);
@@ -1279,6 +1284,11 @@ async fn b48_a_list_that_fails_a_reload_is_named() {
     assert_eq!(
         state["lastError"]["ruleList"],
         json!({"tag": "ads", "url": "https://lists.example/a.srs", "via": "t-aaaaaa"})
+    );
+    let message = state["lastError"]["message"].as_str().expect("text");
+    assert!(
+        message.contains("Check the tunnel") && message.contains("IPv6"),
+        "{message}"
     );
     // The refused file is replaced, and what was said of the list remains.
     while h.yaml().contains("lists.example") {
@@ -1324,9 +1334,10 @@ async fn b59_b60_routes_follow_the_lists() {
     );
     assert_eq!(state["ruleListsError"], Value::Null);
     assert_eq!(state["lastError"], Value::Null);
+    // The rule's own range does not wait for the list.
     assert_eq!(
         h.route_changes(0),
-        [format!("+192.0.2.0/{C}"), format!("+203.0.113.0/{C}")]
+        [format!("+203.0.113.0/{C}"), format!("+192.0.2.0/{C}")]
     );
     assert_eq!(
         h.data()["owned"]["routes"],
@@ -1550,7 +1561,10 @@ fn routed(nets: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn b61_what_a_failed_write_may_have_added_is_removed() {
     let mut h = H::holder().await;
-    h.store(&one_list());
+    // Only the list's ranges, so that the first write is of them.
+    let mut listed = one_list();
+    listed["rules"][0]["ipCidrs"] = json!([]);
+    h.store(&listed);
     h.lists(&[(
         "ads",
         &ranges(&["45.0.0.0/24", "45.0.2.0/24", "45.0.4.0/24"]),
@@ -1560,7 +1574,7 @@ async fn b61_what_a_failed_write_may_have_added_is_removed() {
     router.broken.store(1, std::sync::atomic::Ordering::SeqCst);
     let m = h.started().await;
     soon(&mut h, |s| s["lastError"]["code"] == "shoes.ndms").await;
-    assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.0.0"]));
+    assert_eq!(router.table(), routed(&["45.0.0.0", "45.0.2.0"]));
 
     let without = model(json!({
         "rules": [{"ipCidrs": ["203.0.113.0/24"], "target": {"tunnel": "t-aaaaaa"}}],
@@ -1735,8 +1749,11 @@ async fn b61_routes_are_written_in_batches_between_commands() {
     h.fake.on("POST", "/ndms/write", move |r| {
         if r.body["cmds"][0]["ip"]["route"].is_object() {
             let _ = first.send(());
-            // Holds the first batch until the disable is on its way.
-            let _ = gate.lock().expect("no panic").recv();
+            // Holds the first batch until the disable is on its way, without
+            // holding the worker's I/O with it.
+            tokio::task::block_in_place(|| {
+                let _ = gate.lock().expect("no panic").recv();
+            });
         }
     });
     let m = h.started().await;
@@ -1766,6 +1783,134 @@ async fn b61_routes_are_written_in_batches_between_commands() {
     assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
     h.written(|s| s["interface"].is_null()).await;
     assert_eq!(m.stop().await, exit::OK);
+}
+
+// B63: shoes that never starts leaves what the rules send into a tunnel
+// rejected, not direct, and the state says which. Without the sync before
+// shoes answers nothing is written here: red.
+#[tokio::test]
+async fn b63_a_start_that_fails_still_rejects() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let router = Router::serve(&h);
+    std::fs::write(h.path("fail"), "shoes: no\n").expect("written");
+    let m = h.started().await;
+    let state = soon(&mut h, |s| {
+        s["lastError"]["code"] == "shoes.exited" && s["running"] == false && s["pendingRoutes"] == 0
+    })
+    .await;
+    // The pools of Fake DNS are routes too.
+    let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
+    assert_eq!(state["blocked"], all);
+    assert!(router.table().contains(&routed(&["203.0.113.0"])[0]));
+    let added: Vec<Value> = h
+        .commands()
+        .into_iter()
+        .filter(|c| c["ip"]["route"].is_object())
+        .collect();
+    assert!(!added.is_empty());
+    assert!(
+        added.iter().all(|c| c["ip"]["route"]["reject"] == true),
+        "{added:?}"
+    );
+
+    std::fs::remove_file(h.path("fail")).expect("removed");
+    let changed = model(json!({"rules": [{"ipCidrs": ["192.0.2.0/24"],
+                                           "target": {"tunnel": "t-aaaaaa"}}]}));
+    assert_eq!(h.put_model(&changed).await.0, 204);
+    let state = h.serving().await;
+    assert_eq!(state["blocked"], json!([]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B63: shoes killed twice stays stopped, and its routes stay.
+#[tokio::test]
+async fn b63_routes_stay_when_shoes_dies_for_good() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let router = Router::serve(&h);
+    let m = h.started().await;
+    let state = soon(&mut h, |s| s["ready"] == true && s["pendingRoutes"] == 0).await;
+    assert_eq!(state["blocked"], json!([]));
+    std::fs::write(h.path("fail"), "shoes: no\n").expect("written");
+    let pid: i32 = h.starts()[0].parse().expect("a pid");
+    // SAFETY: the shoes of this test.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let state = soon(&mut h, |s| s["running"] == false).await;
+    // The pools of Fake DNS are routes too.
+    let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
+    assert_eq!(state["blocked"], all);
+    assert!(router.table().contains(&routed(&["203.0.113.0"])[0]));
+    assert!(!h.route_changes(0).iter().any(|c| c.starts_with('-')));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B63: a list that was not read in this run keeps what an earlier one routed,
+// and it is added again, rejecting. A recorded route without it, from an
+// earlier version of the module, gets it the same way.
+#[tokio::test]
+async fn b63_a_list_not_read_keeps_its_routes() {
+    let mut h = H::holder().await;
+    let mut data = json!({"schema": 1, "model": one_list(),
+                          "owned": {"tun": "OpkgTun0", "routes": []}});
+    data["owned"]["routes"] = json!(["203.0.113.0/24", "45.0.0.0/24"]);
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    let router = Router::serve(&h);
+    std::fs::write(
+        h.path("fail"),
+        "shoes: rule bootstrap ads: 404; no direct fallback\n",
+    )
+    .expect("written");
+    let m = h.started().await;
+    let state = soon(&mut h, |s| {
+        s["running"] == false && s["pendingRoutes"] == 0 && !s["lastError"].is_null()
+    })
+    .await;
+    assert_eq!(state["lastError"]["ruleList"]["tag"], "ads");
+    assert_eq!(state["blocked"], json!(["203.0.113.0/24", "45.0.0.0/24"]));
+    assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.0.0"]));
+    assert!(!h.route_changes(0).iter().any(|c| c.starts_with('-')));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B64: a disable removes the routes, then the interface.
+#[tokio::test]
+async fn b64_routes_go_before_the_interface() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let _router = Router::serve(&h);
+    let m = h.started().await;
+    soon(&mut h, |s| s["ready"] == true && s["pendingRoutes"] == 0).await;
+    assert_eq!(h.post("disable", json!({})).await.0, 204);
+    let requests = h.fake.requests();
+    let removal = requests
+        .iter()
+        .position(|r| r.body["cmds"][0]["ip"]["route"]["no"] == true)
+        .expect("a removal");
+    let delete = requests
+        .iter()
+        .position(|r| r.method == "DELETE" && r.path.starts_with("/ndms/interfaces"))
+        .expect("the interface is removed");
+    assert!(removal < delete);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B64: an interface whose routes were not removed stays (F758).
+#[tokio::test]
+async fn b64_uninstall_keeps_the_interface_of_a_route_that_stays() {
+    let h = H::holder().await;
+    installed(&h, Value::Null);
+    let no = json!({"code": "ndms_rejected", "message": "no"});
+    h.fake.rule("POST", "/ndms/write", 502, no);
+    assert_eq!(uninstall(&h).await, 1);
+    assert!(
+        !h.requests()
+            .iter()
+            .any(|r| r.starts_with("DELETE /ndms/interfaces")),
+        "{:?}",
+        h.requests()
+    );
+    assert_eq!(h.data()["owned"]["tun"], "OpkgTun0");
 }
 
 // B42: what is refused leaves the file as it was.
