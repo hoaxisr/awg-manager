@@ -746,7 +746,7 @@ mod tests {
     use std::thread;
     use tar::{Builder, EntryType, Header};
 
-    const VERSION: &str = "0.9.2-1";
+    const VERSION: &str = "0.9.3-1";
 
     struct TempDir {
         path: PathBuf,

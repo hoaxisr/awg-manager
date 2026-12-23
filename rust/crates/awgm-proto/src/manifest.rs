@@ -128,6 +128,7 @@ pub enum ShellSection {
     Internet,
     Servers,
     Home,
+    Rules,
     System,
 }
 
@@ -214,6 +215,9 @@ impl Manifest {
                 return bad(field, p, "путь — относительный, без ..");
             }
         }
+        for (i, e) in self.executors.iter().enumerate() {
+            text(format!("executors[{i}].name"), &e.name, LABEL_MAX)?;
+        }
         let public = format!("/api/m/{}/", self.name);
         for (i, p) in self.public.iter().enumerate() {
             if !p.starts_with(&public) {
@@ -236,9 +240,10 @@ impl Manifest {
             addr(format!("menu[{i}].href"), &m.href)?;
             id(format!("menu[{i}].id"), &m.id)?;
             label(&format!("menu[{i}].label"), &m.label)?;
-            if let Section::New { id: s, label: l, .. } = &m.section {
+            if let Section::New { id: s, label: l, icon } = &m.section {
                 id(format!("menu[{i}].section.id"), s)?;
                 label(&format!("menu[{i}].section.label"), l)?;
+                text(format!("menu[{i}].section.icon"), icon, LABEL_MAX)?;
             }
         }
         if let Some(x) = &self.exclusive {
@@ -408,6 +413,16 @@ mod tests {
         assert_eq!(Capability::NdmsRead.as_str(), "ndms.read");
     }
 
+    // П14: разделы оболочки — закрытый список. Мутации: убрать `Rules`; добавить `Manage` → красный.
+    #[test]
+    fn shell_sections_match_panel() {
+        let section = |s: &str| Manifest::parse(&with(|v| v["menu"][0]["section"] = json!(s))).map(|m| m.menu[0].section.clone());
+        for s in ["status", "internet", "servers", "home", "rules", "system"] {
+            assert_eq!(serde_json::to_value(section(s).unwrap()).unwrap(), json!(s));
+        }
+        assert!(matches!(section("manage"), Err(ManifestError::Json(_))));
+    }
+
     // Мутация: снять `deny_unknown_fields` у `Manifest` → красный.
     #[test]
     fn manifest_unknown_field_named() {
@@ -488,11 +503,11 @@ mod tests {
         fn lock(v: &mut Value, path: &str, title: &str) {
             v["exclusive"] = json!({"group": "g", "locks": [{"path": path, "title": title}]});
         }
-        fn section(v: &mut Value, ru: &str, en: &str) {
-            v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": ru, "en": en}, "icon": "globe"});
+        fn section(v: &mut Value, ru: &str, en: &str, icon: &str) {
+            v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": ru, "en": en}, "icon": icon});
         }
         // Поле, предел, обязательное начало, запись.
-        let fields: [(&str, usize, &str, Put); 14] = [
+        let fields: [(&str, usize, &str, Put); 16] = [
             ("author", 64, "", |v, s| v["author"] = json!(s)),
             ("title.ru", 64, "", |v, s| v["title"]["ru"] = json!(s)),
             ("title.en", 64, "", |v, s| v["title"]["en"] = json!(s)),
@@ -500,12 +515,14 @@ mod tests {
             ("description.en", 256, "", |v, s| v["description"]["en"] = json!(s)),
             ("menu[0].label.ru", 64, "", |v, s| v["menu"][0]["label"]["ru"] = json!(s)),
             ("menu[0].label.en", 64, "", |v, s| v["menu"][0]["label"]["en"] = json!(s)),
-            ("menu[0].section.label.ru", 64, "", |v, s| section(v, s, "a")),
-            ("menu[0].section.label.en", 64, "", |v, s| section(v, "a", s)),
+            ("menu[0].section.label.ru", 64, "", |v, s| section(v, s, "a", "globe")),
+            ("menu[0].section.label.en", 64, "", |v, s| section(v, "a", s, "globe")),
+            ("menu[0].section.icon", 64, "", |v, s| section(v, "a", "a", s)),
             ("exclusive.locks[0].title", 64, "", |v, s| lock(v, "/tmp/x", s)),
             ("exclusive.locks[0].path", 256, "/", |v, s| lock(v, s, "X")),
             ("public[0]", 256, "/api/m/x-foo/", |v, s| v["public"] = json!([s])),
             ("bin", 256, "", |v, s| v["bin"] = json!(s)),
+            ("executors[0].name", 64, "", |v, s| v["executors"][0]["name"] = json!(s)),
             ("executors[0].path", 256, "", |v, s| v["executors"][0]["path"] = json!(s)),
         ];
         let mut bad = vec!["a\nb".to_owned()];

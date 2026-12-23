@@ -782,7 +782,8 @@ pub(in crate::ndms) mod tests {
     /// SCGI-сокет — тот же RCI (обход 5.01.C.9): прямое подключение к нему тоже мимо очереди.
     /// `UnixStream::connect` — ещё и у шины (свой сокет событий, не RCI); `TcpStream` и
     /// клиент hyper — ещё и у `awgm-core api` (HTTP ядра); `UnixStream` и клиент hyper — у
-    /// прокси модулей (сокет модуля).
+    /// прокси модулей (сокет модуля). `TcpStream` там — принятое соединение клиента: сам прокси по
+    /// TCP не подключается.
     #[test]
     fn rci_only_transport_connects_to_79() {
         let (mut found, mut saw_transport, mut saw_scgi) = (Vec::new(), false, false);
@@ -799,6 +800,7 @@ pub(in crate::ndms) mod tests {
                     ("apiclient.rs", "TcpStream" | "hyper::client") => {}
                     // Прокси `/api/m/*` — сокет модуля, не RCI.
                     ("module/proxy.rs", "UnixStream::connect" | "hyper::client") => {}
+                    ("module/proxy.rs", "TcpStream") if !code.contains("TcpStream::connect") => {}
                     _ => found.push((rel.clone(), needle)),
                 }
             }

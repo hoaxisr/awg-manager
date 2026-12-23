@@ -151,7 +151,8 @@ pub struct View {
     /// Последний отказ каждого модуля; стирается началом операции над ним же (B17).
     pub errors: BTreeMap<ModuleName, OpError>,
     pub pending: Option<Pending>,
-    /// Отказ `probe`, который не отнести к установленному модулю; стирается следующим `probe`.
+    /// Отказ `probe` или `confirm`, который не отнести к установленному модулю; стирается следующим
+    /// `probe`.
     pub probe_error: Option<OpError>,
 }
 
@@ -165,8 +166,10 @@ impl View {
 /// Блокирующий файловый шаг — вне потока рантайма.
 async fn files<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + Send + 'static) -> Result<T, OpError> {
     spawn_blocking(f).await.unwrap_or_else(|e| Err(e.into())).map_err(|e| {
-        let code = if e.kind() == io::ErrorKind::StorageFull { Code::NoSpace } else { Code::Internal };
-        OpError::new(code, e.to_string())
+        if e.kind() == io::ErrorKind::StorageFull {
+            return OpError::new(Code::NoSpace, "закончилось место".into());
+        }
+        OpError::new(Code::Internal, e.to_string())
     })
 }
 
@@ -266,7 +269,7 @@ async fn download(ctx: &Ctx, name: Option<&ModuleName>, req: &fetch::Request, st
                 Ok(Progress::Verify) => progress(&ctx.bus, name, "verify", 0, 0),
                 Ok(Progress::Unpack { done, total }) => progress(&ctx.bus, name, "unpack", done, total),
                 Ok(d @ Progress::Done { .. }) => end = Some(d),
-                Err(_) => {}
+                Ok(Progress::Saved { .. }) | Err(_) => {}
             }
         }
         end
@@ -303,7 +306,7 @@ fn exit(status: std::process::ExitStatus, why: Vec<u8>) -> Result<(), OpError> {
         return Ok(());
     }
     let code = match status.code().and_then(|c| u8::try_from(c).ok()) {
-        Some(fetch::exit::DOWNLOAD) => Code::DownloadFailed,
+        Some(fetch::exit::DOWNLOAD | fetch::exit::TLS) => Code::DownloadFailed,
         Some(fetch::exit::HASH) => Code::HashMismatch,
         Some(fetch::exit::ARCHIVE) => Code::BadArchive,
         Some(fetch::exit::NO_SPACE) => Code::NoSpace,
@@ -563,6 +566,22 @@ fn fail(view: &Mutex<View>, what: &str, name: ModuleName, e: OpError) {
     lock(view).errors.insert(name, e);
 }
 
+/// То же о стороннем модуле: которого нет среди установленных — в `probe_error`.
+fn fail_third(ctx: &Ctx, view: &Mutex<View>, what: &str, name: Option<ModuleName>, e: OpError) {
+    match name.filter(|n| ctx.modules.state(n.as_str()).is_some()) {
+        Some(n) => fail(view, what, n, e),
+        None => {
+            log::error(format_args!("сторонний модуль: {}", escape(&e.message)));
+            lock(view).probe_error = Some(e);
+        }
+    }
+}
+
+/// Операцию прервала остановка ядра: не отказ. `Unavailable` без неё — NDMS недоступна.
+fn cut(e: &OpError, stop: &watch::Receiver<()>) -> bool {
+    e.code == Code::Unavailable && stop.has_changed().is_err()
+}
+
 fn log_failure(what: &str, name: &ModuleName, e: &OpError) {
     // Отказ хука в журнал уже написал владелец модуля.
     if e.code != Code::HookFailed {
@@ -763,11 +782,14 @@ async fn run(
         let Some(op) = op else { return };
         match op {
             Op::Install(name) => {
-                if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await {
+                if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await
+                    && !cut(&e, &stop)
+                {
                     fail(&view, "установка", name, e);
                 }
             }
             Op::Uninstall { name, settings, force } => match remove(&ctx, &name, settings, force).await {
+                Err(e) if cut(&e, &stop) => {}
                 Err(e) => fail(&view, "удаление", name, e),
                 // Показанное ждёт дальше, но обновлять ему уже нечего.
                 Ok(()) => {
@@ -789,20 +811,16 @@ async fn run(
                     }
                     // Не отказ: отменили или ядро останавливается.
                     Err(_) if stop.has_changed().is_err() => {}
-                    Err((found, e)) => match name.or(found).filter(|n| ctx.modules.state(n.as_str()).is_some()) {
-                        Some(n) => fail(&view, "загрузка", n, e),
-                        None => {
-                            log::error(format_args!("сторонний модуль: {}", escape(&e.message)));
-                            lock(&view).probe_error = Some(e);
-                        }
-                    },
+                    Err((found, e)) => fail_third(&ctx, &view, "загрузка", name.or(found), e),
                 }
             }
             Op::Confirm(p) => {
                 ctx.bus.publish(changed("install"));
                 let name = p.manifest.name.clone();
-                if let Err(e) = confirm(&ctx, p).await {
-                    fail(&view, "установка", name, e);
+                if let Err(e) = confirm(&ctx, p).await
+                    && !cut(&e, &stop)
+                {
+                    fail_third(&ctx, &view, "установка", Some(name), e);
                 }
             }
             Op::Cancel(done) => {
@@ -1209,7 +1227,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let tap = w.bus.tap();
         let reg = Registry::new(mods).unwrap();
         let ex = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg.clone());
-        let p = Paths { run: d.join("run"), data: d.join("data") };
+        let p = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
         let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
         let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
         let wan = watch::channel(0).0;
@@ -1787,6 +1805,16 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         assert_eq!((x.inst.view().errors.len(), x.has("mods/aa"), x.removals()), (0, false, 1));
     }
 
+    // Ядро не останавливается: `Unavailable` — отказ. Мутация: смотреть только код → отказа нет, красный.
+    #[tokio::test]
+    async fn uninstall_unavailable_without_stop_is_failure() {
+        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", "exit 0", |_| {}))]).await;
+        x.m.clone().shutdown().await;
+        assert_eq!(x.uninstall("aa", Settings::Keep, false).await.map(|e| e.code), Some(Code::Unavailable));
+        assert!(matches!(&x.errors()[..], [l] if l.contains("модуль aa: удаление: ")));
+        x.fin().await;
+    }
+
     fn server() -> crate::Server {
         crate::Server::spawn(|rx| async move {
             let _ = rx.await;
@@ -1796,7 +1824,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
 
     // Хук и модуль глухи к SIGTERM: команда — обоим сразу, SIGKILL обоих — через один `STOP_BOUND`.
     // Мутации: ждать установщик, потом звать `modules.shutdown()` → модули не закрыты, висит;
-    // наоборот → установщик не закрыт, красный.
+    // наоборот → установщик не закрыт; прерванное удаление — отказ → красный.
     #[tokio::test(start_paused = true)]
     async fn halt_stops_installer_and_modules_together() {
         let h = hold();
@@ -1818,6 +1846,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         });
         assert_eq!((r, t0.elapsed()), (Ok(()), STOP_BOUND));
         assert_eq!(pids.map(alive), [false, false]);
+        assert_eq!((x.code("aa"), x.errors()), (None, Vec::new()));
         assert!(x.has("mods/aa/current/run.sh"));
         drop(h);
     }
@@ -2051,7 +2080,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             Vec::new()
         })
         .await;
-        for (exit, code) in [(10, Code::DownloadFailed), (11, Code::HashMismatch), (12, Code::BadArchive), (13, Code::NoSpace), (1, Code::Internal)] {
+        for (exit, code) in [(10, Code::DownloadFailed), (11, Code::HashMismatch), (12, Code::BadArchive), (13, Code::NoSpace), (14, Code::DownloadFailed), (1, Code::Internal)] {
             x.fetch(&format!("mkdir \"$dir\"; : > \"${{dir%.new}}.archive.part\"; printf 'h: причина {exit}\\033\\n' >&2; exit {exit}"));
             let e = x.install("aa").await.unwrap();
             assert_eq!((e.code, e.message.as_str()), (code, format!("h: причина {exit}\u{1b}").as_str()));
@@ -2215,7 +2244,7 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!(e.code, Code::DownloadFailed);
         assert_eq!(x.log(), ["TERM: новый нет", "manifest.json"]);
         let row = x.row("aa").await.unwrap();
-        assert_eq!((&row["state"], &row["actions"]), (&json!("failed"), &json!(["install", "uninstall"])), "{row}");
+        assert_eq!((&row["state"], &row["version"], &row["actions"]), (&json!("failed"), &json!(crate::VERSION), &json!(["install", "uninstall"])), "{row}");
         assert!(row["reason"].as_str().unwrap().starts_with("файлы модуля повреждены"), "{row}");
         assert_eq!(x.right().as_deref(), Some("aa"));
         // Без перезапуска ядра.
@@ -2504,7 +2533,7 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     // Review Focus 3, П7. Мутации: `shutdown` не прерывает помощника → висит; прерван, но жив →
-    // `alive` — красный.
+    // `alive`; прерванное остановкой — отказ → красный.
     #[tokio::test]
     async fn install_shutdown_kills_fetch() {
         let mut x = ix(|d| {
@@ -2521,7 +2550,7 @@ while :; do sleep 1000 & wait; done"#;
         wait_dead(pids[1]).await;
         assert_eq!((x.m.pid("aa"), alive(old)), (Some(old), true));
         assert_eq!((x.link("aa").as_deref(), x.ls("mods/aa")), (Some(crate::VERSION), vec![crate::VERSION.to_owned(), "current".into()]));
-        assert_eq!(x.code("aa"), Some(Code::Unavailable));
+        assert_eq!((x.code("aa"), x.errors()), (None, Vec::new()));
         assert_eq!(x.inst.install("aa").await, Err(Refused::Closed));
         x.m.shutdown().await;
     }
@@ -2556,11 +2585,14 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
-    // `ENOSPC` у самого ядра — тоже `no_space` (B9). Мутация: всё — `internal` → красный.
+    // `ENOSPC` у самого ядра — тоже `no_space` (B9). Мутации: всё — `internal`; текст
+    // системы → красный.
     #[tokio::test]
     async fn install_enospc_is_no_space_b9() {
         let e = files(|| Err::<(), _>(io::Error::from_raw_os_error(libc::ENOSPC))).await.unwrap_err();
-        assert_eq!(e.code, Code::NoSpace);
+        assert_eq!((e.code, e.message.as_str()), (Code::NoSpace, "закончилось место"));
+        let e = files(|| Err::<(), _>(io::Error::from_raw_os_error(libc::EACCES))).await.unwrap_err();
+        assert_eq!((e.code, e.message), (Code::Internal, io::Error::from_raw_os_error(libc::EACCES).to_string()));
     }
 
     // Мутации: модуль без архива под это ядро → 202; занятость не проверяется → 202; `mods`
@@ -3195,9 +3227,10 @@ while :; do sleep 1000 & wait; done"#;
     async fn probe_url_rules() {
         let x = ix(|_| Vec::new()).await;
         let long = format!("https://h/{}", "a".repeat(URL_MAX));
-        for u in ["", "http://h/a", "ftp://h/a", "https://", "https:///a", "https://?a", "https://user:p@h/a", "https://u@h", "https://h\\@good/a", " https://h/a", "https://h/a\u{202e}", "https://h/a b", "file://h/a", &long] {
+        for u in ["", "http://h/a", "ftp://h/a", "https://", "https:///a", "https://?a", "https://user:p@h/a", "https://u@h", "https://h\\@good/a", " https://h/a", "https://h/a\u{202e}", "https://h/a?key=ключ", "https://h/a b", "file://h/a", &long] {
             assert_eq!(x.inst.probe(u).await, Err(Refused::BadUrl), "{u}");
-            assert_eq!(x.call("POST", "/api/modules/probe", &json!({"url": u}).to_string()).await.0, 400, "{u}");
+            let why = "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов";
+            assert_eq!(x.call("POST", "/api/modules/probe", &json!({"url": u}).to_string()).await, (400, json!({"code": "invalid_body", "message": why})), "{u}");
         }
         assert_eq!(url_ok("file:///a"), cfg!(feature = "dev"));
         assert!(x.inst.view().operation.is_none() && x.reqs().is_empty() && !x.has("mods"));
@@ -3401,6 +3434,28 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
+    // B14: бинаря нет, а манифест цел — версия названа, но модуль остаётся повреждённым. Мутации:
+    // `version` в `Found::version` — `None`; `same` без `broken` → 409 — красный.
+    #[tokio::test]
+    async fn third_party_broken_with_version_reinstalls() {
+        let mut x = ix(|d| {
+            let Found::Ok(i) = third_own(d, "0.4.1", "exit 0", 'a') else { unreachable!() };
+            std::fs::remove_file(i.dir.join(&i.manifest.bin)).unwrap();
+            disk::find(&d.join("mods")).unwrap()
+        })
+        .await;
+        let row = x.row("x-foo").await.unwrap();
+        assert_eq!((&row["state"], &row["version"], &row["actions"]), (&json!("failed"), &json!("0.4.1"), &json!(["uninstall"])), "{row}");
+        assert_eq!(x.call("POST", "/api/modules/x-foo/install", "").await.0, 409);
+        x.fetch(&third_archive(&x.d, "x-foo", "0.4.1", 'a'));
+        assert_eq!(x.probe(URL).await, None);
+        let p = x.catalog().await["pending"].clone();
+        assert_eq!((&p["installed"], &p["same"]), (&json!("0.4.1"), &json!(false)));
+        assert_eq!(x.confirm("x-foo", 'a').await, None);
+        assert!(x.m.manifest("x-foo").is_some());
+        x.fin().await;
+    }
+
     // Q11, Q15: чужой контракт — не порча, обновление — по своей ссылке. Мутация: чужой — как
     // повреждённый → 409, красный.
     #[tokio::test]
@@ -3454,6 +3509,44 @@ while :; do sleep 1000 & wait; done"#;
         x.line("mods/x-foo/current/up").await;
         assert!(!alive(pid) && x.link("x-foo").as_deref() == Some("0.4.1"));
         assert_eq!((x.pending(), x.has("mods/.staging")), (None, false));
+        x.fin().await;
+    }
+
+    // Ядро остановилось, пока прежний процесс не вышел: не отказ, прежняя версия на месте. Мутация:
+    // прерванная установка — отказ → красный.
+    #[tokio::test(start_paused = true)]
+    async fn confirm_cut_by_shutdown_is_not_failure() {
+        let h = hold();
+        let deaf = "trap 'echo TERM > \"$D/at\"' TERM; echo $$ > \"$AWGM_MODULE_DIR/up\"; while :; do sleep 1000 & wait; done";
+        let mut x = ix(|d| vec![third_own(d, "0.4.1", deaf, 'a')]).await;
+        x.line("mods/x-foo/current/up").await;
+        x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
+        assert_eq!(x.probe(URL).await, None);
+        x.inst.confirm(&sha('b')).await.unwrap();
+        assert_eq!(x.line("at").await, "TERM");
+        let (i, m) = (x.inst.clone().shutdown(), x.m.clone().shutdown());
+        tokio::join!(i, m, tokio::time::advance(STOP_BOUND));
+        let v = x.inst.view();
+        assert_eq!((v.errors.len(), v.probe_error, x.link("x-foo").as_deref()), (0, None, Some("0.4.1")));
+        let log = crate::log::take_lines();
+        assert!(!log.iter().any(|l| l.starts_with("E ")), "{log:?}");
+        drop(h);
+    }
+
+    // Новый модуль не встал: в списке его нет, и отказ — в `probeError`. Мутация: под именем модуля →
+    // `errors`, красный.
+    #[tokio::test]
+    async fn confirm_failure_of_new_is_probe_error() {
+        let mut x = ix(|_| Vec::new()).await;
+        x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
+        assert_eq!(x.probe(URL).await, None);
+        std::fs::create_dir_all(x.d.join("mods/x-foo")).unwrap();
+        std::fs::write(x.d.join("mods/x-foo/0.5"), "").unwrap();
+        assert_eq!(x.confirm("x-foo", 'b').await, None);
+        let c = x.catalog().await;
+        assert_eq!((&c["errors"], &c["probeError"]["code"]), (&json!({}), &json!("internal")), "{c}");
+        assert!(matches!(&crate::log::take_lines()[..], [l] if l.starts_with("E сторонний модуль: ") && l.contains("x-foo/0.5")));
+        assert!(x.row("x-foo").await.is_none());
         x.fin().await;
     }
 

@@ -783,12 +783,13 @@ mod tests {
         let version = |b: &[u8]| Manifest::parse(b).unwrap().version;
         assert_eq!(version(stamp(&src, "9.8.7").unwrap().as_bytes()), "0.4.1");
         let dir = repo.join("dev");
-        let args = || UpArgs { what: What::Module("x-foo".parse().unwrap()), ..up_args(&dir) };
-        up(&repo, args()).await.unwrap();
+        let args = |dir: &Path| UpArgs { what: What::Module("x-foo".parse().unwrap()), ..up_args(dir) };
+        up(&repo, args(&dir)).await.unwrap();
         assert_eq!(version(&std::fs::read(dir.join("module/manifest.json")).unwrap()), "0.4.1");
         m.as_object_mut().unwrap().remove("version");
         std::fs::write(&src, m.to_string()).unwrap();
-        for e in [stamp(&src, "9.8.7").unwrap_err(), up(&repo, args()).await.unwrap_err()] {
+        // Каталог другой: замок первого ещё может держать копия дескриптора в чужом `fork` до `exec`.
+        for e in [stamp(&src, "9.8.7").unwrap_err(), up(&repo, args(&repo.join("dev2"))).await.unwrap_err()] {
             assert!(e.starts_with(&src.display().to_string()) && e.contains("version"), "{e}");
         }
     }

@@ -8,15 +8,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::package::{PackageInfo, is_supported};
-
-/// Минимальная версия FIRC с изменениями PR firc #89 и readiness-FD #90.
-///
-/// В 0.9.2 этих изменений ещё нет. Следующий релиз 0.9.3 должен выйти с обоими;
-/// до его выпуска сборочные версии `0.9.3~git…` отклоняются, потому что не
-/// доказывают их наличие. Поэтому production-запуск закрыт до выхода 0.9.3 или
-/// отдельного маркера возможностей upstream.
-pub const MINIMUM_EXTERNAL_LIFECYCLE_VERSION: &str = "0.9.3";
+use crate::package::{MINIMUM_VERSION, PackageInfo, is_supported};
 
 /// Проверенный запуск существующего `fircd`.
 ///
@@ -41,7 +33,7 @@ impl fmt::Display for LaunchRefused {
             Self::NotReady(info) => write!(f, "пакет firc не готов к запуску: {info:?}"),
             Self::VersionBelowMinimum { version, minimum } => write!(
                 f,
-                "версия firc {version} ниже минимальной для внешнего управления {minimum}"
+                "версия firc {version} ниже минимальной {minimum}"
             ),
         }
     }
@@ -63,10 +55,10 @@ impl LaunchSpec {
         let PackageInfo::Ready { version } = package else {
             return Err(LaunchRefused::NotReady(package.clone()));
         };
-        if !is_supported(version, MINIMUM_EXTERNAL_LIFECYCLE_VERSION) {
+        if !is_supported(version, MINIMUM_VERSION) {
             return Err(LaunchRefused::VersionBelowMinimum {
                 version: version.clone(),
-                minimum: MINIMUM_EXTERNAL_LIFECYCLE_VERSION.to_owned(),
+                minimum: MINIMUM_VERSION.to_owned(),
             });
         }
         Ok(Self {

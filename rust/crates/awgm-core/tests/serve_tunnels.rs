@@ -259,7 +259,7 @@ fn tick() {
 /// Поток `/api/events` ядра: каждый кадр (`\n\n`) — `tick`. Кончается с ядром.
 fn watch_events(addr: &str, bound: Duration) {
     let mut c = TcpStream::connect(addr).unwrap();
-    c.write_all(b"GET /api/events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    c.write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
     // Отказ (401, 503) — провал сразу, а не ожидание до предохранителя; молчание — провал
     // по `bound`. Дальше поток читается без срока: кончается с ядром.
     c.set_read_timeout(Some(bound)).unwrap();

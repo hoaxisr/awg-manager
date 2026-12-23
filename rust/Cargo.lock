@@ -114,10 +114,21 @@ dependencies = [
 name = "awgm-mod-firc"
 version = "3.0.0"
 dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
  "flate2",
+ "futures-core",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
+ "serde",
+ "serde_json",
  "sha2",
  "tar",
+ "tokio",
 ]
 
 [[package]]
@@ -132,6 +143,17 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "awgm-mod-terminal"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "axum",
  "serde_json",
  "tokio",
 ]

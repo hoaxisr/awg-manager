@@ -49,6 +49,8 @@ pub struct Installed {
 #[derive(Debug, Clone)]
 pub struct Broken {
     pub name: ModuleName,
+    /// `None` — манифест не прочитан.
+    pub version: Option<String>,
     pub reason: String,
 }
 
@@ -78,7 +80,7 @@ impl Found {
     fn version(&self) -> Option<&str> {
         match self {
             Found::Ok(i) => Some(&i.manifest.version),
-            Found::Broken(_) => None,
+            Found::Broken(b) => b.version.as_deref(),
             Found::Foreign(f) => f.version.as_deref(),
         }
     }
@@ -149,10 +151,12 @@ impl Registry {
 }
 
 /// Каталоги модулей: `run` — сокеты и рабочие каталоги (`/var/run/awgm-core`), `data` —
-/// файлы данных (`<data-dir>/modules`, общий с модулем ядра, В11).
+/// файлы данных (`<data-dir>/modules`, общий с модулем ядра, В11). `fetch` — бинарь `awgm-fetch`:
+/// модулю и установщику один и тот же.
 pub struct Paths {
     pub run: PathBuf,
     pub data: PathBuf,
+    pub fetch: PathBuf,
 }
 
 /// Сокет модуля `mod-<имя>.sock` в каталоге `run`: его слушает модуль, туда ходит прокси.
