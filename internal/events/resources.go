@@ -33,7 +33,10 @@ const (
 	ResourceSingboxSubscriptions Resource = "singbox.subscriptions"
 	ResourceSingboxRouterStaging Resource = "singbox.router.staging"
 	ResourceSingboxRouterRules   Resource = "singbox.router.rules"
-	ResourceBypassSet            Resource = "bypass-set"
+	// ResourceSingboxFakeIP — конфиг FakeIP (слот 21-fakeip.json) изменён.
+	// Reason — что именно: rules, rulesets, outbounds, dns-….
+	ResourceSingboxFakeIP Resource = "singbox.fakeip"
+	ResourceBypassSet     Resource = "bypass-set"
 
 	ResourceRoutingTunnels          Resource = "routing.tunnels"
 	ResourceRoutingDnsRoutes        Resource = "routing.dnsRoutes"
@@ -79,6 +82,7 @@ var AllResources = []Resource{
 	ResourceSingboxSubscriptions,
 	ResourceSingboxRouterStaging,
 	ResourceSingboxRouterRules,
+	ResourceSingboxFakeIP,
 	ResourceBypassSet,
 	ResourceRoutingTunnels,
 	ResourceRoutingDnsRoutes,

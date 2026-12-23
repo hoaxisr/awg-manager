@@ -48,7 +48,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 	activePath := filepath.Join(configDir, "20-router.json")
 	disabledPath := filepath.Join(configDir, "disabled", "20-router.json")
 	pendingPath := filepath.Join(configDir, "pending", "20-router.json")
-	changed := false
+	changed, fakeipChanged := false, false
 
 	if data, ok, err := rewriteRouterConfigOutboundRefs(activePath, oldTag, newTag); err != nil {
 		return err
@@ -89,7 +89,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		if err := s.deps.Orch.Save(orchestrator.SlotFakeIP, data); err != nil {
 			return err
 		}
-		changed = true
+		fakeipChanged = true
 	}
 	if data, ok, err := rewriteRouterConfigOutboundRefs(fakeipDisabled, oldTag, newTag); err != nil {
 		return err
@@ -97,7 +97,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		if err := storage.AtomicWrite(fakeipDisabled, data); err != nil {
 			return err
 		}
-		changed = true
+		fakeipChanged = true
 	}
 	if data, ok, err := rewriteRouterConfigOutboundRefs(fakeipPending, oldTag, newTag); err != nil {
 		return err
@@ -105,7 +105,10 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		if err := storage.AtomicWrite(fakeipPending, data); err != nil {
 			return err
 		}
-		changed = true
+		fakeipChanged = true
+	}
+	if fakeipChanged {
+		s.emitFakeIPEvent("outbounds")
 	}
 	if changed {
 		if cfg, err := s.loadRouterConfig(); err == nil {
