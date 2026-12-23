@@ -5,5 +5,5 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("uninstall") {
         return;
     }
-    awgm_mod_freevpn::module::entry();
+    awgm_proto::start::main(|stop| awgm_mod_freevpn::run(|k| std::env::var(k).ok(), stop))
 }

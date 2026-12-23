@@ -2054,7 +2054,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
     }
 }
 
-// Остановка модуля (`SIGTERM`/`SIGINT`) во время `force`-регистрации:
+// Остановка модуля (`SIGTERM`) во время `force`-регистрации:
 // 1. Реально дренирует отцепленный `spawn_op` до выхода `run()`: после отката `DELETE 204` на
 //    первом хосте и паузы на втором хосте `pendingRegister` ещё лежит на диске до `SIGTERM`, а
 //    после `m.stop()` обязан быть уже очищен на диске (без изменения `old-keep`).
@@ -3040,7 +3040,7 @@ fn freevpn_manifest_matches_code_and_logs_only_via_log() {
             let p = entry.unwrap().path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if p.extension().is_some_and(|e| e == "rs") && !p.ends_with("log.rs") {
+            } else if p.extension().is_some_and(|e| e == "rs") {
                 let code = std::fs::read_to_string(&p).unwrap();
                 for mac in forbidden {
                     assert!(

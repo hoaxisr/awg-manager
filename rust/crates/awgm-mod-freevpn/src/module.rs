@@ -3,18 +3,16 @@
 //! (без блокировки на `op_lock`) и фоновое снятие регистраций Cloudflare после `ready`.
 
 use std::collections::BTreeSet;
-use std::fmt::Display;
+use std::convert::Infallible;
 use std::future::Future;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use awgm_proto::core::{Core, CoreError};
+use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
-use awgm_proto::exit;
-use tokio::net::UnixListener;
+use awgm_proto::start::{self, bind, fail, serve};
+use awgm_proto::{exit, log};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -22,7 +20,6 @@ use crate::api::{self, St};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
-use crate::log;
 use crate::runtime::{self, SnapshotDir};
 use crate::warp::{TunnelAccount, WarpAccount};
 
@@ -71,27 +68,6 @@ enum EventJob {
     TunnelDeleted(String),
 }
 
-pub fn entry() -> ! {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("рантайм tokio");
-    let code = rt.block_on(async {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("обработчик SIGTERM");
-        let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-            .expect("обработчик SIGINT");
-        run(|k| std::env::var(k).ok(), async move {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
-        })
-        .await
-    });
-    std::process::exit(code.into());
-}
-
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
     let env = match Env::read(get) {
@@ -108,11 +84,7 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
         Ok(l) => l,
         Err(e) => return fail(exit::CONFIG, e),
     };
-    let module_name = match NAME.parse() {
-        Ok(n) => n,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let core = Core::from_env(&env, module_name);
+    let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
     let ready = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
@@ -120,30 +92,20 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
-    let app = api::router(st.clone());
-    let (down, down_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(async move {
-        let shutdown = async {
-            let _ = down_rx.await;
-        };
-        if let Err(e) = axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await
-        {
-            log::error(format_args!("сокет модуля: {e}"));
-        }
-    });
+    let server = serve(listener, api::router(st.clone()));
 
     let mut retire_queue = RetireQueue::new();
     let mut event_worker: Option<JoinHandle<()>> = None;
     let code = tokio::select! {
         () = stop => exit::OK,
-        c = lifecycle(&core, &st, &mut retire_queue, &mut event_worker) => c,
+        r = lifecycle(&core, &st, &mut retire_queue, &mut event_worker) => {
+            let Err(code) = r;
+            code
+        }
     };
     ready.store(false, Ordering::SeqCst);
     let _ = stop_tx.send(true);
-    let _ = down.send(());
-    let _ = server.await;
+    server.close().await;
     if let Some(worker) = event_worker.take() {
         let _ = worker.await;
     }
@@ -153,11 +115,6 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     drop(_drain_op);
     st.set_retire_tx(None);
     retire_queue.shutdown().await;
-    code
-}
-
-fn fail(code: u8, e: impl Display) -> u8 {
-    log::error(e);
     code
 }
 
@@ -296,42 +253,26 @@ async fn run_event_worker(core: Core, st: St, mut ev_rx: mpsc::UnboundedReceiver
     }
 }
 
+/// Шаги §4 после сокета и цикл событий; возвращается только с кодом отказа.
 async fn lifecycle(
     core: &Core,
     st: &St,
     retire_queue: &mut RetireQueue,
     event_worker: &mut Option<JoinHandle<()>>,
-) -> u8 {
-    let mut events = match core.events().await {
-        Ok(ev) => ev,
-        Err(gone) => return fail(exit::CORE_GONE, gone),
-    };
-    loop {
-        match events.next().await {
-            Ok(CoreEvent::Connected { .. }) => break,
-            Ok(_) => {}
-            Err(gone) => return fail(exit::CORE_GONE, gone),
-        }
-    }
-    if let Err(e) = converge(core, st).await {
+) -> Result<Infallible, u8> {
+    let mut events = start::connected(core).await?;
+    converge(core, st).await.map_err(|e| {
         let code = if matches!(e, FreeVpnError::Storage(_)) {
             exit::CONFIG
         } else {
             exit::CORE_GONE
         };
-        return fail(code, format_args!("сведение с ядром не удалось: {e}"));
-    }
+        fail(code, format_args!("сведение с ядром не удалось: {e}"))
+    })?;
 
+    // До `POST /ready`: сразу после его ответа ядро уже проксирует запросы. При отказе снимет `run`.
     st.ready.store(true, Ordering::SeqCst);
-    if let Err(e) = core.ready().await {
-        st.ready.store(false, Ordering::SeqCst);
-        let code = match e {
-            CoreError::Api { status: 409, .. } => exit::CONFIG,
-            _ => exit::CORE_GONE,
-        };
-        return fail(code, format_args!("ready: {e}"));
-    }
-    log::info("готов");
+    start::ready(core).await?;
 
     // Фоновое снятие регистраций запускается строго после `POST /ready`.
     retire_queue.start(st.clone());
@@ -349,29 +290,17 @@ async fn lifecycle(
     )));
 
     loop {
-        match events.next().await {
-            Ok(CoreEvent::Connected { .. }) => {
+        match start::next(&mut events).await? {
+            CoreEvent::Connected { .. } => {
                 let _ = ev_tx.send(EventJob::Converge("connected"));
             }
-            Ok(CoreEvent::TunnelChanged { .. }) => {
+            CoreEvent::TunnelChanged { .. } => {
                 let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
             }
-            Ok(CoreEvent::TunnelDeleted { id }) => {
+            CoreEvent::TunnelDeleted { id } => {
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
             }
-            Ok(_) => {}
-            Err(gone) => return fail(exit::CORE_GONE, gone),
+            _ => {}
         }
     }
-}
-
-fn bind(path: &Path) -> Result<UnixListener, String> {
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
-        _ => {}
-    }
-    let l = UnixListener::bind(path).map_err(err)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
-    Ok(l)
 }

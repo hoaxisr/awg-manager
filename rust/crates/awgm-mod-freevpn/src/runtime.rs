@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
+use awgm_proto::log;
 use awgm_proto::tunnel::{
     AwgParams as ProtoAwgParams, Backend, Tunnel, TunnelId, TunnelState,
 };
@@ -13,7 +14,6 @@ use serde_json::Value;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
-use crate::log;
 use crate::warp::{
     self, AwgParams as WarpAwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, ObfuscationSource,
     Protocol, SwapOptions, TargetMode, TargetsSnapshot, TunnelRef, WARP_JITTER_KEEPALIVE,
