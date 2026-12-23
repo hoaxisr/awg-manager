@@ -508,9 +508,10 @@ mod tests {
         let (port, _) = serve_once(p.server.clone(), act).await;
         assert_eq!(refused(&d.job(port, json!({"sha256": sha(&b)})), &p).await.0, 11);
         assert!(d.untouched(), "{:?}", d.ls());
-        // Размер: по длине до записи, по потоку — лишнее и недостача.
+        // Размер: по длине — до тела (сервер его не шлёт), по потоку — лишнее и недостача.
+        let declared = || Act::Stall("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".into(), vec![]);
         let open = || reply("200 OK", "Connection: close\r\n", &b);
-        for (act, size) in [(ok(&b), 999), (ok(&b), 1001), (open(), 999), (open(), 1001)] {
+        for (act, size) in [(declared(), 999), (declared(), 1001), (open(), 999), (open(), 1001)] {
             let (port, _) = serve_once(p.server.clone(), act).await;
             assert_eq!(refused(&d.job(port, json!({"sha256": sha(&b), "size": size})), &p).await.0, 11, "{size}");
             assert!(d.untouched(), "{size}: {:?}", d.ls());
@@ -705,7 +706,6 @@ mod tests {
             ("out", json!("/")),
             ("out", json!("")),
             ("out", json!("/d/..")),
-            ("max", json!(0)),
             ("max", json!(9)),
             ("max", Value::Null),
             ("sha256", json!("0".repeat(63))),
@@ -722,6 +722,7 @@ mod tests {
             let e = parse(bad.to_string().as_bytes()).err().unwrap_or_else(|| panic!("{k}: {v}"));
             assert!(e.code() == 2 && !e.to_string().contains("SECRET"), "{k} {v}: {e}");
         }
+        assert_eq!(parse(br#"{"url":"https://h/","out":"/d/a","max":0}"#).err().unwrap().code(), 2);
         let two = format!("{good}\n{good}");
         assert_eq!(parse(two.as_bytes()).err().unwrap().code(), 2);
     }
