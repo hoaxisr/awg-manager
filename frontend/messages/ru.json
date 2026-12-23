@@ -8101,7 +8101,7 @@
 	"servers_tg_partial_disabled_running": "выключён в настройках, но процесс ещё активен",
 	"servers_tg_partial_no_mtproto": "недоступен прямой прокси (MTProto)",
 	"servers_tg_partial_no_web": "недоступна веб-ссылка / мост",
-	"servers_tg_partial_one_down": "один из способов подключения недоступен",
+	"servers_tg_partial_one_down": "часть доменов или способов подключения не запустилась, причина — в журнале",
 	"servers_tg_load_error": "Ошибка загрузки Telegram Proxy",
 	"servers_tg_check_run_error": "Не удалось выполнить проверку",
 	"servers_tg_user_enabled": "Доступ для «{name}» включён",

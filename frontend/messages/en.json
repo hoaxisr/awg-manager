@@ -7717,7 +7717,7 @@
 	"servers_tg_partial_disabled_running": "turned off in settings, but the process is still running",
 	"servers_tg_partial_no_mtproto": "direct proxy (MTProto) is unavailable",
 	"servers_tg_partial_no_web": "web link / bridge is unavailable",
-	"servers_tg_partial_one_down": "one of the connection methods is unavailable",
+	"servers_tg_partial_one_down": "some domains or connection methods did not start, see the log for the reason",
 	"servers_tg_load_error": "Failed to load the Telegram proxy",
 	"servers_tg_check_run_error": "Failed to run the check",
 	"servers_tg_user_enabled": "Access for “{name}” enabled",

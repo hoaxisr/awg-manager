@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CDNDispatcherConfig } from '$lib/types';
+import type { CDNDispatcherConfig, TgWebProxyStatus } from '$lib/types';
 import { buildRailItems } from './serverRailItems';
 
 function cfg(over: Partial<CDNDispatcherConfig>): CDNDispatcherConfig {
@@ -33,6 +33,18 @@ describe('buildRailItems: dispatcher item', () => {
 
 	it('stays reachable when selected via a link', () => {
 		expect(hasDispatcher(cfg({}), '__dispatcher__')).toBe(true);
+	});
+});
+
+describe('buildRailItems: Telegram item', () => {
+	const status = (over: Partial<TgWebProxyStatus>) =>
+		buildRailItems([], {}, [], null, over as TgWebProxyStatus, null, '').find((i) => i.id === '__tg_webproxy__')?.status;
+
+	it('работает, пока отвечает хотя бы часть прокси', () => {
+		expect(status({ running: true })).toBe('running');
+		expect(status({ running: false, webproxy_online: true })).toBe('running');
+		expect(status({ running: false, direct_online: true })).toBe('running');
+		expect(status({ running: false })).toBe('stopped');
 	});
 });
 
