@@ -85,8 +85,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   file (B37).
 
 - **B11 - Stop.** Source: shoes `src/process.rs`. SIGTERM, wait, reap; shoes
-  exits with 0. A requested stop is not a crash. Dropping the owner without a
-  stop sends SIGTERM and does not wait.
+  exits with 0. A shoes that has not left 3 s after SIGTERM gets SIGKILL, and
+  what it left holding its output is not waited for. The one bound serves every
+  stop of the module: disable, restart, SIGTERM to the module (the core gives
+  the module's group 5 s, `MODULES.md` §4) and uninstall, before which the core
+  stops the module. A requested stop is not a crash. Dropping the owner without
+  a stop sends SIGTERM and does not wait.
 
 - **B12 - One immediate restart after a crash.** Source: `MODULES.md` §4,
   `rust/AGENTS.md`, Q1. An exit nobody asked for, whatever its status, is

@@ -9,11 +9,17 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crate::config::Secret;
 use crate::engine::EngineInfo;
 use crate::lines::for_each_line;
+
+/// How long shoes has after SIGTERM before SIGKILL. Below the 5 s the core
+/// gives the module and its group (`MODULES.md` §4).
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// Lines of a rejected check kept for the user.
 const DIAGNOSTIC_LINES: usize = 20;
@@ -496,10 +502,47 @@ impl ShoesProcess {
         Ok(status)
     }
 
-    /// Sends SIGTERM and waits. shoes exits with status 0 on SIGTERM.
+    /// Sends SIGTERM and waits, and sends SIGKILL to a shoes that does not
+    /// leave within [`STOP_GRACE`]. shoes exits with status 0 on SIGTERM.
     pub fn shutdown(mut self) -> Result<ExitStatus, ShutdownError> {
         self.terminate().map_err(ShutdownError::Signal)?;
+        let pid = self.pid;
+        let (exited, exit) = mpsc::channel();
+        let waiter = thread::Builder::new()
+            .name("shoes-stop".to_owned())
+            .spawn(move || {
+                await_exit(pid);
+                let _ = exited.send(());
+            });
+        if waiter.is_err() || exit.recv_timeout(STOP_GRACE) == Err(RecvTimeoutError::Timeout) {
+            crate::log::warn("shoes did not leave on SIGTERM and is killed");
+            self.signal(libc::SIGKILL).map_err(ShutdownError::Signal)?;
+            // The waiter is done before the pid is given up.
+            let _ = exit.recv();
+            // What shoes left running can hold its output open.
+            self.log = None;
+        }
         self.wait().map_err(ShutdownError::Wait)
+    }
+}
+
+/// Blocks until the child `pid` has ended and leaves it to be reaped, so that
+/// the pid stays its own for the signal that may still follow.
+fn await_exit(pid: u32) {
+    loop {
+        // SAFETY: waitid writes the structure it is given; a zeroed one is valid.
+        let rc = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
     }
 }
 
@@ -805,6 +848,25 @@ mod tests {
         let status = process.shutdown().expect("shutdown works");
         assert_eq!(status.code(), Some(0));
         assert_reaped(pid);
+    }
+
+    // B11: a shoes that ignores SIGTERM is killed, and what it left running is
+    // not waited for. Without the SIGKILL the stop takes as long as the
+    // stand-in lives and ends with status 0: red.
+    #[test]
+    fn b11_a_shoes_that_stays_is_killed() {
+        let dir = TestDir::new("process");
+        let script = dir.script("shoes", "trap '' TERM; sleep 30 & echo ready; wait; exit 0");
+        let (process, events) = start(&spec(&dir, &script));
+        let pid = process.id();
+        assert_eq!(events.recv().expect("first line"), line("ready"));
+        let status = process.shutdown().expect("shutdown works");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert_reaped(pid);
+        assert!(
+            events.try_iter().all(|e| e != Event::Exited(7)),
+            "the output was waited for"
+        );
     }
 
     // B12: an exit nobody asked for is visible to wait with its cause.
