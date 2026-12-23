@@ -207,6 +207,8 @@ impl Manifest {
         let paths = std::iter::once(("bin".to_owned(), &self.bin))
             .chain(self.executors.iter().enumerate().map(|(i, e)| (format!("executors[{i}].path"), &e.path)));
         for (field, p) in paths {
+            // Путь к файлу попадает в текст отказа и в журнал.
+            text(field.clone(), p, TEXT_MAX)?;
             let path = Path::new(p);
             if path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
                 return bad(field, p, "путь — относительный, без ..");
@@ -220,17 +222,22 @@ impl Manifest {
             // По этому списку решают, ставить ли сторонний модуль (Q13).
             text(format!("public[{i}]"), p, TEXT_MAX)?;
         }
+        let addr = |field: String, s: &str| {
+            if addr_ok(s) { Ok(()) } else { bad(field, s, &format!("адрес панели: начинается с / (не //), видимые ASCII без \\, до {TEXT_MAX}")) }
+        };
+        let id = |field: String, s: &str| {
+            let ok = (1..=LABEL_MAX).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            if ok { Ok(()) } else { bad(field, s, &format!("длина — 1…{LABEL_MAX}, символы — [A-Za-z0-9._-]")) }
+        };
         for (i, r) in self.ui.routes.iter().enumerate() {
-            if !r.starts_with('/') {
-                return bad(format!("ui.routes[{i}]"), r, "адрес должен начинаться с /");
-            }
+            addr(format!("ui.routes[{i}]"), r)?;
         }
         for (i, m) in self.menu.iter().enumerate() {
-            if !m.href.starts_with('/') {
-                return bad(format!("menu[{i}].href"), &m.href, "адрес должен начинаться с /");
-            }
+            addr(format!("menu[{i}].href"), &m.href)?;
+            id(format!("menu[{i}].id"), &m.id)?;
             label(&format!("menu[{i}].label"), &m.label)?;
-            if let Section::New { label: l, .. } = &m.section {
+            if let Section::New { id: s, label: l, .. } = &m.section {
+                id(format!("menu[{i}].section.id"), s)?;
                 label(&format!("menu[{i}].section.label"), l)?;
             }
         }
@@ -270,6 +277,11 @@ fn text_ok(s: &str, max: usize) -> bool {
             || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
     };
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden)
+}
+
+/// Адрес страницы этой панели: `//узел` и `/\узел` браузер счёл бы чужим узлом.
+fn addr_ok(s: &str) -> bool {
+    s.len() <= TEXT_MAX && s.starts_with('/') && !s.starts_with("//") && s.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
 }
 
 /// П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
@@ -480,7 +492,7 @@ mod tests {
             v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": ru, "en": en}, "icon": "globe"});
         }
         // Поле, предел, обязательное начало, запись.
-        let fields: [(&str, usize, &str, Put); 12] = [
+        let fields: [(&str, usize, &str, Put); 14] = [
             ("author", 64, "", |v, s| v["author"] = json!(s)),
             ("title.ru", 64, "", |v, s| v["title"]["ru"] = json!(s)),
             ("title.en", 64, "", |v, s| v["title"]["en"] = json!(s)),
@@ -493,6 +505,8 @@ mod tests {
             ("exclusive.locks[0].title", 64, "", |v, s| lock(v, "/tmp/x", s)),
             ("exclusive.locks[0].path", 256, "/", |v, s| lock(v, s, "X")),
             ("public[0]", 256, "/api/m/x-foo/", |v, s| v["public"] = json!([s])),
+            ("bin", 256, "", |v, s| v["bin"] = json!(s)),
+            ("executors[0].path", 256, "", |v, s| v["executors"][0]["path"] = json!(s)),
         ];
         let mut bad = vec!["a\nb".to_owned()];
         for r in [
@@ -531,6 +545,37 @@ mod tests {
         assert!(group(64).is_ok() && group(65).is_err());
         // Название модуля каталога — по тому же правилу.
         assert!(Manifest::parse(&with(|v| v["title"]["ru"] = json!("\u{202E}x"))).is_err());
+    }
+
+    // Адрес не уводит на чужой узел, id — без сюрпризов. Мутация: снять любое из условий или проверку
+    // одного из полей → красный.
+    #[test]
+    fn manifest_addresses_and_ids_strict() {
+        type Put = fn(&mut Value, &str);
+        fn check(fields: &[(&str, Put)], bad: &[&str], ok: &[&str]) {
+            for (field, put) in fields {
+                for s in bad {
+                    match Manifest::parse(&with(|v| put(v, s))) {
+                        Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{field} {s:?}: {e}"),
+                        r => panic!("{field} {s:?}: {r:?}"),
+                    }
+                }
+                for s in ok {
+                    Manifest::parse(&with(|v| put(v, s))).unwrap();
+                }
+            }
+        }
+        let long = |n: usize| format!("/{}", "a".repeat(n - 1));
+        check(
+            &[("menu[0].href", |v, s| v["menu"][0]["href"] = json!(s)), ("ui.routes[0]", |v, s| v["ui"]["routes"][0] = json!(s))],
+            &["", "a/b", "//evil.example/x", "/\\evil.example", "/a\\b", "/a b", "/я", "/a\nb", "/a\u{202e}b", &long(257)],
+            &["/", "/a", "/a//b?c=%20&d#e", &long(256)],
+        );
+        check(
+            &[("menu[0].id", |v, s| v["menu"][0]["id"] = json!(s)), ("menu[0].section.id", |v, s| v["menu"][0]["section"] = json!({"id": s, "label": {"ru": "В", "en": "V"}, "icon": "globe"}))],
+            &["", "a b", "a/b", "я", "a\nb", "a\u{202e}b", &"a".repeat(65)],
+            &["srv-wireguard", "A.b_1", &"a".repeat(64)],
+        );
     }
 
     // Q11: чужой контракт узнаётся и там, где строгий разбор отказывает. Мутации: без сверки имени →
