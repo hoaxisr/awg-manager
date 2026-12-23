@@ -158,10 +158,10 @@ async fn cli_request_untrusted_cert_exits_14_without_secret_leaks() {
 
 #[tokio::test]
 async fn cli_request_network_error_exits_10_without_secret_leaks() {
-    // Привязываемся и сразу закрываем, чтобы получить свободный неслушающий порт на loopback.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Порт занят, но не слушает: в подключении отказывают, а соседний тест его не возьмёт.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
 
     let payload = format!(
         "{{\"method\":\"GET\",\"url\":\"https://127.0.0.1:{port}/p?tok=SECRET_URL_TOKEN\",\"headers\":{{\"Authorization\":\"Bearer SECRET_HDR_VAL\"}},\"timeoutSec\":5}}\n"
