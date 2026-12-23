@@ -7,6 +7,7 @@
 	import { Badge, Button, Input, RadioGroup } from '$lib/components/ui';
 	import type { WarpScanStatus } from '$lib/types/warpscout';
 	import { notifyActionFailure } from '$lib/utils/failure';
+	import { serverNow } from '$lib/utils/serverClock';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpFiltersEditor from '../WarpFiltersEditor.svelte';
 	import WarpRouteField from '../WarpRouteField.svelte';
@@ -22,7 +23,7 @@
 	let { st, onstart }: Props = $props();
 
 	let stopping = $state(false);
-	let now = $state(Date.now());
+	let now = $state(serverNow());
 
 	const ws = $derived(st.ws);
 	const scan = $derived<WarpScanStatus>(ws?.scan ?? { running: false, total: 0, done: 0, hits: [] });
@@ -37,7 +38,7 @@
 
 	$effect(() => {
 		if (!running) return;
-		const t = setInterval(() => (now = Date.now()), 1000);
+		const t = setInterval(() => (now = serverNow()), 1000);
 		return () => clearInterval(t);
 	});
 

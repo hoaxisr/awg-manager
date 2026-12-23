@@ -306,7 +306,7 @@ export function formatElapsed(ms: number): string {
 }
 
 /** Сколько узел работает без подмены; нулевое время Go — прочерк. */
-export function formatUptime(sinceIso: string | undefined | null, nowMs = Date.now()): string {
+export function formatUptime(sinceIso: string | undefined | null, nowMs = serverNow()): string {
 	const d = parseGoTime(sinceIso);
 	if (!d) return '—';
 	return formatDuration(Math.max(0, Math.floor((nowMs - d.getTime()) / 1000)));

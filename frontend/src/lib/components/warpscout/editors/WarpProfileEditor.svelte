@@ -5,6 +5,7 @@
 	import { Badge, Button, ConfirmModal, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { notifyActionFailure } from '$lib/utils/failure';
+	import { serverNow } from '$lib/utils/serverClock';
 	import type { WarpProfile } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpProfileForm from '../WarpProfileForm.svelte';
@@ -60,7 +61,7 @@
 	);
 	const endpoint = $derived(watch?.endpoint || liveTarget?.endpoint || stats?.currentEndpoint || '');
 	const pauseUntil = $derived(
-		(parseGoTime(watch?.nextSwapAfter)?.getTime() ?? 0) > Date.now() ? watch?.nextSwapAfter : undefined,
+		(parseGoTime(watch?.nextSwapAfter)?.getTime() ?? 0) > serverNow() ? watch?.nextSwapAfter : undefined,
 	);
 	const facts = $derived(
 		[

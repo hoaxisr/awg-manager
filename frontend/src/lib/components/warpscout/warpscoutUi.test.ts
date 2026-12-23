@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { api } from '$lib/api/client';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
 import { m } from '$lib/i18n';
+import { formatDuration } from '$lib/utils/format';
+import { noteServerDate } from '$lib/utils/serverClock';
 import {
 	LIMITS,
 	awg3SummaryTag,
@@ -133,6 +135,16 @@ describe('warpscoutUi', () => {
 		expect((warpCause(await refused('WARP_BUSY', 'scan running')) as Error).message).toBe(
 			'сканер занят: уже идёт ручной скан или подмена автопилотом (scan running)',
 		);
+	});
+
+	it('formatUptime counts by the clock of the router, not of the browser', () => {
+		const since = new Date(Date.now() + 3 * 3600_000).toISOString();
+		noteServerDate(new Date(Date.now() + 5 * 3600_000 + 30_000).toUTCString());
+		try {
+			expect(formatUptime(since)).toBe(formatDuration(2 * 3600));
+		} finally {
+			noteServerDate(new Date().toUTCString());
+		}
 	});
 
 	it('hitPlace names the exit country and falls back to the data centre', () => {
