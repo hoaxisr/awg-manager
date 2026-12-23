@@ -131,9 +131,14 @@ caller_cases() {
     done
 }
 
+SH=-
 SHELLS=(sh)
 for s in dash "busybox sh"; do
-    if command -v "${s%% *}" >/dev/null; then SHELLS+=("$s"); fi
+    if command -v "${s%% *}" >/dev/null; then
+        SHELLS+=("$s")
+    elif [[ -n "${CI:-}" ]]; then
+        fail "в CI нет ${s%% *}"
+    fi
 done
 for SH in "${SHELLS[@]}"; do
     function_cases
