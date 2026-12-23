@@ -613,7 +613,9 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Fou
         Ok(m) => m,
         Err(e) => {
             let foreign = Foreign::read(&bytes).filter(|f| f.name == *name);
-            return foreign.map(Found::Foreign).ok_or_else(|| format!("{}: {e}", mf.display()));
+            // В тексте serde — имена полей из файла как есть.
+            let why = || if let ManifestError::Json(s) = &e { s.escape_debug().to_string() } else { e.to_string() };
+            return foreign.map(Found::Foreign).ok_or_else(|| format!("{}: {}", mf.display(), why()));
         }
     };
     Ok(match fit(&dir, name, &m) {
@@ -728,14 +730,15 @@ mod tests {
     }
 
     // Q11: незнакомое поле чужого контракта — не порча, своего — порча; имя сверяется и здесь.
-    // Мутации: без `Foreign::read` → `x-new` повреждён; без сверки имени → `x-alias` чужой — красный.
+    // Мутации: без `Foreign::read` → `x-new` повреждён; без сверки имени → `x-alias` чужой; имя поля в
+    // причине как есть — красный.
     #[test]
     fn find_foreign_contract_not_broken() {
         let t = TmpDir::new("find");
         for (home, name, contract) in [("x-new", "x-new", 2), ("x-own", "x-own", 1), ("x-alias", "x-new", 2)] {
             let v = t.join(home).join("2.0");
             std::fs::create_dir_all(&v).unwrap();
-            let m = serde_json::json!({"name": name, "contract": contract, "version": "2.0", "colour": "red"});
+            let m = serde_json::json!({"name": name, "contract": contract, "version": "2.0", "colour\u{202e}": "red"});
             std::fs::write(v.join("manifest.json"), m.to_string()).unwrap();
             link(&t, home, "2.0");
         }
@@ -747,7 +750,7 @@ mod tests {
         assert_eq!(got.keys().collect::<Vec<_>>(), ["x-alias", "x-own"]);
         for (n, r) in got {
             let why = r.unwrap_err();
-            assert!(why.starts_with("файлы модуля повреждены: ") && why.contains("colour"), "{n}: {why}");
+            assert!(why.starts_with("файлы модуля повреждены: ") && why.contains("colour\\u{202e}"), "{n}: {why}");
         }
     }
 
@@ -1347,9 +1350,6 @@ mod tests {
         }
     }
 
-    // Срез обрывается на `bin` (не удалить): остальное цело. Так обрыв питания посреди среза не
-    // оставляет модуль, который `find` счёл бы целым. Мутация: удалять в порядке каталога →
-    // `ui` стёрт, красный.
     // Та же версия. Новый каталог не встал (его нет) — прежний цел. Встал — отложенный стёрт. Мутации:
     // прежний стереть раньше или не вернуть; не стирать отложенный → красный.
     #[test]
@@ -1368,6 +1368,9 @@ mod tests {
         assert_eq!(tree(&home), [home.join("1.0"), home.join("1.0/fresh"), home.join("current")]);
     }
 
+    // Срез обрывается на `bin` (не удалить): остальное цело. Так обрыв питания посреди среза не
+    // оставляет модуль, который `find` счёл бы целым. Мутация: удалять в порядке каталога →
+    // `ui` стёрт, красный.
     #[test]
     fn strip_removes_bin_first() {
         let t = TmpDir::new("strip");
