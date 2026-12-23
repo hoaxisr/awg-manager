@@ -49,14 +49,14 @@ const MAX_LIST: u64 = 16 << 20;
 /// Срок одной команды `opkg` (в Go 10 минут давалось на всю операцию): `install`
 /// ещё качает зависимости.
 ///
-/// По сроку — SIGINT, а SIGKILL через 10 с: базу состояния `opkg install` пишет
+/// По сроку — SIGINT, а SIGKILL через минуту: базу состояния `opkg install` пишет
 /// один раз, в конце, а по SIGINT дописывает её и выходит (opkg-lede,
 /// `libopkg/opkg_cmd.c`: `sigint_handler`, `opkg_install_cmd`). Снятый сразу
 /// SIGKILL оставил бы файлы поставленных зависимостей без записи в базе, и
 /// следующая установка упёрлась бы в «чужие» файлы.
 const OPKG_LIMITS: Limits = Limits {
     bound: Duration::from_secs(10 * 60),
-    grace: Some(Duration::from_secs(10)),
+    grace: Some(Duration::from_secs(60)),
 };
 /// Срок загрузки: своего у `awgm-fetch file` нет (MODULES.md §8). Молчащий узел
 /// он бросает сам через 30 с, здесь — предел для медленного: 2,2 МиБ на 4 КБ/с.
@@ -1151,7 +1151,7 @@ mod tests {
         ops.opkg_limits.grace = Some(Duration::from_secs(2));
         assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 2 с, снята".into())));
         assert_eq!(fs::read_to_string(fx.d.join("ints")).unwrap(), "INT\n");
-        assert_eq!(OPKG_LIMITS.grace, Some(Duration::from_secs(10)));
+        assert_eq!(OPKG_LIMITS.grace, Some(Duration::from_secs(60)));
     }
 
     // B31: загрузчика по сроку снимает сразу SIGKILL; ход загрузки в текст отказа не идёт.
