@@ -2,6 +2,35 @@
 
 ACTION="$1"
 
+# Терминал панели живёт вместе с демоном: остановка демона оборвала бы и
+# opkg, запущенный из него, — посреди установки или удаления. Свой ttyd
+# узнаём среди предков по аргументам (internal/terminal, ttydArgs); read
+# выбрасывает NUL между ними. Обновление из самой панели идёт от демона, не
+# от ttyd.
+in_panel_terminal() {
+    local pid=$PPID cmd key val
+    while [ "${pid:-0}" -gt 1 ]; do
+        cmd=
+        IFS= read -r cmd < "/proc/$pid/cmdline"
+        case "$cmd" in
+            *ttyd--writable-d3--port*--interfacelo*) return 0 ;;
+        esac
+        val=
+        while read -r key val; do
+            [ "$key" = "PPid:" ] && break
+        done < "/proc/$pid/status"
+        pid=$val
+    done
+    return 1
+}
+
+if in_panel_terminal 2>/dev/null; then
+    echo "ERROR: из терминала панели AWG Manager нельзя обновить или удалить: терминал закроется вместе с панелью, и установка оборвётся."
+    echo "Ничего не изменено. Обновите в настройках панели или выполните команду по SSH."
+    echo "AWG Manager cannot be upgraded or removed from its own web terminal. Nothing was changed: update it in the panel settings or run the command over SSH."
+    exit 1
+fi
+
 # On upgrade: only stop awg-manager daemon, keep tunnels running
 if [ "$ACTION" = "upgrade" ]; then
     echo "Upgrading awg-manager..."
