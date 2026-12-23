@@ -335,29 +335,70 @@ func TestTelegramWithoutDomain_VlessDomain(t *testing.T) {
 	}
 }
 
-// VLESS запускают, когда диспетчер держит Telegram: домен, чей маршрут снял
-// перезапуск Telegram или который сохранили при выключенном VLESS, доступен, и
-// сохранение карточки его не стирает.
+// Запуск, перезапуск и мастер Telegram маршруты VLESS не возвращают и не снимают.
+// Перезапуск самого VLESS возвращает домены его входов, как и в 2.22.1.
+// Правка: в mergeServiceRoutes ставить маршруты обеих служб всегда; только для
+// Telegram и без единой записи; не ставить XrayEnabled.
+func TestVlessRouteRemovedInCard_TelegramRestart(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	cfg := r.vless.GetConfig()
+	cfg.Endpoints = []vlessserver.EndpointConfig{{ID: "v", Enabled: true, PublicDomain: "v.example.com"}, {ID: "w", Enabled: true, PublicDomain: "w.example.com"}}
+	r.must(r.ApplyXrayConfig(t.Context(), cfg))
+	r.must(r.saveTg(r.ep("a.example.com")))
+	r.startTg(true)
+	r.wantRoutes("в начале", "a.example.com:t v.example.com:v w.example.com:v")
+	r.saveCard(func(cfg *cdndispatcher.Config) {
+		i := routeIndex(cfg.Routes, "w.example.com")
+		cfg.Routes[i].RouteXray, cfg.Routes[i].Enabled = false, false
+	})
+	r.startTg(false)
+	r.startTg(true)
+	r.wantRoutes("перезапуск Telegram", "a.example.com:t v.example.com:v")
+	r.must(r.wizard(IngressTelegramCandidate{PublicHostname: "a.example.com,c.example.com"}))
+	r.wantRoutes("мастер Telegram", "a.example.com:t c.example.com:t v.example.com:v")
+	r.must(r.SetXrayEnabled(t.Context(), false))
+	r.startTg(false)
+	r.startTg(true)
+	r.wantRoutes("перезапуск Telegram при выключенном VLESS", "a.example.com:t c.example.com:t")
+	r.must(r.SetXrayEnabled(t.Context(), true))
+	r.wantRoutes("запуск VLESS", "a.example.com:t c.example.com:t v.example.com:v w.example.com:v")
+
+	r.startTg(false)
+	disp := r.disp.GetConfig()
+	disp.Routes = nil
+	r.must(r.disp.ApplyConfig(disp))
+	r.startTg(true)
+	r.wantRoutes("записей не было", "a.example.com:t c.example.com:t v.example.com:v w.example.com:v")
+}
+
+// VLESS запускают, когда диспетчер держит Telegram: домен,
+// сохранённый при выключенном VLESS, доступен, и карточка его не стирает. Перезапуск
+// Telegram перед этим маршрут не снимает.
 // Правка: не считать запуск VLESS сменой диспетчера в calculateAffected.
 func TestVlessStart_TelegramHoldsDispatcher(t *testing.T) {
 	t.Parallel()
-	for name, prepare := range map[string]func(*realIngress){
-		"маршрут снял перезапуск Telegram": func(r *realIngress) {
+	for name, tc := range map[string]struct {
+		prepare func(*realIngress)
+		before  string
+	}{
+		"Telegram перезапущен при выключенном VLESS": {func(r *realIngress) {
 			r.saveVless(true, "v.example.com")
 			r.startTg(true)
 			r.must(r.SetXrayEnabled(t.Context(), false))
 			r.startTg(false)
 			r.startTg(true)
-		},
-		"домен сохранён при выключенном VLESS": func(r *realIngress) {
+		}, "a.example.com:t v.example.com:v"},
+		"домен сохранён при выключенном VLESS": {func(r *realIngress) {
 			r.startTg(true)
 			r.saveVless(false, "v.example.com")
-		},
+		}, "a.example.com:t"},
 	} {
 		r := newRealIngress(t)
 		r.must(r.saveTg(r.ep("a.example.com")))
-		prepare(r)
-		r.wantRoutes(name+": до запуска", "a.example.com:t")
+		tc.prepare(r)
+		r.wantRoutes(name+": до запуска", tc.before)
 		r.must(r.SetXrayEnabled(t.Context(), true))
 		r.wantRoutes(name, "a.example.com:t v.example.com:v")
 		r.saveCard(func(cfg *cdndispatcher.Config) { cfg.DefaultAction = "reject" })

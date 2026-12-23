@@ -1048,7 +1048,7 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 				ListenAddr:             fmt.Sprintf(":%d", dispPort),
 				XrayTarget:             fmt.Sprintf("http://%s:%d", xrayAddr, xrayPort),
 				TgTarget:               fmt.Sprintf("http://%s:%d", tgAddr, tgPort),
-				Routes:                 mergeTopologyRoutesWithEndpoints(existingDisp.Routes, desired, effXray.Endpoints),
+				Routes:                 mergeServiceRoutes(existingDisp.Routes, desired, effXray.Endpoints, candidateXray, candidateTg),
 				DefaultAction:          dispDefaultAction,
 				PublicHostname:         desired.PublicHostname,
 				XrayPublicHost:         desired.XrayPublicHostname,
@@ -2251,7 +2251,7 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 					ListenAddr:             fmt.Sprintf(":%d", dispPort),
 					XrayTarget:             fmt.Sprintf("http://%s:%d", xrayAddr, xrayPort),
 					TgTarget:               fmt.Sprintf("http://%s:%d", tgAddr, tgPort),
-					Routes:                 mergeTopologyRoutesWithEndpoints(withoutTgRoutes(existingDisp.Routes, tgRemoved), desiredTopo, effXray.Endpoints),
+					Routes:                 mergeServiceRoutes(withoutTgRoutes(existingDisp.Routes, tgRemoved), desiredTopo, effXray.Endpoints, candXray, candTg),
 					DefaultAction:          dispDefaultAction,
 					PublicHostname:         desiredTopo.PublicHostname,
 					XrayPublicHost:         desiredTopo.XrayPublicHostname,
@@ -2596,6 +2596,16 @@ func mergeTopologyRoutesWithEndpoints(existing []cdndispatcher.CDNRouteRule, top
 	}
 
 	return mergeTopologyRoutes(routes, topo)
+}
+
+// mergeServiceRoutes ставит маршруты служб. Меняется один Telegram — маршруты VLESS
+// не добавляются и не снимаются. Без единой записи ставятся маршруты обеих служб:
+// первая же запись закроет остальные имена.
+func mergeServiceRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology, endpoints []vlessserver.EndpointConfig, xray *vlessserver.Config, tg *tgwebproxy.Config) []cdndispatcher.CDNRouteRule {
+	if len(existing) > 0 && xray == nil && tg != nil {
+		topo.XrayEnabled, topo.XrayPublicHostname, topo.PublicHostname, endpoints = true, "", "", nil
+	}
+	return mergeTopologyRoutesWithEndpoints(existing, topo, endpoints)
 }
 
 func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology) []cdndispatcher.CDNRouteRule {
