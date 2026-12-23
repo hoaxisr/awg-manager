@@ -140,6 +140,13 @@ export interface DiagEvent {
 // #region Connections viewer
 // ─────────────────────────────────────────────
 
+export interface RuleHit {
+	listId: string;
+	listName?: string;
+	fqdn?: string;
+	pattern?: string;
+}
+
 export interface ConntrackConnection {
 	protocol: string;
 	src: string;
@@ -158,6 +165,7 @@ export interface ConntrackConnection {
 	tunnelName: string;
 	clientMac: string;
 	clientName: string;
+	rules?: RuleHit[];
 	/** Группа AWGM Route, по которой пошло соединение (по метке conntrack). */
 	fircGroup?: string;
 }

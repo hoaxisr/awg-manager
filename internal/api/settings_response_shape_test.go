@@ -40,8 +40,10 @@ var settingsResponseKeys = []string{
 	"disableMemorySaving",
 	"updates",
 	"download",
+	"dnsRoute",
 	"geoFile",
 	"connectivityCheckUrl",
+	"usageLevel",
 	"singboxBootstrapDNS",
 	"singboxClashPort",
 }
@@ -59,6 +61,8 @@ func seedAllResponseFields(t *testing.T, store *storage.SettingsStore) {
 		cur.SingboxClashPort = 9099
 		cur.Server.Interfaces = []string{"br0"}
 		cur.Download.RouteKind = "direct"
+		cur.DNSRoute.RefreshMode = "interval"
+		cur.DNSRoute.RefreshDailyTime = "03:00"
 		cur.GeoFile.RefreshMode = "interval"
 		cur.GeoFile.RefreshDailyTime = "03:00"
 		return nil
@@ -80,7 +84,7 @@ func TestSettingsResponse_TopLevelKeysAreWhitelisted(t *testing.T) {
 			return perform(h.Get, http.MethodGet, "/settings/get", "")
 		}},
 		{"Update", func(h *SettingsHandler) *httptest.ResponseRecorder {
-			return perform(h.Update, http.MethodPost, "/settings/update", `{"sessionTtlHours":48}`)
+			return perform(h.Update, http.MethodPost, "/settings/update", `{"usageLevel":"expert"}`)
 		}},
 		{"RegenerateApiKey", func(h *SettingsHandler) *httptest.ResponseRecorder {
 			return perform(h.RegenerateApiKey, http.MethodPost, "/settings/regenerate-api-key", "")
@@ -149,8 +153,8 @@ func TestSettingsResponse_CoversHandwrittenFrontendType(t *testing.T) {
 		"schemaVersion", "authEnabled", "sessionTtlHours",
 		"mcpEnabled", "obfuscatorRelayProcess", "obfuscatorKmodTripped",
 		"apiKey", "server", "pingCheck", "logging",
-		"disableMemorySaving", "updates", "download", "geoFile",
-		"connectivityCheckUrl", "monitoringExcludedTunnels",
+		"disableMemorySaving", "updates", "download", "dnsRoute", "geoFile",
+		"connectivityCheckUrl", "usageLevel", "monitoringExcludedTunnels",
 		"singboxBootstrapDNS", "singboxClashPort",
 	}
 

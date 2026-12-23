@@ -33,6 +33,8 @@ type TunnelEntry struct {
 // to an empty slice so the frontend can safely render; Missing distinguishes
 // "successfully empty" from "could not load" per section.
 type RoutingSnapshot struct {
+	DnsRoutes        interface{} `json:"dnsRoutes"`
+	StaticRoutes     interface{} `json:"staticRoutes"`
 	Tunnels          interface{} `json:"tunnels"`
 	AccessPolicies   interface{} `json:"accessPolicies"`
 	PolicyDevices    interface{} `json:"policyDevices"`
@@ -126,6 +128,8 @@ type CatalogImpl struct {
 	serverIfaces func(ctx context.Context) map[string]bool
 
 	// Snapshot providers (nil-safe). Set via SetSnapshotProvider.
+	snapDnsRoutes        SnapshotFunc
+	snapStaticRoutes     SnapshotFunc
 	snapAccessPolicies   SnapshotFunc
 	snapPolicyDevices    SnapshotFunc
 	snapPolicyInterfaces SnapshotFunc
@@ -332,10 +336,14 @@ func (c *CatalogImpl) GetKernelIfaceName(ctx context.Context, tunnelID string) (
 }
 
 // SetSnapshotProvider registers a named snapshot provider function.
-// Valid names: "accessPolicies", "policyDevices", "policyInterfaces",
-// "clientRoutes".
+// Valid names: "dnsRoutes", "staticRoutes", "accessPolicies",
+// "policyDevices", "policyInterfaces", "clientRoutes".
 func (c *CatalogImpl) SetSnapshotProvider(name string, fn SnapshotFunc) {
 	switch name {
+	case "dnsRoutes":
+		c.snapDnsRoutes = fn
+	case "staticRoutes":
+		c.snapStaticRoutes = fn
 	case "accessPolicies":
 		c.snapAccessPolicies = fn
 	case "policyDevices":
@@ -354,6 +362,8 @@ func (c *CatalogImpl) SetSnapshotProvider(name string, fn SnapshotFunc) {
 func (c *CatalogImpl) SnapshotAll(ctx context.Context) *RoutingSnapshot {
 	empty := []interface{}{}
 	snap := &RoutingSnapshot{
+		DnsRoutes:        empty,
+		StaticRoutes:     empty,
 		Tunnels:          c.ListAll(ctx),
 		AccessPolicies:   empty,
 		PolicyDevices:    empty,
@@ -362,6 +372,8 @@ func (c *CatalogImpl) SnapshotAll(ctx context.Context) *RoutingSnapshot {
 		Missing:          []string{},
 	}
 
+	c.fillSection(ctx, "dnsRoutes", c.snapDnsRoutes, &snap.DnsRoutes, &snap.Missing)
+	c.fillSection(ctx, "staticRoutes", c.snapStaticRoutes, &snap.StaticRoutes, &snap.Missing)
 	c.fillSection(ctx, "accessPolicies", c.snapAccessPolicies, &snap.AccessPolicies, &snap.Missing)
 	c.fillSection(ctx, "policyDevices", c.snapPolicyDevices, &snap.PolicyDevices, &snap.Missing)
 	c.fillSection(ctx, "policyInterfaces", c.snapPolicyInterfaces, &snap.PolicyInterfaces, &snap.Missing)

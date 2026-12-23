@@ -30,6 +30,12 @@ func (a *app) setupCore() {
 		os.Exit(1)
 	}
 
+	// One-shot cleanup of the pre-move PID file. Older awgm wrote it to
+	// /opt/var/run/awg-manager.pid (persistent Entware storage); after
+	// the move to /var/run we never reference that path again, so remove
+	// it so a stale upgrade artifact does not linger.
+	_ = os.Remove(legacyPidFile)
+
 	// Record the exact moment main() enters the daemon path so BootHealth
 	// can compute uptime accurately. Must happen before any goroutines start.
 	diagnostics.SetProcessStartedAt(time.Now())
@@ -63,7 +69,7 @@ func (a *app) setupCore() {
 		filepath.Join(a.dataDir, "tunnels"),
 	)
 
-	// Logging service (created early — injected into tunnel service, pingcheck, operator, state, firewall, nwg)
+	// Logging service (created early — injected into tunnel service, pingcheck, dnsroute, operator, state, firewall, nwg)
 	a.loggingService = logging.NewService(a.settingsStore)
 	// События восстановления хранилищ (карантин битых файлов, откат к .bak):
 	// живой sink — большинство хранилищ грузятся лениво позже этой точки,
@@ -110,13 +116,15 @@ func (a *app) setupNDMS() {
 	// (см. api.HookSink).
 	a.ndmsDispatcher = ndmsevents.NewDispatcher(a.ndmsQueries, eventsLogger(a.loggingService))
 
-	// NDMS hook fired — invalidate the routing-section polling stores.
+	// NDMS hook fired — invalidate all 7 routing-section polling stores.
 	// Each client's storeRegistry.invalidateResource() triggers a fresh
 	// REST GET for that section. No need to snapshot server-side anymore.
 	// a.eventBus здесь ещё nil (setupTunnels): колбэк читает поле при вызове,
 	// а зовёт его только воркер диспетчера, запускаемый после setupTunnels.
 	a.ndmsDispatcher.SetRoutingChanged(func() {
 		for _, key := range []events.Resource{
+			events.ResourceRoutingDnsRoutes,
+			events.ResourceRoutingStaticRoutes,
 			events.ResourceRoutingAccessPolicies,
 			events.ResourceRoutingPolicyDevices,
 			events.ResourceRoutingPolicyInterfaces,
@@ -125,6 +133,11 @@ func (a *app) setupNDMS() {
 		} {
 			a.eventBus.PublishInvalidated(key, "ndms-change")
 		}
+		// Туннель поднялся или снят — серверам в режиме internet-only нужны
+		// правила на новый состав выходов (F1038). `ip global` ставится до up,
+		// поэтому к грани conf=running выход уже в running-config. shutdownCtx
+		// создаётся позже запуска диспетчера; срок пересчёт ставит сам.
+		a.managedService.ReconcileStaticNAT(context.Background())
 	})
 
 	a.ndmsHookSink = api.NewHookSink(a.ndmsDispatcher, a.ndmsQueries.Interfaces)
@@ -174,6 +187,8 @@ func (a *app) setupNDMS() {
 	a.kmodLoader = kmod.New()
 	a.kmodLoader.Warn = func(msg string) { a.bootLog.Warn("kmod", "", msg) }
 
+	// Clean up old SoC-based module directories from previous IPK versions
+	a.kmodLoader.CleanupLegacyModules()
 	// EnsureModule: select bundled .ko if available → insmod
 	if err := a.kmodLoader.EnsureModule(context.Background()); err != nil {
 		a.bootLog.Warn("kmod", "", "kernel module not available: "+err.Error())

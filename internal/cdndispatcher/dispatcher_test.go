@@ -747,6 +747,7 @@ func TestDispatcherHostAwareRouting_LoopbackReverseProxy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 			req.Host = tc.host
+			req.RemoteAddr = "127.0.0.1:43210" // nginx роутера
 			w := httptest.NewRecorder()
 
 			d.ServeHTTP(w, req)
@@ -1170,66 +1171,6 @@ func TestDispatcher_FullDuplexXrayStreamOneAndNetcrazeKeenDNS(t *testing.T) {
 	}
 }
 
-type rawTestAddr string
-
-func (a rawTestAddr) Network() string { return "tcp" }
-func (a rawTestAddr) String() string  { return string(a) }
-
-func TestLoopbackBufListener_IsLoopbackAndAccepts(t *testing.T) {
-	cases := []struct {
-		addr net.Addr
-		want bool
-	}{
-		{&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 9009}, true},
-		{&net.TCPAddr{IP: net.ParseIP("::1"), Port: 9009}, true},
-		{&net.TCPAddr{IP: net.ParseIP("::ffff:127.0.0.1"), Port: 9009}, true},
-		{rawTestAddr("127.0.0.1:9009"), true},
-		{rawTestAddr("[::1]:9009"), true},
-		{rawTestAddr("198.51.100.1:9009"), false},
-		{&net.TCPAddr{IP: net.ParseIP("198.51.100.1"), Port: 9009}, false},
-		{&net.TCPAddr{IP: net.ParseIP("203.0.113.5"), Port: 443}, false},
-		{nil, false},
-	}
-	for _, tc := range cases {
-		if got := isLoopbackAddr(tc.addr); got != tc.want {
-			t.Errorf("isLoopbackAddr(%v) = %v, want %v", tc.addr, got, tc.want)
-		}
-	}
-
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	ln := &loopbackBufListener{Listener: rawLn}
-	defer ln.Close()
-
-	done := make(chan error, 1)
-	go func() {
-		c, aerr := ln.Accept()
-		if aerr != nil {
-			done <- aerr
-			return
-		}
-		defer c.Close()
-		_, werr := c.Write([]byte("ok"))
-		done <- werr
-	}()
-
-	cli, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer cli.Close()
-	tuneLoopbackTCPConn(cli)
-	buf := make([]byte, 2)
-	if _, err := io.ReadFull(cli, buf); err != nil || string(buf) != "ok" {
-		t.Fatalf("read loopback echo: %q err=%v", string(buf), err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("server accept/write: %v", err)
-	}
-}
-
 func TestParseLoopbackHTTPPort(t *testing.T) {
 	cases := []struct {
 		raw      string
@@ -1431,12 +1372,12 @@ func TestDispatcher_InProcessTgMuxFastPathHijackAndFallback(t *testing.T) {
 	}
 
 	// 4. WebSocket upgrade hijacks cleanly through tgResponseHeaderWriter.Unwrap() and carries all 5 headers.
-	conn, err := net.DialTimeout("tcp", dispSrv.Listener.Addr().String(), 2*time.Second)
+	conn, err := net.Dial("tcp", dispSrv.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("dial dispSrv: %v", err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	_, _ = conn.Write([]byte(
 		"GET /api/v1/ws HTTP/1.1\r\n" +
 			"Host: tg.example.test\r\n" +

@@ -2,16 +2,19 @@
 	// Вкладка «Основные параметры»: адрес MTProxy, SNI, выходные каналы,
 	// домены веб-подключения и зона сброса.
 	import { m } from '$lib/i18n';
-	import type { TgWebProxyConfig, TelegramUpstream, WebProxyEndpoint, TgNetworkPreset } from '$lib/types';
+	import type { TgWebProxyConfig, TelegramUpstream, WebProxyEndpoint, WebProxyStatusLink, TgNetworkPreset } from '$lib/types';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 	import { Button, IconButton } from '$lib/components/ui';
 	import TelegramUpstreamsEditor from '../TelegramUpstreamsEditor.svelte';
 	import { directWanState, isCloudKeenDNSHost } from '../external-access/externalAccessModel';
 	import {
+		DIRECT_CARRIERS,
 		WEBPROXY_PRESETS,
+		endpointSpecs,
 		getPresetMeta,
 		inferEndpointPreset,
 		newEndpoint,
+		setEndpointCarrier,
 		type EgressChoice,
 	} from './tgProxyModel';
 	import { AlertTriangle, Plus, Trash2 } from 'lucide-svelte';
@@ -21,6 +24,8 @@
 		editUpstreams: TelegramUpstream[];
 		egressOptions: EgressChoice[];
 		keendnsInfo?: KeenDNSDiscovery | null;
+		/** Действующие на роутере характеристики доменов. */
+		webProxies?: WebProxyStatusLink[];
 		onrequestreset: () => void;
 	}
 
@@ -29,6 +34,7 @@
 		editUpstreams = $bindable([]),
 		egressOptions,
 		keendnsInfo = null,
+		webProxies,
 		onrequestreset,
 	}: Props = $props();
 
@@ -164,6 +170,7 @@
 		{#if editConfig.endpoints && editConfig.endpoints.length > 0}
 			{#each editConfig.endpoints as ep, idx (ep.id || idx)}
 				{@const epPresetMeta = getPresetMeta(ep.preset || inferEndpointPreset(ep, editConfig))}
+				{@const carrier = ep.carrier_mode || epPresetMeta.carrier_mode}
 				<div class="endpoint-card">
 					<div class="endpoint-card-header">
 						<div class="endpoint-title-group">
@@ -206,7 +213,24 @@
 								</button>
 							{/each}
 						</div>
-						<span class="ep-preset-specs font-mono">{epPresetMeta.subtitle()} — {epPresetMeta.specs()}</span>
+						<span class="ep-preset-specs font-mono">{epPresetMeta.subtitle()} — {endpointSpecs(ep, epPresetMeta, webProxies)}</span>
+						{#if !epPresetMeta.is_cdn}
+							<span class="ep-preset-label">{m.servers_tg_carrier_label()}</span>
+							<div class="ep-preset-pills">
+								{#each DIRECT_CARRIERS as c (c.mode)}
+									<button
+										type="button"
+										class="ep-preset-pill"
+										class:active={carrier === c.mode}
+										aria-pressed={carrier === c.mode}
+										onclick={() => setEndpointCarrier(editConfig, idx, c.mode)}
+									>
+										{c.label()}
+									</button>
+								{/each}
+							</div>
+							<span class="field-hint">{m.servers_tg_carrier_hint()}</span>
+						{/if}
 					</div>
 
 					<div class="form-row">

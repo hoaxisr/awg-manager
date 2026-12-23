@@ -10,9 +10,26 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/keendnscloud"
+	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
+
+// NormalizeKeenDNSCloudInterface converts NDMS tunnel interface IDs
+// (OpkgTunN → opkgtunN, WireguardN → nwgN, ProxyN → t2sN) to Linux kernel
+// interface names so keendnscloud netdev checks and routing rules work.
+func NormalizeKeenDNSCloudInterface(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "OpkgTun") || strings.HasPrefix(raw, "Wireguard") || strings.HasPrefix(raw, "Proxy") {
+		if kernel, ok := ndms.KernelName(raw); ok {
+			return kernel
+		}
+	}
+	return raw
+}
 
 // KeenDNSCloudCandidate — интерфейс, который можно выбрать выходом.
 type KeenDNSCloudCandidate struct {
@@ -69,7 +86,8 @@ func (h *KeenDNSCloudHandler) SetEventBus(bus *events.Bus) { h.bus = bus }
 func (h *KeenDNSCloudHandler) data(ctx context.Context) KeenDNSCloudData {
 	d := KeenDNSCloudData{Status: KeenDNSCloudStatus(h.manager.Status()), Candidates: []KeenDNSCloudCandidate{}}
 	if st, err := h.settings.Get(); err == nil && st.KeenDNSCloud != nil {
-		d.Enabled, d.Interface = st.KeenDNSCloud.Enabled, st.KeenDNSCloud.Interface
+		d.Enabled = st.KeenDNSCloud.Enabled
+		d.Interface = NormalizeKeenDNSCloudInterface(st.KeenDNSCloud.Interface)
 	}
 	if h.candidates != nil {
 		d.Candidates = h.candidates(ctx)
@@ -105,7 +123,7 @@ func (h *KeenDNSCloudHandler) Handle(w http.ResponseWriter, r *http.Request) {
 			response.ErrorWithStatus(w, http.StatusBadRequest, "неверный запрос", "BAD_REQUEST")
 			return
 		}
-		req.Interface = strings.TrimSpace(req.Interface)
+		req.Interface = NormalizeKeenDNSCloudInterface(req.Interface)
 		if req.Enabled && req.Interface == "" {
 			response.ErrorWithStatus(w, http.StatusBadRequest, keendnscloud.ErrNoInterface.Error(), "NO_INTERFACE")
 			return

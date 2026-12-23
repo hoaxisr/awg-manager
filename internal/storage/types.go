@@ -40,8 +40,10 @@ type Settings struct {
 	DisableMemorySaving    bool              `json:"disableMemorySaving"` // false = auto, true = soft mode
 	Updates                UpdateSettings    `json:"updates"`
 	Download               DownloadSettings  `json:"download"`
+	DNSRoute               DNSRouteSettings  `json:"dnsRoute"`
 	GeoFile                GeoFileSettings   `json:"geoFile"`
 	ConnectivityCheckURL   string            `json:"connectivityCheckUrl"`
+	UsageLevel             string            `json:"usageLevel"`
 	ServerInterfaces       []string          `json:"serverInterfaces,omitempty"`
 	// ForeignInterfaces — имена ядра интерфейсов других программ, отмеченных
 	// пользователем как сторонние (issue #935): выход sing-box, а номер
@@ -102,6 +104,12 @@ type Settings struct {
 	// 0.0.0.0/0 with "subnet overlaps with the other peer". Set after a
 	// successful sweep; the sweep runs at startup while false.
 	ManagedPeerAllowIPsMigrated bool `json:"managedPeerAllowIPsMigrated,omitempty"`
+	// LegacyFakeIP — pre-v34 запись владения fakeip-tun (см. FakeIPState).
+	// Читается ТОЛЬКО migrateToV34; писателей нет — владение живёт в OpkgTun.
+	LegacyFakeIP *FakeIPState `json:"fakeip,omitempty"`
+	// LegacyPolicyTun — pre-v34 запись владения policy-tun (см. PolicyTunState).
+	// Читается ТОЛЬКО migrateToV34; писателей нет — владение живёт в OpkgTun.
+	LegacyPolicyTun *PolicyTunState `json:"policyTun,omitempty"`
 	// OpkgTun — единая backend-managed запись владения OpkgTun<N> (см.
 	// OpkgTunState). Pointer: отсутствует в JSON, пока ничего не провижинено.
 	// Пишется ТОЛЬКО через SetOpkgTunState/SetOpkgTunNATSegments.
@@ -110,9 +118,6 @@ type Settings struct {
 	// preset (see DNSChainPresetState). Pointer so it's absent from JSON when
 	// never enabled; nil = no preset. Written ONLY via SetDNSChainPresetState.
 	DNSChainPreset *DNSChainPresetState `json:"dnsChainPreset,omitempty"`
-	// RoutesMigrationOffered — перенос правил NDMS в firc предложен и решён
-	// (перенесено или отказ); окно переноса больше не показывается.
-	RoutesMigrationOffered bool `json:"routesMigrationOffered,omitempty"`
 }
 
 // DNSChainPresetState is backend-managed state of the DNS-chain preset
@@ -130,6 +135,18 @@ type DNSChainPresetState struct {
 	PoisonCIDRs  []string `json:"poisonCidrs,omitempty"`
 }
 
+// FakeIPState is the pre-v34 fakeip-tun ownership record. Deprecated:
+// читается ТОЛЬКО миграцией v34 (её результат — OpkgTunState), писателей нет.
+// Index is the allocated OpkgTun index (iface "opkgtun<N>"), valid only when
+// Provisioned; Inet4Range/Inet6Range record the pool ranges last applied so a
+// pool change can invalidate the sing-box cache.
+type FakeIPState struct {
+	Provisioned bool   `json:"provisioned,omitempty"`
+	Index       int    `json:"index,omitempty"`
+	Inet4Range  string `json:"inet4Range,omitempty"`
+	Inet6Range  string `json:"inet6Range,omitempty"`
+}
+
 // PolicyTunNATSegment — записанное ИСХОДНОЕ NAT-состояние сегмента перед
 // применением source-preserve, чтобы teardown восстановил именно его, а не
 // безусловный `ip nat`. PriorMode: "dynamic" | "static" | "none".
@@ -137,6 +154,14 @@ type PolicyTunNATSegment struct {
 	Name           string `json:"name"`
 	PriorMode      string `json:"priorMode"`
 	PriorStaticWAN string `json:"priorStaticWan,omitempty"`
+}
+
+// PolicyTunState — pre-v34 запись владения policy-tun (зеркало FakeIPState).
+// Deprecated: читается ТОЛЬКО миграцией v34, писателей нет.
+type PolicyTunState struct {
+	Provisioned bool                  `json:"provisioned,omitempty"`
+	Index       int                   `json:"index,omitempty"`
+	NATSegments []PolicyTunNATSegment `json:"natSegments,omitempty"`
 }
 
 const (
@@ -333,6 +358,10 @@ type SingboxRouterSettings struct {
 	SSTPIngress bool `json:"sstpIngress,omitempty"`
 	// RoutingEngine: "sing-box" (default) or "firc".
 	RoutingEngine string `json:"routingEngine,omitempty"`
+	// LegacyKeenDNSCloudOutbound — выход прежнего облака KeenDNS в sing-box.
+	// Только для переезда в модуль keendnscloud: поле держит значение, пока
+	// переезд его не прочёл и не очистил.
+	LegacyKeenDNSCloudOutbound string `json:"keenDNSCloudOutbound,omitempty"`
 }
 
 // Значения SingboxRouterSettings.CacheFileLocation.
@@ -400,10 +429,13 @@ type ManagedServer struct {
 	LegacyI3 string `json:"i3,omitempty"`
 	LegacyI4 string `json:"i4,omitempty"`
 	LegacyI5 string `json:"i5,omitempty"`
-	// ASC is a runtime-only backup/restore snapshot of numeric/header ASC
-	// params (jc/jmin/jmax/s1/s2/s3/s4/h1/h2/h3/h4). Not persisted in
-	// settings.json — NDMS remains source-of-truth for these fields.
-	ASC json.RawMessage `json:"-"`
+	// ASC — параметры обфускации сервера, применённые на роутере последними
+	// (без I1–I5: сигнатура принадлежит пиру). Живые значения показывает NDMS;
+	// запись нужна, чтобы восстановить сервер после сброса NDMS тем же, каким
+	// его знают клиенты. Пусто — неизвестно; с роутером сверяет на старте
+	// managed.Service.MigrateServerASC. Содержит ключ защиты заголовков —
+	// наружу не отдаётся (кроме файла бэкапа).
+	ASC json.RawMessage `json:"asc,omitempty"`
 }
 
 // ServerInterfaceMeta tracks AWG Manager metadata for built-in/marked servers.
@@ -553,8 +585,16 @@ type UpdateSettings struct {
 	SnapshotDisabled bool `json:"snapshotDisabled"`
 }
 
+// DNSRouteSettings contains DNS route auto-refresh configuration.
+type DNSRouteSettings struct {
+	AutoRefreshEnabled   bool   `json:"autoRefreshEnabled"`         // default: false
+	RefreshIntervalHours int    `json:"refreshIntervalHours"`       // default: 0 (user must choose)
+	RefreshMode          string `json:"refreshMode,omitempty"`      // "interval" (default/empty) or "daily"
+	RefreshDailyTime     string `json:"refreshDailyTime,omitempty"` // "HH:MM" 24h format, e.g. "03:00"
+}
+
 // GeoFileSettings contains geo-file (geoip/geosite) auto-refresh configuration.
-// The download route is NOT stored here — background
+// Mirrors DNSRouteSettings. The download route is NOT stored here — background
 // refresh reuses the global Download route via downloader.ResolveClient(ctx, nil).
 type GeoFileSettings struct {
 	AutoRefreshEnabled   bool   `json:"autoRefreshEnabled"`         // default: false

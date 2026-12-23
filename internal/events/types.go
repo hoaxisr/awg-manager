@@ -28,6 +28,18 @@ type TunnelDeletedEvent struct {
 	ID string `json:"id"`
 }
 
+// PingCheckStateEvent is an internal dual-publish payload emitted by the
+// ping-check monitors on every check and consumed by dnsroute failover.
+// Reaches SSE clients unfiltered; the frontend ignores it and polls the
+// ping-check status list.
+type PingCheckStateEvent struct {
+	TunnelID        string `json:"tunnelId"`
+	Status          string `json:"status"`
+	FailCount       int    `json:"failCount"`
+	SuccessCount    int    `json:"successCount"`
+	RestartDetected bool   `json:"restartDetected,omitempty"`
+}
+
 // LogEntryEvent is sent for each new log entry. Bucket selects which
 // frontend store consumes the event — sing-box logs are isolated from
 // app logs so a noisy sing-box stream cannot evict tunnel/routing
@@ -85,6 +97,18 @@ type SingboxDelayEvent struct {
 	Timestamp int64  `json:"timestamp"` // unix seconds
 }
 
+// DNSRouteFailoverEvent is sent when DNS route failover switches targets,
+// restores them, or fails to apply changes.
+type DNSRouteFailoverEvent struct {
+	ListID     string `json:"listId"`
+	ListName   string `json:"listName"`
+	TunnelID   string `json:"tunnelId"`
+	FromTunnel string `json:"fromTunnel,omitempty"`
+	ToTunnel   string `json:"toTunnel,omitempty"`
+	Action     string `json:"action"` // "switched" | "restored" | "error"
+	Error      string `json:"error,omitempty"`
+}
+
 // GeoDownloadProgressEvent reports the live state of a geo .dat download.
 // Total may be 0 when the server didn't send a Content-Length header.
 type GeoDownloadProgressEvent struct {
@@ -110,8 +134,8 @@ type SingboxInstallProgressEvent struct {
 
 // ResourceInvalidatedEvent is the single state-invalidation hint.
 // Replaces all per-resource state events (tunnel:state, server:updated,
-// routing:*-updated, singbox:status, singbox:tunnel, tunnels:list,
-// snapshot:*). The client uses Resource to look up the
+// routing:*-updated, singbox:status, singbox:tunnel, pingcheck:state,
+// tunnels:list, snapshot:*). The client uses Resource to look up the
 // corresponding polling store and trigger an immediate refetch.
 // Payload intentionally carries nothing beyond the key — the store is
 // the single source of truth for data shape, and the client always

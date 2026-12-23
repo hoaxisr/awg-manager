@@ -1,5 +1,6 @@
 <script lang="ts" module>
 	import { m } from '$lib/i18n';
+	import { isKeenCloudDomain } from './telegram-proxy/tgProxyModel';
 
 	export interface RouteOption {
 		id: string;
@@ -30,7 +31,7 @@
 		if (dom.includes('edge.') || dom.includes('cdn.') || dom.includes('selcdn') || dom.includes('twcdn')) {
 			return m.servers_xray_share_via_cdn();
 		}
-		if (dom.includes('netcraze.club') || dom.includes('crazedns') || dom.includes('keenetic.')) {
+		if (isKeenCloudDomain(dom)) {
 			return 'KeenDNS';
 		}
 		return m.servers_xray_share_direct_address();

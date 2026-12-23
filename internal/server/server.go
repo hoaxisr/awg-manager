@@ -97,6 +97,8 @@ type Server struct {
 	ndmsQueries                *ndmsquery.Queries
 	ndmsCommands               *ndmscommand.Commands
 	trafficHistory             *traffic.History
+	dnsRouteService            api.DNSRouteService
+	staticRouteService         api.StaticRouteService
 	systemTunnelService        systemtunnel.Service
 	managedService             managed.ManagedServerService
 	managedServiceImpl         *managed.Service
@@ -115,7 +117,6 @@ type Server struct {
 	exposureGuardStop          context.CancelFunc
 	singboxHandler             *api.SingboxHandler
 	fircPkgHandler             *api.FircPkgHandler
-	routesMigrationHandler     *api.RoutesMigrationHandler
 	fircReader                 FircReader
 	vlessServerService         *vlessserver.Service
 	tgWebProxyService          *tgwebproxy.Service
@@ -153,6 +154,7 @@ type Server struct {
 	obfuscatorRelayChanged     func()
 	dnsCheckService            *dnscheck.Service
 	warpScout                  *warpscout.Service
+	protonEvents               protonEvents // тот же warpScout; nil — не собран
 	authMiddleware             *auth.Middleware
 	mcpKeys                    *storage.McpKeyStore
 	// mcpCalls is cancelled by Shutdown so in-flight MCP tool calls stop
@@ -210,6 +212,8 @@ type Deps struct {
 	NdmsQueries         *ndmsquery.Queries
 	NdmsCommands        *ndmscommand.Commands
 	TrafficHistory      *traffic.History
+	DnsRouteService     api.DNSRouteService
+	StaticRouteService  api.StaticRouteService
 	SystemTunnelService systemtunnel.Service
 	ManagedService      managed.ManagedServerService
 	ManagedServiceImpl  *managed.Service
@@ -231,7 +235,6 @@ type Deps struct {
 	AutolistRemovedBackupProbe func(ctx context.Context) (bool, time.Time, error)
 	SingboxHandler             *api.SingboxHandler
 	FircPkgHandler             *api.FircPkgHandler
-	RoutesMigrationHandler     *api.RoutesMigrationHandler
 	FircReader                 FircReader
 	VlessServerService         *vlessserver.Service
 	TgWebProxyService          *tgwebproxy.Service
@@ -302,6 +305,8 @@ func New(cfg Config, deps Deps) *Server {
 		ndmsQueries:                deps.NdmsQueries,
 		ndmsCommands:               deps.NdmsCommands,
 		trafficHistory:             deps.TrafficHistory,
+		dnsRouteService:            deps.DnsRouteService,
+		staticRouteService:         deps.StaticRouteService,
 		systemTunnelService:        deps.SystemTunnelService,
 		managedService:             deps.ManagedService,
 		managedServiceImpl:         deps.ManagedServiceImpl,
@@ -317,7 +322,6 @@ func New(cfg Config, deps Deps) *Server {
 		bus:                        deps.Bus,
 		singboxHandler:             deps.SingboxHandler,
 		fircPkgHandler:             deps.FircPkgHandler,
-		routesMigrationHandler:     deps.RoutesMigrationHandler,
 		fircReader:                 deps.FircReader,
 		vlessServerService:         deps.VlessServerService,
 		tgWebProxyService:          deps.TgWebProxyService,
@@ -553,6 +557,58 @@ func (s *Server) SetWANChangeNudge(fn func()) {
 // level=running (F497: переприменение клиентских маршрутов system:-выхода).
 func (s *Server) SetIPv4RunningHook(fn func(string)) {
 	s.ipv4RunningHook = fn
+}
+
+// protonEvents — причины повторить неудавшееся с ключом ProtonVPN.
+type protonEvents interface {
+	ProtonWANChanged()
+	ProtonRouteUp(name func() string)
+	ProtonTunnelFreed(tunnelID string)
+}
+
+// onWANChange — переход WAN: коллбэк проводки и продление ключа ProtonVPN.
+func (s *Server) onWANChange() {
+	if s.wanChangeNudge != nil {
+		s.wanChangeNudge()
+	}
+	if s.protonEvents != nil {
+		s.protonEvents.ProtonWANChanged()
+	}
+}
+
+// onIPv4Running — поднялся интерфейс: коллбэк проводки и ключ ProtonVPN, если
+// этого интерфейса ждали продление или перевод туннеля.
+func (s *Server) onIPv4Running(ndmsID string) {
+	if s.ipv4RunningHook != nil {
+		s.ipv4RunningHook(ndmsID)
+	}
+	if s.protonEvents != nil && s.ndmsQueries != nil && s.ndmsQueries.Interfaces != nil {
+		s.protonEvents.ProtonRouteUp(func() string {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return s.ndmsQueries.Interfaces.ResolveSystemName(ctx, ndmsID)
+		})
+	}
+}
+
+// onIfDestroyed — NDMS снял интерфейс: профиль автопилота системного туннеля
+// уходит вместе с ним. Хук опаздывает на секунды (см. handleIfDestroyed
+// оркестратора), и под тем же именем интерфейс мог появиться снова — решает
+// свежий список. Он не прочитан — профиль остаётся до проверки автопилота.
+func (s *Server) onIfDestroyed(ndmsID string) {
+	if s.warpScout == nil || !s.warpScout.HasTarget(ndmsID) || s.ndmsQueries == nil || s.ndmsQueries.Interfaces == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _, present, err := s.ndmsQueries.Interfaces.Confirm(ctx, ndmsID)
+	if err != nil {
+		s.appLog.Warn("autopilot", ndmsID, "интерфейс снят, но список не прочитан — профиль автопилота пока остаётся: "+err.Error())
+		return
+	}
+	if !present {
+		s.warpScout.TunnelRemoved(ndmsID)
+	}
 }
 
 // Start starts the HTTP server.

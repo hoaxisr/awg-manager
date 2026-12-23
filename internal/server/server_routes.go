@@ -69,6 +69,7 @@ type routeHandlers struct {
 	loggingHandler           *api.LoggingHandler
 	externalHandler          *api.ExternalTunnelsHandler
 	updateHandler            *api.UpdateHandler
+	dnsRouteHandler          *api.DNSRouteHandler
 	diagRunner               *diagnostics.Runner
 	diagHandler              *api.DiagnosticsHandler
 	orphanIfaceHandler       *api.OrphanIfaceHandler
@@ -79,6 +80,7 @@ type routeHandlers struct {
 	terminalHandler          *api.TerminalHandler
 	eventsHandler            *api.EventsHandler
 	hookHandler              *api.HookHandler
+	staticRouteHandler       *api.StaticRouteHandler
 	systemTunnelHandler      *api.SystemTunnelsHandler
 	serverHandler            *api.ServersHandler
 	managedHandler           *api.ManagedServerHandler
@@ -92,6 +94,13 @@ type routeHandlers struct {
 
 	// guarded оборачивает handler в auth-middleware (RequireAuthFunc).
 	guarded func(http.HandlerFunc) http.HandlerFunc
+}
+
+// expertGuarded — auth плюс проверка usage level: раздел «Система» даёт
+// root-доступ к файлам, процессам и opkg, поэтому гейт стоит на регистрации
+// маршрута, а не копией в начале каждого хендлера.
+func (h *routeHandlers) expertGuarded(fn http.HandlerFunc) http.HandlerFunc {
+	return h.guarded(h.systemToolsHandler.ExpertOnly(fn))
 }
 
 // buildRouteHandlers конструирует и перекрёстно связывает handlers,
@@ -186,6 +195,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.externalHandler = api.NewExternalTunnelsHandler(s.externalService, s.tunnelService, s.tunnels, h.appLog)
 	h.externalHandler.SetTunnelListPublisher(h.tunnelsHandler.PublishTunnelList)
 	h.updateHandler = api.NewUpdateHandler(s.updaterService, h.appLog)
+	h.dnsRouteHandler = api.NewDNSRouteHandler(s.dnsRouteService, h.appLog)
 	h.diagRunner = diagnostics.NewRunner(diagnostics.Deps{
 		TunnelService:        s.tunnelService,
 		NDMSQueries:          s.ndmsQueries,
@@ -209,7 +219,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	}
 
 	// Connections viewer
-	h.connectionsService = connections.NewService(s.catalog, s.ndmsTransport, s.loggingService)
+	h.connectionsService = connections.NewService(s.catalog, s.ndmsTransport, s.dnsRouteService, s.loggingService)
 	if s.connectionsMarkProvider != nil {
 		h.connectionsService.SetSingboxMarkProvider(s.connectionsMarkProvider)
 	}
@@ -220,7 +230,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 
 	h.signatureHandler = api.NewSignatureHandler()
 	h.terminalHandler = api.NewTerminalHandler(s.terminalManager, s.loggingService)
-	h.systemToolsHandler = api.NewSystemToolsHandler(h.appLog)
+	h.systemToolsHandler = api.NewSystemToolsHandler(s.settings, h.appLog)
 	h.systemToolsHandler.SetEventBus(s.bus)
 
 	h.eventsHandler = api.NewEventsHandler(s.bus, s.instanceID)
@@ -346,15 +356,14 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.tunnelService != nil {
 		h.hookHandler.SetWANModel(s.tunnelService.WANModel())
 	}
-	if s.wanChangeNudge != nil {
-		h.hookHandler.SetWANChangeNudge(s.wanChangeNudge)
-	}
+	// Сканер WARP собирается позже; хуки доходят сюда только после всей
+	// регистрации маршрутов (hookSink.Publish).
+	h.hookHandler.SetWANChangeNudge(s.onWANChange)
 	if s.nwgOp != nil {
 		h.hookHandler.SetEndpointGuardNudge(s.nwgOp.NudgeEndpointGuard)
 	}
-	if s.ipv4RunningHook != nil {
-		h.hookHandler.SetIPv4RunningHook(s.ipv4RunningHook)
-	}
+	h.hookHandler.SetIPv4RunningHook(s.onIPv4Running)
+	h.hookHandler.SetIfDestroyedHook(s.onIfDestroyed)
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
 	mux.HandleFunc("/api/wan/status", h.guarded(h.wanHandler.GetStatus))
@@ -446,56 +455,87 @@ func (s *Server) registerSystemRoutes(mux *http.ServeMux, h *routeHandlers) {
 	mux.HandleFunc("/api/system/update/apply", h.guarded(h.updateHandler.Apply))
 	mux.HandleFunc("/api/system/update/changelog", h.guarded(h.updateHandler.Changelog))
 
-	// System tools: file manager, init.d services, opkg
-	mux.HandleFunc("/api/system/files/roots", h.guarded(h.systemToolsHandler.FilesRoots))
-	mux.HandleFunc("/api/system/files/list", h.guarded(h.systemToolsHandler.FilesList))
-	mux.HandleFunc("/api/system/files/read", h.guarded(h.systemToolsHandler.FilesRead))
-	mux.HandleFunc("/api/system/files/write", h.guarded(h.systemToolsHandler.FilesWrite))
-	mux.HandleFunc("/api/system/files/mkdir", h.guarded(h.systemToolsHandler.FilesMkdir))
-	mux.HandleFunc("/api/system/files/remove", h.guarded(h.systemToolsHandler.FilesRemove))
-	mux.HandleFunc("/api/system/files/rename", h.guarded(h.systemToolsHandler.FilesRename))
-	mux.HandleFunc("/api/system/files/copy", h.guarded(h.systemToolsHandler.FilesCopy))
-	mux.HandleFunc("/api/system/files/chmod", h.guarded(h.systemToolsHandler.FilesChmod))
-	mux.HandleFunc("/api/system/files/checksum", h.guarded(h.systemToolsHandler.FilesChecksum))
-	mux.HandleFunc("/api/system/files/download", h.guarded(h.systemToolsHandler.FilesDownload))
-	mux.HandleFunc("/api/system/files/upload", h.guarded(h.systemToolsHandler.FilesUpload))
-	mux.HandleFunc("/api/system/files/script-status", h.guarded(h.systemToolsHandler.FilesScriptStatus))
-	mux.HandleFunc("/api/system/files/script-action", h.guarded(h.systemToolsHandler.FilesScriptAction))
-	mux.HandleFunc("/api/system/services/list", h.guarded(h.systemToolsHandler.ServicesList))
-	mux.HandleFunc("/api/system/services/action", h.guarded(h.systemToolsHandler.ServicesAction))
-	mux.HandleFunc("/api/system/services/get", h.guarded(h.systemToolsHandler.ServicesGetScript))
-	mux.HandleFunc("/api/system/services/save", h.guarded(h.systemToolsHandler.ServicesSaveScript))
-	mux.HandleFunc("/api/system/services/delete", h.guarded(h.systemToolsHandler.ServicesDeleteScript))
-	mux.HandleFunc("/api/system/services/toggle-enable", h.guarded(h.systemToolsHandler.ServicesToggleEnable))
-	mux.HandleFunc("/api/system/opkg/installed", h.guarded(h.systemToolsHandler.OpkgInstalled))
-	mux.HandleFunc("/api/system/opkg/upgradable", h.guarded(h.systemToolsHandler.OpkgUpgradable))
-	mux.HandleFunc("/api/system/opkg/search", h.guarded(h.systemToolsHandler.OpkgSearch))
-	mux.HandleFunc("/api/system/opkg/update", h.guarded(h.systemToolsHandler.OpkgUpdate))
-	mux.HandleFunc("/api/system/opkg/upgrade", h.guarded(h.systemToolsHandler.OpkgUpgrade))
-	mux.HandleFunc("/api/system/opkg/install", h.guarded(h.systemToolsHandler.OpkgInstall))
-	mux.HandleFunc("/api/system/opkg/remove", h.guarded(h.systemToolsHandler.OpkgRemove))
-	mux.HandleFunc("/api/system/opkg/available", h.guarded(h.systemToolsHandler.OpkgAvailable))
-	mux.HandleFunc("/api/system/ports/list", h.guarded(h.systemToolsHandler.PortsList))
-	mux.HandleFunc("/api/system/ports/inspect", h.guarded(h.systemToolsHandler.PortsInspect))
-	mux.HandleFunc("/api/system/ports/kill", h.guarded(h.systemToolsHandler.PortsKill))
-	mux.HandleFunc("/api/system/proc/snapshot", h.guarded(h.systemToolsHandler.ProcSnapshot))
-	mux.HandleFunc("/api/system/proc/kill", h.guarded(h.systemToolsHandler.ProcKill))
+	// System tools (expert): file manager, init.d services, opkg
+	mux.HandleFunc("/api/system/files/roots", h.expertGuarded(h.systemToolsHandler.FilesRoots))
+	mux.HandleFunc("/api/system/files/list", h.expertGuarded(h.systemToolsHandler.FilesList))
+	mux.HandleFunc("/api/system/files/read", h.expertGuarded(h.systemToolsHandler.FilesRead))
+	mux.HandleFunc("/api/system/files/write", h.expertGuarded(h.systemToolsHandler.FilesWrite))
+	mux.HandleFunc("/api/system/files/mkdir", h.expertGuarded(h.systemToolsHandler.FilesMkdir))
+	mux.HandleFunc("/api/system/files/remove", h.expertGuarded(h.systemToolsHandler.FilesRemove))
+	mux.HandleFunc("/api/system/files/rename", h.expertGuarded(h.systemToolsHandler.FilesRename))
+	mux.HandleFunc("/api/system/files/copy", h.expertGuarded(h.systemToolsHandler.FilesCopy))
+	mux.HandleFunc("/api/system/files/chmod", h.expertGuarded(h.systemToolsHandler.FilesChmod))
+	mux.HandleFunc("/api/system/files/checksum", h.expertGuarded(h.systemToolsHandler.FilesChecksum))
+	mux.HandleFunc("/api/system/files/download", h.expertGuarded(h.systemToolsHandler.FilesDownload))
+	mux.HandleFunc("/api/system/files/upload", h.expertGuarded(h.systemToolsHandler.FilesUpload))
+	mux.HandleFunc("/api/system/files/script-status", h.expertGuarded(h.systemToolsHandler.FilesScriptStatus))
+	mux.HandleFunc("/api/system/files/script-action", h.expertGuarded(h.systemToolsHandler.FilesScriptAction))
+	mux.HandleFunc("/api/system/services/list", h.expertGuarded(h.systemToolsHandler.ServicesList))
+	mux.HandleFunc("/api/system/services/action", h.expertGuarded(h.systemToolsHandler.ServicesAction))
+	mux.HandleFunc("/api/system/services/get", h.expertGuarded(h.systemToolsHandler.ServicesGetScript))
+	mux.HandleFunc("/api/system/services/save", h.expertGuarded(h.systemToolsHandler.ServicesSaveScript))
+	mux.HandleFunc("/api/system/services/delete", h.expertGuarded(h.systemToolsHandler.ServicesDeleteScript))
+	mux.HandleFunc("/api/system/services/toggle-enable", h.expertGuarded(h.systemToolsHandler.ServicesToggleEnable))
+	mux.HandleFunc("/api/system/opkg/installed", h.expertGuarded(h.systemToolsHandler.OpkgInstalled))
+	mux.HandleFunc("/api/system/opkg/upgradable", h.expertGuarded(h.systemToolsHandler.OpkgUpgradable))
+	mux.HandleFunc("/api/system/opkg/search", h.expertGuarded(h.systemToolsHandler.OpkgSearch))
+	mux.HandleFunc("/api/system/opkg/update", h.expertGuarded(h.systemToolsHandler.OpkgUpdate))
+	mux.HandleFunc("/api/system/opkg/upgrade", h.expertGuarded(h.systemToolsHandler.OpkgUpgrade))
+	mux.HandleFunc("/api/system/opkg/install", h.expertGuarded(h.systemToolsHandler.OpkgInstall))
+	mux.HandleFunc("/api/system/opkg/remove", h.expertGuarded(h.systemToolsHandler.OpkgRemove))
+	mux.HandleFunc("/api/system/opkg/available", h.expertGuarded(h.systemToolsHandler.OpkgAvailable))
+	mux.HandleFunc("/api/system/ports/list", h.expertGuarded(h.systemToolsHandler.PortsList))
+	mux.HandleFunc("/api/system/ports/inspect", h.expertGuarded(h.systemToolsHandler.PortsInspect))
+	mux.HandleFunc("/api/system/ports/kill", h.expertGuarded(h.systemToolsHandler.PortsKill))
+	mux.HandleFunc("/api/system/proc/snapshot", h.expertGuarded(h.systemToolsHandler.ProcSnapshot))
+	mux.HandleFunc("/api/system/proc/kill", h.expertGuarded(h.systemToolsHandler.ProcKill))
 
 }
 
-// registerRoutingRoutes — routing catalog: tunnel listing and refresh.
+// registerRoutingRoutes — DNS routes, static routes, routing catalog/sections, resolve.
 func (s *Server) registerRoutingRoutes(mux *http.ServeMux, h *routeHandlers) {
+	// DNS routes (NDMS, OS5)
+	mux.HandleFunc("/api/dns-routes/list", h.guarded(h.dnsRouteHandler.List))
+	mux.HandleFunc("/api/dns-routes/get", h.guarded(h.dnsRouteHandler.Get))
+	mux.HandleFunc("/api/dns-routes/create", h.guarded(h.dnsRouteHandler.Create))
+	mux.HandleFunc("/api/dns-routes/update", h.guarded(h.dnsRouteHandler.Update))
+	mux.HandleFunc("/api/dns-routes/delete", h.guarded(h.dnsRouteHandler.Delete))
+	mux.HandleFunc("/api/dns-routes/delete-batch", h.guarded(h.dnsRouteHandler.DeleteBatch))
+	mux.HandleFunc("/api/dns-routes/create-batch", h.guarded(h.dnsRouteHandler.CreateBatch))
+	mux.HandleFunc("/api/dns-routes/set-enabled", h.guarded(h.dnsRouteHandler.SetEnabled))
+	mux.HandleFunc("/api/dns-routes/refresh", h.guarded(h.dnsRouteHandler.Refresh))
+
+	// Static IP routes (protected + boot guarded)
+	h.staticRouteHandler = api.NewStaticRouteHandler(s.staticRouteService, h.appLog)
+	mux.HandleFunc("/api/static-routes/list", h.guarded(h.staticRouteHandler.List))
+	mux.HandleFunc("/api/static-routes/create", h.guarded(h.staticRouteHandler.Create))
+	mux.HandleFunc("/api/static-routes/update", h.guarded(h.staticRouteHandler.Update))
+	mux.HandleFunc("/api/static-routes/delete", h.guarded(h.staticRouteHandler.Delete))
+	mux.HandleFunc("/api/static-routes/set-enabled", h.guarded(h.staticRouteHandler.SetEnabled))
+	mux.HandleFunc("/api/static-routes/import", h.guarded(h.staticRouteHandler.Import))
+
 	// Routing: unified tunnel listing for all routing subsystems
 	routingHandler := api.NewRoutingHandler(s.catalog, s.ndmsQueries)
 	routingHandler.SetEventBus(s.bus)
 	mux.HandleFunc("/api/routing/tunnels", h.guarded(routingHandler.Tunnels))
 	mux.HandleFunc("/api/routing/refresh", h.guarded(routingHandler.Refresh))
 
-	// Per-section routing GETs (access policies, client routes, policy
-	// interfaces) are registered further below once their handlers exist
-	// (see "Routing polling GET aliases").
+	// Routing: per-section GET endpoints (Task 11 — polling stores).
+	// Reuse the dedicated service handlers so there is a single source of
+	// truth per section. These URLs mirror the frontend store paths
+	// (frontend/src/lib/stores/routing.ts).
+	mux.HandleFunc("/api/routing/dns-routes", h.guarded(h.dnsRouteHandler.List))
+	mux.HandleFunc("/api/routing/static-routes", h.guarded(h.staticRouteHandler.List))
+	// Access policies + client routes + policy interfaces are registered
+	// further below once their handlers exist (see "Routing polling GET
+	// aliases" below).
 
-	// Autolist operational API; the satellite itself listens on loopback and has no diagnostic endpoints.
+	// DNS resolve for routing search
+	resolveHandler := api.NewResolveHandler()
+	mux.HandleFunc("/api/routing/resolve", h.guarded(resolveHandler.Resolve))
+
+	// Autolist operational API. Rule writes and config changes are expert-only;
+	// the satellite itself listens on loopback and has no diagnostic endpoints.
 	if s.autolistService != nil {
 		autolistHandler := api.NewAutolistHandler(s.autolistService)
 		// Флаг снимка удалённых объектов — знание панели (router-сервис читает
@@ -504,10 +544,10 @@ func (s *Server) registerRoutingRoutes(mux *http.ServeMux, h *routeHandlers) {
 		autolistHandler.SetHasRemovedBackupProbe(s.autolistRemovedBackupProbe)
 		s.autolistLogHandler = autolistHandler
 		mux.HandleFunc("/api/autolist/status", h.guarded(autolistHandler.Status))
-		mux.HandleFunc("/api/autolist/control", h.guarded(autolistHandler.Control))
-		mux.HandleFunc("/api/autolist/install", h.guarded(autolistHandler.Install))
-		mux.HandleFunc("/api/autolist/dismiss", h.guarded(autolistHandler.Dismiss))
-		mux.HandleFunc("/api/autolist/proxy", h.guarded(autolistHandler.Proxy))
+		mux.HandleFunc("/api/autolist/control", h.expertGuarded(autolistHandler.Control))
+		mux.HandleFunc("/api/autolist/install", h.expertGuarded(autolistHandler.Install))
+		mux.HandleFunc("/api/autolist/dismiss", h.expertGuarded(autolistHandler.Dismiss))
+		mux.HandleFunc("/api/autolist/proxy", h.expertGuarded(autolistHandler.Proxy))
 	}
 }
 
@@ -899,6 +939,8 @@ func (s *Server) wireCrossHandlers(mux *http.ServeMux, h *routeHandlers) {
 	// Wire event bus to CRUD handlers for SSE publishing
 	h.tunnelsHandler.SetEventBus(s.bus)
 	h.tunnelsHandler.SetCatalog(s.catalog)
+	h.dnsRouteHandler.SetEventBus(s.bus)
+	h.staticRouteHandler.SetEventBus(s.bus)
 	h.accessPolicyHandler.SetEventBus(s.bus)
 	h.crHandler.SetEventBus(s.bus)
 	h.serverHandler.SetEventBus(s.bus)
@@ -1009,9 +1051,6 @@ func (s *Server) registerSingboxRoutes(mux *http.ServeMux, h *routeHandlers) {
 	}
 	if s.fircPkgHandler != nil {
 		s.fircPkgHandler.RegisterRoutes(mux, h.guarded)
-	}
-	if s.routesMigrationHandler != nil {
-		s.routesMigrationHandler.RegisterRoutes(mux, h.guarded)
 	}
 	if s.clashProxy != nil {
 		mux.HandleFunc("/api/singbox/clash/", h.guarded(s.clashProxy.ServeHTTP))
@@ -1263,7 +1302,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		logs = s.loggingService
 	}
 	// explain_route sweeps the routing lists for a domain, so it needs the
-	// domain's addresses.
+	// domain's addresses; the same IPv4-only lookup /routing/resolve does.
 	resolveHost := func(ctx context.Context, host string) ([]string, error) {
 		return (&net.Resolver{}).LookupHost(ctx, host)
 	}
@@ -1401,6 +1440,8 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		TunnelStore:     s.tunnels,
 		Orch:            orch,
 		Traffic:         trafficStats,
+		DNSRoutes:       s.dnsRouteService,
+		StaticRoutes:    s.staticRouteService,
 		Targets:         s.catalog,
 		ClientRoutes:    s.clientRouteService,
 		Policies:        s.accessPolicyService,

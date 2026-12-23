@@ -34,7 +34,7 @@ func (m *ndmsMutator) deleteInterface(ctx context.Context, iface query.Confirmed
 	switch {
 	case err != nil:
 		tok.Refused()
-	case len(ndmsStatusErrors(resp)) > 0: // только терпимое «unable to find»
+	case len(StatusErrors(resp)) > 0: // только терпимое «unable to find»
 		tok.Absent()
 	default:
 		tok.Removed()

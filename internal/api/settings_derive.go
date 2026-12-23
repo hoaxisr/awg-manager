@@ -138,6 +138,12 @@ func (h *SettingsHandler) deriveSettingsTail(cur *storage.Settings, patch *stora
 		return settingsErr(probes.clashPortMsg, "SINGBOX_CLASH_PORT_INVALID")
 	}
 
+	// usageLevel проверяем после merge. Пустым он быть не может — дефолты его
+	// заполняют, миграция v15 добивает, — поэтому отвергаем только явный мусор.
+	if storage.NormalizeUsageLevel(cur.UsageLevel) != cur.UsageLevel {
+		return settingsErr("invalid usageLevel: must be one of basic, advanced, expert", "INVALID_USAGE_LEVEL")
+	}
+
 	// Проверка ДО нормализации: normalize схлопнул бы мусор в дефолт и мусор
 	// прошёл бы молча.
 	if !storage.IsValidSingboxLogLevel(cur.Logging.SingboxLogLevel) {

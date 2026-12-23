@@ -1,0 +1,111 @@
+tunnels:
+- id: "main"
+  device: "opkgtun0"
+  description: "Основной"
+  enable: true
+  routerPolicies: true
+  uplink: "auto"
+  sources:
+  - id: "0000000a"
+    link: "vless://00000000-0000-4000-8000-000000000001@one.example.invalid:443?security=tls&sni=one.example.invalid#NL-1"
+  - id: "0000000b"
+    link: "hysteria2://fake-pass-0001@two.example.invalid:8443?sni=two.example.invalid#DE-1"
+  - id: "0000000c"
+    subscription:
+      name: "Provider A"
+      url: "https://sub.example.invalid/feed?token=fake-token-0001"
+      interval: 43200s
+  filter: "^(NL|DE)-"
+  order:
+  - "0000000c:NL-2"
+  - "0000000a:NL-1"
+  exclude:
+  - "0000000c:DE-9"
+  active: 2
+  by: "site-client"
+  interval: 120s
+  silence: 0s
+  advanced:
+    timeout: 10s
+    insecure: false
+    ca: ""
+    fingerprint: "chrome"
+    kernelTcp: true
+  inbounds:
+  - port: 1081
+    listen: "br0"
+    node: "*"
+    user: "proxyuser"
+    password: "fake-password-0001"
+- id: "mixed"
+  device: "tunvless1"
+  description: "Смешанный"
+  enable: true
+  uplink: "tunnel:main"
+  sources:
+  - id: "0000001a"
+    link: "vless://00000000-0000-4000-8000-000000000002@three.example.invalid:443?security=reality&sni=three.example.invalid&pbk=fakepbk0001&sid=ab#NL-3"
+  active: 1
+  by: "site"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "removed"
+  device: "tunvless2"
+  description: "Снятые и tt"
+  enable: true
+  uplink: "iface:ppp0"
+  sources:
+  - id: "0000002f"
+    link: "tt://fakeuser:fakepass@eleven.example.invalid:443#TT-1"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "pcre"
+  device: "tunvless4"
+  description: "Фильтр PCRE"
+  enable: true
+  uplink: "auto"
+  sources:
+  - link: "vless://00000000-0000-4000-8000-000000000005@fourteen.example.invalid:443?security=tls#NL-4"
+  - id: "0000004b"
+    link: "vless://00000000-0000-4000-8000-000000000006@fifteen.example.invalid:443?security=tls#NL-5"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true
+- id: "chained"
+  device: "tunvless5"
+  description: "Цепочка через снятый"
+  enable: true
+  sources:
+  - id: "0000005a"
+    link: "hy2://fake-pass-0004@sixteen.example.invalid:443#DE-2"
+  active: 1
+  by: "connection"
+  interval: 60s
+  silence: 20s
+  advanced:
+    timeout: 8s
+    insecure: false
+    ca: ""
+    fingerprint: ""
+    kernelTcp: true

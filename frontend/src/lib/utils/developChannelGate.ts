@@ -193,6 +193,12 @@ const QUIZ_BANK: QuizBankEntry[] = [
 		0,
 	),
 	question(
+		'awgm-usage-level-advanced',
+		m.develop_gate_q_awgm_usage_level_advanced_text,
+		[m.develop_gate_q_awgm_usage_level_advanced_o1, m.develop_gate_q_awgm_usage_level_advanced_o2, m.develop_gate_q_awgm_usage_level_advanced_o3, m.develop_gate_q_awgm_usage_level_advanced_o4],
+		0,
+	),
+	question(
 		'awgm-download-route',
 		m.develop_gate_q_awgm_download_route_text,
 		[m.develop_gate_q_awgm_download_route_o1, m.develop_gate_q_awgm_download_route_o2, m.develop_gate_q_awgm_download_route_o3, m.develop_gate_q_awgm_download_route_o4],

@@ -156,3 +156,21 @@ func TestServersHandler_SetNAT_RejectsBadModeWithoutRCI(t *testing.T) {
 		t.Fatalf("плохой режим: code=%d posts=%d pub=%v", rr.Code, len(poster.snapshot()), pub)
 	}
 }
+
+// Режим системного сервера ставится под той же блокировкой, что пересчёт
+// выходов: иначе пересчёт, начатый до смены режима, вернул бы снятое правило.
+func TestServersHandler_SetNAT_HoldsNATLock(t *testing.T) {
+	h, _, poster, _, svc := newServersNATHarness(t)
+	poster.setFailOn(func(payload string) error {
+		if !svc.NATModeLocked() {
+			t.Errorf("команда без блокировки: %s", payload)
+		}
+		return nil
+	})
+	if rr := postNAT(t, h, `{"mode":"internet-only"}`); rr.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if len(poster.snapshot()) == 0 {
+		t.Fatal("команд не было")
+	}
+}

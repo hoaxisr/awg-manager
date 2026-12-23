@@ -12,6 +12,7 @@
 	import SubscriptionMembersTab from '$lib/components/subscriptions/SubscriptionMembersTab.svelte';
 	import SubscriptionExcludedSection from '$lib/components/subscriptions/SubscriptionExcludedSection.svelte';
 	import SubscriptionSettingsTab from '$lib/components/subscriptions/SubscriptionSettingsTab.svelte';
+	import { usageLevel } from '$lib/stores/settings';
 	import {
 		SINGBOX_LAYOUT_STORAGE_KEY,
 		parseSingboxLayoutMode,
@@ -48,8 +49,9 @@
 	let singboxLayoutMode = $state<SingboxLayoutMode>('compact');
 	let singboxLayoutReady = false;
 	let isSingboxMembersMobile = $state(readTunnelMobileLayout());
+	const showSingboxListOption = $derived($usageLevel !== 'basic');
 	const singboxEffectiveLayout = $derived.by((): SingboxLayoutMode => {
-		if (isSingboxMembersMobile) {
+		if (isSingboxMembersMobile || (!showSingboxListOption && singboxLayoutMode === 'list')) {
 			return 'compact';
 		}
 		// Members tab has no dense cards — same grid as compact.
@@ -57,6 +59,7 @@
 		return singboxLayoutMode;
 	});
 	const showSingboxLayoutPicker = $derived(!isSingboxMembersMobile);
+	const showSingboxGridListToggle = $derived(showSingboxListOption && showSingboxLayoutPicker);
 
 	let evtSrc: EventSource | null = null;
 
@@ -339,6 +342,7 @@
 					<div class="members-toolbar">
 						<LayoutViewToggle
 							value={singboxLayoutMode}
+							showListOption={showSingboxGridListToggle}
 							showDenseOption={false}
 							onchange={(v) => (singboxLayoutMode = v)}
 						/>

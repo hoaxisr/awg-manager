@@ -2,6 +2,7 @@ package tgwebproxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -194,6 +195,52 @@ func TestTokenKey_PreservedAcrossApply(t *testing.T) {
 	}
 	if string(origKey) != string(afterKey) {
 		t.Errorf("token.key was modified across UpdateConfig!")
+	}
+}
+
+func TestSchemaMigration_V1ToV2(t *testing.T) {
+	tempDir := t.TempDir()
+	tproxyDir := filepath.Join(tempDir, "tproxy")
+	_ = os.MkdirAll(tproxyDir, 0700)
+
+	v1Config := map[string]interface{}{
+		"schema_version":  1,
+		"enabled":         true,
+		"listen_port":     8085,
+		"public_hostname": "test.host.com",
+		"backend":         "127.0.0.1:8443", // old default
+		"secret":          "11112222333344445555666677778888",
+	}
+	data, _ := json.Marshal(v1Config)
+	cfgPath := filepath.Join(tproxyDir, "tgwebproxy-settings.json")
+	_ = os.WriteFile(cfgPath, data, 0600)
+
+	tc := NewTransactionCoordinator(tproxyDir)
+	svc := &Service{
+		dataDir:         tempDir,
+		tc:              tc,
+		workers:         func() *WorkerSupervisor { ws, _ := newFakeWorkers(); return ws }(),
+		tproxyValidator: func(s string) error { return nil },
+	}
+	_ = svc.ensureTokenKey()
+	svc.loadAndMigrateConfig()
+
+	if svc.config.SchemaVersion != 2 {
+		t.Errorf("expected SchemaVersion 2, got %d", svc.config.SchemaVersion)
+	}
+	if svc.config.Backend != "127.0.0.1:2398" {
+		t.Errorf("expected migrated backend 127.0.0.1:2398, got %s", svc.config.Backend)
+	}
+	if svc.config.UpstreamDevice != "" {
+		t.Errorf("expected default upstream device \"\", got %s", svc.config.UpstreamDevice)
+	}
+	if svc.config.Scenario != ScenarioDual {
+		t.Errorf("expected migrated scenario %s, got %s", ScenarioDual, svc.config.Scenario)
+	}
+
+	// Verify backup file exists
+	if _, err := os.Stat(cfgPath + ".v1.bak"); os.IsNotExist(err) {
+		t.Errorf("backup file .v1.bak was not created")
 	}
 }
 
@@ -513,6 +560,75 @@ func TestNegativeSerialization_NoSecretLeak(t *testing.T) {
 	}
 	if strings.Contains(statusJSON, "tg://") || strings.Contains(statusJSON, "t.me/") {
 		t.Errorf("SECURITY LEAK: tg/tme links found in Status JSON: %s", statusJSON)
+	}
+}
+
+func TestSchemaMigration_MissingSchemaVersion(t *testing.T) {
+	tempDir := t.TempDir()
+	tproxyDir := filepath.Join(tempDir, "tproxy")
+	_ = os.MkdirAll(tproxyDir, 0700)
+
+	// JSON payload completely lacking "schema_version"
+	unversionedConfig := map[string]interface{}{
+		"enabled":         false,
+		"listen_port":     8085,
+		"public_hostname": "unversioned.example.com",
+		"backend":         "127.0.0.1:8443", // old default
+		"secret":          "11112222333344445555666677778888",
+	}
+	data, err := json.Marshal(unversionedConfig)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	cfgPath := filepath.Join(tproxyDir, "tgwebproxy-settings.json")
+	if err := os.WriteFile(cfgPath, data, 0600); err != nil {
+		t.Fatalf("write unversioned config failed: %v", err)
+	}
+
+	tc := NewTransactionCoordinator(tproxyDir)
+	svc := &Service{
+		dataDir: tempDir,
+		tc:      tc,
+		workers: nil,
+		egressValidator: func(device string) error {
+			return nil
+		},
+		tproxyValidator: func(stagingDir string) error {
+			return nil
+		},
+	}
+	_ = svc.ensureTokenKey()
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatalf("loadAndMigrateConfig failed: %v", err)
+	}
+
+	// 1. Check that config has been migrated to CurrentSchemaVersion
+	if svc.config.SchemaVersion != CurrentSchemaVersion {
+		t.Errorf("expected SchemaVersion %d, got %d", CurrentSchemaVersion, svc.config.SchemaVersion)
+	}
+	if svc.config.Backend != DefaultBackend {
+		t.Errorf("expected migrated backend %s, got %s", DefaultBackend, svc.config.Backend)
+	}
+
+	// 2. Check that .v1.bak was created atomically
+	bakPath := cfgPath + ".v1.bak"
+	bakData, err := os.ReadFile(bakPath)
+	if err != nil {
+		t.Fatalf("expected .v1.bak to exist: %v", err)
+	}
+	if string(bakData) != string(data) {
+		t.Errorf(".v1.bak content mismatch")
+	}
+
+	// 3. Second load should be idempotent and not overwrite .v1.bak
+	modData := []byte(`modified`)
+	_ = os.WriteFile(bakPath, modData, 0600)
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatalf("second loadAndMigrateConfig failed: %v", err)
+	}
+	currBak, _ := os.ReadFile(bakPath)
+	if string(currBak) != string(modData) {
+		t.Errorf(".v1.bak was overwritten during second load!")
 	}
 }
 
@@ -1824,6 +1940,153 @@ func TestConstrainTproxyLimitsForRAMMB_AndDirectKeenDNSNonCDN(t *testing.T) {
 	}
 }
 
+// Сохранённый режим сам не меняется; повторный выбор пресета и сохранение
+// (то, что шлёт форма) доводят новый до файлов движка.
+// Мутация: в updateConfig не брать Endpoints из запроса → красный.
+func TestUpdateConfig_ReselectedPresetSwitchesCarrier(t *testing.T) {
+	svc, dir, _ := setupTestService(t)
+	ep := func(id, host, carrier string, port int) WebProxyEndpoint {
+		return WebProxyEndpoint{ID: id, Hostname: host, Preset: PresetKeenDNS, CarrierMode: carrier, ListenPort: port, AdminPort: port + 2, Enabled: true}
+	}
+	form := func(carrier string) Config {
+		return Config{
+			Scenario:       ScenarioCDNHTTP,
+			NetworkPreset:  PresetKeenDNS,
+			PublicHostname: "a.example.keenetic.pro",
+			CarrierMode:    carrier,
+			Endpoints: []WebProxyEndpoint{
+				ep("ep-1", "a.example.keenetic.pro", carrier, 8084),
+				ep("ep-2", "b.example.keenetic.pro", carrier, 18084),
+			},
+		}
+	}
+	saved := form("websocket")
+	saved.Enabled, saved.SchemaVersion, saved.Secret = true, CurrentSchemaVersion, "0123456789abcdef0123456789abcdef"
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(svc.cfgPath(), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(step, carrier string) {
+		t.Helper()
+		for _, suffix := range []string{"", "_ep-2"} {
+			var prof struct {
+				Profiles []struct {
+					CarrierMode string `json:"carrier_mode"`
+				} `json:"profiles"`
+			}
+			var conf struct {
+				Limits struct {
+					CarrierBatchBytes int `json:"carrier_batch_bytes"`
+				} `json:"limits"`
+			}
+			for name, dst := range map[string]any{"profiles": &prof, "config": &conf} {
+				raw, err := os.ReadFile(filepath.Join(dir, "tproxy", name+suffix+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(prof.Profiles) != 1 || prof.Profiles[0].CarrierMode != carrier || conf.Limits.CarrierBatchBytes != 256*1024 {
+				t.Errorf("%s, файлы %q: %+v, порция %d; ждали %s и 256 КиБ", step, suffix, prof.Profiles, conf.Limits.CarrierBatchBytes, carrier)
+			}
+		}
+		links := buildStatusWebProxyLinks(svc.GetInternalConfig())
+		if len(links) != 2 {
+			t.Fatalf("%s: в статусе %d доменов", step, len(links))
+		}
+		for _, l := range links {
+			if l.CarrierMode != carrier || l.CarrierBatchBytes != 256*1024 {
+				t.Errorf("%s: в статусе %+v", step, l)
+			}
+		}
+	}
+	for _, step := range []struct{ name, carrier string }{
+		{"сохранение без выбора пресета", "websocket"},
+		{"пресет выбран заново", "websocket-lanes"},
+	} {
+		if err := svc.UpdateConfig(form(step.carrier)); err != nil {
+			t.Fatal(err)
+		}
+		check(step.name, step.carrier)
+	}
+}
+
+// Показываем то, с чем движок работает на этом роутере, а не числа пресета.
+func TestEffectiveCarrierSizes(t *testing.T) {
+	const mib = 1024 * 1024
+	for _, tc := range []struct {
+		preset              string
+		ram, batch, pending int
+	}{
+		{PresetStaticIP, 1024, 2 * mib, 64 * mib},
+		{PresetStaticIP, 256, 512 * 1024, 4 * mib},
+		{PresetKeenDNS, 256, 256 * 1024, 4 * mib},
+		{"", 1024, 2 * mib, 32 * mib}, // без пресета — умолчания движка
+	} {
+		if batch, pending := effectiveCarrierSizes(tc.preset, tc.ram); batch != tc.batch || pending != tc.pending {
+			t.Errorf("%q, ОЗУ %d: порция %d, буфер %d; ждали %d, %d", tc.preset, tc.ram, batch, pending, tc.batch, tc.pending)
+		}
+	}
+}
+
+// Размеры в статусе — те же, что в config.json домена, а у домена с внешним
+// бэкендом их нет.
+// Мутация: выводить пресет для всех доменов → красный.
+func TestStatusLinks_SizesMatchEndpointConfig(t *testing.T) {
+	cfg := Config{
+		Scenario:      ScenarioCDNHTTP,
+		NetworkPreset: PresetKeenDNS,
+		Endpoints: []WebProxyEndpoint{
+			{ID: "ep-1", Hostname: "one.example.com", ListenPort: 8084, AdminPort: 8086, Enabled: true},
+			{ID: "ep-2", Hostname: "two.example.com", ListenPort: 8087, AdminPort: 8088, Enabled: true},
+			{ID: "ep-3", Hostname: "three.example.com", ListenPort: 8089, AdminPort: 8090, Enabled: true, ExternalBackend: true},
+		},
+	}
+	sizes := func(raw []byte, err error) (int, int) {
+		t.Helper()
+		var c struct {
+			Limits struct {
+				Batch   int `json:"carrier_batch_bytes"`
+				Pending int `json:"max_pending_per_session"`
+			} `json:"limits"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &c)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		def := tproxyconfig.Defaults().Limits
+		return cmp.Or(c.Limits.Batch, def.CarrierBatchBytes), cmp.Or(c.Limits.Pending, def.MaxPendingPerSession)
+	}
+	batch, pending := sizes(GenerateTproxyConfigJSON(cfg, "p", "k"))
+	// Основной домен всегда обслуживает наш движок, что бы ни стояло в поле.
+	cfg.Endpoints[0].ExternalBackend = true
+	links := buildStatusWebProxyLinks(cfg)
+	if len(links) != 3 {
+		t.Fatalf("доменов %d, ждали 3", len(links))
+	}
+	if links[0].CarrierBatchBytes != batch || links[0].MaxPendingPerSession != pending {
+		t.Errorf("основной домен: %+v, в config.json %d и %d", links[0], batch, pending)
+	}
+	batch, pending = sizes(GenerateEndpointTproxyConfigJSON(cfg.Endpoints[1], "p", "k"))
+	if links[1].CarrierBatchBytes != batch || links[1].MaxPendingPerSession != pending {
+		t.Errorf("второй домен: %+v, в config.json %d и %d", links[1], batch, pending)
+	}
+	if links[2].CarrierBatchBytes != 0 || links[2].MaxPendingPerSession != 0 {
+		t.Errorf("внешний бэкенд: показаны наши размеры %+v", links[2])
+	}
+}
+
 func TestIsKeenDNSCloudHostname(t *testing.T) {
 	cases := []struct {
 		host string
@@ -1838,12 +2101,15 @@ func TestIsKeenDNSCloudHostname(t *testing.T) {
 		{"home.keenetic.pro", true},
 		{"home.keenetic.link", true},
 		{"home.keenetic.name", true},
+		{"home.keenetic.example", true},
 		{"connect.example.crazedns.ru, edge.example.com", true},
 		{"edge.example.com, connect.example.crazedns.ru", true},
 		{"..crazedns.ru", false},
 		{".router.crazedns.ru", false},
 		{"a..b.crazedns.ru", false},
-		{"https://connect.example.crazedns.ru", false},
+		{"https://connect.example.crazedns.ru", true},
+		{"https://connect.example.crazedns.ru:8443/?a=1", true},
+		{"https://evil.com/foo.crazedns.ru", false},
 		{"evil.com/foo.crazedns.ru", false},
 		{"router.crazedns.ru:abc", false},
 		{"router.crazedns.ru:", false},

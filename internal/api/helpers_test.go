@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -140,23 +139,4 @@ func TestParseJSON_OversizedBody(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), "INVALID_BODY") {
 		t.Fatalf("body %q does not contain INVALID_BODY", rr.Body.String())
 	}
-}
-
-func perform(h http.HandlerFunc, method, target, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	rr := httptest.NewRecorder()
-	h(rr, req)
-	return rr
-}
-
-func decodeJSONBody(t *testing.T, rr *httptest.ResponseRecorder) map[string]any {
-	t.Helper()
-	var out map[string]any
-	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
-		t.Fatalf("decode body: %v body=%s", err, rr.Body.String())
-	}
-	return out
 }

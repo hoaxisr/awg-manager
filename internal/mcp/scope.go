@@ -32,6 +32,9 @@ var readOnlyTools = map[string]bool{
 	"get_diagnostics":               true,
 	"list_tunnels":                  true,
 	"get_tunnel":                    true,
+	"list_dns_routes":               true,
+	"get_dns_route":                 true,
+	"list_static_routes":            true,
 	"list_client_routes":            true,
 	"list_access_policies":          true,
 	"list_devices":                  true,
@@ -118,22 +121,16 @@ func RequireWriteScope() mcp.Middleware {
 				return next(ctx, method, req)
 			}
 			if ExportsCredentials(name) {
-				return &mcp.CallToolResult{
-					IsError: true,
-					Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
-						"Tool %q returns credentials (private keys, passwords), and this MCP key is read-only. Nothing was changed. "+
-							"Ask the user for a full-access key, or have them export the configuration from the web interface.", name)}},
-				}, nil
+				return errorResult(call.Session,
+					"Tool %q returns credentials (private keys, passwords), and this MCP key is read-only. Nothing was changed. "+
+						"Ask the user for a full-access key, or have them export the configuration from the web interface.", name), nil
 			}
 			// Returned as a tool result, not a transport error, so the
 			// model reads the reason and can tell the user which key to
 			// swap rather than seeing an opaque protocol failure.
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
-					"Tool %q changes the router's configuration, and this MCP key is read-only. "+
-						"Nothing was changed. Ask the user for a full-access key, or make the change in the web interface.", name)}},
-			}, nil
+			return errorResult(call.Session,
+				"Tool %q changes the router's configuration, and this MCP key is read-only. "+
+					"Nothing was changed. Ask the user for a full-access key, or make the change in the web interface.", name), nil
 		}
 	}
 }

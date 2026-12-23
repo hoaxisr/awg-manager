@@ -27,7 +27,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('fircOwnsRouting', () => {
 	it('по selected при любом состоянии пакета', () => {
-		for (const s of ['absent', 'ready', 'unsupported'] as const) {
+		for (const s of ['absent', 'legacy', 'ready', 'unsupported'] as const) {
 			expect(fircOwnsRouting(st(s, true), 'sing-box')).toBe(true);
 			expect(fircOwnsRouting(st(s, false), 'firc')).toBe(false);
 		}
@@ -42,17 +42,17 @@ describe('fircOwnsRouting', () => {
 
 describe('watchFircStatus', () => {
 	it('читает статус сразу и перечитывает по подсказке firc', async () => {
-		status.mockResolvedValueOnce(st('absent', false)).mockResolvedValueOnce(st('ready', true));
+		status.mockResolvedValueOnce(st('legacy', false)).mockResolvedValueOnce(st('ready', true));
 		const stop = watchFircStatus();
-		await vi.waitFor(() => expect(get(fircStatus)?.state).toBe('absent'));
+		await vi.waitFor(() => expect(get(fircStatus)?.state).toBe('legacy'));
 
-		invalidateResource('firc', 'op');
+		invalidateResource('firc', 'migration');
 		await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS + 10);
 		await vi.waitFor(() => expect(get(fircStatus)?.state).toBe('ready'));
 		expect(status).toHaveBeenCalledTimes(2);
 
 		stop();
-		invalidateResource('firc', 'op');
+		invalidateResource('firc', 'migration');
 		await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS + 10);
 		expect(status).toHaveBeenCalledTimes(2);
 	});
@@ -76,7 +76,7 @@ describe('refreshFircStatus', () => {
 		const first = refreshFircStatus();
 		void refreshFircStatus();
 		void refreshFircStatus();
-		release(st('absent', false));
+		release(st('legacy', false));
 		await first;
 		expect(status).toHaveBeenCalledTimes(2);
 		expect(get(fircStatus)?.state).toBe('ready');

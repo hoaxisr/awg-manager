@@ -717,8 +717,8 @@ func (s *ServiceImpl) singboxReady(_ context.Context, tunMode bool) bool {
 }
 
 // tunModeIface returns the kernel tun iface of the active tun-inbound mode:
-// fakeip-tun reads its OpkgTunState (via fakeIPReadyInputs, which also validates the
-// DNS/pool inputs), policy-tun reads its OpkgTunState — it has no DNS inputs at
+// fakeip-tun reads FakeIPState (via fakeIPReadyInputs, which also validates the
+// DNS/pool inputs), policy-tun reads PolicyTunState — it has no DNS inputs at
 // all, so its carrier gate needs the iface alone. ok=false while the mode is not
 // provisioned, so the gate fails closed instead of probing an empty name.
 func (s *ServiceImpl) tunModeIface() (string, bool) {
@@ -1020,6 +1020,9 @@ func (s *ServiceImpl) enableLocked(ctx context.Context, clearManualStop bool) er
 	s.appliedSpec = &spec
 	s.currentBypassGeoIPTags = sr.BypassGeoIPTags
 	s.netfilterStateKnown = true
+	// Правила переустановлены и на AWGM-SELECTIVE больше не ссылаются —
+	// теперь набор выпиленного селектива можно снести (однократно).
+	s.destroyLegacySelectiveSetOnce(ctx)
 
 	// v6-слой — после v4 и без права уронить Enable: IPv4-перехват уже поднят.
 	// Конфиг с его инбаундами записан и применён выше, поэтому ждём сокеты как
@@ -1486,6 +1489,17 @@ func (s *ServiceImpl) emitRulesEvent() {
 	events.PublishInvalidatedTo(s.deps.Bus, events.ResourceSingboxRouterRules, "")
 }
 
+// emitFakeIPEvent — слот FakeIP изменён. Списки в событие не кладём: их вид
+// singbox-router:* фронт относит к TProxy (F1053), а страница FakeIP
+// перечитывает свои сама. Прокси для устройств выходы FakeIP не предлагает,
+// будить его незачем. what — что изменилось: rules, outbounds, …
+func (s *ServiceImpl) emitFakeIPEvent(what string) {
+	if s.deps.Bus != nil {
+		events.PublishInvalidatedTo(s.deps.Bus, events.ResourceSingboxFakeIP, what)
+	}
+	s.emitCfgEvent("status", nil) // статус у режимов общий
+}
+
 func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 	settings, _ := s.deps.Settings.Load()
 	sr := storage.SingboxRouterSettings{}
@@ -1713,7 +1727,7 @@ func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 	}
 	// fakeip-tun active iface: surface the provisioned kernel iface name
 	// ("opkgtun<idx>") so the UI can show it in the engine-settings panel. Only
-	// when in fakeip-tun mode AND actually provisioned (persisted OpkgTunState);
+	// when in fakeip-tun mode AND actually provisioned (persisted FakeIPState);
 	// empty otherwise.
 	var fakeIPIface string
 	fakeIPDns := ""
@@ -1988,6 +2002,11 @@ func (s *ServiceImpl) reconcileLocked(ctx context.Context) error {
 	if err := s.reconcileGlobal(sr, settings.SingboxManuallyStopped); err != nil {
 		s.appLog.Warn("global", "", err.Error())
 	}
+
+	// Однократная зачистка наследия выпиленного селектива (файлы config.d +
+	// managed-правила в применённом конфиге). Под transitionMu: пишет тот же
+	// слот 20, что и смена режима.
+	s.cleanupLegacySelectiveOnce(ctx)
 
 	// Периодический reap fakeip-сирот: runtime-сирота (провал delete при
 	// disable) лечится в течение тика, а не ждёт перезагрузки роутера. Дёшево
@@ -2367,6 +2386,8 @@ func (s *ServiceImpl) reconcileInstalled(ctx context.Context, sr storage.Singbox
 				strings.Join(prevWAN, ","), strings.Join(want.WANIPs, ",")))
 		}
 
+		// Правила установлены — набор селектива больше никем не занят.
+		s.destroyLegacySelectiveSetOnce(ctx)
 		// Наполнение — после установки правил (пустой набор = обхода нет,
 		// а не сломанный перехват). forceInitialSync покрывает рестарт демона:
 		// набор мог не пережить перезагрузку роутера.

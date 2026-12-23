@@ -36,6 +36,7 @@ func newTestRetire(t *testing.T, dir string, r *retireRecorder) *legacyUplinkRet
 		restartKernel: func(_ context.Context, ref string) error { return r.do("kernel:" + ref) },
 		resetSingbox:  func(_ context.Context, refs []string) error { return r.do("singbox:" + strings.Join(refs, ",")) },
 		resetSub:      func(_ context.Context, ref string) error { return r.do("sub:" + ref) },
+		resetFirc:     func(_ context.Context, refs []string) error { return r.do("firc:" + strings.Join(refs, ",")) },
 		ifaceExists:   func(name string) bool { return name != "gone0" },
 		run: func(_ context.Context, name string, args ...string) error {
 			return r.do(name + " " + strings.Join(args, " "))
@@ -81,7 +82,7 @@ func TestLegacyUplinkRetire_DropsMachineryAndRemovesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"kernel:awg1", "sub:sub1", "singbox:out",
+		"kernel:awg1", "sub:sub1", "singbox:out", "firc:t1",
 		"/opt/sbin/awg set opkgtun1 fwmark off",
 		"/opt/sbin/ip -4 rule del pref 20 fwmark 0x1000 lookup 120",
 		"/opt/sbin/ip -6 route flush table 120 proto 196",
@@ -92,9 +93,8 @@ func TestLegacyUplinkRetire_DropsMachineryAndRemovesFiles(t *testing.T) {
 		}
 	}
 	// NativeWG и системный туннель: connect via остаётся, действий над ними нет.
-	// Цель firc: прежнего рантайма нет, снимать не у кого.
 	for _, c := range r.calls {
-		if strings.Contains(c, "awg2") || strings.Contains(c, "Wireguard3") || strings.Contains(c, "t1") {
+		if strings.Contains(c, "awg2") || strings.Contains(c, "Wireguard3") {
 			t.Errorf("connect via target touched: %q", c)
 		}
 	}
@@ -116,7 +116,7 @@ func TestLegacyUplinkRetire_FailureKeepsFilesAndOtherTargets(t *testing.T) {
 	if err := m.Run(context.Background()); err == nil {
 		t.Fatal("error expected")
 	}
-	if !slices.Contains(r.calls, "sub:sub1") {
+	if !slices.Contains(r.calls, "firc:t1") || !slices.Contains(r.calls, "sub:sub1") {
 		t.Errorf("a failing target stopped the others: %v", r.calls)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "uplink-policies.json"))
@@ -132,7 +132,7 @@ func TestLegacyUplinkRetire_FailureKeepsFilesAndOtherTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range r.calls {
-		if strings.HasPrefix(c, "sub:") {
+		if strings.HasPrefix(c, "sub:") || c == "firc:t1" {
 			t.Errorf("retry reset a target that already succeeded: %q", c)
 		}
 	}
@@ -179,5 +179,93 @@ func TestLegacyUplinkRetire_NothingToDo(t *testing.T) {
 	r := &retireRecorder{}
 	if err := newTestRetire(t, t.TempDir(), r).Run(context.Background()); err != nil || len(r.calls) != 0 {
 		t.Errorf("err=%v calls=%v", err, r.calls)
+	}
+}
+
+func legacyFircFixture(t *testing.T, records string) (tunnelsPath, inboundsPath, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	tunnelsPath = filepath.Join(dir, "tunnels.yaml")
+	inboundsPath = filepath.Join(dir, ".awgm-uplink-inbounds.json")
+	body = "tunnels:\n    - id: t1\n      inbounds:\n        - port: 1099\n          listen: br0\n          node: '*'\n        - port: 42000\n          listen: lo\n          node: '*'\n"
+	if err := os.WriteFile(tunnelsPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if records != "" {
+		if err := os.WriteFile(inboundsPath, []byte(records), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tunnelsPath, inboundsPath, body
+}
+
+func TestReleaseLegacyFircWAN_NothingToDoSkipsGuard(t *testing.T) {
+	tp, ip, _ := legacyFircFixture(t, "")
+	if err := releaseLegacyFircWAN(nil, tp, ip, nil, func(string) { t.Error("note") }); err != nil {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestReleaseLegacyFircWAN_UnwiredGuardKeepsPending(t *testing.T) {
+	tp, ip, body := legacyFircFixture(t, `{"t1":42000}`)
+	if err := releaseLegacyFircWAN(nil, tp, ip, []string{"t1"}, func(string) {}); err == nil {
+		t.Error("без проверки состояния уборка не может считаться сделанной")
+	}
+	if b, _ := os.ReadFile(tp); string(b) != body {
+		t.Error("tunnels.yaml тронут без проверки состояния")
+	}
+	if _, err := os.Stat(ip); err != nil {
+		t.Errorf("файл записей удалён: %v", err)
+	}
+}
+
+func TestReleaseLegacyFircWAN_GuardErrorKeepsPending(t *testing.T) {
+	tp, ip, body := legacyFircFixture(t, `{"t1":42000}`)
+	hold := func() (func(), bool, error) { return nil, false, errors.New("busy") }
+	if err := releaseLegacyFircWAN(hold, tp, ip, []string{"t1"}, func(string) {}); err == nil {
+		t.Error("err = nil")
+	}
+	if b, _ := os.ReadFile(tp); string(b) != body {
+		t.Error("tunnels.yaml тронут при занятом локе")
+	}
+}
+
+func TestReleaseLegacyFircWAN_NotLegacyIsDoneWithoutWriting(t *testing.T) {
+	tp, ip, body := legacyFircFixture(t, `{"t1":42000}`)
+	hold := func() (func(), bool, error) { return nil, false, nil }
+	noted := false
+	if err := releaseLegacyFircWAN(hold, tp, ip, []string{"t1"}, func(string) { noted = true }); err != nil {
+		t.Errorf("err = %v", err)
+	}
+	if !noted {
+		t.Error("пропуск не записан в журнал")
+	}
+	if b, _ := os.ReadFile(tp); string(b) != body {
+		t.Error("tunnels.yaml нового демона тронут")
+	}
+	if _, err := os.Stat(ip); err != nil {
+		t.Errorf("файл записей удалён: %v", err)
+	}
+}
+
+func TestReleaseLegacyFircWAN_LegacyReleasesUnderHold(t *testing.T) {
+	tp, ip, _ := legacyFircFixture(t, `{"t1":42000}`)
+	held := false
+	hold := func() (func(), bool, error) {
+		held = true
+		return func() { held = false }, true, nil
+	}
+	if err := releaseLegacyFircWAN(hold, tp, ip, []string{"t1"}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if held {
+		t.Error("лок не отпущен")
+	}
+	b, _ := os.ReadFile(tp)
+	if strings.Contains(string(b), "42000") || !strings.Contains(string(b), "1099") {
+		t.Errorf("tunnels.yaml:\n%s", b)
+	}
+	if _, err := os.Stat(ip); !os.IsNotExist(err) {
+		t.Errorf("файл записей не удалён: %v", err)
 	}
 }

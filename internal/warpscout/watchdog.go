@@ -316,12 +316,25 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	if _, up := s.d.WAN(ctx); !up {
 		// Упал провайдер — менять узел бессмысленно.
 		st.fails = 0
+		if proton {
+			s.protonSeen("wan", false)
+		}
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.Message, ws.LastCheck, ws.Fails = WatchWANDown, "нет подключения к провайдеру", now, 0
 		})
 		return
 	}
+	var protonKeys []string
+	if proton {
+		protonKeys = s.d.Store.ProtonKeys()
+		s.protonSeen("wan", true)
+	}
 	ref, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
+	if errors.Is(err, ErrTunnelGone) {
+		// Туннель удалили, пока демон не работал: другого сигнала не будет.
+		s.dropTarget(ctx, p.TargetID)
+		return
+	}
 	if err != nil || ref == nil {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.LastCheck = WatchTargetMissing, now
@@ -344,6 +357,10 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) { ws.State, ws.Message, ws.LastCheck = state, err.Error(), now })
 		return
 	}
+	if proton {
+		s.protonSeenTunnel(ref)
+		s.protonFinishMove(ctx)
+	}
 	if !ref.Running {
 		st.fails = 0
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
@@ -364,9 +381,15 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 	}
 
 	if proton {
-		s.protonMaintain(ctx, ref.ViaIface)
+		s.protonMaintain(ref.ViaIface)
 	}
 	tr, terr := s.d.Prober.Trace(ctx, ref.Iface)
+	if proton && !slices.Equal(protonKeys, s.d.Store.ProtonKeys()) {
+		// Ключ туннеля меняли, пока шла проверка: ref устарел, а рукопожатия
+		// с новым ключом могло ещё не быть. Судить — на следующей.
+		s.setWatch(ctx, p.ID, func(ws *WatchStatus) { ws.LastCheck = now })
+		return
+	}
 	reason, coloBad := evaluateFor(tr, terr, p.Filters, proton)
 	if reason != "" && coloBad {
 		// Колокейшн мог мигнуть на одном запросе — подтверждаем вторым.

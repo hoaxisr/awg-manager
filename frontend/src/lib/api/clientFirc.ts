@@ -3,6 +3,7 @@ import { WarpScoutClient } from './clientWarpScout';
 import type {
 	FircControlAction,
 	FircGroup,
+	FircMigrationAction,
 	FircRuleType,
 	FircStatus,
 } from '$lib/types/firc';
@@ -96,6 +97,14 @@ export class FircClient extends WarpScoutClient {
 		return this.request<FircStatus>('/firc/webui', {
 			method: 'PUT',
 			body: JSON.stringify({ enabled }),
+		});
+	}
+
+	/** name — штамп копии для delete-copy. */
+	async fircMigrationAction(action: FircMigrationAction, name?: string): Promise<FircStatus> {
+		return this.request<FircStatus>('/firc/migration', {
+			method: 'POST',
+			body: JSON.stringify({ action, name }),
 		});
 	}
 

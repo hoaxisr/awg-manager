@@ -12,7 +12,7 @@
 		<div class="mobile-peer-title-row">
 			{#if showToggle}
 				<span class="peer-inline-toggle">
-					<Toggle checked={vm.enabled} onchange={() => onToggle(peer)} disabled={toggling} size="sm" spinner="none" />
+					<Toggle checked={vm.enabled} controlled onchange={() => onToggle(peer)} disabled={toggling} size="sm" spinner="none" />
 				</span>
 			{/if}
 			<div class="peer-name-block">

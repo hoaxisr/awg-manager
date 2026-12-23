@@ -560,7 +560,8 @@ func NewProxy(svc *Service) *Proxy { return &Proxy{svc: svc} }
 // design (TECHNICAL_SPEC sections 1 and 8): probes run on its own schedule,
 // exclusions are edited in its config. /add and /remove change router rules
 // and /config changes the satellite's mode; /history/clear clears only the
-// journal. /list pages the candidate/history tables.
+// journal. /list pages the candidate/history tables. The API layer gates
+// mutations with the expert guard.
 var allowedPaths = map[string]bool{
 	"/status":        true,
 	"/config":        true,

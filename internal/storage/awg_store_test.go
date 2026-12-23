@@ -463,3 +463,44 @@ func TestAWGTunnelStore_UpdateSetsPrevNameOnRename(t *testing.T) {
 		t.Fatalf("правка без переименования сменила PrevName на %q", got.PrevName)
 	}
 }
+
+// Коллбэк «туннеля с этим id больше нет» зовут только удаление и создание,
+// которые состоялись: по отказу у живого туннеля отобрали бы его настройки.
+func TestAWGTunnelStoreRemoveHook(t *testing.T) {
+	store, _ := newTestAWGStore(t)
+	var got []string
+	store.SetRemoveHook(func(id string) {
+		// Лок записи отпущен: коллбэк вправе работать со стором.
+		if err := store.Delete("awg99"); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("стор под локом: %v", err)
+		}
+		got = append(got, id)
+	})
+	want := func(step string, ids ...string) {
+		t.Helper()
+		if strings.Join(got, ",") != strings.Join(ids, ",") {
+			t.Fatalf("%s: %v, ждали %v", step, got, ids)
+		}
+		got = nil
+	}
+	if err := store.Delete("awg22"); err == nil {
+		t.Fatal("удалён несуществующий туннель")
+	}
+	want("удаление несуществующего")
+	if err := store.Create(&AWGTunnel{ID: "awg22"}); err != nil {
+		t.Fatal(err)
+	}
+	want("создание", "awg22")
+	if err := store.Create(&AWGTunnel{ID: "awg22"}); err == nil {
+		t.Fatal("создан дубликат")
+	}
+	want("повторное создание")
+	if err := store.Update("awg22", func(tun *AWGTunnel) error { tun.Name = "x"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want("правка")
+	if err := store.Delete("awg22"); err != nil {
+		t.Fatal(err)
+	}
+	want("удаление", "awg22")
+}

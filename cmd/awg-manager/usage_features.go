@@ -12,6 +12,14 @@ func (a *app) usageFeatures() updater.Features {
 		f.SingboxRouter = st.SingboxRouter.Enabled
 		f.SingboxMode = st.SingboxRouter.RoutingMode
 	}
+	if data := a.dnsRouteStore.GetCached(); data != nil {
+		for _, l := range data.Lists {
+			if l.Enabled && (l.Backend == "" || l.Backend == "ndms") {
+				f.DNSRoute = true
+				break
+			}
+		}
+	}
 	if routes, err := a.clientRouteService.List(); err == nil {
 		for _, r := range routes {
 			if r.Enabled {

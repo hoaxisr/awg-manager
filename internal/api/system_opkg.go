@@ -11,9 +11,9 @@ import (
 
 // Пакеты opkg: списки, поиск, установка, удаление и обновление.
 // GET /api/system/opkg/installed
-// @Summary OpkgInstalled
-// @Description OpkgInstalled
-// @Tags system
+// @Summary OpkgInstalled (Expert only)
+// @Description OpkgInstalled (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -36,9 +36,9 @@ func (h *SystemToolsHandler) OpkgInstalled(w http.ResponseWriter, r *http.Reques
 }
 
 // GET /api/system/opkg/upgradable
-// @Summary OpkgUpgradable
-// @Description OpkgUpgradable
-// @Tags system
+// @Summary OpkgUpgradable (Expert only)
+// @Description OpkgUpgradable (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -61,9 +61,9 @@ func (h *SystemToolsHandler) OpkgUpgradable(w http.ResponseWriter, r *http.Reque
 }
 
 // GET /api/system/opkg/search?q=
-// @Summary OpkgSearch
-// @Description OpkgSearch
-// @Tags system
+// @Summary OpkgSearch (Expert only)
+// @Description OpkgSearch (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -101,9 +101,9 @@ type opkgPackagesRequest struct {
 }
 
 // POST /api/system/opkg/update
-// @Summary OpkgUpdate
-// @Description OpkgUpdate
-// @Tags system
+// @Summary OpkgUpdate (Expert only)
+// @Description OpkgUpdate (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -127,9 +127,9 @@ func (h *SystemToolsHandler) OpkgUpdate(w http.ResponseWriter, r *http.Request) 
 }
 
 // POST /api/system/opkg/upgrade
-// @Summary OpkgUpgrade
-// @Description OpkgUpgrade
-// @Tags system
+// @Summary OpkgUpgrade (Expert only)
+// @Description OpkgUpgrade (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -163,9 +163,9 @@ func (h *SystemToolsHandler) OpkgUpgrade(w http.ResponseWriter, r *http.Request)
 }
 
 // POST /api/system/opkg/install
-// @Summary OpkgInstall
-// @Description OpkgInstall
-// @Tags system
+// @Summary OpkgInstall (Expert only)
+// @Description OpkgInstall (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -194,9 +194,9 @@ func (h *SystemToolsHandler) OpkgInstall(w http.ResponseWriter, r *http.Request)
 }
 
 // GET /api/system/opkg/available?q=&offset=&limit=
-// @Summary OpkgAvailable
-// @Description OpkgAvailable
-// @Tags system
+// @Summary OpkgAvailable (Expert only)
+// @Description OpkgAvailable (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -222,9 +222,9 @@ func (h *SystemToolsHandler) OpkgAvailable(w http.ResponseWriter, r *http.Reques
 }
 
 // POST /api/system/opkg/remove
-// @Summary OpkgRemove
-// @Description OpkgRemove
-// @Tags system
+// @Summary OpkgRemove (Expert only)
+// @Description OpkgRemove (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth

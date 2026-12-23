@@ -129,8 +129,14 @@ func (s *Service) sensorTick(m *tunnelMonitor, config *checkConfig) {
 			s.logInfo(m.tunnelID, "Connectivity restored")
 		}
 
+		// Публикуем на каждом успехе, как NWG-монитор: dnsroute-фейловер
+		// снимает туннель с failedSet только по «pass» (#855).
 		if s.bus != nil {
-			// Подсказка инвалидации — на КАЖДОЙ проверке. Прежний
+			s.bus.Publish("pingcheck:state", events.PingCheckStateEvent{
+				TunnelID: m.tunnelID,
+				Status:   "pass",
+			})
+			// И подсказку инвалидации — тоже на КАЖДОЙ проверке. Прежний
 			// комментарий «состояние карточки не менялось» был неверен:
 			// страница мониторинга показывает время последней проверки,
 			// задержку и счётчики, а они меняются каждый раз. Из-за этого
@@ -215,8 +221,11 @@ func (s *Service) linkUp(m *tunnelMonitor, ifaceName string) bool {
 	return up
 }
 
-// doRepair — лечение на пороге: увести политику с туннеля и переприменить
-// переехавший endpoint. Интерфейс не кладём: быстрый `ip link down/up` в
+// doRepair — лечение на пороге: увести политику с туннеля, сменить исходный
+// UDP-порт и переприменить переехавший endpoint. Порт — на случай, когда поток
+// застрял на пути по паре (наш адрес, порт): повтор рукопожатия идёт с того же
+// порта и попадает туда же (#1474). `listen-port 0` открывает новый сокет, не
+// опуская линк. Интерфейс не кладём: быстрый `ip link down/up` в
 // обход NDMS оставлял таблицу политики без маршрута по умолчанию (F746), а
 // повтор рукопожатия WireGuard делает сам — `awg set endpoint` на поднятом
 // интерфейсе даёт рукопожатие за ~6 с (стенд 27.10). Восстановлением
@@ -228,6 +237,13 @@ func (s *Service) doRepair(m *tunnelMonitor, config *checkConfig, ifaceName stri
 	msg := fmt.Sprintf("Connectivity lost (%d/%d fails)", m.failCount, config.FailThreshold)
 	s.logInfo(m.tunnelID, msg)
 
+	if s.bus != nil {
+		s.bus.Publish("pingcheck:state", events.PingCheckStateEvent{
+			TunnelID:  m.tunnelID,
+			Status:    "fail",
+			FailCount: m.failCount,
+		})
+	}
 	s.bus.PublishInvalidated(events.ResourcePingcheck, "state-change")
 
 	s.releasePolicies(m.tunnelID)
@@ -235,11 +251,14 @@ func (s *Service) doRepair(m *tunnelMonitor, config *checkConfig, ifaceName stri
 	// Только по живому устройству: на модуле старше 3.0.20260731-04 `awg set`
 	// по отсутствующему интерфейсу роняет ядро (prebuilt/kmod/README.md).
 	if stored != nil && deviceExists(ifaceName) {
+		args := []string{"set", ifaceName, "listen-port", "0"}
 		if ep := resolveEndpoint(stored.Peer.Endpoint); ep != "" {
-			if _, err := runCmd(s.ctx, "/opt/sbin/awg", "set", ifaceName,
-				"peer", stored.Peer.PublicKey, "endpoint", ep); err != nil {
-				s.logWarn(m.tunnelID, "awg set endpoint failed: "+err.Error())
-			}
+			args = append(args, "peer", stored.Peer.PublicKey, "endpoint", ep)
+		}
+		if res, err := runCmd(s.ctx, "/opt/sbin/awg", args...); err != nil {
+			s.logWarn(m.tunnelID, "awg set failed: "+exec.FormatError(res, err).Error())
+		} else {
+			s.logInfo(m.tunnelID, "UDP source port renewed")
 		}
 	}
 

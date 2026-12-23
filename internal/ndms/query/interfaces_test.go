@@ -893,9 +893,9 @@ func TestInterfaceStore_ListAll_DeduplicatesByKernelName_UpWins(t *testing.T) {
 	}
 }
 
-// === ListLANBridges ===
+// === LANBridgesOf ===
 
-func TestListLANBridges(t *testing.T) {
+func TestLANBridgesOf(t *testing.T) {
 	fg := newFakeGetter()
 	fg.SetJSON(ifaceListPath, `{
 		"Home": {
@@ -917,12 +917,13 @@ func TestListLANBridges(t *testing.T) {
 	}`)
 	s := NewInterfaceStore(fg, NopLogger())
 
-	got, err := s.ListLANBridges(context.Background())
+	ifaces, err := s.List(context.Background())
 	if err != nil {
-		t.Fatalf("ListLANBridges: %v", err)
+		t.Fatalf("List: %v", err)
 	}
+	got := LANBridgesOf(ifaces)
 	if len(got) != 1 {
-		t.Fatalf("ListLANBridges len: want 1, got %d: %+v", len(got), got)
+		t.Fatalf("LANBridgesOf len: want 1, got %d: %+v", len(got), got)
 	}
 	b := got[0]
 	if b.Name != "Home" {
@@ -936,7 +937,7 @@ func TestListLANBridges(t *testing.T) {
 	}
 }
 
-func TestListLANBridges_SkipsNoAddress(t *testing.T) {
+func TestLANBridgesOf_SkipsNoAddress(t *testing.T) {
 	fg := newFakeGetter()
 	fg.SetJSON(ifaceListPath, `{
 		"Guest": {
@@ -947,10 +948,11 @@ func TestListLANBridges_SkipsNoAddress(t *testing.T) {
 	}`)
 	s := NewInterfaceStore(fg, NopLogger())
 
-	got, err := s.ListLANBridges(context.Background())
+	ifaces, err := s.List(context.Background())
 	if err != nil {
-		t.Fatalf("ListLANBridges: %v", err)
+		t.Fatalf("List: %v", err)
 	}
+	got := LANBridgesOf(ifaces)
 	if len(got) != 0 {
 		t.Errorf("want 0 (bridge without address skipped), got %d: %+v", len(got), got)
 	}

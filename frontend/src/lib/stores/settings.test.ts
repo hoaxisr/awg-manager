@@ -4,18 +4,21 @@ import { get } from 'svelte/store';
 const getSettings = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', () => ({ api: { getSettings } }));
 
-import { reloadSettings, settings } from './settings';
+import { reloadSettings, settings, settingsUnavailable } from './settings';
 
-describe('reloadSettings', () => {
-	it('keeps the last loaded settings when a later load fails', async () => {
+describe('settingsUnavailable', () => {
+	it('is raised only while settings never loaded and cleared by a later success', async () => {
 		getSettings.mockRejectedValueOnce(new Error('offline'));
-		expect(await reloadSettings()).toBeNull();
-
-		getSettings.mockResolvedValueOnce({ authEnabled: true });
 		await reloadSettings();
+		expect(get(settingsUnavailable)).toBe(true);
+
+		getSettings.mockResolvedValueOnce({ usageLevel: 'expert' });
+		await reloadSettings();
+		expect(get(settingsUnavailable)).toBe(false);
 
 		getSettings.mockRejectedValueOnce(new Error('offline'));
-		expect(await reloadSettings()).toEqual({ authEnabled: true });
-		expect(get(settings)).toEqual({ authEnabled: true });
+		await reloadSettings();
+		expect(get(settingsUnavailable)).toBe(false);
+		expect(get(settings)?.usageLevel).toBe('expert');
 	});
 });

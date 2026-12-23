@@ -1,4 +1,7 @@
 // Package ipfamily tells IPv6 entries of a domain list apart from the rest.
+// It is a leaf package so the router sync (internal/dnsroute) and
+// explain_route (internal/mcp, which must stay free of daemon dependencies)
+// share one rule instead of two copies that could drift.
 package ipfamily
 
 import (
@@ -18,4 +21,15 @@ func IsIPv6(entry string) bool {
 	}
 	a, err := netip.ParseAddr(s)
 	return err == nil && a.Is6()
+}
+
+// WithoutIPv6 returns entries minus the IPv6 ones, keeping their order.
+func WithoutIPv6(entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !IsIPv6(e) {
+			out = append(out, e)
+		}
+	}
+	return out
 }

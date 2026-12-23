@@ -63,8 +63,11 @@ type Service interface {
 
 	ListRules(ctx context.Context) ([]Rule, error)
 	AddRule(ctx context.Context, rule Rule) error
-	UpdateRule(ctx context.Context, index int, rule Rule) error
-	DeleteRule(ctx context.Context, index int) error
+	// expected у правок по номеру строки (здесь и у DNS ниже) — запись, какой
+	// её видел вызывающий: не совпала с текущей — ErrEntryChanged без правки;
+	// nil — без сверки (checkExpected).
+	UpdateRule(ctx context.Context, index int, rule Rule, expected *Rule) error
+	DeleteRule(ctx context.Context, index int, expected *Rule) error
 	// TeardownAutolistObjects удаляет все объекты Autolist одним draft→apply:
 	// owner-правило, rule-set awgm-autolist, outbound awgm-autolist-target.
 	// Идемпотентен; отказ, пока outbound держит чужое правило или группу.
@@ -81,8 +84,8 @@ type Service interface {
 	// BulkSetRuleOutbound sets Outbound on every rule at the given indices in
 	// a single config write. See ServiceImpl.BulkSetRuleOutbound for the
 	// validation contract.
-	BulkSetRuleOutbound(ctx context.Context, indices []int, outbound string) error
-	MoveRule(ctx context.Context, from, to int) error
+	BulkSetRuleOutbound(ctx context.Context, indices []int, outbound string, expected []Rule) error
+	MoveRule(ctx context.Context, from, to int, expected *Rule) error
 
 	ListRuleSets(ctx context.Context) ([]RuleSet, error)
 	AddRuleSet(ctx context.Context, rs RuleSet) error
@@ -119,13 +122,13 @@ type Service interface {
 	// ServiceImpl.SetDNSServerDetour.
 	SetDNSServerDetour(ctx context.Context, tag, detour string) error
 	DeleteDNSServer(ctx context.Context, tag string, force bool) error
-	MoveDNSServer(ctx context.Context, from, to int) error
+	MoveDNSServer(ctx context.Context, from, to int, expected *DNSServer) error
 
 	ListDNSRules(ctx context.Context) ([]DNSRule, error)
 	AddDNSRule(ctx context.Context, r DNSRule) error
-	UpdateDNSRule(ctx context.Context, index int, r DNSRule) error
-	DeleteDNSRule(ctx context.Context, index int) error
-	MoveDNSRule(ctx context.Context, from, to int) error
+	UpdateDNSRule(ctx context.Context, index int, r DNSRule, expected *DNSRule) error
+	DeleteDNSRule(ctx context.Context, index int, expected *DNSRule) error
+	MoveDNSRule(ctx context.Context, from, to int, expected *DNSRule) error
 
 	GetDNSGlobals(ctx context.Context) (final, strategy, timeout string, err error)
 	SetDNSGlobals(ctx context.Context, final, strategy, timeout string) error
@@ -695,6 +698,12 @@ type ServiceImpl struct {
 	// teardownBypassSetFn — шов сноса набора для тестов (nil = реальный снос).
 	teardownBypassSetFn func(ctx context.Context)
 
+	// Однократные зачистки наследия выпиленного селектива: файлы + managed-
+	// правила на старте, ipset'ы AWGM-SELECTIVE(-STG) — после первой установки
+	// правил (до неё набор ещё занят старыми правилами).
+	legacySelectiveOnce    sync.Once
+	legacySelectiveSetOnce sync.Once
+
 	// netfilterStateKnown tracks whether we know for certain that the
 	// installed iptables rules match the current desired state. It starts
 	// false on every ServiceImpl construction (including after a daemon
@@ -1249,7 +1258,7 @@ func (s *ServiceImpl) emitCfgEvent(event string, cfg *RouterConfig) {
 	case "all":
 		s.deps.Events.Publish("singbox-router:rules", cfg.Route.Rules)
 		s.deps.Events.Publish("singbox-router:rulesets", cfg.Route.RuleSet)
-		s.deps.Events.Publish("singbox-router:outbounds", cfg.CompositeOutbounds())
+		s.deps.Events.Publish("singbox-router:outbounds", s.compositeOutboundViews(cfg))
 		s.deps.Events.Publish("singbox-router:dns-servers", cfg.DNS.Servers)
 		s.deps.Events.Publish("singbox-router:dns-rules", cfg.DNS.Rules)
 		s.deps.Events.Publish("singbox-router:dns-globals", map[string]string{
@@ -1260,7 +1269,7 @@ func (s *ServiceImpl) emitCfgEvent(event string, cfg *RouterConfig) {
 	case "rulesets":
 		s.deps.Events.Publish("singbox-router:rulesets", cfg.Route.RuleSet)
 	case "outbounds":
-		s.deps.Events.Publish("singbox-router:outbounds", cfg.CompositeOutbounds())
+		s.deps.Events.Publish("singbox-router:outbounds", s.compositeOutboundViews(cfg))
 	case "dns-servers":
 		s.deps.Events.Publish("singbox-router:dns-servers", cfg.DNS.Servers)
 	case "dns-rules":

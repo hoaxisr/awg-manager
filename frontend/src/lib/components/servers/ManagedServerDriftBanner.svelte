@@ -4,9 +4,9 @@
 	import { Button } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import type { ManagedServerExport, RestoreOutcome } from '$lib/types';
+	import type { ManagedServerDriftResponse, RestoreOutcome } from '$lib/types';
 
-	let drift = $state<ManagedServerExport[]>([]);
+	let drift = $state<ManagedServerDriftResponse['drift']>([]);
 	let restoring = $state(false);
 	let lastResult = $state<RestoreOutcome[] | null>(null);
 
@@ -53,6 +53,11 @@
 		{#each lastResult as r}
 			<span class="drift-pill drift-{r.action}">{r.name}: {r.action}</span>
 		{/each}
+		{#each lastResult as r}
+			{#each [...(r.conflicts ?? []), r.error, r.warning].filter(Boolean) as reason}
+				<div class="drift-warning">{r.newName ?? r.name}: {reason}</div>
+			{/each}
+		{/each}
 	</div>
 {/if}
 
@@ -82,6 +87,10 @@
 		gap: 0.5rem;
 		flex-wrap: wrap;
 		font-size: 0.8125rem;
+	}
+	.drift-warning {
+		flex-basis: 100%;
+		color: var(--color-warning);
 	}
 	.drift-pill {
 		padding: 0.125rem 0.5rem;

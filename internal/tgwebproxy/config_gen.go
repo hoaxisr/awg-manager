@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
+	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 )
 
 var (
@@ -145,6 +146,34 @@ func constrainTproxyLimitsForRAMMB(limits map[string]interface{}, totalRAMMB int
 	return limits
 }
 
+// endpointLimits — раздел limits в config.json: значения пресета, урезанные по
+// ОЗУ. Чего в нём нет, движок берёт из tproxyconfig.Defaults.
+func endpointLimits(preset string, totalRAMMB int) map[string]interface{} {
+	var limits map[string]interface{}
+	if spec, ok := ResolvePresetSpec(preset); ok {
+		limits = map[string]interface{}{
+			"carrier_batch_bytes":     spec.CarrierBatchBytes,
+			"max_pending_per_session": spec.MaxPendingPerSession,
+			"max_streams_per_session": spec.MaxStreamsPerSession,
+		}
+	}
+	return constrainTproxyLimitsForRAMMB(limits, totalRAMMB)
+}
+
+// effectiveCarrierSizes — порция и буфер, с которыми работает endpoint.
+func effectiveCarrierSizes(preset string, totalRAMMB int) (batch, pending int) {
+	def := tproxyconfig.Defaults().Limits
+	batch, pending = def.CarrierBatchBytes, def.MaxPendingPerSession
+	limits := endpointLimits(preset, totalRAMMB)
+	if v, ok := limits["carrier_batch_bytes"].(int); ok {
+		batch = v
+	}
+	if v, ok := limits["max_pending_per_session"].(int); ok {
+		pending = v
+	}
+	return batch, pending
+}
+
 // GenerateEndpointTproxyConfigJSON produces config JSON for an individual tproxy-server endpoint.
 func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKeyPath string) ([]byte, error) {
 	listenPort := ep.ListenPort
@@ -164,7 +193,6 @@ func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKe
 		"idle":            "300s",
 		"reconnect_grace": "120s",
 	}
-	var limits map[string]interface{}
 
 	if spec, ok := ResolvePresetSpec(ep.Preset); ok {
 		if spec.IdleTimeout != "" {
@@ -176,13 +204,8 @@ func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKe
 		if spec.LongPollTimeout != "" {
 			timeouts["long_poll"] = spec.LongPollTimeout
 		}
-		limits = map[string]interface{}{
-			"carrier_batch_bytes":     spec.CarrierBatchBytes,
-			"max_pending_per_session": spec.MaxPendingPerSession,
-			"max_streams_per_session": spec.MaxStreamsPerSession,
-		}
 	}
-	limits = constrainTproxyLimitsForRAMMB(limits, osdetect.GetTotalMemoryMB())
+	limits := endpointLimits(ep.Preset, osdetect.GetTotalMemoryMB())
 
 	configData := map[string]interface{}{
 		"public_hostname": publicHost,

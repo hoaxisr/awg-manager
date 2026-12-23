@@ -11,8 +11,10 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/clientroute"
 	"github.com/hoaxisr/awg-manager/internal/deviceproxy"
+	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/geodata"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -39,6 +41,7 @@ import (
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
+	"github.com/hoaxisr/awg-manager/internal/staticroute"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
 	"github.com/hoaxisr/awg-manager/internal/terminal"
@@ -82,6 +85,10 @@ type app struct {
 	// prunedRestoreDirs — сколько остатков восстановлений удалено до
 	// setupCore (пишется в журнал, когда он появится).
 	prunedRestoreDirs int
+
+	// bootStepFailed — шаг загрузки 2.22 не прошёл: схема остаётся 41, шаги
+	// повторятся на следующем старте (решение владельца 09.12).
+	bootStepFailed atomic.Bool
 
 	// process state
 	uptime   float64
@@ -144,6 +151,12 @@ type app struct {
 	autolistService     *autolistdetect.Service
 	geoDataStore        *geodata.GeoDataStore
 	geoRefreshScheduler *geodata.GeoRefreshScheduler
+	dnsRouteStore       *dnsroute.Store
+	dnsRouteService     *dnsroute.ServiceImpl
+	dnsFailover         *dnsroute.FailoverManager
+	dnsRefreshScheduler *dnsroute.Scheduler
+	staticRouteStore    *storage.StaticRouteStore
+	staticRouteService  *staticroute.ServiceImpl
 	presetCatalog       *presets.Catalog
 	externalService     *external.Service
 	systemTunnelSvc     *systemtunnel.ServiceImpl
@@ -192,9 +205,21 @@ type app struct {
 	fircClient     *fircpkg.Client
 	fircReader     server.FircReader
 	fircPkgHandler *api.FircPkgHandler
-
-	// перенос правил NDMS в группы firc
-	routesMigrationHandler *api.RoutesMigrationHandler
+	// legacyFircHold — проверка «прежний рантайм на месте, переезд не идёт» для
+	// снятия Multi-WAN; nil — состояние неизвестно, уборка firc откладывается.
+	legacyFircHold legacyFircHold
+	// переезд с прежнего рантайма на пакет firc: одна задача на процесс
+	fircRunner    *fircmigrate.Runner
+	fircMigration *fircmigrate.Auto
+	// fircMigCtx — ctx цикла переезда для перезапуска по «Повторить»
+	fircMigCtx atomic.Pointer[context.Context]
+	// uplinkRetired закрывается, когда фоновая уборка Multi-WAN кончилась
+	// (или её нет); nil — не заводилась. Переезд firc ждёт её.
+	uplinkRetired chan struct{}
+	fircMigLog    fircMigrationLog
+	// fircSweep снимает следы прежнего рантайма (fircmigrate.SweepLegacy);
+	// на старте зовётся sweepLegacyOnStartup.
+	fircSweep func(context.Context) error
 
 	// HTTP
 	srv *server.Server

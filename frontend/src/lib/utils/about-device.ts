@@ -10,6 +10,8 @@ import type {
 	Subscription,
 	SystemInfo,
 } from '$lib/types';
+import type { UsageLevel } from '$lib/types/usageLevel';
+import { usageLevelLabel } from '$lib/types/usageLevel';
 import type { ThemeState } from '$lib/stores/theme';
 import { m } from '$lib/i18n';
 
@@ -39,6 +41,7 @@ export interface BrowserSnapshot {
 	secureContext: string;
 	maxTouchPoints: string;
 	connection: string;
+	usageLevelAttr: string;
 	pageUrl: string;
 }
 
@@ -66,6 +69,7 @@ export function buildPolicyNameLookup(policies: AccessPolicy[]): PolicyNameLooku
 }
 
 export interface AwgmServicesSnapshot {
+	usageLevel: string;
 	interfaceWidth: string;
 	theme: string;
 	auth: string;
@@ -75,6 +79,7 @@ export interface AwgmServicesSnapshot {
 	/** null — строка скрыта (ещё грузится). */
 	deviceProxy: string;
 	clientRoutes: string;
+	dnsRoutes: string;
 	awgTunnels: string;
 	subscriptions: string;
 }
@@ -162,12 +167,14 @@ export function collectBrowserSnapshot(): BrowserSnapshot {
 			secureContext: '—',
 			maxTouchPoints: '—',
 			connection: '—',
+			usageLevelAttr: '—',
 			pageUrl: '—',
 		};
 	}
 
 	const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const prefers = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+	const root = document.documentElement;
 
 	return {
 		userAgent: navigator.userAgent,
@@ -192,6 +199,7 @@ export function collectBrowserSnapshot(): BrowserSnapshot {
 		secureContext: window.isSecureContext ? m.about_device_value_yes() : m.about_device_value_no(),
 		maxTouchPoints: String(navigator.maxTouchPoints ?? 0),
 		connection: connectionSummary(),
+		usageLevelAttr: root.getAttribute('data-usage-level') ?? '—',
 		pageUrl: location.href,
 	};
 }
@@ -208,6 +216,7 @@ export function browserSnapshotRows(s: BrowserSnapshot): AboutInfoRow[] {
 		{ id: 'dpr', label: 'DPR', value: s.devicePixelRatio },
 		{ id: 'colorDepth', label: m.about_device_label_color_depth(), value: s.colorDepth },
 		{ id: 'osTheme', label: m.about_device_label_os_theme(), value: s.prefersColorScheme },
+		{ id: 'usageLevelAttr', label: m.about_device_label_ui_mode_attr(), value: s.usageLevelAttr },
 		{ id: 'network', label: m.about_device_label_network(), value: s.connection },
 		{ id: 'cpuCores', label: m.about_device_label_cpu_cores(), value: s.hardwareConcurrency },
 		{ id: 'online', label: m.about_device_label_online(), value: s.onLine },
@@ -217,7 +226,7 @@ export function browserSnapshotRows(s: BrowserSnapshot): AboutInfoRow[] {
 	];
 }
 
-export function routerStaticRows(info: SystemInfo): AboutInfoRow[] {
+export function routerStaticRows(info: SystemInfo, level: UsageLevel): AboutInfoRow[] {
 	const d = info.routerDetails;
 	const model =
 		d?.modelDisplay || d?.model || info.kernelModuleModel || '—';
@@ -252,22 +261,24 @@ export function routerStaticRows(info: SystemInfo): AboutInfoRow[] {
 		});
 	}
 
-	rows.push(
-		{ id: 'goArch', label: m.about_device_label_go_arch(), value: `${info.goOS}/${info.goArch}` },
-		{
-			id: 'kernelModule',
-			label: m.about_device_label_kernel_module(),
-			value: info.kernelModuleLoaded
-				? m.about_device_value_kernel_loaded({ model: info.kernelModuleModel || '?' })
-				: info.kernelModuleExists
-					? info.kernelModuleLoadError
-						? `${m.about_device_value_kernel_present_not_loaded()}: ${info.kernelModuleLoadError}`
-						: m.about_device_value_kernel_present_not_loaded()
-					: m.about_device_value_no(),
-		},
-	);
+	if (level !== 'basic') {
+		rows.push(
+			{ id: 'goArch', label: m.about_device_label_go_arch(), value: `${info.goOS}/${info.goArch}` },
+			{
+				id: 'kernelModule',
+				label: m.about_device_label_kernel_module(),
+				value: info.kernelModuleLoaded
+					? m.about_device_value_kernel_loaded({ model: info.kernelModuleModel || '?' })
+					: info.kernelModuleExists
+						? info.kernelModuleLoadError
+							? `${m.about_device_value_kernel_present_not_loaded()}: ${info.kernelModuleLoadError}`
+							: m.about_device_value_kernel_present_not_loaded()
+						: m.about_device_value_no(),
+			},
+		);
+	}
 
-	if (d) {
+	if (level === 'expert' && d) {
 		if (d.firmwareBuildDate) {
 			rows.push({ id: 'buildDate', label: m.about_device_label_build_date(), value: d.firmwareBuildDate });
 		}
@@ -356,6 +367,7 @@ export function buildRouterClientContext(
 }
 
 export function buildAwgmServicesSnapshot(input: {
+	level: UsageLevel;
 	theme: ThemeState | null;
 	settings: Settings | null;
 	authDisabled: boolean;
@@ -367,6 +379,10 @@ export function buildAwgmServicesSnapshot(input: {
 	clientRoutesTotal: number;
 	clientRoutesEnabled: number;
 	clientRoutesLoaded?: boolean;
+	dnsRoutesTotal: number;
+	dnsRoutesEnabled: number;
+	dnsRoutesLoaded?: boolean;
+	showDnsRoutes?: boolean;
 	awgRunning: number;
 	awgTotal: number;
 	awgCountsLoaded?: boolean;
@@ -374,6 +390,8 @@ export function buildAwgmServicesSnapshot(input: {
 	subscriptionsTotal: number;
 	subscriptionsLoaded?: boolean;
 }): AwgmServicesSnapshot {
+	const level = input.level;
+
 	let auth = '—';
 	if (input.settings) {
 		if (input.authDisabled) auth = m.about_device_value_auth_disabled();
@@ -422,15 +440,26 @@ export function buildAwgmServicesSnapshot(input: {
 		? m.about_device_value_counts({ enabled: input.clientRoutesEnabled, total: input.clientRoutesTotal })
 		: '…';
 
+	const dnsRoutes =
+		!input.showDnsRoutes
+			? '—'
+			: input.dnsRoutesLoaded
+				? m.about_device_value_counts({ enabled: input.dnsRoutesEnabled, total: input.dnsRoutesTotal })
+				: '…';
+
 	const awgTunnels = input.awgCountsLoaded
 		? m.about_device_value_awg_counts({ running: input.awgRunning, total: input.awgTotal })
 		: '…';
 
-	const subscriptions = input.subscriptionsLoaded
-		? m.about_device_value_counts({ enabled: input.subscriptionsEnabled, total: input.subscriptionsTotal })
-		: '…';
+	const subscriptions =
+		level === 'basic'
+			? m.about_device_value_subscriptions_unavailable_basic()
+			: input.subscriptionsLoaded
+				? m.about_device_value_counts({ enabled: input.subscriptionsEnabled, total: input.subscriptionsTotal })
+				: '…';
 
 	return {
+		usageLevel: usageLevelLabel(level),
 		interfaceWidth: formatInterfaceWidth(),
 		theme: formatAwgmTheme(input.theme),
 		auth,
@@ -439,6 +468,7 @@ export function buildAwgmServicesSnapshot(input: {
 		singbox,
 		deviceProxy,
 		clientRoutes,
+		dnsRoutes,
 		awgTunnels,
 		subscriptions,
 	};
@@ -446,6 +476,7 @@ export function buildAwgmServicesSnapshot(input: {
 
 export function awgmServicesRows(s: AwgmServicesSnapshot): AboutInfoRow[] {
 	const rows: AboutInfoRow[] = [
+		{ id: 'usageLevel', label: m.about_device_label_ui_mode(), value: s.usageLevel },
 		{ id: 'interfaceWidth', label: m.about_device_label_ui_width(), value: s.interfaceWidth },
 		{ id: 'theme', label: m.about_device_label_theme(), value: s.theme },
 		{ id: 'auth', label: m.about_device_label_auth(), value: s.auth },
@@ -458,6 +489,7 @@ export function awgmServicesRows(s: AwgmServicesSnapshot): AboutInfoRow[] {
 		// подсистемы; до #663 прокси показывался под именем вкладки client routes.
 		{ id: 'deviceProxy', label: m.about_device_label_device_proxy(), value: s.deviceProxy },
 		{ id: 'clientRoutes', label: m.about_device_label_device_vpn(), value: s.clientRoutes },
+		{ id: 'dnsRoutes', label: m.about_device_label_dns_routes(), value: s.dnsRoutes },
 		{ id: 'awgTunnels', label: m.about_device_label_awg_tunnels(), value: s.awgTunnels },
 		{ id: 'subscriptions', label: m.about_device_label_singbox_subs(), value: s.subscriptions },
 	);

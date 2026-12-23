@@ -2,6 +2,8 @@
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
+	import { fircMigrating } from '$lib/types/firc';
+	import { packageErrorText } from '$lib/utils/packageError';
 	import { m } from '$lib/i18n';
 	import { Button, ConfirmModal, StatusDot } from '$lib/components/ui';
 	import SettingsSectionLabel from './SettingsSectionLabel.svelte';
@@ -18,6 +20,8 @@
 	onMount(() => watchFircStatus());
 
 	const st = $derived($fircStatus);
+	// Незаконченный переезд ставит пакет сам: своих операций пакета нет.
+	const migrating = $derived(fircMigrating(st));
 	const busy = $derived(submitting || checking || st?.op.busy === true);
 	// Не проверяли или проверка не удалась — «Обновить» доступна, как раньше.
 	const upToDate = $derived(Boolean(st?.latestVersion) && !st?.updateAvailable);
@@ -30,6 +34,7 @@
 		}
 		switch (st.state) {
 			case 'absent': return m.firc_runtime_absent();
+			case 'legacy': return m.firc_pkg_state_legacy();
 			case 'unsupported': return m.firc_pkg_state_unsupported();
 			default: return st.running ? m.firc_runtime_running() : m.firc_runtime_installed();
 		}
@@ -71,7 +76,7 @@
 				<span class="firc-state-label">{stateLabel}</span>
 				{#if st?.version}<span class="firc-version">{st.version}</span>{/if}
 			</div>
-			{#if st}
+			{#if st && !migrating}
 				<div class="firc-actions-row">
 					{#if st.state === 'absent'}
 						<Button size="sm" onclick={() => act('install')} disabled={busy}>{m.firc_runtime_install()}</Button>
@@ -96,9 +101,11 @@
 			<div class="setting-row"><progress class="op-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
 		{/if}
 		{#if actionError || st?.op.error}
-			<div class="setting-row text-danger" role="alert">{actionError || st?.op.error}</div>
+			<div class="setting-row text-danger" role="alert">{actionError || (packageErrorText(st?.op.errorCode) ?? st?.op.error)}</div>
 		{/if}
-		{#if st?.state === 'ready' && st.selected}
+		{#if migrating}
+			<div class="setting-row text-secondary">{m.firc_pkg_legacy_settings_note()}</div>
+		{:else if st?.state === 'ready' && st.selected}
 			<div class="setting-row text-secondary">{m.firc_runtime_dependency_warning()}</div>
 		{:else if st?.state === 'absent'}
 			<div class="setting-row text-secondary">{m.firc_runtime_activation_note()}</div>

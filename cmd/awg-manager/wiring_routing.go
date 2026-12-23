@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"log/slog"
 
 	"github.com/hoaxisr/awg-manager/internal/accesspolicy"
 	"github.com/hoaxisr/awg-manager/internal/connectivity"
+	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/managed"
@@ -17,7 +19,9 @@ import (
 	ndmsmetrics "github.com/hoaxisr/awg-manager/internal/ndms/metrics"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
+	"github.com/hoaxisr/awg-manager/internal/staticroute"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
+	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 )
@@ -40,6 +44,7 @@ func (a *app) setupOrchestrator() {
 	a.orch.SetSupportsASC(ndmsinfo.SupportsWireguardASC)
 	a.orch.SetKernelModuleUsable(a.kmodLoader.Usable)
 	a.orch.SetPingCheck(a.pingCheckFacade)
+	// dnsRouteService wiring to orchestrator happens later, after ndmsCommands is built.
 	a.orch.SetClientRoute(a.clientRouteService)
 
 	// System WireGuard tunnels (read-only + ASC editing) — wired to NDMS CQRS layer.
@@ -70,6 +75,37 @@ func (a *app) setupOrchestrator() {
 		slog.Default().With("component", "managed"),
 		a.loggingService,
 	)
+	// ASC сервера, изменённый в веб-морде или CLI, — в запись сразу, а не на
+	// следующем старте демона.
+	a.ndmsSaveCoord.SetForeignSaved(func() { a.managedService.SyncServerASC(context.Background()) })
+
+	// Static route service — wired to NDMS RouteCommands.
+	a.staticRouteService = staticroute.New(a.staticRouteStore, a.ndmsCommands.Routes, a.ndmsQueries.Interfaces, a.ndmsQueries.StaticRoutes, a.catalog, a.loggingService)
+	a.orch.SetStaticRoute(a.staticRouteService)
+
+	// DNS route service — wired to NDMS CQRS layer.
+	a.dnsRouteService = dnsroute.NewService(a.dnsRouteStore, a.ndmsQueries, a.ndmsCommands, a.catalog, a.loggingService)
+
+	// DNS route failover — switches DNS targets when pingcheck detects tunnel failure.
+	a.dnsFailover = dnsroute.NewFailoverManager(func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := a.dnsRouteService.Reconcile(ctx); err != nil {
+			a.bootLog.Warn("dns-failover-reconcile", "", err.Error())
+			return err
+		}
+		return nil
+	})
+	a.dnsFailover.SetLogger(dnsFailoverJournal{log: logging.NewScopedLogger(a.loggingService, logging.GroupRouting, logging.SubDnsRoute)})
+	a.dnsRouteService.SetFailoverManager(a.dnsFailover)
+	a.dnsFailover.SetAffectedListsLookup(a.dnsRouteService.LookupAffectedLists)
+
+	if osdetect.Is5() {
+		a.orch.SetDNSRoute(a.dnsRouteService)
+	}
+
+	// DNS route subscription auto-refresh scheduler
+	a.dnsRefreshScheduler = dnsroute.NewScheduler(a.dnsRouteService, a.settingsStore, a.loggingService)
 
 	// Access policy service (NDMS ip policy management) — wired to CQRS layer.
 	a.accessPolicySvc = accesspolicy.New(a.ndmsCommands.Policies, a.ndmsCommands.Interfaces, a.ndmsQueries, a.settingsStore, a.loggingService, ndmsquery.NewPolicyMarkStore(a.ndmsTransportClient, nil))
@@ -187,6 +223,11 @@ func (a *app) setupEventWiring() {
 		})
 	})
 
+	// Start DNS failover listener after event bus is wired
+	a.dnsFailover.SetEventBus(a.eventBus)
+	a.dnsFailover.StartListener(a.eventBus)
+	a.deferOnExit(a.dnsFailover.StopListener)
+
 	// Traffic publishing is now handled by ndmsMetricsPoller (started by
 	// Server.SetMetricsPoller wiring). It feeds trafficHistory and emits
 	// tunnel:traffic + server:updated events via one ticker + narrow RCI.
@@ -200,6 +241,19 @@ func (a *app) setupEventWiring() {
 	connMonitor.Start()
 	a.deferOnExit(connMonitor.Stop)
 
+}
+
+// dnsFailoverJournal адаптирует журнал приложения к минимальному
+// Logger-интерфейсу failover-менеджера (до сих пор он подключался только
+// в тестах — срабатывания failover в проде не оставляли следа).
+type dnsFailoverJournal struct{ log *logging.ScopedLogger }
+
+func (j dnsFailoverJournal) Warnf(format string, args ...interface{}) {
+	j.log.Warn("failover", "", fmt.Sprintf(format, args...))
+}
+
+func (j dnsFailoverJournal) Infof(format string, args ...interface{}) {
+	j.log.Info("failover", "", fmt.Sprintf(format, args...))
 }
 
 // existencePublisher — слушатель списка пачки хуков существования. Появление и

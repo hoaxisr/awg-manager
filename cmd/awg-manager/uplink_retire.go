@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/peersubnet"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -21,7 +22,7 @@ import (
 
 // Удалённый Multi-WAN (Uplink) привязывал туннели к выбранному WAN. Разовая
 // миграция убирает только его собственную механику: файлы, правила и маршруты,
-// fwmark kernel-туннелей, адрес и DNS WAN у sing-box.
+// fwmark kernel-туннелей, служебные входы firc, адрес и DNS WAN у sing-box.
 // Выход туннеля (connect via, ISPInterface, bind_interface, uplink fircd) не
 // меняется: выбор пользователя и выбор Multi-WAN в записи неразличимы.
 // ponytail: миграцию можно удалить, когда версии с Multi-WAN уйдут из обращения.
@@ -57,6 +58,7 @@ type legacyUplinkRetire struct {
 	restartKernel func(ctx context.Context, ref string) error
 	resetSingbox  func(ctx context.Context, refs []string) error
 	resetSub      func(ctx context.Context, ref string) error
+	resetFirc     func(ctx context.Context, refs []string) error
 	ifaceExists   func(name string) bool
 	run           func(ctx context.Context, name string, args ...string) error
 	warn          func(target, msg string)
@@ -134,8 +136,8 @@ func (m *legacyUplinkRetire) Run(ctx context.Context) error {
 		return errors.Join(errs...)
 	}
 	var remaining []json.RawMessage
-	var singboxRefs []string
-	var singboxRaw []json.RawMessage
+	var singboxRefs, fircRefs []string
+	var singboxRaw, fircRaw []json.RawMessage
 	for _, raw := range doc.Policies {
 		var p struct {
 			Target legacyUplinkTarget `json:"target"`
@@ -158,7 +160,8 @@ func (m *legacyUplinkRetire) Run(ctx context.Context) error {
 			singboxRefs, singboxRaw = append(singboxRefs, t.Ref), append(singboxRaw, raw)
 			continue
 		case t.Engine == "firc":
-			continue // прежнего рантайма firc в 3.0 нет: служебные входы снимать не у кого
+			fircRefs, fircRaw = append(fircRefs, t.Ref), append(fircRaw, raw)
+			continue
 		default:
 			m.warn(name, "неизвестная цель пропущена")
 			continue
@@ -174,6 +177,9 @@ func (m *legacyUplinkRetire) Run(ctx context.Context) error {
 	// sing-box вызывается и без своих целей: снимает DNS-записи Multi-WAN.
 	if fail("sing-box", m.resetSingbox(ctx, singboxRefs)) {
 		remaining = append(remaining, singboxRaw...)
+	}
+	if fail("firc", m.resetFirc(ctx, fircRefs)) {
+		remaining = append(remaining, fircRaw...)
 	}
 
 	if len(errs) > 0 {
@@ -272,6 +278,8 @@ func legacyUplinkDone(err error) error {
 // retireLegacyUplink собирает миграцию из сервисов приложения и запускает её
 // в фоне после загрузки: ей нужны готовые NDMS, туннели, sing-box и fircd.
 func (a *app) retireLegacyUplink() {
+	retired := make(chan struct{})
+	a.uplinkRetired = retired
 	m := &legacyUplinkRetire{
 		dir: a.dataDir,
 		warn: func(target, msg string) {
@@ -302,11 +310,21 @@ func (a *app) retireLegacyUplink() {
 			}
 			return legacyUplinkDone(a.subSvc.ReleaseLegacyWAN(ctx, ref))
 		},
+		resetFirc: func(_ context.Context, refs []string) error {
+			return releaseLegacyFircWAN(a.legacyFircHold, fircmigrate.LegacyTunnelsPath, fircmigrate.LegacyWANInboundsPath, refs,
+				func(msg string) {
+					if a.bootLog != nil {
+						a.bootLog.Info("multiwan-retire", "firc", msg)
+					}
+				})
+		},
 	}
 	if !m.pending() {
+		close(retired)
 		return
 	}
 	go func() {
+		defer close(retired)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for atomic.LoadInt32(&a.bootDone) == 0 {
@@ -326,6 +344,37 @@ func (a *app) retireLegacyUplink() {
 			a.bootLog.Info("multiwan-retire", "", "туннели Multi-WAN возвращены на системный маршрут")
 		}
 	}()
+}
+
+// legacyFircHold сообщает, стоит ли прежний рантайм firc (состояние legacy), и при
+// legacy держит общий лок пакета и переезда, пока не вызван unlock. err — состояние
+// не определить сейчас (лок занят, ошибка детектора): повтор на следующем старте.
+type legacyFircHold func() (unlock func(), legacy bool, err error)
+
+// releaseLegacyFircWAN снимает служебные входы Multi-WAN в файлах прежнего
+// рантайма. Те же пути после переезда принадлежат демону пакета firc, поэтому
+// запись — только при legacy и под локом. Не legacy — снимать нечего, уборка
+// считается сделанной. Без hold состояние неизвестно: отказ, чтобы ни записать
+// в файлы нового демона, ни отметить уборку сделанной при живом прежнем рантайме.
+func releaseLegacyFircWAN(hold legacyFircHold, tunnelsPath, inboundsPath string, refs []string, note func(msg string)) error {
+	if len(refs) == 0 {
+		if _, err := os.Lstat(inboundsPath); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	if hold == nil {
+		return errors.New("состояние пакета firc не определено")
+	}
+	unlock, legacy, err := hold()
+	if err != nil {
+		return err
+	}
+	if !legacy {
+		note("прежний рантайм firc не установлен: служебные входы Multi-WAN снимать не у кого")
+		return nil
+	}
+	defer unlock()
+	return fircmigrate.ReleaseLegacyWAN(tunnelsPath, inboundsPath, refs)
 }
 
 // resetTunnelToAuto снимает выбор WAN у туннеля и, если он работает,

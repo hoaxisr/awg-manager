@@ -13,9 +13,9 @@ import (
 
 // Службы Entware (init.d): список, старт/стоп, чтение и правка скриптов.
 // GET /api/system/services/list
-// @Summary ServicesList
-// @Description ServicesList
-// @Tags system
+// @Summary ServicesList (Expert only)
+// @Description ServicesList (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -43,9 +43,9 @@ type serviceActionRequest struct {
 }
 
 // POST /api/system/services/action
-// @Summary ServicesAction
-// @Description ServicesAction
-// @Tags system
+// @Summary ServicesAction (Expert only)
+// @Description ServicesAction (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -77,9 +77,9 @@ func (h *SystemToolsHandler) ServicesAction(w http.ResponseWriter, r *http.Reque
 }
 
 // GET /api/system/services/get?script=/opt/etc/init.d/S90name
-// @Summary ServicesGetScript
-// @Description ServicesGetScript
-// @Tags system
+// @Summary ServicesGetScript (Expert only)
+// @Description ServicesGetScript (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -112,9 +112,9 @@ type serviceSaveRequest struct {
 }
 
 // POST /api/system/services/save
-// @Summary ServicesSaveScript
-// @Description ServicesSaveScript
-// @Tags system
+// @Summary ServicesSaveScript (Expert only)
+// @Description ServicesSaveScript (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -157,9 +157,9 @@ type serviceDeleteRequest struct {
 }
 
 // POST /api/system/services/delete
-// @Summary ServicesDeleteScript
-// @Description ServicesDeleteScript
-// @Tags system
+// @Summary ServicesDeleteScript (Expert only)
+// @Description ServicesDeleteScript (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -200,9 +200,9 @@ type serviceToggleEnableRequest struct {
 }
 
 // POST /api/system/services/toggle-enable
-// @Summary ServicesToggleEnable
+// @Summary ServicesToggleEnable (Expert only)
 // @Description Toggle autostart for a service (rename Sxx <-> Kxx)
-// @Tags system
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth

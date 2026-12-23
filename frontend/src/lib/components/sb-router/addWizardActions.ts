@@ -78,6 +78,22 @@ export async function parseCustomList(rulesList: string): Promise<Record<string,
   return parsed.rules;
 }
 
+/**
+ * Добавляет набор и записывает правило, ради которого он нужен. Правило не
+ * принято — набор лишний, убираем. Если оно всё же записалось (потерялся
+ * ответ), сервер откажет: набор занят. Показываем причину отказа правила, а не
+ * уборки.
+ */
+async function addRuleSetForRule(rs: SingboxRouterRuleSet, writeRule: () => Promise<void>): Promise<void> {
+  await api.singboxRouterAddRuleSet(rs);
+  try {
+    await writeRule();
+  } catch (e) {
+    await api.singboxRouterDeleteRuleSet(rs.tag).catch(() => {});
+    throw e;
+  }
+}
+
 export interface SubmitWizardArgs {
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
@@ -116,7 +132,6 @@ export async function submitWizard(args: SubmitWizardArgs): Promise<SubmitResult
     try {
       const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
       const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
-      await api.singboxRouterAddRuleSet(rs);
       const rule: Partial<SingboxRouterRule> = { rule_set: [tag] };
       if (outbound === 'block') {
         rule.action = 'reject';
@@ -124,7 +139,7 @@ export async function submitWizard(args: SubmitWizardArgs): Promise<SubmitResult
         rule.outbound = outbound;
         rule.action = 'route';
       }
-      await api.singboxRouterAddRule(rule);
+      await addRuleSetForRule(rs, () => api.singboxRouterAddRule(rule));
       combined.successes.push('custom');
     } catch (e) {
       combined.failures.push({ id: 'custom', error: e instanceof Error ? e.message : String(e) });
@@ -163,6 +178,10 @@ function buildRoutedRule(outbound: string, ruleSetTags: string[]): SingboxRouter
 
 export interface SubmitWizardEditArgs {
   ruleIndex: number;
+  /** Правило, каким его видел человек, открывая визард. */
+  expectedRule: SingboxRouterRule;
+  /** Правило записано, набор ещё нет: если набор откажет, повтор сверяется уже с этим правилом. */
+  onRuleSaved: (rule: SingboxRouterRule) => void;
   editMode: WizardEditMode;
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
@@ -192,7 +211,7 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
     }
     const tag = ruleSetTagFromTemplateId(args.selectedTemplates[0], args.groups, args.presets);
     if (!tag) throw new ValidationError(m.sb_router_wizard_err_template_not_found());
-    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]));
+    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
     return;
   }
 
@@ -200,13 +219,18 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
 
   if (args.existingInlineRuleSetTag && !args.wasInlineText) {
     const tag = args.existingInlineRuleSetTag;
+    // Сначала правило: его сервер сверяет с открытым и может отказать — тогда
+    // домены в наборе остаются прежними.
+    const rule = buildRoutedRule(outbound, [tag]);
+    await api.singboxRouterUpdateRule(args.ruleIndex, rule, args.expectedRule);
+    args.onRuleSaved(rule);
     await api.singboxRouterUpdateRuleSet(tag, { tag, type: 'inline', rules: customRules });
-    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]));
     return;
   }
 
   const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
   const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
-  await api.singboxRouterAddRuleSet(rs);
-  await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]));
+  await addRuleSetForRule(rs, () =>
+    api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule),
+  );
 }

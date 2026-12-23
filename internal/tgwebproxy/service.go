@@ -28,6 +28,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
+	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 )
 
 var (
@@ -336,7 +337,16 @@ func (s *Service) loadAndMigrateConfig() error {
 		return fmt.Errorf("read config file: %w", err)
 	}
 
-	needsMigration := false
+	// 1. Inspect raw JSON for schema_version explicitly
+	var rawCheck struct {
+		SchemaVersion *int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(data, &rawCheck); err != nil {
+		return fmt.Errorf("decode config json: %w", err)
+	}
+
+	isLegacySchema := (rawCheck.SchemaVersion == nil) || (*rawCheck.SchemaVersion < CurrentSchemaVersion)
+	needsMigration := isLegacySchema
 
 	var loaded Config
 	if err := json.Unmarshal(data, &loaded); err != nil {
@@ -393,6 +403,14 @@ func (s *Service) loadAndMigrateConfig() error {
 	}
 
 	if needsMigration {
+		bakPath := cfgPath + ".v1.bak"
+		// Write .v1.bak atomically with 0600 ONLY if it doesn't already exist
+		if _, err := os.Stat(bakPath); os.IsNotExist(err) {
+			if err := storage.AtomicWritePerm(bakPath, data, 0600); err != nil {
+				return fmt.Errorf("write v1 backup: %w", err)
+			}
+		}
+
 		migrated := loaded
 		if migrated.Scenario == "" {
 			migrated.Scenario = ScenarioDual
@@ -427,6 +445,16 @@ func (s *Service) loadAndMigrateConfig() error {
 					migrated.Secret = u.Secret
 					break
 				}
+			}
+			// Only backfill a missing top-level Secret when migrating a legacy
+			// pre-v2 config; a v2 config with 0 users intentionally leaves both
+			// Users and Secret empty so "default" is not resurrected.
+			if migrated.Secret == "" && len(migrated.Users) == 0 && isLegacySchema {
+				sec, err := randomHexSecret(s.randReader)
+				if err != nil {
+					return fmt.Errorf("generate migrated secret: %w", err)
+				}
+				migrated.Secret = sec
 			}
 		}
 		migrated.SchemaVersion = CurrentSchemaVersion
@@ -2006,14 +2034,31 @@ func buildStatusWebProxyLinks(cfg Config) []WebProxyStatusLink {
 		return nil
 	}
 	var out []WebProxyStatusLink
+	primaryID := ""
+	if eps := cfg.GetEndpoints(); len(eps) > 0 {
+		primaryID = eps[0].ID
+	}
 	for _, ep := range linkableEndpoints(cfg) {
+		var batch, pending int
+		if !ep.ExternalBackend || ep.ID == primaryID { // чужим бэкендом управляем не мы, а основной домен всегда наш
+			// Без пресета в настройках config.json пишется без него же, хотя
+			// для показа пресет угадан; основному домену его выводит
+			// GenerateTproxyConfigJSON.
+			preset := ep.Preset
+			if preset == "" && cfg.NetworkPreset != "" && ep.ID == primaryID {
+				preset = InferEndpointPreset(ep, cfg)
+			}
+			batch, pending = effectiveCarrierSizes(preset, osdetect.GetTotalMemoryMB())
+		}
 		out = append(out, WebProxyStatusLink{
-			ID:          ep.ID,
-			Hostname:    ep.Hostname,
-			Description: ep.Description,
-			Preset:      InferEndpointPreset(ep, cfg),
-			CarrierMode: EffectiveEndpointCarrierMode(ep, cfg),
-			IsCDN:       ep.IsCDN,
+			ID:                   ep.ID,
+			Hostname:             ep.Hostname,
+			Description:          ep.Description,
+			Preset:               InferEndpointPreset(ep, cfg),
+			CarrierMode:          EffectiveEndpointCarrierMode(ep, cfg),
+			CarrierBatchBytes:    batch,
+			MaxPendingPerSession: pending,
+			IsCDN:                ep.IsCDN,
 		})
 	}
 	return out

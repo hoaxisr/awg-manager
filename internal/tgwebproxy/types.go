@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,59 +152,18 @@ func ResolvePresetSpec(preset string) (PresetSpec, bool) {
 	}
 }
 
-var keenDNSCloudZones = []string{
-	".keenetic.pro",
-	".keenetic.link",
-	".keenetic.name",
-	".keenetic.io",
-	".keenetic.ru",
-	".keenetic.cloud",
-	".keenetic.com",
-	".netcraze.club",
-	".netcraze.pro",
-	".netcraze.link",
-	".netcraze.name",
-	".netcraze.io",
-	".netcraze.ru",
-	".netcraze.net",
-	".netcraze.cloud",
-	".netcraze.com",
-	".crazedns.ru",
-	".crazedns.net",
-	".crazedns.com",
-}
+// keenDNSCloudName — имя KeenDNS или его аналога Netcraze/CrazeDNS: узел в зоне
+// keenetic, netcraze или crazedns любого домена верхнего уровня (новые зоны
+// появляются, перечня у них нет). Прямой адрес в настройках принимается без
+// проверки, поэтому узнаём и сохранённое «https://имя:порт/». Та же запись —
+// KEEN_CLOUD_NAME во фронтенде.
+var keenDNSCloudName = regexp.MustCompile(`^(?:[a-z]+://)?(?:[^\s.:/?#@\[\]]+\.)+(?:keenetic|netcraze|crazedns)\.[a-z]+\.?(?::\d+)?(?:[/?#].*)?$`)
 
+// isKeenDNSCloudHostname — есть ли в списке через запятую имя KeenDNS.
 func isKeenDNSCloudHostname(host string) bool {
 	for _, part := range strings.Split(host, ",") {
-		h := strings.ToLower(strings.TrimSpace(part))
-		if h == "" || strings.ContainsAny(h, "/@?#[] \t\r\n") {
-			continue
-		}
-		if colon := strings.LastIndexByte(h, ':'); colon >= 0 {
-			port := h[colon+1:]
-			h = h[:colon]
-			if port == "" || strings.IndexByte(h, ':') >= 0 {
-				continue
-			}
-			validPort := true
-			for i := 0; i < len(port); i++ {
-				if port[i] < '0' || port[i] > '9' {
-					validPort = false
-					break
-				}
-			}
-			if !validPort {
-				continue
-			}
-		}
-		h = strings.TrimSuffix(h, ".")
-		if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
-			continue
-		}
-		for _, z := range keenDNSCloudZones {
-			if len(h) > len(z) && strings.HasSuffix(h, z) {
-				return true
-			}
+		if keenDNSCloudName.MatchString(strings.ToLower(strings.TrimSpace(part))) {
+			return true
 		}
 	}
 	return false
@@ -646,7 +606,11 @@ type WebProxyStatusLink struct {
 	Description string `json:"description,omitempty"`
 	Preset      string `json:"preset,omitempty"`
 	CarrierMode string `json:"carrier_mode,omitempty"`
-	IsCDN       bool   `json:"is_cdn"`
+	// Действующие размеры: пресет плюс ограничение по ОЗУ роутера. Нет у
+	// домена с внешним бэкендом.
+	CarrierBatchBytes    int  `json:"carrier_batch_bytes,omitempty"`
+	MaxPendingPerSession int  `json:"max_pending_per_session,omitempty"`
+	IsCDN                bool `json:"is_cdn"`
 }
 
 func (c Config) GetEndpoints() []WebProxyEndpoint {

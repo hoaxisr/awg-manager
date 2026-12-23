@@ -93,6 +93,11 @@ func decideBoot(event Event, state *State) []Action {
 		}
 	}
 
+	actions = append(actions,
+		Action{Type: ActionReconcileStaticRoutes},
+		Action{Type: ActionReconcileDNSRoutes},
+	)
+
 	return actions
 }
 
@@ -172,6 +177,11 @@ func decideReconnect(state *State) []Action {
 		}
 	}
 
+	actions = append(actions,
+		Action{Type: ActionReconcileStaticRoutes},
+		Action{Type: ActionReconcileDNSRoutes},
+	)
+
 	return actions
 }
 
@@ -209,10 +219,9 @@ func decideStop(event Event, state *State) []Action {
 
 	var actions []Action
 
-	// Stop monitoring first
-	if t.Monitoring {
-		actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
-	}
+	// Stop monitoring first. Безусловно: монитор заводит и API в обход
+	// оркестратора (#1474), а без монитора это пустая операция.
+	actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
 
 	// Remove NDMS ping-check profile (NativeWG only)
 	if t.Backend == "nativewg" && t.PingCheck != nil && t.PingCheck.Enabled {
@@ -228,7 +237,10 @@ func decideStop(event Event, state *State) []Action {
 	}
 
 	// Remove routing
-	actions = append(actions, Action{Type: ActionRemoveClientRoutes, Tunnel: t.ID})
+	actions = append(actions,
+		Action{Type: ActionRemoveStaticRoutes, Tunnel: t.ID},
+		Action{Type: ActionRemoveClientRoutes, Tunnel: t.ID},
+	)
 
 	// Persist stopped state
 	actions = append(actions, Action{Type: ActionPersistStopped, Tunnel: t.ID})
@@ -428,9 +440,7 @@ func decideDelete(event Event, state *State) []Action {
 	var actions []Action
 
 	// Stop monitoring
-	if t.Monitoring {
-		actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
-	}
+	actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
 
 	// Remove NDMS ping-check profile if running NativeWG
 	if t.Running && t.Backend == "nativewg" && t.PingCheck != nil && t.PingCheck.Enabled {
@@ -439,7 +449,11 @@ func decideDelete(event Event, state *State) []Action {
 
 	// Remove all routing BEFORE deleting the NDMS interface.
 	// OnTunnelDelete cleans storage + removes NDMS routes while interface still exists.
-	actions = append(actions, Action{Type: ActionDeleteClientRoutes, Tunnel: t.ID})
+	actions = append(actions,
+		Action{Type: ActionDeleteDNSRoutes, Tunnel: t.ID},
+		Action{Type: ActionDeleteStaticRoutes, Tunnel: t.ID},
+		Action{Type: ActionDeleteClientRoutes, Tunnel: t.ID},
+	)
 
 	// Delete (operator handles stop-if-running internally)
 	switch t.Backend {
@@ -467,9 +481,7 @@ func decideQuiesce(state *State) []Action {
 }
 
 func appendQuiesceStopActions(actions []Action, t *tunnelState) []Action {
-	if t.Monitoring {
-		actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
-	}
+	actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
 	if t.Backend == "nativewg" && t.PingCheck != nil && t.PingCheck.Enabled {
 		actions = append(actions, Action{Type: ActionRemovePingCheck, Tunnel: t.ID})
 	}
@@ -493,7 +505,7 @@ func decideRestart(event Event, state *State) []Action {
 	// Stop phase (without PersistStopped — restart should not disable)
 	if t.Running {
 		actions = appendQuiesceStopActions(actions, t)
-		// NOTE: no ActionRemoveClientRoutes — will be re-applied after start
+		// NOTE: no ActionRemoveStaticRoutes/ClientRoutes — will be re-applied after start
 		// NOTE: no ActionPersistStopped — restart should not toggle Enabled flag
 	}
 
@@ -511,7 +523,11 @@ func decideRestart(event Event, state *State) []Action {
 
 // appendPostStartActions adds monitoring + routing actions after a tunnel start.
 func appendPostStartActions(actions []Action, t *tunnelState) []Action {
-	actions = append(actions, Action{Type: ActionApplyClientRoutes, Tunnel: t.ID, Iface: t.ifaceName()})
+	actions = append(actions,
+		Action{Type: ActionApplyDNSRoutes, Tunnel: t.ID},
+		Action{Type: ActionApplyStaticRoutes, Tunnel: t.ID, Iface: t.ifaceName()},
+		Action{Type: ActionApplyClientRoutes, Tunnel: t.ID, Iface: t.ifaceName()},
+	)
 
 	if t.PingCheck != nil && t.PingCheck.Enabled {
 		if t.Backend == "nativewg" {

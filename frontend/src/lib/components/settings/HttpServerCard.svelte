@@ -23,6 +23,10 @@
 	import { Button, ConfirmModal, ChipMultiSelect, type ChipOption } from '$lib/components/ui';
 	import type { RouterInterface, ServerListenState } from '$lib/types';
 	import { pageDraft, pageState } from './pageState.svelte';
+	import { usageLevel } from '$lib/stores/settings';
+	import { isHttpServerSettingsVisible } from '$lib/types/usageLevel';
+
+	const showSettings = $derived(isHttpServerSettingsVisible($usageLevel));
 
 	// Снимок общий на время страницы: с ним сверяются черновики, пока карточка
 	// после возврата на вкладку перечитывает состояние.
@@ -82,7 +86,9 @@
 		selected.reset();
 	}
 
+	// Данные и UI — только на «Продвинутом»; подгружаем при появлении уровня.
 	$effect(() => {
+		if (!showSettings) return;
 		let cancelled = false;
 		void (async () => {
 			try {
@@ -161,91 +167,93 @@
 	);
 </script>
 
-{#if listen}
-	{#if listen.pendingConfirm}
-		<div class="pending">
-			{m.settings_http_pending_confirm({ time: new Date(listen.confirmDeadline ?? '').toLocaleTimeString(formatLocale()) })}
-		</div>
-	{/if}
+{#if showSettings}
+	{#if listen}
+		{#if listen.pendingConfirm}
+			<div class="pending">
+				{m.settings_http_pending_confirm({ time: new Date(listen.confirmDeadline ?? '').toLocaleTimeString(formatLocale()) })}
+			</div>
+		{/if}
 
-	<div class="setting-row hs-port-row">
-		<div class="flex flex-col gap-1">
-			<span class="font-medium">{m.settings_http_port_label()}</span>
-			<span class="setting-description">
-				{m.settings_http_port_description()}
-			</span>
-		</div>
-		<div class="hs-port-form">
-			<input
-				id="hs-port"
-				type="number"
-				min="1"
-				max="65535"
-				bind:value={portDraft.value}
-				aria-label={m.settings_http_port_aria()}
-			/>
-			{#if portDraft.value !== null && !portValid}
-				<span class="err">1–65535</span>
-			{:else if portValid && port < 1024}
-				<span class="warn-inline" title={m.settings_http_privileged_port_title()}>&lt;1024</span>
-			{/if}
-		</div>
-	</div>
-
-	<div class="setting-row hs-iface-row">
-		<div class="hs-iface-block">
+		<div class="setting-row hs-port-row">
 			<div class="flex flex-col gap-1">
-				<span class="font-medium">{m.settings_http_interfaces_label()}</span>
+				<span class="font-medium">{m.settings_http_port_label()}</span>
 				<span class="setting-description">
-					{m.settings_http_interfaces_description()}
+					{m.settings_http_port_description()}
 				</span>
 			</div>
-			<ChipMultiSelect
-				values={selected.value}
-				options={ifaceOptions}
-				onchange={(next) => (selected.value = next)}
-				placeholder={m.settings_http_interfaces_placeholder()}
-				allowOrphans
-			/>
+			<div class="hs-port-form">
+				<input
+					id="hs-port"
+					type="number"
+					min="1"
+					max="65535"
+					bind:value={portDraft.value}
+					aria-label={m.settings_http_port_aria()}
+				/>
+				{#if portDraft.value !== null && !portValid}
+					<span class="err">1–65535</span>
+				{:else if portValid && port < 1024}
+					<span class="warn-inline" title={m.settings_http_privileged_port_title()}>&lt;1024</span>
+				{/if}
+			</div>
 		</div>
-	</div>
 
-	<p class="hint">
-		{m.settings_http_listening_now()} <code>{listen.boundAddrs.join(', ')}</code>.
-		{m.settings_http_redirect_hint()}
-	</p>
-
-	{#if dirty}
-		<div class="actions">
-			<Button
-				variant="primary"
-				size="sm"
-				disabled={applyDisabled}
-				loading={op.busy}
-				onclick={() => (confirmOpen = true)}
-			>
-				{op.busy ? m.settings_http_applying() : m.common_apply()}
-			</Button>
+		<div class="setting-row hs-iface-row">
+			<div class="hs-iface-block">
+				<div class="flex flex-col gap-1">
+					<span class="font-medium">{m.settings_http_interfaces_label()}</span>
+					<span class="setting-description">
+						{m.settings_http_interfaces_description()}
+					</span>
+				</div>
+				<ChipMultiSelect
+					values={selected.value}
+					options={ifaceOptions}
+					onchange={(next) => (selected.value = next)}
+					placeholder={m.settings_http_interfaces_placeholder()}
+					allowOrphans
+				/>
+			</div>
 		</div>
+
+		<p class="hint">
+			{m.settings_http_listening_now()} <code>{listen.boundAddrs.join(', ')}</code>.
+			{m.settings_http_redirect_hint()}
+		</p>
+
+		{#if dirty}
+			<div class="actions">
+				<Button
+					variant="primary"
+					size="sm"
+					disabled={applyDisabled}
+					loading={op.busy}
+					onclick={() => (confirmOpen = true)}
+				>
+					{op.busy ? m.settings_http_applying() : m.common_apply()}
+				</Button>
+			</div>
+		{/if}
+
+		<ConfirmModal
+			open={confirmOpen}
+			title={m.settings_http_confirm_title()}
+			message={m.settings_http_confirm_message({ port: portValid ? port : '?', interfaces: confirmIfaceLabel })}
+			confirmLabel={m.common_apply()}
+			variant="primary"
+			busy={op.busy}
+			onConfirm={() => {
+				confirmOpen = false;
+				void apply();
+			}}
+			onClose={() => {
+				if (!op.busy) confirmOpen = false;
+			}}
+		/>
+	{:else}
+		<p class="hint">{m.settings_http_unavailable()}</p>
 	{/if}
-
-	<ConfirmModal
-		open={confirmOpen}
-		title={m.settings_http_confirm_title()}
-		message={m.settings_http_confirm_message({ port: portValid ? port : '?', interfaces: confirmIfaceLabel })}
-		confirmLabel={m.common_apply()}
-		variant="primary"
-		busy={op.busy}
-		onConfirm={() => {
-			confirmOpen = false;
-			void apply();
-		}}
-		onClose={() => {
-			if (!op.busy) confirmOpen = false;
-		}}
-	/>
-{:else}
-	<p class="hint">{m.settings_http_unavailable()}</p>
 {/if}
 
 <style>

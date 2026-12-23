@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/singbox/router"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -62,6 +63,51 @@ func redirectCacheDBPaths(t *testing.T, dir string) (flash, tmp string) {
 	tempCacheDBPath = filepath.Join(dir, "tmp-cache.db")
 	t.Cleanup(func() { defaultCacheDBPath, tempCacheDBPath = prevDefault, prevTemp })
 	return defaultCacheDBPath, tempCacheDBPath
+}
+
+// Настройка задана — путём владеет она; пуста — рукописный абсолютный путь
+// из base остаётся, заведомо негодный заменяется дефолтом (cacheDBPathFor).
+// Та же таблица гонит reconcileCacheFile: изменена ли base — ровно тогда,
+// когда эффективный путь отличается от текущего.
+func TestCacheDBPathFor_AndReconcile(t *testing.T) {
+	custom := "/srv/sing-box/my-cache.db"
+	cases := []struct {
+		name     string
+		has      bool   // есть ли блок cache_file
+		path     string // его path
+		location string
+		want     string
+	}{
+		{name: "пусто: блока нет → дефолт", location: "", want: defaultCacheDBPath},
+		{name: "пусто: относительный → дефолт", has: true, path: "cache.db", location: "", want: defaultCacheDBPath},
+		{name: "пусто: legacy → дефолт", has: true, path: legacyCacheFilePath, location: "", want: defaultCacheDBPath},
+		{name: "пусто: рукописный остаётся", has: true, path: custom, location: "", want: custom},
+		{name: "пусто: tmp остаётся", has: true, path: tempCacheDBPath, location: "", want: tempCacheDBPath},
+		{name: "flash: рукописный → дефолт", has: true, path: custom, location: storage.CacheFileLocationFlash, want: defaultCacheDBPath},
+		{name: "flash: tmp → дефолт", has: true, path: tempCacheDBPath, location: storage.CacheFileLocationFlash, want: defaultCacheDBPath},
+		{name: "tmp: дефолт → tmp", has: true, path: defaultCacheDBPath, location: storage.CacheFileLocationTmp, want: tempCacheDBPath},
+		{name: "tmp: рукописный → tmp", has: true, path: custom, location: storage.CacheFileLocationTmp, want: tempCacheDBPath},
+		{name: "tmp: блока нет → tmp", location: storage.CacheFileLocationTmp, want: tempCacheDBPath},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := cacheDBPathFor(c.location, baseWithCachePath(c.has, c.path)); got != c.want {
+				t.Errorf("cacheDBPathFor = %q, want %q", got, c.want)
+			}
+			base := baseWithCachePath(c.has, c.path)
+			// baseWithCachePath никогда не ставит store_dns, поэтому даже при
+			// неизменном пути под /tmp реконсиляция обязана его добавить
+			// (store_dns, sing-box 1.14) — это тоже правка base.
+			wantChanged := !c.has || c.path != c.want || router.StoreDNSForCachePath(c.want)
+			want, changed := reconcileCacheFile(base, c.location)
+			if changed != wantChanged || want != c.want {
+				t.Errorf("reconcile = (%q, %v), want (%q, %v)", want, changed, c.want, wantChanged)
+			}
+			if got := cachePathOf(t, base); got != c.want {
+				t.Errorf("path = %q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
 // Пустой config.d: свежая база сразу несёт путь по настройке.
@@ -158,7 +204,7 @@ func TestReconcileConfigSteps_TmpCachePathStableAcrossBoots(t *testing.T) {
 	basePath := filepath.Join(configDir, "00-base.json")
 
 	run := func() {
-		for _, s := range reconcileConfigSteps(configDir, "info", "", 0, storage.CacheFileLocationTmp, nil) {
+		for _, s := range reconcileConfigSteps(dir, configDir, "info", "", 0, storage.CacheFileLocationTmp, nil) {
 			s.run()
 		}
 	}
@@ -340,5 +386,48 @@ func TestReconcileCacheFile_StoreDNSOnlyInTmp(t *testing.T) {
 	}
 	if cf["store_dns"] != true {
 		t.Errorf("tmp: store_dns = %v, want true", cf["store_dns"])
+	}
+}
+
+// 2.22.0: cache.db в RAM по умолчанию. Переезжает только «умолчание» —
+// настройка пуста и путь в base наш флеш-дефолт (или негодный, или блока
+// нет). Явная настройка и рукописный абсолютный путь остаются.
+func TestCacheFileMovesToTmp(t *testing.T) {
+	dir := t.TempDir()
+	flash, tmp := redirectCacheDBPaths(t, dir)
+	write := func(path string) {
+		base := map[string]any{}
+		if path != "" {
+			base["experimental"] = map[string]any{"cache_file": map[string]any{"enabled": true, "path": path}}
+		}
+		data, _ := json.Marshal(base)
+		if err := os.MkdirAll(filepath.Join(dir, "config.d"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.d", "00-base.json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name, location, path string
+		want                 bool
+	}{
+		{"флеш-дефолт", "", flash, true},
+		{"блока нет", "", "", true},
+		{"legacy-путь", "", legacyCacheFilePath, true},
+		{"относительный", "", "cache.db", true},
+		{"рукописный", "", "/srv/sing-box/my-cache.db", false},
+		{"явно flash", storage.CacheFileLocationFlash, flash, false},
+		{"уже tmp", storage.CacheFileLocationTmp, tmp, false},
+	}
+	for _, c := range cases {
+		write(c.path)
+		if got := CacheFileMovesToTmp(dir, c.location); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Конфига ещё нет (первая установка) — тоже умолчание.
+	if !CacheFileMovesToTmp(t.TempDir(), "") {
+		t.Error("без 00-base.json: want true")
 	}
 }

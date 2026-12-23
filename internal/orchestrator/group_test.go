@@ -23,10 +23,10 @@ func TestGroupContiguousByTunnel_NonContiguousSplitsIntoMultipleGroups(t *testin
 func TestGroupContiguousByTunnel(t *testing.T) {
 	actions := []Action{
 		{Type: ActionReconcileNativeWG, Tunnel: "a"},
-		{Type: ActionApplyClientRoutes, Tunnel: "a"},
+		{Type: ActionApplyStaticRoutes, Tunnel: "a"},
 		{Type: ActionReconcileNativeWG, Tunnel: "b"},
-		{Type: ActionRestoreEndpointTracking, Tunnel: ""},
-		{Type: ActionRestoreEndpointTracking, Tunnel: ""},
+		{Type: ActionReconcileStaticRoutes, Tunnel: ""},
+		{Type: ActionReconcileDNSRoutes, Tunnel: ""},
 	}
 
 	groups := groupContiguousByTunnel(actions)
@@ -41,6 +41,6 @@ func TestGroupContiguousByTunnel(t *testing.T) {
 		t.Errorf("group 1 should be the single 'b' action, got %+v", groups[1])
 	}
 	if len(groups[2]) != 2 || groups[2][0].Tunnel != "" {
-		t.Errorf("group 2 should be the two tunnel-less actions, got %+v", groups[2])
+		t.Errorf("group 2 should be the two tunnel-less route actions, got %+v", groups[2])
 	}
 }

@@ -5,6 +5,7 @@
 	import type { FitAddon } from '@xterm/addon-fit';
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
+	import { api } from '$lib/api/client';
 	import { theme, resolveThemeTokens } from '$lib/stores/theme';
 	import { buildXtermTheme } from '$lib/utils/xterm-theme';
 	import { type TerminalAutoLogin } from '$lib/utils/terminalCredentials';
@@ -24,18 +25,21 @@
 		SPLITTER_WIDTH,
 		TERMINAL_MIN_WIDTH,
 	} from '$lib/utils/terminalCommandHistory';
+	import { Button } from '$lib/components/ui';
 	import TerminalHistoryPanel from './TerminalHistoryPanel.svelte';
 	import { History, KeyRound, UserRound } from 'lucide-svelte';
 
 	interface Props {
 		onclose?: () => void;
 		onerror?: (msg: string) => void;
+		/** Подключиться не дал сеанс, открытый в другом месте. */
+		onbusy?: () => void;
 		onreconnect?: () => Promise<void>;
 		autoLogin?: Pick<TerminalAutoLogin, 'login' | 'password'> | null;
 		compact?: boolean;
 	}
 
-	let { onclose, onerror, onreconnect, autoLogin = null, compact = false }: Props = $props();
+	let { onclose, onerror, onbusy, onreconnect, autoLogin = null, compact = false }: Props = $props();
 
 	let containerEl: HTMLDivElement;
 	let macBodyEl: HTMLDivElement;
@@ -45,6 +49,7 @@
 	let observer: ResizeObserver | null = null;
 	let themeUnsub: (() => void) | null = null;
 	let intentionalDisconnect = false;
+	let destroyed = false;
 	let reconnecting = $state(false);
 	// Авто-восстановление (#588): бюджет ретраев покрывает худшее удержание
 	// single-session слота старым прокси-хендлером (ping 30s + pong 10s) —
@@ -54,6 +59,10 @@
 	let autoReconnecting = false;
 	let lastOpenAt = 0; // время последнего успешного open
 	let flapCount = 0; // подряд короткоживущие (<10с) сессии
+	// Код закрытия от нашего прокси (terminalSessionEnded в internal/api/terminal.go):
+	// оболочка завершилась — exit, отказ входа. Это не обрыв, сами не переподключаемся.
+	const SESSION_ENDED_CODE = 4000;
+	let ended = $state(false);
 
 	function sendTerminalInput(data: string) {
 		if (ws?.readyState !== WebSocket.OPEN) return;
@@ -219,9 +228,14 @@
 			}
 		};
 
-		socket.onclose = () => {
+		socket.onclose = (ev: CloseEvent) => {
 			ws = null;
 			if (intentionalDisconnect || autoReconnecting) return;
+			if (ev.code === SESSION_ENDED_CODE) {
+				flapCount = 0;
+				ended = true;
+				return;
+			}
 			// Неумышленный обрыв (сон вкладки, обрыв прокси): ttyd жив (без
 			// --once) — переподключаемся сами, НЕ убивая сессию (#588).
 			// Флап-гард: 3 подряд короткоживущие (<10с) сессии → сдаёмся в
@@ -252,8 +266,10 @@
 			socket.binaryType = 'arraybuffer';
 			attachSocketHandlers(socket, term, fitAddon);
 
+			let opened = false;
 			const priorOnOpen = socket.onopen;
 			socket.onopen = (ev) => {
+				opened = true;
 				priorOnOpen?.call(socket, ev);
 				resolve(socket);
 			};
@@ -261,9 +277,24 @@
 			const priorOnError = socket.onerror;
 			socket.onerror = (ev) => {
 				priorOnError?.call(socket, ev);
+				// Не открылся — это отказ, а не обрыв: close вслед за ним не должен
+				// начать авто-reconnect.
+				if (!opened) socket.onclose = null;
 				reject(new Error('WebSocket error'));
 			};
 		});
+	}
+
+	// Причину отказа (409 «сеанс занят») браузер скрипту не отдаёт — спрашиваем
+	// состояние терминала.
+	async function reportConnectFailure(msg: string) {
+		const busy = await api.terminalStatus().then(
+			(s) => s.sessionActive,
+			() => false,
+		);
+		if (destroyed) return;
+		if (busy) onbusy?.();
+		else onerror?.(msg);
 	}
 
 	function clearScreen() {
@@ -307,7 +338,7 @@
 				}
 				await new Promise((r) => setTimeout(r, AUTO_RECONNECT_DELAY_MS));
 			}
-			onerror?.(m.terminal_view_err_reconnect_auto());
+			await reportConnectFailure(m.terminal_view_err_reconnect_auto());
 		} finally {
 			autoReconnecting = false;
 			reconnecting = false;
@@ -318,6 +349,7 @@
 		if (!termInstance || !fitAddonRef || reconnecting) return;
 
 		reconnecting = true;
+		ended = false;
 		intentionalDisconnect = true;
 		ws?.close();
 		ws = null;
@@ -328,7 +360,7 @@
 			termInstance.clear();
 			ws = await connectSocket(termInstance, fitAddonRef);
 		} catch {
-			onerror?.(m.terminal_view_err_reconnect());
+			await reportConnectFailure(m.terminal_view_err_reconnect());
 		} finally {
 			reconnecting = false;
 		}
@@ -379,7 +411,7 @@
 		try {
 			ws = await connectSocket(term, fitAddon);
 		} catch {
-			onerror?.(m.terminal_view_err_connect());
+			await reportConnectFailure(m.terminal_view_err_connect());
 		}
 
 		observer = new ResizeObserver(() => {
@@ -391,6 +423,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		themeUnsub?.();
 		observer?.disconnect();
 		intentionalDisconnect = true;
@@ -496,6 +529,12 @@
 			</div>
 		{/if}
 	</div>
+	{#if ended}
+		<div class="session-ended" role="status">
+			<span>{m.terminal_view_ended()}</span>
+			<Button variant="primary" size="sm" onclick={reconnectSession}>{m.terminal_view_new_session()}</Button>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -682,6 +721,19 @@
 		min-height: 0;
 		display: flex;
 		background: var(--color-bg-primary);
+	}
+
+	.session-ended {
+		flex-shrink: 0;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 0.75rem;
+		padding: 0.5rem 0.75rem;
+		border-top: 1px solid var(--color-border);
+		color: var(--color-text-primary);
+		font-size: 0.8125rem;
 	}
 
 	.mac-body.resizing {

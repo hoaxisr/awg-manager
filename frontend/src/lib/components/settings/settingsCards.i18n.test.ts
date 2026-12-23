@@ -17,12 +17,35 @@ vi.hoisted(() => {
 });
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
+import UsageLevelCard from './UsageLevelCard.svelte';
 import ThemeSchemeCard from './ThemeSchemeCard.svelte';
 import { locale } from '$lib/i18n';
 
 afterEach(() => {
 	locale.set('ru');
 	localStorage.clear();
+});
+
+describe('UsageLevelCard i18n', () => {
+	it('уровни и описание переключаются на английский без перемонтирования', async () => {
+		render(UsageLevelCard, {
+			props: { value: 'advanced', saving: false, onSelect: () => {}, initialExpanded: true },
+		});
+		expect(screen.getByText('Уровень использования')).toBeTruthy();
+		expect(screen.getAllByText('Расширенный').length).toBeGreaterThan(0);
+
+		locale.set('en');
+		flushSync();
+
+		expect(screen.getByText('Usage level')).toBeTruthy();
+		expect(screen.getByRole('radio', { name: /Basic/ })).toBeTruthy();
+		expect(screen.getAllByText('Advanced').length).toBeGreaterThan(0);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'More about the “Expert” level' }));
+		expect(screen.getByText('Level: Expert')).toBeTruthy();
+		expect(screen.getByText('The full feature set for fine-tuning')).toBeTruthy();
+		expect(screen.getByText('Everything from the "Advanced" level')).toBeTruthy();
+	});
 });
 
 describe('ThemeSchemeCard i18n', () => {

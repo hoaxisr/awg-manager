@@ -1,6 +1,77 @@
 // ─────────────────────────────────────────────
-// #region Routing — tunnels
+// #region Routing — DNS routes, static routes, tunnels
 // ─────────────────────────────────────────────
+
+export interface DnsRouteSubscription {
+	url: string;
+	name: string;
+	lastFetched?: string;
+	lastCount?: number;
+	lastError?: string;
+}
+
+export interface DnsRouteTarget {
+	interface: string;
+	tunnelId: string;
+	fallback?: 'auto' | 'reject' | '';
+}
+
+export interface DedupeItem {
+	domain: string;
+	reason: 'exact' | 'wildcard' | 'subnet_covered';
+	coveredBy: string;
+	listId: string;
+	listName: string;
+}
+
+export interface DedupeReport {
+	totalInput: number;
+	totalKept: number;
+	totalRemoved: number;
+	exactDupes: number;
+	wildcardDupes: number;
+	items?: DedupeItem[];
+}
+
+export interface DnsRoute {
+	id: string;
+	name: string;
+	domains: string[];
+	excludes?: string[];
+	/** Raw excludes editor text. Preserves comments and blank lines; active excludes are derived from it. */
+	excludesText?: string;
+	excludeSubnets?: string[];
+	subnets?: string[];
+	manualDomains: string[];
+	/** Raw manual editor text. Preserves comments and blank lines; active entries are derived from it. */
+	manualText?: string;
+	subscriptions?: DnsRouteSubscription[];
+	/** NDMS only: keep IPv6 entries (networks and bare addresses) off the router. The list keeps them. */
+	skipIPv6?: boolean;
+	routes: DnsRouteTarget[];
+	enabled: boolean;
+	createdAt: string;
+	updatedAt: string;
+	lastDedupeReport?: DedupeReport;
+	backend?: 'ndms';
+	/** Optional URL for a custom icon (e.g. Qure CDN PNG or user-supplied URL). */
+	iconUrl?: string;
+}
+
+export interface StaticRouteList {
+	id: string;
+	name: string;
+	tunnelID: string;
+	subnets: string[];
+	fallback?: '' | 'reject';
+	enabled: boolean;
+	createdAt: string;
+	updatedAt: string;
+	/** Optional URL for a custom icon (e.g. Qure CDN PNG or user-supplied URL). */
+	iconUrl?: string;
+	/** Включён, но записи туннеля ещё нет: маршруты встанут при его старте. */
+	pending?: boolean;
+}
 
 export interface RoutingTunnel {
 	id: string;
@@ -13,6 +84,12 @@ export interface RoutingTunnel {
 	warning?: string;
 	/** Системный WireGuard-сервер (managed, помеченный или встроенный), F503. */
 	server?: boolean;
+}
+
+export interface ResolveResult {
+	domain: string;
+	ips: string[];
+	error?: string;
 }
 
 // #endregion

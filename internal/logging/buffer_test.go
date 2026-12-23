@@ -366,7 +366,7 @@ func TestLogBuffer_GetPaginatedMulti(t *testing.T) {
 	base := time.Now()
 	entries := []LogEntry{
 		{Timestamp: base.Add(1 * time.Second), Group: GroupTunnel, Subgroup: SubLifecycle, Level: string(LevelInfo), Target: "t1"},
-		{Timestamp: base.Add(2 * time.Second), Group: GroupRouting, Subgroup: SubAccessPolicy, Level: string(LevelInfo), Target: "r1"},
+		{Timestamp: base.Add(2 * time.Second), Group: GroupRouting, Subgroup: SubDnsRoute, Level: string(LevelInfo), Target: "r1"},
 		{Timestamp: base.Add(3 * time.Second), Group: GroupSystem, Subgroup: SubSettings, Level: string(LevelInfo), Target: "s1"},
 		{Timestamp: base.Add(4 * time.Second), Group: GroupTunnel, Subgroup: SubConnectivity, Level: string(LevelWarn), Target: "t2"},
 	}
@@ -381,7 +381,7 @@ func TestLogBuffer_GetPaginatedMulti(t *testing.T) {
 	}
 
 	// subgroups work as OR
-	page, total = buf.GetPaginatedMulti(nil, []string{SubSettings, SubAccessPolicy}, "", time.Time{}, 50, 0)
+	page, total = buf.GetPaginatedMulti(nil, []string{SubSettings, SubDnsRoute}, "", time.Time{}, 50, 0)
 	if total != 2 || len(page) != 2 {
 		t.Fatalf("subgroups OR: total=%d len=%d want 2/2", total, len(page))
 	}

@@ -654,6 +654,21 @@ definitions:
         example: 12
         type: integer
     type: object
+  api.ConnectionRuleHitDTO:
+    properties:
+      fqdn:
+        example: m.youtube.com
+        type: string
+      listId:
+        example: list_6
+        type: string
+      listName:
+        example: YouTube
+        type: string
+      pattern:
+        example: youtube.com
+        type: string
+    type: object
   api.ConnectionStatsDTO:
     properties:
       direct:
@@ -785,6 +800,10 @@ definitions:
       routeClass:
         example: tunnel
         type: string
+      rules:
+        items:
+          $ref: '#/definitions/api.ConnectionRuleHitDTO'
+        type: array
       src:
         example: 192.168.1.100
         type: string
@@ -822,7 +841,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       generateAsc:
         example: true
@@ -934,6 +953,21 @@ definitions:
       success:
         example: true
         type: boolean
+    type: object
+  api.DNSRouteSettingsDTO:
+    properties:
+      autoRefreshEnabled:
+        example: true
+        type: boolean
+      refreshDailyTime:
+        example: "03:00"
+        type: string
+      refreshIntervalHours:
+        example: 24
+        type: integer
+      refreshMode:
+        example: interval
+        type: string
     type: object
   api.DeleteOrphanIfaceRequest:
     properties:
@@ -1176,6 +1210,206 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.DnsRouteDTO:
+    properties:
+      backend:
+        enum:
+        - ndms
+        example: ndms
+        type: string
+      createdAt:
+        example: "2024-01-01T00:00:00Z"
+        type: string
+      domains:
+        example:
+        - example.com
+        items:
+          type: string
+        type: array
+      enabled:
+        example: true
+        type: boolean
+      excludeSubnets:
+        example:
+        - 10.0.0.0/24
+        items:
+          type: string
+        type: array
+      excludes:
+        example:
+        - ads.example.com
+        items:
+          type: string
+        type: array
+      excludesText:
+        example: |-
+          # local bypass
+          .local
+          10.0.0.0/8
+        type: string
+      iconUrl:
+        example: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...
+        type: string
+      id:
+        example: dns_xyz789
+        type: string
+      manualDomains:
+        example:
+        - corp.internal
+        items:
+          type: string
+        type: array
+      manualText:
+        example: |-
+          # streaming
+          youtube.com
+          # backup
+          googlevideo.com
+        type: string
+      name:
+        example: Work VPN
+        type: string
+      routes:
+        items:
+          $ref: '#/definitions/api.DnsRouteTargetDTO'
+        type: array
+      skipIPv6:
+        example: true
+        type: boolean
+      subnets:
+        example:
+        - 10.0.0.0/8
+        items:
+          type: string
+        type: array
+      subscriptions:
+        items:
+          $ref: '#/definitions/api.DnsRouteSubscriptionDTO'
+        type: array
+      updatedAt:
+        example: "2024-01-15T12:00:00Z"
+        type: string
+    type: object
+  api.DnsRouteDeleteBatchRequest:
+    properties:
+      ids:
+        example:
+        - dns_a
+        - dns_b
+        items:
+          type: string
+        type: array
+    type: object
+  api.DnsRouteResponse:
+    properties:
+      data:
+        $ref: '#/definitions/api.DnsRouteDTO'
+      success:
+        example: true
+        type: boolean
+    type: object
+  api.DnsRouteSubscriptionDTO:
+    properties:
+      lastCount:
+        example: 1500
+        type: integer
+      lastFetched:
+        example: "2024-01-15T02:00:00Z"
+        type: string
+      name:
+        example: Block list
+        type: string
+      url:
+        example: https://example.com/list.txt
+        type: string
+    type: object
+  api.DnsRouteTargetDTO:
+    properties:
+      fallback:
+        example: auto
+        type: string
+      interface:
+        example: nwg0
+        type: string
+      tunnelId:
+        example: tun_abc123
+        type: string
+    type: object
+  api.DnsRouteUpsertRequest:
+    properties:
+      backend:
+        enum:
+        - ndms
+        example: ndms
+        type: string
+      enabled:
+        example: true
+        type: boolean
+      excludeSubnets:
+        example:
+        - 10.0.0.0/24
+        items:
+          type: string
+        type: array
+      excludes:
+        example:
+        - ads.youtube.com
+        items:
+          type: string
+        type: array
+      excludesText:
+        example: |-
+          # local bypass
+          .local
+          10.0.0.0/8
+        type: string
+      iconUrl:
+        example: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...
+        type: string
+      manualDomains:
+        example:
+        - youtube.com
+        - .googlevideo.com
+        items:
+          type: string
+        type: array
+      manualText:
+        example: |-
+          # game servers
+          example.com
+          203.0.113.0/24
+        type: string
+      name:
+        example: Youtube
+        type: string
+      routes:
+        items:
+          $ref: '#/definitions/api.DnsRouteTargetDTO'
+        type: array
+      skipIPv6:
+        example: true
+        type: boolean
+      subnets:
+        example:
+        - 142.250.0.0/15
+        items:
+          type: string
+        type: array
+      subscriptions:
+        items:
+          $ref: '#/definitions/api.DnsRouteSubscriptionDTO'
+        type: array
+    type: object
+  api.DnsRoutesListResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/api.DnsRouteDTO'
+        type: array
+      success:
+        example: true
+        type: boolean
+    type: object
   api.DownloadOutboundDTO:
     properties:
       available:
@@ -1316,6 +1550,44 @@ definitions:
         example: true
         type: boolean
     type: object
+  api.FircMigrationStatus:
+    properties:
+      attempts:
+        type: integer
+      awaitingStart:
+        description: 'AwaitingStart — legacy по одним файлам: переезд ждёт «Перенести
+          настройки».'
+        type: boolean
+      copies:
+        items:
+          type: string
+        type: array
+      copiesDir:
+        description: куда ляжет копия до copy
+        type: string
+      copyDeleted:
+        type: boolean
+      copyPath:
+        type: string
+      dismissed:
+        type: boolean
+      error:
+        type: string
+      nextAttempt:
+        type: string
+      phase:
+        type: string
+      report:
+        allOf:
+        - $ref: '#/definitions/fircmigrate.Report'
+        description: Report — до copy план по живой конфигурации, дальше — из журнала.
+      running:
+        type: boolean
+      stamp:
+        type: string
+      version:
+        type: string
+    type: object
   api.FircStatus:
     properties:
       checkError:
@@ -1326,8 +1598,13 @@ definitions:
         description: Версия в репозитории — по последней проверке («Проверить»); пусто
           — не проверяли.
         type: string
+      migration:
+        $ref: '#/definitions/api.FircMigrationStatus'
       minVersion:
         type: string
+      noRuntime:
+        description: 'legacy по файлам: запускать нечего'
+        type: boolean
       op:
         $ref: '#/definitions/fircpkg.OpStatus'
       reason:
@@ -1979,7 +2256,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: vpn.example.com:51821
+        example: vpn.example.com
         type: string
       i1:
         description: |-
@@ -1998,6 +2275,12 @@ definitions:
       interfaceName:
         example: Wireguard1
         type: string
+      lanSegments:
+        example:
+        - Bridge0
+        items:
+          type: string
+        type: array
       listenPort:
         example: 51821
         type: integer
@@ -2010,6 +2293,19 @@ definitions:
       natEnabled:
         example: true
         type: boolean
+      natMode:
+        description: |-
+          NATMode пуст в старых файлах: режим выводится из natEnabled.
+          NATStaticWANs — выходы internet-only исходного роутера; при импорте
+          правила ставятся на выходы, какие есть на этом.
+        example: internet-only
+        type: string
+      natStaticWans:
+        example:
+        - PPPoE0
+        items:
+          type: string
+        type: array
       peers:
         items:
           $ref: '#/definitions/api.ManagedPeerDTO'
@@ -2079,6 +2375,12 @@ definitions:
       policy:
         type: string
     type: object
+  api.ManagedServerDriftDTO:
+    properties:
+      interfaceName:
+        example: Wireguard1
+        type: string
+    type: object
   api.ManagedServerDriftEnvelope:
     properties:
       data:
@@ -2091,7 +2393,7 @@ definitions:
     properties:
       drift:
         items:
-          $ref: '#/definitions/api.ManagedServerBackupDTO'
+          $ref: '#/definitions/api.ManagedServerDriftDTO'
         type: array
     type: object
   api.ManagedServerExportEnvelope:
@@ -2806,6 +3108,17 @@ definitions:
         example: sub-demo-003
         type: string
     type: object
+  api.ResolveResponse:
+    properties:
+      domain:
+        type: string
+      error:
+        type: string
+      ips:
+        items:
+          type: string
+        type: array
+    type: object
   api.RestoreMembersRequest:
     properties:
       memberTags:
@@ -2840,6 +3153,9 @@ definitions:
         type: string
       newName:
         example: Wireguard2
+        type: string
+      warning:
+        description: Warning — сервер восстановлен, но не полностью; текст для пользователя.
         type: string
     type: object
   api.RouterDetails:
@@ -2992,21 +3308,6 @@ definitions:
         type: string
       tag:
         type: string
-    type: object
-  api.RoutesMigrationState:
-    properties:
-      fircBlocked:
-        description: 'FircBlocked — AWGM Route не запустится: работает или запустится
-          sing-box.'
-        type: boolean
-      pending:
-        type: boolean
-      report:
-        $ref: '#/definitions/routesmigrate.Report'
-      rules:
-        items:
-          $ref: '#/definitions/routesmigrate.RuleResult'
-        type: array
     type: object
   api.RoutingRefreshData:
     properties:
@@ -3379,6 +3680,8 @@ definitions:
       disableMemorySaving:
         example: false
         type: boolean
+      dnsRoute:
+        $ref: '#/definitions/api.DNSRouteSettingsDTO'
       download:
         $ref: '#/definitions/api.DownloadSettingsDTO'
       geoFile:
@@ -3446,6 +3749,20 @@ definitions:
         type: integer
       updates:
         $ref: '#/definitions/api.UpdateSettingsDTO'
+      usageLevel:
+        description: |-
+          UsageLevel controls which UI sections are visible to the user.
+          Filtering is frontend-only — the API does not enforce it.
+          enums: expert,advanced,basic
+          First enum is the prism mock default (prism picks the first
+          enum value over the example tag); putting `expert` first means
+          dev:mock surfaces all advanced UI without manual toggling.
+        enum:
+        - expert
+        - advanced
+        - basic
+        example: expert
+        type: string
     type: object
   api.SettingsResponse:
     properties:
@@ -3699,12 +4016,24 @@ definitions:
     type: object
   api.SingboxDNSRewriteDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxDNSRewriteMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -3714,6 +4043,12 @@ definitions:
     type: object
   api.SingboxDNSRewriteUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -3808,12 +4143,24 @@ definitions:
     type: object
   api.SingboxDNSRuleDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxDNSRuleMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -3823,6 +4170,12 @@ definitions:
     type: object
   api.SingboxDNSRuleUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -3882,6 +4235,12 @@ definitions:
     type: object
   api.SingboxDNSServerMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSServerDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -4885,6 +5244,14 @@ definitions:
     type: object
   api.SingboxRouterRuleBulkOutboundRequest:
     properties:
+      expected:
+        description: |-
+          Expected — правила, какими их видел клиент, в порядке indices.
+          Необязательно; если хоть одно не совпало с текущим, не меняется ни одно
+          и ответ — 409.
+        items:
+          $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        type: array
       indices:
         example:
         - 0
@@ -4965,12 +5332,24 @@ definitions:
     type: object
   api.SingboxRouterRuleDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxRouterRuleMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -5086,6 +5465,12 @@ definitions:
     type: object
   api.SingboxRouterRuleUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -5765,6 +6150,55 @@ definitions:
       port:
         example: 5201
         type: integer
+    type: object
+  api.StaticRouteDTO:
+    properties:
+      createdAt:
+        example: "2024-01-01T00:00:00Z"
+        type: string
+      enabled:
+        example: true
+        type: boolean
+      fallback:
+        example: ""
+        type: string
+      iconUrl:
+        example: https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Cloudflare.png
+        type: string
+      id:
+        example: sr_001
+        type: string
+      name:
+        example: Office subnets
+        type: string
+      pending:
+        description: |-
+          Pending — список включён, но записи OS5-туннеля ещё нет: маршруты
+          встанут при старте туннеля (R37b). Не хранится — статус службы.
+        example: false
+        type: boolean
+      subnets:
+        example:
+        - 192.168.10.0/24
+        items:
+          type: string
+        type: array
+      tunnelID:
+        example: tun_abc123
+        type: string
+      updatedAt:
+        example: "2024-01-15T12:00:00Z"
+        type: string
+    type: object
+  api.StaticRoutesListResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/api.StaticRouteDTO'
+        type: array
+      success:
+        example: true
+        type: boolean
     type: object
   api.SubgroupsData:
     properties:
@@ -7086,6 +7520,16 @@ definitions:
         example: updating
         type: string
     type: object
+  api.UpdateApplyRequest:
+    properties:
+      version:
+        description: |-
+          Version — версия, которую видел и подтвердил человек. Если последняя
+          проверка нашла уже другую, ответ — 409 UPDATE_VERSION_CHANGED. Без
+          поля ставится найденная последней.
+        example: 2.22.2
+        type: string
+    type: object
   api.UpdateApplyResponse:
     properties:
       data:
@@ -7200,7 +7644,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       listenPort:
         example: 51821
@@ -7486,6 +7930,12 @@ definitions:
       interfaceName:
         example: Wireguard0
         type: string
+      keenDnsDirect:
+        description: |-
+          KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+          тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+        example: true
+        type: boolean
       keenDnsDomain:
         example: home.keenetic.pro
         type: string
@@ -7630,6 +8080,15 @@ definitions:
     properties:
       action:
         description: start | stop | restart | keep-firc | keep-singbox
+        type: string
+    type: object
+  api.fircPkgMigrationRequest:
+    properties:
+      action:
+        description: start | retry | dismiss | delete-copy
+        type: string
+      name:
+        description: 'delete-copy: штамп копии из migration.copies'
         type: string
     type: object
   api.fircPkgWebUIRequest:
@@ -7841,6 +8300,72 @@ definitions:
       size:
         type: integer
     type: object
+  fircmigrate.Dropped:
+    properties:
+      name:
+        type: string
+      why:
+        type: string
+    type: object
+  fircmigrate.Report:
+    properties:
+      droppedGroups:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedLists:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedSources:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedTunnels:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      droppedUplinks:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      groupsUsingDroppedTunnels:
+        items:
+          $ref: '#/definitions/fircmigrate.Dropped'
+        type: array
+      linkAdded:
+        items:
+          type: string
+        type: array
+      listsConverted:
+        type: integer
+      lostFilterExclude:
+        items:
+          type: string
+        type: array
+      lostFilters:
+        items:
+          type: string
+        type: array
+      lostGlobal:
+        type: boolean
+      lostGroupChecks:
+        items:
+          type: string
+        type: array
+      lostProxyGroups:
+        items:
+          type: string
+        type: array
+      lostRouterTraffic:
+        type: boolean
+      serversNotFound:
+        items:
+          type: string
+        type: array
+      vlessServerToDirect:
+        type: boolean
+    type: object
   fircpkg.OpStatus:
     properties:
       busy:
@@ -7848,6 +8373,11 @@ definitions:
       busyAction:
         type: string
       error:
+        type: string
+      errorCode:
+        description: ErrorCode — код отказа, у которого есть перевод; пусто — показать
+          Error.
+        example: UPDATE_NO_CHECKSUM
         type: string
       progress:
         type: number
@@ -8184,45 +8714,6 @@ definitions:
       transport:
         type: string
     type: object
-  routesmigrate.Report:
-    properties:
-      at:
-        description: RFC3339 UTC
-        type: string
-      outcome:
-        description: '"moved" | "declined"'
-        type: string
-      rules:
-        items:
-          $ref: '#/definitions/routesmigrate.RuleResult'
-        type: array
-    type: object
-  routesmigrate.RuleResult:
-    properties:
-      groupName:
-        type: string
-      interfaces:
-        description: Interfaces — имена ядра выходов группы, по порядку.
-        items:
-          type: string
-        type: array
-      kind:
-        description: '"dns" | "static"'
-        type: string
-      losses:
-        items:
-          type: string
-        type: array
-      moved:
-        type: boolean
-      name:
-        type: string
-      reason:
-        description: почему правило осталось в NDMS
-        type: string
-      stricter:
-        type: boolean
-    type: object
   services.Item:
     properties:
       enabled:
@@ -8240,6 +8731,17 @@ definitions:
       script:
         type: string
       statusText:
+        type: string
+    type: object
+  storage.DNSRouteSettingsPatch:
+    properties:
+      autoRefreshEnabled:
+        type: boolean
+      refreshDailyTime:
+        type: string
+      refreshIntervalHours:
+        type: integer
+      refreshMode:
         type: string
     type: object
   storage.DownloadSettingsPatch:
@@ -8316,6 +8818,8 @@ definitions:
         type: boolean
       disableMemorySaving:
         type: boolean
+      dnsRoute:
+        $ref: '#/definitions/storage.DNSRouteSettingsPatch'
       download:
         $ref: '#/definitions/storage.DownloadSettingsPatch'
       geoFile:
@@ -8354,6 +8858,8 @@ definitions:
         type: boolean
       updates:
         $ref: '#/definitions/storage.UpdateSettingsPatch'
+      usageLevel:
+        type: string
     type: object
   storage.UpdateSettingsPatch:
     properties:
@@ -9219,6 +9725,15 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/api.autolistStatusResponse'
+        "409":
+          description: AUTOLIST_NEED_API_KEY — auth is on but there is no API key;
+            UPDATE_NO_CHECKSUM — the repository index has no checksum for the package
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
       summary: Install Autolist satellite
@@ -9892,6 +10407,278 @@ paths:
       summary: Start DNS check
       tags:
       - dns-check
+  /dns-routes/create:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: DNS route list payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.DnsRouteUpsertRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DnsRouteResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Create DNS route list
+      tags:
+      - dns-routes
+  /dns-routes/create-batch:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: DNS route list payloads
+        in: body
+        name: body
+        required: true
+        schema:
+          items:
+            $ref: '#/definitions/api.DnsRouteUpsertRequest'
+          type: array
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Create DNS route lists (batch)
+      tags:
+      - dns-routes
+  /dns-routes/delete:
+    post:
+      parameters:
+      - description: List id
+        in: query
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Delete DNS route list
+      tags:
+      - dns-routes
+  /dns-routes/delete-batch:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: IDs to delete
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.DnsRouteDeleteBatchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Delete DNS route lists (batch)
+      tags:
+      - dns-routes
+  /dns-routes/get:
+    get:
+      parameters:
+      - description: List id
+        in: query
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DnsRouteResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Get DNS route list
+      tags:
+      - dns-routes
+  /dns-routes/list:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DnsRoutesListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List DNS route lists
+      tags:
+      - dns-routes
+  /dns-routes/refresh:
+    post:
+      parameters:
+      - description: List id (omit for all)
+        in: query
+        name: id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Refresh DNS route subscriptions
+      tags:
+      - dns-routes
+  /dns-routes/set-enabled:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: List id
+        in: query
+        name: id
+        required: true
+        type: string
+      - description: Enabled flag
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.EnabledToggleRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Set DNS route list enabled
+      tags:
+      - dns-routes
+  /dns-routes/update:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: List id
+        in: query
+        name: id
+        required: true
+        type: string
+      - description: DNS route list payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.DnsRouteUpsertRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DnsRouteResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Update DNS route list
+      tags:
+      - dns-routes
   /download/outbounds:
     get:
       produces:
@@ -10083,6 +10870,52 @@ paths:
       security:
       - CookieAuth: []
       summary: Install the firc package from the panel repository
+      tags:
+      - firc
+  /firc/migration:
+    post:
+      consumes:
+      - application/json
+      description: 'Actions: start (the user''s "migrate settings": a legacy state
+        found by old-runtime files only migrates only after it), retry (wake the migration
+        task now), dismiss (close the report, only after the migration is done), delete-copy
+        (remove the copy named by name, one of migration.copies; the copy an unfinished
+        migration needs is refused). With an old runtime present the migration starts
+        by the panel itself.'
+      parameters:
+      - description: Action
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/api.fircPkgMigrationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.FircStatus'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Retry the migration to the firc package, or close its report
       tags:
       - firc
   /firc/status:
@@ -12428,94 +13261,6 @@ paths:
       summary: Select device proxy outbound
       tags:
       - device-proxy
-  /routes-migration:
-    get:
-      description: Whether legacy NDMS DNS/IP routes await migration to firc groups,
-        a per-rule forecast and the last report.
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.APIEnvelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/api.RoutesMigrationState'
-              type: object
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Get NDMS routes migration state
-      tags:
-      - routes-migration
-  /routes-migration/decline:
-    post:
-      description: 'Records the refusal: NDMS objects stay as they are, legacy rule
-        files are kept as .bak copies.'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.APIEnvelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/routesmigrate.Report'
-              type: object
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Decline NDMS routes migration
-      tags:
-      - routes-migration
-  /routes-migration/run:
-    post:
-      description: Moves every legacy NDMS DNS/IP route rule into a firc group and
-        removes its NDMS objects. Rules that cannot be moved stay in NDMS; the report
-        gives the reason. May take minutes (subscriptions are fetched).
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.APIEnvelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/routesmigrate.Report'
-              type: object
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
-      security:
-      - CookieAuth: []
-      summary: Migrate NDMS routes to firc groups
-      tags:
-      - routes-migration
   /routing/access-policies:
     get:
       description: 'Works on both KeeneticOS 4.x and 5.x: `ip policy` exists since
@@ -12563,6 +13308,28 @@ paths:
       summary: List client routes
       tags:
       - client-routes
+  /routing/dns-routes:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DnsRoutesListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List DNS route lists
+      tags:
+      - dns-routes
   /routing/policy-devices:
     get:
       parameters:
@@ -12626,6 +13393,65 @@ paths:
       summary: Invalidate routing caches
       tags:
       - routing
+  /routing/resolve:
+    get:
+      parameters:
+      - description: Hostname to resolve
+        in: query
+        name: domain
+        required: true
+        type: string
+      - description: 'Address family: all returns IPv4 and IPv6 (default IPv4 only)'
+        in: query
+        name: family
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.ResolveResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Resolve domain
+      tags:
+      - routing
+  /routing/static-routes:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.StaticRoutesListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List static routes
+      tags:
+      - static-routes
   /routing/tunnels:
     get:
       produces:
@@ -13451,9 +14277,9 @@ paths:
   /settings/get:
     get:
       description: 'Returns the settings whitelist (SettingsData): server, pingCheck,
-        logging, updates, download, geoFile, apiKey and the rest of the fields the
-        UI reads. Server-internal state (managed servers, peer secrets, sing-box router,
-        OpkgTun ownership) is NOT part of the response.'
+        logging, updates, download, dnsRoute, geoFile, apiKey and the rest of the
+        fields the UI reads. Server-internal state (managed servers, peer secrets,
+        sing-box router, OpkgTun ownership) is NOT part of the response.'
       produces:
       - application/json
       responses:
@@ -13545,11 +14371,11 @@ paths:
       description: 'Persists Settings via patch semantics: any field omitted from
         the payload is preserved, including top-level bool flags and fields inside
         nested blocks (server, pingCheck and pingCheck.defaults, logging, updates,
-        download, geoFile) — send only the fields you want to change. ApiKey preserved
-        when omitted (rotate via /settings/regenerate-api-key). singboxRouter is not
-        accepted here: use /singbox/router/settings, /singbox/router/mode and the
-        enable/disable endpoints. obfuscatorRelayProcess is ignored: switch it via
-        POST /settings/obfuscator-relay.'
+        download, dnsRoute, geoFile) — send only the fields you want to change. ApiKey
+        preserved when omitted (rotate via /settings/regenerate-api-key). singboxRouter
+        is not accepted here: use /singbox/router/settings, /singbox/router/mode and
+        the enable/disable endpoints. obfuscatorRelayProcess is ignored: switch it
+        via POST /settings/obfuscator-relay.'
       parameters:
       - description: Settings patch — any subset of fields
         in: body
@@ -14306,6 +15132,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -14363,6 +15193,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -14394,6 +15228,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -14522,6 +15360,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -14794,6 +15636,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -14825,6 +15671,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -14884,6 +15734,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -14915,6 +15769,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15840,6 +16698,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15896,6 +16758,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15927,6 +16793,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15994,6 +16864,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16050,6 +16924,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16081,6 +16959,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16244,6 +17126,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -17036,6 +17922,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -17066,6 +17956,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -17124,6 +18018,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -17155,6 +18053,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -18986,6 +19888,173 @@ paths:
       summary: Update managed sing-box binary
       tags:
       - singbox
+  /static-routes/create:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.StaticRouteDTO'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Create static route
+      tags:
+      - static-routes
+  /static-routes/delete:
+    post:
+      parameters:
+      - description: List id
+        in: query
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Delete static route
+      tags:
+      - static-routes
+  /static-routes/import:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.StaticRouteDTO'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Import static routes
+      tags:
+      - static-routes
+  /static-routes/list:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.StaticRoutesListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: List static routes
+      tags:
+      - static-routes
+  /static-routes/set-enabled:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: List id
+        in: query
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.APIEnvelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Set static route enabled
+      tags:
+      - static-routes
+  /static-routes/update:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.APIEnvelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.StaticRouteDTO'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+      security:
+      - CookieAuth: []
+      summary: Update static route
+      tags:
+      - static-routes
   /system-tunnels:
     get:
       description: Returns all WireGuard tunnels managed by the router OS itself (non-hidden).
@@ -19285,7 +20354,7 @@ paths:
     get:
       consumes:
       - application/json
-      description: FilesChecksum
+      description: FilesChecksum (Expert only)
       produces:
       - application/json
       responses:
@@ -19307,14 +20376,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesChecksum
+      summary: FilesChecksum (Expert only)
       tags:
       - system
+      - expert
   /system/files/chmod:
     post:
       consumes:
       - application/json
-      description: FilesChmod
+      description: FilesChmod (Expert only)
       produces:
       - application/json
       responses:
@@ -19336,14 +20406,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesChmod
+      summary: FilesChmod (Expert only)
       tags:
       - system
+      - expert
   /system/files/copy:
     post:
       consumes:
       - application/json
-      description: FilesCopy
+      description: FilesCopy (Expert only)
       produces:
       - application/json
       responses:
@@ -19365,14 +20436,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesCopy
+      summary: FilesCopy (Expert only)
       tags:
       - system
+      - expert
   /system/files/download:
     get:
       consumes:
       - application/json
-      description: FilesDownload
+      description: FilesDownload (Expert only)
       parameters:
       - description: Path
         in: query
@@ -19399,14 +20471,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesDownload
+      summary: FilesDownload (Expert only)
       tags:
       - system
+      - expert
   /system/files/list:
     get:
       consumes:
       - application/json
-      description: FilesList
+      description: FilesList (Expert only)
       produces:
       - application/json
       responses:
@@ -19428,14 +20501,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesList
+      summary: FilesList (Expert only)
       tags:
       - system
+      - expert
   /system/files/mkdir:
     post:
       consumes:
       - application/json
-      description: FilesMkdir
+      description: FilesMkdir (Expert only)
       produces:
       - application/json
       responses:
@@ -19457,14 +20531,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesMkdir
+      summary: FilesMkdir (Expert only)
       tags:
       - system
+      - expert
   /system/files/read:
     get:
       consumes:
       - application/json
-      description: FilesRead
+      description: FilesRead (Expert only)
       produces:
       - application/json
       responses:
@@ -19486,14 +20561,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesRead
+      summary: FilesRead (Expert only)
       tags:
       - system
+      - expert
   /system/files/remove:
     post:
       consumes:
       - application/json
-      description: FilesRemove
+      description: FilesRemove (Expert only)
       produces:
       - application/json
       responses:
@@ -19515,14 +20591,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesRemove
+      summary: FilesRemove (Expert only)
       tags:
       - system
+      - expert
   /system/files/rename:
     post:
       consumes:
       - application/json
-      description: FilesRename
+      description: FilesRename (Expert only)
       produces:
       - application/json
       responses:
@@ -19544,14 +20621,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesRename
+      summary: FilesRename (Expert only)
       tags:
       - system
+      - expert
   /system/files/roots:
     get:
       consumes:
       - application/json
-      description: FilesRoots
+      description: FilesRoots (Expert only)
       produces:
       - application/json
       responses:
@@ -19573,14 +20651,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesRoots
+      summary: FilesRoots (Expert only)
       tags:
       - system
+      - expert
   /system/files/script-action:
     post:
       consumes:
       - application/json
-      description: FilesScriptAction
+      description: FilesScriptAction (Expert only)
       produces:
       - application/json
       responses:
@@ -19602,14 +20681,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesScriptAction
+      summary: FilesScriptAction (Expert only)
       tags:
       - system
+      - expert
   /system/files/script-status:
     get:
       consumes:
       - application/json
-      description: FilesScriptStatus
+      description: FilesScriptStatus (Expert only)
       produces:
       - application/json
       responses:
@@ -19631,14 +20711,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesScriptStatus
+      summary: FilesScriptStatus (Expert only)
       tags:
       - system
+      - expert
   /system/files/upload:
     post:
       consumes:
       - application/json
-      description: FilesUpload
+      description: FilesUpload (Expert only)
       parameters:
       - description: Path
         in: query
@@ -19665,14 +20746,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesUpload
+      summary: FilesUpload (Expert only)
       tags:
       - system
+      - expert
   /system/files/write:
     post:
       consumes:
       - application/json
-      description: FilesWrite
+      description: FilesWrite (Expert only)
       produces:
       - application/json
       responses:
@@ -19694,9 +20776,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: FilesWrite
+      summary: FilesWrite (Expert only)
       tags:
       - system
+      - expert
   /system/info:
     get:
       produces:
@@ -19723,7 +20806,7 @@ paths:
     get:
       consumes:
       - application/json
-      description: OpkgAvailable
+      description: OpkgAvailable (Expert only)
       produces:
       - application/json
       responses:
@@ -19745,14 +20828,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgAvailable
+      summary: OpkgAvailable (Expert only)
       tags:
       - system
+      - expert
   /system/opkg/install:
     post:
       consumes:
       - application/json
-      description: OpkgInstall
+      description: OpkgInstall (Expert only)
       produces:
       - application/json
       responses:
@@ -19774,14 +20858,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgInstall
+      summary: OpkgInstall (Expert only)
       tags:
       - system
+      - expert
   /system/opkg/installed:
     get:
       consumes:
       - application/json
-      description: OpkgInstalled
+      description: OpkgInstalled (Expert only)
       produces:
       - application/json
       responses:
@@ -19803,14 +20888,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgInstalled
+      summary: OpkgInstalled (Expert only)
       tags:
       - system
+      - expert
   /system/opkg/remove:
     post:
       consumes:
       - application/json
-      description: OpkgRemove
+      description: OpkgRemove (Expert only)
       produces:
       - application/json
       responses:
@@ -19832,14 +20918,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgRemove
+      summary: OpkgRemove (Expert only)
       tags:
       - system
+      - expert
   /system/opkg/search:
     get:
       consumes:
       - application/json
-      description: OpkgSearch
+      description: OpkgSearch (Expert only)
       produces:
       - application/json
       responses:
@@ -19861,14 +20948,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgSearch
+      summary: OpkgSearch (Expert only)
       tags:
       - system
+      - expert
   /system/opkg/update:
     post:
       consumes:
       - application/json
-      description: OpkgUpdate
+      description: OpkgUpdate (Expert only)
       produces:
       - application/json
       responses:
@@ -19890,14 +20978,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgUpdate
+      summary: OpkgUpdate (Expert only)
       tags:
       - system
+      - expert
   /system/opkg/upgradable:
     get:
       consumes:
       - application/json
-      description: OpkgUpgradable
+      description: OpkgUpgradable (Expert only)
       produces:
       - application/json
       responses:
@@ -19919,14 +21008,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgUpgradable
+      summary: OpkgUpgradable (Expert only)
       tags:
       - system
+      - expert
   /system/opkg/upgrade:
     post:
       consumes:
       - application/json
-      description: OpkgUpgrade
+      description: OpkgUpgrade (Expert only)
       produces:
       - application/json
       responses:
@@ -19948,14 +21038,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: OpkgUpgrade
+      summary: OpkgUpgrade (Expert only)
       tags:
       - system
+      - expert
   /system/ports/inspect:
     get:
       consumes:
       - application/json
-      description: PortsInspect
+      description: PortsInspect (Expert only)
       produces:
       - application/json
       responses:
@@ -19977,14 +21068,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: PortsInspect
+      summary: PortsInspect (Expert only)
       tags:
       - system
+      - expert
   /system/ports/kill:
     post:
       consumes:
       - application/json
-      description: PortsKill
+      description: PortsKill (Expert only)
       produces:
       - application/json
       responses:
@@ -20006,14 +21098,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: PortsKill
+      summary: PortsKill (Expert only)
       tags:
       - system
+      - expert
   /system/ports/list:
     get:
       consumes:
       - application/json
-      description: PortsList
+      description: PortsList (Expert only)
       produces:
       - application/json
       responses:
@@ -20035,14 +21128,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: PortsList
+      summary: PortsList (Expert only)
       tags:
       - system
+      - expert
   /system/proc/kill:
     post:
       consumes:
       - application/json
-      description: ProcKill
+      description: ProcKill (Expert only)
       produces:
       - application/json
       responses:
@@ -20064,14 +21158,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ProcKill
+      summary: ProcKill (Expert only)
       tags:
       - system
+      - expert
   /system/proc/snapshot:
     get:
       consumes:
       - application/json
-      description: ProcSnapshot
+      description: ProcSnapshot (Expert only)
       produces:
       - application/json
       responses:
@@ -20093,9 +21188,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ProcSnapshot
+      summary: ProcSnapshot (Expert only)
       tags:
       - system
+      - expert
   /system/restart:
     post:
       produces:
@@ -20122,7 +21218,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: ServicesAction
+      description: ServicesAction (Expert only)
       produces:
       - application/json
       responses:
@@ -20144,14 +21240,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ServicesAction
+      summary: ServicesAction (Expert only)
       tags:
       - system
+      - expert
   /system/services/delete:
     post:
       consumes:
       - application/json
-      description: ServicesDeleteScript
+      description: ServicesDeleteScript (Expert only)
       produces:
       - application/json
       responses:
@@ -20173,14 +21270,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ServicesDeleteScript
+      summary: ServicesDeleteScript (Expert only)
       tags:
       - system
+      - expert
   /system/services/get:
     get:
       consumes:
       - application/json
-      description: ServicesGetScript
+      description: ServicesGetScript (Expert only)
       produces:
       - application/json
       responses:
@@ -20202,14 +21300,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ServicesGetScript
+      summary: ServicesGetScript (Expert only)
       tags:
       - system
+      - expert
   /system/services/list:
     get:
       consumes:
       - application/json
-      description: ServicesList
+      description: ServicesList (Expert only)
       produces:
       - application/json
       responses:
@@ -20231,14 +21330,15 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ServicesList
+      summary: ServicesList (Expert only)
       tags:
       - system
+      - expert
   /system/services/save:
     post:
       consumes:
       - application/json
-      description: ServicesSaveScript
+      description: ServicesSaveScript (Expert only)
       produces:
       - application/json
       responses:
@@ -20260,9 +21360,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ServicesSaveScript
+      summary: ServicesSaveScript (Expert only)
       tags:
       - system
+      - expert
   /system/services/toggle-enable:
     post:
       consumes:
@@ -20289,11 +21390,20 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
-      summary: ServicesToggleEnable
+      summary: ServicesToggleEnable (Expert only)
       tags:
       - system
+      - expert
   /system/update/apply:
     post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Confirmed version
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/api.UpdateApplyRequest'
       produces:
       - application/json
       responses:
@@ -20307,7 +21417,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
           description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
-            — a restore is running
+            — a restore is running; UPDATE_VERSION_CHANGED — the latest check found
+            another version, re-read /system/update/check; UPDATE_CHECK_REQUIRED —
+            no version to install is known, run /system/update/check first; UPDATE_NO_CHECKSUM
+            — the repository index has no checksum for the package
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -20500,6 +21613,8 @@ paths:
       - terminal
   /terminal/ws:
     get:
+      description: 'Close code 4000: the shell has exited, do not reconnect. Any other
+        close is a lost connection.'
       produces:
       - text/plain
       responses:

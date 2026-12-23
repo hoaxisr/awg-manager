@@ -11,14 +11,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 )
 
 // DeriveBridgeToken generates the HMAC-SHA256 URL-safe token for Telegram Web Proxy bridge validation.
@@ -67,7 +71,7 @@ func hasLoopHop(r *http.Request, selfHop string, maxHops int) bool {
 		return false
 	}
 	count := 0
-	for _, h := range r.Header.Values("X-Awgm-Proxy-Hop") {
+	for _, h := range r.Header.Values(proxyutil.HopHeader) {
 		for _, part := range strings.Split(h, ",") {
 			token := strings.TrimSpace(part)
 			if token == "" {
@@ -282,63 +286,14 @@ func (m *Mux) buildEndpoints(listenPort int, eps []WebProxyEndpoint, secretHex s
 	return m.buildEndpointsWithSecrets(listenPort, eps, secrets)
 }
 
-const loopbackSocketBufBytes = 128 * 1024 // Linux doubles setsockopt value (~256 KiB actual), preventing 16 MiB loopback bufferbloat
-
-func isLoopbackAddr(addr net.Addr) bool {
-	if addr == nil {
-		return false
-	}
-	if ta, ok := addr.(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
-		return ta.IP.IsLoopback()
-	}
-	host, _, err := net.SplitHostPort(addr.String())
-	if err != nil {
-		host = addr.String()
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
-}
-
-func tuneLoopbackTCPConn(conn net.Conn) {
-	tc, ok := conn.(*net.TCPConn)
-	if !ok || tc == nil || !isLoopbackAddr(tc.RemoteAddr()) {
-		return
-	}
-	_ = tc.SetReadBuffer(loopbackSocketBufBytes)
-	_ = tc.SetWriteBuffer(loopbackSocketBufBytes)
-}
-
-type loopbackBufListener struct {
-	net.Listener
-}
-
-func (l *loopbackBufListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	tuneLoopbackTCPConn(conn)
-	return conn, nil
-}
-
 func (m *Mux) buildEndpointsWithSecrets(muxListenPort int, eps []WebProxyEndpoint, secrets []string) []muxEndpoint {
 	if muxListenPort <= 0 {
 		muxListenPort = DefaultListenPort
 	}
 	var built []muxEndpoint
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if err == nil {
-				tuneLoopbackTCPConn(conn)
-			}
-			return conn, err
-		},
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           proxyutil.DialContext,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   50,
 		IdleConnTimeout:       90 * time.Second,
@@ -381,24 +336,11 @@ func (m *Mux) buildEndpointsWithSecrets(muxListenPort int, eps []WebProxyEndpoin
 				pr.SetURL(targetURL)
 				pr.Out.Host = host
 				pr.Out.Header.Set("Host", host)
-				pr.Out.Header.Add("X-Awgm-Proxy-Hop", fmt.Sprintf("mux:%d", muxListenPort))
+				pr.Out.Header.Add(proxyutil.HopHeader, fmt.Sprintf("mux:%d", muxListenPort))
 
 				// tproxy-server strictly requires X-Forwarded-For to be a single IP without commas.
-				clientIP := pr.In.Header.Get("CF-Connecting-IP")
-				if clientIP == "" {
-					clientIP = pr.In.Header.Get("X-Real-IP")
-				}
-				if clientIP == "" {
-					clientIP = pr.In.Header.Get("X-Forwarded-For")
-				}
-				if clientIP != "" {
-					parts := strings.Split(clientIP, ",")
-					firstIP := strings.TrimSpace(parts[0])
-					if ip := net.ParseIP(firstIP); ip != nil {
-						pr.Out.Header.Set("X-Forwarded-For", firstIP)
-					}
-				} else if remoteHost, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
-					pr.Out.Header.Set("X-Forwarded-For", remoteHost)
+				if ip := proxyutil.ClientIP(pr.In); ip != "" {
+					pr.Out.Header.Set("X-Forwarded-For", ip)
 				}
 			},
 			ModifyResponse: func(resp *http.Response) error {
@@ -482,9 +424,6 @@ func (m *Mux) matchEndpoint(r *http.Request) *muxEndpoint {
 		strings.Contains(r.Host, ".selcdn.net")
 
 	reqHost := normalizeHost(r.Host)
-	if fwdHost := normalizeHost(r.Header.Get("X-Forwarded-Host")); fwdHost != "" {
-		reqHost = fwdHost
-	}
 
 	// 4. For CDN requests where Host might be rewritten to the origin, check client IP affinity
 	if isCDNReq && clientIP != "" && (strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/bridge/v1/")) {
@@ -510,7 +449,7 @@ func (m *Mux) matchEndpoint(r *http.Request) *muxEndpoint {
 		}
 	}
 
-	// 5. Check Host and X-Forwarded-Host
+	// 5. Check Host
 	for i := range m.endpoints {
 		if normalizeHost(m.endpoints[i].Hostname) == reqHost {
 			return &m.endpoints[i]
@@ -613,17 +552,6 @@ func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	target.proxy.ServeHTTP(w, r)
 }
 
-func headerHasToken(h http.Header, key, token string) bool {
-	for _, v := range h.Values(key) {
-		for _, part := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(part), token) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func isWebSocketUpgradeRequest(r *http.Request) bool {
 	if r == nil || r.Method != http.MethodGet || r.ProtoMajor != 1 || r.ProtoMinor != 1 {
 		return false
@@ -632,7 +560,7 @@ func isWebSocketUpgradeRequest(r *http.Request) bool {
 	if r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
 		return false
 	}
-	if !headerHasToken(r.Header, "Connection", "upgrade") {
+	if !proxyutil.HeaderHasToken(r.Header, "Connection", "upgrade") {
 		return false
 	}
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
@@ -655,55 +583,48 @@ func canHijack(w http.ResponseWriter) bool {
 	return false
 }
 
-func stripHopByHopExceptUpgrade(h http.Header, preserveProxyHop bool) {
-	for _, connVal := range h.Values("Connection") {
-		for _, f := range strings.Split(connVal, ",") {
-			f = strings.TrimSpace(f)
-			if f == "" ||
-				strings.EqualFold(f, "Upgrade") ||
-				(preserveProxyHop && strings.EqualFold(f, "X-Awgm-Proxy-Hop")) ||
-				strings.EqualFold(f, "Sec-WebSocket-Accept") ||
-				strings.EqualFold(f, "Sec-WebSocket-Key") ||
-				strings.EqualFold(f, "Sec-WebSocket-Version") ||
-				strings.EqualFold(f, "Sec-WebSocket-Protocol") ||
-				strings.EqualFold(f, "Sec-WebSocket-Extensions") {
-				continue
-			}
-			h.Del(f)
-		}
-	}
-	for _, key := range []string{
-		"Keep-Alive",
-		"Proxy-Authenticate",
-		"Proxy-Authorization",
-		"Proxy-Connection",
-		"Te",
-		"Trailer",
-		"Trailers",
-		"Transfer-Encoding",
-	} {
-		h.Del(key)
-	}
+// webSocketHeaders клиент не может удалить через Connection: без них обновление
+// протокола не состоится.
+var webSocketHeaders = []string{
+	proxyutil.HopHeader,
+	"Sec-WebSocket-Accept",
+	"Sec-WebSocket-Key",
+	"Sec-WebSocket-Version",
+	"Sec-WebSocket-Protocol",
+	"Sec-WebSocket-Extensions",
+}
+
+// keepUpgradeOnly убирает заголовки одного перехода и ставит обновление до
+// WebSocket заново.
+func keepUpgradeOnly(h http.Header) {
+	proxyutil.RemoveHopByHop(h, webSocketHeaders...)
 	h.Set("Connection", "Upgrade")
 	h.Set("Upgrade", "websocket")
+}
+
+// backendFailed отвечает 502 и пишет причину в журнал, как httputil.ReverseProxy.
+// Ушедший клиент — не отказ бэкенда.
+func backendFailed(w http.ResponseWriter, r *http.Request, target *muxEndpoint, msg string, err error) {
+	if r.Context().Err() == nil {
+		log.Printf("tgwebproxy mux: %s (127.0.0.1:%d): %v", msg, target.Port, err)
+	}
+	http.Error(w, "Telegram Web Proxy "+msg, http.StatusBadGateway)
 }
 
 // proxyWebSocketSplice proxies a WebSocket upgrade directly between raw *net.TCPConn endpoints
 // so Linux Go stdlib (*net.TCPConn).ReadFrom uses zero-copy kernel splice(2) instead of
 // httputil.ReverseProxy's wrapped userspace io.Copy.
 func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, target *muxEndpoint, muxPort int) {
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	rawBack, err := dialer.DialContext(r.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", target.Port))
+	rawBack, err := proxyutil.DialContext(r.Context(), "tcp", fmt.Sprintf("127.0.0.1:%d", target.Port))
 	if err != nil {
-		http.Error(w, "Telegram Web Proxy backend unavailable", http.StatusBadGateway)
+		backendFailed(w, r, target, "backend unavailable", err)
 		return
 	}
 	defer rawBack.Close()
+	// Клиент ушёл, не дождавшись ответа, — отпускаем бэкенд, а не ждём срока.
+	stopCancel := context.AfterFunc(r.Context(), func() { _ = rawBack.Close() })
+	defer stopCancel()
 
-	tuneLoopbackTCPConn(rawBack)
 	if bt, ok := rawBack.(*net.TCPConn); ok {
 		_ = bt.SetNoDelay(true)
 	}
@@ -717,41 +638,19 @@ func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, targe
 	outReq.URL.Host = fmt.Sprintf("127.0.0.1:%d", target.Port)
 	outReq.Host = target.Hostname
 	outReq.Header.Del("Host")
-	stripHopByHopExceptUpgrade(outReq.Header, true)
+	keepUpgradeOnly(outReq.Header)
 	if _, ok := outReq.Header["User-Agent"]; !ok {
 		outReq.Header.Set("User-Agent", "")
 	}
-	// Strip forwarding headers before setting normalized X-Forwarded-For (matching ReverseProxy).
-	for _, key := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
-		outReq.Header.Del(key)
-	}
-	outReq.Header.Add("X-Awgm-Proxy-Hop", fmt.Sprintf("mux:%d", muxPort))
-
-	// Mirror mux ReverseProxy X-Forwarded-For normalization (tproxy-server requires a single IP).
-	var resolvedIP string
-	for _, hName := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
-		if v := r.Header.Get(hName); v != "" {
-			firstIP := strings.TrimSpace(strings.Split(v, ",")[0])
-			if ip := net.ParseIP(firstIP); ip != nil {
-				resolvedIP = firstIP
-				break
-			}
-		}
-	}
-	if resolvedIP == "" && r.RemoteAddr != "" {
-		if remoteHost, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			if ip := net.ParseIP(remoteHost); ip != nil {
-				resolvedIP = remoteHost
-			}
-		}
-	}
-	if resolvedIP != "" {
-		outReq.Header.Set("X-Forwarded-For", resolvedIP)
+	proxyutil.RemoveForwarded(outReq.Header)
+	outReq.Header.Add(proxyutil.HopHeader, fmt.Sprintf("mux:%d", muxPort))
+	if ip := proxyutil.ClientIP(r); ip != "" {
+		outReq.Header.Set("X-Forwarded-For", ip)
 	}
 
 	_ = rawBack.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := outReq.Write(rawBack); err != nil {
-		http.Error(w, "Telegram Web Proxy backend write failed", http.StatusBadGateway)
+		backendFailed(w, r, target, "backend write failed", err)
 		return
 	}
 
@@ -760,7 +659,7 @@ func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, targe
 	for attempts := 0; attempts < 5; attempts++ {
 		resp, err = http.ReadResponse(backBR, outReq)
 		if err != nil {
-			http.Error(w, "Telegram Web Proxy backend response failed", http.StatusBadGateway)
+			backendFailed(w, r, target, "backend response failed", err)
 			return
 		}
 		if resp.StatusCode >= 100 && resp.StatusCode <= 199 && resp.StatusCode != http.StatusSwitchingProtocols {
@@ -771,7 +670,7 @@ func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, targe
 		break
 	}
 	if resp == nil {
-		http.Error(w, "Telegram Web Proxy backend informational overflow", http.StatusBadGateway)
+		backendFailed(w, r, target, "backend response failed", errors.New("подряд пять ответов 1xx"))
 		return
 	}
 
@@ -781,32 +680,10 @@ func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, targe
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer resp.Body.Close()
-		skipH := make(map[string]struct{})
-		for _, cv := range resp.Header.Values("Connection") {
-			for _, f := range strings.Split(cv, ",") {
-				if f = strings.TrimSpace(f); f != "" {
-					skipH[http.CanonicalHeaderKey(f)] = struct{}{}
-				}
-			}
-		}
-		dstH := w.Header()
+		proxyutil.RemoveHopByHop(resp.Header)
 		for k, vv := range resp.Header {
-			ck := http.CanonicalHeaderKey(k)
-			if _, drop := skipH[ck]; drop ||
-				ck == "Connection" ||
-				ck == "Keep-Alive" ||
-				ck == "Proxy-Authenticate" ||
-				ck == "Proxy-Authorization" ||
-				ck == "Proxy-Connection" ||
-				ck == "Te" ||
-				ck == "Trailer" ||
-				ck == "Trailers" ||
-				ck == "Transfer-Encoding" ||
-				ck == "Upgrade" {
-				continue
-			}
 			for _, v := range vv {
-				dstH.Add(k, v)
+				w.Header().Add(k, v)
 			}
 		}
 		w.WriteHeader(resp.StatusCode)
@@ -827,13 +704,16 @@ func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, targe
 		}
 		upgradeOK = true
 	}
-	if !headerHasToken(resp.Header, "Connection", "upgrade") || !upgradeOK {
+	if !proxyutil.HeaderHasToken(resp.Header, "Connection", "upgrade") || !upgradeOK {
 		_ = resp.Body.Close()
-		http.Error(w, "Telegram Web Proxy invalid upgrade protocol", http.StatusBadGateway)
+		backendFailed(w, r, target, "invalid upgrade protocol", fmt.Errorf("Upgrade %q", resp.Header.Values("Upgrade")))
 		return
 	}
-	stripHopByHopExceptUpgrade(resp.Header, false)
+	keepUpgradeOnly(resp.Header)
 
+	if !stopCancel() {
+		return // клиент ушёл, соединение с бэкендом уже закрыто
+	}
 	clientConn, clientRW, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		http.Error(w, "WebSocket hijack failed", http.StatusBadGateway)
@@ -891,30 +771,44 @@ func (m *Mux) proxyWebSocketSplice(w http.ResponseWriter, r *http.Request, targe
 	_ = clientConn.SetDeadline(time.Time{})
 	_ = rawBack.SetDeadline(time.Time{})
 
-	type closeWriter interface {
-		CloseWrite() error
-	}
-	done := make(chan struct{}, 2)
-	go func() {
-		_, _ = io.Copy(clientConn, rawBack)
-		if cw, ok := clientConn.(closeWriter); ok {
-			_ = cw.CloseWrite()
-		}
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(rawBack, clientConn)
-		if cw, ok := rawBack.(closeWriter); ok {
-			_ = cw.CloseWrite()
-		}
-		done <- struct{}{}
-	}()
+	relay(clientConn, rawBack, halfCloseIdle)
+}
 
+// halfCloseIdle — сколько ждать молчащую сторону, когда другая уже закончила.
+const halfCloseIdle = time.Minute
+
+// relay копирует байты в обе стороны, пока не закончат обе.
+//
+// Конец одной стороны передаётся другой (CloseWrite), и та дописывает сколько
+// нужно: срок стоит только на её молчание и отодвигается, пока данные идут.
+// Срока на запись нет намеренно — истёкший посреди записи теряет байты; не
+// отвечающего получателя закрывает ядро. Ошибка закрывает обе стороны сразу:
+// доставлять уже некому.
+func relay(client, back net.Conn, idle time.Duration) {
+	done := make(chan struct{}, 2)
+	pipe := func(dst, src net.Conn) {
+		defer func() { done <- struct{}{} }()
+		for {
+			n, err := io.Copy(dst, src)
+			if n > 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+				_ = src.SetReadDeadline(time.Now().Add(idle))
+				continue
+			}
+			if cw, ok := dst.(interface{ CloseWrite() error }); ok && err == nil {
+				err = cw.CloseWrite()
+			}
+			if err != nil {
+				_ = dst.Close()
+				_ = src.Close()
+				return
+			}
+			_ = dst.SetReadDeadline(time.Now().Add(idle))
+			return
+		}
+	}
+	go pipe(client, back)
+	pipe(back, client)
 	<-done
-	// Bound half-close teardown so neither goroutine leaks if a peer drops without FIN.
-	teardownDeadline := time.Now().Add(2 * time.Second)
-	_ = clientConn.SetDeadline(teardownDeadline)
-	_ = rawBack.SetDeadline(teardownDeadline)
 	<-done
 }
 
@@ -944,11 +838,10 @@ func (m *Mux) StartWithSecrets(listenPort int, eps []WebProxyEndpoint, secrets [
 	}
 
 	addr := fmt.Sprintf("127.0.0.1:%d", listenPort)
-	rawLn, err := net.Listen("tcp", addr)
+	ln, err := proxyutil.Listen(addr)
 	if err != nil {
 		return fmt.Errorf("mux listen on %s failed: %w", addr, err)
 	}
-	ln := &loopbackBufListener{Listener: rawLn}
 
 	srv := &http.Server{
 		Handler: m,

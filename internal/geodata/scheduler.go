@@ -20,6 +20,7 @@ const (
 type resolveClientFn func(ctx context.Context) (*http.Client, string, func(), error)
 
 // GeoRefreshScheduler periodically re-downloads non-external geo files.
+// Mirrors internal/dnsroute.Scheduler; dnsroute is intentionally untouched.
 type GeoRefreshScheduler struct {
 	store       *GeoDataStore
 	settings    *storage.SettingsStore

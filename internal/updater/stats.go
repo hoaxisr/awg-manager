@@ -25,6 +25,7 @@ type Features struct {
 	// SingboxMode — RoutingMode sing-box; наружу уходит только значение из
 	// knownSingboxModes, остальное — "other".
 	SingboxMode string
+	DNSRoute    bool // DNS-маршруты NDMS
 	ClientRoute bool // per-client маршрутизация
 	DeviceProxy bool // прокси для устройств
 }
@@ -48,6 +49,7 @@ func (f Features) tokens() []string {
 		on   bool
 		name string
 	}{
+		{f.DNSRoute, "dnsroute"},
 		{f.ClientRoute, "clientroute"},
 		{f.DeviceProxy, "deviceproxy"},
 	} {

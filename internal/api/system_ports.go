@@ -12,9 +12,9 @@ import (
 
 // Сетевые сокеты: список, кто занимает порт, завершение процесса.
 // GET /api/system/ports/list
-// @Summary PortsList
-// @Description PortsList
-// @Tags system
+// @Summary PortsList (Expert only)
+// @Description PortsList (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -37,9 +37,9 @@ func (h *SystemToolsHandler) PortsList(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /api/system/ports/inspect?port=&proto=
-// @Summary PortsInspect
-// @Description PortsInspect
-// @Tags system
+// @Summary PortsInspect (Expert only)
+// @Description PortsInspect (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -80,9 +80,9 @@ type portKillRequest struct {
 }
 
 // POST /api/system/ports/kill
-// @Summary PortsKill
-// @Description PortsKill
-// @Tags system
+// @Summary PortsKill (Expert only)
+// @Description PortsKill (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth

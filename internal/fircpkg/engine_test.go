@@ -103,6 +103,8 @@ func stateRoot(t *testing.T, s State) string {
 	case StateAbsent:
 	case StateReady:
 		write(filepath.Join(info, "firc.control"), "Package: firc\nVersion: 1.0\n")
+	case StateLegacy:
+		write(filepath.Join(info, "awgm-route.list"), "/opt/sbin/fircd\n")
 	case StateUnsupported:
 		write(filepath.Join(root, sbinFircd), "elf")
 	default:
@@ -143,6 +145,19 @@ func TestContract_NewEngine(t *testing.T) {
 	})
 }
 
+// В legacy «Запустить» обратен «Стопу»: пока переезд ждёт, остановленный
+// прежний демон поднимается тем же путём.
+func TestEnable_AllowedInLegacy(t *testing.T) {
+	h := &engineHost{engine: "sing-box"}
+	e := newTestEngine(t, StateLegacy, h)
+	if err := e.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	if want := []string{"stop-engine", "start", "commit:firc"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
 func TestEnable_NotReadyRefused(t *testing.T) {
 	for _, s := range []State{StateAbsent, StateUnsupported} {
 		t.Run(string(s), func(t *testing.T) {
@@ -160,8 +175,8 @@ func TestEnable_NotReadyRefused(t *testing.T) {
 	}
 }
 
-func TestDisable_AllowedInUnsupported(t *testing.T) {
-	for _, s := range []State{StateUnsupported} {
+func TestDisable_AllowedInUnsupportedAndLegacy(t *testing.T) {
+	for _, s := range []State{StateUnsupported, StateLegacy} {
 		t.Run(string(s), func(t *testing.T) {
 			h := &engineHost{engine: "firc", running: true, autostart: true}
 			e := newTestEngine(t, s, h)
@@ -173,6 +188,91 @@ func TestDisable_AllowedInUnsupported(t *testing.T) {
 				t.Errorf("calls = %v, want %v", h.calls, want)
 			}
 		})
+	}
+}
+
+func TestRestart_AllowedInLegacyWhenSelected(t *testing.T) {
+	h := &engineHost{engine: "firc", autostart: true}
+	e := newTestEngine(t, StateLegacy, h)
+	if err := e.Restart(context.Background()); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if !h.running {
+		t.Error("daemon not running after restart")
+	}
+	if want := []string{"stop-engine", "start"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
+func TestStartup_LegacyTouchesNothingButParksSingboxWhenSelected(t *testing.T) {
+	for _, engine := range []string{"firc", "sing-box"} {
+		t.Run(engine, func(t *testing.T) {
+			h := &engineHost{engine: engine, running: true, autostart: true}
+			e := newTestEngine(t, StateLegacy, h)
+			if err := e.Startup(context.Background()); err != nil {
+				t.Fatalf("Startup: %v", err)
+			}
+			wantParks := 0
+			if engine == "firc" {
+				wantParks = 1
+			}
+			want := slices.Repeat([]string{"park-startup"}, wantParks)
+			if !slices.Equal(h.calls, want) {
+				t.Errorf("calls = %v, want %v", h.calls, want)
+			}
+			if h.engine != engine {
+				t.Errorf("engine = %q, want %q", h.engine, engine)
+			}
+		})
+	}
+}
+
+// legacyFilesRoot — пакета firc нет, файлы прежнего рантайма лежат, его самого нет.
+func legacyFilesRoot(t *testing.T) string {
+	t.Helper()
+	root := stateRoot(t, StateAbsent)
+	p := filepath.Join(root, fircConfDir, "awgm-ext.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "groups.yaml"), []byte(legacyGroupsYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// R3-1: legacy по файлам при выбранном AWGM Route — прежнего демона нет,
+// маршрутизировать некому: sing-box возвращается, как в absent.
+func TestStartup_LegacyWithoutRuntimeReturnsToSingbox(t *testing.T) {
+	h := &engineHost{engine: "firc"}
+	e := NewEngine(NewDetector(legacyFilesRoot(t)), h, h.hooks())
+	if err := e.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup: %v", err)
+	}
+	if want := []string{"release", "commit:sing-box"}; !slices.Equal(h.calls, want) {
+		t.Errorf("calls = %v, want %v", h.calls, want)
+	}
+}
+
+// R3-2: «Запустить» и «Перезапустить» без прежнего рантайма отказывают до
+// того, как тронут sing-box.
+func TestEnableRestart_RefusedWithoutLegacyRuntime(t *testing.T) {
+	root := legacyFilesRoot(t)
+	h := &engineHost{engine: "sing-box"}
+	e := NewEngine(NewDetector(root), h, h.hooks())
+	if err := e.Enable(context.Background()); !errors.Is(err, ErrNoLegacyRuntime) {
+		t.Fatalf("Enable = %v, want ErrNoLegacyRuntime", err)
+	}
+	h.engine = "firc"
+	if err := e.Restart(context.Background()); !errors.Is(err, ErrNoLegacyRuntime) {
+		t.Fatalf("Restart = %v, want ErrNoLegacyRuntime", err)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls = %v", h.calls)
 	}
 }
 
@@ -341,6 +441,45 @@ func TestEnable_WhileLockedIsBusy(t *testing.T) {
 	unlock()
 	if err := e.Enable(context.Background()); err != nil {
 		t.Fatalf("Enable after unlock: %v", err)
+	}
+}
+
+func TestDisableHeld_DoesNotTakeLock(t *testing.T) {
+	h := &engineHost{engine: "firc", running: true, autostart: true}
+	e := newTestEngine(t, StateReady, h)
+	unlock, ok := e.TryLock()
+	if !ok {
+		t.Fatal("TryLock on idle engine failed")
+	}
+	defer unlock()
+	if err := e.Disable(context.Background()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Disable err = %v, want ErrBusy", err)
+	}
+	if err := e.DisableHeld(context.Background()); err != nil {
+		t.Fatalf("DisableHeld: %v", err)
+	}
+	if h.engine != "sing-box" || h.running || h.autostart {
+		t.Errorf("engine=%q running=%v autostart=%v", h.engine, h.running, h.autostart)
+	}
+}
+
+// Переезд держит лок сам и включает AWGM Route после установки пакета.
+func TestEnableHeld_DoesNotTakeLock(t *testing.T) {
+	h := &engineHost{engine: "sing-box"}
+	e := newTestEngine(t, StateReady, h)
+	unlock, ok := e.TryLock()
+	if !ok {
+		t.Fatal("TryLock on idle engine failed")
+	}
+	defer unlock()
+	if err := e.EnableHeld(context.Background()); err != nil {
+		t.Fatalf("EnableHeld: %v", err)
+	}
+	if h.engine != "firc" || !h.running {
+		t.Errorf("engine=%q running=%v", h.engine, h.running)
+	}
+	if _, ok := e.TryLock(); ok {
+		t.Error("EnableHeld отпустил чужой лок")
 	}
 }
 

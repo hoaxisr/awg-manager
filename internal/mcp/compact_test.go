@@ -1,8 +1,10 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -28,12 +30,17 @@ var callTools = []string{mcpsrv.ToolCallRead, mcpsrv.ToolCallChange, mcpsrv.Tool
 // no authentication at all, as in cmd/mcp-dev.
 func compactSession(t *testing.T, readOnly *bool) (*sdk.ClientSession, *mcptest.Fake) {
 	t.Helper()
+	return compactSessionVia(t, readOnly, http.DefaultTransport)
+}
+
+func compactSessionVia(t *testing.T, readOnly *bool, rt http.RoundTripper) (*sdk.ClientSession, *mcptest.Fake) {
+	t.Helper()
 	fake := mcptest.New()
 	srv := mcpsrv.NewServer(fake, "test")
 	srv.AddReceivingMiddleware(mcpsrv.RequireWriteScope())
 	srv.AddReceivingMiddleware(mcpsrv.CompactTools(fake.FIRCSelected))
 	handler := mcpsrv.NewHTTPHandler(srv)
-	httpClient := &http.Client{}
+	httpClient := &http.Client{Transport: rt}
 	if readOnly != nil {
 		handler = mcpsrv.KeyMiddleware(mcpsrv.AuthConfig{
 			Enabled: func() bool { return true },
@@ -41,7 +48,7 @@ func compactSession(t *testing.T, readOnly *bool) (*sdk.ClientSession, *mcptest.
 				return mcpsrv.KeyInfo{ID: "k1", Name: "agent", ReadOnly: *readOnly}, tok == "awgm_good"
 			},
 		}, handler)
-		httpClient.Transport = bearer{http.DefaultTransport}
+		httpClient.Transport = bearer{rt}
 	}
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
@@ -99,7 +106,7 @@ func TestCompact_CoreToolsFollowTheEngine(t *testing.T) {
 	}
 	engineOnly := map[bool][]string{
 		true:  {"get_firc_group", "get_firc_events"},
-		false: {"get_singbox_router_status"},
+		false: {"list_dns_routes", "get_singbox_router_status"},
 	}
 	for _, state := range []struct {
 		name      string
@@ -127,10 +134,10 @@ func TestCompact_CoreToolsFollowTheEngine(t *testing.T) {
 			t.Errorf("%s: %d tools listed", state.name, len(got))
 		}
 	}
-	// With AWGM Route selected get_singbox_router_status is no longer
-	// listed; it still runs, under its own name and through the proxy.
+	// With AWGM Route selected list_dns_routes is no longer listed; it
+	// still runs, under its own name and through the proxy.
 	fake.FIRCNotSelected, fake.FIRCEngineUnknown = false, false
-	if res, _ := callTool(t, s, "get_singbox_router_status", nil); res.IsError {
+	if res, _ := callTool(t, s, "list_dns_routes", nil); res.IsError {
 		t.Fatalf("an unlisted core tool by its own name: %s", toolText(res))
 	}
 	if res, _ := proxied(t, s, mcpsrv.ToolCallRead, "get_singbox_router_status", nil); res.IsError {
@@ -223,9 +230,9 @@ func TestCompact_EveryToolIsIndexedUnderExactlyOneTier(t *testing.T) {
 
 	// The tier is a safety property for these, not just bookkeeping.
 	for name, via := range map[string]string{
-		"list_access_policies":    mcpsrv.ToolCallRead,
+		"list_dns_routes":         mcpsrv.ToolCallRead,
 		"control_tunnel":          mcpsrv.ToolCallChange,
-		"delete_access_policy":    mcpsrv.ToolCallSensitive,
+		"remove_dns_route":        mcpsrv.ToolCallSensitive,
 		"export_tunnel_config":    mcpsrv.ToolCallSensitive, // a read, but it hands out a private key
 		"get_server_peer_config":  mcpsrv.ToolCallSensitive,
 		"get_singbox_user_config": mcpsrv.ToolCallSensitive,
@@ -251,17 +258,18 @@ func TestCompact_ProxiedCallRunsTheRealTool(t *testing.T) {
 	}
 
 	// A tool with no arguments must not need an "arguments" field.
-	res, _ = proxied(t, s, mcpsrv.ToolCallRead, "list_access_policies", nil)
+	res, out = proxied(t, s, mcpsrv.ToolCallRead, "list_static_routes", nil)
 	if res.IsError {
-		t.Fatalf("list_access_policies without arguments: %s", toolText(res))
+		t.Fatalf("list_static_routes without arguments: %s", toolText(res))
 	}
 
-	res, _ = proxied(t, s, mcpsrv.ToolCallChange, "update_access_policy", map[string]any{"policy": "Policy0", "description": "Renamed"})
+	res, _ = proxied(t, s, mcpsrv.ToolCallChange, "set_dns_route_enabled", map[string]any{"routeId": "dl-1", "enabled": false})
 	if res.IsError {
-		t.Fatalf("update_access_policy through %s: %s", mcpsrv.ToolCallChange, toolText(res))
+		t.Fatalf("set_dns_route_enabled through %s: %s", mcpsrv.ToolCallChange, toolText(res))
 	}
-	if d := policy0Description(t, s); d != "Renamed" {
-		t.Fatalf("the proxied write did not reach the router: description %q", d)
+	_, route := proxied(t, s, mcpsrv.ToolCallRead, "get_dns_route", map[string]any{"routeId": "dl-1"})
+	if enabled, _ := route["enabled"].(bool); enabled {
+		t.Fatalf("the proxied write did not reach the router: %v", route)
 	}
 }
 
@@ -269,16 +277,16 @@ func TestCompact_WrongTierIsRefusedAndNothingRuns(t *testing.T) {
 	s, _ := compactSession(t, nil)
 
 	for _, via := range []string{mcpsrv.ToolCallRead, mcpsrv.ToolCallChange} {
-		res, _ := proxied(t, s, via, "delete_access_policy", map[string]any{"policy": "Policy0"})
+		res, _ := proxied(t, s, via, "remove_dns_route", map[string]any{"routeId": "dl-1"})
 		if !res.IsError {
-			t.Fatalf("delete_access_policy ran through %s", via)
+			t.Fatalf("remove_dns_route ran through %s", via)
 		}
 		if text := toolText(res); !strings.Contains(text, mcpsrv.ToolCallSensitive) || !strings.Contains(text, "Nothing was run") {
 			t.Errorf("refusal through %s does not name the right tool: %q", via, text)
 		}
 	}
-	if d := policy0Description(t, s); d == "" {
-		t.Fatal("the policy is gone after refused removals")
+	if res, _ := proxied(t, s, mcpsrv.ToolCallRead, "get_dns_route", map[string]any{"routeId": "dl-1"}); res.IsError {
+		t.Fatalf("the route is gone after refused removals: %s", toolText(res))
 	}
 
 	res, _ := proxied(t, s, mcpsrv.ToolCallRead, "export_tunnel_config", map[string]any{"tunnelId": "tn-1"})
@@ -300,16 +308,16 @@ func TestCompact_ReadOnlyKeyStillCannotWriteThroughTheProxies(t *testing.T) {
 	if res, _ := proxied(t, s, mcpsrv.ToolCallRead, "get_tunnel", map[string]any{"tunnelId": "tn-1"}); res.IsError {
 		t.Fatalf("a read-only key must still read through the proxy: %s", toolText(res))
 	}
-	res, _ := proxied(t, s, mcpsrv.ToolCallChange, "update_access_policy", map[string]any{"policy": "Policy0", "description": "Renamed"})
+	res, _ := proxied(t, s, mcpsrv.ToolCallChange, "set_dns_route_enabled", map[string]any{"routeId": "dl-1", "enabled": false})
 	if !res.IsError || !strings.Contains(toolText(res), "read-only") {
 		t.Fatalf("a read-only key wrote through the proxy: %q", toolText(res))
 	}
-	if d := policy0Description(t, s); d != "Amsterdam only" {
-		t.Fatalf("the refused write was applied: description %q", d)
+	if _, route := proxied(t, s, mcpsrv.ToolCallRead, "get_dns_route", map[string]any{"routeId": "dl-1"}); route["enabled"] != true {
+		t.Fatalf("the refused write was applied: %v", route)
 	}
-	res, _ = proxied(t, s, mcpsrv.ToolCallSensitive, "delete_access_policy", map[string]any{"policy": "Policy0"})
+	res, _ = proxied(t, s, mcpsrv.ToolCallSensitive, "remove_dns_route", map[string]any{"routeId": "dl-1"})
 	if !res.IsError || !strings.Contains(toolText(res), "read-only") {
-		t.Fatalf("a read-only key removed a policy through the proxy: %q", toolText(res))
+		t.Fatalf("a read-only key removed a route through the proxy: %q", toolText(res))
 	}
 	res, _ = proxied(t, s, mcpsrv.ToolCallSensitive, "export_tunnel_config", map[string]any{"tunnelId": "tn-1"})
 	if !res.IsError || !strings.Contains(toolText(res), "credentials") {
@@ -320,7 +328,7 @@ func TestCompact_ReadOnlyKeyStillCannotWriteThroughTheProxies(t *testing.T) {
 func TestCompact_DescribeToolReturnsInputSchemaAndTier(t *testing.T) {
 	s, _ := compactSession(t, nil)
 
-	res, _ := callTool(t, s, mcpsrv.ToolDescribe, map[string]any{"names": []string{"delete_access_policy", "get_tunnel", "no_such_tool"}})
+	res, _ := callTool(t, s, mcpsrv.ToolDescribe, map[string]any{"names": []string{"remove_dns_route", "get_tunnel", "no_such_tool"}})
 	if res.IsError {
 		t.Fatalf("describe_tool: %s", toolText(res))
 	}
@@ -337,7 +345,7 @@ func TestCompact_DescribeToolReturnsInputSchemaAndTier(t *testing.T) {
 	if err := json.Unmarshal([]byte(toolText(res)), &out); err != nil {
 		t.Fatalf("describe_tool text is not JSON: %v\n%s", err, toolText(res))
 	}
-	if len(out.Tools) != 2 || out.Tools[0].Name != "delete_access_policy" || out.Tools[1].Name != "get_tunnel" {
+	if len(out.Tools) != 2 || out.Tools[0].Name != "remove_dns_route" || out.Tools[1].Name != "get_tunnel" {
 		t.Fatalf("tools = %+v", out.Tools)
 	}
 	if out.Tools[0].CallWith != mcpsrv.ToolCallSensitive || out.Tools[1].CallWith != mcpsrv.ToolCallRead {
@@ -364,6 +372,89 @@ func TestCompact_DescribeToolReturnsInputSchemaAndTier(t *testing.T) {
 	}
 	if res, _ := callTool(t, s, mcpsrv.ToolDescribe, map[string]any{}); !res.IsError {
 		t.Fatal("describe_tool accepted no names")
+	}
+}
+
+// wireTap хранит тело последнего ответа как оно пришло по сети: resultType
+// из CallToolResult SDK наружу не отдаёт. legacy отвечает 404 на
+// server/discover — клиент SDK откатывается на прежний протокол.
+type wireTap struct {
+	legacy bool
+	last   []byte
+}
+
+func (w *wireTap) RoundTrip(r *http.Request) (*http.Response, error) {
+	if w.legacy && r.Header.Get("Mcp-Method") == "server/discover" {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+	}
+	res, err := http.DefaultTransport.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	// Ответ приходит событием SSE: полезная нагрузка — в строке data.
+	if _, data, ok := bytes.Cut(body, []byte("data: ")); ok {
+		body, _, _ = bytes.Cut(data, []byte("\n"))
+	}
+	w.last = body
+	return res, nil
+}
+
+// Ответы, которые каталог собирает сам, минуют сервер SDK, а поле resultType
+// ставит он: клиенту 2026-07-28 оно обязательно, прежним версиям не шлётся
+// (#1456). Образец — ответ настоящего инструмента в той же сессии.
+func TestCompact_ResultTypeMatchesTheServer(t *testing.T) {
+	for version, want := range map[string]string{"2026-07-28": "complete", "2025-11-25": ""} {
+		t.Run(version, func(t *testing.T) {
+			wire := &wireTap{legacy: want == ""}
+			s, _ := compactSessionVia(t, nil, wire)
+			if got := s.InitializeResult().ProtocolVersion; got != version {
+				t.Fatalf("версия протокола %s, ждали %s", got, version)
+			}
+			for name, args := range map[string]map[string]any{
+				"list_tunnels":           nil,
+				mcpsrv.ToolDescribe:      {"names": []string{"get_tunnel"}},
+				mcpsrv.ToolCallRead:      {"name": "no_such_tool"},
+				mcpsrv.ToolCallChange:    {"name": "list_tunnels"},
+				mcpsrv.ToolCallSensitive: {},
+			} {
+				callTool(t, s, name, args)
+				var reply struct {
+					Result struct {
+						ResultType string `json:"resultType"`
+					} `json:"result"`
+				}
+				if err := json.Unmarshal(wire.last, &reply); err != nil {
+					t.Fatalf("%s: %v\n%s", name, err, wire.last)
+				}
+				if reply.Result.ResultType != want {
+					t.Errorf("%s: resultType = %q, ждали %q", name, reply.Result.ResultType, want)
+				}
+			}
+		})
+	}
+}
+
+// Отказ по ключу только для чтения тоже собирает не сервер SDK (#1456).
+func TestScope_RefusalCarriesResultType(t *testing.T) {
+	wire := &wireTap{}
+	readOnly := true
+	s, _ := compactSessionVia(t, &readOnly, wire)
+	for via, inner := range map[string]string{
+		mcpsrv.ToolCallChange:    "control_tunnel",
+		mcpsrv.ToolCallSensitive: "export_tunnel_config",
+	} {
+		if res, _ := proxied(t, s, via, inner, map[string]any{}); !res.IsError {
+			t.Fatalf("%s прошёл с ключом только для чтения", inner)
+		}
+		if !bytes.Contains(wire.last, []byte(`"resultType":"complete"`)) {
+			t.Errorf("%s: отказ без resultType: %s", inner, wire.last)
+		}
 	}
 }
 
@@ -439,19 +530,4 @@ func TestCompact_InstructionsExplainTheCatalogue(t *testing.T) {
 	if !strings.Contains(got, "list_tunnels") {
 		t.Error("the server's own instructions were lost")
 	}
-}
-
-// policy0Description reads Policy0 through the read proxy; "" when it is
-// gone.
-func policy0Description(t *testing.T, s *sdk.ClientSession) string {
-	t.Helper()
-	_, out := proxied(t, s, mcpsrv.ToolCallRead, "list_access_policies", nil)
-	policies, _ := out["policies"].([]any)
-	for _, p := range policies {
-		if m := p.(map[string]any); m["name"] == "Policy0" {
-			d, _ := m["description"].(string)
-			return d
-		}
-	}
-	return ""
 }

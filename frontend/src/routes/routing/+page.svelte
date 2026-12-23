@@ -1,6 +1,6 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
-    import { onMount, onDestroy } from 'svelte';
+    import { onMount, onDestroy, tick } from 'svelte';
     import { get } from 'svelte/store';
     import { goto } from '$app/navigation';
     import { browser } from '$app/environment';
@@ -9,6 +9,8 @@
         routing,
         subscribeRouting,
         invalidateAllRouting,
+        routingDnsNdmsTabReady,
+        routingIpTabReady,
         routingClientVpnTabReady,
     } from '$lib/stores/routing';
     import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
@@ -16,13 +18,16 @@
     import { api } from '$lib/api/client';
     import { notifications } from '$lib/stores/notifications';
     import { PageContainer, PageHeader } from '$lib/components/layout';
-    import { Star } from 'lucide-svelte';
+    import { Search, Star } from 'lucide-svelte';
     import { Tabs, Button, IconButton, Modal } from '$lib/components/ui';
+    import { RoutingSearch } from '$lib/components/routing';
+    import DnsRoutesTab from './DnsRoutesTab.svelte';
+    import IpRoutesTab from './IpRoutesTab.svelte';
     import AccessPoliciesTab from './AccessPoliciesTab.svelte';
     import ClientRoutesTab from './ClientRoutesTab.svelte';
     import { SingboxRouterRedesignPage } from '$lib/components/sb-router';
     import { AutolistTab } from '$lib/components/autolist';
-    import { autolistStatus } from '$lib/stores/autolist';
+    import { autolistStatusIfExpert } from '$lib/stores/autolist';
     import FakeIPTab from '$lib/components/fakeip/FakeIPTab.svelte';
     import ModeSwitchHost from '$lib/components/routing/ModeSwitchHost.svelte';
     import { modeSwitch, modeSwitchBusy } from '$lib/stores/modeSwitch';
@@ -31,7 +36,8 @@
     import { hasUnsavedFircUi } from '$lib/firc-ui/FircUiRoot.svelte';
     import { fircOwnsRouting as engineIsFirc, fircStatus, watchFircStatus } from '$lib/stores/firc';
     import { LoadingSpinner } from '$lib/components/layout';
-    import { settings } from '$lib/stores/settings';
+    import { isRoutingSubTabVisible, type RoutingSubTab, type UsageLevel } from '$lib/types/usageLevel';
+    import { usageLevel, settings, settingsUnavailable } from '$lib/stores/settings';
 
     // Per-section polling stores — subscribe here so all 8 fetch while
     // the routing page is open. Unsubscribed on destroy to stop polling.
@@ -39,6 +45,14 @@
     let unsubFircStatus: (() => void) | null = null;
 
     onMount(() => {
+        const sp = new URLSearchParams($page.url.search);
+        // Legacy URL: standalone «Прокси для устройств» → Expert Inbounds в Sing-box Router.
+        if (sp.get('tab') === 'deviceproxy') {
+            sp.set('tab', 'singbox');
+            sp.set('mode', 'expert');
+            sp.delete('sub');
+            goto(`?${sp.toString()}`, { replaceState: true });
+        }
         unsubRouting = subscribeRouting();
         // Включить или остановить AWGM Route могут из другой вкладки: без
         // подсказки разделы sing-box прятались бы по старому статусу.
@@ -70,7 +84,7 @@
         unsubFircStatus?.();
     });
 
-    const ROUTING_TABS = ['geodata', 'policy', 'clientvpn', 'firc', 'singbox', 'fakeip', 'autolist'] as const;
+    const ROUTING_TABS = ['geodata', 'dns', 'ip', 'policy', 'clientvpn', 'firc', 'singbox', 'fakeip', 'autolist'] as const;
     type RoutingTab = (typeof ROUTING_TABS)[number];
 
     // «Любимая» вкладка — открывается первой вместо FIRC. Per-browser
@@ -122,14 +136,16 @@
     // конкретной политики (#573).
     let deepLinkPolicy = $derived($page.url.searchParams.get('policy'));
 
+    let isOS5 = $derived($systemInfo.data?.isOS5 ?? false);
     let singboxInstalled = $derived($systemInfo.data?.singbox?.installed ?? false);
 
-    // awgmautolist: вкладка видна всегда, когда статус получен, — и
-    // неустановленному сателлиту (там кнопка установки), и отключённому.
+    // awgmautolist: вкладка видна expert-уровню всегда, когда статус получен, —
+    // и неустановленному сателлиту (там кнопка установки), и отключённому.
     // Но автолист работает только с маршрутизацией sing-box: без установленного
     // sing-box кандидаты бессмысленны, поэтому вкладки не показываем.
-    let autolistWaitingCount = $derived($autolistStatus.data?.waitingCandidates ?? 0);
-    let autolistAvailable = $derived($autolistStatus.data != null && singboxInstalled);
+    // Ниже expert статус не опрашивается (autolistStatusIfExpert в сторе).
+    let autolistWaitingCount = $derived($autolistStatusIfExpert?.data?.waitingCandidates ?? 0);
+    let autolistAvailable = $derived($autolistStatusIfExpert?.data != null && singboxInstalled);
 
     let pendingTab = $state<string | null>(null);
 
@@ -146,6 +162,28 @@
         if (pendingTab) activeTab = pendingTab as typeof activeTab;
         pendingTab = null;
     }
+
+    // Search → edit rule integration
+    let editRuleId = $state('');
+    let editRuleCounter = $state(0);
+    let searchOpen = $state(false);
+
+    async function handleSearchRuleClick(id: string, type: 'dns' | 'ip') {
+        activeTab = type;
+        searchOpen = false;
+        // A freshly mounted tab captures editRuleCounter at mount; bump it only
+        // after the switched-to tab has mounted so its effect sees the change.
+        await tick();
+        editRuleId = id;
+        editRuleCounter++;
+    }
+
+    // NDMS tab is OS5-only (see tabItems gate). On OS4, bounce off `dns`
+    // to IP.
+    $effect(() => {
+        if (!$systemInfo.data) return;
+        if (!isOS5 && activeTab === 'dns') activeTab = 'ip';
+    });
 
     // In fakeip-tun mode, land on the FakeIP tab instead of the tproxy-
     // oriented default — the tproxy view would show the engine as "running"
@@ -185,6 +223,8 @@
     });
 
     // Data from SSE-driven store
+    let dnsRoutes = $derived($routing.dnsRoutes);
+    let ipRoutes = $derived($routing.staticRoutes);
     let accessPolicies = $derived($routing.accessPolicies);
     let policyDevices = $derived($routing.policyDevices);
     let policyInterfaces = $derived($routing.policyInterfaces);
@@ -226,6 +266,8 @@
             geoFileCount = 0;
         }
     }
+    let dnsActiveCount = $derived(dnsRoutes.filter(r => r.enabled).length);
+    let ipActiveCount = $derived(ipRoutes.filter(r => r.enabled).length);
     let clientActiveCount = $derived(clientRoutes.filter(r => r.enabled).length);
     let policyCount = $derived(accessPolicies.length);
 
@@ -244,6 +286,22 @@
         separatorBefore?: boolean;
         children?: TabChildItem[];
     };
+
+    const TAB_TO_SUBTAB: Record<string, RoutingSubTab> = {
+        policy: 'accessPolicies',
+        clientvpn: 'clientRoutes',
+        dns: 'dnsRoutes',
+        ip: 'ipRoutes',
+        autolist: 'autolist',
+        geodata: 'geoData',
+        singbox: 'singboxRouter',
+    };
+
+    function tabVisible(localId: string, level?: UsageLevel): boolean {
+        const sub = TAB_TO_SUBTAB[localId];
+        const lvl = level ?? $usageLevel;
+        return sub ? isRoutingSubTabVisible(lvl, sub) : true;
+    }
 
     function tabLeafIds(tab: TabItem): string[] {
         return tab.children?.map((c) => c.id) ?? [tab.id];
@@ -267,8 +325,14 @@
             (fircOwnsRouting || ($fircStatus === null && $singboxSettings === null)),
     );
 
-    const showSingboxTproxy = $derived(singboxSectionsVisible);
-    const showSingboxFakeip = $derived(singboxSectionsVisible);
+    const showSingboxTproxy = $derived(singboxSectionsVisible && tabVisible('singbox'));
+    // FakeIP is expert-gated (mirrors the 'singbox' tab's 'expert' level) BUT
+    // stays visible whenever the engine is actually in fakeip-tun mode — that's
+    // the in-use case the auto-select effect lands on, and hiding the chip there
+    // would strand activeTab on a tab with no chip to navigate back from.
+    const showSingboxFakeip = $derived(
+        singboxSectionsVisible && (tabVisible('singbox') || $singboxSettings?.routingMode === 'fakeip-tun'),
+    );
     const singboxMenuChildren = $derived(
         (
             [
@@ -302,7 +366,8 @@
                         children: singboxMenuChildren,
                     }
                 : null,
-            { id: 'clientvpn', label: m.routing_page_tab_clientvpn(), badge: clientActiveCount, separatorBefore: true },
+            { id: 'ip', label: m.routing_page_tab_ip(), badge: ipActiveCount, separatorBefore: true },
+            { id: 'clientvpn', label: m.routing_page_tab_clientvpn(), badge: clientActiveCount },
             { id: 'policy', label: m.routing_page_tab_policy(), badge: policyCount },
             // awgmautolist — сателлит автосписка: живёт в группе Sing-box
             // (см. singboxMenuChildren), отдельной вкладки нет.
@@ -311,8 +376,12 @@
             singboxInstalled || (geoFileCount ?? 0) > 0
                 ? { id: 'geodata', label: m.routing_page_tab_geodata(), badge: geoFileCount ?? 0, separatorBefore: true }
                 : null,
+            // NDMS dns-proxy with object-group fqdn is OS5-only — gate the
+            // tab on isOS5 so OS4 routers don't see an unusable NDMS tab.
+            isOS5 ? { id: 'dns', label: 'NDMS', badge: dnsActiveCount, separatorBefore: true } : null,
         ] as (TabItem | null)[])
             .filter((t): t is TabItem => t !== null)
+            .filter((t) => (t.children ? true : tabVisible(t.id)))
     );
 
     // If the user deep-linked / had the tab active and sing-box disappeared
@@ -325,10 +394,11 @@
         }
     });
 
-    // Пока список вкладок меняется (systemInfo), не держим
+    // Пока список вкладок меняется (systemInfo, уровень), не держим
     // active на id, которого ещё нет в tabItems — иначе пустой контент.
-    // Не сбрасываем sing-box до прихода systemInfo: до fetch
-    // вкладок sing-box ещё нет в списке.
+    // Не сбрасываем NDMS/sing-box до прихода systemInfo: до fetch
+    // isOS5=false и вкладки dns ещё нет в списке — иначе F5 с NDMS
+    // уводил на IP.
     $effect(() => {
         const items = tabItems;
         if (items.length === 0) return;
@@ -340,21 +410,30 @@
 
         if (
             !systemKnown &&
-            (activeTab === 'singbox' || activeTab === 'fakeip' || activeTab === 'autolist' || activeTab === 'geodata') &&
+            (activeTab === 'dns' || activeTab === 'singbox' || activeTab === 'fakeip' || activeTab === 'autolist' || activeTab === 'geodata') &&
             !tabsInclude(items, activeTab)
         ) {
             return;
         }
         if (activeTab === 'geodata' && geoFileCount === null && !tabsInclude(items, activeTab)) return;
-        // Стартовую FakeIP (из ссылки или любимую) не сбрасываем, пока не
-        // пришли настройки sing-box, от которых зависит её видимость.
-        if (activeTab === startTab && !tabsInclude(items, activeTab) && activeTab === 'fakeip' && $singboxSettings === null) return;
+        // Стартовую (из ссылки или любимую) не сбрасываем, пока не пришло то,
+        // от чего зависит её видимость: до загрузки настроек usageLevel = 'advanced' и
+        // expert-вкладки скрыты; FakeIP ниже expert виден только по
+        // routingMode из настроек sing-box. Ждём лишь эти вкладки и лишь
+        // пока настройки не отказали, чтобы упавшая загрузка не держала
+        // их вечно.
+        if (activeTab === startTab && !tabsInclude(items, activeTab)) {
+            const levelGated = activeTab === 'geodata' || activeTab === 'singbox' || activeTab === 'fakeip';
+            if (levelGated && $settings === null && !$settingsUnavailable) return;
+            if (activeTab === 'fakeip' && $singboxSettings === null) return;
+        }
 
-        // Autolist гейтится статусом сателлита: пока он не пришёл, ждём,
-        // чтобы deep-link ?tab=autolist не откатили на первую вкладку.
-        const al = $autolistStatus;
-        const autolistPending = al.lastFetchedAt === 0 && al.status !== 'error';
-        if (activeTab === 'autolist' && !tabsInclude(items, activeTab) && autolistPending) {
+        // Autolist гейтится уровнем и статусом сателлита: пока не пришли
+        // настройки или (у expert) статус, ждём, чтобы deep-link
+        // ?tab=autolist не откатили на первую вкладку.
+        const expert = $autolistStatusIfExpert;
+        const autolistPending = expert !== null && expert.lastFetchedAt === 0 && expert.status !== 'error';
+        if (activeTab === 'autolist' && !tabsInclude(items, activeTab) && (($settings === null && !$settingsUnavailable) || autolistPending)) {
             return;
         }
 
@@ -377,6 +456,14 @@
     <div class="routing-page">
     <PageHeader title={m.nav_routing()}>
         {#snippet actions()}
+            <Button
+                variant="secondary"
+                size="md"
+                onclick={() => (searchOpen = true)}
+                iconBefore={searchIcon}
+            >
+                {m.routing_page_search()}
+            </Button>
             <!-- TODO Phase 1: warning variant for missing>0 -->
             <Button
                 variant="secondary"
@@ -415,7 +502,24 @@
         defaultTab={defaultTab}
     />
 
-    {#if activeTab === 'policy'}
+    {#if activeTab === 'dns'}
+        <DnsRoutesTab
+            {dnsRoutes}
+            {routingTunnels}
+            {editRuleId}
+            {editRuleCounter}
+            {isOS5}
+            bodyLoading={!$routingDnsNdmsTabReady}
+        />
+    {:else if activeTab === 'ip'}
+        <IpRoutesTab
+            {ipRoutes}
+            {routingTunnels}
+            {editRuleId}
+            {editRuleCounter}
+            bodyLoading={!$routingIpTabReady}
+        />
+    {:else if activeTab === 'policy'}
             <AccessPoliciesTab
                 {accessPolicies}
                 {policyDevices}
@@ -463,6 +567,24 @@
         <Button variant="primary" size="md" onclick={confirmLeave}>{m.routing_page_leave()}</Button>
     {/snippet}
 </Modal>
+
+<Modal
+    open={searchOpen}
+    onclose={() => (searchOpen = false)}
+    title={m.routing_page_search_title()}
+    size="xl"
+>
+    <RoutingSearch
+        {dnsRoutes}
+        staticRoutes={ipRoutes}
+        tunnels={routingTunnels}
+        onRuleClick={handleSearchRuleClick}
+    />
+</Modal>
+
+{#snippet searchIcon()}
+    <Search size={14} strokeWidth={2} aria-hidden="true" />
+{/snippet}
 
 <style>
 	@media (max-width: 640px) {

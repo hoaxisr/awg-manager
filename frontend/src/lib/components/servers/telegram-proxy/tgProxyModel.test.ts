@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
 	WEBPROXY_PRESETS,
 	egressChoices,
+	endpointSpecs,
+	getPresetMeta,
 	inferEndpointPreset,
+	setEndpointCarrier,
 } from './tgProxyModel';
 import { TELEGRAM_WEB_PRESETS, formatTelegramEgressLabel } from '../external-access/connectionLabels';
 
@@ -12,8 +15,7 @@ describe('tgProxyModel KeenDNS preset & egress disambiguation', () => {
 		expect(mainKeen).toBeDefined();
 		expect(mainKeen?.carrier_mode).toBe('websocket-lanes');
 		expect(mainKeen?.is_cdn).toBe(false);
-		expect(mainKeen?.specs()).toContain('websocket-lanes');
-		expect(mainKeen?.specs()).toContain('256');
+		expect(mainKeen?.batch_bytes).toBe(256 * 1024);
 
 		const extKeen = TELEGRAM_WEB_PRESETS.find((p) => p.id === 'keendns');
 		expect(extKeen).toBeDefined();
@@ -29,18 +31,65 @@ describe('tgProxyModel KeenDNS preset & egress disambiguation', () => {
 		expect(inferEndpointPreset({ hostname: 'edge.example.com', is_cdn: true }, { direct_host: 'router.crazedns.ru' })).toBe('cdn_keendns');
 		expect(inferEndpointPreset({ hostname: 'home.netcraze.io', is_cdn: false })).toBe('keendns');
 		expect(inferEndpointPreset({ hostname: 'home.keenetic.pro', is_cdn: false })).toBe('keendns');
+		expect(inferEndpointPreset({ hostname: 'home.keenetic.example', is_cdn: false })).toBe('keendns');
 		expect(inferEndpointPreset({ hostname: 'connect.example.crazedns.ru, edge.example.com', is_cdn: false })).toBe('keendns');
 		expect(inferEndpointPreset({ hostname: 'edge.example.com, connect.example.crazedns.ru', is_cdn: false })).toBe('keendns');
 		expect(inferEndpointPreset({ hostname: '..crazedns.ru', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: '.router.crazedns.ru', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: 'a..b.crazedns.ru', is_cdn: false })).toBe('static_ip');
-		expect(inferEndpointPreset({ hostname: 'https://connect.example.crazedns.ru', is_cdn: false })).toBe('static_ip');
+		expect(inferEndpointPreset({ hostname: 'https://connect.example.crazedns.ru', is_cdn: false })).toBe('keendns');
+		expect(inferEndpointPreset({ is_cdn: false }, { direct_host: 'https://home.keenetic.pro:8443/?a=1' })).toBe('keendns');
+		expect(inferEndpointPreset({ hostname: 'https://evil.com/foo.crazedns.ru', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: 'evil.com/foo.crazedns.ru', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: 'router.crazedns.ru:abc', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: 'router.crazedns.ru:', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: '[router.crazedns.ru]:443', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: 'evil.crazedns.ru.attacker.com', is_cdn: false })).toBe('static_ip');
 		expect(inferEndpointPreset({ hostname: 'tg.example.com', is_cdn: false })).toBe('static_ip');
+	});
+
+	it('shows the carrier and sizes the domain actually works with, not the preset ones', () => {
+		const keendns = getPresetMeta('keendns');
+		const ep = {
+			id: 'ep-1',
+			hostname: 'home.keenetic.pro',
+			listen_port: 8084,
+			admin_port: 8086,
+			preset: 'keendns',
+			carrier_mode: 'websocket',
+			is_cdn: false,
+			enabled: true,
+		};
+		const links = [
+			{ id: 'ep-1', hostname: ep.hostname, preset: 'keendns', is_cdn: false, carrier_batch_bytes: 128 * 1024, max_pending_per_session: 4 * 1024 * 1024 },
+		];
+		const specs = endpointSpecs(ep, keendns, links);
+		expect(specs).toMatch(/^websocket ·/);
+		expect(specs).toContain('128');
+		expect(specs).toMatch(/ 4 (МБ|MB)$/);
+
+		// Повторный выбор пресета ставит его режим.
+		const reselected = { ...ep, carrier_mode: keendns.carrier_mode };
+		expect(endpointSpecs(reselected, keendns, links)).toMatch(/^websocket-lanes ·/);
+
+		// Выбран другой пресет — размеры его, а не прежние действующие.
+		expect(endpointSpecs(ep, getPresetMeta('static_ip'), links)).toMatch(/ 64 (МБ|MB)$/);
+		// Внешний бэкенд: размеров в статусе нет — и в форме нет.
+		const external = [{ id: 'ep-1', hostname: ep.hostname, preset: 'keendns', is_cdn: false }];
+		expect(endpointSpecs(ep, keendns, external)).toBe('websocket');
+	});
+
+	it('switches one domain back to a single connection without touching the others', () => {
+		const ep = (id: string) => ({ id, hostname: `${id}.keenetic.pro`, listen_port: 0, admin_port: 0, preset: 'keendns', carrier_mode: 'websocket-lanes', is_cdn: false, enabled: true });
+		const cfg = { carrier_mode: 'websocket-lanes', endpoints: [ep('one'), ep('two')] };
+
+		setEndpointCarrier(cfg, 1, 'websocket');
+		expect(cfg.endpoints.map((e) => e.carrier_mode)).toEqual(['websocket-lanes', 'websocket']);
+		expect(cfg.carrier_mode).toBe('websocket-lanes');
+
+		setEndpointCarrier(cfg, 0, 'websocket');
+		expect(cfg.endpoints[0].carrier_mode).toBe('websocket');
+		expect(cfg.carrier_mode).toBe('websocket');
 	});
 
 	it('disambiguates duplicate tunnel names by appending interface id in parentheses', () => {

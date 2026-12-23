@@ -17,7 +17,7 @@
 		TunnelCardSkeleton,
 	} from '$lib/components/tunnels';
 	import { TunnelListActions } from '$lib/components/ui';
-	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
+	import { PageContainer, PageHeader, EmptyState, WelcomeBanner } from '$lib/components/layout';
 	import { tunnelsSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
 	import {
 		TrafficSparkline,
@@ -32,7 +32,8 @@
 	} from '$lib/components/ui';
 	import { singboxDelayHistory, singboxStatus, singboxTraffic, singboxTunnels } from '$lib/stores/singbox';
 	import { getTrafficRates, getTrafficSparklineSeries, subscribeTraffic } from '$lib/stores/traffic';
-	import { settings } from '$lib/stores/settings';
+	import { usageLevel, settings } from '$lib/stores/settings';
+	import { isSectionVisible } from '$lib/types/usageLevel';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import SubscriptionsTabSection from '$lib/components/subscriptions/SubscriptionsTabSection.svelte';
 	import SingboxTunnelsTabSection from '$lib/components/singbox/SingboxTunnelsTabSection.svelte';
@@ -124,7 +125,10 @@
 	onDestroy(() => {
 		unsubTunnels?.();
 	});
-	$effect(() => watchFircStatus());
+	$effect(() => {
+		if (!isSectionVisible($usageLevel, 'singboxTunnels')) return;
+		return watchFircStatus();
+	});
 
 	let trafficTick = $state(0);
 	let unsubTraffic: (() => void) | undefined;
@@ -536,21 +540,36 @@
 	let awgViewMode = $state<AwgTunnelViewMode>('compact');
 	let awgViewModeReady = false;
 	let isAwgMobile = $state(readTunnelMobileLayout());
+	let showAwgViewModeSwitch = $derived($usageLevel !== 'basic');
 	let singboxTunnelsLayoutMode = $state<SingboxLayoutMode>('compact');
 	let singboxSubscriptionsLayoutMode = $state<SingboxLayoutMode>('compact');
 	let singboxTunnelsLayoutReady = false;
 	let singboxSubscriptionsLayoutReady = false;
-	let awgRenderMode = $derived(resolveTunnelRenderMode(isAwgMobile, awgViewMode));
+	let showSingboxListOption = $derived($usageLevel !== 'basic');
+	let singboxTunnelsEffectiveLayout = $derived<SingboxLayoutMode>(
+		!showSingboxListOption && singboxTunnelsLayoutMode === 'list'
+			? 'compact'
+			: singboxTunnelsLayoutMode,
+	);
+	let singboxSubscriptionsEffectiveLayout = $derived<SingboxLayoutMode>(
+		!showSingboxListOption && singboxSubscriptionsLayoutMode === 'list'
+			? 'compact'
+			: singboxSubscriptionsLayoutMode,
+	);
+	let showSingboxGridListToggle = $derived(showSingboxListOption);
+	let awgEffectiveViewMode = $derived(!showAwgViewModeSwitch ? 'compact' : awgViewMode);
+	let awgRenderMode = $derived(resolveTunnelRenderMode(isAwgMobile, awgEffectiveViewMode));
 	let singboxTunnelsRenderMode = $derived(
-		resolveTunnelRenderMode(isAwgMobile, singboxTunnelsLayoutMode),
+		resolveTunnelRenderMode(isAwgMobile, singboxTunnelsEffectiveLayout),
 	);
 	let singboxSubscriptionsRenderMode = $derived(
-		resolveTunnelRenderMode(isAwgMobile, singboxSubscriptionsLayoutMode),
+		resolveTunnelRenderMode(isAwgMobile, singboxSubscriptionsEffectiveLayout),
 	);
 	let awgCardViewMode = $derived<'cards' | 'compact'>(
-		awgViewMode === 'cards' ? 'cards' : 'compact',
+		awgEffectiveViewMode === 'cards' ? 'cards' : 'compact',
 	);
 
+	const showSingboxTunnelTabs = $derived(isSectionVisible($usageLevel, 'singboxTunnels'));
 	const sbRouterSettings = singboxRouter.settings;
 	const fircOwnsRouting = $derived(engineIsFirc($fircStatus, $sbRouterSettings?.routingEngine));
 	const engines = $derived(
@@ -565,12 +584,18 @@
 		return value === 'cards' || value === 'compact' || value === 'list';
 	}
 
-	onMount(() => void refreshFircStatus().catch(() => {}));
+	let fircInitialLoadTriggered = false;
+	$effect(() => {
+		if (showSingboxTunnelTabs && !fircInitialLoadTriggered) {
+			fircInitialLoadTriggered = true;
+			void refreshFircStatus().catch(() => {});
+		}
+	});
 	// Без sing-box вкладки «Туннели» и «Подписки» бесполезны, кроме случая,
 	// когда там уже лежат сохранённые записи (или они ещё грузятся).
 	const singboxTunnelsTabVisible = $derived(
 		shouldShowSingboxListTab({
-			showSingboxTabs: engines.singbox,
+			showSingboxTabs: showSingboxTunnelTabs && engines.singbox,
 			singboxInstalledOrLoading,
 			listLoading: singboxTunnelsInitialLoading,
 			savedCount: singboxTunnelsList.length,
@@ -578,7 +603,7 @@
 	);
 	const subscriptionsTabVisible = $derived(
 		shouldShowSingboxListTab({
-			showSingboxTabs: engines.singbox,
+			showSingboxTabs: showSingboxTunnelTabs && engines.singbox,
 			singboxInstalledOrLoading,
 			listLoading: subscriptionsInitialLoading,
 			savedCount: subscriptionsList.length,
@@ -648,12 +673,17 @@
 		}
 		awgViewModeReady = true;
 
-		const sbTunnels = localStorage.getItem(SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY);
+		// Backward compatible migration:
+		// if per-tab keys are missing, fall back to the old shared sing-box layout key.
+		const legacyShared = localStorage.getItem(SINGBOX_LAYOUT_STORAGE_KEY);
+
+		const sbTunnels = localStorage.getItem(SINGBOX_TUNNELS_LAYOUT_STORAGE_KEY) ?? legacyShared;
 		const parsedTunnels = parseSingboxLayoutMode(sbTunnels);
 		if (parsedTunnels) singboxTunnelsLayoutMode = parsedTunnels;
 		singboxTunnelsLayoutReady = true;
 
-		const sbSubscriptions = localStorage.getItem(SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY);
+		const sbSubscriptions =
+			localStorage.getItem(SINGBOX_SUBSCRIPTIONS_LAYOUT_STORAGE_KEY) ?? legacyShared;
 		const parsedSubscriptions = parseSingboxLayoutMode(sbSubscriptions);
 		if (parsedSubscriptions) singboxSubscriptionsLayoutMode = parsedSubscriptions;
 		singboxSubscriptionsLayoutReady = true;
@@ -1137,8 +1167,9 @@
 		get nativewgHint() { return nativewgHint; },
 		get awgSearchEmpty() { return awgSearchEmpty; },
 		get awgSourceRowCount() { return awgSourceRowCount; },
+		get showAwgViewModeSwitch() { return showAwgViewModeSwitch; },
 		get effectiveAwgCardViewMode() { return awgCardViewMode; },
-		get effectiveAwgEffectiveViewMode() { return awgViewMode; },
+		get effectiveAwgEffectiveViewMode() { return awgEffectiveViewMode; },
 		get effectiveAwgRenderMode() { return awgRenderMode; },
 		get awgAutoConnectivityNonce() { return awgAutoConnectivityNonce; },
 		get deleteLoading() { return deleteLoading; },
@@ -1212,6 +1243,7 @@
 
 <PageContainer width="full">
 	<PageHeader title={m.tunnels_page_heading()} />
+	<WelcomeBanner />
 	{#if loading}
 		<div aria-hidden="true">
 			<!-- полоса на месте Tabs -->
@@ -1267,7 +1299,8 @@
 				{singboxTunnelsSourceRowCount}
 				{singboxTunnelsSearchEmpty}
 				{singboxAutoDelayCheckNonce}
-				effectiveSingboxTunnelsEffectiveLayout={singboxTunnelsLayoutMode}
+				{showSingboxGridListToggle}
+				effectiveSingboxTunnelsEffectiveLayout={singboxTunnelsEffectiveLayout}
 				effectiveSingboxTunnelsRenderMode={singboxTunnelsRenderMode}
 				{subscriptionsActiveCards}
 				bind:singboxTunnelsSearchQuery
@@ -1294,7 +1327,8 @@
 				{singboxInstalled}
 				{singboxStatusLoading}
 				{singboxAutoDelayCheckNonce}
-				effectiveSingboxSubscriptionsEffectiveLayout={singboxSubscriptionsLayoutMode}
+				{showSingboxGridListToggle}
+				effectiveSingboxSubscriptionsEffectiveLayout={singboxSubscriptionsEffectiveLayout}
 				effectiveSingboxSubscriptionsRenderMode={singboxSubscriptionsRenderMode}
 				{liveActives}
 				bind:singboxSubscriptionsSearchQuery

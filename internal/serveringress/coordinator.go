@@ -2062,6 +2062,12 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			return fmt.Errorf("%w: archive journal: %v", ErrRecoveryRequired, err)
 		}
 
+		// Сменилась только публикация: если менялся и диспетчер, он проверил её сам
+		// при завершении своей части.
+		if checker, ok := c.dispatcher.(PublicationChecker); ok && contains(affected, "keendns") && !contains(affected, "dispatcher") {
+			checker.CheckPublications()
+		}
+
 		c.syncWANIngressFirewall()
 		return nil
 	})
@@ -2599,6 +2605,9 @@ func (c *Coordinator) resetDispatcherLocked() {
 	if c.dataDir != "" {
 		_ = os.Remove(c.dispatcherConfigPath())
 		_ = os.RemoveAll(filepath.Join(c.dataDir, "dispatcher", "tx"))
+	}
+	if cleaner, ok := c.dispatcher.(DispatcherSystemHookCleaner); ok {
+		cleaner.CleanupSystemHooks()
 	}
 }
 

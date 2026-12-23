@@ -14,6 +14,7 @@ const TOKEN = '0123456789abcdef0123456789abcdef';
 
 describe('resolveSettingsLink', () => {
 	it.each<[string, SettingsLink]>([
+		['/settings?mode', { tab: 'general', anchor: 'usage-level' }],
 		['/settings?feedbackFab', { tab: 'updates', anchor: 'feedback-fab' }],
 		['/settings?highlight=downloads#downloads', { tab: 'updates', anchor: 'downloads' }],
 		['/settings#downloads', { tab: 'updates', anchor: 'downloads' }],

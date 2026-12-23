@@ -14,7 +14,7 @@ type FIRCStatus struct {
 	GroupsTotal         *int              `json:"groupsTotal,omitempty" jsonschema:"group count in this source before the output cap; omitted if unknown"`
 	GroupsComplete      bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
 	Groups              []FIRCGroupStatus `json:"groups"`
-	Package             *FIRCPackage      `json:"package,omitempty" jsonschema:"the firc package behind AWGM Route: what is installed, and whether its daemon runs. Omitted when it could not be read"`
+	Package             *FIRCPackage      `json:"package,omitempty" jsonschema:"the firc package behind AWGM Route: what is installed, whether its daemon runs, and the migration from the old runtime. Omitted when it could not be read"`
 	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, block and blackhole — unless outboundsIncomplete is set"`
 	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read, or there are more interfaces than fit: an interface missing from outbounds may still be a tunnel"`
 }
@@ -22,16 +22,41 @@ type FIRCStatus struct {
 // FIRCPackage is the state of the firc package and its daemon, as the
 // AWGM Route tab of the web interface shows it.
 type FIRCPackage struct {
-	State           string `json:"state" jsonschema:"ready: the firc package is installed and supported. absent: nothing is installed. unsupported: firc is older than minVersion or a daemon runs without the package — routing may still work, but the panel does not manage it"`
-	Version         string `json:"version,omitempty" jsonschema:"installed firc version"`
-	MinVersion      string `json:"minVersion" jsonschema:"oldest firc version this panel works with"`
-	Reason          string `json:"reason,omitempty" jsonschema:"why the state is unsupported"`
-	DaemonRunning   bool   `json:"daemonRunning" jsonschema:"the routing daemon process is up. Selected with the daemon down means AWGM Route is on but not routing"`
-	Conflict        bool   `json:"conflict,omitempty" jsonschema:"sing-box and AWGM Route were both found running at start-up; the user picks one in the web interface"`
-	Operation       string `json:"operation,omitempty" jsonschema:"package operation running now: install, upgrade or uninstall. Start and stop are refused meanwhile"`
-	OperationError  string `json:"operationError,omitempty" jsonschema:"how the last package operation failed"`
-	LatestVersion   string `json:"latestVersion,omitempty" jsonschema:"version in the repository at the last check made from the web interface; empty when never checked"`
-	UpdateAvailable bool   `json:"updateAvailable,omitempty"`
+	State           string         `json:"state" jsonschema:"ready: the firc package is installed and supported. absent: nothing is installed. legacy: the old built-in runtime is still there and the migration to the package is pending or running. unsupported: firc is older than minVersion or a daemon runs without the package — routing may still work, but the panel does not manage it"`
+	Version         string         `json:"version,omitempty" jsonschema:"installed firc version"`
+	MinVersion      string         `json:"minVersion" jsonschema:"oldest firc version this panel works with"`
+	Reason          string         `json:"reason,omitempty" jsonschema:"why the state is unsupported"`
+	DaemonRunning   bool           `json:"daemonRunning" jsonschema:"the routing daemon process is up. Selected with the daemon down means AWGM Route is on but not routing"`
+	Conflict        bool           `json:"conflict,omitempty" jsonschema:"sing-box and AWGM Route were both found running at start-up; the user picks one in the web interface"`
+	Operation       string         `json:"operation,omitempty" jsonschema:"package operation running now: install, upgrade or uninstall. Start and stop are refused meanwhile"`
+	OperationError  string         `json:"operationError,omitempty" jsonschema:"how the last package operation failed"`
+	LatestVersion   string         `json:"latestVersion,omitempty" jsonschema:"version in the repository at the last check made from the web interface; empty when never checked"`
+	UpdateAvailable bool           `json:"updateAvailable,omitempty"`
+	Migration       *FIRCMigration `json:"migration,omitempty" jsonschema:"the move from the old built-in runtime to the firc package; absent when there was none"`
+}
+
+// MaxFIRCMigrationNames caps the names listed per kind of loss.
+const MaxFIRCMigrationNames = 8
+
+// FIRCMigration is the one-time move to the firc package and what it
+// could not carry over.
+type FIRCMigration struct {
+	Phase         string              `json:"phase" jsonschema:"plan, fetch, copy, cutover, install, verify or done. From cutover on there is no way back to the old runtime"`
+	Finished      bool                `json:"finished" jsonschema:"phase is done"`
+	Running       bool                `json:"running" jsonschema:"a step is running now"`
+	AwaitingStart bool                `json:"awaitingStart,omitempty" jsonschema:"the migration waits for the user to start it in the web interface"`
+	Attempts      int                 `json:"attempts"`
+	Error         string              `json:"error,omitempty" jsonschema:"why the last attempt stopped"`
+	Lost          []FIRCMigrationLoss `json:"lost" jsonschema:"what the migration does not carry over, by kind; empty when nothing is lost or the report is not ready"`
+	Notes         []string            `json:"notes,omitempty" jsonschema:"other consequences of the migration"`
+}
+
+// FIRCMigrationLoss is one kind of thing the migration dropped.
+type FIRCMigrationLoss struct {
+	What       string   `json:"what"`
+	Count      int      `json:"count"`
+	Names      []string `json:"names" jsonschema:"user supplied names, at most 8"`
+	NamesTotal int      `json:"namesTotal"`
 }
 
 // FIRCControl actions.
@@ -592,7 +617,7 @@ type TrafficStats struct {
 
 type TunnelDetail struct {
 	TunnelSummary
-	ISPInterface string       `json:"ispInterface,omitempty"`
+	ISPInterface string       `json:"ispInterface,omitempty"` // as TunnelSettingsInput takes it
 	AllowedIPs   []string     `json:"allowedIPs,omitempty"`
 	Address      string       `json:"address,omitempty"`
 	ProcessPID   int          `json:"processPID,omitempty"`
@@ -610,13 +635,177 @@ const (
 	ActionUnsetDefaultRoute = "unset_default_route"
 )
 
-// RoutingTarget is something traffic can be sent through.
+type RouteTarget struct {
+	Interface string `json:"interface,omitempty"`
+	TunnelID  string `json:"tunnelId,omitempty"`
+	Fallback  string `json:"fallback,omitempty"`
+}
+
+// MaxDomainsInOutput caps DNSRoute.Domains. A subscription-backed list
+// expands to tens of thousands of domains; shipping them all into a model
+// context on every list_dns_routes call is useless to the model and costs
+// the router several copies of the list per call. ManualDomains — the
+// user's own entries, and what add_dns_route needs to recreate a list —
+// is never capped.
+const MaxDomainsInOutput = 50
+
+type DNSRoute struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	// Domains is the expanded list (manual + subscriptions), truncated to
+	// MaxDomainsInOutput entries; DomainCount is the real size.
+	Domains       []string      `json:"domains" jsonschema:"expanded domains, at most the first 50; see domainCount for the full size"`
+	DomainCount   int           `json:"domainCount"`
+	ManualDomains []string      `json:"manualDomains,omitempty"`
+	Subnets       []string      `json:"subnets,omitempty"`
+	Routes        []RouteTarget `json:"routes"`
+	Backend       string        `json:"backend,omitempty"`
+}
+
+// MaxDomainsInDetail caps one page of DNSRouteDetail.Domains. It is far
+// larger than MaxDomainsInOutput because get_dns_route is asked for one
+// list at a time and deliberately, but a subscription list still holds
+// tens of thousands of domains — hence a page rather than the lot.
+const MaxDomainsInDetail = 200
+
+// DNSSubscription is a remote domain list feeding a routing list. Only
+// the fields that explain where the domains came from are carried over.
+type DNSSubscription struct {
+	// Ref names the subscription in removeSubscriptions: the URL above is
+	// cut to its host, so two lists from one host look the same, and a
+	// position shifts as soon as one is removed.
+	Ref         string `json:"ref" jsonschema:"stable reference to this subscription — pass it in update_dns_route's removeSubscriptions"`
+	URL         string `json:"url" jsonschema:"scheme and host of the list's address only: its path, query or userinfo can carry a token. The full address is in the web interface"`
+	Name        string `json:"name,omitempty"`
+	LastFetched string `json:"lastFetched,omitempty"`
+	LastCount   int    `json:"lastCount,omitempty"`
+	// LastFetchFailed replaces the stored error text, which quoted the
+	// list's address whole — token in the path or query included.
+	LastFetchFailed bool `json:"lastFetchFailed,omitempty" jsonschema:"true when the last download of this list failed, so its domains may be stale. The reason is not returned; the user can read it in the web interface"`
+}
+
+// DNSRouteDetail is one domain list in full: Domains is NOT capped, and
+// the fields list_dns_routes drops (excludes, subscriptions) are present.
+// Everything the web editor keeps purely for round-tripping — raw editor
+// texts, dedupe reports, icon — still stays behind.
+type DNSRouteDetail struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	// Domains is the fully expanded list (manual entries plus everything
+	// the subscriptions resolved to). get_dns_route pages it.
+	Domains        []string          `json:"domains"`
+	ManualDomains  []string          `json:"manualDomains,omitempty" jsonschema:"the user's own entries, before subscriptions are expanded"`
+	Subnets        []string          `json:"subnets,omitempty"`
+	Excludes       []string          `json:"excludes,omitempty" jsonschema:"domains carved out of this list"`
+	ExcludeSubnets []string          `json:"excludeSubnets,omitempty"`
+	Subscriptions  []DNSSubscription `json:"subscriptions,omitempty"`
+	Routes         []RouteTarget     `json:"routes"`
+	Backend        string            `json:"backend,omitempty"`
+	CreatedAt      string            `json:"createdAt,omitempty"`
+	UpdatedAt      string            `json:"updatedAt,omitempty"`
+	// SkipIPv6 mirrors dnsroute.DomainList.SkipIPv6: the list keeps its
+	// IPv6 entries, but they are not put on the router.
+	SkipIPv6 bool `json:"skipIPv6,omitempty" jsonschema:"true when the list's IPv6 addresses and networks stay in the list but are not put on the router"`
+}
+
+// Summary projects the full record onto the capped list form, so
+// list_dns_routes and get_dns_route cannot drift apart in what they mean
+// by a field. Domains is truncated with a full three-index slice: the
+// result must not be able to grow into the detail's backing array.
+func (d DNSRouteDetail) Summary() DNSRoute {
+	out := DNSRoute{
+		ID: d.ID, Name: d.Name, Enabled: d.Enabled,
+		Domains: d.Domains, DomainCount: len(d.Domains),
+		ManualDomains: d.ManualDomains, Subnets: d.Subnets,
+		Backend: d.Backend,
+		Routes:  append([]RouteTarget(nil), d.Routes...),
+	}
+	if len(out.Domains) > MaxDomainsInOutput {
+		out.Domains = out.Domains[:MaxDomainsInOutput:MaxDomainsInOutput]
+	}
+	out.Domains = orEmpty(out.Domains)
+	out.Routes = orEmpty(out.Routes)
+	return out
+}
+
+// DNSRouteInput has no `enabled` field on purpose: dnsroute.Create always
+// creates the list enabled and pushes the routing into NDMS immediately, so
+// honouring enabled:false would mean going live and then tearing it down a
+// moment later — and leaving the list ENABLED if that second call failed.
+// A list created through MCP is always enabled; disable it from the web UI.
+type DNSRouteInput struct {
+	Name     string   `json:"name" jsonschema:"human-readable list name"`
+	Domains  []string `json:"domains,omitempty" jsonschema:"domains to route (suffix match), e.g. [\"youtube.com\"]; CIDR subnets are also accepted, geosite:/geoip: tags are not (NDMS rejects them). May be empty when subscriptionUrls are given"`
+	TunnelID string   `json:"tunnelId,omitempty" jsonschema:"target tunnel id from list_tunnels; give this or targets"`
+	// Targets is the ordered alternative to TunnelID: traffic goes through
+	// the first available one and fails over down the list.
+	Targets          []string `json:"targets,omitempty" jsonschema:"target ids from list_routing_targets in priority order — tunnels, NDMS interfaces (Proxy0…), WAN: traffic uses the first available one and fails over to the next; give this or tunnelId"`
+	KillSwitch       bool     `json:"killSwitch,omitempty" jsonschema:"when every target is down, block the traffic instead of letting it go out through the provider"`
+	Excludes         []string `json:"excludes,omitempty" jsonschema:"domains and subnets carved out of the list: they are NOT routed even when they match"`
+	SubscriptionURLs []string `json:"subscriptionUrls,omitempty" jsonschema:"URLs of domain lists to download into the list; each is fetched now and the list is not created if one fails or is empty"`
+}
+
+// DNSRouteUpdate is a partial edit of one list: an omitted field is left
+// alone. There is deliberately no way to clear a field — dnsroute.Update
+// itself treats a zero value as "not sent", and inventing a clear here
+// would mean a payload that empties Name or the domains on any caller who
+// simply forgot a field. Deleting is remove_dns_route's job.
+//
+// The entries field is named manualDomains, not domains, on purpose: the
+// `domains` of get_dns_route is the EXPANDED list (subscriptions included),
+// and a model that read it and handed it back under the same name would
+// turn every subscription domain into a manual copy.
+type DNSRouteUpdate struct {
+	RouteID       string   `json:"routeId" jsonschema:"list id from list_dns_routes"`
+	Name          string   `json:"name,omitempty" jsonschema:"new list name; omit to keep the current one"`
+	ManualDomains []string `json:"manualDomains,omitempty" jsonschema:"replaces ALL of the list's own entries — domains and CIDR subnets alike — so read the current ones from get_dns_route's manualDomains (NOT domains, which includes subscription entries) and pass back everything you want to keep; omit to leave them untouched"`
+	TunnelID      string   `json:"tunnelId,omitempty" jsonschema:"send the list through this one tunnel instead; omit to keep the current target. targets replaces this for several targets"`
+	// Targets, KillSwitch, Excludes and the subscription fields follow the
+	// same rule as ManualDomains: omitted leaves them as they are.
+	Targets             []string `json:"targets,omitempty" jsonschema:"replaces ALL targets with these ids from list_routing_targets, in priority order (failover down the list); omit to keep them"`
+	KillSwitch          *bool    `json:"killSwitch,omitempty" jsonschema:"true blocks the traffic when every target is down, false lets it out through the provider; omit to keep the current setting"`
+	Excludes            []string `json:"excludes,omitempty" jsonschema:"replaces ALL exclusions, domains and subnets alike — read get_dns_route's excludes AND excludeSubnets and pass back every one to keep; [] clears them; omit to keep them"`
+	AddSubscriptionURLs []string `json:"addSubscriptionUrls,omitempty" jsonschema:"domain list URLs to add; each is fetched now and the edit fails if one fails or is empty"`
+	RemoveSubscriptions []string `json:"removeSubscriptions,omitempty" jsonschema:"refs of the subscriptions to remove, from get_dns_route's subscriptions; a ref the list no longer has is refused and nothing changes"`
+}
+
+type StaticRoute struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	TunnelID string   `json:"tunnelID"`
+	Subnets  []string `json:"subnets"`
+	Fallback string   `json:"fallback,omitempty"`
+	Enabled  bool     `json:"enabled"`
+}
+
+type StaticRouteInput struct {
+	Name     string   `json:"name"`
+	TunnelID string   `json:"tunnelId" jsonschema:"target tunnel id from list_tunnels"`
+	Subnets  []string `json:"subnets" jsonschema:"CIDR list, e.g. [\"10.0.0.0/8\"]"`
+	Enabled  *bool    `json:"enabled,omitempty" jsonschema:"default true"`
+	// KillSwitch maps to the list's fallback: reject when true.
+	KillSwitch bool `json:"killSwitch,omitempty" jsonschema:"when the tunnel is down, block traffic to these subnets instead of letting it out through the provider"`
+}
+
+// StaticRouteUpdate is a partial edit of a subnet list: an omitted field
+// keeps its value.
+type StaticRouteUpdate struct {
+	RouteID    string   `json:"routeId" jsonschema:"list id from list_static_routes"`
+	Name       string   `json:"name,omitempty" jsonschema:"new name; omit to keep it"`
+	TunnelID   string   `json:"tunnelId,omitempty" jsonschema:"target id from list_routing_targets; omit to keep it"`
+	Subnets    []string `json:"subnets,omitempty" jsonschema:"replaces ALL subnets of the list; omit to keep them"`
+	KillSwitch *bool    `json:"killSwitch,omitempty" jsonschema:"true blocks the traffic when the tunnel is down, false lets it out through the provider; omit to keep the setting"`
+}
+
+// RoutingTarget is something a routing list can send traffic through.
 type RoutingTarget struct {
-	ID        string `json:"id" jsonschema:"the target id; update_tunnel_settings takes a wan: id as ispInterface, and a managed tunnel as tunnel:<id>"`
+	ID        string `json:"id" jsonschema:"the id every routing tool takes as a target"`
 	Name      string `json:"name"`
 	Type      string `json:"type" jsonschema:"managed (a tunnel of awg-manager), system (an NDMS interface: WireGuard, Proxy0…, OpkgTun) or wan"`
 	Status    string `json:"status,omitempty" jsonschema:"running, stopped, disabled, up or down"`
-	Available bool   `json:"available" jsonschema:"can carry traffic right now"`
+	Available bool   `json:"available" jsonschema:"can carry traffic right now; a list may still name one that is not, and fails over past it"`
 	Warning   string `json:"warning,omitempty" jsonschema:"why routes through it may not be installed; in Russian, as the web interface shows it"`
 }
 

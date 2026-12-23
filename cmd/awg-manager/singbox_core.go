@@ -3,18 +3,20 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
-	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fpclient"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/singbox"
+	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
 	"github.com/hoaxisr/awg-manager/internal/singbox/installer"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/singbox/router"
@@ -35,6 +37,9 @@ type singboxCoreDeps struct {
 	// dir — каталог управляемого sing-box; пусто = singboxDataDir (applyDataDir), в проде — дефолт оператора
 	// (каталог рядом с бинарём).
 	dir string
+	// awgIfaces — каталог интерфейсов AWG для предупреждений шага наследия
+	// миграции 15-awg.json (R1); nil — без предупреждений (cleanup).
+	awgIfaces func(context.Context) ([]awgoutbounds.Interface, error)
 	// initialManuallyStopped / initialStoppedByEngine — снимки флагов
 	// из Settings, прочитанные вызывающим (демон держит их в a.settings).
 	initialManuallyStopped bool
@@ -44,11 +49,15 @@ type singboxCoreDeps struct {
 type singboxCore struct {
 	op   *singbox.Operator
 	orch *singboxorch.Orchestrator
+	// stepFailed — шаг загрузки 2.22 (cache.db, AWG3, AWG-outbound'ы) не прошёл.
+	stepFailed bool
+	migrated   bool // миграции (ruleset-URL, address-or, device-proxy, порядок слотов) переписали файлы — runtime решает про reload
 }
 
 // buildSingboxCore собирает общую для демона и cleanup часть sing-box-рантайма:
 // оператор и оркестратор config.d со всеми слотами.
 func buildSingboxCore(d singboxCoreDeps) singboxCore {
+	var stepFailed bool
 	// Sing-box integration
 	dir := d.dir
 	if dir == "" {
@@ -59,6 +68,14 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	binary := ""
 	if dir != "" {
 		binary = filepath.Join(dir, filepath.Base(installer.DefaultBinaryPath))
+	}
+	// До NewOperator: его стартовое примирение переносит путь cache.db по
+	// настройке, которую ставит шаг.
+	if _, err := migrateCacheFileToTmp(dir, d.settings, func(msg string) {
+		d.bootLog.Info("cachedb-tmp", "", msg)
+	}); err != nil {
+		d.bootLog.Warn("cachedb-tmp", "", err.Error())
+		stepFailed = true
 	}
 	op := singbox.NewOperator(singbox.OperatorDeps{
 		Log:               slog.Default().With("component", "singbox"),
@@ -96,6 +113,40 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	// actually moves the file out of sing-box's view (config.d/disabled/)
 	// instead of leaving stale content behind.
 	singboxConfigDir := op.ConfigDir()
+	// Слоты привязок (F701) переименовал уже NewOperator — до своих шагов
+	// примирения; здесь только флаг для reload.
+	bindingSlotsMigrated := op.BindingSlotsMigrated()
+	deviceProxyMigrated, err := singbox.MigrateDeviceProxyOutOfTunnels(singboxConfigDir)
+	if err != nil {
+		d.bootLog.Warn("deviceproxy-migration", "", err.Error())
+	}
+	ruleSetURLsMigrated, err := singbox.MigrateRuleSetURLsToFork(singboxConfigDir)
+	if err != nil {
+		d.bootLog.Warn("ruleset-fork-migration", "", err.Error())
+	}
+	addressOrMigrated, err := router.MigrateAddressOrRules(singboxConfigDir)
+	if err != nil {
+		d.bootLog.Warn("address-or-migration", "", err.Error())
+	}
+	dnsMatchSourceMigrated, err := router.MigrateDNSRuleSetMatchSource(singboxConfigDir)
+	if err != nil {
+		d.bootLog.Warn("dns-matchsource-migration", "", err.Error())
+	}
+	localDNSBindMigrated, err := router.MigrateLocalDNSBind(singboxConfigDir, net.InterfaceAddrs)
+	if err != nil {
+		d.bootLog.Warn("local-dns-bind-migration", "", err.Error())
+	}
+	groupMembersMigrated, err := router.MigrateDuplicateGroupMembers(singboxConfigDir)
+	if err != nil {
+		d.bootLog.Warn("group-members-migration", "", err.Error())
+	}
+	awg3Removed, err := migrateRemoveAWG3(d.dataDir, singboxConfigDir, d.settings, func(msg string) {
+		d.bootLog.Info("awg3-removal", "", msg)
+	})
+	if err != nil {
+		d.bootLog.Warn("awg3-removal", "", err.Error())
+		stepFailed = true
+	}
 	orch := singboxorch.New(singboxConfigDir, op.OrchestratorProcess())
 	orch.SetLogger(func(level, msg string) {
 		switch level {
@@ -129,6 +180,14 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 			d.bootLog.Error("singbox-orchestrator", string(meta.Slot), "register failed: "+err.Error())
 		}
 	}
+	// Миграция ищет ссылки через ReferencedAmong (нужны только
+	// зарегистрированные слоты) и пишет 15-awg.json до Bootstrap и старта
+	// sing-box, как прочие шаги выше.
+	awgOutboundsMigrated, err := migrateAWGOutbounds(d.dataDir, orch, d.settings, d.awgIfaces, d.bootLog)
+	if err != nil {
+		d.bootLog.Warn("awg-outbounds-migration", "", err.Error())
+		stepFailed = true
+	}
 	if err := orch.Bootstrap(); err != nil {
 		d.bootLog.Error("singbox-orchestrator", "bootstrap", err.Error())
 	}
@@ -143,8 +202,10 @@ func buildSingboxCore(d singboxCoreDeps) singboxCore {
 	op.SetActiveWorkFn(orch.HasActiveWork)
 
 	return singboxCore{
-		op:   op,
-		orch: orch,
+		op:         op,
+		orch:       orch,
+		stepFailed: stepFailed,
+		migrated:   ruleSetURLsMigrated || addressOrMigrated || deviceProxyMigrated || dnsMatchSourceMigrated || bindingSlotsMigrated || localDNSBindMigrated || groupMembersMigrated || awg3Removed || awgOutboundsMigrated,
 	}
 }
 
@@ -165,20 +226,37 @@ func (a *app) setupSingboxRuntime() {
 		dir:                    a.singboxDir,
 		initialManuallyStopped: a.settings.SingboxManuallyStopped,
 		initialStoppedByEngine: a.settings.SingboxStoppedByEngine,
+		awgIfaces:              a.awgIfaceCatalog,
 	})
 	a.singboxOp = core.op
 	a.sbOrch = core.orch
+	if core.stepFailed {
+		a.bootStepFailed.Store(true)
+	}
 	// Endpoint awgm-fpc создаётся при разборе ссылки, а сверяется здесь: после
 	// reload усыпляем те, на чей socks-порт не ссылается ни слот sing-box, ни
 	// конфиг FIRC, и будим вернувшиеся.
 	a.sbOrch.SetAfterReload(func() {
 		// Конфиги пакета firc всегда в /opt/etc/firc, при любом каталоге данных.
-		roots := []string{a.sbOrch.ConfigDir(), fircpkg.ConfDir}
+		roots := []string{a.sbOrch.ConfigDir(), fircmigrate.LiveDir}
 		if err := fpclient.ReconcileReferenced(roots, 2*time.Minute); err != nil {
 			a.bootLog.Warn("fpclient-reconcile", "", err.Error())
 		}
 	})
 	singboxConfigDir := a.singboxOp.ConfigDir()
+	// Миграция URL rule-set'ов переписала файлы мимо оркестратора: переживший
+	// рестарт awgm sing-box иначе держит старые (заблокированные) URL в памяти
+	// до случайного reload по другому поводу. Холодный старт (процесс не
+	// запущен) прочитает новые файлы сам — reload не нужен.
+	// То же и для нормализации правил «пресет ИЛИ свои адреса» (#699).
+	if core.migrated {
+		if running, _ := a.singboxOp.IsRunning(); running {
+			a.bootLog.Info("ruleset-fork-migration", "", "правила/URL мигрированы — перечитываем конфиг живого sing-box")
+			if err := a.sbOrch.ReloadNow(); err != nil {
+				a.bootLog.Warn("ruleset-fork-migration", "reload", err.Error())
+			}
+		}
+	}
 	// Legacy download-proxy slot (35-download-proxy.json) is no longer used
 	// by the downloader, but disable it on boot in case a previous awgm
 	// process crashed with the slot still enabled.

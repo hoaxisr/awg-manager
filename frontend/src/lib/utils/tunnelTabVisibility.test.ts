@@ -34,7 +34,7 @@ describe('shouldShowSingboxListTab', () => {
 		expect(shouldShowSingboxListTab({ ...base, listLoading: true })).toBe(true);
 	});
 
-	it('hides when the sing-box engine is not shown', () => {
+	it('hides on a usage level without sing-box sections', () => {
 		expect(shouldShowSingboxListTab({ ...base, showSingboxTabs: false, savedCount: 2 })).toBe(false);
 	});
 });

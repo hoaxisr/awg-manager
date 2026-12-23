@@ -67,6 +67,10 @@ type fakeTunnels struct {
 	listCalls     int
 	listKeysCalls int
 	createErr     error
+	swapErr       error
+	swapCalls     int    // попытки правки, вместе с неудачными
+	swapHold      func() // правка не отвечает
+	restartErr    error  // правка записана, а перезапуск не удался
 	onSwap        func(r *TunnelRef)
 	onCreate      func(r *TunnelRef)
 	beforeCreate  func() // барьер до создания: f.mu не держит, список туннелей доступен
@@ -168,11 +172,18 @@ func (f *fakeTunnels) Create(_ context.Context, m TargetMode, name, conf string,
 }
 
 func (f *fakeTunnels) SwapEndpoint(_ context.Context, m TargetMode, id, ep string, opts SwapOptions) error {
+	if f.swapHold != nil {
+		f.swapHold()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.swapCalls++
 	r, ok := f.refs[key(m, id)]
 	if !ok {
 		return errors.New("нет")
+	}
+	if f.swapErr != nil {
+		return f.swapErr
 	}
 	r.Endpoint = ep
 	f.swaps = append(f.swaps, ep)
@@ -180,7 +191,7 @@ func (f *fakeTunnels) SwapEndpoint(_ context.Context, m TargetMode, id, ep strin
 	if f.onSwap != nil {
 		f.onSwap(r)
 	}
-	return nil
+	return f.restartErr
 }
 
 func (f *fakeTunnels) Rename(_ context.Context, m TargetMode, id, name string) error {
@@ -4922,5 +4933,14 @@ func TestLicenseErrorMapping_OnlyLicenseRequest(t *testing.T) {
 	other.License = true
 	if !strings.Contains(other.Error(), "неверный ключ") || licenseWarningFor(other) != LicenseWarnInvalidKey {
 		t.Fatalf("отказ по ключу не распознан: %v", other)
+	}
+}
+
+// Адрес, занятый на роутере (UsedIPv4 — в том числе у выключенного туннеля),
+// новому туннелю не достаётся.
+func TestPickNonCollidingIPv4_SkipsUsedOnRouter(t *testing.T) {
+	s := &Service{d: Deps{UsedIPv4: func(context.Context) []string { return []string{"172.16.0.2"} }}}
+	if got := s.pickNonCollidingIPv4(context.Background(), "172.16.0.2"); got != "172.16.0.3" {
+		t.Errorf("выбран %s", got)
 	}
 }

@@ -26,6 +26,11 @@ type TunnelLister interface {
 	List() ([]storage.AWGTunnel, error)
 }
 
+// DnsRouteCleaner removes all DNS route NDMS objects.
+type DnsRouteCleaner interface {
+	CleanupAll(ctx context.Context) error
+}
+
 // ManagedServerCleaner removes the managed WG server.
 type ManagedServerCleaner interface {
 	DeleteIfExists(ctx context.Context) error
@@ -62,7 +67,7 @@ type ConfigSaver interface {
 type Service struct {
 	tunnelDeleter TunnelDeleter
 	tunnelLister  TunnelLister
-	dnsRoutes     DNSRouteObjects
+	dnsRoutes     DnsRouteCleaner
 	managed       ManagedServerCleaner
 	policies      PolicyCleaner
 	clientRoutes  ClientRouteCleaner
@@ -75,7 +80,7 @@ type Service struct {
 func New(
 	deleter TunnelDeleter,
 	lister TunnelLister,
-	dnsRoutes DNSRouteObjects,
+	dnsRoutes DnsRouteCleaner,
 	managed ManagedServerCleaner,
 	policies PolicyCleaner,
 	clientRoutes ClientRouteCleaner,
@@ -142,12 +147,11 @@ func (s *Service) CleanupAll(ctx context.Context) error {
 		}
 	}
 
-	// 2. Остатки DNS-маршрутов NDMS прежних версий (их правила перенесены в
-	// firc): группы по форме имени и их строки dns-proxy route.
+	// 2. Remove DNS routes (AWG_* object-groups in NDMS)
 	if s.dnsRoutes != nil {
-		fmt.Println("  Cleaning DNS route leftovers...")
-		if err := removeDNSRouteLeftovers(ctx, s.dnsRoutes); err != nil {
-			fmt.Fprintf(os.Stderr, "    Warning: DNS route leftovers: %v\n", err)
+		fmt.Println("  Cleaning DNS routes...")
+		if err := s.dnsRoutes.CleanupAll(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "    Warning: DNS routes: %v\n", err)
 		}
 	}
 

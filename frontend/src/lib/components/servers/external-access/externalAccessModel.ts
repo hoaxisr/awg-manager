@@ -1086,7 +1086,9 @@ export function buildPlanRequestFromDraft(
 		draft.selectedKind === 'xray'
 			? undefined
 			: effectiveCdnProfileId === 'direct'
-				? 'websocket-lanes'
+				? draft.tgInitiallyEnabled && draft.tgCarrierMode === 'websocket'
+					? 'websocket' // режим, выбранный в настройках, мастер не меняет
+					: 'websocket-lanes'
 				: effectiveCdnProfileId === 'cdn_ws'
 					? 'websocket'
 					: draft.tgCarrierMode;

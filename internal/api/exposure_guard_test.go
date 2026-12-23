@@ -71,7 +71,7 @@ func routerIfaces() fakeIfaces {
 func guardWithPort(t *testing.T, port int, static fakeStaticNAT, proxies fakeHTTPProxy, ifaces fakeIfaces) (*ExposureGuard, *storage.SettingsStore) {
 	t.Helper()
 	tmp := t.TempDir()
-	raw := `{"schemaVersion":42,"authEnabled":false,"server":{"port":` + strconv.Itoa(port) + `}}`
+	raw := `{"schemaVersion":2,"authEnabled":false,"server":{"port":` + strconv.Itoa(port) + `}}`
 	if err := os.WriteFile(filepath.Join(tmp, "settings.json"), []byte(raw), 0644); err != nil {
 		t.Fatalf("seed settings.json: %v", err)
 	}
@@ -248,6 +248,12 @@ func TestExposureGuard_CheckReportsRetryNeeded(t *testing.T) {
 	g, _ := guardWithPort(t, 2222, fakeStaticNAT{err: boom}, fakeHTTPProxy{}, routerIfaces())
 	if g.check(context.Background()) {
 		t.Error("check = true on an unreadable config, want false (retry sooner)")
+	}
+
+	odd := fakeHTTPProxy{entries: []ndmsquery.HTTPProxyEntry{{Name: "app", Incomplete: true}}}
+	g3, _ := guardWithPort(t, 2222, fakeStaticNAT{}, odd, routerIfaces())
+	if g3.check(context.Background()) {
+		t.Error("check = true with a proxy entry that was not fully read, want false")
 	}
 
 	g2, _ := guardWithPort(t, 2222, fakeStaticNAT{}, fakeHTTPProxy{}, routerIfaces())

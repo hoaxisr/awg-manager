@@ -93,9 +93,9 @@ func findPIDsForPath(targetPath string) []int {
 }
 
 // GET /api/system/files/script-status?path=
-// @Summary FilesScriptStatus
-// @Description FilesScriptStatus
-// @Tags system
+// @Summary FilesScriptStatus (Expert only)
+// @Description FilesScriptStatus (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -175,9 +175,9 @@ type scriptActionRequest struct {
 }
 
 // POST /api/system/files/script-action
-// @Summary FilesScriptAction
-// @Description FilesScriptAction
-// @Tags system
+// @Summary FilesScriptAction (Expert only)
+// @Description FilesScriptAction (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth

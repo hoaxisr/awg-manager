@@ -395,7 +395,7 @@ func shouldSkip(rel string) bool {
 	}
 	// Секрет устройства (ключ к шифротексту подписки Amnezia) в бэкап не
 	// едет: архив пользователь пересылает в поддержку и кладёт в облако.
-	// Писателя больше нет, миграция V41 (2.22) файл стирала — правило ловит то, что
+	// Писателя больше нет, миграция V41 файл стирает — правило ловит то, что
 	// стереть не удалось. Префикс — про карантинные и временные копии
 	// (.device-key.*), в них лежит тот же секрет.
 	if rel == storage.DeviceKeyFile || strings.HasPrefix(rel, storage.DeviceKeyFile+".") {
@@ -442,6 +442,13 @@ func shouldSkip(rel string) bool {
 		return true
 	}
 	if strings.Contains(rel, ".pre-restore-") || strings.HasPrefix(rel, ".awg-manager-restore-") {
+		return true
+	}
+	// Журнал и копия переезда на пакет firc (fircmigrate.JournalPath, CopiesDir):
+	// журнал описывает пакеты в /opt, которых архив не несёт, — восстановленная
+	// чужая фаза запирает вкладку или повторяет cutover; копия хранит hwid
+	// устройства и ссылки подписок.
+	if rel == "firc-migration.json" || rel == "firc-migration" || strings.HasPrefix(rel, "firc-migration/") {
 		return true
 	}
 	// Снимки перед обновлением в архив не едут (архив в архиве), а
@@ -638,17 +645,6 @@ func validateStaging(dir string) error {
 	info, err := os.Stat(filepath.Join(dir, "settings.json"))
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("в архиве нет settings.json — это не резервная копия awg-manager")
-	}
-	// 3.x не мигрирует настройки старше 2.22.0: такой архив демон не поднимет.
-	raw, err = os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		return err
-	}
-	var settings struct {
-		SchemaVersion int `json:"schemaVersion"`
-	}
-	if json.Unmarshal(raw, &settings) != nil || settings.SchemaVersion < storage.CurrentSchemaVersion {
-		return errors.New("копия снята версией старше 2.22.0: восстановите её на 2.22.0 и снимите новую")
 	}
 	return nil
 }

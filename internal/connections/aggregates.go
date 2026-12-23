@@ -62,5 +62,9 @@ func clientBucketKey(c Connection) (string, string) {
 }
 
 func dstBucketKey(c Connection) (string, string) {
-	return c.Dst, ""
+	label := ""
+	if len(c.Rules) > 0 {
+		label = c.Rules[0].FQDN
+	}
+	return c.Dst, label
 }

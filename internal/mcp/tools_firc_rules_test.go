@@ -154,7 +154,7 @@ func TestFIRCWrites_SayWhyTheyCannotRun(t *testing.T) {
 		"remove_firc_rule": {"groupId": "a0000001", "ruleId": "d0000001"},
 		"sync_firc_group":  {"groupId": "a0000001"},
 	}
-	for state, want := range map[string]string{"notSelected": "not the selected", "down": "did not answer"} {
+	for state, want := range map[string]string{"notSelected": "not the selected", "down": "did not answer", "migrating": "migration"} {
 		s, fake := newTestSession(t)
 		before := len(fake.FIRCRules)
 		switch state {
@@ -162,6 +162,8 @@ func TestFIRCWrites_SayWhyTheyCannotRun(t *testing.T) {
 			fake.FIRCNotSelected = true
 		case "down":
 			fake.FIRCDown = true
+		case "migrating":
+			fake.FIRCMigrating = true
 		}
 		for name, args := range calls {
 			res, _ := callTool(t, s, name, args)

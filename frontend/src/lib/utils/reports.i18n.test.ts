@@ -13,6 +13,7 @@ afterEach(() => {
 
 const snapshot = () =>
 	buildAwgmServicesSnapshot({
+		level: 'advanced',
 		theme: null,
 		settings: null,
 		authDisabled: true,
@@ -24,6 +25,8 @@ const snapshot = () =>
 		clientRoutesTotal: 2,
 		clientRoutesEnabled: 1,
 		clientRoutesLoaded: true,
+		dnsRoutesTotal: 0,
+		dnsRoutesEnabled: 0,
 		awgRunning: 0,
 		awgTotal: 0,
 		subscriptionsEnabled: 0,

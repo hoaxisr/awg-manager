@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
+	import { usageLevel } from '$lib/stores/settings';
 	import AccessCard from './AccessCard.svelte';
 	import ApiKeysCard from './ApiKeysCard.svelte';
 	import HappKeysCard from './HappKeysCard.svelte';
@@ -14,6 +15,7 @@
 
 	let { editor }: Props = $props();
 
+	const isExpert = $derived($usageLevel === 'expert');
 	const origin = window.location.origin;
 
 	function toggleAuth(enabled: boolean) {
@@ -63,20 +65,22 @@
 			onsaveSessionTtl={saveSessionTtl}
 		/>
 	</div>
-	<div class="settings-column">
-		<ApiKeysCard
-			apiKey={editor.settings.apiKey}
-			{origin}
-			saving={editor.saving}
-			ongenerateApiKey={generateApiKey}
-		>
-			<McpSection
-				enabled={editor.settings.mcpEnabled ?? false}
-				saving={editor.saving}
+	{#if isExpert}
+		<div class="settings-column">
+			<ApiKeysCard
+				apiKey={editor.settings.apiKey}
 				{origin}
-				ontoggle={toggleMcp}
-			/>
-		</ApiKeysCard>
-		<HappKeysCard saving={editor.saving} />
-	</div>
+				saving={editor.saving}
+				ongenerateApiKey={generateApiKey}
+			>
+				<McpSection
+					enabled={editor.settings.mcpEnabled ?? false}
+					saving={editor.saving}
+					{origin}
+					ontoggle={toggleMcp}
+				/>
+			</ApiKeysCard>
+			<HappKeysCard saving={editor.saving} />
+		</div>
+	{/if}
 </div>

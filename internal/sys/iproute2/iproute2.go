@@ -6,6 +6,7 @@ package iproute2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
@@ -28,6 +29,23 @@ func classify(out string, err error) error {
 		return errors.New(Path + " не запускается (" + err.Error() + "); выполните: opkg install --force-reinstall ip-full")
 	case !strings.Contains(out, "iproute2"):
 		return errors.New(Path + " не похож на iproute2: " + strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// Ensure — check, а при отказе reinstall и повторная проверка: у части
+// пользователей ссылка /opt/sbin/ip ломается при живом пакете ip-full, и
+// opkg считает его установленным. Ошибка — ip по-прежнему не iproute2.
+func Ensure(ctx context.Context, check, reinstall func(context.Context) error) error {
+	if check(ctx) == nil {
+		return nil
+	}
+	rerr := reinstall(ctx)
+	if err := check(ctx); err != nil {
+		if rerr != nil {
+			return fmt.Errorf("%w; переустановка ip-full не удалась: %w", err, rerr)
+		}
+		return err
 	}
 	return nil
 }

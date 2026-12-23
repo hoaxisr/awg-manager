@@ -21,6 +21,7 @@
   import { mode } from './modeStore';
   import DepRow from './DepRow.svelte';
   import IssueRow from './IssueRow.svelte';
+  import { createChipEdits, setChosen } from './chipEdits.svelte';
   import PortChipsInput from './PortChipsInput.svelte';
   import SubnetChipsInput from './SubnetChipsInput.svelte';
   import TrafficSourceSettings from './TrafficSourceSettings.svelte';
@@ -102,7 +103,8 @@
   let issueBadge = $derived<'error' | 'warning'>(issues.some((i) => i.tone === 'error') ? 'error' : 'warning');
 
   let wanInterfaces = $state<SingboxRouterWANInterface[]>([]);
-  let saving = $state(false);
+  // Число идущих сохранений.
+  let saving = $state(0);
   let restarting = $state(false);
   let lastError = $state<string | null>(null);
   let wanAutoOverride = $state<WanAutoOverride>(null);
@@ -218,50 +220,62 @@
   }
 
   // ── Settings (expert, auto-save) ──
-  async function applyPatch(patch: Partial<SingboxRouterSettings>) {
-    if (!cfg) return;
-    saving = true;
+  // Ответ — у каждого сохранения свой: общий lastError принадлежит последнему.
+  async function savePatch(patch: Partial<SingboxRouterSettings>): Promise<boolean> {
+    if (!cfg) return false;
+    saving++;
     lastError = null;
     try {
       await mergeAndSaveSettings(patch);
+      return true;
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e);
       notifications.error(m.sb_router_common_save_failed({ message: lastError }));
+      return false;
     } finally {
-      saving = false;
+      saving--;
     }
+  }
+  async function applyPatch(patch: Partial<SingboxRouterSettings>): Promise<void> {
+    await savePatch(patch);
   }
   function toggleAutoDetect(checked: boolean) {
     const { override, patch } = planToggleAutoDetect(checked);
     wanAutoOverride = override;
     if (patch) void applyPatch(patch);
   }
-  async function onInterceptFamilyChange(e: Event) {
+  // Сохранение из <select>. Отказ (например, IPv6 без пакета ip6tables)
+  // возвращает сохранённое значение: сам список остался бы на выборе, который
+  // не применился.
+  async function applySelect(el: HTMLSelectElement, patch: Partial<SingboxRouterSettings>, saved: () => string) {
+    if (!(await savePatch(patch))) el.value = saved();
+  }
+  function onInterceptFamilyChange(e: Event) {
     const el = e.currentTarget as HTMLSelectElement;
     const v = el.value;
     if (v !== 'ipv4_only' && v !== 'both' && v !== 'ipv6_only') return;
-    await applyPatch({ interceptFamily: v });
-    // Бэкенд отвергает IPv6 без пакета ip6tables, а выключение IPv6 — пока в
-    // исключениях остаются IPv6-подсети: возвращаем сохранённое значение,
-    // иначе список показывал бы режим, который не применился.
-    if (lastError) el.value = cfg?.interceptFamily ?? 'ipv4_only';
+    void applySelect(el, { interceptFamily: v }, () => cfg?.interceptFamily ?? 'ipv4_only');
   }
   function onCacheLocationChange(e: Event) {
-    const v = (e.currentTarget as HTMLSelectElement).value;
-    if (v === 'flash' || v === 'tmp') void applyPatch({ cacheFileLocation: v });
+    const el = e.currentTarget as HTMLSelectElement;
+    const v = el.value;
+    if (v === 'flash' || v === 'tmp') void applySelect(el, { cacheFileLocation: v }, () => cfg?.cacheFileLocation ?? '');
   }
 
   function onWanInterfaceChange(e: Event) {
-    const action = planSelectWanInterface((e.currentTarget as HTMLSelectElement).value);
+    const el = e.currentTarget as HTMLSelectElement;
+    const action = planSelectWanInterface(el.value);
     if (!action) return;
     wanAutoOverride = action.override;
-    if (action.patch) void applyPatch(action.patch);
+    if (action.patch) void applySelect(el, action.patch, () => cfg?.wanInterface ?? '');
   }
   function toggleSniffer(checked: boolean) { void applyPatch({ snifferEnabled: checked }); }
+  const presetEdits = createChipEdits(
+    () => cfg?.bypassPresets ?? [],
+    (next) => savePatch({ bypassPresets: next }),
+  );
   function togglePreset(id: string) {
-    const current = cfg?.bypassPresets ?? [];
-    const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
-    void applyPatch({ bypassPresets: next });
+    void presetEdits.apply(setChosen(id, !presetEdits.list.includes(id)));
   }
 
   const UDP_TIMEOUT_OPTIONS = $derived([
@@ -483,7 +497,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_wan()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_wan_auto()}</span>
-          <Toggle checked={wanAuto} onchange={(checked) => toggleAutoDetect(checked)} />
+          <Toggle checked={wanAuto} controlled onchange={(checked) => toggleAutoDetect(checked)} />
         </div>
         {#if !wanAuto}
           <div class="field">
@@ -504,7 +518,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_sniff()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_sniff_enable()}</span>
-          <Toggle checked={cfg.snifferEnabled} onchange={(checked) => toggleSniffer(checked)} />
+          <Toggle checked={cfg.snifferEnabled} controlled onchange={(checked) => toggleSniffer(checked)} />
         </div>
         <p class="hint">{m.sb_router_status_sniff_hint()}</p>
         <div class="field">
@@ -514,7 +528,7 @@
               id="ed-udp-timeout"
               class="inp"
               value={cfg.udpTimeout ?? ''}
-              onchange={(e) => void applyPatch({ udpTimeout: (e.currentTarget as HTMLSelectElement).value || undefined })}
+              onchange={(e) => void applySelect(e.currentTarget, { udpTimeout: e.currentTarget.value || undefined }, () => cfg?.udpTimeout ?? '')}
             >
               {#each UDP_TIMEOUT_OPTIONS as opt (opt.value)}
                 <option value={opt.value}>{opt.label}</option>
@@ -531,8 +545,8 @@
               class="inp"
               value={cfg.udpNatMax ? String(cfg.udpNatMax) : ''}
               onchange={(e) => {
-                const v = (e.currentTarget as HTMLSelectElement).value;
-                void applyPatch({ udpNatMax: v ? Number(v) : undefined });
+                const v = e.currentTarget.value;
+                void applySelect(e.currentTarget, { udpNatMax: v ? Number(v) : undefined }, () => (cfg?.udpNatMax ? String(cfg.udpNatMax) : ''));
               }}
             >
               {#each UDP_NAT_MAX_OPTIONS as opt (opt.value)}
@@ -555,7 +569,7 @@
 
       <section class="sec">
         <label class="sec-cap" for="sb-global">Global</label>
-        <select id="sb-global" class="inp" value={cfg.globalOutbound ?? ''} onchange={(e) => void applyPatch({globalOutbound:e.currentTarget.value})}>
+        <select id="sb-global" class="inp" value={cfg.globalOutbound ?? ''} onchange={(e) => void applySelect(e.currentTarget, { globalOutbound: e.currentTarget.value }, () => cfg?.globalOutbound ?? '')}>
           <option value="">{m.sb_router_status_keendns_cloud_off()}</option>
           {#each $storeOptions as group (group.id)}
             {#each group.items.filter((item) => group.id !== 'special' || item.value === 'direct') as item (item.value)}
@@ -570,7 +584,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_bypass()}</div>
         <div class="bypass-presets">
           {#each BYPASS_PRESETS as p (p.id)}
-            {@const active = (cfg.bypassPresets ?? []).includes(p.id)}
+            {@const active = presetEdits.list.includes(p.id)}
             <button type="button" class="bypass-preset" class:active onclick={() => togglePreset(p.id)}>
               <span class="preset-label">{p.label}</span>
               <span class="preset-desc">{p.desc}</span>
@@ -579,7 +593,7 @@
         </div>
         <div class="field">
           <label class="lbl" for="ed-ports-input">{m.sb_router_status_extra_ports()}</label>
-          <PortChipsInput inputId="ed-ports-input" value={cfg.bypassExtraPorts ?? ''} onChange={(v) => void applyPatch({ bypassExtraPorts: v })} />
+          <PortChipsInput inputId="ed-ports-input" value={cfg.bypassExtraPorts ?? ''} onChange={(v) => savePatch({ bypassExtraPorts: v })} />
         </div>
         <p class="hint">{m.sb_router_status_ports_hint_pre()}<code class="mono">443 TCP</code>{m.sb_router_status_ports_hint_mid()}<code class="mono">5000-5500 UDP</code>{m.sb_router_status_ports_hint_post()}</p>
         <!-- В «Политики + tun» перехвата netfilter нет вовсе, поэтому исключения
@@ -594,13 +608,13 @@
         {/if}
         <div class="field">
           <label class="lbl" for="ed-subnets-input">{m.sb_router_status_extra_subnets()}</label>
-          <SubnetChipsInput inputId="ed-subnets-input" value={cfg.bypassExtraSubnets ?? ''} allowIPv6={v6Intercept} onChange={(v) => void applyPatch({ bypassExtraSubnets: v })} />
+          <SubnetChipsInput inputId="ed-subnets-input" value={cfg.bypassExtraSubnets ?? ''} allowIPv6={v6Intercept} onChange={(v) => savePatch({ bypassExtraSubnets: v })} />
         </div>
         <p class="hint">{m.sb_router_status_subnets_hint()}</p>
         <!-- Набор AWGM-BYPASS живёт только в TPROXY-перехвате: в policy-tun
              (DSCPOnly) правило обхода не эмитится — обходить нечего. -->
         {#if !policyTunMode}
-          <BypassGeoIPTags {cfg} onPatch={(patch) => applyPatch(patch)} />
+          <BypassGeoIPTags {cfg} onPatch={savePatch} />
         {/if}
       </section>
     {/if}

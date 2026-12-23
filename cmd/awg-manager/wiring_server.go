@@ -39,12 +39,40 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
+func (a *app) newCDNDispatcher() *cdndispatcher.Dispatcher {
+	d := cdndispatcher.New(cdndispatcher.Config{
+		ListenAddr:     ":9009",
+		XrayTarget:     "http://127.0.0.1:9008",
+		TgTarget:       "http://127.0.0.1:8085",
+		PublicHostname: "",
+		XrayPathPrefix: "/cdn-bridge",
+	})
+	d.SetAppLogger(a.loggingService)
+	d.SetHTTPProxies(a.ndmsQueries.HTTPProxy, a.ndmsCommands.HTTPProxy)
+	return d
+}
+
+// newTgWebProxy собирает Telegram-прокси и отдаёт диспетчеру его мультиплексор:
+// запросы к нему идут в процессе, без второго соединения через loopback.
+func (a *app) newTgWebProxy(onReload func()) *tgwebproxy.Service {
+	s := tgwebproxy.New(a.dataDir, onReload)
+	s.SetAppLogger(a.loggingService)
+	a.cdnDispatcher.SetInProcessTgMux(s.MuxHandler())
+	return s
+}
+
 // setupServer registers routing snapshot providers and constructs the HTTP
 // server with its dependency set.
 func (a *app) setupServer() {
 	// Register routing snapshot providers with catalog. Each returns (data, err);
 	// errors cause the section to appear in RoutingSnapshot.Missing so the UI can
 	// show a "not loaded" state and offer a refresh action.
+	a.catalog.SetSnapshotProvider("dnsRoutes", func(ctx context.Context) (interface{}, error) {
+		return a.dnsRouteService.List(ctx)
+	})
+	a.catalog.SetSnapshotProvider("staticRoutes", func(ctx context.Context) (interface{}, error) {
+		return a.staticRouteService.List()
+	})
 	a.catalog.SetSnapshotProvider("accessPolicies", func(ctx context.Context) (interface{}, error) {
 		return a.accessPolicySvc.List(ctx)
 	})
@@ -69,17 +97,7 @@ func (a *app) setupServer() {
 	}
 
 	// Initialize CDN Dispatcher, Xray Server and TG Web Proxy
-	cdnDisp := cdndispatcher.New(cdndispatcher.Config{
-		ListenAddr:     ":9009",
-		XrayTarget:     "http://127.0.0.1:9008",
-		TgTarget:       "http://127.0.0.1:8085",
-		PublicHostname: "",
-		XrayPathPrefix: "/cdn-bridge",
-	})
-	if a.ndmsTransportClient != nil {
-		cdnDisp.SetRCI(a.ndmsTransportClient)
-	}
-	a.cdnDispatcher = cdnDisp
+	a.cdnDispatcher = a.newCDNDispatcher()
 
 	onReload := func() {
 		a.bootLog.Info("ingress", "on_reload", "service state changed")
@@ -92,11 +110,7 @@ func (a *app) setupServer() {
 	if a.sbOrch != nil {
 		a.vlessServerService.SetOrchestrator(a.sbOrch)
 	}
-	a.tgWebProxyService = tgwebproxy.New(a.dataDir, onReload)
-	a.tgWebProxyService.SetAppLogger(a.loggingService)
-	if muxH, muxPortFn := a.tgWebProxyService.MuxHandler(); muxH != nil {
-		a.cdnDispatcher.SetInProcessTgMux(muxH, muxPortFn)
-	}
+	a.tgWebProxyService = a.newTgWebProxy(onReload)
 
 	// Cross-Component Ingress Coordinator and Crash Recovery
 	a.ingressCoordinator = serveringress.New(a.dataDir, a.vlessServerService, a.cdnDispatcher, a.tgWebProxyService)
@@ -182,6 +196,8 @@ func (a *app) setupServer() {
 			NdmsQueries:         a.ndmsQueries,
 			NdmsCommands:        a.ndmsCommands,
 			TrafficHistory:      a.trafficHistory,
+			DnsRouteService:     a.dnsRouteService,
+			StaticRouteService:  a.staticRouteService,
 			SystemTunnelService: a.systemTunnelSvc,
 			ManagedService:      a.managedService,
 			ManagedServiceImpl:  a.managedService,
@@ -205,7 +221,6 @@ func (a *app) setupServer() {
 			},
 			SingboxHandler:           a.singboxHandler,
 			FircPkgHandler:           a.fircPkgHandler,
-			RoutesMigrationHandler:   a.routesMigrationHandler,
 			FircReader:               a.fircReader,
 			VlessServerService:       a.vlessServerService,
 			TgWebProxyService:        a.tgWebProxyService,
@@ -399,6 +414,8 @@ func (a *app) setupDeviceProxy() {
 		},
 	)
 	a.downloadSvc = sharedDownloadSvc
+	a.dnsRouteService.SetDownloader(&dnsRouteDownloaderAdapter{svc: sharedDownloadSvc})
+	a.dnsRefreshScheduler.Start()
 	a.geoRefreshScheduler.Start()
 	a.updaterService.SetDownloader(sharedDownloadSvc)
 	a.updaterService.SetFeatures(a.usageFeatures)
@@ -812,6 +829,7 @@ func (a *app) setupListen() {
 		a.ndmsQueries.Hotspot,
 		a.ndmsQueries.IPHost,
 		a.ndmsQueries.DNSProxyConfig,
+		&dnsRouteCountAdapter{store: a.dnsRouteStore},
 		&runningTunnelAdapter{svc: a.tunnelService},
 		a.loggingService,
 	)
@@ -874,6 +892,7 @@ func (a *app) setupShutdown() {
 	// to the reconnect path.
 	a.srv.AddShutdownHook(a.pingCheckService.Stop)
 	a.srv.AddShutdownHook(a.monitoringService.Stop)
+	a.srv.AddShutdownHook(a.dnsRefreshScheduler.Stop)
 	a.srv.AddShutdownHook(a.geoRefreshScheduler.Stop)
 	a.srv.AddShutdownHook(a.routerScheduler.Stop)
 	a.srv.AddShutdownHook(a.sessionStore.Stop)
@@ -889,7 +908,12 @@ func (a *app) setupShutdown() {
 	a.srv.AddShutdownHook(a.ndmsMetricsPoller.Stop)
 	a.srv.AddShutdownHook(a.loggingService.Stop)
 	a.srv.AddShutdownHook(a.trafficHistory.Stop)
-	a.srv.AddShutdownHook(func() { a.terminalManager.Shutdown(context.Background()) })
+	a.srv.AddShutdownHook(func() {
+		// Не вышедший и после SIGKILL ttyd не должен держать перезапуск.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = a.terminalManager.Shutdown(ctx)
+	})
 
 }
 

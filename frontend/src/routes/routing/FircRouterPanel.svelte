@@ -2,52 +2,45 @@
 	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
-	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
 	import { fircStatus, fircStatusError, refreshFircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { LoadingSpinner } from '$lib/components/layout';
 	import { Badge, Button, IconButton, StatusDot, Toggle } from '$lib/components/ui';
-	import { FircCatalogButton, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
+	import { FircMigrationCard, FircStateCard, type FircStateCardAction } from '$lib/components/firc';
 	import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
-	import { RoutesMigrationModal } from '$lib/components/routesmigrate';
-	import type { RoutesMigrationState } from '$lib/types/routesmigrate';
 	import { RotateCw, Power } from 'lucide-svelte';
-	import { fircWebUiUrl, type FircControlAction, type FircStatus } from '$lib/types/firc';
+	import { fircMigrating, fircWebUiUrl, type FircControlAction, type FircMigrationAction, type FircStatus } from '$lib/types/firc';
 
 	let fircUiTab = $state<'groups' | 'tunnels' | 'logs' | 'settings'>('groups');
 	let busy = $state(false);
 
-	let migration = $state<RoutesMigrationState | null>(null);
-	let reportOpen = $state(false);
-
-	// Отчёт о переносе правил NDMS: сбой чтения не мешает панели.
-	const loadMigration = () => api.routesMigrationGet().then((s) => (migration = s)).catch(() => undefined);
-
-	onMount(() => {
-		void loadMigration();
-		const offMigration = onResourceInvalidated('routesMigration', () => void loadMigration());
-		const offStatus = watchFircStatus();
-		return () => {
-			offMigration();
-			offStatus();
-		};
-	});
+	onMount(() => watchFircStatus());
 
 	const st = $derived($fircStatus);
-	const ready = $derived(st?.state === 'ready');
-	// Запуск — пакета firc; стоп — ещё и неподдерживаемой версии (иначе sing-box
-	// не разблокировать). При конфликте с sing-box — только выбор из двух (п. 6.5).
-	const canStart = $derived(ready && !st?.selected && !st?.conflict);
-	const canStop = $derived(ready ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
+	const mig = $derived(st?.migration ?? null);
+	// Переезд не закончен: в legacy и после точки невозврата, пока пакета нет.
+	const migrating = $derived(fircMigrating(st));
+	const showReport = $derived(!!mig && mig.phase === 'done' && !mig.dismissed);
+	const ready = $derived(st?.state === 'ready' && !migrating);
+	// Запуск — пакета firc и прежнего рантайма, пока переезд ждёт (обратно
+	// «Стопу»); стоп и перезапуск — ещё неподдерживаемой версии (иначе sing-box
+	// не разблокировать). После точки невозврата AWGM Route включает только
+	// переезд (п. 7.1). При конфликте с sing-box — только выбор из двух (п. 6.5).
+	const canStart = $derived(
+		((st?.state === 'ready' && !migrating) || (st?.state === 'legacy' && !st.noRuntime)) && !st.selected && !st.conflict
+	);
+	const canStop = $derived(st?.state === 'ready' || st?.state === 'legacy' ? !!st?.selected : st?.state === 'unsupported' && (st.running || st.selected));
 	// Демон поднят мимо панели (поставлен или запущен при работающей панели):
 	// конфликт ищется только на её старте, поэтому — «Стоп» рядом с «Запустить».
 	const strayRunning = $derived(ready && !!st?.running && !st.selected && !st.conflict);
-	const canRestart = $derived(ready && !!st?.selected);
+	// Legacy по файлам: прежнего рантайма нет — запускать и перезапускать нечего.
+	const canRestart = $derived((st?.state === 'ready' || (st?.state === 'legacy' && !st.noRuntime)) && !!st?.selected);
 	const webUrl = $derived(st ? fircWebUiUrl(st.webUi.port, window.location) : null);
 
 	const STATE_LABEL: Record<FircStatus['state'], (s: FircStatus) => string> = {
 		absent: () => m.firc_pkg_state_absent(),
+		legacy: () => m.firc_pkg_state_legacy(),
 		ready: (s) => m.firc_pkg_state_ready({ version: s.version ?? '' }),
 		unsupported: () => m.firc_pkg_state_unsupported(),
 	};
@@ -81,6 +74,7 @@
 		return control(action);
 	}
 
+	const migrationAction = (action: FircMigrationAction, name?: string) => run(() => api.fircMigrationAction(action, name));
 	const setWebUi = (on: boolean) => run(() => api.fircSetWebUi(on));
 </script>
 
@@ -108,16 +102,10 @@
 				{#if st.selected}<Badge variant="accent" size="xs">{m.firc_router_active_engine()}</Badge>{/if}
 			</div>
 			<div class="firc-strip-tools">
-				{#if migration?.report}
-					<Button variant="ghost" size="sm" onclick={() => (reportOpen = true)}>{m.routes_migration_report_link()}</Button>
-				{/if}
 				{#if canRestart}
 					<IconButton size="md" onclick={() => control('restart')} disabled={busy} title={m.firc_router_restart()} ariaLabel={m.firc_router_restart()}>
 						<RotateCw size={15} />
 					</IconButton>
-				{/if}
-				{#if canRestart && st.running && !st.conflict}
-					<FircCatalogButton />
 				{/if}
 				{#if canStop || strayRunning}
 					<Button variant="secondary" size="sm" onclick={() => control('stop')} disabled={busy}>
@@ -134,7 +122,7 @@
 			</div>
 			{#if ready && !st.conflict}
 				<div class="firc-webui">
-					<Toggle checked={st.webUi.enabled} onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
+					<Toggle checked={st.webUi.enabled} controlled onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
 					{#if !st.webUi.enabled}
 						<span class="firc-webui-hint">{m.firc_pkg_webui_off_hint()}</span>
 					{:else if webUrl}
@@ -148,20 +136,22 @@
 			<FircStateCard kind="conflict" status={st} {busy} onaction={stateCardAction} />
 		{/if}
 
-		{#if st.state === 'absent'}
+		{#if migrating && mig}
+			<FircMigrationCard migration={mig} {busy} onaction={migrationAction} />
+		{:else if st.state === 'absent'}
 			<FircStateCard kind="absent" status={st} {busy} onaction={stateCardAction} />
 		{:else if st.state === 'unsupported'}
 			<FircStateCard kind="unsupported" status={st} {busy} onaction={stateCardAction} />
+		{/if}
+
+		{#if showReport && mig}
+			<FircMigrationCard migration={mig} {busy} onaction={migrationAction} />
 		{/if}
 
 		{#if ready}
 			<FircUiRoot bind:tab={fircUiTab} tabs={['groups', 'tunnels', 'logs', 'settings']} />
 		{/if}
 	</div>
-{/if}
-
-{#if migration?.report}
-	<RoutesMigrationModal open={reportOpen} data={migration} onclose={() => (reportOpen = false)} />
 {/if}
 
 <style>

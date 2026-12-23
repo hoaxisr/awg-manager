@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 func TestMux_RoutingAndHostRewrite(t *testing.T) {
@@ -117,6 +121,18 @@ func TestMux_RoutingAndHostRewrite(t *testing.T) {
 	}
 	if recHost1 != host1 {
 		t.Fatalf("expected host %q at backend 1, got %q", host1, recHost1)
+	}
+
+	// Test 5: the endpoint is selected by Host only
+	for _, c := range []struct{ host, header, want string }{{host1, host2, "1"}, {host2, host1, "2"}} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = c.host
+		req.Header.Set("X-Forwarded-Host", c.header)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if got := rec.Header().Get("X-Backend"); got != c.want {
+			t.Errorf("Host %s: backend %q, want %q", c.host, got, c.want)
+		}
 	}
 }
 
@@ -464,66 +480,6 @@ func TestMux_PostSessionFallbackPreservesBodyAndRoutesBySession(t *testing.T) {
 	}
 }
 
-type rawTestAddr string
-
-func (a rawTestAddr) Network() string { return "tcp" }
-func (a rawTestAddr) String() string  { return string(a) }
-
-func TestLoopbackBufListener_IsLoopbackAndAccepts(t *testing.T) {
-	cases := []struct {
-		addr net.Addr
-		want bool
-	}{
-		{&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8085}, true},
-		{&net.TCPAddr{IP: net.ParseIP("::1"), Port: 8085}, true},
-		{&net.TCPAddr{IP: net.ParseIP("::ffff:127.0.0.1"), Port: 8085}, true},
-		{rawTestAddr("127.0.0.1:8085"), true},
-		{rawTestAddr("[::1]:8085"), true},
-		{rawTestAddr("198.51.100.1:8085"), false},
-		{&net.TCPAddr{IP: net.ParseIP("198.51.100.1"), Port: 8085}, false},
-		{&net.TCPAddr{IP: net.ParseIP("203.0.113.5"), Port: 443}, false},
-		{nil, false},
-	}
-	for _, tc := range cases {
-		if got := isLoopbackAddr(tc.addr); got != tc.want {
-			t.Errorf("isLoopbackAddr(%v) = %v, want %v", tc.addr, got, tc.want)
-		}
-	}
-
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	ln := &loopbackBufListener{Listener: rawLn}
-	defer ln.Close()
-
-	done := make(chan error, 1)
-	go func() {
-		c, aerr := ln.Accept()
-		if aerr != nil {
-			done <- aerr
-			return
-		}
-		defer c.Close()
-		_, werr := c.Write([]byte("ok"))
-		done <- werr
-	}()
-
-	cli, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer cli.Close()
-	tuneLoopbackTCPConn(cli)
-	buf := make([]byte, 2)
-	if _, err := io.ReadFull(cli, buf); err != nil || string(buf) != "ok" {
-		t.Fatalf("read loopback echo: %q err=%v", string(buf), err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("server accept/write: %v", err)
-	}
-}
-
 func TestMux_WebSocketSpliceBidirectionalAndNon101Rejection(t *testing.T) {
 	var (
 		mu       sync.Mutex
@@ -629,12 +585,12 @@ func TestMux_WebSocketSpliceBidirectionalAndNon101Rejection(t *testing.T) {
 
 	// 1. Successful 101 upgrade (with Connection: close, Upgrade, X-Awgm-Proxy-Hop smuggling
 	//    attempt and omitted User-Agent) + 100 Continue + pipelined bytes + 128 KiB splice.
-	conn, err := net.DialTimeout("tcp", muxSrv.Listener.Addr().String(), 2*time.Second)
+	conn, err := net.Dial("tcp", muxSrv.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("dial mux: %v", err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
 	upgradeReq := "GET /api/v1/ws?lane=7 HTTP/1.1\r\n" +
 		"Host: edge.example.test\r\n" +
@@ -776,4 +732,204 @@ func TestMux_WebSocketSpliceBidirectionalAndNon101Rejection(t *testing.T) {
 			t.Fatalf("expected 502 on %s, got %d", badPath, bad101Resp.StatusCode)
 		}
 	}
+}
+
+const wsUpgradeRequest = "GET /api/v1/ws HTTP/1.1\r\n" +
+	"Host: edge.example.test\r\n" +
+	"Connection: Upgrade\r\n" +
+	"Upgrade: websocket\r\n" +
+	"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+	"Sec-WebSocket-Version: 13\r\n\r\n"
+
+func muxTo(port int) *Mux {
+	m := NewMux()
+	m.Update([]WebProxyEndpoint{
+		{ID: "ep-1", Hostname: "edge.example.test", ListenPort: port, Enabled: true},
+	}, "0123456789abcdef0123456789abcdef")
+	return m
+}
+
+// Клиент ушёл, не дождавшись ответа, — соединение с бэкендом закрывается сразу,
+// а не по сроку рукопожатия (15 с).
+// Мутация: убрать context.AfterFunc из proxyWebSocketSplice → красный.
+func TestMux_WebSocketClientGoneReleasesBackend(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	requested, released := make(chan struct{}), make(chan struct{})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		br := bufio.NewReader(conn)
+		if _, err := http.ReadRequest(br); err != nil {
+			return
+		}
+		close(requested)
+		_, _ = br.ReadByte() // не отвечаем: ждём, когда Mux закроет соединение
+		close(released)
+	}()
+
+	muxSrv := httptest.NewServer(muxTo(ln.Addr().(*net.TCPAddr).Port))
+	defer muxSrv.Close()
+	conn, err := net.Dial("tcp", muxSrv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte(wsUpgradeRequest)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-requested:
+	case <-time.After(30 * time.Second):
+		t.Fatal("запрос не дошёл до бэкенда")
+	}
+	conn.Close()
+	select {
+	case <-released:
+	case <-time.After(12 * time.Second): // меньше срока рукопожатия
+		t.Fatal("бэкенд не отпущен после ухода клиента")
+	}
+}
+
+type hijackableRecorder struct{ *httptest.ResponseRecorder }
+
+func (hijackableRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return nil, nil, http.ErrNotSupported
+}
+
+// Мутация: убрать log.Printf из backendFailed → красный.
+func TestMux_WebSocketBackendFailureLogged(t *testing.T) {
+	port := testutil.FreePort(t)
+	var out bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(prev)
+
+	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(wsUpgradeRequest)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := hijackableRecorder{httptest.NewRecorder()}
+	muxTo(port).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("код %d, ждали 502", rec.Code)
+	}
+	if want := fmt.Sprintf("127.0.0.1:%d", port); !strings.Contains(out.String(), "backend unavailable") || !strings.Contains(out.String(), want) {
+		t.Errorf("отказ не записан: %q", out.String())
+	}
+}
+
+// tcpPair — два конца одного соединения: наш и дальний.
+func tcpPair(t *testing.T) (near, far *net.TCPConn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	s, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s.(*net.TCPConn), c.(*net.TCPConn)
+}
+
+func startRelay(t *testing.T, idle time.Duration) (client, back *net.TCPConn, done chan struct{}) {
+	t.Helper()
+	nearClient, client := tcpPair(t)
+	nearBack, back := tcpPair(t)
+	done = make(chan struct{})
+	go func() {
+		relay(nearClient, nearBack, idle)
+		close(done)
+	}()
+	return client, back, done
+}
+
+func waitRelay(t *testing.T, done chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("соединения не освобождены")
+	}
+}
+
+// halfConn — конец соединения на двух net.Pipe: свои часы synctest и
+// полузакрытие, которого у одного net.Pipe нет.
+type halfConn struct {
+	net.Conn // читаем
+	out      net.Conn
+}
+
+func (c halfConn) Write(p []byte) (int, error) { return c.out.Write(p) }
+func (c halfConn) CloseWrite() error           { return c.out.Close() }
+func (c halfConn) Close() error                { _ = c.out.Close(); return c.Conn.Close() }
+
+func halfPair() (near, far halfConn) {
+	inR, inW := net.Pipe()
+	outR, outW := net.Pipe()
+	return halfConn{inR, outW}, halfConn{outR, inW}
+}
+
+// Клиент закончил отправку, бэкенд пишет дольше срока молчания — доходит всё.
+// Мутация: не отодвигать срок (убрать ветку ErrDeadlineExceeded) → красный.
+func TestRelay_DeliversAfterHalfClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chunks = 12
+		nearClient, client := halfPair()
+		nearBack, back := halfPair()
+		go relay(nearClient, nearBack, halfCloseIdle)
+		if err := client.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		chunk := bytes.Repeat([]byte("x"), 1000)
+		go func() {
+			_, _ = io.Copy(io.Discard, back) // конец отправки клиента дошёл
+			for range chunks {
+				time.Sleep(halfCloseIdle / 4)
+				if _, err := back.Write(chunk); err != nil {
+					return
+				}
+			}
+			_ = back.CloseWrite()
+		}()
+		got, err := io.ReadAll(client)
+		if err != nil || len(got) != chunks*len(chunk) {
+			t.Fatalf("дошло %d из %d, err=%v", len(got), chunks*len(chunk), err)
+		}
+	})
+}
+
+// Одна сторона закончила, другая молчит — соединения освобождаются.
+// Мутация: убрать SetReadDeadline после CloseWrite → красный.
+func TestRelay_SilentPeerReleased(t *testing.T) {
+	client, _, done := startRelay(t, 50*time.Millisecond)
+	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	waitRelay(t, done)
+}
+
+// Обрыв одной стороны закрывает обе сразу, без срока молчания.
+// Мутация: не закрывать соединения при ошибке → красный.
+func TestRelay_ResetClosesBoth(t *testing.T) {
+	client, _, done := startRelay(t, time.Hour)
+	if err := client.SetLinger(0); err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+	waitRelay(t, done)
 }

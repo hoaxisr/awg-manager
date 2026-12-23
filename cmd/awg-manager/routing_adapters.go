@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/routing"
 	"github.com/hoaxisr/awg-manager/internal/storage"
@@ -67,6 +68,26 @@ func (a *tunnelProviderAdapter) GetState(ctx context.Context, tunnelID string) t
 
 func (a *tunnelProviderAdapter) WANModel() *wan.Model {
 	return a.svc.WANModel()
+}
+
+// dnsRouteCountAdapter adapts dnsroute.Store to dnscheck.DnsRouteProvider.
+type dnsRouteCountAdapter struct {
+	store *dnsroute.Store
+}
+
+func (a *dnsRouteCountAdapter) ListEnabledCount(_ context.Context) (int, int) {
+	data := a.store.GetCached()
+	if data == nil {
+		return 0, 0
+	}
+	total := len(data.Lists)
+	enabled := 0
+	for _, l := range data.Lists {
+		if l.Enabled {
+			enabled++
+		}
+	}
+	return total, enabled
 }
 
 // runningTunnelAdapter adapts service.Service to dnscheck.TunnelStateProvider.

@@ -176,7 +176,7 @@ func TestIsACLDuplicate_ExactPhraseOnly(t *testing.T) {
 // 2026-09-05) не отказ: обе команды уходят, RemovePermitAllACL возвращает nil.
 func TestRemovePermitAllACL_ToleratesNotBound(t *testing.T) {
 	// aclBodyPoster отдаёт очередь тел; nestedACLError — готовый строитель
-	// status:"error" (ident ndmsStatusErrors не смотрит).
+	// status:"error" (ident StatusErrors не смотрит).
 	cmds, poster := newACLTestCommandsRC(rcBoundNoAutoDelete(aclV4),
 		nestedACLError("argument parse error."),
 		nestedACLError("argument parse error."),

@@ -129,6 +129,38 @@ describe('createPollingStore', () => {
         u();
     });
 
+    // Вызывающий показывает состояние ПОСЛЕ своей операции: запрос, начатый до
+    // неё, для этого не годится.
+    it('refetch() during an in-flight fetch resolves with the one started after it', async () => {
+        const answers: Array<(v: { v: number }) => void> = [];
+        const fetcher = vi.fn(() => new Promise<{ v: number }>((r) => answers.push(r)));
+        const s = createPollingStore<{ v: number }>(fetcher, { staleTime: 10_000, pollInterval: 0 });
+        const u = s.subscribe(() => {});
+
+        const seen: unknown[] = [];
+        const one = s.refetch().then(() => seen.push(s.peek().data));
+        const two = s.refetch().then(() => seen.push(s.peek().data));
+        answers[0]({ v: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(seen).toEqual([]);
+
+        answers[1]({ v: 2 });
+        await Promise.all([one, two]);
+        expect(seen).toEqual([{ v: 2 }, { v: 2 }]);
+        // Двоим хватает одного повторного запроса.
+        expect(fetcher).toHaveBeenCalledTimes(2);
+
+        u();
+    });
+
+    it('refetch() without an in-flight fetch makes one request', async () => {
+        const fetcher = vi.fn().mockResolvedValue({ v: 1 });
+        const s = createPollingStore(fetcher, { staleTime: 10_000, pollInterval: 0 });
+        await s.refetch();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+
     it('invalidate() after the last unsubscribe during a fetch still refetches', async () => {
         let resolveFirst!: (v: { v: number }) => void;
         const fetcher = vi

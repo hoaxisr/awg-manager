@@ -34,6 +34,7 @@ import { SettingsEditor } from './settingsEditor.svelte';
 type Cards = ComponentProps<typeof Host>['cards'];
 const pending = () => new Promise<never>(() => {});
 const settings = {
+	usageLevel: 'expert',
 	singboxBootstrapDNS: '8.8.8.8',
 	singboxClashPort: 9099,
 	updates: { autoInstallEnabled: false, statsEnabled: true, snapshotDisabled: false },

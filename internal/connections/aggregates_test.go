@@ -42,8 +42,8 @@ func TestBucketKeys(t *testing.T) {
 	if k != "192.168.0.5" {
 		t.Errorf("client fallback key = %q", k)
 	}
-	k, l = dstBucketKey(Connection{Dst: "1.2.3.4"})
-	if k != "1.2.3.4" || l != "" {
+	k, l = dstBucketKey(Connection{Dst: "1.2.3.4", Rules: []RuleHit{{FQDN: "x.com"}}})
+	if k != "1.2.3.4" || l != "x.com" {
 		t.Errorf("dst key/label = %q/%q", k, l)
 	}
 }

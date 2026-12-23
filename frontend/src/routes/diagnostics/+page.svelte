@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
+	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
@@ -8,7 +9,7 @@
 	import { EmptyState, PageContainer, PageHeader } from '$lib/components/layout';
 	import { Button, Tabs } from '$lib/components/ui';
 	import { LogsTerminal } from '$lib/components/diagnostics';
-	import { settings } from '$lib/stores/settings';
+	import { settings, usageLevel } from '$lib/stores/settings';
 	import ConnectionsTab from './ConnectionsTab.svelte';
 	import ChecksTab from './ChecksTab.svelte';
 	import AboutDeviceTab from './AboutDeviceTab.svelte';
@@ -29,6 +30,9 @@
 		if (tab === 'dns') return 'dns';
 		if (tab === 'system') return 'system';
 		if (tab === 'keendns') return 'keendns';
+
+		// legacy aliases, чтобы первый render тоже сразу попадал в checks
+		if (tab === 'tests' || tab === 'dnscheck') return 'checks';
 
 		return 'logs';
 	}
@@ -56,17 +60,55 @@
 		keendns: m.diag_tab_keendns(),
 	});
 
-	const diagnosticsTabs = $derived<{ id: ActiveTab; label: string }[]>([
-		{ id: 'logs', label: tabLabels.logs },
-		{ id: 'monitoring', label: tabLabels.monitoring },
-		{ id: 'connections', label: tabLabels.connections },
-		{ id: 'checks', label: tabLabels.checks },
-		{ id: 'about', label: tabLabels.about },
-		{ id: 'warpscout', label: tabLabels.warpscout },
-		{ id: 'keendns', label: tabLabels.keendns },
-		{ id: 'dns', label: tabLabels.dns },
-		{ id: 'system', label: tabLabels.system },
-	]);
+	const diagnosticsTabs = $derived.by((): { id: ActiveTab; label: string }[] => {
+		const base: { id: ActiveTab; label: string }[] = [
+			{ id: 'logs', label: tabLabels.logs },
+			{ id: 'monitoring', label: tabLabels.monitoring },
+			{ id: 'connections', label: tabLabels.connections },
+			{ id: 'checks', label: tabLabels.checks },
+			{ id: 'about', label: tabLabels.about },
+			{ id: 'warpscout', label: tabLabels.warpscout },
+			{ id: 'keendns', label: tabLabels.keendns },
+		];
+		if ($usageLevel === 'expert') {
+			base.push({ id: 'dns', label: tabLabels.dns });
+			base.push({ id: 'system', label: tabLabels.system });
+		}
+		return base;
+	});
+
+	$effect(() => {
+		// Пока настройки не загружены usageLevel имеет fallback 'advanced'
+		// и guard может преждевременно сбросить dns/system на logs + вычистить URL.
+		// Ждём загрузки settings — Tabs сам восстановит вкладку из URL.
+		if ($settings === null) return;
+		if ($usageLevel === 'expert') return;
+		if (activeTab === 'dns' || activeTab === 'system') {
+			activeTab = 'logs';
+		}
+		const tab = $page.url.searchParams.get('tab');
+		if (tab === 'dns' || tab === 'system') {
+			const url = new URL($page.url);
+			url.searchParams.delete('tab');
+			url.searchParams.delete('view');
+			const q = url.searchParams.toString();
+			const target = url.pathname + (q ? `?${q}` : '') + url.hash;
+			void goto(target, { replaceState: true, keepFocus: true, noScroll: true });
+		}
+	});
+
+	// Legacy URL sanitizer — rewrite ?tab=tests / ?tab=dnscheck (which used
+	// to render the health rail inside the logs tab) to ?tab=checks BEFORE
+	// the Tabs primitive reads the URL. Runs synchronously at init.
+	{
+		const sp = new URLSearchParams($page.url.search);
+		const t = sp.get('tab');
+		if (t === 'tests' || t === 'dnscheck') {
+			sp.set('tab', 'checks');
+			const url = $page.url.pathname + (sp.toString() ? `?${sp}` : '') + $page.url.hash;
+			void goto(url, { replaceState: true, keepFocus: true, noScroll: true });
+		}
+	}
 
 	onMount(async () => {
 		// Combine three target sources for the diagnostics rail:

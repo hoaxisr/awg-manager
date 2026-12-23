@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -469,6 +471,55 @@ func TestWarpOps_CreateCascadeRollsBackWhenViaFails(t *testing.T) {
 	}
 	if svc.startCalls != 0 {
 		t.Fatalf("непривязанный туннель запущен: startCalls=%d", svc.startCalls)
+	}
+}
+
+// F1046: туннель создан, но роутер отказал в запуске — создание удалось, а
+// причина уходит в ответ. Мутация: без StartError — пусто, красный.
+func TestWarpOps_CreateReportsStartRefusal(t *testing.T) {
+	ops, svc, store, _ := newWarpOpsHarness(t, map[string]tunnel.State{"awg60": tunnel.StateStopped})
+	svc.importFn = func(_ context.Context, _, name, backend string) (*service.TunnelWithStatus, error) {
+		seedWarpTunnel(t, store, "awg60", backend)
+		return &service.TunnelWithStatus{ID: "awg60", Name: name}, nil
+	}
+	svc.startErr = &tunnel.AddressInUseError{Address: "172.16.0.2", Iface: "Wireguard2", Name: "WARP HEL"}
+
+	ref, err := ops.Create(context.Background(), warpscout.TargetNative, "WARP FRA", "[Interface]\n", warpscout.CreateOptions{})
+	if err != nil || ref == nil {
+		t.Fatalf("ref=%v err=%v: отказ старта не должен отменять создание", ref, err)
+	}
+	if ref.StartError != svc.startErr.Error() {
+		t.Fatalf("StartError = %q, ждали %q", ref.StartError, svc.startErr)
+	}
+}
+
+// refusingUpPoster — роутер без конфликтов во всём, кроме `up`.
+type refusingUpPoster struct{ *ndmsquery.FakeNDMS }
+
+func (p refusingUpPoster) Post(ctx context.Context, payload any) (json.RawMessage, error) {
+	if b, _ := json.Marshal(payload); strings.Contains(string(b), `"up":true`) {
+		return json.RawMessage(`{"interface":{"Wireguard0":{"up":{"status":[{"status":"error",
+			"message":"\"Wireguard0\": network 172.16.0.2/32 conflicts with interface \"Wireguard2\"."}]}}}}`), nil
+	}
+	return p.FakeNDMS.Post(ctx, payload)
+}
+
+// То же для системного туннеля: причина на русском и с именем держателя.
+func TestWarpOps_CreateSystemReportsStartRefusal(t *testing.T) {
+	f := ndmsquery.NewFakeNDMS(ndms.Interface{ID: "Wireguard2", Type: "Wireguard", Description: "WARP HEL"})
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: f, Logger: ndmsquery.NopLogger(), IsOS5: func() bool { return true }})
+	poster := refusingUpPoster{f}
+	cmds := ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Queries: queries, IsOS5: func() bool { return true },
+		Save: ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil)})
+	ops := &WarpTunnelOps{Commands: cmds, Queries: queries,
+		System: &stubSystemTunnelSvc{queries: queries, cmds: cmds, tunnel: &ndms.SystemWireguardTunnel{ID: "Wireguard0"}}}
+
+	ref, err := ops.Create(context.Background(), warpscout.TargetSystem, "WARP FRA", "[Interface]\n", warpscout.CreateOptions{})
+	if err != nil || ref == nil {
+		t.Fatalf("ref=%v err=%v: отказ up не должен отменять создание", ref, err)
+	}
+	if !strings.Contains(ref.StartError, "172.16.0.2/32 пересекается с включённым интерфейсом «WARP HEL» (Wireguard2)") {
+		t.Fatalf("StartError = %q", ref.StartError)
 	}
 }
 
@@ -2129,5 +2180,56 @@ func TestWarpTunnelOps_ProtectedExternalTunnelBlocksScanAndReissue(t *testing.T)
 	}
 	if err := svc.DeleteAccountLocal(ctx); !errors.Is(err, warpscout.ErrInvalidInput) {
 		t.Fatalf("expected DeleteAccountLocal blocked with ErrInvalidInput when external tunnel holds key, got %v", err)
+	}
+}
+
+// Адрес выключенного системного туннеля занят: WARP с ним столкнулся бы, как
+// только туннель включат. Рабочего адреса у выключенного роутер не отдаёт.
+func TestWarpOps_UsedIPv4_DisabledSystemTunnel(t *testing.T) {
+	fg := ndmsquery.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard3":{"id":"Wireguard3","type":"Wireguard","description":"VPN","state":"down","link":"down"}}`)
+	fg.SetRC("Wireguard3", `{"ip":{"address":{"address":"172.16.0.2","mask":"255.255.255.255"}}}`)
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+	ops := &WarpTunnelOps{System: systemtunnel.New(queries, nil, nil, nil)}
+	if used := ops.UsedIPv4(context.Background()); !slices.Contains(used, "172.16.0.2") {
+		t.Errorf("занятые: %v", used)
+	}
+	one, err := queries.WGServers.GetSystemTunnel(context.Background(), "Wireguard3")
+	if err != nil || one.Address != "172.16.0.2" || one.Mask != "255.255.255.255" {
+		t.Errorf("карточка: %+v, %v", one, err)
+	}
+}
+
+// Отличить удалённый туннель от непрочитанного: первый забирает с собой
+// профиль автопилота.
+func TestWarpOps_Get_TunnelGone(t *testing.T) {
+	ctx := context.Background()
+	fg := ndmsquery.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard3":{"id":"Wireguard3","type":"Wireguard","state":"down","link":"down"}}`)
+	fg.SetRC("Wireguard3", `{}`)
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+	dir := t.TempDir()
+	store := storage.NewAWGTunnelStore(dir)
+	ops := &WarpTunnelOps{Store: store, Queries: queries, System: systemtunnel.New(queries, nil, nil, nil)}
+
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard3"); err != nil {
+		t.Errorf("существующий интерфейс без ключа: %v", err)
+	}
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard4"); !errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("удалённый интерфейс: %v", err)
+	}
+	fg.SetError("/show/interface/", errors.New("NDMS не отвечает"))
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard4"); errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Error("непрочитанный список принят за удаление")
+	}
+
+	if _, err := ops.Get(ctx, warpscout.TargetNative, "awg22"); !errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("удалённый туннель: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "awg22.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.Get(ctx, warpscout.TargetNative, "awg22"); err == nil || errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("нечитаемая запись: %v", err)
 	}
 }

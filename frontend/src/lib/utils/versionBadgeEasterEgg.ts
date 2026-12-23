@@ -5,6 +5,7 @@ import { experimentalSettingsUnlocked } from '$lib/stores/experimentalSettingsUn
 import { poniesUnlocked } from '$lib/stores/poniesUnlocked';
 import { UPDATE_SETTINGS_HREF } from './settingsLink';
 import { notifications } from '$lib/stores/notifications';
+import type { UsageLevel } from '$lib/types/usageLevel';
 
 export const VERSION_EASTER_EGG_CLICKS = 10;
 export const PONY_EASTER_EGG_CLICKS = 5;
@@ -21,18 +22,24 @@ function scheduleReset() {
 	}, VERSION_EASTER_EGG_RESET_MS);
 }
 
-export function handleVersionBadgeClick(options: { hasUpdate: boolean; onSettingsPage: boolean }): void {
-	const { hasUpdate, onSettingsPage } = options;
+export function handleVersionBadgeClick(options: {
+	usageLevel: UsageLevel;
+	hasUpdate: boolean;
+	onSettingsPage: boolean;
+}): void {
+	const { usageLevel, hasUpdate, onSettingsPage } = options;
 
 	if (!onSettingsPage) return;
 
 	clickCount += 1;
 	scheduleReset();
 
-	// 5 Clicks: Unlock Pink Ponies!
-	if (clickCount === PONY_EASTER_EGG_CLICKS) {
-		poniesUnlocked.unlock();
-		notifications.success(m.version_badge_ponies_unlocked());
+	if (usageLevel === 'expert') {
+		// 5 Clicks: Unlock Pink Ponies!
+		if (clickCount === PONY_EASTER_EGG_CLICKS) {
+			poniesUnlocked.unlock();
+			notifications.success(m.version_badge_ponies_unlocked());
+		}
 	}
 
 	if (hasUpdate) {
@@ -42,25 +49,27 @@ export function handleVersionBadgeClick(options: { hasUpdate: boolean; onSetting
 		void goto(UPDATE_SETTINGS_HREF, { keepFocus: true, replaceState: true });
 	}
 
-	if (clickCount >= 7 && clickCount < VERSION_EASTER_EGG_CLICKS) {
-		notifications.info(
-			m.version_badge_clicks_remaining({ remaining: VERSION_EASTER_EGG_CLICKS - clickCount }),
-		);
-		return;
-	}
-	if (clickCount >= VERSION_EASTER_EGG_CLICKS) {
-		clickCount = 0;
-		if (resetTimer) {
-			clearTimeout(resetTimer);
-			resetTimer = null;
+	if (usageLevel === 'expert') {
+		if (clickCount >= 7 && clickCount < VERSION_EASTER_EGG_CLICKS) {
+			notifications.info(
+				m.version_badge_clicks_remaining({ remaining: VERSION_EASTER_EGG_CLICKS - clickCount }),
+			);
+			return;
 		}
-		experimentalSettingsUnlocked.toggle();
-		const unlocked = get(experimentalSettingsUnlocked);
-		notifications.success(
-			unlocked
-				? m.version_badge_experimental_unlocked()
-				: m.version_badge_experimental_hidden(),
-		);
+		if (clickCount >= VERSION_EASTER_EGG_CLICKS) {
+			clickCount = 0;
+			if (resetTimer) {
+				clearTimeout(resetTimer);
+				resetTimer = null;
+			}
+			experimentalSettingsUnlocked.toggle();
+			const unlocked = get(experimentalSettingsUnlocked);
+			notifications.success(
+				unlocked
+					? m.version_badge_experimental_unlocked()
+					: m.version_badge_experimental_hidden(),
+			);
+		}
 	}
 }
 

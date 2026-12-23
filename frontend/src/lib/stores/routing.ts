@@ -1,7 +1,7 @@
 /**
- * routing — five per-section polling stores + a derived `routing`
+ * routing — seven per-section polling stores + a derived `routing`
  * composite that preserves the monolithic shape older pages read as
- * `$routing.accessPolicies`, etc.
+ * `$routing.dnsRoutes`, `$routing.staticRoutes`, etc.
  *
  * Таймера у секций нет: обновление идёт по событию. Backend
  * mutations publish `resource:invalidated` hints keyed by
@@ -12,6 +12,8 @@ import { derived, type Readable } from 'svelte/store';
 import { createPollingStore, type PollingStore, type PollingState } from './polling';
 import { registerStore, type ResourceKey } from './storeRegistry';
 import type {
+	DnsRoute,
+	StaticRouteList,
 	AccessPolicy,
 	PolicyDevice,
 	PolicyGlobalInterface,
@@ -36,6 +38,14 @@ function createSection<T>(url: string, resourceKey: ResourceKey): PollingStore<T
 	return store;
 }
 
+export const dnsRoutesStore = createSection<DnsRoute[]>(
+	'/api/routing/dns-routes',
+	'routing.dnsRoutes'
+);
+export const staticRoutesStore = createSection<StaticRouteList[]>(
+	'/api/routing/static-routes',
+	'routing.staticRoutes'
+);
 export const accessPoliciesStore = createSection<AccessPolicy[]>(
 	'/api/routing/access-policies',
 	'routing.accessPolicies'
@@ -62,12 +72,24 @@ function sectionFetched(s: PollingState<unknown>): boolean {
 	return s.lastFetchedAt > 0 || s.status === 'error';
 }
 
+/** NDMS DNS tab: dns lists + tunnels. */
+export const routingDnsNdmsTabReady = derived(
+	[dnsRoutesStore, routingTunnelsStore],
+	([d, t]) => sectionFetched(d) && sectionFetched(t)
+);
+
+export const routingIpTabReady = derived([staticRoutesStore, routingTunnelsStore], ([s, t]) =>
+	sectionFetched(s) && sectionFetched(t)
+);
+
 export const routingClientVpnTabReady = derived(
 	[clientRoutesStore, policyDevicesStore, routingTunnelsStore],
 	([cr, pd, t]) => sectionFetched(cr) && sectionFetched(pd) && sectionFetched(t)
 );
 
 export type RoutingComposite = {
+	dnsRoutes: DnsRoute[];
+	staticRoutes: StaticRouteList[];
 	accessPolicies: AccessPolicy[];
 	policyDevices: PolicyDevice[];
 	policyInterfaces: PolicyGlobalInterface[];
@@ -79,26 +101,32 @@ export type RoutingComposite = {
 
 export const routing: Readable<RoutingComposite> = derived(
 	[
+		dnsRoutesStore,
+		staticRoutesStore,
 		accessPoliciesStore,
 		policyDevicesStore,
 		policyInterfacesStore,
 		clientRoutesStore,
 		routingTunnelsStore,
 	],
-	([a, pd, pi, cr, rt]) => {
+	([d, s, a, pd, pi, cr, rt]) => {
 		const missing: string[] = [];
+		if (d.status === 'error') missing.push('dnsRoutes');
+		if (s.status === 'error') missing.push('staticRoutes');
 		if (a.status === 'error') missing.push('accessPolicies');
 		if (pd.status === 'error') missing.push('policyDevices');
 		if (pi.status === 'error') missing.push('policyInterfaces');
 		if (cr.status === 'error') missing.push('clientRoutes');
 		if (rt.status === 'error') missing.push('tunnels');
 		return {
+			dnsRoutes: d.data ?? [],
+			staticRoutes: s.data ?? [],
 			accessPolicies: a.data ?? [],
 			policyDevices: pd.data ?? [],
 			policyInterfaces: pi.data ?? [],
 			clientRoutes: cr.data ?? [],
 			tunnels: rt.data ?? [],
-			loaded: [a, pd, pi, cr, rt].every(
+			loaded: [d, s, a, pd, pi, cr, rt].every(
 				(x) => x.lastFetchedAt > 0 || x.status === 'error'
 			),
 			missing,
@@ -108,12 +136,14 @@ export const routing: Readable<RoutingComposite> = derived(
 
 /**
  * subscribeRouting — convenience helper that subscribes to every section
- * store with a no-op listener. Pages that want all five sections can
+ * store with a no-op listener. Pages that want all seven sections can
  * call this once in `onMount` and the returned function on `onDestroy`.
  * Each subscribe triggers the polling lifecycle (initial fetch + interval).
  */
 export function subscribeRouting(): () => void {
 	const unsubs = [
+		dnsRoutesStore.subscribe(() => {}),
+		staticRoutesStore.subscribe(() => {}),
 		accessPoliciesStore.subscribe(() => {}),
 		policyDevicesStore.subscribe(() => {}),
 		policyInterfacesStore.subscribe(() => {}),
@@ -129,6 +159,8 @@ export function subscribeRouting(): () => void {
  * the user sees fresh data even when some sections previously errored.
  */
 export function invalidateAllRouting(): void {
+	dnsRoutesStore.invalidate();
+	staticRoutesStore.invalidate();
 	accessPoliciesStore.invalidate();
 	policyDevicesStore.invalidate();
 	policyInterfacesStore.invalidate();

@@ -393,10 +393,6 @@ var nonPatchableSettings = map[string]struct{}{
 	// fircWebUiOffByPanel — отметка ядра firc (markWebUIOff Manager'а); пишется
 	// ТОЛЬКО проводкой пакета firc.
 	"fircWebUiOffByPanel": {},
-	// routesMigrationOffered — отметка «перенос правил NDMS в firc решён»;
-	// пишется ТОЛЬКО routesmigrate.Runner. Сброс общим PATCH вернул бы окно
-	// переноса уже без файлов правил.
-	"routesMigrationOffered": {},
 }
 
 // TestSettingsPatch_ExcludesServerSecrets pins the intentional exclusion: a
@@ -496,6 +492,7 @@ var blockPatches = map[reflect.Type]reflect.Type{
 	reflect.TypeOf(PingCheckSettingsPatch{}): reflect.TypeOf(PingCheckSettings{}),
 	reflect.TypeOf(PingCheckDefaultsPatch{}): reflect.TypeOf(PingCheckDefaults{}),
 	reflect.TypeOf(UpdateSettingsPatch{}):    reflect.TypeOf(UpdateSettings{}),
+	reflect.TypeOf(DNSRouteSettingsPatch{}):  reflect.TypeOf(DNSRouteSettings{}),
 	reflect.TypeOf(GeoFileSettingsPatch{}):   reflect.TypeOf(GeoFileSettings{}),
 }
 

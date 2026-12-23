@@ -50,8 +50,10 @@ func New() *History {
 // The first call per tunnel is a baseline (no point emitted).
 // Counter resets (dRx < 0 or dTx < 0) are skipped.
 func (h *History) Feed(tunnelID string, rxBytes, txBytes int64) {
-	now := time.Now().Unix()
+	h.feedAt(tunnelID, time.Now().Unix(), rxBytes, txBytes)
+}
 
+func (h *History) feedAt(tunnelID string, now, rxBytes, txBytes int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -189,8 +191,11 @@ func (h *History) prune() {
 			i++
 		}
 		if i == len(th.points) {
-			// All expired — remove tunnel entry entirely.
-			delete(h.tunnels, id)
+			if th.lastTime < cutoff {
+				delete(h.tunnels, id)
+			} else {
+				th.points = nil
+			}
 		} else if i > 0 {
 			th.points = th.points[i:]
 		}

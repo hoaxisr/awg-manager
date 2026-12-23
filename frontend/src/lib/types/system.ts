@@ -1,3 +1,4 @@
+import type { UsageLevel } from './usageLevel';
 
 // ─────────────────────────────────────────────
 // #region System — info, WAN, interfaces
@@ -206,6 +207,13 @@ export interface DownloadSettings {
 	routeKind?: 'direct' | 'awg' | 'iface' | 'singbox' | 'subscription';
 }
 
+export interface DNSRouteSettings {
+	autoRefreshEnabled: boolean;
+	refreshIntervalHours: number;
+	refreshMode?: string;       // "interval" (default) or "daily"
+	refreshDailyTime?: string;  // "HH:MM" 24h format
+}
+
 export interface GeoFileSettings {
 	autoRefreshEnabled: boolean;
 	refreshIntervalHours: number;
@@ -225,6 +233,7 @@ type PatchOf<T> = T extends readonly unknown[] ? T : T extends object ? { [K in 
 export type SettingsPatch = PatchOf<Settings>;
 
 export interface Settings {
+	schemaVersion?: number;
 	authEnabled: boolean;
 	/**
 	 * Session idle lifetime in hours (1..720, default 24). Optional —
@@ -250,8 +259,10 @@ export interface Settings {
 	disableMemorySaving: boolean;
 	updates: UpdateSettings;
 	download: DownloadSettings;
+	dnsRoute: DNSRouteSettings;
 	geoFile: GeoFileSettings;
 	connectivityCheckUrl: string;
+	usageLevel: UsageLevel;
 	monitoringExcludedTunnels?: string[];
 	/**
 	 * Адрес bootstrap-резолвера sing-box (dns-bootstrap в 00-base.json):

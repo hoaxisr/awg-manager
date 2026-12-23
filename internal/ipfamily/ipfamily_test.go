@@ -1,6 +1,9 @@
 package ipfamily
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestIsIPv6 — #1011: IPv6 приходит в список и подсетью, и голым адресом (он
 // попадает в домены). Оба должны отсеиваться, а IPv4, теги и домены — нет.
@@ -26,5 +29,12 @@ func TestIsIPv6(t *testing.T) {
 		if got := IsIPv6(in); got != want {
 			t.Errorf("IsIPv6(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+func TestWithoutIPv6KeepsOrder(t *testing.T) {
+	got := WithoutIPv6([]string{"b.com", "2001:db8::/32", "10.0.0.0/8", "::ffff:10.0.0.0/104", "a.com"})
+	if want := []string{"b.com", "10.0.0.0/8", "a.com"}; !slices.Equal(got, want) {
+		t.Fatalf("WithoutIPv6 = %v, want %v", got, want)
 	}
 }

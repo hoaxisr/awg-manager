@@ -29,9 +29,43 @@ type Deps interface {
 	// tunnel afterwards with any address conflicts the edit introduced.
 	UpdateTunnelSettings(ctx context.Context, in TunnelSettingsInput) (TunnelDetail, []string, error)
 
-	// ListRoutingTargets returns what traffic can be sent through, as the
-	// web interface's target picker lists it, without the WireGuard servers.
+	ListDNSRoutes(ctx context.Context) ([]DNSRoute, error)
+	// GetDNSRoute returns one list in full — Domains uncapped, plus the
+	// excludes and subscriptions the list view drops. The tool pages
+	// Domains; implementations must not truncate them here.
+	GetDNSRoute(ctx context.Context, id string) (DNSRouteDetail, error)
+	// ListDNSRouteDetails returns every list in full in one call, for
+	// tools that must match against whole lists (explain_route).
+	ListDNSRouteDetails(ctx context.Context) ([]DNSRouteDetail, error)
+	AddDNSRoute(ctx context.Context, in DNSRouteInput) (DNSRoute, error)
+	// UpdateDNSRoute applies a partial edit and returns the list as it
+	// stands afterwards. warnings carries losses the edit caused that the
+	// caller did not ask for — replacing a multi-target list's routes with
+	// the single tunnel the input names.
+	UpdateDNSRoute(ctx context.Context, in DNSRouteUpdate) (updated DNSRoute, warnings []string, err error)
+	// SetDNSRouteEnabled toggles a list on or off and returns it as it
+	// stands afterwards. Reversible: the record survives either way.
+	SetDNSRouteEnabled(ctx context.Context, id string, enabled bool) (DNSRoute, error)
+	// RemoveDNSRoute deletes the list and returns it as it was; the
+	// deletion is permanent, so the record is the only thing left to show
+	// the user. See tools_routing.go removedDNSOut.
+	RemoveDNSRoute(ctx context.Context, id string) (DNSRoute, error)
+
+	// ListRoutingTargets returns what a routing list can send traffic
+	// through, as the web interface's target picker lists it, without the
+	// WireGuard servers.
 	ListRoutingTargets(ctx context.Context) ([]RoutingTarget, error)
+
+	ListStaticRoutes(ctx context.Context) ([]StaticRoute, error)
+	// UpdateStaticRoute applies a partial edit and returns the list as it
+	// stands afterwards; the kill switch, the icon and the on/off state
+	// survive an edit that does not name them.
+	UpdateStaticRoute(ctx context.Context, in StaticRouteUpdate) (StaticRoute, error)
+	AddStaticRoute(ctx context.Context, in StaticRouteInput) (StaticRoute, error)
+	// SetStaticRouteEnabled is SetDNSRouteEnabled for subnet lists.
+	SetStaticRouteEnabled(ctx context.Context, id string, enabled bool) (StaticRoute, error)
+	// RemoveStaticRoute deletes the list and returns it as it was.
+	RemoveStaticRoute(ctx context.Context, id string) (StaticRoute, error)
 
 	ListClientRoutes(ctx context.Context) ([]ClientRoute, error)
 	SetClientRoute(ctx context.Context, in ClientRouteInput) (*ClientRoute, error) // nil when removed
@@ -103,7 +137,7 @@ type Deps interface {
 	RunPingCheck(ctx context.Context) (PingCheckRun, error)
 
 	// ResolveDomain looks a domain up (IPv4 only), for explain_route's
-	// address-based verdicts. A lookup failure is returned as an error; the
+	// subnet comparison. A lookup failure is returned as an error; the
 	// tool degrades rather than failing the whole call.
 	ResolveDomain(ctx context.Context, domain string) ([]string, error)
 

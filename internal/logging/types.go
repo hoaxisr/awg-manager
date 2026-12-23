@@ -46,6 +46,8 @@ const (
 	SubTest           = "test"
 	SubSignature      = "signature"
 	SubWarpScout      = "warpscout"
+	SubDnsRoute       = "dns-route"
+	SubStaticRoute    = "static-route"
 	SubAccessPolicy   = "access-policy"
 	SubClientRoute    = "client-route"
 	SubSingboxRouter  = "singbox-router"
@@ -82,7 +84,7 @@ const (
 	SubNDMSEvents     = "ndms-events"  // NDMS hook events
 	SubNDMSMetrics    = "ndms-metrics" // NDMS metrics poller
 	SubServerListen   = "server-listen"
-	SubTools          = "tools" // system tools (files, services, opkg)
+	SubTools          = "tools" // expert system tools (files, services, opkg)
 
 	// Singbox bucket subgroups
 	SubSBInbound  = "inbound"
@@ -121,7 +123,7 @@ var KnownSubgroups = map[string][]string{
 		SubPingcheck, SubConnectivity, SubTest, SubSignature, SubWarpScout,
 	},
 	GroupRouting: {
-		SubAccessPolicy, SubClientRoute,
+		SubDnsRoute, SubStaticRoute, SubAccessPolicy, SubClientRoute,
 		SubSingboxRouter, SubAutolist, SubBypassSet, SubSubscription, SubDeviceProxy, SubGeoData, SubRoutingCatalog,
 		SubAWGOutbounds, SubProxy,
 	},

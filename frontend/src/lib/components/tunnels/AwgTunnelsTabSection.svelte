@@ -179,7 +179,7 @@
 		<div class="toolbar-actions">
 			<TunnelToolbarViewRow
 				sourceRowCount={ctx.awgSourceRowCount}
-				showViewToggle
+				showViewToggle={ctx.showAwgViewModeSwitch}
 				searchQuery={ctx.awgListSearchQuery}
 				onSearchChange={(value) => (ctx.awgListSearchQuery = value)}
 			>
@@ -293,6 +293,8 @@
 					<span title={tunnel.locked ? m.tunnels_card_locked_title() : undefined}>
 						<Toggle
 							checked={ctx.isManagedTunnelOn(tunnel)}
+							controlled
+							loading={ctx.toggleLoading[tunnel.id] ?? false}
 							size="sm"
 							variant="flip"
 							tint={awgToggleTint(tunnel, connectivity)}

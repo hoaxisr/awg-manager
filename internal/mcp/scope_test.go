@@ -70,7 +70,9 @@ func TestScope_ReadOnlyKeyCannotWrite(t *testing.T) {
 	writes := map[string]map[string]any{
 		"control_tunnel":           {"tunnelId": "tn-1", "action": "stop"},
 		"create_tunnel":            {"name": "X", "config": "[Interface]\n[Peer]\n"},
-		"delete_access_policy":     {"policy": "Policy0"},
+		"remove_dns_route":         {"routeId": "dl-1"},
+		"set_dns_route_enabled":    {"routeId": "dl-1", "enabled": false},
+		"update_dns_route":         {"routeId": "dl-1", "name": "X"},
 		"set_client_route_enabled": {"clientIp": "192.168.1.10", "enabled": false},
 		"control_singbox":          {"action": "stop"},
 		"run_pingcheck":            {},
@@ -109,12 +111,12 @@ func TestScope_ReadOnlyKeyChangesNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 
-	if res, _ := callTool(t, s, "delete_access_policy", map[string]any{"policy": "Policy0"}); !res.IsError {
+	if res, _ := callTool(t, s, "remove_dns_route", map[string]any{"routeId": "dl-1"}); !res.IsError {
 		t.Fatal("the delete must be refused")
 	}
-	policies, _ := fake.ListAccessPolicies(context.Background())
-	if len(policies) != 1 {
-		t.Fatalf("the refused delete still ran: policies = %d", len(policies))
+	routes, _ := fake.ListDNSRoutes(context.Background())
+	if len(routes) != 1 {
+		t.Fatalf("the refused delete still ran: routes = %d", len(routes))
 	}
 }
 
@@ -337,15 +339,15 @@ func TestScope_ReadOnlyKeyAndRuleEdits(t *testing.T) {
 }
 
 // TestScope_ReadOnlyKeyAndRoutingTargets — список целей читается, правка
-// маршрута — нет.
+// IP-списка — нет.
 func TestScope_ReadOnlyKeyAndRoutingTargets(t *testing.T) {
 	s := scopedSession(t, true)
 	if res, _ := callTool(t, s, "list_routing_targets", nil); res.IsError {
 		t.Errorf("list_routing_targets must be allowed on a read-only key: %s", toolText(res))
 	}
-	res, _ := callTool(t, s, "set_client_route", map[string]any{"clientIp": "192.168.1.10", "tunnelId": "tn-1"})
+	res, _ := callTool(t, s, "update_static_route", map[string]any{"routeId": "sr-1", "name": "x"})
 	if !res.IsError || !strings.Contains(strings.ToLower(toolText(res)), "read-only") {
-		t.Errorf("set_client_route: a read-only key must be refused: %q", toolText(res))
+		t.Errorf("update_static_route: a read-only key must be refused: %q", toolText(res))
 	}
 }
 

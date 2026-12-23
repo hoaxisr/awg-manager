@@ -226,6 +226,26 @@ func (c *HTTPProxyCommands) UpsertPublication(ctx context.Context, spec HTTPProx
 	return c.postAndInvalidate(ctx, payload, "ip http proxy "+spec.Label)
 }
 
+// EnablePreserveHost включает preserve-host у существующей записи
+// `ip http proxy <name>` — в том числе созданной не панелью, поэтому имя не
+// ограничено ValidateKeenDNSLabel. Идёт строкой CLI: она меняет один признак, а
+// сохраняет ли JSON-форма остальные поля записи, на роутере не проверено.
+func (c *HTTPProxyCommands) EnablePreserveHost(ctx context.Context, name string) error {
+	if c == nil || c.poster == nil || c.save == nil {
+		return errors.New("http proxy commands not initialized")
+	}
+	if name == "" || strings.ContainsAny(name, " \t\r\n\"") {
+		return fmt.Errorf("недопустимое имя записи %q", name)
+	}
+	cmd := "ip http proxy " + name + " preserve-host"
+	if err := c.postAndInvalidate(ctx, map[string]any{"parse": cmd}, cmd); err != nil {
+		return err
+	}
+	// Сохраняем только удачу: отказ не должен писать во флеш роутера.
+	c.save.Request()
+	return nil
+}
+
 // DeletePublication removes `ip http proxy <label>` (`no ip http proxy <label>`).
 func (c *HTTPProxyCommands) DeletePublication(ctx context.Context, label string) error {
 	if c == nil || c.poster == nil {

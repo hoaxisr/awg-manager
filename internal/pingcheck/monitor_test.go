@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/dnsroute"
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/httpprobe"
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -126,7 +127,7 @@ func TestSensorTick_KernelRepairsExactlyAtThreshold(t *testing.T) {
 		t.Fatalf("лечение обязано повториться на 6-м провале — счётчик обнулён ПОЛНОСТЬЮ: %d", n)
 	}
 	if len(rec.calls) != 0 {
-		t.Fatalf("endpoint — IP, команд быть не должно, тем более ip link: %v", rec.calls)
+		t.Fatalf("устройства нет, команд быть не должно, тем более ip link: %v", rec.calls)
 	}
 }
 
@@ -184,10 +185,32 @@ func TestSensorTick_ReappliesEndpointWithoutLinkToggle(t *testing.T) {
 	s.sensorTick(m, config)
 
 	want := [][]string{
-		{"/opt/sbin/awg", "set", "opkgtun7", "peer", "pk-awg7", "endpoint", "203.0.113.9:51820"},
+		{"/opt/sbin/awg", "set", "opkgtun7", "listen-port", "0", "peer", "pk-awg7", "endpoint", "203.0.113.9:51820"},
 	}
 	if !reflect.DeepEqual(rec.calls, want) {
 		t.Fatalf("лечение с переехавшим endpoint:\n got %v\nwant %v", rec.calls, want)
+	}
+}
+
+// Endpoint — IP: переприменять нечего, но исходный порт меняется всё равно —
+// иначе у туннеля вне политик на пороге не происходило ничего (#1474).
+func TestSensorTick_RenewsSourcePortWithIPEndpoint(t *testing.T) {
+	orig := httpprobe.Client
+	t.Cleanup(func() { httpprobe.Client = orig })
+	httpprobe.Client = alwaysFailDoer{}
+	s, m, config, rec := newKernelSensorService(t)
+	stubDeviceExists(t, true)
+
+	s.sensorTick(m, config)
+	s.sensorTick(m, config)
+	if len(rec.calls) != 0 {
+		t.Fatalf("до порога команд быть не должно: %v", rec.calls)
+	}
+	s.sensorTick(m, config)
+
+	want := [][]string{{"/opt/sbin/awg", "set", "opkgtun7", "listen-port", "0"}}
+	if !reflect.DeepEqual(rec.calls, want) {
+		t.Fatalf("лечение с IP-endpoint:\n got %v\nwant %v", rec.calls, want)
 	}
 }
 
@@ -225,6 +248,29 @@ func stubIfaceUp(t *testing.T, v bool) {
 	old := ifaceUp
 	ifaceUp = func(string) bool { return v }
 	t.Cleanup(func() { ifaceUp = old })
+}
+
+// #855: провал до порога → лечение → проверка снова успешна. Туннель
+// обязан выйти из failedSet dnsroute-фейловера.
+func TestSensorTick_SuccessAfterRepairRecoversFailover(t *testing.T) {
+	orig := httpprobe.Client
+	t.Cleanup(func() { httpprobe.Client = orig })
+	s, m, config, _ := newKernelSensorService(t)
+	bus := events.NewBus()
+	s.bus = bus
+	fm := dnsroute.NewFailoverManager(nil)
+	fm.StartListener(bus)
+	t.Cleanup(fm.StopListener)
+
+	httpprobe.Client = alwaysFailDoer{}
+	for i := 0; i < 3; i++ {
+		s.sensorTick(m, config)
+	}
+	waitFor(t, func() bool { return fm.IsFailed("awg7") }, "после порога туннель должен попасть в failedSet")
+
+	httpprobe.Client = okDoer{}
+	s.sensorTick(m, config)
+	waitFor(t, func() bool { return !fm.IsFailed("awg7") }, "успешная проверка после лечения обязана вывести туннель из failedSet")
 }
 
 func waitFor(t *testing.T, cond func() bool, msg string) {
@@ -316,7 +362,7 @@ func TestStopMonitoring_WaitsForCheckNow(t *testing.T) {
 }
 
 // Лечение само по себе не восстановление: до успешной проверки статус
-// «recovering» (F747 — прежде pass давало рукопожатие при
+// «recovering» и ни одного pass (F747 — прежде pass давало рукопожатие при
 // мёртвом трафике). Первая успешная проверка — «alive» и переход «recovered».
 func TestSensorTick_RecoveringUntilSuccessfulCheck(t *testing.T) {
 	orig := httpprobe.Client
@@ -324,12 +370,26 @@ func TestSensorTick_RecoveringUntilSuccessfulCheck(t *testing.T) {
 	httpprobe.Client = alwaysFailDoer{}
 	s, m, config, _ := newKernelSensorService(t)
 	s.monitors = map[string]*tunnelMonitor{"awg7": m}
+	bus := events.NewBus()
+	s.bus = bus
+	_, ch, unsub := bus.Subscribe()
+	t.Cleanup(unsub)
 
 	for i := 0; i < 3; i++ {
 		s.sensorTick(m, config)
 	}
 	if got := s.GetTunnelPingStatus("awg7").Status; got != "recovering" {
 		t.Fatalf("после лечения без успешной проверки статус %q, want recovering", got)
+	}
+	for drained := false; !drained; {
+		select {
+		case ev := <-ch:
+			if ev.Type == "pingcheck:state" && ev.Data.(events.PingCheckStateEvent).Status == "pass" {
+				t.Fatal("pass без успешной проверки")
+			}
+		default:
+			drained = true
+		}
 	}
 
 	httpprobe.Client = okDoer{}

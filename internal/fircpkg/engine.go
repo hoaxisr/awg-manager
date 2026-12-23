@@ -20,10 +20,13 @@ var (
 	ErrSingboxActive = errors.New("firc: sing-box is active")
 	// ErrNotSelected — действие требует включённого AWGM Route.
 	ErrNotSelected = errors.New("firc: AWGM Route is not enabled")
-	// ErrBusy — идёт другая операция с пакетом firc.
+	// ErrBusy — идёт другая операция с пакетом firc или переезд.
 	ErrBusy = errors.New("firc: package operation in progress")
 
 	errNoConflict = errors.New("firc: no conflict with sing-box to resolve")
+
+	// ErrNoLegacyRuntime — legacy по файлам: прежнего демона нет, запускать нечего.
+	ErrNoLegacyRuntime = errors.New("Прежнего рантайма нет: AWGM Route запустится после переезда на пакет firc.")
 )
 
 // ErrNotReady — пакет firc в состоянии, где действие недоступно.
@@ -59,7 +62,7 @@ type Engine struct {
 	d   Daemon
 	h   Hooks
 
-	mu       sync.Mutex // общий с операциями пакета; только TryLock
+	mu       sync.Mutex // общий с операциями пакета и переездом; только TryLock
 	conflict atomic.Bool
 }
 
@@ -136,6 +139,19 @@ func (e *Engine) currentEngine(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("routing engine %q is unsupported (must be sing-box or firc)", raw)
 }
 
+// requireRuntime — ready или legacy с прежним рантаймом: есть что запускать.
+func (e *Engine) requireRuntime() error {
+	if err := e.requireState(StateReady, StateLegacy); err != nil {
+		return err
+	}
+	if info, err := e.det.Detect(); err != nil {
+		return err
+	} else if info.NoRuntime {
+		return ErrNoLegacyRuntime
+	}
+	return nil
+}
+
 // requireState — состояние пакета одно из allowed.
 func (e *Engine) requireState(allowed ...State) error {
 	info, err := e.det.Detect()
@@ -150,7 +166,7 @@ func (e *Engine) requireState(allowed ...State) error {
 	return ErrNotReady{Info: info}
 }
 
-// Enable включает AWGM Route: паркует sing-box, запускает демон (он сам
+// Enable включает AWGM Route (в ready и legacy): паркует sing-box, запускает демон (он сам
 // снимает метку) и фиксирует выбор. При работающем sing-box отказывает, ничего
 // не меняя. Сбой после парковки sing-box откатывается в выключенное состояние.
 func (e *Engine) Enable(ctx context.Context) error {
@@ -159,8 +175,14 @@ func (e *Engine) Enable(ctx context.Context) error {
 		return ErrBusy
 	}
 	defer unlock()
+	return e.EnableHeld(ctx)
+}
 
-	if err := e.requireState(StateReady); err != nil {
+// EnableHeld — Enable для того, кто уже держит лок TryLock (переезд).
+func (e *Engine) EnableHeld(ctx context.Context) error {
+	// legacy: пока переезд ждёт, «Запустить» поднимает прежний демон — иначе
+	// «Стоп» был бы необратим до конца переезда (решение владельца 03.12).
+	if err := e.requireRuntime(); err != nil {
 		return err
 	}
 	engine, err := e.currentEngine(ctx)
@@ -222,7 +244,11 @@ func (e *Engine) Disable(ctx context.Context) error {
 		return ErrBusy
 	}
 	defer unlock()
+	return e.DisableHeld(ctx)
+}
 
+// DisableHeld — Disable для того, кто уже держит лок TryLock (переезд).
+func (e *Engine) DisableHeld(ctx context.Context) error {
 	engine, err := e.currentEngine(ctx)
 	if err != nil {
 		return err
@@ -257,6 +283,7 @@ func (e *Engine) disable(ctx context.Context, release bool) error {
 }
 
 // Restart перезапускает демон включённого AWGM Route — работающий или упавший.
+// В legacy тоже: до переезда «Перезапустить» работает тем же скриптом.
 // Сбой AWGM Route не выключает.
 func (e *Engine) Restart(ctx context.Context) error {
 	unlock, ok := e.TryLock()
@@ -265,7 +292,7 @@ func (e *Engine) Restart(ctx context.Context) error {
 	}
 	defer unlock()
 
-	if err := e.requireState(StateReady); err != nil {
+	if err := e.requireRuntime(); err != nil {
 		return err
 	}
 	engine, err := e.currentEngine(ctx)
@@ -288,7 +315,8 @@ func (e *Engine) Restart(ctx context.Context) error {
 
 // Startup — сверка на старте панели (completeFircStartup и п. 6.5 спеки).
 // Вне ready демон не трогается. При включённом AWGM Route: в absent пакета нет —
-// возврат на sing-box; в unsupported («Стоп» доступен) только паркуется sing-box.
+// возврат на sing-box; в legacy (переезд) и unsupported («Стоп» доступен)
+// только паркуется sing-box.
 func (e *Engine) Startup(ctx context.Context) error {
 	unlock, ok := e.TryLock()
 	if !ok {
@@ -301,7 +329,8 @@ func (e *Engine) Startup(ctx context.Context) error {
 		return err
 	}
 	info, derr := e.det.Detect()
-	if derr == nil && info.State == StateAbsent && engine == "firc" {
+	// Legacy по файлам — прежнего демона нет, маршрутизировать некому: как absent.
+	if derr == nil && (info.State == StateAbsent || info.NoRuntime) && engine == "firc" {
 		if err := e.h.ReleaseSingbox(ctx); err != nil {
 			return fmt.Errorf("release sing-box: %w", err)
 		}

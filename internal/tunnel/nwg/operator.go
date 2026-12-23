@@ -432,7 +432,7 @@ func (o *OperatorNativeWG) Start(ctx context.Context, stored *storage.AWGTunnel)
 	// Обфускацию делает userspace-релей, WireGuard под ним обычный — гейт
 	// по AWG-параметрам к этому пути не относится.
 	if stored.Obfuscator != nil {
-		return o.startObfuscated(ctx, stored, iface)
+		return o.addressInUse(ctx, stored, iface, o.startObfuscated(ctx, stored, iface))
 	}
 
 	// Block plain WireGuard configs — user must add AWG obfuscation params first
@@ -441,9 +441,27 @@ func (o *OperatorNativeWG) Start(ctx context.Context, stored *storage.AWGTunnel)
 	}
 
 	if o.useASC(&stored.Interface) {
-		return o.startNative(ctx, stored, iface)
+		return o.addressInUse(ctx, stored, iface, o.startNative(ctx, stored, iface))
 	}
-	return o.startProxy(ctx, stored, iface)
+	return o.addressInUse(ctx, stored, iface, o.startProxy(ctx, stored, iface))
+}
+
+// addressInUse уточняет отказ запуска: адрес туннеля пересекается с другим
+// включённым интерфейсом (F1046). Отказ о другом остаётся как есть. Интерфейс
+// при таком отказе выключен, поэтому DNS, которые запуск уже записал,
+// снимаются, как при остановке.
+func (o *OperatorNativeWG) addressInUse(ctx context.Context, stored *storage.AWGTunnel, iface query.Confirmed, err error) error {
+	var be *transport.BatchError
+	if !errors.As(err, &be) {
+		return err
+	}
+	for _, f := range be.Failures {
+		if inUse := command.AddressConflict(ctx, o.queries, f.Message); inUse != nil {
+			_ = o.SyncDNS(ctx, iface, tunnel.ParseDNSList(stored.Interface.DNS), nil)
+			return inUse
+		}
+	}
+	return err
 }
 
 // startNative starts a tunnel on firmware with native ASC support (>= 5.01.A.4).
@@ -893,7 +911,20 @@ func (o *OperatorNativeWG) postUpBatch(ctx context.Context, iface query.Confirme
 	refused := o.queries.Interfaces.ExpectConf(iface.Name(), up)
 	cmds = append(cmds, payloads.CmdInterfaceUp(iface, up))
 	res, err := o.postIfaceBatch(ctx, iface, cmds)
-	if err != nil && upRefused(res, err, len(cmds)-1) {
+	// Отказ `up` NDMS кладёт в interface.up.status[] (стенд 5.02, F1046), а
+	// PostBatch смотрит только верх элемента: без этой проверки туннель
+	// считался бы запущенным при выключенном интерфейсе. Отказ соседнего
+	// элемента отказ самого `up` не заслоняет.
+	last := len(cmds) - 1
+	if last < len(res) && !(err != nil && upRefused(res, err, last)) {
+		if msgs := command.StatusErrors(res[last]); len(msgs) > 0 {
+			be := &transport.BatchError{Total: len(res)}
+			errors.As(err, &be)
+			be.Failures = append(be.Failures, transport.BatchElementError{Index: last, Message: strings.Join(msgs, "; ")})
+			err = be
+		}
+	}
+	if err != nil && upRefused(res, err, last) {
 		refused()
 	}
 	return res, err

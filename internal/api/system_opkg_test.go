@@ -14,7 +14,7 @@ import (
 // newOpkgHandler подсовывает вместо opkg скрипт с заданным поведением.
 func newOpkgHandler(t *testing.T, script string) *SystemToolsHandler {
 	t.Helper()
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, "expert")
 	bin := filepath.Join(t.TempDir(), "opkg")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

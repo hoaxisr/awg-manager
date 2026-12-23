@@ -86,6 +86,8 @@ func TestServer_ListsToolsWithAnnotations(t *testing.T) {
 	want := []string{
 		"get_system_status", "get_firc_status", "get_firc_group", "list_firc_tunnels", "get_firc_events", "control_firc", "add_firc_rule", "remove_firc_rule", "sync_firc_group", "list_singbox_awg_outbounds", "get_keendns_cloud", "get_logs", "test_connectivity", "check_ip", "get_monitoring_matrix", "run_pingcheck", "list_connections", "get_pingcheck_logs", "run_diagnostics", "run_diagnostics_with_restart", "get_diagnostics",
 		"list_tunnels", "get_tunnel", "control_tunnel", "create_tunnel", "replace_tunnel_config", "export_tunnel_config",
+		"list_dns_routes", "get_dns_route", "add_dns_route", "update_dns_route", "set_dns_route_enabled", "remove_dns_route",
+		"list_static_routes", "add_static_route", "set_static_route_enabled", "remove_static_route",
 		"list_client_routes", "set_client_route", "set_client_route_enabled",
 		"list_access_policies", "list_devices", "explain_route",
 		"list_managed_servers", "list_server_peers", "add_server_peer", "set_server_peer_enabled", "get_server_peer_config", "control_singbox", "list_singbox_tunnels", "singbox_delay_check",
@@ -99,7 +101,7 @@ func TestServer_ListsToolsWithAnnotations(t *testing.T) {
 		"add_singbox_dns_rewrite", "update_singbox_dns_rewrite", "delete_singbox_dns_rewrite",
 		"add_singbox_rule", "update_singbox_rule", "move_singbox_rule", "delete_singbox_rule",
 		"set_singbox_route_final", "add_singbox_ruleset", "delete_singbox_ruleset",
-		"list_routing_targets",
+		"list_routing_targets", "update_static_route",
 		"create_singbox_subscription", "delete_singbox_subscription", "refresh_singbox_subscription", "set_singbox_subscription_settings",
 		"exclude_singbox_subscription_servers", "restore_singbox_subscription_servers", "add_singbox_tunnel", "delete_singbox_tunnel",
 		"update_tunnel_settings", "list_singbox_connections", "run_tunnel_diagnostics",
@@ -133,9 +135,11 @@ func TestServer_ListsToolsWithAnnotations(t *testing.T) {
 	if a := byName["control_tunnel"].Annotations; a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint {
 		t.Error("control_tunnel must be a non-destructive write")
 	}
+	// Deleting a routing list is permanent and MCP cannot recreate it, so
+	// the host must get the chance to ask the user first.
 	// A deletion in the shared draft is destructive (README "Annotations"):
 	// once applied, nothing in MCP recreates the rule or the set.
-	for _, n := range []string{"delete_singbox_rule", "delete_singbox_ruleset", "delete_singbox_subscription", "delete_singbox_tunnel", "delete_access_policy", "discard_singbox_user_config"} {
+	for _, n := range []string{"remove_dns_route", "remove_static_route", "delete_singbox_rule", "delete_singbox_ruleset", "delete_singbox_subscription", "delete_singbox_tunnel", "delete_access_policy", "discard_singbox_user_config"} {
 		a := byName[n].Annotations
 		if a.ReadOnlyHint || a.DestructiveHint == nil || !*a.DestructiveHint {
 			t.Errorf("%s must be annotated destructive", n)
@@ -152,7 +156,7 @@ func TestServer_ListsToolsWithAnnotations(t *testing.T) {
 			t.Errorf("%s must be a non-destructive write", n)
 		}
 	}
-	for _, n := range []string{"create_singbox_outbound_group", "create_singbox_subscription_group", "add_singbox_subscription_server"} {
+	for _, n := range []string{"create_singbox_outbound_group", "create_singbox_subscription_group", "add_singbox_subscription_server", "update_dns_route"} {
 		if byName[n].Annotations.IdempotentHint {
 			t.Errorf("%s must not claim to be idempotent", n)
 		}

@@ -11,9 +11,9 @@ import (
 
 // Монитор процессов: снимок CPU/памяти/процессов и завершение процесса.
 // ProcSnapshot returns current CPU, RAM, and process top list.
-// @Summary ProcSnapshot
-// @Description ProcSnapshot
-// @Tags system
+// @Summary ProcSnapshot (Expert only)
+// @Description ProcSnapshot (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth
@@ -38,9 +38,9 @@ func (h *SystemToolsHandler) ProcSnapshot(w http.ResponseWriter, r *http.Request
 }
 
 // ProcKill terminates a process by PID with signal.
-// @Summary ProcKill
-// @Description ProcKill
-// @Tags system
+// @Summary ProcKill (Expert only)
+// @Description ProcKill (Expert only)
+// @Tags system,expert
 // @Accept json
 // @Produce json
 // @Security CookieAuth

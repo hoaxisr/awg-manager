@@ -2,7 +2,6 @@ package storage
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +76,71 @@ func TestSettingsStore_LoadDefault(t *testing.T) {
 	}
 	if settings.Download.RouteTag != "direct" {
 		t.Errorf("Download.RouteTag = %q, want direct", settings.Download.RouteTag)
+	}
+}
+
+func TestSettingsStore_MigrateFromV1(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Create v1 settings file (without pingCheck and server)
+	v1Settings := map[string]interface{}{
+		"schemaVersion": 1,
+		"authEnabled":   false,
+	}
+	data, _ := json.Marshal(v1Settings)
+	os.WriteFile(filepath.Join(tmpDir, "settings.json"), data, 0644)
+
+	store := NewSettingsStore(tmpDir)
+	settings, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	// Should be migrated to v2
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
+	}
+
+	// Original value should be preserved
+	if settings.AuthEnabled {
+		t.Error("AuthEnabled = true, want false (preserved from v1)")
+	}
+
+	// New fields should have defaults
+	if settings.Server.Port != DefaultPort {
+		t.Errorf("Server.Port = %d, want %d", settings.Server.Port, DefaultPort)
+	}
+	if settings.PingCheck.Defaults.Method != "http" {
+		t.Errorf("PingCheck.Defaults.Method = %s, want http", settings.PingCheck.Defaults.Method)
+	}
+	if settings.SingboxRouter.DeviceMode != "policy" {
+		t.Errorf("SingboxRouter.DeviceMode = %q, want policy", settings.SingboxRouter.DeviceMode)
+	}
+	if !settings.SingboxRouter.SnifferEnabled {
+		t.Error("SingboxRouter.SnifferEnabled = false, want true")
+	}
+}
+
+func TestSettingsStore_MigratePortFile(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Create old port file
+	os.WriteFile(filepath.Join(tmpDir, "port"), []byte("8888"), 0644)
+
+	store := NewSettingsStore(tmpDir)
+	settings, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	// Port should be read from port file
+	if settings.Server.Port != 8888 {
+		t.Errorf("Server.Port = %d, want 8888 (from port file)", settings.Server.Port)
+	}
+
+	// Port file should be removed
+	if _, err := os.Stat(filepath.Join(tmpDir, "port")); !os.IsNotExist(err) {
+		t.Error("Port file should be removed after migration")
 	}
 }
 
@@ -158,7 +222,7 @@ func TestSettingsStore_BackwardCompatibility(t *testing.T) {
 
 	// Simulate old settings file without disableMemorySaving field
 	oldSettings := `{
-		"schemaVersion": 42,
+		"schemaVersion": 2,
 		"authEnabled": true,
 		"server": {"port": 2222, "interface": "br0"},
 		"pingCheck": {"enabled": false, "defaults": {"method": "http", "target": "8.8.8.8", "interval": 45, "failThreshold": 3}}
@@ -182,7 +246,7 @@ func TestSettings_MigrateLegacyManagedServer(t *testing.T) {
 	path := filepath.Join(tmpDir, "settings.json")
 	// Seed with legacy singular shape.
 	legacy := `{
-        "schemaVersion": 42,
+        "schemaVersion": 13,
         "managedServer": {"interfaceName":"Wireguard4","address":"10.66.66.1","mask":"255.255.255.0","listenPort":51820,"policy":"none","peers":[]}
     }`
 	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
@@ -221,7 +285,7 @@ func TestSettingsStore_LoadDedupesManagedServers(t *testing.T) {
 	// settings.json with three duplicate Wireguard4 entries (reproduces
 	// the on-disk state observed on a real user's router).
 	corrupt := `{
-        "schemaVersion": 42,
+        "schemaVersion": 17,
         "managedServers": [
             {"interfaceName":"Wireguard4","address":"10.0.0.1","mask":"255.255.255.0","listenPort":51820,"policy":"none","peers":[]},
             {"interfaceName":"Wireguard4","address":"10.0.0.1","mask":"255.255.255.0","listenPort":51820,"policy":"none","peers":[]},
@@ -259,6 +323,52 @@ func TestSettingsStore_LoadDedupesManagedServers(t *testing.T) {
 	}
 }
 
+func TestSettings_MigrateV23toV24_KeepsLegacyNonDirectRouteKindEmpty(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "settings.json")
+	legacy := `{"schemaVersion":23,"authEnabled":false,"usageLevel":"basic","download":{"routeTag":"sample-route","routeKind":""}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if s.Download.RouteTag != "sample-route" {
+		t.Fatalf("download.routeTag = %q, want sample-route", s.Download.RouteTag)
+	}
+	if s.Download.RouteKind != "" {
+		t.Fatalf("download.routeKind = %q, want empty", s.Download.RouteKind)
+	}
+}
+
+func TestSettings_MigrateV24toV25_SetsPingTargets(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacy := `{"schemaVersion":24,"authEnabled":false,"usageLevel":"basic","pingCheck":{"defaults":{"target":"  "}}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if s.PingCheck.Defaults.Target != DefaultPingCheckTarget {
+		t.Fatalf("ping target = %q, want %q", s.PingCheck.Defaults.Target, DefaultPingCheckTarget)
+	}
+	if s.ConnectivityCheckURL != DefaultConnectivityCheckURL {
+		t.Fatalf("connectivity URL = %q, want %q", s.ConnectivityCheckURL, DefaultConnectivityCheckURL)
+	}
+}
+
 func TestSettingsStore_GetManagedServersDedupes(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := NewSettingsStore(tmpDir)
@@ -278,13 +388,35 @@ func TestSettingsStore_GetManagedServersDedupes(t *testing.T) {
 	}
 }
 
-func TestLoadFreshInstallPersistsSchema(t *testing.T) {
+func TestSettingsMigrationV8_SchemaVersion(t *testing.T) {
+	tmpDir := t.TempDir()
+	store := NewSettingsStore(tmpDir)
+
+	v7 := `{"schemaVersion":7,"authEnabled":false,"server":{"port":2222,"interface":"br0"},"pingCheck":{},"logging":{},"backendMode":"auto","bootDelaySeconds":0,"updates":{}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(v7), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
+	}
+}
+
+func TestLoadFreshInstallSetsBasic(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := NewSettingsStore(tmpDir)
 
 	settings, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	if settings.UsageLevel != UsageLevelBasic {
+		t.Errorf("fresh install UsageLevel = %q, want %q", settings.UsageLevel, UsageLevelBasic)
 	}
 	if settings.SchemaVersion != CurrentSchemaVersion {
 		t.Errorf("fresh install SchemaVersion = %d, want %d", settings.SchemaVersion, CurrentSchemaVersion)
@@ -295,8 +427,46 @@ func TestLoadFreshInstallPersistsSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read settings.json: %v", err)
 	}
-	if !strings.Contains(string(data), fmt.Sprintf(`"schemaVersion": %d`, CurrentSchemaVersion)) {
-		t.Errorf("settings.json missing schemaVersion:\n%s", data)
+	if !strings.Contains(string(data), `"usageLevel": "basic"`) {
+		t.Errorf("settings.json missing basic usageLevel:\n%s", data)
+	}
+}
+
+func TestLoadUpgradeFromV15SetsAdvanced(t *testing.T) {
+	tmpDir := t.TempDir()
+	v15 := `{
+		"schemaVersion": 15,
+		"authEnabled": false,
+		"onboardingCompleted": true,
+		"server": {"port": 2222, "interface": "br0"},
+		"pingCheck": {"enabled": false, "defaults": {"method":"http","target":"8.8.8.8","interval":45,"failThreshold":3}},
+		"logging": {"enabled": true, "maxAge": 2},
+		"disableMemorySaving": false,
+		"updates": {"checkEnabled": true},
+		"dnsRoute": {"autoRefreshEnabled": false, "refreshIntervalHours": 0},
+		"singboxRouter": {"enabled": false, "policyName": ""}
+	}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(v15), 0644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	store := NewSettingsStore(tmpDir)
+	settings, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if settings.UsageLevel != UsageLevelAdvanced {
+		t.Errorf("upgrade UsageLevel = %q, want %q", settings.UsageLevel, UsageLevelAdvanced)
+	}
+	if settings.SchemaVersion != unmarkedSchema {
+		t.Errorf("upgrade SchemaVersion = %d, want %d", settings.SchemaVersion, unmarkedSchema)
+	}
+
+	// Verify legacy field was dropped from the persisted file.
+	data, _ := os.ReadFile(filepath.Join(tmpDir, "settings.json"))
+	if strings.Contains(string(data), "onboardingCompleted") {
+		t.Errorf("legacy onboardingCompleted field still present:\n%s", data)
 	}
 }
 
@@ -309,6 +479,86 @@ func TestSettings_CreateNDMSProxyForSingbox_DefaultTrue(t *testing.T) {
 	}
 	if !s.CreateNDMSProxyForSingbox {
 		t.Errorf("CreateNDMSProxyForSingbox default = %v, want true (back-compat)", s.CreateNDMSProxyForSingbox)
+	}
+}
+
+func TestSettings_MigrateV19toV20_SetsTrueOnExistingInstall(t *testing.T) {
+	tmpDir := t.TempDir()
+	// Write a v19 settings file without the new field.
+	legacy := `{"schemaVersion":19,"authEnabled":false,"usageLevel":"basic"}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Errorf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if !s.CreateNDMSProxyForSingbox {
+		t.Errorf("migration should set CreateNDMSProxyForSingbox=true for existing installs (back-compat)")
+	}
+}
+
+func TestSettings_MigrateV20toV21_SetsSingboxLogLevel(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacy := `{"schemaVersion":20,"authEnabled":false,"usageLevel":"basic","logging":{"enabled":true,"maxAge":2,"logLevel":"info"}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if s.Logging.SingboxLogLevel != DefaultSingboxLogLevel {
+		t.Fatalf("singboxLogLevel = %q, want %q", s.Logging.SingboxLogLevel, DefaultSingboxLogLevel)
+	}
+}
+
+func TestSettings_MigrateV21toV22_SetsDownloadRouteTag(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacy := `{"schemaVersion":21,"authEnabled":false,"usageLevel":"basic","download":{"routeTag":""}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if s.Download.RouteTag != "direct" {
+		t.Fatalf("download.routeTag = %q, want direct", s.Download.RouteTag)
+	}
+}
+
+func TestSettings_MigrateV23toV24_NormalizesDownloadRouteKind(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacy := `{"schemaVersion":23,"authEnabled":false,"usageLevel":"basic","download":{"routeTag":"  ","routeKind":""}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if s.Download.RouteTag != "direct" {
+		t.Fatalf("download.routeTag = %q, want direct", s.Download.RouteTag)
+	}
+	if s.Download.RouteKind != "direct" {
+		t.Fatalf("download.routeKind = %q, want direct", s.Download.RouteKind)
 	}
 }
 
@@ -337,10 +587,67 @@ func TestSettingsStore_GetSingboxLogLevel_Normalized(t *testing.T) {
 	}
 }
 
+func TestNormalizeUsageLevel(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"basic", "basic"},
+		{"advanced", "advanced"},
+		{"expert", "expert"},
+		{"", "advanced"},
+		{"garbage", "advanced"},
+		{"BASIC", "advanced"}, // case-sensitive
+	}
+	for _, tc := range tests {
+		got := NormalizeUsageLevel(tc.in)
+		if got != tc.want {
+			t.Errorf("NormalizeUsageLevel(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestDefaultSettingsChannelIsStable(t *testing.T) {
 	s := (&SettingsStore{}).defaultSettings()
 	if s.Updates.Channel != "stable" {
 		t.Errorf("default Updates.Channel = %q, want \"stable\"", s.Updates.Channel)
+	}
+}
+
+func TestMigrateToV23SetsStableChannel(t *testing.T) {
+	var s Settings
+	s.SchemaVersion = 22
+	(&SettingsStore{}).migrateToV23(&s)
+	if s.Updates.Channel != "stable" {
+		t.Errorf("after migrateToV23 Channel = %q, want \"stable\"", s.Updates.Channel)
+	}
+	if s.SchemaVersion != 23 {
+		t.Errorf("SchemaVersion = %d, want 23", s.SchemaVersion)
+	}
+}
+
+func TestMigrateToV28RemapsTraceToInfo(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"trace", "info"}, // v21-stamped default, not a user choice
+		{"debug", "debug"},
+		{"warn", "warn"},
+		{"info", "info"},
+		{"", ""}, // left for downstream defaulting
+	}
+	for _, tc := range cases {
+		var s Settings
+		s.SchemaVersion = 27
+		s.Logging.SingboxLogLevel = tc.in
+		(&SettingsStore{}).migrateToV28(&s)
+		if s.Logging.SingboxLogLevel != tc.want {
+			t.Errorf("migrateToV28(%q) SingboxLogLevel = %q, want %q", tc.in, s.Logging.SingboxLogLevel, tc.want)
+		}
+		if s.SchemaVersion != 28 {
+			t.Errorf("SchemaVersion = %d, want 28", s.SchemaVersion)
+		}
 	}
 }
 
@@ -438,6 +745,79 @@ func TestSetOpkgTunNATSegments_PayloadOnly(t *testing.T) {
 	s2, _ := NewSettingsStore(dir).Load()
 	if s2.OpkgTun.PolicyTun != nil {
 		t.Fatalf("payload not cleared: %+v", s2.OpkgTun.PolicyTun)
+	}
+}
+
+func TestMigrateToV26_NATEnabledToMode(t *testing.T) {
+	st := &Settings{SchemaVersion: 25, ManagedServers: []ManagedServer{
+		{InterfaceName: "Wireguard3", NATEnabled: true},
+		{InterfaceName: "Wireguard4", NATEnabled: false},
+	}}
+	migrateNATModes(st)
+	if st.ManagedServers[0].NATMode != "full" {
+		t.Fatalf("NATEnabled=true → full, got %q", st.ManagedServers[0].NATMode)
+	}
+	if st.ManagedServers[1].NATMode != "none" {
+		t.Fatalf("NATEnabled=false → none, got %q", st.ManagedServers[1].NATMode)
+	}
+}
+
+// TestMigrateToV26_PreservesExistingMode: the NATEnabled→mode backfill must
+// skip servers that already carry an explicit NATMode (e.g. internet-only,
+// which has no NATEnabled equivalent), so re-running it is a no-op for them.
+// Exercises the `if NATMode == ""` guard in migrateNATModes directly.
+func TestMigrateToV26_PreservesExistingMode(t *testing.T) {
+	st := &Settings{SchemaVersion: 25, ManagedServers: []ManagedServer{
+		{InterfaceName: "Wireguard3", NATEnabled: false, NATMode: "internet-only"},
+		{InterfaceName: "Wireguard4", NATEnabled: true, NATMode: "none"},
+	}}
+	migrateNATModes(st)
+	if st.ManagedServers[0].NATMode != "internet-only" {
+		t.Errorf("existing internet-only must be preserved, got %q", st.ManagedServers[0].NATMode)
+	}
+	if st.ManagedServers[1].NATMode != "none" {
+		t.Errorf("existing mode must not be re-derived from NATEnabled, got %q", st.ManagedServers[1].NATMode)
+	}
+}
+
+func TestMigrateToV27_SetsRoutingModeTproxy(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacy := `{"schemaVersion":26,"authEnabled":false,"usageLevel":"basic","singboxRouter":{"enabled":true,"deviceMode":"policy"}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if s.SingboxRouter.RoutingMode != "tproxy" {
+		t.Fatalf("routingMode = %q, want tproxy", s.SingboxRouter.RoutingMode)
+	}
+}
+
+// TestMigrateToV27_PreservesExistingMode: the RoutingMode default backfill must
+// skip a config that already carries an explicit mode (e.g. fakeip-tun), so
+// re-running it is a no-op. Exercises the `if RoutingMode == ""` guard.
+func TestMigrateToV27_PreservesExistingMode(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacy := `{"schemaVersion":26,"authEnabled":false,"usageLevel":"basic","singboxRouter":{"enabled":true,"deviceMode":"policy","routingMode":"fakeip-tun"}}`
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	store := NewSettingsStore(tmpDir)
+	s, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if s.SchemaVersion != unmarkedSchema {
+		t.Fatalf("schema = %d, want %d", s.SchemaVersion, unmarkedSchema)
+	}
+	if s.SingboxRouter.RoutingMode != "fakeip-tun" {
+		t.Fatalf("existing routingMode must be preserved, got %q", s.SingboxRouter.RoutingMode)
 	}
 }
 

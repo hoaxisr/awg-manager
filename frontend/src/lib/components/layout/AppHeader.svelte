@@ -5,13 +5,16 @@
 	import BrandLogoMark from './BrandLogoMark.svelte';
 	import SaveStatusLed from './SaveStatusLed.svelte';
 	import NotificationCenter from './NotificationCenter.svelte';
+	import { usageLevel } from '$lib/stores/settings';
 	import type { ThemeState } from '$lib/stores/theme';
+	import { isAppearanceSettingsVisible, isSectionVisible, type Section } from '$lib/types/usageLevel';
 	import { handleVersionBadgeClick } from '$lib/utils/versionBadgeEasterEgg';
 	import { UPDATE_SETTINGS_HREF } from '$lib/utils/settingsLink';
 	import { m } from '$lib/i18n';
 	import { Sun, Moon, Heart, LogOut, X, Menu, Terminal, ChevronRight } from 'lucide-svelte';
 
 	type NavItem = {
+		section: Section;
 		href: string;
 		/** Функция, а не строка: подпись читается при рендере и следует за языком. */
 		label: () => string;
@@ -20,27 +23,32 @@
 
 	const NAV_ITEMS: NavItem[] = [
 		{
+			section: 'tunnels',
 			href: '/',
 			label: m.nav_tunnels,
 			matches: (p) =>
 				p === '/' || p.startsWith('/tunnels') || p.startsWith('/system-tunnels'),
 		},
 		{
+			section: 'servers',
 			href: '/servers',
 			label: m.nav_servers,
 			matches: (p) => p.startsWith('/servers'),
 		},
 		{
+			section: 'routing',
 			href: '/routing',
 			label: m.nav_routing,
 			matches: (p) => p.startsWith('/routing'),
 		},
 		{
+			section: 'diagnostics',
 			href: '/diagnostics',
 			label: m.nav_tools,
 			matches: (p) => p.startsWith('/diagnostics') || p.startsWith('/logs'),
 		},
 		{
+			section: 'settings',
 			href: '/settings',
 			label: m.nav_settings,
 			matches: (p) => p.startsWith('/settings'),
@@ -90,9 +98,13 @@
 		onOpenDonate,
 	}: Props = $props();
 
+	const visibleItems = $derived(
+		NAV_ITEMS.filter((item) => isSectionVisible($usageLevel, item.section)),
+	);
+
 	const currentRoute = $derived.by(() => {
 		const path = $page.url.pathname;
-		return NAV_ITEMS.find((item) => item.matches(path))?.href ?? '';
+		return visibleItems.find((item) => item.matches(path))?.href ?? '';
 	});
 
 	function navigate(value: string) {
@@ -113,12 +125,15 @@
 	const themeDisplayMode = $derived(theme.preset === 'neo' ? theme.legacyMode : theme.mode);
 
 	const onSettingsPage = $derived($page.url.pathname.startsWith('/settings'));
-	const versionClickableOnSettings = $derived(onSettingsPage);
+	const versionClickableOnSettings = $derived(
+		onSettingsPage && ($usageLevel === 'expert' || hasUpdate),
+	);
 
 	function onVersionBadgeClick(event: MouseEvent) {
 		if (!onSettingsPage) return;
 		event.preventDefault();
 		handleVersionBadgeClick({
+			usageLevel: $usageLevel,
 			hasUpdate,
 			onSettingsPage: true,
 		});
@@ -196,7 +211,7 @@
 		{#if authenticated}
 			<nav class="nav" aria-label={m.header_nav_aria()}>
 				<LegacyTabs value={currentRoute} onChange={navigate} variant="underline">
-					{#each NAV_ITEMS as item (item.href)}
+					{#each visibleItems as item (item.section)}
 						<LegacyTab value={item.href}>{item.label().toLocaleUpperCase()}</LegacyTab>
 					{/each}
 				</LegacyTabs>
@@ -212,13 +227,13 @@
 
 			<NotificationCenter {authenticated} />
 
-			{#if authenticated}
+			{#if authenticated && isSectionVisible($usageLevel, 'terminal')}
 				<IconButton ariaLabel={m.nav_terminal()} href="/terminal">
 					<Terminal size={16} aria-hidden="true" />
 				</IconButton>
 			{/if}
 
-			{#if theme.preset !== 'custom'}
+			{#if isAppearanceSettingsVisible($usageLevel) && theme.preset !== 'custom'}
 				<IconButton ariaLabel={themeButtonLabel} onclick={onToggleThemeMode}>
 					{#if themeDisplayMode === 'dark'}
 						<Sun size={16} aria-hidden="true" />
@@ -268,7 +283,7 @@
 			aria-label={m.header_close_menu()}
 		></button>
 		<nav class="mobile-nav" aria-label={m.header_mobile_nav_aria()}>
-			{#each NAV_ITEMS as item (item.href)}
+			{#each visibleItems as item (item.section)}
 				<a
 					href={item.href}
 					class="mobile-nav-link"

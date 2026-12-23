@@ -27,7 +27,7 @@ func (p testDownloadOutboundsProvider) ListDownloadOutbounds(_ context.Context) 
 
 // newSettingsHandlerForTest returns a SettingsHandler backed by an
 // isolated SettingsStore in a temp directory. The store is preloaded so
-// defaults are populated.
+// defaults (including the v16 UsageLevel) are populated.
 //
 // nil AppLogger is intentionally passed — see internal/logging/applogger.go:
 // "Safe to use with nil appLogger — all methods become no-ops."
@@ -159,6 +159,106 @@ func TestUpdate_SingboxLogLevelUnchanged_ApplyCallbackNotCalled(t *testing.T) {
 	}
 }
 
+// TestUpdateUsageLevelAccepted verifies that a valid usageLevel value
+// (here: "expert") is accepted and persisted by the Update handler.
+func TestUpdateUsageLevelAccepted(t *testing.T) {
+	h, store := newSettingsHandlerForTest(t)
+	current, _ := store.Get()
+	// store.Get() returns a pointer into the cache; copy by value so
+	// payload mutations do not retroactively alias the cached state read
+	// back as oldSettings inside the handler.
+	payload := *current
+	payload.UsageLevel = storage.UsageLevelExpert
+	body, _ := json.Marshal(payload)
+
+	req := httptest.NewRequest(http.MethodPost, "/settings/update", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	got, _ := store.Get()
+	if got.UsageLevel != storage.UsageLevelExpert {
+		t.Errorf("UsageLevel after update = %q, want expert", got.UsageLevel)
+	}
+}
+
+// TestUpdateUsageLevelInvalidRejected verifies that an unknown
+// usageLevel value is rejected with 400 and the INVALID_USAGE_LEVEL
+// error code, instead of being silently coerced to a default.
+func TestUpdateUsageLevelInvalidRejected(t *testing.T) {
+	h, _ := newSettingsHandlerForTest(t)
+	body := []byte(`{
+		"schemaVersion": 16,
+		"authEnabled": false,
+		"server": {"port": 2222, "interface": "br0"},
+		"pingCheck": {"enabled": false, "defaults": {"method":"http","target":"8.8.8.8","interval":45,"failThreshold":3}},
+		"logging": {"enabled": true, "maxAge": 2},
+		"disableMemorySaving": false,
+		"updates": {"checkEnabled": true},
+		"dnsRoute": {"autoRefreshEnabled": false},
+		"usageLevel": "garbage",
+		"singboxRouter": {"enabled": false, "policyName": ""}
+	}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/settings/update", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "INVALID_USAGE_LEVEL") {
+		t.Errorf("body missing error code:\n%s", rec.Body.String())
+	}
+}
+
+// TestUpdateUsageLevelEmptyPreserves verifies that a payload that
+// OMITS usageLevel preserves the previously stored value. This is
+// the partial-update defense after the SettingsPatch refactor:
+// nil pointer in the patch DTO means "field absent in payload, keep
+// existing value." An EXPLICIT empty string is now correctly rejected
+// as INVALID_USAGE_LEVEL (separate test).
+func TestUpdateUsageLevelEmptyPreserves(t *testing.T) {
+	h, store := newSettingsHandlerForTest(t)
+
+	// Pre-seed with expert.
+	current, _ := store.Get()
+	seed := *current
+	seed.UsageLevel = storage.UsageLevelExpert
+	if err := store.Update(func(cur *storage.Settings) error { *cur = seed; return nil }); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// Build a payload that OMITS usageLevel entirely. Marshalling the
+	// struct with UsageLevel="" would still serialize the field (no
+	// omitempty), so we hand-craft the raw JSON instead.
+	body := []byte(`{
+		"schemaVersion": 16,
+		"authEnabled": false,
+		"server": {"port": 2222, "interface": "br0"},
+		"pingCheck": {"enabled": false, "defaults": {"method":"http","target":"8.8.8.8","interval":45,"failThreshold":3}},
+		"logging": {"enabled": true, "maxAge": 2},
+		"disableMemorySaving": false,
+		"updates": {"checkEnabled": true, "autoInstallIntervalDays": 7, "autoInstallTime": "05:00"},
+		"dnsRoute": {"autoRefreshEnabled": false},
+		"singboxRouter": {"enabled": false, "policyName": ""}
+	}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/settings/update", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	got, _ := store.Get()
+	if got.UsageLevel != storage.UsageLevelExpert {
+		t.Errorf("UsageLevel = %q after omitted update, want expert (preserved)", got.UsageLevel)
+	}
+}
+
 // TestUpdate_PartialPayload_PreservesOmittedFields verifies the
 // post-refactor defense: a PATCH body containing only one sub-struct
 // must leave every other field of the saved settings untouched.
@@ -172,6 +272,7 @@ func TestUpdate_PartialPayload_PreservesOmittedFields(t *testing.T) {
 	seed.AuthEnabled = true
 	seed.ApiKey = "seeded-key"
 	seed.Server.Port = 3333
+	seed.UsageLevel = storage.UsageLevelExpert
 	if err := store.Update(func(cur *storage.Settings) error { *cur = seed; return nil }); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -194,6 +295,9 @@ func TestUpdate_PartialPayload_PreservesOmittedFields(t *testing.T) {
 	}
 	if got.Server.Port != 3333 {
 		t.Errorf("Server.Port = %d, want 3333 (preserved)", got.Server.Port)
+	}
+	if got.UsageLevel != storage.UsageLevelExpert {
+		t.Errorf("UsageLevel = %q, want expert (preserved)", got.UsageLevel)
 	}
 	if got.Logging.Enabled != false || got.Logging.MaxAge != 4 || got.Logging.LogLevel != "warn" {
 		t.Errorf("Logging not applied as patched: %+v", got.Logging)
@@ -241,6 +345,7 @@ func TestUpdate_FullPayload_BehavesIdenticallyToBefore(t *testing.T) {
 	current, _ := store.Get()
 	payload := *current
 	payload.AuthEnabled = true
+	payload.UsageLevel = storage.UsageLevelExpert
 	payload.Logging.Enabled = false
 	payload.Logging.MaxAge = 7
 	payload.Server.Port = 4444
@@ -254,7 +359,7 @@ func TestUpdate_FullPayload_BehavesIdenticallyToBefore(t *testing.T) {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	got, _ := store.Get()
-	if got.AuthEnabled != true ||
+	if got.AuthEnabled != true || got.UsageLevel != storage.UsageLevelExpert ||
 		got.Logging.Enabled != false || got.Logging.MaxAge != 7 ||
 		got.Server.Port != 4444 {
 		t.Errorf("full-payload identity merge failed: %+v", got)
@@ -424,7 +529,7 @@ type corruptingInspector struct {
 
 func (c corruptingInspector) InspectPort(int, string) ([]sysports.Binding, error) {
 	_ = c.store.Update(func(s *storage.Settings) error {
-		s.Logging.SingboxLogLevel = "garbage" // мимо API такой не пройдёт — имитация будущего писателя
+		s.UsageLevel = "garbage" // мимо API такой не пройдёт — имитация будущего писателя
 		return nil
 	})
 	return nil, nil
@@ -442,8 +547,8 @@ func TestUpdate_MutatorDerivationFailureReportsFieldCode(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "INVALID_SINGBOX_LOG_LEVEL") {
-		t.Fatalf("ожидался код поля INVALID_SINGBOX_LOG_LEVEL, body=%s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "INVALID_USAGE_LEVEL") {
+		t.Fatalf("ожидался код поля INVALID_USAGE_LEVEL, body=%s", rec.Body.String())
 	}
 }
 
@@ -451,7 +556,7 @@ func TestSettingsHandler_UpdatePublishesInvalidation(t *testing.T) {
 	h, _ := newSettingsHandlerForTest(t)
 	p := newBusProbe(t)
 	h.SetEventBus(p.bus())
-	rr := perform(h.Update, http.MethodPost, "/settings", `{"sessionTtlHours":48}`)
+	rr := perform(h.Update, http.MethodPost, "/settings", `{"usageLevel":"expert"}`)
 	if rr.Code != 200 {
 		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -533,7 +638,7 @@ func TestSettingsHandler_ApiKeyChangeNotifiesHook(t *testing.T) {
 		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
 	}
 	expect("patch apiKey", true)
-	if rr := perform(h.Update, http.MethodPost, "/settings", `{"sessionTtlHours":48}`); rr.Code != 200 {
+	if rr := perform(h.Update, http.MethodPost, "/settings", `{"usageLevel":"expert"}`); rr.Code != 200 {
 		t.Fatalf("code=%d", rr.Code)
 	}
 	expect("patch без ключа", false)

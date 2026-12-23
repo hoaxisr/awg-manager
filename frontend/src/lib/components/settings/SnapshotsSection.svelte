@@ -11,6 +11,13 @@
 	import type { UpdateSnapshot, UpdateSnapshotsData } from '$lib/types';
 	import { restoreOp } from './restoreOp.svelte';
 
+	interface Props {
+		/** Своя карточка подписана заголовком — строке он не нужен. */
+		heading?: boolean;
+	}
+
+	let { heading = true }: Props = $props();
+
 	const restore = restoreOp();
 
 	// Список — через стор: снимок, снятый автообновлением, и удаление в другой
@@ -67,7 +74,9 @@
 
 <div class="snapshots">
 	<div class="flex flex-col gap-1">
-		<span class="font-medium">{m.settings_backup_snapshots_label()}</span>
+		{#if heading}
+			<span class="font-medium">{m.settings_backup_snapshots_label()}</span>
+		{/if}
 		<span class="setting-description">
 			{m.settings_backup_snapshots_description({ keep: snapshotKeep, days: snapshotTtlDays })}
 		</span>

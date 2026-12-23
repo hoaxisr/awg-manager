@@ -47,3 +47,74 @@ func TestAddPeer_AllocatesTunnelIPWhenEmpty(t *testing.T) {
 		t.Fatalf("err = %v, want peerip.ErrNoFree", err)
 	}
 }
+
+// interleavedKeyGen — первая генерация ключей (она вне блокировки) успевает
+// выполнить between: соседний запрос проходит целиком между началом добавления
+// пира и его блокировкой.
+type interleavedKeyGen struct {
+	fakeKeyGen
+	between func()
+}
+
+func (g *interleavedKeyGen) GenerateKeyPair(ctx context.Context) (string, string, error) {
+	if f := g.between; f != nil {
+		g.between = nil
+		f()
+	}
+	return g.fakeKeyGen.GenerateKeyPair(ctx)
+}
+
+// Адрес выбирается и проверяется под блокировкой по записи, прочитанной под
+// ней же: что записал сосед, пока ждали, учтено, и отказ — до команд роутеру.
+func TestAddPeer_NeighbourBetweenStartAndLock(t *testing.T) {
+	ctx := context.Background()
+	add := func(ip string) func(*Service) error {
+		return func(s *Service) error {
+			_, err := s.AddPeer(ctx, "Wireguard1", AddPeerRequest{Description: "neighbour", TunnelIP: ip})
+			return err
+		}
+	}
+	for name, tc := range map[string]struct {
+		between  func(*Service) error
+		tunnelIP string
+		want     string // "" — отказ
+	}{
+		"оба без адреса": {add(""), "", "10.0.0.3/32"},
+		"адрес занят":    {add("10.0.0.2/32"), "10.0.0.2/32", ""},
+		"подсеть сменилась, адрес свободный": {func(s *Service) error {
+			return s.Update(ctx, "Wireguard1", UpdateServerRequest{Address: "10.8.0.1", Mask: "24", ListenPort: 51820})
+		}, "", "10.8.0.2/32"},
+		"подсеть сменилась, адрес задан": {func(s *Service) error {
+			return s.Update(ctx, "Wireguard1", UpdateServerRequest{Address: "10.8.0.1", Mask: "24", ListenPort: 51820})
+		}, "10.0.0.2/32", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, store, _ := newCreateTestService(t)
+			addTestServer(t, store, "10.0.0.1", "255.255.255.0")
+			poster := svc.transport.(*recordingPoster)
+			before := 0
+			svc.keyGen = &interleavedKeyGen{between: func() {
+				if err := tc.between(svc); err != nil {
+					t.Errorf("соседний запрос: %v", err)
+				}
+				before = len(snapshotPosts(poster))
+			}}
+			peer, err := svc.AddPeer(ctx, "Wireguard1", AddPeerRequest{Description: "phone", TunnelIP: tc.tunnelIP})
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("добавлен с адресом %s", peer.TunnelIP)
+				}
+				if posts := snapshotPosts(poster)[before:]; len(posts) != 0 {
+					t.Errorf("до отказа ушли команды: %v", posts)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if peer.TunnelIP != tc.want {
+				t.Errorf("адрес %s, нужен %s", peer.TunnelIP, tc.want)
+			}
+		})
+	}
+}

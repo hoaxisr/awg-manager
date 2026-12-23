@@ -33,9 +33,14 @@ const (
 	ResourceSingboxSubscriptions Resource = "singbox.subscriptions"
 	ResourceSingboxRouterStaging Resource = "singbox.router.staging"
 	ResourceSingboxRouterRules   Resource = "singbox.router.rules"
-	ResourceBypassSet            Resource = "bypass-set"
+	// ResourceSingboxFakeIP — конфиг FakeIP (слот 21-fakeip.json) изменён.
+	// Reason — что именно: rules, rulesets, outbounds, dns-….
+	ResourceSingboxFakeIP Resource = "singbox.fakeip"
+	ResourceBypassSet     Resource = "bypass-set"
 
 	ResourceRoutingTunnels          Resource = "routing.tunnels"
+	ResourceRoutingDnsRoutes        Resource = "routing.dnsRoutes"
+	ResourceRoutingStaticRoutes     Resource = "routing.staticRoutes"
 	ResourceRoutingAccessPolicies   Resource = "routing.accessPolicies"
 	ResourceRoutingPolicyDevices    Resource = "routing.policyDevices"
 	ResourceRoutingPolicyInterfaces Resource = "routing.policyInterfaces"
@@ -46,8 +51,8 @@ const (
 
 	// ResourceFirc — состояние пакета firc: статус и управление демоном,
 	// установка/обновление/удаление пакета и ход операции, веб-интерфейс,
-	// мутации через прокси /api/firc/v1/*.
-	// Публикуют FircPkgHandler и проводка fircpkg (Manager).
+	// переезд с прежнего AWGM Route, мутации через прокси /api/firc/v1/*.
+	// Публикуют FircPkgHandler и проводка fircpkg (Manager, переезд).
 	ResourceFirc Resource = "firc"
 	// ResourceServersIngress — VLESS/XHTTP, Telegram-прокси и CDN-диспетчер:
 	// конфиг и рантайм. Отдельно от ResourceServers, который приходит на
@@ -59,9 +64,6 @@ const (
 	ResourceSingboxDesyncScan Resource = "singbox.router.desyncScan"
 	// ResourceObfuscatorBinaries — установка и удаление бинарей wg-obfuscator.
 	ResourceObfuscatorBinaries Resource = "obfuscator.binaries"
-	// ResourceRoutesMigration — перенос правил NDMS в группы firc: ожидание,
-	// прогноз и отчёт. Публикует RoutesMigrationHandler после run/decline.
-	ResourceRoutesMigration Resource = "routesMigration"
 )
 
 // AllResources — перечень всего набора для сверки с фронтом.
@@ -80,8 +82,11 @@ var AllResources = []Resource{
 	ResourceSingboxSubscriptions,
 	ResourceSingboxRouterStaging,
 	ResourceSingboxRouterRules,
+	ResourceSingboxFakeIP,
 	ResourceBypassSet,
 	ResourceRoutingTunnels,
+	ResourceRoutingDnsRoutes,
+	ResourceRoutingStaticRoutes,
 	ResourceRoutingAccessPolicies,
 	ResourceRoutingPolicyDevices,
 	ResourceRoutingPolicyInterfaces,
@@ -93,7 +98,6 @@ var AllResources = []Resource{
 	ResourceKeenDNSCloud,
 	ResourceSingboxDesyncScan,
 	ResourceObfuscatorBinaries,
-	ResourceRoutesMigration,
 }
 
 // Publisher — минимум шины, которого хватает для подсказки инвалидации.

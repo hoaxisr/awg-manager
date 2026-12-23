@@ -3,7 +3,6 @@ package cdndispatcher
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -13,36 +12,64 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/logging"
+	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
+	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 )
 
 // Dispatcher coordinates HTTP traffic from the router's origin proxy port (default :9009)
 // to either Xray (for VPN path e.g. /cdn-bridge) or Telegram WEB Proxy (for /?bridge= and /api/v1).
 type Dispatcher struct {
-	mu              sync.Mutex
-	dataDir         string
-	cfg             Config
-	snapshot        atomic.Pointer[routeSnapshot]
-	server          *http.Server
-	listener        net.Listener
-	exited          chan struct{}
-	running         bool
-	rci             RCIReader // ставится до Start; nil — preserve-host не проверяем
+	mu       sync.Mutex
+	dataDir  string
+	cfg      Config
+	snapshot atomic.Pointer[routeSnapshot]
+	server   *http.Server
+	listener net.Listener
+	exited   chan struct{}
+	running  bool
+
+	// Публикации роутера; ставятся до Start, nil — preserve-host не проверяем.
+	proxies  HTTPProxyReader
+	preserve PreserveHostEnabler
+	appLog   *logging.ScopedLogger
+
+	preserveMu sync.Mutex // одна проверка публикаций за раз
+
+	// Мультиплексор Telegram в этом же процессе и его действующий порт.
 	inProcessTgMux  http.Handler
 	inProcessTgPort func() int
 }
 
-// RCIReader — чтение RCI через общий NDMS-клиент (семафор, токен, User-Agent).
-type RCIReader interface {
-	GetRaw(ctx context.Context, path string) ([]byte, error)
+// HTTPProxyReader читает записи `ip http proxy` (ndms/query.HTTPProxyStore).
+type HTTPProxyReader interface {
+	FetchConfigUncached(ctx context.Context) (*ndmsquery.HTTPProxyConfigSnapshot, error)
 }
 
-// SetRCI задаёт читателя RCI; вызывать до Start.
-func (d *Dispatcher) SetRCI(rci RCIReader) { d.rci = rci }
+// PreserveHostEnabler включает preserve-host у существующей записи
+// (ndms/command.HTTPProxyCommands).
+type PreserveHostEnabler interface {
+	EnablePreserveHost(ctx context.Context, name string) error
+}
+
+// SetHTTPProxies задаёт доступ к публикациям роутера; вызывать до Start.
+func (d *Dispatcher) SetHTTPProxies(r HTTPProxyReader, w PreserveHostEnabler) {
+	d.proxies, d.preserve = r, w
+}
+
+// SetAppLogger подключает журнал приложения; вызывать до Start.
+func (d *Dispatcher) SetAppLogger(appLogger logging.AppLogger) {
+	d.appLog = logging.NewScopedLogger(appLogger, logging.GroupServer, logging.SubProxy)
+}
 
 // SetInProcessTgMux registers the in-process Telegram Web Proxy multiplexer handler and its
 // active TCP port getter. When a Telegram route targets that loopback port, Dispatcher invokes
@@ -82,58 +109,6 @@ func parseLoopbackHTTPPort(u *url.URL) (int, bool) {
 		return 0, false
 	}
 	return p, true
-}
-
-func headerContainsToken(h http.Header, key, token string) bool {
-	for _, v := range h.Values(key) {
-		for _, part := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(part), token) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// stripInProcessHopByHop mirrors httputil.ReverseProxy's hop-by-hop and forwarding header
-// sanitization before Dispatcher injects its own Host, X-Forwarded-*, and X-Awgm-Proxy-Hop
-// headers for an in-process Mux call.
-func stripInProcessHopByHop(h http.Header) {
-	upgradeType := ""
-	if headerContainsToken(h, "Connection", "upgrade") {
-		upgradeType = strings.TrimSpace(h.Get("Upgrade"))
-	}
-	for _, connVal := range h.Values("Connection") {
-		for _, f := range strings.Split(connVal, ",") {
-			f = strings.TrimSpace(f)
-			if f == "" || strings.EqualFold(f, "X-Awgm-Proxy-Hop") {
-				continue
-			}
-			h.Del(f)
-		}
-	}
-	for _, key := range []string{
-		"Connection",
-		"Keep-Alive",
-		"Proxy-Authenticate",
-		"Proxy-Authorization",
-		"Proxy-Connection",
-		"Te",
-		"Trailer",
-		"Trailers",
-		"Transfer-Encoding",
-		"Upgrade",
-		"Forwarded",
-		"X-Forwarded-For",
-		"X-Forwarded-Host",
-		"X-Forwarded-Proto",
-	} {
-		h.Del(key)
-	}
-	if upgradeType != "" {
-		h.Set("Connection", "Upgrade")
-		h.Set("Upgrade", upgradeType)
-	}
 }
 
 // tgResponseHeaderWriter mirrors Dispatcher's ModifyResponse headers for in-process Mux calls
@@ -326,6 +301,23 @@ func normalizeHost(rawHost string) string {
 	return strings.ToLower(strings.TrimSpace(rawHost))
 }
 
+// fromLoopback — соединение пришло с самого роутера: nginx публикаций KeenDNS
+// или проверка панели. Слушатель открыт и наружу (см. newDispatcherServer).
+func fromLoopback(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// isLoopbackHost — нормализованное имя узла означает сам роутер.
+func isLoopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
 func isTelegramEndpoint(path string) bool {
 	if path == "/" || path == "" {
 		return true
@@ -366,6 +358,9 @@ func NewWithDataDir(dataDir string, cfg Config) *Dispatcher {
 	d := &Dispatcher{
 		dataDir: dataDir,
 		cfg:     cfg,
+	}
+	if dataDir == "/opt/etc/awg-manager" {
+		legacyNginxOnce.Do(func() { go RemoveLegacyNginxTuning() })
 	}
 
 	snap, _ := d.buildSnapshot(cfg)
@@ -429,16 +424,9 @@ type tailFlushWriter struct {
 }
 
 func isKeenDNSLoopbackRequest(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err != nil {
-		host = strings.TrimSpace(r.RemoteAddr)
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		// Check if X-Forwarded-Host or Host is a non-KeenDNS external CDN
-		inHost := normalizeHost(r.Header.Get("X-Forwarded-Host"))
-		if inHost == "" {
-			inHost = normalizeHost(r.Host)
-		}
+	if fromLoopback(r) {
+		// Check if Host is a non-KeenDNS external CDN
+		inHost := normalizeHost(r.Host)
 		if strings.Contains(inHost, ".crazedns.") || strings.Contains(inHost, ".keenetic.") || strings.Contains(inHost, ".netcraze.") || inHost == "127.0.0.1" || inHost == "localhost" {
 			return true
 		}
@@ -819,45 +807,6 @@ func (d *Dispatcher) wrapXrayStreamHandler(prefixes []string, next http.Handler)
 	})
 }
 
-const loopbackSocketBufBytes = 128 * 1024 // Linux doubles setsockopt value (~256 KiB actual), preventing 16 MiB loopback bufferbloat
-
-func isLoopbackAddr(addr net.Addr) bool {
-	if addr == nil {
-		return false
-	}
-	if ta, ok := addr.(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
-		return ta.IP.IsLoopback()
-	}
-	host, _, err := net.SplitHostPort(addr.String())
-	if err != nil {
-		host = addr.String()
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
-}
-
-func tuneLoopbackTCPConn(conn net.Conn) {
-	tc, ok := conn.(*net.TCPConn)
-	if !ok || tc == nil || !isLoopbackAddr(tc.RemoteAddr()) {
-		return
-	}
-	_ = tc.SetReadBuffer(loopbackSocketBufBytes)
-	_ = tc.SetWriteBuffer(loopbackSocketBufBytes)
-}
-
-type loopbackBufListener struct {
-	net.Listener
-}
-
-func (l *loopbackBufListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	tuneLoopbackTCPConn(conn)
-	return conn, nil
-}
-
 func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 	normPrefix := NormalizePathPrefix(cfg.XrayPathPrefix)
 	xrayPrefixes := []string{normPrefix}
@@ -929,19 +878,9 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 		snap.hasRules = len(snap.routeMap) > 0
 	}
 
-	proxyDialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
 	proxyTransport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := proxyDialer.DialContext(ctx, network, addr)
-			if err == nil {
-				tuneLoopbackTCPConn(conn)
-			}
-			return conn, err
-		},
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           proxyutil.DialContext,
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   50,
@@ -1033,6 +972,26 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 	inProcMux := d.inProcessTgMux
 	inProcPort := d.inProcessTgPort
 
+	// addressTg — имя узла и адрес клиента в запросе к Telegram, одинаково по TCP
+	// и в процессе. Имя — только из Host, по нему же выбран маршрут; если это
+	// адрес самого роутера, подставляется настроенное.
+	addressTg := func(out, in *http.Request) {
+		out.Header.Add(proxyutil.HopHeader, "dispatcher:"+listenAddr)
+		if inHost := normalizeHost(in.Host); inHost != "" && !isLoopbackHost(inHost) {
+			out.Host = inHost
+			out.Header.Set("X-Forwarded-Host", inHost)
+		} else if normTg != "" {
+			out.Host = normTg
+		} else if cfg.PublicHostname != "" {
+			out.Host = cfg.PublicHostname
+		} else {
+			out.Host = in.Host
+		}
+		if ip := proxyutil.ClientIP(in); ip != "" {
+			out.Header.Set("X-Forwarded-For", ip)
+		}
+	}
+
 	newTgProxy := func(target string) (http.Handler, error) {
 		tgURL, err := url.Parse(target)
 		if err != nil {
@@ -1043,45 +1002,7 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 			BufferPool: sharedProxyBufPool,
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(tgURL)
-				pr.Out.Header.Add("X-Awgm-Proxy-Hop", "dispatcher:"+listenAddr)
-				// Preserve the incoming Host / X-Forwarded-Host for the Go Multiplexer (:8085)
-				inHost := pr.In.Header.Get("X-Forwarded-Host")
-				if inHost == "" {
-					inHost = pr.In.Host
-				}
-				inHost = normalizeHost(inHost)
-				if inHost != "" && !strings.HasPrefix(inHost, "127.") && inHost != "localhost" {
-					pr.Out.Host = inHost
-					pr.Out.Header.Set("Host", inHost)
-					pr.Out.Header.Set("X-Forwarded-Host", inHost)
-				} else if normTg != "" {
-					pr.Out.Host = normTg
-					pr.Out.Header.Set("Host", normTg)
-				} else if cfg.PublicHostname != "" {
-					pr.Out.Host = cfg.PublicHostname
-					pr.Out.Header.Set("Host", cfg.PublicHostname)
-				} else {
-					pr.Out.Host = pr.In.Host
-				}
-				clientIP := pr.In.Header.Get("CF-Connecting-IP")
-				if clientIP == "" {
-					clientIP = pr.In.Header.Get("X-Real-IP")
-				}
-				if clientIP == "" {
-					clientIP = pr.In.Header.Get("X-Forwarded-For")
-				}
-				if clientIP != "" {
-					parts := strings.Split(clientIP, ",")
-					firstIP := strings.TrimSpace(parts[0])
-					if ip := net.ParseIP(firstIP); ip != nil {
-						pr.Out.Header.Set("X-Forwarded-For", firstIP)
-					}
-				} else if pr.In.RemoteAddr != "" {
-					host, _, _ := net.SplitHostPort(pr.In.RemoteAddr)
-					if host != "" {
-						pr.Out.Header.Set("X-Forwarded-For", host)
-					}
-				}
+				addressTg(pr.Out, pr.In)
 			},
 			ModifyResponse: func(resp *http.Response) error {
 				// ServeHTTP already sets X-CDN-Route on w.Header(); remove any upstream
@@ -1112,46 +1033,17 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 			if outReq.Header == nil {
 				outReq.Header = make(http.Header)
 			}
-			stripInProcessHopByHop(outReq.Header)
-			outReq.Header.Add("X-Awgm-Proxy-Hop", "dispatcher:"+listenAddr)
-			inHost := r.Header.Get("X-Forwarded-Host")
-			if inHost == "" {
-				inHost = r.Host
+			upgrade := ""
+			if proxyutil.HeaderHasToken(r.Header, "Connection", "upgrade") {
+				upgrade = strings.TrimSpace(r.Header.Get("Upgrade"))
 			}
-			inHost = normalizeHost(inHost)
-			if inHost != "" && !strings.HasPrefix(inHost, "127.") && inHost != "localhost" {
-				outReq.Host = inHost
-				outReq.Header.Set("Host", inHost)
-				outReq.Header.Set("X-Forwarded-Host", inHost)
-			} else if normTg != "" {
-				outReq.Host = normTg
-				outReq.Header.Set("Host", normTg)
-			} else if cfg.PublicHostname != "" {
-				outReq.Host = cfg.PublicHostname
-				outReq.Header.Set("Host", cfg.PublicHostname)
-			} else {
-				outReq.Host = r.Host
+			proxyutil.RemoveHopByHop(outReq.Header, proxyutil.HopHeader)
+			proxyutil.RemoveForwarded(outReq.Header)
+			if upgrade != "" {
+				outReq.Header.Set("Connection", "Upgrade")
+				outReq.Header.Set("Upgrade", upgrade)
 			}
-			var resolvedIP string
-			for _, hName := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
-				if v := r.Header.Get(hName); v != "" {
-					firstIP := strings.TrimSpace(strings.Split(v, ",")[0])
-					if ip := net.ParseIP(firstIP); ip != nil {
-						resolvedIP = firstIP
-						break
-					}
-				}
-			}
-			if resolvedIP == "" && r.RemoteAddr != "" {
-				if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-					if ip := net.ParseIP(host); ip != nil {
-						resolvedIP = host
-					}
-				}
-			}
-			if resolvedIP != "" {
-				outReq.Header.Set("X-Forwarded-For", resolvedIP)
-			}
+			addressTg(outReq, r)
 			// Pre-populate all Dispatcher headers so hijacked WebSocket 101 responses carry them too.
 			tgRW := &tgResponseHeaderWriter{ResponseWriter: w}
 			tgRW.applyTgHeaders()
@@ -1183,12 +1075,7 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. Loopback-only health check endpoint
 	if r.URL.Path == "/.cdndisp/health" {
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			host = r.RemoteAddr
-		}
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
+		if !fromLoopback(r) {
 			http.NotFound(w, r)
 			return
 		}
@@ -1222,9 +1109,6 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isTelegram := isTelegramEndpoint(path)
 
 	reqHost := normalizeHost(r.Host)
-	if fwdHost := normalizeHost(r.Header.Get("X-Forwarded-Host")); fwdHost != "" {
-		reqHost = fwdHost
-	}
 	xrayHost := snap.xrayPublicHost
 	tgHost := snap.tgPublicHost
 
@@ -1237,11 +1121,10 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 
-	isLoopback := reqHost == "127.0.0.1" || reqHost == "localhost" || strings.HasPrefix(reqHost, "127.")
+	isLocal := fromLoopback(r) && isLoopbackHost(reqHost)
 
 	// Local loopback requests (e.g. KeenDNS relay on 127.0.0.1) can route directly by path:
-	if isLoopback {
-		go d.ensureKeeneticPreserveHost()
+	if isLocal {
 		if matchesXray {
 			if snap.xrayProxy != nil {
 				w.Header().Set("X-CDN-Route", "xray")
@@ -1411,7 +1294,14 @@ func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (d *Dispatcher) Start() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.startLocked()
+	wasRunning := d.running
+	if err := d.startLocked(); err != nil {
+		return err
+	}
+	if !wasRunning {
+		d.checkPublicationsLocked()
+	}
+	return nil
 }
 
 func (d *Dispatcher) startLocked() error {
@@ -1425,11 +1315,10 @@ func (d *Dispatcher) startLocked() error {
 	}
 	d.snapshot.Store(snap)
 
-	rawLn, err := net.Listen("tcp", d.cfg.ListenAddr)
+	ln, err := proxyutil.Listen(d.cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("cdn dispatcher bind %s: %w", d.cfg.ListenAddr, err)
 	}
-	ln := &loopbackBufListener{Listener: rawLn}
 
 	server := newDispatcherServer(d)
 
@@ -1450,8 +1339,6 @@ func (d *Dispatcher) startLocked() error {
 		}
 		d.mu.Unlock()
 	}()
-
-	go d.ensureKeeneticPreserveHost()
 
 	return nil
 }
@@ -1542,11 +1429,10 @@ func (d *Dispatcher) applyConfigLocked(cfg Config, mode applyMode) error {
 
 	// Two-phase listener switch if address changed
 	if newCfg.ListenAddr != d.cfg.ListenAddr {
-		rawNewLn, err := net.Listen("tcp", newCfg.ListenAddr)
+		newLn, err := proxyutil.Listen(newCfg.ListenAddr)
 		if err != nil {
 			return fmt.Errorf("cdn dispatcher reconfigure bind %s: %w", newCfg.ListenAddr, err)
 		}
-		newLn := &loopbackBufListener{Listener: rawNewLn}
 
 		oldServer := d.server
 		oldExited := d.exited
@@ -1590,21 +1476,33 @@ func (d *Dispatcher) applyConfigLocked(cfg Config, mode applyMode) error {
 	// Address didn't change: atomic snapshot swap
 	d.cfg = newCfg
 	d.snapshot.Store(newSnap)
-	go d.ensureKeeneticPreserveHost()
 	return nil
 }
 
 func (d *Dispatcher) Reconfigure(cfg Config) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.applyConfigLocked(cfg, modePatch)
+	return d.changeConfigLocked(cfg, modePatch)
+}
+
+// changeConfigLocked применяет настройку вне транзакции. Внутри неё публикации не
+// проверяем: координатор сверяет их с тем, что прочитал до неё, — см. FinalizePrepared.
+func (d *Dispatcher) changeConfigLocked(cfg Config, mode applyMode) error {
+	old := d.cfg
+	if err := d.applyConfigLocked(cfg, mode); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(old, d.cfg) {
+		d.checkPublicationsLocked()
+	}
+	return nil
 }
 
 // ApplyConfig performs full-state replacement of the dispatcher configuration, allowing fields like PublicHostname to be cleared.
 func (d *Dispatcher) ApplyConfig(cfg Config) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.applyConfigLocked(cfg, modeReplace)
+	return d.changeConfigLocked(cfg, modeReplace)
 }
 
 func (d *Dispatcher) UpdateConfig(cfg Config) {
@@ -1633,60 +1531,125 @@ func (d *Dispatcher) GetConfig() Config {
 	return d.cfg
 }
 
-var (
-	preserveHostMu        sync.Mutex
-	lastPreserveHostCheck time.Time
-)
-
-func runNdmc(cmdStr string) error {
-	if p, err := exec.LookPath("ndmc"); err == nil {
-		return exec.Command(p, "-c", cmdStr).Run()
-	}
-	if _, err := os.Stat("/bin/ndmc"); err == nil {
-		return exec.Command("/bin/ndmc", "-c", cmdStr).Run()
-	}
-	if p, err := exec.LookPath("ndmq"); err == nil {
-		return exec.Command(p, "-p", cmdStr, "-x").Run()
-	}
-	return errors.New("ndmc not found")
+// CheckPublications проверяет публикации роутера в фоне, если диспетчер работает.
+// Зовётся на событие — старт, смена настройки или публикации, — а не по запросам
+// и не по таймеру: при отказе роутера повтор ждёт следующего события.
+func (d *Dispatcher) CheckPublications() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.checkPublicationsLocked()
 }
 
-// ensureKeeneticPreserveHost checks Keenetic's local RCI for any "ip http proxy" entries
-// that target either this dispatcher (port 9009) or the Telegram proxy multiplexer (port 8085),
-// and invokes ndmc/ndmq to enable "preserve-host" so incoming requests retain their Host header.
+func (d *Dispatcher) checkPublicationsLocked() {
+	if !d.running || d.proxies == nil || d.preserve == nil {
+		return
+	}
+	go d.ensurePreserveHost(extractAddrPort(d.cfg.ListenAddr))
+}
+
+// ensurePreserveHost включает preserve-host у записей `ip http proxy`, которые
+// ведут на диспетчер (loopback и его порт), чтобы nginx роутера передавал
+// исходный Host. Остальные записи и те, где признак уже есть, не трогаем.
 // nginx роутера (его глобальные настройки, HTTP/2, лимиты) мы не трогаем:
 // это системный веб-сервер, смотрящий в интернет.
-func (d *Dispatcher) ensureKeeneticPreserveHost() {
-	if d.rci == nil {
-		return
-	}
-	preserveHostMu.Lock()
-	if time.Since(lastPreserveHostCheck) < 5*time.Second {
-		preserveHostMu.Unlock()
-		return
-	}
-	lastPreserveHostCheck = time.Now()
-	preserveHostMu.Unlock()
+func (d *Dispatcher) ensurePreserveHost(port string) {
+	// Два события подряд: второе увидит признак, поставленный первым.
+	d.preserveMu.Lock()
+	defer d.preserveMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	// Чтение и запись вместе: обе ждут очереди общего клиента NDMS.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	raw, err := d.rci.GetRaw(ctx, "/show/ip/http/proxy")
+	snap, err := d.proxies.FetchConfigUncached(ctx)
 	if err != nil {
+		d.appLog.Warn("preserve-host", "", "публикации роутера не прочитаны: "+err.Error())
 		return
 	}
-
-	var proxies map[string]struct {
-		Upstream string `json:"upstream"`
-	}
-	if err := json.Unmarshal(raw, &proxies); err != nil {
+	if snap == nil {
+		d.appLog.Warn("preserve-host", "", "публикации роутера не проверены: роутер их не отдаёт")
 		return
 	}
-
-	for name, p := range proxies {
-		if strings.HasSuffix(p.Upstream, ":9009") || strings.HasSuffix(p.Upstream, ":8085") {
-			_ = runNdmc(fmt.Sprintf("ip http proxy %s preserve-host", name))
+	for _, p := range snap.Entries {
+		if p.PreserveHost || p.UpstreamPort != port || !isLoopbackHost(strings.ToLower(p.UpstreamHost)) {
+			continue
 		}
+		if p.Incomplete {
+			d.appLog.Warn("preserve-host", p.Name, "запись пропущена: часть полей в неизвестной форме")
+			continue
+		}
+		if err := d.preserve.EnablePreserveHost(ctx, p.Name); err != nil {
+			d.appLog.Warn("preserve-host", p.Name, err.Error())
+		}
+	}
+}
+
+// CleanupSystemHooks снимает правку nginx роутера, которую ставили сборки
+// #1239 (хук 65-awgm-nginx-unbuffer.sh), при полном сбросе диспетчера.
+func (d *Dispatcher) CleanupSystemHooks() {
+	d.mu.Lock()
+	dataDir := d.dataDir
+	d.mu.Unlock()
+	if dataDir != "/opt/etc/awg-manager" && dataDir != "" {
+		return
+	}
+	RemoveLegacyNginxTuning()
+}
+
+// legacyNginxOnce — уборка правки nginx на старте демона, один раз.
+var legacyNginxOnce sync.Once
+
+// Пути правки nginx из сборок #1239. Переменные — шов для тестов.
+var (
+	legacyNginxHookPath = "/opt/etc/ndm/netfilter.d/65-awgm-nginx-unbuffer.sh"
+	legacyNginxOptConf  = "/opt/etc/awg-manager/comp_off.conf"
+	legacyNginxCompOff  = "/etc/nginx/comp_off.conf"
+	legacyNginxConf     = "/tmp/nginx/nginx.conf"
+	runNginxCmd         = func(args ...string) error { return exec.Command(args[0], args[1:]...).Run() }
+)
+
+// legacyHTTP2Listen — ровно то, что дописывал хук к слушателям :443 и к
+// unix-сокетам ndns/ndmp; обратная замена возвращает строку прошивки.
+var legacyHTTP2Listen = regexp.MustCompile(`(listen [^;]*) ssl http2( proxy_protocol)?;`)
+
+// RemoveLegacyNginxTuning снимает правку nginx роутера из сборок #1239: хук на
+// каждое событие netfilter включал HTTP/2 на ВСЕХ слушателях :443 (включая
+// внешний адрес), вырезал limit_req/limit_conn у блоков наших прокси и
+// подменял глобальный comp_off.conf. Идемпотентна; ничего не делает, если
+// правки не было. HTTP/2 откатываем только при следах нашего хука — если
+// прошивка когда-нибудь включит его сама, мы его не трогаем. Вырезанные
+// limit_* вернёт следующая пересборка конфига прошивкой. nginx не
+// останавливаем (остановка роняет веб-управление, F771) — только reload.
+func RemoveLegacyNginxTuning() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	_, hookErr := os.Stat(legacyNginxHookPath)
+	_, optErr := os.Stat(legacyNginxOptConf)
+	if hookErr != nil && optErr != nil {
+		return
+	}
+	_ = os.Remove(legacyNginxHookPath)
+	reload := false
+	if optErr == nil {
+		_ = runNginxCmd("umount", legacyNginxCompOff)
+		_ = os.Remove(legacyNginxOptConf)
+		reload = true
+	}
+	if hookErr == nil {
+		if conf, err := os.ReadFile(legacyNginxConf); err == nil {
+			fixed := legacyHTTP2Listen.ReplaceAll(conf, []byte("$1 ssl$2;"))
+			if string(fixed) != string(conf) {
+				tmp := legacyNginxConf + ".awgm"
+				if os.WriteFile(tmp, fixed, 0o644) == nil && runNginxCmd("nginx", "-t", "-c", tmp) == nil && os.Rename(tmp, legacyNginxConf) == nil {
+					reload = true
+				}
+				_ = os.Remove(tmp)
+			}
+		}
+	}
+	if reload {
+		_ = runNginxCmd("nginx", "-s", "reload")
 	}
 }
 

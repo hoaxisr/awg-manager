@@ -659,3 +659,37 @@ func TestSave_FireHoldRace(t *testing.T) {
 		t.Fatalf("полёт открыт при удержании %d раз", n)
 	}
 }
+
+// Сохранение, не закрывшее наш полёт, — чужое: о нём сообщается, о своём нет.
+func TestSave_ForeignSavedReported(t *testing.T) {
+	p := &flightPoster{}
+	sc := newFlightSC(t, p)
+	foreign := make(chan struct{}, 8)
+	sc.SetForeignSaved(func() { foreign <- struct{}{} })
+	seen := func(what string, want bool) {
+		t.Helper()
+		wait := 10 * time.Second
+		if !want {
+			wait = 50 * time.Millisecond
+		}
+		select {
+		case <-foreign:
+			if !want {
+				t.Errorf("%s: принято за чужое", what)
+			}
+		case <-time.After(wait):
+			if want {
+				t.Errorf("%s: чужое сохранение не замечено", what)
+			}
+		}
+	}
+	sc.OnConfigurationSaved(50)
+	seen("полёта нет", true)
+	sc.Request()
+	p.waitCalls(t, 1)
+	waitFlight(t, sc)
+	sc.OnConfigurationSaved(99.5)
+	seen("раньше нашего POST", true)
+	sc.OnConfigurationSaved(104)
+	seen("наше", false)
+}

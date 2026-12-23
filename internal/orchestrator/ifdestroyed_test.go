@@ -19,14 +19,14 @@ import (
 // маршрутов, Enabled=false. Автопересоздания нет.
 func TestDecide_IfDestroyed_KernelRunning_Stops(t *testing.T) {
 	s := newState()
-	s.tunnels["awg10"] = &tunnelState{ID: "awg10", Backend: "kernel", Running: true, Enabled: true, Monitoring: true}
+	s.tunnels["awg10"] = &tunnelState{ID: "awg10", Backend: "kernel", Running: true, Enabled: true}
 
 	got := decide(Event{Type: EventNDMSIfDestroyed, NDMSName: "OpkgTun10"}, &s)
 	want := decideStop(Event{Type: EventStop, Tunnel: "awg10"}, &s)
 	if len(want) == 0 || !slices.Equal(got, want) {
 		t.Fatalf("actions = %+v, want %+v", got, want)
 	}
-	for _, a := range []ActionType{ActionStopKernel, ActionRemoveClientRoutes, ActionPersistStopped} {
+	for _, a := range []ActionType{ActionStopKernel, ActionRemoveStaticRoutes, ActionRemoveClientRoutes, ActionPersistStopped} {
 		if !hasAction(got, a) {
 			t.Errorf("нет действия %v", a)
 		}

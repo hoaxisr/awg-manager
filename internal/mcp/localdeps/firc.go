@@ -12,6 +12,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/api"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 )
@@ -30,7 +31,7 @@ func (l *Local) FIRCStatus(ctx context.Context, offset int) (mcpsrv.FIRCStatus, 
 		Groups:       []mcpsrv.FIRCGroupStatus{},
 		Outbounds:    []mcpsrv.FIRCOutboundRef{},
 		// The package is reported whatever engine is selected: "not
-		// installed" is the answer when it is not.
+		// installed" and "migration stuck" are the answers when it is not.
 		Package: l.fircPackage(ctx),
 	}
 	if l.c.RoutingEngine != nil {
@@ -88,7 +89,8 @@ func (l *Local) fircPackage(ctx context.Context) *mcpsrv.FIRCPackage {
 func fircPackageOf(st api.FircStatus) *mcpsrv.FIRCPackage {
 	out := &mcpsrv.FIRCPackage{
 		State: token(st.State), Version: sanitizeLabel(st.Version), MinVersion: sanitizeLabel(st.MinVersion),
-		// Reason and the operation error are the panel's own sentences, but they can quote opkg or a script.
+		// Reason, the operation error and the migration error are the
+		// panel's own sentences, but they can quote opkg or a script.
 		Reason: sanitizeText(st.Reason, maxMessageRunes), DaemonRunning: st.Running, Conflict: st.Conflict,
 		OperationError: sanitizeText(st.Op.Error, maxMessageRunes),
 		LatestVersion:  sanitizeLabel(st.LatestVersion), UpdateAvailable: st.UpdateAvailable,
@@ -96,7 +98,65 @@ func fircPackageOf(st api.FircStatus) *mcpsrv.FIRCPackage {
 	if st.Op.Busy {
 		out.Operation = token(st.Op.Action)
 	}
+	if m := st.Migration; m != nil {
+		mig := &mcpsrv.FIRCMigration{
+			Phase: token(m.Phase), Finished: m.Phase == string(fircmigrate.PhaseDone), Running: m.Running,
+			AwaitingStart: m.AwaitingStart, Attempts: m.Attempts, Error: sanitizeText(m.Error, maxMessageRunes),
+			Lost: []mcpsrv.FIRCMigrationLoss{},
+		}
+		if r := m.Report; r != nil {
+			mig.Lost, mig.Notes = fircMigrationLosses(r)
+		}
+		out.Migration = mig
+	}
 	return out
+}
+
+// fircMigrationLosses condenses the migration report: what is dropped by
+// kind, with the first few names. The reasons and the full lists are in
+// the AWGM Route tab.
+func fircMigrationLosses(r *fircmigrate.Report) ([]mcpsrv.FIRCMigrationLoss, []string) {
+	lost := []mcpsrv.FIRCMigrationLoss{}
+	add := func(what string, names []string) {
+		if len(names) == 0 {
+			return
+		}
+		row := mcpsrv.FIRCMigrationLoss{What: what, Count: len(names), NamesTotal: len(names), Names: make([]string, 0, min(len(names), mcpsrv.MaxFIRCMigrationNames))}
+		for _, n := range names[:min(len(names), mcpsrv.MaxFIRCMigrationNames)] {
+			row.Names = append(row.Names, sanitizeLabel(n))
+		}
+		lost = append(lost, row)
+	}
+	dropped := func(in []fircmigrate.Dropped) []string {
+		out := make([]string, 0, len(in))
+		for _, d := range in {
+			out = append(out, d.Name)
+		}
+		return out
+	}
+	add("tunnels on protocols firc does not have", dropped(r.DroppedTunnels))
+	add("tunnel sources on protocols firc does not have", dropped(r.DroppedSources))
+	add("groups", dropped(r.DroppedGroups))
+	add("groups that used a dropped tunnel", dropped(r.GroupsUsingDroppedTunnels))
+	add("lists", dropped(r.DroppedLists))
+	add("uplinks", dropped(r.DroppedUplinks))
+	add("proxy groups", r.LostProxyGroups)
+	add("group availability checks", r.LostGroupChecks)
+	add("node filters", r.LostFilters)
+	add("node exclude filters", r.LostFilterExclude)
+	add("servers not found", r.ServersNotFound)
+
+	var notes []string
+	if r.LostGlobal {
+		notes = append(notes, "the Global group and the default target are not carried over")
+	}
+	if r.LostRouterTraffic {
+		notes = append(notes, "routing of the router's own traffic is not carried over")
+	}
+	if r.VlessServerToDirect {
+		notes = append(notes, "a VLESS server that went out through the router now goes out directly")
+	}
+	return lost, notes
 }
 
 // fircControlWait is how long control_firc waits for the action before
@@ -152,9 +212,11 @@ func fircControlError(err error) error {
 	case errors.Is(err, fircpkg.ErrSingboxActive):
 		return errors.New("sing-box is running (its tunnels count too) and only one engine runs: stop sing-box first. Nothing was changed")
 	case errors.Is(err, fircpkg.ErrBusy):
-		return errors.New("another start or stop or a firc package operation is in progress: try again when it finishes. Nothing was changed")
+		return errors.New("another start or stop, a firc package operation or the migration is in progress: try again when it finishes. Nothing was changed")
 	case errors.Is(err, fircpkg.ErrForeignDaemon):
 		return errors.New("fircd is running but was not started from the firc package, so the panel cannot stop it. Nothing was changed")
+	case errors.Is(err, fircpkg.ErrNoLegacyRuntime):
+		return errors.New("the old runtime is gone and the migration to the firc package has not finished: AWGM Route starts after it (get_firc_status, package.migration). Nothing was changed")
 	case errors.Is(err, fircpkg.ErrNotSelected):
 		return errors.New("AWGM Route is not the selected engine, so there is nothing to restart: use start. Nothing was changed")
 	case errors.As(err, &notReady):
@@ -164,7 +226,8 @@ func fircControlError(err error) error {
 }
 
 // fircWriter is the gate of the AWGM Route writes: the reads' gate, then
-// the writes themselves being wired.
+// the two things the web interface's proxy to the daemon checks before
+// it lets a mutation through.
 func (l *Local) fircWriter() (FIRCRuntime, FIRCWrites, error) {
 	r, err := l.fircReader()
 	if err != nil {
@@ -172,6 +235,9 @@ func (l *Local) fircWriter() (FIRCRuntime, FIRCWrites, error) {
 	}
 	if l.c.FIRCWrites == nil {
 		return nil, nil, errUnavailable("changing AWGM Route rules")
+	}
+	if l.c.FIRCPackage != nil && l.c.FIRCPackage.MigrationUnfinished() {
+		return nil, nil, errors.New("the migration to the firc package is still under way and AWGM Route is not changed meanwhile (get_firc_status, package.migration). Nothing was changed")
 	}
 	return r, l.c.FIRCWrites, nil
 }

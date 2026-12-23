@@ -2,10 +2,11 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import type { Snippet } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { theme } from '$lib/stores/theme';
 	import { locale, m } from '$lib/i18n';
-	import { compactLayout } from '$lib/stores/compactLayout';
+	import { compactLayout, isCompactLayoutActive } from '$lib/stores/compactLayout';
 	import { settingsSectionIconMode } from '$lib/stores/settingsSectionIconMode';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { showSummary } from '$lib/stores/showSummary';
@@ -28,24 +29,32 @@
 	import { applyTraffic as singboxApplyTraffic, applyTrafficTotals as singboxApplyTrafficTotals, applyDelay as singboxApplyDelay } from '$lib/stores/singbox';
 	import { applySingboxMemory } from '$lib/stores/singboxMemory';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
+	import { reloadStaleSingboxLists } from '$lib/stores/singboxStaleList';
 	import { fakeipTransition } from '$lib/stores/fakeipTransition';
 	import { invalidateResource, invalidateAll } from '$lib/stores/storeRegistry';
 	import { setDeviceProxyMissingTarget, clearDeviceProxyMissingTarget } from '$lib/stores/deviceproxy';
-	import { settings as settingsStore, reloadSettings } from '$lib/stores/settings';
+	import { settings as settingsStore, reloadSettings, usageLevel } from '$lib/stores/settings';
 	import { loadPresetCatalog } from '$lib/stores/presets';
 	import { donateModalOpen, openDonateModal, closeDonateModal } from '$lib/stores/donateModal';
 	import { outboundReferenced } from '$lib/stores/outboundReferenced';
 	import TunnelReferencedModal from '$lib/components/tunnels/TunnelReferencedModal.svelte';
 	import { TriangleAlert } from 'lucide-svelte';
 	import DevelopFeedbackFab from '$lib/components/layout/DevelopFeedbackFab.svelte';
+	import {
+		isSectionVisible,
+		pathToSection,
+		sectionLabel,
+		usageLevelLabel,
+	} from '$lib/types/usageLevel';
 	import type { UpdateInfo } from '$lib/types';
 	import LoginForm from '$lib/components/LoginForm.svelte';
 	import { Modal } from '$lib/components/ui';
 	import { AppHeader } from '$lib/components/layout';
-	import { RoutesMigrationBanner } from '$lib/components/routesmigrate';
 	import '../app.css';
 
 	let { children }: { children: Snippet } = $props();
+
+	reloadStaleSingboxLists();
 
 	let mobileMenuOpen = $state(false);
 	let booting = $state(false);
@@ -161,6 +170,8 @@
 			// flows through api.checkConnectivity → updateConnectivity.
 
 			// Logs & ping-check streams — route by bucket to the correct store.
+			// Old backends (pre-2.9.10) didn't include bucket; default to "app"
+			// so the terminal still fills until the user upgrades.
 			onLogEntry: (data) => {
 				const bucket: LogBucket = data.bucket === 'singbox' ? 'singbox' : 'app';
 				logStoreFor(bucket).append(data);
@@ -186,6 +197,17 @@
 			// Geo file download progress
 			onGeoProgress: (data) => geoDownloadProgress.ingest(data),
 			onSingboxInstallProgress: (data) => singboxInstallProgress.ingest(data),
+
+			// DNS-route failover — user-visible notification, not a state stream
+			onDnsRouteFailover: (data) => {
+				if (data.action === 'switched') {
+					notifications.warning(m.app_dns_failover_switched({ list: data.listName, from: data.fromTunnel || '—', to: data.toTunnel || m.app_dns_failover_no_reserve() }));
+				} else if (data.action === 'restored') {
+					notifications.success(m.app_dns_failover_restored({ list: data.listName, to: data.toTunnel || '—' }));
+				} else if (data.action === 'error') {
+					notifications.error(m.app_dns_failover_error({ list: data.listName, error: data.error || m.app_unknown_error() }));
+				}
+			},
 
 			// Generic resource invalidation hint (state-sync redesign)
 			onResourceInvalidated: (data) => {
@@ -321,16 +343,46 @@
 	});
 
 	// Preset catalog needs an authenticated session; onMount alone races login
-	// and a cold backend — the service catalog would show "Каталог пуст" until F5.
+	// and a cold backend — DnsRoutePresetModal would show "Каталог пуст" until F5.
 	$effect(() => {
 		if ($isAuthenticated) {
 			void loadPresetCatalog();
 		}
 	});
 
-	// Sync compact layout to <html> for gutter tokens.
+	// Sync usage level and compact layout to <html> for gutter tokens.
 	$effect(() => {
-		document.documentElement.setAttribute('data-layout-compact', $compactLayout ? 'true' : 'false');
+		document.documentElement.setAttribute('data-usage-level', $usageLevel);
+		const compact = isCompactLayoutActive($usageLevel, $compactLayout);
+		document.documentElement.setAttribute('data-layout-compact', compact ? 'true' : 'false');
+	});
+
+	// Route guard: redirect away from sections hidden at the current usage level.
+	let lastWarnedPath = $state<string | null>(null);
+
+	$effect(() => {
+		if (!$isAuthenticated) {
+			lastWarnedPath = null;
+			return;
+		}
+		if ($settingsStore === null) return;
+		const path = $page.url.pathname;
+		const section = pathToSection(path);
+		if (!section || isSectionVisible($usageLevel, section)) {
+			lastWarnedPath = null;
+			return;
+		}
+		if (lastWarnedPath === path) return;
+		lastWarnedPath = path;
+
+		notifications.warning(
+			m.section_unavailable_at_level({
+				section: sectionLabel(section),
+				level: usageLevelLabel($usageLevel),
+			}),
+			{ action: { label: m.nav_settings(), href: '/settings' } },
+		);
+		void goto('/', { replaceState: true });
 	});
 
 	onMount(async () => {
@@ -386,9 +438,6 @@
 	{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
 		<LoginForm />
 	{:else}
-		{#if $isAuthenticated}
-			<RoutesMigrationBanner />
-		{/if}
 		<main class="main">
 			{@render children()}
 		</main>

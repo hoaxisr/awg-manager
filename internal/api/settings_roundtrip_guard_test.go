@@ -24,7 +24,7 @@ import (
 //     кладёт его в файл (authEnabled:false выключает авторизацию панели);
 //   - перепутали источник — в файл уезжает чужое значение;
 //   - добавили поле во вложенную структуру storage мимо DTO — блок
-//     (server, pingCheck, updates, geoFile) патчится ЦЕЛИКОМ
+//     (server, pingCheck, updates, dnsRoute, geoFile) патчится ЦЕЛИКОМ
 //     (applyStructPatch, internal/storage/patch.go), и поле обнуляется.
 //
 // Проверка идёт на РЕАЛЬНЫХ ручках и по РЕЗУЛЬТАТУ: сравнивается всё
@@ -185,6 +185,7 @@ func settingsFixtureOverrides() map[string]any {
 		"Settings.SessionTtlHours":                 137, // 1..720
 		"Settings.PingCheck.Defaults.Target":       "9.9.9.9",
 		"Settings.ConnectivityCheckURL":            "http://probe.test/generate_204",
+		"Settings.UsageLevel":                      "advanced",
 		"Settings.Logging.SingboxLogLevel":         "trace",
 		"Settings.Updates.AutoInstallIntervalDays": 23, // 1..30
 		"Settings.Updates.AutoInstallTime":         "19:41",
@@ -217,6 +218,12 @@ func (f *settingsTreeFiller) fill(v reflect.Value, path string) {
 		}
 		v.Set(val)
 		f.used[path] = true
+		return
+	}
+	// Сырой JSON (ASC сервера) — свой валидный объект: поэлементная заливка
+	// байтов дала бы неразбираемое поле.
+	if v.Type() == reflect.TypeFor[json.RawMessage]() {
+		v.SetBytes([]byte(fmt.Sprintf(`{"fx":%d}`, f.next())))
 		return
 	}
 	switch v.Kind() {

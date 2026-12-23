@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
+	"github.com/hoaxisr/awg-manager/internal/storage"
 	sysfiles "github.com/hoaxisr/awg-manager/internal/sys/files"
 	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 	sysports "github.com/hoaxisr/awg-manager/internal/sys/ports"
@@ -22,14 +23,26 @@ import (
 // newSystemToolsForTest поднимает хендлер на временных корнях песочницы:
 // боевые /opt и /tmp в тестах трогать нельзя, а Sandbox — единственная
 // защита между HTTP-ручкой и файловой системой роутера.
-func newSystemToolsForTest(t *testing.T) (*SystemToolsHandler, string) {
+func newSystemToolsForTest(t *testing.T, level string) (*SystemToolsHandler, string) {
 	t.Helper()
+	dataDir := t.TempDir()
+	store := storage.NewSettingsStore(dataDir)
+	st, err := store.Load()
+	if err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+	st.UsageLevel = level
+	if err := store.Update(func(cur *storage.Settings) error { *cur = *st; return nil }); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+
 	root := t.TempDir()
 	roRoot := filepath.Join(root, "bin")
 	if err := os.MkdirAll(roRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	h := &SystemToolsHandler{
+		settings: store,
 		files: sysfiles.NewSandbox([]sysfiles.Root{
 			{Path: roRoot, Label: "bin", ReadOnly: true},
 			{Path: root, Label: "root"},
@@ -64,10 +77,41 @@ func postJSON(t *testing.T, fn http.HandlerFunc, path string, body any) *httptes
 	return rec
 }
 
+// Гейт usage level стоит один раз на регистрации маршрута — проверяем обе
+// стороны: не-expert получает 403 и НЕ доходит до хендлера.
+func TestExpertOnly_GatesNonExpert(t *testing.T) {
+	h, _ := newSystemToolsForTest(t, storage.UsageLevelAdvanced)
+	called := false
+	guarded := h.ExpertOnly(func(http.ResponseWriter, *http.Request) { called = true })
+
+	rec := httptest.NewRecorder()
+	guarded(rec, httptest.NewRequest(http.MethodGet, "/system/files/roots", nil))
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+	if called {
+		t.Fatal("хендлер выполнился, несмотря на гейт")
+	}
+}
+
+func TestExpertOnly_PassesExpert(t *testing.T) {
+	h, _ := newSystemToolsForTest(t, storage.UsageLevelExpert)
+	called := false
+	guarded := h.ExpertOnly(func(w http.ResponseWriter, _ *http.Request) { called = true; w.WriteHeader(http.StatusOK) })
+
+	rec := httptest.NewRecorder()
+	guarded(rec, httptest.NewRequest(http.MethodGet, "/system/files/roots", nil))
+
+	if !called || rec.Code != http.StatusOK {
+		t.Fatalf("expert не пропущен: called=%v status=%d", called, rec.Code)
+	}
+}
+
 // Запись и чтение внутри корня, плюс отказ на путь снаружи: это контракт,
 // ради которого песочница существует.
 func TestFilesWriteRead_InsideSandbox(t *testing.T) {
-	h, root := newSystemToolsForTest(t)
+	h, root := newSystemToolsForTest(t, storage.UsageLevelExpert)
 	target := filepath.Join(root, "note.txt")
 
 	rec := postJSON(t, h.FilesWrite, "/system/files/write", map[string]any{"path": target, "content": "hello"})
@@ -87,7 +131,7 @@ func TestFilesWriteRead_InsideSandbox(t *testing.T) {
 }
 
 func TestFilesRead_OutsideSandboxDenied(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, storage.UsageLevelExpert)
 	outside := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(outside, []byte("root:x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -103,7 +147,7 @@ func TestFilesRead_OutsideSandboxDenied(t *testing.T) {
 }
 
 func TestFilesWrite_ReadOnlyRootDenied(t *testing.T) {
-	h, root := newSystemToolsForTest(t)
+	h, root := newSystemToolsForTest(t, storage.UsageLevelExpert)
 	target := filepath.Join(root, "bin", "payload")
 
 	rec := postJSON(t, h.FilesWrite, "/system/files/write", map[string]any{"path": target, "content": "x"})
@@ -122,7 +166,7 @@ func TestFilesWrite_ReadOnlyRootDenied(t *testing.T) {
 // страховкой на случай перехода на syscall.Chmod, а тест закрепляет
 // наблюдаемый контракт: 4755 -> 0755, никаких особых битов.
 func TestFilesChmod_ExtraModeDigitIgnored(t *testing.T) {
-	h, root := newSystemToolsForTest(t)
+	h, root := newSystemToolsForTest(t, storage.UsageLevelExpert)
 	target := filepath.Join(root, "tool")
 	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -148,7 +192,7 @@ func TestFilesChmod_ExtraModeDigitIgnored(t *testing.T) {
 // Режим «0» когда-то ломался обрезкой ведущего нуля (TrimPrefix давал пустую
 // строку и запрос падал) — снятие всех прав должно применяться.
 func TestFilesChmod_ZeroMode(t *testing.T) {
-	h, root := newSystemToolsForTest(t)
+	h, root := newSystemToolsForTest(t, storage.UsageLevelExpert)
 	target := filepath.Join(root, "locked")
 	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -173,7 +217,7 @@ func TestFilesChmod_ZeroMode(t *testing.T) {
 // Download не исполнялись ни одним тестом, песочница проверялась только на
 // Read/Write.
 func TestFiles_OutsideSandboxDenied(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, "expert")
 	outside := t.TempDir()
 	victim := filepath.Join(outside, "victim.txt")
 	if err := os.WriteFile(victim, []byte("x"), 0o644); err != nil {
@@ -211,7 +255,7 @@ func TestFiles_OutsideSandboxDenied(t *testing.T) {
 }
 
 func TestFiles_ReadOnlyRootAndRootItselfProtected(t *testing.T) {
-	h, root := newSystemToolsForTest(t)
+	h, root := newSystemToolsForTest(t, "expert")
 	ro := filepath.Join(root, "bin", "tool")
 	if err := os.WriteFile(ro, []byte("bin"), 0o755); err != nil {
 		t.Fatal(err)
@@ -258,7 +302,7 @@ func multipartUpload(t *testing.T, dir, filename, content string) *http.Request 
 // проверка "/" и ".." в Sandbox.SaveUpload — обе стороны пинуются одним
 // тестом: файл создаётся ТОЛЬКО внутри указанного каталога.
 func TestFilesUpload_StaysInsideTargetDir(t *testing.T) {
-	h, root := newSystemToolsForTest(t)
+	h, root := newSystemToolsForTest(t, "expert")
 	target := filepath.Join(root, "up")
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
@@ -286,7 +330,7 @@ func TestFilesUpload_StaysInsideTargetDir(t *testing.T) {
 }
 
 func TestFiles_RenameAndCopyWithinRoot(t *testing.T) {
-	h, root := newSystemToolsForTest(t)
+	h, root := newSystemToolsForTest(t, "expert")
 	src := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
 		t.Fatal(err)
@@ -311,7 +355,7 @@ func TestFiles_RenameAndCopyWithinRoot(t *testing.T) {
 // Исполнение чего-либо вне разрешённых корней — это ровно тот RCE, который
 // закрывали в первом круге ревью.
 func TestFilesScriptAction_OutsideSandboxDenied(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, storage.UsageLevelExpert)
 
 	rec := postJSON(t, h.FilesScriptAction, "/system/files/script-action",
 		map[string]any{"path": "/bin/sh", "action": "run"})
@@ -337,7 +381,7 @@ func TestScriptActionRequest_HasNoArgs(t *testing.T) {
 }
 
 func TestOpkgInstall_RejectsFlagLikeName(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, storage.UsageLevelExpert)
 
 	rec := postJSON(t, h.OpkgInstall, "/system/opkg/install",
 		map[string]any{"packages": []string{"--force-reinstall"}})
@@ -351,7 +395,7 @@ func TestOpkgInstall_RejectsFlagLikeName(t *testing.T) {
 }
 
 func TestPortsKill_RefusesInit(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, storage.UsageLevelExpert)
 
 	rec := postJSON(t, h.PortsKill, "/system/ports/kill", map[string]any{"pid": 1, "signal": "SIGKILL"})
 
@@ -361,7 +405,7 @@ func TestPortsKill_RefusesInit(t *testing.T) {
 }
 
 func TestFilesList_WrongMethod(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, storage.UsageLevelExpert)
 
 	req := httptest.NewRequest(http.MethodPost, "/system/files/list", nil)
 	rec := httptest.NewRecorder()
@@ -375,7 +419,7 @@ func TestFilesList_WrongMethod(t *testing.T) {
 // Отказ по managed-службе — это 403, а не 400: фронт и swagger различают их,
 // и файл при отказе обязан остаться на месте.
 func TestServicesToggleEnable_ManagedIsForbidden(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, "expert")
 	dir := t.TempDir()
 	h.services = &services.Scanner{InitDir: dir}
 	script := filepath.Join(dir, "S99dropbear")
@@ -395,7 +439,7 @@ func TestServicesToggleEnable_ManagedIsForbidden(t *testing.T) {
 
 // Пропущенное поле enabled не должно читаться как "выключить".
 func TestServicesToggleEnable_RequiresEnabledFlag(t *testing.T) {
-	h, _ := newSystemToolsForTest(t)
+	h, _ := newSystemToolsForTest(t, "expert")
 	dir := t.TempDir()
 	h.services = &services.Scanner{InitDir: dir}
 	script := filepath.Join(dir, "S90myservice")

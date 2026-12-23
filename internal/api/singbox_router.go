@@ -284,6 +284,8 @@ func (h *SingboxRouterHandler) handleErr(w http.ResponseWriter, action string, e
 	case errors.Is(err, router.ErrNetfilterComponentMissing),
 		errors.Is(err, router.ErrIPTablesModTProxyMissing):
 		response.Error(w, err.Error(), "NETFILTER_MISSING")
+	case errors.Is(err, router.ErrEntryChanged):
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "ENTRY_CHANGED")
 	case errors.Is(err, router.ErrRuleSetReferenced),
 		errors.Is(err, router.ErrOutboundReferenced),
 		errors.Is(err, router.ErrRuleSetTagConflict),
@@ -293,6 +295,7 @@ func (h *SingboxRouterHandler) handleErr(w http.ResponseWriter, action string, e
 		response.Error(w, err.Error(), "CONFLICT")
 	case errors.Is(err, router.ErrRuleIndexOutOfRange),
 		errors.Is(err, router.ErrDNSRuleIndexOutOfRange),
+		errors.Is(err, router.ErrDNSServerIndexOutOfRange),
 		errors.Is(err, router.ErrDNSServerNotFound),
 		errors.Is(err, router.ErrRuleSetNotFound),
 		errors.Is(err, router.ErrOutboundNotFound):

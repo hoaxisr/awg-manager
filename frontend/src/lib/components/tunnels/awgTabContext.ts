@@ -31,6 +31,7 @@ export interface AwgTabContext {
 	readonly nativewgHint: string;
 	readonly awgSearchEmpty: boolean;
 	readonly awgSourceRowCount: number;
+	readonly showAwgViewModeSwitch: boolean;
 	readonly effectiveAwgCardViewMode: 'cards' | 'compact';
 	readonly effectiveAwgEffectiveViewMode: AwgTunnelViewMode;
 	readonly effectiveAwgRenderMode: TunnelRenderMode;

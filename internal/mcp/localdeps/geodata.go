@@ -88,7 +88,7 @@ func (l *Local) UpdateGeoFiles(ctx context.Context, path string) (mcpsrv.GeoUpda
 		out.Updated = n
 		if err != nil {
 			if n == 0 {
-				l.geoLog.Warn("geo-files", "", "Geo update failed (MCP): "+err.Error())
+				l.dnsLog.Warn("geo-files", "", "Geo update failed (MCP): "+err.Error())
 				return mcpsrv.GeoUpdate{}, fmt.Errorf("the geo files could not be updated via %s: %s", label, geoError(err))
 			}
 			out.DownloadError = geoError(err)
@@ -99,7 +99,7 @@ func (l *Local) UpdateGeoFiles(ctx context.Context, path string) (mcpsrv.GeoUpda
 		}
 		out.Updated = 1
 	}
-	l.geoLog.Info("geo-files", path, fmt.Sprintf("%d geo files updated (MCP)", out.Updated))
+	l.dnsLog.Info("geo-files", path, fmt.Sprintf("%d geo files updated (MCP)", out.Updated))
 	return out, nil
 }
 

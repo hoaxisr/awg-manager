@@ -128,3 +128,60 @@ func TestSetupSingboxRuntime_FieldsConstructed(t *testing.T) {
 		t.Error("subGroupStore не собран")
 	}
 }
+
+// F34: миграция device-proxy переписывает файлы мимо оркестратора, значит
+// переживший рестарт sing-box держит старый merged-конфиг до случайного
+// reload. Флаг миграций обязан её учитывать — по нему демон решает перечитать
+// конфиг живого процесса.
+//
+// Мутация для пина: убрать `|| deviceProxyMigrated` из сборки singboxCore —
+// компилируется (переменная остаётся читаемой в `_ = deviceProxyMigrated`),
+// тест краснеет.
+func TestBuildSingboxCore_DeviceProxyMigrationSetsMigratedFlag(t *testing.T) {
+	dir := t.TempDir()
+	configD := filepath.Join(dir, "config.d")
+	if err := os.MkdirAll(configD, 0755); err != nil {
+		t.Fatalf("mkdir config.d: %v", err)
+	}
+	// Легаси-раскладка: device-proxy сидит ВНУТРИ слота туннелей.
+	legacy := `{"inbounds":[{"type":"socks","tag":"device-proxy-in","listen":"127.0.0.1","listen_port":1080}],` +
+		`"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[]}}`
+	if err := os.WriteFile(filepath.Join(configD, "10-tunnels.json"), []byte(legacy), 0644); err != nil {
+		t.Fatalf("seed 10-tunnels.json: %v", err)
+	}
+
+	core := newTestCoreIn(t, dir)
+
+	if !core.migrated {
+		t.Error("core.migrated = false: миграция device-proxy не попала в reload-триггер")
+	}
+	if _, err := os.Stat(filepath.Join(configD, "12-deviceproxy.json")); err != nil {
+		t.Fatalf("миграция не отработала: %v", err)
+	}
+}
+
+// AWG3 удалён в 2.22: правило на тег его endpoint'а, оставшееся в 20-router,
+// убирает миграция при сборке ядра — иначе оно висело бы unknown-outbound, и
+// проверка оркестратора отказывала бы в каждом reload.
+func TestBuildSingboxCore_AWG3RuleRemoved(t *testing.T) {
+	dir := t.TempDir()
+	configD := filepath.Join(dir, "config.d")
+	if err := os.MkdirAll(configD, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"16-awg3.json":   `{"endpoints":[{"type":"awg","tag":"awg3-nl"}]}`,
+		"20-router.json": `{"route":{"rules":[{"domain":["a.com"],"outbound":"awg3-nl"}]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(configD, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core := newTestCoreIn(t, dir)
+	if !core.migrated {
+		t.Error("migrated=false после удаления AWG3")
+	}
+	if res := core.orch.Validate(); strings.Contains(res.Error(), "awg3-nl") {
+		t.Errorf("висячая ссылка на AWG3: %s", res.Error())
+	}
+}

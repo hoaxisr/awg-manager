@@ -503,7 +503,7 @@ func (c *RouteCommands) postRouteBatch(ctx context.Context, payloads []any, tole
 		return errs, err
 	}
 	for i, reply := range replies {
-		if msgs := ndmsStatusErrors(reply); len(msgs) > 0 && !allTolerated(msgs, tolerate) {
+		if msgs := StatusErrors(reply); len(msgs) > 0 && !allTolerated(msgs, tolerate) {
 			errs[i] = fmt.Errorf("router reported error: %s", strings.Join(msgs, "; "))
 		}
 	}

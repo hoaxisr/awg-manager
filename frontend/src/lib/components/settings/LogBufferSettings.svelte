@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import type { Settings } from '$lib/types';
+	import { usageLevel } from '$lib/stores/settings';
 
 	interface Props {
 		settings: Settings;
@@ -13,6 +14,8 @@
 
 	const MIN_ENTRIES = 100;
 	const MAX_ENTRIES = 100000;
+
+	const isBasic = $derived($usageLevel === 'basic');
 
 	// svelte-ignore state_referenced_locally
 	let appMaxEntries = $state(settings.logging.appMaxEntries || 5000);
@@ -60,20 +63,22 @@
 	</div>
 </div>
 
-<div class="setting-row logging-buffer-row">
-	<div class="flex flex-col gap-1">
-		<span class="font-medium">{m.settings_logging_singbox_buffer_label()}</span>
-		<span class="setting-description">{m.settings_logging_singbox_buffer_description()}</span>
+{#if !isBasic}
+	<div class="setting-row logging-buffer-row">
+		<div class="flex flex-col gap-1">
+			<span class="font-medium">{m.settings_logging_singbox_buffer_label()}</span>
+			<span class="setting-description">{m.settings_logging_singbox_buffer_description()}</span>
+		</div>
+		<div class="settings-select num-input">
+			<input
+				type="number"
+				bind:value={singboxMaxEntries}
+				onblur={handleCommit}
+				min={MIN_ENTRIES}
+				max={MAX_ENTRIES}
+				step="500"
+				disabled={saving}
+			/>
+		</div>
 	</div>
-	<div class="settings-select num-input">
-		<input
-			type="number"
-			bind:value={singboxMaxEntries}
-			onblur={handleCommit}
-			min={MIN_ENTRIES}
-			max={MAX_ENTRIES}
-			step="500"
-			disabled={saving}
-		/>
-	</div>
-</div>
+{/if}

@@ -2,7 +2,9 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
+	import { usageLevel } from '$lib/stores/settings';
 	import { singboxStatus } from '$lib/stores/singbox';
+	import { isSectionVisible } from '$lib/types/usageLevel';
 	import FircIntegrationSection from './FircIntegrationSection.svelte';
 	import NdmsProxyRow from './NdmsProxyRow.svelte';
 	import ObfuscatorBinariesSection from './ObfuscatorBinariesSection.svelte';
@@ -16,8 +18,11 @@
 
 	let { editor }: Props = $props();
 
+	const showSingbox = $derived(isSectionVisible($usageLevel, 'singboxTunnels'));
+	const isExpert = $derived($usageLevel === 'expert');
+
 	// Статус ещё не пришёл — считаем установленным: карточка не перепрыгнет.
-	const singboxTall = $derived($singboxStatus.data?.installed ?? true);
+	const singboxTall = $derived(showSingbox && ($singboxStatus.data?.installed ?? true));
 
 	function toggleObfuscatorRelay(process: boolean) {
 		return editor.save(
@@ -32,15 +37,19 @@
      FIRC добирает короткую левую колонку. -->
 <div class="settings-columns">
 	<div class="settings-column">
-		<SingboxSection {editor}>
-			<NdmsProxyRow />
-		</SingboxSection>
+		{#if showSingbox}
+			<SingboxSection {editor}>
+				{#if isExpert}
+					<NdmsProxyRow />
+				{/if}
+			</SingboxSection>
+		{/if}
 		{#if !singboxTall}
 			<FircIntegrationSection />
 		{/if}
 	</div>
 	<div class="settings-column">
-		<ObfuscatorBinariesSection {phobosKernel} />
+		<ObfuscatorBinariesSection phobosKernel={isExpert ? phobosKernel : undefined} />
 		{#if singboxTall}
 			<FircIntegrationSection />
 		{/if}

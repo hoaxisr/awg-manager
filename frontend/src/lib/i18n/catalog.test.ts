@@ -42,13 +42,14 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/components/subscriptions/SubscriptionGroupModal.svelte': { lines: 2, reason: 'пример регулярки по именам серверов' },
 	'/src/lib/components/routing/singboxRouter/InlineRuleListEditor.svelte': { lines: 1, reason: 'пример домена *.рф' },
 	'/src/lib/components/servers/PeerConfModal.svelte': { lines: 1, reason: 'регулярка очистки имени файла' },
+	'/src/lib/components/dnsroutes/NdmsDisclaimerBanner.svelte': { lines: 2, reason: 'адреса тем форума' },
 	'/src/lib/components/servers/XrayEndpointModal.svelte': { lines: 4, reason: 'имена маршрутов по умолчанию — данные на роутере' },
 	'/src/lib/components/servers/telegram-proxy/TgProxyAddUserModal.svelte': { lines: 1, reason: 'имя пользователя по умолчанию — данные на роутере' },
 	'/src/lib/components/servers/telegram-proxy/TgProxySettingsModal.svelte': { lines: 1, reason: 'описание домена по умолчанию — данные на роутере' },
 	'/src/lib/utils/deviceProxyInstance.ts': { lines: 1, reason: 'имя прокси по умолчанию — данные на роутере' },
 	'/src/lib/components/sb-router/qosClasses.ts': { lines: 1, reason: 'имя класса по умолчанию — данные на роутере' },
 	'/src/lib/components/warpscout/warpscoutUi.ts': { lines: 2, reason: 'сравнение с ошибкой бэкенда и имя профиля по умолчанию на роутере' },
-	'/src/routes/tunnels/[id]/+page.svelte': { lines: 1, reason: 'подпись «Через …» сохраняется на бэкенде' },
+	'/src/lib/utils/ispChoice.ts': { lines: 1, reason: 'подпись «Через …» сохраняется на бэкенде' },
 };
 
 /** \u0410-escape — та же кириллица, просто записанная кодами. */

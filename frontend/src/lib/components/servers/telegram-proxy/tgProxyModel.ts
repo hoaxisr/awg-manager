@@ -14,6 +14,7 @@ import type {
 	TelegramUpstream,
 	WebProxyEndpoint,
 	TgNetworkPreset,
+	WebProxyStatusLink,
 } from '$lib/types';
 import type { EgressOption } from '$lib/types/serverWizard';
 
@@ -42,8 +43,13 @@ export interface PresetMeta {
 	is_cdn: boolean;
 	carrier_mode: string;
 	subtitle: () => string;
-	specs: () => string;
+	/** Порция и буфер пресета; действующие на роутере — в status.web_proxies. */
+	batch_bytes: number;
+	buffer_bytes: number;
 }
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
 
 export const WEBPROXY_PRESETS: PresetMeta[] = [
 	{
@@ -54,7 +60,8 @@ export const WEBPROXY_PRESETS: PresetMeta[] = [
 		is_cdn: true,
 		carrier_mode: 'https-lanes',
 		subtitle: () => m.servers_tg_preset_cdn_keendns_subtitle(),
-		specs: () => m.servers_tg_preset_specs({ mode: 'https-lanes', batch: m.servers_tg_size_mb({ n: 2 }), buffer: m.servers_tg_size_mb({ n: 32 }) }),
+		batch_bytes: 2 * MIB,
+		buffer_bytes: 32 * MIB,
 	},
 	{
 		id: 'cdn_static',
@@ -64,7 +71,8 @@ export const WEBPROXY_PRESETS: PresetMeta[] = [
 		is_cdn: true,
 		carrier_mode: 'https-lanes',
 		subtitle: () => m.servers_tg_preset_cdn_static_subtitle(),
-		specs: () => m.servers_tg_preset_specs({ mode: 'https-lanes', batch: m.servers_tg_size_kb({ n: 512 }), buffer: m.servers_tg_size_mb({ n: 64 }) }),
+		batch_bytes: 512 * KIB,
+		buffer_bytes: 64 * MIB,
 	},
 	{
 		id: 'keendns',
@@ -74,7 +82,8 @@ export const WEBPROXY_PRESETS: PresetMeta[] = [
 		is_cdn: false,
 		carrier_mode: 'websocket-lanes',
 		subtitle: () => m.servers_tg_preset_keendns_subtitle(),
-		specs: () => m.servers_tg_preset_specs({ mode: 'websocket-lanes', batch: m.servers_tg_size_kb({ n: 256 }), buffer: m.servers_tg_size_mb({ n: 32 }) }),
+		batch_bytes: 256 * KIB,
+		buffer_bytes: 32 * MIB,
 	},
 	{
 		id: 'static_ip',
@@ -84,51 +93,18 @@ export const WEBPROXY_PRESETS: PresetMeta[] = [
 		is_cdn: false,
 		carrier_mode: 'websocket-lanes',
 		subtitle: () => m.servers_tg_preset_static_ip_subtitle(),
-		specs: () => m.servers_tg_preset_specs({ mode: 'websocket-lanes', batch: m.servers_tg_size_mb({ n: 2 }), buffer: m.servers_tg_size_mb({ n: 64 }) }),
+		batch_bytes: 2 * MIB,
+		buffer_bytes: 64 * MIB,
 	},
 ];
 
-const KEEN_CLOUD_ZONES = [
-	'.keenetic.pro',
-	'.keenetic.link',
-	'.keenetic.name',
-	'.keenetic.io',
-	'.keenetic.ru',
-	'.keenetic.cloud',
-	'.keenetic.com',
-	'.netcraze.club',
-	'.netcraze.pro',
-	'.netcraze.link',
-	'.netcraze.name',
-	'.netcraze.io',
-	'.netcraze.ru',
-	'.netcraze.net',
-	'.netcraze.cloud',
-	'.netcraze.com',
-	'.crazedns.ru',
-	'.crazedns.net',
-	'.crazedns.com',
-];
+/** Узел в зоне KeenDNS, Netcraze или CrazeDNS; та же запись — keenDNSCloudName в Go. */
+const KEEN_CLOUD_NAME =
+	/^(?:[a-z]+:\/\/)?(?:[^\s.:/?#@[\]]+\.)+(?:keenetic|netcraze|crazedns)\.[a-z]+\.?(?::\d+)?(?:[/?#].*)?$/;
 
-function isKeenCloudDomain(host?: string): boolean {
-	for (const part of (host || '').split(',')) {
-		let h = part.trim().toLowerCase();
-		if (!h || /[/@?#[\]\s]/.test(h)) continue;
-		const colon = h.lastIndexOf(':');
-		if (colon >= 0) {
-			const port = h.slice(colon + 1);
-			h = h.slice(0, colon);
-			if (!/^\d+$/.test(port) || h.includes(':')) continue;
-		}
-		if (h.endsWith('.')) {
-			h = h.slice(0, -1);
-		}
-		if (!h || h.startsWith('.') || h.includes('..')) continue;
-		if (KEEN_CLOUD_ZONES.some((z) => h.length > z.length && h.endsWith(z))) {
-			return true;
-		}
-	}
-	return false;
+/** Есть ли в списке через запятую имя KeenDNS; «https://имя/» узнаём тоже. */
+export function isKeenCloudDomain(host?: string): boolean {
+	return (host || '').split(',').some((part) => KEEN_CLOUD_NAME.test(part.trim().toLowerCase()));
 }
 
 export function inferEndpointPreset(
@@ -159,6 +135,42 @@ export function inferEndpointPreset(
 
 export function getPresetMeta(presetId?: string): PresetMeta {
 	return WEBPROXY_PRESETS.find((p) => p.id === presetId) || WEBPROXY_PRESETS[0];
+}
+
+function sizeLabel(bytes: number): string {
+	return bytes >= MIB ? m.servers_tg_size_mb({ n: bytes / MIB }) : m.servers_tg_size_kb({ n: bytes / KIB });
+}
+
+/**
+ * Характеристики домена: режим — его собственный, порция и буфер — действующие
+ * на роутере. Пресет сменили в форме — показываем, что даст новый. У домена с
+ * внешним бэкендом размеров нет: ими управляем не мы.
+ */
+export function endpointSpecs(ep: WebProxyEndpoint, meta: PresetMeta, links?: WebProxyStatusLink[]): string {
+	const live = links?.find((l) => l.id === ep.id && l.preset === meta.id);
+	const mode = ep.carrier_mode || meta.carrier_mode;
+	if (live && !live.carrier_batch_bytes) return mode;
+	return m.servers_tg_preset_specs({
+		mode,
+		batch: sizeLabel(live?.carrier_batch_bytes || meta.batch_bytes),
+		buffer: sizeLabel(live?.max_pending_per_session || meta.buffer_bytes),
+	});
+}
+
+/**
+ * Режимы прямого подключения. Через CDN режим задают схема и мастер.
+ */
+export const DIRECT_CARRIERS = [
+	{ mode: 'websocket-lanes', label: () => m.servers_tg_carrier_lanes() },
+	{ mode: 'websocket', label: () => m.servers_tg_carrier_single() },
+];
+
+/** Режим домена; у первого домена он же — режим всего прокси. */
+export function setEndpointCarrier(cfg: Partial<TgWebProxyConfig>, idx: number, mode: string): void {
+	const ep = cfg.endpoints?.[idx];
+	if (!ep) return;
+	ep.carrier_mode = mode;
+	if (idx === 0) cfg.carrier_mode = mode;
 }
 
 export function buildEditableUpstreams(cfg?: Partial<TgWebProxyConfig> | null): TelegramUpstream[] {

@@ -1,0 +1,135 @@
+configVersion: 0.7.0
+groups:
+- id: "c100d002"
+  name: "Global"
+  interface:
+  - "nwg0"
+  - "tunvless1"
+  enable: true
+  check:
+    mode: "url"
+    url: "https://check.example.invalid/generate_204"
+    intervalSec: 30
+  rules:
+  - id: "c2000001"
+    type: "subnet"
+    rule: "1.0.0.0/8"
+    enable: true
+  - id: "c2000002"
+    type: "subnet6"
+    rule: "2000::/3"
+    enable: true
+- id: "c100d001"
+  name: "KeenDNS Cloud"
+  interface: "nwg0"
+  enable: true
+  rules: []
+- id: "a1b2c301"
+  name: "Списки"
+  interface: "opkgtun0"
+  enable: true
+  devices:
+    allow:
+    - "10.10.5.0/24"
+    - "mac:aa:bb:cc:00:11:22"
+  resolve:
+    tunnel: true
+    server: "1.1.1.1"
+  rules:
+  - id: "b0000001"
+    type: "domain"
+    rule: "own.example.invalid"
+    enable: true
+  list:
+    url: "https://lists.example.invalid/ru-blocked.lst"
+    interval: 86400
+    lastUpdate: 1764000000
+    overrides:
+    - rule: "ads.example.invalid"
+      enable: false
+    - rule: "cdn.example.invalid"
+      list_type: "domain"
+      type: "namespace"
+      enable: true
+- id: "a1b2c302"
+  name: "Без адреса"
+  interface: "tunvless1"
+  enable: true
+  rules:
+  - id: "b0000002"
+    type: "domain"
+    rule: "keep.example.invalid"
+    enable: true
+  list:
+    interval: 86400
+    lastUpdate: 0
+    overrides: []
+- id: "a1b2c303"
+  name: "Оба ключа"
+  interface: "tunvless1"
+  enable: true
+  rules: []
+  list:
+    url: "https://lists.example.invalid/old.lst"
+    interval: 86400
+    last_update: 1763000000
+    overrides: []
+  lists:
+  - id: "7a7a7a09"
+    url: "https://lists.example.invalid/new.lst"
+    interval: 43200
+    last_update: 1763500000
+    overrides:
+    - rule: "skip.example.invalid"
+      enable: false
+- id: "a1b2c304"
+  name: "С проверкой"
+  interface:
+  - "nwg0"
+  - "tunvless1"
+  enable: true
+  check:
+    mode: "url"
+    url: "https://check.example.invalid/generate_204"
+    intervalSec: 30
+    timeoutMs: 3000
+    failThreshold: 3
+    recoverThreshold: 2
+  rules:
+  - id: "b0000003"
+    type: "domain"
+    rule: "video.example.invalid"
+    enable: true
+- id: "a1b2c305"
+  name: "Цепочка"
+  interface:
+  - "opkgtun0"
+  - "tunvless1"
+  - "tunvless2"
+  enable: true
+  color: "#3b82f6"
+  cloudflare: true
+  rules:
+  - id: "b0000004"
+    type: "wildcard"
+    rule: "*.chain.example.invalid"
+    enable: true
+- id: "a1b2c306"
+  name: "На снятом туннеле"
+  interface: "tunvless3"
+  enable: true
+  rules:
+  - id: "b0000005"
+    type: "domain"
+    rule: "lost.example.invalid"
+    enable: true
+- id: "a1b2c307"
+  name: "Блок"
+  interface: "block"
+  enable: true
+  block: "nxdomain"
+  rules:
+  - id: "b0000006"
+    type: "domain"
+    rule: "tracker.example.invalid"
+    enable: true
