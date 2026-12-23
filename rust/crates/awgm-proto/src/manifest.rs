@@ -180,10 +180,10 @@ impl Manifest {
                 return Err(ManifestError::Invalid(format!("{field}: {why}")));
             }
         }
-        if let Some(a) = &self.author
-            && (!(1..=64).contains(&a.chars().count()) || a.chars().any(char::is_control))
-        {
-            return bad("author".to_owned(), a, "1…64 символа, без управляющих");
+        for (field, s) in [("author", self.author.as_ref()), ("title.ru", Some(&self.title.ru)), ("title.en", Some(&self.title.en))] {
+            if let Some(s) = s.filter(|s| !text_ok(s)) {
+                return bad(field.to_owned(), s, "1…64 символа, не одни пробелы, без управляющих и невидимых");
+            }
         }
         let key = format!("{}.", self.name);
         for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
@@ -243,6 +243,13 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// Строка для панели, по которой решают, чей это модуль: видна целиком и не меняет вид соседних
+/// (нулевой ширины и направляющие символы — отказ).
+fn text_ok(s: &str) -> bool {
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    !s.trim().is_empty() && s.chars().count() <= 64 && !s.chars().any(hidden)
 }
 
 /// П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
@@ -439,6 +446,36 @@ mod tests {
                 r => panic!("{what}: {r:?}"),
             }
         }
+    }
+
+    // Мутации: снять проверку пробелов, длины, любого из диапазонов; не проверять одно из полей →
+    // красный.
+    #[test]
+    fn manifest_shown_text_visible() {
+        type Put = fn(&mut Value, &str);
+        let fields: [(&str, Put); 3] = [
+            ("author", |v, s| v["author"] = json!(s)),
+            ("title.ru", |v, s| v["title"]["ru"] = json!(s)),
+            ("title.en", |v, s| v["title"]["en"] = json!(s)),
+        ];
+        let long = "a".repeat(65);
+        let mut bad: Vec<String> = ["", " ", "\u{a0}\u{3000} ", "a\nb", long.as_str()].map(str::to_owned).into();
+        for r in ['\u{200B}'..='\u{200F}', '\u{202A}'..='\u{202E}', '\u{2066}'..='\u{2069}', '\u{FEFF}'..='\u{FEFF}'] {
+            bad.extend(r.map(|c| format!("a{c}b")));
+        }
+        for (field, put) in fields {
+            for s in &bad {
+                match Manifest::parse(&third(|v| put(v, s))) {
+                    Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{field} {s:?}: {e}"),
+                    r => panic!("{field} {s:?}: {r:?}"),
+                }
+            }
+            for s in ["я".repeat(64), "Ünï «Ко» — 日本 & Co.".to_owned()] {
+                Manifest::parse(&third(|v| put(v, &s))).unwrap();
+            }
+        }
+        // Название модуля каталога — по тому же правилу.
+        assert!(Manifest::parse(&with(|v| v["title"]["ru"] = json!("\u{202E}x"))).is_err());
     }
 
     // Q11: чужой контракт узнаётся и там, где строгий разбор отказывает. Мутации: без сверки имени →
