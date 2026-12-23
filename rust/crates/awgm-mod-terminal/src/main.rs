@@ -5,6 +5,8 @@ mod log;
 #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 5"))]
 mod modes;
 #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 5"))]
+mod pty;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 5"))]
 mod ring;
 
 use std::fmt::Display;
