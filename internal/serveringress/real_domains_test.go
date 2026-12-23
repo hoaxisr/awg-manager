@@ -124,6 +124,80 @@ func (r *realIngress) ep(host string) tgwebproxy.WebProxyEndpoint {
 		Preset: tgwebproxy.PresetCDNStatic, IsCDN: true, CarrierMode: "https-lanes", Enabled: true}
 }
 
+// Мастер меняет режим только названного домена, а выключенный — включает.
+// Правка: писать режим в первую запись; не включать запись.
+func TestWizard_ModeOfNamedDomain(t *testing.T) {
+	t.Parallel()
+	direct := false
+	mode := IngressTelegramCandidate{PublicHostname: "B.example.com", NetworkPreset: tgwebproxy.PresetStaticIP, CarrierMode: "websocket-lanes", IsCDN: &direct}
+	for _, enabled := range []bool{true, false} {
+		r := newRealIngress(t)
+		a, b := r.ep("a.example.com"), r.ep("b.example.com")
+		b.Enabled = enabled
+		r.must(r.saveTg(a, b))
+		r.startTg(true)
+		was := r.tg.GetInternalConfig()
+		r.must(r.wizard(mode))
+		cfg := r.tg.GetInternalConfig()
+		if cfg.NetworkPreset != was.NetworkPreset || cfg.CarrierMode != was.CarrierMode {
+			t.Errorf("включён %v: общий режим сменился: %s %s", enabled, cfg.NetworkPreset, cfg.CarrierMode)
+		}
+		eps := cfg.Endpoints
+		if len(eps) != 2 || eps[0] != a {
+			t.Fatalf("включён %v: первый домен изменён: %+v", enabled, eps)
+		}
+		if b := eps[1]; b.Preset != tgwebproxy.PresetStaticIP || b.CarrierMode != "websocket-lanes" || b.IsCDN || !b.Enabled {
+			t.Errorf("включён %v: второй домен: %+v", enabled, b)
+		}
+		r.wantRoutes("после мастера", "a.example.com:t b.example.com:t")
+	}
+}
+
+// Мастер на домене, чьи пути Telegram ведут на чужой адрес, отказывает до записи.
+// Правка: убрать проверку из ExecuteIngressTransaction.
+func TestWizard_ForeignTarget(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.must(r.saveTg(r.ep("a.example.com")))
+	r.startTg(true)
+	r.saveCard(func(cfg *cdndispatcher.Config) {
+		cfg.Routes = append(cfg.Routes, cdndispatcher.CDNRouteRule{ID: "f", Domain: "f.example.com", TelegramTarget: "http://127.0.0.1:9099"})
+	})
+	err := r.wizard(IngressTelegramCandidate{PublicHostname: "a.example.com,f.example.com"})
+	if !errors.Is(err, ErrDomainTaken) || !strings.Contains(err.Error(), "http://127.0.0.1:9099") {
+		t.Errorf("ошибка мастера: %v", err)
+	}
+	if eps := r.tg.GetInternalConfig().Endpoints; len(eps) != 1 {
+		t.Errorf("после отказа записано: %+v", eps)
+	}
+	r.wantRoutes("после отказа", "a.example.com:t")
+}
+
+// Путь VLESS среди путей Telegram мешает мастеру, если VLESS остаётся на нём.
+// Правка: сверять с путём из диспетчера и тогда, когда VLESS меняет та же транзакция.
+func TestWizard_VlessOnTelegramPath(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	cfg := r.vless.GetConfig()
+	cfg.Path = "/api/x"
+	r.must(r.ApplyXrayConfig(t.Context(), cfg))
+	r.must(r.saveTg(r.ep("a.example.com")))
+	run := func(xray *IngressXrayCandidate) error {
+		return r.ExecuteIngressTransaction(t.Context(), IngressTransactionParams{ServerKind: "tgwebproxy", Xray: xray,
+			Telegram: &IngressTelegramCandidate{Enabled: true, PublicHostname: "v.example.com"}})
+	}
+	for _, xray := range []*IngressXrayCandidate{nil, {Enabled: true, PreserveTransport: true}} {
+		if err := run(xray); !errors.Is(err, ErrDomainTaken) || !strings.Contains(err.Error(), "/api/x") {
+			t.Errorf("VLESS остаётся на пути Telegram: %v", err)
+		}
+	}
+	if err := run(&IngressXrayCandidate{PreserveTransport: true}); err != nil {
+		t.Errorf("мастер выключает VLESS: %v", err)
+	}
+	r.wantRoutes("после мастера", "v.example.com:t")
+}
+
 // Домен добавляют, пока прокси стоит: чужая цель в выключенной записи — отказ с
 // причиной, а выключенный маршрут VLESS вместе с Telegram не включается.
 // Правка: пропускать выключенные записи в tgRouteConflict; в upsertRoute

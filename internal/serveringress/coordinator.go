@@ -1977,17 +1977,6 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 					IsCDN:    *params.Telegram.IsCDN,
 				}, cfg)
 			}
-			if len(cfg.Endpoints) > 0 {
-				if params.Telegram.CarrierMode != "" {
-					cfg.Endpoints[0].CarrierMode = params.Telegram.CarrierMode
-				}
-				if cfg.NetworkPreset != "" {
-					cfg.Endpoints[0].Preset = cfg.NetworkPreset
-				}
-				if params.Telegram.IsCDN != nil {
-					cfg.Endpoints[0].IsCDN = *params.Telegram.IsCDN
-				}
-			}
 			if params.Telegram.UpstreamDevice != "" {
 				cfg.UpstreamDevice = params.Telegram.UpstreamDevice
 			}
@@ -1995,6 +1984,47 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 				cfg.Secret = params.Telegram.Secret
 			}
 			cfg = cfg.WithHostEndpoints()
+			var named []string
+			if tgScenarioNeedsWebIngress(cfg.Scenario) {
+				named = splitDomains(params.Telegram.PublicHostname)
+			}
+			if c.dispatcher != nil {
+				disp := c.dispatcher.GetConfig()
+				if candXray != nil { // путь VLESS меняет эта же транзакция
+					disp.XrayPathPrefix, disp.XrayAdditionalPrefixes = "", nil
+					if candXray.Enabled {
+						disp.XrayPathPrefix, disp.XrayAdditionalPrefixes = desiredTopo.XrayPathPrefix, xrayAdditionalPrefixes(*candXray, desiredTopo.XrayPathPrefix)
+					}
+				}
+				for _, host := range named {
+					if slices.Contains(tgDomains(active), host) {
+						continue
+					}
+					if err := tgRouteConflict(disp, host, prevTopo.TgWebPort); err != nil {
+						return err
+					}
+				}
+			}
+			for i := range cfg.Endpoints {
+				ep := &cfg.Endpoints[i]
+				if !slices.Contains(named, strings.ToLower(ep.Hostname)) {
+					continue
+				}
+				ep.Enabled = true
+				if params.Telegram.CarrierMode != "" {
+					ep.CarrierMode = params.Telegram.CarrierMode
+				}
+				if params.Telegram.NetworkPreset != "" || params.Telegram.IsCDN != nil {
+					ep.Preset = cfg.NetworkPreset
+				}
+				if params.Telegram.IsCDN != nil {
+					ep.IsCDN = *params.Telegram.IsCDN
+				}
+			}
+			// Общие поля повторяют режим первого домена.
+			if len(cfg.Endpoints) > 0 && !slices.Contains(named, strings.ToLower(cfg.Endpoints[0].Hostname)) {
+				cfg.CarrierMode, cfg.NetworkPreset = active.CarrierMode, active.NetworkPreset
+			}
 			// Мастер называет только свои домены: остальные включённые сохраняют маршрут.
 			now := tgDomains(cfg)
 			for _, host := range splitDomains(active.PublicHostname) {
