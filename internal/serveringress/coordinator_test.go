@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1881,7 +1882,7 @@ func TestUpdateTelegramConfig_DispatcherFollowsPort(t *testing.T) {
 			}
 
 			updated := false
-			err := coord.UpdateTelegramConfig(tc.port, 2222, func() error {
+			err := coord.UpdateTelegramConfig(tc.port, nil, 2222, func() error {
 				updated = true
 				return tc.updateErr
 			})
@@ -2008,7 +2009,7 @@ func TestUpdateTelegramConfig_RouteTargets(t *testing.T) {
 	coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 8085}})
 
 	failed := errors.New("отказ")
-	if err := coord.UpdateTelegramConfig(18500, 2222, func() error { return failed }); !errors.Is(err, failed) {
+	if err := coord.UpdateTelegramConfig(18500, nil, 2222, func() error { return failed }); !errors.Is(err, failed) {
 		t.Fatalf("отказ сервиса: %v", err)
 	}
 	for _, r := range disp.GetConfig().Routes {
@@ -2016,7 +2017,7 @@ func TestUpdateTelegramConfig_RouteTargets(t *testing.T) {
 			t.Errorf("после отказа цель %q стала %q", r.ID, r.TelegramTarget)
 		}
 	}
-	if err := coord.UpdateTelegramConfig(18500, 2222, func() error { return nil }); err != nil {
+	if err := coord.UpdateTelegramConfig(18500, nil, 2222, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range disp.GetConfig().Routes {
@@ -2054,10 +2055,137 @@ func TestApplyXrayConfig_TelegramEndpointPorts(t *testing.T) {
 			tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, Endpoints: tc.endpoints}}
 			coord := New(t.TempDir(), &mockXray{}, &mockDispatcher{}, tg)
 			err := coord.ApplyXrayConfig(t.Context(), vlessserver.Config{Enabled: true, ListenPort: tc.port})
-			if conflict := err != nil && strings.Contains(err.Error(), "port conflict"); conflict != tc.conflict || (err != nil) != tc.conflict {
+			if conflict := err != nil && (strings.Contains(err.Error(), "port conflict") || errors.Is(err, ErrListenPortTaken)); conflict != tc.conflict || (err != nil) != tc.conflict {
 				t.Errorf("порт %d: %v, отказ ожидался: %v", tc.port, err, tc.conflict)
 			}
 		})
+	}
+}
+
+// Домен не ведёт на порт панели, диспетчера и VLESS; сайтом прикрытия VLESS быть
+// может. Отказ — до правки настроек.
+func TestUpdateTelegramConfig_BackendPorts(t *testing.T) {
+	external := func(port int, enabled bool) tgwebproxy.WebProxyEndpoint {
+		return tgwebproxy.WebProxyEndpoint{Hostname: "ext.example.com", ListenPort: port, Enabled: enabled, ExternalBackend: true}
+	}
+	own := func(upstream string, enabled bool) tgwebproxy.WebProxyEndpoint {
+		return tgwebproxy.WebProxyEndpoint{Hostname: "own.example.com", ListenPort: 8084, AdminPort: 8086, Enabled: enabled, PublicUpstream: upstream}
+	}
+	for name, tc := range map[string]struct {
+		endpoints []tgwebproxy.WebProxyEndpoint
+		owner     string // пусто — принято
+	}{
+		"бэкенд: диспетчер":            {[]tgwebproxy.WebProxyEndpoint{external(9009, true)}, "диспетчер"},
+		"бэкенд: VLESS":                {[]tgwebproxy.WebProxyEndpoint{external(9008, true)}, "VLESS"},
+		"бэкенд: панель":               {[]tgwebproxy.WebProxyEndpoint{external(2222, true)}, "панель"},
+		"бэкенд второго домена":        {[]tgwebproxy.WebProxyEndpoint{own("", true), external(2222, true)}, "панель"},
+		"бэкенд: свободный":            {[]tgwebproxy.WebProxyEndpoint{external(18500, true)}, ""},
+		"бэкенд выключен":              {[]tgwebproxy.WebProxyEndpoint{external(2222, false)}, ""},
+		"прикрытие: диспетчер":         {[]tgwebproxy.WebProxyEndpoint{own("http://127.0.0.1:9009", true)}, "диспетчер"},
+		"прикрытие: панель":            {[]tgwebproxy.WebProxyEndpoint{own("http://127.0.0.1:2222", true)}, "панель"},
+		"прикрытие: VLESS":             {[]tgwebproxy.WebProxyEndpoint{own("http://127.0.0.1:9008", true)}, ""},
+		"прикрытие выключенного":       {[]tgwebproxy.WebProxyEndpoint{own("http://127.0.0.1:2222", false)}, "панель"},
+		"прикрытие выключ. не первого": {[]tgwebproxy.WebProxyEndpoint{own("", true), own("http://127.0.0.1:2222", false)}, ""},
+		"доменов не прислали":          {nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			coord := New(t.TempDir(), &mockXray{}, &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009"}}, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 8085}})
+			updated := false
+			err := coord.UpdateTelegramConfig(0, tc.endpoints, 2222, func() error { updated = true; return nil })
+			if updated != (tc.owner == "") {
+				t.Errorf("настройки изменены: %v (%v)", updated, err)
+			}
+			if tc.owner != "" && (!errors.Is(err, ErrListenPortTaken) || !strings.Contains(err.Error(), tc.owner)) {
+				t.Errorf("ждали отказ с владельцем %q, получили %v", tc.owner, err)
+			}
+		})
+	}
+}
+
+// Диспетчер и VLESS не занимают порт, на который уже ведёт домен Telegram, —
+// с какой бы стороны их ни двигали и включён ли Telegram.
+func TestMovedServicePort_TelegramBackend(t *testing.T) {
+	const backend, cover = 18500, 18600
+	vless := func(cfg vlessserver.Config) func(*Coordinator) error {
+		return func(c *Coordinator) error { return c.ApplyXrayConfig(t.Context(), cfg) }
+	}
+	card := func(addr string) func(*Coordinator) error {
+		return func(c *Coordinator) error {
+			_, err := c.ApplyDispatcherConfig(t.Context(), cdndispatcher.Config{ListenAddr: addr})
+			return err
+		}
+	}
+	for name, tc := range map[string]struct {
+		run    func(*Coordinator) error
+		refuse bool
+	}{
+		"VLESS на бэкенд":                    {vless(vlessserver.Config{Enabled: true, ListenPort: backend}), true},
+		"выключенный VLESS на бэкенд":        {vless(vlessserver.Config{ListenPort: backend}), true},
+		"VLESS на сайт прикрытия":            {vless(vlessserver.Config{Enabled: true, ListenPort: cover}), false},
+		"диспетчер из VLESS на бэкенд":       {vless(vlessserver.Config{Enabled: true, ListenPort: 9008, DispatcherPort: backend}), true},
+		"диспетчер из VLESS на прикрытие":    {vless(vlessserver.Config{Enabled: true, ListenPort: 9008, DispatcherPort: cover}), true},
+		"диспетчер из VLESS на свободный":    {vless(vlessserver.Config{Enabled: true, ListenPort: 9008, DispatcherPort: 18700}), false},
+		"диспетчер из карточки на бэкенд":    {card(":18500"), true},
+		"диспетчер из карточки на свободный": {card(":18700"), false},
+		"мастер": {func(c *Coordinator) error {
+			return c.ExecuteIngressTransaction(t.Context(), IngressTransactionParams{ServerKind: "xray", Xray: &IngressXrayCandidate{Enabled: true, ListenPort: backend}})
+		}, true},
+	} {
+		for _, enabled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, Telegram включён: %v", name, enabled), func(t *testing.T) {
+				disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009"}}
+				tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: enabled, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, Endpoints: []tgwebproxy.WebProxyEndpoint{
+					{Hostname: "own.example.com", ListenPort: 8084, AdminPort: 8086, Enabled: true, PublicUpstream: "http://127.0.0.1:18600"},
+					{Hostname: "ext.example.com", ListenPort: backend, Enabled: true, ExternalBackend: true},
+				}}}
+				xray := &mockXray{cfg: vlessserver.Config{ListenPort: 9008}}
+				err := tc.run(New(t.TempDir(), xray, disp, tg))
+				if errors.Is(err, ErrListenPortTaken) != tc.refuse || (err != nil) != tc.refuse {
+					t.Fatalf("отказ ожидался: %v, получили %v", tc.refuse, err)
+				}
+				if moved := disp.GetConfig().ListenAddr != ":9009" || xray.GetConfig().ListenPort != 9008; tc.refuse && moved {
+					t.Errorf("после отказа порт сменился: %s, VLESS %d", disp.GetConfig().ListenAddr, xray.GetConfig().ListenPort)
+				}
+			})
+		}
+	}
+}
+
+// Настройку, где внешний бэкенд уже стоит на порту нашей службы, сохранила
+// прежняя версия: остальные домены запускаются, прочие правки проходят.
+func TestSavedBackendOnServicePort(t *testing.T) {
+	for _, port := range []int{9009, 9008} {
+		for name, run := range map[string]func(*Coordinator) error{
+			"запуск Telegram":    func(c *Coordinator) error { return c.SetTelegramEnabled(t.Context(), true) },
+			"остановка Telegram": func(c *Coordinator) error { return c.SetTelegramEnabled(t.Context(), false) },
+			"выключение VLESS":   func(c *Coordinator) error { return c.SetXrayEnabled(t.Context(), false) },
+			"маршруты диспетчера": func(c *Coordinator) error {
+				_, err := c.ApplyDispatcherConfig(t.Context(), c.GetDispatcherConfig())
+				return err
+			},
+			"мастер Telegram": func(c *Coordinator) error {
+				return c.ExecuteIngressTransaction(t.Context(), IngressTransactionParams{ServerKind: "tgwebproxy", Telegram: &IngressTelegramCandidate{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, PublicHostname: "own.example.com"}})
+			},
+		} {
+			t.Run(fmt.Sprintf("%d, %s", port, name), func(t *testing.T) {
+				tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, PublicHostname: "own.example.com", Endpoints: []tgwebproxy.WebProxyEndpoint{
+					{Hostname: "own.example.com", ListenPort: 8084, AdminPort: 8086, Enabled: true},
+					{Hostname: "ext.example.com", ListenPort: port, Enabled: true, ExternalBackend: true},
+				}}}
+				xray := &mockXray{cfg: vlessserver.Config{Enabled: true, ListenPort: 9008}}
+				disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009"}}
+				if err := run(New(t.TempDir(), xray, disp, tg)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+
+	// Включение VLESS занимает порт заново.
+	tg := &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 8085, Endpoints: []tgwebproxy.WebProxyEndpoint{{Hostname: "ext.example.com", ListenPort: 9008, Enabled: true, ExternalBackend: true}}}}
+	coord := New(t.TempDir(), &mockXray{cfg: vlessserver.Config{ListenPort: 9008}}, &mockDispatcher{}, tg)
+	if err := coord.SetXrayEnabled(t.Context(), true); !errors.Is(err, ErrListenPortTaken) {
+		t.Errorf("VLESS встал на порт внешнего бэкенда: %v", err)
 	}
 }
 

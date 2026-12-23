@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -79,6 +80,10 @@ func (h *IngressDispatcherHandler) UpdateDispatcherConfig(w http.ResponseWriter,
 
 	warning, err := h.coord.ApplyDispatcherConfig(r.Context(), cfg)
 	if err != nil {
+		if errors.Is(err, serveringress.ErrListenPortTaken) {
+			WriteError(w, http.StatusConflict, err.Error())
+			return
+		}
 		WriteError(w, http.StatusInternalServerError, "failed to apply dispatcher config: "+err.Error())
 		return
 	}

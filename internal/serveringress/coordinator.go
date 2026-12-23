@@ -610,8 +610,9 @@ func validateTopologyAndChains(desired IngressTopology, candTg *tgwebproxy.Confi
 				eps = []tgwebproxy.WebProxyEndpoint{{}}
 			}
 			for i, ep := range eps {
+				// Порт внешнего бэкенда — чужой, его сверяет validateTgBackends.
 				// Сервер первого домена работает и у выключенного.
-				if !ep.Enabled && (i > 0 || ep.ExternalBackend) {
+				if ep.ExternalBackend || (!ep.Enabled && i > 0) {
 					continue
 				}
 				epListen := ep.ListenPort
@@ -620,9 +621,6 @@ func validateTopologyAndChains(desired IngressTopology, candTg *tgwebproxy.Confi
 				}
 				if prev, exists := used[epListen]; exists {
 					return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d", epListen, prev, i+1)
-				}
-				if ep.ExternalBackend { // порт бэкенда на loopback занят, admin-порта нет
-					continue
 				}
 				epAdmin := ep.AdminPort
 				if epAdmin <= 0 {
@@ -635,6 +633,58 @@ func validateTopologyAndChains(desired IngressTopology, candTg *tgwebproxy.Confi
 		}
 	}
 	return nil
+}
+
+// portOwner — какая наша служба занимает port; пусто — никакая.
+func portOwner(topo IngressTopology, adminPort, port int) string {
+	if port <= 0 {
+		return ""
+	}
+	switch port {
+	case topo.DispatcherPort:
+		return "диспетчер входящих соединений"
+	case topo.XrayPort:
+		return "сервер VLESS"
+	case adminPort:
+		return "панель"
+	}
+	return ""
+}
+
+// validateTgBackends отказывает, если домен Telegram-прокси ведёт на порт нашей
+// службы. VLESS в public_upstream законен: его мастер и ставит сайтом прикрытия.
+func validateTgBackends(endpoints []tgwebproxy.WebProxyEndpoint, topo IngressTopology, adminPort int) error {
+	noVless := topo
+	noVless.XrayPort = 0
+	for i, ep := range endpoints {
+		if ep.ExternalBackend {
+			if owner := portOwner(topo, adminPort, ep.ListenPort); ep.Enabled && owner != "" {
+				return fmt.Errorf("%w: %d — внешний бэкенд домена %s, а его использует %s", ErrListenPortTaken, ep.ListenPort, ep.Hostname, owner)
+			}
+			continue
+		}
+		if !ep.Enabled && i > 0 {
+			continue
+		}
+		port, _ := cdndispatcher.LoopbackTargetPort(ep.PublicUpstream)
+		if owner := portOwner(noVless, adminPort, port); owner != "" {
+			return fmt.Errorf("%w: %d — сайт прикрытия домена %s, а его использует %s", ErrListenPortTaken, port, ep.Hostname, owner)
+		}
+	}
+	return nil
+}
+
+// validateMovedPorts не даёт диспетчеру и VLESS занять порт, на который уже ведёт
+// домен Telegram-прокси. Служба, оставшаяся на своём порту, не проверяется:
+// прежняя настройка с таким портом не мешает запускать остальные домены.
+func (c *Coordinator) validateMovedPorts(prev, desired IngressTopology) error {
+	if desired.DispatcherPort == prev.DispatcherPort {
+		desired.DispatcherPort = 0
+	}
+	if desired.XrayPort == prev.XrayPort && (prev.XrayEnabled || !desired.XrayEnabled) {
+		desired.XrayPort = 0
+	}
+	return validateTgBackends(c.activeTgConfig().Endpoints, desired, 0)
 }
 
 // activeTgConfig — действующая настройка Telegram.
@@ -660,6 +710,9 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 		desired.XrayOutboundMode = vlessserver.NormalizeOutboundMode(candidateXray.OutboundMode)
 	}
 	if err := validateTopologyAndChains(desired, candidateTg, c.activeTgConfig()); err != nil {
+		return err
+	}
+	if err := c.validateMovedPorts(prev, desired); err != nil {
 		return err
 	}
 	if err := c.validateTgDirectPort(candidateTg); err != nil {
@@ -1209,29 +1262,24 @@ func (c *Coordinator) ApplyTelegramConfig(ctx context.Context, cfg tgwebproxy.Co
 
 // UpdateTelegramConfig выполняет update — правку настроек Telegram-прокси — и
 // ведёт диспетчер на listenPort, если правка меняет порт мультиплексора.
-// listenPort <= 0 — порт прежний, adminPort — порт панели. При отказе настройка
-// диспетчера возвращается в памяти и на диске; update откатывает себя сам.
-func (c *Coordinator) UpdateTelegramConfig(listenPort, adminPort int, update func() error) error {
+// listenPort <= 0 — порт прежний, endpoints — присланные домены, adminPort — порт
+// панели. При отказе настройка диспетчера возвращается в памяти и на диске; update
+// откатывает себя сам.
+func (c *Coordinator) UpdateTelegramConfig(listenPort int, endpoints []tgwebproxy.WebProxyEndpoint, adminPort int, update func() error) error {
 	txID := fmt.Sprintf("ing-tg-update-config-%d-%d", time.Now().UnixNano(), os.Getpid())
 	return c.withIngressLock(txID, func() error {
 		topo := c.getCurrentTopology()
+		if err := validateTgBackends(endpoints, topo, adminPort); err != nil {
+			return err
+		}
 		if listenPort <= 0 || listenPort == topo.TgWebPort || c.dispatcher == nil {
 			return update()
 		}
 		if c.recoveryFlagged() {
 			return ErrRecoveryRequired
 		}
-		for _, busy := range []struct {
-			port  int
-			owner string
-		}{
-			{topo.DispatcherPort, "диспетчер входящих соединений"},
-			{topo.XrayPort, "сервер VLESS"},
-			{adminPort, "панель"},
-		} {
-			if listenPort == busy.port {
-				return fmt.Errorf("%w: %d использует %s", ErrListenPortTaken, listenPort, busy.owner)
-			}
+		if owner := portOwner(topo, adminPort, listenPort); owner != "" {
+			return fmt.Errorf("%w: %d использует %s", ErrListenPortTaken, listenPort, owner)
 		}
 
 		prev := c.dispatcher.GetConfig()
@@ -1594,6 +1642,12 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 			cfg.DefaultAction = "404"
 		}
 		cfg = c.withServiceTargets(cfg)
+		topo := c.getCurrentTopology()
+		moved := topo
+		moved.DispatcherPort = extractDispatcherPort(cfg)
+		if err := c.validateMovedPorts(topo, moved); err != nil {
+			return err
+		}
 
 		// 1. Apply to dispatcher in memory (lock-free snapshot swap)
 		if err := c.dispatcher.ApplyConfig(cfg); err != nil {
@@ -1836,6 +1890,9 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 		}
 
 		if err := validateTopologyAndChains(desiredTopo, candTg, c.activeTgConfig()); err != nil {
+			return err
+		}
+		if err := c.validateMovedPorts(prevTopo, desiredTopo); err != nil {
 			return err
 		}
 		if err := c.validateTgDirectPort(candTg); err != nil {
