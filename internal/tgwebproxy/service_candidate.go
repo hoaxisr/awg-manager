@@ -76,6 +76,7 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 	if candidate.Backend == "" {
 		candidate.Backend = DefaultBackend
 	}
+	replaceFileHTTPSMode(&candidate)
 	if candidate.CarrierMode == "" {
 		candidate.CarrierMode = DefaultCarrierMode
 	}

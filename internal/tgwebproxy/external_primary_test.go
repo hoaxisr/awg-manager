@@ -119,10 +119,21 @@ func TestExternalPrimary_OnlyDomain(t *testing.T) {
 	if svc.workers.GetWorkerState(workerTproxy).Running {
 		t.Error("после остановки веб-прокси показан работающим")
 	}
+	// Файлы остались от выпуска, который запускал для этого домена свой сервер.
+	leaveFiles := func() {
+		t.Helper()
+		for _, name := range []string{"config.json", "profiles.json"} {
+			if err := os.WriteFile(filepath.Join(svc.tproxyDir(), name), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	leaveFiles()
 	if err := svc.StartConfigured(); err != nil {
 		t.Fatalf("StartConfigured: %v", err)
 	}
 	check("запуск")
+	leaveFiles()
 	if err := svc.ReconcileRuntime(); err != nil {
 		t.Fatalf("ReconcileRuntime: %v", err)
 	}
@@ -352,5 +363,45 @@ func TestDomainsSwapPorts(t *testing.T) {
 	}
 	if svc.workers.tproxy.HasFailedDomains() {
 		t.Error("домен не поднялся на освобождённом порту")
+	}
+}
+
+// Страница, открытая до обновления, присылает удалённый режим: он заменяется, а
+// домены работают.
+// Мутации: без замены в updateConfig; без замены в PrepareCandidate → красный.
+func TestSaveFromOldPage_FileHTTPSMode(t *testing.T) {
+	for name, apply := range map[string]func(svc *Service, cfg Config) error{
+		"форма": (*Service).UpdateConfig,
+		"мастер": func(svc *Service, cfg Config) error {
+			txID, err := svc.PrepareCandidate("", cfg)
+			if err != nil {
+				return err
+			}
+			if err := svc.CommitPrepared(txID); err != nil {
+				return err
+			}
+			return svc.FinalizePrepared(txID)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newExternalPrimaryService(t)
+			cfg := externalPrimaryConfig(t, true)
+			serveExternal(t, cfg.Endpoints[0].ListenPort)
+			cfg.NetworkPreset, cfg.CarrierMode = "cdn_file_https", "file-https-v1"
+			for i := range cfg.Endpoints {
+				cfg.Endpoints[i].Preset, cfg.Endpoints[i].CarrierMode = "cdn_file_https", "file-https-v1"
+			}
+			if err := apply(svc, cfg); err != nil {
+				t.Fatalf("сохранение: %v", err)
+			}
+			got := svc.GetInternalConfig()
+			for _, ep := range append(got.Endpoints, WebProxyEndpoint{ID: "верхние поля", Preset: got.NetworkPreset, CarrierMode: got.CarrierMode}) {
+				if ep.Preset != PresetCDNStatic || ep.CarrierMode != "https-lanes" {
+					t.Errorf("%s: %s/%s", ep.ID, ep.Preset, ep.CarrierMode)
+				}
+			}
+			checkServedBy(t, name, svc, "first.example.com", true)
+			checkServedBy(t, name, svc, "second.example.com", false)
+		})
 	}
 }

@@ -1006,6 +1006,8 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 		return ErrRecoveryRequired
 	}
 
+	// Страница, открытая до обновления панели, присылает удалённый режим.
+	replaceFileHTTPSMode(&cfg)
 	newCfg := s.config
 
 	if cfg.NetworkPreset != "" {
@@ -1744,6 +1746,9 @@ func (s *Service) syncProfilesLocked(cfg Config) (bool, error) {
 				changed = true
 			}
 		}
+	} else { // в файлах прежнего сервера остались секреты
+		_ = os.Remove(filepath.Join(s.tproxyDir(), "config.json"))
+		_ = os.Remove(filepath.Join(s.tproxyDir(), "profiles.json"))
 	}
 
 	for i, ep := range cfg.GetEndpoints() {
