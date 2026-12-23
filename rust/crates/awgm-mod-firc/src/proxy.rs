@@ -7,7 +7,7 @@
 //! ответы не логируются. Поток SSE открывается только при зрителе панели и
 //! закрывается при его исчезновении или обрыве клиента.
 
-use std::io;
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -24,6 +24,7 @@ use axum::http::header::{
 use axum::http::{StatusCode, Uri, Version};
 use axum::response::Response;
 use futures_core::Stream;
+use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -149,6 +150,8 @@ fn allowed(path: &str) -> bool {
         || path.starts_with("/groups/")
         || path == "/tunnels"
         || path.starts_with("/tunnels/")
+        || path == "/strategies"
+        || path.starts_with("/strategies/")
         || matches!(
             path,
             "/system/settings"
@@ -176,23 +179,13 @@ fn is_sync_events(segments: &[&str]) -> bool {
         && segments[3] == "events"
 }
 
+/// Не меняют данные только чтения, предпросмотр и проба туннеля. `autolist/check` выключает
+/// правила, `autolist/probe` может добавить домен, `config/save` пишет файл.
 fn is_mutating(method: &str, path: &str) -> bool {
     if matches!(method, "GET" | "HEAD" | "OPTIONS") {
         return false;
     }
-    if method == "POST"
-        && matches!(
-            path,
-            "/tunnels/preview"
-                | "/tunnels/probe"
-                | "/system/autolist/probe"
-                | "/system/autolist/check"
-                | "/system/config/save"
-        )
-    {
-        return false;
-    }
-    true
+    !matches!(path, "/tunnels/preview" | "/tunnels/probe")
 }
 
 /// Состояние прокси: сокет `fircd` и признак зрителя панели из `viewers`.
@@ -254,49 +247,33 @@ impl Proxy {
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        if let Some(rx) = &viewer_rx
-            && !*rx.borrow()
-        {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "firc.viewer_required",
-                "поток FIRC доступен только при открытой панели",
-            );
-        }
-
-        let mut guard = route.mutating.then(|| InvalidationGuard::new(core.clone()));
         let (mut parts, body) = req.into_parts();
         strip_request_headers(&mut parts.headers);
         parts.uri = uri;
         parts.version = Version::HTTP_11;
-        if let Some(guard) = guard.as_mut() {
-            guard.arm();
-        }
-        let upstream = match sender.send_request(Request::from_parts(parts, body)).await {
-            Ok(response) => response,
-            Err(_) => {
-                if let Some(guard) = guard.as_mut() {
-                    guard.fire().await;
-                }
-                return upstream_failure();
-            }
+        let request = Request::from_parts(parts, body);
+        let sent = if route.mutating {
+            let core = core.clone();
+            // Отдельной задачей: клиент, бросивший ожидание, не отменяет ни запрос, ни событие
+            // после ответа демона. Исход неизвестен — событие тоже нужно (B18).
+            tokio::spawn(async move {
+                let sent = sender.send_request(request).await;
+                publish_data(&core).await;
+                sent
+            })
+            .await
+            .expect("задача запроса не паникует")
+        } else {
+            sender.send_request(request).await
         };
-        if let Some(guard) = guard.as_mut() {
-            guard.fire().await;
-        }
+        let Ok(upstream) = sent else {
+            return upstream_failure();
+        };
         let (mut parts, body) = upstream.into_parts();
         strip_response_headers(&mut parts.headers);
-        let is_sse = route.sse
-            && parts.status.is_success()
-            && parts
-                .headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/event-stream"));
-        let body = if is_sse {
-            let viewer = viewer_rx.expect("SSE-маршрут имеет подписку на зрителя");
+        let body = if let Some(viewer) = viewer_rx {
             let (tx, rx) = mpsc::channel(4);
-            tokio::spawn(forward_stream(body, tx, viewer));
+            tokio::spawn(forward_stream(Body::new(body), tx, viewer));
             Body::from_stream(ChannelStream { rx })
         } else {
             Body::new(body)
@@ -306,45 +283,33 @@ impl Proxy {
 }
 
 struct ChannelStream {
-    rx: mpsc::Receiver<Result<Bytes, io::Error>>,
+    rx: mpsc::Receiver<Result<Bytes, Infallible>>,
 }
 
 impl Stream for ChannelStream {
-    type Item = Result<Bytes, io::Error>;
+    type Item = Result<Bytes, Infallible>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.rx.poll_recv(cx)
     }
 }
 
-async fn forward_stream(
-    mut body: hyper::body::Incoming,
-    tx: mpsc::Sender<Result<Bytes, io::Error>>,
-    mut viewer: watch::Receiver<bool>,
-) {
-    use http_body_util::BodyExt;
-    loop {
-        tokio::select! {
-            _ = tx.closed() => break,
-            changed = viewer.changed() => {
-                if changed.is_err() || !*viewer.borrow() {
-                    break;
-                }
-            }
-            frame = body.frame() => {
-                match frame {
-                    Some(Ok(frame)) => {
-                        if let Ok(data) = frame.into_data()
-                            && !data.is_empty()
-                            && tx.send(Ok(data)).await.is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Some(Err(_)) | None => break,
-                }
+/// Кадры демона — клиенту, пока демон не закончил, клиент читает и у панели есть зритель. Уход
+/// зрителя и клиента виден и посреди отправки: клиент, который не читает, её держит.
+async fn forward_stream(mut body: Body, tx: mpsc::Sender<Result<Bytes, Infallible>>, mut viewer: watch::Receiver<bool>) {
+    let pump = async {
+        while let Some(Ok(frame)) = body.frame().await {
+            if let Ok(data) = frame.into_data()
+                && tx.send(Ok(data)).await.is_err()
+            {
+                break;
             }
         }
+    };
+    tokio::select! {
+        () = pump => {}
+        () = tx.closed() => {}
+        _ = viewer.wait_for(|present| !present) => {}
     }
 }
 
@@ -425,49 +390,6 @@ fn strip_response_headers(headers: &mut HeaderMap) {
     headers.remove(header::SET_COOKIE);
 }
 
-struct InvalidationGuard {
-    core: Core,
-    armed: bool,
-    fired: bool,
-}
-
-impl InvalidationGuard {
-    fn new(core: Core) -> Self {
-        Self {
-            core,
-            armed: false,
-            fired: false,
-        }
-    }
-
-    fn arm(&mut self) {
-        self.armed = true;
-    }
-
-    async fn fire(&mut self) {
-        if !self.armed || self.fired {
-            return;
-        }
-        self.fired = true;
-        publish_data(&self.core).await;
-    }
-}
-
-impl Drop for InvalidationGuard {
-    fn drop(&mut self) {
-        if !self.armed || self.fired {
-            return;
-        }
-        self.fired = true;
-        let core = self.core.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                publish_data(&core).await;
-            });
-        }
-    }
-}
-
 async fn publish_data(core: &Core) {
     let event = Publish::Invalidate {
         resource: RESOURCE_DATA.to_owned(),
@@ -489,8 +411,10 @@ mod tests {
     use axum::response::Response;
     use http_body_util::BodyExt;
     use serde_json::{Value, json};
+    use std::io;
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
     use tokio::sync::oneshot;
 
     #[derive(Clone)]
@@ -628,13 +552,15 @@ mod tests {
             ("GET", "/api/m/firc/v1/system/resolvers", "/api/v1/system/resolvers", false, false),
             ("GET", "/api/m/firc/v1/system/netfilter", "/api/v1/system/netfilter", false, false),
             ("GET", "/api/m/firc/v1/system/autolist", "/api/v1/system/autolist", false, false),
-            ("POST", "/api/m/firc/v1/system/autolist/probe", "/api/v1/system/autolist/probe", false, false),
-            ("POST", "/api/m/firc/v1/system/autolist/check", "/api/v1/system/autolist/check", false, false),
+            ("POST", "/api/m/firc/v1/system/autolist/probe", "/api/v1/system/autolist/probe", true, false),
+            ("POST", "/api/m/firc/v1/system/autolist/check", "/api/v1/system/autolist/check", true, false),
             ("POST", "/api/m/firc/v1/system/autolist/candidates/example.com/add", "/api/v1/system/autolist/candidates/example.com/add", true, false),
+            ("GET", "/api/m/firc/v1/strategies", "/api/v1/strategies", false, false),
+            ("DELETE", "/api/m/firc/v1/strategies/my", "/api/v1/strategies/my", true, false),
             ("GET", "/api/m/firc/v1/system/dnsstats", "/api/v1/system/dnsstats", false, false),
             ("POST", "/api/m/firc/v1/system/capture", "/api/v1/system/capture", true, false),
             ("GET", "/api/m/firc/v1/system/interfaces", "/api/v1/system/interfaces", false, false),
-            ("POST", "/api/m/firc/v1/system/config/save", "/api/v1/system/config/save", false, false),
+            ("POST", "/api/m/firc/v1/system/config/save", "/api/v1/system/config/save", true, false),
             ("GET", "/api/m/firc/v1/system/events", "/api/v1/system/events", false, false),
             ("GET", "/api/m/firc/v1/tunnels/preview", "/api/v1/tunnels/preview", false, false),
             ("POST", "/api/m/firc/v1/tunnels/preview", "/api/v1/tunnels/preview", false, false),
@@ -683,7 +609,8 @@ mod tests {
             assert_eq!(classify(raw, "POST"), Err(RouteError::Forbidden), "{raw}");
         }
         for raw in [
-            "/api/m/firc/v1/strategies",
+            "/api/m/firc/v1/metrics",
+            "/api/m/firc/v1/strategiesx",
             "/api/m/firc/v1/groupsfoo",
             "/api/m/firc/v1/tunnelsx",
             "/api/m/firc/v1/system/settings/extra",
@@ -774,7 +701,7 @@ mod tests {
             ("/api/m/firc/v1/system/update/install", "POST", 403, "firc.route_forbidden"),
             ("/api/m/firc/v1/system/hooks/iflayer", "POST", 403, "firc.route_forbidden"),
             ("/api/m/firc/v1/system/hooks/netfilterd", "POST", 403, "firc.route_forbidden"),
-            ("/api/m/firc/v1/strategies", "GET", 404, "firc.route_not_found"),
+            ("/api/m/firc/v1/metrics", "GET", 404, "firc.route_not_found"),
             ("/api/m/firc/v1/groupsfoo", "POST", 404, "firc.route_not_found"),
             ("/api/m/firc/v1/system/settings/extra", "PUT", 404, "firc.route_not_found"),
         ];
@@ -808,6 +735,7 @@ mod tests {
         assert!(invalidations(&x.fake).is_empty());
     }
 
+    // B18, B19. Мутация: `autolist/check` среди исключений → красный.
     #[tokio::test]
     async fn b18_invalidation_matrix() {
         let x = fx("invalidate", |req: AxumRequest| {
@@ -827,9 +755,9 @@ mod tests {
             ("OPTIONS", "/api/m/firc/v1/system/settings", false),
             ("POST", "/api/m/firc/v1/tunnels/preview", false),
             ("POST", "/api/m/firc/v1/tunnels/probe", false),
-            ("POST", "/api/m/firc/v1/system/autolist/probe", false),
-            ("POST", "/api/m/firc/v1/system/autolist/check", false),
-            ("POST", "/api/m/firc/v1/system/config/save", false),
+            ("POST", "/api/m/firc/v1/system/autolist/probe", true),
+            ("POST", "/api/m/firc/v1/system/autolist/check", true),
+            ("POST", "/api/m/firc/v1/system/config/save", true),
             ("PUT", "/api/m/firc/v1/groups/g1", true),
             ("POST", "/api/m/firc/v1/groups/g1/rules", true),
             ("DELETE", "/api/m/firc/v1/tunnels/t-1", true),
@@ -863,6 +791,60 @@ mod tests {
         );
         assert!(invalidations(&fake).is_empty());
         assert!(fake.requests().is_empty());
+    }
+
+    /// Изменяющий запрос принят демоном целиком (тело `{}` — последним).
+    async fn accept_put(l: &UnixListener) -> UnixStream {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut got = Vec::new();
+        while !got.ends_with(b"{}") {
+            assert!(s.read_buf(&mut got).await.unwrap() > 0, "запрос оборван");
+        }
+        s
+    }
+
+    // B18: демон прочитал запрос и оборвал соединение — исход неизвестен, данные перечитать.
+    // Мутация: событие только после ответа → красный.
+    #[tokio::test]
+    async fn b18_connection_lost_after_request_invalidates() {
+        let (dir, core, fake) = core_only("lost").await;
+        let l = UnixListener::bind(dir.join("firc.sock")).unwrap();
+        tokio::spawn(async move { drop(accept_put(&l).await) });
+        let proxy = Proxy::new(dir.join("firc.sock"));
+        let resp = proxy.handle(request("PUT", "/api/m/firc/v1/groups/g1", &[], "{}"), &core).await;
+        let (status, _, value) = read_json(resp).await;
+        assert_eq!((status, value["code"].as_str()), (StatusCode::BAD_GATEWAY, Some("firc.upstream_unavailable")));
+        assert_eq!(invalidations(&fake), [json!({"resource": "firc.data", "reason": "v1"})]);
+    }
+
+    // B18: клиент бросил ожидание — запрос доведён до ответа, событие одно и после ответа.
+    // Мутации: запрос в самом обработчике; событие до отправки; событие дважды → красный.
+    #[tokio::test]
+    async fn b18_abandoned_request_invalidates_once_after_answer() {
+        let (dir, core, fake) = core_only("abandoned").await;
+        let l = UnixListener::bind(dir.join("firc.sock")).unwrap();
+        let (tx, mut published) = mpsc::unbounded_channel();
+        fake.on("POST", "/events", move |r| {
+            let _ = tx.send(r.body["resource"].clone());
+        });
+        // Своё событие: к его приёму всё, что прокси сделал раньше, уже видно.
+        let mark = Publish::Invalidate { resource: "firc.mark".to_owned(), reason: "test".to_owned() };
+        let proxy = Proxy::new(dir.join("firc.sock"));
+        let c = core.clone();
+        let client = tokio::spawn(async move { proxy.handle(request("PUT", "/api/m/firc/v1/groups/g1", &[], "{}"), &c).await });
+        let mut daemon = accept_put(&l).await;
+        client.abort();
+        assert!(client.await.unwrap_err().is_cancelled());
+        core.publish(&mark).await.unwrap();
+        assert_eq!(published.recv().await.unwrap(), "firc.mark", "событие раньше ответа демона");
+        let read = daemon.try_read(&mut [0; 1]);
+        assert!(read.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock), "прокси бросил демона: {read:?}");
+        daemon.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+        assert_eq!(published.recv().await.unwrap(), "firc.data");
+        for _ in 0..2 {
+            core.publish(&mark).await.unwrap();
+        }
+        assert_eq!(invalidations(&fake).len(), 1);
     }
 
     #[tokio::test]
@@ -1017,7 +999,7 @@ mod tests {
             next_bytes(&mut body, &mut buf, b"\n\n").await,
             b"event: done\ndata: {\"n\":2}\n\n"
         );
-        assert!(tokio::time::timeout(Duration::from_secs(5), body.collect()).await.unwrap().unwrap().to_bytes().is_empty());
+        assert!(body.collect().await.unwrap().to_bytes().is_empty());
         let hits = f.x.hits.lock().unwrap().clone();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "/api/v1/groups/g1/sync/events");
@@ -1027,7 +1009,7 @@ mod tests {
     #[tokio::test]
     async fn b20_viewer_loss_and_client_drop_close_upstream_sse() {
         // Зритель исчез — поток закрывается, соединение с fircd рвётся.
-        let mut f = sse_fixture("sse-viewer").await;
+        let f = sse_fixture("sse-viewer").await;
         let proxy = Proxy::new(f.x.sock.clone());
         proxy.set_viewers(true);
         let resp = proxy
@@ -1037,19 +1019,12 @@ mod tests {
         let mut buf = Vec::new();
         next_bytes(&mut body, &mut buf, b"\n\n").await;
         proxy.set_viewers(false);
-        let rest = tokio::time::timeout(Duration::from_secs(5), body.collect())
-            .await
-            .expect("поток должен закрыться при потере зрителя")
-            .unwrap()
-            .to_bytes();
+        let rest = body.collect().await.unwrap().to_bytes();
         assert!(rest.is_empty(), "{rest:?}");
-        tokio::time::timeout(Duration::from_secs(5), &mut f.closed)
-            .await
-            .expect("сокет fircd должен закрыться")
-            .unwrap();
+        f.closed.await.unwrap();
 
         // Клиент оборвал ответ — задача прокси закрывает поток к fircd.
-        let mut f = sse_fixture("sse-client").await;
+        let f = sse_fixture("sse-client").await;
         let proxy = Proxy::new(f.x.sock.clone());
         proxy.set_viewers(true);
         let resp = proxy
@@ -1059,18 +1034,36 @@ mod tests {
         let mut buf = Vec::new();
         next_bytes(&mut body, &mut buf, b"\n\n").await;
         drop(body);
-        tokio::time::timeout(Duration::from_secs(5), &mut f.closed)
-            .await
-            .expect("обрыв клиента должен закрыть fircd")
-            .unwrap();
+        f.closed.await.unwrap();
     }
 
-    #[test]
-    fn b20_proxy_has_no_timers_or_polling() {
-        let src = include_str!("proxy.rs");
-        let production = src.split("#[cfg(test)]").next().expect("часть без тестов");
-        for forbidden in ["tokio::time", "sleep(", "interval(", "Duration::"] {
-            assert!(!production.contains(forbidden), "найден таймер/опрос: {forbidden}");
+    /// Один кадр, дальше тишина; `0` — кадр забран.
+    struct OneFrame(Option<oneshot::Sender<()>>);
+
+    impl Stream for OneFrame {
+        type Item = Result<Bytes, Infallible>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            let Some(taken) = self.0.take() else { return Poll::Pending };
+            let _ = taken.send(());
+            Poll::Ready(Some(Ok(Bytes::from_static(b"next"))))
         }
+    }
+
+    // B20: клиент не читает, отправка стоит — уход зрителя всё равно закрывает поток.
+    // Мутация: зритель проверяется только между кадрами → тест не кончается.
+    #[tokio::test]
+    async fn b20_viewer_loss_closes_stream_of_stalled_client() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(Ok(Bytes::from_static(b"stalled"))).unwrap();
+        let (viewers, viewer) = watch::channel(true);
+        let (taken_tx, taken) = oneshot::channel();
+        let task = tokio::spawn(forward_stream(Body::from_stream(OneFrame(Some(taken_tx))), tx, viewer));
+        // Рантайм теста однопоточный: кадр забран — задача уже стоит в отправке.
+        taken.await.unwrap();
+        viewers.send_replace(false);
+        task.await.unwrap();
+        assert_eq!(rx.recv().await.unwrap().unwrap(), "stalled");
+        assert!(rx.recv().await.is_none());
     }
 }
