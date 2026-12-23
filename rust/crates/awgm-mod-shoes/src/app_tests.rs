@@ -1320,31 +1320,37 @@ async fn b46_b48_a_failed_list_is_named_and_not_retried() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B48: the line of shoes 0.3.8-awgm.4 for a route that stays in the way is read
-// as any other, and the state says what helps.
+// B48: the lines of shoes 0.3.8-awgm.4 for a route that stays in the way are read
+// as any other, and the state says what helps. The second one comes when the
+// rejecting route stands beside the route into the TUN.
 #[tokio::test]
 async fn b48_a_refused_route_to_a_list_is_said() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    std::fs::write(
-        h.path("fail"),
-        "shoes: Could not validate config files [\"/x/shoes.yaml\"]: rule bootstrap ads: the \
-         route to 198.51.100.10:8000 is refused: No route to host (os error 113); no direct \
-         fallback\n",
-    )
-    .expect("written");
-    let m = h.started().await;
-    let state = h
-        .state_where(|s| s["lastError"]["code"] == "shoes.rule_list" && s["running"] == false)
-        .await;
-    assert_eq!(state["lastError"]["ruleList"]["tag"], "ads");
-    let message = state["lastError"]["message"].as_str().expect("text");
-    assert!(
-        message.contains("the route to 198.51.100.10:8000 is refused")
-            && message.contains("direct rule"),
-        "{message}"
-    );
-    assert_eq!(m.stop().await, exit::OK);
+    for reason in [
+        "the route to 198.51.100.10:8000 is refused: No route to host (os error 113)",
+        "the route to 198.51.100.10:8000 leads into shoes' own TUN and no default route avoids it",
+    ] {
+        let mut h = H::holder().await;
+        h.store(&one_list());
+        std::fs::write(
+            h.path("fail"),
+            format!(
+                "shoes: Could not validate config files [\"/x/shoes.yaml\"]: rule bootstrap ads: \
+                 {reason}; no direct fallback\n"
+            ),
+        )
+        .expect("written");
+        let m = h.started().await;
+        let state = h
+            .state_where(|s| s["lastError"]["code"] == "shoes.rule_list" && s["running"] == false)
+            .await;
+        assert_eq!(state["lastError"]["ruleList"]["tag"], "ads");
+        let message = state["lastError"]["message"].as_str().expect("text");
+        assert!(
+            message.contains(reason) && message.contains("direct rule"),
+            "{message}"
+        );
+        assert_eq!(m.stop().await, exit::OK);
+    }
 }
 
 // B48: a reload that shoes rejects names the list too, and stays said when the

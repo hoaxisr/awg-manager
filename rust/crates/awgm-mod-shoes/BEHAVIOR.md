@@ -477,8 +477,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   through, the error and what may help: for a direct download, a tunnel. An
   error `the route to <address> is refused: <why>; no direct fallback` is what
   shoes says when the router's table keeps its dial out, after it has waited for
-  the route (B58); then the state also names a direct rule with that address
-  before the rules that route or block it, which takes the route away. For a
+  the route (B58), and `the route to <address> leads into shoes' own TUN and no
+  default route avoids it` when a rejecting route stands beside the one into the
+  TUN (Q17); then the state also names a direct rule with that address before
+  the rules that route or block it, which takes the route away. For a
   shared name it is the list of that tag. The next start or reload that succeeds
   clears it. shoes refuses two lists that have one URL and format and differ in
   tunnel or interval, so the module refuses such a model itself (B42): shoes
@@ -1046,8 +1048,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
      `unreachable` route of a higher metric standing in: so it is for IPv4; an
      IPv6 dial and list download passed by such a route. shoes says `Refused a direct TCP connection to
      <address>: its route leads into shoes' own TUN <name> and no default route
-     avoids it`, or for a list `the route to <address> is refused`. Whether
-     Keenetic leaves such a route is not known.
+     avoids it`, or for a list `the route to <address> is refused` or `the route
+     to <address> leads into shoes' own TUN and no default route avoids it`.
+     Whether Keenetic leaves such a route is not known.
   2. Kill shoes twice, so that it stays stopped, and send the packet again: it
      must be refused and must not leave by the WAN (`tcpdump` on the WAN
      interface). The same after `ip link` shows `opkgtun0` gone.
@@ -1148,8 +1151,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   programs that only tests hold. Options: (a) keep it; (b) shoes gives a signal
   for a finished reload too. Decision
   (2026-12-23): (a), on the condition that the fork of shoes has a test for both
-  lines; the worker on shoes adds it now. Not verified here that it is in a
-  release.
+  lines. It has one since shoes `0.3.8-awgm.4` (`9823911e`,
+  `every_reload_ends_in_one_of_two_exact_lines`).
 
 - **Q23 - How many routes the lists may have.** A list can hold tens of
   thousands of ranges, each a static route of NDMS that lands in the saved router

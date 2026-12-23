@@ -1056,7 +1056,9 @@ impl Manager {
         };
         // shoes waits for the router to open the way into its TUN (B48). What
         // it still refuses then, a rejecting route keeps closed (Q17).
-        if error.contains("the route to ") && error.contains(" is refused") {
+        if error.contains("the route to ")
+            && (error.contains(" is refused") || error.contains("leads into shoes' own TUN"))
+        {
             advice.push_str(
                 ". The router refuses the way to the server: if a rule routes or blocks its \
                  address, put a direct rule with that address before it and enable again",
