@@ -246,7 +246,7 @@ async fn cli_dies_with_parent() {
     // Осиротевший процесс достаётся тесту, а не init: виден его конец.
     // SAFETY: системный вызов без указателей.
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong) }, 0);
-    for sub in ["file"] {
+    for sub in ["file", "request"] {
         let (listener, req) = hanging(sub).await;
         let input = std::env::temp_dir().join(format!("awgm-fetch-orphan-{}-{sub}", std::process::id()));
         std::fs::write(&input, req).unwrap();

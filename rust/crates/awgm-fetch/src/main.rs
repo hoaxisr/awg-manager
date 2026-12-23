@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("module") => module_cmd(&args[1..]),
         Some("file") => orphan_dies(|| file::cmd(&args[1..])),
-        Some("request") => request::cmd(&args[1..]),
+        Some("request") => orphan_dies(|| request::cmd(&args[1..])),
         // Аргументов не повторяем: в них могла оказаться ссылка с ключом.
         _ => {
             eprintln!("usage: awgm-fetch module|file|request < запрос.json");
