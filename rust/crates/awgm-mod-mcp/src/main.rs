@@ -1,4 +1,5 @@
-//! Модуль `mcp` (BEHAVIOR.md): старт и остановка по MODULES.md §4. Транспорта MCP ещё нет.
+//! Модуль `mcp` (BEHAVIOR.md): старт и остановка по MODULES.md §4. API настроек и ключей — в
+//! `api.rs`; транспорта MCP ещё нет.
 
 mod api;
 mod log;
@@ -7,8 +8,10 @@ use std::fmt::Display;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use awgm_mod_mcp::data::{self, Data};
+use awgm_mod_mcp::keys::LastUsed;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
@@ -29,20 +32,19 @@ fn main() {
         let stop = async move {
             term.recv().await;
         };
-        run(|k| std::env::var(k).ok(), stop).await
+        run(|k| std::env::var(k).ok(), stop, Arc::default()).await
     });
     std::process::exit(code.into());
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 /// Сокет слушается с самого начала: до `ready` ядро к модулю запросов не проксирует (§4).
-pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>, used: Arc<LastUsed>) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
         Err(e) => return fail(exit::CONFIG, e),
     };
-    // Битый файл — отказ старта (B46).
-    let _store = match awgm_store::load::<Data>(env.data_file.clone(), data::SCHEMA, |w| log::warn(w)) {
+    let store = match awgm_store::load::<Data>(env.data_file.clone(), data::SCHEMA, |w| log::warn(w)) {
         Ok(s) => s,
         Err(e) => return fail(exit::CONFIG, e),
     };
@@ -51,7 +53,7 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
         Err(e) => return fail(exit::CONFIG, e),
     };
     let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
-    let app = api::router();
+    let app = api::router(api::St { store, core: core.clone(), used });
     let (down, down_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         let shutdown = async {
