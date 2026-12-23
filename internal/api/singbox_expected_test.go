@@ -192,6 +192,18 @@ func TestIndexedEdit_StaleListRefused(t *testing.T) {
 				}
 				// Номер за концом укоротившегося списка — то же устаревание.
 				send(len(before), seen[len(before)], http.StatusConflict)
+				if opName == "move" {
+					// Место назначения за концом укоротившегося списка — тоже
+					// устаревание; без сверки это по-прежнему ошибка ввода.
+					body := op.body(a, len(before))
+					raw, _ := json.Marshal(before[a])
+					if got := mustPost(t, op.handle, fmt.Sprintf(`{%s,"expected":%s}`, body, raw), http.StatusConflict); got["code"] != "ENTRY_CHANGED" {
+						t.Fatalf("код ошибки %v", got["code"])
+					}
+					if rr := perform(op.handle, http.MethodPost, "/x", "{"+body+"}"); rr.Code < 400 || rr.Code >= 500 || rr.Code == http.StatusConflict {
+						t.Fatalf("без сверки: код %d %s", rr.Code, rr.Body.String())
+					}
+				}
 				if after := listEntries(t, l.list); !reflect.DeepEqual(after, before) {
 					t.Fatalf("отказ изменил список:\nбыло  %v\nстало %v", before, after)
 				}
@@ -209,5 +221,58 @@ func TestIndexedEdit_StaleListRefused(t *testing.T) {
 				mustPost(t, op.handle, fmt.Sprintf(`{%s}`, op.body(a, a+1)), http.StatusOK)
 			})
 		}
+	}
+}
+
+// Пачка меняется целиком или никак: одной устаревшей строки достаточно для
+// отказа, верные соседние остаются с прежним выходом.
+func TestBulkOutbound_OneStaleRowRefusesAll(t *testing.T) {
+	for _, name := range []string{"router/rules", "fakeip/rules"} {
+		t.Run(name, func(t *testing.T) {
+			l := expectedLists()[name](t)
+			base := len(listEntries(t, l.list))
+			for _, e := range l.entries {
+				mustPost(t, l.add, e, 200)
+			}
+			seen := listEntries(t, l.list)[base:]
+			stale := maps.Clone(seen[1])
+			stale["domain_suffix"] = []string{"other.example"}
+			send := func(expected []map[string]any, want int) {
+				raw, _ := json.Marshal(expected)
+				mustPost(t, l.ops["bulk-outbound"].handle, fmt.Sprintf(`{"indices":[%d,%d,%d],"outbound":"direct","expected":%s}`, base, base+1, base+2, raw), want)
+			}
+			send([]map[string]any{seen[0], stale, seen[2]}, http.StatusConflict)
+			if after := listEntries(t, l.list)[base:]; !reflect.DeepEqual(after, seen) {
+				t.Fatalf("отказ изменил часть пачки: %v", after)
+			}
+			send(seen, http.StatusOK)
+			for _, e := range listEntries(t, l.list)[base:] {
+				if e["outbound"] != "direct" {
+					t.Fatalf("выход не сменён: %v", e)
+				}
+			}
+		})
+	}
+}
+
+// Составные правила сверяются целиком: и вложенные условия, и ip_is_private.
+func TestIndexedEdit_ComparesNestedMatchers(t *testing.T) {
+	const logical = `{"type":"logical","mode":"or","action":"route","outbound":"old","rules":[%s,{"domain_suffix":["a.example"]}]}`
+	for name, c := range map[string]struct{ stored, other string }{
+		"логическое":               {fmt.Sprintf(logical, `{"ip_cidr":["192.0.2.0/24"]}`), fmt.Sprintf(logical, `{"ip_cidr":["198.51.100.0/24"]}`)},
+		"ip_is_private":            {`{"action":"route","outbound":"old","ip_is_private":true}`, `{"action":"route","outbound":"old","ip_is_private":true,"port":[443]}`},
+		"ip_is_private вложенное":  {fmt.Sprintf(logical, `{"ip_is_private":true}`), fmt.Sprintf(logical, `{"ip_is_private":false}`)},
+		"домен рядом с приватными": {`{"action":"route","outbound":"old","domain_suffix":["a.example"],"ip_is_private":true}`, `{"action":"route","outbound":"old","domain_suffix":["a.example"]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := expectedLists()["router/rules"](t)
+			index := len(listEntries(t, l.list))
+			mustPost(t, l.add, c.stored, 200)
+			seen, _ := json.Marshal(listEntries(t, l.list)[index])
+			body := `{"index":%d,"rule":{"action":"route","outbound":"direct","domain_suffix":["new.example"]},"expected":%s}`
+			update := l.ops["update"].handle
+			mustPost(t, update, fmt.Sprintf(body, index, c.other), http.StatusConflict)
+			mustPost(t, update, fmt.Sprintf(body, index, seen), http.StatusOK)
+		})
 	}
 }

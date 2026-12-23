@@ -71,7 +71,7 @@ func (s *ServiceImpl) BulkSetRuleOutbound(ctx context.Context, indices []int, ou
 
 func (s *ServiceImpl) MoveRule(ctx context.Context, from, to int, expected *Rule) error {
 	return s.withConfig(ctx, "rules", func(c *RouterConfig) error {
-		if err := checkExpectedAt(expected, c.Route.Rules, from); err != nil {
+		if err := checkExpectedMove(expected, c.Route.Rules, from, to); err != nil {
 			return err
 		}
 		n := len(c.Route.Rules)

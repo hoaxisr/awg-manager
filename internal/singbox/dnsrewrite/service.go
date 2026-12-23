@@ -180,7 +180,7 @@ func (s *Service) Move(from, to int, expected *DNSRewrite) error {
 	if err != nil {
 		return err
 	}
-	if !matchesExpected(expected, items, from) {
+	if !matchesExpected(expected, items, from) || (expected != nil && to >= len(items)) {
 		return ErrConflict
 	}
 	n := len(items)

@@ -43,6 +43,15 @@ func checkExpectedAt[T any](expected *T, list []T, index int) error {
 	return checkExpected(expected, list[index])
 }
 
+// checkExpectedMove — checkExpectedAt для перемещения. Место назначения за
+// концом списка — тоже устаревший список; что там стоит, не сверяется.
+func checkExpectedMove[T any](expected *T, list []T, from, to int) error {
+	if expected != nil && to >= len(list) {
+		return ErrEntryChanged
+	}
+	return checkExpectedAt(expected, list, from)
+}
+
 // checkExpectedDNSRule — то же для DNS-правила. rule_set_ip_cidr_match_source
 // не сверяется: его ставит материализация, и в опубликованном событии его ещё
 // нет, а в записанном файле уже есть.
@@ -56,6 +65,14 @@ func checkExpectedDNSRule(expected *DNSRule, list []DNSRule, index int) error {
 	want, got := *expected, list[index]
 	want.RuleSetIPCIDRMatchSource, got.RuleSetIPCIDRMatchSource = false, false
 	return checkExpected(&want, got)
+}
+
+// checkExpectedDNSRuleMove — checkExpectedMove для DNS-правила.
+func checkExpectedDNSRuleMove(expected *DNSRule, list []DNSRule, from, to int) error {
+	if expected != nil && to >= len(list) {
+		return ErrEntryChanged
+	}
+	return checkExpectedDNSRule(expected, list, from)
 }
 
 // checkExpectedRules — сверка пачки: expected[k] соответствует indices[k].

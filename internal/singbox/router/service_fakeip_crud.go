@@ -54,7 +54,7 @@ func (s *ServiceImpl) FakeIPDeleteDNSServer(ctx context.Context, tag string, for
 
 func (s *ServiceImpl) FakeIPMoveDNSServer(ctx context.Context, from, to int, expected *DNSServer) error {
 	return s.fakeipWithConfig(ctx, "dns-servers", func(c *RouterConfig) error {
-		if err := checkExpectedAt(expected, c.DNS.Servers, from); err != nil {
+		if err := checkExpectedMove(expected, c.DNS.Servers, from, to); err != nil {
 			return err
 		}
 		return c.MoveDNSServer(from, to)
@@ -95,7 +95,7 @@ func (s *ServiceImpl) FakeIPDeleteDNSRule(ctx context.Context, index int, expect
 
 func (s *ServiceImpl) FakeIPMoveDNSRule(ctx context.Context, from, to int, expected *DNSRule) error {
 	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error {
-		if err := checkExpectedDNSRule(expected, c.DNS.Rules, from); err != nil {
+		if err := checkExpectedDNSRuleMove(expected, c.DNS.Rules, from, to); err != nil {
 			return err
 		}
 		return c.MoveDNSRule(from, to)
@@ -155,7 +155,7 @@ func (s *ServiceImpl) FakeIPDeleteRule(ctx context.Context, index int, expected 
 
 func (s *ServiceImpl) FakeIPMoveRule(ctx context.Context, from, to int, expected *Rule) error {
 	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error {
-		if err := checkExpectedAt(expected, c.Route.Rules, from); err != nil {
+		if err := checkExpectedMove(expected, c.Route.Rules, from, to); err != nil {
 			return err
 		}
 		return c.MoveRule(from, to)

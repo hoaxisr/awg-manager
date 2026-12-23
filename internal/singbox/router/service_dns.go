@@ -188,7 +188,7 @@ func (s *ServiceImpl) DeleteDNSServer(ctx context.Context, tag string, force boo
 
 func (s *ServiceImpl) MoveDNSServer(ctx context.Context, from, to int, expected *DNSServer) error {
 	return s.withConfig(ctx, "dns-servers", func(c *RouterConfig) error {
-		if err := checkExpectedAt(expected, c.DNS.Servers, from); err != nil {
+		if err := checkExpectedMove(expected, c.DNS.Servers, from, to); err != nil {
 			return err
 		}
 		return c.MoveDNSServer(from, to)
@@ -227,7 +227,7 @@ func (s *ServiceImpl) DeleteDNSRule(ctx context.Context, index int, expected *DN
 
 func (s *ServiceImpl) MoveDNSRule(ctx context.Context, from, to int, expected *DNSRule) error {
 	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error {
-		if err := checkExpectedDNSRule(expected, c.DNS.Rules, from); err != nil {
+		if err := checkExpectedDNSRuleMove(expected, c.DNS.Rules, from, to); err != nil {
 			return err
 		}
 		return c.MoveDNSRule(from, to)
