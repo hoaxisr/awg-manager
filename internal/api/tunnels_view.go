@@ -138,7 +138,7 @@ func (h *TunnelsHandler) publishTunnelList(ctx context.Context) {
 // ispLabelFor — подпись маршрута для показа. У маршрута через туннель она
 // собирается из текущего имени родителя: сохранённая при выборе подпись
 // устаревает, когда родителя переименовывают.
-// isp — выбор в виде списка панели (ispChoiceFor).
+// isp — выбор в виде списка панели (ISPChoiceFor).
 func ispLabelFor(store *storage.AWGTunnelStore, stored *storage.AWGTunnel, isp string) string {
 	if tunnel.IsTunnelRoute(isp) {
 		if parent, err := store.Get(tunnel.TunnelRouteID(isp)); err == nil && parent.Name != "" {
@@ -156,11 +156,11 @@ func tunnelNDMSName(t *storage.AWGTunnel) string {
 	return tunnel.NewNames(t.ID).NDMSName
 }
 
-// ispChoiceFor — «подключение через» в том виде, в каком его предлагает список
+// ISPChoiceFor — «подключение через» в том виде, в каком его предлагает список
 // в панели. NativeWG хранит имя NDMS (правка переводит его в EditTunnelWith);
 // здесь обратный перевод: WAN — имя ядра ("ISP" → "eth3"), наш туннель —
-// "tunnel:<id>". Чужой интерфейс остаётся как есть.
-func ispChoiceFor(svc TunnelService, store *storage.AWGTunnelStore, stored *storage.AWGTunnel) string {
+// "tunnel:<id>". Чужой интерфейс остаётся как есть. Ею же пользуется MCP.
+func ISPChoiceFor(svc TunnelService, store *storage.AWGTunnelStore, stored *storage.AWGTunnel) string {
 	isp := stored.ISPInterface
 	if stored.Backend != "nativewg" || isp == "" || isp == tunnel.ISPInterfaceAuto || tunnel.IsTunnelRoute(isp) {
 		return isp
@@ -194,7 +194,7 @@ func BuildTunnelResponse(r *http.Request, svc TunnelService, store *storage.AWGT
 
 	ispIface := t.ISPInterface
 	if stored != nil {
-		ispIface = ispChoiceFor(svc, store, stored)
+		ispIface = ISPChoiceFor(svc, store, stored)
 	}
 
 	resp := map[string]interface{}{
@@ -359,7 +359,7 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 			address = stored.Interface.Address
 			mtu = stored.Interface.MTU
 			awgVersion = config.ClassifyAWGVersion(&stored.Interface)
-			ispInterface = ispChoiceFor(h.svc, h.store, stored)
+			ispInterface = ISPChoiceFor(h.svc, h.store, stored)
 			ispInterfaceLabel = ispLabelFor(h.store, stored, ispInterface)
 
 			// For running tunnels, resolve actual WAN from in-memory tracking

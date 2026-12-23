@@ -759,7 +759,7 @@ func (l *Local) GetTunnel(ctx context.Context, id string) (mcpsrv.TunnelDetail, 
 	if t == nil {
 		return mcpsrv.TunnelDetail{}, fmt.Errorf("tunnel %q not found", id)
 	}
-	d := mcpsrv.TunnelDetail{TunnelSummary: summary(*t, l.endpointOf(id)), ISPInterface: t.ISPInterface, ProcessPID: t.StateInfo.ProcessPID}
+	d := mcpsrv.TunnelDetail{TunnelSummary: summary(*t, l.endpointOf(id)), ISPInterface: l.ispChoice(id, t.ISPInterface), ProcessPID: t.StateInfo.ProcessPID}
 	if st := l.stored(id); st != nil {
 		d.AllowedIPs = st.Peer.AllowedIPs
 		d.Address = st.Interface.Address
