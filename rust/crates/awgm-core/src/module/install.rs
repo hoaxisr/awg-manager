@@ -151,7 +151,8 @@ pub struct View {
     /// Последний отказ каждого модуля; стирается началом операции над ним же (B17).
     pub errors: BTreeMap<ModuleName, OpError>,
     pub pending: Option<Pending>,
-    /// Отказ `probe`, который не отнести к установленному модулю; стирается следующим `probe`.
+    /// Отказ `probe` или `confirm`, который не отнести к установленному модулю; стирается следующим
+    /// `probe`.
     pub probe_error: Option<OpError>,
 }
 
@@ -563,6 +564,17 @@ fn fail(view: &Mutex<View>, what: &str, name: ModuleName, e: OpError) {
     lock(view).errors.insert(name, e);
 }
 
+/// То же о стороннем модуле: которого нет среди установленных — в `probe_error`.
+fn fail_third(ctx: &Ctx, view: &Mutex<View>, what: &str, name: Option<ModuleName>, e: OpError) {
+    match name.filter(|n| ctx.modules.state(n.as_str()).is_some()) {
+        Some(n) => fail(view, what, n, e),
+        None => {
+            log::error(format_args!("сторонний модуль: {}", escape(&e.message)));
+            lock(view).probe_error = Some(e);
+        }
+    }
+}
+
 fn log_failure(what: &str, name: &ModuleName, e: &OpError) {
     // Отказ хука в журнал уже написал владелец модуля.
     if e.code != Code::HookFailed {
@@ -789,20 +801,14 @@ async fn run(
                     }
                     // Не отказ: отменили или ядро останавливается.
                     Err(_) if stop.has_changed().is_err() => {}
-                    Err((found, e)) => match name.or(found).filter(|n| ctx.modules.state(n.as_str()).is_some()) {
-                        Some(n) => fail(&view, "загрузка", n, e),
-                        None => {
-                            log::error(format_args!("сторонний модуль: {}", escape(&e.message)));
-                            lock(&view).probe_error = Some(e);
-                        }
-                    },
+                    Err((found, e)) => fail_third(&ctx, &view, "загрузка", name.or(found), e),
                 }
             }
             Op::Confirm(p) => {
                 ctx.bus.publish(changed("install"));
                 let name = p.manifest.name.clone();
                 if let Err(e) = confirm(&ctx, p).await {
-                    fail(&view, "установка", name, e);
+                    fail_third(&ctx, &view, "установка", Some(name), e);
                 }
             }
             Op::Cancel(done) => {
@@ -3477,6 +3483,23 @@ while :; do sleep 1000 & wait; done"#;
         x.line("mods/x-foo/current/up").await;
         assert!(!alive(pid) && x.link("x-foo").as_deref() == Some("0.4.1"));
         assert_eq!((x.pending(), x.has("mods/.staging")), (None, false));
+        x.fin().await;
+    }
+
+    // Новый модуль не встал: в списке его нет, и отказ — в `probeError`. Мутация: под именем модуля →
+    // `errors`, красный.
+    #[tokio::test]
+    async fn confirm_failure_of_new_is_probe_error() {
+        let mut x = ix(|_| Vec::new()).await;
+        x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
+        assert_eq!(x.probe(URL).await, None);
+        std::fs::create_dir_all(x.d.join("mods/x-foo")).unwrap();
+        std::fs::write(x.d.join("mods/x-foo/0.5"), "").unwrap();
+        assert_eq!(x.confirm("x-foo", 'b').await, None);
+        let c = x.catalog().await;
+        assert_eq!((&c["errors"], &c["probeError"]["code"]), (&json!({}), &json!("internal")), "{c}");
+        assert!(matches!(&crate::log::take_lines()[..], [l] if l.starts_with("E сторонний модуль: ") && l.contains("x-foo/0.5")));
+        assert!(x.row("x-foo").await.is_none());
         x.fin().await;
     }
 
