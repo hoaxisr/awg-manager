@@ -1,5 +1,6 @@
 mod dns;
 mod fetch;
+mod file;
 mod module;
 mod request;
 mod unpack;
@@ -12,13 +13,26 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("module") => module_cmd(&args[1..]),
+        Some("file") => orphan_dies(|| file::cmd(&args[1..])),
         Some("request") => request::cmd(&args[1..]),
         // Аргументов не повторяем: в них могла оказаться ссылка с ключом.
         _ => {
-            eprintln!("usage: awgm-fetch module|request < запрос.json");
+            eprintln!("usage: awgm-fetch module|file|request < запрос.json");
             ExitCode::from(exit::USAGE)
         }
     }
+}
+
+/// Запускает модуль: он умер — процессу незачем жить (B21). Сигнал привязан к потоку, запустившему
+/// процесс. `module` запускает ядро, оно ставит то же до `exec`.
+fn orphan_dies(cmd: impl FnOnce() -> ExitCode) -> ExitCode {
+    // SAFETY: системные вызовы без указателей.
+    let (parent, set, now) = unsafe { (libc::getppid(), libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong), libc::getppid()) };
+    // Запустивший умер раньше `prctl`: сигнала уже не будет.
+    if set != 0 || parent == 1 || now != parent {
+        return ExitCode::FAILURE;
+    }
+    cmd()
 }
 
 /// `awgm-fetch module`: запрос — JSON в stdin, ход — строки в stdout, причина отказа — строка в stderr.

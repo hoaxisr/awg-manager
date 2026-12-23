@@ -36,11 +36,14 @@ pub enum FetchError {
     Sink(std::io::Error),
 }
 
+/// TCP + TLS-рукопожатие + заголовки ответа.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Тишина между кусками тела.
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(crate) struct Opts {
     pub roots: rustls::RootCertStore,
-    /// TCP + TLS-рукопожатие + заголовки ответа.
     pub connect_timeout: Duration,
-    /// Тишина между кусками тела.
     pub idle_timeout: Duration,
     pub max_redirects: u8,
 }
@@ -56,8 +59,8 @@ impl Opts {
     pub fn new(roots: rustls::RootCertStore) -> Self {
         Opts {
             roots,
-            connect_timeout: Duration::from_secs(15),
-            idle_timeout: Duration::from_secs(30),
+            connect_timeout: CONNECT_TIMEOUT,
+            idle_timeout: IDLE_TIMEOUT,
             max_redirects: 5,
         }
     }
@@ -75,6 +78,24 @@ pub(crate) fn part_path(out: &Path) -> PathBuf {
 pub(crate) struct Got {
     pub bytes: u64,
     pub sha256: String,
+}
+
+/// Счёт байт и sha256 по ходу записи.
+#[derive(Default)]
+pub(crate) struct Sum {
+    sha: Sha256,
+    pub bytes: u64,
+}
+
+impl Sum {
+    pub fn add(&mut self, b: &[u8]) {
+        self.sha.update(b);
+        self.bytes += b.len() as u64;
+    }
+
+    pub fn got(self) -> Got {
+        Got { bytes: self.bytes, sha256: self.sha.finalize().iter().map(|x| format!("{x:02x}")).collect() }
+    }
 }
 
 /// Скачивает `url` (только https) в `out` атомарно: sha256 считается по ходу записи, предел тела —
@@ -257,53 +278,50 @@ async fn save(
     on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
 ) -> Result<Got, FetchError> {
     let mut file = tokio::fs::File::create(part).await.map_err(FetchError::Fs)?;
-    write_body(body, &mut file, opts.idle_timeout, max, total, on).await
+    write_body(body, &mut file, opts.idle_timeout, max, total, Sum::default(), on).await
 }
 
-/// Тело в открытый файл. Обрыв до Content-Length hyper отдаёт ошибкой кадра — файл не доходит
+/// Тело в открытый файл; `sum` — уже лежащее в нём, `max` — предел вместе с ним. Обрыв до Content-Length hyper отдаёт ошибкой кадра — файл не доходит
 /// до rename. `flush` обязателен: `write_all` у tokio возвращается, пока запись ещё в фоне, а
 /// её ошибка (нет места) иначе всплывает не на этом файле, и обрезанный архив проходит сверку.
-async fn write_body<B>(
+pub(crate) async fn write_body<B>(
     mut body: B,
     file: &mut tokio::fs::File,
     idle: Duration,
     max: u64,
     total: u64,
+    mut sum: Sum,
     on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
 ) -> Result<Got, FetchError>
 where
     B: hyper::body::Body<Data = hyper::body::Bytes> + Unpin,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
-    let mut n = 0u64;
-    let mut sha = Sha256::new();
     while let Some(frame) = timeout(idle, body.frame()).await.map_err(|_| FetchError::Timeout)? {
         if let Ok(data) = frame.map_err(io_err)?.into_data() {
-            n += data.len() as u64;
-            if n > max {
+            if data.len() as u64 > max.saturating_sub(sum.bytes) {
                 return Err(FetchError::TooLarge);
             }
-            sha.update(&data);
+            sum.add(&data);
             file.write_all(&data).await.map_err(FetchError::Fs)?;
-            on(n, total).map_err(FetchError::Sink)?;
+            on(sum.bytes, total).map_err(FetchError::Sink)?;
         }
     }
     file.flush().await.map_err(FetchError::Fs)?;
     file.sync_all().await.map_err(FetchError::Fs)?;
-    Ok(Got { bytes: n, sha256: hex(&sha.finalize()) })
+    Ok(sum.got())
 }
 
 /// rename + fsync каталога: на флеше переименование иначе может не пережить
 /// отключение питания.
-async fn rename_durable(from: &Path, to: &Path) -> Result<(), FetchError> {
+pub(crate) async fn rename_durable(from: &Path, to: &Path) -> Result<(), FetchError> {
     tokio::fs::rename(from, to).await.map_err(FetchError::Fs)?;
-    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    tokio::fs::File::open(dir).await.map_err(FetchError::Fs)?.sync_all().await.map_err(FetchError::Fs)?;
+    tokio::fs::File::open(dir_of(to)).await.map_err(FetchError::Fs)?.sync_all().await.map_err(FetchError::Fs)?;
     Ok(())
 }
 
-pub(crate) fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+pub(crate) fn dir_of(file: &Path) -> &Path {
+    file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
 fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> std::io::Error {
@@ -542,7 +560,7 @@ pub(crate) mod tests {
         // /dev/full: каждая запись — ENOSPC, но write_all у tokio этого не видит, пока не flush.
         let mut f = tokio::fs::OpenOptions::new().write(true).open("/dev/full").await.unwrap();
         let body = http_body_util::Full::new(hyper::body::Bytes::from(vec![7u8; 5000]));
-        let r = write_body(body, &mut f, Duration::from_secs(5), 1 << 20, 5000, &mut |_, _| Ok(())).await;
+        let r = write_body(body, &mut f, Duration::from_secs(5), 1 << 20, 5000, Sum::default(), &mut |_, _| Ok(())).await;
         assert!(matches!(&r, Err(FetchError::Fs(e)) if e.raw_os_error() == Some(libc::ENOSPC)), "{:?}", r.err());
     }
 

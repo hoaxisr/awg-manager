@@ -1,4 +1,4 @@
-//! `awgm-fetch request`: HTTPS-запрос с произвольным методом, заголовками и телом (MODULES.md §9).
+//! `awgm-fetch request`: HTTPS-запрос с произвольным методом, заголовками и телом (MODULES.md §8).
 //!
 //! - stdin: одна строка JSON `{"method","url","headers"?,"body"?,"max"?,"timeoutSec"?,"redirects"?,"interface"?,"dns"?}`.
 //! - stdout: первой строкой `{"status":n,"headers":{…}}`, затем сырое тело ответа как есть.
@@ -21,7 +21,7 @@ use awgm_proto::fetch::{
 use http_body_util::{BodyExt, Full};
 use hyper::Method;
 use hyper::body::Bytes;
-use hyper::header::{HeaderMap, HeaderName, HeaderValue, HOST, LOCATION, SET_COOKIE, USER_AGENT};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue, HOST, LOCATION, RANGE, SET_COOKIE, USER_AGENT};
 use hyper_util::rt::TokioIo;
 use tokio::time::{Instant, timeout_at};
 
@@ -29,7 +29,7 @@ use crate::dns::{self, NetError};
 use crate::fetch::{self, FetchError, port_ok};
 
 /// Запас на JSON-экранирование тела 1 МиБ и заголовков в одной строке stdin.
-const MAX_STDIN: u64 = 8 << 20;
+pub(crate) const MAX_STDIN: u64 = 8 << 20;
 const MAX_HEADERS: usize = 128;
 const MAX_HEADER_BYTES: usize = 64 << 10;
 const MAX_METHOD_LEN: usize = 16;
@@ -99,6 +99,9 @@ pub(crate) struct RunConfig {
     /// Переопределение таймаута в тестах, чтобы тесты не ждали 30 с.
     #[cfg(test)]
     pub test_timeout_override: Option<Duration>,
+    /// Временный файл `file` — на носителе без места.
+    #[cfg(test)]
+    pub test_no_space: bool,
 }
 
 impl RunConfig {
@@ -115,6 +118,8 @@ impl RunConfig {
             test_dns_override: None,
             #[cfg(test)]
             test_timeout_override: None,
+            #[cfg(test)]
+            test_no_space: false,
         }
     }
 }
@@ -169,16 +174,19 @@ pub(crate) fn sanitize_line(s: &str) -> String {
     s.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).collect()
 }
 
-/// Разбирает одну строку JSON с stdin и проверяет все поля и пределы контракта §9.
+/// Разбирает одну строку JSON с stdin и проверяет все поля и пределы контракта §8.
 pub(crate) fn parse_request_line(input: &[u8]) -> Result<ValidatedRequest, RequestError> {
     let line = extract_single_line(input)?;
-    // Текст ошибки serde может содержать значения полей; печатаем только место разбора.
-    let raw: HttpRequest = serde_json::from_slice(line)
-        .map_err(|e| RequestError::Usage(format!("запрос не разобран: строка {}, столбец {}", e.line(), e.column())))?;
+    let raw: HttpRequest = serde_json::from_slice(line).map_err(|e| json_error(&e))?;
     validate_request(raw)
 }
 
-fn extract_single_line(input: &[u8]) -> Result<&[u8], RequestError> {
+/// Текст ошибки serde может содержать значения полей; печатаем только место разбора.
+pub(crate) fn json_error(e: &serde_json::Error) -> RequestError {
+    RequestError::Usage(format!("запрос не разобран: строка {}, столбец {}", e.line(), e.column()))
+}
+
+pub(crate) fn extract_single_line(input: &[u8]) -> Result<&[u8], RequestError> {
     let line = match input.iter().position(|&b| b == b'\n') {
         Some(pos) => {
             if pos + 1 != input.len() {
@@ -240,7 +248,7 @@ fn valid_authority(uri: &hyper::Uri) -> bool {
     uri.authority().is_some_and(|a| port_ok(a) && rustls::pki_types::ServerName::try_from(bare_host(a.host())).is_ok())
 }
 
-fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, RequestError> {
+pub(crate) fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, RequestError> {
     if raw.method.is_empty()
         || raw.method.len() > MAX_METHOD_LEN
         || !raw.method.bytes().all(is_token_byte)
@@ -484,70 +492,7 @@ pub(crate) async fn run(
     let total_timeout = req.timeout;
 
     let deadline = Instant::now() + total_timeout;
-    let orig_origin = origin_key(&req.uri);
-    let mut uri = req.uri.clone();
-    let mut hops = 0u8;
-    let mut strip_headers = false;
-
-    let resp = loop {
-        let host_raw = uri.host().ok_or_else(|| RequestError::Network("неверный адрес".into()))?;
-        let host_bare = bare_host(host_raw);
-        let port = uri.port_u16().unwrap_or(443);
-        let path = uri.path_and_query().map_or("/", |p| p.as_str());
-        let host_hdr = if port == 443 { host_raw.to_owned() } else { format!("{host_raw}:{port}") };
-
-        let tls = connect_tls(host_bare, port, cfg, req.bound.as_ref(), deadline).await?;
-        let (mut sender, conn) = timeout_at(deadline, hyper::client::conn::http1::handshake(TokioIo::new(tls)))
-            .await
-            .map_err(|_| RequestError::Network("таймаут".into()))?
-            .map_err(|_| RequestError::Network("сбой http-соединения".into()))?;
-        tokio::spawn(conn);
-
-        let mut builder = hyper::Request::builder()
-            .method(req.method.clone())
-            .uri(path)
-            .header(HOST, host_hdr);
-        let mut has_user_agent = false;
-        if !strip_headers {
-            for (name, value) in &req.headers {
-                if name == USER_AGENT {
-                    has_user_agent = true;
-                }
-                builder = builder.header(name.clone(), value.clone());
-            }
-        }
-        if !has_user_agent {
-            builder = builder.header(USER_AGENT, "awgm-fetch");
-        }
-        let body_bytes = if hops == 0 { req.body.clone() } else { Vec::new() };
-        let http_req = builder
-            .body(Full::new(Bytes::from(body_bytes)))
-            .map_err(|_| RequestError::Usage("неверный http-запрос".into()))?;
-
-        let resp = timeout_at(deadline, sender.send_request(http_req))
-            .await
-            .map_err(|_| RequestError::Network("таймаут".into()))?
-            .map_err(|_| RequestError::Network("сбой http-запроса".into()))?;
-
-        let code = resp.status().as_u16();
-        let is_redir = matches!(code, 301 | 302 | 303 | 307 | 308);
-        if req.redirects > 0 && is_redir && let Some(loc_val) = resp.headers().get(LOCATION) {
-            if hops == req.redirects {
-                return Err(RequestError::Network("слишком много перенаправлений".into()));
-            }
-            let loc = loc_val
-                .to_str()
-                .map_err(|_| RequestError::Network("неверный адрес перенаправления".into()))?;
-            let next_uri = resolve_redirect(&uri, loc)?;
-            if origin_key(&next_uri) != orig_origin {
-                strip_headers = true;
-            }
-            uri = next_uri;
-            hops += 1;
-            continue;
-        }
-        break resp;
-    };
+    let resp = open(&req, None, cfg, || deadline, &mut String::new()).await?;
 
     let no_body = response_has_no_body(&req.method, resp.status());
     // Для HEAD и статусов без тела (1xx, 204, 304) Content-Length (например, размер выбранного
@@ -599,6 +544,88 @@ pub(crate) async fn run(
             .map_err(|e| RequestError::Io(format!("stdout: {}", e.kind())))?;
     }
     Ok(())
+}
+
+/// Запрос с перенаправлениями до заголовков ответа. `range` — с какого байта продолжать: наш, а не
+/// вызвавшего, поэтому идёт и на другой узел. `deadline` — срок узла, спрашивается на каждом. В
+/// `host` — узел, с которым говорили последним.
+pub(crate) async fn open(
+    req: &ValidatedRequest,
+    range: Option<u64>,
+    cfg: &RunConfig,
+    deadline: impl Fn() -> Instant,
+    host: &mut String,
+) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
+    let orig_origin = origin_key(&req.uri);
+    let mut uri = req.uri.clone();
+    let mut hops = 0u8;
+    let mut strip_headers = false;
+
+    loop {
+        let deadline = deadline();
+        let host_raw = uri.host().ok_or_else(|| RequestError::Network("неверный адрес".into()))?;
+        host.clear();
+        host.push_str(host_raw);
+        let host_bare = bare_host(host_raw);
+        let port = uri.port_u16().unwrap_or(443);
+        let path = uri.path_and_query().map_or("/", |p| p.as_str());
+        let host_hdr = if port == 443 { host_raw.to_owned() } else { format!("{host_raw}:{port}") };
+
+        let tls = connect_tls(host_bare, port, cfg, req.bound.as_ref(), deadline).await?;
+        let (mut sender, conn) = timeout_at(deadline, hyper::client::conn::http1::handshake(TokioIo::new(tls)))
+            .await
+            .map_err(|_| RequestError::Network("таймаут".into()))?
+            .map_err(|_| RequestError::Network("сбой http-соединения".into()))?;
+        tokio::spawn(conn);
+
+        let mut builder = hyper::Request::builder()
+            .method(req.method.clone())
+            .uri(path)
+            .header(HOST, host_hdr);
+        let mut has_user_agent = false;
+        if !strip_headers {
+            for (name, value) in &req.headers {
+                if name == USER_AGENT {
+                    has_user_agent = true;
+                }
+                builder = builder.header(name.clone(), value.clone());
+            }
+        }
+        if !has_user_agent {
+            builder = builder.header(USER_AGENT, "awgm-fetch");
+        }
+        if let Some(from) = range {
+            builder = builder.header(RANGE, format!("bytes={from}-"));
+        }
+        let body_bytes = if hops == 0 { req.body.clone() } else { Vec::new() };
+        let http_req = builder
+            .body(Full::new(Bytes::from(body_bytes)))
+            .map_err(|_| RequestError::Usage("неверный http-запрос".into()))?;
+
+        let resp = timeout_at(deadline, sender.send_request(http_req))
+            .await
+            .map_err(|_| RequestError::Network("таймаут".into()))?
+            .map_err(|_| RequestError::Network("сбой http-запроса".into()))?;
+
+        let code = resp.status().as_u16();
+        let is_redir = matches!(code, 301 | 302 | 303 | 307 | 308);
+        if req.redirects > 0 && is_redir && let Some(loc_val) = resp.headers().get(LOCATION) {
+            if hops == req.redirects {
+                return Err(RequestError::Network("слишком много перенаправлений".into()));
+            }
+            let loc = loc_val
+                .to_str()
+                .map_err(|_| RequestError::Network("неверный адрес перенаправления".into()))?;
+            let next_uri = resolve_redirect(&uri, loc)?;
+            if origin_key(&next_uri) != orig_origin {
+                strip_headers = true;
+            }
+            uri = next_uri;
+            hops += 1;
+            continue;
+        }
+        return Ok(resp);
+    }
 }
 
 #[cfg(test)]

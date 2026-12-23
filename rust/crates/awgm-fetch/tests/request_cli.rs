@@ -1,6 +1,6 @@
-//! Офлайн-тесты публичного CLI-контракта `awgm-fetch request` (MODULES.md §9).
+//! Офлайн-тесты публичного CLI-контракта `awgm-fetch request` и `file` (MODULES.md §8).
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
@@ -64,7 +64,7 @@ fn self_signed_server() -> rustls::ServerConfig {
 
 #[test]
 fn cli_rejects_legacy_json_flag_and_extra_request_args() {
-    // `--json` не поддерживается (MODULES.md §9).
+    // `--json` не поддерживается (MODULES.md §8).
     let out = run_cli(&["--json"], br#"{"method":"GET","url":"https://example.test/"}"#);
     assert_eq!(out.status.code(), Some(i32::from(exit::USAGE)));
     assert!(out.stdout.is_empty());
@@ -201,4 +201,70 @@ async fn cli_request_missing_interface_fails_closed_exits_10() {
     assert!(out.stdout.is_empty());
     assert!(hit_rx.try_recv().is_err(), "при недоступном интерфейсе прямого подключения быть не должно");
     assert_single_line_stderr_without_secrets(&out, &["127.0.0.1", "SECRET_URL_TOKEN"]);
+}
+
+#[test]
+fn cli_file_bad_requests_exit_2_without_secret_leaks() {
+    let bad = br#"{"url":"https://example.test/p?k=SECRET","out":"/tmp/x","max":1,"headers":{"X-T":"SECRET"},"x":1}"#;
+    for (args, stdin) in [(&["file", "https://example.test/SECRET"][..], &b""[..]), (&["file"], bad), (&["file"], b"")] {
+        let out = run_cli(args, stdin);
+        assert_eq!(out.status.code(), Some(i32::from(exit::USAGE)), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert_single_line_stderr_without_secrets(&out, &["SECRET", "example.test"]);
+    }
+}
+
+/// Слушатель и запрос `sub` к нему; TLS узел не начинает, и процесс ждёт его.
+async fn hanging(sub: &str) -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/p?k=SECRET", listener.local_addr().unwrap());
+    let out = std::env::temp_dir().join(format!("awgm-fetch-hang-{}", std::process::id()));
+    let req = match sub {
+        "file" => serde_json::json!({"url": url, "out": out, "max": 1}),
+        _ => serde_json::json!({"method": "GET", "url": url}),
+    };
+    (listener, req.to_string())
+}
+
+// B21. Мутация: не слушать SIGTERM → процесс убит сигналом, кода нет, красный.
+#[tokio::test]
+async fn cli_file_sigterm_exits_10() {
+    let (listener, req) = hanging("file").await;
+    let mut child = Command::new(bin()).arg("file").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(req.as_bytes()).unwrap();
+    let _conn = listener.accept().await.unwrap();
+    // SAFETY: системный вызов без указателей; процесс ещё не подобран.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()).await.unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(i32::from(exit::DOWNLOAD)), "прервано\n"));
+}
+
+// B21: запустивший убит. Мутация: не просить сигнал → процесс доживает до своего срока и выходит
+// кодом 10, красный.
+#[tokio::test]
+async fn cli_dies_with_parent() {
+    // Осиротевший процесс достаётся тесту, а не init: виден его конец.
+    // SAFETY: системный вызов без указателей.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong) }, 0);
+    for sub in ["file"] {
+        let (listener, req) = hanging(sub).await;
+        let input = std::env::temp_dir().join(format!("awgm-fetch-orphan-{}-{sub}", std::process::id()));
+        std::fs::write(&input, req).unwrap();
+        let mut sh = Command::new("sh").args(["-c", "\"$0\" \"$1\" <\"$2\" & echo $!; wait", bin(), sub]).arg(&input).stdout(Stdio::piped()).spawn().unwrap();
+        let mut pid = String::new();
+        std::io::BufReader::new(sh.stdout.take().unwrap()).read_line(&mut pid).unwrap();
+        let pid: i32 = pid.trim().parse().unwrap();
+        let _conn = listener.accept().await.unwrap();
+        sh.kill().unwrap();
+        sh.wait().unwrap();
+        let status = tokio::task::spawn_blocking(move || {
+            let mut st = 0;
+            // SAFETY: st живёт до конца вызова.
+            assert_eq!(unsafe { libc::waitpid(pid, &raw mut st, 0) }, pid);
+            st
+        });
+        let status = status.await.unwrap();
+        std::fs::remove_file(&input).unwrap();
+        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL, "{sub}: {status:#x}");
+    }
 }
