@@ -16,6 +16,11 @@ type WGInterface struct {
 	Uptime      int64           `json:"uptime"`
 	WireGuard   *WGSection      `json:"wireguard"`
 	Summary     WGSummary       `json:"summary"`
+	// Conflict — адрес занят другим включённым интерфейсом; иначе поля нет.
+	Conflict struct {
+		Interface string `json:"interface"`
+		Address   string `json:"address"`
+	} `json:"conflict"`
 }
 
 // WGSection holds WireGuard-specific data nested under WGInterface.

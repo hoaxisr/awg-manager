@@ -6979,6 +6979,7 @@
 	"warpscout_license_unverified_hint": "The license key was sent to Cloudflare (the device may already appear in the 1.1.1.1 app), but WARP+ status could not be verified. Bind the key again later to refresh the status.",
 	"warpscout_acct_plus_unverified_chip": "WARP (unverified)",
 	"warpscout_acct_unverified_pill": "unverified",
+	"warpscout_created_not_started": "Tunnel “{name}” was created but did not start: {reason}",
 	"warpscout_created_license_warn": "Tunnel “{name}” — WARP+ warning: {reason}",
 	"warpscout_license_warn_device_limit": "device limit reached for this key (5 max) — remove unused devices in the 1.1.1.1 app",
 	"warpscout_license_warn_invalid_key": "Cloudflare rejected the key as invalid",

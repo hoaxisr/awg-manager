@@ -684,14 +684,20 @@ func (o *WarpTunnelOps) Create(ctx context.Context, mode warpscout.TargetMode, n
 				return nil, fmt.Errorf("настроить маршрут через %s: %w", outerNDMS, err)
 			}
 		}
+		startErr := ""
 		if err := o.Svc.Start(ctx, tw.ID); err != nil {
 			// Туннель заведён — отказ старта не отменяет импорт.
-			o.warn(name, "Туннель создан, но не запущен: "+err.Error())
+			startErr = err.Error()
+			o.warn(name, "Туннель создан, но не запущен: "+startErr)
 		}
 		if o.Tunnels != nil {
 			o.Tunnels.publishTunnelList(ctx)
 		}
-		return o.Get(ctx, mode, tw.ID)
+		ref, err := o.Get(ctx, mode, tw.ID)
+		if ref != nil {
+			ref.StartError = startErr
+		}
+		return ref, err
 	case warpscout.TargetSystem:
 		if o.Commands == nil || o.Commands.Wireguard == nil {
 			return nil, errors.New("NDMS недоступен")
@@ -718,14 +724,20 @@ func (o *WarpTunnelOps) Create(ctx context.Context, mode warpscout.TargetMode, n
 				return nil, fmt.Errorf("настроить маршрут через %s: %w", outerNDMS, err)
 			}
 		}
+		startErr := ""
 		if o.Commands.Interfaces != nil {
 			if err := o.Commands.Interfaces.InterfaceUp(ctx, res.Created); err != nil {
-				o.warn(name, "Туннель создан, но не включён: "+err.Error())
+				startErr = err.Error()
+				o.warn(name, "Туннель создан, но не включён: "+startErr)
 			}
 		}
 		// Даём NDMS поднять интерфейс, чтобы ответ уже нёс его состояние.
 		time.Sleep(500 * time.Millisecond)
-		return o.Get(ctx, mode, res.Created.Name())
+		ref, err := o.Get(ctx, mode, res.Created.Name())
+		if ref != nil {
+			ref.StartError = startErr
+		}
+		return ref, err
 	}
 	return nil, fmt.Errorf("неизвестный тип туннеля %q", mode)
 }

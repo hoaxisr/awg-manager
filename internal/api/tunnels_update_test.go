@@ -298,6 +298,7 @@ type stubTunnelSvc struct {
 	replaceNames   []string
 	startCalls     int
 	startCtxErrs   []error
+	startErr       error
 	restartCalls   int
 	restartCtxErrs []error
 
@@ -329,7 +330,7 @@ func (s *stubTunnelSvc) Delete(ctx context.Context, tunnelID string) error {
 func (s *stubTunnelSvc) Start(ctx context.Context, _ string) error {
 	s.startCalls++
 	s.startCtxErrs = append(s.startCtxErrs, ctx.Err())
-	return nil
+	return s.startErr
 }
 func (s *stubTunnelSvc) Stop(ctx context.Context, tunnelID string) error {
 	if s.stopFn != nil {

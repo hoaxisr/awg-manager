@@ -28,7 +28,10 @@ type NWGState struct {
 	PeerVia        string // NDMS WAN name from peer "via" field (e.g. "PPPoE0")
 	PeerRemoteAddr string // peer "remote-endpoint-address" (127.0.0.1 for proxy path)
 	PeerRemotePort int    // peer "remote-port" (kmod proxy listen port for proxy path)
-	Connected      string // RFC3339 timestamp converted from NDMS "connected" field (unix ts or string)
+	// Интерфейс, занявший наш адрес, и сам адрес; пусто — конфликта нет.
+	ConflictIface   string
+	ConflictAddress string
+	Connected       string // RFC3339 timestamp converted from NDMS "connected" field (unix ts or string)
 }
 
 // parseRCIInterfaceResponse parses a raw RCI JSON response for a single
@@ -57,6 +60,9 @@ func parseRCIInterfaceResponse(data []byte) (NWGState, error) {
 		LinkUp:        iface.Link == "up",
 		Connected:     connectedAt,
 		LastHandshake: neverHandshake, // нет peer-блока = хендшейка не было
+
+		ConflictIface:   iface.Conflict.Interface,
+		ConflictAddress: iface.Conflict.Address,
 	}
 
 	if iface.WireGuard != nil {

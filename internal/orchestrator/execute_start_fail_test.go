@@ -83,3 +83,24 @@ func TestExecuteActions_FailedStartSkipsRestOfTunnel(t *testing.T) {
 		}
 	}
 }
+
+// F1046: отказ запуска (адрес занят) не оставляет туннель «работающим» —
+// повторный Start после освобождения адреса исполняется, а не пропускается.
+// Мутация: updateState и на отказе → второго запуска нет.
+func TestHandleEvent_StartAfterRefusalRunsAgain(t *testing.T) {
+	o, op := reconcileFixture(t, tunnel.StateInfo{})
+	o.appLog = logging.NewScopedLogger(&capturingLog{}, logging.GroupTunnel, logging.SubOrchestrator)
+	fail := &startFailNWG{failID: "awg0"}
+	o.nwgOp = fail
+	start := Event{Type: EventStart, Tunnel: "awg0"}
+	if err := o.HandleEvent(context.Background(), start); !errors.Is(err, tunnel.ErrInterfaceGone) {
+		t.Fatalf("err = %v, ждали отказ Start", err)
+	}
+	o.nwgOp = op // адрес освободился
+	if err := o.HandleEvent(context.Background(), start); err != nil {
+		t.Fatal(err)
+	}
+	if got := op.starts.Load(); got != 1 {
+		t.Fatalf("запусков после отказа %d, ждали 1", got)
+	}
+}

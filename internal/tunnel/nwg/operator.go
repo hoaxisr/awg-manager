@@ -432,7 +432,7 @@ func (o *OperatorNativeWG) Start(ctx context.Context, stored *storage.AWGTunnel)
 	// Обфускацию делает userspace-релей, WireGuard под ним обычный — гейт
 	// по AWG-параметрам к этому пути не относится.
 	if stored.Obfuscator != nil {
-		return o.startObfuscated(ctx, stored, iface)
+		return o.addressInUse(ctx, stored, iface, o.startObfuscated(ctx, stored, iface))
 	}
 
 	// Block plain WireGuard configs — user must add AWG obfuscation params first
@@ -441,9 +441,32 @@ func (o *OperatorNativeWG) Start(ctx context.Context, stored *storage.AWGTunnel)
 	}
 
 	if o.useASC(&stored.Interface) {
-		return o.startNative(ctx, stored, iface)
+		return o.addressInUse(ctx, stored, iface, o.startNative(ctx, stored, iface))
 	}
-	return o.startProxy(ctx, stored, iface)
+	return o.addressInUse(ctx, stored, iface, o.startProxy(ctx, stored, iface))
+}
+
+// addressInUse уточняет отказ запуска: адрес туннеля держит другой включённый
+// интерфейс (F1046). Кто именно — поле conflict записи интерфейса; его нет —
+// ошибка остаётся прежней. Интерфейс при таком отказе выключен, поэтому DNS,
+// которые запуск уже записал, снимаются, как при остановке.
+func (o *OperatorNativeWG) addressInUse(ctx context.Context, stored *storage.AWGTunnel, iface query.Confirmed, err error) error {
+	var be *transport.BatchError
+	if !errors.As(err, &be) {
+		return err
+	}
+	snap, serr := o.queries.Interfaces.Snapshot(ctx, query.SnapshotRecent)
+	if serr != nil {
+		return err
+	}
+	raw, _ := snap.Raw(iface.Name())
+	st, perr := parseRCIInterfaceResponse(raw)
+	if perr != nil || st.ConflictIface == "" || st.ConfLayer == "running" {
+		return err
+	}
+	_ = o.SyncDNS(ctx, iface, tunnel.ParseDNSList(stored.Interface.DNS), nil)
+	holder, _ := snap.Record(st.ConflictIface)
+	return &tunnel.AddressInUseError{Address: st.ConflictAddress, Iface: st.ConflictIface, Name: holder.Description}
 }
 
 // startNative starts a tunnel on firmware with native ASC support (>= 5.01.A.4).
@@ -893,6 +916,15 @@ func (o *OperatorNativeWG) postUpBatch(ctx context.Context, iface query.Confirme
 	refused := o.queries.Interfaces.ExpectConf(iface.Name(), up)
 	cmds = append(cmds, payloads.CmdInterfaceUp(iface, up))
 	res, err := o.postIfaceBatch(ctx, iface, cmds)
+	// Отказ `up` NDMS кладёт в interface.up.status[] (стенд 5.02, F1046), а
+	// PostBatch смотрит только верх элемента: без этой проверки туннель
+	// считался бы запущенным при выключенном интерфейсе.
+	if last := len(cmds) - 1; err == nil && last < len(res) {
+		if msgs := command.StatusErrors(res[last]); len(msgs) > 0 {
+			err = &transport.BatchError{Total: len(res),
+				Failures: []transport.BatchElementError{{Index: last, Message: strings.Join(msgs, "; ")}}}
+		}
+	}
 	if err != nil && upRefused(res, err, len(cmds)-1) {
 		refused()
 	}

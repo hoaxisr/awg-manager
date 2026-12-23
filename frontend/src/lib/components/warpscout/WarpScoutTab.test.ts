@@ -1245,6 +1245,34 @@ describe('WarpScoutTab', () => {
 		});
 	});
 
+	it('называет причину, если туннель создан, но не запустился', async () => {
+		const initial: WarpScoutState = {
+			...acctState(),
+			scan: {
+				running: false,
+				total: 1,
+				done: 1,
+				hits: [{ endpoint: '162.159.193.9:2408', handshakeMs: 20, pingMs: 42, colo: 'HEL', loc: 'FI', warp: 'on', tgOk: true }],
+			},
+		};
+		api.warpscoutApply.mockResolvedValue({
+			tunnel: { mode: 'kernel', id: 'awg9', name: 'WARP HEL', iface: 'awg9', endpoint: '162.159.193.9:2408', isWarp: true, running: false, protected: false, startError: 'адрес 172.16.0.2 уже занят: «WARP FRA» (Wireguard2)' },
+		});
+
+		await mount(initial);
+		const createButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(createButtons[0]);
+		const modalCreateButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(modalCreateButtons.at(-1)!);
+
+		await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(1));
+		await waitFor(() => {
+			const list = get(notifications);
+			expect(list.some((n) => n.type === 'success' && n.message.includes('WARP HEL'))).toBe(true);
+			expect(list.some((n) => n.type === 'warning' && n.message.includes('не запущен: адрес 172.16.0.2 уже занят'))).toBe(true);
+		});
+	});
+
 	it('toggles adaptive obfuscation and sends clamped searchSeconds to scan start, hiding it for WireGuard', async () => {
 		api.warpscoutScanStart.mockResolvedValue({ ok: true });
 		const { container } = await mount(acctState());

@@ -474,6 +474,25 @@ func TestWarpOps_CreateCascadeRollsBackWhenViaFails(t *testing.T) {
 	}
 }
 
+// F1046: туннель создан, но роутер отказал в запуске — создание удалось, а
+// причина уходит в ответ. Мутация: без StartError — пусто, красный.
+func TestWarpOps_CreateReportsStartRefusal(t *testing.T) {
+	ops, svc, store, _ := newWarpOpsHarness(t, map[string]tunnel.State{"awg60": tunnel.StateStopped})
+	svc.importFn = func(_ context.Context, _, name, backend string) (*service.TunnelWithStatus, error) {
+		seedWarpTunnel(t, store, "awg60", backend)
+		return &service.TunnelWithStatus{ID: "awg60", Name: name}, nil
+	}
+	svc.startErr = &tunnel.AddressInUseError{Address: "172.16.0.2", Iface: "Wireguard2", Name: "WARP HEL"}
+
+	ref, err := ops.Create(context.Background(), warpscout.TargetNative, "WARP FRA", "[Interface]\n", warpscout.CreateOptions{})
+	if err != nil || ref == nil {
+		t.Fatalf("ref=%v err=%v: отказ старта не должен отменять создание", ref, err)
+	}
+	if ref.StartError != svc.startErr.Error() {
+		t.Fatalf("StartError = %q, ждали %q", ref.StartError, svc.startErr)
+	}
+}
+
 // Get одного туннеля без привязки не опрашивает состояние остальных: сторож
 // зовёт его на каждой проверке, и лишние запросы шли бы в NDMS каждый тик.
 func TestWarpOps_GetWithoutViaQueriesOnlyItself(t *testing.T) {
