@@ -147,6 +147,18 @@ describe('UpdateSection: opkg работает дольше ожидания', (
 		expect(error).not.toHaveBeenCalled();
 	});
 
+	it('демон ответил и замолчал до конца — «сервер не ответил», а не «ещё идёт»', async () => {
+		// Первый ответ — до запуска установки, второй — на первом шаге ожидания.
+		getBootStatusMock.mockResolvedValueOnce(boot).mockResolvedValueOnce(boot).mockRejectedValue(new Error('down'));
+		const info = vi.spyOn(notifications, 'info');
+		const error = vi.spyOn(notifications, 'error');
+		render(UpdateSection, { props: { updateInfo: { ...available } } });
+		await confirmUpdate();
+		await vi.advanceTimersByTimeAsync(125_000);
+		expect(error).toHaveBeenCalledExactlyOnceWith(m.settings_update_no_response());
+		expect(info).not.toHaveBeenCalled();
+	});
+
 	it('демон не отвечает — «сервер не ответил»', async () => {
 		getBootStatusMock.mockResolvedValueOnce(boot).mockRejectedValue(new Error('down'));
 		const error = vi.spyOn(notifications, 'error');
