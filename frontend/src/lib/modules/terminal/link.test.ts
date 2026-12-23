@@ -482,6 +482,9 @@ describe('terminal link: возврат после обрыва (B30)', () => {
 		expect(r.last().query()).not.toHaveProperty('have');
 		r.last().hello({ sid: SID2 });
 		expect(r.link.phase).toBe('connected');
+		// Сеанс другой, и экран об этом говорит, хотя `sid` прежнего уже забыт.
+		expect(r.writes).toHaveLength(1);
+		expect(r.writes[0]).toContain(RESET_MODES);
 		r.last().drop(4002);
 		expect(r.link.phase).toBe('closed');
 		expect(r.sockets).toHaveLength(2);
@@ -536,6 +539,9 @@ describe('terminal link: закрытие (B17)', () => {
 			r.fire('window:online');
 			expect(r.beacons).toHaveLength(1);
 			expect(r.sockets).toHaveLength(before);
+			// Закрытый сеанс забыт.
+			r.link.connect();
+			expect(r.last().query()).not.toHaveProperty('sid');
 		}
 	});
 
@@ -563,6 +569,8 @@ describe('terminal link: закрытие (B17)', () => {
 		await restarted;
 		expect(r.sockets).toHaveLength(2);
 		expect(r.last().query()).not.toHaveProperty('sid');
+		r.last().hello({ sid: SID2 });
+		expect(r.writes[0]).toContain(RESET_MODES);
 	});
 
 	it('link_restart_failed_close_keeps_session', async () => {
