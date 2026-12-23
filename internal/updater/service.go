@@ -108,6 +108,11 @@ func (s *Service) SetDownloader(dl Downloader) {
 
 // Start begins periodic update checks.
 func (s *Service) Start() {
+	// Отказ после prerm: демона остановил opkg, а этот процесс поднял скрипт
+	// установки — причину видно только из журнала.
+	if f, failed := takeUpgradeFailure(); failed {
+		s.setUpgradeFailure(f)
+	}
 	go s.run()
 }
 
@@ -204,7 +209,9 @@ func (s *Service) GetCached() *UpdateInfo {
 			CurrentVersion: s.version,
 		}
 	}
-	return s.cached
+	// Копия: Checking в кэше меняет следующая проверка.
+	info := *s.cached
+	return &info
 }
 
 // CheckNow triggers an immediate check and returns the result.
@@ -225,8 +232,9 @@ func (s *Service) CheckNow(ctx context.Context) *UpdateInfo {
 	// the next "Что нового" click hits the repo server for fresh content.
 	s.changelog.Invalidate()
 
+	cached := *info // копия: см. GetCached
 	s.mu.Lock()
-	s.cached = info
+	s.cached = &cached
 	s.mu.Unlock()
 
 	return info
@@ -260,10 +268,11 @@ func (s *Service) DownloadPackage(ctx context.Context, channel, packageName stri
 
 // ApplyUpgrade ставит обновление, найденное последней проверкой. version —
 // версия, которую подтвердил человек; фоновая проверка могла найти уже другую,
-// тогда ErrVersionChanged. Пустая version — поставить ту, что есть.
+// тогда ErrVersionChanged. Пустая version — поставить ту, что есть. Проверка не
+// нашла никакой (упала или ещё не шла) — отказ applyUpgrade «сначала проверка».
 func (s *Service) ApplyUpgrade(ctx context.Context, version string) error {
 	info := s.GetCached()
-	if version != "" && info.LatestVersion != version {
+	if version != "" && info.LatestVersion != "" && info.LatestVersion != version {
 		return ErrVersionChanged
 	}
 	return s.applyUpgrade(ctx, info)
@@ -316,9 +325,11 @@ func (s *Service) onUpgradeExit(err error) {
 		s.clearUpgrading()
 		return
 	}
-	raw, _ := os.ReadFile(upgradeLogPath)
-	f := UpgradeFailure{Reason: upgradeFailureReason(string(raw)), At: time.Now()}
-	f.Hint = upgradeFailureHint(f.Reason)
+	f, _ := takeUpgradeFailure()
+	s.setUpgradeFailure(f)
+}
+
+func (s *Service) setUpgradeFailure(f UpgradeFailure) {
 	s.mu.Lock()
 	s.upgrading = false
 	s.failure = f

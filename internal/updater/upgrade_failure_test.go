@@ -124,3 +124,70 @@ func TestStartDetachedUpgrade_ReportsScriptExit(t *testing.T) {
 		t.Fatalf("upgrade log = %q", raw)
 	}
 }
+
+// useUpgradeLog подменяет журнал установки файлом с этим текстом и временем.
+func useUpgradeLog(t *testing.T, body string, at time.Time) {
+	t.Helper()
+	old := upgradeLogPath
+	upgradeLogPath = filepath.Join(t.TempDir(), "upgrade.log")
+	t.Cleanup(func() { upgradeLogPath = old })
+	if err := os.WriteFile(upgradeLogPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(upgradeLogPath, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Панель поднял скрипт установки после отказа opkg: причину показывает уже
+// новый процесс, и только один раз.
+func TestStart_ReportsFailureOfPreviousProcess(t *testing.T) {
+	at := time.Now().Add(-3 * time.Minute).Truncate(time.Second)
+	useUpgradeLog(t, userUpgradeLog, at)
+	started := func() UpgradeFailure {
+		s := New("2.20.6", nil, nil, t.TempDir(), nil)
+		s.Start()
+		t.Cleanup(s.Stop)
+		return s.LastUpgradeFailure()
+	}
+	f := started()
+	if f.Hint != "dns" || !strings.Contains(f.Reason, "upgrade FAILED: opkg rc=255") || !f.At.Equal(at) {
+		t.Fatalf("failure = %+v, want причину из журнала с его временем %v", f, at)
+	}
+	if f := started(); f.Reason != "" {
+		t.Fatalf("причина всплыла второй раз: %+v", f)
+	}
+}
+
+// Без «upgrade FAILED» отказа не было: журнал может писать живой скрипт, чей
+// postinst и запустил этот процесс.
+func TestStart_LeavesLogOfRunningUpgrade(t *testing.T) {
+	const running = "Upgrading awg-manager...\nwget: bad address 'x'\n"
+	useUpgradeLog(t, running, time.Now())
+	s := New("2.22.2", nil, nil, t.TempDir(), nil)
+	s.Start()
+	t.Cleanup(s.Stop)
+	if f := s.LastUpgradeFailure(); f.Reason != "" {
+		t.Fatalf("failure = %+v без отказа", f)
+	}
+	if raw, _ := os.ReadFile(upgradeLogPath); string(raw) != running {
+		t.Fatalf("журнал идущей установки тронут: %q", raw)
+	}
+}
+
+// Отказ, показанный живым демоном, не всплывает после следующего запуска —
+// например, после ручного обновления по SSH.
+func TestOnUpgradeExit_FailureIsNotReportedAgain(t *testing.T) {
+	useUpgradeLog(t, userUpgradeLog, time.Now())
+	s := New("2.20.6", nil, nil, t.TempDir(), nil)
+	s.onUpgradeExit(errors.New("exit status 1"))
+	if f := s.LastUpgradeFailure(); f.Hint != "dns" {
+		t.Fatalf("failure = %+v", f)
+	}
+	next := New("2.21.0", nil, nil, t.TempDir(), nil)
+	next.Start()
+	t.Cleanup(next.Stop)
+	if f := next.LastUpgradeFailure(); f.Reason != "" {
+		t.Fatalf("старая причина всплыла: %+v", f)
+	}
+}

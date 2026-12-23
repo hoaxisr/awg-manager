@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -300,7 +301,7 @@ func TestDownloadPackage_RefusesWithoutChecksum(t *testing.T) {
 			return downloader.FileResult{}, nil
 		},
 	}}
-	if _, err := svc.DownloadPackage(context.Background(), "stable", "firc"); err == nil || !strings.Contains(err.Error(), "контрольной суммы для firc") {
+	if _, err := svc.DownloadPackage(context.Background(), "stable", "firc"); !errors.Is(err, ErrNoChecksum) || !strings.Contains(err.Error(), "firc") {
 		t.Fatalf("err = %v, want отказ с причиной", err)
 	}
 }

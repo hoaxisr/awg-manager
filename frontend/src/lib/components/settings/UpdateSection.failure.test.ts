@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import type { UpdateInfo } from '$lib/types';
+import { notifications } from '$lib/stores/notifications';
 
 const { getBootStatusMock, applyUpdateMock, checkUpdateMock } = vi.hoisted(() => ({
 	getBootStatusMock: vi.fn(),
@@ -81,7 +82,74 @@ describe('UpdateSection: подтверждённая версия', () => {
 			expect(screen.getByText(m.settings_update_version_available({ version: '2.21.1' }))).toBeInTheDocument(),
 		);
 		expect(applyUpdateMock).toHaveBeenCalledExactlyOnceWith('2.21.0');
-		expect(checkUpdateMock).toHaveBeenCalledWith(false);
+		expect(checkUpdateMock).toHaveBeenCalledWith(true);
 		expect(screen.getByRole('button', { name: m.common_update() })).toBeEnabled();
+	});
+
+	it('нет контрольной суммы — текст из словаря, а не ответ сервера', async () => {
+		const error = vi.spyOn(notifications, 'error');
+		applyUpdateMock.mockRejectedValue(
+			Object.assign(new Error('сырой текст'), { status: 409, body: { code: 'UPDATE_NO_CHECKSUM', message: 'сырой текст' } }),
+		);
+		render(UpdateSection, { props: { updateInfo: { ...available } } });
+		await confirmUpdate();
+		await waitFor(() =>
+			expect(error).toHaveBeenCalledWith(m.settings_update_start_failed({ error: m.settings_update_no_checksum() })),
+		);
+	});
+});
+
+// После отказа opkg прежнюю версию поднял скрипт: страница перезагружена,
+// проверки ещё не было.
+describe('UpdateSection: причина прошлого запуска', () => {
+	afterEach(cleanup);
+
+	it('не говорит, что установлена последняя версия', () => {
+		render(UpdateSection, {
+			props: { updateInfo: { ...available, available: false, latestVersion: undefined, upgradeError: 'upgrade FAILED: opkg rc=255' } },
+		});
+		expect(screen.getByText(m.settings_update_failed())).toBeInTheDocument();
+		expect(screen.queryByText(m.settings_update_latest())).not.toBeInTheDocument();
+	});
+});
+
+describe('UpdateSection: opkg работает дольше ожидания', () => {
+	beforeEach(() => {
+		vi.resetAllMocks();
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		applyUpdateMock.mockResolvedValue({ status: 'upgrading' });
+		checkUpdateMock.mockResolvedValue({ ...available });
+	});
+	afterEach(() => {
+		cleanup();
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	const boot = { initializing: false, remainingSeconds: 0, phase: 'ready', instanceId: 'same' };
+
+	it('прежний демон отвечает — установка ещё идёт; повтор 409 — тем же текстом', async () => {
+		getBootStatusMock.mockResolvedValue(boot);
+		const info = vi.spyOn(notifications, 'info');
+		const error = vi.spyOn(notifications, 'error');
+		render(UpdateSection, { props: { updateInfo: { ...available } } });
+		await confirmUpdate();
+		await vi.advanceTimersByTimeAsync(125_000);
+		expect(info).toHaveBeenCalledExactlyOnceWith(m.settings_update_still_running());
+
+		applyUpdateMock.mockRejectedValue(Object.assign(new Error('409'), { status: 409, body: { code: 'UPGRADE_IN_PROGRESS' } }));
+		await confirmUpdate();
+		await waitFor(() => expect(info).toHaveBeenCalledTimes(2));
+		expect(info).toHaveBeenLastCalledWith(m.settings_update_still_running());
+		expect(error).not.toHaveBeenCalled();
+	});
+
+	it('демон не отвечает — «сервер не ответил»', async () => {
+		getBootStatusMock.mockResolvedValueOnce(boot).mockRejectedValue(new Error('down'));
+		const error = vi.spyOn(notifications, 'error');
+		render(UpdateSection, { props: { updateInfo: { ...available } } });
+		await confirmUpdate();
+		await vi.advanceTimersByTimeAsync(125_000);
+		expect(error).toHaveBeenCalledExactlyOnceWith(m.settings_update_no_response());
 	});
 });

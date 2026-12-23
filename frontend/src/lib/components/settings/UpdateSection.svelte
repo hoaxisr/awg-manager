@@ -85,13 +85,16 @@
 		try {
 			await api.applyUpdate(version);
 		} catch (e) {
-			if (apiErrorCode(e) === 'UPDATE_VERSION_CHANGED') {
-				updateInfo = await api.checkUpdate(false).catch(() => updateInfo);
+			const code = apiErrorCode(e);
+			if (code === 'UPGRADE_IN_PROGRESS') {
+				notifications.info(m.settings_update_still_running());
+			} else if (code === 'UPDATE_VERSION_CHANGED') {
+				updateInfo = await api.checkUpdate(true).catch(() => updateInfo);
 				notifications.error(m.settings_update_version_changed());
-				op.upgrading = false;
-				return;
+			} else {
+				const error = code === 'UPDATE_NO_CHECKSUM' ? m.settings_update_no_checksum() : downloadErrorToText(e);
+				notifications.error(m.settings_update_start_failed({ error }));
 			}
-			notifications.error(m.settings_update_start_failed({ error: downloadErrorToText(e) }));
 			op.upgrading = false;
 			return;
 		}
@@ -100,9 +103,12 @@
 		// Detect restart via instanceId change, then reload to pick up new frontend.
 		// opkg update перед установкой удлиняет её — ждём до двух минут.
 		const maxAttempts = 60;
+		// Прежний демон отвечает и отказа не сообщает — opkg ещё работает.
+		let stillRunning = false;
 
 		for (let i = 0; i < maxAttempts; i++) {
 			await new Promise(r => setTimeout(r, 2000));
+			stillRunning = false;
 			try {
 				const status = await api.getBootStatus();
 				if (status.instanceId !== previousInstanceId && !status.initializing) {
@@ -119,13 +125,15 @@
 						op.upgrading = false;
 						return;
 					}
+					stillRunning = true;
 				}
 			} catch {
 				// Server still down — expected during upgrade
 			}
 		}
 
-		notifications.error(m.settings_update_no_response());
+		if (stillRunning) notifications.info(m.settings_update_still_running());
+		else notifications.error(m.settings_update_no_response());
 		op.upgrading = false;
 	}
 </script>
@@ -142,7 +150,7 @@
 			</span>
 		{:else if updateInfo?.error}
 			<DownloadErrorNotice error={updateInfo.error} hideSettingsLink />
-		{:else}
+		{:else if !updateInfo?.upgradeError}
 			<span class="font-medium" class:update-available={updateInfo}>
 				{m.settings_update_latest()}
 			</span>

@@ -134,3 +134,34 @@ func TestApplyUpgrade_FlagClearedWhenScriptNotStarted(t *testing.T) {
 		t.Fatal("флаг остался после паники")
 	}
 }
+
+// Проверка ещё не прошла или упала: другой версии нет, нужна сама проверка.
+func TestApplyUpgrade_NoCheckResultIsNotVersionChange(t *testing.T) {
+	for name, cached := range map[string]*UpdateInfo{"кэш пуст": nil, "проверка упала": {Error: "timeout"}} {
+		svc := &Service{cached: cached}
+		err := svc.ApplyUpgrade(context.Background(), "2.22.2")
+		if err == nil || errors.Is(err, ErrVersionChanged) || !strings.Contains(err.Error(), "run check first") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// Отданный результат проверки не меняется под читающим его запросом.
+func TestCachedInfoIsCopy(t *testing.T) {
+	svc := &Service{cached: &UpdateInfo{LatestVersion: "2.22.2"}}
+	got := svc.GetCached()
+	got.Checking = true
+	if svc.cached.Checking {
+		t.Fatal("GetCached отдал сам кэш")
+	}
+
+	svc = New("2.22.1", nil, nil, t.TempDir(), nil)
+	svc.SetDownloader(&fakeDownloader{readAllFn: func(context.Context, downloader.Request) ([]byte, downloader.ResponseMeta, error) {
+		return nil, downloader.ResponseMeta{}, errors.New("no network")
+	}})
+	got = svc.CheckNow(context.Background())
+	got.Checking = true
+	if svc.cached.Checking {
+		t.Fatal("CheckNow отдал сам кэш")
+	}
+}

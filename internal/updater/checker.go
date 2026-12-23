@@ -101,6 +101,9 @@ const installedBinPath = "/opt/bin/awg-manager"
 // installedInitPath — штатный init-скрипт пакета.
 const installedInitPath = "/opt/etc/init.d/S99awg-manager"
 
+// upgradeFailedMark — начало строки, которой скрипт отмечает отказ в журнале.
+const upgradeFailedMark = "upgrade FAILED"
+
 // buildUpgradeScript собирает detached-скрипт установки: opkg + верификация
 // бинаря (не пустой + ELF-магия) + исход в syslog роутера через logger —
 // единственный канал, который виден пользователю и без демона, и без нашего
@@ -156,7 +159,7 @@ var startDetachedUpgrade = func(ipkPath string, done func(error)) error {
 
 func downloadPackage(ctx context.Context, downloadURL, wantSHA256, packageName string, dl Downloader) (string, error) {
 	if wantSHA256 == "" {
-		return "", fmt.Errorf("в списке пакетов репозитория нет контрольной суммы для %s — пакет не скачан и не установлен", packageName)
+		return "", fmt.Errorf("%s: %w", packageName, ErrNoChecksum)
 	}
 	if dl == nil {
 		dl = newDefaultDownloader()
@@ -262,6 +265,24 @@ func isSafeIPKFilename(name, packageName string) bool {
 	return safeIPKFilenameRe.MatchString(name)
 }
 
+// takeUpgradeFailure читает причину отказа из журнала установки. failed — скрипт
+// записал отказ; тогда журнал удаляется, чтобы причина не всплыла после
+// следующего запуска. Без этой записи журнал не трогаем: его может писать
+// живой скрипт.
+func takeUpgradeFailure() (f UpgradeFailure, failed bool) {
+	raw, _ := os.ReadFile(upgradeLogPath)
+	f = UpgradeFailure{Reason: upgradeFailureReason(string(raw)), At: time.Now()}
+	f.Hint = upgradeFailureHint(f.Reason)
+	if !strings.Contains(string(raw), upgradeFailedMark) {
+		return f, false
+	}
+	if fi, err := os.Stat(upgradeLogPath); err == nil {
+		f.At = fi.ModTime()
+	}
+	_ = os.Remove(upgradeLogPath)
+	return f, true
+}
+
 // upgradeFailureReason вынимает из лога установки строки ошибок: «* …» из
 // «Collected errors» opkg, «wget: …» и итог скрипта «upgrade FAILED: …».
 // Повторы схлопываются, берутся последние maxReasonLines.
@@ -273,7 +294,7 @@ func upgradeFailureReason(log string) string {
 		l = strings.TrimSpace(l)
 		if rest, ok := strings.CutPrefix(l, "* "); ok {
 			l = rest
-		} else if !strings.HasPrefix(l, "wget: ") && !strings.HasPrefix(l, "upgrade FAILED") {
+		} else if !strings.HasPrefix(l, "wget: ") && !strings.HasPrefix(l, upgradeFailedMark) {
 			continue
 		}
 		if !seen[l] {

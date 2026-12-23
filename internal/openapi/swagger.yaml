@@ -21404,7 +21404,8 @@ paths:
         "409":
           description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
             — a restore is running; UPDATE_VERSION_CHANGED — the latest check found
-            another version, re-read /system/update/check
+            another version, re-read /system/update/check; UPDATE_NO_CHECKSUM — the
+            repository index has no checksum for the package
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":

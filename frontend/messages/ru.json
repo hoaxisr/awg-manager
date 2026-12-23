@@ -284,6 +284,8 @@
 	"settings_update_none_toast": "Обновлений нет",
 	"settings_update_start_failed": "Запуск обновления: {error}",
 	"settings_update_version_changed": "Доступна уже другая версия. Проверьте номер и подтвердите обновление ещё раз.",
+	"settings_update_no_checksum": "в списке пакетов репозитория нет контрольной суммы, пакет не скачан",
+	"settings_update_still_running": "Установка обновления ещё идёт. Когда она закончится, панель перезапустится сама.",
 	"settings_update_no_response": "Сервер не ответил после обновления",
 	"settings_update_failed": "Обновление не установлено",
 	"settings_update_failed_hint_dns": "Роутер не смог разрешить имя сервера пакетов Entware. Проверьте DNS роутера и повторите.",
