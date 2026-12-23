@@ -373,6 +373,23 @@ func TestVlessRouteRemovedInCard_TelegramRestart(t *testing.T) {
 	r.wantRoutes("записей не было", "a.example.com:t c.example.com:t v.example.com:v w.example.com:v")
 }
 
+// Перезапуск VLESS не возвращает маршруты Telegram, снятые в карточке у всех доменов.
+// Правка: не обнулять TgPublicHostname в mergeServiceRoutes.
+func TestTelegramRoutesRemovedInCard_VlessRestart(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	r.must(r.saveTg(r.ep("a.example.com")))
+	r.startTg(true)
+	r.saveCard(func(cfg *cdndispatcher.Config) {
+		i := routeIndex(cfg.Routes, "a.example.com")
+		cfg.Routes[i].RouteTelegram, cfg.Routes[i].Enabled = false, false
+	})
+	r.must(r.SetXrayEnabled(t.Context(), false))
+	r.must(r.SetXrayEnabled(t.Context(), true))
+	r.wantRoutes("перезапуск VLESS", "v.example.com:v")
+}
+
 // VLESS запускают, когда диспетчер держит Telegram: домен,
 // сохранённый при выключенном VLESS, доступен, и карточка его не стирает. Перезапуск
 // Telegram перед этим маршрут не снимает.

@@ -2599,11 +2599,15 @@ func mergeTopologyRoutesWithEndpoints(existing []cdndispatcher.CDNRouteRule, top
 }
 
 // mergeServiceRoutes ставит маршруты служб. Меняется один Telegram — маршруты VLESS
-// не добавляются и не снимаются. Без единой записи ставятся маршруты обеих служб:
-// первая же запись закроет остальные имена.
+// не добавляются и не снимаются; один VLESS — маршруты Telegram не добавляются.
+// Без единой записи ставятся маршруты обеих служб: первая же запись закроет
+// остальные имена.
 func mergeServiceRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology, endpoints []vlessserver.EndpointConfig, xray *vlessserver.Config, tg *tgwebproxy.Config) []cdndispatcher.CDNRouteRule {
 	if len(existing) > 0 && xray == nil && tg != nil {
 		topo.XrayEnabled, topo.XrayPublicHostname, topo.PublicHostname, endpoints = true, "", "", nil
+	}
+	if len(existing) > 0 && tg == nil && xray != nil {
+		topo.TgPublicHostname = ""
 	}
 	return mergeTopologyRoutesWithEndpoints(existing, topo, endpoints)
 }
