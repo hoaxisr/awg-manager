@@ -6,12 +6,13 @@
 		busy: boolean;
 		onconnect: () => void;
 		onimport: (confs: string[]) => void;
+		/** Вставленные конфиги: хранит владелец, чтобы пережили смену вкладки. */
+		raw?: string;
 	}
 
-	let { busy, onconnect, onimport }: Props = $props();
+	let { busy, onconnect, onimport, raw = $bindable('') }: Props = $props();
 
 	let accepted = $state(false);
-	let raw = $state('');
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 
 	// Несколько конфигов подряд в одном поле делятся по [Interface].

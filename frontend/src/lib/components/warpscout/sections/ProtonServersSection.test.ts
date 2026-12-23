@@ -29,7 +29,7 @@ vi.hoisted(() => {
 import { createFreeVpnState } from '../freeVpnState.svelte';
 import ProtonServersSection from './ProtonServersSection.svelte';
 import serversSource from './ProtonServersSection.svelte?raw';
-import { phoneGrid } from '$lib/test-utils/cssRules';
+import { phoneBlock, phoneGrid, ruleFor } from '$lib/test-utils/cssRules';
 
 const srv = (name: string, endpoint: string, over: Partial<ProtonServer> = {}): ProtonServer => ({
 	name,
@@ -207,11 +207,82 @@ describe('ProtonServersSection', () => {
 		expect(get(notifications).some((n) => n.message === m.proton_switched())).toBe(true);
 	});
 
-	it('shows the API error and does not reload on a failed create', async () => {
-		api.warpscoutApply.mockRejectedValue(new Error('boom'));
+	it.each([
+		['create', [warp], () => m.proton_create(), () => m.freevpn_fail_create()],
+		['switch', [warp, protonTunnel], () => m.proton_switch(), () => m.freevpn_fail_proton_switch()],
+	] as [string, WarpTunnelRef[], () => string, () => string][])(
+		'reports a failed %s and reads the state and the tunnels again',
+		async (_name, targets, button, title) => {
+			api.warpscoutApply.mockRejectedValue(new Error('порт занят'));
+			const { st } = mount(targets, servers);
+			await fireEvent.click(screen.getAllByRole('button', { name: button() })[0]);
+			const message = m.failure_action({ action: title(), reason: 'порт занят' });
+			await waitFor(() => expect(get(notifications).some((n) => n.type === 'error' && n.message === message)).toBe(true));
+			expect(api.warpscoutState).toHaveBeenCalledTimes(1);
+			expect(api.warpscoutTargets).toHaveBeenCalledTimes(1);
+			// Уведомление уйдёт, а плашка в разделе аккаунта останется.
+			expect(st.protonFailed?.title()).toBe(title());
+		},
+	);
+
+	it('says nothing twice when the account section already shows why the move is not finished', async () => {
+		const reason = 'туннели переведены на новый ключ ProtonVPN, но запись не сохранена';
+		api.warpscoutApply.mockRejectedValue(new Error(reason));
+		const { st } = mount([protonTunnel], servers);
+		api.warpscoutState.mockResolvedValue({
+			...st.ws!,
+			proton: { source: 'free', publicKey: 'k', servers, oldKeys: ['old='] },
+			protonMoveError: reason,
+		});
+		await fireEvent.click(screen.getByRole('button', { name: m.proton_switch() }));
+		await waitFor(() => expect(st.ws?.protonMoveError).toBe(reason));
+		await waitFor(() => expect(st.protonBusy).toBe(false));
+		expect(st.protonFailed).toBeNull();
+		expect(get(notifications)).toEqual([]);
+	});
+
+	it.each([
+		['create', [warp], () => m.proton_create()],
+		['switch', [warp, protonTunnel], () => m.proton_switch()],
+	] as [string, WarpTunnelRef[], () => string][])('with an expired key blocks %s and says why', (_name, targets, button) => {
+		const { st } = mount(targets, servers);
+		const all = () => screen.getAllByRole<HTMLButtonElement>('button', { name: button() });
+		expect(all().every((b) => !b.disabled)).toBe(true);
+		expect(screen.queryByText(m.proton_servers_expired())).toBeNull();
+		st.ws!.proton = { source: 'free', publicKey: 'k', servers, certExpires: '2026-01-05T10:00:00Z' };
+		flushSync();
+		expect(all().every((b) => b.disabled)).toBe(true);
+		expect(screen.getByText(m.proton_servers_expired())).toBeTruthy();
+	});
+
+	it('keeps the route and the watching choice while another tab is open and drops a deleted route', async () => {
+		api.warpscoutApply.mockResolvedValue({ tunnel: null });
+		const { st } = mount([warp], servers);
+		await fireEvent.click(screen.getByLabelText<HTMLButtonElement>(m.proton_create_via()));
+		await fireEvent.click(screen.getByRole('option', { name: 'WARP' }));
+		await fireEvent.click(screen.getByLabelText<HTMLInputElement>(m.freevpn_watch_label()));
+		cleanup();
+		render(ProtonServersSection, { st });
+		const create = () => screen.getAllByRole('button', { name: m.proton_create() })[0];
+		await fireEvent.click(create());
+		await waitFor(() =>
+			expect(api.warpscoutApply).toHaveBeenCalledWith(expect.objectContaining({ viaId: 'w1', enableAutopilot: false })),
+		);
+
+		await waitFor(() => expect(st.protonBusy).toBe(false));
+		st.targets = [];
+		flushSync();
+		await fireEvent.click(create());
+		await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(2));
+		expect(api.warpscoutApply.mock.calls[1][0]).not.toHaveProperty('viaId');
+	});
+
+	it('on a phone names the load and the ping, whose headers are hidden there', () => {
 		mount([warp], servers);
-		await fireEvent.click(screen.getAllByRole('button', { name: m.proton_create() })[0]);
-		await waitFor(() => expect(get(notifications).some((n) => n.type === 'error')).toBe(true));
-		expect(api.warpscoutState).not.toHaveBeenCalled();
+		for (const [cell, label] of [['.col-load', m.proton_col_load()], ['.col-ping', m.proton_col_ping()]]) {
+			const el = document.querySelector(`tbody ${cell} .phone-label`);
+			expect(el?.textContent).toBe(label);
+			expect(ruleFor(phoneBlock(serversSource), '.phone-label', el)).toContain('display: inline');
+		}
 	});
 });

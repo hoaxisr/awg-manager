@@ -10,7 +10,7 @@
 	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpWatchToggle from '../WarpWatchToggle.svelte';
-	import { modeLabel, warpCause } from '../warpscoutUi';
+	import { modeLabel, protonCert } from '../warpscoutUi';
 
 	interface Props {
 		st: FreeVpnState;
@@ -18,18 +18,15 @@
 
 	let { st }: Props = $props();
 
-	/** Вид, выбранный руками; null — решает панель. */
-	let picked = $state<WarpTargetMode | null>(null);
-	let viaKey = $state('');
-	let autopilot = $state(true);
-
+	const create = $derived(st.protonCreate);
 	const servers = $derived(st.ws?.proton?.servers ?? []);
 	// Туннель на ключе Proton, если уже создан: сервер меняется в нём.
 	const tunnel = $derived(st.targets.find((t) => t.isProton) ?? null);
 
 	const kernelOff = $derived(backendUnavailable('kernel', $systemInfo.data));
 	const nativeOff = $derived(backendUnavailable('nativewg', $systemInfo.data));
-	const mode = $derived<WarpTargetMode>(picked ?? (nativeOff && !kernelOff ? 'kernel' : 'native'));
+	const mode = $derived<WarpTargetMode>(create.mode ?? (nativeOff && !kernelOff ? 'kernel' : 'native'));
+	const modeOff = $derived(mode === 'kernel' ? kernelOff : nativeOff);
 	const modeOptions = $derived<{ value: WarpTargetMode; label: string; disabled?: boolean }[]>([
 		{ value: 'native', label: modeLabel('native'), disabled: !!nativeOff },
 		{ value: 'kernel', label: modeLabel('kernel'), disabled: !!kernelOff },
@@ -43,6 +40,18 @@
 			.map((t) => ({ value: `${t.mode}:${t.id}`, label: t.name })),
 	]);
 
+	// Выбранный туннель WARP могли удалить, пока была открыта другая вкладка.
+	const viaKey = $derived(viaOptions.some((o) => o.value === create.via) ? create.via : '');
+
+	/** Почему сервер сейчас не выбрать; пусто — можно. */
+	const blocked = $derived(
+		protonCert(st.ws?.proton)?.expired
+			? m.proton_servers_expired()
+			: !tunnel && modeOff
+				? m.tunnel_edit_kind_unavailable({ name: modeLabel(mode), reason: modeOff })
+				: '',
+	);
+
 	async function apply(srv: ProtonServer): Promise<void> {
 		let req: WarpApplyRequest;
 		if (tunnel) {
@@ -50,20 +59,20 @@
 		} else {
 			const ix = viaKey.indexOf(':');
 			const via = mode === 'native' && ix > 0 ? { viaMode: viaKey.slice(0, ix) as WarpTargetMode, viaId: viaKey.slice(ix + 1) } : {};
-			req = { action: 'create', provider: 'proton', endpoint: srv.endpoint, mode, enableAutopilot: autopilot, ...via };
+			req = { action: 'create', provider: 'proton', endpoint: srv.endpoint, mode, enableAutopilot: create.watch, ...via };
 		}
-		st.protonBusy = true;
-		try {
-			const res = await api.warpscoutApply(req);
-			notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
-			if (req.enableAutopilot && !res.profileId) {
-				notifications.warning(m.freevpn_watch_not_enabled({ name: res.tunnel?.name || 'ProtonVPN' }));
-			}
-			await Promise.all([st.reload(), st.reloadTargets()]);
-		} catch (e) {
-			notifyActionFailure(req.action === 'swap' ? m.freevpn_fail_proton_switch() : m.freevpn_fail_create(), warpCause(e));
-		} finally {
-			st.protonBusy = false;
+		const res = await st.runProton(
+			() => api.warpscoutApply(req),
+			req.action === 'swap' ? m.freevpn_fail_proton_switch : m.freevpn_fail_create,
+		);
+		if (!res.ok) {
+			// Плашка отказа — в разделе аккаунта, а нажатая строка может быть далеко под ним.
+			if (st.protonFailed) notifyActionFailure(st.protonFailed.title(), st.protonFailed.error);
+			return;
+		}
+		notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
+		if (req.enableAutopilot && !res.value.profileId) {
+			notifications.warning(m.freevpn_watch_not_enabled({ name: res.value.tunnel?.name || 'ProtonVPN' }));
 		}
 	}
 </script>
@@ -86,11 +95,11 @@
 					value={viaKey}
 					options={viaOptions}
 					fullWidth
-					onchange={(v) => (viaKey = v)}
+					onchange={(v) => (create.via = v)}
 				/>
 			</div>
 		{/if}
-		<WarpWatchToggle {st} proton checked={autopilot} cascade={mode === 'native' && !!viaKey} onchange={(v) => (autopilot = v)} />
+		<WarpWatchToggle {st} proton checked={create.watch} cascade={mode === 'native' && !!viaKey} onchange={(v) => (create.watch = v)} />
 		<details class="kv-more">
 			<summary>{m.tunnel_edit_advanced()}</summary>
 			<RadioGroup
@@ -98,7 +107,7 @@
 				name="proton-create-mode"
 				value={mode}
 				options={modeOptions}
-				onchange={(v) => (picked = v)}
+				onchange={(v) => (create.mode = v)}
 			/>
 			{#if kernelOff}
 				<p class="kv-muted">{m.tunnel_edit_kind_unavailable({ name: modeLabel('kernel'), reason: kernelOff })}</p>
@@ -109,6 +118,7 @@
 		</details>
 	{/if}
 
+	{#if servers.length > 0 && blocked}<p class="field-callout-warn blocked">{blocked}</p>{/if}
 	{#if servers.length === 0}
 		<div class="kv-plate">{m.proton_servers_empty()}</div>
 	{:else}
@@ -132,10 +142,10 @@
 								<div class="sub">{srv.endpoint}</div>
 							</td>
 							<td class="col-geo">{srv.country}{srv.city ? ` · ${srv.city}` : ''}</td>
-							<td class="col-load">{srv.load ? `${srv.load}%` : '—'}</td>
-							<td class="col-ping">{srv.pingMs ? m.warpscout_ms({ ms: srv.pingMs }) : '—'}</td>
+							<td class="col-load"><span class="phone-label">{m.proton_col_load()}</span> {srv.load ? `${srv.load}%` : '—'}</td>
+							<td class="col-ping"><span class="phone-label">{m.proton_col_ping()}</span> {srv.pingMs ? m.warpscout_ms({ ms: srv.pingMs }) : '—'}</td>
 							<td class="col-act">
-								<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={st.protonBusy || st.targetsUnknown || current} onclick={() => apply(srv)}>
+								<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={st.protonBusy || st.targetsUnknown || current || !!blocked} onclick={() => apply(srv)}>
 									{current ? m.proton_current() : tunnel ? m.proton_switch() : m.proton_create()}
 								</Button>
 							</td>
@@ -169,6 +179,14 @@
 		font-size: 12px;
 		color: var(--color-text-muted);
 	}
+	/* Размер — как у плашек отказа (SaveError). */
+	.blocked {
+		margin-top: 8px;
+		font-size: 13px;
+	}
+	.phone-label {
+		display: none;
+	}
 	.col-load,
 	.col-ping,
 	.col-act {
@@ -182,17 +200,22 @@
 		background: color-mix(in srgb, var(--color-accent) 8%, transparent);
 	}
 
-	/* Телефон: [сервер | действие], [страна · нагрузка · пинг]. */
+	/* Телефон: сервер, страна, нагрузка с пингом — столбцом, справа действие. */
 	@media (max-width: 760px) {
 		.proton-table-wrap {
 			max-height: none;
 			overflow: visible;
 		}
+		/* Шапки таблицы на телефоне нет: что за число, говорит подпись. */
+		.phone-label {
+			display: inline;
+		}
 		tbody tr {
-			grid-template-columns: minmax(0, 1fr) auto auto auto;
+			grid-template-columns: auto minmax(0, 1fr) auto;
 			grid-template-areas:
-				'srv srv srv act'
-				'geo load ping act';
+				'srv srv act'
+				'geo geo act'
+				'load ping act';
 		}
 		.col-srv {
 			grid-area: srv;

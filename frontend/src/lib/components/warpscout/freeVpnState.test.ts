@@ -4,7 +4,7 @@ import { get } from 'svelte/store';
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
-import type { WarpConfig, WarpScoutState } from '$lib/types/warpscout';
+import type { WarpConfig, WarpJunkAttempt, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
 
 const api = vi.hoisted(() => ({
 	warpscoutState: vi.fn(),
@@ -194,6 +194,68 @@ describe('FreeVpnState', () => {
 		const calls = api.warpscoutTargets.mock.calls.length;
 		document.dispatchEvent(new Event('visibilitychange'));
 		await vi.waitFor(() => expect(api.warpscoutTargets).toHaveBeenCalledTimes(calls + 1));
+	});
+
+	/** Ответ, который придёт, когда скажет тест. */
+	function late<T>(mock: { mockReturnValueOnce: (v: Promise<T>) => unknown }): (v: T) => void {
+		let answer!: (v: T) => void;
+		mock.mockReturnValueOnce(new Promise<T>((r) => (answer = r)));
+		return answer;
+	}
+
+	it('keeps a scan event newer than the state requested before it', async () => {
+		const st = await started();
+		const answer = late<WarpScoutState>(api.warpscoutState);
+		const reload = st.reload();
+		warpScanPush.set({ running: false, owner: 'manual', total: 10, done: 10, hits: [], error: 'boom' });
+		answer(state({ defaultWan: 'eth3', scan: { running: true, owner: 'manual', total: 10, done: 9, hits: [] } }));
+		await reload;
+		// Остальное — из ответа, скан — из события.
+		expect(st.ws?.defaultWan).toBe('eth3');
+		expect(st.ws?.scan).toMatchObject({ running: false, error: 'boom' });
+
+		// Запрошенное после события новее его.
+		api.warpscoutState.mockResolvedValue(state({ scan: { running: false, total: 20, done: 20, hits: [] } }));
+		await st.reload();
+		expect(st.ws?.scan.total).toBe(20);
+	});
+
+	it('keeps a scan event that came before the first state', async () => {
+		const answer = late<WarpScoutState>(api.warpscoutState);
+		api.warpscoutTargets.mockResolvedValue([]);
+		const st = createFreeVpnState();
+		stop = st.start();
+		warpScanPush.set({ running: true, owner: 'manual', total: 10, done: 3, hits: [] });
+		answer(state());
+		await vi.waitFor(() => expect(st.ws).not.toBeNull());
+		expect(st.ws?.scan.done).toBe(3);
+	});
+
+	it('keeps a find-junk event and the obfuscation it applied over an older state', async () => {
+		const st = await started();
+		const answer = late<WarpScoutState>(api.warpscoutState);
+		const reload = st.reload();
+		const awg = { signatureProfile: 'dns', jc: 9, jmin: 10, jmax: 20 };
+		const attempt = { attempt: 2, total: 5, working: 5, awg } as unknown as WarpJunkAttempt;
+		warpFindJunkPush.set({
+			runId: 1, running: false, attempt: 2, maxAttempts: 8, thresholdPct: 95, attempts: [attempt], applied: true, appliedAttempt: 2,
+		});
+		answer(state());
+		await reload;
+		expect(st.ws?.findJunk?.appliedAttempt).toBe(2);
+		expect(st.ws?.config.awg).toEqual(awg);
+	});
+
+	it('ignores an older tunnel list that answers last', async () => {
+		const st = await started();
+		const tunnel = (id: string) => [{ id, name: id } as WarpTunnelRef];
+		const older = late<WarpTunnelRef[]>(api.warpscoutTargets);
+		const first = st.reloadTargets();
+		api.warpscoutTargets.mockResolvedValueOnce(tunnel('new'));
+		await st.reloadTargets();
+		older(tunnel('old'));
+		await first;
+		expect(st.targets.map((t) => t.id)).toEqual(['new']);
 	});
 
 	it('says why the search cannot start', async () => {
