@@ -2,11 +2,14 @@
 	import { untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { Button, Dropdown, Toggle, EditorShell } from '$lib/components/ui';
+	import { LoadError } from '$lib/components/layout';
+	import { Button, Dropdown, EditorShell } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpHit } from '$lib/types/warpscout';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
+	import WarpWatchToggle from '../WarpWatchToggle.svelte';
 	import {
 		awg3SummaryTag,
 		countryFlag,
@@ -16,17 +19,19 @@
 		targetKey,
 		targetOptionDescription,
 		targetSelectable,
-		warpErrorMessage,
+		warpCause,
 	} from '../warpscoutUi';
 
 	interface Props {
 		st: FreeVpnState;
 		/** Узел, на который подменяется адрес. Окно монтируется на время правки. */
 		hit: WarpHit;
+		/** Туннель переведён на узел. */
+		ondone: () => void;
 		onclose: () => void;
 	}
 
-	let { st, hit, onclose }: Props = $props();
+	let { st, hit, ondone, onclose }: Props = $props();
 
 	const targets = $derived(st.targets);
 	// Фильтры поиска: протокол и фильтры профиля автопилота.
@@ -65,7 +70,7 @@
 		if (!t || protoIncompatible) return;
 		applying = true;
 		try {
-			await api.warpscoutApply({
+			const res = await api.warpscoutApply({
 				action: 'swap',
 				endpoint: hit.endpoint,
 				colo: hit.colo || undefined,
@@ -77,10 +82,12 @@
 				filters: autopilot ? sanitizeFilters(filters) : undefined,
 			});
 			notifications.success(m.warpscout_swapped_ok({ name: t.name, endpoint: hit.endpoint }));
+			if (autopilot && !res.profileId) notifications.warning(m.freevpn_watch_not_enabled({ name: t.name }));
+			ondone();
 			onclose();
 			await Promise.all([st.reload(), st.reloadTargets()]);
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.freevpn_fail_swap(), warpCause(e));
 		} finally {
 			applying = false;
 		}
@@ -100,20 +107,9 @@
 			{#if hit.colo}· {hit.colo}{/if}
 			{#if hit.loc}{countryFlag(hit.loc)} {hit.loc}{/if}
 		</p>
-		{#if filters.protocol === 'wg'}
-			<p class="kv-muted">{m.warpscout_swap_obf_wg()}</p>
-		{:else if effectiveAwg}
-			{@const awg3Tag = awg3SummaryTag(effectiveAwg)}
-			<p class="kv-muted">
-				{m.warpscout_swap_obf_awg({
-					profile: signatureProfileLabel(effectiveAwg.signatureProfile),
-					jc: String(effectiveAwg.jc),
-					jmin: String(effectiveAwg.jmin),
-					jmax: String(effectiveAwg.jmax),
-				})}{#if effectiveAwg.generatedDomain} · <span class="kv-mono">{effectiveAwg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
-			</p>
-		{/if}
-		{#if targets.length === 0}
+		{#if st.targetsError}
+			<LoadError title={m.freevpn_targets_failed()} error={st.targetsError} onretry={() => st.reloadTargets()} />
+		{:else if targets.length === 0}
 			<p class="field-callout-warn">{m.warpscout_no_tunnels()}</p>
 		{:else}
 			<Dropdown
@@ -132,13 +128,23 @@
 		{#if !autoRename && selectedTarget}
 			<p class="kv-muted">{m.warpscout_swap_autorename_off({ name: selectedTarget.name })}</p>
 		{/if}
-		<Toggle
-			checked={autopilot}
-			size="sm"
-			spinner="none"
-			label={m.warpscout_enable_auto_swap()}
-			onchange={(v) => (autopilot = v)}
-		/>
+		<WarpWatchToggle {st} checked={autopilot} {target} onchange={(v) => (autopilot = v)} />
+		<details class="kv-more">
+			<summary>{m.tunnel_edit_advanced()}</summary>
+			{#if filters.protocol === 'wg'}
+				<p class="kv-muted">{m.warpscout_swap_obf_wg()}</p>
+			{:else if effectiveAwg}
+				{@const awg3Tag = awg3SummaryTag(effectiveAwg)}
+				<p class="kv-muted">
+					{m.warpscout_swap_obf_awg({
+						profile: signatureProfileLabel(effectiveAwg.signatureProfile),
+						jc: String(effectiveAwg.jc),
+						jmin: String(effectiveAwg.jmin),
+						jmax: String(effectiveAwg.jmax),
+					})}{#if effectiveAwg.generatedDomain} · <span class="kv-mono">{effectiveAwg.generatedDomain}</span>{/if}{#if awg3Tag} · {awg3Tag}{/if}
+				</p>
+			{/if}
+		</details>
 	</div>
 	{#snippet actions(cancel)}
 		<Button variant="primary" loading={applying} disabled={!target || !anyTarget || protoIncompatible} onclick={submit}>

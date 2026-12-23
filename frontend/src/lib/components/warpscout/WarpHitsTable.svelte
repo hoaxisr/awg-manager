@@ -102,7 +102,7 @@
 								class="sub awg"
 								title={`${signatureProfileLabel(h.awg.signatureProfile)} · Jc ${h.awg.jc} · ${h.awg.jmin}–${h.awg.jmax}${h.awg.generatedDomain ? ` · ${h.awg.generatedDomain}` : ''}`}
 							>
-								{h.awg.generatedDomain || signatureProfileLabel(h.awg.signatureProfile)}
+								{m.freevpn_hit_own_masking()}
 							</span>
 						{/if}
 					</td>
@@ -164,6 +164,7 @@
 	.hits-table-wrap {
 		max-height: 32rem;
 		overflow: auto;
+		container-type: inline-size;
 	}
 	th {
 		position: sticky;
@@ -222,6 +223,23 @@
 	.actions {
 		display: inline-flex;
 		gap: 8px;
+	}
+	/* Планшет и окно с меню слева: строка в две линии, иначе кнопки уходят за край. */
+	@media (min-width: 761px) {
+		@container (max-width: 930px) {
+			.ep-cell {
+				flex-direction: column;
+				align-items: flex-start;
+				gap: 4px;
+			}
+			.awg {
+				margin-left: 0;
+				white-space: normal;
+			}
+			.actions {
+				flex-direction: column;
+			}
+		}
 	}
 	/* Телефон — как у TunnelTable: строка = [две линии | ⋮], кнопки действий третьей линией. */
 	@media (max-width: 760px) {

@@ -146,6 +146,7 @@ describe('/free-vpn', () => {
 	it('saves the scan route together with the saved profiles', async () => {
 		const initial = state();
 		await mount(initial);
+		await fireEvent.click(screen.getByRole('button', { name: `${m.freevpn_step_configure()}: ${m.freevpn_search_title()}` }));
 		api.warpscoutSaveConfig.mockImplementation(async (cfg: WarpConfig) => cfg);
 		await fireEvent.click(screen.getByLabelText<HTMLButtonElement>('Маршрут поиска'));
 		await fireEvent.click(screen.getByRole('option', { name: /Office/ }));
@@ -158,7 +159,7 @@ describe('/free-vpn', () => {
 	});
 
 	it('applies a scan event without another state request', async () => {
-		const { container } = await mount(state());
+		const { container } = await mount(acctState());
 		const calls = api.warpscoutState.mock.calls.length;
 
 		warpScanPush.set({ running: true, owner: 'manual', total: 200, done: 50, hits: [] });
@@ -172,37 +173,19 @@ describe('/free-vpn', () => {
 
 	it('ignores a scan event that was published before the tab opened', async () => {
 		warpScanPush.set({ running: true, owner: 'manual', total: 10, done: 5, hits: [] });
-		const { container } = await mount(state());
+		const { container } = await mount(acctState());
 		await tick();
 		expect(container.querySelector('[role="progressbar"]')).toBeNull();
 	});
 
-	it('shows the account, obfuscation and search sections in this order on the search tab', async () => {
+	it('shows the three steps top to bottom: account, search, tunnel', async () => {
 		await mount(acctState());
 		const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());
-		expect(headings).toEqual(['Аккаунт WARP', 'Маскировка AmneziaWG', 'Поиск узлов']);
-		expect(screen.getByText('172.16.0.2')).toBeTruthy();
-	});
-
-	it('puts the account and obfuscation side by side and the search below on a wide page', async () => {
-		const { container } = await mount(acctState());
-		const top = container.querySelector('.search-top');
-		const section = (name: string) => screen.getByRole('heading', { name }).closest('section');
-		expect(top).not.toBeNull();
-		expect(section('Аккаунт WARP')?.parentElement).toBe(top);
-		expect(section('Маскировка AmneziaWG')?.parentElement).toBe(top);
-		expect(top!.contains(section('Поиск узлов'))).toBe(false);
-
-		// Две равные колонки — по ширине самой страницы (container query), узко — одна.
-		const style = pageSource.slice(pageSource.indexOf('<style>'));
-		expect(ruleFor(style, '.free-vpn', top!.closest('.free-vpn'))).toMatch(/container-type:\s*inline-size/);
-		const wide = /@container\s*\(min-width:\s*900px\)\s*\{([\s\S]*?)\n\t\}/.exec(style)?.[1] ?? '';
-		expect(ruleFor(wide, '.search-top', top)).toMatch(/grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
-		expect(ruleFor(style, '.search-top', top)).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+		expect(headings).toEqual(['Аккаунт WARP', 'Поиск узлов', 'Туннель']);
 	});
 
 	it('applying a find-junk attempt leaves the saved profiles alone and saves nothing', async () => {
-		const { container } = await mount(state());
+		const { container } = await mount(acctState());
 
 		const picked = { signatureProfile: 'stun', jc: 6, jmin: 30, jmax: 90, i1: '<b 0xabcd>' };
 		const attempt = {
@@ -218,7 +201,7 @@ describe('/free-vpn', () => {
 		api.warpscoutState.mockResolvedValue(
 			state(
 				{ awg: picked },
-				{ findJunk: { runId: 2, running: false, attempt: 1, maxAttempts: 8, thresholdPct: 95, attempts: [attempt], best: attempt, applied: true, appliedAttempt: 1 } },
+				{ account: acctState().account, findJunk: { runId: 2, running: false, attempt: 1, maxAttempts: 8, thresholdPct: 95, attempts: [attempt], best: attempt, applied: true, appliedAttempt: 1 } },
 			),
 		);
 		warpFindJunkPush.set({
@@ -307,6 +290,7 @@ describe('/free-vpn', () => {
 		api.warpscoutTargets.mockResolvedValue([]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+		expect(screen.getByText(m.freevpn_step_tunnel_wait())).toBeTruthy();
 	});
 
 	it('keeps the find-junk fields and the picked attempt when leaving for Автопилот and back', async () => {
@@ -351,7 +335,6 @@ describe('/free-vpn', () => {
 		await mount(acctState());
 		await fireEvent.click(screen.getByLabelText<HTMLInputElement>('WireGuard'));
 		await fireEvent.input(screen.getByLabelText<HTMLInputElement>('Сколько найти'), { target: { value: '7' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Показать настройки поиска' }));
 		await fireEvent.click(screen.getByLabelText<HTMLInputElement>('Проверять доступ к Telegram внутри туннеля'));
 
 		await openTab('Автопилот');
@@ -360,7 +343,6 @@ describe('/free-vpn', () => {
 
 		expect(screen.getByLabelText<HTMLInputElement>('WireGuard').checked).toBe(true);
 		expect(screen.getByLabelText<HTMLInputElement>('Сколько найти').value).toBe('7');
-		await fireEvent.click(screen.getByRole('button', { name: 'Показать настройки поиска' }));
 		expect(screen.getByLabelText<HTMLInputElement>('Проверять доступ к Telegram внутри туннеля').checked).toBe(true);
 	});
 });

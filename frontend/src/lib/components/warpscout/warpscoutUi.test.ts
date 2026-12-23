@@ -13,6 +13,7 @@ import {
 	formatElapsed,
 	formatSlaPct,
 	formatUptime,
+	hitPlace,
 	humanizeSwapReason,
 	isAttemptAlreadyApplied,
 	isUsableJunkAttempt,
@@ -39,7 +40,7 @@ import {
 	suggestFreeTunnelIpv4,
 	targetSelectable,
 	topColos,
-	warpErrorMessage,
+	warpCause,
 	watchStateView,
 } from './warpscoutUi';
 
@@ -107,13 +108,21 @@ describe('warpscoutUi', () => {
 		expect(watchStateView('weird').label).toBe('weird');
 	});
 
-	it('warpErrorMessage uses codes and keeps INVALID_INPUT message', () => {
+	it('warpCause puts scanner codes into words and leaves other errors as they are', () => {
 		const invalid = Object.assign(new Error('профиль «x» — не выбран туннель'), { code: 'INVALID_INPUT' });
-		expect(warpErrorMessage(invalid)).toBe('профиль «x» — не выбран туннель');
+		expect(warpCause(invalid)).toBe(invalid);
+		const offline = new TypeError('Failed to fetch');
+		expect(warpCause(offline)).toBe(offline);
 		const busy = Object.assign(new Error('scan running'), { code: 'WARP_BUSY' });
-		expect(warpErrorMessage(busy)).toContain('Сканер занят');
-		expect(warpErrorMessage(busy)).toContain('scan running');
-		expect(warpErrorMessage(new Error('boom'))).toBe('boom');
+		expect((warpCause(busy) as Error).message).toBe(
+			'сканер занят: уже идёт ручной скан или подмена автопилотом (scan running)',
+		);
+	});
+
+	it('hitPlace names the exit country and falls back to the data centre', () => {
+		const h = { endpoint: '', handshakeMs: 0, pingMs: 0, warp: 'on', tgOk: true };
+		expect(hitPlace({ ...h, colo: 'HEL', loc: 'fi' })).toBe('🇫🇮 Финляндия');
+		expect(hitPlace({ ...h, colo: 'HEL', loc: '' })).toBe('HEL');
 	});
 
 	it('targetSelectable requires WARP key and no protection', () => {

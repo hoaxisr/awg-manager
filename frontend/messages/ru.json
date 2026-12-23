@@ -7997,22 +7997,5 @@
 	"singbox_list_stale": "Списки sing-box не обновились",
 	"singbox_list_outdated": "список на экране устарел, обновляем его — проверьте строку и повторите",
 	"singbox_list_refreshing": "список ещё обновляется, повторите через несколько секунд",
-	"routing_singbox_rewrite_deleted": "Перезапись «{pattern}» удалена",
-	"warpscout_err_invalid_input": "Некорректные данные",
-	"warpscout_err_unknown": "Неизвестная ошибка",
-	"warpscout_empty_need_acct_title": "Нужна учётная запись Cloudflare WARP",
-	"warpscout_empty_need_acct_desc": "Зарегистрируйте аккаунт в разделе «Аккаунт WARP» выше — ключи будут созданы и зашифрованы на роутере.",
-	"warpscout_empty_ready_title": "Готов к поиску рабочих узлов Cloudflare WARP",
-	"warpscout_empty_ready_awg": "Сканер проверит реальное рукопожатие AmneziaWG и трафик внутри туннеля через маршрут «{route}».",
-	"warpscout_empty_ready_wg": "Сканер проверит реальное рукопожатие WireGuard и трафик внутри туннеля через маршрут «{route}».",
-	"warpscout_enable_auto_create": "Сразу включить автопилот (с текущими фильтрами сканера)",
-	"warpscout_enable_auto_swap": "Включить автопилот для этого туннеля",
-	"warpscout_targets_err": "Список туннелей: {err}",
-	"warpscout_load_failed": "Не удалось загрузить состояние WARP Сканера: {err}",
-	"warpscout_conn_lost": "Связь с сервером прервана: {err}",
-	"proton_create_autopilot": "Включить автопилот",
-	"freevpn_acct_desc": "Ключи аккаунта Cloudflare нужны для поиска узлов и для туннелей WARP.",
-	"freevpn_search_more": "Показать настройки поиска",
-	"freevpn_search_less": "Скрыть настройки поиска",
-	"warpscout_filters_none": "без ограничений"
+	"routing_singbox_rewrite_deleted": "Перезапись «{pattern}» удалена"
 }

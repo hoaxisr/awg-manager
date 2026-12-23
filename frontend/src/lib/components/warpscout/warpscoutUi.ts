@@ -260,18 +260,6 @@ function errorLabelByCode(code: string): string | undefined {
 	}
 }
 
-/** Человекочитаемое сообщение об ошибке API (с учётом кода ошибки). */
-export function warpErrorMessage(e: unknown): string {
-	const err = e as { message?: string; code?: string } | null;
-	const msg = (err?.message ?? String(e ?? '')).trim();
-	const code = err?.code ?? '';
-	if (code === 'INVALID_INPUT') return msg || m.warpscout_err_invalid_input();
-	const label = errorLabelByCode(code);
-	if (!label) return msg || m.warpscout_err_unknown();
-	if (!msg || msg === label) return label;
-	return `${label} (${msg})`;
-}
-
 /**
  * Ошибка для notifyActionFailure, SaveError и LoadError: код сканера — словами
  * панели, остальное — как есть. Ответ сервера остаётся в скобках.

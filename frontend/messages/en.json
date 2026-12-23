@@ -7743,22 +7743,5 @@
 	"singbox_list_stale": "The sing-box lists were not refreshed",
 	"singbox_list_outdated": "the list on screen is out of date and is being refreshed: check the row and try again",
 	"singbox_list_refreshing": "the list is still refreshing, try again in a few seconds",
-	"routing_singbox_rewrite_deleted": "The rewrite “{pattern}” was deleted",
-	"warpscout_err_invalid_input": "Invalid input",
-	"warpscout_err_unknown": "Unknown error",
-	"warpscout_empty_need_acct_title": "Cloudflare WARP account required",
-	"warpscout_empty_need_acct_desc": "Register an account in the “WARP account” section above — keys will be generated and encrypted on the router.",
-	"warpscout_empty_ready_title": "Ready to scan Cloudflare WARP endpoints",
-	"warpscout_empty_ready_awg": "The scanner verifies real AmneziaWG handshakes and in-tunnel traffic via “{route}”.",
-	"warpscout_empty_ready_wg": "The scanner verifies real WireGuard handshakes and in-tunnel traffic via “{route}”.",
-	"warpscout_enable_auto_create": "Enable autopilot immediately (using current scanner filters)",
-	"warpscout_enable_auto_swap": "Enable autopilot for this tunnel",
-	"warpscout_targets_err": "Tunnel list: {err}",
-	"warpscout_load_failed": "Failed to load WARP Scanner state: {err}",
-	"warpscout_conn_lost": "Connection to server lost: {err}",
-	"proton_create_autopilot": "Enable autopilot",
-	"freevpn_acct_desc": "Cloudflare account keys are needed to search for nodes and for WARP tunnels.",
-	"freevpn_search_more": "Show search settings",
-	"freevpn_search_less": "Hide search settings",
-	"warpscout_filters_none": "no limits"
+	"routing_singbox_rewrite_deleted": "The rewrite “{pattern}” was deleted"
 }
