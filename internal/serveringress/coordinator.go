@@ -2622,9 +2622,6 @@ func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopo
 	var xrayHost string
 	if topo.XrayEnabled {
 		xrayHost = strings.ToLower(strings.TrimSpace(topo.XrayPublicHostname))
-		if xrayHost == "" {
-			xrayHost = strings.ToLower(strings.TrimSpace(topo.PublicHostname))
-		}
 	}
 	var tgHost string
 	if topo.TgEnabled && topo.TgScenario != "direct_fake_tls" {

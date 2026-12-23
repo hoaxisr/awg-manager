@@ -234,8 +234,7 @@ func TestDispatcherCard_WhileServicesStopped(t *testing.T) {
 }
 
 // VLESS остаётся без домена, пока Telegram стоит: домены Telegram при нём, и
-// маршрут не достаётся прежнему домену VLESS. VLESS без своего домена занимает
-// домены Telegram (:vt) — так и раньше, здесь это не проверяется.
+// маршрут не достаётся прежнему домену VLESS.
 // Правка: в topologyForXrayConfig обнулять TgPublicHostname всегда; только при
 // совпадении с доменом VLESS.
 func TestVlessDomainCleared_TelegramStopped(t *testing.T) {
@@ -255,9 +254,7 @@ func TestVlessDomainCleared_TelegramStopped(t *testing.T) {
 		r.startTg(false)
 		r.saveVless(vless == "v.example.com", "")
 		r.startTg(true)
-		if got := strings.ReplaceAll(r.routes(), ":vt", ":t"); got != tc.routes {
-			t.Errorf("домен VLESS %s: маршруты %q, ждали %q", vless, got, tc.routes)
-		}
+		r.wantRoutes("домен VLESS "+vless, tc.routes)
 		if got := r.tg.GetInternalConfig().PublicHostname; got != tc.public {
 			t.Errorf("домен VLESS %s: public_hostname %q", vless, got)
 		}
@@ -402,5 +399,53 @@ func TestDispatcherCard_SharedVlessInput(t *testing.T) {
 				t.Errorf("новый домен: входы %+v", eps)
 			}
 		}
+	}
+}
+
+// VLESS без своего домена не занимает домены Telegram: ни отметкой, ни записью в
+// свои настройки, а удалённый из Telegram домен закрывается.
+// Правка: брать для VLESS общий PublicHostname в mergeTopologyRoutes.
+func TestVlessWithoutDomain_TelegramDomains(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "")
+	a := r.ep("a.example.com")
+	r.must(r.saveTg(a, r.ep("b.example.com")))
+	r.startTg(true)
+	r.wantRoutes("запуск Telegram", "a.example.com:t b.example.com:t")
+	r.must(r.SetXrayEnabled(t.Context(), false))
+	r.must(r.SetXrayEnabled(t.Context(), true))
+	r.wantRoutes("запуск VLESS", "a.example.com:t b.example.com:t")
+	r.saveCard(func(cfg *cdndispatcher.Config) { cfg.DefaultAction = "reject" })
+	if got := r.vless.GetConfig().PublicDomain; got != "" {
+		t.Errorf("в настройки VLESS записано %q", got)
+	}
+	r.must(r.saveTg(a))
+	r.wantRoutes("домен удалён", "a.example.com:t")
+}
+
+// Отметка VLESS, которую 2.22.1 поставила домену Telegram без записи в настройки
+// VLESS, переживает перезапуск каждой из служб; карточка её записывает.
+// Правка: снимать в mergeTopologyRoutes отметку, когда у VLESS нет домена.
+func TestVlessMarkWithoutDomain_Restarts(t *testing.T) {
+	t.Parallel()
+	const want = "a.example.com:vt"
+	r := newRealIngress(t)
+	r.saveVless(true, "")
+	r.must(r.saveTg(r.ep("a.example.com")))
+	r.startTg(true)
+	cfg := r.disp.GetConfig()
+	cfg.Routes = slices.Clone(cfg.Routes)
+	cfg.Routes[0].RouteXray = true
+	r.must(r.disp.ApplyConfig(cfg))
+	r.startTg(false)
+	r.startTg(true)
+	r.wantRoutes("перезапуск Telegram", want)
+	r.must(r.SetXrayEnabled(t.Context(), false))
+	r.must(r.SetXrayEnabled(t.Context(), true))
+	r.wantRoutes("перезапуск VLESS", want)
+	r.saveCard(func(cfg *cdndispatcher.Config) { cfg.DefaultAction = "reject" })
+	if got := r.vless.GetConfig().PublicDomain; got != "a.example.com" {
+		t.Errorf("после карточки домен VLESS %q", got)
 	}
 }
