@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ pub const IDLE_BOUND: Duration = Duration::from_secs(15 * 60);
 pub const INPUT_MAX: usize = 1 << 20;
 /// Больше главная сторона за одно чтение не отдаёт.
 const CHUNK: usize = 4096;
+/// Повтор буфера — порциями не больше: окно успевает подтверждать по частям и на медленном канале (B27).
+const PART: usize = 16 << 10;
 
 pub type Open = Box<dyn Fn(Size) -> Result<(Pty, Child), Refuse> + Send>;
 
@@ -122,6 +125,9 @@ struct State {
 #[derive(Clone)]
 pub struct Hub {
     tx: mpsc::UnboundedSender<Cmd>,
+    /// Остановка началась. Мимо очереди: подключение, вставшее в неё раньше, программу уже не
+    /// запустит, и срок трубки не идёт второй раз.
+    stopping: Arc<AtomicBool>,
 }
 
 enum Cmd {
@@ -135,8 +141,9 @@ impl Hub {
     /// Сеанса ещё нет: его создаёт первое подключение (B5).
     pub fn spawn(cfg: Cfg) -> Hub {
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(owner(cfg, rx));
-        Hub { tx }
+        let stopping = Arc::<AtomicBool>::default();
+        tokio::spawn(owner(cfg, rx, stopping.clone()));
+        Hub { tx, stopping }
     }
 
     pub async fn attach(&self, a: Attach) -> Result<Link, Refuse> {
@@ -156,6 +163,7 @@ impl Hub {
 
     /// Остановка модуля (B18): сеанс закрыт, новых подключений не будет. Ждёт выхода программы.
     pub async fn shutdown(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
         let (done, stopped) = oneshot::channel();
         let _ = self.tx.send(Cmd::Shutdown { done });
         let _ = stopped.await;
@@ -222,7 +230,7 @@ impl Flow {
 
 /// Владелец сеанса; команды — по одной. Дольше всего занят закрытием — до `Cfg::hup`: столько ждут и
 /// остальные команды.
-async fn owner(cfg: Cfg, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+async fn owner(cfg: Cfg, mut rx: mpsc::UnboundedReceiver<Cmd>, stopping: Arc<AtomicBool>) {
     let mut session: Option<Session> = None;
     loop {
         let cmd = match &mut session {
@@ -241,8 +249,9 @@ async fn owner(cfg: Cfg, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         };
         match cmd {
             Some(Cmd::Attach(a, reply)) => {
+                let link = if stopping.load(Ordering::Relaxed) { Err(Refuse::Stopping) } else { attach(&cfg, &mut session, a) };
                 // Ответа уже не ждут — `Link` снимается здесь же, как обрыв.
-                let _ = reply.send(attach(&cfg, &mut session, a));
+                let _ = reply.send(link);
             }
             Some(Cmd::Close { sid, client, done }) => {
                 if let Some(s) = session.take_if(|s| s.closable(&sid, &client)) {
@@ -399,6 +408,10 @@ impl Session {
         if let Ok(n) = self.pty.try_write(s.input.as_slices().0) {
             s.input.drain(..n);
         }
+        if s.input.is_empty() {
+            // Память большой вставки не остаётся до конца сеанса.
+            s.input.shrink_to(CHUNK);
+        }
     }
 
     fn attach(&mut self, a: Attach) -> Result<Link, Refuse> {
@@ -418,10 +431,8 @@ impl Session {
         let (out, out_rx) = mpsc::unbounded_channel();
         let (gone, gone_rx) = oneshot::channel();
         let (head, tail) = self.ring.from(from).expect("байт в буфере");
-        for part in [head, tail] {
-            if !part.is_empty() {
-                let _ = out.send(Out::Bytes(Bytes::copy_from_slice(part)));
-            }
+        for part in head.chunks(PART).chain(tail.chunks(PART)) {
+            let _ = out.send(Out::Bytes(Bytes::copy_from_slice(part)));
         }
         self.conns += 1;
         {
@@ -1284,6 +1295,55 @@ mod tests {
         within("shutdown", hub.shutdown()).await;
         assert_eq!(hub.attach(by("A")).await.err(), Some(Refuse::Stopping));
         assert_eq!(pids.all(), [0i32; 0]);
+    }
+
+    // Программа не выходит по SIGHUP; в очереди за закрытием — подключение, за ним остановка. Второй
+    // программы нет: иначе срок трубки шёл бы дважды. Мутация: `attach` признак не смотрит → красный.
+    #[tokio::test(start_paused = true)]
+    async fn session_stopping_refuses_queued_attach() {
+        let mut p = Pair::new();
+        let link = p.hub.attach(by("A")).await.ok().unwrap();
+        let _far = p.far();
+        let sid = link.hello.sid.clone();
+        let (t, hub) = (Instant::now(), &p.hub);
+        // `join!` опрашивает по порядку, и команды встают в очередь так же.
+        let (_, link, ()) = tokio::join!(hub.close(&sid, "A"), hub.attach(by("A")), hub.shutdown());
+        assert_eq!(link.err(), Some(Refuse::Stopping));
+        assert!(dead(p.pids.only()));
+        assert!(t.elapsed() < HUP_BOUND + SEC, "{:?}", t.elapsed());
+    }
+
+    // Большая вставка памяти за собой не оставляет. Мутация: без `shrink_to` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn session_input_memory_returned() {
+        let mut p = Pair::new();
+        let link = p.hub.attach(by("A")).await.ok().unwrap();
+        let mut far = p.far();
+        let typed = bytes(INPUT_MAX);
+        assert!(link.input(Bytes::from(typed.clone())));
+        let mut got = vec![0; INPUT_MAX];
+        far.read_exact(&mut got).await.unwrap();
+        assert!(got == typed);
+        assert!(link.flow.lock().input.capacity() <= CHUNK);
+    }
+
+    // Повтор буфера — порциями: окно подтверждает его по частям (B27). Мутация: половины буфера —
+    // целиком → красный.
+    #[tokio::test(start_paused = true)]
+    async fn session_replay_in_parts() {
+        let mut p = Pair::new();
+        drop(p.hub.attach(by("A")).await);
+        let data = bytes(RING + 100_000);
+        let mut far = p.far();
+        far.write_all(&data).await.unwrap();
+        sleep(SEC).await;
+        let mut link = p.hub.attach(by("A")).await.ok().unwrap();
+        let mut got = Vec::new();
+        while let Ok(Out::Bytes(b)) = link.out.try_recv() {
+            assert!(b.len() <= PART, "{}", b.len());
+            got.extend_from_slice(&b);
+        }
+        assert!(got == data[link.hello.from as usize..]);
     }
 
     // Строки — целиком: лишнему в них неоткуда взяться. Мутация: `sid` в строке о создании → красный.
