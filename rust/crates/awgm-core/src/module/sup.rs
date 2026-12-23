@@ -1692,8 +1692,8 @@ pub(crate) mod tests {
         x.fin().await;
     }
 
-    // П14, R009. `Boot::Held`: прежний процесс снят, запуска нет ни на старте, ни по просьбе, ни по
-    // событию, ни после отпущенного занятия, а хук удаления идёт. Мутации: `begin()` на старте;
+    // П14, R009. `Boot::Held`: прежний процесс снят, запуска нет ни на старте, ни по просьбе, ни после
+    // отпущенного занятия, а хук удаления идёт. Мутации: `begin()` на старте;
     // `claimed` не смотрит на `held`; `Held` пропускает `oust` → красный.
     #[tokio::test]
     async fn held_ousts_but_never_starts() {
@@ -1711,7 +1711,6 @@ pub(crate) mod tests {
             assert_eq!(m.state(n), Some(Stopped));
             assert_eq!(m.start(n).await, Err(ActionError::Conflict(Stopped)));
         }
-        x.publish(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: Running });
         let c = m.claim("hello").await.unwrap();
         c.hook().await.unwrap();
         drop(c);
@@ -1719,6 +1718,27 @@ pub(crate) mod tests {
         // Одна строка — хук удаления.
         assert_eq!((m.start("hello").await, x.count("hello"), x.count("aa")), (Err(ActionError::Conflict(Stopped)), 1, 0));
         m.shutdown().await;
+        x.fin().await;
+    }
+
+    // То же событие, что запускает ждущий модуль, при `Held` его не запускает. Мутация:
+    // `launch_after` не смотрит на `held` → процесс есть, красный.
+    #[tokio::test]
+    async fn held_event_does_not_launch() {
+        let x = mx(|_| Vec::new()).await;
+        let me = module(&x.d, "hello", "exit 0");
+        for boot in [Boot::Run, Boot::Held] {
+            let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: None, boot };
+            let mut o = Owner::new(me.clone(), slot, x.reg.clone(), &env, rx);
+            o.wait = Some(Wait::Blocked(Dep { kind: DepKind::Iface, id: "Wireguard2".into() }));
+            o.on_event(&Event::Core(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: HookName::IfCreated }));
+            assert_eq!((o.run.is_some(), o.wait.is_some()), (boot == Boot::Run, false));
+            if let Some(mut r) = o.run.take() {
+                r.child.wait().unwrap();
+            }
+        }
         x.fin().await;
     }
 

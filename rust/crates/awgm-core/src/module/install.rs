@@ -28,7 +28,7 @@ use crate::bus::{Bus, Event};
 use crate::coresock::guest_error;
 use crate::http::{action_error, no_space};
 use crate::log;
-use crate::ndms::facade::Ndms;
+use crate::ndms::facade::{Ndms, Unremoved};
 use crate::ndms::write::escape;
 
 /// Срок `awgm-fetch` на один модуль (П7): 64 МиБ на 100 КБ/с — 11 минут.
@@ -462,15 +462,43 @@ async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError
         }
         r => r,
     };
-    unless_forced(ctx.ndms.remove_labeled(name).await.map(drop).map_err(|e| guest_error(e).into()))?;
+    unless_forced(ctx.ndms.remove_labeled(Some(name)).await.map(drop).map_err(unremoved))?;
     let (ndm, n) = (ctx.cfg.ndm.clone(), name.clone());
-    unless_forced(files(move || disk::remove_hook_files(&ndm, &n).map(drop)).await)
+    unless_forced(files(move || disk::remove_hook_files(&ndm, Some(&n)).map(drop)).await)
 }
 
-/// Все модули каталога (B26): зависимые раньше тех, кто им нужен. Отказ — в журнал и в возврат, а
-/// модуль удаляется ещё раз с `force`. Не вышло и так (процесс не снялся, раскладка не наша) —
-/// снимаются хотя бы его метки; право на группу и файлы — дело вызвавшего. К возврату процесс
-/// прежнего ядра снят или назван в отказе — у каждого модуля.
+/// Код — первого отказа, в тексте — все, с именами интерфейсов.
+fn unremoved(left: Vec<Unremoved>) -> OpError {
+    let one = |u: Unremoved| {
+        let mut e = OpError::from(guest_error(u.why));
+        if let Some(id) = u.id {
+            e.message = format!("{id}: {}", e.message);
+        }
+        e
+    };
+    let mut all = left.into_iter().map(one);
+    let mut first = all.next().unwrap_or_else(|| OpError::new(Code::Internal, String::new()));
+    for e in all {
+        first.message = format!("{}; {}", first.message, e.message);
+    }
+    first
+}
+
+/// Снять всё с меткой модуля, есть он на диске или нет (`cleanup`): интерфейс, в сносе которого NDMS
+/// прежде отказала, следы модуля, чьих файлов не прочитать. Отказ NDMS — в журнал, как и отказ
+/// модуля (П14); возврат — отказ по файлам.
+pub async fn unmark_all(ctx: &Ctx) -> Result<(), OpError> {
+    if let Err(left) = ctx.ndms.remove_labeled(None).await {
+        log::error(format_args!("интерфейсы модулей не сняты: {}", escape(&unremoved(left).message)));
+    }
+    let ndm = ctx.cfg.ndm.clone();
+    files(move || disk::remove_hook_files(&ndm, None).map(drop)).await
+}
+
+/// Все модули каталога (B26): зависимые раньше тех, кто им нужен. Отказ — в журнал и в возврат;
+/// остальное от такого модуля (метки, файлы, право) снимает вызвавший — сразу у всех. `force` здесь
+/// не нужен: он пропустил бы хук. К возврату процесс прежнего ядра снят или назван в отказе — у
+/// каждого модуля.
 pub async fn remove_all(ctx: &Ctx) -> Vec<(ModuleName, OpError)> {
     let mut left: Vec<ModuleInfo> = ctx.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
     let mut failed = Vec::new();
@@ -479,18 +507,12 @@ pub async fn remove_all(ctx: &Ctx) -> Vec<(ModuleName, OpError)> {
         let next = left.iter().position(|m| !left.iter().any(|o| needs(o, &m.name))).unwrap_or(0);
         let name = left.remove(next).name;
         let Err(e) = remove(ctx, &name, Settings::Keep, false).await else { continue };
-        log_failure("удаление", &name, &e);
-        let again = remove(ctx, &name, Settings::Keep, true).await.err();
-        failed.push((name.clone(), e.clone()));
-        if let Some(again) = again {
-            if again != e {
-                log_failure("удаление", &name, &again);
-                failed.push((name.clone(), again));
-            }
-            // `remove` мог отказать раньше занятия, а оно и ждёт снятия прежнего процесса.
-            let _claim = ctx.modules.claim(name.as_str()).await;
-            // С `force` отказа нет.
-            let _ = unmark(ctx, &name, true).await;
+        // `remove` мог отказать раньше занятия, а оно и ждёт снятия прежнего процесса.
+        let prior = ctx.modules.claim(name.as_str()).await.err().map(|p| OpError::from(action_error(name.as_str(), p)));
+        let prior = prior.filter(|p| *p != e);
+        for e in std::iter::once(e).chain(prior) {
+            log_failure("удаление", &name, &e);
+            failed.push((name.clone(), e));
         }
     }
     failed
@@ -1095,20 +1117,24 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         x.fin().await;
     }
 
-    // B26. Хук `aa` отказал, модули нужны друг другу. Мутации: без прохода с `force` → `aa` остался;
-    // `unwrap_or(0)` → паника; отказ не в возврате; настройки удаляются — красный.
+    // B26. Хук `aa` отказал, модули нужны друг другу: `bb` удалён, `aa` стоит без процесса — его следы
+    // снимает `unmark_all`, есть модуль на диске или нет. Мутации: выход на первом отказе → `bb`
+    // остался; `unwrap_or(0)` → паника; отказ не в возврате; настройки удаляются — красный.
     #[tokio::test]
-    async fn remove_all_forces_refused_b26() {
+    async fn remove_all_goes_past_refusal_b26() {
         let needs = |n: &'static str| move |m: &mut Manifest| m.requires.modules = vec![name(n)];
         let x = ix(|d| vec![
             Found::Ok(put(d, "aa", &with_hook("exit 0", "exit 1"), needs("bb"))),
             Found::Ok(put(d, "bb", &with_hook("exit 0", NO_HOOK), needs("aa"))),
         ]).await;
         let cfg = Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space };
-        let failed = remove_all(&Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() }).await;
+        let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
+        let failed = remove_all(&ctx).await;
         assert_eq!(failed.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::HookFailed)]);
-        assert!(x.m.list().is_empty() && !x.has("mods/aa") && !x.has("mods/bb") && !x.has(HOOK_FILE));
-        assert_eq!((x.log(), x.removals()), (vec!["хук".to_owned()], 1));
+        assert!(x.m.pid("aa").is_none() && x.has("mods/aa/current") && !x.has("mods/bb"));
+        assert_eq!((x.log(), x.removals(), x.has(HOOK_FILE)), (vec!["хук".to_owned()], 0, true));
+        unmark_all(&ctx).await.unwrap();
+        assert_eq!((x.removals(), x.has(HOOK_FILE)), (1, false));
         assert!(x.has("data/aa.json") && x.has("data/bb.json"));
         x.fin().await;
     }

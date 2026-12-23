@@ -80,7 +80,7 @@ pub fn load_catalog(path: &Path) -> Catalog {
 
 /// Уборка каталога модулей (B16): остаются каталоги с годным именем модуля; в них без ссылки
 /// `current` не остаётся ничего, со ссылкой — только она и её цель. Звать только под замком
-/// spool (после `facade::start`), до запуска модулей, и если `find` не вернул `Err`. Блокирующее.
+/// spool, до запуска модулей, и если `find` не вернул `Err`. Блокирующее.
 /// Ссылки не разыменовываются: ни внутри, ни сам `modules` (ссылка вместо каталога — `W` и
 /// выход), ссылка удаляется как ссылка. Отказ удаления одного пути — строка `E`, остальное
 /// убирается дальше.
@@ -425,10 +425,10 @@ pub(super) fn remove_data(p: &Path) -> io::Result<()> {
     }
 }
 
-/// Файлы хуков NDM, оставленные модулем (MODULES.md §8): `<ndm>/*.d/NN-awgm-<модуль>-*`, `NN` —
-/// две цифры. Возврат — удалённые. Отказ по одному пути остальные не держит; возвращается
-/// первый. Блокирующее.
-pub fn remove_hook_files(ndm: &Path, module: &ModuleName) -> io::Result<Vec<PathBuf>> {
+/// Файлы хуков NDM, оставленные модулем (MODULES.md §8), без имени — любым:
+/// `<ndm>/*.d/NN-awgm-<модуль>-*`, `NN` — две цифры. Возврат — удалённые. Отказ по одному пути
+/// остальные не держит; возвращается первый. Блокирующее.
+pub fn remove_hook_files(ndm: &Path, module: Option<&ModuleName>) -> io::Result<Vec<PathBuf>> {
     let list = |p: &Path| -> io::Result<Vec<std::fs::DirEntry>> {
         match std::fs::read_dir(p) {
             // `NotADirectory` — файл с именем `*.d`.
@@ -436,15 +436,20 @@ pub fn remove_hook_files(ndm: &Path, module: &ModuleName) -> io::Result<Vec<Path
             r => r.and_then(|d| d.collect()).map_err(|e| at(p, e)),
         }
     };
-    let tail = format!("-awgm-{module}-");
-    let ours = |name: &[u8]| name.len() >= 2 && name[..2].iter().all(u8::is_ascii_digit) && name[2..].starts_with(tail.as_bytes());
+    let ours = |name: &[u8]| {
+        let (nn, tail) = name.split_at_checked(2)?;
+        // В имени модуля `-` нет.
+        let owner: ModuleName = std::str::from_utf8(tail.strip_prefix(b"-awgm-")?.split(|b| *b == b'-').next()?).ok()?.parse().ok()?;
+        let whole = tail.len() > "-awgm-".len() + owner.as_str().len();
+        (nn.iter().all(u8::is_ascii_digit) && whole && module.is_none_or(|m| *m == owner)).then_some(())
+    };
     let (mut gone, mut first) = (Vec::new(), None);
     for dir in list(ndm)?.iter().filter(|e| e.file_name().as_encoded_bytes().ends_with(b".d")) {
         let files = list(&dir.path()).unwrap_or_else(|e| {
             first.get_or_insert(e);
             Vec::new()
         });
-        for f in files.iter().filter(|f| ours(f.file_name().as_encoded_bytes()) && !f.file_type().is_ok_and(|t| t.is_dir())) {
+        for f in files.iter().filter(|f| ours(f.file_name().as_encoded_bytes()).is_some() && !f.file_type().is_ok_and(|t| t.is_dir())) {
             let p = f.path();
             match std::fs::remove_file(&p) {
                 Ok(()) => gone.push(p),
@@ -858,7 +863,7 @@ mod tests {
     fn remove_hook_files_exact_prefix() {
         let t = TmpDir::new("ndm");
         let aa: ModuleName = "aa".parse().unwrap();
-        assert_eq!(remove_hook_files(&t.join("none"), &aa).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(remove_hook_files(&t.join("none"), Some(&aa)).unwrap(), Vec::<PathBuf>::new());
         for d in ["netfilter.d", "wan.d", "keep", "wan.d/50-awgm-aa-dir"] {
             std::fs::create_dir_all(t.join(d)).unwrap();
         }
@@ -869,11 +874,14 @@ mod tests {
             std::fs::write(f, "x").unwrap();
         }
         let before = tree(&t);
-        let mut gone = remove_hook_files(&t, &aa).unwrap();
+        let mut gone = remove_hook_files(&t, Some(&aa)).unwrap();
         gone.sort();
         assert_eq!(gone, ours.map(|f| t.join(f)));
         let want: Vec<PathBuf> = before.into_iter().filter(|p| !gone.contains(p)).collect();
         assert_eq!(tree(&t), want);
+        // Любой модуль: скрипт ядра `50-awgm-core.sh` — не модульный.
+        assert_eq!(remove_hook_files(&t, None).unwrap(), [t.join("netfilter.d/50-awgm-aab-x.sh")]);
+        assert_eq!(tree(&t).len(), want.len() - 1);
     }
 
     // Отказ называет путь и остальное не держит. Мутация: выход на первом отказе → файл второго
@@ -890,7 +898,7 @@ mod tests {
         let mode = |m| ["a.d", "c.d"].iter().for_each(|d| std::fs::set_permissions(t.join(d), std::fs::Permissions::from_mode(m)).unwrap());
         mode(0o500);
         let root = std::fs::File::create(t.join("a.d/y")).is_ok();
-        let r = remove_hook_files(&t, &"aa".parse().unwrap());
+        let r = remove_hook_files(&t, Some(&"aa".parse().unwrap()));
         mode(0o700);
         if !root {
             assert!(r.unwrap_err().to_string().contains(".d/50-awgm-aa-x"));

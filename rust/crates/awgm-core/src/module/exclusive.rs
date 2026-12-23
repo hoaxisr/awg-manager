@@ -111,13 +111,27 @@ impl Exclusive {
         self.0.store.get().exclusive.iter().any(|(g, h)| h == name && Some(g.as_str()) != group)
     }
 
+    fn holders(&self) -> BTreeSet<ModuleName> {
+        self.0.store.get().exclusive.values().cloned().collect()
+    }
+
+    /// `forget` каждому держателю (`cleanup`: модулей больше нет). Возврат — отказы.
+    pub async fn forget_all(&self) -> Vec<(ModuleName, Refusal)> {
+        let mut out = Vec::new();
+        for name in self.holders() {
+            if let Err(e) = self.forget(&name).await {
+                out.push((name, e));
+            }
+        }
+        out
+    }
+
     /// `forget` каждому держателю, которого нет в реестре: файлов модуля нет, вернуть право
     /// некому. Только под замком spool: до него `core.json` может вести другое ядро. Возврат —
     /// чьё право снято.
     pub async fn forget_absent(&self) -> Vec<ModuleName> {
-        let holders: BTreeSet<ModuleName> = self.0.store.get().exclusive.values().cloned().collect();
         let mut out = Vec::new();
-        for name in holders.into_iter().filter(|n| self.0.reg.slot(n.as_str()).is_none()) {
+        for name in self.holders().into_iter().filter(|n| self.0.reg.slot(n.as_str()).is_none()) {
             match self.forget(&name).await {
                 Ok(()) => {
                     log::warn(format_args!("модуль {name} не установлен: его право на группу снято"));

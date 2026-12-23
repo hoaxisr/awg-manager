@@ -163,8 +163,25 @@ async fn issue(ndmc: &dyn Ndmc, desc: &str) -> Option<String> {
     }
 }
 
-/// Снимает токены с описанием `desc`, кроме `keep`. Команда есть с 5.02 (`Firmware::supports_token`).
-pub async fn revoke_ours(ndmc: &dyn Ndmc, desc: &str, keep: Option<&str>) {
+/// Снимает токены с описанием `desc` (`cleanup`); отказ одного остальные не держит. Команда есть с
+/// 5.02 (`Firmware::supports_token`). Возврат — отказы; значений токенов в них нет: у списка в отказ
+/// идёт только stderr ndmc.
+pub async fn revoke_all(ndmc: &dyn Ndmc, desc: &str) -> Vec<String> {
+    let out = match ndmc.run("show authentication token").await {
+        Ok(out) => out,
+        Err(e) => return vec![format!("токены {desc}: {e}")],
+    };
+    let mut failed = Vec::new();
+    for id in ids_by_description(&out, desc) {
+        if let Err(e) = ndmc.run(&format!("authentication token delete {id}")).await {
+            failed.push(format!("токен {desc} {id}: {e}"));
+        }
+    }
+    failed
+}
+
+/// Снимает токены с описанием `desc`, кроме `keep`.
+async fn revoke_ours(ndmc: &dyn Ndmc, desc: &str, keep: Option<&str>) {
     let out = match ndmc.run("show authentication token").await {
         Ok(out) => out,
         Err(e) => {
