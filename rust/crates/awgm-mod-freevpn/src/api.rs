@@ -50,6 +50,7 @@ pub struct St {
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<WarpAccount>>>>,
+    op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
 }
 
 impl St {
@@ -66,6 +67,7 @@ impl St {
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
+            op_tx: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -86,6 +88,16 @@ impl St {
         if let Ok(mut guard) = self.retire_tx.lock() {
             *guard = tx;
         }
+    }
+
+    pub(crate) fn set_op_tx(&self, tx: Option<mpsc::Sender<()>>) {
+        if let Ok(mut guard) = self.op_tx.lock() {
+            *guard = tx;
+        }
+    }
+
+    fn op_guard(&self) -> Option<mpsc::Sender<()>> {
+        self.op_tx.lock().ok().and_then(|guard| guard.clone())
     }
 
     pub(crate) fn enqueue_retire(&self, account: WarpAccount) {
@@ -232,15 +244,43 @@ fn effective_warp_route(
 
 /// П. 1: выносит мутирующую операцию вместе с записью в отдельную задачу Tokio;
 /// закрытие HTTP-соединения клиентом отбрасывает только ожидание `JoinHandle`.
-async fn spawn_op<T, F>(fut: F) -> Result<T, Fail>
+/// Удерживает `op_guard`, чтобы остановка модуля дождалась завершения отцепленной операции.
+async fn spawn_op<T, F, Fut>(st: St, f: F) -> Result<T, Fail>
 where
     T: Send + 'static,
-    F: Future<Output = Result<T, FreeVpnError>> + Send + 'static,
+    F: FnOnce(St) -> Fut,
+    Fut: Future<Output = Result<T, FreeVpnError>> + Send + 'static,
 {
-    tokio::spawn(fut)
-        .await
-        .map_err(|_| Fail::common(Code::Internal, "внутренняя ошибка операции"))?
-        .map_err(Fail::from)
+    let guard = st.op_guard();
+    let fut = f(st);
+    tokio::spawn(async move {
+        let _guard = guard;
+        fut.await
+    })
+    .await
+    .map_err(|_| Fail::common(Code::Internal, "внутренняя ошибка операции"))?
+    .map_err(Fail::from)
+}
+
+/// Под `op_lock` сводит незавершённое `pending_create` со снимком ядра до проверок
+/// занятости ключа и владения, затем перечитывает состояние и снимок.
+async fn reconcile_pending_if_any(
+    st: &St,
+    data: &mut ModuleData,
+    snapshot: &mut runtime::SnapshotDir,
+) -> Result<(), FreeVpnError> {
+    if data.pending_create.is_some() {
+        let snap_rec = snapshot.clone();
+        let retired = st
+            .update(move |d| Ok(module::reconcile_pending_create(d, &snap_rec)))
+            .await?;
+        for acct in retired {
+            st.enqueue_retire(acct);
+        }
+        *data = st.data();
+        *snapshot = runtime::snapshot(&st.core, data).await?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -327,10 +367,10 @@ async fn account_register(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     warp::normalize_relay_base_url(&body.relay_url)?;
 
-    let public = spawn_op(async move {
+    let public = spawn_op(st, move |st| async move {
         let (outcome, config_for_retire) = {
             let _lock = st.op_lock.lock().await;
-            let data = st.data();
+            let mut data = st.data();
             if let Some(existing) = &data.account
                 && !body.force
             {
@@ -342,7 +382,9 @@ async fn account_register(
                 relay_url: body.relay_url,
             };
             let snapshot = if data.account.is_some() && req.force {
-                Some(runtime::snapshot(&st.core, &data).await?)
+                let mut snap = runtime::snapshot(&st.core, &data).await?;
+                reconcile_pending_if_any(&st, &mut data, &mut snap).await?;
+                Some(snap)
             } else {
                 None
             };
@@ -404,11 +446,12 @@ async fn account_import(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     let now = unix_now();
 
-    let account = spawn_op(async move {
+    let account = spawn_op(st, move |st| async move {
         let (account, retired, config_for_retire) = {
             let _lock = st.op_lock.lock().await;
-            let data = st.data();
-            let snapshot = runtime::snapshot(&st.core, &data).await?;
+            let mut data = st.data();
+            let mut snapshot = runtime::snapshot(&st.core, &data).await?;
+            reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let raw = body.raw;
             // П. 4: маршрут, указанный при импорте, сохраняем в config.warpApiRoute.
             let save_route = explicit_route.as_ref().map(|(ifname, dns)| FetchRoute {
@@ -458,7 +501,7 @@ async fn account_license(
     let body: Body = parse_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
-    let public = spawn_op(async move {
+    let public = spawn_op(st, move |st| async move {
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
@@ -484,7 +527,7 @@ async fn account_address(
     }
     let body: Body = parse_body(b)?;
 
-    let public = spawn_op(async move {
+    let public = spawn_op(st, move |st| async move {
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
@@ -515,11 +558,12 @@ async fn account_delete(
     let body: Body = parse_optional_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
-    spawn_op(async move {
+    spawn_op(st, move |st| async move {
         let (retired, config_for_retire) = {
             let _lock = st.op_lock.lock().await;
-            let data = st.data();
-            let snapshot = runtime::snapshot(&st.core, &data).await?;
+            let mut data = st.data();
+            let mut snapshot = runtime::snapshot(&st.core, &data).await?;
+            reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let retired = st
                 .update(move |d| warp::delete_account(d, snapshot.tunnels()))
                 .await?;
@@ -548,7 +592,7 @@ async fn config_post(
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
     let patch: ConfigPatch = parse_body(b)?;
-    let saved = spawn_op(async move {
+    let saved = spawn_op(st, move |st| async move {
         let saved = {
             let _lock = st.op_lock.lock().await;
             st.update(move |d| warp::apply_config_patch(d, patch)).await?
@@ -666,11 +710,14 @@ async fn apply_post(
                 )
                 .into());
             }
-            spawn_op(async move { warp_create(&st, req, explicit_route, now).await }).await?
+            spawn_op(st, move |st| async move {
+                warp_create(&st, req, explicit_route, now).await
+            })
+            .await?
         }
         "swap" => {
             warp::valid_endpoint(&req.endpoint)?;
-            spawn_op(async move { warp_swap(&st, req).await }).await?
+            spawn_op(st, move |st| async move { warp_swap(&st, req).await }).await?
         }
         _ => {
             return Err(FreeVpnError::InvalidInput(
@@ -695,17 +742,7 @@ async fn warp_create(
 
         // П. 1: под op_lock другого активного создания нет — если на диске остался хвост
         // pending_create от прежнего сбоя, сводим его с ядром вместо ложного 409.
-        if data.pending_create.is_some() {
-            let snap_rec = snapshot;
-            let retired_pending = st
-                .update(move |d| Ok(module::reconcile_pending_create(d, &snap_rec)))
-                .await?;
-            for acct in retired_pending {
-                st.enqueue_retire(acct);
-            }
-            data = st.data();
-            snapshot = runtime::snapshot(&st.core, &data).await?;
-        }
+        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
 
         let create_route = effective_warp_route(explicit_route.clone(), &data.config);
         let known_ids: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
@@ -862,8 +899,9 @@ async fn warp_create(
 async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnError> {
     let result = {
         let _lock = st.op_lock.lock().await;
-        let data = st.data();
-        let snapshot = runtime::snapshot(&st.core, &data).await?;
+        let mut data = st.data();
+        let mut snapshot = runtime::snapshot(&st.core, &data).await?;
+        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
         let target_id = req.target_id.trim();
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
         let prepared = PreparedWarpSwap::prepare(&data, &tun, &req)?;

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -185,7 +184,10 @@ impl Drop for FakeFetch {
             let _ = f.flush();
         }
         if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+            let res = handle.join();
+            if !std::thread::panicking() {
+                res.expect("поток FakeFetch завершился с паникой");
+            }
         }
     }
 }
@@ -245,10 +247,19 @@ fn sample_official_account(id: &str, token: &str, seed: [u8; 32]) -> WarpAccount
     }
 }
 
+/// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
+/// параллельного теста и дал бы ETXTBSY при запуске.
 fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
+    let src = dir.join(format!("{name}.src"));
     let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&src, body).unwrap();
+    let status = Command::new("install")
+        .arg("-m755")
+        .arg(&src)
+        .arg(&path)
+        .status()
+        .expect("install -m755");
+    assert!(status.success(), "install -m755 failed");
     path
 }
 
@@ -257,6 +268,10 @@ fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
 // бесплатная лицензия не сохраняется; некорректный ответ откатывает регистрацию через DELETE.
 #[tokio::test]
 async fn warp_b1_b2_b4_register_flow_and_malformed_rollback() {
+    assert_eq!(
+        WARP_API_TIMEOUT_SEC, 15,
+        "срок HTTP-запроса к WARP API обязан быть 15 с"
+    );
     let store_dir = TmpDir::new("fv-b1-store");
     let (data_path, store) = open_store(&store_dir, None);
     let data_path_check = data_path.clone();
@@ -392,6 +407,11 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
         .await
         .unwrap_or_else(|e| panic!("случай {label} обязан перейти на alt: {e}"));
         assert_eq!(out.account.id, "alt-dev");
+        assert_eq!(
+            read_store(&store).account.unwrap().token_origin,
+            TokenOrigin::Official,
+            "случай {label}: ответ запасного хоста обязан сохранять Official"
+        );
         assert_eq!(fetch.calls().len(), 2, "случай {label}");
         assert_eq!(fetch.calls()[1].url, format!("{API_BASE_ALT}/reg"));
     }
@@ -670,6 +690,85 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
         read_disk_data(&p3).account.unwrap().public_key,
         ambig_pub,
         "при неопределённом отказе PATCH новый ключ должен остаться на диске"
+    );
+
+    // 3b. Определённый транспортный отказ PATCH (TLS exit 14 на обоих хостах) ->
+    //     прежний ключ восстанавливается на диске.
+    let s3b = TmpDir::new("fv-rot-tls-s");
+    let (p3b, st3b) = open_store(
+        &s3b,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let f_tls = FakeFetch::new("fv-rot-tls-f", |call| {
+        assert_eq!(call.method, "PATCH");
+        FakeReply::exit(14, "certificate verify failed")
+    });
+    let err_tls = warp_http::register_account(
+        f_tls.client(),
+        &st3b,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [93u8; 32],
+            now_unix: 1750,
+            route: None,
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(err_tls.code(), "freevpn.upstream_error");
+    assert_eq!(f_tls.calls().len(), 2);
+    assert_eq!(
+        read_disk_data(&p3b).account.unwrap().public_key,
+        old_pub,
+        "при ошибке TLS PATCH сервер не получил ключ — прежний ключ должен быть восстановлен"
+    );
+
+    // 3c. Неопределённый транспортный отказ PATCH (Network exit 10 на обоих хостах) ->
+    //     новый ключ остаётся на диске.
+    let (_, net_pub) = warp::keypair_from_secret_bytes([94u8; 32]);
+    let s3c = TmpDir::new("fv-rot-net-s");
+    let (p3c, st3c) = open_store(
+        &s3c,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let f_net = FakeFetch::new("fv-rot-net-f", |call| {
+        assert_eq!(call.method, "PATCH");
+        FakeReply::exit(10, "connection reset by peer")
+    });
+    let err_net = warp_http::register_account(
+        f_net.client(),
+        &st3c,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [94u8; 32],
+            now_unix: 1760,
+            route: None,
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(err_net.code(), "freevpn.upstream_error");
+    assert_eq!(f_net.calls().len(), 2);
+    assert_eq!(
+        read_disk_data(&p3c).account.unwrap().public_key,
+        net_pub,
+        "при сетевом обрыве PATCH новый ключ обязан остаться на диске"
     );
 
     // 4. B5 (п. 11): PATCH 404 -> POST /reg -> PUT /account 403 (1014 device limit):
@@ -1503,4 +1602,259 @@ fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
     assert_eq!(retired3[0].id, "ded-2");
     assert!(data.owned.is_empty());
     assert!(data.tunnel_accounts.is_empty());
+}
+
+// BL-3: при переносе платной лицензии на новую регистрацию в `register_account` и
+// `prepare_create_new_account` ключ лицензии записывается на диск сразу после успешного
+// `PUT /account` (с `licenseUnverified=true`), ДО подтверждающего `GET /account`.
+#[tokio::test]
+async fn warp_bl3_two_phase_license_carry_persists_before_get() {
+    let mut old = sample_official_account("old-bl3", "tok-old-bl3", [23u8; 32]);
+    old.warp_plus = true;
+    old.account_type = "unlimited".to_owned();
+    old.license = "PAID-CARRY-BL3".to_owned();
+
+    // 1. register_account: PUT 200 -> запись ключа на диск -> GET primary 503 -> GET alt 200.
+    let d1 = TmpDir::new("fv-bl3-reg-ok-s");
+    let (p1, st1) = open_store(
+        &d1,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let p1_check = p1.clone();
+    let f1 = FakeFetch::new("fv-bl3-reg-ok-f", move |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-bl3") => {
+                FakeReply::ok(404, "not found")
+            }
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                FakeReply::ok(200, reg_ok_json("new-bl3-1", "tok-nb1", true, "free", ""))
+            }
+            ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-bl3-1/account") => {
+                FakeReply::ok(200, "{}")
+            }
+            ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/new-bl3-1/account") => {
+                let disk = read_disk_data(&p1_check);
+                let acct = disk
+                    .account
+                    .expect("новый аккаунт должен быть на диске до GET /account");
+                assert_eq!(acct.id, "new-bl3-1");
+                assert_eq!(
+                    acct.license, "PAID-CARRY-BL3",
+                    "ключ лицензии обязан быть записан на диск сразу после PUT, до GET"
+                );
+                assert!(acct.license_unverified);
+                assert!(!acct.warp_plus);
+                FakeReply::ok(503, "temp")
+            }
+            ("GET", u) if u == format!("{API_BASE_ALT}/reg/new-bl3-1/account") => FakeReply::ok(
+                200,
+                json!({"account_type": "unlimited", "warp_plus": true, "quota": 1000}).to_string(),
+            ),
+            other => panic!("неожиданный вызов: {other:?}"),
+        }
+    });
+    let out1 = warp_http::register_account(
+        f1.client(),
+        &st1,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [24u8; 32],
+            now_unix: 2100,
+            route: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out1.account.id, "new-bl3-1");
+    assert!(out1.account.warp_plus);
+    assert!(!out1.account.license_unverified);
+    let saved1 = read_disk_data(&p1).account.unwrap();
+    assert_eq!(saved1.license, "PAID-CARRY-BL3");
+    assert!(saved1.warp_plus);
+    assert!(!saved1.license_unverified);
+
+    // 2. register_account: GET падает на всех хостах -> ключ уже на диске с licenseUnverified=true.
+    let d2 = TmpDir::new("fv-bl3-reg-unv-s");
+    let (p2, st2) = open_store(
+        &d2,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let p2_check = p2.clone();
+    let f2 = FakeFetch::new("fv-bl3-reg-unv-f", move |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-bl3") => {
+                FakeReply::ok(404, "not found")
+            }
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                FakeReply::ok(200, reg_ok_json("new-bl3-2", "tok-nb2", true, "free", ""))
+            }
+            ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-bl3-2/account") => {
+                FakeReply::ok(200, "{}")
+            }
+            ("GET", _) => {
+                let acct = read_disk_data(&p2_check).account.unwrap();
+                assert_eq!(acct.license, "PAID-CARRY-BL3");
+                assert!(acct.license_unverified);
+                FakeReply::ok(503, "down")
+            }
+            other => panic!("неожиданный вызов: {other:?}"),
+        }
+    });
+    let out2 = warp_http::register_account(
+        f2.client(),
+        &st2,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [25u8; 32],
+            now_unix: 2100,
+            route: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out2.account.id, "new-bl3-2");
+    assert!(out2.account.license_unverified);
+    assert!(!out2.account.warp_plus);
+    let saved2 = read_disk_data(&p2).account.unwrap();
+    assert_eq!(saved2.license, "PAID-CARRY-BL3");
+    assert!(saved2.license_unverified);
+
+    // 3. prepare_create_new_account: PUT 200 -> ключ сразу в pendingCreate до GET /account.
+    let d3 = TmpDir::new("fv-bl3-create-ok-s");
+    let (p3, st3) = open_store(
+        &d3,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let p3_check = p3.clone();
+    let f3 = FakeFetch::new("fv-bl3-create-ok-f", move |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                FakeReply::ok(200, reg_ok_json("tun-bl3-1", "tok-tb1", true, "free", ""))
+            }
+            ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/tun-bl3-1/account") => {
+                FakeReply::ok(200, "{}")
+            }
+            ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/tun-bl3-1/account") => {
+                let pending = read_disk_data(&p3_check)
+                    .pending_create
+                    .expect("pendingCreate должен содержать ключ лицензии до GET");
+                assert_eq!(pending.account.id, "tun-bl3-1");
+                assert_eq!(pending.account.license, "PAID-CARRY-BL3");
+                assert!(pending.account.license_unverified);
+                FakeReply::ok(
+                    200,
+                    json!({"account_type": "unlimited", "warp_plus": true, "quota": 500})
+                        .to_string(),
+                )
+            }
+            other => panic!("неожиданный вызов: {other:?}"),
+        }
+    });
+    let req = ApplyRequest {
+        action: "create".to_owned(),
+        endpoint: "162.159.192.1:2408".to_owned(),
+        colo: String::new(),
+        mode: TargetMode::Kernel,
+        target_id: String::new(),
+        name: "WARP".to_owned(),
+        address_v4: String::new(),
+        protocol: "awg".to_owned(),
+        awg: None,
+        reuse_account: false,
+    };
+    let (plan3, _) = warp_http::prepare_create_new_account(
+        f3.client(),
+        &st3,
+        CreateNewParams {
+            tunnels: &[],
+            used_ipv4: &[],
+            req: &req,
+            secret: [26u8; 32],
+            now_unix: 2100,
+            route: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan3.tunnel_account().license, "PAID-CARRY-BL3");
+    assert!(plan3.tunnel_account().warp_plus);
+    assert!(!plan3.tunnel_account().license_unverified);
+    let pending3 = read_disk_data(&p3).pending_create.unwrap();
+    assert_eq!(pending3.account.license, "PAID-CARRY-BL3");
+    assert!(pending3.account.warp_plus);
+    assert!(!pending3.account.license_unverified);
+
+    // 4. prepare_create_new_account: GET падает -> pendingCreate хранит ключ + LicenseWarning::Unverified.
+    let d4 = TmpDir::new("fv-bl3-create-unv-s");
+    let mut data4 = ModuleData {
+        account: Some(old),
+        ..ModuleData::default()
+    };
+    let (p4, st4) = open_store(&d4, Some(&data4));
+    let p4_check = p4.clone();
+    let f4 = FakeFetch::new("fv-bl3-create-unv-f", move |call| {
+        match call.method.as_str() {
+            "POST" => FakeReply::ok(200, reg_ok_json("tun-bl3-2", "tok-tb2", true, "free", "")),
+            "PUT" => FakeReply::ok(200, "{}"),
+            "GET" => {
+                let pending = read_disk_data(&p4_check).pending_create.unwrap();
+                assert_eq!(pending.account.license, "PAID-CARRY-BL3");
+                assert!(pending.account.license_unverified);
+                FakeReply::ok(503, "down")
+            }
+            _ => panic!("неожиданный вызов: {call:?}"),
+        }
+    });
+    let (plan4, _) = warp_http::prepare_create_new_account(
+        f4.client(),
+        &st4,
+        CreateNewParams {
+            tunnels: &[],
+            used_ipv4: &[],
+            req: &req,
+            secret: [27u8; 32],
+            now_unix: 2100,
+            route: None,
+        },
+    )
+    .await
+    .unwrap();
+    let pending4 = read_disk_data(&p4).pending_create.unwrap();
+    assert_eq!(pending4.account.license, "PAID-CARRY-BL3");
+    assert!(pending4.account.license_unverified);
+    let res4 = plan4
+        .finish(TunnelRef {
+            mode: TargetMode::Kernel,
+            id: "t-bl3001".to_owned(),
+            name: "WARP".to_owned(),
+            iface: String::new(),
+            endpoint: "162.159.192.1:2408".to_owned(),
+            address_v4: "172.16.0.2".to_owned(),
+            local_public_key: String::new(),
+            peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
+            is_warp: true,
+            owned: true,
+            running: false,
+            protected: false,
+            protect_reason: String::new(),
+        })
+        .commit_to_data(&mut data4);
+    assert_eq!(res4.warnings, vec![LicenseWarning::Unverified]);
 }

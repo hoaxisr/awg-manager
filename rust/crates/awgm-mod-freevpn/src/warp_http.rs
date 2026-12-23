@@ -565,20 +565,20 @@ async fn verify_license_meta(
     }
 }
 
-async fn apply_license(
+async fn put_license_with_fallback(
     fetch: &FetchClient,
     account: &WarpAccount,
     license: &str,
     origin: &TokenOrigin,
     route: Option<&(String, Vec<String>)>,
-) -> Result<Option<AccountMeta>, CloudflareApiError> {
+) -> Result<(Vec<String>, usize), CloudflareApiError> {
     let bases = bases_for_origin(origin)?;
     let put_idx = try_bases(&bases, |idx, base| async move {
         put_license_on_base(fetch, base, account, license, route).await?;
         Ok(idx)
     })
     .await?;
-    Ok(verify_license_meta(fetch, &bases, put_idx, account, route).await)
+    Ok((bases, put_idx))
 }
 
 /// Снимает регистрацию лучшим усилием только для аккаунта с токеном и известным `TokenOrigin`.
@@ -844,7 +844,7 @@ pub async fn register_account(
             keep_old = true;
         } else {
             let origin = fresh.token_origin.clone();
-            match apply_license(
+            match put_license_with_fallback(
                 fetch,
                 &fresh,
                 &existing.license,
@@ -853,14 +853,33 @@ pub async fn register_account(
             )
             .await
             {
-                Ok(get_meta) => {
-                    warp::apply_license_meta(&mut fresh, &existing.license, get_meta.as_ref());
-                    let saved = fresh.clone();
+                Ok((lic_bases, put_idx)) => {
+                    // PUT уже принят Cloudflare: фиксируем ключ на диске сразу, до подтверждения GET.
+                    warp::apply_license_meta(&mut fresh, &existing.license, None);
+                    let unverified = fresh.clone();
                     update_store(store, move |d| {
-                        d.account = Some(saved);
+                        d.account = Some(unverified);
                         Ok(())
                     })
                     .await?;
+
+                    let get_meta = verify_license_meta(
+                        fetch,
+                        &lic_bases,
+                        put_idx,
+                        &fresh,
+                        params.route.as_ref(),
+                    )
+                    .await;
+                    if get_meta.is_some() {
+                        warp::apply_license_meta(&mut fresh, &existing.license, get_meta.as_ref());
+                        let verified = fresh.clone();
+                        update_store(store, move |d| {
+                            d.account = Some(verified);
+                            Ok(())
+                        })
+                        .await?;
+                    }
                 }
                 Err(err) => {
                     log::warn(format_args!(
@@ -927,17 +946,11 @@ pub async fn set_license(
         ));
     }
 
-    let bases = bases_for_origin(&acct.token_origin).map_err(|e| e.to_domain_error())?;
     let route_ref = route.as_ref();
-    let put_idx = try_bases(&bases, |idx, base| {
-        let acct_ref = &acct;
-        async move {
-            put_license_on_base(fetch, base, acct_ref, license, route_ref).await?;
-            Ok(idx)
-        }
-    })
-    .await
-    .map_err(|e| e.to_domain_error())?;
+    let (bases, put_idx) =
+        put_license_with_fallback(fetch, &acct, license, &acct.token_origin, route_ref)
+            .await
+            .map_err(|e| e.to_domain_error())?;
 
     // PUT уже принят Cloudflare: фиксируем ключ на диске сразу, до подтверждения GET.
     warp::apply_license_meta(&mut acct, license, None);
@@ -1030,7 +1043,7 @@ pub async fn prepare_create_new_account(
     let mut warnings = Vec::new();
     if warp::should_carry_license(Some(&primary)) {
         let fresh_origin = fresh.token_origin.clone();
-        match apply_license(
+        match put_license_with_fallback(
             fetch,
             &fresh,
             &primary.license,
@@ -1040,15 +1053,16 @@ pub async fn prepare_create_new_account(
         .await
         {
             Err(err) => warnings.push(err.license_warning()),
-            Ok(get_meta) => {
-                warp::apply_license_meta(&mut fresh, &primary.license, get_meta.as_ref());
-                let updated = PendingCreate {
+            Ok((lic_bases, put_idx)) => {
+                // PUT уже принят Cloudflare: фиксируем ключ в pendingCreate до подтверждения GET.
+                warp::apply_license_meta(&mut fresh, &primary.license, None);
+                let unverified = PendingCreate {
                     tunnel_mode: req.mode,
                     account: fresh.clone(),
                     temp_created: true,
                 };
                 if let Err(ue) = update_store(store, move |d| {
-                    d.pending_create = Some(updated);
+                    d.pending_create = Some(unverified);
                     Ok(())
                 })
                 .await
@@ -1056,6 +1070,33 @@ pub async fn prepare_create_new_account(
                     log::warn(format_args!(
                         "не удалось обновить лицензию в pendingCreate: {ue}"
                     ));
+                }
+
+                let get_meta = verify_license_meta(
+                    fetch,
+                    &lic_bases,
+                    put_idx,
+                    &fresh,
+                    params.route.as_ref(),
+                )
+                .await;
+                if get_meta.is_some() {
+                    warp::apply_license_meta(&mut fresh, &primary.license, get_meta.as_ref());
+                    let verified = PendingCreate {
+                        tunnel_mode: req.mode,
+                        account: fresh.clone(),
+                        temp_created: true,
+                    };
+                    if let Err(ue) = update_store(store, move |d| {
+                        d.pending_create = Some(verified);
+                        Ok(())
+                    })
+                    .await
+                    {
+                        log::warn(format_args!(
+                            "не удалось обновить лицензию в pendingCreate: {ue}"
+                        ));
+                    }
                 }
                 if fresh.license_unverified {
                     warnings.push(LicenseWarning::Unverified);

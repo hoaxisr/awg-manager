@@ -120,6 +120,8 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
     let st = St::new(store, core.clone(), ready.clone(), fetch);
+    let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
+    st.set_op_tx(Some(ops_tx));
 
     let app = api::router(st.clone());
     let (down, down_rx) = tokio::sync::oneshot::channel::<()>();
@@ -144,12 +146,16 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     ready.store(false, Ordering::SeqCst);
     let _ = stop_tx.send(true);
     let _ = down.send(());
+    let _ = server.await;
     if let Some(worker) = event_worker.take() {
         let _ = worker.await;
     }
+    st.set_op_tx(None);
+    let _ = ops_rx.recv().await;
+    let _drain_op = st.op_lock.lock().await;
+    drop(_drain_op);
     st.set_retire_tx(None);
     retire_queue.shutdown().await;
-    let _ = server.await;
     code
 }
 
