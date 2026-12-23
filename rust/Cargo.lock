@@ -151,11 +151,19 @@ dependencies = [
 name = "awgm-mod-mcp"
 version = "3.0.0"
 dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "rmcp",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
