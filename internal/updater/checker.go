@@ -128,10 +128,10 @@ const initBackupPath = "/tmp/awg-manager-S99.bak"
 // запускающийся бинарь любой версии поднимает init-скрипт; живой демон он не
 // задваивает. Вывод — в /dev/null: демон не должен держать файл журнала.
 //
-// Повторный opkg install той же версии ничего не делает («up to date»), а
-// --force-reinstall сперва удаляет пакет. Поэтому в команде починки бинарь
-// стирается (иначе prerm запустит уборку туннелей и настроек), а пакет
-// переименован (иначе prerm удалит и его).
+// Команда починки распаковывает файлы пакета поверх: повторный opkg install той
+// же версии ничего не делает («up to date»), а --force-reinstall сперва удаляет
+// пакет — вместе со снимком настроек, который тут и нужен. Права ставит и панель
+// запускает postinst.
 const upgradeScript = `ipk=$AWGM_IPK want=$AWGM_VERSION bin=$AWGM_BIN init=$AWGM_INIT initbak=$AWGM_INIT_BACKUP
 sleep 2; rm -f "$initbak"; cp -p "$init" "$initbak"
 opkg update; opkg install "$ipk"; rc=$?
@@ -152,7 +152,7 @@ if [ ! -s "$init" ]; then
 fi
 rm -f "$initbak"
 if [ "$rc" = 0 ] && [ -z "$fault" ]; then
-	rm -f "$ipk"
+	rm -f "${ipk%/*}"/awg-manager_*.ipk # и пакеты прежних неудач
 	logger -t awg-manager "upgrade: opkg install OK, version $got runs"
 	exit 0
 fi
@@ -161,7 +161,7 @@ logger -t awg-manager -p daemon.err "upgrade FAILED: opkg rc=$rc$fault; ipk kept
 if [ -n "$got" ]; then
 	"$init" start </dev/null >/dev/null 2>&1
 else
-	fix="rm -f $bin; mv $ipk ${ipk%/*}/awgm.ipk; opkg install --force-reinstall ${ipk%/*}/awgm.ipk"
+	fix="tar xzOf $ipk ./data.tar.gz | tar xzf - -C / && sh /opt/lib/opkg/info/awg-manager.postinst"
 	echo "to repair: check free space, then run over SSH: $fix"
 	logger -t awg-manager -p daemon.err "to repair: check free space, then run over SSH: $fix"
 fi

@@ -35,7 +35,7 @@ func newUpgradeBench(t *testing.T) *upgradeBench {
 	dir := t.TempDir()
 	b := &upgradeBench{
 		t: t, dir: dir, stubs: filepath.Join(dir, "stubs"),
-		ipk: filepath.Join(dir, "new.ipk"), bin: filepath.Join(dir, "awg-manager"),
+		ipk: filepath.Join(dir, "awg-manager_"+newVersion+"_mipsel-3.4-kn.ipk"), bin: filepath.Join(dir, "awg-manager"),
 		init: filepath.Join(dir, "S99awg-manager"), pidFile: filepath.Join(dir, "daemon.pid"),
 		logger: filepath.Join(dir, "logger.out"), log: filepath.Join(dir, "upgrade.log"),
 		initBackup: filepath.Join(dir, "S99.bak"), opkgCalls: filepath.Join(dir, "opkg.calls"),

@@ -124,9 +124,10 @@ func ipkFiles(t *testing.T) []string {
 	return files
 }
 
-// Отказ prerm при обновлении оставляет пакет с пустым списком файлов: opkg
-// remove не удаляет ничего, и файлы убирает сам prerm. С непустым — opkg.
-func TestPrerm_RemovesFilesWhenOpkgListIsEmpty(t *testing.T) {
+// Отказ prerm при обновлении оставляет пакет с пустым списком файлов, а
+// распаковка не до конца — с обрывком: opkg remove этих файлов не удалит, их
+// убирает сам prerm. С целым списком — opkg.
+func TestPrerm_RemovesFilesWhenOpkgListIsBroken(t *testing.T) {
 	foreign := []string{"opt/bin/opkg", "opt/sbin/ip", "opt/etc/init.d/S99firc", "opt/etc/ndm/ifcreated.d/50-other.sh",
 		"opt/etc/awg-manager/settings.json", "opt/etc/awg-manager/modules/amneziawg.ko"}
 	for _, c := range []struct {
@@ -134,7 +135,8 @@ func TestPrerm_RemovesFilesWhenOpkgListIsEmpty(t *testing.T) {
 		kept         bool
 	}{
 		{"remove", "", false},
-		{"remove", "/opt/bin/awg-manager\n", true},
+		{"remove", "/opt/bin/awg-manager\n", false},
+		{"remove", "/opt/bin/awg-manager\n/opt/etc/init.d/S99awg-manager\n", true},
 		{"upgrade", "", true},
 	} {
 		script, _, _ := packageScript(t, "prerm", "")
@@ -143,7 +145,7 @@ func TestPrerm_RemovesFilesWhenOpkgListIsEmpty(t *testing.T) {
 		for _, f := range append(slices.Clone(files), foreign...) {
 			writeScriptFile(t, filepath.Join(root, f), "#!/bin/sh\n")
 		}
-		writeScriptFile(t, filepath.Join(root, "opt/lib/opkg/info/awg-manager.list"), c.list)
+		writeScriptFile(t, filepath.Join(root, "opt/lib/opkg/info/awg-manager.list"), strings.ReplaceAll(c.list, "/opt/", root+"/opt/"))
 		runPackageScript(t, script, c.action)
 		for _, f := range files {
 			if _, err := os.Lstat(filepath.Join(root, f)); (err == nil) != c.kept {

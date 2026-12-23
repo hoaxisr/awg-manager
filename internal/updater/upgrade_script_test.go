@@ -47,6 +47,8 @@ func TestUpgradeScript_Outcome(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			b := newUpgradeBench(t)
 			initBefore := b.read(b.init)
+			earlier := filepath.Join(filepath.Dir(b.ipk), "awg-manager_9.9.7_mipsel-3.4-kn.ipk")
+			b.write(earlier, "x")
 			b.startDaemon()
 			code := b.run(c.opkg(b))
 			log, syslog := b.read(b.log), b.read(b.logger)
@@ -57,8 +59,10 @@ func TestUpgradeScript_Outcome(t *testing.T) {
 			if c.fault != "" && !strings.Contains(log, upgradeFailedMark+": opkg rc=") {
 				t.Errorf("журнал без отказа: %q", log)
 			}
-			if _, err := os.Stat(b.ipk); (err == nil) != (c.fault != "") {
-				t.Errorf("пакет остался = %v", err == nil)
+			for _, ipk := range []string{b.ipk, earlier} { // пакет прежней неудачи — тоже
+				if _, err := os.Stat(ipk); (err == nil) != (c.fault != "") {
+					t.Errorf("%s остался = %v", filepath.Base(ipk), err == nil)
+				}
 			}
 			if b.starts() != c.starts {
 				t.Errorf("запусков %d, want %d", b.starts(), c.starts)
@@ -68,8 +72,8 @@ func TestUpgradeScript_Outcome(t *testing.T) {
 				t.Errorf("панель работает = %v", !broken)
 			}
 			// Бинарь не запускается — в syslog команда починки, которая не
-			// запустит уборку туннелей и не потеряет пакет.
-			if broken != strings.Contains(syslog, "rm -f "+b.bin+"; mv "+b.ipk+" "+b.dir+"/awgm.ipk; opkg install --force-reinstall "+b.dir+"/awgm.ipk") {
+			// запустит уборку туннелей и не тронет настройки.
+			if broken != strings.Contains(syslog, "tar xzOf "+b.ipk+" ./data.tar.gz | tar xzf - -C / && sh /opt/lib/opkg/info/awg-manager.postinst") {
 				t.Errorf("команда починки: syslog %q", syslog)
 			}
 			if fi, err := os.Stat(b.init); err != nil || fi.Mode().Perm() != 0o755 || b.read(b.init) != initBefore {

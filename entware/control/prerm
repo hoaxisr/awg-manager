@@ -122,10 +122,11 @@ rm -f /opt/tmp/awg-manager-upgrade.log /opt/tmp/awg-manager-stderr.log /opt/tmp/
 rm -f /tmp/awg-manager-router-login.json /tmp/awg-manager-upgrade.log
 
 # Отказ в начале этого скрипта при обновлении opkg запоминает как пакет без
-# файлов: список пуст, и opkg remove выходит с 0, не удалив ничего, — после
-# перезагрузки «удалённая» панель запустилась бы снова. Тогда файлы пакета
-# (scripts/build-ipk.sh) убираем сами.
-if [ ! -s /opt/lib/opkg/info/awg-manager.list ]; then
+# файлов, а распакованный не до конца — с обрывком списка. opkg remove тогда
+# выходит с 0, оставив файлы, и после перезагрузки «удалённая» панель запустилась
+# бы снова. Поэтому без бинаря и S99 в списке убираем файлы пакета
+# (scripts/build-ipk.sh) сами.
+if [ "$(grep -cxF -e /opt/bin/awg-manager -e /opt/etc/init.d/S99awg-manager /opt/lib/opkg/info/awg-manager.list 2>/dev/null)" != 2 ]; then
     rm -f /opt/bin/awg-manager /opt/bin/awgm-xhttpd /opt/bin/awgm-fpc \
         /opt/sbin/awg /opt/sbin/awgm-xhttpd /opt/sbin/awgm-fpc /opt/sbin/awgm-warpscout \
         /opt/etc/init.d/S99awg-manager \
