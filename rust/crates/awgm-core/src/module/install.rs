@@ -469,8 +469,8 @@ async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut wat
         && free < disk::SPACE_RESERVE
     {
         let need = disk::need(archive, unpacked, ubifs);
-        // Место, занятое скачанным, освободится вместе с ним.
-        return Err((Some(manifest.name), no_space(need, need - (disk::SPACE_RESERVE - free)).into()));
+        // Распакованное освободится вместе с отказом; архив `awgm-fetch` уже удалил, его место — в `free`.
+        return Err((Some(manifest.name), no_space(need, need - archive - (disk::SPACE_RESERVE - free)).into()));
     }
     let now = ctx.modules.list().into_iter().find(|m| m.name == manifest.name);
     let from = match &now {
@@ -3562,7 +3562,7 @@ while :; do sleep 1000 & wait; done"#;
         let need = 970 + disk::SPACE_RESERVE;
         x.inst.probe(URL).await.unwrap();
         let e = x.done("x-foo").await.unwrap();
-        assert_eq!((e.code, e.details), (Code::NoSpace, Some(json!({"need": need, "have": need - 1}))));
+        assert_eq!((e.code, e.details), (Code::NoSpace, Some(json!({"need": need, "have": 900 + disk::SPACE_RESERVE - 1}))));
         assert_eq!((x.pending(), x.has("mods/.staging"), x.link("x-foo").as_deref()), (None, false, Some("0.4.1")));
         left(&x, disk::SPACE_RESERVE);
         assert_eq!((x.probe(URL).await, x.pending().is_some()), (None, true));
