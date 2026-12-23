@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 import { notifications } from '$lib/stores/notifications';
 import { m } from '$lib/i18n';
@@ -115,7 +116,7 @@ describe('ProtonServersSection', () => {
 	});
 
 	it('without a tunnel creates one: native by default with autopilot on', async () => {
-		api.warpscoutApply.mockResolvedValue(undefined);
+		api.warpscoutApply.mockResolvedValue({ tunnel: null, profileId: 'p1' });
 		mount([warp], servers);
 		await fireEvent.click(screen.getAllByRole('button', { name: m.proton_create() })[1]);
 		await waitFor(() =>
@@ -125,17 +126,43 @@ describe('ProtonServersSection', () => {
 		);
 		await waitFor(() => expect(get(notifications).some((n) => n.message === m.proton_created())).toBe(true));
 		await waitFor(() => expect(api.warpscoutTargets).toHaveBeenCalled());
+		expect(get(notifications).some((n) => n.type === 'warning')).toBe(false);
+	});
+
+	it('explains what watching the connection changes and keeps the tunnel kind under «Дополнительно»', () => {
+		mount([warp], servers);
+		expect(screen.getByLabelText<HTMLInputElement>(m.freevpn_watch_label()).checked).toBe(true);
+		expect(screen.getByText(m.freevpn_watch_hint_proton())).toBeTruthy();
+		const more = document.querySelector<HTMLDetailsElement>('details.kv-more')!;
+		expect(more.open).toBe(false);
+		expect(more.contains(screen.getByRole('radiogroup', { name: m.proton_create_mode() }))).toBe(true);
+	});
+
+	it('does not create a tunnel until it is known whether one exists', () => {
+		const { st } = mount([], servers);
+		const create = () => screen.getAllByRole<HTMLButtonElement>('button', { name: m.proton_create() });
+		expect(create().every((b) => !b.disabled)).toBe(true);
+		st.targetsError = new Error('boom');
+		flushSync();
+		expect(create().every((b) => b.disabled)).toBe(true);
+		expect(screen.getByText(m.proton_servers_unknown())).toBeTruthy();
+	});
+
+	it('says that the server list is empty instead of an empty table', () => {
+		mount([], []);
+		expect(screen.queryByRole('table')).toBeNull();
+		expect(screen.getByText(m.proton_servers_empty())).toBeTruthy();
 	});
 
 	it('hides the WARP route explanation behind «?» and lines the autopilot up with the fields', async () => {
 		mount([warp], servers);
 		await expectFieldHelp(m.proton_create_via(), m.proton_via_hint());
-		const row = screen.getByLabelText<HTMLInputElement>(m.proton_create_autopilot()).closest('.toggle-group');
+		const row = screen.getByLabelText<HTMLInputElement>(m.freevpn_watch_label()).closest('.toggle-group');
 		expect(row?.querySelector('.toggle-spinner-slot')).toBeNull();
 	});
 
 	it('native create through a WARP tunnel sends viaMode and viaId', async () => {
-		api.warpscoutApply.mockResolvedValue(undefined);
+		api.warpscoutApply.mockResolvedValue({ tunnel: null, profileId: 'p1' });
 		mount([warp], servers);
 		await fireEvent.click(screen.getByLabelText<HTMLButtonElement>(m.proton_create_via()));
 		await fireEvent.click(screen.getByRole('option', { name: 'WARP' }));
@@ -161,7 +188,7 @@ describe('ProtonServersSection', () => {
 	});
 
 	it('with a Proton tunnel shows its note, marks the current server and switches in place', async () => {
-		api.warpscoutApply.mockResolvedValue(undefined);
+		api.warpscoutApply.mockResolvedValue({ tunnel: null, profileId: 'p1' });
 		mount([warp, protonTunnel], servers);
 		expect(screen.getByText(m.proton_tunnel_exists({ name: 'ProtonVPN', endpoint: '203.0.113.10:51820' }))).toBeTruthy();
 		expect(screen.queryByText(m.proton_create_mode())).toBeNull();

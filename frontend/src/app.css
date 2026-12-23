@@ -2036,6 +2036,24 @@ input.api-key-input {
 	align-self: flex-start;
 }
 
+/* «Дополнительно»: настройки, без которых можно обойтись; закрыто. */
+.kv-more {
+	margin-top: 16px;
+}
+.kv-more > summary {
+	width: fit-content;
+	max-width: 100%;
+	font-size: 14px;
+	color: var(--color-accent);
+	cursor: pointer;
+}
+.kv-more > summary > .kv-muted {
+	margin-left: 10px;
+}
+.kv-more[open] > summary {
+	margin-bottom: 14px;
+}
+
 /* Таблица раздела — вид «Туннелей» (TunnelTable). На телефоне строка — сетка:
    раскладку (grid-template-*) и скрытые колонки задаёт таблица раздела. */
 .kv-table {
@@ -2128,6 +2146,9 @@ input.api-key-input {
 	.kv-link {
 		min-width: 40px;
 		min-height: 40px;
+	}
+	.kv-more > summary {
+		padding: 9px 0;
 	}
 }
 

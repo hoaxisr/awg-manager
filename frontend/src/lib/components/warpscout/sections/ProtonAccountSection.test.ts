@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 import { notifications } from '$lib/stores/notifications';
 import { m } from '$lib/i18n';
@@ -28,7 +29,7 @@ function proton(over: Partial<ProtonAccount> = {}): ProtonAccount {
 	return {
 		source: 'free',
 		publicKey: KEY,
-		certExpires: '2026-12-30T10:00:00Z',
+		certExpires: '2099-12-30T10:00:00Z',
 		servers: [
 			{ name: 'NL-FREE#1', country: 'NL', endpoint: '203.0.113.10:51820', publicKey: 'k' },
 			{ name: 'JP-FREE#2', country: 'JP', endpoint: '203.0.113.20:51820', publicKey: 'k' },
@@ -80,6 +81,7 @@ function mount(over: Partial<WarpScoutState> = {}, targets: WarpTunnelRef[] = []
 	st.ws = s;
 	st.targets = targets;
 	api.warpscoutState.mockResolvedValue(s);
+	api.warpscoutTargets.mockResolvedValue(targets);
 	render(ProtonAccountSection, { st });
 	return st;
 }
@@ -122,15 +124,15 @@ describe('ProtonAccountSection', () => {
 		await fireEvent.click(btn(m.freevpn_proton_refresh_link()));
 		await waitFor(() => expect(api.protonRefresh).toHaveBeenCalledTimes(1));
 		await waitFor(() => expect(api.warpscoutState).toHaveBeenCalled());
+		await waitFor(() => expect(btn(m.freevpn_proton_ping_link()).disabled).toBe(false));
 		await fireEvent.click(btn(m.freevpn_proton_ping_link()));
 		await waitFor(() => expect(api.protonPing).toHaveBeenCalledTimes(1));
-		expect(get(notifications).some((n) => n.message === m.proton_pinged())).toBe(true);
+		await waitFor(() => expect(get(notifications).some((n) => n.message === m.proton_pinged())).toBe(true));
 	});
 
 	it('shares one lock with the servers section: no request starts while another runs', async () => {
 		let finishPing!: () => void;
 		api.protonPing.mockReturnValue(new Promise<void>((r) => (finishPing = r)));
-		api.warpscoutTargets.mockResolvedValue([]);
 		const st = mount();
 		render(ProtonServersSection, { st });
 		const create = () => screen.getAllByRole<HTMLButtonElement>('button', { name: m.proton_create() });
@@ -141,25 +143,129 @@ describe('ProtonAccountSection', () => {
 		await waitFor(() => expect(create().every((b) => !b.disabled)).toBe(true));
 
 		let finishApply!: () => void;
-		api.warpscoutApply.mockReturnValue(new Promise<void>((r) => (finishApply = r)));
+		api.warpscoutApply.mockReturnValue(new Promise((r) => (finishApply = () => r({ tunnel: null, profileId: 'p1' }))));
 		await fireEvent.click(create()[0]);
 		await waitFor(() => expect(btn(m.freevpn_proton_ping_link()).disabled).toBe(true));
 		expect(btn(m.freevpn_proton_refresh_link()).disabled).toBe(true);
 		expect(btn(m.freevpn_proton_replace_link()).disabled).toBe(true);
-		expect(btn(m.common_delete()).disabled).toBe(true);
+		expect(btn(m.proton_delete_key()).disabled).toBe(true);
 		finishApply();
 		await waitFor(() => expect(btn(m.freevpn_proton_ping_link()).disabled).toBe(false));
 	});
 
-	it('blocks delete while a Proton tunnel exists', () => {
+	it('names the tunnel that uses the key and says why the key cannot be deleted', () => {
 		mount({}, [protonTunnel]);
-		expect(btn(m.common_delete()).disabled).toBe(true);
+		const row = screen.getByTitle(KEY).closest('.kv-row')!;
+		expect(row.textContent).toContain(m.proton_key_used());
+		expect(row.textContent).toContain('ProtonVPN');
+		expect(btn(m.proton_delete_key()).disabled).toBe(true);
+		expect(screen.getByText(m.proton_delete_blocked({ name: 'ProtonVPN' }))).toBeTruthy();
+	});
+
+	it('says that a free key is free and lets delete it', () => {
+		mount();
+		expect(screen.getByText(m.proton_key_free())).toBeTruthy();
+		expect(btn(m.proton_delete_key()).disabled).toBe(false);
+	});
+
+	it('does not call the key free while the tunnel list is not loaded', () => {
+		const st = mount();
+		st.targetsError = new Error('boom');
+		flushSync();
+		expect(screen.queryByText(m.proton_key_free())).toBeNull();
+		expect(btn(m.proton_delete_key()).disabled).toBe(true);
+		expect(screen.getByText(m.proton_delete_unknown())).toBeTruthy();
+	});
+
+	describe('changing the key', () => {
+		/** Ответ сервера после смены ключа: новое состояние с ключом `publicKey`. */
+		const serverKey = (publicKey: string) =>
+			api.warpscoutState.mockResolvedValue(scoutState({ proton: proton({ publicKey }) }));
+		async function rekey(): Promise<void> {
+			await fireEvent.click(btn(m.proton_rekey()));
+			const dialog = await screen.findByRole('dialog');
+			expect(api.protonConnect).not.toHaveBeenCalled();
+			await fireEvent.click(within(dialog).getByRole('button', { name: m.proton_rekey() }));
+			await waitFor(() => expect(api.protonConnect).toHaveBeenCalledWith(true));
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		}
+
+		it('changes the key after confirmation and reads the state and the tunnels again', async () => {
+			api.protonConnect.mockResolvedValue(undefined);
+			mount({}, [protonTunnel]);
+			serverKey('NewKeyNewKeyNewKey=');
+			await fireEvent.click(btn(m.proton_rekey()));
+			const dialog = await screen.findByRole('dialog');
+			expect(dialog.textContent).toContain(m.proton_rekey_tunnel({ name: 'ProtonVPN' }));
+			await fireEvent.click(within(dialog).getByRole('button', { name: m.proton_rekey() }));
+			await waitFor(() => expect(get(notifications).some((n) => n.message === m.proton_rekeyed())).toBe(true));
+			expect(screen.getByTitle('NewKeyNewKeyNewKey=')).toBeTruthy();
+			expect(api.warpscoutTargets).toHaveBeenCalledTimes(1);
+			expect(screen.queryByRole('alert')).toBeNull();
+		});
+
+		it('does not claim success when the server kept the old key', async () => {
+			api.protonConnect.mockResolvedValue(undefined);
+			mount();
+			await rekey();
+			const alert = screen.getByRole('alert');
+			expect(alert.textContent).toContain(m.proton_key_kept());
+			expect(alert.textContent).toContain(m.proton_advice_free());
+			expect(get(notifications).some((n) => n.message === m.proton_rekeyed())).toBe(false);
+		});
+
+		it('shows the reason and what to do, and the next action removes the message', async () => {
+			api.protonConnect.mockRejectedValue(new Error('Proton отклонил ключ'));
+			api.protonPing.mockResolvedValue(undefined);
+			mount({}, [protonTunnel]);
+			await rekey();
+			const alert = screen.getByRole('alert');
+			expect(alert.textContent).toContain(m.failure_action({ action: m.proton_fail_rekey(), reason: 'Proton отклонил ключ' }));
+			expect(alert.textContent).toContain(m.proton_advice_tunnel({ name: 'ProtonVPN' }));
+			// Отказ мог случиться на полпути — показано то, что есть на сервере.
+			expect(api.warpscoutState).toHaveBeenCalled();
+			expect(api.warpscoutTargets).toHaveBeenCalled();
+
+			await fireEvent.click(btn(m.freevpn_proton_ping_link()));
+			await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+		});
+
+		it('says that refreshing registered a new key', async () => {
+			api.protonRefresh.mockResolvedValue(undefined);
+			mount({}, [protonTunnel]);
+			serverKey('NewKeyNewKeyNewKey=');
+			await fireEvent.click(btn(m.freevpn_proton_refresh_link()));
+			await waitFor(() =>
+				expect(get(notifications).some((n) => n.message === m.proton_refreshed_rekeyed())).toBe(true),
+			);
+		});
+
+		it('is not offered for own configs', () => {
+			mount({ proton: proton({ source: 'custom', certExpires: undefined }) });
+			expect(screen.queryByRole('button', { name: m.proton_rekey() })).toBeNull();
+		});
+	});
+
+	it('marks an expired key and says what to press', () => {
+		mount({ proton: proton({ certExpires: '2026-01-05T10:00:00Z' }) });
+		const alert = screen.getByRole('alert');
+		expect(alert.textContent).toContain(m.proton_expired());
+		expect(alert.textContent).toContain(m.proton_advice_rekey());
+		expect(document.querySelector('.expired')).not.toBeNull();
+	});
+
+	it('shows why the automatic renewal failed and that the tunnel waits for the new key', () => {
+		mount({ protonError: 'API Proton не отвечает', proton: proton({ certExpires: '2099-01-05T10:00:00Z', oldKeys: ['old='] }) });
+		const text = screen.getAllByRole('alert').map((a) => a.textContent ?? '');
+		expect(text).toHaveLength(2);
+		expect(text[0]).toContain(m.proton_move_pending());
+		expect(text[1]).toContain(m.failure_action({ action: m.proton_fail_renew(), reason: 'API Proton не отвечает' }));
 	});
 
 	it('deletes after confirmation when there is no Proton tunnel', async () => {
 		api.protonDelete.mockResolvedValue(undefined);
 		mount();
-		await fireEvent.click(btn(m.common_delete()));
+		await fireEvent.click(btn(m.proton_delete_key()));
 		const dialog = await screen.findByRole('dialog');
 		await fireEvent.click(within(dialog).getByRole<HTMLButtonElement>('button', { name: m.common_delete() }));
 		await waitFor(() => expect(api.protonDelete).toHaveBeenCalledTimes(1));
@@ -169,11 +275,11 @@ describe('ProtonAccountSection', () => {
 	it('closes the confirmation and reports the error when delete fails', async () => {
 		api.protonDelete.mockRejectedValue(new Error('boom'));
 		mount();
-		await fireEvent.click(btn(m.common_delete()));
+		await fireEvent.click(btn(m.proton_delete_key()));
 		const dialog = await screen.findByRole('dialog');
 		await fireEvent.click(within(dialog).getByRole<HTMLButtonElement>('button', { name: m.common_delete() }));
-		await waitFor(() => expect(get(notifications).some((n) => n.type === 'error')).toBe(true));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(screen.getByRole('alert').textContent).toContain(m.proton_fail_delete());
 	});
 
 	it('route row shows the scanner route and «изменить» opens the route choice in the section', async () => {
@@ -226,7 +332,7 @@ describe('ProtonAccountSection', () => {
 			await fireEvent.click(connect);
 			await waitFor(() => expect(api.protonConnect).toHaveBeenCalledWith(true));
 			await waitFor(() => expect(api.warpscoutState).toHaveBeenCalled());
-			expect(get(notifications).some((n) => n.message === m.proton_connected())).toBe(true);
+			await waitFor(() => expect(get(notifications).some((n) => n.message === m.proton_connected())).toBe(true));
 		});
 
 		it('«Импортировать (N)» imports the pasted configs', async () => {
@@ -244,7 +350,8 @@ describe('ProtonAccountSection', () => {
 			mount({ proton: undefined });
 			await fireEvent.click(screen.getByRole('checkbox'));
 			await fireEvent.click(btn(m.proton_free_connect()));
-			await waitFor(() => expect(get(notifications).some((n) => n.type === 'error')).toBe(true));
+			await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(m.proton_fail_connect()));
+			expect(screen.getByRole('alert').textContent).toContain(m.proton_advice_connect());
 			expect(screen.getByText(m.proton_free_title())).toBeTruthy();
 		});
 	});
