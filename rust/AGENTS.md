@@ -42,8 +42,8 @@ scripts/split-ui.mjs     splits one frontend build into the shell and module par
 
 Not in the tree yet (see the status table and §9 in `MODULES.md`): login and origin checks, serving
 the panel from the core, the panel shell on the 3.0 API, router builds of module binaries, the 3.0
-core package. Module packaging, installation, update and removal work, but only through the HTTP API.
-Do not invent stand-ins for them. A module can be written and run against the core on your machine
+core package. Do not invent stand-ins for them. Module packaging, installation, update and removal
+work, but only through the HTTP API. A module can be written and run against the core on your machine
 today — `MODULES.md` §7.
 
 ## Build and checks
