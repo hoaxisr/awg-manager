@@ -20,14 +20,14 @@ use std::time::Duration;
 use awgm_proto::events::{CoreEvent, Dep, DepKind, ModuleState};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
-use awgm_proto::{CONTRACT, CORE_SOCK_FILE, check_sock_len, env, exit, module_run_dir};
+use awgm_proto::{CORE_SOCK_FILE, check_sock_len, env, exit, module_run_dir};
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Boot, Env, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path};
+use super::{ActionError, Boot, Env, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
 use crate::bus::{Bus, Event};
 use crate::log;
 use crate::tunnel::record::TunnelId;
@@ -377,7 +377,7 @@ async fn evict(paths: &Paths, name: &ModuleName, pid: i32, gone: &mut Option<one
     Ok(())
 }
 
-/// Владелец повреждённого модуля. Запускать нечего, но процесс прежнего ядра он снимает — на
+/// Владелец модуля повреждённого или чужого контракта. Запускать нечего, но процесс прежнего ядра он снимает — на
 /// старте и на каждое занятие — по тем же правилам, что у исправного: без него тот работал бы
 /// без надзора со своими правилами и портами.
 pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bus: Bus, mut rx: mpsc::UnboundedReceiver<Cmd>) {
@@ -410,7 +410,11 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
                 };
                 let _ = r.send(res);
             }
-            Cmd::Hook(r) => drop(r.send(Err(hook_failed(&slot.name, "файлы модуля повреждены".to_owned())))),
+            Cmd::Hook(r) => {
+                // `bin` чужого контракта не прочитан: запускать нечего.
+                let why = if slot.foreign.is_some() { wrong_contract() } else { "файлы модуля повреждены".to_owned() };
+                drop(r.send(Err(hook_failed(&slot.name, why))));
+            }
             Cmd::Ready(ack) | Cmd::Blocked(_, ack) => drop(ack.send(())),
             Cmd::Shutdown => return,
             #[cfg(test)]
@@ -728,7 +732,7 @@ impl Owner {
         let m = self.manifest();
         if !m.compatible(crate::VERSION) {
             // Модулю каталога причину даёт каталог выпуска (`http::module_out`).
-            let why = m.name.is_third_party().then(|| format!("нужна версия модуля для контракта {CONTRACT}"));
+            let why = m.name.is_third_party().then(wrong_contract);
             return self.set(ModuleState::Outdated, why);
         }
         // В6(а): до первого потребителя.
@@ -1284,8 +1288,9 @@ pub(crate) mod tests {
     use crate::tunnel::record::{self, TunnelCreate};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::{World, test_world};
-    use awgm_proto::SUN_PATH_MAX;
+    use awgm_proto::{CONTRACT, SUN_PATH_MAX};
     use awgm_proto::events::HookName;
+    use awgm_proto::manifest::Foreign;
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, VecDeque};
     use std::os::unix::ffi::OsStrExt;
@@ -3836,6 +3841,53 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         x.expect("x-new", Outdated).await;
         assert_eq!((x.count("x-foo"), x.count("x-new")), (1, 0));
         assert_eq!(x.reason("x-new"), "нужна версия модуля для контракта 1");
+        x.fin().await;
+    }
+
+    // Q11: манифест чужого контракта целиком не разобрать — модуль `outdated`, а не `failed`; файлы
+    // целы, запуска нет ни сам по себе, ни хуком. Мутации: состояние `Failed`; строка `E` в журнал;
+    // отказ хука «файлы повреждены» → красный.
+    #[tokio::test]
+    async fn third_party_foreign_contract_outdated() {
+        let x = mx(|_| Vec::new()).await;
+        let home = x.d.join("x-foo");
+        let ver = module(&home, "vv", "exit 0").dir;
+        let m = json!({"name": "x-foo", "contract": CONTRACT + 1, "version": "2.0", "bin": "run.sh", "colour": "red"}).to_string();
+        std::fs::write(ver.join("manifest.json"), &m).unwrap();
+        std::os::unix::fs::symlink("vv", home.join("current")).unwrap();
+        let look = || crate::module::disk::inspect(&home, "x-foo".parse().unwrap(), std::fs::read_link(home.join("current")));
+        crate::log::take_lines();
+        x.m.adopt(look()).unwrap();
+        x.m.sync().await;
+        let why = "нужна версия модуля для контракта 1";
+        let i = x.info("x-foo");
+        assert_eq!((i.state, i.reason.as_deref(), i.version.as_deref(), i.startable), (Outdated, Some(why), Some("2.0"), false));
+        assert!(i.manifest.is_none());
+        assert_eq!(crate::log::take_lines(), Vec::<String>::new());
+        for r in [x.m.start("x-foo").await, x.m.stop("x-foo").await, x.m.reset("x-foo").await] {
+            assert_eq!(r, Err(ActionError::Conflict(Outdated)));
+        }
+        let c = x.m.claim("x-foo").await.unwrap();
+        assert_eq!(c.hook().await, Err(HookError::Failed(why.into())));
+        drop(c);
+        assert_eq!(x.m.state("x-foo"), Some(Outdated));
+        assert!(!ver.join("count").exists());
+        assert_eq!(std::fs::read_to_string(home.join("current/manifest.json")).unwrap(), m);
+        x.fin().await;
+    }
+
+    // Записи реестра на старте ядра. Мутация: `spawn` отдаёт чужой контракт повреждённым → `failed`,
+    // красный.
+    #[tokio::test]
+    async fn third_party_foreign_contract_at_boot() {
+        let x = mx(|_| Vec::new()).await;
+        let f = Foreign { name: "x-foo".parse().unwrap(), version: None };
+        let reg = Registry::new(vec![Found::Foreign(f)]).unwrap();
+        let m = crate::module::spawn(reg, paths(&x.d), x.w.bus.clone(), None, Boot::Run);
+        m.sync().await;
+        let i = m.list().remove(0);
+        assert_eq!((i.state, i.version), (Outdated, None));
+        m.shutdown().await;
         x.fin().await;
     }
 

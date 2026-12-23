@@ -289,7 +289,8 @@ async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
 /// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
 /// `waitingFor` — только у `waiting`, исключение — `outdated` вне каталога выпуска (B20) и сторонний
 /// (Q11): причина есть и у него. У повреждённого модуля манифеста нет: название — из каталога выпуска, нет
-/// там — имя; без `version`, `menu` и `ui` пусты.
+/// там — имя; без `version`, `menu` и `ui` пусты. Так же у манифеста чужого контракта, но `version` —
+/// если прочитана.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModuleOut<'a> {
@@ -349,7 +350,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
     }
     ModuleOut {
         name: &i.name,
-        version: m.map(|m| m.version.as_str()),
+        version: i.version.as_deref(),
         source: match i.source {
             Source::Disk if i.name.is_third_party() => "thirdParty",
             Source::Disk => "catalog",
@@ -560,7 +561,7 @@ mod tests {
     use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
-    use awgm_proto::manifest::Manifest;
+    use awgm_proto::manifest::{Foreign, Manifest};
     use std::sync::Arc;
 
     const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
@@ -846,7 +847,8 @@ mod tests {
             Found::Ok(i)
         };
         let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
-        let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad]).unwrap();
+        let foreign = |n: &str, v: Option<&str>| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned) });
+        let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0")), foreign("x-two", None)]).unwrap();
         let m = x.registry(reg);
         m.sync().await;
         let (_, v) = x.call("GET", "/api/modules", None).await;
@@ -855,8 +857,16 @@ mod tests {
             json!(["x-bad", "thirdParty", "failed", null, "файлы модуля повреждены: x"]),
             json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
             json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия модуля для контракта 1"]),
+            json!(["x-too", "thirdParty", "outdated", "2.0", "нужна версия модуля для контракта 1"]),
+            json!(["x-two", "thirdParty", "outdated", null, "нужна версия модуля для контракта 1"]),
         ];
         assert_eq!(rows, want);
+        // Что не прочитано, не выдумано: название — имя, версии нет.
+        let bare = json!({
+            "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
+            "state": "outdated", "reason": "нужна версия модуля для контракта 1", "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
+        });
+        assert_eq!(v[4], bare);
         m.shutdown().await;
     }
 

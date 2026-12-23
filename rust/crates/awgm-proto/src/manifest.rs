@@ -171,13 +171,7 @@ impl Manifest {
 
     fn check(&self) -> Result<(), ManifestError> {
         let bad = |field: String, v: &str, why: &str| Err(ManifestError::Invalid(format!("{field} = {v:?}: {why}")));
-        // П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
-        let v = self.version.as_bytes();
-        let v_ok = (1..=32).contains(&v.len())
-            && v[0].is_ascii_alphanumeric()
-            && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_-".contains(b))
-            && self.version != "current";
-        if !v_ok {
+        if !version_ok(&self.version) {
             return bad("version".to_owned(), &self.version, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_-]{0,31}, не current");
         }
         for (field, set) in [("contract", self.contract.is_some()), ("author", self.author.is_some())] {
@@ -248,6 +242,41 @@ impl Manifest {
             return bad(format!("requires.modules[{i}]"), self.name.as_str(), "модуль не зависит от себя");
         }
         Ok(())
+    }
+}
+
+/// П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
+fn version_ok(version: &str) -> bool {
+    let v = version.as_bytes();
+    (1..=32).contains(&v.len())
+        && v[0].is_ascii_alphanumeric()
+        && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_-".contains(b))
+        && version != "current"
+}
+
+/// Сторонний модуль под другой номер контракта (Q11). Форма такого манифеста этому ядру неизвестна,
+/// поэтому здесь только то, что прочитано наверняка.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreign {
+    pub name: ModuleName,
+    /// `None` — поля нет или это не версия в нашем смысле.
+    pub version: Option<String>,
+}
+
+impl Foreign {
+    /// Нестрогое чтение: незнакомые поля не мешают. `None` — модуль не сторонний, контракт наш или
+    /// имени с номером не прочитать; тогда судит `Manifest::parse`.
+    pub fn read(bytes: &[u8]) -> Option<Foreign> {
+        #[derive(Deserialize)]
+        struct Head {
+            name: ModuleName,
+            contract: u32,
+            #[serde(default)]
+            version: Value,
+        }
+        let h: Head = serde_json::from_slice(bytes).ok()?;
+        let version = h.version.as_str().filter(|v| version_ok(v)).map(str::to_owned);
+        (h.name.is_third_party() && h.contract != crate::CONTRACT).then_some(Foreign { name: h.name, version })
     }
 }
 
@@ -406,6 +435,36 @@ mod tests {
                 r => panic!("{what}: {r:?}"),
             }
         }
+    }
+
+    // Q11: чужой контракт узнаётся и там, где строгий разбор отказывает. Мутации: без сверки имени →
+    // модуль каталога «чужой»; без сверки номера → свой контракт «чужой»; версия без проверки → `../x`
+    // — красный.
+    #[test]
+    fn manifest_foreign_contract_read_loosely() {
+        let new = |c: Value, v: Value| {
+            third(|m| {
+                m["contract"] = c;
+                m["version"] = v;
+                m["colour"] = json!("red");
+                m["bin"] = json!(["a", "b"]);
+            })
+        };
+        let src = new(json!(2), json!("2.0"));
+        assert!(Manifest::parse(&src).is_err());
+        let f = |version: Option<&str>| Some(Foreign { name: "x-foo".parse().unwrap(), version: version.map(str::to_owned) });
+        assert_eq!(Foreign::read(&src), f(Some("2.0")));
+        for v in [json!(null), json!(2), json!({"major": 2}), json!("../x"), json!("a\nb")] {
+            assert_eq!(Foreign::read(&new(json!(2), v.clone())), f(None), "{v}");
+        }
+        assert_eq!(Foreign::read(&third(|v| v["contract"] = json!(0))), f(Some("0.4.1")));
+        for c in [json!(1), json!("2"), json!(null), json!(-1)] {
+            assert_eq!(Foreign::read(&new(c.clone(), json!("2.0"))), None, "{c}");
+        }
+        assert_eq!(Foreign::read(&with(|v| v["contract"] = json!(2))), None);
+        assert_eq!(Foreign::read(b"{"), None);
+        // Свой контракт — незнакомое поле по-прежнему отказ с его именем.
+        assert!(matches!(Manifest::parse(&third(|v| v["colour"] = json!("red"))), Err(ManifestError::Json(e)) if e.contains("colour")));
     }
 
     // Q11. Мутации: версия у всех; номер контракта у всех → красный.

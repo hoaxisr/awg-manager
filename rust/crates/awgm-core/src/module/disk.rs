@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use awgm_proto::catalog::{Catalog, FILE_URL_DEV_ONLY};
-use awgm_proto::manifest::Manifest;
+use awgm_proto::manifest::{Foreign, Manifest};
 use awgm_proto::name::ModuleName;
 
 use super::{Broken, Found, Installed, Source};
@@ -510,13 +510,14 @@ pub fn find(modules: &Path) -> io::Result<Vec<Found>> {
 /// Что сейчас на диске у установленного модуля; `link` — куда указывает `current`. Блокирующее.
 pub(super) fn inspect(home: &Path, name: ModuleName, link: io::Result<PathBuf>) -> Found {
     match load(home, &name, link) {
-        Ok(m) => Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }),
+        Ok(f) => f,
         Err(e) => Found::Broken(Broken { name, reason: format!("файлы модуля повреждены: {e}") }),
     }
 }
 
-/// Манифест версии, на которую указывает `current`. Хэши не пересчитываются (B4).
-fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Manifest, String> {
+/// Манифест версии, на которую указывает `current`. Хэши не пересчитываются (B4). Не разобрался,
+/// но он — чужого контракта: модуль не повреждён (Q11).
+fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Found, String> {
     let at = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
     let to = link.map_err(|e| at(&home.join("current"), e))?;
     // Один компонент — каталог рядом: `file_name` у `..`, `a/b` и `/x` с путём не совпадёт.
@@ -528,7 +529,14 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Man
         return Err(format!("{} — не каталог", dir.display()));
     }
     let mf = dir.join("manifest.json");
-    let m = Manifest::parse(&std::fs::read(&mf).map_err(|e| at(&mf, e))?).map_err(|e| format!("{}: {e}", mf.display()))?;
+    let bytes = std::fs::read(&mf).map_err(|e| at(&mf, e))?;
+    let m = match Manifest::parse(&bytes) {
+        Ok(m) => m,
+        Err(e) => {
+            let foreign = Foreign::read(&bytes).filter(|f| f.name == *name);
+            return foreign.map(Found::Foreign).ok_or_else(|| format!("{}: {e}", mf.display()));
+        }
+    };
     if m.name != *name {
         return Err(format!("{}: имя {}", mf.display(), m.name));
     }
@@ -540,7 +548,7 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Man
             return Err(format!("{} — не файл", bin.display()));
         }
     }
-    Ok(m)
+    Ok(Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }))
 }
 
 #[cfg(test)]
@@ -575,6 +583,7 @@ mod tests {
                 (i.manifest.name.to_string(), Ok(i.dir))
             }
             Found::Broken(b) => (b.name.to_string(), Err(b.reason)),
+            Found::Foreign(f) => (f.name.to_string(), Err(format!("чужой контракт, версия {:?}", f.version))),
         });
         list.collect()
     }
@@ -629,6 +638,30 @@ mod tests {
         assert_eq!(got.remove("x-old"), Some(Ok(t.join("x-old/current"))));
         let why = got.remove("x-cut").unwrap().unwrap_err();
         assert!(why.contains("awgm-mod-hello"), "{why}");
+    }
+
+    // Q11: незнакомое поле чужого контракта — не порча, своего — порча; имя сверяется и здесь.
+    // Мутации: без `Foreign::read` → `x-new` повреждён; без сверки имени → `x-alias` чужой — красный.
+    #[test]
+    fn find_foreign_contract_not_broken() {
+        let t = TmpDir::new("find");
+        for (home, name, contract) in [("x-new", "x-new", 2), ("x-own", "x-own", 1), ("x-alias", "x-new", 2)] {
+            let v = t.join(home).join("2.0");
+            std::fs::create_dir_all(&v).unwrap();
+            let m = serde_json::json!({"name": name, "contract": contract, "version": "2.0", "colour": "red"});
+            std::fs::write(v.join("manifest.json"), m.to_string()).unwrap();
+            link(&t, home, "2.0");
+        }
+        let before = tree(&t);
+        sweep(&t);
+        let mut got = found(&t);
+        assert_eq!(tree(&t), before);
+        assert_eq!(got.remove("x-new"), Some(Err("чужой контракт, версия Some(\"2.0\")".to_owned())));
+        assert_eq!(got.keys().collect::<Vec<_>>(), ["x-alias", "x-own"]);
+        for (n, r) in got {
+            let why = r.unwrap_err();
+            assert!(why.starts_with("файлы модуля повреждены: ") && why.contains("colour"), "{n}: {why}");
+        }
     }
 
     // B14. Мутации: `metadata` вместо `symlink_metadata` у цели `current` → `ee` найден; проверять

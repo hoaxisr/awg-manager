@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use awgm_proto::CONTRACT;
 use awgm_proto::events::{Dep, ModuleState};
-use awgm_proto::manifest::Manifest;
+use awgm_proto::manifest::{Foreign, Manifest};
 use awgm_proto::name::ModuleName;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -56,6 +56,13 @@ pub struct Broken {
 pub enum Found {
     Ok(Installed),
     Broken(Broken),
+    /// Сторонний под другой контракт, манифест целиком не разобрать (Q11): в списке он `outdated`.
+    Foreign(Foreign),
+}
+
+/// Причина `outdated` стороннего модуля (Q11).
+pub(crate) fn wrong_contract() -> String {
+    format!("нужна версия модуля для контракта {CONTRACT}")
 }
 
 /// Установленные модули: одна карта на надзор и право группы. Замок не держится через `await`;
@@ -122,8 +129,9 @@ pub fn sock_path(run: &Path, name: &ModuleName) -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct ModuleInfo {
     pub name: ModuleName,
-    /// `None` — файлы повреждены.
+    /// `None` — файлы повреждены или манифест чужого контракта.
     pub manifest: Option<Arc<Manifest>>,
+    pub version: Option<String>,
     pub source: Source,
     pub state: ModuleState,
     pub reason: Option<String>,
@@ -182,10 +190,11 @@ impl Shared {
 
 pub(crate) struct Slot {
     name: ModuleName,
-    /// `None` — файлы повреждены: состояние — всегда `failed`, владелец (`sup::broken`) только
-    /// снимает процесс прежнего ядра.
+    /// `None` — файлы повреждены или контракт чужой: состояние — всегда `failed` или `outdated`,
+    /// владелец (`sup::broken`) только снимает процесс прежнего ядра.
     installed: Option<Installed>,
-    /// Чем повреждён; у исправного — пусто.
+    foreign: Option<Foreign>,
+    /// Чем негоден; у исправного — пусто.
     broken: String,
     sh: Mutex<Shared>,
 }
@@ -194,10 +203,14 @@ impl Slot {
     fn new(f: Found) -> Slot {
         let sh = Shared::new(None);
         match f {
-            Found::Ok(i) => Slot { name: i.manifest.name.clone(), installed: Some(i), broken: String::new(), sh: Mutex::new(sh) },
+            Found::Ok(i) => Slot { name: i.manifest.name.clone(), installed: Some(i), foreign: None, broken: String::new(), sh: Mutex::new(sh) },
             Found::Broken(b) => {
                 let sh = Shared { state: ModuleState::Failed, reason: Some(b.reason.clone()), ..sh };
-                Slot { name: b.name, installed: None, broken: b.reason, sh: Mutex::new(sh) }
+                Slot { name: b.name, installed: None, foreign: None, broken: b.reason, sh: Mutex::new(sh) }
+            }
+            Found::Foreign(f) => {
+                let sh = Shared { state: ModuleState::Outdated, reason: Some(wrong_contract()), ..sh };
+                Slot { name: f.name.clone(), installed: None, foreign: Some(f), broken: wrong_contract(), sh: Mutex::new(sh) }
             }
         }
     }
@@ -208,7 +221,7 @@ impl Slot {
 
     /// Повреждённый — причиной в журнал.
     fn log_broken(&self) {
-        if self.installed.is_none() {
+        if self.installed.is_none() && self.foreign.is_none() {
             log::error(format_args!("модуль {}: {}", self.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
         }
     }
@@ -299,9 +312,10 @@ pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Option<Tunnels>, bo
     let env = Env { paths: Arc::new(paths), bus, tunnels, boot };
     let m = Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: Some(env) }) };
     for s in m.x.reg.slots() {
-        let f = match &s.installed {
-            Some(i) => Found::Ok(i.clone()),
-            None => Found::Broken(Broken { name: s.name.clone(), reason: s.broken.clone() }),
+        let f = match (&s.installed, &s.foreign) {
+            (Some(i), _) => Found::Ok(i.clone()),
+            (None, Some(f)) => Found::Foreign(f.clone()),
+            (None, None) => Found::Broken(Broken { name: s.name.clone(), reason: s.broken.clone() }),
         };
         // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
         let _ = m.adopt(f);
@@ -357,6 +371,10 @@ impl Modules {
                 ModuleInfo {
                     name: s.name.clone(),
                     manifest: s.installed.as_ref().map(|i| i.manifest.clone()),
+                    version: match (&s.installed, &s.foreign) {
+                        (Some(i), _) => Some(i.manifest.version.clone()),
+                        (None, f) => f.as_ref().and_then(|f| f.version.clone()),
+                    },
                     source: s.installed.as_ref().map_or(Source::Disk, |i| i.source),
                     state: sh.state,
                     reason: sh.reason.clone(),
