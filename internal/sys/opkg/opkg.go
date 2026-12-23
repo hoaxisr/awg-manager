@@ -82,7 +82,7 @@ func (c *Client) run(args ...string) (stdout string, exitCode int, err error) {
 	if runErr != nil {
 		return stdout, exitCode, runErr
 	}
-	return stdout, exitCode, keptOldVersion(result.Stdout + "\n" + result.Stderr)
+	return stdout, exitCode, keptOldVersion(args[0], result.Stdout+"\n"+result.Stderr)
 }
 
 // ErrLocked — база opkg занята другим процессом (ручной opkg по SSH,
@@ -264,14 +264,17 @@ func (c *Client) Update() (string, error) {
 	return out, nil
 }
 
+// dropListCache — и после отказа: часть пакетов opkg мог успеть поставить.
+func (c *Client) dropListCache() {
+	c.mu.Lock()
+	c.listCache = nil
+	c.mu.Unlock()
+}
+
 // Upgrade upgrades all upgradable packages.
 func (c *Client) Upgrade() (string, error) {
 	out, err := c.runLocked("upgrade")
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 
@@ -285,11 +288,7 @@ func (c *Client) UpgradePackages(names []string) (string, error) {
 	}
 	args := append([]string{"upgrade"}, names...)
 	out, err := c.runLocked(args...)
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 
@@ -303,11 +302,7 @@ func (c *Client) Install(names []string) (string, error) {
 	}
 	args := append([]string{"install"}, names...)
 	out, err := c.runLocked(args...)
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 
@@ -321,11 +316,7 @@ func (c *Client) Remove(names []string) (string, error) {
 	}
 	args := append([]string{"remove"}, names...)
 	out, err := c.runLocked(args...)
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 

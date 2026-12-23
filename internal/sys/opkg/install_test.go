@@ -122,7 +122,14 @@ func TestInstall_KeptOldVersionIsFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := Install(context.Background(), bin, "firc")
-		_, clientErr := (&Client{Bin: bin}).Install([]string{"firc"})
+		client := &Client{Bin: bin, listCache: []Package{{Name: "firc"}}}
+		_, clientErr := client.Install([]string{"firc"})
+		if client.listCache != nil {
+			t.Errorf("%s: список пакетов остался прежним", c.name)
+		}
+		if _, err := client.Remove([]string{"firc"}); err != nil {
+			t.Errorf("%s: remove судит об установке: %v", c.name, err)
+		}
 		for who, err := range map[string]error{"Install": err, "Client.Install": clientErr} {
 			if (err != nil) != c.fail || c.fail && !strings.Contains(err.Error(), "nosuchpkg") {
 				t.Errorf("%s, %s: err = %v, want отказ %v", who, c.name, err, c.fail)
