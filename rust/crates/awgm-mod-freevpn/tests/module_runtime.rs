@@ -1404,6 +1404,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
     let release_rx = Arc::new(Mutex::new(release_rx));
     let reg_seq = Arc::new(AtomicUsize::new(0));
     let reg_seq_in = reg_seq.clone();
+    let (del_old_tx, mut del_old_rx) = mpsc::unbounded_channel::<()>();
 
     let fs = FetchServer::install(&mut h, move |req| {
         let method = req["method"].as_str().unwrap_or("");
@@ -1418,6 +1419,15 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
             "PATCH" => {
                 let _ = entered_tx.send("PATCH".to_owned());
                 let _ = release_rx.lock().unwrap().recv();
+                (204, String::new())
+            }
+            "DELETE" => {
+                if req["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with("/reg/old-del-acc"))
+                {
+                    let _ = del_old_tx.send(());
+                }
                 (204, String::new())
             }
             _ => (204, String::new()),
@@ -1628,6 +1638,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
     assert_eq!(st["owned"], json!(["t-newaaa", "t-newaab"]));
     assert_eq!(st["tunnelAccounts"].as_array().unwrap().len(), 2);
 
+    recv_timeout(&mut del_old_rx, "DELETE /reg/old-del-acc").await;
     assert_eq!(m.stop().await, exit::OK);
 
     let calls = fs.calls();
