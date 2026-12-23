@@ -304,7 +304,7 @@ func (s *Service) applyUpgrade(ctx context.Context, info *UpdateInfo) error {
 			s.clearUpgrading()
 		}
 	}()
-	if err := upgradeWithDownloader(ctx, info.DownloadURL, info.SHA256, s.downloader, s.snapshotBeforeInstall, s.onUpgradeExit); err != nil {
+	if err := upgradeWithDownloader(ctx, info.DownloadURL, info.LatestVersion, info.SHA256, s.downloader, s.snapshotBeforeInstall, s.onUpgradeExit); err != nil {
 		return err
 	}
 	started = true

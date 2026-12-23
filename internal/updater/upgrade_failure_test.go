@@ -65,7 +65,7 @@ func TestApplyUpgrade_FailureReachesLastUpgradeFailure(t *testing.T) {
 
 	exitErr := errors.New("exit status 1")
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, done func(error)) error { done(exitErr); return nil }
+	startDetachedUpgrade = func(_, _ string, done func(error)) error { done(exitErr); return nil }
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	s := New("2.20.6", nil, nil, t.TempDir(), nil)
@@ -84,7 +84,7 @@ func TestApplyUpgrade_FailureReachesLastUpgradeFailure(t *testing.T) {
 		t.Fatal("upgrading flag must be cleared once opkg failed")
 	}
 
-	startDetachedUpgrade = func(_ string, _ func(error)) error { return nil }
+	startDetachedUpgrade = func(_, _ string, _ func(error)) error { return nil }
 	if err := s.ApplyUpgrade(context.Background(), ""); err != nil {
 		t.Fatalf("second ApplyUpgrade: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestStartDetachedUpgrade_ReportsScriptExit(t *testing.T) {
 	t.Cleanup(func() { upgradeLogPath = oldLog })
 
 	got := make(chan error, 1)
-	if err := startDetachedUpgrade(filepath.Join(dir, "x.ipk"), func(err error) { got <- err }); err != nil {
+	if err := startDetachedUpgrade(filepath.Join(dir, "x.ipk"), "9.9.9", func(err error) { got <- err }); err != nil {
 		t.Fatal(err)
 	}
 	select {

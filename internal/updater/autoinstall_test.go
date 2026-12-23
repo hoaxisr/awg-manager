@@ -396,7 +396,7 @@ func (h logHook) AppLog(_ logging.Level, _, _, _, _, message string) { h(message
 func TestRunAutoInstallSlot_InstallsVersionItChecked(t *testing.T) {
 	var installed string
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(ipkPath string, _ func(error)) error { installed = filepath.Base(ipkPath); return nil }
+	startDetachedUpgrade = func(ipkPath, _ string, _ func(error)) error { installed = filepath.Base(ipkPath); return nil }
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 	dl := managerUpdateDownloader(t, "9.9.9", fakeIPKDownload(t))
 	svc := &Service{

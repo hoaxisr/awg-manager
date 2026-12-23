@@ -56,8 +56,8 @@ func TestServiceApplyUpgrade_NoDownloadURLDoesNotSetUpgrading(t *testing.T) {
 func TestApplyUpgrade_OnlyConfirmedVersion(t *testing.T) {
 	var installed []string
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(ipkPath string, done func(error)) error {
-		installed = append(installed, filepath.Base(ipkPath))
+	startDetachedUpgrade = func(ipkPath, version string, done func(error)) error {
+		installed = append(installed, version+" "+filepath.Base(ipkPath))
 		done(nil)
 		return nil
 	}
@@ -78,7 +78,7 @@ func TestApplyUpgrade_OnlyConfirmedVersion(t *testing.T) {
 			t.Fatalf("version %q: %v", v, err)
 		}
 	}
-	if len(installed) != 2 || installed[0] != "awg-manager_2.22.3.ipk" {
+	if len(installed) != 2 || installed[0] != "2.22.3 awg-manager_2.22.3.ipk" {
 		t.Fatalf("installed = %v", installed)
 	}
 }
@@ -92,7 +92,7 @@ func TestApplyUpgrade_FlagLivesWithScript(t *testing.T) {
 	for name, exit := range map[string]error{"успех": nil, "отказ": errors.New("exit status 1")} {
 		synctest.Test(t, func(t *testing.T) {
 			var finish func(error)
-			startDetachedUpgrade = func(_ string, done func(error)) error { finish = done; return nil }
+			startDetachedUpgrade = func(_, _ string, done func(error)) error { finish = done; return nil }
 			svc := &Service{
 				downloader: &fakeDownloader{downloadFileFn: download},
 				cached:     &UpdateInfo{DownloadURL: "http://repo.local/awg-manager_2.22.3.ipk", SHA256: fakeIPKSum},
@@ -121,11 +121,11 @@ func TestApplyUpgrade_FlagClearedWhenScriptNotStarted(t *testing.T) {
 		downloader: &fakeDownloader{downloadFileFn: fakeIPKDownload(t)},
 		cached:     &UpdateInfo{DownloadURL: "http://repo.local/awg-manager_2.22.3.ipk", SHA256: fakeIPKSum},
 	}
-	startDetachedUpgrade = func(string, func(error)) error { return errors.New("fork failed") }
+	startDetachedUpgrade = func(string, string, func(error)) error { return errors.New("fork failed") }
 	if err := svc.ApplyUpgrade(context.Background(), ""); err == nil || svc.isUpgrading() {
 		t.Fatalf("err = %v, upgrading = %v", err, svc.isUpgrading())
 	}
-	startDetachedUpgrade = func(string, func(error)) error { panic("boom") }
+	startDetachedUpgrade = func(string, string, func(error)) error { panic("boom") }
 	func() {
 		defer func() { _ = recover() }()
 		_ = svc.ApplyUpgrade(context.Background(), "")

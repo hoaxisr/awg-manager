@@ -1,149 +1,133 @@
+//go:build linux
+
 package updater
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// runUpgradeScript выполняет скрипт апгрейда реальным sh со стабами
-// opkg/logger в PATH. Возвращает содержимое лога стаба logger.
-func runUpgradeScript(t *testing.T, opkgExit string, binContent []byte) (loggerOut string, ipkKept bool) {
-	t.Helper()
-	r := runUpgradeScriptFull(t, opkgExit, binContent)
-	return r.logger, r.ipkKept
+// installs — `opkg install` пакета newVersion: prerm, новый бинарь, postinst.
+func (b *upgradeBench) installs(version string) string {
+	return "sh " + b.init + " stop\ncat > " + b.bin + " <<'EOF'\n" + versionScript(version) + "EOF\nsh " + b.init + " start >/dev/null 2>&1\n"
 }
 
-type upgradeScriptRun struct {
-	logger   string // что получил стаб logger
-	opkgArgs string // вызовы opkg по строке на вызов
-	stdout   string // то, что ушло бы в /tmp/awg-manager-upgrade.log
-	exitCode int
-	ipkKept  bool
+// Успех — запускается ровно та версия, которую ставили, и init-скрипт на
+// месте; код opkg 0 ни о чём не говорит. При отказе пакет остаётся.
+func TestUpgradeScript_Outcome(t *testing.T) {
+	const (
+		noDep   = "echo 'Collected errors:'; echo ' * pkg_hash_check_unresolved: cannot find dependency nosuchpkg for awg-manager'; "
+		started = 2 // прежний демон и новый запуск
+	)
+	for _, c := range []struct {
+		name   string
+		opkg   func(b *upgradeBench) string
+		fault  string // "" — успех
+		starts int
+	}{
+		{"поставлена", func(b *upgradeBench) string { return b.installs(newVersion) + "exit 0" }, "", started},
+		{"версия та же, код opkg 255", func(b *upgradeBench) string { return b.installs(newVersion) + "exit 255" }, "opkg rc=255", started},
+		{"нет зависимости, осталась прежняя", func(*upgradeBench) string { return noDep + "exit 0" },
+			"opkg rc=0, installed version is still " + oldVersion + ", not " + newVersion, 1},
+		{"версия с тем же началом", func(b *upgradeBench) string { return b.installs(newVersion+"0") + "exit 0" },
+			"opkg rc=0, installed version is still " + newVersion + "0, not " + newVersion, started},
+		{"сборка develop вместо выпуска", func(b *upgradeBench) string { return b.installs(newVersion+"+r1") + "exit 0" },
+			"opkg rc=0, installed version is still " + newVersion + "+r1, not " + newVersion, started},
+		{"init-скрипт удалён, бинарь новый", func(b *upgradeBench) string {
+			return "sh " + b.init + " stop\nprintf '%s' '" + strings.ReplaceAll(versionScript(newVersion), "'", `'\''`) + "' > " + b.bin + "\nrm " + b.init + "\nexit 0"
+		}, "S99awg-manager is missing", started},
+		{"распакован не до конца", func(b *upgradeBench) string {
+			return "sh " + b.init + " stop\nprintf '\\177ELFjunk' > " + b.bin + "\nrm " + b.init + "\nexit 0"
+		}, "awg-manager does not run, ", 1},
+		{"пустой бинарь", func(b *upgradeBench) string { return "sh " + b.init + " stop\n: > " + b.bin + "\nexit 0" },
+			"opkg rc=0, ", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newUpgradeBench(t)
+			initBefore := b.read(b.init)
+			b.startDaemon()
+			code := b.run(c.opkg(b))
+			log, syslog := b.read(b.log), b.read(b.logger)
+
+			if (code == 0) != (c.fault == "") || !strings.Contains(syslog, c.fault) || strings.Contains(syslog, "FAILED") != (c.fault != "") {
+				t.Errorf("код %d, syslog %q, want %q", code, syslog, c.fault)
+			}
+			if c.fault != "" && !strings.Contains(log, upgradeFailedMark+": opkg rc=") {
+				t.Errorf("журнал без отказа: %q", log)
+			}
+			if _, err := os.Stat(b.ipk); (err == nil) != (c.fault != "") {
+				t.Errorf("пакет остался = %v", err == nil)
+			}
+			if b.starts() != c.starts {
+				t.Errorf("запусков %d, want %d", b.starts(), c.starts)
+			}
+			broken := c.name == "распакован не до конца" || c.name == "пустой бинарь"
+			if b.alive(b.pid()) == broken {
+				t.Errorf("панель работает = %v", !broken)
+			}
+			// Бинарь не запускается — в syslog команда починки, которая не
+			// запустит уборку туннелей и не потеряет пакет.
+			if broken != strings.Contains(syslog, "rm -f "+b.bin+"; mv "+b.ipk+" "+b.dir+"/awgm.ipk; opkg install --force-reinstall "+b.dir+"/awgm.ipk") {
+				t.Errorf("команда починки: syslog %q", syslog)
+			}
+			if fi, err := os.Stat(b.init); err != nil || fi.Mode().Perm() != 0o755 || b.read(b.init) != initBefore {
+				t.Errorf("init-скрипт не на месте: %v", err)
+			}
+			if _, err := os.Stat(b.initBackup); err == nil {
+				t.Error("копия init-скрипта осталась")
+			}
+		})
+	}
 }
 
-// runUpgradeScriptFull — то же, но с кодом выхода, выводом и вызовами opkg.
-// opkg update всегда успешен; opkgExit — код opkg install.
-func runUpgradeScriptFull(t *testing.T, opkgExit string, binContent []byte) upgradeScriptRun {
-	t.Helper()
-	dir := t.TempDir()
-
-	ipkPath := filepath.Join(dir, "awg-manager.ipk")
-	if err := os.WriteFile(ipkPath, []byte("ipk"), 0o644); err != nil {
+// Копия, оставшаяся от прерванной установки, не подменяет нынешний скрипт.
+func TestUpgradeScript_StaleInitBackupIsNotUsed(t *testing.T) {
+	b := newUpgradeBench(t)
+	b.write(b.initBackup, "#!/bin/sh\necho stale\n")
+	if err := os.Remove(b.init); err != nil {
 		t.Fatal(err)
 	}
-	binPath := filepath.Join(dir, "awg-manager")
-	if binContent != nil {
-		if err := os.WriteFile(binPath, binContent, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if code := b.run("exit 0"); code == 0 {
+		t.Error("успех без init-скрипта")
 	}
-
-	stubs := filepath.Join(dir, "stubs")
-	if err := os.Mkdir(stubs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	logFile := filepath.Join(dir, "logger.out")
-	writeStub := func(name, body string) {
-		if err := os.WriteFile(filepath.Join(stubs, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	argsFile := filepath.Join(dir, "opkg.args")
-	writeStub("opkg", `echo "$@" >> `+argsFile+`
-[ "$1" = update ] && exit 0
-exit `+opkgExit)
-	writeStub("logger", `echo "$@" >> `+logFile)
-
-	script := strings.Replace(buildUpgradeScript(ipkPath, binPath, filepath.Join(dir, "no-init")), "sleep 2;", ":;", 1)
-	cmd := exec.Command("sh", "-c", script)
-	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"))
-	out, err := cmd.CombinedOutput()
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		t.Fatalf("script failed to run: %v\n%s", err, out)
-	}
-
-	raw, _ := os.ReadFile(logFile)
-	args, _ := os.ReadFile(argsFile)
-	_, statErr := os.Stat(ipkPath)
-	return upgradeScriptRun{logger: string(raw), opkgArgs: string(args), stdout: string(out), exitCode: code, ipkKept: statErr == nil}
-}
-
-func elfBytes() []byte {
-	return append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 64)...)
-}
-
-// Успех: opkg ok + валидный ELF — IPK удалён, в syslog успех.
-func TestUpgradeScript_SuccessRemovesIPK(t *testing.T) {
-	out, kept := runUpgradeScript(t, "0", elfBytes())
-	if kept {
-		t.Error("ipk must be removed after verified install")
-	}
-	if strings.Contains(out, "FAILED") || !strings.Contains(out, "awg-manager") {
-		t.Errorf("logger out = %q, want success line", out)
-	}
-}
-
-// #571: opkg «успешен», но бинарь 0 байт — IPK сохранён, громкий syslog.
-func TestUpgradeScript_EmptyBinaryFails(t *testing.T) {
-	out, kept := runUpgradeScript(t, "0", []byte{})
-	if !kept {
-		t.Error("ipk must be kept when binary is broken")
-	}
-	if !strings.Contains(out, "FAILED") {
-		t.Errorf("logger out = %q, want FAILED line", out)
-	}
-}
-
-// Не-ELF мусор вместо бинаря — тоже провал верификации.
-func TestUpgradeScript_GarbageBinaryFails(t *testing.T) {
-	out, kept := runUpgradeScript(t, "0", []byte("#!/bin/sh\nexit 0\n"))
-	if !kept || !strings.Contains(out, "FAILED") {
-		t.Errorf("garbage binary: kept=%v logger=%q, want kept+FAILED", kept, out)
-	}
-}
-
-// Ошибка самого opkg — IPK сохранён, громкий syslog с кодом.
-func TestUpgradeScript_OpkgErrorFails(t *testing.T) {
-	out, kept := runUpgradeScript(t, "9", elfBytes())
-	if !kept {
-		t.Error("ipk must be kept when opkg fails")
-	}
-	if !strings.Contains(out, "FAILED") || !strings.Contains(out, "9") {
-		t.Errorf("logger out = %q, want FAILED with rc=9", out)
+	if strings.Contains(b.read(b.init), "stale") {
+		t.Error("возвращена чужая копия")
 	}
 }
 
 // F933: список пакетов обновляется до установки, иначе зависимости качаются
 // по протухшему списку.
 func TestUpgradeScript_UpdatesListsBeforeInstall(t *testing.T) {
-	r := runUpgradeScriptFull(t, "0", elfBytes())
-	if r.exitCode != 0 {
-		t.Fatalf("exit = %d, want 0; out=%q", r.exitCode, r.stdout)
-	}
-	lines := strings.Split(strings.TrimSpace(r.opkgArgs), "\n")
-	if len(lines) != 2 || lines[0] != "update" || !strings.HasPrefix(lines[1], "install ") {
-		t.Fatalf("opkg calls = %q, want update then install", r.opkgArgs)
+	b := newUpgradeBench(t)
+	b.run("exit 1")
+	if got, want := b.read(b.opkgCalls), "update\ninstall "+b.ipk+"\n"; got != want {
+		t.Fatalf("opkg calls = %q, want %q", got, want)
 	}
 }
 
-// F933: провал виден демону — ненулевой код и итог в выводе (логе установки).
-func TestUpgradeScript_FailureExitsNonZeroWithMarker(t *testing.T) {
-	for _, tc := range []struct {
-		name, opkgExit string
-		bin            []byte
-	}{
-		{"opkg error", "255", elfBytes()},
-		{"corrupt binary", "0", []byte{}},
-	} {
-		r := runUpgradeScriptFull(t, tc.opkgExit, tc.bin)
-		if r.exitCode == 0 || !strings.Contains(r.stdout, "upgrade FAILED: opkg rc="+tc.opkgExit) {
-			t.Errorf("%s: exit=%d stdout=%q, want non-zero and FAILED marker", tc.name, r.exitCode, r.stdout)
-		}
+// Причина отказа без зависимости доходит до UI; шум о лишних файлах — нет.
+func TestUpgradeFailureReason_DependencyWithoutNoise(t *testing.T) {
+	log := "Collected errors:\n * pkg_hash_check_unresolved: cannot find dependency nosuchpkg for awg-manager\n"
+	for _, f := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		log += " * remove_obsolesced_files: unlinking /opt/" + f + " failed: No such file or directory.\n"
+	}
+	log += "Package awg-manager (9.9.8) installed in root is up to date.\nupgrade FAILED: opkg rc=0, installed version is still 9.9.8, not 9.9.9\n"
+	want := "pkg_hash_check_unresolved: cannot find dependency nosuchpkg for awg-manager\n" +
+		"upgrade FAILED: opkg rc=0, installed version is still 9.9.8, not 9.9.9"
+	if got := upgradeFailureReason(log); got != want {
+		t.Fatalf("reason = %q, want %q", got, want)
+	}
+}
+
+// Скрипт ждёт от --version ровно ту строку, которую печатает демон.
+func TestVersionOutputMatchesScript(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "cmd", "awg-manager", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), `fmt.Printf("awg-manager version %s\n", version)`) || !strings.Contains(upgradeScript, `"awg-manager version "*)`) {
+		t.Fatal("вывод --version и проверка в скрипте разошлись")
 	}
 }

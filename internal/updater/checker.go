@@ -105,41 +105,73 @@ const installedInitPath = "/opt/etc/init.d/S99awg-manager"
 // upgradeFailedMark — начало строки, которой скрипт отмечает отказ в журнале.
 const upgradeFailedMark = "upgrade FAILED"
 
-// buildUpgradeScript собирает detached-скрипт установки: opkg + верификация
-// бинаря (не пустой + ELF-магия) + исход в syslog роутера через logger —
-// единственный канал, который виден пользователю и без демона, и без нашего
-// веба (#571: сбойная запись на накопитель оставила 0-байтный бинарь, а вся
-// обвязка молча отчиталась об успехе). IPK удаляется только после успешной
-// проверки — иначе остаётся для ручного opkg install.
+// initBackupPath — копия init-скрипта на время установки.
+const initBackupPath = "/tmp/awg-manager-S99.bak"
+
+// upgradeScript — detached-скрипт установки: opkg, проверка результата и исход в
+// syslog роутера через logger — единственный канал, который виден пользователю
+// и без демона, и без нашего веба (#571).
 //
 // opkg update перед установкой: зависимости пакета opkg качает по локальному
 // списку, а у старого списка файл зависимости на сервере уже заменён новой
 // версией (F933). Код update не проверяем — без сети install всё равно
-// попробуем: зависимости могут уже стоять. Провал — ненулевой код выхода и
-// строка «upgrade FAILED» в логе: демон, если ещё жив, покажет причину в UI.
+// попробуем: зависимости могут уже стоять.
 //
-// opkg мог отказать уже после prerm, то есть при остановленной панели. Поэтому
-// при целом бинаре её поднимает init-скрипт; живой демон он не задваивает.
-// Вывод — в /dev/null: демон не должен держать файл журнала установки.
-func buildUpgradeScript(ipkPath, binPath, initPath string) string {
-	return fmt.Sprintf(`bin_ok() { [ -s %[2]s ] && dd if=%[2]s bs=4 count=1 2>/dev/null | grep -q ELF; }
-sleep 2; opkg update; opkg install %[1]s; rc=$?
-if [ "$rc" = "0" ] && bin_ok; then
-	rm -f %[1]s
-	logger -t awg-manager "upgrade: opkg install OK, binary verified"
+// Коду opkg install верить нельзя: он выходит с 0, когда не нашёл зависимость и
+// оставил прежнюю версию и когда распаковал пакет не до конца — а opkg status
+// тогда уже показывает новую. Поэтому успех — запускается именно та версия,
+// которую ставили, и init-скрипт на месте: недораспакованный он удаляется как
+// лишний. Провал — ненулевой код выхода и строка «upgrade FAILED» в журнале:
+// демон покажет причину в UI; пакет остаётся для ручной установки.
+//
+// Отказ мог случиться уже после prerm, то есть при остановленной панели. Поэтому
+// запускающийся бинарь любой версии поднимает init-скрипт; живой демон он не
+// задваивает. Вывод — в /dev/null: демон не должен держать файл журнала.
+//
+// Повторный opkg install той же версии ничего не делает («up to date»), а
+// --force-reinstall сперва удаляет пакет. Поэтому в команде починки бинарь
+// стирается (иначе prerm запустит уборку туннелей и настроек), а пакет
+// переименован (иначе prerm удалит и его).
+const upgradeScript = `ipk=$1 want=$2 bin=$3 init=$4 initbak=$5
+sleep 2; rm -f "$initbak"; cp -p "$init" "$initbak"
+opkg update; opkg install "$ipk"; rc=$?
+got=$("$bin" --version 2>/dev/null)
+case "$got" in
+	"awg-manager version "*) got=${got#awg-manager version } ;;
+	*) got= ;;
+esac
+fault=
+if [ -z "$got" ]; then
+	fault=", $bin does not run"
+elif [ "$got" != "$want" ]; then
+	fault=", installed version is still $got, not $want"
+fi
+if [ ! -s "$init" ]; then
+	fault="$fault, $init is missing"
+	cp -p "$initbak" "$init"
+fi
+rm -f "$initbak"
+if [ "$rc" = 0 ] && [ -z "$fault" ]; then
+	rm -f "$ipk"
+	logger -t awg-manager "upgrade: opkg install OK, version $got runs"
+	exit 0
+fi
+echo "upgrade FAILED: opkg rc=$rc$fault"
+logger -t awg-manager -p daemon.err "upgrade FAILED: opkg rc=$rc$fault; ipk kept: $ipk"
+if [ -n "$got" ]; then
+	"$init" start </dev/null >/dev/null 2>&1
 else
-	echo "upgrade FAILED: opkg rc=$rc"
-	logger -t awg-manager -p daemon.err "upgrade FAILED: opkg rc=$rc or corrupt binary %[2]s; ipk kept: %[1]s"
-	bin_ok && %[3]s start </dev/null >/dev/null 2>&1
-	exit 1
-fi`, ipkPath, binPath, initPath)
-}
+	fix="rm -f $bin; mv $ipk ${ipk%/*}/awgm.ipk; opkg install --force-reinstall ${ipk%/*}/awgm.ipk"
+	echo "to repair: check free space, then run over SSH: $fix"
+	logger -t awg-manager -p daemon.err "to repair: check free space, then run over SSH: $fix"
+fi
+exit 1`
 
 // startDetachedUpgrade запускает установку отдельным сеансом. done (может
 // быть nil) зовётся с итогом скрипта, если демон его дождался: при успехе
 // prerm пакета останавливает демон раньше, так что done(nil) почти не бывает.
-var startDetachedUpgrade = func(ipkPath string, done func(error)) error {
-	cmd := osexec.Command("sh", "-c", buildUpgradeScript(ipkPath, installedBinPath, installedInitPath))
+var startDetachedUpgrade = func(ipkPath, version string, done func(error)) error {
+	cmd := osexec.Command("sh", "-c", upgradeScript, "sh", ipkPath, version, installedBinPath, installedInitPath, initBackupPath)
 	if logf, err := os.OpenFile(upgradeLogPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		cmd.Stdout = logf
 		cmd.Stderr = logf
@@ -198,7 +230,7 @@ func downloadPackage(ctx context.Context, downloadURL, wantSHA256, packageName s
 // beforeInstall (может быть nil) зовётся с путём пакета после скачивания и
 // проверки, перед установкой: снимок не пишется, если обновление не дошло до
 // установки.
-func upgradeWithDownloader(ctx context.Context, downloadURL, wantSHA256 string, dl Downloader, beforeInstall func(ipkPath string), done func(error)) error {
+func upgradeWithDownloader(ctx context.Context, downloadURL, version, wantSHA256 string, dl Downloader, beforeInstall func(ipkPath string), done func(error)) error {
 	ipkPath, err := downloadPackage(ctx, downloadURL, wantSHA256, pkgName, dl)
 	if err != nil {
 		return err
@@ -206,7 +238,7 @@ func upgradeWithDownloader(ctx context.Context, downloadURL, wantSHA256 string, 
 	if beforeInstall != nil {
 		beforeInstall(ipkPath)
 	}
-	if err := startDetachedUpgrade(ipkPath, done); err != nil {
+	if err := startDetachedUpgrade(ipkPath, version, done); err != nil {
 		os.Remove(ipkPath)
 		return err
 	}
@@ -294,6 +326,10 @@ func upgradeFailureReason(log string) string {
 	for _, l := range strings.Split(log, "\n") {
 		l = strings.TrimSpace(l)
 		if rest, ok := strings.CutPrefix(l, "* "); ok {
+			// По строке на каждый лишний файл прежней версии — вытеснили бы причину.
+			if strings.HasPrefix(rest, "remove_obsolesced_files:") {
+				continue
+			}
 			l = rest
 		} else if !strings.HasPrefix(l, "wget: ") && !strings.HasPrefix(l, upgradeFailedMark) {
 			continue

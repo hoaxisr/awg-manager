@@ -11,9 +11,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-
-	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
+
+const oldVersion, newVersion = "9.9.8", "9.9.9"
+
+// versionScript — подставной бинарь панели.
+func versionScript(version string) string {
+	return "#!/bin/sh\n[ \"$1\" = --version ] && echo 'awg-manager version " + version + "'\nexit 0\n"
+}
 
 // upgradeBench — настоящий скрипт установки и настоящий S99awg-manager (с
 // подставленными путями), вокруг них — подставные opkg, logger, pidof,
@@ -22,7 +27,7 @@ type upgradeBench struct {
 	t                               *testing.T
 	dir, stubs                      string
 	ipk, bin, init, pidFile, logger string
-	log                             string
+	log, initBackup, opkgCalls      string
 }
 
 func newUpgradeBench(t *testing.T) *upgradeBench {
@@ -33,12 +38,13 @@ func newUpgradeBench(t *testing.T) *upgradeBench {
 		ipk: filepath.Join(dir, "new.ipk"), bin: filepath.Join(dir, "awg-manager"),
 		init: filepath.Join(dir, "S99awg-manager"), pidFile: filepath.Join(dir, "daemon.pid"),
 		logger: filepath.Join(dir, "logger.out"), log: filepath.Join(dir, "upgrade.log"),
+		initBackup: filepath.Join(dir, "S99.bak"), opkgCalls: filepath.Join(dir, "opkg.calls"),
 	}
 	if err := os.Mkdir(b.stubs, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	b.write(b.ipk, "ipk")
-	b.write(b.bin, string(elfBytes()))
+	b.write(b.bin, versionScript(oldVersion))
 
 	src, err := os.ReadFile("../../entware/files/etc/init.d/S99awg-manager")
 	if err != nil {
@@ -119,9 +125,9 @@ func (b *upgradeBench) startDaemon() int {
 // файл журнала. opkgInstall — тело `opkg install`.
 func (b *upgradeBench) run(opkgInstall string) (exitCode int) {
 	b.t.Helper()
-	b.stub("opkg", "[ \"$1\" = update ] && exit 0\n"+opkgInstall)
-	script := strings.Replace(buildUpgradeScript(b.ipk, b.bin, b.init), "sleep 2;", ":;", 1)
-	cmd := exec.Command("sh", "-c", script)
+	b.stub("opkg", "echo \"$@\" >> "+b.opkgCalls+"\n[ \"$1\" = update ] && exit 0\n"+opkgInstall)
+	script := strings.Replace(upgradeScript, "sleep 2;", "", 1)
+	cmd := exec.Command("sh", "-c", script, "sh", b.ipk, newVersion, b.bin, b.init, b.initBackup)
 	cmd.Env = b.env()
 	logf, err := os.Create(b.log)
 	if err != nil {
@@ -182,41 +188,6 @@ func TestUpgradeScript_FailureBeforePrermKeepsDaemon(t *testing.T) {
 	}
 	if b.pid() != old || !b.alive(old) || b.starts() != 1 {
 		t.Fatalf("pid %d → %d, запусков %d: живой демон задвоен или потерян", old, b.pid(), b.starts())
-	}
-}
-
-// Отказ с битым бинарём: запускать нечего, остаётся строка в syslog.
-func TestUpgradeScript_CorruptBinaryIsNotStarted(t *testing.T) {
-	for name, spoil := range map[string]string{"пустой": ": > ", "не ELF": "echo junk > "} {
-		for _, rc := range []string{"0", "255"} {
-			t.Run(name+" rc="+rc, func(t *testing.T) {
-				b := newUpgradeBench(t)
-				b.startDaemon()
-				if code := b.run("sh " + b.init + " stop\n" + spoil + b.bin + "\nexit " + rc); code == 0 {
-					t.Error("код выхода 0 при битом бинаре")
-				}
-				if b.starts() != 1 {
-					t.Fatalf("запусков %d: битый бинарь запускали", b.starts())
-				}
-				if !strings.Contains(b.read(b.logger), "FAILED: opkg rc="+rc) {
-					t.Errorf("syslog = %q", b.read(b.logger))
-				}
-			})
-		}
-	}
-}
-
-// Успех: демона поднял postinst, скрипт второго не запускает.
-func TestUpgradeScript_SuccessLeavesPostinstDaemon(t *testing.T) {
-	b := newUpgradeBench(t)
-	old := b.startDaemon()
-	code := b.run("sh " + b.init + " stop\nsh " + b.init + " start >/dev/null 2>&1\nexit 0")
-	if code != 0 {
-		t.Fatalf("код %d, журнал %q", code, b.read(b.log))
-	}
-	testutil.WaitFor(t, func() bool { return !b.alive(old) }, "прежний демон жив")
-	if !b.alive(b.pid()) || b.starts() != 2 {
-		t.Fatalf("pid %d, запусков %d, want живой и 2", b.pid(), b.starts())
 	}
 }
 
