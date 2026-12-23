@@ -5,6 +5,7 @@ mod module;
 mod request;
 mod unpack;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use awgm_proto::fetch::exit;
@@ -29,10 +30,14 @@ fn orphan_dies(cmd: impl FnOnce() -> ExitCode) -> ExitCode {
     // SAFETY: системные вызовы без указателей.
     let (parent, set, now) = unsafe { (libc::getppid(), libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong), libc::getppid()) };
     // Запустивший умер раньше `prctl`: сигнала уже не будет.
-    if set != 0 || parent == 1 || now != parent {
-        return ExitCode::FAILURE;
-    }
-    cmd()
+    let why = match set {
+        0 if parent != 1 && now == parent => return cmd(),
+        0 => "запустивший процесс уже завершился".to_owned(),
+        _ => format!("PR_SET_PDEATHSIG: {}", std::io::Error::last_os_error()),
+    };
+    // Не `eprintln!`: читать stderr уже могло стать некому, а он тогда паникует.
+    let _ = writeln!(std::io::stderr(), "{why}");
+    ExitCode::FAILURE
 }
 
 /// `awgm-fetch module`: запрос — JSON в stdin, ход — строки в stdout, причина отказа — строка в stderr.
