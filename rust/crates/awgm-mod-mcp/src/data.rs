@@ -45,7 +45,7 @@ mod tests {
     // B1. Мутация: `enabled: true` по умолчанию → красный.
     #[test]
     fn b1_disabled_by_default() {
-        assert_eq!(serde_json::to_value(Data::default()).unwrap(), serde_json::json!({"schema": SCHEMA, "enabled": false, "keys": []}));
+        assert_eq!(serde_json::to_value(Data::default()).unwrap(), serde_json::json!({"schema": 1, "enabled": false, "keys": []}));
     }
 
     // B15. Мутация: удалять первый ключ, а не найденный → красный.
@@ -79,6 +79,9 @@ mod tests {
         let mut lost = good.clone();
         lost["keys"][0].as_object_mut().unwrap().remove("readOnly");
         assert!(serde_json::from_value::<Data>(lost).unwrap_err().to_string().contains("readOnly"));
+        let mut top = good.clone();
+        top["legacy"] = true.into();
+        assert!(serde_json::from_value::<Data>(top).unwrap_err().to_string().contains("legacy"));
         let mut extra = good;
         extra["keys"][0]["scope"] = "all".into();
         assert!(serde_json::from_value::<Data>(extra).unwrap_err().to_string().contains("scope"));

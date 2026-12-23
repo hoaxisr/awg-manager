@@ -141,8 +141,9 @@ mod tests {
         assert_eq!(name("  Mac\u{a0}Pro \n").unwrap().0, "Mac\u{a0}Pro");
         assert_eq!(name(" \t"), Err(NameError::Empty));
         // Предел — в символах, не в байтах.
-        assert!(name(&"я".repeat(NAME_MAX)).is_ok());
-        assert_eq!(name(&"я".repeat(NAME_MAX + 1)), Err(NameError::TooLong));
+        // Числом, а не `NAME_MAX`: иначе тест двигается вместе с пределом.
+        assert!(name(&"я".repeat(64)).is_ok());
+        assert_eq!(name(&"я".repeat(65)), Err(NameError::TooLong));
         for bad in ["a\nb", "a\u{0}b", "a\u{85}b"] {
             assert_eq!(name(bad), Err(NameError::Hidden), "{bad:?}");
         }
@@ -174,11 +175,13 @@ mod tests {
     // Мутация: поле `hash` в `KeyOut` → красный.
     #[test]
     fn b14_response_has_no_hash() {
-        let (k, _) = key("a", 1);
-        assert_eq!(
-            serde_json::to_value(KeyOut::from(&k)).unwrap(),
-            serde_json::json!({"id": k.id, "name": "a", "createdAt": 7, "readOnly": false})
-        );
+        for read_only in [false, true] {
+            let (k, _) = mint(name("a").unwrap(), read_only, 7, &mut io::repeat(1)).unwrap();
+            assert_eq!(
+                serde_json::to_value(KeyOut::from(&k)).unwrap(),
+                serde_json::json!({"id": k.id, "name": "a", "createdAt": 7, "readOnly": read_only})
+            );
+        }
     }
 
     #[test]
@@ -192,5 +195,10 @@ mod tests {
             assert!(verify(&keys, bad).is_none(), "{bad:?}");
         }
         assert!(verify(&[], &ta).is_none());
+        // Хэш сверяется целиком. Мутация: сравнивать начало → красный.
+        let mut near = keys[0].clone();
+        let last = near.hash.pop();
+        near.hash.push(if last == Some('0') { '1' } else { '0' });
+        assert!(verify(&[near], &ta).is_none());
     }
 }

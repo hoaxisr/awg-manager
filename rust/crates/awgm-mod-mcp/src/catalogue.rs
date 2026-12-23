@@ -370,6 +370,8 @@ mod tests {
         let names: Vec<_> = l.iter().map(|t| t.name.as_ref()).collect();
         assert_eq!(names, ["get_tunnel", "list_tunnels", DESCRIBE, CALL_READ, CALL_CHANGE, CALL_SENSITIVE]);
         assert!(l.iter().all(|t| t.output_schema.is_none()));
+        assert_eq!(l[0].description.as_deref(), Some("does get_tunnel"));
+        assert!(l[2..].iter().all(|t| t.annotations.as_ref().and_then(|a| a.open_world_hint) == Some(false)));
         let hints: Vec<_> = l[2..]
             .iter()
             .map(|t| t.annotations.as_ref().map(|a| (a.read_only_hint, a.destructive_hint)).unwrap())
@@ -537,9 +539,9 @@ mod tests {
     #[test]
     fn b39_third_party_tools_are_not_taken() {
         let of = |owner: &str, name| Entry { owner: owner.to_owned(), ..entry(name, read(), false) };
-        let (c, refused) = Catalogue::new([of("core", "get_logs"), of("x-foo", "get_logs"), of("x-foo", "own"), of("firc", "list_firc_tunnels")]);
+        let (c, refused) = Catalogue::new([of("core", "get_logs"), of("x-foo", "get_logs"), of("x-foo", "own"), of("xray", "list_xray")]);
         assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(c.entries.keys().collect::<Vec<_>>(), ["get_logs", "list_firc_tunnels"]);
+        assert_eq!(c.entries.keys().collect::<Vec<_>>(), ["get_logs", "list_xray"]);
         assert_eq!(c.entries["get_logs"].owner, "core");
     }
 }

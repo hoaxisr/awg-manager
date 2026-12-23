@@ -104,6 +104,18 @@ mod tests {
         assert_eq!(check(&mut a, &d, WELL_KNOWN, &[&good], false), Verdict::Allowed(&d.keys[0]));
     }
 
+    // B6. Мутации: узнавать один из адресов поиска или любое `.well-known` в пути → красный.
+    #[test]
+    fn b6_any_path_under_well_known() {
+        let (d, _) = data(true);
+        for name in ["oauth-protected-resource", "oauth-authorization-server", "openid-configuration"] {
+            let path = format!("{RPC}/.well-known/{name}");
+            assert_eq!(check(&mut Access::default(), &d, &path, &[], false), Verdict::Discovery, "{name}");
+        }
+        let near = format!("{RPC}.well-known");
+        assert_eq!(check(&mut Access::default(), &d, &near, &[], false), Verdict::BadKey { log: true });
+    }
+
     // B11. Мутация: не сбрасывать серию при входе или писать каждый отказ → красный.
     #[test]
     fn b11_one_line_per_series_of_refusals() {
