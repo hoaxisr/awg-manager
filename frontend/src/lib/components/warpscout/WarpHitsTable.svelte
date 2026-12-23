@@ -102,7 +102,7 @@
 								class="sub awg"
 								title={`${signatureProfileLabel(h.awg.signatureProfile)} · Jc ${h.awg.jc} · ${h.awg.jmin}–${h.awg.jmax}${h.awg.generatedDomain ? ` · ${h.awg.generatedDomain}` : ''}`}
 							>
-								{h.awg.generatedDomain || signatureProfileLabel(h.awg.signatureProfile)}
+								{m.freevpn_hit_own_masking()}
 							</span>
 						{/if}
 					</td>
@@ -114,7 +114,12 @@
 					</td>
 					{#if showTgCol}
 						<td class="col-tg">
-							{#if h.tgOk}<span class="tg-ok">✓</span>{:else}<span class="sub">—</span>{/if}
+							<span class="tg-label" aria-hidden="true">Telegram</span>
+							{#if h.tgOk}
+								<span class="tg-ok" role="img" aria-label={m.freevpn_hit_tg_ok()}>✓</span>
+							{:else}
+								<span class="sub" role="img" aria-label={m.freevpn_hit_tg_none()}>—</span>
+							{/if}
 						</td>
 					{/if}
 					<td class="col-actions">
@@ -164,6 +169,7 @@
 	.hits-table-wrap {
 		max-height: 32rem;
 		overflow: auto;
+		container-type: inline-size;
 	}
 	th {
 		position: sticky;
@@ -211,6 +217,9 @@
 	.lat-fail {
 		color: var(--latency-color-fail, var(--color-error));
 	}
+	.tg-label {
+		display: none;
+	}
 	.tg-ok {
 		color: var(--color-success);
 	}
@@ -222,6 +231,23 @@
 	.actions {
 		display: inline-flex;
 		gap: 8px;
+	}
+	/* Планшет и окно с меню слева: строка в две линии, иначе кнопки уходят за край. */
+	@media (min-width: 761px) {
+		@container (max-width: 930px) {
+			.ep-cell {
+				flex-direction: column;
+				align-items: flex-start;
+				gap: 4px;
+			}
+			.awg {
+				margin-left: 0;
+				white-space: normal;
+			}
+			.actions {
+				flex-direction: column;
+			}
+		}
 	}
 	/* Телефон — как у TunnelTable: строка = [две линии | ⋮], кнопки действий третьей линией. */
 	@media (max-width: 760px) {
@@ -250,6 +276,16 @@
 		.col-tg {
 			grid-area: tg;
 			font-size: 12px;
+			color: var(--color-text-muted);
+		}
+		/* Шапки таблицы на телефоне нет: к чему галочка, говорит подпись. */
+		.tg-label {
+			display: inline;
+		}
+		/* Метка «Лучший» — под адресом, а не вплотную к задержке. */
+		.ep-cell {
+			flex-wrap: wrap;
+			gap: 2px 8px;
 		}
 		.col-menu {
 			grid-area: menu;

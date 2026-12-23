@@ -4,9 +4,10 @@
 	import { Button, ConfirmModal, Tabs, EditorShell } from '$lib/components/ui';
 	import type { Tab } from '$lib/components/ui/tabs-model';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import WarpAccountImportForm from '../WarpAccountImportForm.svelte';
 	import WarpAccountProxyForm from '../WarpAccountProxyForm.svelte';
-	import { warpErrorMessage } from '../warpscoutUi';
+	import { warpCause } from '../warpscoutUi';
 
 	interface Props {
 		hasExistingAccount: boolean;
@@ -40,7 +41,7 @@
 		{ id: 'proxy', label: m.warpscout_alt_tab_proxy() },
 	]);
 
-	async function run(action: () => Promise<unknown>, okMessage: string): Promise<void> {
+	async function run(action: () => Promise<unknown>, okMessage: string, failMessage: string): Promise<void> {
 		busy = true;
 		try {
 			await action();
@@ -48,7 +49,7 @@
 			onclose();
 			await onchanged();
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(failMessage, warpCause(e));
 		} finally {
 			busy = false;
 			confirmImport = false;
@@ -59,7 +60,7 @@
 	async function doImport(): Promise<void> {
 		const raw = importRaw.trim();
 		if (!raw) return;
-		await run(() => api.warpscoutImportAccount(raw), m.warpscout_acct_imported_ok());
+		await run(() => api.warpscoutImportAccount(raw), m.warpscout_acct_imported_ok(), m.freevpn_fail_import());
 	}
 
 	async function doProxyRegister(): Promise<void> {
@@ -69,6 +70,7 @@
 		await run(
 			() => api.warpscoutRegister({ proxyUrl: p || undefined, relayUrl: r || undefined }),
 			m.warpscout_acct_registered(),
+			m.freevpn_fail_register(),
 		);
 	}
 

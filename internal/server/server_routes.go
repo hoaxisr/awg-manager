@@ -348,15 +348,13 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 	if s.tunnelService != nil {
 		h.hookHandler.SetWANModel(s.tunnelService.WANModel())
 	}
-	if s.wanChangeNudge != nil {
-		h.hookHandler.SetWANChangeNudge(s.wanChangeNudge)
-	}
+	// Сканер WARP собирается позже; хуки доходят сюда только после всей
+	// регистрации маршрутов (hookSink.Publish).
+	h.hookHandler.SetWANChangeNudge(s.onWANChange)
 	if s.nwgOp != nil {
 		h.hookHandler.SetEndpointGuardNudge(s.nwgOp.NudgeEndpointGuard)
 	}
-	if s.ipv4RunningHook != nil {
-		h.hookHandler.SetIPv4RunningHook(s.ipv4RunningHook)
-	}
+	h.hookHandler.SetIPv4RunningHook(s.onIPv4Running)
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
 	mux.HandleFunc("/api/wan/status", h.guarded(h.wanHandler.GetStatus))

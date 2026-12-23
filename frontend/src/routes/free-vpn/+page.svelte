@@ -1,14 +1,12 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { AlertTriangle, RefreshCcw } from 'lucide-svelte';
+	import { AlertTriangle } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { PageContainer, PageHeader } from '$lib/components/layout';
-	import { Button, Card, Tabs } from '$lib/components/ui';
+	import { LoadError, PageContainer, PageHeader } from '$lib/components/layout';
+	import { Tabs } from '$lib/components/ui';
 	import type { Tab } from '$lib/components/ui/tabs-model';
 	import RichText from '$lib/components/ui/RichText.svelte';
-	import WarpAccountSection from '$lib/components/warpscout/sections/WarpAccountSection.svelte';
-	import WarpObfuscationSection from '$lib/components/warpscout/sections/WarpObfuscationSection.svelte';
-	import WarpSearchSection from '$lib/components/warpscout/sections/WarpSearchSection.svelte';
+	import WarpSteps from '$lib/components/warpscout/sections/WarpSteps.svelte';
 	import WarpProfilesSection from '$lib/components/warpscout/sections/WarpProfilesSection.svelte';
 	import WarpSwapHistorySection from '$lib/components/warpscout/sections/WarpSwapHistorySection.svelte';
 	import ProtonAccountSection from '$lib/components/warpscout/sections/ProtonAccountSection.svelte';
@@ -55,12 +53,6 @@
 				</div>
 			</div>
 		{/if}
-		{#if st.loadError}
-			<div class="banner err">
-				<AlertTriangle size={15} />
-				<span>{m.warpscout_conn_lost({ err: st.loadError })}</span>
-			</div>
-		{/if}
 		{#if ws.accountUnreadable}
 			<div class="banner err">
 				<AlertTriangle size={15} />
@@ -72,26 +64,20 @@
 	<Tabs {tabs} active={activeTab} onchange={(id) => (activeTab = id as TabId)} urlParam="tab" defaultTab="search" />
 
 	<div class="free-vpn">
-		{#if st.loadError && !ws}
-			<Card padding="sm">
-				<div class="error-box">
-					<AlertTriangle size={16} />
-					<span>{m.warpscout_load_failed({ err: st.loadError })}</span>
-					<Button size="sm" onclick={() => st.reload()}>
-						{#snippet iconBefore()}<RefreshCcw size={14} />{/snippet}
-						{m.common_retry()}
-					</Button>
-				</div>
-			</Card>
-		{:else if !ws}
-			<Card padding="sm"><p class="note">{m.common_loading()}</p></Card>
+		{#if st.loadError}
+			<LoadError
+				title={ws ? m.freevpn_stale() : m.failure_not_loaded()}
+				error={st.loadError}
+				onretry={() => st.reload()}
+			/>
+		{/if}
+		{#if ws && st.targetsError}
+			<LoadError title={m.freevpn_targets_failed()} error={st.targetsError} onretry={() => st.reloadTargets()} />
+		{/if}
+		{#if !ws}
+			{#if !st.loadError}<p class="note">{m.common_loading()}</p>{/if}
 		{:else if activeTab === 'search'}
-			<div class="search-top">
-				<WarpAccountSection {st} />
-				<WarpObfuscationSection {st} />
-			</div>
-
-			<WarpSearchSection {st} />
+			<WarpSteps {st} />
 		{:else if activeTab === 'autopilot'}
 			<WarpProfilesSection {st} />
 
@@ -112,29 +98,6 @@
 		flex-direction: column;
 		gap: 0.75rem;
 		margin-top: 0.55rem;
-		container-type: inline-size;
-	}
-	/* «Аккаунт WARP» и «Маскировка AmneziaWG»: рядом на широкой странице,
-	   друг под другом на узкой. Колонки растянуты по высоте, ссылки и кнопки
-	   раздела — внизу своей колонки. */
-	.search-top {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 0.75rem 32px;
-	}
-	.search-top > :global(.kv-section) {
-		display: flex;
-		flex-direction: column;
-	}
-	.search-top > :global(.kv-section > .kv-links),
-	.search-top > :global(.kv-section > .kv-actions) {
-		margin-top: auto;
-		padding-top: 10px;
-	}
-	@container (min-width: 900px) {
-		.search-top {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
 	}
 	.banner {
 		display: flex;
@@ -153,14 +116,6 @@
 	.banner.err {
 		background: var(--color-error-tint);
 		border: 1px solid var(--color-error-border);
-	}
-	.error-box {
-		display: flex;
-		align-items: center;
-		gap: 0.6rem;
-		color: var(--color-error);
-		font-size: 0.8125rem;
-		flex-wrap: wrap;
 	}
 	.note {
 		margin: 0;

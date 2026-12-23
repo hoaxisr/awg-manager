@@ -17,6 +17,8 @@ export function failure(e: unknown): Failure {
 	if (e instanceof TypeError) return { reason: m.failure_no_answer(), details: text || undefined };
 	// Ответ не от API — его тело человеку ни к чему.
 	if (e instanceof ApiRawResponseError) return { reason: e.reason, details: e.body || undefined };
+	// Причина уже словами; в `cause` — ответ сервера, из которого она взята.
+	if (e instanceof Error && e.cause instanceof Error) return { reason: text, details: e.cause.message.trim() || undefined };
 	// Сервер смешивает тексты для человека (по-русски) и внутренние (латиницей).
 	if (text && (locale.current !== 'ru' || /\p{Script=Cyrillic}/u.test(text))) return { reason: text };
 	return { reason: m.failure_technical(), details: text || undefined };

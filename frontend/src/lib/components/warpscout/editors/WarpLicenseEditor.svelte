@@ -3,8 +3,9 @@
 	import { m } from '$lib/i18n';
 	import { Button, Input, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { WarpAccount } from '$lib/types/warpscout';
-	import { warpErrorMessage } from '../warpscoutUi';
+	import { warpCause } from '../warpscoutUi';
 
 	interface Props {
 		account: WarpAccount;
@@ -37,7 +38,7 @@
 			onclose();
 			await onchanged();
 		} catch (err) {
-			notifications.error(warpErrorMessage(err));
+			notifyActionFailure(m.freevpn_fail_license(), warpCause(err));
 		} finally {
 			busy = false;
 		}

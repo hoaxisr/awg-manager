@@ -180,7 +180,7 @@
 
 	{#if canPick || unavailable}
 		<!-- Добавить нечем — причина видна сразу, а не под раскрытием. -->
-		<details class="advanced" open={!!nativewgOff && (isObf || !!kernelOff)}>
+		<details class="kv-more" open={!!nativewgOff && (isObf || !!kernelOff)}>
 			<summary>{m.tunnel_edit_advanced()}</summary>
 			<div class="advanced-body">
 				{#if canPick}
@@ -247,19 +247,7 @@
 		color: var(--color-text-secondary);
 	}
 
-	.advanced {
-		margin-top: 12px;
-	}
-
-	.advanced > summary {
-		width: fit-content;
-		font-size: 14px;
-		color: var(--color-accent);
-		cursor: pointer;
-	}
-
 	.advanced-body {
-		margin-top: 12px;
 		padding: 12px 16px;
 		border-radius: 8px;
 		background: var(--color-bg-tertiary);

@@ -4,9 +4,10 @@
 	import { m } from '$lib/i18n';
 	import { Button, Input, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { WarpAccount, WarpTunnelRef } from '$lib/types/warpscout';
 	import WarpIpv4Notice from '../WarpIpv4Notice.svelte';
-	import { parseTunnelIpv4, warpErrorMessage } from '../warpscoutUi';
+	import { parseTunnelIpv4, warpCause } from '../warpscoutUi';
 
 	interface Props {
 		account: WarpAccount;
@@ -39,7 +40,7 @@
 			onclose();
 			await onchanged();
 		} catch (err) {
-			notifications.error(warpErrorMessage(err));
+			notifyActionFailure(m.save_error_title(), warpCause(err));
 		} finally {
 			busy = false;
 		}
