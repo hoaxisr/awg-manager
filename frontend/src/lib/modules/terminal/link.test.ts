@@ -788,7 +788,8 @@ describe('terminal link: закрытие (B17)', () => {
 	});
 
 	it('link_leaving_during_restart_stops_it', async () => {
-		for (const gone of [(l: Link) => l.leave(), (l: Link) => l.destroy()]) {
+		const leave = (l: Link) => l.leave();
+		for (const gone of [leave, (l: Link) => l.destroy()]) {
 			const r = connected();
 			let closed = () => {};
 			r.post.mockImplementationOnce(() => new Promise<void>((done) => (closed = done)));
@@ -798,6 +799,7 @@ describe('terminal link: закрытие (B17)', () => {
 			await restarted;
 			expect(r.beacons).toEqual([]);
 			expect(r.sockets).toHaveLength(1);
+			if (gone === leave) expect(r.link.phase).toBe('closed');
 		}
 	});
 
