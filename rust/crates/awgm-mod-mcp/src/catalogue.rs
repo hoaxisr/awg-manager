@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use rmcp::model::{JsonObject, Tool, ToolAnnotations};
+use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -87,6 +87,18 @@ pub enum Route<'a> {
     /// `tool` — настоящий инструмент для журнала (B10, B32); `None` — до него не дошло.
     Refused { tool: Option<&'a str>, why: String },
     Run { entry: &'a Entry, arguments: JsonObject },
+}
+
+impl Route<'_> {
+    /// Ответ, который модуль собирает сам; `None` — инструмент надо запустить. Конструкторы `rmcp`
+    /// ставят `resultType` (B38), отказ — результат с `isError` (B23).
+    pub fn result(&self) -> Option<CallToolResult> {
+        match self {
+            Route::Answer(text) => Some(CallToolResult::success(vec![ContentBlock::text(text)])),
+            Route::Refused { why, .. } => Some(CallToolResult::error(vec![ContentBlock::text(why)])),
+            Route::Run { .. } => None,
+        }
+    }
 }
 
 pub struct Catalogue {
@@ -474,6 +486,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    // B23, B38. Мутации: отказ без `isError`, ответ без `resultType`, свой ответ вместо запуска → красный.
+    #[test]
+    fn b23_b38_own_answers_carry_result_type() {
+        let c = cat();
+        let wire = |name: &str, a: Value, read_only| {
+            c.route(name, args(a), read_only).unwrap().result().map(|r| serde_json::to_value(r).unwrap())
+        };
+        let text = |r: &Value| r["content"][0]["text"].as_str().unwrap().to_owned();
+        let described = wire(DESCRIBE, json!({"names": ["bare"]}), false).unwrap();
+        assert_eq!((&described["resultType"], &described["isError"]), (&json!("complete"), &json!(false)));
+        assert!(text(&described).contains("does bare"));
+        for (via, inner) in [(CALL_CHANGE, "control_tunnel"), (CALL_SENSITIVE, "export_config"), (CALL_READ, "nope")] {
+            let refused = wire(via, json!({"name": inner}), true).unwrap();
+            assert_eq!((&refused["resultType"], &refused["isError"]), (&json!("complete"), &json!(true)), "{inner}");
+            assert!(text(&refused).contains("Nothing was"), "{inner}");
+        }
+        assert_eq!(wire("get_tunnel", json!({}), true), None);
     }
 
     #[test]
