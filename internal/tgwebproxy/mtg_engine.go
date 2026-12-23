@@ -25,6 +25,7 @@ import (
 	"github.com/9seconds/mtg/v2/logger"
 	"github.com/9seconds/mtg/v2/mtglib"
 
+	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 	mtgctr "github.com/hoaxisr/awg-manager/internal/tgwebproxy/ctr"
 )
 
@@ -332,11 +333,11 @@ func (e *MtgEngine) startLocked(spec mtgActiveSpec, upstreams []UpstreamSpec) er
 
 func (e *MtgEngine) stopLocked() {
 	if e.directLis != nil {
-		_ = e.directLis.Close()
+		_ = proxyutil.CloseListener(e.directLis)
 		e.directLis = nil
 	}
 	if e.rawLis != nil {
-		_ = e.rawLis.Close()
+		_ = proxyutil.CloseListener(e.rawLis)
 		e.rawLis = nil
 	}
 	// Дождаться завершения accept-циклов и входа уже принятых соединений в

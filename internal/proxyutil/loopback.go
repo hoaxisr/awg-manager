@@ -3,6 +3,7 @@ package proxyutil
 import (
 	"context"
 	"net"
+	"syscall"
 	"time"
 )
 
@@ -35,6 +36,20 @@ func (l loopbackListener) Accept() (net.Conn, error) {
 	}
 	tuneLoopback(conn)
 	return conn, nil
+}
+
+func (l loopbackListener) Close() error { return CloseListener(l.Listener) }
+
+// CloseListener закрывает слушатель так, что порт сразу можно занять снова.
+// Одного Close мало: дочерний процесс до exec держит копию дескриптора, и порт
+// занят, пока она жива. shutdown действует на сам сокет, а не на копию.
+func CloseListener(ln net.Listener) error {
+	if sc, ok := ln.(syscall.Conn); ok {
+		if raw, err := sc.SyscallConn(); err == nil {
+			_ = raw.Control(func(fd uintptr) { _ = syscall.Shutdown(int(fd), syscall.SHUT_RDWR) })
+		}
+	}
+	return ln.Close()
 }
 
 // Listen — слушатель TCP, ограничивающий буферы соединений с loopback;

@@ -290,7 +290,7 @@ func (e *TproxyEngine) reconcileInstanceLocked(spec tproxySpec) error {
 	var adminSrv *http.Server
 	var adminAddr string
 	if parsed.AdminListen != "" {
-		adminLis, err = net.Listen("tcp", parsed.AdminListen)
+		adminLis, err = proxyutil.Listen(parsed.AdminListen)
 		if err != nil {
 			_ = lis.Close()
 			app.Shutdown()
