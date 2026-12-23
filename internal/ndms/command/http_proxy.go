@@ -23,15 +23,20 @@ var reservedKeenDNSLabels = map[string]bool{
 	"keenetic": true,
 }
 
-var defaultForbiddenPublicationPorts = map[int]bool{
-	22:   true, // SSH
-	79:   true, // Keenetic RCI internal HTTP
-	80:   true, // Keenetic HTTP web configurator
-	443:  true, // Keenetic HTTPS web configurator
-	1099: true, // Local mixed SOCKS5/HTTP inbound
-	2222: true, // AWGM UI/API default port
-	2398: true, // Telegram mtg backend
-	8086: true, // Telegram admin port
+// IsForbiddenPublicationPort — служебный порт роутера или панели: наружу его не отдают.
+func IsForbiddenPublicationPort(port int) bool {
+	switch port {
+	case 22, // SSH
+		79,   // Keenetic RCI internal HTTP
+		80,   // Keenetic HTTP web configurator
+		443,  // Keenetic HTTPS web configurator
+		1099, // Local mixed SOCKS5/HTTP inbound
+		2222, // AWGM UI/API default port
+		2398, // Telegram mtg backend
+		8086: // Telegram admin port
+		return true
+	}
+	return false
 }
 
 var (
@@ -94,7 +99,7 @@ func ValidatePublicationSpec(spec HTTPProxyPublicationSpec) error {
 	if spec.UpstreamPort <= 0 || spec.UpstreamPort > 65535 {
 		return fmt.Errorf("%w: upstream port %d out of range", ErrInvalidPublicationTarget, spec.UpstreamPort)
 	}
-	if defaultForbiddenPublicationPorts[spec.UpstreamPort] {
+	if IsForbiddenPublicationPort(spec.UpstreamPort) {
 		return fmt.Errorf("%w: port %d is a protected router or admin port and cannot be published", ErrForbiddenPublicationPort, spec.UpstreamPort)
 	}
 	for _, fp := range spec.ForbiddenPorts {

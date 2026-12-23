@@ -653,20 +653,12 @@ func portOwner(topo IngressTopology, adminPort, port int) string {
 	return ""
 }
 
-// isRouterPort — порт, который наружу не отдают: веб-интерфейс роутера, RCI, SSH и
-// служебные порты панели. Правило — то же, что у публикаций KeenDNS.
-func isRouterPort(port int) bool {
-	return errors.Is(ndmscommand.ValidatePublicationSpec(ndmscommand.HTTPProxyPublicationSpec{
-		Label: "tg", UpstreamHost: "127.0.0.1", UpstreamPort: port, AllowedPorts: []int{port},
-	}), ndmscommand.ErrForbiddenPublicationPort)
-}
-
 // validateTgBackends отказывает, если домен Telegram-прокси ведёт на порт нашей
 // службы, а с routerPorts — и на порт роутера. VLESS в public_upstream законен:
 // его мастер и ставит сайтом прикрытия.
 func validateTgBackends(endpoints []tgwebproxy.WebProxyEndpoint, topo IngressTopology, adminPort int, routerPorts bool) error {
 	owner := func(port int, topo IngressTopology) string {
-		if name := portOwner(topo, adminPort, port); name != "" || !routerPorts || !isRouterPort(port) {
+		if name := portOwner(topo, adminPort, port); name != "" || !routerPorts || !ndmscommand.IsForbiddenPublicationPort(port) {
 			return name
 		}
 		return "служебный порт роутера или панели"
