@@ -43,6 +43,10 @@ pub struct Data {
     schema: u32,
     pub model: Model,
     pub owned: Owned,
+    /// The member the user chose in a selector, by the tags of the group and of
+    /// the tunnel (B34). One whose group or member is gone stays.
+    #[serde(default)]
+    pub choices: BTreeMap<String, TunnelId>,
 }
 
 impl Default for Data {
@@ -51,6 +55,7 @@ impl Default for Data {
             schema: SCHEMA,
             model: Model::default(),
             owned: Owned::default(),
+            choices: BTreeMap::new(),
         }
     }
 }
@@ -687,7 +692,7 @@ mod tests {
     fn b41_the_default_file() {
         assert_eq!(
             serde_json::to_value(Data::default()).expect("serializes"),
-            json!({"schema": 1, "owned": {"tun": null, "routes": []}, "model": {
+            json!({"schema": 1, "owned": {"tun": null, "routes": []}, "choices": {}, "model": {
                 "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
                 "dnsServers": ["udp://1.1.1.1"],
                 "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},

@@ -475,8 +475,19 @@ async fn select(
     }
     let client = client(&st)?;
     let member = format!("{}{tunnel}", crate::config::GROUP_PREFIX);
-    blocking(move || client.select(&group, &member))
+    let selector = group.clone();
+    blocking(move || client.select(&selector, &member))
         .await?
         .map_err(engine_error)?;
-    Ok(StatusCode::NO_CONTENT)
+    // What shoes keeps of it is gone with the next start of the module.
+    let kept = st.store.update(move |data| {
+        data.choices.insert(group, tunnel);
+        Ok::<(), std::convert::Infallible>(())
+    });
+    match kept.await {
+        Ok(_) => Ok(StatusCode::NO_CONTENT),
+        Err(UpdateError::Rejected(never)) => match never {},
+        Err(UpdateError::Io(e)) => Err(Fail::common(Code::Internal, e.to_string())),
+        Err(UpdateError::Closed) => Err(manager::gone()),
+    }
 }

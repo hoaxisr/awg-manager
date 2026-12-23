@@ -3,9 +3,11 @@
 //! message at a time: events of the core, commands of the API, words of shoes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,11 +18,12 @@ use awgm_proto::events::Publish;
 use awgm_proto::tunnel::TunnelId;
 use awgm_store::StoreHandle;
 use serde::Serialize;
+use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use crate::api::Fail;
-use crate::config::{EngineConfig, Secret};
+use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{Data, ListState, Owned, RULE_CACHE_DIR};
 use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
@@ -512,6 +515,15 @@ impl Manager {
             }
         }
         let supervisor = self.supervisor.as_mut().expect("made above");
+        // A running shoes has its own copy, which a restart of it reads again.
+        if supervisor.id().is_none()
+            && let Err(e) = write_choices(
+                &ConfigFile::in_dir(&self.run_dir).selections(),
+                &self.store.get().choices,
+            )
+        {
+            return self.problem("shoes.config", e);
+        }
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
                 // What was said about another configuration is past.
@@ -1060,6 +1072,33 @@ impl Manager {
             }
         }
     }
+}
+
+/// The choices of the selectors in the form shoes reads at a start (B34), its
+/// `src/control/store.rs`: mode 0600, members by their `via.` names.
+fn write_choices(path: &Path, choices: &BTreeMap<String, TunnelId>) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    if choices.is_empty() {
+        return Ok(());
+    }
+    let selected: BTreeMap<&str, String> = choices
+        .iter()
+        .map(|(group, tunnel)| (group.as_str(), format!("{GROUP_PREFIX}{tunnel}")))
+        .collect();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(
+        json!({ "version": 1, "selected": selected })
+            .to_string()
+            .as_bytes(),
+    )
 }
 
 /// An invalidation for the panel. A failure is a warning: the change happened.

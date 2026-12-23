@@ -297,8 +297,15 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   A selection: 2.x keeps it in `cache.db` (`experimental.cache_file` is always
   on, `internal/singbox/operator_baseconfig.go`). Here `cache_file_path` is
-  `selections.json` in `AWGM_RUN_DIR` (Q14): the choice survives a restart of
-  shoes or of the module, not a reboot of the router, as in B36. The file holds
+  `selections.json` in `AWGM_RUN_DIR` (Q14), which the core empties before every
+  start of the module (`MODULES.md` §4). The choice is what the user wants, so
+  `select` also writes it to the data file, by the tags of the group and the
+  tunnel, and the module writes `selections.json` from there, mode 0600, before
+  it starts shoes; a shoes that is restarted by itself keeps its own file. It
+  survives a restart of the module and a reboot. A choice whose group or member
+  is gone from the model stays in the data file, as in that of shoes. Failure:
+  a choice that shoes took and the data file did not is answered 500 and lasts
+  until the next start of the module. The file holds
   only the choices made by the user, by group and member name (shoes
   `src/control/store.rs`). It is kept when groups change: shoes ignores a choice
   for a group or a member that is gone and takes the first member
@@ -328,8 +335,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B36 - Synthetic addresses survive a restart.** Source: Q7, shoes
   `src/dns/fake_ip/persistence.rs`. `fake_ip.state_file` is `fake-ip.json` in
-  `AWGM_RUN_DIR` (tmpfs): a restart of shoes or of the module keeps the
-  addresses, a reboot of the router does not. shoes writes the file every 60 s,
+  `AWGM_RUN_DIR` (tmpfs): a restart of shoes keeps the addresses; a restart of
+  the module, before which the core empties the directory (`MODULES.md` §4),
+  and a reboot of the router do not. shoes writes the file every 60 s,
   on a reload and when it is stopped (`src/dns/builder.rs`). After a crash the
   addresses given since the last write are gone: a client that still holds one
   fails until it asks again (60 s TTL), and the address is not given to another
@@ -400,8 +408,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
-  `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56), and
-  `owned` (the interface and the routes, B50, B51). A tunnel
+  `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56),
+  `owned` (the interface and the routes, B50, B51) and `choices` (the selectors,
+  B34). A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
@@ -885,7 +894,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 - **Q7 - Synthetic addresses after a restart.** Go keeps them in `cache.db`. A
   restart without a file forgets them, and clients fail until their DNS answer
   expires (60 s). Recommendation: `state_file` in `AWGM_RUN_DIR`, deleted when a
-  pool changes. Decision: yes, B36.
+  pool changes. Decision: yes, B36. The directory is emptied at every start of
+  the module (2026-12-23): the addresses last over restarts of shoes only, and
+  stay where they are.
 - **Q8 - Private destinations.** Go always inserts "private address goes direct"
   before the user's rules. Options: (a) the owner of the model adds that rule;
   (b) this module always does. Recommendation: (b). Decision: (b), with exactly

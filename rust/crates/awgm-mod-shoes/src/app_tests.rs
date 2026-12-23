@@ -32,6 +32,7 @@ case "$1" in
 check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
 *)
   echo $$ >> "$D/starts"
+  if [ -f "$D/run/selections.json" ]; then cp "$D/run/selections.json" "$D/given"; else : > "$D/given"; fi
   if [ -f "$D/fail" ]; then cat "$D/fail"; exit 1; fi
   trap 'echo >> "$D/hups"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap '[ -z "$S" ] || kill $S; exit 0' TERM
@@ -2038,6 +2039,52 @@ async fn b50_the_core_names_the_interface() {
     assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
     assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun4"), 1);
     assert_eq!(h.count("DELETE /exclusive"), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B34: the run directory is empty at every start of the module, so the choice
+// of a selector is in the data file and shoes gets it from there. A choice
+// stays while its group is not in the model.
+#[tokio::test]
+async fn b34_a_choice_survives_a_restart_of_the_module() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = H::holder().await;
+    let grouped = model(json!({
+        "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]}],
+        "fallback": {"group": "auto"}
+    }));
+    h.store(&grouped);
+    let m = h.started().await;
+    h.serving().await;
+    assert_eq!(
+        std::fs::read_to_string(h.path("given")).expect("written"),
+        ""
+    );
+    let choice = json!({"group": "auto", "tunnel": "t-bbbbbb"});
+    assert_eq!(h.post("select", choice).await.0, 204);
+    assert_eq!(h.data()["choices"], json!({"auto": "t-bbbbbb"}));
+    assert_eq!(m.stop().await, exit::OK);
+
+    // As the core does before a start.
+    std::fs::remove_dir_all(h.path("run")).expect("removed");
+    std::fs::create_dir(h.path("run")).expect("made");
+    std::fs::remove_file(h.path("given")).expect("removed");
+    h.controller = controller(h.path("run"), Arc::clone(&h.streams));
+    let m = h.started().await;
+    h.serving().await;
+    let given = std::fs::read_to_string(h.path("given")).expect("written");
+    assert_eq!(
+        serde_json::from_str::<Value>(&given).expect("json"),
+        json!({"version": 1, "selected": {"auto": "via.t-bbbbbb"}})
+    );
+    let mode = std::fs::metadata(h.path("run/selections.json"))
+        .expect("there")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    assert_eq!(h.data()["choices"], json!({"auto": "t-bbbbbb"}));
     assert_eq!(m.stop().await, exit::OK);
 }
 
