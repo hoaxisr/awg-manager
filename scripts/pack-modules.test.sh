@@ -124,6 +124,14 @@ echo tail >>"$BINS/awgm-mod-bar"
 refused "готовый архив" 'bar-mipsel.tar.zst already exists' "$T/out1" --no-ui baz bar
 refused "повтор модуля" 'bar: named twice' "$T/out3" bar bar
 
+# Сторонний модуль в выпуск не входит, даже с годным манифестом. Мутация: снять проверку → принято, красный.
+manifest x-foo '[]' '[]'
+X="$R/rust/crates/awgm-mod-x-foo/manifest.json"
+jq '. + {version: "0.4.1", contract: 1, author: "a"}' "$X" >"$T/x.json"
+mv "$T/x.json" "$X"
+elf mipsel "$BINS/awgm-mod-x-foo" 100
+refused "сторонний модуль" 'x-foo: third-party module' "$T/out3" bar x-foo
+
 # Страницы объявлены, а их нет (или каталог пуст) — отказ; `--no-ui` — архив без ui/, есть они или нет.
 refused "нет страниц" 'baz has ui.routes' "$T/out3" baz
 mkdir -p "$R/frontend/build-modules/baz/ui/_app"

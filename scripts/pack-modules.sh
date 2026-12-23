@@ -52,6 +52,7 @@ trap 'rm -rf "$work" ${stage:+"$stage"}' EXIT
 
 for m in "$@"; do
     tree="$work/$m" name="$m-$arch"
+    [[ "$m" != x-* ]] || die "$m: third-party module, not part of a release"
     [[ ! -e "$tree" ]] || die "$m: named twice"
     [[ ! -e "$out/$name.tar.zst" ]] || die "$out/$name.tar.zst already exists, archives are never overwritten"
     mkdir "$tree"

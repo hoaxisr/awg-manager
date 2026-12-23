@@ -7,13 +7,13 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::name::ModuleName;
+use crate::name::{ModuleName, THIRD_PARTY};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Manifest {
     pub name: ModuleName,
-    /// В исходнике поля нет — его дописывает упаковка (`stamp`, решение В2).
+    /// В исходнике поля нет — его дописывает упаковка (`stamp`, решение В2); у стороннего — своё.
     pub version: String,
     /// Номер контракта и автор — у стороннего модуля оба обязательны, у прочих их нет (Q11, Q14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,17 +281,21 @@ impl Foreign {
 }
 
 /// Дописывает `version` в исходный манифест (упаковка, решение В2). Поле уже есть — отказ:
-/// версию ставит только упаковка. Результат — канонический вид: ключи по алфавиту, с
+/// версию ставит только упаковка. У стороннего модуля наоборот: версия своя (Q11), нет её — отказ,
+/// `version` не нужна. Результат — канонический вид: ключи по алфавиту, с
 /// отступами; порядок ключей в контракт не входит.
 pub fn stamp(source: &[u8], version: &str) -> Result<Vec<u8>, ManifestError> {
     let mut v: Value = serde_json::from_slice(source).map_err(|e| ManifestError::Json(e.to_string()))?;
     let Some(obj) = v.as_object_mut() else {
         return Err(ManifestError::Invalid("манифест — не объект JSON".into()));
     };
-    if obj.contains_key("version") {
-        return Err(ManifestError::Invalid("version уже есть в исходнике: его дописывает упаковка".into()));
+    let third = obj.get("name").and_then(Value::as_str).is_some_and(|n| n.starts_with(THIRD_PARTY));
+    match (third, obj.contains_key("version")) {
+        (true, true) => {}
+        (true, false) => return Err(ManifestError::Invalid("version: сторонний модуль (имя x-…) указывает свою версию в исходнике".into())),
+        (false, true) => return Err(ManifestError::Invalid("version уже есть в исходнике: его дописывает упаковка".into())),
+        (false, false) => drop(obj.insert("version".into(), Value::String(version.into()))),
     }
-    obj.insert("version".into(), Value::String(version.into()));
     serde_json::to_vec_pretty(&v).map_err(|e| ManifestError::Json(e.to_string()))
 }
 
@@ -465,6 +469,17 @@ mod tests {
         assert_eq!(Foreign::read(b"{"), None);
         // Свой контракт — незнакомое поле по-прежнему отказ с его именем.
         assert!(matches!(Manifest::parse(&third(|v| v["colour"] = json!("red"))), Err(ManifestError::Json(e)) if e.contains("colour")));
+    }
+
+    // Q11: версия стороннего — его. Мутации: подставить версию выпуска; не требовать своей; не
+    // отказывать модулю каталога → красный.
+    #[test]
+    fn stamp_third_party_keeps_own_version() {
+        let m = Manifest::parse(&stamp(&third(|_| {}), "3.1.0").unwrap()).unwrap();
+        assert_eq!((m.name.as_str(), m.version.as_str()), ("x-foo", "0.4.1"));
+        let src = third(|v| drop(v.as_object_mut().unwrap().remove("version")));
+        assert!(matches!(stamp(&src, "3.1.0"), Err(ManifestError::Invalid(e)) if e.starts_with("version") && e.contains("сторонн")));
+        assert!(matches!(stamp(SERVERS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("дописывает упаковка")));
     }
 
     // Q11. Мутации: версия у всех; номер контракта у всех → красный.

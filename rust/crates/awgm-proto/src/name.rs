@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub struct ModuleName(String);
 
 /// Начало имени стороннего модуля.
-const THIRD_PARTY: &str = "x-";
+pub(crate) const THIRD_PARTY: &str = "x-";
 
 /// Id объекта у модуля (часть метки интерфейса NDMS).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

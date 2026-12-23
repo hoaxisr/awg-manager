@@ -35,6 +35,7 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json> <версия>
        awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>
+       stamp и up: у стороннего модуля (x-…) версия своя, из исходного манифеста
        ключи hook: layer, level, address, system_name
        up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
        установленные модули остаются там до следующего запуска. Для hook и ndms при up --release
@@ -85,7 +86,7 @@ fn repo_root() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("от {} не найден корень репозитория (rust/Cargo.toml): запускайте из репозитория", cwd.display()))
 }
 
-/// Манифест с `version` (В2). Разбирается целиком: негодный не доедет до архива.
+/// Манифест с `version` (В2), у стороннего — своей, из исходника. Разбирается целиком: негодный не доедет до архива.
 fn stamp(file: &Path, version: &str) -> Result<String, String> {
     let at = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
     let out = manifest::stamp(&std::fs::read(file).map_err(|e| at(&e))?, version).map_err(|e| at(&e))?;
@@ -765,6 +766,32 @@ mod tests {
         std::fs::write(&bad, std::fs::read_to_string(&src).unwrap().replace("\"awgm-mod-hello\"", "\"../x\"")).unwrap();
         let e = stamp(&bad, "9.8.7").unwrap_err();
         assert!(e.starts_with(&bad.display().to_string()), "{e}");
+    }
+
+    // Q11: у стороннего версия своя — и в `stamp`, и в `up`. Мутации: `up` подставляет версию
+    // выпуска; версии нет — не отказ → красный.
+    #[tokio::test]
+    async fn third_party_version_from_source() {
+        let repo = fake_repo(false, true);
+        stub_core(&repo, "exit 0");
+        std::fs::write(repo.join("rust/target/debug/awgm-mod-x-foo"), "").unwrap();
+        let src = repo.join("rust/crates/awgm-mod-x-foo/manifest.json");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let mut m = json!({"name": "x-foo", "version": "0.4.1", "contract": 1, "author": "a", "title": {"ru": "М", "en": "M"},
+            "description": {"ru": "О", "en": "D"}, "bin": "awgm-mod-x-foo", "executors": [], "requires": {"modules": [], "kmod": false},
+            "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
+        std::fs::write(&src, m.to_string()).unwrap();
+        let version = |b: &[u8]| Manifest::parse(b).unwrap().version;
+        assert_eq!(version(stamp(&src, "9.8.7").unwrap().as_bytes()), "0.4.1");
+        let dir = repo.join("dev");
+        let args = || UpArgs { what: What::Module("x-foo".parse().unwrap()), ..up_args(&dir) };
+        up(&repo, args()).await.unwrap();
+        assert_eq!(version(&std::fs::read(dir.join("module/manifest.json")).unwrap()), "0.4.1");
+        m.as_object_mut().unwrap().remove("version");
+        std::fs::write(&src, m.to_string()).unwrap();
+        for e in [stamp(&src, "9.8.7").unwrap_err(), up(&repo, args()).await.unwrap_err()] {
+            assert!(e.starts_with(&src.display().to_string()) && e.contains("version"), "{e}");
+        }
     }
 
     // B1. Мутация: второй архив заводит строку модуля заново → первый потерян, красный.
