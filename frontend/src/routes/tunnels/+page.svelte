@@ -8,11 +8,12 @@
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { tunnelsSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
 	import { awgTunnelTableSort, singboxTunnelTableSort } from '$lib/stores/tunnelTableSort';
-	import { PageContainer, PageHeader, EmptyState } from '$lib/components/layout';
+	import { PageContainer, PageHeader, EmptyState, LoadError } from '$lib/components/layout';
 	import { Input } from '$lib/components/ui';
 	import { AwgSection, SystemSection, ExternalSection } from '$lib/components/tunnels';
 	import SingboxSection from '$lib/components/tunnels/sections/SingboxSection.svelte';
 	import FircRouteSection from '$lib/components/tunnels/sections/FircRouteSection.svelte';
+	import { watchLinkChecks } from '$lib/components/tunnels/linkChecks.svelte';
 	import TunnelPageModals from '$lib/components/tunnels/TunnelPageModals.svelte';
 	import { SingboxInstallBanner } from '$lib/components/singbox';
 	import {
@@ -52,8 +53,9 @@
 
 	$effect(() => s.syncFromUrl($page.url));
 
-	// Ждём и системную информацию, и первый снимок туннелей — иначе мигает пустой список.
-	const loading = $derived(!sysInfo || tunnelSnap.status === 'idle' || tunnelSnap.status === 'loading');
+	// Ждём первый снимок туннелей — иначе мигает пустой список. Системная
+	// информация списку не нужна: не пришла — туннели показываем без неё.
+	const loading = $derived(!tunnelSnap.data && (tunnelSnap.status === 'idle' || tunnelSnap.status === 'loading'));
 	const showUnsupportedBlock = $derived(
 		sysInfo !== null && !sysInfo.kernelModuleExists && !sysInfo.kernelModuleLoaded && !sysInfo.backendAvailability?.nativewg,
 	);
@@ -90,7 +92,7 @@
 	let query = $state('');
 	let fircMatches = $state(0);
 	const searching = $derived(query.trim() !== '');
-	const awgRows = $derived(sortFilterAwgList(awgList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
+	const awgRows = $derived(sortFilterAwgList(awgList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc, $connectivityStore));
 	const systemRows = $derived(sortFilterSystemList(s.visibleSystemList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
 	const externalRows = $derived(sortFilterExternalList(externalList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
 	const singboxRows = $derived(
@@ -113,23 +115,12 @@
 	// --- автопроверки: связь AWG при открытии списка (разбежка 180 мс), задержки
 	// sing-box — только после запуска всех AWG-проверок, чтобы не грузить роутер двумя волнами.
 	const onList = $derived($page.url.pathname === '/tunnels' && !loading);
-	const awgCheckIds = $derived(
-		awgList
-			.filter((t) => t.enabled && (t.status === 'running' || t.status === 'broken') && (t.connectivityCheck?.method ?? 'http') !== 'disabled')
-			.map((t) => t.id)
-			.sort()
-			.join(','),
-	);
+	const linkChecks = watchLinkChecks(() => (onList ? awgList : []));
+	// Защёлка: туннель перезапустили — его проверка волну sing-box не повторяет.
 	let awgLaunched = $state(false);
 	$effect(() => {
-		const ids = awgCheckIds ? awgCheckIds.split(',') : [];
-		if (!onList) {
-			awgLaunched = false;
-			return;
-		}
-		const timers = ids.map((id, i) => setTimeout(() => s.autoCheck(id), i * STAGGER_MS));
-		timers.push(setTimeout(() => (awgLaunched = true), Math.max(0, ids.length - 1) * STAGGER_MS));
-		return () => timers.forEach(clearTimeout);
+		if (!onList) awgLaunched = false;
+		else if (linkChecks.waiting === 0) awgLaunched = true;
 	});
 	const delayTags = $derived(
 		[
@@ -150,12 +141,8 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.tunnels_page_title()}</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.tunnels_page_heading()} description={m.tunnels_page_desc()} />
+	<PageHeader description={m.tunnels_page_desc()} />
 	{#if loading}
 		<div class="skel-table" aria-hidden="true">
 			{#each Array.from({ length: $tunnelsSkeletonCount }) as _, i (i)}
@@ -167,7 +154,7 @@
 			{/each}
 		</div>
 	{:else if tunnelSnap.status === 'error' && !tunnelSnap.data}
-		<EmptyState title={m.tunnels_load_error_title()} description={tunnelSnap.error ?? m.tunnels_load_error_desc()} />
+		<LoadError title={m.tunnels_load_error_title()} error={tunnelSnap.error} onretry={() => tunnels.refetch()} />
 	{:else}
 		<div class="tunnels-search">
 			<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
@@ -178,9 +165,6 @@
 				handlers={s}
 				view={s.rowView}
 				externals={externalList}
-				{sysInfo}
-				nativewgHint={s.nativewgHint}
-				bind:selectedBackend={s.selectedBackend}
 				dragOver={s.dragOver}
 				importing={s.importing}
 				exporting={s.exporting}

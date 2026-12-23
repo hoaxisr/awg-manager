@@ -3,6 +3,7 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { Button, Modal, RowMenuItem } from '$lib/components/ui';
 	import RichText from '$lib/components/ui/RichText.svelte';
@@ -15,8 +16,7 @@
 	import { singboxDelayHistory, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import { readTunnelMobileLayout, subscribeTunnelMobileLayout } from '$lib/constants/singboxLayout';
-	import { notifications } from '$lib/stores/notifications';
-	import { getTrafficRates, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
+	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { singboxDelayFromHistory } from '$lib/utils/singboxDelay';
 	import { resolveSubscriptionMemberTag, subscriptionName } from '$lib/utils/subscriptionMember';
@@ -77,8 +77,7 @@
 	function activeRate(tag: string): string | undefined {
 		if (!tag) return undefined;
 		void trafficTick;
-		const r = getTrafficRates(tag);
-		return rateText({ rx: r.rx.at(-1) ?? 0, tx: r.tx.at(-1) ?? 0 });
+		return rateText(getCurrentTrafficRate(tag));
 	}
 
 	function autoExpanded(found: ReturnType<typeof subscriptionMatches>): boolean {
@@ -94,7 +93,7 @@
 			await subscriptionsStore.refetch();
 		} catch (e) {
 			// Переключатель управляемый: без записи в стор он остаётся в прежнем положении.
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyToggleFailure(sub.label || sub.id, !sub.enabled, e);
 		} finally {
 			busy[sub.id] = false;
 		}
@@ -105,7 +104,7 @@
 			await api.refreshSubscription(id);
 			subscriptionsStore.invalidate();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_members_refresh_failed());
+			notifyActionFailure(m.subscriptions_members_refresh_failed(), e);
 		}
 	}
 
@@ -122,7 +121,7 @@
 			if (showOutboundReferencedError(e, sub ? subscriptionName(sub) : id, m.tunnels_entity_subscription())) {
 				pendingDelete = null;
 			} else {
-				notifications.error(e instanceof Error ? e.message : m.tunnels_subscription_delete_failed());
+				notifyActionFailure(m.tunnels_subscription_delete_failed(), e);
 			}
 		} finally {
 			deleting = false;

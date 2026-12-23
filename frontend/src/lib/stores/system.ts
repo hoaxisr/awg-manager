@@ -10,18 +10,12 @@
  * Invalidation hook: SSE `resource:invalidated` with Resource="sysInfo"
  * triggers an immediate refetch via the store registry.
  */
+import { api } from '$lib/api/client';
 import { createPollingStore, type PollingStore } from './polling';
 import { registerStore } from './storeRegistry';
 import type { SystemInfo } from '$lib/types';
 
-async function fetchSysInfo(): Promise<SystemInfo> {
-	const res = await fetch('/api/system/info');
-	if (!res.ok) throw new Error(`sysInfo ${res.status}`);
-	const body = await res.json();
-	return body.data as SystemInfo;
-}
-
-export const systemInfo: PollingStore<SystemInfo> = createPollingStore<SystemInfo>(fetchSysInfo, {
+export const systemInfo: PollingStore<SystemInfo> = createPollingStore<SystemInfo>(() => api.getSystemInfo(), {
 	staleTime: 30_000,
 	pollInterval: 0,
 });

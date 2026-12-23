@@ -103,9 +103,9 @@ describe('SnapshotsSection: снимки перед обновлением', () 
 	});
 
 	it('ошибку загрузки не выдаёт за «снимков нет» и даёт повторить', async () => {
-		setState({ status: 'error', error: 'boom' });
+		setState({ status: 'error', error: new Error('boom') });
 		render(SnapshotsSection);
-		expect(screen.getByText(/Не удалось загрузить список снимков: boom/)).toBeTruthy();
+		expect(screen.getByText('Не удалось загрузить список снимков: роутер вернул ошибку')).toBeTruthy();
 		expect(screen.queryByText(/Снимков пока нет/)).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
 		expect(refetch).toHaveBeenCalled();

@@ -151,7 +151,7 @@ describe('SubscriptionsSection', () => {
 		mount();
 		await fireEvent.click(screen.getByRole('checkbox'));
 		await waitFor(() => expect(h.api.updateSubscription).toHaveBeenCalledWith('s1', { enabled: false }));
-		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('boom'));
+		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('Не удалось выключить «MyVPN»: роутер вернул ошибку', { details: 'boom' }));
 		expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
 	});
 

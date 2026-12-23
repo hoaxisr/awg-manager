@@ -32,4 +32,28 @@ describe('DownloadSettings', () => {
 		expect(screen.getByRole('option', { name: 'AWGM Route · tunvless0' })).toBeInTheDocument();
 		expect(screen.getByText(m.settings_download_group_iface())).toBeInTheDocument();
 	});
+
+	it('маршрут не сохранился — на экране прежний, выбрать его можно снова', async () => {
+		const onSelectRoute = vi.fn();
+		render(DownloadSettings, {
+			props: {
+				settings: { download: { routeTag: 'direct' } } as Settings,
+				saving: false,
+				outbounds: [
+					{ tag: 'direct', kind: 'direct', label: 'Direct (WAN)', detail: '', available: true },
+					{ tag: 'awg1', kind: 'awg', label: 'NL', detail: '', available: true },
+				] satisfies DownloadOutbound[],
+				loading: false,
+				error: '',
+				onRefresh: () => {},
+				onSelectRoute,
+			},
+		});
+		for (const attempt of [1, 2]) {
+			await fireEvent.click(screen.getByRole('button', { name: /Direct/ }));
+			await fireEvent.click(screen.getByRole('option', { name: 'NL (AWG)' }));
+			expect(onSelectRoute).toHaveBeenCalledTimes(attempt);
+			expect(screen.getByRole('button', { name: /Direct/ })).toBeInTheDocument();
+		}
+	});
 });

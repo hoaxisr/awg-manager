@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { m } from '$lib/i18n';
+	import { formatMbps } from '$lib/utils/format';
+
 	interface Props {
 		value: number;
 		max?: number;
@@ -43,9 +46,6 @@
 				: 'var(--text-muted)'
 	);
 
-	const displayValue = $derived(
-		value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)
-	);
 </script>
 
 <div class="gauge-wrap">
@@ -78,8 +78,8 @@
 	</svg>
 
 	<div class="gauge-text">
-		<div class="value">{displayValue}</div>
-		<div class="unit">Mbps</div>
+		<div class="value">{formatMbps(value)}</div>
+		<div class="unit">{m.format_bitrate_mbit()}</div>
 		<div class="phase-label" style:color={phaseColor}>{phaseLabel}</div>
 	</div>
 </div>

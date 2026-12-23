@@ -1,13 +1,12 @@
 import { m } from '$lib/i18n';
 import { formatBitRate, formatDuration, secondsSince } from '$lib/utils/format';
-import { awgManagedStatusDot } from '$lib/utils/statusDot';
-import { awgConnectivityCheckEnabled, awgPingStatusNote, awgShowConnectivityRow } from '$lib/utils/awgPingStatus';
+import { serverNow } from '$lib/utils/serverClock';
+import { backendLabel } from '$lib/utils/backendAvailability';
+import { linkCheckEnabled, pingView, systemTunnelState, toggleBlock, tunnelPing, tunnelState, type Connectivity } from '$lib/utils/tunnelState';
 import type { AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import type { TunnelListItem, SystemTunnel, ExternalTunnel } from '$lib/types';
-import { externalActive, externalStatusLabel, isManagedTunnelOn, managedRouteMeta, systemStatusLabel } from '../tunnelPageSelectors';
-import type { RowTone, TunnelRowViewFull } from '../table/types';
-
-type Connectivity = { connected: boolean; latency: number | null };
+import { externalActive, externalStatusLabel, isManagedTunnelOn, managedRouteMeta } from '../tunnelPageSelectors';
+import type { TunnelRowViewFull } from '../table/types';
 
 export type EndpointScope = 'managed' | 'system' | 'external';
 
@@ -28,17 +27,24 @@ export interface AwgSectionHandlers extends AwgRowHandlers {
 	handleAwgSortChange(key: AwgTunnelSortKey): void;
 	handleDrop(event: DragEvent): void;
 	handleDragOver(event: DragEvent): void;
-	handleDragLeave(): void;
-	handleFileSelect(event: Event): void;
+	handleDragLeave(event: DragEvent): void;
 	handleExportAll(): void | Promise<void>;
 	handleAdoptClick(interfaceName: string): void;
 }
 
 export interface SystemRowHandlers {
-	openDetail(id: string): void;
 	toggleEndpointVisible(scope: EndpointScope, id: string): void;
+	/** Включена ли проверка связи этого туннеля и сама проверка. */
+	checkEnabled(id: string): boolean;
+	check(id: string): void | Promise<void>;
+}
+
+/** Обработчики раздела системных туннелей (меню строки и сортировка). */
+export interface SystemSectionHandlers extends Pick<SystemRowHandlers, 'toggleEndpointVisible'> {
+	openDetail(id: string): void;
 	openAwgDiagnostics(id: string, name: string, kind?: 'awg' | 'system'): void;
 	markAsServer(id: string): void | Promise<void>;
+	handleAwgSortChange(key: AwgTunnelSortKey): void;
 }
 
 export interface ExternalRowHandlers {
@@ -58,6 +64,11 @@ export interface AwgRowView {
 	latestRate(id: string): { rx: number; tx: number };
 }
 
+/** «AmneziaWG 2.0», «WireGuard» — по параметрам конфига. */
+export function awgVersionLabel(version: string | undefined): string {
+	return AWG_VERSION[version ?? ''] ?? 'AmneziaWG';
+}
+
 const AWG_VERSION: Record<string, string> = {
 	'awg3.1': 'AmneziaWG 3.1',
 	awg3: 'AmneziaWG 3.0',
@@ -65,13 +76,6 @@ const AWG_VERSION: Record<string, string> = {
 	'awg1.5': 'AmneziaWG 1.5',
 	'awg1.0': 'AmneziaWG 1.0',
 	wg: 'WireGuard',
-};
-
-const DOT_TONE: Record<string, RowTone> = {
-	success: 'success',
-	warning: 'warning',
-	error: 'danger',
-	broken: 'danger',
 };
 
 function splitEndpoint(endpoint: string): { host: string; port: string } {
@@ -90,26 +94,10 @@ function server(
 	return { ...splitEndpoint(endpoint), hidden: !view.endpointVisible(scope, id), ontoggle: () => h.toggleEndpointVisible(scope, id) };
 }
 
-function latencyTitle(conn: Connectivity | undefined): string | undefined {
-	return conn?.latency != null ? m.tunnels_state_latency({ ms: conn.latency }) : undefined;
-}
-
-function awgState(t: TunnelListItem, conn: Connectivity | undefined, checking: boolean): TunnelRowViewFull['state'] {
-	const title = latencyTitle(conn);
-	const dot = awgManagedStatusDot(t, conn);
-	const tone = DOT_TONE[dot.variant] ?? 'muted';
-	if (t.hasAddressConflict) return { label: dot.label, tone, title };
-	const note = awgPingStatusNote(t, 'full');
-	if (t.status === 'running' && note?.tone === 'recovering') return { label: note.text, tone: 'warning', title };
-	if (t.status === 'running' && awgConnectivityCheckEnabled(t) && (checking || conn === undefined)) {
-		return { label: m.ping_status_checking(), tone, title };
-	}
-	if (t.status === 'broken') return { label: t.statusDetails || dot.label, tone, title };
-	if (t.status === 'running' && tone === 'success') {
-		if (!t.lastHandshake) return { label: m.tunnels_status_no_handshake(), tone: 'warning', title };
-		if (t.startedAt) return { label: m.tunnels_state_up_for({ duration: formatDuration(secondsSince(t.startedAt)) }), tone, title };
-	}
-	return { label: dot.label, tone, title };
+function awgState(t: TunnelListItem, conn: Connectivity | undefined): TunnelRowViewFull['state'] {
+	const st = tunnelState(t, conn);
+	const sub = st.kind === 'up' && t.startedAt ? formatDuration(secondsSince(t.startedAt, serverNow())) : st.reason;
+	return { label: st.label, tone: st.tone, sub };
 }
 
 function rateText(rate: { rx: number; tx: number }): string {
@@ -119,37 +107,39 @@ function rateText(rate: { rx: number; tx: number }): string {
 export function awgRows(list: TunnelListItem[], h: AwgRowHandlers, view: AwgRowView): TunnelRowViewFull[] {
 	return list.map((t) => {
 		const loading = view.toggleLoading[t.id] ?? false;
+		const conn = view.connectivity.get(t.id);
+		const ping = tunnelPing(t, conn);
 		return {
 			key: t.id,
 			name: t.name,
-			onopen: () => h.openDetail(t.id),
+			href: `/tunnels/${t.id}`,
 			locked: !!t.locked,
 			toggle: {
 				checked: isManagedTunnelOn(t),
 				busy: loading,
-				disabled: loading || t.hasAddressConflict === true || !!t.locked,
-				title: t.locked ? m.tunnels_card_locked_title() : t.hasAddressConflict ? m.tunnels_card_conflict_title() : undefined,
+				disabled: loading || toggleBlock(t) !== undefined,
+				title: toggleBlock(t),
 				onchange: () => void h.handleToggleOnOff(t.id),
 			},
-			type: AWG_VERSION[t.awgVersion ?? ''] ?? 'AmneziaWG',
-			typeSub:
-				[t.backend === 'nativewg' ? 'NativeWG' : t.backend === 'kernel' ? m.tunnels_card_kernel_badge() : '', managedRouteMeta(t)]
-					.filter(Boolean)
-					.join(' · ') || undefined,
+			type: awgVersionLabel(t.awgVersion),
+			typeSub: [backendLabel(t.backend), managedRouteMeta(t)].filter(Boolean).join(' · '),
+			typeSubWide: true,
 			notDefaultRoute: !t.defaultRoute,
 			warpAutopilot: t.warpAutopilot,
 			server: server(t.endpoint, 'managed', t.id, h, view),
-			state: awgState(t, view.connectivity.get(t.id), view.pingChecking[t.id] ?? false),
-			traffic: rateText(view.latestRate(t.id)),
+			state: awgState(t, conn),
+			ping: ping && { ...ping, checking: view.pingChecking[t.id] ?? false, onclick: () => void h.checkPing(t.id) },
+			// Выключенный — как на «Обзоре», без последней скорости до выключения.
+			traffic: isManagedTunnelOn(t) ? rateText(view.latestRate(t.id)) : undefined,
 		};
 	});
 }
 
 /** Какие пункты меню ⋮ есть у строки AWG — те же условия, что у кнопок прежней строки. */
 export function awgMenuFlags(t: TunnelListItem, view: AwgRowView) {
-	const connRow = awgShowConnectivityRow(t.status) && !t.hasAddressConflict;
+	const connRow = (t.status === 'running' || t.status === 'broken') && !t.hasAddressConflict;
 	return {
-		check: connRow && awgConnectivityCheckEnabled(t),
+		check: connRow && linkCheckEnabled(t),
 		checking: view.pingChecking[t.id] ?? false,
 		checkSettings: connRow,
 		locked: !!t.locked,
@@ -160,19 +150,19 @@ export function awgMenuFlags(t: TunnelListItem, view: AwgRowView) {
 export function systemRows(list: SystemTunnel[], h: SystemRowHandlers, view: AwgRowView): TunnelRowViewFull[] {
 	return list.map((t) => {
 		const conn = t.status === 'up' ? view.connectivity.get(t.id) : undefined;
-		let state: TunnelRowViewFull['state'];
-		if (t.status !== 'up') state = { label: systemStatusLabel(t), tone: 'muted' };
-		else if (conn && !conn.connected) state = { label: m.tunnels_card_status_no_link(), tone: 'danger' };
-		else if (view.pingChecking[t.id]) state = { label: m.ping_status_checking(), tone: t.peer?.online ? 'success' : 'warning' };
-		else state = { label: systemStatusLabel(t), tone: t.peer?.online ? 'success' : 'warning' };
+		const st = systemTunnelState(t, conn);
 		return {
 			key: t.id,
 			name: t.description || t.id,
-			onopen: () => h.openDetail(t.id),
+			href: `/system-tunnels/${t.id}`,
 			type: t.interfaceName,
 			warpAutopilot: t.warpAutopilot,
 			server: server(t.peer?.endpoint, 'system', t.id, h, view),
-			state: { ...state, title: latencyTitle(conn) },
+			state: { label: st.label, tone: st.tone, sub: st.reason },
+			ping:
+				t.status === 'up' && h.checkEnabled(t.id)
+					? { ...pingView(conn), checking: view.pingChecking[t.id] ?? false, onclick: () => void h.check(t.id) }
+					: undefined,
 		};
 	});
 }
@@ -187,7 +177,7 @@ export function externalRows(list: ExternalTunnel[], h: ExternalRowHandlers, vie
 		state: {
 			label: externalStatusLabel(t),
 			tone: t.conflictsWith ? 'warning' : externalActive(t) ? 'success' : 'muted',
-			title: t.conflictsWith ? m.tunnels_external_conflict({ name: t.conflictsWith }) : undefined,
+			sub: t.conflictsWith ? m.tunnels_external_conflict({ name: t.conflictsWith }) : undefined,
 		},
 	}));
 }

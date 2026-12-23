@@ -6,14 +6,16 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
+	import { m, formatLocale } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { failure, notifyActionFailure, notifyDeleteFailure } from '$lib/utils/failure';
 	import {
 		lastServerVerification,
 		recordServerVerification,
 		pickFresherVerificationReport,
 		clearServerVerification,
 	} from '$lib/stores/serverVerification';
+	import { LoadError } from '$lib/components/layout';
 	import { Badge, Button, ConfirmModal, FieldHint, Modal } from '$lib/components/ui';
 	import type { TelegramUser, TgWebProxyConfig, TgWebProxyStatus } from '$lib/types';
 	import type { VerificationReport } from '$lib/types/serverWizard';
@@ -33,7 +35,7 @@
 		partialReason,
 		shortEgressSummary,
 		type EgressEntry,
-		tgErrorText,
+		tgError,
 	} from '../telegram-proxy/tgProxyModel';
 	import TgSettingsEditor from './TgSettingsEditor.svelte';
 	import TgUserNameEditor from './TgUserNameEditor.svelte';
@@ -48,7 +50,7 @@
 	let { status, onrefresh }: Props = $props();
 
 	let config = $state<TgWebProxyConfig | null>(null);
-	let loadError = $state('');
+	let loadError = $state.raw<unknown>(null);
 	let egressEntries = $state<EgressEntry[]>([{ value: 'direct', name: '', available: true }]);
 	// Ответ устаревшего чтения не перетирает более свежий.
 	let seq = 0;
@@ -65,9 +67,9 @@
 			egressEntries = caps
 				? egressEntriesFrom(caps.egress_options ?? [], c.upstream_device)
 				: fallbackEgressEntries(c.upstream_device);
-			loadError = '';
+			loadError = null;
 		} catch (e) {
-			if (my === seq) loadError = tgErrorText(e, m.servers_tg_load_error());
+			if (my === seq) loadError = tgError(e);
 		}
 	}
 
@@ -147,7 +149,7 @@
 	// Быстрая проверка: итог в строке «Проверка», подробности — в окне.
 	let checking = $state(false);
 	let report = $state<VerificationReport | null>(null);
-	let checkError = $state<UiText>('');
+	let checkError = $state.raw<unknown>(null);
 
 	$effect(() => {
 		const shared = $lastServerVerification.tgwebproxy;
@@ -156,28 +158,28 @@
 		const next = pickFresherVerificationReport(shared, cur);
 		if (next && next !== cur) {
 			report = next;
-			checkError = '';
+			checkError = null;
 		}
 	});
 
 	async function runCheck(): Promise<void> {
 		checking = true;
-		checkError = '';
+		checkError = null;
 		try {
 			const res = await api.verifyWizard('tgwebproxy');
 			report = res;
 			recordServerVerification('tgwebproxy', res);
 		} catch (e) {
-			checkError = e instanceof Error ? e.message : () => m.servers_tg_check_run_error();
+			checkError = e;
 		} finally {
 			checking = false;
 		}
 	}
 
+	const checkFailure = $derived(checkError ? failure(checkError) : null);
 	const checkText = $derived.by(() => {
 		if (checking) return m.servers_tg_check_running();
-		const err = uiText(checkError);
-		if (err) return m.servers_tg_check_error({ error: err });
+		if (checkFailure) return m.servers_tg_check_error({ error: checkFailure.reason });
 		if (!report) return m.servers_tg_check_never();
 		let time = '';
 		try {
@@ -190,7 +192,7 @@
 		return m.servers_tg_check_failed({ time });
 	});
 	const checkWarn = $derived(
-		!checking && !uiText(checkError) && (report?.overall_status === 'warning' || report?.overall_status === 'blocked'),
+		!checking && !checkFailure && (report?.overall_status === 'warning' || report?.overall_status === 'blocked'),
 	);
 
 	let acting = $state(false);
@@ -203,9 +205,7 @@
 			);
 			await changed();
 		} catch (e) {
-			notifications.error(
-				tgErrorText(e, kind === 'restart' ? m.servers_tg_restart_error() : m.servers_tg_power_error()),
-			);
+			notifyActionFailure(kind === 'restart' ? m.servers_tg_restart_error() : m.servers_tg_power_error(), tgError(e));
 		} finally {
 			acting = false;
 		}
@@ -242,7 +242,7 @@
 			await tick();
 			await reveal?.afterUserDeleted(target.id);
 		} catch (e) {
-			notifications.error(tgErrorText(e, m.servers_tg_user_delete_error()));
+			notifyDeleteFailure(target.remark, tgError(e));
 		} finally {
 			deleting = false;
 		}
@@ -274,7 +274,7 @@
 	/** Сброс прошёл: прежняя проверка и раскрытые ссылки больше не актуальны. */
 	async function afterReset(): Promise<void> {
 		report = null;
-		checkError = '';
+		checkError = null;
 		clearServerVerification('tgwebproxy');
 		reveal?.reset();
 		await changed();
@@ -305,7 +305,7 @@
 	</div>
 {:else if !config}
 	{#if loadError}
-		<div class="kv-plate"><b>{m.servers_page_load_error()}</b><span>{loadError}</span></div>
+		<LoadError title={m.servers_tg_load_error()} error={loadError} onretry={load} />
 	{:else}
 		<div class="kv-section" role="status" aria-label={m.servers_tg_loading()}>
 			<div class="skeleton" style="height: 1.25rem; width: 35%; margin-bottom: 14px;"></div>
@@ -380,6 +380,12 @@
 			<span class="kv-value">
 				{#if checkWarn}<Badge state="warn">{checkText}</Badge>{:else}{checkText}{/if}
 				<button type="button" class="kv-link" onclick={() => (checkOpen = true)}>{m.servers_tg_details()}</button>
+				{#if checkFailure?.details}
+					<details class="check-raw">
+						<summary>{m.failure_details()}</summary>
+						{checkFailure.details}
+					</details>
+				{/if}
 			</span>
 		</div>
 		<div class="kv-links">
@@ -501,5 +507,16 @@
 		flex-wrap: wrap;
 		gap: 10px;
 		margin-bottom: 8px;
+	}
+
+	.check-raw {
+		flex-basis: 100%;
+		font-size: 12px;
+		overflow-wrap: anywhere;
+		color: var(--color-text-muted);
+	}
+
+	.check-raw summary {
+		cursor: pointer;
 	}
 </style>

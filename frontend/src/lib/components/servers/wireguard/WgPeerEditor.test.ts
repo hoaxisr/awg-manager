@@ -261,6 +261,15 @@ describe('WgPeerEditor: новый клиент системного серве�
 		);
 		await waitFor(() => expect(servers.applyMutationResponse).toHaveBeenCalledWith(fresh));
 	});
+
+	it('новый клиент узнаётся в ответе по адресу', async () => {
+		const list = [systemPeer({ publicKey: 'old', allowedIPs: ['10.9.0.7/32'] }), systemPeer({ publicKey: 'new', allowedIPs: ['10.9.0.2/32'] })];
+		api.addSystemServerPeer.mockResolvedValue({ ...fresh, servers: [{ ...systemServer, peers: list }] });
+		const oncreated = vi.fn();
+		mount({ kind: 'system', server: systemServer, peer: null, oncreated });
+		await fireEvent.click(addBtn());
+		await waitFor(() => expect(oncreated).toHaveBeenCalledWith('new', ''));
+	});
 });
 
 describe('WgPeerEditor: правка клиента системного сервера', () => {

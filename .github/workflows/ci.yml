@@ -58,9 +58,19 @@ jobs:
       - name: cargo clippy
         run: cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 
-      - name: build core (dev) and hello for e2e
+      - name: cargo test (dev)
+        run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml --features awgm-core/dev
+
+      - name: cargo clippy (dev)
+        run: cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
+
+      - name: build binaries for e2e
         # Сквозной тест devkit берёт готовые бинари: обычный `cargo test` их в нужном виде не обещает.
-        run: cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-mod-hello --features awgm-core/dev
+        run: cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-terminal -p awgm-devkit --features awgm-core/dev
+
+      - name: pack modules test
+        # zstd и jq есть в образе раннера.
+        run: bash scripts/pack-modules.test.sh
 
       - name: cargo test (dev, e2e)
         run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e

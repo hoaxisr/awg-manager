@@ -8,8 +8,9 @@
 	import { WatchdogCard } from '$lib/components/pingcheck';
 	import KernelPingCheckModal from '$lib/components/pingcheck/KernelPingCheckModal.svelte';
 	import NativeWGPingCheckModal from '$lib/components/pingcheck/NativeWGPingCheckModal.svelte';
-	import { EmptyState } from '$lib/components/layout';
+	import { EmptyState, LoadError } from '$lib/components/layout';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { AWGTunnel, TunnelListItem, NativePingCheckStatus, NativePingCheckConfig } from '$lib/types';
 
 	// Метаданные туннелей (awgVersion + список) и полный pingCheck-конфиг.
@@ -53,7 +54,7 @@
 			const snap = await api.getTunnelsAll();
 			tunnelMeta = snap.tunnels ?? [];
 		} catch (e) {
-			notifications.error(m.pingcheck_tab_load_failed());
+			notifyActionFailure(m.pingcheck_tab_load_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -149,8 +150,8 @@
 		try {
 			await api.triggerPingCheck();
 			notifications.success(m.pingcheck_check_started());
-		} catch {
-			notifications.error(m.pingcheck_check_start_failed());
+		} catch (e) {
+			notifyActionFailure(m.pingcheck_check_start_failed(), e);
 		}
 	}
 	async function enablePingcheck(id: string, name: string, backend: 'kernel' | 'nativewg') {
@@ -181,8 +182,8 @@
 			pingCheckStatus.refetch();
 			loadPingLogs();
 			reloadConfigs();
-		} catch {
-			notifications.error(m.pingcheck_watchdog_enable_failed());
+		} catch (e) {
+			notifyActionFailure(m.pingcheck_watchdog_enable_failed(), e);
 		}
 	}
 	async function disablePingcheck(id: string, name: string, backend: 'kernel' | 'nativewg') {
@@ -198,8 +199,8 @@
 			pingCheckStatus.refetch();
 			loadPingLogs();
 			reloadConfigs();
-		} catch {
-			notifications.error(m.pingcheck_watchdog_disable_failed());
+		} catch (e) {
+			notifyActionFailure(m.pingcheck_watchdog_disable_failed(), e);
 		}
 	}
 </script>
@@ -210,6 +211,8 @@
 			<div class="wd-skel"></div>
 		{/each}
 	</div>
+{:else if !$pingCheckStatus.data && $pingCheckStatus.error}
+	<LoadError title={m.pingcheck_tab_load_failed()} error={$pingCheckStatus.error} onretry={() => pingCheckStatus.refetch()} />
 {:else if cards.length === 0}
 	<EmptyState title={m.pingcheck_no_tunnels_title()} description={m.pingcheck_no_tunnels_description()} />
 {:else}

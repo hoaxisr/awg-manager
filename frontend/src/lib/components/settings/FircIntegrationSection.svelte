@@ -3,6 +3,7 @@
 	import { api } from '$lib/api/client';
 	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Button, ConfirmModal, StatusDot } from '$lib/components/ui';
 	import SettingsSectionLabel from './SettingsSectionLabel.svelte';
 	import { Shield } from 'lucide-svelte';
@@ -41,7 +42,7 @@
 		try {
 			fircStatus.set(await api.fircCheckUpdate());
 		} catch (e) {
-			actionError = e instanceof Error ? e.message : String(e);
+			actionError = failureText(m.failure_not_done(), e);
 		} finally {
 			checking = false;
 		}
@@ -55,7 +56,7 @@
 		try {
 			await api.fircPackageOp(action);
 		} catch (e) {
-			actionError = e instanceof Error ? e.message : String(e);
+			actionError = failureText(m.failure_not_done(), e);
 		} finally {
 			submitting = false;
 		}

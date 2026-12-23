@@ -4,6 +4,7 @@
 
 pub mod disk;
 pub mod exclusive;
+pub mod install;
 mod orphan;
 pub mod proxy;
 mod sup;
@@ -12,8 +13,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use awgm_proto::CONTRACT;
 use awgm_proto::events::{Dep, ModuleState};
-use awgm_proto::manifest::Manifest;
+use awgm_proto::manifest::{Foreign, Manifest};
 use awgm_proto::name::ModuleName;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -23,7 +25,7 @@ use crate::log;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
 #[cfg(test)]
-pub(crate) use sup::tests::module as test_module;
+pub(crate) use sup::tests::{hold as hold_clock, mkfifo, module as test_module};
 
 /// Откуда модуль.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,16 +46,60 @@ pub struct Installed {
 }
 
 /// Модуль установлен, но файлы его негодны (B14): в списке он `failed` с этой причиной.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Broken {
     pub name: ModuleName,
+    /// `None` — манифест не прочитан.
+    pub version: Option<String>,
     pub reason: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Found {
     Ok(Installed),
     Broken(Broken),
+    /// Сторонний под другой контракт, манифест целиком не разобрать (Q11): в списке он `outdated`.
+    Foreign(Foreign),
+}
+
+impl Found {
+    pub fn name(&self) -> &ModuleName {
+        match self {
+            Found::Ok(i) => &i.manifest.name,
+            Found::Broken(b) => &b.name,
+            Found::Foreign(f) => &f.name,
+        }
+    }
+
+    /// `None` — файлы повреждены или контракт чужой.
+    fn installed(&self) -> Option<&Installed> {
+        if let Found::Ok(i) = self { Some(i) } else { None }
+    }
+
+    /// `None` — не прочитана.
+    fn version(&self) -> Option<&str> {
+        match self {
+            Found::Ok(i) => Some(&i.manifest.version),
+            Found::Broken(b) => b.version.as_deref(),
+            Found::Foreign(f) => f.version.as_deref(),
+        }
+    }
+
+    /// Чем негоден; у исправного — `None`.
+    fn reason(&self) -> Option<String> {
+        match self {
+            Found::Ok(_) => None,
+            Found::Broken(b) => Some(b.reason.clone()),
+            Found::Foreign(_) => Some(wrong_contract()),
+        }
+    }
+}
+
+const NO_KMOD: &str = "requires.kmod не поддержан";
+
+/// Причина `outdated` стороннего модуля (Q11).
+pub(crate) fn wrong_contract() -> String {
+    format!("нужна версия модуля для контракта {CONTRACT}")
 }
 
 /// Установленные модули: одна карта на надзор и право группы. Замок не держится через `await`;
@@ -74,8 +120,8 @@ impl Registry {
         let mut slots = BTreeMap::new();
         for f in found {
             let s = Slot::new(f);
-            if let Some(old) = slots.insert(s.name.clone(), Arc::new(s)) {
-                return Err(format!("модуль {} задан дважды", old.name));
+            if let Some(old) = slots.insert(s.name().clone(), Arc::new(s)) {
+                return Err(format!("модуль {} задан дважды", old.name()));
             }
         }
         Ok(Registry(Arc::new(Mutex::new(Reg { slots, closed: false }))))
@@ -83,11 +129,11 @@ impl Registry {
 
     /// Манифест модуля с годными файлами.
     pub fn manifest(&self, name: &str) -> Option<Arc<Manifest>> {
-        Some(self.slot(name)?.installed.as_ref()?.manifest.clone())
+        Some(self.slot(name)?.found.installed()?.manifest.clone())
     }
 
     fn slot(&self, name: &str) -> Option<Arc<Slot>> {
-        self.lock().slots.values().find(|s| s.name.as_str() == name).cloned()
+        self.lock().slots.values().find(|s| s.name().as_str() == name).cloned()
     }
 
     fn slots(&self) -> Vec<Arc<Slot>> {
@@ -105,10 +151,12 @@ impl Registry {
 }
 
 /// Каталоги модулей: `run` — сокеты и рабочие каталоги (`/var/run/awgm-core`), `data` —
-/// файлы данных (`<data-dir>/modules`, общий с модулем ядра, В11).
+/// файлы данных (`<data-dir>/modules`, общий с модулем ядра, В11). `fetch` — бинарь `awgm-fetch`:
+/// модулю и установщику один и тот же.
 pub struct Paths {
     pub run: PathBuf,
     pub data: PathBuf,
+    pub fetch: PathBuf,
 }
 
 /// Сокет модуля `mod-<имя>.sock` в каталоге `run`: его слушает модуль, туда ходит прокси.
@@ -120,8 +168,9 @@ pub fn sock_path(run: &Path, name: &ModuleName) -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct ModuleInfo {
     pub name: ModuleName,
-    /// `None` — файлы повреждены.
+    /// `None` — файлы повреждены или манифест чужого контракта.
     pub manifest: Option<Arc<Manifest>>,
+    pub version: Option<String>,
     pub source: Source,
     pub state: ModuleState,
     pub reason: Option<String>,
@@ -132,9 +181,16 @@ pub struct ModuleInfo {
     pub startable: bool,
 }
 
+impl ModuleInfo {
+    /// Файлы повреждены (B14); чужой контракт — не порча.
+    pub fn broken(&self) -> bool {
+        self.manifest.is_none() && self.state == ModuleState::Failed
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyError {
-    /// Модуль собран не с этой версией ядра (MODULES.md §4): 409 `version_mismatch`.
+    /// Модуль собран не с этой версией ядра, сторонний — не с этим контрактом (MODULES.md §4): 409 `version_mismatch`.
     VersionMismatch,
 }
 
@@ -142,13 +198,25 @@ pub enum ReadyError {
 pub enum ActionError {
     NotFound,
     Conflict(ModuleState),
+    /// Прежний процесс держит замок и не снялся; готовая причина.
+    Prior(ModuleState, String),
     /// Модули остановлены (`shutdown`).
     Closed,
-    /// Файл данных не удалён.
+    /// Отказ системы: файл данных не удалён; не проверить, жив ли прежний процесс.
     Io(String),
 }
 
-/// То, что видят читатели реестра; пишет только задача-владелец модуля.
+/// Чем не удался хук удаления (`Claim::hook`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookError {
+    /// Причина — для панели: последняя строка `E ` хука, иначе код, сигнал, срок или отказ
+    /// запуска.
+    Failed(String),
+    /// Ядро останавливается.
+    Closed,
+}
+
+/// То, что видят читатели реестра; пишет только задача-владелец модуля, `claimed` — `Claim`.
 pub(crate) struct Shared {
     state: ModuleState,
     reason: Option<String>,
@@ -156,42 +224,53 @@ pub(crate) struct Shared {
     startable: bool,
     tail: VecDeque<String>,
     pid: Option<i32>,
+    /// Модуль занят (`Modules::claim`): владелец его не запускает.
+    claimed: bool,
 }
 
 impl Shared {
     fn new(pid: Option<i32>) -> Shared {
-        Shared { state: ModuleState::Stopped, reason: None, waiting_for: None, startable: false, tail: VecDeque::new(), pid }
+        Shared { state: ModuleState::Stopped, reason: None, waiting_for: None, startable: false, tail: VecDeque::new(), pid, claimed: false }
     }
 }
 
 pub(crate) struct Slot {
-    name: ModuleName,
-    /// `None` — файлы повреждены: владельца нет, состояние не меняется.
-    installed: Option<Installed>,
+    /// Не `Ok` — состояние всегда `failed` или `outdated`, владелец (`sup::broken`) только снимает
+    /// процесс прежнего ядра.
+    found: Found,
     sh: Mutex<Shared>,
 }
 
 impl Slot {
     fn new(f: Found) -> Slot {
-        let sh = Shared::new(None);
-        match f {
-            Found::Ok(i) => Slot { name: i.manifest.name.clone(), installed: Some(i), sh: Mutex::new(sh) },
-            Found::Broken(b) => {
-                Slot { name: b.name, installed: None, sh: Mutex::new(Shared { state: ModuleState::Failed, reason: Some(b.reason), ..sh }) }
-            }
-        }
+        let state = match &f {
+            Found::Ok(_) => ModuleState::Stopped,
+            Found::Broken(_) => ModuleState::Failed,
+            Found::Foreign(_) => ModuleState::Outdated,
+        };
+        let sh = Shared { state, reason: f.reason(), ..Shared::new(None) };
+        Slot { found: f, sh: Mutex::new(sh) }
+    }
+
+    fn name(&self) -> &ModuleName {
+        self.found.name()
     }
 
     fn state(&self) -> ModuleState {
         lock(&self.sh).state
     }
 
-    /// Повреждённый — причиной в журнал: владельца, который её напечатал бы, нет.
+    /// Повреждённый — причиной в журнал.
     fn log_broken(&self) {
-        if self.installed.is_none() {
-            log::error(format_args!("модуль {}: {}", self.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
+        if let Found::Broken(b) = &self.found {
+            log::error(format_args!("модуль {}: {}", b.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
         }
     }
+}
+
+/// Модуль отпущен: состояние прежнее, а «Запустить» снова применимо.
+fn released() -> Event {
+    Event::Invalidated { resource: "modules".to_owned(), reason: "released".to_owned() }
 }
 
 /// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
@@ -223,19 +302,59 @@ struct Hand {
 struct Env {
     paths: Arc<Paths>,
     bus: Bus,
-    tunnels: Tunnels,
+    /// `None` — зависимость `tunnel` не выполнена.
+    tunnels: Option<Tunnels>,
+    boot: Boot,
 }
 
-/// Записи реестра — через `adopt`: задача-владелец на каждый исправный модуль, запуск — в ней.
-pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
-    let env = Env { paths: Arc::new(paths), bus, tunnels };
+impl Env {
+    /// Задача-владелец записи; начинает, когда прежний владелец этого имени (`old`) кончен: файлы
+    /// сокета и замка у них общие.
+    fn owner(&self, slot: &Arc<Slot>, reg: &Registry, old: Option<Hand>) -> Hand {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (me, reg) = (slot.clone(), reg.clone());
+        let ended = async move {
+            if let Some(h) = old {
+                let _ = h.tx.send(Cmd::Shutdown);
+                let _ = h.task.await;
+            }
+        };
+        let task = match slot.found.installed() {
+            Some(i) => {
+                let o = sup::Owner::new(i.clone(), me, reg, self, rx);
+                tokio::spawn(async move {
+                    ended.await;
+                    o.run().await;
+                })
+            }
+            None => {
+                let (paths, bus) = (self.paths.clone(), self.bus.clone());
+                tokio::spawn(async move {
+                    ended.await;
+                    sup::broken(me, reg, paths, bus, rx).await;
+                })
+            }
+        };
+        Hand { tx, task }
+    }
+}
+
+/// Запускать ли модули.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Boot {
+    Run,
+    /// Никогда — ни на старте, ни по просьбе, ни по событию (`awgm-core cleanup`). Процесс прежнего
+    /// ядра снимается, занять модуль и выполнить хук удаления можно.
+    Held,
+}
+
+/// Записи реестра — через `adopt`: задача-владелец на каждый модуль, запуск — в ней.
+pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Option<Tunnels>, boot: Boot) -> Modules {
+    let env = Env { paths: Arc::new(paths), bus, tunnels, boot };
     let m = Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: Some(env) }) };
     for s in m.x.reg.slots() {
-        s.log_broken();
-        if let Some(i) = s.installed.clone() {
-            // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
-            let _ = m.adopt(Found::Ok(i));
-        }
+        // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
+        let _ = m.adopt(s.found.clone());
     }
     m
 }
@@ -254,18 +373,14 @@ impl Modules {
                 return Err(ActionError::Closed);
             }
             let mut hands = lock(&self.x.hands);
-            // Исправная запись без владельца — из `spawn`: он её сейчас и получает.
-            if let Some(old) = r.slots.get(&slot.name)
-                && (old.installed.is_none() || hands.contains_key(&slot.name))
+            // Запись без владельца — из `spawn`: он её сейчас и получает.
+            if let Some(old) = r.slots.get(slot.name())
+                && hands.contains_key(slot.name())
             {
                 return Err(ActionError::Conflict(old.state()));
             }
-            if let Some(i) = &slot.installed {
-                let (tx, rx) = mpsc::unbounded_channel();
-                let owner = sup::Owner::new(i.clone(), slot.clone(), self.x.reg.clone(), env, rx);
-                hands.insert(slot.name.clone(), Hand { tx, task: tokio::spawn(owner.run()) });
-            }
-            r.slots.insert(slot.name.clone(), slot.clone());
+            hands.insert(slot.name().clone(), env.owner(&slot, &self.x.reg, None));
+            r.slots.insert(slot.name().clone(), slot.clone());
         }
         slot.log_broken();
         env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "added".to_owned() });
@@ -290,14 +405,16 @@ impl Modules {
             .map(|s| {
                 let sh = lock(&s.sh);
                 ModuleInfo {
-                    name: s.name.clone(),
-                    manifest: s.installed.as_ref().map(|i| i.manifest.clone()),
-                    source: s.installed.as_ref().map_or(Source::Disk, |i| i.source),
+                    name: s.name().clone(),
+                    manifest: s.found.installed().map(|i| i.manifest.clone()),
+                    version: s.found.version().map(str::to_owned),
+                    source: s.found.installed().map_or(Source::Disk, |i| i.source),
                     state: sh.state,
                     reason: sh.reason.clone(),
                     waiting_for: sh.waiting_for.clone(),
                     stderr_tail: sh.tail.iter().cloned().collect(),
-                    startable: sh.startable,
+                    // Процесс при `startable` — только хук, брошенный вызвавшим.
+                    startable: sh.startable && !sh.claimed && sh.pid.is_none(),
                 }
             })
             .collect()
@@ -310,20 +427,17 @@ impl Modules {
     /// Путь `mod-<имя>.sock`.
     pub fn sock(&self, name: &str) -> Option<PathBuf> {
         let s = self.x.reg.slot(name)?;
-        Some(sock_path(&self.x.env.as_ref()?.paths.run, &s.name))
+        Some(sock_path(&self.x.env.as_ref()?.paths.run, s.name()))
     }
 
     fn tx(&self, name: &str) -> Option<mpsc::UnboundedSender<Cmd>> {
         lock(&self.x.hands).iter().find(|(n, _)| n.as_str() == name).map(|(_, h)| h.tx.clone())
     }
 
-    /// Команда владельцу и его ответ; владельца нет: остановлены — `Closed`, повреждён —
-    /// `Conflict`.
+    /// Команда владельцу и его ответ; владельца нет — остановлены, `Closed`.
     async fn act(&self, name: &str, cmd: fn(oneshot::Sender<Result<(), ActionError>>) -> Cmd) -> Result<(), ActionError> {
         let Some(owner) = self.tx(name) else {
-            let r = self.x.reg.lock();
-            let s = r.slots.values().find(|s| s.name.as_str() == name).ok_or(ActionError::NotFound)?;
-            return Err(if r.closed { ActionError::Closed } else { ActionError::Conflict(s.state()) });
+            return Err(if self.x.reg.slot(name).is_some() { ActionError::Closed } else { ActionError::NotFound });
         };
         let (tx, rx) = oneshot::channel();
         if owner.send(cmd(tx)).is_err() {
@@ -350,6 +464,30 @@ impl Modules {
         self.act(name, Cmd::Reset).await
     }
 
+    /// Остановить и занять: пока `Claim` жив, модуль не запускают ни «Запустить», ни событие, и
+    /// настройки не сбрасывают. Ответ — когда процесса нет. Занят уже — `Conflict`; процесс прежнего
+    /// ядра не снялся — `Prior`, не проверить его — `Io`; после `shutdown` — `Closed`. Отмена:
+    /// начатая остановка доводится до конца, модуль свободен и остаётся `stopped`.
+    pub async fn claim(&self, name: &str) -> Result<Claim, ActionError> {
+        let claim = {
+            let r = self.x.reg.lock();
+            let slot = r.slots.values().find(|s| s.name().as_str() == name).ok_or(ActionError::NotFound)?;
+            if r.closed {
+                return Err(ActionError::Closed);
+            }
+            let mut sh = lock(&slot.sh);
+            if sh.claimed {
+                return Err(ActionError::Conflict(sh.state));
+            }
+            sh.claimed = true;
+            // До ожидания: брошенное будущее отпускает модуль само.
+            Claim { m: self.clone(), slot: slot.clone(), retired: false }
+        };
+        self.act(name, Cmd::Claim).await?;
+        // Остановка ядра, начатая за время ожидания: дальше занявшему делать нечего.
+        if self.x.reg.lock().closed { Err(ActionError::Closed) } else { Ok(claim) }
+    }
+
     /// Остановка всех модулей одновременно; ожидание зависимостей и запуск по событию
     /// прекращаются, новых модулей нет (`adopt` — `Closed`). Команда уходит владельцам в момент
     /// вызова, ожидание — в возвращённом будущем: вызвавший до закрытия шины знает, что
@@ -370,10 +508,11 @@ impl Modules {
         }
     }
 
-    /// `POST /ready`: версия модуля — версия ядра (выпуск один); переход `starting → running`
-    /// сделан к возврату.
-    pub async fn ready(&self, name: &ModuleName, version: &str) -> Result<(), ReadyError> {
-        if version != crate::VERSION {
+    /// `POST /ready`: версия модуля — версия ядра (выпуск один), у стороннего сверяется номер
+    /// контракта (Q11); переход `starting → running` сделан к возврату.
+    pub async fn ready(&self, name: &ModuleName, version: &str, contract: u32) -> Result<(), ReadyError> {
+        let fits = if name.is_third_party() { contract == CONTRACT } else { version == crate::VERSION };
+        if !fits {
             return Err(ReadyError::VersionMismatch);
         }
         let Some(tx) = self.tx(name.as_str()) else { return Ok(()) };
@@ -433,5 +572,94 @@ impl Modules {
             lock(&reg.slot(name.as_str()).unwrap().sh).pid = pid;
         }
         Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: None }) }
+    }
+}
+
+/// Занятый модуль (`Modules::claim`): процесса нет и без `hook` не будет. Брошен — модуль
+/// свободен и остаётся остановленным, панель узнаёт об этом инвалидацией `modules`. О самом
+/// занятии публикует вызвавший — вместе с началом своей операции.
+pub struct Claim {
+    m: Modules,
+    slot: Arc<Slot>,
+    /// Этой записи в реестре уже нет: владелец доживает занятым и ничего не запустит.
+    retired: bool,
+}
+
+impl Claim {
+    /// Хук удаления (MODULES.md §4): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
+    /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
+    /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают.
+    pub async fn hook(&self) -> Result<(), HookError> {
+        if self.m.x.reg.lock().closed {
+            return Err(HookError::Closed);
+        }
+        // Владельца нет или он кончился, не ответив, — ядро останавливается.
+        let owner = self.m.tx(self.slot.name().as_str()).ok_or(HookError::Closed)?;
+        let (tx, rx) = oneshot::channel();
+        let _ = owner.send(Cmd::Hook(tx));
+        rx.await.unwrap_or(Err(HookError::Closed))
+    }
+
+    /// Запись заменена одной операцией (П5), имя в `f` то же: ни список, ни право группы не видят
+    /// модуль отсутствующим. Новый владелец запускает модуль, как при старте ядра. После
+    /// `shutdown` — `Closed`, запись прежняя.
+    pub async fn replace(mut self, f: Found) -> Result<(), ActionError> {
+        let x = self.m.x.clone();
+        // Записи без окружения занять нельзя: `claim` ждёт владельца.
+        let Some(env) = &x.env else { return Err(ActionError::Closed) };
+        let slot = Arc::new(Slot::new(f));
+        {
+            let mut r = x.reg.lock();
+            if r.closed {
+                return Err(ActionError::Closed);
+            }
+            let mut hands = lock(&x.hands);
+            let old = hands.remove(slot.name());
+            hands.insert(slot.name().clone(), env.owner(&slot, &x.reg, old));
+            r.slots.insert(slot.name().clone(), slot.clone());
+            self.retired = true;
+        }
+        slot.log_broken();
+        env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "replaced".to_owned() });
+        Ok(())
+    }
+
+    /// Модуля больше нет: владелец кончен, имя свободно. Право группы и файлы — дело
+    /// вызвавшего. После `shutdown` — `Closed`, запись остаётся. Запись убирается одним
+    /// участком после того, как процесса нет: до него отмена оставляет модуль установленным и
+    /// свободным, после — ничего не меняет. Файлы сокета и замка прежний владелец больше не
+    /// трогает — они уже могут быть у новой записи с тем же именем.
+    pub async fn retire(mut self) -> Result<(), ActionError> {
+        // Хук, брошенный вызвавшим.
+        self.m.act(self.slot.name().as_str(), Cmd::Claim).await?;
+        let x = self.m.x.clone();
+        let hand = {
+            let mut r = x.reg.lock();
+            if r.closed {
+                return Err(ActionError::Closed);
+            }
+            r.slots.remove(self.slot.name());
+            self.retired = true;
+            lock(&x.hands).remove(self.slot.name())
+        };
+        if let Some(env) = &x.env {
+            env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "removed".to_owned() });
+        }
+        if let Some(h) = hand {
+            let _ = h.tx.send(Cmd::Shutdown);
+            let _ = h.task.await;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if !self.retired {
+            lock(&self.slot.sh).claimed = false;
+            if let Some(env) = &self.m.x.env {
+                env.bus.publish(released());
+            }
+        }
     }
 }

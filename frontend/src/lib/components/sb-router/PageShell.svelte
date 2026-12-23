@@ -45,7 +45,7 @@
 <div class="sb-shell">
   <header class="sb-header">
     <div class="title-block">
-      <h1 class="title">{m.sb_router_shell_title()}</h1>
+      <h2 class="title">{m.sb_router_shell_title()}</h2>
       {#if subtitle}<div class="subtitle">{subtitle}</div>{/if}
     </div>
 

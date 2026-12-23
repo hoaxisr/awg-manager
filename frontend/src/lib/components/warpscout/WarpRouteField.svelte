@@ -62,9 +62,6 @@
 		return out;
 	});
 
-	// Dropdown держит выбранное у себя: после неудачного сохранения
-	// пересоздаём его, чтобы он снова показывал сохранённый маршрут.
-	let failures = $state(0);
 	let rootEl = $state<HTMLDivElement | null>(null);
 
 	// Маршрут сохраняется сразу, одним выбором.
@@ -73,8 +70,7 @@
 		if (await st.saveConfig({ scanInterface: ifname || undefined })) {
 			notifications.success(m.warpscout_route_saved({ label: routeDisplayLabel(routes, defaultWan, ifname) }));
 		} else {
-			failures++;
-			// Новый Dropdown — новая кнопка: фокус возвращаем на неё, а не теряем в body.
+			// На время сохранения список выключен и теряет фокус — возвращаем его, а не бросаем в body.
 			await tick();
 			rootEl?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')?.focus();
 		}
@@ -82,17 +78,15 @@
 </script>
 
 <div class="route-field" bind:this={rootEl}>
-	{#key failures}
-		<Dropdown
-			label={m.freevpn_route_label()}
-			help={m.warpscout_route_pop_hint()}
-			value={selected}
-			{options}
-			disabled={st.saving}
-			fullWidth
-			onchange={select}
-		/>
-	{/key}
+	<Dropdown
+		label={m.freevpn_route_label()}
+		help={m.warpscout_route_pop_hint()}
+		value={selected}
+		{options}
+		disabled={st.saving}
+		fullWidth
+		onchange={select}
+	/>
 </div>
 
 <style>

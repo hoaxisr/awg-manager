@@ -1,6 +1,6 @@
-/** Тело блока `@media (max-width: 760px)` из исходника компонента (по балансу скобок). */
+/** Тело блока `@media`/`@container (max-width: 760px)` из исходника компонента (по балансу скобок). */
 export function phoneBlock(source: string): string {
-	const start = source.indexOf('@media (max-width: 760px)');
+	const start = source.search(/@(media|container) \(max-width: 760px\)/);
 	if (start < 0) throw new Error('no phone media block');
 	const open = source.indexOf('{', start);
 	let depth = 0;

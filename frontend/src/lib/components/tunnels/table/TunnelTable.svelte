@@ -5,7 +5,7 @@
 	import { glueUnits } from '$lib/utils/format';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { notifications } from '$lib/stores/notifications';
-	import { Toggle, TableSortHeader, RowMenu, Badge } from '$lib/components/ui';
+	import { Toggle, TableSortHeader, RowMenu, Badge, PingButton } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
 	import type { TunnelColumn, TunnelRowView } from './types';
 
@@ -33,8 +33,11 @@
 	}
 
 	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, nameLabel, menu: rowMenu, expansion, ariaLabel }: Props = $props();
+
+	const hasPing = $derived(columns.some((c) => c.id === 'ping'));
 </script>
 
+<div class="table-box">
 <table class="tunnel-table" aria-label={ariaLabel}>
 	<thead>
 		<tr>
@@ -72,7 +75,7 @@
 	</thead>
 	<tbody>
 		{#each rows as row (row.key)}
-			<tr class:row-open={row.expand?.open && expansion}>
+			<tr class:row-open={row.expand?.open && expansion} class:has-ping={hasPing}>
 				<td class="col-toggle">
 					{#if row.toggle}
 						<span title={row.toggle.title}>
@@ -82,6 +85,7 @@
 								loading={row.toggle.busy}
 								disabled={row.toggle.disabled}
 								ariaLabel={row.name}
+								spinner="overlay"
 								controlled
 								onchange={() => row.toggle?.onchange()}
 							/>
@@ -92,7 +96,7 @@
 					{#if row.expand}
 						<button
 							type="button"
-							class="expander"
+							class="expander hit-area"
 							aria-expanded={row.expand.open}
 							aria-label={row.expand.open ? m.tunnels_row_collapse_aria({ name: row.name }) : m.tunnels_row_expand_aria({ name: row.name })}
 							aria-controls={row.expand.open ? `${uid}-${row.key}` : undefined}
@@ -112,7 +116,9 @@
 						{@const label = row.activity === 'online' ? m.tunnels_activity_online() : m.tunnels_activity_offline()}
 						<span class="activity activity-{row.activity}" role="img" aria-label={label} title={label}></span>
 					{/if}
-					{#if row.onopen}
+					{#if row.href}
+						<a class="name-link" href={row.href}>{row.name}</a>
+					{:else if row.onopen}
 						<button type="button" class="name-link" onclick={row.onopen}>{row.name}</button>
 					{:else}
 						<span class="name-text">{row.name}</span>
@@ -121,7 +127,7 @@
 						{@const value = row.copy}
 						<button
 							type="button"
-							class="copy-btn"
+							class="copy-btn hit-area"
 							aria-label="{m.common_copy()}: {row.name}"
 							title={m.common_copy()}
 							onclick={() => copyValue(value)}
@@ -131,7 +137,7 @@
 					{/if}
 					{#if row.notDefaultRoute}
 						<span class="name-badge">
-							<Badge variant="error" size="xs" title={m.tunnels_default_route_badge_title()}>not default</Badge>
+							<Badge variant="muted" size="xs" title={m.tunnels_default_route_badge_title()}>{m.tunnels_default_route_badge()}</Badge>
 						</span>
 					{/if}
 					{#if row.warpAutopilot}
@@ -142,10 +148,10 @@
 					{#if col.id === 'type'}
 						<td class="col-type row-line2">
 							<span>{row.type ?? ''}</span>
-							{#if row.typeSub}<span class="sub"> · {row.typeSub}</span>{/if}
+							{#if row.typeSub}<span class="sub" class:wide-only={row.typeSubWide}> · {row.typeSub}</span>{/if}
 						</td>
 					{:else if col.id === 'server'}
-						<td class="col-server" class:col-phone={col.phone}>
+						<td class="col-server" class:col-phone={col.phone} class:masked={row.server?.hidden}>
 							{#if row.server}
 								{#if !row.server.hidden}
 									<span>{row.server.host}{row.server.port ? ':' + row.server.port : ''}</span>
@@ -154,7 +160,7 @@
 								{/if}
 								<button
 									type="button"
-									class="eye"
+									class="eye hit-area"
 									aria-label={row.server.hidden ? m.common_show() : m.common_hide()}
 									title={row.server.hidden ? m.common_show() : m.common_hide()}
 									onclick={row.server.ontoggle}
@@ -171,7 +177,21 @@
 						<td class="col-node sub" class:col-phone={col.phone}>{row.node ?? ''}</td>
 					{:else if col.id === 'state'}
 						<td class="col-state row-line1" title={row.state?.title ?? row.state?.label}>
-							{#if row.state}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{/if}
+							{#if row.state}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{#if row.state.sub}<span class="sub">{' · '}{glueUnits(row.state.sub)}</span>{/if}{/if}
+						</td>
+					{:else if col.id === 'ping'}
+						<td class="col-ping">
+							{#if row.ping}
+								<PingButton
+									label={row.ping.label}
+									state={row.ping.state}
+									title={row.ping.title}
+									checking={row.ping.checking}
+									ariaLabel={m.tunnel_ping_aria({ name: row.name, ping: row.ping.label })}
+									refreshIcon
+									onclick={row.ping.onclick}
+								/>
+							{/if}
 						</td>
 					{:else if col.id === 'text'}
 						{@const cell = row.cells?.[col.key]}
@@ -205,8 +225,20 @@
 		{/each}
 	</tbody>
 </table>
+</div>
 
 <style>
+	/* Складывается по ширине своего места, а не окна: рядом с меню страница уже окна. */
+	.table-box {
+		container-type: inline-size;
+	}
+
+	/* Контейнер — отдельный слой: меню нижней строки иначе ушло бы под следующий раздел. */
+	.table-box:has(:global(.row-menu-list)) {
+		position: relative;
+		z-index: 1;
+	}
+
 	.tunnel-table {
 		width: 100%;
 		border-collapse: collapse;
@@ -251,16 +283,17 @@
 		text-align: left;
 	}
 
-	.name-link:hover {
-		text-decoration: underline;
-	}
-
 	.name-text {
 		font-weight: 500;
 	}
 
+	/* Отступ до значка — у имени: значок, ушедший на свою строку, стоит вровень с именем. */
+	.name-link:not(:last-child),
+	.name-text:not(:last-child) {
+		margin-right: 6px;
+	}
+
 	.name-badge {
-		margin-left: 6px;
 		vertical-align: middle;
 	}
 
@@ -296,12 +329,16 @@
 		background: var(--color-bg-secondary);
 	}
 
-	.col-server {
+	td.col-server {
 		font-family: var(--font-mono);
 	}
 
 	.sub {
 		color: var(--color-text-muted);
+	}
+
+	.col-ping {
+		white-space: nowrap;
 	}
 
 	.eye,
@@ -350,8 +387,26 @@
 		color: var(--color-text-muted);
 	}
 
-	/* Телефон: 760 = TUNNEL_MOBILE_LAYOUT_MAX_WIDTH_PX; CSS константу не импортирует. Строка = [переключатель | две линии | ⋮]. */
-	@media (max-width: 760px) {
+	@container (min-width: 871px) {
+		.masked {
+			white-space: nowrap;
+		}
+	}
+
+	/* Планшет и узкое окно: без этого таблица не помещается. */
+	@container (max-width: 870px) {
+		.wide-only {
+			display: none;
+		}
+
+		th,
+		td {
+			padding-inline: 6px;
+		}
+	}
+
+	/* Узкое место (телефон, планшет, окно 1024 рядом с меню): строка = [переключатель | две линии | ⋮]. */
+	@container (max-width: 760px) {
 		thead,
 		.col-server:not(.col-phone),
 		.col-node:not(.col-phone),
@@ -361,13 +416,15 @@
 
 		tbody tr {
 			display: grid;
-			/* Имени не меньше 40%; колонка справа не уже трафика, длинное состояние (сервер · задержка · авто) обрезается. */
+			/* Состояние — своей строкой и с переносом: справа от имени оно обрезалось до двух слов. */
 			grid-template-columns: auto minmax(40%, 1fr) auto auto;
 			grid-template-areas:
-				'toggle name state menu'
+				'toggle name name menu'
+				'toggle state state menu'
 				'toggle type traffic menu';
 			align-items: center;
 			column-gap: 8px;
+			row-gap: 2px;
 			padding: 8px 12px;
 			border-bottom: 1px solid var(--color-border);
 		}
@@ -401,7 +458,8 @@
 			display: flex;
 			align-items: center;
 			min-width: 0;
-			overflow: hidden;
+			/* По вертикали не режем: зона нажатия кнопки копирования выше строки. */
+			overflow: clip visible;
 			white-space: nowrap;
 		}
 
@@ -426,9 +484,19 @@
 		tbody tr .col-state {
 			grid-area: state;
 			min-width: 0;
-			overflow: hidden;
-			text-overflow: ellipsis;
-			white-space: nowrap;
+			overflow-wrap: anywhere;
+			font-size: 13px;
+		}
+
+		/* Колонка «Пинг» есть — состояние уступает ей место справа. */
+		tbody tr.has-ping .col-state {
+			grid-column: 2;
+		}
+
+		tbody tr .col-ping {
+			grid-row: 2;
+			grid-column: 3;
+			justify-self: end;
 		}
 
 		tbody tr .col-type {

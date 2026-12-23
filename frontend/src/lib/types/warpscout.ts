@@ -229,6 +229,10 @@ export interface WarpScoutState {
 	supportsAsc3?: boolean;
 	supportsKernelAwg31?: boolean;
 	proton?: ProtonAccount | null;
+	/** Последнее автопродление ключа или обновление серверов не удалось: причина. */
+	protonError?: string;
+	/** Туннель не удалось перевести на новый ключ: причина. */
+	protonMoveError?: string;
 	protonUnreadable?: boolean;
 }
 
@@ -249,6 +253,8 @@ export interface ProtonAccount {
 	certRefresh?: string;
 	servers: ProtonServer[] | null;
 	serversAt?: string;
+	/** Прежние ключи, с которых туннель ещё не переведён на текущий. */
+	oldKeys?: string[];
 }
 
 export interface WarpFindJunkRequest {

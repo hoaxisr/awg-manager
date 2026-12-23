@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { api } from '$lib/api/client';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
 import { m } from '$lib/i18n';
+import { failure } from '$lib/utils/failure';
+import { formatDuration } from '$lib/utils/format';
+import { noteServerDate } from '$lib/utils/serverClock';
 import {
 	LIMITS,
 	awg3SummaryTag,
@@ -13,6 +17,7 @@ import {
 	formatElapsed,
 	formatSlaPct,
 	formatUptime,
+	hitPlace,
 	humanizeSwapReason,
 	isAttemptAlreadyApplied,
 	isUsableJunkAttempt,
@@ -39,7 +44,7 @@ import {
 	suggestFreeTunnelIpv4,
 	targetSelectable,
 	topColos,
-	warpErrorMessage,
+	warpCause,
 	watchStateView,
 } from './warpscoutUi';
 
@@ -107,13 +112,48 @@ describe('warpscoutUi', () => {
 		expect(watchStateView('weird').label).toBe('weird');
 	});
 
-	it('warpErrorMessage uses codes and keeps INVALID_INPUT message', () => {
-		const invalid = Object.assign(new Error('профиль «x» — не выбран туннель'), { code: 'INVALID_INPUT' });
-		expect(warpErrorMessage(invalid)).toBe('профиль «x» — не выбран туннель');
-		const busy = Object.assign(new Error('scan running'), { code: 'WARP_BUSY' });
-		expect(warpErrorMessage(busy)).toContain('Сканер занят');
-		expect(warpErrorMessage(busy)).toContain('scan running');
-		expect(warpErrorMessage(new Error('boom'))).toBe('boom');
+	it('warpCause puts scanner codes into words and leaves other errors as they are', async () => {
+		// Ошибку делает настоящий клиент: где в ней код, решает он.
+		const refused = async (code: string, message: string): Promise<unknown> => {
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async () => new Response(JSON.stringify({ error: true, message, code }), {
+					status: 409,
+					headers: { 'Content-Type': 'application/json' },
+				})),
+			);
+			try {
+				return await api.warpscoutScanStop().then(() => null, (e: unknown) => e);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		};
+		const invalid = await refused('INVALID_INPUT', 'профиль «x» — не выбран туннель');
+		expect(warpCause(invalid)).toBe(invalid);
+		expect((invalid as Error).message).toBe('профиль «x» — не выбран туннель');
+		const offline = new TypeError('Failed to fetch');
+		expect(warpCause(offline)).toBe(offline);
+		// Ответ сервера — под «Подробности», а не вторым текстом о том же.
+		expect(failure(warpCause(await refused('WARP_ENGINE_MISSING', 'модуль сканера awgm-warpscout не найден')))).toEqual({
+			reason: 'модуль сканера awgm-warpscout не установлен',
+			details: 'модуль сканера awgm-warpscout не найден',
+		});
+	});
+
+	it('formatUptime counts by the clock of the router, not of the browser', () => {
+		const since = new Date(Date.now() + 3 * 3600_000).toISOString();
+		noteServerDate(new Date(Date.now() + 5 * 3600_000 + 30_000).toUTCString());
+		try {
+			expect(formatUptime(since)).toBe(formatDuration(2 * 3600));
+		} finally {
+			noteServerDate(new Date().toUTCString());
+		}
+	});
+
+	it('hitPlace names the exit country and falls back to the data centre', () => {
+		const h = { endpoint: '', handshakeMs: 0, pingMs: 0, warp: 'on', tgOk: true };
+		expect(hitPlace({ ...h, colo: 'HEL', loc: 'fi' })).toBe('🇫🇮 Финляндия');
+		expect(hitPlace({ ...h, colo: 'HEL', loc: '' })).toBe('HEL');
 	});
 
 	it('targetSelectable requires WARP key and no protection', () => {

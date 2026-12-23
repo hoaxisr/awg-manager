@@ -1,5 +1,5 @@
-//! Имена контракта: имя модуля `[a-z][a-z0-9]{1,15}` и id объекта модуля `[a-z0-9-]{1,32}`
-//! (MODULES.md §0, §1). Значение без проверки не строится: serde идёт через `FromStr`.
+//! Имена контракта: имя модуля `[a-z][a-z0-9]{1,15}`, у стороннего — `x-[a-z][a-z0-9]{1,13}` (Q14),
+//! и id объекта модуля `[a-z0-9-]{1,32}` (MODULES.md §0, §1). Значение без проверки не строится: serde идёт через `FromStr`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -10,6 +10,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleName(String);
 
+/// Начало имени стороннего модуля.
+pub(crate) const THIRD_PARTY: &str = "x-";
+
+/// Имена, занятые ядром: сервер AmneziaWG ведёт оно, ему же — ресурс и страница `servers`; `core` —
+/// владелец его инструментов MCP (MODULES.md §0).
+const RESERVED: &[&str] = &["core", "servers"];
+
 /// Id объекта у модуля (часть метки интерфейса NDMS).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OwnId(String);
@@ -18,11 +25,23 @@ impl FromStr for ModuleName {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, String> {
-        let b = s.as_bytes();
-        let ok = (2..=16).contains(&b.len())
+        if RESERVED.contains(&s) {
+            return Err(format!("имя модуля {s:?} занято ядром"));
+        }
+        // Дефис — только здесь: по нему кончается имя в `NN-awgm-<модуль>-*`.
+        let b = s.strip_prefix(THIRD_PARTY).unwrap_or(s).as_bytes();
+        let ok = b.len() >= 2
+            && s.len() <= 16
             && b[0].is_ascii_lowercase()
             && b[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        if ok { Ok(ModuleName(s.to_owned())) } else { Err(format!("имя модуля {s:?}: нужно [a-z][a-z0-9]{{1,15}}")) }
+        if ok { Ok(ModuleName(s.to_owned())) } else { Err(format!("имя модуля {s:?}: нужно [a-z][a-z0-9]{{1,15}} или x-[a-z][a-z0-9]{{1,13}}")) }
+    }
+}
+
+impl ModuleName {
+    /// Сторонний модуль: каталогу выпуска такие имена не принадлежат.
+    pub fn is_third_party(&self) -> bool {
+        self.0.starts_with(THIRD_PARTY)
     }
 }
 
@@ -91,5 +110,32 @@ mod tests {
         assert!(serde_json::from_str::<ModuleName>(r#""Hello""#).is_err());
         assert!(serde_json::from_str::<OwnId>(r#""a_b""#).is_err());
         assert_eq!(serde_json::to_string(&"srv-1".parse::<OwnId>().unwrap()).unwrap(), r#""srv-1""#);
+    }
+
+    // R021, ADR-0024. Мутация: убрать любое имя из `RESERVED` → красный.
+    #[test]
+    fn name_reserved_by_core() {
+        assert_eq!("servers".parse::<ModuleName>(), Err("имя модуля \"servers\" занято ядром".to_owned()));
+        assert_eq!("core".parse::<ModuleName>(), Err("имя модуля \"core\" занято ядром".to_owned()));
+        assert!(serde_json::from_str::<ModuleName>(r#""servers""#).is_err());
+        for s in ["cores", "x-core", "server", "servers1", "ingress", "x-servers"] {
+            assert!(s.parse::<ModuleName>().is_ok(), "{s}");
+        }
+    }
+
+    // Мутации: дефис где угодно → `a-b`, `x-a-b`, `y-ab` приняты; длина без `x-` → 16 букв после него
+    // приняты; `is_third_party` по первой букве → `x1` сторонний — красный.
+    #[test]
+    fn name_third_party_prefix_q14() {
+        for s in ["x-ab", "x-a2345678901234"] {
+            let n: ModuleName = s.parse().unwrap();
+            assert_eq!((n.as_str(), n.is_third_party()), (s, true));
+        }
+        for s in ["x-a", "x-", "x-1a", "x-a23456789012345", "a-b", "x-a-b", "y-ab", "x-Ab", "x-x-ab", "X-ab"] {
+            assert!(s.parse::<ModuleName>().is_err(), "{s:?}");
+        }
+        for s in ["ab", "x1", "xab"] {
+            assert!(!s.parse::<ModuleName>().unwrap().is_third_party(), "{s}");
+        }
     }
 }

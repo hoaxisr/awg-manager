@@ -142,13 +142,19 @@ describe('WarpAccountSection', () => {
 		expect(get(notifications).some((n) => n.message === m.warpscout_acct_registered())).toBe(true);
 	});
 
-	it('without an account shows a grey plate with both ways to get one inside', () => {
+	it('without an account offers both ways to get one', () => {
 		mount({ account: null });
-		const plate = screen.getByText(m.freevpn_acct_none()).closest('.kv-plate');
-		expect(plate).not.toBeNull();
-		expect(plate!.contains(link(m.warpscout_register_btn()))).toBe(true);
-		expect(plate!.contains(link(m.freevpn_acct_alt_link()))).toBe(true);
+		expect(link(m.warpscout_register_btn())).toBeTruthy();
+		expect(link(m.freevpn_acct_alt_link())).toBeTruthy();
 		expect(screen.queryByText(m.freevpn_acct_row_account())).toBeNull();
+	});
+
+	it('reports a failed registration with its reason', async () => {
+		api.warpscoutRegister.mockRejectedValue(new Error('Cloudflare не отвечает'));
+		mount({ account: null });
+		await fireEvent.click(link(m.warpscout_register_btn()));
+		const message = m.failure_action({ action: m.freevpn_fail_register(), reason: 'Cloudflare не отвечает' });
+		await waitFor(() => expect(get(notifications).some((n) => n.type === 'error' && n.message === message)).toBe(true));
 	});
 
 	it('suggests a free IPv4, saves it and closes the address editor', async () => {

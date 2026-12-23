@@ -32,6 +32,7 @@
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { m } from '$lib/i18n';
 	import { Plus, LayoutGrid, Pencil, Trash2 } from 'lucide-svelte';
 	import { Button, ConfirmModal } from '$lib/components/ui';
@@ -173,7 +174,7 @@
 			selected = new Set();
 			await fakeipConfig.loadAll();
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			bulkBusy = false;
 		}
@@ -259,7 +260,7 @@
 			await fakeipConfig.loadAll();
 			notifications.success(m.sb_router_expert_ruleset_deleted());
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		}
 	}
 
@@ -283,13 +284,13 @@
 			}
 
 			if (result.failures.length > 0) {
-				const msg = result.failures.map((f) => `${f.tag}: ${f.error}`).join('; ');
-				notifications.error(m.sb_router_expert_add_failed({ message: msg }));
+				const details = result.failures.map((f) => `${f.tag}: ${f.error}`).join('\n');
+				notifications.error(m.sb_router_expert_add_failed({ message: result.failures.map((f) => f.tag).join(', ') }), { details });
 			} else if (result.added.length > 0 || result.emptyPresets.length === 0) {
 				rsCatalogOpen = false;
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyFailure((message) => m.sb_router_expert_add_failed({ message }), e);
 		} finally {
 			rsCatalogBusy = false;
 		}

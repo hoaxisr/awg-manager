@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import type { AccessPolicyInterface, PolicyGlobalInterface } from '$lib/types';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { ConfirmModal, Badge, Button } from '$lib/components/ui';
 	import { Power, ChevronUp, ChevronDown, Check, Ban, TriangleAlert } from 'lucide-svelte';
 	import { api } from '$lib/api/client';
-	import { notifications } from '$lib/stores/notifications';
 	import {
 		filterPolicyGlobalInterfaces,
 		groupPolicyGlobalInterfaces,
@@ -82,7 +81,7 @@
 			await api.setPolicyInterfaceUp(name, !currentlyUp);
 			onupdate();
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
 		} finally {
 			toggling = '';
 		}

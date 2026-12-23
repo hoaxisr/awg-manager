@@ -5,6 +5,7 @@
 	import type { PeerPresets } from '$lib/types';
 	import { validateClientAllowedIPs, validateRemoteSubnets, formatClientAllowedIPs } from '$lib/utils/peerForm';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 
 	interface Props {
 		/** Текст textarea: CIDR через запятую и/или с новой строки; в API — normalizeClientAllowedIPs. */
@@ -42,7 +43,7 @@
 			const presets = await loadPresets();
 			if (!destroyed) clientAllowedIPs = formatClientAllowedIPs(presets[kind]);
 		} catch (e) {
-			if (!destroyed) notifications.error(e instanceof Error ? e.message : m.servers_netfields_preset_failed());
+			if (!destroyed) notifyActionFailure(m.servers_netfields_preset_failed(), e);
 		} finally {
 			loading = false;
 		}

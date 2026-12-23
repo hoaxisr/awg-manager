@@ -4,8 +4,8 @@
 	import { PageContainer } from '$lib/components/layout';
 	import SubscriptionGroupMembers from '$lib/components/subscriptions/SubscriptionGroupMembers.svelte';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import type { SubscriptionGroup, SubscriptionMember } from '$lib/types';
-	import { errText } from '$lib/utils/errorMessage';
 
 	let group = $state<SubscriptionGroup | null>(null);
 	let details = $state.raw(new Map<string, SubscriptionMember>());
@@ -35,13 +35,17 @@
 				}
 				details = members;
 			} catch (e) {
-				if (current) error = errText(e);
+				if (current) error = failureText(m.failure_not_loaded(), e);
 			}
 		}
 		void load();
 		return () => { current = false; };
 	});
 </script>
+
+<svelte:head>
+	<title>{group?.label ?? m.nav_item_subscriptions()} - AWG Manager</title>
+</svelte:head>
 
 <PageContainer width="wide">
 	{#if error}

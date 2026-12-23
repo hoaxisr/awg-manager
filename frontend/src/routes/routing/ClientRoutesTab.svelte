@@ -1,11 +1,12 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
+    import { notifyActionFailure } from '$lib/utils/failure';
     import { api } from '$lib/api/client';
-    import { errorMessage } from '$lib/utils/errorMessage';
     import type { ClientRoute, PolicyDevice, RoutingTunnel } from '$lib/types';
     import { ConfirmModal, StoreStatusBadge, Button, Dropdown, type DropdownOption } from '$lib/components/ui';
     import { ClientRouteCard, ClientRouteCreateModal } from '$lib/components/clientroute';
     import { notifications } from '$lib/stores/notifications';
+    import { LoadError } from '$lib/components/layout';
     import { clientRoutesStore } from '$lib/stores/routing';
     import RoutingTabBodySkeleton from './RoutingTabBodySkeleton.svelte';
     import RoutingCreateButton from '$lib/components/routing/RoutingCreateButton.svelte';
@@ -22,7 +23,7 @@
 
     let clientRouteSaving = $state(false);
     let clientRouteDeleteId = $state<string | null>(null);
-    let clientRouteToggling = $state<string | null>(null);
+    let clientRoutesToggling = $state<string[]>([]);
     let clientRouteModalOpen = $state(false);
     let editingClientRoute = $state<ClientRoute | null>(null);
     let clientSelectionMode = $state(false);
@@ -41,7 +42,7 @@
             editingClientRoute = null;
             notifications.success(m.routing_client_created());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_create()));
+            notifyActionFailure(m.routing_error_create(), e);
         } finally {
             clientRouteSaving = false;
         }
@@ -57,7 +58,7 @@
             editingClientRoute = null;
             notifications.success(m.routing_client_updated());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_update()));
+            notifyActionFailure(m.routing_error_update(), e);
         } finally {
             clientRouteSaving = false;
         }
@@ -71,20 +72,20 @@
             clientRouteDeleteId = null;
             notifications.success(m.routing_client_deleted());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_delete()));
+            notifyActionFailure(m.routing_error_delete(), e);
         }
     }
 
     async function toggleClientRoute(id: string, enabled: boolean) {
-        clientRouteToggling = id;
+        clientRoutesToggling = [...clientRoutesToggling, id];
         try {
             await api.toggleClientRoute(id, enabled);
-
+            await clientRoutesStore.refetch();
             notifications.success(enabled ? m.routing_client_vpn_on() : m.routing_client_vpn_off());
         } catch (e) {
-            notifications.error(errorMessage(e, m.routing_error_toggle()));
+            notifyActionFailure(m.routing_error_toggle(), e);
         } finally {
-            clientRouteToggling = null;
+            clientRoutesToggling = clientRoutesToggling.filter((x) => x !== id);
         }
     }
 
@@ -160,7 +161,7 @@
         <span class="section-summary">
             {#if bodyLoading}
                 …
-            {:else}
+            {:else if $clientRoutesStore.data}
                 {m.routing_rules_count({ count: clientRoutes.length })}
             {/if}
         </span>
@@ -214,7 +215,9 @@
     {/if}
 </div>
 
-{#if bodyLoading}
+{#if !$clientRoutesStore.data && $clientRoutesStore.error}
+    <LoadError title={m.routing_client_load_failed()} error={$clientRoutesStore.error} onretry={() => clientRoutesStore.refetch()} />
+{:else if bodyLoading}
     <RoutingTabBodySkeleton />
 {:else if clientRoutes.length === 0}
     <div class="empty-hint">{m.routing_client_empty()}</div>
@@ -227,7 +230,7 @@
                 ontoggle={(enabled) => toggleClientRoute(route.id, enabled)}
                 onedit={() => { editingClientRoute = route; clientRouteModalOpen = true; }}
                 ondelete={() => clientRouteDeleteId = route.id}
-                toggleLoading={clientRouteToggling === route.id}
+                toggleLoading={clientRoutesToggling.includes(route.id)}
                 selectable={clientSelectionMode}
                 selected={clientSelected.has(route.id)}
                 onselect={() => toggleClientSelect(route.id)}

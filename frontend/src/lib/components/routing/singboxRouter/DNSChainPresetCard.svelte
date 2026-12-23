@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import {
 		Button,
 		Dropdown,
@@ -102,7 +103,7 @@
 		try {
 			await onApply(next);
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			busy = false;
 		}

@@ -5,6 +5,7 @@
 	import { Button, Modal } from '$lib/components/ui';
 	import { formatTime } from '$lib/utils/format';
 	import { stripAnsi } from '$lib/utils/ansi';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { m } from '$lib/i18n';
 	import type { RouterStagingValidationError, RouterValidationErrorDTO } from '$lib/types';
 
@@ -45,6 +46,10 @@
 		discarding = true;
 		try {
 			await api.singboxRouterStagingDiscard();
+			// Событие о сбросе могло не дойти, а строки черновика правятся по номеру.
+			await singboxRouter.loadAll();
+		} catch (e) {
+			notifyActionFailure(m.singbox_routing_staging_discard_failed(), e);
 		} finally {
 			discarding = false;
 			confirmDiscard = false;

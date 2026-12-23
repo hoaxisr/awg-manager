@@ -6,17 +6,7 @@ import type { TunnelPingStatus, PingLogEntry } from '$lib/types';
 import type { PingCheckLogEvent } from '$lib/api/events';
 
 // State — polling (cold 30s).
-// Backend returns { enabled, tunnels: TunnelPingStatus[] } at /api/pingcheck/status;
-// unwrap to the tunnel array so consumers get a flat list.
-async function fetchPingcheck(): Promise<TunnelPingStatus[]> {
-	const res = await fetch('/api/pingcheck/status');
-	if (!res.ok) throw new Error(`pingcheck ${res.status}`);
-	const body = await res.json();
-	const tunnels = body?.data?.tunnels;
-	return Array.isArray(tunnels) ? (tunnels as TunnelPingStatus[]) : [];
-}
-
-export const pingCheckStatus = createPollingStore<TunnelPingStatus[]>(fetchPingcheck, {
+export const pingCheckStatus = createPollingStore<TunnelPingStatus[]>(() => api.getPingCheckStatus(), {
 	staleTime: 30_000,
 	// Таймера нет: бэкенд публикует `pingcheck` по итогу КАЖДОЙ проверки —
 	// и kernel-монитор (на успехе и на отказе), и nativewg-монитор (при

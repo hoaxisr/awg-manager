@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
+use crate::request::{RequestError, classify_tls_error};
+
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     #[error("invalid url")]
@@ -17,6 +19,9 @@ pub enum FetchError {
     Scheme,
     #[error("tls: {0}")]
     Tls(String),
+    /// Сертификат узла не прошёл проверку: свой код выхода, текст — как у `Tls`.
+    #[error("tls: {0}")]
+    Cert(String),
     #[error("http status {0}")]
     Http(u16),
     #[error("timeout")]
@@ -36,14 +41,15 @@ pub enum FetchError {
     Sink(std::io::Error),
 }
 
+/// TCP + TLS-рукопожатие + заголовки ответа.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Тишина между кусками тела.
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(crate) struct Opts {
     pub roots: rustls::RootCertStore,
-    /// TCP + TLS-рукопожатие + заголовки ответа.
     pub connect_timeout: Duration,
-    /// Тишина между кусками тела.
     pub idle_timeout: Duration,
-    /// /tmp на роутере — это RAM.
-    pub max_bytes: u64,
     pub max_redirects: u8,
 }
 
@@ -58,17 +64,11 @@ impl Opts {
     pub fn new(roots: rustls::RootCertStore) -> Self {
         Opts {
             roots,
-            connect_timeout: Duration::from_secs(15),
-            idle_timeout: Duration::from_secs(30),
-            max_bytes: 64 << 20,
+            connect_timeout: CONNECT_TIMEOUT,
+            idle_timeout: IDLE_TIMEOUT,
             max_redirects: 5,
         }
     }
-}
-
-/// Скачивает `url` (только https, проверка по webpki-roots) в `out` атомарно.
-pub async fn fetch(url: &str, out: &Path) -> Result<u64, FetchError> {
-    fetch_with(url, out, &Opts::web()).await
 }
 
 /// `<out>.part`: суффикс дописывается, а не заменяет расширение (иначе
@@ -85,23 +85,27 @@ pub(crate) struct Got {
     pub sha256: String,
 }
 
-pub(crate) async fn fetch_with(url: &str, out: &Path, opts: &Opts) -> Result<u64, FetchError> {
-    Ok(download(url, out, opts, opts.max_bytes, &mut |_, _| Ok(())).await?.bytes)
+/// Счёт байт и sha256 по ходу записи.
+#[derive(Default)]
+pub(crate) struct Sum {
+    sha: Sha256,
+    pub bytes: u64,
 }
 
-/// Как `fetch_with`: sha256 считается по ходу записи, предел тела — `max`,
-/// `on(сделано, Content-Length или 0)` вызывается на каждом куске; ошибка `on` прекращает загрузку.
-pub(crate) async fn download(
-    url: &str,
-    out: &Path,
-    opts: &Opts,
-    max: u64,
-    on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
-) -> Result<Got, FetchError> {
-    download_from(url, out, opts, max, on, &mut String::new()).await
+impl Sum {
+    pub fn add(&mut self, b: &[u8]) {
+        self.sha.update(b);
+        self.bytes += b.len() as u64;
+    }
+
+    pub fn got(self) -> Got {
+        Got { bytes: self.bytes, sha256: self.sha.finalize().iter().map(|x| format!("{x:02x}")).collect() }
+    }
 }
 
-/// `download`, который ещё и называет узел, с которым говорил последним (после перенаправлений).
+/// Скачивает `url` (только https) в `out` атомарно: sha256 считается по ходу записи, предел тела —
+/// `max`, `on(сделано, Content-Length или 0)` вызывается на каждом куске; ошибка `on` прекращает
+/// загрузку. В `host` — узел, с которым говорили последним (после перенаправлений).
 pub(crate) async fn download_from(
     url: &str,
     out: &Path,
@@ -162,7 +166,7 @@ pub(crate) async fn download_from(
 /// `Location` относительно текущего адреса по RFC 3986 §5: абсолютный, `//узел/…`, `/путь`,
 /// `?запрос`, `#фрагмент`, путь от каталога текущего (с `.` и `..`). Схема только https:
 /// любая другая — `Scheme`; фрагмент отбрасывается.
-fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
+pub(crate) fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
     let Some(auth) = base.authority() else { return Err(FetchError::InvalidUrl) };
     if loc.is_empty() {
         return Err(FetchError::InvalidUrl);
@@ -223,10 +227,23 @@ fn parse(url: &str) -> Result<hyper::Uri, FetchError> {
         Some(_) => return Err(FetchError::Scheme),
         None => return Err(FetchError::InvalidUrl),
     }
-    match uri.host() {
-        Some(h) if !h.is_empty() => Ok(uri),
+    match uri.authority() {
+        Some(a) if !a.host().is_empty() && port_ok(a) => Ok(uri),
         _ => Err(FetchError::InvalidUrl),
     }
+}
+
+/// Порт, если указан, — от 0 до 65535: на негодном `port_u16` молча даёт `None`. Учётные данные
+/// в адресе тоже отказ.
+pub(crate) fn port_ok(a: &hyper::http::uri::Authority) -> bool {
+    a.as_str() == a.host() || (a.port_u16().is_some() && !a.as_str().contains('@'))
+}
+
+pub(crate) fn build_tls_config(roots: &rustls::RootCertStore) -> Result<rustls::ClientConfig, FetchError> {
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| FetchError::Tls(e.to_string()))
+        .map(|b| b.with_root_certificates(roots.clone()).with_no_client_auth())
 }
 
 async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper::body::Incoming>, FetchError> {
@@ -236,18 +253,16 @@ async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper:
     // RFC 9110 §7.2: порт в Host, если он не порт схемы по умолчанию.
     let host_hdr = if port == 443 { host.to_owned() } else { format!("{host}:{port}") };
 
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| FetchError::Tls(e.to_string()))?
-        .with_root_certificates(opts.roots.clone())
-        .with_no_client_auth();
+    let cfg = build_tls_config(&opts.roots)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| FetchError::InvalidUrl)?;
     let tcp = tokio::net::TcpStream::connect((host, port)).await?;
-    // Ошибка рукопожатия (недоверенный/просроченный сертификат) приходит как io::Error.
     let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg))
         .connect(name, tcp)
         .await
-        .map_err(|e| FetchError::Tls(e.to_string()))?;
+        .map_err(|e| match (e.to_string(), classify_tls_error(e)) {
+            (m, RequestError::Cert(_)) => FetchError::Cert(m),
+            (m, _) => FetchError::Tls(m),
+        })?;
 
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
         .await
@@ -270,53 +285,55 @@ async fn save(
     on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
 ) -> Result<Got, FetchError> {
     let mut file = tokio::fs::File::create(part).await.map_err(FetchError::Fs)?;
-    write_body(body, &mut file, opts.idle_timeout, max, total, on).await
+    write_body(body, &mut file, opts.idle_timeout, max, total, Sum::default(), on).await
 }
 
-/// Тело в открытый файл. Обрыв до Content-Length hyper отдаёт ошибкой кадра — файл не доходит
-/// до rename. `flush` обязателен: `write_all` у tokio возвращается, пока запись ещё в фоне, а
-/// её ошибка (нет места) иначе всплывает не на этом файле, и обрезанный архив проходит сверку.
-async fn write_body<B>(
+/// Тело в открытый файл; `sum` — уже лежащее в нём, `max` — предел вместе с ним. Обрыв до
+/// Content-Length hyper отдаёт ошибкой кадра — файл не доходит до rename. `flush` обязателен:
+/// `write_all` у tokio возвращается, пока запись ещё в фоне, а её ошибка (нет места) иначе всплывает
+/// не на этом файле, и обрезанный архив проходит сверку.
+pub(crate) async fn write_body<B>(
     mut body: B,
     file: &mut tokio::fs::File,
     idle: Duration,
     max: u64,
     total: u64,
+    mut sum: Sum,
     on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
 ) -> Result<Got, FetchError>
 where
     B: hyper::body::Body<Data = hyper::body::Bytes> + Unpin,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
-    let mut n = 0u64;
-    let mut sha = Sha256::new();
     while let Some(frame) = timeout(idle, body.frame()).await.map_err(|_| FetchError::Timeout)? {
         if let Ok(data) = frame.map_err(io_err)?.into_data() {
-            n += data.len() as u64;
-            if n > max {
+            if data.len() as u64 > max.saturating_sub(sum.bytes) {
                 return Err(FetchError::TooLarge);
             }
-            sha.update(&data);
+            sum.add(&data);
             file.write_all(&data).await.map_err(FetchError::Fs)?;
-            on(n, total).map_err(FetchError::Sink)?;
+            on(sum.bytes, total).map_err(FetchError::Sink)?;
         }
     }
     file.flush().await.map_err(FetchError::Fs)?;
     file.sync_all().await.map_err(FetchError::Fs)?;
-    Ok(Got { bytes: n, sha256: hex(&sha.finalize()) })
+    Ok(sum.got())
 }
 
 /// rename + fsync каталога: на флеше переименование иначе может не пережить
 /// отключение питания.
-async fn rename_durable(from: &Path, to: &Path) -> Result<(), FetchError> {
+pub(crate) async fn rename_durable(from: &Path, to: &Path) -> Result<(), FetchError> {
     tokio::fs::rename(from, to).await.map_err(FetchError::Fs)?;
-    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    tokio::fs::File::open(dir).await.map_err(FetchError::Fs)?.sync_all().await.map_err(FetchError::Fs)?;
-    Ok(())
+    sync_dir(to).await.map_err(FetchError::Fs)
 }
 
-pub(crate) fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+/// fsync каталога, где лежит `file`.
+pub(crate) async fn sync_dir(file: &Path) -> std::io::Result<()> {
+    tokio::fs::File::open(dir_of(file)).await?.sync_all().await
+}
+
+pub(crate) fn dir_of(file: &Path) -> &Path {
+    file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
 fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> std::io::Error {
@@ -464,6 +481,15 @@ pub(crate) mod tests {
         Opts { connect_timeout: Duration::from_millis(300), idle_timeout: Duration::from_millis(300), ..Opts::new(roots) }
     }
 
+    /// Загрузка с пределом `max`, без хода; итог — сколько байт.
+    async fn fetch_max(url: &str, out: &Path, opts: &Opts, max: u64) -> Result<u64, FetchError> {
+        Ok(download_from(url, out, opts, max, &mut |_, _| Ok(()), &mut String::new()).await?.bytes)
+    }
+
+    async fn fetch_with(url: &str, out: &Path, opts: &Opts) -> Result<u64, FetchError> {
+        fetch_max(url, out, opts, 1 << 20).await
+    }
+
     #[tokio::test]
     async fn fetch_user_agent_has_no_version() {
         let p = pki(Validity::Ok);
@@ -537,8 +563,8 @@ pub(crate) mod tests {
         let (port, _) = serve_once(p.server, ok("hello")).await;
         // Каталога нет: создание файла дало бы Fs, а не TooLarge.
         let out = std::env::temp_dir().join(format!("awgm-fetch-nodir-{}/a", std::process::id()));
-        let r = download(&format!("https://localhost:{port}/f"), &out, &Opts::new(p.roots), 3, &mut |_, _| Ok(())).await;
-        assert!(matches!(r, Err(FetchError::TooLarge)), "{:?}", r.err());
+        let r = fetch_max(&format!("https://localhost:{port}/f"), &out, &Opts::new(p.roots), 3).await;
+        assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
     }
 
     #[tokio::test]
@@ -546,7 +572,7 @@ pub(crate) mod tests {
         // /dev/full: каждая запись — ENOSPC, но write_all у tokio этого не видит, пока не flush.
         let mut f = tokio::fs::OpenOptions::new().write(true).open("/dev/full").await.unwrap();
         let body = http_body_util::Full::new(hyper::body::Bytes::from(vec![7u8; 5000]));
-        let r = write_body(body, &mut f, Duration::from_secs(5), 1 << 20, 5000, &mut |_, _| Ok(())).await;
+        let r = write_body(body, &mut f, Duration::from_secs(5), 1 << 20, 5000, Sum::default(), &mut |_, _| Ok(())).await;
         assert!(matches!(&r, Err(FetchError::Fs(e)) if e.raw_os_error() == Some(libc::ENOSPC)), "{:?}", r.err());
     }
 
@@ -583,8 +609,8 @@ pub(crate) mod tests {
         let p = pki(Validity::Ok);
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("selfsigned");
-        let r = fetch(&format!("https://localhost:{port}/f"), &out.0).await;
-        assert!(matches!(r, Err(FetchError::Tls(_))), "{r:?}");
+        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::web()).await;
+        assert!(matches!(r, Err(FetchError::Cert(_))), "{r:?}");
         assert!(!out.0.exists());
     }
 
@@ -595,8 +621,8 @@ pub(crate) mod tests {
         let out = Tmp::new("keep");
         std::fs::write(&out.0, "old").unwrap();
         std::fs::write(part_path(&out.0), "foreign").unwrap();
-        let r = fetch(&format!("https://localhost:{port}/f"), &out.0).await;
-        assert!(matches!(r, Err(FetchError::Tls(_))), "{r:?}");
+        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::web()).await;
+        assert!(matches!(r, Err(FetchError::Cert(_))), "{r:?}");
         assert_eq!(std::fs::read_to_string(&out.0).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(part_path(&out.0)).unwrap(), "foreign");
     }
@@ -607,7 +633,7 @@ pub(crate) mod tests {
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("expired");
         let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots)).await;
-        assert!(matches!(&r, Err(FetchError::Tls(m)) if m.contains("expired")), "{r:?}");
+        assert!(matches!(&r, Err(FetchError::Cert(m)) if m.contains("expired")), "{r:?}");
         assert!(!out.0.exists());
     }
 
@@ -617,7 +643,7 @@ pub(crate) mod tests {
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("notyet");
         let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots)).await;
-        assert!(matches!(&r, Err(FetchError::Tls(m)) if m.contains("not valid yet")), "{r:?}");
+        assert!(matches!(&r, Err(FetchError::Cert(m)) if m.contains("not valid yet")), "{r:?}");
         assert!(!out.0.exists());
     }
 
@@ -660,8 +686,7 @@ pub(crate) mod tests {
         let p = pki(Validity::Ok);
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("large");
-        let opts = Opts { max_bytes: 3, ..Opts::new(p.roots) };
-        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &opts).await;
+        let r = fetch_max(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots), 3).await;
         assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
         assert!(!out.0.exists());
     }
@@ -673,8 +698,7 @@ pub(crate) mod tests {
         let act = Act::Respond("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(), b"hello".to_vec());
         let (port, _) = serve_once(p.server, act).await;
         let out = Tmp::new("large-nolen");
-        let opts = Opts { max_bytes: 3, ..Opts::new(p.roots) };
-        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &opts).await;
+        let r = fetch_max(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots), 3).await;
         assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
         assert!(!out.0.exists() && !part_path(&out.0).exists());
     }
@@ -725,14 +749,14 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn fetch_rejects_http_scheme() {
-        let r = fetch("http://example.com/", &Tmp::new("scheme").0).await;
+        let r = fetch_with("http://example.com/", &Tmp::new("scheme").0, &Opts::web()).await;
         assert!(matches!(r, Err(FetchError::Scheme)), "{r:?}");
     }
 
     #[tokio::test]
     async fn fetch_rejects_invalid_url() {
-        for u in ["not a url", "https://", "https:///path"] {
-            let r = fetch(u, &Tmp::new("badurl").0).await;
+        for u in ["not a url", "https://", "https:///path", "https://localhost:99999/f", "https://u:p@localhost:1/f"] {
+            let r = fetch_with(u, &Tmp::new("badurl").0, &Opts::web()).await;
             assert!(matches!(r, Err(FetchError::InvalidUrl)), "{u}: {r:?}");
         }
     }

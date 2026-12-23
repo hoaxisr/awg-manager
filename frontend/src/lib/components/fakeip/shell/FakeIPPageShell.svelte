@@ -37,6 +37,7 @@
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
 	import { deviceProxyInstances } from '$lib/stores/deviceproxy';
+	import StaleListNotice from '$lib/components/sb-router/StaleListNotice.svelte';
 	import {
 		bindLiveConnectionsStore,
 		liveConnectionsSnapshot,
@@ -101,6 +102,8 @@
 	const dnsRules = fakeipConfig.dnsRules;
 	const options = fakeipConfig.options;
 	const outbounds = fakeipConfig.outbounds;
+	const listError = fakeipConfig.error;
+	const listLoaded = fakeipConfig.loaded;
 	const connSnapshot = liveConnectionsSnapshot;
 	// Inbounds badge: tun-in (always 1 in fakeip mode) + device-proxy instances.
 	// Polling store auto-fetches on first subscribe ($-access below).
@@ -167,6 +170,7 @@
 	/>
 
 	<div class="shell-body">
+		<StaleListNotice error={$listError} loaded={$listLoaded} onretry={fakeipConfig.loadAll} />
 		{@render children()}
 	</div>
 </div>

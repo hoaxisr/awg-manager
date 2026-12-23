@@ -14,8 +14,8 @@ use tokio::sync::{Notify, OwnedMutexGuard, mpsc, watch};
 use super::bus;
 use super::forms;
 use super::guest;
-use super::hooks::{self, Hook, HookKind, SpoolReader};
-use super::ifaces::{self, Ifaces, ListHold};
+use super::hooks::{self, Hook, HookKind, SpoolLock, SpoolReader};
+use super::ifaces::{self, Iface, Ifaces, ListHold};
 use super::save::{self, RemovalHold, SaveError, Saver};
 use super::transport::{self, Rci, RciConfig, RciError, Stage};
 use super::write::{self, Tolerate, WriteError, post_batch_checked, post_checked, tolerate_none};
@@ -458,12 +458,52 @@ impl Ndms {
         })
     }
 
+    /// Снос всех интерфейсов модуля при его удалении (Q3), без имени — любого модуля (`cleanup`):
+    /// владелец — по метке в свежем списке, как в `remove_guest`. Процесса модуля уже нет, но
+    /// начатое им создание идёт до конца и метку ставит последней — список читается после него,
+    /// под замком создания. Возврат — снятые id. Отказ NDMS по одному интерфейсу остальные не
+    /// держит, возвращаются все; нет ответа или связи — дальше не идём.
+    pub(crate) async fn remove_labeled(&self, module: Option<&ModuleName>) -> Result<Vec<String>, Vec<Unremoved>> {
+        let map = {
+            let _flight = self.creation_flight().await;
+            self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?
+        };
+        let ours = |i: &Iface| owner_of(&i.description).is_some_and(|(m, _)| module.is_none_or(|n| *n == m));
+        let own: Vec<&str> = map.values().filter(|i| ours(i)).map(|i| i.id.as_str()).collect();
+        if own.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hold = self.saver.hold_for_removal().await;
+        let (mut gone, mut left) = (Vec::new(), Vec::new());
+        for id in own {
+            match self.remove(id, &hold).await.map_err(guest_write) {
+                Ok(Removed::Gone) => gone.push(id.to_owned()),
+                Ok(Removed::AlreadyAbsent) => {}
+                Err(why) => {
+                    let rejected = matches!(why, GuestError::Rejected(_));
+                    left.push(Unremoved { id: Some(id.to_owned()), why });
+                    if !rejected {
+                        break;
+                    }
+                }
+            }
+        }
+        if left.is_empty() { Ok(gone) } else { Err(left) }
+    }
+
     /// `GET /ndms/rci/<path>` (В4): путь — белым списком, тело как есть, без кэша.
     pub async fn read_guest(&self, _g: &Granted<NdmsRead>, module: &ModuleName, path: &str) -> Result<Value, GuestError> {
         let ids: Vec<String> = guest::read_allowed(path).map_err(GuestError::Invalid)?.into_iter().map(str::to_owned).collect();
         self.own_only(module, &ids).await?;
         self.rci.get(path).await.map_err(guest_rci)
     }
+}
+
+/// Интерфейс, который не снят; `id` нет — не прочитан сам список.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Unremoved {
+    pub id: Option<String>,
+    pub why: GuestError,
 }
 
 /// Отказ транспорта модулю: не отправлено — `Unavailable`; отправлено без ответа — `Timeout`.
@@ -520,23 +560,11 @@ impl Drop for Changed<'_> {
 pub struct NdmsConfig {
     pub rci: RciConfig,
     pub bus_socket: PathBuf,
-    pub spool_dir: PathBuf,
+    /// Замок процесса; `start` отдаёт его читателю spool, `connect` — отпускает.
+    pub spool: Arc<SpoolLock>,
     pub ndm_dir: PathBuf,
     pub sysfs: PathBuf,
     pub uptime: fn() -> Option<f64>,
-}
-
-impl NdmsConfig {
-    pub fn router() -> Self {
-        Self {
-            rci: RciConfig::router(),
-            bus_socket: PathBuf::from(bus::BUS_SOCKET),
-            spool_dir: PathBuf::from(awgm_proto::SPOOL_DIR),
-            ndm_dir: PathBuf::from(hooks::NDM_DIR),
-            sysfs: PathBuf::from("/sys/class/net"),
-            uptime: save::read_uptime,
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -554,6 +582,16 @@ pub struct Running {
     reader_end: Arc<Notify>,
 }
 
+/// Канал без хуков (`cleanup`): ни читателя spool, ни скриптов. Карта интерфейсов обновляется только
+/// списком — снос идёт по свежему.
+pub fn connect(cfg: NdmsConfig) -> Ndms {
+    let rci = transport::spawn(cfg.rci);
+    let bus = bus::spawn(cfg.bus_socket);
+    let saver = save::spawn(rci.clone(), bus, cfg.uptime);
+    let ifaces = ifaces::spawn(rci.clone(), cfg.sysfs.clone());
+    Ndms::new(rci, ifaces, saver, Watchers::default(), cfg.sysfs)
+}
+
 /// Порядок (rci B13): читатель spool → насос хуков в карту → первый полный список →
 /// скрипты хуков. Читатель до списка: событие между списком и чтением не теряется;
 /// скрипты после: до каталога spool они пишут в никуда.
@@ -566,16 +604,13 @@ pub struct Running {
 /// NDMS (`create`, `hold_lists`, `snapshot`…) — их она передаёт другим задачам. Медленный
 /// читатель останавливает и карту: насос, ждущий место в приёмнике, хуки не применяет.
 pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), StartError> {
-    let rci = transport::spawn(cfg.rci);
-    let bus = bus::spawn(cfg.bus_socket);
-    let saver = save::spawn(rci.clone(), bus.clone(), cfg.uptime);
-    let sysfs = cfg.sysfs.clone();
-    let ifaces = ifaces::spawn(rci.clone(), cfg.sysfs);
+    let (spool, ndm_dir) = (cfg.spool.clone(), cfg.ndm_dir.clone());
+    let spool_file = spool.spool_dir().join(hooks::SPOOL_FILE);
+    let ndms = connect(cfg);
     // Каталог и файл spool — tmpfs, не флеш: синхронно.
-    let (reader, mut rx) = hooks::spawn_reader(cfg.spool_dir.clone()).map_err(StartError::Spool)?;
+    let (reader, mut rx) = hooks::spawn_reader(spool).map_err(StartError::Spool)?;
     let (out_tx, out_rx) = mpsc::channel(hooks::HOOKS_CAP);
-    let watchers = Watchers::default();
-    let (pump, pump_watchers) = (ifaces.clone(), watchers.clone());
+    let (pump, pump_watchers) = (ndms.ifaces.clone(), ndms.watchers.clone());
     let reader_end = Arc::new(Notify::new());
     let pump_end = reader_end.clone();
     // Насос кончается вместе с читателем: тот при остановке или своём конце закрывает канал.
@@ -615,11 +650,9 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
         pump_end.notify_one();
     });
     // Р6: ndm мог ещё грузиться — карта остаётся «грязной», следующий snapshot спросит снова.
-    if let Err(e) = ifaces.snapshot(Duration::ZERO).await {
+    if let Err(e) = ndms.ifaces.snapshot(Duration::ZERO).await {
         crate::log::warn(format_args!("ndms: первый список интерфейсов: {e}"));
     }
-    let spool_file = cfg.spool_dir.join(hooks::SPOOL_FILE);
-    let ndm_dir = cfg.ndm_dir;
     // Скрипты лежат на флеше: запись — не на потоке рантайма.
     let installed = tokio::task::spawn_blocking(move || hooks::install(&ndm_dir, &spool_file))
         .await
@@ -629,7 +662,7 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
         reader.stop().await;
         return Err(StartError::Hooks(e));
     }
-    Ok((Running { ndms: Ndms::new(rci, ifaces, saver, watchers, sysfs), reader, reader_end }, out_rx))
+    Ok((Running { ndms, reader, reader_end }, out_rx))
 }
 
 impl Ndms {
@@ -645,6 +678,27 @@ impl Ndms {
             held: false,
         }
     }
+
+    /// Закрыть приём записей (новая — `WriteError::Closed`) → дождаться записей в полёте
+    /// (R001: их заказ сохранения встанет до `flush`) → сохранение несохранённого; всё — в
+    /// границе `SHUTDOWN_FLUSH_BOUND`.
+    pub async fn close(&self) -> Result<(), SaveError> {
+        self.inflight.send_modify(|s| s.closed = true);
+        let drained = async {
+            // Отправитель жив (`self`): ожидание кончается только нулём.
+            let _ = self.inflight.subscribe().wait_for(|s| s.n == 0).await;
+            self.saver.flush().await
+        };
+        match tokio::time::timeout(SHUTDOWN_FLUSH_BOUND, drained).await {
+            Ok(r) => r,
+            Err(_) => {
+                // Печатается здесь и только здесь: `serve` сообщает лишь итог для кода выхода.
+                let e = SaveError(format!("остановка: сохранение не закончилось за {SHUTDOWN_FLUSH_BOUND:?}"));
+                crate::log::error(&e);
+                Err(e)
+            }
+        }
+    }
 }
 
 impl Running {
@@ -655,27 +709,10 @@ impl Running {
         async move { end.notified().await }
     }
 
-    /// Закрыть приём записей (новая — `WriteError::Closed`) → дождаться записей в полёте
-    /// (R001: их заказ сохранения встанет до `flush`) → сохранение несохранённого; всё — в
-    /// границе `SHUTDOWN_FLUSH_BOUND`. Затем остановка читателя — каталог spool снят.
-    /// Читатель останавливается и при сбое сохранения.
+    /// `Ndms::close`, затем остановка читателя — каталог spool снят. Читатель останавливается и
+    /// при сбое сохранения.
     pub async fn shutdown(self) -> Result<(), SaveError> {
-        let n = &self.ndms;
-        n.inflight.send_modify(|s| s.closed = true);
-        let drained = async {
-            // Отправитель жив (`n`): ожидание кончается только нулём.
-            let _ = n.inflight.subscribe().wait_for(|s| s.n == 0).await;
-            n.saver.flush().await
-        };
-        let r = match tokio::time::timeout(SHUTDOWN_FLUSH_BOUND, drained).await {
-            Ok(r) => r,
-            Err(_) => {
-                // Печатается здесь и только здесь: `serve` сообщает лишь итог для кода выхода.
-                let e = SaveError(format!("остановка: сохранение не закончилось за {SHUTDOWN_FLUSH_BOUND:?}"));
-                crate::log::error(&e);
-                Err(e)
-            }
-        };
+        let r = self.ndms.close().await;
         self.reader.stop().await;
         r
     }
@@ -847,6 +884,9 @@ mod tests {
         fn spool(&self) -> PathBuf {
             self.d.join("spool")
         }
+        fn lock(&self) -> Arc<SpoolLock> {
+            Arc::new(SpoolLock::take(self.spool()).unwrap())
+        }
         fn ndm(&self) -> PathBuf {
             self.d.join("ndm")
         }
@@ -854,7 +894,7 @@ mod tests {
             NdmsConfig {
                 rci: RciConfig { addr, timeout: Duration::from_millis(300), ..RciConfig::router() },
                 bus_socket: self.d.join("no-bus.sock"),
-                spool_dir: self.spool(),
+                spool: self.lock(),
                 ndm_dir: self.ndm(),
                 sysfs: self.d.join("sysfs"),
                 uptime: up,
@@ -1134,7 +1174,7 @@ mod tests {
         let bus = bus::spawn(d.d.join("no-bus.sock"));
         let saver = save::spawn(rci.clone(), bus.clone(), up);
         let ifaces = ifaces::spawn(rci.clone(), d.d.join("sysfs"));
-        let (reader, _hooks) = hooks::spawn_reader(d.spool()).unwrap();
+        let (reader, _hooks) = hooks::spawn_reader(d.lock()).unwrap();
         let r = Running { ndms: Ndms::new(rci, ifaces, saver, Watchers::default(), d.d.join("sysfs")), reader, reader_end: Arc::default() };
         let _hold = r.ndms.saver().hold_for_removal().await;
         let t = tokio::time::Instant::now();
@@ -1157,7 +1197,7 @@ mod tests {
     async fn health(addr: SocketAddr) -> String {
         use tokio::io::AsyncReadExt;
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s.write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await.unwrap();
+        s.write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").await.unwrap();
         let mut out = Vec::new();
         s.read_to_end(&mut out).await.unwrap();
         String::from_utf8_lossy(&out).lines().next().unwrap_or_default().to_owned()
@@ -1311,7 +1351,7 @@ mod tests {
         let cfg = NdmsConfig {
             rci: RciConfig { addr: f.addr(), ..RciConfig::router() },
             bus_socket: d.join("no-bus.sock"),
-            spool_dir: sp.dir().to_owned(),
+            spool: Arc::new(SpoolLock::take(sp.dir().to_owned()).unwrap()),
             ndm_dir: d.join("ndm"),
             sysfs: d.join("sysfs"),
             uptime: up,
@@ -2046,6 +2086,94 @@ mod tests {
         assert_eq!(rm("Wireguard2").await, Ok(GuestRemoved::Gone));
         assert_eq!(lists(), before + 1);
         assert_eq!(cmds(&c.f), vec![json!({"interface":{"Wireguard2":{"no":true}}})]);
+    }
+
+    fn aa() -> ModuleName {
+        "aa".parse().unwrap()
+    }
+
+    // Q3. Метка другого модуля, туннеля и описание без метки — не наши. Мутации: сравнение по
+    // началу строки `[awgm:aa` → снесён и `aab`; по карте вместо свежего списка → GET не вырос.
+    #[tokio::test]
+    async fn remove_labeled_only_own() {
+        let f = FakeNdms::start(KN1810).await;
+        for (id, d) in [("Wireguard1", "x [awgm:aa/s1]"), ("Wireguard2", "[awgm:aab/s1]"), ("Wireguard3", "[awgm:t-abcdef]"), ("Wireguard4", "[awgm:aa/s1] x")] {
+            f.set_iface(id, json!({"description": d}));
+        }
+        let c = chan_on(f).await;
+        let before = c.f.gets("/rci/show/interface");
+        assert_eq!(c.r.ndms.remove_labeled(Some(&aa())).await, Ok(vec!["Wireguard1".to_owned()]));
+        assert_eq!(cmds(&c.f), vec![forms::remove("Wireguard1")]);
+        assert_eq!(c.f.gets("/rci/show/interface"), before + 1);
+        assert_eq!(c.r.ndms.remove_labeled(Some(&"zz".parse().unwrap())).await, Ok(vec![]));
+        assert_eq!(cmds(&c.f).len(), 1);
+    }
+
+    // Отказ по одному интерфейсу остальные не держит, но виден; отсутствующий — не отказ и не
+    // «снят». Мутации: выход на первом отказе → `Wireguard3` не снесён; отказ проглочен → `Ok`;
+    // `AlreadyAbsent` в ответе → два id — красный.
+    #[tokio::test]
+    async fn remove_labeled_rejection_does_not_stop_others() {
+        let f = FakeNdms::start(KN1810).await;
+        for id in ["Wireguard1", "Wireguard2", "Wireguard3"] {
+            f.set_iface(id, json!({"description": "[awgm:aa/s1]"}));
+        }
+        f.rule(&forms::remove("Wireguard1").to_string(), Reply::Status("boom"));
+        f.rule(&forms::remove("Wireguard2").to_string(), Reply::Status("unable to find interface"));
+        let c = chan_on(f).await;
+        let all = ["Wireguard1", "Wireguard2", "Wireguard3"].map(forms::remove);
+        assert_eq!(c.r.ndms.remove_labeled(Some(&aa())).await, Err(vec![Unremoved { id: Some("Wireguard1".into()), why: GuestError::Rejected(vec![(0, "boom".into())]) }]));
+        assert_eq!(cmds(&c.f), all);
+
+        let f = FakeNdms::start(KN1810).await;
+        for id in ["Wireguard2", "Wireguard3"] {
+            f.set_iface(id, json!({"description": "[awgm:aa/s1]"}));
+        }
+        f.rule(&forms::remove("Wireguard2").to_string(), Reply::Status("unable to find interface"));
+        let c = chan_on(f).await;
+        assert_eq!(c.r.ndms.remove_labeled(Some(&aa())).await, Ok(vec!["Wireguard3".to_owned()]));
+    }
+
+    // Без имени — каждый с меткой модуля; туннель ядра и чужие целы, отказы — все и с именами.
+    // Мутации: снимать всё с `[awgm:` → снесён туннель; возврат первого отказа → один — красный.
+    #[tokio::test]
+    async fn remove_labeled_any_module_keeps_tunnels_and_foreign() {
+        let f = FakeNdms::start(KN1810).await;
+        for (id, d) in [("Wireguard1", "x [awgm:aa/s1]"), ("Wireguard2", "[awgm:gone/s1]"), ("Wireguard3", "[awgm:t-abcdef]"), ("Wireguard4", "дом"), ("Wireguard5", "[awgm:bb/s]")] {
+            f.set_iface(id, json!({"description": d}));
+        }
+        for id in ["Wireguard1", "Wireguard2"] {
+            f.rule(&forms::remove(id).to_string(), Reply::Status("boom"));
+        }
+        let c = chan_on(f).await;
+        let left = c.r.ndms.remove_labeled(None).await.unwrap_err();
+        assert_eq!(left.iter().map(|u| u.id.as_deref()).collect::<Vec<_>>(), [Some("Wireguard1"), Some("Wireguard2")]);
+        assert_eq!(cmds(&c.f), ["Wireguard1", "Wireguard2", "Wireguard5"].map(forms::remove));
+    }
+
+    // Создание, начатое модулем до остановки, доводится и без него, а метка ложится последней:
+    // список читается после неё. Мутация: без `creation_flight` → список взят до метки, снесён
+    // только `Wireguard1`, красный.
+    #[tokio::test]
+    async fn remove_labeled_waits_creation_in_flight() {
+        let f = FakeNdms::start(KN1810).await;
+        f.set_iface("Wireguard1", json!({"description": "[awgm:aa/s1]"}));
+        f.set_iface("Wireguard2", json!({"description": ""}));
+        let c = chan_on(f).await;
+        let flight = c.r.ndms.creation_flight().await;
+        let module = aa();
+        let mut rm = std::pin::pin!(c.r.ndms.remove_labeled(Some(&module)));
+        tokio::select! {
+            biased;
+            r = &mut rm => panic!("{r:?}"),
+            () = std::future::ready(()) => {}
+        }
+        // Очередь владельца списка одна: запрос `rm`, будь он отправлен, исполнен раньше этого.
+        c.r.ndms.ifaces().confirm_all().await.unwrap();
+        c.f.set_iface("Wireguard2", json!({"description": "[awgm:aa/s2]"}));
+        drop(flight);
+        assert_eq!(rm.await, Ok(vec!["Wireguard1".to_owned(), "Wireguard2".to_owned()]));
+        assert_eq!(cmds(&c.f), ["Wireguard1", "Wireguard2"].map(forms::remove));
     }
 
     // В4. Мутация: чёрный список вместо белого → `show/a b` уходит, красный.

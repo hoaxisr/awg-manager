@@ -1,7 +1,8 @@
 //! Прокси `/api/m/<имя>/*` к сокету модуля: метод, путь, строка запроса и
 //! тело — без изменений; удостоверения клиента (`Cookie`, `Authorization`) и заголовки ядра
 //! модулю не уходят. Тела — потоком: SSE модуля доходит до клиента по событию, обрыв
-//! клиента закрывает соединение с модулем. Ответ модуля приходит на origin панели: куки он
+//! клиента закрывает соединение с модулем. WebSocket после ответа 101 — туннель до конца любой
+//! из сторон. Ответ модуля приходит на origin панели: куки он
 //! не ставит, чужим origin (CORS) его не открывает, а HTML в нём не исполняется (`nosniff`,
 //! CSP `sandbox`) — интерфейс модуля идёт только через подписанный канал `ui/`.
 
@@ -10,16 +11,19 @@ use std::path::Path;
 use awgm_proto::error::Code;
 use awgm_proto::events::ModuleState;
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
-use axum::http::{Uri, Version};
+use axum::http::{Method, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
-use tokio::net::UnixStream;
+use hyper_util::server::conn::auto::upgrade;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest};
+use tokio::net::{TcpStream, UnixStream, tcp, unix};
 
 use super::Modules;
 use crate::http::ApiError;
+use crate::log;
 
 /// Заголовки одного соединения (RFC 9110 §7.6.1): не пересылаются ни в одну сторону.
 const HOP_BY_HOP: [HeaderName; 8] = [
@@ -33,16 +37,15 @@ const HOP_BY_HOP: [HeaderName; 8] = [
     header::UPGRADE,
 ];
 
+/// Названное в `Connection`: списки через запятую во всех его строках.
+fn named(h: &HeaderMap) -> impl Iterator<Item = &str> {
+    h.get_all(header::CONNECTION).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim)
+}
+
 /// Снимает заголовки соединения, названные в `Connection` (имена собираются до его снятия),
 /// и `extra`.
 fn strip(h: &mut HeaderMap, extra: &[&str]) {
-    let named: Vec<HeaderName> = h
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|t| HeaderName::from_bytes(t.trim().as_bytes()).ok())
-        .collect();
+    let named: Vec<HeaderName> = named(h).filter_map(|t| HeaderName::from_bytes(t.as_bytes()).ok()).collect();
     for n in HOP_BY_HOP.iter().chain(&named) {
         h.remove(n);
     }
@@ -61,34 +64,56 @@ pub async fn forward(modules: &Modules, name: &str, req: Request) -> Response {
     let (Some(state), Some(sock)) = (modules.state(name), modules.sock(name)) else {
         return ApiError::new(Code::NotFound, format!("модуля {name} нет")).into_response();
     };
-    if req.headers().contains_key(header::UPGRADE) {
-        return ApiError::new(Code::InvalidBody, "WebSocket через прокси не поддержан").into_response();
+    let ws = req.headers().contains_key(header::UPGRADE);
+    if ws && !websocket(&req) {
+        return ApiError::new(Code::InvalidBody, "Upgrade: только websocket — GET по HTTP/1.1 с Connection: upgrade").into_response();
     }
     if state != ModuleState::Running {
         return unavailable(name, state);
     }
-    match send(&sock, req).await {
+    match send(&sock, req, ws).await {
         Some(r) => r,
         None => unavailable(name, modules.state(name).unwrap_or(state)),
     }
 }
 
+/// Рукопожатие WebSocket (RFC 6455 §4.1). Смены протокола в HTTP/1.0 нет (RFC 9110 §7.8).
+fn websocket(req: &Request) -> bool {
+    let h = req.headers();
+    *req.method() == Method::GET
+        && req.version() == Version::HTTP_11
+        && h.get(header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+        && named(h).any(|t| t.eq_ignore_ascii_case("upgrade"))
+}
+
+/// `strip` снимает и эти два: при WebSocket они ставятся заново в обе стороны.
+fn set_upgrade(h: &mut HeaderMap) {
+    h.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+}
+
 /// Запрос модулю; `None` — сокет не открылся или соединение оборвалось до заголовков ответа.
-async fn send(sock: &Path, req: Request) -> Option<Response> {
+/// `ws` — рукопожатие WebSocket: ответ 101 открывает туннель, любой другой — обычный.
+async fn send(sock: &Path, mut req: Request, ws: bool) -> Option<Response> {
     let stream = UnixStream::connect(sock).await.ok()?;
     let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.ok()?;
     // Соединение кончается само: ответ прочитан до конца, тело ответа брошено клиентом или
     // брошено ожидание ответа — hyper закрывает сокет, задача выходит.
-    tokio::spawn(conn);
+    tokio::spawn(conn.with_upgrades());
+    let client = hyper::upgrade::on(&mut req);
     let (mut parts, body) = req.into_parts();
     strip(&mut parts.headers, &["cookie", "authorization", HEADER_CORE_VERSION, HEADER_MODULE]);
     // `from_bytes` приводит имя к нижнему регистру; `&'static str` с заглавными — паника.
     let core_version = HeaderName::from_bytes(HEADER_CORE_VERSION.as_bytes()).expect("имя заголовка годно");
     parts.headers.insert(core_version, HeaderValue::from_static(crate::VERSION));
+    if ws {
+        set_upgrade(&mut parts.headers);
+    }
     // Только путь и строка запроса: модулю — как клиент их прислал.
     parts.uri = parts.uri.path_and_query().cloned().map_or_else(|| Uri::from_static("/"), Uri::from);
     parts.version = Version::HTTP_11;
-    let resp = tx.send_request(Request::from_parts(parts, body)).await.ok()?;
+    let mut resp = tx.send_request(Request::from_parts(parts, body)).await.ok()?;
+    let module = hyper::upgrade::on(&mut resp);
     let (mut parts, body) = resp.into_parts();
     strip(&mut parts.headers, &["set-cookie"]);
     let cors: Vec<HeaderName> = parts.headers.keys().filter(|n| n.as_str().starts_with("access-control-")).cloned().collect();
@@ -97,29 +122,100 @@ async fn send(sock: &Path, req: Request) -> Option<Response> {
     }
     parts.headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     parts.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    if ws && parts.status == StatusCode::SWITCHING_PROTOCOLS {
+        set_upgrade(&mut parts.headers);
+        // Соединение клиента отдаётся после отправки 101. Не отдано (клиент ушёл) — соединение с
+        // модулем закрывается.
+        tokio::spawn(async move {
+            let (Ok(c), Ok(m)) = (client.await, module.await) else { return };
+            match (upgrade::downcast::<TokioIo<TcpStream>>(c), m.downcast::<TokioIo<UnixStream>>()) {
+                (Ok(c), Ok(m)) => tunnel((c.io.into_inner(), c.read_buf), (m.io.into_inner(), m.read_buf)).await,
+                // Панель слушает TCP, модуль — unix-сокет: другого типа не бывает.
+                _ => log::error("туннель WebSocket: соединение не того типа"),
+            }
+        });
+    }
     Some(Response::from_parts(parts, Body::new(body)))
+}
+
+/// Читающая половина сокета, конец которого виден и без чтения.
+trait Side: AsyncRead + Unpin {
+    /// Сокет закрыт с той стороны, даже если непрочитанное ещё лежит. `PRIORITY`: в его
+    /// готовность входит конец чтения, а сами байты (`READABLE`) — нет, они будили бы без конца;
+    /// срочных данных tokio у этих сокетов не ждёт.
+    async fn closed(&self);
+}
+
+impl Side for tcp::ReadHalf<'_> {
+    async fn closed(&self) {
+        let _ = self.ready(Interest::PRIORITY).await;
+    }
+}
+
+impl Side for unix::ReadHalf<'_> {
+    async fn closed(&self) {
+        let _ = self.ready(Interest::PRIORITY).await;
+    }
+}
+
+/// `head` и всё из `r` — в `w`, до конца `r`. Конец виден и пока `w` не принимает: дальше `r`
+/// отдаётся, только пока `w` принимает сразу. Отказ записи — конец другой стороны, о нём скажет её
+/// `pump`, отдав остаток.
+async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin)) {
+    let mut buf = vec![0; 8 * 1024];
+    let mut chunk = &head[..];
+    loop {
+        let sent = tokio::select! {
+            biased;
+            sent = w.write_all(chunk) => sent,
+            // Сюда — только если запись встала: при исчерпанном бюджете задачи `select!` не
+            // опрашивает ни одной ветви.
+            () = r.closed() => return,
+        };
+        if sent.is_err() {
+            return r.closed().await;
+        }
+        match r.read(&mut buf).await {
+            Ok(n) if n > 0 => chunk = &buf[..n],
+            _ => return,
+        }
+    }
+}
+
+/// Сокет и байты, прочитанные из него вместе с рукопожатием.
+type Conn<S> = (S, Bytes);
+
+/// Байты в обе стороны, пока жива любая из сторон: конец одной — выход, обе закрыты.
+async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStream>) {
+    let ((mut cr, mut cw), (mut mr, mut mw)) = (c.split(), m.split());
+    tokio::select! {
+        () = pump(c_head, &mut cr, &mut mw) => {}
+        () = pump(m_head, &mut mr, &mut cw) => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;
+    use std::net::SocketAddr;
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
+    use std::time::Duration;
 
     use axum::Router;
-    use axum::body::Bytes;
-    use axum::http::{Method, StatusCode};
     use axum::response::sse::{self, Sse};
     use axum::routing::{any, get};
     use http_body_util::BodyExt;
     use serde_json::{Value, json};
+    use tokio::net::{TcpListener, UnixListener};
     use tokio::sync::{mpsc, oneshot};
+    use tokio::task::{JoinHandle, coop, yield_now};
     use tower::ServiceExt;
 
     use super::*;
     use crate::http::{App, router};
-    use crate::module::{Paths, Registry, test_module};
+    use crate::module::{Boot, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::supervisor;
@@ -192,8 +288,8 @@ mod tests {
             test_module(&d, "bad", "exit 1"),
         ];
         let mut tap = w.bus.tap();
-        let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data") }, w.bus.clone(), t.clone());
-        m.ready(&"hello".parse().unwrap(), crate::VERSION).await.unwrap();
+        let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") }, w.bus.clone(), Some(t.clone()), Boot::Run);
+        m.ready(&"hello".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         while m.state("bad") != Some(ModuleState::Failed) {
             tap.recv().await.unwrap();
         }
@@ -232,12 +328,12 @@ mod tests {
             .fallback(record);
         // Фейк слушает и сокеты `slow` и `bad`: запрос в обход проверки состояния дошёл бы.
         for name in ["hello", "slow", "bad"] {
-            let l = tokio::net::UnixListener::bind(m.sock(name).unwrap()).unwrap();
+            let l = UnixListener::bind(m.sock(name).unwrap()).unwrap();
             let fake = fake.clone();
             tokio::spawn(async move { axum::serve(l, fake).await });
         }
         let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), catalog: Arc::new(crate::module::disk::empty_catalog()) });
+        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()) });
         Px { _f: f, _d: d, m, app, seen, sse, _hooks: hooks }
     }
 
@@ -419,16 +515,354 @@ mod tests {
         x.fin().await;
     }
 
-    // Мутация: без проверки `Upgrade` → запрос у модуля, красный.
+    /// Граница ожидания: без неё зависший туннель — вечный тест, а не красный.
+    async fn soon<F: Future>(f: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
+    }
+
+    /// API на порту, как в ядре: с проверкой источника и плавной остановкой по `stop`.
+    async fn listen(x: &Px) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<std::io::Result<()>>) {
+        let (gated, gate) = crate::http::gated();
+        gate.open(x.app.clone());
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (stop, rx) = oneshot::channel::<()>();
+        let served = tokio::spawn(async move {
+            axum::serve(l, gated)
+                .with_graceful_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await
+        });
+        (addr, stop, served)
+    }
+
+    /// Рукопожатие страницы с источника `origin` и сразу за ним — `early`.
+    async fn shake(addr: SocketAddr, path: &str, origin: &str, early: &str) -> TcpStream {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n\r\n{early}"
+        );
+        c.write_all(req.as_bytes()).await.unwrap();
+        c
+    }
+
+    /// Строки до пустой включительно.
+    async fn head(s: &mut (impl AsyncRead + Unpin)) -> Vec<String> {
+        let mut b = Vec::new();
+        while !b.ends_with(b"\r\n\r\n") {
+            b.push(soon(s.read_u8()).await.expect("конец до пустой строки"));
+        }
+        String::from_utf8(b).unwrap().split("\r\n").map(str::to_owned).collect()
+    }
+
+    async fn reads(s: &mut (impl AsyncRead + Unpin), want: &str) {
+        let mut b = vec![0; want.len()];
+        soon(s.read_exact(&mut b)).await.unwrap();
+        assert_eq!(String::from_utf8(b).unwrap(), want);
+    }
+
+    async fn ends(s: &mut (impl AsyncRead + Unpin)) {
+        assert_eq!(soon(s.read(&mut [0; 16])).await.unwrap(), 0, "не конец");
+    }
+
+    /// Открытый туннель `hello`: клиент, модуль и то, что каждый из них увидел в рукопожатии.
+    async fn opened(x: &Px, addr: SocketAddr) -> (TcpStream, UnixStream, Vec<String>, Vec<String>) {
+        let sock = x.m.sock("hello").unwrap();
+        std::fs::remove_file(&sock).unwrap();
+        let l = UnixListener::bind(&sock).unwrap();
+        let mut c = shake(addr, "/api/m/hello/ws?cols=80", &format!("http://{addr}"), "ввод").await;
+        let (mut m, _) = soon(l.accept()).await.unwrap();
+        let req = head(&mut m).await;
+        let resp = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                    Sec-WebSocket-Accept: x\r\nSet-Cookie: sid=evil\r\n\r\nвывод";
+        m.write_all(resp.as_bytes()).await.unwrap();
+        let resp = head(&mut c).await;
+        // Байты, пришедшие одним куском с рукопожатием, не теряются.
+        reads(&mut m, "ввод").await;
+        reads(&mut c, "вывод").await;
+        (c, m, req, resp)
+    }
+
+    fn has(h: &[String], line: &str) -> bool {
+        h.iter().any(|l| l == line)
+    }
+
+    // Мутации: не ставить `Connection`/`Upgrade` заново модулю; клиенту; соединение с модулем без
+    // `with_upgrades` → красный.
     #[tokio::test]
-    async fn proxy_upgrade_refused() {
+    async fn proxy_upgrade_tunnels_bytes_both_ways() {
         let x = px().await;
-        let req = Request::builder().uri("/api/m/hello/ws").header("Connection", "upgrade").header("Upgrade", "websocket");
-        let r = x.send(req, "").await;
-        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-        let v: Value = serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(v["code"], "invalid_body");
+        let (addr, _stop, _served) = listen(&x).await;
+        let (mut c, mut m, req, resp) = opened(&x, addr).await;
+        assert_eq!(req[0], "GET /api/m/hello/ws?cols=80 HTTP/1.1");
+        for l in ["connection: upgrade", "upgrade: websocket", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZQ=="] {
+            assert!(has(&req, l), "{l}: {req:?}");
+        }
+        assert!(has(&req, &format!("awgm-core-version: {}", crate::VERSION)), "{req:?}");
+        assert_eq!(resp[0], "HTTP/1.1 101 Switching Protocols");
+        for l in ["connection: upgrade", "upgrade: websocket", "sec-websocket-accept: x"] {
+            assert!(has(&resp, l), "{l}: {resp:?}");
+        }
+        assert!(!resp.iter().any(|l| l.starts_with("set-cookie")), "{resp:?}");
+        for i in 0..3 {
+            c.write_all(format!("к модулю {i}").as_bytes()).await.unwrap();
+            reads(&mut m, &format!("к модулю {i}")).await;
+            m.write_all(format!("к клиенту {i}").as_bytes()).await.unwrap();
+            reads(&mut c, &format!("к клиенту {i}")).await;
+        }
+        drop(c);
+        ends(&mut m).await;
+        x.fin().await;
+    }
+
+    // Мутация: `Upgrade` мимо `strip` → `Cookie` у модуля, красный.
+    #[tokio::test]
+    async fn proxy_upgrade_strips_credentials() {
+        let x = px().await;
+        let req = Request::builder()
+            .uri("/api/m/hello/x")
+            .header("Connection", "upgrade, X-Secret")
+            .header("Upgrade", "websocket")
+            .header("X-Secret", "1")
+            .header("Cookie", "sid=1")
+            .header("Authorization", "Basic eDp5");
+        assert_eq!(x.send(req, "").await.status(), StatusCode::OK);
+        let h = x.seen.lock().unwrap()[0].2.clone();
+        for gone in ["cookie", "authorization", "x-secret"] {
+            assert!(h.get(gone).is_none(), "{gone}: {h:?}");
+        }
+        assert_eq!(h.get_all("connection").iter().collect::<Vec<_>>(), ["upgrade"]);
+        x.fin().await;
+    }
+
+    // Мутации: снять условие метода, версии, значения `Upgrade` или токена `Connection` → запрос у
+    // модуля; `Connection` целиком, с учётом регистра или только первая строка → 400 на годный. Красный.
+    #[tokio::test]
+    async fn proxy_upgrade_non_websocket_refused() {
+        let x = px().await;
+        let (h10, h11) = (Version::HTTP_10, Version::HTTP_11);
+        let cases: [(&str, &str, Version, &[&str], StatusCode); 11] = [
+            ("GET", "h2c", h11, &["upgrade"], StatusCode::BAD_REQUEST),
+            ("GET", "", h11, &["upgrade"], StatusCode::BAD_REQUEST),
+            ("POST", "websocket", h11, &["upgrade"], StatusCode::BAD_REQUEST),
+            ("GET", "websocket", h10, &["upgrade"], StatusCode::BAD_REQUEST),
+            ("GET", "websocket", h11, &[], StatusCode::BAD_REQUEST),
+            ("GET", "websocket", h11, &["keep-alive"], StatusCode::BAD_REQUEST),
+            ("GET", "websocket", h11, &["x-upgrade, upgrades"], StatusCode::BAD_REQUEST),
+            ("GET", "websocket", h11, &["upgrade"], StatusCode::OK),
+            ("GET", "WebSocket", h11, &["Upgrade"], StatusCode::OK),
+            ("GET", "websocket", h11, &["keep-alive , UPGRADE"], StatusCode::OK),
+            ("GET", "websocket", h11, &["keep-alive", "x, upgrade"], StatusCode::OK),
+        ];
+        for (method, to, version, conn, want) in cases {
+            let mut req = Request::builder().method(method).version(version).uri("/api/m/hello/ws").header("Upgrade", to);
+            for c in conn {
+                req = req.header("Connection", *c);
+            }
+            let r = x.send(req, "").await;
+            assert_eq!(r.status(), want, "{method} {to:?} {version:?} {conn:?}");
+            let b = r.into_body().collect().await.unwrap().to_bytes();
+            let seen = std::mem::take(&mut *x.seen.lock().unwrap()).len();
+            if want == StatusCode::OK {
+                assert_eq!(seen, 1);
+            } else {
+                let v: Value = serde_json::from_slice(&b).unwrap();
+                assert_eq!((v["code"].as_str(), seen), (Some("invalid_body"), 0));
+            }
+        }
+        x.fin().await;
+    }
+
+    // Мутация: 101 клиенту при любом ответе модуля → красный.
+    #[tokio::test]
+    async fn proxy_upgrade_refusal_passes_status() {
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        let mut c = shake(addr, "/api/m/hello/err409", &format!("http://{addr}"), "").await;
+        let h = head(&mut c).await;
+        assert_eq!(h[0], "HTTP/1.1 409 Conflict");
+        assert!(has(&h, "x-content-type-options: nosniff"), "{h:?}");
+        assert!(!h.iter().any(|l| l.starts_with("upgrade:")), "{h:?}");
+        reads(&mut c, r#"{"code":"version_mismatch","message":"m"}"#).await;
+        x.fin().await;
+    }
+
+    // Мутация: `Upgrade` — мимо проверки состояния → запрос у фейка на сокете `slow`, красный.
+    #[tokio::test]
+    async fn proxy_upgrade_not_running_503() {
+        let x = px().await;
+        for name in ["slow", "bad"] {
+            let req = Request::builder().uri(format!("/api/m/{name}/ws")).header("Connection", "upgrade").header("Upgrade", "websocket");
+            assert_eq!(x.send(req, "").await.status(), StatusCode::SERVICE_UNAVAILABLE, "{name}");
+        }
         assert!(x.seen.lock().unwrap().is_empty());
         x.fin().await;
+    }
+
+    // Мутация: без проверки `Origin` в `http::own` → 200 от фейка, красный.
+    #[tokio::test]
+    async fn proxy_upgrade_foreign_origin_never_reaches_module() {
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        let mut c = shake(addr, "/api/m/hello/ws", "http://127.0.0.1:1", "").await;
+        assert_eq!(head(&mut c).await[0], "HTTP/1.1 403 Forbidden");
+        assert!(x.seen.lock().unwrap().is_empty());
+        x.fin().await;
+    }
+
+    // Открытый туннель плавную остановку HTTP не держит и её переживает; кончается он концом сокета
+    // модуля — его процесс останавливают ядро и установщик. Мутация: туннель не закрывает клиента
+    // после конца модуля → красный.
+    #[tokio::test]
+    async fn proxy_upgrade_tunnel_outlives_http_and_ends_with_module() {
+        let x = px().await;
+        let (addr, stop, served) = listen(&x).await;
+        let (mut c, mut m, ..) = opened(&x, addr).await;
+        stop.send(()).unwrap();
+        soon(served).await.unwrap().unwrap();
+        c.write_all(b"in").await.unwrap();
+        reads(&mut m, "in").await;
+        m.write_all(b"last").await.unwrap();
+        drop(m);
+        reads(&mut c, "last").await;
+        ends(&mut c).await;
+        x.fin().await;
+    }
+
+    async fn tcp_pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (a, b) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        (a.unwrap(), b.unwrap().0)
+    }
+
+    /// Пишет, пока сокет принимает: дальше буферы полны. Возврат — записанное.
+    fn fill(mut write: impl FnMut(&[u8]) -> std::io::Result<usize>) -> Vec<u8> {
+        let mut sent = Vec::new();
+        loop {
+            let chunk: Vec<u8> = (sent.len()..).take(8192).map(|i| (i % 251) as u8).collect();
+            match write(&chunk) {
+                Ok(n) => sent.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return sent,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// Туннель, который дошёл до ожидания и не кончился.
+    async fn stuck(t: &mut (impl Future<Output = ()> + Unpin)) {
+        tokio::select! {
+            biased;
+            () = t => panic!("туннель кончился раньше стороны"),
+            () = async { for _ in 0..100 { yield_now().await } } => {}
+        }
+    }
+
+    // RF 4: конец одной стороны закрывает обе, хотя другая открыта и молчит. Мутация: ждать конца
+    // обеих → красный.
+    #[tokio::test]
+    async fn tunnel_returns_when_one_side_ends() {
+        for client_ends in [false, true] {
+            let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+            let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new())));
+            stuck(&mut t).await;
+            if client_ends {
+                c_far.write_all(b"last").await.unwrap();
+                drop(c_far);
+                soon(t).await;
+                reads(&mut m_far, "last").await;
+                ends(&mut m_far).await;
+            } else {
+                m_far.write_all(b"last").await.unwrap();
+                drop(m_far);
+                soon(t).await;
+                reads(&mut c_far, "last").await;
+                ends(&mut c_far).await;
+            }
+        }
+    }
+
+    // Клиент не читает, запись ему встала, непрочитанное модуля лежит — а модуль закрыл сокет.
+    // Мутация: не следить за концом во время записи → туннель остаётся, красный.
+    #[tokio::test]
+    async fn tunnel_ends_with_module_while_client_does_not_read() {
+        let ((mut c_far, c), (m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+        c.writable().await.unwrap();
+        let before = fill(|b| c.try_write(b));
+        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new())));
+        m_far.writable().await.unwrap();
+        fill(|b| m_far.try_write(b));
+        stuck(&mut t).await;
+        drop(m_far);
+        soon(t).await;
+        let mut got = Vec::new();
+        soon(c_far.read_to_end(&mut got)).await.unwrap();
+        assert_eq!(got[..before.len()], before);
+    }
+
+    // То же с другой стороны: модуль не читает, клиент ушёл. Мутация та же → красный.
+    #[tokio::test]
+    async fn tunnel_ends_with_client_while_module_does_not_read() {
+        let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+        m.writable().await.unwrap();
+        let before = fill(|b| m.try_write(b));
+        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new())));
+        c_far.write_all(&[b'x'; 16 * 1024]).await.unwrap();
+        stuck(&mut t).await;
+        drop(c_far);
+        soon(t).await;
+        let mut got = Vec::new();
+        soon(m_far.read_to_end(&mut got)).await.unwrap();
+        assert_eq!(got[..before.len()], before);
+    }
+
+    // Модуль записал полный буфер и закрылся, а запись клиенту не встаёт (места у него больше):
+    // дошло всё, хотя бюджет задачи кончается посреди остатка. Обёртка оставляет от него на заход
+    // несколько единиц — чётно и нечётно, чтобы он кончился и на чтении, и на записи. Мутации: конец
+    // раньше записи; `poll_fn` вместо `select!` (без оглядки на бюджет) → остаток обрезан, красный.
+    #[tokio::test]
+    async fn tunnel_gives_rest_of_closed_module_while_client_accepts() {
+        for burn in [120, 121] {
+            let (m_far, mut m) = UnixStream::pair().unwrap();
+            m_far.writable().await.unwrap();
+            let sent = fill(|b| m_far.try_write(b));
+            assert!(sent.len() > 100 * 1024, "{}", sent.len());
+            drop(m_far);
+            let (mut far, mut near) = tokio::io::duplex(sent.len() * 2);
+            let (mut mr, _mw) = m.split();
+            {
+                let mut p = std::pin::pin!(pump(Bytes::new(), &mut mr, &mut near));
+                let starved = std::future::poll_fn(|cx| {
+                    for _ in 0..burn {
+                        if let Poll::Ready(unit) = coop::poll_proceed(cx) {
+                            unit.made_progress();
+                        }
+                    }
+                    p.as_mut().poll(cx)
+                });
+                soon(starved).await;
+            }
+            drop(near);
+            let mut got = Vec::new();
+            far.read_to_end(&mut got).await.unwrap();
+            assert_eq!(got.len(), sent.len());
+            assert_eq!(got, sent);
+        }
+    }
+
+    // Модуль записал последнее и закрылся, пока клиент вводит: запись ввода падает, но последнее
+    // доходит. Порядок половин у `select!` случаен — отсюда повторы. Мутация: отказ записи — сразу
+    // конец туннеля → красный.
+    #[tokio::test]
+    async fn tunnel_gives_rest_of_closed_module_while_client_types() {
+        for _ in 0..64 {
+            let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+            c_far.write_all(b"in").await.unwrap();
+            m_far.write_all(b"last").await.unwrap();
+            drop(m_far);
+            soon(tunnel((c, Bytes::new()), (m, Bytes::new()))).await;
+            reads(&mut c_far, "last").await;
+        }
     }
 }

@@ -9,8 +9,10 @@
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyDeleteFailure } from '$lib/utils/failure';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { lastServerVerification } from '$lib/stores/serverVerification';
+	import { LoadError } from '$lib/components/layout';
 	import { Button, ConfirmModal, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
 	import type { RowTone, TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
@@ -25,9 +27,9 @@
 	interface Props {
 		xrayStatus: XrayStatus | null;
 		/** Причина неудачного чтения статуса VLESS; пусто — ошибки нет. */
-		xrayError: string;
+		xrayError: unknown;
 		tgStatus: TgWebProxyStatus | null;
-		tgError: string;
+		tgError: unknown;
 		keendnsDiscovery: KeenDNSDiscovery | null;
 		/** «Добавить» — мастер внешнего доступа. */
 		onadd: () => void;
@@ -40,15 +42,13 @@
 	let { xrayStatus, xrayError, tgStatus, tgError, keendnsDiscovery, onadd, onopenwizard, onrefreshxray, onrefreshtg }: Props =
 		$props();
 
-	const errorText = (e: unknown) => (e instanceof Error ? e.message : m.common_error());
-
 	let xrayConfig = $state<XrayConfig | null>(null);
-	let xrayConfigError = $state('');
+	let xrayConfigError = $state.raw<unknown>(null);
 	let tuning = $state<XHTTPTuning | null>(null);
 	let reality = $state<XrayRealityState | null>(null);
-	let realityError = $state('');
+	let realityError = $state.raw<unknown>(null);
 	let tgConfig = $state<TgWebProxyConfig | null>(null);
-	let tgConfigError = $state('');
+	let tgConfigError = $state.raw<unknown>(null);
 	// Ответ устаревшего чтения не перетирает более свежий.
 	let xraySeq = 0;
 	let tgSeq = 0;
@@ -56,13 +56,13 @@
 	// Сбой перечитывания оставляет прежние данные; причина видна, только если данных нет.
 	async function loadXray(): Promise<void> {
 		const my = ++xraySeq;
-		let rErr = '';
+		let rErr: unknown = null;
 		try {
 			const [c, t, r] = await Promise.all([
 				api.getXrayServerConfig(),
 				api.getXrayTuning().catch(() => tuning),
 				api.getXrayReality(false).catch((e) => {
-					rErr = errorText(e);
+					rErr = e;
 					return reality;
 				}),
 			]);
@@ -71,9 +71,9 @@
 			tuning = t;
 			reality = r;
 			realityError = rErr;
-			xrayConfigError = '';
+			xrayConfigError = null;
 		} catch (e) {
-			if (my === xraySeq) xrayConfigError = errorText(e);
+			if (my === xraySeq) xrayConfigError = e;
 		}
 	}
 
@@ -83,9 +83,9 @@
 			const c = await api.getTgWebProxyConfig();
 			if (my !== tgSeq) return;
 			tgConfig = c;
-			tgConfigError = '';
+			tgConfigError = null;
 		} catch (e) {
-			if (my === tgSeq) tgConfigError = errorText(e);
+			if (my === tgSeq) tgConfigError = e;
 		}
 	}
 
@@ -102,10 +102,20 @@
 		buildPublishedRows({ xrayStatus, xrayConfig, reality, tgStatus, tgConfig, verification: $lastServerVerification }),
 	);
 
+	interface Problem {
+		key: string;
+		title: string;
+		/** Сервиса нет — почему. */
+		reason?: string;
+		/** Данные не прочитаны: чем кончился запрос и как его повторить. */
+		error?: unknown;
+		retry?: () => unknown;
+	}
+
 	// Почему сервиса нет в таблице: не установлен или его данные не прочитаны.
-	const problems = $derived.by<{ key: string; title: string; reason: string }[]>(() => {
-		const out: { key: string; title: string; reason: string }[] = [];
-		if (xrayError) out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), reason: xrayError });
+	const problems = $derived.by<Problem[]>(() => {
+		const out: Problem[] = [];
+		if (xrayError) out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), error: xrayError, retry: onrefreshxray });
 		else if (xrayStatus && !xrayStatus.installed)
 			out.push({
 				key: 'xray',
@@ -113,14 +123,14 @@
 				reason: xrayStatus.unavailable_reason || xrayStatus.error || m.servers_vless_not_installed_desc(),
 			});
 		else if (xrayConfigError && !xrayConfig)
-			out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), reason: xrayConfigError });
+			out.push({ key: 'xray', title: m.servers_ext_published_vless_load_error(), error: xrayConfigError, retry: loadXray });
 		else if (realityError && !reality && xrayConfig)
-			out.push({ key: 'reality', title: m.servers_ext_published_reality_load_error(), reason: realityError });
-		if (tgError) out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), reason: tgError });
+			out.push({ key: 'reality', title: m.servers_ext_published_reality_load_error(), error: realityError, retry: loadXray });
+		if (tgError) out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), error: tgError, retry: onrefreshtg });
 		else if (tgStatus && !tgStatus.installed)
 			out.push({ key: 'tg', title: m.servers_tg_not_installed_title(), reason: m.servers_tg_not_installed_desc() });
 		else if (tgConfigError && !tgConfig)
-			out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), reason: tgConfigError });
+			out.push({ key: 'tg', title: m.servers_ext_published_tg_load_error(), error: tgConfigError, retry: loadTg });
 		return out;
 	});
 
@@ -219,13 +229,7 @@
 			confirmRow = null;
 			vlessChanged();
 		} catch (e) {
-			notifications.error(
-				e instanceof Error
-					? e.message
-					: key === VLESS_REALITY_KEY
-						? m.servers_xray_reality_delete_failed()
-						: m.servers_xray_route_delete_failed(),
-			);
+			notifyDeleteFailure(key === VLESS_REALITY_KEY ? 'Reality TLS' : endpointName(r), e);
 		} finally {
 			deleting = false;
 		}
@@ -242,10 +246,14 @@
 	<p class="kv-desc">{m.servers_ext_published_desc()}</p>
 
 	{#each problems as p (p.key)}
-		<div class="kv-plate">
-			<b>{p.title}</b>
-			<span>{p.reason}</span>
-		</div>
+		{#if p.retry}
+			<LoadError title={p.title} error={p.error} onretry={p.retry} />
+		{:else}
+			<div class="kv-plate">
+				<b>{p.title}</b>
+				<span>{p.reason}</span>
+			</div>
+		{/if}
 	{/each}
 
 	{#if rows.length > 0}

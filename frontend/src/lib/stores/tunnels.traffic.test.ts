@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { get } from 'svelte/store';
 
 // Стор тянет api-клиент на импорте; сеть в тесте не нужна.
-vi.mock('$lib/api/client', () => ({ api: {} }));
+const getTunnelsAll = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/client', () => ({ api: { getTunnelsAll } }));
 
 import { tunnels } from './tunnels';
 
@@ -125,28 +126,18 @@ describe('tunnels.updateTraffic', () => {
 // гейтов, включая скрытую вкладку.
 describe('tunnels.updateTraffic не ходит в сеть', () => {
 	it('заглядывание в снимок не запускает выборку', async () => {
-		// Стор ходит глобальным fetch по /api/tunnels/all, а не методом api.
-		const spy = vi.fn(async () => ({
-			ok: true,
-			json: async () => ({ data: structuredClone(snapshot) }),
-		}));
-		const prev = globalThis.fetch;
-		globalThis.fetch = spy as never;
+		getTunnelsAll.mockReset().mockResolvedValue(structuredClone(snapshot));
+		tunnels.applyMutationResponse(structuredClone(snapshot) as never);
+		// Снимок заведомо протух: staleTime стора — 5 с.
+		await new Promise((r) => setTimeout(r, 0));
+		const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
 		try {
-			tunnels.applyMutationResponse(structuredClone(snapshot) as never);
-			// Снимок заведомо протух: staleTime стора — 5 с.
-			await new Promise((r) => setTimeout(r, 0));
-			const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
-			try {
-				for (let i = 0; i < 5; i++) {
-					tunnels.updateTraffic({ id: 'Wireguard0', rxBytes: i, txBytes: i });
-				}
-			} finally {
-				nowSpy.mockRestore();
+			for (let i = 0; i < 5; i++) {
+				tunnels.updateTraffic({ id: 'Wireguard0', rxBytes: i, txBytes: i });
 			}
-			expect(spy).not.toHaveBeenCalled();
 		} finally {
-			globalThis.fetch = prev;
+			nowSpy.mockRestore();
 		}
+		expect(getTunnelsAll).not.toHaveBeenCalled();
 	});
 });

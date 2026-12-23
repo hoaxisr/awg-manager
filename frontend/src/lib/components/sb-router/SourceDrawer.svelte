@@ -4,9 +4,9 @@
 -->
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { SideDrawer, Button } from '$lib/components/ui';
   import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
-  import { notifications } from '$lib/stores/notifications';
   import { sourceDrawerOpen, closeSourceDrawer } from './sourceDrawerStore';
   import TrafficSourceSettings from './TrafficSourceSettings.svelte';
   import { mergeAndSaveSettings } from './settingsActions';
@@ -24,8 +24,7 @@
     try {
       await mergeAndSaveSettings(patch);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      notifications.error(m.sb_router_common_save_failed({ message: msg }));
+      notifyFailure((message) => m.sb_router_common_save_failed({ message }), e);
     }
   }
 </script>

@@ -461,7 +461,7 @@ describe('WarpObfuscationSection', () => {
 
 		await fireEvent.click(dialog()!.querySelector<HTMLButtonElement>('.fj-foot button')!);
 		await waitFor(() => expect(api.warpscoutFindJunkApply).toHaveBeenCalledTimes(1));
-		await waitFor(() => expect(st.loadError).toContain('offline'));
+		await waitFor(() => expect(st.loadError).toEqual(new Error('offline')));
 		expect(st.ws!.config.awg.jc).toBe(7);
 		expect(screen.getByLabelText<HTMLInputElement>('Jc').value).toBe('7');
 	});

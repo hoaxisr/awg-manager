@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { reasonText } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { Modal, Button } from '$lib/components/ui';
 	import { LoadingSpinner } from '$lib/components/layout';
@@ -39,7 +40,7 @@
 				entries = resp.entries ?? [];
 			})
 			.catch((e: unknown) => {
-				error = e instanceof Error ? e.message : String(e);
+				error = reasonText(e);
 			})
 			.finally(() => {
 				loading = false;

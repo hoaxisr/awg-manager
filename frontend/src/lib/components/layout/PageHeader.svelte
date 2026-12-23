@@ -1,16 +1,25 @@
 <script lang="ts">
     import type { Snippet } from 'svelte';
+    import { page } from '$app/stores';
     import { BackLink } from '$lib/components/ui';
+    import { navTitle } from './navMenu';
 
     interface Props {
-        title: string;
+        /** Только у страниц вне меню: у остальных заголовок — название пункта. */
+        title?: string;
         description?: string;
         actions?: Snippet;
         backTo?: string;
     }
 
     let { title, description, actions, backTo }: Props = $props();
+
+    const heading = $derived(title ?? navTitle($page.url));
 </script>
+
+<svelte:head>
+    {#if title === undefined}<title>{heading} - AWG Manager</title>{/if}
+</svelte:head>
 
 <div class="page-header">
     <div class="header-left">
@@ -18,7 +27,7 @@
             <BackLink href={backTo} />
         {/if}
         <div>
-            <h1>{title}</h1>
+            <h1>{heading}</h1>
             {#if description}
                 <p class="description">{description}</p>
             {/if}
@@ -72,7 +81,7 @@
     /* On mobile, stack title above actions: long page titles (single
        unbreakable words like "Маршрутизация") + `flex-shrink: 0` on
        .actions otherwise force the row to overflow past the viewport.
-       Body has `overflow-x: hidden` (app.css), so the overflow is
+       Body has `overflow-x: clip` (app.css), so the overflow is
        silently clipped AND a `ghost`-variant Button (transparent
        background) ends up visually under the title text — user
        perceives the button as missing. Stacking vertically gives the

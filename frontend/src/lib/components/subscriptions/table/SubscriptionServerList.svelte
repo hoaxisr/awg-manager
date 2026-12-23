@@ -2,11 +2,11 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Eye, EyeOff } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Button, ConfirmModal, IconButton, Input, RowMenu, RowMenuItem } from '$lib/components/ui';
 	import { singboxDelayHistory, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';
 	import { bandwidthSupported, checkBandwidth } from '$lib/stores/memberBandwidth.svelte';
-	import { notifications } from '$lib/stores/notifications';
 	import { runWithConcurrency } from '$lib/utils/runWithConcurrency';
 	import { formatHostPort } from '$lib/utils/endpoint';
 	import type { Subscription, SubscriptionMember } from '$lib/types';
@@ -98,7 +98,7 @@
 			}
 		} catch (e) {
 			if (radio) radio.checked = false;
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_picker_switch_failed());
+			notifyActionFailure(m.subscriptions_picker_switch_failed(), e);
 		} finally {
 			switching = null;
 		}
@@ -129,12 +129,9 @@
 			subscriptionsStore.invalidate();
 			pending = null;
 		} catch (e) {
-			notifications.error(
-				e instanceof Error
-					? e.message
-					: kind === 'exclude'
-						? m.subscriptions_members_exclude_failed()
-						: m.subscriptions_members_delete_failed(),
+			notifyActionFailure(
+				kind === 'exclude' ? m.subscriptions_members_exclude_failed() : m.subscriptions_members_delete_failed(),
+				e,
 			);
 		} finally {
 			busy = false;

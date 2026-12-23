@@ -6,14 +6,16 @@
 	import { onMount, untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
+	import { m, formatLocale } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { failure, notifyActionFailure } from '$lib/utils/failure';
 	import {
 		lastServerVerification,
 		recordServerVerification,
 		pickFresherVerificationReport,
 		clearServerVerification,
 	} from '$lib/stores/serverVerification';
+	import { LoadError } from '$lib/components/layout';
 	import { Badge, Button, Modal } from '$lib/components/ui';
 	import type { XrayClient, XrayStatus } from '$lib/types';
 	import type { VerificationReport } from '$lib/types/serverWizard';
@@ -46,7 +48,7 @@
 	let { status, onrefresh }: Props = $props();
 
 	let data = $state<VlessData | null>(null);
-	let loadError = $state('');
+	let loadError = $state.raw<unknown>(null);
 	// Ответ устаревшего чтения не перетирает более свежий.
 	let seq = 0;
 
@@ -56,9 +58,9 @@
 			const d = await loadVlessData();
 			if (my !== seq) return;
 			data = d;
-			loadError = '';
+			loadError = null;
 		} catch (e) {
-			if (my === seq) loadError = e instanceof Error ? e.message : m.servers_xray_load_failed();
+			if (my === seq) loadError = e;
 		}
 	}
 
@@ -135,7 +137,7 @@
 	// Быстрая проверка: итог в строке «Проверка», подробности — в окне.
 	let checking = $state(false);
 	let report = $state<VerificationReport | null>(null);
-	let checkError = $state<UiText>('');
+	let checkError = $state.raw<unknown>(null);
 
 	$effect(() => {
 		const shared = $lastServerVerification.xray;
@@ -144,28 +146,28 @@
 		const next = pickFresherVerificationReport(shared, cur);
 		if (next && next !== cur) {
 			report = next;
-			checkError = '';
+			checkError = null;
 		}
 	});
 
 	async function runCheck(): Promise<void> {
 		checking = true;
-		checkError = '';
+		checkError = null;
 		try {
 			const res = await api.verifyWizard('xray');
 			report = res;
 			recordServerVerification('xray', res);
 		} catch (e) {
-			checkError = e instanceof Error ? e.message : () => m.servers_xray_check_failed();
+			checkError = e;
 		} finally {
 			checking = false;
 		}
 	}
 
+	const checkFailure = $derived(checkError ? failure(checkError) : null);
 	const checkText = $derived.by(() => {
 		if (checking) return m.servers_vless_check_running();
-		const err = uiText(checkError);
-		if (err) return m.servers_vless_check_error({ error: err });
+		if (checkFailure) return m.servers_vless_check_error({ error: checkFailure.reason });
 		if (!report) return m.servers_vless_check_never();
 		let time = '';
 		try {
@@ -179,7 +181,7 @@
 	});
 
 	const checkWarn = $derived(
-		!checking && !uiText(checkError) && (report?.overall_status === 'warning' || report?.overall_status === 'blocked'),
+		!checking && !checkFailure && (report?.overall_status === 'warning' || report?.overall_status === 'blocked'),
 	);
 
 	const needsCheck = $derived(
@@ -214,9 +216,7 @@
 			);
 			changed();
 		} catch (e) {
-			notifications.error(
-				e instanceof Error ? e.message : kind === 'restart' ? m.servers_xray_restart_failed() : m.servers_xray_control_failed(),
-			);
+			notifyActionFailure(kind === 'restart' ? m.servers_xray_restart_failed() : m.servers_xray_control_failed(), e);
 		} finally {
 			acting = false;
 		}
@@ -255,7 +255,7 @@
 	/** Сброс прошёл: прежняя проверка и Reality больше не актуальны. */
 	async function afterReset(): Promise<void> {
 		report = null;
-		checkError = '';
+		checkError = null;
 		clearServerVerification('xray');
 		await load();
 		await onrefresh();
@@ -296,7 +296,7 @@
 	<!-- Без пакета — только плашка «не установлен» выше. -->
 {:else if !data}
 	{#if loadError}
-		<div class="kv-plate"><b>{m.servers_page_load_error()}</b><span>{loadError}</span></div>
+		<LoadError title={m.servers_xray_load_failed()} error={loadError} onretry={load} />
 	{:else}
 		<div class="kv-section" role="status" aria-label={m.servers_xray_loading()}>
 			<div class="skeleton" style="height: 1.25rem; width: 35%; margin-bottom: 14px;"></div>
@@ -337,6 +337,12 @@
 			<span class="kv-value">
 				{#if checkWarn}<Badge state="warn">{checkText}</Badge>{:else}{checkText}{/if}
 				<button type="button" class="kv-link" onclick={() => (checkOpen = true)}>{m.servers_xray_details()}</button>
+				{#if checkFailure?.details}
+					<details class="check-raw">
+						<summary>{m.failure_details()}</summary>
+						{checkFailure.details}
+					</details>
+				{/if}
 			</span>
 		</div>
 		<div class="kv-row">
@@ -471,5 +477,16 @@
 		flex-wrap: wrap;
 		gap: 10px;
 		margin-bottom: 8px;
+	}
+
+	.check-raw {
+		flex-basis: 100%;
+		font-size: 12px;
+		overflow-wrap: anywhere;
+		color: var(--color-text-muted);
+	}
+
+	.check-raw summary {
+		cursor: pointer;
 	}
 </style>

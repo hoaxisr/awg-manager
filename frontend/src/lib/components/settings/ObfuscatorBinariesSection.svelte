@@ -6,6 +6,7 @@
 	import type { Snippet } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { notifications } from '$lib/stores/notifications';
 	import { obfuscatorInstallStatus } from '$lib/stores/obfuscatorInstall';
 	import type { ObfuscatorSubsystem } from '$lib/types';
@@ -41,7 +42,7 @@
 			await action();
 			notifications.success(okMessage);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : failMessage);
+			notifyActionFailure(failMessage, e);
 		} finally {
 			busyState[subsystem] = false;
 			await obfuscatorInstallStatus[subsystem].refetch();

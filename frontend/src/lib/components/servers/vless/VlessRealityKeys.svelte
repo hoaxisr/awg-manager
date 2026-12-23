@@ -4,6 +4,7 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { ConfirmModal } from '$lib/components/ui';
 	import type { XrayRealityState } from '$lib/types/xray';
@@ -36,7 +37,7 @@
 			asking = false;
 			onchanged(fresh);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_reality_regen_failed());
+			notifyActionFailure(m.servers_xray_reality_regen_failed(), e);
 		} finally {
 			regenerating = false;
 		}

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
 	import {
 		Button,
@@ -466,7 +467,7 @@
 			};
 			await onSave(built);
 		} catch (e) {
-			error = (e as Error).message;
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			busy = false;
 		}

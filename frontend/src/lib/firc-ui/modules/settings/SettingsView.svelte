@@ -279,7 +279,7 @@
     justify-content: space-between;
     padding: 5px 0;
     position: sticky;
-    top: 56px; /* awgm: под липкой шапкой панели (AppHeader, 56px), как её StagingBanner */
+    top: var(--app-header-height); /* awgm: под липкой шапкой панели (AppHeader), как её StagingBanner */
     z-index: 5;
     background: var(--bg-dark);
   }

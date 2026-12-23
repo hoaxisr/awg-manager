@@ -8,15 +8,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::package::{PackageInfo, is_supported};
-
-/// Минимальная версия FIRC с изменениями PR firc #89 и readiness-FD #90.
-///
-/// В 0.9.2 этих изменений ещё нет. Следующий релиз 0.9.3 должен выйти с обоими;
-/// до его выпуска сборочные версии `0.9.3~git…` отклоняются, потому что не
-/// доказывают их наличие. Поэтому production-запуск закрыт до выхода 0.9.3 или
-/// отдельного маркера возможностей upstream.
-pub const MINIMUM_EXTERNAL_LIFECYCLE_VERSION: &str = "0.9.3";
+use crate::package::{MINIMUM_VERSION, PackageInfo, is_supported};
 
 /// Проверенный запуск существующего `fircd`.
 ///
@@ -41,7 +33,7 @@ impl fmt::Display for LaunchRefused {
             Self::NotReady(info) => write!(f, "пакет firc не готов к запуску: {info:?}"),
             Self::VersionBelowMinimum { version, minimum } => write!(
                 f,
-                "версия firc {version} ниже минимальной для внешнего управления {minimum}"
+                "версия firc {version} ниже минимальной {minimum}"
             ),
         }
     }
@@ -63,10 +55,10 @@ impl LaunchSpec {
         let PackageInfo::Ready { version } = package else {
             return Err(LaunchRefused::NotReady(package.clone()));
         };
-        if !is_supported(version, MINIMUM_EXTERNAL_LIFECYCLE_VERSION) {
+        if !is_supported(version, MINIMUM_VERSION) {
             return Err(LaunchRefused::VersionBelowMinimum {
                 version: version.clone(),
-                minimum: MINIMUM_EXTERNAL_LIFECYCLE_VERSION.to_owned(),
+                minimum: MINIMUM_VERSION.to_owned(),
             });
         }
         Ok(Self {
@@ -185,7 +177,7 @@ pub struct ExitInfo {
 }
 
 impl ExitInfo {
-    fn from_status(status: ExitStatus) -> Self {
+    pub(crate) fn from_status(status: ExitStatus) -> Self {
         use std::os::unix::process::ExitStatusExt;
         Self {
             code: status.code(),
@@ -666,11 +658,8 @@ mod tests {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
     const READY_VERSION: &str = "0.9.3";
     const READY_FD_ARG: &str = "ready_fd=
@@ -703,14 +692,13 @@ done
         }
 
         fn script(&self, name: &str, body: &str) -> PathBuf {
-            let _guard = SPAWN_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let path = self.path.join(name);
-            fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("скрипт записывается");
-            let mut permissions = fs::metadata(&path).expect("метаданные").permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&path, permissions).expect("права скрипта");
+            let src = self.path.join(format!("{name}.src"));
+            fs::write(&src, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("скрипт записывается");
+            // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи
+            // в чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
+            let status = Command::new("install").arg("-m755").arg(&src).arg(&path).status();
+            assert!(status.expect("install запускается").success());
             path
         }
 
@@ -766,9 +754,6 @@ done
     }
 
     fn spawn_process(dir: &TempDir, script: &Path) -> Result<FircdProcess, SpawnError> {
-        let _guard = SPAWN_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         FircdProcess::spawn(spec(dir, script))
     }
 

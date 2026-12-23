@@ -1,18 +1,22 @@
 <script lang="ts">
 	import QRCode from 'qrcode';
+	import { SaveError } from '$lib/components/layout';
 	import { Button } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { copyToClipboard } from '$lib/utils/clipboard';
-	import { Copy, AlertTriangle } from 'lucide-svelte';
+	import { Copy } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 
 	interface Props {
 		link?: string;
-		error?: string | null;
+		/** Почему ссылки нет: ошибка запроса или готовый текст. */
+		error?: unknown;
+		/** Что не вышло, если дело не в самой ссылке. */
+		errorTitle?: string;
 		title?: string;
 	}
 
-	let { link = '', error = null, title }: Props = $props();
+	let { link = '', error = null, errorTitle, title }: Props = $props();
 
 	let qr = $state('');
 
@@ -52,7 +56,7 @@
 			</div>
 		</div>
 	{:else if error}
-		<div class="rr-warn"><AlertTriangle size={15} class="rr-warn-icon" /><span>{error}</span></div>
+		<SaveError title={errorTitle ?? m.servers_xray_reality_link_failed()} {error} />
 	{:else}
 		<span class="rr-hint">{m.servers_xray_reality_link_loading()}</span>
 	{/if}
@@ -122,21 +126,5 @@
 		font-size: 11px;
 		color: var(--color-text-muted);
 		line-height: 1.4;
-	}
-	.rr-warn {
-		display: flex;
-		gap: 8px;
-		align-items: flex-start;
-		font-size: 12px;
-		color: var(--color-text-primary);
-		padding: 8px 10px;
-		border: 1px solid var(--color-warning-border);
-		background: var(--color-warning-tint);
-		border-radius: var(--radius-sm);
-	}
-	.rr-warn :global(.rr-warn-icon) {
-		color: var(--color-warning);
-		flex-shrink: 0;
-		margin-top: 1px;
 	}
 </style>

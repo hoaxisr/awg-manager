@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { formatRelativeTime } from '$lib/utils/format';
@@ -34,7 +35,7 @@
 		try {
 			probe = await api.singboxRouterDesyncProbe(build(), target.trim(), protocol);
 		} catch (e) {
-			probeError = (e as Error).message;
+			probeError = failureText(m.failure_not_done(), e);
 		} finally {
 			probing = false;
 		}
@@ -52,7 +53,7 @@
 		try {
 			diag = await api.singboxDesyncDiagnostics(savedTag, clear);
 		} catch (e) {
-			diagError = (e as Error).message;
+			diagError = failureText(m.failure_not_done(), e);
 		} finally {
 			diagBusy = false;
 			diagLoaded = true;

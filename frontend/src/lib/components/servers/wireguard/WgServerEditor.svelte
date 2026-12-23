@@ -4,6 +4,7 @@
 	import { api } from '$lib/api/client';
 	import { servers } from '$lib/stores/servers';
 	import { notifications } from '$lib/stores/notifications';
+	import { SaveError } from '$lib/components/layout';
 	import {
 		Button,
 		ChipMultiSelect,
@@ -122,11 +123,13 @@
 	const dirty = $derived(
 		baseline
 			? changedGroups(draft, baseline).length > 0
-			: changedGroups(draft, createDefaults).length > 0 || draft.generateAsc || draft.awg31,
+			: changedGroups(draft, createDefaults).length > 0 ||
+					draft.generateAsc !== createDefaults.generateAsc ||
+					draft.awg31,
 	);
 
 	let busy = $state(false);
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<{ error: unknown; title?: string; note?: string } | null>(null);
 	let endpointError = $state<UiText>('');
 	let policies = $state<{ id: string; description: string }[]>([]);
 	// «Отсутствует» — только по прочитанному списку: пока его нет (или чтение
@@ -266,7 +269,7 @@
 	);
 
 	async function save(): Promise<void> {
-		saveError = '';
+		saveError = null;
 		endpointError = isValidEndpointHost(draft.endpoint) ? '' : () => m.servers_edit_endpoint_invalid();
 		// Негодный порт — поле уже показывает ошибку, запроса нет.
 		if (endpointError || mtuError || busy || !isValidPort(draft.listenPort)) return;
@@ -294,7 +297,8 @@
 							policyKnown: policyOpen,
 							api,
 						});
-			if (res.warning) notifications.warning(res.warning);
+			// Без id сервера в списке нет — о нём скажет «Не сохранено», а не «создан».
+			if (res.unverified && res.id) notifications.warning(m.servers_wg_asc_unverified(), { details: res.unverified instanceof Error ? res.unverified.message : undefined });
 			if (res.ok) {
 				notifications.success(creating ? m.servers_page_created() : m.servers_wg_saved());
 				onclose();
@@ -304,11 +308,13 @@
 				baseline = withApplied(base ?? afterCreate(current), current, res.applied);
 				id = res.id;
 			}
-			const error = res.error;
 			// Ничего не применилось — не говорить «уже применённое осталось в силе».
-			saveError = res.applied.length
-				? () => m.servers_wg_save_partial({ error })
-				: () => m.servers_wg_save_failed({ error });
+			const partial = res.applied.length > 0;
+			saveError = {
+				error: res.error,
+				title: partial ? m.servers_wg_save_partial() : undefined,
+				note: [res.held && `${res.held[0].toUpperCase()}${res.held.slice(1)}.`, partial && m.servers_wg_save_partial_note()].filter(Boolean).join(' '),
+			};
 			// Перечитать: разделы покажут то, что реально на роутере.
 			servers.invalidate();
 		} finally {
@@ -383,9 +389,7 @@
 			/>
 		{/if}
 	{/if}
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError?.error} title={saveError?.title} note={saveError?.note} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={save} loading={busy} disabled={!draft.address || !draft.mask}>

@@ -5,6 +5,7 @@
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
 	import { formatBitRate, formatBytes } from '$lib/utils/format';
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import type { MonitorPeriod, TrafficMonitorData } from '$lib/types';
 	import { averages, barSeries, type MonitorMode } from './monitorSeries';
 	import StackedBars from './StackedBars.svelte';
@@ -36,7 +37,7 @@
 				data = d;
 				error = null;
 			} catch (e) {
-				error = e instanceof Error ? e.message : String(e);
+				error = failureText(m.failure_not_loaded(), e);
 			}
 		}, p === '3m' ? 10_000 : 60_000);
 	});

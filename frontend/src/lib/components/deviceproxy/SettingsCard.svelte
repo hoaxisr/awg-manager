@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Toggle, Button, Dropdown, type DropdownOption } from '$lib/components/ui';
@@ -73,7 +74,7 @@
 			onSaved(saved);
 			notifications.success(m.device_proxy_settings_saved());
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: (e as Error).message }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			saving = false;
 		}
@@ -90,7 +91,7 @@
 			onSaved(saved);
 			notifications.success(next ? m.device_proxy_enabled_toast() : m.device_proxy_disabled_toast());
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: (e as Error).message }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			togglingEnabled = false;
 		}
@@ -129,7 +130,7 @@
 					<div class="lbl">{m.device_proxy_server()}</div>
 					<div class="hint">{m.device_proxy_server_hint()}</div>
 				</div>
-				<Toggle checked={config.enabled} onchange={(v) => toggleEnabled(v)} loading={togglingEnabled} />
+				<Toggle checked={config.enabled} controlled onchange={(v) => toggleEnabled(v)} loading={togglingEnabled} />
 			</div>
 		</div>
 
@@ -203,6 +204,7 @@
 					<div class="setting-control setting-control-toggle">
 						<Toggle
 							checked={config.enabled}
+							controlled
 							onchange={(v) => toggleEnabled(v)}
 							loading={togglingEnabled}
 						/>

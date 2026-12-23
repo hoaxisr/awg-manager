@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Badge, Button, ConfirmModal, IconButton, Modal, Toggle } from '$lib/components/ui';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { formatDate } from '$lib/utils/format';
@@ -70,7 +71,7 @@
 		try {
 			created = await oncreate(name, readOnlyDraft);
 		} catch (e) {
-			createError = e instanceof Error ? e.message : () => m.settings_mcp_create_failed();
+			createError = failureText(m.settings_mcp_create_failed(), e);
 		} finally {
 			creating = false;
 		}

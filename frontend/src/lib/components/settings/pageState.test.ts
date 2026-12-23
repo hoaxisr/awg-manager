@@ -136,11 +136,11 @@ describe('идущая операция переживает уход со вк�
 		api.updateSettings.mockRejectedValueOnce(new Error('порт занят'));
 		await fireEvent.input(clash, { target: { value: '9100' } });
 		await fireEvent.click(save(1));
-		await screen.findByText('порт занят');
+		await screen.findByText('Ошибка сохранения порта Clash API: порт занят');
 
 		await leave();
 		expect(save(0).disabled).toBe(true);
-		expect(screen.getByText('порт занят')).toBeTruthy();
+		expect(screen.getByText('Ошибка сохранения порта Clash API: порт занят')).toBeTruthy();
 
 		api.updateSettings.mockReturnValueOnce(pending());
 		await fireEvent.click(save(1));

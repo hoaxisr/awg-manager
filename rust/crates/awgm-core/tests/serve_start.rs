@@ -35,7 +35,7 @@ impl Drop for DataDir {
 /// Запуск `serve` с `core.json` = `body`; RCI — слушающий сокет, на который не должно
 /// прийти ни одного соединения. Возвращает stderr; код выхода обязан быть ≠ 0.
 fn refused(name: &str, body: &[u8]) -> (String, PathBuf) {
-    let d = DataDir::new(name);
+    let (d, t) = (DataDir::new(name), tmp(name));
     let core = d.0.join("core.json");
     std::fs::write(&core, body).unwrap();
     let rci = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -43,6 +43,8 @@ fn refused(name: &str, body: &[u8]) -> (String, PathBuf) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
         .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
         .arg(&d.0)
+        .arg("--sys-root")
+        .arg(t.join("root"))
         .args(["--rci", &rci.local_addr().unwrap().to_string()])
         .stderr(Stdio::piped())
         .spawn()
@@ -85,9 +87,12 @@ fn serve_fails_on_busy_port() {
     // Каталог данных по умолчанию (/opt/etc/awg-manager) на машине сборки не создать:
     // отказ случился бы раньше порта. core.json там нет — каталог не трогается.
     let data = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let t = tmp("port");
     let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
         .args(["serve", "--listen", &addr, "--data-dir"])
         .arg(data)
+        .arg("--sys-root")
+        .arg(t.join("root"))
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -129,7 +134,8 @@ fn serve_module_flag_known_with_dev() {
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.starts_with("usage: ") && err.contains("[--module <имя>=<каталог>]..."), "{err}");
-    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--listen", "127.0.0.1:0", "--module", "hello=/x"]).output().unwrap();
+    let t = tmp("flag");
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--listen", "127.0.0.1:0", "--module", "hello=/x", "--sys-root"]).arg(t.join("root")).output().unwrap();
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.starts_with("E --module hello=/x: ") && !err.contains("usage"), "{err}");
@@ -316,9 +322,9 @@ fn serve_core_sock_modes_and_removed_on_stop() {
     }
 }
 
-// `bind` снимает файл сокета — только под замком spool: второе ядро отказывает на замке и
-// сокет работающего не трогает. Мутация: `coresock::bind` до `facade::start` → второе ядро
-// заменило файл (другой inode), красный.
+// Замок — первое действие: второе ядро отказывает на нём, а не на `core.json`, который первое
+// может переписывать в эту минуту, и сокет работающего не трогает. Мутация: замок после
+// `load_core` → отказ разбора вместо «занят», красный.
 #[test]
 fn serve_second_core_keeps_first_core_sock() {
     let (t, rci) = (tmp("twice"), Rci::start(false));
@@ -326,6 +332,8 @@ fn serve_second_core_keeps_first_core_sock() {
     let mut first = Core::start(&t, &rci);
     first.wait_line("I ядро готово");
     let ino = std::fs::symlink_metadata(&sock).unwrap().ino();
+    std::fs::create_dir_all(t.join("data")).unwrap();
+    std::fs::write(t.join("data/core.json"), "{").unwrap();
     let (ok, lines) = Core::start(&t, &rci).exit(false);
     assert!(!ok, "{lines:#?}");
     assert!(lines.iter().any(|l| l.starts_with("E ") && l.contains("занят другим процессом")), "{lines:#?}");
@@ -396,7 +404,8 @@ fn serve_starts_with_broken_module_b14() {
 
 // П5. Каталог модулей не прочитан — ядро работает, а право держателя, которого не видно, цело;
 // каталога нет — держателя и правда нет, право снято. Мутации: `Err` как пустой список → право
-// стёрто; без `forget_absent` в `serve` → не стёрто во втором случае — красный.
+// стёрто; без `forget_absent` в `serve` → не стёрто во втором случае; `sweep` вне `modules_read`
+// → строка `уборка` в журнале — красный.
 #[test]
 fn serve_unreadable_modules_dir_keeps_rights() {
     let (t, rci) = (tmp("unread"), Rci::start(false));
@@ -409,6 +418,8 @@ fn serve_unreadable_modules_dir_keeps_rights() {
     let (ok, lines) = core.exit(true);
     assert!(ok, "{lines:#?}");
     assert!(lines.iter().any(|l| l.starts_with("E каталог модулей ") && l.contains(&d.display().to_string())), "{lines:#?}");
+    // Не прочитан — не убираем: `sweep` вне условия `modules_read` оставил бы здесь строку.
+    assert!(!lines.iter().any(|l| l.contains("уборка")), "{lines:#?}");
     assert_eq!(right(&core_json), "aa");
     assert_eq!(std::fs::read(&d).unwrap(), b"x");
 
@@ -421,8 +432,7 @@ fn serve_unreadable_modules_dir_keeps_rights() {
     assert_eq!(right(&core_json), serde_json::Value::Null);
 }
 
-// Второй процесс до замка spool `core.json` только читает. Мутация: `forget_absent` до
-// `facade::start` → право стёрто, красный.
+// Второй процесс без замка права не трогает. Мутация: `flock` не берётся → право стёрто, красный.
 #[test]
 fn serve_second_core_keeps_rights() {
     let (t, rci) = (tmp("twicer"), Rci::start(false));
@@ -513,8 +523,8 @@ fn serve_sweeps_after_spool_lock() {
     assert!(ok, "{lines:#?}");
 }
 
-// Второе ядро замок не берёт — чужую установку не убирает. Мутация: `sweep` до
-// `facade::start` → мусор убран вторым ядром, красный.
+// Второе ядро замок не берёт — чужую установку не убирает. Мутация: `flock` не берётся → мусор
+// убран вторым ядром, красный.
 #[test]
 fn serve_second_core_keeps_garbage() {
     let (t, rci) = (tmp("sweep2"), Rci::start(false));

@@ -98,6 +98,11 @@
   .size-sm { width: 28px; height: 28px; }
   .size-md { width: 32px; height: 32px; }
 
+  /* Палец: мельче 40 px промахивается. */
+  @media (pointer: coarse) {
+    .size-sm, .size-md { width: 40px; height: 40px; }
+  }
+
   .variant-default:hover:not(:disabled):not(.is-disabled) {
     background: var(--ndwu-color-brand-5);
     color: var(--ndwu-color-gray-80);

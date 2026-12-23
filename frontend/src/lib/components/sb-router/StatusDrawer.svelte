@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { onMount } from 'svelte';
   import { SideDrawer, Toggle, Button, Badge, StatusDot } from '$lib/components/ui';
   import { api } from '$lib/api/client';
@@ -104,7 +105,7 @@
   let wanInterfaces = $state<SingboxRouterWANInterface[]>([]);
   let saving = $state(false);
   let restarting = $state(false);
-  let lastError = $state<string | null>(null);
+  let saveFailed = $state(false);
   let wanAutoOverride = $state<WanAutoOverride>(null);
   let wanAuto = $derived(resolveWanAuto(wanAutoOverride, cfg?.wanAutoDetect));
   function versionLabel(value?: string | null): string {
@@ -211,7 +212,7 @@
       await singboxRouterStore.reloadStatus();
       notifications.success(m.sb_router_status_restarted());
     } catch (e) {
-      notifications.error(m.sb_router_status_restart_failed({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_status_restart_failed({ message }), e);
     } finally {
       restarting = false;
     }
@@ -221,12 +222,12 @@
   async function applyPatch(patch: Partial<SingboxRouterSettings>) {
     if (!cfg) return;
     saving = true;
-    lastError = null;
+    saveFailed = false;
     try {
       await mergeAndSaveSettings(patch);
     } catch (e) {
-      lastError = e instanceof Error ? e.message : String(e);
-      notifications.error(m.sb_router_common_save_failed({ message: lastError }));
+      saveFailed = true;
+      notifyFailure((message) => m.sb_router_common_save_failed({ message }), e);
     } finally {
       saving = false;
     }
@@ -244,7 +245,7 @@
     // Бэкенд отвергает IPv6 без пакета ip6tables, а выключение IPv6 — пока в
     // исключениях остаются IPv6-подсети: возвращаем сохранённое значение,
     // иначе список показывал бы режим, который не применился.
-    if (lastError) el.value = cfg?.interceptFamily ?? 'ipv4_only';
+    if (saveFailed) el.value = cfg?.interceptFamily ?? 'ipv4_only';
   }
   function onCacheLocationChange(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
@@ -483,7 +484,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_wan()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_wan_auto()}</span>
-          <Toggle checked={wanAuto} onchange={(checked) => toggleAutoDetect(checked)} />
+          <Toggle checked={wanAuto} controlled onchange={(checked) => toggleAutoDetect(checked)} />
         </div>
         {#if !wanAuto}
           <div class="field">
@@ -504,7 +505,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_sniff()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_sniff_enable()}</span>
-          <Toggle checked={cfg.snifferEnabled} onchange={(checked) => toggleSniffer(checked)} />
+          <Toggle checked={cfg.snifferEnabled} controlled onchange={(checked) => toggleSniffer(checked)} />
         </div>
         <p class="hint">{m.sb_router_status_sniff_hint()}</p>
         <div class="field">
@@ -615,8 +616,8 @@
         <Button variant="ghost" size="sm" fullWidth loading={restarting} onclick={restartEngine}>{m.common_restart()}</Button>
       </div>
       {#if isExpert}
-        <span class="save-status" class:err={lastError}>
-          {saving ? m.sb_router_status_saving() : lastError ? m.common_error() : m.sb_router_status_saved()}
+        <span class="save-status" class:err={saveFailed}>
+          {saving ? m.sb_router_status_saving() : saveFailed ? m.common_error() : m.sb_router_status_saved()}
         </span>
       {/if}
     </div>

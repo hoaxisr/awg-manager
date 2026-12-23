@@ -110,7 +110,7 @@ describe('SimpleDnsPickerModal', () => {
     });
     await fireEvent.click(screen.getByRole('radio', { name: /Google/ }));
     await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-    expect(await screen.findByText('boom')).toBeTruthy();
+    expect(await screen.findByText('Не сохранено: роутер вернул ошибку (boom)')).toBeTruthy();
     expect(onsaved).not.toHaveBeenCalled();
     expect(onclose).not.toHaveBeenCalled();
   });

@@ -1,21 +1,38 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { m } from '$lib/i18n';
 import TunnelEditHeader from './TunnelEditHeader.svelte';
 
-// Страница туннеля: state=disabled при включённом туннеле (откат
-// неудавшегося старта) — не «Отключён». Мутация «enabled не передан /
-// не учтён» → красный.
-describe('TunnelEditHeader: включён, но не запустился', () => {
-	const props = { tunnelName: 'NL', saving: false, actionStatus: null, onSaveAndStart: () => {} };
+function setup(over: { running?: boolean; locked?: boolean } = {}) {
+	const props = {
+		tunnelName: 'NL', running: true, saving: null, ...over,
+		onReplace: vi.fn(), onExport: vi.fn(), onSave: vi.fn(), onSaveAndRestart: vi.fn(),
+	};
+	render(TunnelEditHeader, { props });
+	return props;
+}
+const button = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
 
-	it('disabled + enabled — «Не запустился — перезапустите туннель»', () => {
-		render(TunnelEditHeader, { props: { ...props, tunnelState: 'disabled', enabled: true } });
-		expect(screen.getByText('Не запустился — перезапустите туннель')).toBeTruthy();
-		expect(screen.queryByText('Отключён')).toBeNull();
+describe('TunnelEditHeader', () => {
+	it('у включённого есть «Сохранить» и «Сохранить и перезапустить»', async () => {
+		const p = setup();
+		await fireEvent.click(button(m.common_save())!);
+		expect(p.onSave).toHaveBeenCalledOnce();
+		expect(p.onSaveAndRestart).not.toHaveBeenCalled();
+		await fireEvent.click(button(m.tunnel_edit_header_save_restart())!);
+		expect(p.onSaveAndRestart).toHaveBeenCalledOnce();
 	});
 
-	it('disabled + !enabled — «Отключён»', () => {
-		render(TunnelEditHeader, { props: { ...props, tunnelState: 'disabled', enabled: false } });
-		expect(screen.getByText('Отключён')).toBeTruthy();
+	it('у выключенного перезапускать нечего', () => {
+		setup({ running: false });
+		expect(button(m.tunnel_edit_header_save_restart())).toBeNull();
+		expect(button(m.common_save())).toBeTruthy();
+	});
+
+	it('защищённый: сохранять и заменять нельзя, скачать — можно', () => {
+		setup({ locked: true });
+		expect(button(m.common_save())!.disabled).toBe(true);
+		expect(button(m.tunnels_replace())!.disabled).toBe(true);
+		expect(button(m.common_download())!.disabled).toBe(false);
 	});
 });

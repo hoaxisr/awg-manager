@@ -89,8 +89,8 @@ describe('RecheckModal', () => {
 		});
 
 		await vi.waitFor(() => {
-			expect(screen.getByTestId('recheck-error')).toBeTruthy();
-			expect(notifications.error).toHaveBeenCalledWith('engine is stopped');
+			expect(screen.getByTestId('recheck-error').textContent).toBe('Не удалось повторить проверку: роутер вернул ошибку (engine is stopped)');
+			expect(notifications.error).toHaveBeenCalledWith('Не удалось повторить проверку: роутер вернул ошибку', { details: 'engine is stopped' });
 		});
 	});
 });

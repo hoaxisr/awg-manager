@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import type { AccessPolicy, PolicyDevice, PolicyGlobalInterface } from '$lib/types';
 	import { api } from '$lib/api/client';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { notifications } from '$lib/stores/notifications';
 	import { Toggle, Badge } from '$lib/components/ui';
 	import { ArrowLeft, X } from 'lucide-svelte';
@@ -27,6 +27,7 @@
 	let description = $state('');
 	let localInterfaces = $state<import('$lib/types').AccessPolicyInterface[]>([]);
 	let dragOver = $state(false);
+	let savingStandalone = $state(false);
 	const VALID_PATTERN = /^[a-zA-Z0-9_-]*$/;
 	const MAX_LEN = 256;
 
@@ -55,17 +56,20 @@
 			await api.setAccessPolicyDescription(policy.name, description.trim());
 			await onupdate();
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
 		}
 	}
 
 	async function toggleStandalone(checked: boolean) {
 		if (isHrPolicy) return;
+		savingStandalone = true;
 		try {
 			await api.setAccessPolicyStandalone(policy.name, checked);
 			await onupdate();
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
+		} finally {
+			savingStandalone = false;
 		}
 	}
 
@@ -74,7 +78,7 @@
 			await api.permitPolicyInterface(policy.name, iface, order);
 			await onupdate();
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
 		}
 	}
 
@@ -83,7 +87,7 @@
 			await api.denyPolicyInterface(policy.name, iface);
 			await onupdate();
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
 		}
 	}
 
@@ -93,7 +97,7 @@
 			await api.permitPolicyInterface(policyName, iface, newOrder);
 			await onupdate();
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
 		}
 	}
 
@@ -104,7 +108,7 @@
 			ondeviceassigned(mac, policy.name);
 		} catch (e) {
 			dragOver = false;
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
 		}
 	}
 
@@ -113,7 +117,7 @@
 			await api.unassignDeviceFromPolicy(mac);
 			ondeviceunassigned(mac, policy.name);
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: errorMessage(e) }));
+			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
 		}
 	}
 
@@ -159,7 +163,9 @@
 
 			<Toggle
 				checked={policy.standalone}
+				controlled
 				onchange={toggleStandalone}
+				loading={savingStandalone}
 				spinner="after"
 				label="Standalone"
 				hint={standaloneHint}

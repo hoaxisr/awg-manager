@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::convert::Infallible;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
@@ -13,21 +14,26 @@ use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
-use awgm_proto::manifest::{L10n, MenuItem, Ui};
+use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::header::{HOST, HeaderMap, ORIGIN, UPGRADE};
+use axum::http::uri::Authority;
+use axum::http::{Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete as del, get, post};
 use axum::{Json, Router};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::module::disk::ARCH;
 use crate::module::exclusive::Exclusive;
+use crate::module::install::{self, Installer, OpError, Pending, Refused, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
@@ -39,7 +45,7 @@ pub struct App {
     pub modules: Modules,
     pub exclusive: Exclusive,
     pub bus: Bus,
-    pub catalog: Arc<Catalog>,
+    pub installer: Installer,
 }
 
 impl FromRef<App> for Tunnels {
@@ -63,6 +69,13 @@ pub fn router(app: App) -> Router {
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/modules", get(modules_list))
+        .route("/api/modules/catalog", get(modules_catalog))
+        .route("/api/modules/update", post(modules_update))
+        .route("/api/modules/probe", post(module_probe))
+        .route("/api/modules/confirm", post(module_confirm))
+        .route("/api/modules/pending", del(module_cancel))
+        .route("/api/modules/{name}/install", post(module_install))
+        .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
         .route("/api/modules/{name}/stop", post(module_stop))
         .route("/api/modules/{name}/reset", post(module_reset))
@@ -88,15 +101,60 @@ impl Gate {
 }
 
 /// HTTP с первой секунды: `GET /api/health` с `ready`, остальное — 503 «ядро запускается»
-/// до `open`, после — полный API.
+/// до `open`, после — полный API. `own` — над всем.
 pub fn gated() -> (Router, Gate) {
     let gate = Gate(Arc::default());
     let r = Router::new()
         .route("/api/health", get(|State(g): State<Gate>| async move { health(g.0.get().is_some()) }))
         .fallback(pass)
         .method_not_allowed_fallback(pass)
+        .layer(middleware::from_fn(own))
         .with_state(gate.clone());
     (r, gate)
+}
+
+/// Запрос из браузера с чужой страницы — отказ. Узел — только IP-адрес или `localhost`; меняющий
+/// запрос — без `Sec-Fetch-Site` (не браузер) или со своей страницы; запрос с `Upgrade` — без
+/// `Origin` или со своим.
+async fn own(req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let host = req.uri().authority().cloned().or_else(|| Authority::try_from(h.get(HOST)?.as_bytes()).ok());
+    let Some(host) = host.filter(|a| own_host(a.host())) else {
+        return ApiError::new(Code::Forbidden, "заголовок Host: нужен IP-адрес или localhost").into_response();
+    };
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let foreign = !read && h.get("sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none");
+    if foreign || h.contains_key(UPGRADE) && h.contains_key(ORIGIN) && !own_origin(h, &host) {
+        return ApiError::new(Code::Forbidden, "запрос с чужой страницы").into_response();
+    }
+    next.run(req).await
+}
+
+fn own_host(h: &str) -> bool {
+    match h.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
+        None => h.eq_ignore_ascii_case("localhost") || h.parse::<Ipv4Addr>().is_ok(),
+    }
+}
+
+/// Единственный `Origin` — с узла и порта `host`. Порт не назван — по схеме `Origin` у обоих: за
+/// прокси с TLS схему запроса видно только по нему.
+fn own_origin(h: &HeaderMap, host: &Authority) -> bool {
+    let mut all = h.get_all(ORIGIN).iter();
+    let (Some(o), None) = (all.next(), all.next()) else { return false };
+    let Some((scheme, origin)) = o.to_str().ok().and_then(|o| o.split_once("://")) else { return false };
+    let default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    let Ok(origin) = Authority::try_from(origin) else { return false };
+    // `None` — после узла не порт, перед узлом — имя пользователя. `parse` берёт и `+80`.
+    let port = |a: &Authority| match a.as_str().strip_prefix(a.host())? {
+        "" => Some(default),
+        p => p.strip_prefix(':').filter(|p| p.bytes().all(|b| b.is_ascii_digit()))?.parse::<u16>().ok(),
+    };
+    origin.host().eq_ignore_ascii_case(host.host()) && port(&origin).is_some_and(|p| port(host) == Some(p))
 }
 
 async fn pass(State(g): State<Gate>, req: Request) -> Response {
@@ -154,6 +212,12 @@ impl From<TunnelError> for ApiError {
             TunnelError::Failed(_) | TunnelError::Closed => Code::Unavailable,
         };
         ApiError::new(code, e.to_string())
+    }
+}
+
+impl From<ApiError> for OpError {
+    fn from(e: ApiError) -> OpError {
+        OpError { code: e.code, message: e.message, details: e.details }
     }
 }
 
@@ -275,9 +339,10 @@ async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
 }
 
 /// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
-/// `waitingFor` — только у `waiting`, исключение — `outdated` вне каталога выпуска (B20): причина
-/// есть и у него. У повреждённого модуля манифеста нет: название — из каталога выпуска, нет
-/// там — имя; без `version`, `menu` и `ui` пусты.
+/// `waitingFor` — только у `waiting`, исключение — `outdated` вне каталога выпуска (B20) и сторонний
+/// (Q11): причина есть и у него. У повреждённого модуля манифеста нет: название — из каталога выпуска, нет
+/// там — имя; без `version`, `menu` и `ui` пусты. Так же у манифеста чужого контракта, но `version` —
+/// если прочитана.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ModuleOut<'a> {
@@ -301,10 +366,14 @@ struct ModuleOut<'a> {
     ui: &'a Ui,
 }
 
-/// B20: прежняя версия модуля, которого в этом выпуске нет, — только удалить.
+/// B20: прежняя версия модуля, которого в этом выпуске нет (или нет под это ядро), — только удалить.
 const NOT_IN_RELEASE: &str = "в этом выпуске модуля нет";
+/// Каталог выпуска пуст — не прочитан (нет файла, битый, чужая версия, П10): «модуля нет» было
+/// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
+const CATALOG_UNREAD: &str = "каталог выпуска не прочитан";
 
-fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog: &'a Catalog) -> ModuleOut<'a> {
+/// `busy` — над модулем идёт операция: действий у него нет (В1).
+fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog) -> ModuleOut<'a> {
     use ModuleState::*;
     static NO_TEXT: L10n = L10n { ru: String::new(), en: String::new() };
     static NO_UI: Ui = Ui { routes: Vec::new() };
@@ -321,10 +390,22 @@ fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog:
     if m.is_some() && matches!(i.state, Stopped | Failed | Waiting | Outdated) {
         actions.push("reset");
     }
+    let in_release = catalog.get(i.name.as_str()).is_some_and(|e| e.archives.contains_key(ARCH));
+    if i.source == Source::Disk {
+        // Сторонний обновляется по своей ссылке (Q15); у повреждённого её не прочитать.
+        if in_release || i.name.is_third_party() && !i.broken() {
+            actions.push("install");
+        }
+        actions.push("uninstall");
+    }
+    if busy {
+        actions.clear();
+    }
     ModuleOut {
         name: &i.name,
-        version: m.map(|m| m.version.as_str()),
+        version: i.version.as_deref(),
         source: match i.source {
+            Source::Disk if i.name.is_third_party() => "thirdParty",
             Source::Disk => "catalog",
             #[cfg(feature = "dev")]
             Source::Flag => "flag",
@@ -336,7 +417,8 @@ fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog:
         },
         description: m.map_or(&NO_TEXT, |m| &m.description),
         state: i.state,
-        reason: i.reason.as_deref().filter(|_| failed).or((i.state == Outdated && catalog.get(i.name.as_str()).is_none()).then_some(NOT_IN_RELEASE)),
+        reason: i.reason.as_deref().filter(|_| failed || i.state == Outdated).or((i.state == Outdated && !in_release)
+            .then_some(if catalog.modules.is_empty() { CATALOG_UNREAD } else { NOT_IN_RELEASE })),
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,
@@ -348,18 +430,186 @@ fn module_out<'a>(i: &'a ModuleInfo, exclusive: Option<ExclusiveState>, catalog:
 
 async fn modules_list(State(a): State<App>) -> Response {
     let list = a.modules.list();
+    let op = a.installer.view().operation;
     let mut out = Vec::with_capacity(list.len());
     for i in &list {
-        out.push(module_out(i, a.exclusive.view(&i.name).await, &a.catalog));
+        let busy = op.as_ref().is_some_and(|(n, _)| n.as_ref() == Some(&i.name));
+        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, a.installer.catalog()));
     }
     Json(out).into_response()
 }
 
-fn action_error(name: &str, e: ActionError) -> ApiError {
+/// Строка `GET /api/modules/catalog` (В1): модуль, у которого есть архив под это ядро.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryOut<'a> {
+    name: &'a ModuleName,
+    title: &'a L10n,
+    description: &'a L10n,
+    requires: &'a [ModuleName],
+    size: u64,
+    unpacked_size: u64,
+    installed: bool,
+}
+
+/// Что показать до подтверждения стороннего модуля (Q13). `source` — ссылка без строки запроса (В4).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingOut<'a> {
+    name: &'a ModuleName,
+    author: Option<&'a str>,
+    version: &'a str,
+    title: &'a L10n,
+    source: &'a str,
+    sha256: &'a str,
+    capabilities: &'a [Capability],
+    public: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exclusive: Option<&'a Group>,
+    requires: &'a Requires,
+    /// Чего из `requires.modules` нет сейчас: установку не держит, но модуль без него не встанет.
+    missing: Vec<&'a ModuleName>,
+    size: u64,
+    unpacked_size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed: Option<&'a str>,
+    /// Откуда взят установленный — тоже без строки запроса.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_source: Option<&'a str>,
+    same: bool,
+}
+
+fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
+    let m = &*p.manifest;
+    PendingOut {
+        name: &m.name,
+        author: m.author.as_deref(),
+        version: &m.version,
+        title: &m.title,
+        source: install::shown(&p.url),
+        sha256: &p.sha256,
+        capabilities: &m.capabilities,
+        public: &m.public,
+        exclusive: m.exclusive.as_ref(),
+        requires: &m.requires,
+        missing: m.requires.modules.iter().filter(|n| mods.state(n.as_str()).is_none()).collect(),
+        size: p.size,
+        unpacked_size: p.unpacked_size,
+        installed: p.installed.as_deref(),
+        installed_source: p.from.as_deref().map(install::shown),
+        same: p.same,
+    }
+}
+
+async fn modules_catalog(State(a): State<App>) -> Response {
+    let modules: Vec<EntryOut> = a.installer.catalog().modules.iter().filter_map(|e| {
+        let ar = e.archives.get(ARCH)?;
+        Some(EntryOut {
+            name: &e.name,
+            title: &e.title,
+            description: &e.description,
+            requires: &e.requires,
+            size: ar.size,
+            unpacked_size: ar.unpacked_size,
+            installed: a.modules.state(e.name.as_str()).is_some(),
+        })
+    }).collect();
+    let v = a.installer.view();
+    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }));
+    let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
+    Json(serde_json::json!({ "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error })).into_response()
+}
+
+/// Тело `POST /api/modules/{name}/uninstall`; `force` — «Удалить всё равно» (Q3).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Uninstall {
+    settings: Settings,
+    #[serde(default)]
+    force: bool,
+}
+
+/// Кнопка «Обновить» (B18).
+async fn modules_update(State(a): State<App>) -> StatusCode {
+    a.installer.update();
+    StatusCode::ACCEPTED
+}
+
+async fn module_install(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.installer.install(&name).await.map_err(|e| refused(&name, e))?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn module_uninstall(State(a): State<App>, Path(name): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    let u: Uninstall = body(&b)?;
+    a.installer.uninstall(&name, u.settings, u.force).await.map_err(|e| refused(&name, e))?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Тело `POST /api/modules/probe`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Probe {
+    url: String,
+}
+
+/// Скачать и показать сторонний модуль (Q13).
+async fn module_probe(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    // Текст serde повторил бы присланное, а в ссылке бывает ключ.
+    let p: Probe = body(&b).map_err(|_| ApiError::new(Code::InvalidBody, "нужно тело {\"url\": \"https://…\"}"))?;
+    a.installer.probe(&p.url).await.map_err(|e| refused("", e))?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Тело `POST /api/modules/confirm`: sha256 показанного архива.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Confirm {
+    sha256: String,
+}
+
+async fn module_confirm(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    let c: Confirm = body(&b)?;
+    a.installer.confirm(&c.sha256).await.map_err(|e| match e {
+        Refused::NotFound => ApiError::new(Code::NotFound, "нет скачанного модуля, который ждёт подтверждения"),
+        e => refused("", e),
+    })?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn module_cancel(State(a): State<App>) -> StatusCode {
+    a.installer.cancel().await;
+    StatusCode::NO_CONTENT
+}
+
+fn refused(name: &str, e: Refused) -> ApiError {
+    match e {
+        Refused::NotFound => action_error(name, ActionError::NotFound),
+        Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над модулями"),
+        Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
+        Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
+        Refused::Dependents(v) => {
+            let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
+            ApiError::new(Code::Conflict, format!("модуль {name} нужен модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
+        }
+        #[cfg(feature = "dev")]
+        Refused::Flag => ApiError::new(Code::Conflict, format!("модуль {name} задан флагом --module")),
+        Refused::NoSpace { need, have } => no_space(need, have),
+        Refused::Closed => action_error(name, ActionError::Closed),
+    }
+}
+
+/// Место (B9), байт.
+pub(crate) fn no_space(need: u64, have: u64) -> ApiError {
+    ApiError::new(Code::NoSpace, format!("не хватает места: нужно {need} байт, есть {have}")).with_details(serde_json::json!({ "need": need, "have": have }))
+}
+
+pub(crate) fn action_error(name: &str, e: ActionError) -> ApiError {
     match e {
         ActionError::NotFound => ApiError::new(Code::NotFound, format!("модуля {name} нет")),
         ActionError::Conflict(state) => ApiError::new(Code::Conflict, format!("модуль {name}: действие не применимо в этом состоянии"))
             .with_details(serde_json::json!({ "state": state })),
+        ActionError::Prior(state, why) => ApiError::new(Code::Conflict, why).with_details(serde_json::json!({ "state": state })),
         ActionError::Closed => ApiError::new(Code::Unavailable, "модули остановлены"),
         ActionError::Io(m) => ApiError::new(Code::Internal, m),
     }
@@ -445,14 +695,14 @@ mod tests {
     use tokio::sync::mpsc;
     use tower::ServiceExt;
 
-    use crate::module::{Broken, Found, Installed, Paths, Registry, test_module};
+    use crate::module::{Boot, Broken, Found, Installed, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::{Observed, State as St};
     use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
-    use awgm_proto::manifest::Manifest;
+    use awgm_proto::manifest::{Foreign, Manifest};
     use std::sync::Arc;
 
     const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
@@ -478,7 +728,7 @@ mod tests {
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), catalog: Arc::new(crate::module::disk::empty_catalog()) });
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()) });
         Hx { _f: f, d, w, t, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
     }
 
@@ -523,10 +773,10 @@ mod tests {
         }
 
         fn registry(&mut self, reg: Registry) -> Modules {
-            let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
+            let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
-            let m = crate::module::spawn(reg, p, self.w.bus.clone(), self.t.clone());
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), catalog: Arc::new(self.catalog.clone()) });
+            let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()) });
             m
         }
 
@@ -596,7 +846,7 @@ mod tests {
         let call = |path: &'static str| {
             let r = gated.clone();
             async move {
-                let resp = r.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
+                let resp = r.oneshot(Request::builder().uri(path).header("host", "127.0.0.1").body(Body::empty()).unwrap()).await.unwrap();
                 let s = resp.status();
                 let b = resp.into_body().collect().await.unwrap().to_bytes();
                 (s, serde_json::from_slice::<Value>(&b).unwrap())
@@ -610,6 +860,114 @@ mod tests {
         assert_eq!(call("/api/health").await.1["ready"], true);
         let (s, v) = call("/api/tunnels").await;
         assert_eq!((s, v), (StatusCode::OK, json!([])));
+    }
+
+    // Чужая страница меняющий запрос не проведёт, а чужое имя узла не читает и `health`. Мутации: снять
+    // любую из проверок; отклонять и GET; запрос без `Sec-Fetch-Site` или `none` — отказ; узел с портом
+    // или в скобках — чужой → красный.
+    #[tokio::test]
+    async fn http_foreign_page_and_host_refused() {
+        let x = hx().await;
+        let (gated, gate) = gated();
+        gate.open(x.app.clone());
+        let call = |method: &'static str, uri: &'static str, host: Option<&'static str>, site: Option<&'static str>, name: &str| {
+            let r = gated.clone();
+            let mut q = Request::builder().method(method).uri(uri);
+            for (k, v) in [("host", host), ("sec-fetch-site", site)] {
+                if let Some(v) = v {
+                    q = q.header(k, v);
+                }
+            }
+            let q = q.body(Body::from(create_body(name, json!("auto")).to_string())).unwrap();
+            async move {
+                let resp = r.oneshot(q).await.unwrap();
+                let s = resp.status().as_u16();
+                let b = resp.into_body().collect().await.unwrap().to_bytes();
+                (s, serde_json::from_slice::<Value>(&b).unwrap_or_default()["code"].as_str().map(str::to_owned))
+            }
+        };
+        let no = (403, Some("forbidden".to_owned()));
+        let own = Some("127.0.0.1:8090");
+        for site in ["cross-site", "same-site", "", "x"] {
+            assert_eq!(call("POST", "/api/tunnels", own, Some(site), "a").await, no, "{site}");
+            assert_eq!(call("GET", "/api/tunnels", own, Some(site), "a").await, (200, None), "{site}");
+            assert_eq!(call("HEAD", "/api/tunnels", own, Some(site), "a").await, (200, None), "{site}");
+        }
+        for host in [None, Some(""), Some("evil.example"), Some("evil.example:8090"), Some("127.0.0.1.evil.example"), Some("localhost.evil.example:8090"), Some("[evil]")] {
+            for (m, p) in [("GET", "/api/health"), ("GET", "/api/tunnels"), ("POST", "/api/tunnels")] {
+                assert_eq!(call(m, p, host, None, "a").await, no, "{m} {p} {host:?}");
+            }
+        }
+        assert_eq!(call("GET", "http://evil.example/api/tunnels", own, None, "a").await, no);
+        assert_eq!(x.call("GET", "/api/tunnels", None).await.1, json!([]));
+        for (i, site) in [None, Some("same-origin"), Some("none")].into_iter().enumerate() {
+            assert_eq!(call("POST", "/api/tunnels", own, site, &format!("t{i}")).await, (201, None), "{site:?}");
+        }
+        for host in ["127.0.0.1", "192.168.1.1:80", "[::1]:8090", "[::1]", "localhost", "LocalHost:8090"] {
+            assert_eq!(call("GET", "/api/tunnels", Some(host), None, "a").await, (200, None), "{host}");
+        }
+        assert_eq!(x.call("GET", "/api/tunnels", None).await.1.as_array().map(Vec::len), Some(3));
+    }
+
+    // Запрос с `Upgrade` — без `Origin` (не браузер) или со своего; прошедший — 404 от API: модуля нет.
+    // Мутации: не требовать своего `Origin`; не сверять узел, порт или схему; не учитывать порт схемы;
+    // сверять регистр; брать первый из двух; негодный — как отсутствующий; требовать `Origin` и без
+    // `Upgrade` → красный.
+    #[tokio::test]
+    async fn http_upgrade_foreign_origin_refused() {
+        let x = hx().await;
+        let (gated, gate) = gated();
+        gate.open(x.app.clone());
+        let call = |upgrade: Option<&'static str>, host: &'static str, origins: &'static [&'static str]| {
+            let r = gated.clone();
+            let mut q = Request::builder().uri("/api/m/nope/ws").header("host", host);
+            for (k, v) in upgrade.iter().map(|v| ("upgrade", v)).chain(origins.iter().map(|v| ("origin", v))) {
+                q = q.header(k, *v);
+            }
+            async move { r.oneshot(q.body(Body::empty()).unwrap()).await.unwrap().status().as_u16() }
+        };
+        const OWN: &str = "127.0.0.1:8090";
+        let foreign: [&[&str]; 15] = [
+            &["http://evil.example"],
+            &["http://evil.example:8090"],
+            &["http://127.0.0.1"],
+            &["http://127.0.0.1:80"],
+            &["http://192.168.1.1:8090"],
+            &["null"],
+            &[""],
+            &["127.0.0.1:8090"],
+            &["ftp://127.0.0.1:8090"],
+            &["http://127.0.0.1:8090/"],
+            &["http://x@127.0.0.1:8090"],
+            &["http://127.0.0.1:"],
+            &["http://127.0.0.1:+8090"],
+            &["http://127.0.0.1:8090", "http://127.0.0.1:8090"],
+            &["http://127.0.0.1:8090", "http://evil.example"],
+        ];
+        for o in foreign {
+            for up in ["websocket", "h2c"] {
+                assert_eq!(call(Some(up), OWN, o).await, 403, "{up} {o:?}");
+            }
+            assert_eq!(call(None, OWN, o).await, 404, "без Upgrade {o:?}");
+        }
+        for host in ["127.0.0.1:", "127.0.0.1:+8090"] {
+            assert_eq!(call(Some("websocket"), host, &["http://127.0.0.1:8090"]).await, 403, "{host}");
+        }
+        assert_eq!(call(Some("websocket"), "127.0.0.1:", &["http://127.0.0.1:"]).await, 403);
+        for (host, o) in [
+            (OWN, &[][..]),
+            (OWN, &["http://127.0.0.1:8090"]),
+            ("LocalHost:8090", &["http://localhost:8090"]),
+            ("[::1]:8090", &["http://[::1]:8090"]),
+            ("192.168.1.1", &["http://192.168.1.1"]),
+            ("192.168.1.1:80", &["http://192.168.1.1"]),
+            ("192.168.1.1", &["http://192.168.1.1:80"]),
+            ("192.168.1.1", &["https://192.168.1.1"]),
+            ("192.168.1.1:443", &["https://192.168.1.1"]),
+        ] {
+            assert_eq!(call(Some("websocket"), host, o).await, 404, "{host} {o:?}");
+        }
+        assert_eq!(call(Some("websocket"), "192.168.1.1:443", &["http://192.168.1.1"]).await, 403);
     }
 
     // В9 + F3. Мутация: `reason`/`stderrTail` без проверки состояния или `start` у ждущего
@@ -633,7 +991,7 @@ mod tests {
             Ok::<(), ()>(())
         }).await.unwrap();
         let m = x.modules(vec![bad, waits, cc, test_module(&d, "dd", "exec sleep 1000")]);
-        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        m.ready(&"cc".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         until(&mut tap, &m, "aa", ModuleState::Failed).await;
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
@@ -642,14 +1000,14 @@ mod tests {
         let (aa, bb, cc) = (&v[0], &v[1], &v[2]);
         assert_eq!((aa["state"].as_str(), aa["reason"].as_str()), (Some("failed"), Some("код 1")), "{aa}");
         assert_eq!(aa["stderrTail"], json!(["E boom"]), "{aa}");
-        assert_eq!(aa["actions"], json!(["start", "reset"]));
+        assert_eq!(aa["actions"], json!(["start", "reset", "uninstall"]));
         assert!(aa.get("waitingFor").is_none(), "{aa}");
         assert_eq!(bb["state"], "waiting", "{bb}");
         assert_eq!(bb["waitingFor"], json!({"kind": "module", "id": "aa"}));
-        assert_eq!(bb["actions"], json!(["stop", "reset"]));
+        assert_eq!(bb["actions"], json!(["stop", "reset", "uninstall"]));
         assert_eq!(cc["state"], "running", "{cc}");
-        assert_eq!(cc["actions"], json!(["stop"]));
-        assert_eq!((&v[3]["state"], &v[3]["actions"]), (&json!("starting"), &json!(["stop"])));
+        assert_eq!(cc["actions"], json!(["stop", "uninstall"]));
+        assert_eq!((&v[3]["state"], &v[3]["actions"]), (&json!("starting"), &json!(["stop", "uninstall"])));
         assert_eq!(cc["exclusive"], json!({"group": "routing", "holder": "cc"}));
         assert!(bb.get("exclusive").is_none(), "{bb}");
         for i in [bb, cc] {
@@ -669,14 +1027,14 @@ mod tests {
     async fn http_modules_broken_row() {
         let mut x = hx().await;
         let cc = test_module(&x.d.join("mods"), "cc", "exec sleep 1000");
-        let aa = Broken { name: "aa".parse().unwrap(), reason: "файлы модуля повреждены: x".into() };
+        let aa = Broken { name: "aa".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() };
         let m = x.registry(Registry::new(vec![Found::Ok(cc), Found::Broken(aa)]).unwrap());
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
         let none = json!({"ru": "", "en": ""});
         let want = json!({
             "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
-            "reason": "файлы модуля повреждены: x", "stderrTail": [], "actions": [], "menu": [], "ui": {"routes": []}
+            "reason": "файлы модуля повреждены: x", "stderrTail": [], "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[0], want);
         assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));
@@ -686,17 +1044,19 @@ mod tests {
     }
 
     // B14, B20. Повреждённый модуль — название из каталога выпуска, нет там — имя; `outdated`
-    // вне каталога — «в этом выпуске модуля нет», в каталоге — без причины. Мутации: название
-    // всегда имя; причина всем `outdated`; причина никому → красный.
+    // вне каталога или без архива под это ядро — «в этом выпуске модуля нет» и без «Обновить», с
+    // архивом — без причины. Мутации: название всегда имя; причина всем `outdated`; причина никому;
+    // причина только по имени в каталоге → красный.
     #[tokio::test]
     async fn modules_list_broken_and_outdated_rows() {
         let mut x = hx().await;
         let h = "0".repeat(64);
-        let entry = |n: &str, ru: &str| {
+        let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
+        let entry = |n: &str, ru: &str, arch: &str| {
             json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "requires": [],
-                "archives": {"mipsel": {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
+                "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
         };
-        let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа"), entry("pp", "Пэ")]});
+        let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
         x.catalog = awgm_proto::catalog::Catalog::parse(c.to_string().as_bytes()).unwrap();
         let d = x.d.join("mods");
         let old = |name: &str| {
@@ -704,20 +1064,73 @@ mod tests {
             Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
             i
         };
-        let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
+        let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
         let mut tap = x.w.bus.tap();
-        let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp"))]).unwrap();
+        let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
         let m = x.registry(reg);
         until(&mut tap, &m, "oo", ModuleState::Outdated).await;
         until(&mut tap, &m, "pp", ModuleState::Outdated).await;
+        until(&mut tap, &m, "qq", ModuleState::Outdated).await;
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
         let row = |n: &str| v.as_array().unwrap().iter().find(|r| r["name"] == n).unwrap().clone();
-        let (aa, zz, oo, pp) = (row("aa"), row("zz"), row("oo"), row("pp"));
+        let (aa, zz, pp) = (row("aa"), row("zz"), row("pp"));
         assert_eq!((&aa["title"], &aa["state"], aa.get("version")), (&json!({"ru": "Альфа", "en": "aa"}), &json!("failed"), None), "{aa}");
         assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
-        assert_eq!((&oo["state"], &oo["reason"]), (&json!("outdated"), &json!("в этом выпуске модуля нет")), "{oo}");
-        assert_eq!((&pp["state"], pp.get("reason")), (&json!("outdated"), None), "{pp}");
+        for r in [row("oo"), row("qq")] {
+            assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске модуля нет"), &json!(["reset", "uninstall"])), "{r}");
+        }
+        assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
+        m.shutdown().await;
+    }
+
+    // Q11, Q14. Мутации: `source` всем с диска `catalog`; причина `outdated` стороннего — от каталога
+    // выпуска → красный.
+    #[tokio::test]
+    async fn modules_list_third_party_rows() {
+        let mut x = hx().await;
+        let third = |name: &str, contract| {
+            let mut i = test_module(&x.d.join("mods"), name, "exec sleep 1000");
+            let m = Arc::make_mut(&mut i.manifest);
+            (m.version, m.contract, m.author) = ("0.4.1".into(), Some(contract), Some("a".into()));
+            Found::Ok(i)
+        };
+        let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
+        let foreign = |n: &str, v: Option<&str>| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned) });
+        let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0")), foreign("x-two", None)]).unwrap();
+        let m = x.registry(reg);
+        m.sync().await;
+        let (_, v) = x.call("GET", "/api/modules", None).await;
+        let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]])).collect();
+        let want = [
+            json!(["x-bad", "thirdParty", "failed", null, "файлы модуля повреждены: x"]),
+            json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
+            json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия модуля для контракта 1"]),
+            json!(["x-too", "thirdParty", "outdated", "2.0", "нужна версия модуля для контракта 1"]),
+            json!(["x-two", "thirdParty", "outdated", null, "нужна версия модуля для контракта 1"]),
+        ];
+        assert_eq!(rows, want);
+        // Что не прочитано, не выдумано: название — имя, версии нет.
+        let bare = json!({
+            "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
+            "state": "outdated", "reason": "нужна версия модуля для контракта 1", "actions": ["install", "uninstall"], "menu": [], "ui": {"routes": []}
+        });
+        assert_eq!(v[4], bare);
+        m.shutdown().await;
+    }
+
+    // M5: каталог не прочитан — `outdated` получает «каталог выпуска не прочитан», а не «модуля
+    // нет». Мутация: причина всегда «в этом выпуске модуля нет» → красный.
+    #[tokio::test]
+    async fn modules_list_outdated_with_unread_catalog() {
+        let mut x = hx().await;
+        let mut old = test_module(&x.d.join("mods"), "oo", "exec sleep 1000");
+        Arc::make_mut(&mut old.manifest).version = "0.0.1".into();
+        let mut tap = x.w.bus.tap();
+        let m = x.modules(vec![old]);
+        until(&mut tap, &m, "oo", ModuleState::Outdated).await;
+        let (_, v) = x.call("GET", "/api/modules", None).await;
+        assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!("каталог выпуска не прочитан")), "{v}");
         m.shutdown().await;
     }
 
@@ -727,7 +1140,7 @@ mod tests {
         let mut tap = x.w.bus.tap();
         let d = x.d.join("mods");
         let m = x.modules(vec![test_module(&d, "aa", "exit 1"), test_module(&d, "cc", "exec sleep 1000")]);
-        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        m.ready(&"cc".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         until(&mut tap, &m, "aa", ModuleState::Failed).await;
         let data = x.d.join("data/aa.json");
         std::fs::write(&data, "{}").unwrap();

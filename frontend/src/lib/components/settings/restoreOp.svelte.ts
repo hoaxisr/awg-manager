@@ -1,5 +1,6 @@
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
+import { notifyActionFailure } from '$lib/utils/failure';
 import { waitForBackendRestart } from '$lib/restartRecovery';
 import { pageState } from './pageState.svelte';
 
@@ -48,7 +49,7 @@ export function restoreOp() {
 			}
 			location.reload();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_backup_restore_failed());
+			notifyActionFailure(m.settings_backup_restore_failed(), e);
 			op.restoring = false;
 		}
 	}

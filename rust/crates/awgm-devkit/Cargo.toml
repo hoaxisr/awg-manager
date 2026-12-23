@@ -12,7 +12,8 @@ sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "test-util"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [features]
-# Сквозной тест `tests/up.rs`: нужны заранее собранные `awgm-core` (dev) и `awgm-mod-hello`.
+# Сквозной тест `tests/up.rs`: нужны заранее собранные `awgm-core` (dev) и модули.
 e2e = []

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Button } from '$lib/components/ui';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
 	import type { SingboxRouterDNSRewrite } from '$lib/types';
@@ -38,7 +39,7 @@
 			if (ips.length === 0) { errorKind = 'ips'; busy = false; return; }
 			await onSave({ pattern: p, ips });
 		} catch (e) {
-			error = (e as Error).message;
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			busy = false;
 		}

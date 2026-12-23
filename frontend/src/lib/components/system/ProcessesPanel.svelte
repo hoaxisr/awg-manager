@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { onMount, onDestroy } from 'svelte';
 	import { api, type SystemProcSnapshot, type SystemProcessItem } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, Card } from '$lib/components/ui';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { Power, Play } from 'lucide-svelte';
 	import {
 		ProcessesToolbar,
@@ -102,7 +102,7 @@
 			initialLoaded = true;
 		} catch (e) {
 			if (showSpinner) {
-				notifications.error(errorMessage(e, m.system_processes_load_failed()));
+				notifyActionFailure(m.system_processes_load_failed(), e);
 			}
 		} finally {
 			if (showSpinner) loading = false;
@@ -185,7 +185,7 @@
 				await fetchSnapshot(false);
 			}
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_processes_kill_failed()));
+			notifyActionFailure(m.system_processes_kill_failed(), e);
 		} finally {
 			killing = false;
 		}

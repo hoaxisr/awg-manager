@@ -3,6 +3,7 @@
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import {
 		DEFAULT_SUBSCRIPTION_URLTEST,
 		type SubscriptionBandwidthTest,
@@ -111,7 +112,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			error = e instanceof Error ? e.message : m.subscriptions_group_modal_save_failed();
+			error = failureText(m.subscriptions_group_modal_save_failed(), e);
 		} finally {
 			saving = false;
 		}

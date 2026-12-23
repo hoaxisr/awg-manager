@@ -6,6 +6,7 @@
 	import { goto } from '$app/navigation';
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, EditorShell, Input } from '$lib/components/ui';
 	import type { XrayConfig, XrayStatus } from '$lib/types';
 	import ConnectionChecks from '../wizard/ConnectionChecks.svelte';
@@ -35,7 +36,7 @@
 	const dirty = $derived(changed.length > 0);
 
 	let busy = $state(false);
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 	let portErrors = $state<Partial<Record<PortKey, UiText>>>({});
 	let shell = $state<{ requestClose: (then?: () => void) => void } | null>(null);
 
@@ -48,7 +49,7 @@
 
 	async function save(): Promise<void> {
 		if (busy) return;
-		saveError = '';
+		saveError = null;
 		portErrors = {};
 		if (!dirty) {
 			onclose();
@@ -69,8 +70,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const error = e instanceof Error ? e.message : m.servers_xray_settings_save_failed();
-			saveError = () => m.servers_vless_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -152,9 +152,7 @@
 		</button>
 	</div>
 
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button variant="primary" onclick={save} loading={busy}>{m.common_save()}</Button>

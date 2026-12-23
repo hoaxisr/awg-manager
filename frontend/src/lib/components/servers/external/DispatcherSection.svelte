@@ -3,6 +3,7 @@
 	// сводка и «Настроить» — окно с узлами и действием для неизвестных доменов.
 	// Конфиг приходит со страницы (IngressData), после записи она перечитывает его.
 	import { m } from '$lib/i18n';
+	import { LoadError } from '$lib/components/layout';
 	import { Badge } from '$lib/components/ui';
 	import type { CDNDispatcherConfig } from '$lib/types';
 	import { EXTERNAL_ACCESS_LABELS } from '../external-access/connectionLabels';
@@ -14,12 +15,12 @@
 		/** Запись прошла — перечитать конфиг. */
 		onsaved: () => void;
 		/** «Обновить»: состояние порта меняется без событий (падение, bind) — перечитать вручную. */
-		onrefresh: () => void;
+		onrefresh: () => unknown;
 		/** Последнее чтение не удалось (данные выше — прежние). */
-		error?: string;
+		error?: unknown;
 	}
 
-	let { config, onsaved, onrefresh, error = '' }: Props = $props();
+	let { config, onsaved, onrefresh, error }: Props = $props();
 
 	const port = $derived(dispatcherPort(config.listen_addr));
 	const running = $derived(Boolean(config.running));
@@ -40,10 +41,7 @@
 		{running ? m.servers_dispatcher_running_hint({ port }) : m.servers_dispatcher_stopped_hint({ port })}
 	</p>
 	{#if error}
-		<div class="kv-plate" role="alert">
-			<b>{m.servers_page_load_error()}</b>
-			<span>{error}</span>
-		</div>
+		<LoadError title={m.servers_ext_dispatcher_load_error()} {error} onretry={onrefresh} />
 	{/if}
 	<div class="kv-row">
 		<span class="kv-label">{m.servers_ext_dispatcher_port()}</span>

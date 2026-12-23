@@ -6,9 +6,11 @@
 	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api, type KeenDnsCloudData } from '$lib/api/client';
+	import { LoadError } from '$lib/components/layout';
 	import { Badge, Dropdown, FieldHint, Toggle } from '$lib/components/ui';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { formatTime } from '$lib/utils/format';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
 
@@ -16,10 +18,12 @@
 		/** Разведка KeenDNS; null — ещё не пришла или не удалась (тогда error). */
 		discovery: KeenDNSDiscovery | null;
 		/** Причина неудачной разведки; пусто — ошибки нет. */
-		error: string;
+		error: unknown;
+		/** Повторить разведку. */
+		onretry: () => unknown;
 	}
 
-	let { discovery, error }: Props = $props();
+	let { discovery, error, onretry }: Props = $props();
 
 	const configured = $derived(
 		Boolean(discovery?.domain) && discovery?.state !== 'unconfigured' && discovery?.state !== 'unsupported',
@@ -34,7 +38,7 @@
 
 	// Облако через туннель — поведение прежней вкладки «Инструментов».
 	let cloud = $state<KeenDnsCloudData | null>(null);
-	let cloudError = $state('');
+	let cloudError = $state.raw<unknown>(null);
 	let saving = $state(false);
 	let iface = $state('');
 
@@ -42,9 +46,9 @@
 		try {
 			cloud = await api.keenDnsCloud();
 			iface = cloud.interface || iface;
-			cloudError = '';
+			cloudError = null;
 		} catch (e) {
-			cloudError = e instanceof Error ? e.message : m.common_error();
+			cloudError = e;
 		}
 	}
 
@@ -56,9 +60,10 @@
 		saving = true;
 		try {
 			cloud = await api.keenDnsCloudSave(enabled, next);
+			iface = cloud.interface || next;
 			if (enabled) notifications.info(m.keendns_cloud_reconnect_hint());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.common_error());
+			notifyActionFailure(m.keendns_cloud_save_failed(), e);
 			await load();
 		} finally {
 			saving = false;
@@ -125,10 +130,7 @@
 			</div>
 		{/if}
 	{:else if error}
-		<div class="kv-plate">
-			<b>{m.servers_ext_keendns_load_error()}</b>
-			<span>{error}</span>
-		</div>
+		<LoadError title={m.servers_ext_keendns_load_error()} {error} {onretry} />
 	{:else}
 		<div role="status" aria-label={m.servers_ext_keendns_domain()}>
 			{#each [45, 30] as w (w)}
@@ -145,6 +147,7 @@
 		<span class="kv-value kd-cloud">
 			<Toggle
 				size="sm"
+				spinner="overlay"
 				checked={cloud?.enabled ?? false}
 				loading={saving}
 				disabled={!cloud}
@@ -156,10 +159,7 @@
 		</span>
 	</div>
 	{#if cloudError && !cloud}
-		<div class="kv-plate">
-			<b>{m.servers_ext_keendns_cloud_load_error()}</b>
-			<span>{cloudError}</span>
-		</div>
+		<LoadError title={m.servers_ext_keendns_cloud_load_error()} error={cloudError} onretry={load} />
 	{:else}
 		<div class="kv-row">
 			<span class="kv-label">{m.keendns_cloud_iface_label()}</span>
@@ -171,8 +171,8 @@
 					disabled={saving || !cloud}
 					fullWidth
 					onchange={(v) => {
-						iface = v;
 						if (cloud?.enabled) void save(true, v);
+						else iface = v;
 					}}
 				/>
 			</span>

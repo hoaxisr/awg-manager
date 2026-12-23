@@ -3,8 +3,9 @@
 	import { m } from '$lib/i18n';
 	import { Badge, ConfirmModal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
-	import { countryFlag, formatTime, humanizeSwapReason, warpErrorMessage } from '../warpscoutUi';
+	import { countryFlag, formatTime, humanizeSwapReason, warpCause } from '../warpscoutUi';
 
 	interface Props {
 		st: FreeVpnState;
@@ -26,7 +27,7 @@
 			notifications.success(m.warpscout_history_cleared_ok());
 			await st.reload();
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.freevpn_fail_history(), warpCause(e));
 		} finally {
 			clearing = false;
 			askClear = false;

@@ -14,7 +14,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::ndms::bus::{self, BUS_SOCKET};
 use crate::ndms::firmware::{self, COMPONENTS_XML};
-use crate::ndms::hooks::{self, NDM_DIR, SPOOL_FILE};
+use crate::ndms::hooks::{self, NDM_DIR, SPOOL_FILE, SpoolLock};
 use crate::ndms::save::{self, SaveClose};
 use crate::ndms::token::SysNdmc;
 use crate::ndms::transport::{self, RciConfig};
@@ -28,6 +28,7 @@ macro_rules! usage {
        awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]",
             $serve,
             "
+       awgm-core cleanup [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
        awgm-core api --listen <addr> <METHOD> <path> [json]
        awgm-core ndms get <path> [--rci <addr>] [--token]
        awgm-core ndms post <json> [--rci <addr>] [--token]
@@ -178,7 +179,7 @@ pub(crate) async fn watch(
     mut emit: impl FnMut(String),
     stop: impl Future<Output = ()>,
 ) -> Result<(), String> {
-    let (reader, mut hooks_rx) = hooks::spawn_reader(p.spool_dir.clone()).map_err(|e| format!("хуки ndm: spool: {e}"))?;
+    let (reader, mut hooks_rx) = SpoolLock::take(p.spool_dir.clone()).and_then(|l| hooks::spawn_reader(Arc::new(l))).map_err(|e| format!("хуки ndm: spool: {e}"))?;
     let spool_file = p.spool_dir.join(SPOOL_FILE);
     let ndm_dir = p.ndm_dir;
     let installed = tokio::task::spawn_blocking(move || hooks::install(&ndm_dir, &spool_file))
@@ -249,7 +250,7 @@ mod tests {
     async fn cli_watch_refused_while_spool_owned_touches_nothing() {
         let d = TmpDir::new("cli-watch-busy");
         let spool = d.join("spool");
-        let (owner, mut rx) = hooks::spawn_reader(spool.clone()).unwrap();
+        let (owner, mut rx) = hooks::spawn_reader(Arc::new(SpoolLock::take(spool.clone()).unwrap())).unwrap();
         let paths = WatchPaths { spool_dir: spool.clone(), ndm_dir: d.join("ndm"), bus_socket: d.join("no-bus.sock") };
         let e = within(watch(paths, |_| {}, std::future::pending())).await.unwrap_err();
         assert!(e.contains("занят другим процессом awgm-core"), "{e}");

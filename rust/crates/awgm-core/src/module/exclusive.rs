@@ -48,8 +48,9 @@ struct Inner {
 
 /// Замки держателя группы.
 enum Locks {
-    Taken { _files: Vec<Flock> },
-    /// Не взяты: чужой замок занят или не открылся.
+    /// С путём файла: у новой версии модуля набор может быть другим.
+    Taken(Vec<(PathBuf, Flock)>),
+    /// Не взят ни один: чужой замок занят или не открылся.
     Failed(Refusal),
 }
 
@@ -59,12 +60,12 @@ impl Exclusive {
     }
 
     /// Замки держателей — до запуска модулей: служба, стартующая с роутером, не успеет раньше.
-    /// Держатель без манифеста: его замков ядро не знает; право остаётся у него.
+    /// Манифест держателя не прочитан: его замков ядро не знает; право остаётся у него.
     pub async fn start(&self) {
         let mut st = self.0.st.lock().await;
         for (group, name) in &self.0.store.get().exclusive {
             let r = match self.0.reg.manifest(name.as_str()) {
-                None => Err("манифеста нет, замки не взяты".to_owned()),
+                None => Err("манифест не прочитан, замки не взяты".to_owned()),
                 Some(m) => match m.exclusive.as_ref().filter(|d| d.group == *group) {
                     Some(d) => self.0.confirm(d, &mut st).map_err(|e| e.text()),
                     None => Ok(()),
@@ -105,13 +106,32 @@ impl Exclusive {
         self.detached(name, |i, name| async move { i.forget(name).await }).await
     }
 
+    /// У модуля есть право и на другую группу, кроме `group`.
+    pub fn holds_other(&self, name: &ModuleName, group: Option<&str>) -> bool {
+        self.0.store.get().exclusive.iter().any(|(g, h)| h == name && Some(g.as_str()) != group)
+    }
+
+    fn holders(&self) -> BTreeSet<ModuleName> {
+        self.0.store.get().exclusive.values().cloned().collect()
+    }
+
+    /// `forget` каждому держателю (`cleanup`: модулей больше нет). Возврат — отказы.
+    pub async fn forget_all(&self) -> Vec<(ModuleName, Refusal)> {
+        let mut out = Vec::new();
+        for name in self.holders() {
+            if let Err(e) = self.forget(&name).await {
+                out.push((name, e));
+            }
+        }
+        out
+    }
+
     /// `forget` каждому держателю, которого нет в реестре: файлов модуля нет, вернуть право
     /// некому. Только под замком spool: до него `core.json` может вести другое ядро. Возврат —
     /// чьё право снято.
     pub async fn forget_absent(&self) -> Vec<ModuleName> {
-        let holders: BTreeSet<ModuleName> = self.0.store.get().exclusive.values().cloned().collect();
         let mut out = Vec::new();
-        for name in holders.into_iter().filter(|n| self.0.reg.slot(n.as_str()).is_none()) {
+        for name in self.holders().into_iter().filter(|n| self.0.reg.slot(n.as_str()).is_none()) {
             match self.forget(&name).await {
                 Ok(()) => {
                     log::warn(format_args!("модуль {name} не установлен: его право на группу снято"));
@@ -173,18 +193,19 @@ impl Inner {
         self.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "exclusive".to_owned() });
     }
 
-    /// Замки держателя, если ещё не взяты. Держатель сверен под тем же `st`: иначе запоздавший
-    /// запрос взял бы замки после `free`.
+    /// Замки держателя — ровно те, что в `d`: взятые остаются, недостающие берутся, лишние
+    /// отпускаются. Держатель сверен под тем же `st`: иначе запоздавший запрос взял бы замки
+    /// после `free`.
     fn confirm(&self, d: &Decl, st: &mut HashMap<String, Locks>) -> Result<(), Refusal> {
-        let was = match st.get(&d.group) {
-            Some(Locks::Taken { .. }) => return Ok(()),
-            Some(Locks::Failed(e)) => Some(e.clone()),
-            None => None,
+        let (was, had) = match st.remove(&d.group) {
+            Some(Locks::Taken(had)) => (None, had),
+            Some(Locks::Failed(e)) => (Some(e), Vec::new()),
+            None => (None, Vec::new()),
         };
-        let r = lock_all(&self.root, &d.locks);
+        let r = lock_all(&self.root, &d.locks, had);
         let now = r.as_ref().err().cloned();
         st.insert(d.group.clone(), match r {
-            Ok(files) => Locks::Taken { _files: files },
+            Ok(files) => Locks::Taken(files),
             Err(e) => Locks::Failed(e),
         });
         if was != now {
@@ -201,10 +222,10 @@ impl Inner {
             Some(h) => return Err(Refusal::Held(h)),
             None => {}
         }
-        let files = lock_all(&self.root, &d.locks)?;
+        let files = lock_all(&self.root, &d.locks, Vec::new())?;
         let group = d.group.clone();
         self.write(move |x| drop(x.insert(group, name))).await?;
-        st.insert(d.group, Locks::Taken { _files: files });
+        st.insert(d.group, Locks::Taken(files));
         self.changed();
         Ok(())
     }
@@ -242,9 +263,17 @@ impl Drop for Flock {
     }
 }
 
-/// Все замки или ни одного.
-fn lock_all(root: &Path, locks: &[LockFile]) -> Result<Vec<Flock>, Refusal> {
-    locks.iter().map(|l| lock(&crate::under(root, &l.path), &l.title)).collect()
+/// Все замки или ни одного. Уже взятые — в `had`: открытый заново файл отказал бы на своём же
+/// `flock`. Оставшиеся в `had` отпускаются после того, как взяты недостающие.
+fn lock_all(root: &Path, locks: &[LockFile], mut had: Vec<(PathBuf, Flock)>) -> Result<Vec<(PathBuf, Flock)>, Refusal> {
+    let one = |l: &LockFile| {
+        let p = crate::under(root, &l.path);
+        match had.iter().position(|(q, _)| *q == p) {
+            Some(i) => Ok(had.swap_remove(i)),
+            None => lock(&p, &l.title).map(|f| (p, f)),
+        }
+    };
+    locks.iter().map(one).collect()
 }
 
 /// Служба ещё не запускалась — каталог и файл создаём мы: замок нужен и до её старта.
@@ -294,7 +323,11 @@ pub(crate) mod tests {
     /// Служба вне AWGM: берёт замок, как `fircd`; `None` — занят. `Flock` — ради явного снятия:
     /// копия дескриптора в `fork` параллельного теста продержала бы замок.
     pub(crate) fn service(root: &Path) -> Option<impl Drop + use<>> {
-        let p = crate::under(root, LOCK);
+        service_at(root, LOCK)
+    }
+
+    pub(crate) fn service_at(root: &Path, path: &str) -> Option<impl Drop + use<>> {
+        let p = crate::under(root, path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let f = OpenOptions::new().write(true).create(true).truncate(false).open(p).unwrap();
         // SAFETY: дескриптор открыт (`f`), указателей нет.
@@ -583,7 +616,7 @@ pub(crate) mod tests {
     }
 
     fn broken(n: &str) -> Found {
-        Found::Broken(Broken { name: name(n), reason: "r".into() })
+        Found::Broken(Broken { name: name(n), version: None, reason: "r".into() })
     }
 
     /// `core.json` до старта: группа → держатель.
@@ -606,7 +639,7 @@ pub(crate) mod tests {
         log::take_lines();
         x.start().await;
         let w = log::take_lines();
-        assert!(matches!(&w[..], [l] if l.starts_with("W модуль aa: группа routing")), "{w:?}");
+        assert!(matches!(&w[..], [l] if l == "W модуль aa: группа routing: манифест не прочитан, замки не взяты"), "{w:?}");
         assert!(service(&d).is_some(), "замки держателя без манифеста неизвестны");
         assert_eq!(x.take(&name("bb")).await, Err(Refusal::Held(name("aa"))));
         assert_eq!(x.get(&name("bb")).await, Ok(state(Some("aa"), None)));

@@ -1,4 +1,4 @@
-// Окно «Обфускация» нашего сервера WireGuard — бывшая страница /servers/managed-asc:
+// Окно «Маскировка» нашего сервера WireGuard — бывшая страница /servers/managed-asc:
 // параметры ASC, генерация (у 3.x — S ≥ 12 и H 1..4), отключение, проверка перед
 // записью и прежний запрос setManagedServerASC.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
