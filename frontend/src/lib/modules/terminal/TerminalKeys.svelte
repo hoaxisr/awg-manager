@@ -23,7 +23,7 @@
 	</button>
 {/snippet}
 
-<div class="keys" role="group" aria-label={m.m_terminal_keys()}>
+<div class="terminal-keys" role="group" aria-label={m.m_terminal_keys()}>
 	{@render button('Esc', () => onkey('Esc'))}
 	{@render button('Tab', () => onkey('Tab'))}
 	{@render button('Ctrl', onctrl, undefined, ctrl)}
@@ -35,7 +35,12 @@
 </div>
 
 <style>
-	.keys {
+	/* Кнопка «!» канала develop встаёт над рядом: 40px клавиши, поля и линия. */
+	:global(:root:has(.terminal-keys)) {
+		--fab-lift: 53px;
+	}
+
+	.terminal-keys {
 		display: grid;
 		grid-template-columns: repeat(8, minmax(0, 1fr));
 		gap: 4px;

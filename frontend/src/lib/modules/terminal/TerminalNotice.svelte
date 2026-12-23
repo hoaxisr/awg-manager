@@ -8,10 +8,12 @@
 		phase: Phase;
 		/** Ключ причины `lost` из `Link.reason`. */
 		reason: string;
+		/** На экране остался текст. */
+		kept: boolean;
 		onconnect: (opts: { takeover: boolean }) => void;
 	}
 
-	let { phase, reason, onconnect }: Props = $props();
+	let { phase, reason, kept, onconnect }: Props = $props();
 
 	const LOST: Record<string, () => string> = {
 		noAnswer: m.m_terminal_lost_no_answer,
@@ -21,13 +23,14 @@
 		notStarted: m.m_terminal_lost_not_started,
 	};
 
+	const keptText = $derived(kept ? m.m_terminal_text_kept() : '');
 	const view = $derived.by(() => {
 		switch (phase) {
 			case 'lost':
 				return {
 					title: m.m_terminal_lost_title(),
 					text: (LOST[reason] ?? m.m_terminal_lost_other)(),
-					note: m.m_terminal_text_kept(),
+					note: keptText,
 					action: m.m_terminal_connect(),
 				};
 			case 'elsewhere':
@@ -47,7 +50,7 @@
 				};
 			case 'closed':
 			case 'ended':
-				return { title: m.m_terminal_state_ended(), text: m.m_terminal_text_kept(), action: m.m_terminal_new_session() };
+				return { title: m.m_terminal_state_ended(), text: keptText, action: m.m_terminal_new_session() };
 			case 'noLogin':
 				return { title: m.m_terminal_no_login_title(), text: m.m_terminal_no_login_text(), action: m.common_retry() };
 			default:
@@ -60,10 +63,12 @@
 	<div class="notice">
 		<div class="card" role="alert">
 			<strong>{view.title}</strong>
-			<p>
-				{view.text}
-				{#if view.note}<br />{view.note}{/if}
-			</p>
+			{#if view.text}
+				<p>
+					{view.text}
+					{#if view.note}<br />{view.note}{/if}
+				</p>
+			{/if}
 			<Button variant="primary" size="md" onclick={() => onconnect({ takeover: view.takeover ?? false })}>
 				{view.action}
 			</Button>

@@ -23,7 +23,11 @@ describe('terminal keys', () => {
 	});
 
 	it('withCtrl: null — без кода и не один знак', () => {
-		// Второй — кириллическая «с».
-		expect(['1', 'с', '', 'ab', '\x1b[A', '`', '{'].map(withCtrl)).toEqual([null, null, null, null, null, null, null]);
+		expect(['1', 'ж', '', 'ab', 'чс', '\x1b[A', '`', '{'].map(withCtrl)).toEqual(Array(8).fill(null));
+	});
+
+	it('withCtrl: ЙЦУКЕН — по клавише, а не по виду буквы', () => {
+		expect([...'сСяфйь'].map(withCtrl)).toEqual(['\x03', '\x03', '\x1a', '\x01', '\x11', '\x0d']);
+		expect([...'хъ'].map(withCtrl)).toEqual(['\x1b', '\x1d']);
 	});
 });

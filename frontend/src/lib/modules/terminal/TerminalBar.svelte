@@ -1,9 +1,9 @@
 <script lang="ts">
 	// Полоса над экраном: состояние, поиск, размер шрифта, меню «⋯» (B34, B35).
+	import { tick } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Maximize, Minimize, Search } from 'lucide-svelte';
 	import { IconButton, Input, RowMenu, RowMenuItem, StatusDot, type StatusDotVariant } from '$lib/components/ui';
-	import { focusInside } from './focus';
 	import { FONT_MAX, FONT_MIN, type SecretKind } from './prefs';
 	import type { Phase } from './protocol';
 
@@ -58,6 +58,13 @@
 	let searching = $state(false);
 	let query = $state('');
 	let missing = $state(false);
+	let form = $state<HTMLFormElement | null>(null);
+
+	async function toggleSearch() {
+		searching = !searching;
+		await tick();
+		form?.querySelector('input')?.focus();
+	}
 
 	function find(e: SubmitEvent) {
 		e.preventDefault();
@@ -73,7 +80,7 @@
 
 	{#if !narrow}
 		{#if searching}
-			<form class="search" onsubmit={find} use:focusInside>
+			<form class="search" onsubmit={find} bind:this={form}>
 				{#if missing}<span class="missing" role="status">{m.m_terminal_search_none()}</span>{/if}
 				<Input
 					type="search"
@@ -89,7 +96,7 @@
 		<IconButton
 			ariaLabel={searching ? m.m_terminal_search_close() : m.m_terminal_search()}
 			title={searching ? m.m_terminal_search_close() : m.m_terminal_search()}
-			onclick={() => (searching = !searching)}
+			onclick={toggleSearch}
 		>
 			<Search aria-hidden="true" />
 		</IconButton>

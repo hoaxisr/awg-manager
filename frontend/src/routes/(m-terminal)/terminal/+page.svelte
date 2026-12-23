@@ -5,16 +5,15 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
-	import { Button, Modal } from '$lib/components/ui';
-	import { notifications } from '$lib/stores/notifications';
 	import {
 		browserDeps,
 		createLink,
-		focusInside,
 		forgetSecrets,
 		hasSecrets,
 		keyBytes,
+		LeavePrompt,
 		loadFontSize,
+		PastePrompt,
 		saveFontSize,
 		secret,
 		SecretPrompt,
@@ -22,70 +21,81 @@
 		TerminalKeys,
 		TerminalNotice,
 		TerminalScreen,
+		watchKeyboard,
 		withCtrl,
-		type Link,
-		type Phase,
-		type SecretKind,
 	} from '$lib/modules/terminal';
+	import type { Keyboard, Link, Phase, SecretKind } from '$lib/modules/terminal';
 
 	const narrow = new MediaQuery('max-width: 760px');
+	/** Палец: экранная клавиатура есть и у планшета, и у телефона набок. */
+	const coarse = new MediaQuery('pointer: coarse');
 
+	let root: HTMLDivElement;
 	let screen: TerminalScreen;
 	let link: Link | undefined;
 
 	let phase = $state<Phase>('connecting');
 	let reason = $state('');
+	/** При последней смене состояния на экране был текст. */
+	let kept = $state(false);
 	let fontSize = $state(loadFontSize(localStorage));
 	let full = $state(false);
 	let saved = $state(hasSecrets(sessionStorage));
 	/** Ctrl с ряда клавиш: действует на одну следующую букву. */
 	let ctrl = $state(false);
 	let asking = $state.raw<{ kind: SecretKind; answer: (value: string | null) => void } | null>(null);
-	/** Куда уходят, пока открыт вопрос «Закрыть терминал?». */
-	let leaveTo = $state.raw<URL | null>(null);
+	/** Текст в окне вставки; `null` — окно закрыто. */
+	let pasting = $state<string | null>(null);
+	/** Продолжение ухода, пока открыт вопрос «Закрыть терминал?». */
+	let leaveTo = $state.raw<(() => void) | null>(null);
 	/** Страницу снимает переход, а не оболочка панели (экран «нет связи», конец сессии). */
 	let left = false;
-	/** Видимая часть окна: экранная клавиатура окно не уменьшает, а перекрывает. */
-	let visible = $state.raw<{ height: number; top: number } | null>(null);
+	let removed = false;
+	let keyboard = $state.raw<Keyboard>({ covered: 0, top: 0 });
 
 	onMount(() => {
 		const l = createLink(browserDeps(screen));
 		link = l;
 		l.subscribe(() => {
+			// `leave()` при снятии страницы известит, когда экрана уже нет.
+			if (removed) return;
 			phase = l.phase;
 			reason = l.reason;
+			kept = screen.hasText();
 		});
 		l.connect();
 		screen.focus();
 
-		const view = window.visualViewport;
-		const measure = () => {
-			// При увеличении щипком высота меньше во столько же раз, а сдвиг — это прокрутка пользователя.
-			if (view) visible = { height: view.height * view.scale, top: view.scale === 1 ? view.offsetTop : 0 };
-		};
-		view?.addEventListener('resize', measure);
-		view?.addEventListener('scroll', measure);
-		return () => {
-			view?.removeEventListener('resize', measure);
-			view?.removeEventListener('scroll', measure);
-		};
+		return watchKeyboard(root.parentElement!, (next) => (keyboard = next));
 	});
 
 	onDestroy(() => {
+		removed = true;
 		// Обрыв сеанс не закрывает (B16, B32): страницу, снятую оболочкой, он ждёт на роутере.
 		if (left) link?.leave();
 		link?.destroy();
 	});
 
-	// SvelteKit в конце перехода уводит фокус на `body`.
-	afterNavigate(() => screen.focus());
+	afterNavigate(() => {
+		// Переход закончился здесь же: страницу он не снял.
+		left = false;
+		// SvelteKit в конце перехода уводит фокус на `body`.
+		screen.focus();
+	});
 
 	beforeNavigate((nav) => {
 		// Уход из панели спрашивает `beforeunload`; ссылка на эту же страницу её не снимает.
 		if (nav.willUnload || nav.to?.route.id === nav.from?.route.id) return;
 		if (nav.to && link?.hasSession()) {
+			const { url } = nav.to;
+			const delta = nav.type === 'popstate' ? nav.delta : undefined;
 			nav.cancel();
-			leaveTo = nav.to.url;
+			// «Назад» — шагом по истории: `goto` добавил бы запись, и следующее «Назад» вернуло бы сюда.
+			leaveTo = () => {
+				link?.leave();
+				if (delta) history.go(delta);
+				else void goto(url);
+			};
 		} else {
 			left = true;
 		}
@@ -96,11 +106,6 @@
 		e.preventDefault();
 		// До Chrome 119 вопрос задаёт только `returnValue`.
 		e.returnValue = true;
-	}
-
-	function leave(to: URL) {
-		link?.leave();
-		void goto(to);
 	}
 
 	function stay() {
@@ -114,10 +119,12 @@
 	}
 
 	function ondata(data: string) {
-		// Одним знаком приходит набранная буква; ответы xterm и вставка — длиннее и Ctrl не тратят.
-		if (ctrl && data.length === 1) {
+		// Набранная буква приходит одним знаком; Enter, ответы xterm и вставка Ctrl не тратят.
+		if (ctrl && /^\P{Cc}$/u.test(data)) {
+			const code = withCtrl(data);
+			if (code === null) return;
 			ctrl = false;
-			data = withCtrl(data) ?? data;
+			data = code;
 		}
 		link?.send(data);
 	}
@@ -133,12 +140,26 @@
 	}
 
 	async function paste() {
+		let text: string | null = null;
 		try {
-			// По HTTP `navigator.clipboard` нет, по HTTPS чтение могут запретить.
-			screen.paste(await navigator.clipboard.readText());
+			text = await navigator.clipboard.readText();
 		} catch {
-			notifications.info(m.m_terminal_paste_hint());
+			// По HTTP `navigator.clipboard` нет, по HTTPS чтение могут запретить: вставят в окне.
 		}
+		if (removed) return;
+		// Пока браузер спрашивал разрешение, связь могла пропасть.
+		if (text === null || phase !== 'connected') pasting = text ?? '';
+		else sendPaste(text);
+	}
+
+	function sendPaste(text: string) {
+		ctrl = false;
+		screen.paste(text);
+		closePaste();
+	}
+
+	function closePaste() {
+		pasting = null;
 		screen.focus();
 	}
 
@@ -170,18 +191,17 @@
 	}
 </script>
 
-<svelte:head>
-	<title>{m.m_terminal_page_title()}</title>
-</svelte:head>
+<svelte:head><title>{m.m_terminal_page_title()}</title></svelte:head>
 
 <svelte:window onbeforeunload={beforeUnload} />
 
 <div
-	class="terminal"
+	class="terminal-page"
+	bind:this={root}
 	class:full={full && !narrow.current}
 	data-theme="dark"
-	style:--visible={visible && `${visible.height}px`}
-	style:top={visible && `${visible.top}px`}
+	style:--covered="{keyboard.covered}px"
+	style:top="{keyboard.top}px"
 >
 	<TerminalBar
 		{phase}
@@ -199,34 +219,47 @@
 		onrestart={restart}
 	/>
 	<div class="body">
-		<TerminalScreen bind:this={screen} {fontSize} {ondata} onresize={(cols, rows) => link?.resize(cols, rows)} />
-		<TerminalNotice {phase} {reason} onconnect={connect} />
+		<TerminalScreen
+			bind:this={screen}
+			{fontSize}
+			connected={phase === 'connected'}
+			{ondata}
+			onresize={(cols, rows) => link?.resize(cols, rows)}
+		/>
+		<TerminalNotice {phase} {reason} {kept} onconnect={connect} />
 	</div>
-	{#if narrow.current}
+	{#if narrow.current || coarse.current}
 		<TerminalKeys {ctrl} onctrl={() => (ctrl = !ctrl)} {onkey} />
 	{/if}
 </div>
 
 {#if asking}
-	<SecretPrompt kind={asking.kind} onanswer={asking.answer} />
+	<SecretPrompt kind={asking.kind} ready={phase === 'connected'} onanswer={asking.answer} />
+{/if}
+
+{#if pasting !== null}
+	<PastePrompt initial={pasting} ready={phase === 'connected'} onsend={sendPaste} onclose={closePaste} />
 {/if}
 
 {#if leaveTo}
-	{@const to = leaveTo}
-	<Modal open size="sm" title={m.m_terminal_leave_title()} onclose={stay}>
-		<p class="leave">{m.m_terminal_leave_text()}</p>
-		{#snippet actions()}
-			<div class="actions" use:focusInside>
-				<Button size="md" variant="primary" onclick={stay}>{m.routing_page_stay()}</Button>
-				<Button size="md" onclick={() => leave(to)}>{m.common_close()}</Button>
-			</div>
-		{/snippet}
-	</Modal>
+	<LeavePrompt onleave={leaveTo} onstay={stay} />
 {/if}
 
 <style>
+	/* Страница — всё, что ниже шапки и полосы переноса маршрутов, если та видна. */
+	:global(.shell-content:has(> .main > .terminal-page)) {
+		display: flex;
+		flex-direction: column;
+		box-sizing: border-box;
+		height: 100dvh;
+	}
+
+	:global(.main:has(> .terminal-page)) {
+		min-height: 0;
+	}
+
 	/* Всегда тёмная, цвета макета (B35): из этих же токенов берут цвет ui-компоненты внутри. */
-	.terminal {
+	.terminal-page {
 		--color-bg-primary: #14181d;
 		--color-bg-secondary: #222930;
 		--color-bg-tertiary: #1c2229;
@@ -244,31 +277,24 @@
 		position: relative;
 		display: flex;
 		flex-direction: column;
-		height: calc(var(--visible, 100dvh) - var(--app-header-height));
+		flex: 1;
+		min-height: 0;
+		margin-bottom: var(--covered);
 		background: var(--color-bg-primary);
 		color: var(--color-text-primary);
 		color-scheme: dark;
 	}
 
-	.terminal.full {
+	.terminal-page.full {
 		position: fixed;
 		inset: 0 0 auto;
 		z-index: var(--z-full-overlay);
-		height: var(--visible, 100dvh);
+		height: calc(100dvh - var(--covered));
 	}
 
 	.body {
 		position: relative;
 		flex: 1;
 		min-height: 0;
-	}
-
-	.leave {
-		margin: 0;
-	}
-
-	/* Кнопки остаются прямыми участниками ряда Modal. */
-	.actions {
-		display: contents;
 	}
 </style>

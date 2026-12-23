@@ -5,18 +5,17 @@
 	import { FitAddon } from '@xterm/addon-fit';
 	import { SearchAddon } from '@xterm/addon-search';
 	import { Terminal } from '@xterm/xterm';
+	import { windowSize } from './protocol';
 
 	interface Props {
 		fontSize: number;
+		/** Ввод доходит до оболочки. Иначе Tab — переход к кнопкам страницы, а не знак. */
+		connected: boolean;
 		ondata: (data: string) => void;
 		onresize: (cols: number, rows: number) => void;
 	}
 
-	let { fontSize, ondata, onresize }: Props = $props();
-
-	/** Размер, который принимает модуль (B11). */
-	const MAX_COLS = 500;
-	const MAX_ROWS = 200;
+	let { fontSize, connected, ondata, onresize }: Props = $props();
 
 	const term = new Terminal({
 		cursorBlink: true,
@@ -49,8 +48,8 @@
 	let el: HTMLDivElement;
 
 	function layout() {
-		const d = fit.proposeDimensions();
-		if (d?.cols && d.rows) term.resize(Math.min(d.cols, MAX_COLS), Math.min(d.rows, MAX_ROWS));
+		const d = windowSize(fit.proposeDimensions());
+		if (d) term.resize(d.cols, d.rows);
 	}
 
 	onMount(() => {
@@ -59,6 +58,7 @@
 		term.loadAddon(fit);
 		term.loadAddon(search);
 		term.open(el);
+		term.attachCustomKeyEventHandler((e) => connected || e.key !== 'Tab');
 		term.onData((data) => ondata(data));
 		term.onResize(({ cols, rows }) => onresize(cols, rows));
 		const observer = new ResizeObserver(layout);
@@ -91,6 +91,11 @@
 	}
 	export function clear() {
 		term.clear();
+	}
+	export function hasText(): boolean {
+		const b = term.buffer.active;
+		for (let i = 0; i < b.length; i++) if (b.getLine(i)?.translateToString().trim()) return true;
+		return false;
 	}
 	/** Режим DECCKM: в нём стрелки шлют другие байты. */
 	export function appCursor(): boolean {
