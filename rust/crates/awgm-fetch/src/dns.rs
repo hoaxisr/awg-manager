@@ -7,6 +7,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
@@ -17,7 +18,6 @@ use tokio::time::{Instant, timeout};
 const DNS_MAX_UDP_PACKET: usize = 4096;
 const DNS_MAX_TCP_PACKET: usize = 65535;
 const DNS_PER_SERVER_CAP: Duration = Duration::from_secs(5);
-const DNS_MAX_PTR_JUMPS: usize = 16;
 
 const QTYPE_A: u16 = 1;
 const QTYPE_AAAA: u16 = 28;
@@ -31,13 +31,12 @@ pub(crate) enum NetError {
     InvalidInterface,
     #[error("интерфейс не поднят")]
     InterfaceDown,
-    #[cfg(not(target_os = "linux"))]
-    #[error("привязка к интерфейсу не поддерживается на этой ОС")]
-    UnsupportedOs,
     #[error("неверное доменное имя")]
     InvalidDomain,
     #[error("dns не ответил")]
     DnsFailed,
+    #[error("имя не найдено")]
+    NameNotFound,
     #[error("таймаут")]
     Timeout,
     #[error("сеть: {0}")]
@@ -57,10 +56,7 @@ pub(crate) fn validate_interface(name: &str) -> Result<(), NetError> {
 }
 
 /// Проверяет, что интерфейс существует и поднят (`IFF_UP`).
-#[cfg(target_os = "linux")]
 pub(crate) fn ensure_interface_up(iface: &str) -> Result<(), NetError> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-
     validate_interface(iface)?;
     // SAFETY: socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) не обращается к памяти процесса.
     let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
@@ -96,14 +92,7 @@ pub(crate) fn ensure_interface_up(iface: &str) -> Result<(), NetError> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn ensure_interface_up(iface: &str) -> Result<(), NetError> {
-    validate_interface(iface)?;
-    Err(NetError::UnsupportedOs)
-}
-
-#[cfg(target_os = "linux")]
-fn bind_device_fd(fd: std::os::fd::RawFd, iface: &str) -> Result<(), NetError> {
+fn bind_device_fd(fd: RawFd, iface: &str) -> Result<(), NetError> {
     validate_interface(iface)?;
     let mut buf = [0u8; libc::IFNAMSIZ];
     let bytes = iface.as_bytes();
@@ -125,12 +114,6 @@ fn bind_device_fd(fd: std::os::fd::RawFd, iface: &str) -> Result<(), NetError> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn bind_device_fd(_fd: i32, iface: &str) -> Result<(), NetError> {
-    validate_interface(iface)?;
-    Err(NetError::UnsupportedOs)
-}
-
 /// Устанавливает TCP-соединение через указанный интерфейс (при `iface = Some`) без отката.
 pub(crate) async fn connect_tcp_addrs(
     addrs: &[SocketAddr],
@@ -149,16 +132,8 @@ pub(crate) async fn connect_tcp_addrs(
         }
         .map_err(|e| NetError::Io(e.kind()))?;
         if let Some(name) = iface {
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::fd::AsRawFd;
-                // Ошибка привязки немедленно прерывает подключение: отката на прямой путь нет.
-                bind_device_fd(sock.as_raw_fd(), name)?;
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                bind_device_fd(-1, name)?;
-            }
+            // Ошибка привязки немедленно прерывает подключение: отката на прямой путь нет.
+            bind_device_fd(sock.as_raw_fd(), name)?;
         }
         match timeout(remaining, sock.connect(addr)).await {
             Ok(Ok(stream)) => return Ok(stream),
@@ -205,11 +180,10 @@ pub(crate) async fn resolve_via_dns(
             match r {
                 Err(NetError::InterfaceDown) => return Err(NetError::InterfaceDown),
                 Err(NetError::InvalidInterface) => return Err(NetError::InvalidInterface),
-                #[cfg(not(target_os = "linux"))]
-                Err(NetError::UnsupportedOs) => return Err(NetError::UnsupportedOs),
                 _ => {}
             }
         }
+        let not_found = [&a_res, &aaaa_res].iter().any(|r| matches!(r, Err(NetError::NameNotFound)));
         let mut addrs: Vec<SocketAddr> = Vec::new();
         for ips in [a_res, aaaa_res].into_iter().flatten() {
             for ip in ips {
@@ -221,6 +195,11 @@ pub(crate) async fn resolve_via_dns(
         }
         if !addrs.is_empty() {
             return Ok(addrs);
+        }
+        // NXDOMAIN — ответ об имени, а не сбой сервера: следующего не спрашиваем. Адрес из второго
+        // ответа важнее: есть серверы, отвечающие на AAAA так, когда записи есть только у A.
+        if not_found {
+            return Err(NetError::NameNotFound);
         }
     }
     if Instant::now() >= deadline {
@@ -243,19 +222,31 @@ async fn query_server(
     qtype: u16,
     deadline: Instant,
 ) -> Result<Vec<IpAddr>, NetError> {
-    let id = next_txid();
-    let packet = encode_query(id, host, qtype)?;
-    let udp_reply = query_udp(server, iface, &packet, deadline).await?;
-    match parse_response(&udp_reply, id, qtype)? {
+    let query = encode_query(next_txid(), host, qtype)?;
+    let udp_reply = query_udp(server, iface, &query, deadline).await?;
+    match parse_response(&udp_reply, query.len(), qtype)? {
         DnsReply::Answers(ips) => Ok(ips),
         DnsReply::Truncated => {
-            let tcp_reply = query_tcp(server, iface, &packet, deadline).await?;
-            match parse_response(&tcp_reply, id, qtype)? {
+            let tcp_reply = query_tcp(server, iface, &query, deadline).await?;
+            match parse_response(&tcp_reply, query.len(), qtype)? {
                 DnsReply::Answers(ips) => Ok(ips),
                 DnsReply::Truncated => Err(NetError::DnsFailed),
             }
         }
     }
+}
+
+async fn open_udp(server: SocketAddr, iface: Option<&str>) -> Result<UdpSocket, NetError> {
+    let bind_addr = match server {
+        SocketAddr::V4(_) => "0.0.0.0:0",
+        SocketAddr::V6(_) => "[::]:0",
+    };
+    let sock = UdpSocket::bind(bind_addr).await.map_err(|e| NetError::Io(e.kind()))?;
+    if let Some(name) = iface {
+        bind_device_fd(sock.as_raw_fd(), name)?;
+    }
+    sock.connect(server).await.map_err(|e| NetError::Io(e.kind()))?;
+    Ok(sock)
 }
 
 async fn query_udp(
@@ -264,23 +255,7 @@ async fn query_udp(
     query: &[u8],
     deadline: Instant,
 ) -> Result<Vec<u8>, NetError> {
-    let bind_addr = match server {
-        SocketAddr::V4(_) => "0.0.0.0:0",
-        SocketAddr::V6(_) => "[::]:0",
-    };
-    let sock = UdpSocket::bind(bind_addr).await.map_err(|e| NetError::Io(e.kind()))?;
-    if let Some(name) = iface {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            bind_device_fd(sock.as_raw_fd(), name)?;
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            bind_device_fd(-1, name)?;
-        }
-    }
-    sock.connect(server).await.map_err(|e| NetError::Io(e.kind()))?;
+    let sock = open_udp(server, iface).await?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(NetError::Timeout);
@@ -295,10 +270,18 @@ async fn query_udp(
         return Err(NetError::Timeout);
     }
     let mut buf = vec![0u8; DNS_MAX_UDP_PACKET];
-    let n = timeout(remaining, sock.recv(&mut buf))
-        .await
-        .map_err(|_| NetError::Timeout)?
-        .map_err(|e| NetError::Io(e.kind()))?;
+    // Чужой пакет не обрывает запрос: ждём свой ответ до общего срока.
+    let n = timeout(remaining, async {
+        loop {
+            let n = sock.recv(&mut buf).await?;
+            if is_reply_to(query, &buf[..n]) {
+                return Ok::<usize, std::io::Error>(n);
+            }
+        }
+    })
+    .await
+    .map_err(|_| NetError::Timeout)?
+    .map_err(|e| NetError::Io(e.kind()))?;
     buf.truncate(n);
     Ok(buf)
 }
@@ -315,7 +298,7 @@ async fn query_tcp(
     if remaining.is_zero() {
         return Err(NetError::Timeout);
     }
-    timeout(remaining, async {
+    let reply = timeout(remaining, async {
         stream.write_all(&len.to_be_bytes()).await?;
         stream.write_all(query).await?;
         stream.flush().await?;
@@ -331,7 +314,8 @@ async fn query_tcp(
     })
     .await
     .map_err(|_| NetError::Timeout)?
-    .map_err(|_| NetError::DnsFailed)
+    .map_err(|_| NetError::DnsFailed)?;
+    if is_reply_to(query, &reply) { Ok(reply) } else { Err(NetError::DnsFailed) }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -377,44 +361,33 @@ pub(crate) fn encode_query(id: u16, host: &str, qtype: u16) -> Result<Vec<u8>, N
     Ok(out)
 }
 
-fn parse_response(packet: &[u8], expected_id: u16, expected_qtype: u16) -> Result<DnsReply, NetError> {
-    if packet.len() < 12 {
-        return Err(NetError::DnsFailed);
-    }
-    let id = u16::from_be_bytes([packet[0], packet[1]]);
-    if id != expected_id {
-        return Err(NetError::DnsFailed);
-    }
+/// Ответ именно на `query`: ID, QR = 1 и один вопрос с тем же именем (без учёта регистра),
+/// типом и классом.
+fn is_reply_to(query: &[u8], packet: &[u8]) -> bool {
+    packet.len() >= query.len()
+        && packet[..2] == query[..2]
+        && packet[2] & 0x80 != 0
+        && packet[4..6] == query[4..6]
+        && packet[12..query.len()].eq_ignore_ascii_case(&query[12..])
+}
+
+/// Разбирает ответ, прошедший [`is_reply_to`]; записи начинаются с `answers`, сразу за вопросом.
+fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<DnsReply, NetError> {
     let flags = u16::from_be_bytes([packet[2], packet[3]]);
-    // QR должен быть 1 (ответ).
-    if (flags & 0x8000) == 0 {
-        return Err(NetError::DnsFailed);
-    }
     // TC = 1: ответ обрезан, нужен повтор по TCP на тот же сервер.
     if (flags & 0x0200) != 0 {
         return Ok(DnsReply::Truncated);
     }
     let rcode = flags & 0x000f;
     if rcode == 3 {
-        // NXDOMAIN: записей нет.
-        return Ok(DnsReply::Answers(Vec::new()));
+        return Err(NetError::NameNotFound);
     }
     if rcode != 0 {
         return Err(NetError::DnsFailed);
     }
 
-    let qdcount = u16::from_be_bytes([packet[4], packet[5]]);
     let ancount = u16::from_be_bytes([packet[6], packet[7]]);
-    let mut pos = 12usize;
-
-    for _ in 0..qdcount {
-        pos = skip_name(packet, pos)?;
-        if pos + 4 > packet.len() {
-            return Err(NetError::DnsFailed);
-        }
-        pos += 4;
-    }
-
+    let mut pos = answers;
     let mut ips = Vec::new();
     for _ in 0..ancount {
         pos = skip_name(packet, pos)?;
@@ -445,45 +418,13 @@ fn parse_response(packet: &[u8], expected_id: u16, expected_qtype: u16) -> Resul
     Ok(DnsReply::Answers(ips))
 }
 
-/// Пропускает сжатое или обычное имя DNS в `packet`, начиная с `start`, с защитой от циклов.
-fn skip_name(packet: &[u8], start: usize) -> Result<usize, NetError> {
-    let mut pos = start;
-    let mut jumps = 0usize;
-    let mut end_pos: Option<usize> = None;
-
+/// Конец имени, начатого в `pos`. Указатель сжатия завершает имя, переходить по нему незачем.
+fn skip_name(packet: &[u8], mut pos: usize) -> Result<usize, NetError> {
     loop {
-        if pos >= packet.len() {
-            return Err(NetError::DnsFailed);
-        }
-        let b = packet[pos];
-        if b == 0 {
-            return Ok(end_pos.unwrap_or(pos + 1));
-        }
-        match b & 0xc0 {
-            0x00 => {
-                let len = usize::from(b);
-                pos += 1 + len;
-                if pos > packet.len() {
-                    return Err(NetError::DnsFailed);
-                }
-            }
-            0xc0 => {
-                if pos + 1 >= packet.len() {
-                    return Err(NetError::DnsFailed);
-                }
-                jumps += 1;
-                if jumps > DNS_MAX_PTR_JUMPS {
-                    return Err(NetError::DnsFailed);
-                }
-                if end_pos.is_none() {
-                    end_pos = Some(pos + 2);
-                }
-                let ptr = usize::from(u16::from_be_bytes([b & 0x3f, packet[pos + 1]]));
-                if ptr >= packet.len() {
-                    return Err(NetError::DnsFailed);
-                }
-                pos = ptr;
-            }
+        match packet.get(pos) {
+            Some(0) => return Ok(pos + 1),
+            Some(&b) if b & 0xc0 == 0xc0 => return Ok(pos + 2),
+            Some(&b) if b & 0xc0 == 0 => pos += 1 + usize::from(b),
             _ => return Err(NetError::DnsFailed),
         }
     }
@@ -554,19 +495,95 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dns_parser_rejects_pointer_loops_and_mismatched_id() {
-        // Цикл указателя 0xc0 0x0c на сам себя в секции вопроса.
-        let loop_pkt = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c, 0, 1, 0, 1];
-        assert!(matches!(parse_response(&loop_pkt, 0x1234, QTYPE_A), Err(NetError::DnsFailed)));
-        // Неверный ID ответа.
-        let q = encode_query(0x1111, "api.example.test", QTYPE_A).unwrap();
-        let reply = build_dns_reply(&q, 0, false, &[IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
-        assert!(matches!(parse_response(&reply, 0x2222, QTYPE_A), Err(NetError::DnsFailed)));
-        // Верный ID.
-        assert_eq!(
-            parse_response(&reply, 0x1111, QTYPE_A).unwrap(),
-            DnsReply::Answers(vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))])
-        );
+    fn dns_parser_does_not_follow_pointers() {
+        // Имя записи — указатель на самого себя: разбор не зацикливается и находит адрес за ним.
+        let q = encode_query(0x1234, "api.example.test", QTYPE_A).unwrap();
+        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let mut reply = build_dns_reply(&q, 0, false, &[ip]);
+        reply[q.len() + 1] = q.len() as u8;
+        assert_eq!(parse_response(&reply, q.len(), QTYPE_A).unwrap(), DnsReply::Answers(vec![ip]));
+        // Недопустимый вид метки и обрезанная запись — отказ.
+        reply[q.len()] = 0x80;
+        assert!(matches!(parse_response(&reply, q.len(), QTYPE_A), Err(NetError::DnsFailed)));
+        reply[q.len()] = 0xc0;
+        reply.truncate(q.len() + 1);
+        assert!(matches!(parse_response(&reply, q.len(), QTYPE_A), Err(NetError::DnsFailed)));
+    }
+
+    #[tokio::test]
+    async fn udp_skips_foreign_packets_without_resending() {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp.local_addr().unwrap();
+        let foreign = IpAddr::V4(Ipv4Addr::new(10, 6, 6, 6));
+        let own = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let server = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+            let q = &buf[..n];
+            let mut bad_id = build_dns_reply(q, 0, false, &[foreign]);
+            bad_id[0] ^= 0xff;
+            let mut not_reply = build_dns_reply(q, 0, false, &[foreign]);
+            not_reply[2] &= 0x7f; // QR = 0
+            let mut other_name = build_dns_reply(q, 0, false, &[foreign]);
+            other_name[13] = b'x';
+            let mut other_type = build_dns_reply(q, 0, false, &[foreign]);
+            other_type[n - 3] = QTYPE_AAAA as u8;
+            let mut no_question = build_dns_reply(q, 0, false, &[foreign]);
+            no_question[5] = 0;
+            for p in [&b"x"[..], &bad_id, &not_reply, &other_name, &other_type, &no_question] {
+                udp.send_to(p, peer).await.unwrap();
+            }
+            // Регистр имени в вопросе ответа сервер вправе менять.
+            let mut reply = build_dns_reply(q, 0, false, &[own]);
+            reply[12..n].make_ascii_uppercase();
+            udp.send_to(&reply, peer).await.unwrap();
+            udp
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let got = query_server(addr, None, "api.example.test", QTYPE_A, deadline).await.unwrap();
+        assert_eq!(got, vec![own]);
+        let udp = server.await.unwrap();
+        assert!(udp.try_recv_from(&mut [0u8; 512]).is_err(), "запрос отправлен повторно");
+    }
+
+    #[tokio::test]
+    async fn tcp_reply_to_other_question_is_rejected() {
+        let tcp_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp_l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = tcp_l.accept().await.unwrap();
+            let mut q = vec![0u8; usize::from(s.read_u16().await.unwrap())];
+            s.read_exact(&mut q).await.unwrap();
+            let mut r = build_dns_reply(&q, 0, false, &[IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+            r[13] = b'x';
+            s.write_u16(r.len() as u16).await.unwrap();
+            s.write_all(&r).await.unwrap();
+        });
+        let q = encode_query(7, "api.example.test", QTYPE_A).unwrap();
+        let err = query_tcp(addr, None, &q, Instant::now() + Duration::from_secs(5)).await.unwrap_err();
+        assert!(matches!(err, NetError::DnsFailed), "{err:?}");
+    }
+
+    fn bound_device(fd: RawFd) -> Vec<u8> {
+        let mut buf = [0u8; libc::IFNAMSIZ];
+        let mut len = buf.len() as libc::socklen_t;
+        // SAFETY: fd открыт, buf и len живут весь вызов, len — размер buf.
+        let rc = unsafe {
+            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, buf.as_mut_ptr().cast(), &mut len)
+        };
+        assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+        buf[..len as usize].to_vec()
+    }
+
+    #[tokio::test]
+    async fn tcp_and_udp_sockets_are_bound_to_interface() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let tcp = connect_tcp_addrs(&[addr], Some("lo"), deadline).await.unwrap();
+        assert_eq!(bound_device(tcp.as_raw_fd()), b"lo\0");
+        let udp = open_udp(addr, Some("lo")).await.unwrap();
+        assert_eq!(bound_device(udp.as_raw_fd()), b"lo\0");
     }
 
     #[tokio::test]
@@ -642,7 +659,7 @@ pub(crate) mod tests {
             let mut buf = [0u8; 512];
             for _ in 0..2 {
                 let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
-                let r = build_dns_reply(&buf[..n], 3, false, &[]); // NXDOMAIN
+                let r = build_dns_reply(&buf[..n], 2, false, &[]); // SERVFAIL
                 let _ = udp.send_to(&r, peer).await;
             }
         });
@@ -652,7 +669,46 @@ pub(crate) mod tests {
         assert!(matches!(err, NetError::DnsFailed), "{err:?}");
     }
 
-    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn nxdomain_fails_without_asking_next_server() {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let next = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let servers = [udp.local_addr().unwrap(), next.local_addr().unwrap()];
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            for _ in 0..2 {
+                let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+                let r = build_dns_reply(&buf[..n], 3, false, &[]);
+                udp.send_to(&r, peer).await.unwrap();
+            }
+        });
+        let err = resolve_via_dns("no.example.test", 443, None, &servers, Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, NetError::NameNotFound), "{err:?}");
+        assert!(next.try_recv_from(&mut [0u8; 512]).is_err(), "следующий сервер опрошен");
+    }
+
+    #[tokio::test]
+    async fn address_wins_over_nxdomain_for_other_type() {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp.local_addr().unwrap();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            for _ in 0..2 {
+                let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+                let rcode = if u16::from(buf[n - 3]) == QTYPE_A { 0 } else { 3 };
+                let r = build_dns_reply(&buf[..n], rcode, false, &[ip]);
+                udp.send_to(&r, peer).await.unwrap();
+            }
+        });
+        let got = resolve_via_dns("v4.example.test", 443, None, &[addr], Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(got, vec![SocketAddr::new(ip, 443)]);
+    }
+
     #[test]
     fn missing_interface_fails_closed() {
         let err = ensure_interface_up("awgm_no_such0").unwrap_err();

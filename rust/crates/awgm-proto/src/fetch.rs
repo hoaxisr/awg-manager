@@ -56,10 +56,22 @@ impl fmt::Debug for HttpRequest {
 }
 
 /// Первая строка stdout ответа `awgm-fetch request` (MODULES.md §9).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Повторные заголовки склеены через `", "`, `Set-Cookie` — через `"\n"`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpResponseHead {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
+}
+
+// В заголовках ответа бывает `Set-Cookie`.
+impl fmt::Debug for HttpResponseHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpResponseHead")
+            .field("status", &self.status)
+            .field("headers_len", &self.headers.len())
+            .finish()
+    }
 }
 
 /// Запрос `awgm-fetch`, одна JSON-строка в stdin. Ссылки в argv нет (в ней бывает строка
@@ -241,5 +253,7 @@ mod tests {
 
         let head = HttpResponseHead { status: 201, headers: BTreeMap::from([("x-a".into(), "1".into())]) };
         assert_eq!(serde_json::to_string(&head).unwrap(), r#"{"status":201,"headers":{"x-a":"1"}}"#);
+        let head = HttpResponseHead { status: 200, headers: BTreeMap::from([("set-cookie".into(), "SECRET_COOKIE".into())]) };
+        assert_eq!(format!("{head:?}"), "HttpResponseHead { status: 200, headers_len: 1 }");
     }
 }

@@ -175,7 +175,6 @@ async fn cli_request_plain_tcp_close_during_tls_exits_10_not_14() {
     assert_single_line_stderr_without_secrets(&out, &["localhost", "SECRET_URL_TOKEN"]);
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn cli_request_missing_interface_fails_closed_exits_10() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

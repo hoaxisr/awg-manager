@@ -3,7 +3,8 @@
 //! - stdin: одна строка JSON `{"method","url","headers"?,"body"?,"max"?,"timeoutSec"?,"redirects"?,"interface"?,"dns"?}`.
 //! - stdout: первой строкой `{"status":n,"headers":{…}}`, затем сырое тело ответа как есть.
 //! - stderr: одна строка причины отказа без адреса, заголовков и тела.
-//! - коды выхода: 0 — получен HTTP-ответ (любой статус), 2 — неверный запрос, 10 — сеть, 14 — сертификат.
+//! - коды выхода: 0 — получен HTTP-ответ (любой статус), 2 — неверный запрос, 10 — сеть,
+//!   14 — сертификат, 1 — прочее (stdout закрыт).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
@@ -20,7 +21,7 @@ use awgm_proto::fetch::{
 use http_body_util::{BodyExt, Full};
 use hyper::Method;
 use hyper::body::Bytes;
-use hyper::header::{HeaderMap, HeaderName, HeaderValue, HOST, LOCATION, USER_AGENT};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue, HOST, LOCATION, SET_COOKIE, USER_AGENT};
 use hyper_util::rt::TokioIo;
 use tokio::time::{Instant, timeout_at};
 
@@ -155,7 +156,10 @@ pub(crate) fn run_cmd(
         Ok(rt) => rt,
         Err(e) => return fail(RequestError::Io(format!("runtime: {}", e.kind())), err),
     };
-    match rt.block_on(run(req, cfg, out)) {
+    let res = rt.block_on(run(req, cfg, out));
+    // Drop рантайма ждал бы getaddrinfo дольше срока запроса.
+    rt.shutdown_background();
+    match res {
         Ok(()) => exit::OK,
         Err(e) => fail(e, err),
     }
@@ -228,15 +232,15 @@ fn parse_https_uri(url: &str) -> Result<hyper::Uri, FetchError> {
         Some(_) => return Err(FetchError::Scheme),
         None => return Err(FetchError::InvalidUrl),
     }
-    if uri.authority().is_some_and(|a| a.as_str().contains('@')) {
-        return Err(FetchError::InvalidUrl);
-    }
-    let Some(host) = uri.host().filter(|h| !h.is_empty()) else {
-        return Err(FetchError::InvalidUrl);
-    };
-    let bare = bare_host(host);
-    rustls::pki_types::ServerName::try_from(bare.to_owned()).map_err(|_| FetchError::InvalidUrl)?;
-    Ok(uri)
+    if valid_authority(&uri) { Ok(uri) } else { Err(FetchError::InvalidUrl) }
+}
+
+/// Узел без учётных данных; порт, если указан, — от 0 до 65535 (иначе `port_u16` молча даёт `None`).
+fn valid_authority(uri: &hyper::Uri) -> bool {
+    let Some(a) = uri.authority() else { return false };
+    !a.as_str().contains('@')
+        && (a.as_str() == a.host() || a.port_u16().is_some())
+        && rustls::pki_types::ServerName::try_from(bare_host(a.host())).is_ok()
 }
 
 fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, RequestError> {
@@ -365,14 +369,9 @@ fn resolve_redirect(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, RequestE
         FetchError::Scheme => RequestError::Network("перенаправление не на https".into()),
         _ => RequestError::Network("неверный адрес перенаправления".into()),
     })?;
-    if next.authority().is_some_and(|a| a.as_str().contains('@')) {
+    if !valid_authority(&next) {
         return Err(RequestError::Network("неверный адрес перенаправления".into()));
     }
-    let Some(host) = next.host().filter(|h| !h.is_empty()) else {
-        return Err(RequestError::Network("неверный адрес перенаправления".into()));
-    };
-    rustls::pki_types::ServerName::try_from(bare_host(host).to_owned())
-        .map_err(|_| RequestError::Network("неверный адрес перенаправления".into()))?;
     Ok(next)
 }
 
@@ -406,15 +405,7 @@ fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
 }
 
 fn map_net_err(e: NetError) -> RequestError {
-    match e {
-        NetError::Timeout => RequestError::Network("таймаут".into()),
-        NetError::InterfaceDown => RequestError::Network("интерфейс не поднят".into()),
-        NetError::DnsFailed => RequestError::Network("dns не ответил".into()),
-        #[cfg(not(target_os = "linux"))]
-        NetError::UnsupportedOs => RequestError::Network(e.to_string()),
-        NetError::InvalidInterface | NetError::InvalidDomain => RequestError::Network(e.to_string()),
-        NetError::Io(kind) => RequestError::Network(format!("сеть: {kind}")),
-    }
+    RequestError::Network(e.to_string())
 }
 
 async fn connect_tls(
@@ -461,6 +452,7 @@ async fn connect_tls(
         .map_err(classify_tls_error)
 }
 
+/// Повторные заголовки — через `", "`; `Set-Cookie` — через `"\n"`: запятая бывает внутри значения.
 fn collect_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for (name, value) in headers {
@@ -468,7 +460,7 @@ fn collect_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
         let val = String::from_utf8_lossy(value.as_bytes()).into_owned();
         match out.entry(key) {
             Entry::Occupied(mut e) => {
-                e.get_mut().push_str(", ");
+                e.get_mut().push_str(if name == SET_COOKIE { "\n" } else { ", " });
                 e.get_mut().push_str(&val);
             }
             Entry::Vacant(e) => {
@@ -680,6 +672,8 @@ mod tests {
             b"{\"method\":\"GET\",\"url\":\"http://example.test/\"}",
             b"{\"method\":\"GET\",\"url\":\"https://user@example.test/\"}",
             b"{\"method\":\"GET\",\"url\":\"https://example.test/#frag\"}",
+            b"{\"method\":\"GET\",\"url\":\"https://example.test:99999/\"}",
+            b"{\"method\":\"GET\",\"url\":\"https://[::1]:99999/\"}",
             b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"max\":0}",
             b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"max\":16777217}",
             b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"timeoutSec\":0}",
@@ -733,7 +727,7 @@ mod tests {
         let p = pki(Validity::Ok);
         let raw_body = vec![0x00, 0xff, 0xfe, b'\n', b'A', b'B'];
         let head = format!(
-            "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nX-Custom: Yes\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\n",
+            "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nX-Custom: Yes\r\nX-Custom: No\r\nSet-Cookie: a=1; Expires=Wed, 01 Jan 2031 00:00:00 GMT\r\nSet-Cookie: b=2\r\n\r\n",
             raw_body.len()
         );
         let (port, rx) = serve_once(p.server, Act::Respond(head, raw_body.clone())).await;
@@ -746,8 +740,8 @@ mod tests {
 
         let (resp_head, body) = split_stdout(&out);
         assert_eq!(resp_head.status, 201);
-        assert_eq!(resp_head.headers.get("x-custom").map(String::as_str), Some("Yes"));
-        assert_eq!(resp_head.headers.get("set-cookie").map(String::as_str), Some("a=1, b=2"));
+        assert_eq!(resp_head.headers.get("x-custom").map(String::as_str), Some("Yes, No"));
+        assert_eq!(resp_head.headers.get("set-cookie").map(String::as_str), Some("a=1; Expires=Wed, 01 Jan 2031 00:00:00 GMT\nb=2"));
         assert_eq!(body, raw_body.as_slice());
 
         let got = rx.await.unwrap();
@@ -895,6 +889,16 @@ mod tests {
         assert!(third.contains("user-agent: awgm-fetch\r\n"), "{third}");
     }
 
+    #[test]
+    fn redirect_to_port_out_of_range_is_rejected() {
+        let base: hyper::Uri = "https://example.test:8443/a".parse().unwrap();
+        for loc in ["https://example.test:99999/x", "//example.test:99999/x"] {
+            assert_eq!(resolve_redirect(&base, loc).unwrap_err().code(), exit::DOWNLOAD, "{loc}");
+        }
+        assert_eq!(resolve_redirect(&base, "/x").unwrap().port_u16(), Some(8443));
+        assert_eq!(resolve_redirect(&base, "https://[::1]:444/x").unwrap().port_u16(), Some(444));
+    }
+
     #[tokio::test]
     async fn redirect_limit_and_http_downgrade_return_code_10() {
         let p = pki(Validity::Ok);
@@ -1039,6 +1043,42 @@ mod tests {
         assert_eq!(err.code(), exit::DOWNLOAD, "{err:?}");
     }
 
+    /// Приёмник, оставляющий в рантайме занятый поток, как зависший getaddrinfo.
+    struct Hang(Option<std::sync::mpsc::Receiver<()>>, Arc<std::sync::atomic::AtomicBool>);
+
+    impl Write for Hang {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Some(rx) = self.0.take() {
+                let ended = self.1.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = rx.recv_timeout(Duration::from_secs(10));
+                    ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn run_cmd_does_not_wait_for_blocking_threads() {
+        let p = pki(Validity::Ok);
+        let (port, _) = serve_once(p.server, ok("hi")).await;
+        let (done_tx, done) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let (_release, rx) = std::sync::mpsc::channel();
+            let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut out = Hang(Some(rx), ended.clone());
+            let line = format!(r#"{{"method":"GET","url":"https://localhost:{port}/x"}}"#);
+            let code = run_cmd(&[], line.as_bytes(), &RunConfig::new(p.roots), &mut out, &mut Vec::new());
+            let _ = done_tx.send((code, out.0.is_none(), ended.load(std::sync::atomic::Ordering::SeqCst)));
+        });
+        assert_eq!(done.await.unwrap(), (exit::OK, true, false), "(код, поток занят, поток дождались)");
+    }
+
     #[test]
     fn run_cmd_enforces_argv_stdin_limit_and_stderr_contract() {
         let mut out = Vec::new();
@@ -1076,7 +1116,6 @@ mod tests {
         assert_eq!(bare_host("[::1]"), "::1");
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn nonexistent_interface_fails_closed_without_fallback() {
         let p = pki(Validity::Ok);
