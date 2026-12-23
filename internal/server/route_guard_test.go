@@ -244,7 +244,7 @@ func newGuardServer(t *testing.T) (*Server, *auth.SessionStore) {
 // Свойство отказа под таким мутантом: запрос доходит до настоящего хендлера с
 // нулевыми зависимостями. Обычно это паника (её и даёт мутант сегодня —
 // /api/access-policies идёт по алфавиту раньше прочих), но в таблице есть
-// потоковые ручки — /api/events, /api/diagnostics/stream, /api/terminal/ws,
+// потоковые ручки — /api/events, /api/diagnostics/stream,
 // /api/test/speed/stream, /api/singbox/router/inspect/stream, — которые в
 // хендлере ВИСНУТ: контекст httptest.NewRequest — Background, а Recorder
 // реализует Flusher, так что выйти им не по чему. Красный получается быстрым

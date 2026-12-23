@@ -184,7 +184,6 @@ func (a *app) setupServer() {
 			ManagedService:      a.managedService,
 			ManagedServiceImpl:  a.managedService,
 			NwgOp:               a.nwgOp,
-			TerminalManager:     a.terminalManager,
 			AccessPolicySvc:     a.accessPolicySvc,
 			ClientRouteSvc:      a.clientRouteService,
 			Catalog:             a.catalog,
@@ -894,7 +893,6 @@ func (a *app) setupShutdown() {
 	a.srv.AddShutdownHook(a.ndmsMetricsPoller.Stop)
 	a.srv.AddShutdownHook(a.loggingService.Stop)
 	a.srv.AddShutdownHook(a.trafficHistory.Stop)
-	a.srv.AddShutdownHook(func() { a.terminalManager.Shutdown(context.Background()) })
 
 }
 

@@ -20,7 +20,6 @@ func TestLegacyXrayRoutesRemovedAndVlessRoutesRegistered(t *testing.T) {
 		vlessServerHandler:       api.NewVlessServerHandler(vlessSvc, nil),
 		ingressDispatcherHandler: api.NewIngressDispatcherHandler(nil, nil, vlessSvc),
 		serverWizardHandler:      api.NewServerWizardHandler(nil, nil),
-		terminalHandler:          api.NewTerminalHandler(nil, nil),
 		signatureHandler:         api.NewSignatureHandler(),
 		guarded:                  func(f http.HandlerFunc) http.HandlerFunc { return f },
 	}

@@ -42,7 +42,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
 	"github.com/hoaxisr/awg-manager/internal/sysstats"
-	"github.com/hoaxisr/awg-manager/internal/terminal"
 	"github.com/hoaxisr/awg-manager/internal/testing"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
@@ -163,7 +162,6 @@ type app struct {
 	tgWebProxyService   *tgwebproxy.Service
 	cdnDispatcher       *cdndispatcher.Dispatcher
 	ingressCoordinator  *serveringress.Coordinator
-	terminalManager     *terminal.ManagerImpl
 	clientRouteStore    *storage.ClientRouteStore
 	clientRouteService  *clientroute.ServiceImpl
 	accessPolicySvc     *accesspolicy.ServiceImpl
