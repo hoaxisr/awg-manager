@@ -3,6 +3,7 @@
 import type { BadgeVariant } from '$lib/components/ui';
 import { locale, m } from '$lib/i18n';
 import type {
+	ProtonAccount,
 	WarpAccount,
 	WarpAWGParams,
 	WarpCheckSample,
@@ -19,6 +20,7 @@ import type {
 } from '$lib/types/warpscout';
 import { formatDate, formatDuration, formatTime as formatClock } from '$lib/utils/format';
 import { backendLabel } from '$lib/utils/backendAvailability';
+import { serverNow } from '$lib/utils/serverClock';
 
 export const QUICK_COLOS = ['LED', 'KJA', 'OVB', 'SVX'];
 export const SIGNATURE_PROFILES = ['quic_initial', 'dns', 'stun', 'dtls', 'sip', 'none'] as const;
@@ -262,11 +264,12 @@ function errorLabelByCode(code: string): string | undefined {
 
 /**
  * Ошибка для notifyActionFailure, SaveError и LoadError: код сканера — словами
- * панели, остальное — как есть. Ответ сервера остаётся в скобках.
+ * панели, остальное — как есть. Ответ сервера остаётся в скобках. Код клиент
+ * API кладёт в тело ответа (`body`).
  */
 export function warpCause(e: unknown): unknown {
-	const err = e as { message?: string; code?: string } | null;
-	const label = errorLabelByCode(err?.code ?? '');
+	const err = e as { message?: string; body?: { code?: string } } | null;
+	const label = errorLabelByCode(err?.body?.code ?? '');
 	if (!label) return e;
 	const msg = (err?.message ?? '').trim();
 	const reason = label.charAt(0).toLowerCase() + label.slice(1);
@@ -279,6 +282,12 @@ export function parseGoTime(s: string | undefined | null): Date | null {
 	const d = new Date(s);
 	if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return null;
 	return d;
+}
+
+/** Срок сертификата ключа ProtonVPN по часам роутера; null — срока нет (свои конфиги). */
+export function protonCert(a: ProtonAccount | null | undefined): { until: Date; expired: boolean } | null {
+	const until = a?.source === 'free' ? parseGoTime(a.certExpires) : null;
+	return until && { until, expired: until.getTime() <= serverNow() };
 }
 
 /** Время проверки: сегодня — только часы, иначе дата и время; нулевое время Go — прочерк. */

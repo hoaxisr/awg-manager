@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { api } from '$lib/api/client';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
 import { m } from '$lib/i18n';
 import {
@@ -108,13 +109,28 @@ describe('warpscoutUi', () => {
 		expect(watchStateView('weird').label).toBe('weird');
 	});
 
-	it('warpCause puts scanner codes into words and leaves other errors as they are', () => {
-		const invalid = Object.assign(new Error('профиль «x» — не выбран туннель'), { code: 'INVALID_INPUT' });
+	it('warpCause puts scanner codes into words and leaves other errors as they are', async () => {
+		// Ошибку делает настоящий клиент: где в ней код, решает он.
+		const refused = async (code: string, message: string): Promise<unknown> => {
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async () => new Response(JSON.stringify({ error: true, message, code }), {
+					status: 409,
+					headers: { 'Content-Type': 'application/json' },
+				})),
+			);
+			try {
+				return await api.warpscoutScanStop().then(() => null, (e: unknown) => e);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		};
+		const invalid = await refused('INVALID_INPUT', 'профиль «x» — не выбран туннель');
 		expect(warpCause(invalid)).toBe(invalid);
+		expect((invalid as Error).message).toBe('профиль «x» — не выбран туннель');
 		const offline = new TypeError('Failed to fetch');
 		expect(warpCause(offline)).toBe(offline);
-		const busy = Object.assign(new Error('scan running'), { code: 'WARP_BUSY' });
-		expect((warpCause(busy) as Error).message).toBe(
+		expect((warpCause(await refused('WARP_BUSY', 'scan running')) as Error).message).toBe(
 			'сканер занят: уже идёт ручной скан или подмена автопилотом (scan running)',
 		);
 	});
