@@ -27,11 +27,14 @@ const (
 	// Retry once to hide transient cold-start failures without masking persistent errors.
 	startAttempts  = 2
 	startRetryWait = 1 * time.Second
-	stopTimeout    = 5 * time.Second
 
 	logGroup    = "terminal"
 	logSubgroup = ""
 )
+
+// stopTimeout — сколько ждать выхода ttyd после SIGTERM до SIGKILL.
+// Переменная — тесты укорачивают.
+var stopTimeout = 5 * time.Second
 
 // ttydPort is the SINGLE fixed port we reserve for ttyd. The previous
 // port-range search [7681..7690] let orphan ttyd processes from
@@ -70,6 +73,10 @@ type ManagerImpl struct {
 	mu   sync.Mutex
 	cmd  *exec.Cmd
 	port int
+	// exited закроется, когда процесс cmd завершится и состояние о нём стёрто.
+	exited chan struct{}
+	// stopping — cmd уже останавливают: его порт новому сеансу отдавать нельзя.
+	stopping bool
 	// session — занявший сеанс; nil — сеанс свободен.
 	session *session
 }
@@ -103,6 +110,18 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	for m.cmd != nil && m.stopping {
+		exited := m.exited
+		m.mu.Unlock()
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		}
+		m.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	if m.cmd != nil {
 		m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "start", "ttyd", fmt.Sprintf("already running on port %d", m.port))
 		return m.port, nil // already running
@@ -137,15 +156,19 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 		cmd := exec.Command(ttydBinary, ttydArgs(port, loginPath)...)
 		cmd.Stdout = output
 		cmd.Stderr = output
+		// Унаследуй вывод кто-то ещё, выхода ttyd ждали бы, пока жив и он.
+		cmd.WaitDelay = stopTimeout
 		setTerminalSysProcAttr(cmd)
 
-		if err := m.runTtyd(cmd); err != nil {
+		exited := make(chan struct{})
+		if err := m.runTtyd(cmd, exited); err != nil {
 			lastErr = fmt.Errorf("failed to start ttyd: %w", err)
 			break
 		}
 
 		m.cmd = cmd
 		m.port = port
+		m.exited = exited
 		m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "start", "ttyd", fmt.Sprintf("ttyd started on port %d (pid %d)", port, cmd.Process.Pid))
 
 		// Wait for ttyd to be ready and fail fast if process exits immediately.
@@ -157,9 +180,7 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 		}
 
 		if m.cmd == cmd {
-			m.cmd = nil
-			m.port = 0
-			m.session = nil
+			m.forgetTtyd()
 		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
@@ -283,7 +304,7 @@ func (b *syncBuffer) String() string {
 // runTtyd запускает cmd и в фоне ждёт его выхода (crash/kill). Pdeathsig
 // привязан к потоку ОС, создавшему процесс, а не к нашему процессу
 // (golang/go#27505), поэтому поток закреплён, пока ttyd жив.
-func (m *ManagerImpl) runTtyd(cmd *exec.Cmd) error {
+func (m *ManagerImpl) runTtyd(cmd *exec.Cmd, exited chan<- struct{}) error {
 	started := make(chan error)
 	go func() {
 		runtime.LockOSThread()
@@ -292,6 +313,7 @@ func (m *ManagerImpl) runTtyd(cmd *exec.Cmd) error {
 		started <- err
 		if err == nil {
 			m.waitForExit(cmd)
+			close(exited)
 		}
 	}()
 	return <-started
@@ -311,13 +333,19 @@ func (m *ManagerImpl) waitForExit(cmd *exec.Cmd) {
 			pid = cmd.Process.Pid
 		}
 		m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "exit", "ttyd", fmt.Sprintf("ttyd process exited (pid %d)", pid))
-		m.cmd = nil
-		m.port = 0
-		m.session = nil
+		m.forgetTtyd()
 	}
 }
 
-// Stop kills the running ttyd process.
+// forgetTtyd стирает состояние о завершившемся ttyd. Must be called with mu held.
+func (m *ManagerImpl) forgetTtyd() {
+	m.cmd = nil
+	m.port = 0
+	m.session = nil
+	m.stopping = false
+}
+
+// Stop kills the running ttyd process and waits until it is gone.
 func (m *ManagerImpl) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	if m.cmd == nil || m.cmd.Process == nil {
@@ -325,36 +353,29 @@ func (m *ManagerImpl) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	proc := m.cmd.Process
+	proc, exited := m.cmd.Process, m.exited
 	pid := proc.Pid
+	m.stopping = true
 	m.mu.Unlock() // Release lock before waiting — waitForExit also needs it.
 
 	m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "stop", "ttyd", fmt.Sprintf("stopping ttyd (pid %d)", pid))
 
 	// SIGTERM first.
-	if err := terminateProcess(proc); err != nil {
-		return nil // process already gone
-	}
+	_ = terminateProcess(proc)
 
 	// Wait for graceful exit or force kill.
-	done := make(chan struct{})
-	go func() {
-		for {
-			if err := proc.Signal(syscall.Signal(0)); err != nil {
-				close(done)
-				return
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}()
-
 	select {
-	case <-done:
+	case <-exited:
 		return nil
 	case <-time.After(stopTimeout):
-		m.log.AppLog(logging.LevelWarn, logGroup, logSubgroup, "stop", "ttyd", "ttyd did not exit gracefully, sending SIGKILL")
-		_ = proc.Kill()
+	}
+	m.log.AppLog(logging.LevelWarn, logGroup, logSubgroup, "stop", "ttyd", "ttyd did not exit gracefully, sending SIGKILL")
+	_ = proc.Kill()
+	select {
+	case <-exited:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

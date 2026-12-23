@@ -4,6 +4,7 @@ package terminal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -25,6 +26,10 @@ import (
 // stubScript — если задано, подставной ttyd выполняет эту команду своим
 // ребёнком (как login с оболочкой) и выходит с её кодом.
 const stubScript = "AWGM_TEST_TTYD_RUN"
+
+// stubStopGate — если задано, подставной ttyd после SIGTERM создаёт
+// «<путь>.term» и живёт, пока не появится сам файл.
+const stubStopGate = "AWGM_TEST_TTYD_STOP_GATE"
 
 // Тестовый бинарь, запущенный под именем ttyd, — подставной ttyd: слушает
 // свой --port и живёт, пока не завершат.
@@ -59,6 +64,15 @@ func runStubTtyd() {
 		}
 	}()
 	<-term
+	if gate := os.Getenv(stubStopGate); gate != "" {
+		_ = os.WriteFile(gate+".term", nil, 0o644)
+		for {
+			if _, err := os.Stat(gate); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	os.Exit(0)
 }
 
@@ -207,6 +221,85 @@ func TestStart_SurvivesCallerThread(t *testing.T) {
 	time.Sleep(500 * time.Millisecond) // sleep-ok: окно, за которое ttyd умер бы от сигнала; зелёным тест ложно не станет
 	if !m.IsRunning() {
 		t.Fatal("ttyd умер вместе с потоком вызывающего")
+	}
+}
+
+// Start во время остановки поднимает новый ttyd, а не отдаёт порт уходящего.
+func TestStart_DuringStopWaitsForExit(t *testing.T) {
+	useStubTtyd(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	t.Setenv(stubStopGate, gate)
+	m := newTestManager(t)
+	ctx := context.Background()
+	if _, err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.Stop(ctx) }()
+	testutil.WaitFor(t, func() bool { _, err := os.Stat(gate + ".term"); return err == nil }, "ttyd не получил SIGTERM")
+
+	started := make(chan error, 1)
+	go func() { _, err := m.Start(ctx); started <- err }()
+	time.Sleep(300 * time.Millisecond) // sleep-ok: Start успевает вернуть порт уходящего ttyd; зелёным тест ложно не станет
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatalf("Start во время остановки: %v", err)
+	}
+	if !m.IsRunning() {
+		t.Fatal("Start отчитался об успехе, а ttyd не запущен")
+	}
+	// Новый ttyd — обычный: повторный Start не ждёт ничьей остановки.
+	again, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := m.Start(again); err != nil {
+		t.Fatalf("повторный Start: %v", err)
+	}
+}
+
+// Ждущий остановки Start не переживает отмену запроса.
+func TestStart_DuringStopHonoursContext(t *testing.T) {
+	useStubTtyd(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	t.Setenv(stubStopGate, gate)
+	m := newTestManager(t)
+	if _, err := m.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.Stop(context.Background()) }()
+	testutil.WaitFor(t, func() bool { _, err := os.Stat(gate + ".term"); return err == nil }, "ttyd не получил SIGTERM")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.Start(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	<-stopped
+}
+
+// ttyd не реагирует на SIGTERM: Stop убивает его и возвращается, когда его уже нет.
+func TestStop_WaitsAfterKill(t *testing.T) {
+	useStubTtyd(t)
+	t.Setenv(stubStopGate, filepath.Join(t.TempDir(), "gate"))
+	old := stopTimeout
+	stopTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { stopTimeout = old })
+	m := newTestManager(t)
+	if _, err := m.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.IsRunning() {
+		t.Fatal("Stop вернулся раньше, чем ttyd завершился")
 	}
 }
 
