@@ -34,6 +34,8 @@ rust/
   crates/awgm-mod-firc/  FIRC module: wired to the core, reports the package status; does not start
                          fircd yet
   crates/awgm-mod-terminal/  router shell on a panel page: session, WebSocket, close; no page yet
+  crates/awgm-mod-mcp/   MCP module: keys, data file, request admission and tool catalogue only;
+                         no binary yet
   crates/awgm-mod-shoes/     `shoes` engine module: model, TUN interface and routes, runs the `shoes`
                              executor; no page, not built for routers yet
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
