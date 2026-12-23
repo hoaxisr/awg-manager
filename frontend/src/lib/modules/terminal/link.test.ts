@@ -118,6 +118,11 @@ function connected(storage?: Deps['storage']): Rig {
 	return r;
 }
 
+/** Терминал обработал всё, что ему отдано. */
+function processed(r: Rig) {
+	for (const done of r.dones.splice(0)) done?.();
+}
+
 /** Окно в каждом из состояний, где сеанса у него нет. */
 const WITHOUT_SESSION: [Phase, (r: Rig) => void][] = [
 	['taken', (r) => r.last().drop(4001)],
@@ -484,6 +489,7 @@ describe('terminal link: возврат после обрыва (B30)', () => {
 		expect(r.last().query()).not.toHaveProperty('sid');
 		expect(r.last().query()).not.toHaveProperty('have');
 		r.last().hello({ sid: SID2 });
+		processed(r);
 		expect(r.link.phase).toBe('connected');
 		// Сеанс другой, и экран об этом говорит, хотя `sid` прежнего уже забыт.
 		expect(r.writes).toHaveLength(1);
@@ -507,11 +513,6 @@ describe('terminal link: повтор буфера (B36)', () => {
 		r.last().hello({ from: 100, to: 120, pre: 'P' });
 		return r;
 	}
-
-	/** Терминал обработал всё, что ему отдано. */
-	const processed = (r: Rig) => {
-		for (const done of r.dones.splice(0)) done?.();
-	};
 
 	it('link_replay_holds_input_b36', () => {
 		const r = replaying();
@@ -560,6 +561,48 @@ describe('terminal link: повтор буфера (B36)', () => {
 		const r = connected();
 		r.last().drop(1006);
 		r.last().hello({ from: 0, to: 50, reset: false });
+		expect(r.link.phase).toBe('connected');
+	});
+
+	it.each([
+		['другой сеанс', SID2],
+		['тот же сеанс', SID],
+	])('link_clearing_screen_holds_input: %s', (_, sid) => {
+		const r = connected();
+		// Вывод прежнего соединения терминал ещё не разобрал.
+		r.last().bytes(10);
+		r.last().drop(1006);
+		r.last().hello({ sid, from: 30 });
+		r.dones.shift()?.();
+		expect(r.link.phase).toBe('connecting');
+		r.link.send('\x1b[?1;2c');
+		expect(r.last().input()).toEqual([]);
+		processed(r);
+		expect(r.link.phase).toBe('connected');
+		r.link.send('x');
+		expect(r.last().input()).toHaveLength(1);
+	});
+
+	it('link_clearing_of_replaced_connection_does_not_open', () => {
+		const r = connected();
+		r.last().drop(1006);
+		r.last().hello({ from: 30 });
+		r.last().drop(1006);
+		r.last().hello({ sid: SID2, from: 30 });
+		r.dones.shift()?.();
+		expect(r.link.phase).toBe('connecting');
+		processed(r);
+		expect(r.link.phase).toBe('connected');
+	});
+
+	it('link_clearing_unfinished_at_break_holds_next', () => {
+		const r = connected();
+		r.last().drop(1006);
+		r.last().hello({ from: 30 });
+		r.last().drop(1006);
+		r.last().hello({ from: 30, reset: false });
+		expect(r.link.phase).toBe('connecting');
+		processed(r);
 		expect(r.link.phase).toBe('connected');
 	});
 

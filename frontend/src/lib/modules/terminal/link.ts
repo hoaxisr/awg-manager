@@ -94,8 +94,8 @@ export function createLink(deps: Deps): Link {
 	/** Чей вывод на экране. */
 	let shown: string | undefined;
 	/**
-	 * Вывод на экране: терминал обработал до `seen`, до `to` — повтор (B36). Переживает замену
-	 * соединения: недоигранный повтор продолжается на новом.
+	 * Вывод на экране: терминал обработал до `seen` (-1 — ещё и не очистил экран), до `to` — повтор
+	 * (B36). Переживает замену соединения: недоигранный повтор продолжается на новом.
 	 */
 	let view = { seen: 0, to: 0 };
 	/** Подключение заново после непрошеного 4002 — одно на причину. */
@@ -152,11 +152,18 @@ export function createLink(deps: Deps): Link {
 				return;
 			}
 			if (msg.reset) {
-				view = { seen: msg.from, to: msg.to };
 				// `ESC c` курсор у xterm.js не открывает.
 				const clear = shown === undefined ? '' : shown === msg.sid ? '\x1bc\x1b[?25h' : newSessionLine();
 				const text = clear + (msg.pre ?? '');
-				if (text) deps.screen.write(text);
+				// Перед своей записью в очереди терминала может стоять вывод прежнего сеанса.
+				const at = { seen: clear ? -1 : msg.from, to: msg.to };
+				view = at;
+				if (text) {
+					deps.screen.write(text, () => {
+						at.seen = msg.from;
+						ready();
+					});
+				}
 			}
 			sid = shown = msg.sid;
 			have = msg.from;
@@ -175,8 +182,8 @@ export function createLink(deps: Deps): Link {
 	}
 
 	/**
-	 * Ввод открыт, когда терминал обработал повтор: на запросы из него он отвечает так же, как на
-	 * новые, а спрашивавшей программы уже нет (B36).
+	 * Ввод открыт, когда терминал обработал повтор и всё, что было до него: на старые запросы он
+	 * отвечает так же, как на новые, а спрашивавшей программы уже нет (B36).
 	 */
 	function ready() {
 		if (greeted && phase === 'connecting' && view.seen >= view.to) set('connected');
