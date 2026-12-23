@@ -24,7 +24,7 @@ import {
 } from './addWizardActions';
 import type { CustomMatcherFields } from './addWizardStore';
 import type { TemplateGroup } from './templatesData';
-import type { SingboxRouterPreset } from '$lib/types';
+import type { SingboxRouterPreset, SingboxRouterRule } from '$lib/types';
 
 const emptyCustom: CustomMatcherFields = { rulesList: '' };
 const groups: TemplateGroup[] = [
@@ -274,6 +274,9 @@ describe('submitWizard', () => {
   });
 });
 
+// Правило, которое человек открыл на правку: сервер сверяет его с текущим.
+const OPENED_RULE: SingboxRouterRule = { rule_set: ['opened'], action: 'route', outbound: 'direct' };
+
 describe('submitWizardEdit', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -284,6 +287,7 @@ describe('submitWizardEdit', () => {
 
   const baseInlineArgs = {
     ruleIndex: 3,
+    expectedRule: OPENED_RULE,
     editMode: 'inline' as const,
     selectedTemplates: [] as string[],
     customFields: { rulesList: 'new.example.com' },
@@ -299,6 +303,7 @@ describe('submitWizardEdit', () => {
     (api.singboxRouterUpdateRule as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     await submitWizardEdit({
       ruleIndex: 1,
+      expectedRule: OPENED_RULE,
       editMode: 'external',
       selectedTemplates: ['svc:netflix'],
       customFields: emptyCustom,
@@ -313,7 +318,7 @@ describe('submitWizardEdit', () => {
       rule_set: ['geosite-netflix'],
       action: 'route',
       outbound: 'warp',
-    });
+    }, OPENED_RULE);
     expect(api.singboxRouterAddRuleSet).not.toHaveBeenCalled();
   });
 
@@ -321,6 +326,7 @@ describe('submitWizardEdit', () => {
     (api.singboxRouterUpdateRule as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     await submitWizardEdit({
       ruleIndex: 2,
+      expectedRule: OPENED_RULE,
       editMode: 'external',
       selectedTemplates: ['rs:geoip-ru'],
       customFields: emptyCustom,
@@ -335,13 +341,14 @@ describe('submitWizardEdit', () => {
       rule_set: ['geoip-ru'],
       action: 'route',
       outbound: 'direct',
-    });
+    }, OPENED_RULE);
   });
 
   it('external: block → reject', async () => {
     (api.singboxRouterUpdateRule as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     await submitWizardEdit({
       ruleIndex: 0,
+      expectedRule: OPENED_RULE,
       editMode: 'external',
       selectedTemplates: ['svc:netflix'],
       customFields: emptyCustom,
@@ -355,13 +362,14 @@ describe('submitWizardEdit', () => {
     expect(api.singboxRouterUpdateRule).toHaveBeenCalledWith(0, {
       rule_set: ['geosite-netflix'],
       action: 'reject',
-    });
+    }, OPENED_RULE);
   });
 
   it('external: не один шаблон → ValidationError', async () => {
     await expect(
       submitWizardEdit({
         ruleIndex: 0,
+        expectedRule: OPENED_RULE,
         editMode: 'external',
         selectedTemplates: ['svc:netflix', 'rs:geoip-ru'],
         customFields: emptyCustom,
@@ -379,6 +387,7 @@ describe('submitWizardEdit', () => {
     await expect(
       submitWizardEdit({
         ruleIndex: 0,
+        expectedRule: OPENED_RULE,
         editMode: 'external',
         selectedTemplates: ['svc:missing'],
         customFields: emptyCustom,
@@ -408,7 +417,7 @@ describe('submitWizardEdit', () => {
       rule_set: ['custom-1'],
       action: 'route',
       outbound: 'warp',
-    });
+    }, OPENED_RULE);
     expect(api.singboxRouterAddRuleSet).not.toHaveBeenCalled();
   });
 
@@ -426,7 +435,7 @@ describe('submitWizardEdit', () => {
       rule_set: ['custom-2'],
       action: 'route',
       outbound: 'warp',
-    });
+    }, OPENED_RULE);
     expect(api.singboxRouterUpdateRuleSet).not.toHaveBeenCalled();
   });
 
@@ -443,7 +452,7 @@ describe('submitWizardEdit', () => {
     expect(api.singboxRouterUpdateRule).toHaveBeenCalledWith(3, {
       rule_set: ['custom-1'],
       action: 'reject',
-    });
+    }, OPENED_RULE);
   });
 
   it('inline: пустой список → ValidationError', async () => {

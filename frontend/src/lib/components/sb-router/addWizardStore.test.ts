@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { get } from 'svelte/store';
+import type { SingboxRouterRule } from '$lib/types';
 
 vi.mock('$app/navigation', () => ({
   goto: vi.fn((url: string, opts?: { replaceState?: boolean }) => {
@@ -16,6 +17,8 @@ function resetEnv(url: string) {
   window.history.replaceState({}, '', url);
   vi.resetModules();
 }
+
+const OPENED_RULE: SingboxRouterRule = { domain_suffix: ['opened.example'], action: 'route', outbound: 'direct' };
 
 describe('addWizardStore', () => {
   beforeEach(() => {
@@ -133,7 +136,7 @@ describe('addWizardStore', () => {
 
   it('openEditWizard: prefill + edit state', async () => {
     const m = await import('./addWizardStore');
-    m.openEditWizard(5, {
+    m.openEditWizard(5, OPENED_RULE, {
       editMode: 'inline',
       rulesList: 'foo.com',
       outboundCategory: 'tunnel',
@@ -142,7 +145,7 @@ describe('addWizardStore', () => {
       wasInlineText: false,
     });
     expect(get(m.addWizardOpen)).toBe(true);
-    expect(get(m.wizardEditRuleIndex)).toBe(5);
+    expect(get(m.wizardEditRule)).toEqual({ index: 5, rule: OPENED_RULE });
     expect(get(m.wizardEditMode)).toBe('inline');
     expect(get(m.wizardExistingInlineRuleSetTag)).toBe('custom-1');
     expect(get(m.wizardWasInlineText)).toBe(false);
@@ -154,7 +157,7 @@ describe('addWizardStore', () => {
 
   it('openEditWizard with custom compositeMode', async () => {
     const m = await import('./addWizardStore');
-    m.openEditWizard(6, {
+    m.openEditWizard(6, OPENED_RULE, {
       editMode: 'inline',
       rulesList: 'bar.com',
       outboundCategory: 'tunnel',
@@ -170,7 +173,7 @@ describe('addWizardStore', () => {
 
   it('openEditWizard external mode', async () => {
     const m = await import('./addWizardStore');
-    m.openEditWizard(2, {
+    m.openEditWizard(2, OPENED_RULE, {
       editMode: 'external',
       rulesList: '',
       outboundCategory: 'block',
@@ -183,7 +186,7 @@ describe('addWizardStore', () => {
 
   it('closeAddWizard clears edit state', async () => {
     const m = await import('./addWizardStore');
-    m.openEditWizard(1, {
+    m.openEditWizard(1, OPENED_RULE, {
       editMode: 'inline',
       rulesList: 'a.com',
       outboundCategory: 'direct',
@@ -191,21 +194,21 @@ describe('addWizardStore', () => {
       wasInlineText: true,
     });
     m.closeAddWizard();
-    expect(get(m.wizardEditRuleIndex)).toBe(null);
+    expect(get(m.wizardEditRule)).toBe(null);
     expect(get(m.wizardEditMode)).toBe(null);
     expect(get(m.wizardWasInlineText)).toBe(false);
   });
 
   it('openAddWizard clears prior edit state', async () => {
     const m = await import('./addWizardStore');
-    m.openEditWizard(9, {
+    m.openEditWizard(9, OPENED_RULE, {
       editMode: 'inline',
       rulesList: 'x.com',
       outboundCategory: 'tunnel',
       tunnelTags: ['warp'],
     });
     m.openAddWizard();
-    expect(get(m.wizardEditRuleIndex)).toBe(null);
+    expect(get(m.wizardEditRule)).toBe(null);
     expect(get(m.wizardEditMode)).toBe(null);
   });
 
@@ -213,7 +216,7 @@ describe('addWizardStore', () => {
     const m = await import('./addWizardStore');
     const t = await import('./templatesStore');
     t.setTemplateSelection(['svc:discord']);
-    m.openEditWizard(2, {
+    m.openEditWizard(2, OPENED_RULE, {
       editMode: 'external',
       rulesList: '',
       outboundCategory: 'tunnel',

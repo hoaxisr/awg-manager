@@ -163,6 +163,8 @@ function buildRoutedRule(outbound: string, ruleSetTags: string[]): SingboxRouter
 
 export interface SubmitWizardEditArgs {
   ruleIndex: number;
+  /** Правило, каким его видел человек, открывая визард. */
+  expectedRule: SingboxRouterRule;
   editMode: WizardEditMode;
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
@@ -192,7 +194,7 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
     }
     const tag = ruleSetTagFromTemplateId(args.selectedTemplates[0], args.groups, args.presets);
     if (!tag) throw new ValidationError(m.sb_router_wizard_err_template_not_found());
-    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]));
+    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
     return;
   }
 
@@ -201,12 +203,12 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
   if (args.existingInlineRuleSetTag && !args.wasInlineText) {
     const tag = args.existingInlineRuleSetTag;
     await api.singboxRouterUpdateRuleSet(tag, { tag, type: 'inline', rules: customRules });
-    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]));
+    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
     return;
   }
 
   const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
   const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
   await api.singboxRouterAddRuleSet(rs);
-  await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]));
+  await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
 }

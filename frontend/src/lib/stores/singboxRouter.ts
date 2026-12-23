@@ -1,6 +1,8 @@
 import { m } from '$lib/i18n';
 import { writable, derived, get } from 'svelte/store';
 import { api } from '$lib/api/client';
+import { isAbortError } from '$lib/api/clientCore';
+import { notifications } from './notifications';
 import { awgTags } from './awgTags';
 import { subscriptionsStore } from './subscriptions';
 import { singboxTunnels } from './singbox';
@@ -110,7 +112,13 @@ function createSingboxRouterStore() {
 			dnsRewrites.set(drw);
 			dnsGlobals.set(dg);
 		} catch (e) {
-			error.set(e instanceof Error ? e.message : m.singbox_router_load_failed());
+			const message = e instanceof Error ? e.message : String(e);
+			// На экране остаётся прежний список — без сообщения он выглядит свежим.
+			// Одновременные загрузки с одной причиной сообщают о ней один раз.
+			if (!isAbortError(e) && get(error) !== message) {
+				notifications.error(`${m.singbox_router_load_failed()}: ${message}`);
+			}
+			error.set(message);
 		} finally {
 			loading.set(false);
 			initialized.set(true);

@@ -79,8 +79,11 @@ func (s *Service) AddContext(ctx context.Context, r DNSRewrite) error {
 	return s.flush()
 }
 
-func (s *Service) Update(index int, r DNSRewrite) error {
-	return s.update(context.Background(), index, r, "")
+// Update правит запись index. expected — запись, какой её видел вызывающий: не
+// совпала с текущей — ErrConflict без правки; nil — без сверки. То же у Delete
+// и Move.
+func (s *Service) Update(index int, r DNSRewrite, expected *DNSRewrite) error {
+	return s.update(context.Background(), index, r, "", expected)
 }
 
 // UpdateChecked compares the list under the write lock shared by REST and
@@ -89,10 +92,10 @@ func (s *Service) UpdateChecked(ctx context.Context, index int, r DNSRewrite, ex
 	if expectRevision == "" {
 		return ErrConflict
 	}
-	return s.update(ctx, index, r, expectRevision)
+	return s.update(ctx, index, r, expectRevision, nil)
 }
 
-func (s *Service) update(ctx context.Context, index int, r DNSRewrite, expectRevision string) error {
+func (s *Service) update(ctx context.Context, index int, r DNSRewrite, expectRevision string, expected *DNSRewrite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -101,6 +104,9 @@ func (s *Service) update(ctx context.Context, index int, r DNSRewrite, expectRev
 	items, err := s.store.List()
 	if err != nil {
 		return err
+	}
+	if !matchesExpected(expected, items, index) {
+		return ErrConflict
 	}
 	if index < 0 || index >= len(items) {
 		if expectRevision != "" {
@@ -124,8 +130,8 @@ func (s *Service) update(ctx context.Context, index int, r DNSRewrite, expectRev
 	return s.flush()
 }
 
-func (s *Service) Delete(index int) error {
-	return s.delete(context.Background(), index, "")
+func (s *Service) Delete(index int, expected *DNSRewrite) error {
+	return s.delete(context.Background(), index, "", expected)
 }
 
 // DeleteChecked refuses an entry changed or shifted since the caller listed it.
@@ -133,10 +139,10 @@ func (s *Service) DeleteChecked(ctx context.Context, index int, expectRevision s
 	if expectRevision == "" {
 		return ErrConflict
 	}
-	return s.delete(ctx, index, expectRevision)
+	return s.delete(ctx, index, expectRevision, nil)
 }
 
-func (s *Service) delete(ctx context.Context, index int, expectRevision string) error {
+func (s *Service) delete(ctx context.Context, index int, expectRevision string, expected *DNSRewrite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -145,6 +151,9 @@ func (s *Service) delete(ctx context.Context, index int, expectRevision string) 
 	items, err := s.store.List()
 	if err != nil {
 		return err
+	}
+	if !matchesExpected(expected, items, index) {
+		return ErrConflict
 	}
 	if index < 0 || index >= len(items) {
 		if expectRevision != "" {
@@ -164,12 +173,15 @@ func (s *Service) delete(ctx context.Context, index int, expectRevision string) 
 	return s.flush()
 }
 
-func (s *Service) Move(from, to int) error {
+func (s *Service) Move(from, to int, expected *DNSRewrite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	items, err := s.store.List()
 	if err != nil {
 		return err
+	}
+	if !matchesExpected(expected, items, from) {
+		return ErrConflict
 	}
 	n := len(items)
 	if from < 0 || from >= n || to < 0 || to >= n {

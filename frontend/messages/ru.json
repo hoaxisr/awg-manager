@@ -6652,6 +6652,7 @@
 	"api_server_error": "Ошибка сервера ({status})",
 	"api_server_error_text": "Ошибка сервера ({status}): {text}",
 	"api_bad_response": "Некорректный ответ сервера ({status})",
+	"api_entry_changed": "Список изменился: под этим номером уже другая запись. Ничего не сделано, список обновлён — найдите запись в нём и повторите.",
 	"api_request_error": "Ошибка запроса ({status})",
 	"api_connection_lost": "Соединение потеряно",
 	"api_conflict_rejected": "Конфликт: операция отклонена (409)",

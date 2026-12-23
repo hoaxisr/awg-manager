@@ -29,6 +29,7 @@
 	import { applyTraffic as singboxApplyTraffic, applyTrafficTotals as singboxApplyTrafficTotals, applyDelay as singboxApplyDelay } from '$lib/stores/singbox';
 	import { applySingboxMemory } from '$lib/stores/singboxMemory';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
+	import { reloadStaleSingboxLists } from '$lib/stores/singboxStaleList';
 	import { fakeipTransition } from '$lib/stores/fakeipTransition';
 	import { invalidateResource, invalidateAll } from '$lib/stores/storeRegistry';
 	import { setDeviceProxyMissingTarget, clearDeviceProxyMissingTarget } from '$lib/stores/deviceproxy';
@@ -52,6 +53,8 @@
 	import '../app.css';
 
 	let { children }: { children: Snippet } = $props();
+
+	reloadStaleSingboxLists();
 
 	let mobileMenuOpen = $state(false);
 	let booting = $state(false);

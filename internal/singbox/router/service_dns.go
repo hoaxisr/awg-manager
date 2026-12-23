@@ -186,8 +186,13 @@ func (s *ServiceImpl) DeleteDNSServer(ctx context.Context, tag string, force boo
 	return s.withConfig(ctx, "dns-servers", func(c *RouterConfig) error { return c.DeleteDNSServer(tag, force) })
 }
 
-func (s *ServiceImpl) MoveDNSServer(ctx context.Context, from, to int) error {
-	return s.withConfig(ctx, "dns-servers", func(c *RouterConfig) error { return c.MoveDNSServer(from, to) })
+func (s *ServiceImpl) MoveDNSServer(ctx context.Context, from, to int, expected *DNSServer) error {
+	return s.withConfig(ctx, "dns-servers", func(c *RouterConfig) error {
+		if err := checkExpectedAt(expected, c.DNS.Servers, from); err != nil {
+			return err
+		}
+		return c.MoveDNSServer(from, to)
+	})
 }
 
 func (s *ServiceImpl) ListDNSRules(ctx context.Context) ([]DNSRule, error) {
@@ -202,16 +207,31 @@ func (s *ServiceImpl) AddDNSRule(ctx context.Context, r DNSRule) error {
 	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.AddDNSRule(r) })
 }
 
-func (s *ServiceImpl) UpdateDNSRule(ctx context.Context, index int, r DNSRule) error {
-	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.UpdateDNSRule(index, r) })
+func (s *ServiceImpl) UpdateDNSRule(ctx context.Context, index int, r DNSRule, expected *DNSRule) error {
+	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error {
+		if err := checkExpectedDNSRule(expected, c.DNS.Rules, index); err != nil {
+			return err
+		}
+		return c.UpdateDNSRule(index, r)
+	})
 }
 
-func (s *ServiceImpl) DeleteDNSRule(ctx context.Context, index int) error {
-	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.DeleteDNSRule(index) })
+func (s *ServiceImpl) DeleteDNSRule(ctx context.Context, index int, expected *DNSRule) error {
+	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error {
+		if err := checkExpectedDNSRule(expected, c.DNS.Rules, index); err != nil {
+			return err
+		}
+		return c.DeleteDNSRule(index)
+	})
 }
 
-func (s *ServiceImpl) MoveDNSRule(ctx context.Context, from, to int) error {
-	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.MoveDNSRule(from, to) })
+func (s *ServiceImpl) MoveDNSRule(ctx context.Context, from, to int, expected *DNSRule) error {
+	return s.withConfig(ctx, "dns-rules", func(c *RouterConfig) error {
+		if err := checkExpectedDNSRule(expected, c.DNS.Rules, from); err != nil {
+			return err
+		}
+		return c.MoveDNSRule(from, to)
+	})
 }
 
 func (s *ServiceImpl) GetDNSGlobals(ctx context.Context) (string, string, string, error) {

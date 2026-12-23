@@ -117,8 +117,9 @@ describe('syncTunnelDnsRule', () => {
     expect(api.singboxRouterUpdateDNSRule).toHaveBeenCalledWith(
       0,
       expect.objectContaining({ rule_set: ['geosite-netflix'], server: 'dns-tunnel' }),
+      { rule_set: ['old'], server: 'dns-tunnel' },
     );
-    expect(api.singboxRouterDeleteDNSRule).toHaveBeenCalledWith(2);
+    expect(api.singboxRouterDeleteDNSRule).toHaveBeenCalledWith(2, { rule_set: ['dup'], server: 'dns-tunnel' });
     expect(api.singboxRouterAddDNSRule).not.toHaveBeenCalled();
   });
 
@@ -138,6 +139,7 @@ describe('syncTunnelDnsRule', () => {
     expect(api.singboxRouterUpdateDNSRule).toHaveBeenCalledWith(
       1,
       expect.objectContaining({ rule_set: ['geosite-netflix'], server: 'dns-tunnel' }),
+      { rule_set: ['old'], server: 'dns-tunnel' },
     );
     expect(api.singboxRouterDeleteDNSRule).not.toHaveBeenCalled();
   });
@@ -169,7 +171,7 @@ describe('syncTunnelDnsRule', () => {
       { rule_set: ['old'], server: 'dns-tunnel' },
     ]);
     await syncTunnelDnsRule();
-    expect(api.singboxRouterDeleteDNSRule).toHaveBeenCalledWith(0);
+    expect(api.singboxRouterDeleteDNSRule).toHaveBeenCalledWith(0, { rule_set: ['old'], server: 'dns-tunnel' });
     expect(api.singboxRouterAddDNSRule).not.toHaveBeenCalled();
     expect(api.singboxRouterUpdateDNSRule).not.toHaveBeenCalled();
   });
@@ -344,7 +346,7 @@ describe('ensureLanNamesRule', () => {
     expect(await ensureLanNamesRule()).toBe('created');
     expect(api.singboxRouterAddDNSServer).toHaveBeenCalledWith({ tag: 'dns-local', type: 'local', server: '' });
     expect(api.singboxRouterAddDNSRule).toHaveBeenCalledWith(LAN_RULE);
-    expect(api.singboxRouterMoveDNSRule).toHaveBeenCalledWith(1, 0);
+    expect(api.singboxRouterMoveDNSRule).toHaveBeenCalledWith(1, 0, LAN_RULE);
   });
 
   it('повторный вызов — no-op (сервер и правило уже есть)', async () => {
@@ -371,7 +373,7 @@ describe('ensureLanNamesRule', () => {
         { tag: 'awgm-dns-probe', server: 'dns-direct' },
       ]);
     await ensureLanNamesRule();
-    expect(api.singboxRouterMoveDNSRule).toHaveBeenCalledWith(1, 0);
+    expect(api.singboxRouterMoveDNSRule).toHaveBeenCalledWith(1, 0, LAN_RULE);
   });
 });
 
@@ -387,7 +389,7 @@ describe('removeLanNamesRule', () => {
     ]);
     await removeLanNamesRule();
     expect(api.singboxRouterDeleteDNSRule).toHaveBeenCalledTimes(1);
-    expect(api.singboxRouterDeleteDNSRule).toHaveBeenCalledWith(1);
+    expect(api.singboxRouterDeleteDNSRule).toHaveBeenCalledWith(1, LAN_RULE);
   });
 
   it('правила нет — no-op', async () => {
@@ -405,6 +407,6 @@ describe('removeLanNamesRule', () => {
       LAN_RULE,
     ]);
     await removeLanNamesRule();
-    expect((api.singboxRouterDeleteDNSRule as ReturnType<typeof vi.fn>).mock.calls).toEqual([[2], [0]]);
+    expect((api.singboxRouterDeleteDNSRule as ReturnType<typeof vi.fn>).mock.calls).toEqual([[2, LAN_RULE], [0, LAN_RULE]]);
   });
 });

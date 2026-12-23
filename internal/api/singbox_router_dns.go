@@ -136,6 +136,9 @@ type SingboxDNSServerDeleteRequest struct {
 type SingboxDNSServerMoveRequest struct {
 	From int `json:"from" example:"3"`
 	To   int `json:"to" example:"0"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxDNSServerDTO `json:"expected,omitempty"`
 }
 
 // SingboxDNSRuleUpdateRequest is the body for
@@ -143,12 +146,18 @@ type SingboxDNSServerMoveRequest struct {
 type SingboxDNSRuleUpdateRequest struct {
 	Index int               `json:"index" example:"0"`
 	Rule  SingboxDNSRuleDTO `json:"rule"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxDNSRuleDTO `json:"expected,omitempty"`
 }
 
 // SingboxDNSRuleDeleteRequest is the body for
 // POST /singbox/router/dns/rules/delete.
 type SingboxDNSRuleDeleteRequest struct {
 	Index int `json:"index" example:"0"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxDNSRuleDTO `json:"expected,omitempty"`
 }
 
 // SingboxDNSRuleMoveRequest is the body for
@@ -156,6 +165,9 @@ type SingboxDNSRuleDeleteRequest struct {
 type SingboxDNSRuleMoveRequest struct {
 	From int `json:"from" example:"3"`
 	To   int `json:"to" example:"0"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxDNSRuleDTO `json:"expected,omitempty"`
 }
 
 // ListDNSServers returns all configured DNS servers.
@@ -293,6 +305,7 @@ func (h *SingboxRouterHandler) DeleteDNSServer(w http.ResponseWriter, r *http.Re
 //	@Param			body	body		SingboxDNSServerMoveRequest	true	"From-index and to-index"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/dns/servers/move [post]
 func (h *SingboxRouterHandler) MoveDNSServer(w http.ResponseWriter, r *http.Request) {
@@ -300,12 +313,16 @@ func (h *SingboxRouterHandler) MoveDNSServer(w http.ResponseWriter, r *http.Requ
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxDNSServerMoveRequest
+	var body struct {
+		From     int               `json:"from"`
+		To       int               `json:"to"`
+		Expected *router.DNSServer `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.MoveDNSServer(r.Context(), body.From, body.To); err != nil {
+	if err := h.svc.MoveDNSServer(r.Context(), body.From, body.To, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -383,6 +400,7 @@ func (h *SingboxRouterHandler) AddDNSRule(w http.ResponseWriter, r *http.Request
 //	@Param			body	body		SingboxDNSRuleUpdateRequest	true	"Index + replacement rule"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/dns/rules/update [post]
 func (h *SingboxRouterHandler) UpdateDNSRule(w http.ResponseWriter, r *http.Request) {
@@ -391,14 +409,15 @@ func (h *SingboxRouterHandler) UpdateDNSRule(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		Index int            `json:"index"`
-		Rule  router.DNSRule `json:"rule"`
+		Index    int             `json:"index"`
+		Rule     router.DNSRule  `json:"rule"`
+		Expected *router.DNSRule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.UpdateDNSRule(r.Context(), body.Index, body.Rule); err != nil {
+	if err := h.svc.UpdateDNSRule(r.Context(), body.Index, body.Rule, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -417,6 +436,7 @@ func (h *SingboxRouterHandler) UpdateDNSRule(w http.ResponseWriter, r *http.Requ
 //	@Param			body	body		SingboxDNSRuleDeleteRequest	true	"Index of the rule to remove"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/dns/rules/delete [post]
 func (h *SingboxRouterHandler) DeleteDNSRule(w http.ResponseWriter, r *http.Request) {
@@ -424,12 +444,15 @@ func (h *SingboxRouterHandler) DeleteDNSRule(w http.ResponseWriter, r *http.Requ
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxDNSRuleDeleteRequest
+	var body struct {
+		Index    int             `json:"index"`
+		Expected *router.DNSRule `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.DeleteDNSRule(r.Context(), body.Index); err != nil {
+	if err := h.svc.DeleteDNSRule(r.Context(), body.Index, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -448,6 +471,7 @@ func (h *SingboxRouterHandler) DeleteDNSRule(w http.ResponseWriter, r *http.Requ
 //	@Param			body	body		SingboxDNSRuleMoveRequest	true	"From-index and to-index"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/dns/rules/move [post]
 func (h *SingboxRouterHandler) MoveDNSRule(w http.ResponseWriter, r *http.Request) {
@@ -455,12 +479,16 @@ func (h *SingboxRouterHandler) MoveDNSRule(w http.ResponseWriter, r *http.Reques
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxDNSRuleMoveRequest
+	var body struct {
+		From     int             `json:"from"`
+		To       int             `json:"to"`
+		Expected *router.DNSRule `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.MoveDNSRule(r.Context(), body.From, body.To); err != nil {
+	if err := h.svc.MoveDNSRule(r.Context(), body.From, body.To, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}

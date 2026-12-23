@@ -29,7 +29,7 @@
   import {
     addWizardOpen,
     wizardOutboundCategory, wizardTunnelTags, wizardCompositeMode, wizardCustom,
-    wizardEditRuleIndex, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
+    wizardEditRule, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
     closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, resetWizardState,
     type WizardCompositeMode,
   } from './addWizardStore';
@@ -79,7 +79,7 @@
 
   const groups = $derived(buildTemplateList($presets, $ruleSets, ''));
 
-  const isEditMode = $derived($wizardEditRuleIndex !== null);
+  const isEditMode = $derived($wizardEditRule !== null);
   const editMode = $derived($wizardEditMode);
 
   const hasTemplates = $derived($templatesSelection.size > 0);
@@ -170,10 +170,11 @@
     if (!canSave) return;
     submitting = true;
     try {
-      const editIndex = get(wizardEditRuleIndex);
-      if (editIndex !== null && get(wizardEditMode)) {
+      const edit = get(wizardEditRule);
+      if (edit !== null && get(wizardEditMode)) {
         await submitWizardEdit({
-          ruleIndex: editIndex,
+          ruleIndex: edit.index,
+          expectedRule: edit.rule,
           editMode: get(wizardEditMode)!,
           selectedTemplates: Array.from(get(templatesSelection)),
           customFields: get(wizardCustom),
