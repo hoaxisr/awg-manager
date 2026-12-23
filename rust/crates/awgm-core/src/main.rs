@@ -14,7 +14,8 @@ mod testutil;
 mod tunnel;
 
 use awgm_store as store;
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Read};
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -306,7 +307,7 @@ async fn halt(bus: &bus::Bus, http: (Server, &str), installer: Installer, module
 async fn stop_core_sock(cs: Server, path: &Path, deadline: Instant) -> Result<(), String> {
     let r = cs.stop_logged(deadline, &format!("core.sock {}", path.display())).await;
     if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
+        && e.kind() != ErrorKind::NotFound
     {
         log::warn(format_args!("остановка: {}: {e}", path.display()));
     }
@@ -639,7 +640,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     // Каталог выпуска и помощник — для установки: её здесь нет.
     let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
     let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ndms: ndms.clone(), bus };
-    install::remove_all(&ctx).await;
+    let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
     }
@@ -653,6 +654,9 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
             failed.extend(exclusive.forget_all().await.into_iter().map(|(n, e)| format!("право модуля {n}: {}", e.text())));
         }
         failed.extend(left.into_iter().map(|e| format!("каталог модулей {e}")));
+        for n in refused.iter().filter(|n| ctx.cfg.modules.join(n.as_str()).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)) {
+            log::info(format_args!("модуль {n}: файлы удалены, несмотря на отказ"));
+        }
     }
     // Снятое прежним `cleanup`, который прервали до сохранения, иначе вернулось бы с перезагрузкой.
     ndms.saver().request();
@@ -1179,6 +1183,34 @@ mod tests {
         // Отказ сохранения остальное не держит.
         assert!(!script.exists());
         assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (4, "awg-manager")]);
+    }
+
+    // П14. Хук повреждённых не запустить; `aa` удалён всё равно, `bb` не удаляется. Мутации: без
+    // строки; строка без проверки каталога → `bb` «удалён» — красный. Под root прав не отнять: `bb`
+    // там удаляется.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_reports_files_removed_after_refusal() {
+        let (t, _f, _tokens, cfg) = cleanup_env().await;
+        let mods = t.join("root/opt/lib/awg-manager/modules");
+        for n in ["aa", "bb"] {
+            put(mods.join(n).join("1.0/x"), "x");
+            std::os::unix::fs::symlink("нет", mods.join(n).join("current")).unwrap();
+        }
+        let ro = mods.join("bb/1.0");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let denied = std::fs::File::create(ro.join("y")).is_err();
+        log::take_lines();
+        let r = cleanup_with(&t.join("data"), &t.join("root"), cfg).await;
+        let lines = log::take_lines();
+        if denied {
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let at = |l: &str| lines.iter().position(|x| x == l);
+        let refused = at("E модуль aa: хук удаления: файлы модуля повреждены");
+        let gone = at("I модуль aa: файлы удалены, несмотря на отказ");
+        assert!(refused.is_some() && refused < gone && !mods.join("aa").exists(), "{lines:?}");
+        assert!(at("E модуль bb: хук удаления: файлы модуля повреждены").is_some(), "{lines:?}");
+        assert_eq!((r.is_err(), ro.exists(), at("I модуль bb: файлы удалены, несмотря на отказ").is_none()), (denied, denied, denied), "{lines:?}");
     }
 
     // B26. Токены обоих описаний снимаются после сохранения (до него токен ещё нужен) и под
