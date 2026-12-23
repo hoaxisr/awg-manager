@@ -3,12 +3,12 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { LoadingSpinner } from '$lib/components/layout';
-	import { auth } from '$lib/stores/auth';
+	import { auth, logoutRequest } from '$lib/stores/auth';
 
 	onMount(async () => {
-		await auth.logout();
-		// Адрес `/logout` не остаётся: после нового входа он вывел бы снова.
-		void goto('/', { replaceState: true });
+		if (logoutRequest.pending) await auth.logout();
+		// `keepFocus`: форма входа уже на экране, курсор — в поле логина.
+		void goto('/', { replaceState: true, keepFocus: true });
 	});
 </script>
 

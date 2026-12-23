@@ -10,7 +10,7 @@ vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router.local/') }) };
 });
-const nav = vi.hoisted(() => ({ goto: vi.fn() }));
+const nav = vi.hoisted(() => ({ goto: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/navigation', () => nav);
 
 import { render, screen, fireEvent } from '@testing-library/svelte';

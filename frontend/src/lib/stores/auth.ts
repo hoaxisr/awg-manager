@@ -127,5 +127,10 @@ function createAuthStore() {
 }
 
 export const auth = createAuthStore();
+/**
+ * Нажата «Выйти»: `/logout` выводит только тогда, а не при любом открытии адреса.
+ * В памяти вкладки: после загрузки по адресу признака нет.
+ */
+export const logoutRequest = { pending: false };
 export const isAuthenticated = derived(auth, ($auth) => $auth.authenticated);
 export const isLoading = derived(auth, ($auth) => $auth.loading);
