@@ -5689,6 +5689,8 @@
 	"terminal_view_line_flapping": "Session ended — the connection keeps dropping",
 	"terminal_view_line_lost": "Connection lost — reconnecting...",
 	"terminal_view_line_reconnected": "Reconnected — new shell session",
+	"terminal_view_ended": "Session ended",
+	"terminal_view_new_session": "Start a new session",
 	"terminal_view_err_reconnect_auto": "Failed to reconnect to the terminal",
 	"terminal_view_err_reconnect": "Failed to reconnect",
 	"terminal_view_err_connect": "Failed to connect to the terminal",

@@ -24,6 +24,7 @@
 		SPLITTER_WIDTH,
 		TERMINAL_MIN_WIDTH,
 	} from '$lib/utils/terminalCommandHistory';
+	import { Button } from '$lib/components/ui';
 	import TerminalHistoryPanel from './TerminalHistoryPanel.svelte';
 	import { History, KeyRound, UserRound } from 'lucide-svelte';
 
@@ -54,6 +55,10 @@
 	let autoReconnecting = false;
 	let lastOpenAt = 0; // время последнего успешного open
 	let flapCount = 0; // подряд короткоживущие (<10с) сессии
+	// Код закрытия от нашего прокси (terminalSessionEnded в internal/api/terminal.go):
+	// оболочка завершилась — exit, отказ входа. Это не обрыв, сами не переподключаемся.
+	const SESSION_ENDED_CODE = 4000;
+	let ended = $state(false);
 
 	function sendTerminalInput(data: string) {
 		if (ws?.readyState !== WebSocket.OPEN) return;
@@ -219,9 +224,14 @@
 			}
 		};
 
-		socket.onclose = () => {
+		socket.onclose = (ev: CloseEvent) => {
 			ws = null;
 			if (intentionalDisconnect || autoReconnecting) return;
+			if (ev.code === SESSION_ENDED_CODE) {
+				flapCount = 0;
+				ended = true;
+				return;
+			}
 			// Неумышленный обрыв (сон вкладки, обрыв прокси): ttyd жив (без
 			// --once) — переподключаемся сами, НЕ убивая сессию (#588).
 			// Флап-гард: 3 подряд короткоживущие (<10с) сессии → сдаёмся в
@@ -318,6 +328,7 @@
 		if (!termInstance || !fitAddonRef || reconnecting) return;
 
 		reconnecting = true;
+		ended = false;
 		intentionalDisconnect = true;
 		ws?.close();
 		ws = null;
@@ -496,6 +507,12 @@
 			</div>
 		{/if}
 	</div>
+	{#if ended}
+		<div class="session-ended" role="status">
+			<span>{m.terminal_view_ended()}</span>
+			<Button variant="primary" size="sm" onclick={reconnectSession}>{m.terminal_view_new_session()}</Button>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -682,6 +699,19 @@
 		min-height: 0;
 		display: flex;
 		background: var(--color-bg-primary);
+	}
+
+	.session-ended {
+		flex-shrink: 0;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem 0.75rem;
+		padding: 0.5rem 0.75rem;
+		border-top: 1px solid var(--color-border);
+		color: var(--color-text-primary);
+		font-size: 0.8125rem;
 	}
 
 	.mac-body.resizing {

@@ -21597,6 +21597,8 @@ paths:
       - terminal
   /terminal/ws:
     get:
+      description: 'Close code 4000: the shell has exited, do not reconnect. Any other
+        close is a lost connection.'
       produces:
       - text/plain
       responses:

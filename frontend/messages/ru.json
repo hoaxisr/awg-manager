@@ -6051,6 +6051,8 @@
 	"terminal_view_line_flapping": "Сессия завершена — соединение постоянно рвётся",
 	"terminal_view_line_lost": "Соединение потеряно — переподключение...",
 	"terminal_view_line_reconnected": "Переподключено — новая shell-сессия",
+	"terminal_view_ended": "Сеанс завершён",
+	"terminal_view_new_session": "Начать новый сеанс",
 	"terminal_view_err_reconnect_auto": "Не удалось переподключиться к терминалу",
 	"terminal_view_err_reconnect": "Не удалось переподключиться",
 	"terminal_view_err_connect": "Не удалось подключиться к терминалу",
