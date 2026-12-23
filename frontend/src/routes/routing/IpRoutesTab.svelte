@@ -50,7 +50,7 @@
     let ipBulkDeleteConfirm = $state(false);
     let ipImportOpen = $state(false);
     let ipDeleteId = $state<string | null>(null);
-    let ipToggling = $state<string | null>(null);
+    let ipToggling = $state<string[]>([]);
     let ipSaving = $state(false);
     let ipCreateOpen = $state(false);
     let iconPickerOpen = $state(false);
@@ -100,14 +100,14 @@
     }
 
     async function toggleIpRoute(id: string, enabled: boolean) {
-        ipToggling = id;
+        ipToggling = [...ipToggling, id];
         try {
             await api.setStaticRouteEnabled(id, enabled);
-
+            await staticRoutesStore.refetch();
         } catch (e) {
             notifications.error(errorMessage(e, m.common_error()));
         } finally {
-            ipToggling = null;
+            ipToggling = ipToggling.filter((x) => x !== id);
         }
     }
 
@@ -302,7 +302,7 @@
                         ontoggle={(enabled) => toggleIpRoute(route.id, enabled)}
                         onedit={() => { editingIpRoute = route; ipCreateOpen = true; }}
                         ondelete={() => ipDeleteId = route.id}
-                        toggleLoading={ipToggling === route.id}
+                        toggleLoading={ipToggling.includes(route.id)}
                         selectable={ipSelectionMode}
                         selected={ipSelected.has(route.id)}
                         onselect={() => toggleIpSelect(route.id)}
@@ -322,7 +322,7 @@
                     ontoggle={(enabled) => toggleIpRoute(route.id, enabled)}
                     onedit={() => { editingIpRoute = route; ipCreateOpen = true; }}
                     ondelete={() => ipDeleteId = route.id}
-                    toggleLoading={ipToggling === route.id}
+                    toggleLoading={ipToggling.includes(route.id)}
                     selectable={ipSelectionMode}
                     selected={ipSelected.has(route.id)}
                     onselect={() => toggleIpSelect(route.id)}

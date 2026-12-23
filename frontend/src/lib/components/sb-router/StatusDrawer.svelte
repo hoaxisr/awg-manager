@@ -236,26 +236,31 @@
     wanAutoOverride = override;
     if (patch) void applyPatch(patch);
   }
-  async function onInterceptFamilyChange(e: Event) {
+  // Сохранение из <select>. Отказ (например, IPv6 без пакета ip6tables)
+  // возвращает сохранённое значение: сам список остался бы на выборе, который
+  // не применился.
+  async function applySelect(el: HTMLSelectElement, patch: Partial<SingboxRouterSettings>, saved: () => string) {
+    await applyPatch(patch);
+    if (lastError) el.value = saved();
+  }
+  function onInterceptFamilyChange(e: Event) {
     const el = e.currentTarget as HTMLSelectElement;
     const v = el.value;
     if (v !== 'ipv4_only' && v !== 'both' && v !== 'ipv6_only') return;
-    await applyPatch({ interceptFamily: v });
-    // Бэкенд отвергает IPv6 без пакета ip6tables, а выключение IPv6 — пока в
-    // исключениях остаются IPv6-подсети: возвращаем сохранённое значение,
-    // иначе список показывал бы режим, который не применился.
-    if (lastError) el.value = cfg?.interceptFamily ?? 'ipv4_only';
+    void applySelect(el, { interceptFamily: v }, () => cfg?.interceptFamily ?? 'ipv4_only');
   }
   function onCacheLocationChange(e: Event) {
-    const v = (e.currentTarget as HTMLSelectElement).value;
-    if (v === 'flash' || v === 'tmp') void applyPatch({ cacheFileLocation: v });
+    const el = e.currentTarget as HTMLSelectElement;
+    const v = el.value;
+    if (v === 'flash' || v === 'tmp') void applySelect(el, { cacheFileLocation: v }, () => cfg?.cacheFileLocation ?? '');
   }
 
   function onWanInterfaceChange(e: Event) {
-    const action = planSelectWanInterface((e.currentTarget as HTMLSelectElement).value);
+    const el = e.currentTarget as HTMLSelectElement;
+    const action = planSelectWanInterface(el.value);
     if (!action) return;
     wanAutoOverride = action.override;
-    if (action.patch) void applyPatch(action.patch);
+    if (action.patch) void applySelect(el, action.patch, () => cfg?.wanInterface ?? '');
   }
   function toggleSniffer(checked: boolean) { void applyPatch({ snifferEnabled: checked }); }
   function togglePreset(id: string) {
@@ -483,7 +488,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_wan()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_wan_auto()}</span>
-          <Toggle checked={wanAuto} onchange={(checked) => toggleAutoDetect(checked)} />
+          <Toggle checked={wanAuto} controlled onchange={(checked) => toggleAutoDetect(checked)} />
         </div>
         {#if !wanAuto}
           <div class="field">
@@ -504,7 +509,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_sniff()}</div>
         <div class="field-row">
           <span>{m.sb_router_status_sniff_enable()}</span>
-          <Toggle checked={cfg.snifferEnabled} onchange={(checked) => toggleSniffer(checked)} />
+          <Toggle checked={cfg.snifferEnabled} controlled onchange={(checked) => toggleSniffer(checked)} />
         </div>
         <p class="hint">{m.sb_router_status_sniff_hint()}</p>
         <div class="field">
@@ -514,7 +519,7 @@
               id="ed-udp-timeout"
               class="inp"
               value={cfg.udpTimeout ?? ''}
-              onchange={(e) => void applyPatch({ udpTimeout: (e.currentTarget as HTMLSelectElement).value || undefined })}
+              onchange={(e) => void applySelect(e.currentTarget, { udpTimeout: e.currentTarget.value || undefined }, () => cfg?.udpTimeout ?? '')}
             >
               {#each UDP_TIMEOUT_OPTIONS as opt (opt.value)}
                 <option value={opt.value}>{opt.label}</option>
@@ -531,8 +536,8 @@
               class="inp"
               value={cfg.udpNatMax ? String(cfg.udpNatMax) : ''}
               onchange={(e) => {
-                const v = (e.currentTarget as HTMLSelectElement).value;
-                void applyPatch({ udpNatMax: v ? Number(v) : undefined });
+                const v = e.currentTarget.value;
+                void applySelect(e.currentTarget, { udpNatMax: v ? Number(v) : undefined }, () => (cfg?.udpNatMax ? String(cfg.udpNatMax) : ''));
               }}
             >
               {#each UDP_NAT_MAX_OPTIONS as opt (opt.value)}
@@ -555,7 +560,7 @@
 
       <section class="sec">
         <label class="sec-cap" for="sb-global">Global</label>
-        <select id="sb-global" class="inp" value={cfg.globalOutbound ?? ''} onchange={(e) => void applyPatch({globalOutbound:e.currentTarget.value})}>
+        <select id="sb-global" class="inp" value={cfg.globalOutbound ?? ''} onchange={(e) => void applySelect(e.currentTarget, { globalOutbound: e.currentTarget.value }, () => cfg?.globalOutbound ?? '')}>
           <option value="">{m.sb_router_status_keendns_cloud_off()}</option>
           {#each $storeOptions as group (group.id)}
             {#each group.items.filter((item) => group.id !== 'special' || item.value === 'direct') as item (item.value)}

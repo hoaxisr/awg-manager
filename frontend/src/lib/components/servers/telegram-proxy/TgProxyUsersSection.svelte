@@ -53,7 +53,9 @@
 					<div class="tg-user-left">
 						<Toggle
 							checked={user.enabled}
+							controlled
 							disabled={busyId === user.id}
+							loading={busyId === user.id}
 							onchange={() => ontoggle(user)}
 						/>
 						{#if editingId === user.id}

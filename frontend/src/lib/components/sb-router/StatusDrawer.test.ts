@@ -1,7 +1,8 @@
 // #730: под выбором режима захвата новичку должен быть блок и в policy-tun, и в TPROXY.
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { m } from '$lib/i18n';
 import type { SingboxRouterSettings, SingboxRouterStatus } from '$lib/types';
 
 const { status, settings, empty, uiMode } = await vi.hoisted(async () => {
@@ -198,6 +199,47 @@ describe('Семейства адресов: отказ бэкенда', () => {
 		const select = screen.getByLabelText<HTMLSelectElement>('Перехватывать');
 		await fireEvent.change(select, { target: { value: 'both' } });
 		await waitFor(() => expect(select.value).toBe('ipv4_only'));
+	});
+});
+
+// То же у остального, что сохраняется сразу: на экране сохранённое, а не выбор.
+describe('Настройки движка: сохранение отклонено', () => {
+	beforeEach(() => {
+		patchSpy.mockReset();
+		patchSpy.mockRejectedValue(new Error('занято'));
+		uiMode.set('expert');
+		settings.set({
+			routingMode: 'tproxy',
+			deviceMode: 'policy',
+			policyName: 'p1',
+			snifferEnabled: true,
+			cacheFileLocation: 'tmp',
+			udpTimeout: '10m0s',
+			udpNatMax: 2048,
+		});
+		openDrawer();
+	});
+	afterEach(() => patchSpy.mockReset());
+
+	it.each([
+		{ id: 'ed-cache-location', pick: 'flash', saved: 'tmp' },
+		{ id: 'ed-udp-timeout', pick: '5m0s', saved: '10m0s' },
+		{ id: 'ed-udp-nat-max', pick: '4096', saved: '2048' },
+	])('$id возвращается к сохранённому', async ({ id, pick, saved }) => {
+		render(StatusDrawer);
+		const select = document.getElementById(id) as HTMLSelectElement;
+		await fireEvent.change(select, { target: { value: pick } });
+		expect(patchSpy).toHaveBeenCalledOnce();
+		await waitFor(() => expect(select.value).toBe(saved));
+	});
+
+	it('анализ трафика остаётся включённым', async () => {
+		render(StatusDrawer);
+		const row = screen.getByText(m.sb_router_status_sniff_enable()).closest('.field-row')!;
+		const toggle = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+		await fireEvent.click(toggle);
+		expect(patchSpy).toHaveBeenCalledWith({ snifferEnabled: false });
+		expect(toggle.checked).toBe(true);
 	});
 });
 

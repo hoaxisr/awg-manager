@@ -324,8 +324,10 @@
 				<div class="title-main">
 					<Toggle
 						checked={isUp}
+						controlled
 						onchange={handleToggleEnabled}
 						disabled={togglingEnabled || restartingServer || statusUnknown}
+						loading={togglingEnabled}
 						size="sm"
 						spinner="none"
 					/>
@@ -441,7 +443,7 @@
 					</span>
 				</div>
 				<div class="setting-control setting-control-toggle">
-					<Toggle checked={ingressEnabled} onchange={handleToggleIngress} disabled={togglingIngress} spinner="before" />
+					<Toggle checked={ingressEnabled} controlled onchange={handleToggleIngress} disabled={togglingIngress} loading={togglingIngress} spinner="before" />
 				</div>
 			</div>
 		{/if}

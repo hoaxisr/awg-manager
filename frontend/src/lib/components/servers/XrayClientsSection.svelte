@@ -10,7 +10,7 @@
 		clients: XrayClient[];
 		onadd: () => void;
 		onshare: (client: XrayClient) => void;
-		ontoggle: (client: XrayClient) => void;
+		ontoggle: (client: XrayClient) => Promise<void>;
 		onautotunnel: (client: XrayClient) => void;
 		oncopyuuid: (client: XrayClient) => void;
 		onrotate: (client: XrayClient) => void;
@@ -20,10 +20,21 @@
 	let { clients, onadd, onshare, ontoggle, onautotunnel, oncopyuuid, onrotate, ondelete }: Props = $props();
 
 	let openMenuId = $state<string | null>(null);
+	let toggling = $state<string[]>([]);
 
 	function act(fn: (client: XrayClient) => void, client: XrayClient) {
 		openMenuId = null;
 		fn(client);
+	}
+
+	async function toggle(client: XrayClient) {
+		openMenuId = null;
+		toggling = [...toggling, client.id];
+		try {
+			await ontoggle(client);
+		} finally {
+			toggling = toggling.filter((id) => id !== client.id);
+		}
 	}
 
 	onMount(() => {
@@ -62,7 +73,9 @@
 					<div class="client-info">
 						<Toggle
 							checked={client.enabled}
-							onchange={() => act(ontoggle, client)}
+							controlled
+							loading={toggling.includes(client.id)}
+							onchange={() => void toggle(client)}
 						/>
 						<span class="client-name" class:muted={!client.enabled}>{client.remark || m.servers_xray_device_fallback()}</span>
 						<span class="client-status-badge" class:active={client.enabled}>

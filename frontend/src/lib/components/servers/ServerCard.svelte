@@ -444,8 +444,10 @@
 					<div class="setting-control setting-control-toggle">
 						<Toggle
 							checked={ingressEnabled}
+							controlled
 							onchange={handleToggleIngress}
 							disabled={togglingIngress}
+							loading={togglingIngress}
 							spinner="before"
 						/>
 					</div>

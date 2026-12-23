@@ -113,6 +113,7 @@
 	let loadingAllInterfaces = $state(false);
 	let allTunnels = $state<TunnelListItem[]>([]);
 	let savingIsp = $state(false);
+	let savingDefaultRoute = $state(false);
 
 	function showActionResult(status: 'success' | 'error') {
 		actionStatus = status;
@@ -328,6 +329,7 @@
 
 	async function toggleDefaultRoute() {
 		if (!tunnel) return;
+		savingDefaultRoute = true;
 		try {
 			const data = await api.toggleDefaultRoute(tunnelId);
 			tunnel.defaultRoute = data.defaultRoute;
@@ -336,6 +338,8 @@
 			tunnels.invalidate();
 		} catch (e) {
 			notifications.error(m.tunnels_error_with_message({ message: (e as Error).message }));
+		} finally {
+			savingDefaultRoute = false;
 		}
 	}
 
@@ -579,7 +583,7 @@
 										{m.tunnel_detail_default_route_desc_2()} <br>
 										{m.tunnel_detail_default_route_desc_3()}</span>
 								</div>
-								<Toggle checked={tunnel.defaultRoute} onchange={() => toggleDefaultRoute()} />
+								<Toggle checked={tunnel.defaultRoute} controlled loading={savingDefaultRoute} onchange={() => toggleDefaultRoute()} />
 							</div>
 						</section>
 					{/if}

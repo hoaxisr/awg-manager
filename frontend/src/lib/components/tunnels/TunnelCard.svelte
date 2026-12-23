@@ -330,6 +330,7 @@
 					>
 						<Toggle
 							checked={isOn}
+							controlled
 							onchange={() => onToggleOnOff?.()}
 							loading={toggleLoading}
 							disabled={toggleDisabled}
@@ -408,6 +409,7 @@
 						>
 							<Toggle
 								checked={isOn}
+								controlled
 								onchange={() => onToggleOnOff?.()}
 								loading={toggleLoading}
 								disabled={toggleDisabled}
