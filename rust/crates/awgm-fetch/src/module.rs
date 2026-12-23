@@ -46,8 +46,7 @@ impl fmt::Display for Fail {
 
 /// Ошибка ввода-вывода: нет места на носителе отдельным кодом.
 pub(crate) fn io_fail(what: &str, e: std::io::Error) -> Fail {
-    let m = format!("{what}: {e}");
-    if e.raw_os_error() == Some(libc::ENOSPC) { Fail::NoSpace(m) } else { Fail::Other(m) }
+    if e.raw_os_error() == Some(libc::ENOSPC) { Fail::NoSpace(format!("{what}: закончилось место")) } else { Fail::Other(format!("{what}: {e}")) }
 }
 
 /// Запрос из stdin. Текст ошибки serde несёт значения полей (в них ссылка), поэтому
@@ -419,9 +418,13 @@ mod tests {
     fn exit_code_for_enospc() {
         let e = io_fail("x", std::io::Error::from_raw_os_error(libc::ENOSPC));
         assert!(matches!(e, Fail::NoSpace(_)), "{e:?}");
-        assert_eq!(e.code(), 13);
-        let e = io_fail("x", std::io::Error::from_raw_os_error(libc::EACCES));
-        assert_eq!(e.code(), 1);
+        assert_eq!((e.code(), e.to_string().as_str()), (13, "x: закончилось место"));
+        let os = || std::io::Error::from_raw_os_error(libc::EACCES);
+        let e = io_fail("x", os());
+        assert_eq!((e.code(), e.to_string()), (1, format!("x: {}", os())));
+        // Запись при скачивании — тот же путь. Мутация: `Fs` — как отказ сети → код 10, красный.
+        let e = download_fail("https://h/a", "h", FetchError::Fs(std::io::Error::from_raw_os_error(libc::ENOSPC)), true);
+        assert_eq!((e.code(), e.to_string().as_str()), (13, "файл архива: закончилось место"));
         assert_eq!(Fail::Archive(String::new()).code(), 12);
     }
 

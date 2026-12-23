@@ -42,6 +42,8 @@ pub const SPACE_RESERVE: u64 = 4 << 20;
 /// временное, и снимает его `discard`.
 pub(super) const NEW: &str = ".new";
 pub(super) const ARCHIVE: &str = ".archive";
+/// Прежний каталог той же версии, пока новый встаёт на место (`place`).
+const OLD: &str = ".old";
 
 /// Каталог неподтверждённого стороннего модуля в каталоге модулей (B27): `archive` и `tree`. Именем
 /// модуля быть не может, старт ядра его стирает (`sweep`).
@@ -412,29 +414,34 @@ pub(super) fn strip(dir: &Path) -> io::Result<()> {
 
 /// Проверенный каталог `new` — на место `<версия>`, затем `current` на неё и прочь прежняя версия (B6,
 /// П9). Процесса модуля в это время нет. Отказ до замены ссылки оставляет её прежней, а каталога
-/// новой версии не оставляет: на него наткнулась бы следующая установка. Та же версия с `rename`
-/// уже установлена: отказ `fsync` — не отказ. Блокирующее.
+/// новой версии не оставляет: на него наткнулась бы следующая установка. Та же версия: прежний
+/// каталог отложен и при отказе возвращается; с `rename` новая уже установлена, отказ `fsync` — не
+/// отказ. Блокирующее.
 pub(super) fn place(modules: &Path, name: &ModuleName, version: &str, new: &Path) -> io::Result<()> {
     let home = modules.join(name.as_str());
     let dir = home.join(version);
     let old = current_dir(&home);
     // Ссылка уже та: замены нет, и отказать ей нечем.
-    let same = old.as_ref() == Some(&dir);
-    if same {
-        strip(&dir)?;
+    if old.as_ref() == Some(&dir) {
+        let aside = home.join(OLD);
+        std::fs::rename(&dir, &aside).map_err(|e| at(&aside, e))?;
+        if let Err(e) = std::fs::rename(new, &dir) {
+            if let Err(e) = std::fs::rename(&aside, &dir) {
+                log::error(format_args!("прежний каталог не вернулся: {}", at(&dir, e)));
+            }
+            return Err(at(&dir, e));
+        }
+        if let Err(e) = sync_dir(&home) {
+            log::warn(format_args!("fsync: {e}"));
+        }
+        remove(&aside);
+        return Ok(());
     }
-    // Та же версия или остаток неудачной операции. Файл или ссылка здесь — не наши: `rename`
-    // откажет.
+    // Остаток неудачной операции. Файл или ссылка здесь — не наши: `rename` откажет.
     if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         remove(&dir);
     }
     std::fs::rename(new, &dir).map_err(|e| at(&dir, e))?;
-    if same {
-        if let Err(e) = sync_dir(&home) {
-            log::warn(format_args!("fsync: {e}"));
-        }
-        return Ok(());
-    }
     let r = sync_dir(&home).and_then(|()| swap_current(modules, name, version));
     if r.is_err() {
         remove(&dir);
@@ -580,10 +587,11 @@ pub fn find(modules: &Path) -> io::Result<Vec<Found>> {
 
 /// Что сейчас на диске у установленного модуля; `link` — куда указывает `current`. Блокирующее.
 pub(super) fn inspect(home: &Path, name: ModuleName, link: io::Result<PathBuf>) -> Found {
-    match load(home, &name, link) {
-        Ok(f) => f,
-        Err(e) => Found::Broken(Broken { name, reason: format!("файлы модуля повреждены: {e}") }),
-    }
+    load(home, &name, link).unwrap_or_else(|e| broken(name, None, e))
+}
+
+fn broken(name: ModuleName, version: Option<String>, why: String) -> Found {
+    Found::Broken(Broken { name, version, reason: format!("файлы модуля повреждены: {why}") })
 }
 
 /// Манифест версии, на которую указывает `current`. Хэши не пересчитываются (B4). Не разобрался,
@@ -605,21 +613,31 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Fou
         Ok(m) => m,
         Err(e) => {
             let foreign = Foreign::read(&bytes).filter(|f| f.name == *name);
-            return foreign.map(Found::Foreign).ok_or_else(|| format!("{}: {e}", mf.display()));
+            // В тексте serde — имена полей из файла как есть.
+            let why = || if let ManifestError::Json(s) = &e { s.escape_debug().to_string() } else { e.to_string() };
+            return foreign.map(Found::Foreign).ok_or_else(|| format!("{}: {}", mf.display(), why()));
         }
     };
+    Ok(match fit(&dir, name, &m) {
+        Ok(()) => Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }),
+        Err(e) => broken(name.clone(), Some(m.version), e),
+    })
+}
+
+/// Файлы версии `dir` годны под её разобранный манифест.
+fn fit(dir: &Path, name: &ModuleName, m: &Manifest) -> Result<(), String> {
     if m.name != *name {
-        return Err(format!("{}: имя {}", mf.display(), m.name));
+        return Err(format!("{}: имя {}", dir.join("manifest.json").display(), m.name));
     }
     // У прежней версии файлов может и не быть: перед обновлением от неё остаётся один манифест
     // (П9). Она не запускается, но в списке обязана остаться `outdated`, иначе её не обновят.
     if m.compatible(crate::VERSION) {
         let bin = dir.join(&m.bin);
-        if !std::fs::symlink_metadata(&bin).map_err(|e| at(&bin, e))?.is_file() {
+        if !std::fs::symlink_metadata(&bin).map_err(|e| format!("{}: {e}", bin.display()))?.is_file() {
             return Err(format!("{} — не файл", bin.display()));
         }
     }
-    Ok(Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -712,14 +730,15 @@ mod tests {
     }
 
     // Q11: незнакомое поле чужого контракта — не порча, своего — порча; имя сверяется и здесь.
-    // Мутации: без `Foreign::read` → `x-new` повреждён; без сверки имени → `x-alias` чужой — красный.
+    // Мутации: без `Foreign::read` → `x-new` повреждён; без сверки имени → `x-alias` чужой; имя поля в
+    // причине как есть — красный.
     #[test]
     fn find_foreign_contract_not_broken() {
         let t = TmpDir::new("find");
         for (home, name, contract) in [("x-new", "x-new", 2), ("x-own", "x-own", 1), ("x-alias", "x-new", 2)] {
             let v = t.join(home).join("2.0");
             std::fs::create_dir_all(&v).unwrap();
-            let m = serde_json::json!({"name": name, "contract": contract, "version": "2.0", "colour": "red"});
+            let m = serde_json::json!({"name": name, "contract": contract, "version": "2.0", "colour\u{202e}": "red"});
             std::fs::write(v.join("manifest.json"), m.to_string()).unwrap();
             link(&t, home, "2.0");
         }
@@ -731,7 +750,7 @@ mod tests {
         assert_eq!(got.keys().collect::<Vec<_>>(), ["x-alias", "x-own"]);
         for (n, r) in got {
             let why = r.unwrap_err();
-            assert!(why.starts_with("файлы модуля повреждены: ") && why.contains("colour"), "{n}: {why}");
+            assert!(why.starts_with("файлы модуля повреждены: ") && why.contains("colour\\u{202e}"), "{n}: {why}");
         }
     }
 
@@ -762,6 +781,10 @@ mod tests {
         link(&t, "old", "0.9");
         // Не ссылка: установлен, но негоден — не мусор.
         std::fs::create_dir_all(t.join("real/current")).unwrap();
+        // Манифест разобран — версия известна. Мутации: `None` всем → `cut`, `hh`; версия — по имени
+        // каталога → `gg` — красный.
+        let versions: BTreeMap<_, _> = find(&t).unwrap().into_iter().filter_map(|f| if let Found::Broken(b) = f { Some((b.name.to_string(), b.version?)) } else { None }).collect();
+        assert_eq!(versions, BTreeMap::from([("cut".to_owned(), crate::VERSION.to_owned()), ("hh".to_owned(), "1.0".to_owned())]));
         let mut got = found(&t);
         assert_eq!(got.remove("ok"), Some(Ok(t.join("ok/current"))));
         assert_eq!(got.remove("old"), Some(Ok(t.join("old/current"))));
@@ -1325,6 +1348,24 @@ mod tests {
                 assert_eq!(warned, v == "1.0");
             }
         }
+    }
+
+    // Та же версия. Новый каталог не встал (его нет) — прежний цел. Встал — отложенный стёрт. Мутации:
+    // прежний стереть раньше или не вернуть; не стирать отложенный → красный.
+    #[test]
+    fn place_same_version_failure_keeps_old_dir() {
+        let t = TmpDir::new("place");
+        let aa: ModuleName = "aa".parse().unwrap();
+        put(&t, "aa", "aa", "1.0", true);
+        link(&t, "aa", "1.0");
+        let (home, before) = (t.join("aa"), tree(&t));
+        let e = place(&t, &aa, "1.0", &home.join(NEW)).unwrap_err();
+        assert!(e.kind() == ErrorKind::NotFound && e.to_string().contains("aa/1.0"), "{e}");
+        assert_eq!(tree(&t), before);
+        std::fs::create_dir(home.join(NEW)).unwrap();
+        std::fs::write(home.join(NEW).join("fresh"), "").unwrap();
+        place(&t, &aa, "1.0", &home.join(NEW)).unwrap();
+        assert_eq!(tree(&home), [home.join("1.0"), home.join("1.0/fresh"), home.join("current")]);
     }
 
     // Срез обрывается на `bin` (не удалить): остальное цело. Так обрыв питания посреди среза не

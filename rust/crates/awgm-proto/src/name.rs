@@ -13,8 +13,9 @@ pub struct ModuleName(String);
 /// Начало имени стороннего модуля.
 pub(crate) const THIRD_PARTY: &str = "x-";
 
-/// Имена, занятые ядром: сервер AmneziaWG ведёт оно, ему же — ресурс и страница `servers` (MODULES.md §0).
-const RESERVED: &[&str] = &["servers"];
+/// Имена, занятые ядром: сервер AmneziaWG ведёт оно, ему же — ресурс и страница `servers`; `core` —
+/// владелец его инструментов MCP (MODULES.md §0).
+const RESERVED: &[&str] = &["core", "servers"];
 
 /// Id объекта у модуля (часть метки интерфейса NDMS).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -111,12 +112,13 @@ mod tests {
         assert_eq!(serde_json::to_string(&"srv-1".parse::<OwnId>().unwrap()).unwrap(), r#""srv-1""#);
     }
 
-    // R021. Мутация: убрать `servers` из `RESERVED` → красный.
+    // R021, ADR-0024. Мутация: убрать любое имя из `RESERVED` → красный.
     #[test]
     fn name_reserved_by_core() {
         assert_eq!("servers".parse::<ModuleName>(), Err("имя модуля \"servers\" занято ядром".to_owned()));
+        assert_eq!("core".parse::<ModuleName>(), Err("имя модуля \"core\" занято ядром".to_owned()));
         assert!(serde_json::from_str::<ModuleName>(r#""servers""#).is_err());
-        for s in ["server", "servers1", "ingress", "x-servers"] {
+        for s in ["cores", "x-core", "server", "servers1", "ingress", "x-servers"] {
             assert!(s.parse::<ModuleName>().is_ok(), "{s}");
         }
     }

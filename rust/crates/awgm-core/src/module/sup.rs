@@ -1531,7 +1531,7 @@ pub(crate) mod tests {
         let pid = x.up("aa").await;
         assert_eq!((x.m.pid("aa"), x.count("aa")), (Some(pid), 1));
         assert_eq!(x.adopt(i), Err(ActionError::Conflict(Starting)));
-        let bad = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), reason: "r".into() });
+        let bad = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "r".into() });
         assert_eq!(x.m.adopt(bad("aa")), Err(ActionError::Conflict(Starting)));
         assert_eq!((x.m.pid("aa"), x.count("aa")), (Some(pid), 1));
         x.m.adopt(bad("bb")).unwrap();
@@ -1665,7 +1665,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn broken_entry_listed_failed() {
         let x = mx(|_| Vec::new()).await;
-        let bad = || Found::Broken(Broken { name: "aa".parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
+        let bad = || Found::Broken(Broken { name: "aa".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
         crate::log::take_lines();
         x.m.adopt(bad()).unwrap();
         assert_eq!(x.m.adopt(bad()), Err(ActionError::Conflict(Failed)));
@@ -1683,7 +1683,7 @@ pub(crate) mod tests {
     // Мутация: повтор молча заменяет запись → `Ok`, красный.
     #[test]
     fn registry_repeated_name_refused() {
-        let broken = || Found::Broken(Broken { name: "aa".parse().unwrap(), reason: String::new() });
+        let broken = || Found::Broken(Broken { name: "aa".parse().unwrap(), version: None, reason: String::new() });
         let e = Registry::new(vec![broken(), broken()]).err().unwrap();
         assert!(e.contains("aa") && e.contains("дважды"), "{e}");
     }
@@ -1852,7 +1852,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn claim_broken_entry_hook_fails_retire_removes() {
         let x = mx(|_| Vec::new()).await;
-        x.m.adopt(Found::Broken(Broken { name: "aa".parse().unwrap(), reason: "r".into() })).unwrap();
+        x.m.adopt(Found::Broken(Broken { name: "aa".parse().unwrap(), version: None, reason: "r".into() })).unwrap();
         let c = x.m.claim("aa").await.unwrap();
         assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Conflict(Failed)));
         assert_eq!(c.hook().await, Err(HookError::Failed("файлы модуля повреждены".into())));
@@ -1911,7 +1911,7 @@ sleep 1000 while 1'"#,
     }
 
     fn broken_hello() -> Found {
-        Found::Broken(Broken { name: "hello".parse().unwrap(), reason: "r".into() })
+        Found::Broken(Broken { name: "hello".parse().unwrap(), version: None, reason: "r".into() })
     }
 
     // Файлы модуля повреждены, а процесс от прежнего ядра жив: снят на старте ядра, без

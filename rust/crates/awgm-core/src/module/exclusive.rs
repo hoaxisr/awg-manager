@@ -616,7 +616,7 @@ pub(crate) mod tests {
     }
 
     fn broken(n: &str) -> Found {
-        Found::Broken(Broken { name: name(n), reason: "r".into() })
+        Found::Broken(Broken { name: name(n), version: None, reason: "r".into() })
     }
 
     /// `core.json` до старта: группа → держатель.
