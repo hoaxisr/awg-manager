@@ -2,6 +2,35 @@
 
 ACTION="$1"
 
+# Терминал панели живёт вместе с демоном: остановка демона оборвала бы и
+# opkg, запущенный из него, — посреди установки или удаления. Свой ttyd
+# узнаём среди предков по аргументам (internal/terminal, ttydArgs); read
+# выбрасывает NUL между ними. Обновление из самой панели идёт от демона, не
+# от ttyd.
+in_panel_terminal() {
+    local pid=$PPID cmd key val
+    while [ "${pid:-0}" -gt 1 ]; do
+        cmd=
+        IFS= read -r cmd < "/proc/$pid/cmdline"
+        case "$cmd" in
+            *ttyd--writable-d3--port*--interfacelo*) return 0 ;;
+        esac
+        val=
+        while read -r key val; do
+            [ "$key" = "PPid:" ] && break
+        done < "/proc/$pid/status"
+        pid=$val
+    done
+    return 1
+}
+
+if in_panel_terminal 2>/dev/null; then
+    echo "ERROR: из терминала панели AWG Manager нельзя обновить или удалить: терминал закроется вместе с панелью, и установка оборвётся."
+    echo "Ничего не изменено. Обновите в настройках панели или выполните команду по SSH."
+    echo "AWG Manager cannot be upgraded or removed from its own web terminal. Nothing was changed: update it in the panel settings or run the command over SSH."
+    exit 1
+fi
+
 # On upgrade: only stop awg-manager daemon, keep tunnels running
 if [ "$ACTION" = "upgrade" ]; then
     echo "Upgrading awg-manager..."
@@ -90,7 +119,24 @@ rm -rf /opt/etc/awg-manager/update-snapshots
 # Каталоги лока и старого PID, логи и недокачанный IPK на накопителе (#854).
 rm -rf /opt/var/lock/awg-manager /opt/var/run/awg-manager
 rm -f /opt/tmp/awg-manager-upgrade.log /opt/tmp/awg-manager-stderr.log /opt/tmp/awg-manager_*.ipk
-rm -f /tmp/awg-manager-router-login.json
+rm -f /tmp/awg-manager-router-login.json /tmp/awg-manager-upgrade.log
+
+# Отказ в начале этого скрипта при обновлении opkg запоминает как пакет без
+# файлов, а распакованный не до конца — с обрывком списка. opkg remove тогда
+# выходит с 0, оставив файлы, и после перезагрузки «удалённая» панель запустилась
+# бы снова. Поэтому без бинаря и S99 в списке убираем файлы пакета
+# (scripts/build-ipk.sh) сами.
+if [ "$(grep -cxF -e /opt/bin/awg-manager -e /opt/etc/init.d/S99awg-manager /opt/lib/opkg/info/awg-manager.list 2>/dev/null)" != 2 ]; then
+    rm -f /opt/bin/awg-manager /opt/bin/awgm-xhttpd /opt/bin/awgm-fpc \
+        /opt/sbin/awg /opt/sbin/awgm-xhttpd /opt/sbin/awgm-fpc /opt/sbin/awgm-warpscout \
+        /opt/etc/init.d/S99awg-manager \
+        /opt/etc/awg-manager/modules/awg_proxy.ko /opt/etc/awg-manager/modules/awg_proxy-*.ko \
+        /opt/etc/awg-manager/modules/awgm_relay.ko /opt/etc/awg-manager/modules/awgm_relay-*.ko
+    for hook in iflayerchanged ifcreated ifdestroyed ifipchanged; do
+        rm -f "/opt/etc/ndm/${hook}.d/50-awg-manager.sh"
+    done
+    rm -rf /opt/etc/awg-manager/modules/bundled
+fi
 
 echo ""
 echo "=============================================="

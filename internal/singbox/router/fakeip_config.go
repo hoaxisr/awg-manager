@@ -288,32 +288,32 @@ func fakeIPConfigEmpty(cfg *RouterConfig) bool {
 //   - inserts ensureFakeIPOverlayFromState after the guard so locked bits
 //     always win on every write.
 func (s *ServiceImpl) fakeipWithConfig(ctx context.Context, event string, fn func(*RouterConfig) error) error {
-	cfg, err := func() (*RouterConfig, error) {
+	err := func() error {
 		s.fakeipCfgMu.Lock()
 		defer s.fakeipCfgMu.Unlock()
 		cfg, err := s.loadFakeIPConfig()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		cfg = s.ruleSetMaterializer().restoreConfig(cfg)
 		before, err := cloneRouterConfig(cfg) // deep copy via json round-trip
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := fn(cfg); err != nil {
-			return nil, err
+			return err
 		}
 		if err := guardFakeIPLocked(before, cfg); err != nil {
-			return nil, err
+			return err
 		}
 		if err := s.captureFakeIPRealServerEdit(before, cfg); err != nil {
-			return nil, err
+			return err
 		}
 		if err := s.ensureFakeIPOverlayFromState(cfg); err != nil {
-			return nil, err
+			return err
 		}
 		if err := s.persistFakeIPConfig(ctx, cfg); err != nil {
-			return nil, err
+			return err
 		}
 		// Sync specific CIDR routes to the tun for proxy-routed dst CIDRs.
 		// Best-effort; never fails the CRUD. fakeipWithConfig runs only when
@@ -333,11 +333,11 @@ func (s *ServiceImpl) fakeipWithConfig(ctx context.Context, event string, fn fun
 				}
 			}
 		}
-		return cfg, nil
+		return nil
 	}()
 	if err != nil {
 		return err
 	}
-	s.emitCfgEvent(event, cfg)
+	s.emitFakeIPEvent(event)
 	return nil
 }

@@ -7520,6 +7520,16 @@ definitions:
         example: updating
         type: string
     type: object
+  api.UpdateApplyRequest:
+    properties:
+      version:
+        description: |-
+          Version — версия, которую видел и подтвердил человек. Если последняя
+          проверка нашла уже другую, ответ — 409 UPDATE_VERSION_CHANGED. Без
+          поля ставится найденная последней.
+        example: 2.22.2
+        type: string
+    type: object
   api.UpdateApplyResponse:
     properties:
       data:
@@ -8363,6 +8373,11 @@ definitions:
       busyAction:
         type: string
       error:
+        type: string
+      errorCode:
+        description: ErrorCode — код отказа, у которого есть перевод; пусто — показать
+          Error.
+        example: UPDATE_NO_CHECKSUM
         type: string
       progress:
         type: number
@@ -9710,6 +9725,15 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/api.autolistStatusResponse'
+        "409":
+          description: AUTOLIST_NEED_API_KEY — auth is on but there is no API key;
+            UPDATE_NO_CHECKSUM — the repository index has no checksum for the package
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
       summary: Install Autolist satellite
@@ -21372,6 +21396,14 @@ paths:
       - expert
   /system/update/apply:
     post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Confirmed version
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/api.UpdateApplyRequest'
       produces:
       - application/json
       responses:
@@ -21385,7 +21417,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
           description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
-            — a restore is running
+            — a restore is running; UPDATE_VERSION_CHANGED — the latest check found
+            another version, re-read /system/update/check; UPDATE_CHECK_REQUIRED —
+            no version to install is known, run /system/update/check first; UPDATE_NO_CHECKSUM
+            — the repository index has no checksum for the package
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -21578,6 +21613,8 @@ paths:
       - terminal
   /terminal/ws:
     get:
+      description: 'Close code 4000: the shell has exited, do not reconnect. Any other
+        close is a lost connection.'
       produces:
       - text/plain
       responses:

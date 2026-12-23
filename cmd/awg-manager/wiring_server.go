@@ -900,7 +900,12 @@ func (a *app) setupShutdown() {
 	a.srv.AddShutdownHook(a.ndmsMetricsPoller.Stop)
 	a.srv.AddShutdownHook(a.loggingService.Stop)
 	a.srv.AddShutdownHook(a.trafficHistory.Stop)
-	a.srv.AddShutdownHook(func() { a.terminalManager.Shutdown(context.Background()) })
+	a.srv.AddShutdownHook(func() {
+		// Не вышедший и после SIGKILL ttyd не должен держать перезапуск.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = a.terminalManager.Shutdown(ctx)
+	})
 
 }
 

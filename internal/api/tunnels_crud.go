@@ -287,18 +287,19 @@ func chainParentNotFound(parentID string) error {
 	return editRefused("туннель "+parentID+" не найден", "TUNNEL_CHAIN_PARENT_NOT_FOUND")
 }
 
-// validateTunnelChain проверяет «подключение через туннель» kernel-туннеля
-// (F806). На OS4 маршрутами до endpoint оператор не управляет — выбор молча
-// ничего бы не сделал. Цикл A→B→A не поднимет ни одного из двух: endpoint
-// каждого уходит в туннель другого. Звено nativewg хранит родителя NDMS-именем
-// (`connect via`), а не `tunnel:<id>`, — его сопоставляем с туннелями стора.
-// Предел шагов отсекает цикл, записанный до этой проверки и не проходящий
-// через id.
+// validateTunnelChain проверяет «подключение через туннель» (F806); isp — в
+// том виде, в каком ляжет в запись. На OS4 маршрутами до endpoint
+// kernel-туннеля оператор не управляет — выбор молча ничего бы не сделал;
+// NativeWG ведёт прошивка, его этот отказ не касается. Цикл A→B→A не поднимет
+// ни одного из двух: endpoint каждого уходит в туннель другого. Звено nativewg
+// хранит родителя NDMS-именем (`connect via`), а не `tunnel:<id>`, — его
+// сопоставляем с туннелями стора. Предел шагов отсекает цикл, записанный до
+// этой проверки и не проходящий через id.
 func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
-	if !tunnel.IsTunnelRoute(isp) {
+	if isp == "" || isp == tunnel.ISPInterfaceAuto {
 		return nil
 	}
-	if !osdetect.Is5() {
+	if tunnel.IsTunnelRoute(isp) && !osdetect.Is5() {
 		return editRefused("подключение через туннель на KeeneticOS 4.x не поддерживается", "TUNNEL_CHAIN_UNSUPPORTED")
 	}
 	list, err := store.List()
@@ -375,15 +376,10 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		return EditedTunnel{}, err
 	}
 
-	if existing.Backend != "nativewg" && req.ISPInterface != existing.ISPInterface {
-		if err := validateTunnelChain(h.store, id, req.ISPInterface); err != nil {
-			return EditedTunnel{}, err
-		}
-	}
-
 	// Detect changes before applying the patch.
 	oldPingCheckEnabled := existing.PingCheck != nil && existing.PingCheck.Enabled
 	oldISPInterface := existing.ISPInterface
+	sentISPInterface := req.ISPInterface
 
 	// NativeWG: convert ISPInterface to NDMS name for "connect via".
 	// Frontend sends kernel names (from WAN model), but NDMS needs NDMS IDs.
@@ -408,6 +404,15 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 			}
 		} else if ndmsID := h.svc.WANModel().IDFor(req.ISPInterface); ndmsID != "" {
 			req.ISPInterface = ndmsID
+		}
+	}
+
+	// Неизменную привязку не проверяем: сохранённый раньше круг не должен
+	// мешать правке других полей. У NativeWG сравниваются оба вида — присланный
+	// и переведённый в имя NDMS.
+	if sentISPInterface != existing.ISPInterface && req.ISPInterface != existing.ISPInterface {
+		if err := validateTunnelChain(h.store, id, req.ISPInterface); err != nil {
+			return EditedTunnel{}, err
 		}
 	}
 

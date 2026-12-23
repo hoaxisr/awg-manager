@@ -49,7 +49,7 @@
 			if (!status.installed) {
 				pageState = 'not-installed';
 			} else if (status.sessionActive) {
-				pageState = 'active';
+				pageState = 'session-busy';
 			} else {
 				pageState = compact ? 'idle' : 'active';
 				if (!compact) {
@@ -154,8 +154,8 @@
 			/>
 	{:else if pageState === 'session-busy'}
 		<div class="term-placeholder">
-			<p>{m.system_terminal_busy()}</p>
-			<Button variant="secondary" onclick={checkStatus}>{m.system_terminal_check_again()}</Button>
+			<p>{m.terminal_page_busy()}</p>
+			<Button variant="secondary" onclick={checkStatus}>{m.common_retry()}</Button>
 		</div>
 	{:else if pageState === 'idle'}
 		<div class="term-placeholder">
@@ -176,6 +176,7 @@
 				{compact}
 				onclose={handleTerminalClose}
 				onerror={handleTerminalError}
+				onbusy={() => (pageState = 'session-busy')}
 				onreconnect={handleTerminalReconnect}
 			/>
 		</div>

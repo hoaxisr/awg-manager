@@ -37,6 +37,7 @@ vi.mock('$lib/components/routing/singboxRouter/outboundOptions', () => ({
 }));
 
 import { fakeipConfig } from './fakeipConfig';
+import { notifications } from './notifications';
 import { api } from '$lib/api/client';
 
 const MOCK_DNS_SERVERS: SingboxRouterDNSServer[] = [
@@ -117,6 +118,50 @@ describe('fakeipConfig store', () => {
 
 		expect(get(fakeipConfig.initialized)).toBe(true);
 		expect(get(fakeipConfig.error)).toBe('network error');
+	});
+
+	it('загрузка во время загрузки: вторая не начинается, но изменение не теряется', async () => {
+		const replies: ((v: SingboxRouterDNSRule[]) => void)[] = [];
+		vi.mocked(api.singboxFakeIPListDNSRules).mockImplementation(() => new Promise((r) => replies.push(r)));
+
+		const own = fakeipConfig.loadAll();
+		const hint = fakeipConfig.loadAll();
+		const another = fakeipConfig.loadAll();
+		expect(replies).toHaveLength(1);
+
+		const shown: SingboxRouterDNSRule[][] = [];
+		const stop = fakeipConfig.dnsRules.subscribe((v) => shown.push(v));
+		const before = shown[0];
+
+		const stale: SingboxRouterDNSRule[] = [{ action: 'route', rule_set: ['stale'], server: 'dns-direct' }];
+		replies[0](stale);
+		await vi.waitFor(() => expect(replies).toHaveLength(2));
+		expect(get(fakeipConfig.loading)).toBe(true);
+		replies[1](MOCK_DNS_RULES);
+		await Promise.all([own, hint, another]);
+		stop();
+
+		// Устаревший ответ первой загрузки на экран не попал.
+		expect(shown).toEqual([before, MOCK_DNS_RULES]);
+		expect(replies).toHaveLength(2);
+		expect(get(fakeipConfig.dnsRules)).toEqual(MOCK_DNS_RULES);
+		expect(get(fakeipConfig.loading)).toBe(false);
+	});
+
+	it('повтор после неудачной загрузки удался — ошибка и не показывалась', async () => {
+		vi.mocked(api.singboxFakeIPListRules).mockRejectedValueOnce(new Error('network error'));
+
+		const toast = vi.spyOn(notifications, 'error');
+		const errors: (string | null)[] = [];
+		const stop = fakeipConfig.error.subscribe((v) => errors.push(v));
+
+		await Promise.all([fakeipConfig.loadAll(), fakeipConfig.loadAll()]);
+		stop();
+
+		expect(errors).not.toContain('network error');
+		expect(toast).not.toHaveBeenCalled();
+		expect(api.singboxFakeIPListRules).toHaveBeenCalledTimes(2);
+		expect(get(fakeipConfig.error)).toBeNull();
 	});
 
 	it('ruleUiKeys has same length as rules after loadAll', async () => {

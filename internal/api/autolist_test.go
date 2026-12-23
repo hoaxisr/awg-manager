@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/autolistdetect"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // newAutolistStatusHandler — Status-хендлер с подменённой проверкой снимка.
@@ -79,5 +81,21 @@ func TestAutolistStatus_NilProbe_FlagFalse(t *testing.T) {
 	st := getAutolistStatus(t, h)
 	if st.HasRemovedBackup {
 		t.Error("без подключённой проверки флаг должен остаться false")
+	}
+}
+
+func TestAutolistInstallError(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{autolistdetect.ErrNeedApiKey, http.StatusConflict, "AUTOLIST_NEED_API_KEY"},
+		{fmt.Errorf("download develop awgmautolist: %w", opkg.ErrNoChecksum), http.StatusConflict, "UPDATE_NO_CHECKSUM"},
+		{errors.New("opkg"), http.StatusInternalServerError, "AUTOLIST_INSTALL_FAILED"},
+	} {
+		if status, code := autolistInstallError(c.err); status != c.status || code != c.code {
+			t.Errorf("%v: %d %s, want %d %s", c.err, status, code, c.status, c.code)
+		}
 	}
 }

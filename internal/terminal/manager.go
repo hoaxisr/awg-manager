@@ -22,8 +22,8 @@ type Manager interface {
 	IsRunning() bool
 	// HasActiveSession returns true if a WebSocket proxy session is in progress.
 	HasActiveSession() bool
-	// SetSessionActive sets the session state (called by WebSocket proxy).
-	SetSessionActive(active bool)
+	// AcquireSession занимает единственный сеанс; ok=false — он уже занят.
+	AcquireSession() (release func(), ok bool)
 	// Port returns the current ttyd port (0 if not running).
 	Port() int
 }

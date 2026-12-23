@@ -96,6 +96,8 @@ export interface FircOpStatus {
 	busyAction: string;
 	progress: number;
 	error?: string;
+	/** Код отказа, у которого есть перевод (packageErrorText). */
+	errorCode?: string;
 }
 
 /** Снятая при переезде сущность; why — код причины из конвертации. */

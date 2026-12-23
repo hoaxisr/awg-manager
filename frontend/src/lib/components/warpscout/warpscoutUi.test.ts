@@ -129,6 +129,7 @@ describe('warpscoutUi', () => {
 		expect(await refusal(400, 'INVALID_INPUT', 'профиль «x» — не выбран туннель')).toBe('профиль «x» — не выбран туннель');
 		expect(await refusal(409, 'WARP_BUSY', 'scan running')).toBe(`${m.warpscout_err_busy()} (scan running)`);
 		expect(await refusal(409, 'WARP_ENGINE_MISSING', '')).toContain(m.warpscout_err_engine_missing());
+		expect(await refusal(400, 'TUNNEL_CHAIN_CYCLE', 'ответ сервера')).toBe(m.tunnel_detail_isp_cycle());
 		expect(warpErrorMessage(new Error('boom'))).toBe('boom');
 	});
 

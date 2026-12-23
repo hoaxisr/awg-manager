@@ -1,4 +1,7 @@
+import { m } from '$lib/i18n';
+import { apiErrorCode } from '$lib/api/clientCore';
 import type { DropdownOption } from '$lib/components/ui';
+import { errorMessage } from './errorMessage';
 
 export interface IspChoice {
 	value: string;
@@ -30,4 +33,23 @@ export function ispLabelToSave(
 		return target ? `Через ${target.name}` : value;
 	}
 	return interfaces.find((i) => i.name === value)?.label || value;
+}
+
+/** Отказ в подключении через туннель по коду; прочие коды — undefined. */
+export function tunnelChainErrorText(code: string | undefined): string | undefined {
+	switch (code) {
+		case 'TUNNEL_CHAIN_CYCLE':
+			return m.tunnel_detail_isp_cycle();
+		case 'TUNNEL_CHAIN_PARENT_NOT_FOUND':
+			return m.tunnel_detail_isp_parent_not_found();
+		case 'TUNNEL_CHAIN_UNSUPPORTED':
+			return m.tunnel_detail_isp_chain_unsupported();
+		default:
+			return undefined;
+	}
+}
+
+/** Почему подключение не сохранилось: известный отказ — по коду, прочее — текстом сервера. */
+export function ispSaveErrorText(e: unknown): string {
+	return tunnelChainErrorText(apiErrorCode(e)) ?? errorMessage(e);
 }

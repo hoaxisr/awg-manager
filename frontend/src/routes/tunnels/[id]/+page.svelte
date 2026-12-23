@@ -18,7 +18,7 @@
 	import { SettingsSectionLabel } from '$lib/components/settings';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
 	import { awgProxyOutdated, supportsAwg3, supportsAwg31OnNativeWG } from '$lib/utils/backendAvailability';
-	import { ispLabelToSave, withCurrentIsp } from '$lib/utils/ispChoice';
+	import { ispLabelToSave, ispSaveErrorText, withCurrentIsp } from '$lib/utils/ispChoice';
 	import { keepaliveHint, keepaliveIsZeroed } from '$lib/utils/keepalive';
 	import { Network, Route, Router, Server, Shuffle, Tag } from 'lucide-svelte';
 
@@ -357,7 +357,7 @@
 			tunnel.ispInterfaceLabel = ispLabel;
 			tunnels.invalidate();
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: (e as Error).message }));
+			notifications.error(m.tunnels_error_with_message({ message: ispSaveErrorText(e) }));
 		} finally {
 			savingIsp = false;
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/autolistdetect"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/response"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // AutolistHandler exposes the satellite lifecycle and its operational proxy.
@@ -186,6 +187,8 @@ func (h *AutolistHandler) Control(w http.ResponseWriter, r *http.Request) {
 // @Produce json
 // @Security CookieAuth
 // @Success 200 {object} autolistStatusResponse
+// @Failure 409 {object} APIErrorEnvelope "AUTOLIST_NEED_API_KEY — auth is on but there is no API key; UPDATE_NO_CHECKSUM — the repository index has no checksum for the package"
+// @Failure 500 {object} APIErrorEnvelope
 // @Router /autolist/install [post]
 func (h *AutolistHandler) Install(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -197,15 +200,23 @@ func (h *AutolistHandler) Install(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.Install(r.Context()); err != nil {
-		if errors.Is(err, autolistdetect.ErrNeedApiKey) {
-			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "AUTOLIST_NEED_API_KEY")
-			return
-		}
-		response.ErrorWithStatus(w, http.StatusInternalServerError, err.Error(), "AUTOLIST_INSTALL_FAILED")
+		status, code := autolistInstallError(err)
+		response.ErrorWithStatus(w, status, err.Error(), code)
 		return
 	}
 	status := h.svc.GetStatus(r.Context())
 	response.Success(w, autolistStatusResponse{AutolistStatus: &status})
+}
+
+// autolistInstallError — статус и код отказа установки.
+func autolistInstallError(err error) (status int, code string) {
+	switch {
+	case errors.Is(err, autolistdetect.ErrNeedApiKey):
+		return http.StatusConflict, "AUTOLIST_NEED_API_KEY"
+	case errors.Is(err, opkg.ErrNoChecksum):
+		return http.StatusConflict, "UPDATE_NO_CHECKSUM"
+	}
+	return http.StatusInternalServerError, "AUTOLIST_INSTALL_FAILED"
 }
 
 // AutolistDismissRequest identifies a candidate by its stable ID.

@@ -6,6 +6,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { settings } from '$lib/stores/settings';
 	import { api } from '$lib/api/client';
+	import { apiErrorCode } from '$lib/api/clientCore';
 	import {
 		autolistConfigDraft,
 		defaultAutolistConfig,
@@ -18,6 +19,7 @@
 	import { autolistRiskItems } from './autoAddRisks';
 	import { buildDnsOptions, buildTunnelInterfaceOptions } from './options';
 	import { errorMessage } from '$lib/utils/errorMessage';
+	import { packageErrorText } from '$lib/utils/packageError';
 	import { clientName } from './clientName';
 	import AutolistSetupWizard from './AutolistSetupWizard.svelte';
 	import RecheckModal from './RecheckModal.svelte';
@@ -359,7 +361,9 @@
 			notifications.success(upgrade ? m.autolist_update_ok() : m.autolist_install_ok());
 			autolistStatus.invalidate();
 		} catch (e) {
-			notifications.error(errorMessage(e, upgrade ? m.autolist_update_err() : m.autolist_install_err()));
+			const failed = upgrade ? m.autolist_update_err() : m.autolist_install_err();
+			const reason = packageErrorText(apiErrorCode(e));
+			notifications.error(reason ? `${failed}: ${reason}` : errorMessage(e, failed));
 		} finally {
 			lifecycleBusy = false;
 		}

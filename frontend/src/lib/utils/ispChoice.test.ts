@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ispLabelToSave, withCurrentIsp } from './ispChoice';
+import { m } from '$lib/i18n';
+import { ispLabelToSave, ispSaveErrorText, withCurrentIsp } from './ispChoice';
 
 const options = [
 	{ value: 'auto', label: 'Авто' },
@@ -44,5 +45,15 @@ describe('ispLabelToSave', () => {
 		{ value: 'tunnel:awg99', label: 'tunnel:awg99' },
 	])('новый выбор $value — подпись «$label»', ({ value, label }) => {
 		expect(ispLabelToSave(value, { value: 'Wireguard7', label: 'Домашний сервер' }, tunnels, interfaces)).toBe(label);
+	});
+});
+
+describe('ispSaveErrorText', () => {
+	it('отказ в цепочке туннелей — текстом из словаря, прочий отказ — как ответил сервер', () => {
+		const refusal = (code: string) => Object.assign(new Error('ответ сервера'), { body: { code } });
+		expect(ispSaveErrorText(refusal('TUNNEL_CHAIN_CYCLE'))).toBe(m.tunnel_detail_isp_cycle());
+		expect(ispSaveErrorText(refusal('TUNNEL_CHAIN_PARENT_NOT_FOUND'))).toBe(m.tunnel_detail_isp_parent_not_found());
+		expect(ispSaveErrorText(refusal('TUNNEL_CHAIN_UNSUPPORTED'))).toBe(m.tunnel_detail_isp_chain_unsupported());
+		expect(ispSaveErrorText(refusal('UPDATE_FAILED'))).toBe('ответ сервера');
 	});
 });

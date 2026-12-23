@@ -3,6 +3,7 @@
 import type { BadgeVariant } from '$lib/components/ui';
 import { m } from '$lib/i18n';
 import { apiErrorCode } from '$lib/api/clientCore';
+import { tunnelChainErrorText } from '$lib/utils/ispChoice';
 import type {
 	WarpAWGParams,
 	WarpCheckSample,
@@ -274,6 +275,9 @@ export function warpErrorMessage(e: unknown): string {
 	const msg = ((e as { message?: string } | null)?.message ?? String(e ?? '')).trim();
 	const code = apiErrorCode(e) ?? '';
 	if (code === 'INVALID_INPUT') return msg || m.warpscout_err_invalid_input();
+	// Без текста сервера в скобках: он повторяет то же самое по-русски.
+	const chain = tunnelChainErrorText(code);
+	if (chain) return chain;
 	const label = errorLabelByCode(code);
 	if (!label) return msg || m.warpscout_err_unknown();
 	if (!msg || msg === label) return label;

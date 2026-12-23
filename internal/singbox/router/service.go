@@ -1258,7 +1258,7 @@ func (s *ServiceImpl) emitCfgEvent(event string, cfg *RouterConfig) {
 	case "all":
 		s.deps.Events.Publish("singbox-router:rules", cfg.Route.Rules)
 		s.deps.Events.Publish("singbox-router:rulesets", cfg.Route.RuleSet)
-		s.deps.Events.Publish("singbox-router:outbounds", cfg.CompositeOutbounds())
+		s.deps.Events.Publish("singbox-router:outbounds", s.compositeOutboundViews(cfg))
 		s.deps.Events.Publish("singbox-router:dns-servers", cfg.DNS.Servers)
 		s.deps.Events.Publish("singbox-router:dns-rules", cfg.DNS.Rules)
 		s.deps.Events.Publish("singbox-router:dns-globals", map[string]string{
@@ -1269,7 +1269,7 @@ func (s *ServiceImpl) emitCfgEvent(event string, cfg *RouterConfig) {
 	case "rulesets":
 		s.deps.Events.Publish("singbox-router:rulesets", cfg.Route.RuleSet)
 	case "outbounds":
-		s.deps.Events.Publish("singbox-router:outbounds", cfg.CompositeOutbounds())
+		s.deps.Events.Publish("singbox-router:outbounds", s.compositeOutboundViews(cfg))
 	case "dns-servers":
 		s.deps.Events.Publish("singbox-router:dns-servers", cfg.DNS.Servers)
 	case "dns-rules":
