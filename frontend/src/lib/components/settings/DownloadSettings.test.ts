@@ -51,7 +51,7 @@ describe('DownloadSettings', () => {
 		});
 		for (const attempt of [1, 2]) {
 			await fireEvent.click(screen.getByRole('button', { name: /Direct/ }));
-			await fireEvent.click(screen.getByRole('option', { name: 'NL' }));
+			await fireEvent.click(screen.getByRole('option', { name: 'NL (AWG)' }));
 			expect(onSelectRoute).toHaveBeenCalledTimes(attempt);
 			expect(screen.getByRole('button', { name: /Direct/ })).toBeInTheDocument();
 		}

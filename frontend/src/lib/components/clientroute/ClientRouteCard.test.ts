@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { ClientRoute } from '$lib/types';
 import ClientRouteCard from './ClientRouteCard.svelte';
 
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 afterEach(cleanup);
 
 it('переключатель показывает сохранённое: до ответа роутера и после отказа он не сдвигается', async () => {
