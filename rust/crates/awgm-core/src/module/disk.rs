@@ -121,7 +121,9 @@ pub fn sweep(modules: &Path) {
 /// установленное. `current` не ссылка или указывает не на каталог рядом — модуль негоден (B14),
 /// что в нём цело, неизвестно: каталог не трогается. Цель — настоящий каталог или её нет (`ENOENT`,
 /// B14): ссылка или файл с её именем (`1.0 → 1.0-real`, `current → current`) — каталог не трогается.
+/// Остатки установки (`discard`) убираются у любого: наше временное с цельностью модуля не связано.
 fn sweep_module(home: &Path) {
+    discard(home);
     let current = home.join("current");
     match std::fs::symlink_metadata(&current) {
         Err(e) if e.kind() == ErrorKind::NotFound => return remove(home),
@@ -653,6 +655,27 @@ mod tests {
         sweep(&t);
         assert_eq!(tree(&t), [t.join("aa"), t.join("aa/current")]);
         assert_eq!(std::fs::read_link(t.join("aa/current")).unwrap(), Path::new("2.0"));
+    }
+
+    // Остатки установки — и у модуля с необычным `current`; прочее у него цело. Мутация: без
+    // `discard` → `.new` и `.archive` на месте, красный.
+    #[test]
+    fn sweep_clears_leftovers_of_unfit_current_b16() {
+        let t = TmpDir::new("sweep");
+        link(&t, "aa", "../zz/1.0");
+        std::fs::create_dir_all(t.join("bb/current")).unwrap();
+        link(&t, "cc", "1.0");
+        symlink("1.0-real", t.join("cc/1.0")).unwrap();
+        for d in ["aa", "bb", "cc"] {
+            std::fs::write(t.join(d).join("junk"), "x").unwrap();
+        }
+        let before = tree(&t);
+        for d in ["aa", "bb", "cc"] {
+            std::fs::create_dir_all(t.join(d).join(".new/half")).unwrap();
+            std::fs::write(t.join(d).join(".archive"), "x").unwrap();
+        }
+        sweep(&t);
+        assert_eq!(tree(&t), before);
     }
 
     // Цель — имя целиком: `1`, `1.0.1`, `10` рядом с `1.0` — мусор. Мутация: сравнение по

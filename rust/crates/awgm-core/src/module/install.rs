@@ -264,8 +264,7 @@ async fn lay(ctx: &Ctx, name: &ModuleName, stop: &mut watch::Receiver<()>, claim
     let fits = files(move || {
         // Раньше среза и остановки: `rename` ссылки на настоящий каталог откажет слишком поздно.
         disk::check_layout(&h)?;
-        // Ядро убито посреди установки, а `sweep` такой `<имя>/` обошёл: помощник на остаток
-        // наткнётся.
+        // Остаток, который `sweep` не удалил: помощник на него наткнётся.
         disk::discard(&h);
         Ok(fit(space, &modules, &n, &ar))
     });
@@ -1447,20 +1446,19 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         }
     }
 
-    // Остаток убитой установки, который старт ядра не убрал (цель `current` — сама
-    // ссылка: `sweep` такой каталог обходит). Мутация: не убирать до скачивания → распаковка
-    // попадает в остаток, `bad_archive`, красный.
+    // Остаток, который старт ядра не убрал (отказ удаления). Мутация: не убирать до скачивания →
+    // распаковка попадает в остаток, `bad_archive`, красный.
     #[tokio::test]
     async fn install_clears_leftover_before_fetch() {
         let mut x = ix(|d| {
             tree(d, "aa", |_| {});
             let home = d.join("mods/aa");
-            std::fs::create_dir_all(home.join(".new/half")).unwrap();
-            std::fs::write(home.join(".archive"), "half").unwrap();
+            std::fs::create_dir_all(&home).unwrap();
             std::os::unix::fs::symlink("1.0-real", home.join("1.0")).unwrap();
             std::os::unix::fs::symlink("1.0", home.join("current")).unwrap();
             disk::sweep(&d.join("mods"));
-            assert!(home.join(".new/half").exists());
+            std::fs::create_dir_all(home.join(".new/half")).unwrap();
+            std::fs::write(home.join(".archive"), "half").unwrap();
             disk::find(&d.join("mods")).unwrap()
         })
         .await;
