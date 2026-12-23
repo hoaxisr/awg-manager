@@ -54,6 +54,11 @@ pub enum Msg {
         name: String,
         error: String,
     },
+    /// shoes downloaded the list of this name and could not keep it on disk.
+    ListNotKept {
+        name: String,
+        error: String,
+    },
     /// What the lists of the shoes followed as `watch` hold now, or why they
     /// are not followed any more.
     Lists {
@@ -108,6 +113,8 @@ pub struct Snapshot {
     pub lists_over_limit: Vec<OverLimit>,
     /// Why the ranges of the lists are not followed.
     pub rule_lists_error: Option<String>,
+    /// Why the lists are not, or not all, kept on disk (B56).
+    pub rule_cache_error: Option<String>,
     /// Addresses of rules that get no route and go direct (B65).
     pub unrouted: Vec<Unrouted>,
     /// Destinations the router rejects while shoes does not take them (Q17).
@@ -148,6 +155,10 @@ impl Host for ToManager {
         if let Some((name, error)) = rulelist::bootstrap_failure(line) {
             let (name, error) = (name.to_owned(), error.to_owned());
             let _ = self.0.send(Msg::ListFailed { name, error });
+        }
+        if let Some((name, error)) = rulelist::cache_failure(line) {
+            let (name, error) = (name.to_owned(), error.to_owned());
+            let _ = self.0.send(Msg::ListNotKept { name, error });
         }
     }
 
@@ -193,6 +204,11 @@ pub struct Manager {
     watch: Option<(u64, StreamCloser)>,
     watches: u64,
     lists_error: Option<String>,
+    /// The configuration for which the free space was last looked at, and why
+    /// it is not enough for a cache.
+    cache_space: Option<(EngineConfig, Option<String>)>,
+    /// What shoes last could not keep.
+    not_kept: Option<String>,
     list_states: Vec<ListState>,
     unrouted: Vec<Unrouted>,
     /// A disable was asked for and did not complete, whichever step failed:
@@ -282,6 +298,8 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         watch: None,
         watches: 0,
         lists_error: None,
+        cache_space: None,
+        not_kept: None,
         list_states: Vec::new(),
         unrouted: Vec::new(),
         disable_incomplete: false,
@@ -324,6 +342,11 @@ impl Manager {
                     reply = Box::new(move || drop(done.send(result)));
                 }
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
+                Msg::ListNotKept { name, error } => {
+                    self.not_kept = Some(format!(
+                        "the rule list {name} was not kept on disk: {error}"
+                    ));
+                }
                 Msg::Lists { watch, told } => self.lists_told(watch, told),
                 Msg::Unserved => {
                     if !self.answered {
@@ -377,6 +400,11 @@ impl Manager {
                 })
                 .collect(),
             rule_lists_error: self.lists_error.clone(),
+            rule_cache_error: self
+                .cache_space
+                .as_ref()
+                .and_then(|(_, short)| short.clone())
+                .or_else(|| self.not_kept.clone()),
             unrouted: self.unrouted.clone(),
             blocked: self.blocked(running && self.answered),
         };
@@ -517,6 +545,7 @@ impl Manager {
             Ok(config) => config,
             Err(e) => return self.problem("shoes.config", e),
         };
+        let config = self.fit_cache(config);
         if self.failed.as_ref() == Some(&config) {
             return;
         }
@@ -546,6 +575,9 @@ impl Manager {
                 // What was said about another configuration is past.
                 self.wanted = Some(config);
                 self.failed = None;
+                if applied != Applied::Unchanged {
+                    self.not_kept = None;
+                }
                 match applied {
                     Applied::Started => {
                         self.starting = true;
@@ -575,6 +607,31 @@ impl Manager {
                 self.problem("shoes.config", e);
             }
         }
+    }
+
+    /// `config` without its cache of the lists when the disk has no room for
+    /// one (B56). The space is looked at when the configuration is otherwise
+    /// another one, not on every event: the cache takes a restart to change.
+    fn fit_cache(&mut self, mut config: EngineConfig) -> EngineConfig {
+        let Some(dir) = config.rule_cache_dir.clone() else {
+            self.cache_space = None;
+            return config;
+        };
+        if self
+            .cache_space
+            .as_ref()
+            .is_none_or(|(seen, _)| *seen != config)
+        {
+            let short = rulelist::shortage(&dir);
+            if let Some(why) = &short {
+                log::warn(why);
+            }
+            self.cache_space = Some((config.clone(), short));
+        }
+        if self.cache_space.as_ref().is_some_and(|(_, s)| s.is_some()) {
+            config.rule_cache_dir = None;
+        }
+        config
     }
 
     /// The interface, made and set up. It is remembered until the module
@@ -994,7 +1051,8 @@ impl Manager {
             None => {
                 "It can be downloaded through a tunnel. If rules route or block the address \
                      of its server, a direct download is rejected while shoes does not run: put a \
-                     direct rule with that address before them and enable again"
+                     direct rule with that address before them and enable again. A list kept on disk \
+                     (ruleCacheDir) needs no download at a start once a copy is there"
             }
             Some(_) => {
                 "Check the tunnel. If rules route or block the IPv6 address of its server \
@@ -1030,7 +1088,7 @@ impl Manager {
                 self.last_error = None;
                 self.follow_lists();
                 self.sync_routes();
-                self.prune_rule_cache();
+                self.tidy_rule_cache();
             }
             Err(e @ SettleError::Restore { .. }) => {
                 self.failed = self.wanted.clone();
@@ -1043,14 +1101,24 @@ impl Manager {
         }
     }
 
-    /// shoes runs with the lists of the model: the files of others go (B56).
-    /// Only in the module's own directory.
-    fn prune_rule_cache(&self) {
+    /// shoes runs with the model: of the module's own directory the files of
+    /// other lists go, and all that shoes put there when the model keeps no
+    /// lists in it (B56).
+    fn tidy_rule_cache(&self) {
         let data = self.store.get();
-        if data.model.rule_cache_dir.as_deref() == Some(RULE_CACHE_DIR)
-            && let Err(e) =
-                rulelist::prune(&self.data_dir.join(RULE_CACHE_DIR), &data.model.rule_sets)
-        {
+        let own = self.data_dir.join(RULE_CACHE_DIR);
+        let used = data.model.cache_dir(&self.data_dir).ok().flatten();
+        // A link to the module's directory is that directory.
+        let real = |dir: &PathBuf| fs::canonicalize(dir).ok();
+        let kept_here = used
+            .as_ref()
+            .is_some_and(|u| *u == own || real(u).is_some() && real(u) == real(&own));
+        let done = if kept_here {
+            rulelist::prune(&own, &data.model.rule_sets)
+        } else {
+            rulelist::clear(&own)
+        };
+        if let Err(e) = done {
             log::warn(format_args!("old rule lists were not removed: {e}"));
         }
     }

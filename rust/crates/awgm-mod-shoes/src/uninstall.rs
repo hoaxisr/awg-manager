@@ -4,7 +4,6 @@
 //! here: the removal of the module erases it (`MODULES.md` §2).
 
 use std::collections::BTreeSet;
-use std::io;
 use std::path::Path;
 
 use awgm_proto::core::{Core, CoreError};
@@ -147,16 +146,14 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
     left
 }
 
-/// The copies of the rule lists. The default directory is the module's and goes
-/// whole; of a directory the model names only the files of its lists go.
+/// The copies of the rule lists. Of the default directory all that shoes put
+/// there goes; of a directory the model names only the files of its lists. A
+/// named directory may be inside the default one.
 fn files(data_dir: &Path, model: &Model) -> Vec<String> {
     let mut left = Vec::new();
     let default = data_dir.join(RULE_CACHE_DIR);
-    match std::fs::remove_dir_all(&default) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            left.push(format!("{} stays: {e}", default.display()));
-        }
-        _ => {}
+    if let Err(e) = rulelist::clear(&default) {
+        left.push(format!("{} stays: {e}", default.display()));
     }
     match model.cache_dir(data_dir) {
         Ok(Some(dir)) if dir != default => {

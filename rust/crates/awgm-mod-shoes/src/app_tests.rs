@@ -36,6 +36,7 @@ check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
   if [ -f "$D/fail" ]; then cat "$D/fail"; exit 1; fi
   trap 'echo >> "$D/hups"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap '[ -z "$S" ] || kill $S; exit 0' TERM
+  [ -f "$D/unsaved" ] && cat "$D/unsaved"
   echo 'Servers ready'; printf 1 >"/dev/fd/$3"
   while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
 esac"#;
@@ -1113,7 +1114,7 @@ async fn b56_files_of_a_removed_list_are_removed() {
     let mut h = H::holder().await;
     let list = json!({"tag": "ads", "url": "https://lists.example/a.srs", "format": "srs",
                       "updateInterval": null, "via": null});
-    let with = model(json!({"ruleSets": [list],
+    let with = model(json!({"ruleSets": [list], "ruleCacheDir": "shoes-rules",
                             "rules": [{"ruleSets": ["ads"], "target": "block"}]}));
     h.store(&with);
     let dir = h.path("data/shoes-rules");
@@ -1131,11 +1132,67 @@ async fn b56_files_of_a_removed_list_are_removed() {
     assert!(h.yaml().contains(&line), "{}", h.yaml());
     assert!(dir.join(&used).exists() && dir.join("owner.lock").exists());
     assert!(!dir.join(&old).exists() && !dir.join(&sidecar).exists());
-    assert_eq!(h.put_model(&model(json!({}))).await.0, 204);
+    let none = model(json!({"ruleCacheDir": "shoes-rules"}));
+    assert_eq!(h.put_model(&none).await.0, 204);
     while dir.join(&used).exists() {
         tokio::task::yield_now().await;
     }
     assert!(dir.join("owner.lock").exists());
+    // Without a cache the module's directory goes whole.
+    assert_eq!(h.put_model(&model(json!({}))).await.0, 204);
+    while dir.exists() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B56: a disk without room for another copy runs shoes without the cache and
+// says so. The copy that makes it so is a sparse file of 8 TiB.
+#[tokio::test]
+async fn b56_a_full_disk_runs_without_the_cache() {
+    let mut h = H::holder().await;
+    let mut with = one_rule();
+    with["ruleCacheDir"] = json!("lists");
+    h.store(&with);
+    std::fs::create_dir(h.path("data/lists")).expect("made");
+    let huge = std::fs::File::create(h.path("data/lists/huge")).expect("made");
+    huge.set_len(1 << 43).expect("a sparse file");
+    let m = h.started().await;
+    let state = h.serving().await;
+    let why = state["ruleCacheError"].as_str().expect("said");
+    assert!(why.contains("not enough free space"), "{why}");
+    assert!(!h.yaml().contains("rule_cache_dir"), "{}", h.yaml());
+    // An event does not look again: the file is gone and nothing restarts.
+    std::fs::remove_file(h.path("data/lists/huge")).expect("removed");
+    h.events(1).await;
+    assert_eq!(h.starts().len(), 1);
+    // Another configuration does.
+    with["rules"] = json!([]);
+    assert_eq!(h.put_model(&with).await.0, 204);
+    soon(&mut h, |s| {
+        s["ruleCacheError"].is_null() && s["ready"] == true
+    })
+    .await;
+    assert!(h.yaml().contains("rule_cache_dir"), "{}", h.yaml());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B56: what shoes says it could not keep is in the state.
+#[tokio::test]
+async fn b56_a_list_not_kept_is_said() {
+    let mut h = H::holder().await;
+    std::fs::write(
+        h.path("unsaved"),
+        "Remote rule cache not saved for ads: No space left on device (os error 28); \
+         validated rules remain available in memory\n",
+    )
+    .expect("written");
+    let m = h.started().await;
+    let state = soon(&mut h, |s| !s["ruleCacheError"].is_null()).await;
+    assert_eq!(
+        state["ruleCacheError"],
+        "the rule list ads was not kept on disk: No space left on device (os error 28)"
+    );
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2313,6 +2370,47 @@ async fn b57_a_cut_short_uninstall_goes_on_where_it_stopped() {
     assert_eq!(left.len(), 150);
     assert_eq!(left[0]["ip"]["route"]["network"], "192.0.2.100");
     assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+}
+
+// B56: a directory the model names inside the module's own one is in use, and
+// only what shoes left above it goes.
+#[tokio::test]
+async fn b56_a_directory_inside_the_modules_own_one_stays() {
+    let mut h = H::holder().await;
+    let mut with = one_rule();
+    with["ruleCacheDir"] = json!("shoes-rules/mine");
+    h.store(&with);
+    let own = h.path("data/shoes-rules");
+    let old = format!("{}.rules", "0".repeat(64));
+    fill(&own, &[&old, "owner.lock"]);
+    fill(&own.join("mine"), &["owner.lock", "notes.txt"]);
+    let m = h.started().await;
+    h.serving().await;
+    while own.join(&old).exists() {
+        tokio::task::yield_now().await;
+    }
+    assert!(own.join("mine/owner.lock").exists() && own.join("mine/notes.txt").exists());
+    // Without a cache the named directory is left as it is.
+    assert_eq!(h.put_model(&model(json!({}))).await.0, 204);
+    while own.join("owner.lock").exists() {
+        tokio::task::yield_now().await;
+    }
+    assert!(own.join("mine/owner.lock").exists() && own.join("mine/notes.txt").exists());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B57: the same at uninstall: of the named directory only the model's lists go.
+#[tokio::test]
+async fn b57_a_named_directory_inside_the_default_one_keeps_the_rest() {
+    let h = H::new().await;
+    let own = h.path("data/shoes-rules");
+    let used = installed(&h, json!("shoes-rules/mine"));
+    let old = format!("{}.rules", "0".repeat(64));
+    fill(&own, &[&old, "owner.lock"]);
+    fill(&own.join("mine"), &[&used, "notes.txt"]);
+    assert_eq!(uninstall(&h).await, exit::OK);
+    assert!(!own.join(&old).exists() && !own.join("mine").join(&used).exists());
+    assert!(own.join("mine/notes.txt").exists());
 }
 
 // B57: of a directory the user named, only the files of the model's lists go.

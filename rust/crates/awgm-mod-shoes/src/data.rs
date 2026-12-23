@@ -32,8 +32,23 @@ pub const RULE_CACHE_DIR: &str = "shoes-rules";
 /// are merged (B62). Decided, Q23.
 pub const LIST_ROUTE_LIMIT: usize = 2000;
 
-fn default_rule_cache_dir() -> Option<String> {
-    Some(RULE_CACHE_DIR.to_owned())
+/// The shortest `updateInterval` of a list while lists are kept on disk, in
+/// seconds (B56). A proposal: every refresh writes the whole list to flash,
+/// changed or not.
+pub const MIN_CACHED_INTERVAL: u64 = 6 * 3600;
+
+/// Seconds of an `updateInterval` in the form shoes takes. Another form is
+/// refused by `shoes check`.
+fn seconds(interval: &str) -> Option<u64> {
+    let (number, unit) = interval.split_at_checked(interval.len().checked_sub(1)?)?;
+    let factor = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return None,
+    };
+    number.parse::<u64>().ok()?.checked_mul(factor)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,8 +101,8 @@ pub struct Model {
     pub suppress_https: bool,
     pub fallback: TargetModel,
     /// Where shoes keeps copies of the rule lists (B56): a path, one relative
-    /// to the directory of the data file, or `null` for none.
-    #[serde(default = "default_rule_cache_dir")]
+    /// to the directory of the data file, or `null`, the default, for none.
+    #[serde(default)]
     pub rule_cache_dir: Option<String>,
 }
 
@@ -106,7 +121,7 @@ impl Default for Model {
             },
             suppress_https: false,
             fallback: TargetModel::Direct,
-            rule_cache_dir: default_rule_cache_dir(),
+            rule_cache_dir: None,
         }
     }
 }
@@ -289,6 +304,13 @@ impl Model {
             }
             if !valid_url(&set.url) {
                 return Err(Invalid::at(field(), "the URL is not an HTTP(S) URL"));
+            }
+            let often = set.update_interval.as_deref().and_then(seconds);
+            if self.rule_cache_dir.is_some() && often.is_some_and(|s| s < MIN_CACHED_INTERVAL) {
+                return Err(Invalid::at(
+                    format!("ruleSets[{index}].updateInterval"),
+                    "at least 6h while lists are kept on disk (ruleCacheDir)",
+                ));
             }
             let engine = RuleSet::Remote {
                 name: list_name(&self.rule_sets, set).to_owned(),
@@ -815,7 +837,7 @@ mod tests {
                 "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
                 "dnsServers": ["udp://1.1.1.1"],
                 "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},
-                "suppressHttps": false, "fallback": "direct", "ruleCacheDir": "shoes-rules"}})
+                "suppressHttps": false, "fallback": "direct", "ruleCacheDir": null}})
         );
     }
 
@@ -879,19 +901,18 @@ mod tests {
         assert_eq!(yaml.matches("global_settings").count(), 1, "{yaml}");
     }
 
-    // B56: the lists are kept beside the data file unless the model names
-    // another directory or none.
+    // B56: lists are kept on disk only where the model says so.
     #[test]
-    fn b56_the_rule_cache_is_on_by_default() {
+    fn b56_the_rule_cache_is_off_by_default() {
         let mut file = serde_json::to_value(Data::default()).expect("serializes");
         let without = file["model"].as_object_mut().expect("an object");
         without.remove("ruleCacheDir");
         let model = serde_json::from_value::<Data>(file).expect("reads").model;
         let dir = |m: &Model| build(m, &[]).map(|c| c.rule_cache_dir);
-        let beside = PathBuf::from("/opt/etc/s/shoes-rules");
-        assert_eq!(dir(&model), Ok(Some(beside)));
+        assert_eq!(dir(&model), Ok(None));
         for (set, got) in [
             (None, None),
+            (Some("shoes-rules"), Some("/opt/etc/s/shoes-rules")),
             (Some("/opt/var/rules"), Some("/opt/var/rules")),
             (Some("lists"), Some("/opt/etc/s/lists")),
         ] {
@@ -904,6 +925,30 @@ mod tests {
             model.rule_cache_dir = Some(bad.to_owned());
             let error = dir(&model).expect_err(bad);
             assert_eq!(error.field.as_deref(), Some("ruleCacheDir"), "{bad}");
+        }
+    }
+
+    // B56: with the cache a list is not refreshed more often than the bound;
+    // without it any interval goes.
+    #[test]
+    fn b56_a_cached_list_has_a_shortest_interval() {
+        let mut model = rich();
+        model.groups.clear();
+        model.rules.clear();
+        model.fallback = TargetModel::Direct;
+        model.rule_sets[0].via = None;
+        let mut at = |cache: Option<&str>, interval: &str| {
+            model.rule_cache_dir = cache.map(str::to_owned);
+            model.rule_sets[0].update_interval = Some(interval.to_owned());
+            build(&model, &[]).map(drop).map_err(|e| e.field)
+        };
+        assert_eq!(at(None, "1s"), Ok(()));
+        let refused = Err(Some("ruleSets[0].updateInterval".to_owned()));
+        for short in ["1s", "359m", "5h"] {
+            assert_eq!(at(Some("lists"), short), refused, "{short}");
+        }
+        for long in ["6h", "360m", "21600s", "1d"] {
+            assert_eq!(at(Some("lists"), long), Ok(()), "{long}");
         }
     }
 
