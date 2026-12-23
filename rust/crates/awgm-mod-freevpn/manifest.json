@@ -1,0 +1,18 @@
+{
+  "name": "freevpn",
+  "title": {"ru": "Бесплатный VPN", "en": "Free VPN"},
+  "description": {"ru": "Cloudflare WARP: учётная запись, туннели и маскировка", "en": "Cloudflare WARP: account, tunnels and obfuscation"},
+  "bin": "awgm-mod-freevpn",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "capabilities": ["tunnels.read", "tunnels.write"],
+  "resources": ["freevpn.state"],
+  "streams": [],
+  "public": [],
+  "menu": [
+    {"section": "internet", "id": "freevpn", "href": "/freevpn",
+     "label": {"ru": "Бесплатный VPN", "en": "Free VPN"}, "order": 60}
+  ],
+  "ui": {"routes": ["/freevpn"]},
+  "schema": 1
+}
