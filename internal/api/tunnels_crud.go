@@ -24,7 +24,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/config"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/netutil"
-	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 )
 
@@ -307,11 +306,7 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	for i := range list {
 		t := &list[i]
 		byID[t.ID] = t
-		if t.Backend == "nativewg" {
-			byNDMS[nwg.NewNWGNames(t.NWGIndex).NDMSName] = t.ID
-		} else {
-			byNDMS[tunnel.NewNames(t.ID).NDMSName] = t.ID
-		}
+		byNDMS[tunnelNDMSName(t)] = t.ID
 	}
 	cur := isp
 	for hops := 0; hops <= 16; hops++ {
@@ -394,13 +389,8 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	if existing.Backend == "nativewg" && req.ISPInterface != "" && req.ISPInterface != tunnel.ISPInterfaceAuto {
 		if tunnel.IsTunnelRoute(req.ISPInterface) {
 			// Tunnel chaining: resolve parent tunnel's NDMS interface name.
-			parentID := tunnel.TunnelRouteID(req.ISPInterface)
-			if parent, err := h.store.Get(parentID); err == nil {
-				if parent.Backend == "nativewg" {
-					req.ISPInterface = nwg.NewNWGNames(parent.NWGIndex).NDMSName
-				} else {
-					req.ISPInterface = tunnel.NewNames(parentID).NDMSName
-				}
+			if parent, err := h.store.Get(tunnel.TunnelRouteID(req.ISPInterface)); err == nil {
+				req.ISPInterface = tunnelNDMSName(parent)
 			}
 		} else if ndmsID := h.svc.WANModel().IDFor(req.ISPInterface); ndmsID != "" {
 			req.ISPInterface = ndmsID

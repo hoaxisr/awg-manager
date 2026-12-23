@@ -14,6 +14,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/config"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 )
 
 // stateToStatus converts a tunnel State to the status string sent to the frontend.
@@ -137,13 +138,46 @@ func (h *TunnelsHandler) publishTunnelList(ctx context.Context) {
 // ispLabelFor — подпись маршрута для показа. У маршрута через туннель она
 // собирается из текущего имени родителя: сохранённая при выборе подпись
 // устаревает, когда родителя переименовывают.
-func ispLabelFor(store *storage.AWGTunnelStore, stored *storage.AWGTunnel) string {
-	if tunnel.IsTunnelRoute(stored.ISPInterface) {
-		if parent, err := store.Get(tunnel.TunnelRouteID(stored.ISPInterface)); err == nil && parent.Name != "" {
+// isp — выбор в виде списка панели (ispChoiceFor).
+func ispLabelFor(store *storage.AWGTunnelStore, stored *storage.AWGTunnel, isp string) string {
+	if tunnel.IsTunnelRoute(isp) {
+		if parent, err := store.Get(tunnel.TunnelRouteID(isp)); err == nil && parent.Name != "" {
 			return "Через " + parent.Name
 		}
 	}
 	return stored.ISPInterfaceLabel
+}
+
+// tunnelNDMSName — имя интерфейса нашего туннеля в NDMS.
+func tunnelNDMSName(t *storage.AWGTunnel) string {
+	if t.Backend == "nativewg" {
+		return nwg.NewNWGNames(t.NWGIndex).NDMSName
+	}
+	return tunnel.NewNames(t.ID).NDMSName
+}
+
+// ispChoiceFor — «подключение через» в том виде, в каком его предлагает список
+// в панели. NativeWG хранит имя NDMS (правка переводит его в EditTunnelWith);
+// здесь обратный перевод: WAN — имя ядра ("ISP" → "eth3"), наш туннель —
+// "tunnel:<id>". Чужой интерфейс остаётся как есть.
+func ispChoiceFor(svc TunnelService, store *storage.AWGTunnelStore, stored *storage.AWGTunnel) string {
+	isp := stored.ISPInterface
+	if stored.Backend != "nativewg" || isp == "" || isp == tunnel.ISPInterfaceAuto || tunnel.IsTunnelRoute(isp) {
+		return isp
+	}
+	if kernelName := svc.WANModel().NameForID(isp); kernelName != "" {
+		return kernelName
+	}
+	list, err := store.List()
+	if err != nil {
+		return isp
+	}
+	for i := range list {
+		if list[i].ID != stored.ID && tunnelNDMSName(&list[i]) == isp {
+			return tunnel.ISPInterfaceTunnelPrefix + list[i].ID
+		}
+	}
+	return isp
 }
 
 // BuildTunnelResponse builds a consistent tunnel response with stored data.
@@ -159,11 +193,8 @@ func BuildTunnelResponse(r *http.Request, svc TunnelService, store *storage.AWGT
 	stored, _ := store.Get(id)
 
 	ispIface := t.ISPInterface
-	// NativeWG stores NDMS IDs (e.g. "ISP"), but frontend uses kernel names (e.g. "eth3").
-	if stored != nil && stored.Backend == "nativewg" && ispIface != "" && ispIface != "auto" {
-		if kernelName := svc.WANModel().NameForID(ispIface); kernelName != "" {
-			ispIface = kernelName
-		}
+	if stored != nil {
+		ispIface = ispChoiceFor(svc, store, stored)
 	}
 
 	resp := map[string]interface{}{
@@ -199,7 +230,7 @@ func BuildTunnelResponse(r *http.Request, svc TunnelService, store *storage.AWGT
 		}
 		resp["pingCheck"] = stored.PingCheck
 		resp["connectivityCheck"] = stored.ConnectivityCheck
-		resp["ispInterfaceLabel"] = ispLabelFor(store, stored)
+		resp["ispInterfaceLabel"] = ispLabelFor(store, stored, ispIface)
 		backend := stored.Backend
 		if backend == "" {
 			backend = "kernel"
@@ -328,16 +359,8 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 			address = stored.Interface.Address
 			mtu = stored.Interface.MTU
 			awgVersion = config.ClassifyAWGVersion(&stored.Interface)
-			ispInterface = stored.ISPInterface
-			ispInterfaceLabel = ispLabelFor(h.store, stored)
-
-			// NativeWG stores NDMS IDs (e.g. "ISP"), but frontend uses kernel names (e.g. "eth3").
-			// Convert back so the dropdown can match the stored value.
-			if stored.Backend == "nativewg" && ispInterface != "" && ispInterface != "auto" {
-				if kernelName := h.svc.WANModel().NameForID(ispInterface); kernelName != "" {
-					ispInterface = kernelName
-				}
-			}
+			ispInterface = ispChoiceFor(h.svc, h.store, stored)
+			ispInterfaceLabel = ispLabelFor(h.store, stored, ispInterface)
 
 			// For running tunnels, resolve actual WAN from in-memory tracking
 			if t.State == tunnel.StateRunning && tunnel.IsTunnelRoute(stored.ISPInterface) {
@@ -372,6 +395,10 @@ func (h *TunnelsHandler) listItems(ctx context.Context) ([]tunnelItem, error) {
 						}
 						if resolvedISPInterfaceLabel == "" {
 							resolvedISPInterfaceLabel = via
+							// Через наш туннель — его имя, а не "Wireguard1".
+							if via == stored.ISPInterface && tunnel.IsTunnelRoute(ispInterface) {
+								resolvedISPInterfaceLabel = ispInterfaceLabel
+							}
 						}
 					}
 				}
