@@ -582,7 +582,7 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// Хук удаления (MODULES.md §9): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
+    /// Хук удаления (MODULES.md §4): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
     /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
     /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают.
     pub async fn hook(&self) -> Result<(), HookError> {

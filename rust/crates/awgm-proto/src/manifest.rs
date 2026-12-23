@@ -343,46 +343,46 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    const SERVERS: &str = include_str!("../testdata/manifest_servers.json");
+    const INGRESS: &str = include_str!("../testdata/manifest_ingress.json");
 
     fn expected() -> Manifest {
         let l = |ru: &str, en: &str| L10n { ru: ru.into(), en: en.into() };
         Manifest {
-            name: "servers".parse().unwrap(),
+            name: "ingress".parse().unwrap(),
             version: "3.1.0".into(),
             contract: None,
             author: None,
-            title: l("Серверы", "Servers"),
-            description: l("WireGuard- и VLESS-серверы на роутере", "…"),
-            bin: "awgm-mod-servers".into(),
+            title: l("VLESS / REALITY", "VLESS / REALITY"),
+            description: l("VLESS- и REALITY-серверы на роутере", "…"),
+            bin: "awgm-mod-ingress".into(),
             executors: vec![Executor { name: "xhttpd".into(), path: "bin/xhttpd".into() }],
             requires: Requires { modules: vec![], kmod: false },
             exclusive: None,
             capabilities: vec![Capability::TunnelsRead, Capability::NdmsRead, Capability::NdmsWrite],
-            resources: vec!["servers.list".into(), "servers.peers".into(), "servers.ingress".into()],
-            streams: vec!["servers.peerTraffic".into()],
+            resources: vec!["ingress.list".into(), "ingress.clients".into()],
+            streams: vec!["ingress.clientTraffic".into()],
             public: vec![],
             menu: vec![MenuItem {
                 section: Section::Shell(ShellSection::Servers),
-                id: "srv-wireguard".into(),
-                href: "/servers/wireguard".into(),
-                label: l("WireGuard", "WireGuard"),
-                order: 10,
+                id: "srv-vless".into(),
+                href: "/servers/vless".into(),
+                label: l("VLESS / Reality", "VLESS / Reality"),
+                order: 20,
             }],
-            ui: Ui { routes: vec!["/servers".into()] },
+            ui: Ui { routes: vec!["/servers/vless".into()] },
             schema: 1,
         }
     }
 
     fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
-        let mut v: Value = serde_json::from_str(SERVERS).unwrap();
+        let mut v: Value = serde_json::from_str(INGRESS).unwrap();
         f(&mut v);
         serde_json::to_vec(&v).unwrap()
     }
 
     #[test]
     fn manifest_parses_contract_example() {
-        assert_eq!(Manifest::parse(SERVERS.as_bytes()).unwrap(), expected());
+        assert_eq!(Manifest::parse(INGRESS.as_bytes()).unwrap(), expected());
         // В2(б): исходник без `version`, версию дописывает упаковка.
         let src = with(|v| {
             v.as_object_mut().unwrap().remove("version");
@@ -395,7 +395,7 @@ mod tests {
         });
         assert_eq!(Manifest::parse(&src).unwrap(), expected());
         // Уже со штампом — отказ.
-        assert!(matches!(stamp(SERVERS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("version")));
+        assert!(matches!(stamp(INGRESS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("version")));
         // Новый раздел меню.
         let m = Manifest::parse(&with(|v| {
             v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": "ВПН", "en": "VPN"}, "icon": "globe"});
@@ -616,13 +616,13 @@ mod tests {
         assert_eq!((m.name.as_str(), m.version.as_str()), ("x-foo", "0.4.1"));
         let src = third(|v| drop(v.as_object_mut().unwrap().remove("version")));
         assert!(matches!(stamp(&src, "3.1.0"), Err(ManifestError::Invalid(e)) if e.starts_with("version") && e.contains("сторонн")));
-        assert!(matches!(stamp(SERVERS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("дописывает упаковка")));
+        assert!(matches!(stamp(INGRESS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("дописывает упаковка")));
     }
 
     // Q11. Мутации: версия у всех; номер контракта у всех → красный.
     #[test]
     fn manifest_compatible_by_version_or_contract() {
-        let own = Manifest::parse(SERVERS.as_bytes()).unwrap();
+        let own = Manifest::parse(INGRESS.as_bytes()).unwrap();
         assert!(own.compatible("3.1.0") && !own.compatible("3.1.1"));
         let x = |c: u32| Manifest::parse(&third(|v| v["contract"] = json!(c))).unwrap();
         assert!(x(crate::CONTRACT).compatible("3.1.0"));
@@ -639,16 +639,16 @@ mod tests {
         let cases: [Case; 19] = [
             ("other.list", |v| v["resources"][1] = json!("other.list")),
             ("other.s", |v| v["streams"][0] = json!("other.s")),
-            (r"servers.a\nb", |v| v["resources"][1] = json!("servers.a\nb")),
-            (r"servers.a\rb", |v| v["streams"][0] = json!("servers.a\rb")),
-            ("servers.ключ", |v| v["streams"][0] = json!("servers.ключ")),
+            (r"ingress.a\nb", |v| v["resources"][1] = json!("ingress.a\nb")),
+            (r"ingress.a\rb", |v| v["streams"][0] = json!("ingress.a\rb")),
+            ("ingress.ключ", |v| v["streams"][0] = json!("ingress.ключ")),
             ("../bin", |v| v["bin"] = json!("../bin")),
             ("/opt/bin/x", |v| v["bin"] = json!("/opt/bin/x")),
             ("bin/../../x", |v| v["executors"][0]["path"] = json!("bin/../../x")),
             ("/api/m/firc/x", |v| v["public"] = json!(["/api/m/firc/x"])),
             ("servers/wg", |v| v["menu"][0]["href"] = json!("servers/wg")),
             ("srv", |v| v["ui"]["routes"][0] = json!("srv")),
-            ("servers", |v| v["requires"]["modules"] = json!(["firc", "servers"])),
+            ("ingress", |v| v["requires"]["modules"] = json!(["firc", "ingress"])),
             ("exclusive.group", |v| v["exclusive"] = json!({"group": ""})),
             ("Routing", |v| v["exclusive"] = json!({"group": "Routing"})),
             ("tmp/x.lock", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "tmp/x.lock", "title": "X"}]})),
@@ -665,9 +665,9 @@ mod tests {
         }
         // Законные формы тех же полей проходят.
         let ok = with(|v| {
-            v["public"] = json!(["/api/m/servers/sub"]);
+            v["public"] = json!(["/api/m/ingress/sub"]);
             v["requires"]["modules"] = json!(["firc"]);
-            v["streams"] = json!(["servers.Peer_1-x.y"]);
+            v["streams"] = json!(["ingress.Peer_1-x.y"]);
             v["executors"][0]["path"] = json!("./bin/x..y");
             v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]});
         });

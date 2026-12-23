@@ -13,6 +13,9 @@ pub struct ModuleName(String);
 /// Начало имени стороннего модуля.
 pub(crate) const THIRD_PARTY: &str = "x-";
 
+/// Имена, занятые ядром: сервер AmneziaWG ведёт оно, ему же — ресурс и страница `servers` (MODULES.md §0).
+const RESERVED: &[&str] = &["servers"];
+
 /// Id объекта у модуля (часть метки интерфейса NDMS).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OwnId(String);
@@ -21,6 +24,9 @@ impl FromStr for ModuleName {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, String> {
+        if RESERVED.contains(&s) {
+            return Err(format!("имя модуля {s:?} занято ядром"));
+        }
         // Дефис — только здесь: по нему кончается имя в `NN-awgm-<модуль>-*`.
         let b = s.strip_prefix(THIRD_PARTY).unwrap_or(s).as_bytes();
         let ok = b.len() >= 2
@@ -103,6 +109,16 @@ mod tests {
         assert!(serde_json::from_str::<ModuleName>(r#""Hello""#).is_err());
         assert!(serde_json::from_str::<OwnId>(r#""a_b""#).is_err());
         assert_eq!(serde_json::to_string(&"srv-1".parse::<OwnId>().unwrap()).unwrap(), r#""srv-1""#);
+    }
+
+    // R021. Мутация: убрать `servers` из `RESERVED` → красный.
+    #[test]
+    fn name_reserved_by_core() {
+        assert_eq!("servers".parse::<ModuleName>(), Err("имя модуля \"servers\" занято ядром".to_owned()));
+        assert!(serde_json::from_str::<ModuleName>(r#""servers""#).is_err());
+        for s in ["server", "servers1", "ingress", "x-servers"] {
+            assert!(s.parse::<ModuleName>().is_ok(), "{s}");
+        }
     }
 
     // Мутации: дефис где угодно → `a-b`, `x-a-b`, `y-ab` приняты; длина без `x-` → 16 букв после него
