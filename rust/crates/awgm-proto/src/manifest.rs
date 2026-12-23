@@ -180,10 +180,17 @@ impl Manifest {
                 return Err(ManifestError::Invalid(format!("{field}: {why}")));
             }
         }
-        for (field, s) in [("author", self.author.as_ref()), ("title.ru", Some(&self.title.ru)), ("title.en", Some(&self.title.en))] {
-            if let Some(s) = s.filter(|s| !text_ok(s)) {
-                return bad(field.to_owned(), s, "1…64 символа, не одни пробелы, без управляющих и невидимых");
-            }
+        let text = |field: String, s: &str, max: usize| {
+            if text_ok(s, max) { Ok(()) } else { bad(field, s, &format!("длина — 1…{max}, не одни пробелы, без управляющих и невидимых")) }
+        };
+        let label = |field: &str, l: &L10n| text(format!("{field}.ru"), &l.ru, LABEL_MAX).and_then(|()| text(format!("{field}.en"), &l.en, LABEL_MAX));
+        if let Some(a) = &self.author {
+            text("author".to_owned(), a, LABEL_MAX)?;
+        }
+        label("title", &self.title)?;
+        // Описания может и не быть.
+        for (l, s) in [("ru", &self.description.ru), ("en", &self.description.en)].into_iter().filter(|(_, s)| !s.is_empty()) {
+            text(format!("description.{l}"), s, TEXT_MAX)?;
         }
         let key = format!("{}.", self.name);
         for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
@@ -200,6 +207,8 @@ impl Manifest {
         let paths = std::iter::once(("bin".to_owned(), &self.bin))
             .chain(self.executors.iter().enumerate().map(|(i, e)| (format!("executors[{i}].path"), &e.path)));
         for (field, p) in paths {
+            // Путь к файлу попадает в текст отказа и в журнал.
+            text(field.clone(), p, TEXT_MAX)?;
             let path = Path::new(p);
             if path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
                 return bad(field, p, "путь — относительный, без ..");
@@ -210,21 +219,33 @@ impl Manifest {
             if !p.starts_with(&public) {
                 return bad(format!("public[{i}]"), p, &format!("путь должен начинаться с {public:?}"));
             }
+            // По этому списку решают, ставить ли сторонний модуль (Q13).
+            text(format!("public[{i}]"), p, TEXT_MAX)?;
         }
+        let addr = |field: String, s: &str| {
+            if addr_ok(s) { Ok(()) } else { bad(field, s, &format!("адрес панели: начинается с / (не //), видимые ASCII без \\, до {TEXT_MAX}")) }
+        };
+        let id = |field: String, s: &str| {
+            let ok = (1..=LABEL_MAX).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            if ok { Ok(()) } else { bad(field, s, &format!("длина — 1…{LABEL_MAX}, символы — [A-Za-z0-9._-]")) }
+        };
         for (i, r) in self.ui.routes.iter().enumerate() {
-            if !r.starts_with('/') {
-                return bad(format!("ui.routes[{i}]"), r, "адрес должен начинаться с /");
-            }
+            addr(format!("ui.routes[{i}]"), r)?;
         }
         for (i, m) in self.menu.iter().enumerate() {
-            if !m.href.starts_with('/') {
-                return bad(format!("menu[{i}].href"), &m.href, "адрес должен начинаться с /");
+            addr(format!("menu[{i}].href"), &m.href)?;
+            id(format!("menu[{i}].id"), &m.id)?;
+            label(&format!("menu[{i}].label"), &m.label)?;
+            if let Section::New { id: s, label: l, .. } = &m.section {
+                id(format!("menu[{i}].section.id"), s)?;
+                label(&format!("menu[{i}].section.label"), l)?;
             }
         }
         if let Some(x) = &self.exclusive {
             if x.group.is_empty() || !x.group.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
                 return bad("exclusive.group".to_owned(), &x.group, "символы группы — [a-z0-9-]");
             }
+            text("exclusive.group".to_owned(), &x.group, LABEL_MAX)?;
             for (i, l) in x.locks.iter().enumerate() {
                 let p = Path::new(&l.path);
                 if !p.is_absolute() || p.file_name().is_none() || p.components().any(|c| c == Component::ParentDir) {
@@ -233,9 +254,8 @@ impl Manifest {
                 if x.locks[..i].iter().any(|o| Path::new(&o.path) == p) {
                     return bad(format!("exclusive.locks[{i}].path"), &l.path, "замок назван дважды");
                 }
-                if l.title.is_empty() {
-                    return bad(format!("exclusive.locks[{i}].title"), &l.title, "название обязательно");
-                }
+                text(format!("exclusive.locks[{i}].path"), &l.path, TEXT_MAX)?;
+                text(format!("exclusive.locks[{i}].title"), &l.title, LABEL_MAX)?;
             }
         }
         if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {
@@ -245,11 +265,23 @@ impl Manifest {
     }
 }
 
-/// Строка для панели, по которой решают, чей это модуль: видна целиком и не меняет вид соседних
-/// (нулевой ширины и направляющие символы — отказ).
-fn text_ok(s: &str) -> bool {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
-    !s.trim().is_empty() && s.chars().count() <= 64 && !s.chars().any(hidden)
+/// Пределы строк, которые видит человек, в символах: имена и подписи; описание и пути.
+const LABEL_MAX: usize = 64;
+const TEXT_MAX: usize = 256;
+
+/// Строка для панели видна целиком, не рвётся и не меняет вид соседних (мягкий перенос, символы
+/// нулевой ширины, направляющие, разделители строк — отказ).
+fn text_ok(s: &str, max: usize) -> bool {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    };
+    !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden)
+}
+
+/// Адрес страницы этой панели: `//узел` и `/\узел` браузер счёл бы чужим узлом.
+fn addr_ok(s: &str) -> bool {
+    s.len() <= TEXT_MAX && s.starts_with('/') && !s.starts_with("//") && s.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
 }
 
 /// П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
@@ -311,46 +343,46 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    const SERVERS: &str = include_str!("../testdata/manifest_servers.json");
+    const INGRESS: &str = include_str!("../testdata/manifest_ingress.json");
 
     fn expected() -> Manifest {
         let l = |ru: &str, en: &str| L10n { ru: ru.into(), en: en.into() };
         Manifest {
-            name: "servers".parse().unwrap(),
+            name: "ingress".parse().unwrap(),
             version: "3.1.0".into(),
             contract: None,
             author: None,
-            title: l("Серверы", "Servers"),
-            description: l("WireGuard- и VLESS-серверы на роутере", "…"),
-            bin: "awgm-mod-servers".into(),
+            title: l("VLESS / REALITY", "VLESS / REALITY"),
+            description: l("VLESS- и REALITY-серверы на роутере", "…"),
+            bin: "awgm-mod-ingress".into(),
             executors: vec![Executor { name: "xhttpd".into(), path: "bin/xhttpd".into() }],
             requires: Requires { modules: vec![], kmod: false },
             exclusive: None,
             capabilities: vec![Capability::TunnelsRead, Capability::NdmsRead, Capability::NdmsWrite],
-            resources: vec!["servers.list".into(), "servers.peers".into(), "servers.ingress".into()],
-            streams: vec!["servers.peerTraffic".into()],
+            resources: vec!["ingress.list".into(), "ingress.clients".into()],
+            streams: vec!["ingress.clientTraffic".into()],
             public: vec![],
             menu: vec![MenuItem {
                 section: Section::Shell(ShellSection::Servers),
-                id: "srv-wireguard".into(),
-                href: "/servers/wireguard".into(),
-                label: l("WireGuard", "WireGuard"),
-                order: 10,
+                id: "srv-vless".into(),
+                href: "/servers/vless".into(),
+                label: l("VLESS / Reality", "VLESS / Reality"),
+                order: 20,
             }],
-            ui: Ui { routes: vec!["/servers".into()] },
+            ui: Ui { routes: vec!["/servers/vless".into()] },
             schema: 1,
         }
     }
 
     fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
-        let mut v: Value = serde_json::from_str(SERVERS).unwrap();
+        let mut v: Value = serde_json::from_str(INGRESS).unwrap();
         f(&mut v);
         serde_json::to_vec(&v).unwrap()
     }
 
     #[test]
     fn manifest_parses_contract_example() {
-        assert_eq!(Manifest::parse(SERVERS.as_bytes()).unwrap(), expected());
+        assert_eq!(Manifest::parse(INGRESS.as_bytes()).unwrap(), expected());
         // В2(б): исходник без `version`, версию дописывает упаковка.
         let src = with(|v| {
             v.as_object_mut().unwrap().remove("version");
@@ -363,7 +395,7 @@ mod tests {
         });
         assert_eq!(Manifest::parse(&src).unwrap(), expected());
         // Уже со штампом — отказ.
-        assert!(matches!(stamp(SERVERS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("version")));
+        assert!(matches!(stamp(INGRESS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("version")));
         // Новый раздел меню.
         let m = Manifest::parse(&with(|v| {
             v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": "ВПН", "en": "VPN"}, "icon": "globe"});
@@ -453,29 +485,97 @@ mod tests {
     #[test]
     fn manifest_shown_text_visible() {
         type Put = fn(&mut Value, &str);
-        let fields: [(&str, Put); 3] = [
-            ("author", |v, s| v["author"] = json!(s)),
-            ("title.ru", |v, s| v["title"]["ru"] = json!(s)),
-            ("title.en", |v, s| v["title"]["en"] = json!(s)),
+        fn lock(v: &mut Value, path: &str, title: &str) {
+            v["exclusive"] = json!({"group": "g", "locks": [{"path": path, "title": title}]});
+        }
+        fn section(v: &mut Value, ru: &str, en: &str) {
+            v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": ru, "en": en}, "icon": "globe"});
+        }
+        // Поле, предел, обязательное начало, запись.
+        let fields: [(&str, usize, &str, Put); 14] = [
+            ("author", 64, "", |v, s| v["author"] = json!(s)),
+            ("title.ru", 64, "", |v, s| v["title"]["ru"] = json!(s)),
+            ("title.en", 64, "", |v, s| v["title"]["en"] = json!(s)),
+            ("description.ru", 256, "", |v, s| v["description"]["ru"] = json!(s)),
+            ("description.en", 256, "", |v, s| v["description"]["en"] = json!(s)),
+            ("menu[0].label.ru", 64, "", |v, s| v["menu"][0]["label"]["ru"] = json!(s)),
+            ("menu[0].label.en", 64, "", |v, s| v["menu"][0]["label"]["en"] = json!(s)),
+            ("menu[0].section.label.ru", 64, "", |v, s| section(v, s, "a")),
+            ("menu[0].section.label.en", 64, "", |v, s| section(v, "a", s)),
+            ("exclusive.locks[0].title", 64, "", |v, s| lock(v, "/tmp/x", s)),
+            ("exclusive.locks[0].path", 256, "/", |v, s| lock(v, s, "X")),
+            ("public[0]", 256, "/api/m/x-foo/", |v, s| v["public"] = json!([s])),
+            ("bin", 256, "", |v, s| v["bin"] = json!(s)),
+            ("executors[0].path", 256, "", |v, s| v["executors"][0]["path"] = json!(s)),
         ];
-        let long = "a".repeat(65);
-        let mut bad: Vec<String> = ["", " ", "\u{a0}\u{3000} ", "a\nb", long.as_str()].map(str::to_owned).into();
-        for r in ['\u{200B}'..='\u{200F}', '\u{202A}'..='\u{202E}', '\u{2066}'..='\u{2069}', '\u{FEFF}'..='\u{FEFF}'] {
+        let mut bad = vec!["a\nb".to_owned()];
+        for r in [
+            '\u{AD}'..='\u{AD}',
+            '\u{61C}'..='\u{61C}',
+            '\u{200B}'..='\u{200F}',
+            '\u{2028}'..='\u{202E}',
+            '\u{2060}'..='\u{2064}',
+            '\u{2066}'..='\u{2069}',
+            '\u{FEFF}'..='\u{FEFF}',
+        ] {
             bad.extend(r.map(|c| format!("a{c}b")));
         }
-        for (field, put) in fields {
-            for s in &bad {
-                match Manifest::parse(&third(|v| put(v, s))) {
+        for (field, max, head, put) in fields {
+            let mut bad = bad.clone();
+            bad.push("я".repeat(max + 1 - head.len()));
+            if head.is_empty() {
+                bad.extend([" ", "\u{a0}\u{3000} "].map(str::to_owned));
+            }
+            // Описания может и не быть.
+            if head.is_empty() && !field.starts_with("description") {
+                bad.push(String::new());
+            }
+            for s in bad.iter().map(|s| format!("{head}{s}")) {
+                match Manifest::parse(&third(|v| put(v, &s))) {
                     Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{field} {s:?}: {e}"),
                     r => panic!("{field} {s:?}: {r:?}"),
                 }
             }
-            for s in ["я".repeat(64), "Ünï «Ко» — 日本 & Co.".to_owned()] {
-                Manifest::parse(&third(|v| put(v, &s))).unwrap();
+            for s in ["я".repeat(max - head.len()), "Ünï «Ко» — 日本 & Co.".to_owned()] {
+                Manifest::parse(&third(|v| put(v, &format!("{head}{s}")))).unwrap();
             }
         }
+        Manifest::parse(&third(|v| v["description"] = json!({"ru": "", "en": ""}))).unwrap();
+        let group = |n: usize| Manifest::parse(&third(|v| v["exclusive"] = json!({"group": "g".repeat(n)})));
+        assert!(group(64).is_ok() && group(65).is_err());
         // Название модуля каталога — по тому же правилу.
         assert!(Manifest::parse(&with(|v| v["title"]["ru"] = json!("\u{202E}x"))).is_err());
+    }
+
+    // Адрес не уводит на чужой узел, id — без сюрпризов. Мутация: снять любое из условий или проверку
+    // одного из полей → красный.
+    #[test]
+    fn manifest_addresses_and_ids_strict() {
+        type Put = fn(&mut Value, &str);
+        fn check(fields: &[(&str, Put)], bad: &[&str], ok: &[&str]) {
+            for (field, put) in fields {
+                for s in bad {
+                    match Manifest::parse(&with(|v| put(v, s))) {
+                        Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{field} {s:?}: {e}"),
+                        r => panic!("{field} {s:?}: {r:?}"),
+                    }
+                }
+                for s in ok {
+                    Manifest::parse(&with(|v| put(v, s))).unwrap();
+                }
+            }
+        }
+        let long = |n: usize| format!("/{}", "a".repeat(n - 1));
+        check(
+            &[("menu[0].href", |v, s| v["menu"][0]["href"] = json!(s)), ("ui.routes[0]", |v, s| v["ui"]["routes"][0] = json!(s))],
+            &["", "a/b", "//evil.example/x", "/\\evil.example", "/a\\b", "/a b", "/я", "/a\nb", "/a\u{202e}b", &long(257)],
+            &["/", "/a", "/a//b?c=%20&d#e", &long(256)],
+        );
+        check(
+            &[("menu[0].id", |v, s| v["menu"][0]["id"] = json!(s)), ("menu[0].section.id", |v, s| v["menu"][0]["section"] = json!({"id": s, "label": {"ru": "В", "en": "V"}, "icon": "globe"}))],
+            &["", "a b", "a/b", "я", "a\nb", "a\u{202e}b", &"a".repeat(65)],
+            &["srv-wireguard", "A.b_1", &"a".repeat(64)],
+        );
     }
 
     // Q11: чужой контракт узнаётся и там, где строгий разбор отказывает. Мутации: без сверки имени →
@@ -516,13 +616,13 @@ mod tests {
         assert_eq!((m.name.as_str(), m.version.as_str()), ("x-foo", "0.4.1"));
         let src = third(|v| drop(v.as_object_mut().unwrap().remove("version")));
         assert!(matches!(stamp(&src, "3.1.0"), Err(ManifestError::Invalid(e)) if e.starts_with("version") && e.contains("сторонн")));
-        assert!(matches!(stamp(SERVERS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("дописывает упаковка")));
+        assert!(matches!(stamp(INGRESS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("дописывает упаковка")));
     }
 
     // Q11. Мутации: версия у всех; номер контракта у всех → красный.
     #[test]
     fn manifest_compatible_by_version_or_contract() {
-        let own = Manifest::parse(SERVERS.as_bytes()).unwrap();
+        let own = Manifest::parse(INGRESS.as_bytes()).unwrap();
         assert!(own.compatible("3.1.0") && !own.compatible("3.1.1"));
         let x = |c: u32| Manifest::parse(&third(|v| v["contract"] = json!(c))).unwrap();
         assert!(x(crate::CONTRACT).compatible("3.1.0"));
@@ -539,16 +639,16 @@ mod tests {
         let cases: [Case; 19] = [
             ("other.list", |v| v["resources"][1] = json!("other.list")),
             ("other.s", |v| v["streams"][0] = json!("other.s")),
-            (r"servers.a\nb", |v| v["resources"][1] = json!("servers.a\nb")),
-            (r"servers.a\rb", |v| v["streams"][0] = json!("servers.a\rb")),
-            ("servers.ключ", |v| v["streams"][0] = json!("servers.ключ")),
+            (r"ingress.a\nb", |v| v["resources"][1] = json!("ingress.a\nb")),
+            (r"ingress.a\rb", |v| v["streams"][0] = json!("ingress.a\rb")),
+            ("ingress.ключ", |v| v["streams"][0] = json!("ingress.ключ")),
             ("../bin", |v| v["bin"] = json!("../bin")),
             ("/opt/bin/x", |v| v["bin"] = json!("/opt/bin/x")),
             ("bin/../../x", |v| v["executors"][0]["path"] = json!("bin/../../x")),
             ("/api/m/firc/x", |v| v["public"] = json!(["/api/m/firc/x"])),
             ("servers/wg", |v| v["menu"][0]["href"] = json!("servers/wg")),
             ("srv", |v| v["ui"]["routes"][0] = json!("srv")),
-            ("servers", |v| v["requires"]["modules"] = json!(["firc", "servers"])),
+            ("ingress", |v| v["requires"]["modules"] = json!(["firc", "ingress"])),
             ("exclusive.group", |v| v["exclusive"] = json!({"group": ""})),
             ("Routing", |v| v["exclusive"] = json!({"group": "Routing"})),
             ("tmp/x.lock", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "tmp/x.lock", "title": "X"}]})),
@@ -565,9 +665,9 @@ mod tests {
         }
         // Законные формы тех же полей проходят.
         let ok = with(|v| {
-            v["public"] = json!(["/api/m/servers/sub"]);
+            v["public"] = json!(["/api/m/ingress/sub"]);
             v["requires"]["modules"] = json!(["firc"]);
-            v["streams"] = json!(["servers.Peer_1-x.y"]);
+            v["streams"] = json!(["ingress.Peer_1-x.y"]);
             v["executors"][0]["path"] = json!("./bin/x..y");
             v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]});
         });

@@ -573,3 +573,64 @@ fn up_release_install_end_to_end() {
     assert_eq!(std::fs::read(&file).unwrap(), saved);
     assert_eq!(alive(&d), [] as [&str; 0]);
 }
+
+// Q10, Q13, B28: сторонний модуль из архива, собранного без наших скриптов, — настоящие ядро,
+// `awgm-fetch` и процесс. `awgm-mod-hello` под чужим именем `ready` не получит (имя в нём зашито),
+// поэтому проверяется запуск, а не `running`. Мутации: ядро не берёт `file:///`
+// и в dev-сборке; строка `done` не читается → красный.
+#[test]
+fn up_third_party_end_to_end() {
+    check_bins();
+    let d = TmpDir::new("third");
+    let (tree, ar) = (d.join("tree"), d.join("x-demo.tar.zst"));
+    std::fs::create_dir(&tree).unwrap();
+    let manifest = json!({
+        "name": "x-demo", "version": "0.4.1", "contract": awgm_proto::CONTRACT, "author": "Автор", "title": {"ru": "Демо", "en": "Demo"},
+        "description": {"ru": "", "en": ""}, "bin": "demo", "executors": [], "requires": {"modules": [], "kmod": false}, "capabilities": [],
+        "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
+    });
+    std::fs::write(tree.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::copy(bins().join("awgm-mod-hello"), tree.join("demo")).unwrap();
+    let pack = Command::new("sh").args(["-c", "tar --format=ustar -C \"$1\" -cf - . | zstd -q > \"$2\"", "sh"]).arg(&tree).arg(&ar).status().unwrap();
+    assert!(pack.success());
+    let Dev { mut up, mut seen, addr, ev, rx } = start_up(&["--module", "hello"], &d);
+    let post = |path: &str, body: Value| {
+        let (st, b) = call(&addr, "POST", &format!("/api/modules/{path}"), Some(body));
+        assert_eq!(st, 202, "{b}");
+        until_event(&ev, invalidated("modules", "finished"));
+        serde_json::from_str::<Value>(&call(&addr, "GET", "/api/modules/catalog", None).1).unwrap()
+    };
+    // Узел не отвечает: отказ называет его, но не ссылку.
+    let c = post("probe", json!({"url": "https://127.0.0.1:1/SECRET?key=SECRET"}));
+    assert_eq!((&c["probeError"]["code"], &c["pending"]), (&json!("download_failed"), &Value::Null), "{c}");
+    assert!(!c.to_string().contains("SECRET"), "{c}");
+
+    let url = format!("file://{}", ar.display());
+    let c = post("probe", json!({"url": url}));
+    let p = &c["pending"];
+    assert_eq!((&c["probeError"], &p["name"], &p["version"], &p["source"]), (&Value::Null, &json!("x-demo"), &json!("0.4.1"), &json!(url)), "{c}");
+    assert_eq!(p["size"], std::fs::metadata(&ar).unwrap().len());
+    let mods = d.join("root/opt/lib/awg-manager/modules");
+    let staged = std::fs::read_dir(&mods).unwrap().map(|e| e.unwrap().file_name());
+    assert_eq!(staged.collect::<Vec<_>>(), [".staging"]);
+
+    let c = post("confirm", json!({"sha256": p["sha256"]}));
+    assert_eq!((&c["errors"], &c["pending"]), (&json!({}), &Value::Null), "{c}");
+    let row = modules(&addr).into_iter().find(|m| m["name"] == "x-demo").unwrap();
+    assert_eq!((&row["source"], &row["version"]), (&json!("thirdParty"), &json!("0.4.1")));
+    // Процесс запущен: его строка в журнале ядра.
+    until_line(&rx, &mut seen, |l| l.contains(" [x-demo] ").then_some(()));
+    let home = mods.join("x-demo");
+    assert_eq!(std::fs::read_link(home.join("current")).unwrap(), Path::new("0.4.1"));
+    let origin: Value = serde_json::from_slice(&std::fs::read(home.join("0.4.1/origin.json")).unwrap()).unwrap();
+    assert_eq!(origin, json!({"url": url, "sha256": p["sha256"]}));
+    assert!(!mods.join(".staging").exists());
+
+    let c = post("x-demo/uninstall", json!({"settings": "delete", "force": true}));
+    assert_eq!(c["errors"], json!({}));
+    assert!(!home.exists());
+    kill("-TERM", up.pid);
+    assert!(up.wait().success(), "{seen:#?}");
+    seen.extend(rx.try_iter());
+    assert!(!seen.iter().any(|l| l.contains("SECRET")), "{seen:#?}");
+}

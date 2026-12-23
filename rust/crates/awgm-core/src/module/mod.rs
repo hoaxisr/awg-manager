@@ -93,6 +93,8 @@ impl Found {
     }
 }
 
+const NO_KMOD: &str = "requires.kmod не поддержан";
+
 /// Причина `outdated` стороннего модуля (Q11).
 pub(crate) fn wrong_contract() -> String {
     format!("нужна версия модуля для контракта {CONTRACT}")
@@ -173,6 +175,13 @@ pub struct ModuleInfo {
     /// «Запустить» применимо (F3): `stopped`/`failed` и ожидание по `/blocked`; ожидание
     /// `requires.modules` — нет (П16).
     pub startable: bool,
+}
+
+impl ModuleInfo {
+    /// Файлы повреждены (B14); чужой контракт — не порча.
+    pub fn broken(&self) -> bool {
+        self.manifest.is_none() && self.state == ModuleState::Failed
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -573,7 +582,7 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// Хук удаления (MODULES.md §9): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
+    /// Хук удаления (MODULES.md §4): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
     /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
     /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают.
     pub async fn hook(&self) -> Result<(), HookError> {

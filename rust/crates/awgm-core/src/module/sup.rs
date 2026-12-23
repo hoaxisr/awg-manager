@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Boot, Env, Found, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
+use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
 use crate::bus::{Bus, Event};
 use crate::log;
 use crate::tunnel::record::TunnelId;
@@ -61,8 +61,10 @@ pub(crate) enum Cmd {
     Hold(oneshot::Receiver<()>),
 }
 
-/// Почему модуль в `waiting`.
+/// Чего ждёт модуль: в `waiting`, а `Missing` — в `failed`.
 enum Wait {
+    /// Модуля из `requires.modules` нет: `failed` (MODULES.md §3), пока его не поставят.
+    Missing(ModuleName),
     /// `requires.modules`: первый из списка не в `running`.
     Requires(Dep),
     /// `POST /blocked` и выход с 69.
@@ -738,9 +740,10 @@ impl Owner {
         }
         // В6(а): до первого потребителя.
         if m.requires.kmod {
-            return self.failed("requires.kmod не поддержан");
+            return self.failed(NO_KMOD);
         }
         if let Some(x) = m.requires.modules.iter().find(|x| self.peer_state(x.as_str()).is_none()) {
+            self.wait = Some(Wait::Missing(x.clone()));
             return self.failed(format!("нет модуля {x}"));
         }
         self.requires_or_launch();
@@ -992,6 +995,13 @@ impl Owner {
                 self.renew(&dep);
                 if self.awaited() == Some(&dep) {
                     self.check(dep, Met::Event);
+                }
+            }
+            // Недостающий появился: первое его событие после `adopt`. Занятый не трогается — его
+            // удаляют или заменяют.
+            CoreEvent::ModuleChanged { name, .. } if matches!(&self.wait, Some(Wait::Missing(x)) if x == name) => {
+                if !self.claimed() && self.run.is_none() {
+                    self.begin();
                 }
             }
             CoreEvent::ModuleChanged { name, state: ModuleState::Running } => {
@@ -1600,13 +1610,52 @@ pub(crate) mod tests {
         let i = module(&x.d, "aa", UP_SLEEP);
         x.adopt(i).unwrap();
         x.expect("aa", Starting).await;
-        x.m.start("bb").await.unwrap();
+        x.m.sync().await;
+        assert_eq!(x.info("bb").state, Waiting);
         x.expect("bb", Waiting).await;
         assert_eq!(x.info("bb").waiting_for, Some(Dep { kind: DepKind::Module, id: "aa".into() }));
         x.ready("aa").await;
         x.expect("bb", Starting).await;
         x.up("bb").await;
         assert_eq!(x.count("bb"), 1);
+        x.fin().await;
+    }
+
+    // Требуемое появилось — модуль встаёт сам, без «Запустить». Мутации: не ждать появления; ждать
+    // любой модуль, а не названного в причине → лишняя строка; занятый не пропускать → красный.
+    #[tokio::test]
+    async fn missing_requires_adopted_wakes() {
+        let two = || vec!["aa".parse().unwrap(), "cc".parse().unwrap()];
+        let mut x = mx(|d| vec![edit(module(d, "bb", UP_SLEEP), |m| m.requires.modules = two())]).await;
+        x.expect("bb", Failed).await;
+        assert_eq!((x.reason("bb").as_str(), x.info("bb").startable), ("нет модуля aa", true));
+        // Занятый не трогается: идёт его удаление или замена.
+        let c = x.m.claim("bb").await.unwrap();
+        let i = module(&x.d, "zz", UP_SLEEP);
+        x.adopt(i).unwrap();
+        x.expect("zz", Starting).await;
+        let i = module(&x.d, "aa", UP_SLEEP);
+        x.adopt(i).unwrap();
+        x.expect("aa", Starting).await;
+        x.m.sync().await;
+        assert_eq!((x.reason("bb").as_str(), changes(&mut x, "bb")), ("нет модуля aa", vec![]));
+        drop(c);
+        // Одно появилось, другого всё ещё нет.
+        x.ready("aa").await;
+        x.m.sync().await;
+        assert_eq!((x.info("bb").state, x.reason("bb").as_str()), (Failed, "нет модуля cc"));
+        changes(&mut x, "bb");
+        x.ready("zz").await;
+        x.m.sync().await;
+        assert_eq!(changes(&mut x, "bb"), vec![]);
+        let i = module(&x.d, "cc", UP_SLEEP);
+        x.adopt(i).unwrap();
+        x.expect("cc", Starting).await;
+        x.m.sync().await;
+        assert_eq!(x.info("bb").state, Waiting);
+        x.ready("cc").await;
+        x.m.sync().await;
+        assert_eq!(x.info("bb").state, Starting);
         x.fin().await;
     }
 

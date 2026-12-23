@@ -152,9 +152,9 @@ mod tests {
                  "requires": [],
                  "archives": {"mipsel": ar("https://h/firc-mipsel.tar.zst"), "mips": ar("https://h/firc-mips.tar.zst"),
                               "aarch64": ar("file:///opt/firc-aarch64.tar.zst")}},
-                {"name": "servers", "title": {"ru": "Серверы", "en": "Servers"}, "description": {"ru": "р", "en": "d"},
+                {"name": "ingress", "title": {"ru": "VLESS / REALITY", "en": "VLESS / REALITY"}, "description": {"ru": "р", "en": "d"},
                  "requires": ["firc"],
-                 "archives": {"mipsel": ar("https://h/servers-mipsel.tar.zst")}}
+                 "archives": {"mipsel": ar("https://h/ingress-mipsel.tar.zst")}}
             ]
         })
     }
@@ -189,17 +189,17 @@ mod tests {
                     ]),
                 },
                 Entry {
-                    name: n("servers"),
-                    title: l("Серверы", "Servers"),
+                    name: n("ingress"),
+                    title: l("VLESS / REALITY", "VLESS / REALITY"),
                     description: l("р", "d"),
                     requires: vec![n("firc")],
-                    archives: BTreeMap::from([("mipsel".into(), ar("https://h/servers-mipsel.tar.zst"))]),
+                    archives: BTreeMap::from([("mipsel".into(), ar("https://h/ingress-mipsel.tar.zst"))]),
                 },
             ],
         };
         let got = Catalog::parse(&with(|_| {})).unwrap();
         assert_eq!(got, want);
-        assert_eq!(got.get("servers").unwrap().requires, vec![n("firc")]);
+        assert_eq!(got.get("ingress").unwrap().requires, vec![n("firc")]);
         assert!(got.get("nope").is_none());
 
         type Case = (&'static str, fn(&mut Value), &'static str);
@@ -215,13 +215,13 @@ mod tests {
                 "firc.archives.mips.url: нужен https:// или file:///"),
             ("зависимость от отсутствующего", |v| v["modules"][1]["requires"] = json!(["ghost"]),
                 "\"ghost\": модуля нет в каталоге"),
-            ("цикл", |v| v["modules"][0]["requires"] = json!(["servers"]), "цикл firc -> servers -> firc"),
+            ("цикл", |v| v["modules"][0]["requires"] = json!(["ingress"]), "цикл firc -> ingress -> firc"),
             ("size 0", |v| v["modules"][0]["archives"]["mips"]["size"] = json!(0), "archives.mips.size"),
             ("unpackedSize 0", |v| v["modules"][0]["archives"]["mips"]["unpackedSize"] = json!(0), "archives.mips.unpackedSize"),
             ("лишнее поле у Entry", |v| v["modules"][0]["colour"] = json!("red"), "unknown field `colour`"),
             ("лишнее поле у Catalog", |v| v["colour"] = json!("red"), "unknown field `colour`"),
             ("лишнее поле у Archive", |v| v["modules"][0]["archives"]["mips"]["colour"] = json!("red"), "unknown field `colour`"),
-            ("себя", |v| v["modules"][1]["requires"] = json!(["servers"]), "servers.requires = \"servers\": модуль не зависит от себя"),
+            ("себя", |v| v["modules"][1]["requires"] = json!(["ingress"]), "ingress.requires = \"ingress\": модуль не зависит от себя"),
             ("пустой sha", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(""), "archives.mips.sha256 = \"\""),
         ];
         for (what, f, want) in cases {

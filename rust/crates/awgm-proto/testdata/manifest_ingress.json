@@ -1,0 +1,19 @@
+{
+  "name": "ingress",
+  "version": "3.1.0",
+  "title": {"ru": "VLESS / REALITY", "en": "VLESS / REALITY"},
+  "description": {"ru": "VLESS- и REALITY-серверы на роутере", "en": "…"},
+  "bin": "awgm-mod-ingress",
+  "executors": [{"name": "xhttpd", "path": "bin/xhttpd"}],
+  "requires": {"modules": [], "kmod": false},
+  "capabilities": ["tunnels.read", "ndms.read", "ndms.write"],
+  "resources": ["ingress.list", "ingress.clients"],
+  "streams": ["ingress.clientTraffic"],
+  "public": [],
+  "menu": [
+    {"section": "servers", "id": "srv-vless", "href": "/servers/vless",
+     "label": {"ru": "VLESS / Reality", "en": "VLESS / Reality"}, "order": 20}
+  ],
+  "ui": {"routes": ["/servers/vless"]},
+  "schema": 1
+}

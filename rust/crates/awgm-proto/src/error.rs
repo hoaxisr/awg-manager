@@ -71,7 +71,7 @@ impl Code {
     }
 }
 
-/// Тело ошибки. `code` — строка, а не `Code`: доменные коды модуля (`servers.peer_exists`)
+/// Тело ошибки. `code` — строка, а не `Code`: доменные коды модуля (`ingress.client_exists`)
 /// идут тем же телом.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorBody {
