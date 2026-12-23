@@ -293,6 +293,7 @@ export interface TunnelsStore extends PollingStore<TunnelsSnapshot> {
 export const tunnels: TunnelsStore = {
 	subscribe: basePolling.subscribe,
 	peek: basePolling.peek,
+	load: basePolling.load,
 	refetch: basePolling.refetch,
 	invalidate: basePolling.invalidate,
 	applyMutationResponse: basePolling.applyMutationResponse,

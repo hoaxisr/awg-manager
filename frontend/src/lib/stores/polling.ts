@@ -17,6 +17,8 @@ export interface PollingStore<T> extends Readable<PollingState<T>> {
         invalidate?: Invalidator<PollingState<T>>,
     ) => () => void;
     refetch: () => Promise<void>;
+    /** Дождаться первого снимка: годится и запрос, который уже идёт. */
+    load: () => Promise<void>;
     invalidate: () => void;
     applyMutationResponse: (data: T) => void;
     /**
@@ -186,6 +188,7 @@ export function createPollingStore<T>(
         peek() {
             return get(state);
         },
+        load: doFetch,
         async refetch() {
             if (!inflight) return doFetch();
             // Идущий запрос стартовал до вызова и может нести прежнее состояние:
