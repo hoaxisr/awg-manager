@@ -149,10 +149,10 @@ fn own_origin(h: &HeaderMap, host: &Authority) -> bool {
         _ => return false,
     };
     let Ok(origin) = Authority::try_from(origin) else { return false };
-    // `None` — после узла не порт, перед узлом — имя пользователя.
+    // `None` — после узла не порт, перед узлом — имя пользователя. `parse` берёт и `+80`.
     let port = |a: &Authority| match a.as_str().strip_prefix(a.host())? {
         "" => Some(default),
-        p => p.strip_prefix(':')?.parse::<u16>().ok(),
+        p => p.strip_prefix(':').filter(|p| p.bytes().all(|b| b.is_ascii_digit()))?.parse::<u16>().ok(),
     };
     origin.host().eq_ignore_ascii_case(host.host()) && port(&origin).is_some_and(|p| port(host) == Some(p))
 }
@@ -927,7 +927,7 @@ mod tests {
             async move { r.oneshot(q.body(Body::empty()).unwrap()).await.unwrap().status().as_u16() }
         };
         const OWN: &str = "127.0.0.1:8090";
-        let foreign: [&[&str]; 14] = [
+        let foreign: [&[&str]; 15] = [
             &["http://evil.example"],
             &["http://evil.example:8090"],
             &["http://127.0.0.1"],
@@ -940,6 +940,7 @@ mod tests {
             &["http://127.0.0.1:8090/"],
             &["http://x@127.0.0.1:8090"],
             &["http://127.0.0.1:"],
+            &["http://127.0.0.1:+8090"],
             &["http://127.0.0.1:8090", "http://127.0.0.1:8090"],
             &["http://127.0.0.1:8090", "http://evil.example"],
         ];
@@ -948,6 +949,9 @@ mod tests {
                 assert_eq!(call(Some(up), OWN, o).await, 403, "{up} {o:?}");
             }
             assert_eq!(call(None, OWN, o).await, 404, "без Upgrade {o:?}");
+        }
+        for host in ["127.0.0.1:", "127.0.0.1:+8090"] {
+            assert_eq!(call(Some("websocket"), host, &["http://127.0.0.1:8090"]).await, 403, "{host}");
         }
         assert_eq!(call(Some("websocket"), "127.0.0.1:", &["http://127.0.0.1:"]).await, 403);
         for (host, o) in [
