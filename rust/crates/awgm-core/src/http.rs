@@ -537,7 +537,7 @@ fn refused(name: &str, e: Refused) -> ApiError {
     match e {
         Refused::NotFound => action_error(name, ActionError::NotFound),
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над модулями"),
-        Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля"),
+        Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
         Refused::Dependents(v) => {
             let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");

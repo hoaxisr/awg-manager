@@ -3195,9 +3195,10 @@ while :; do sleep 1000 & wait; done"#;
     async fn probe_url_rules() {
         let x = ix(|_| Vec::new()).await;
         let long = format!("https://h/{}", "a".repeat(URL_MAX));
-        for u in ["", "http://h/a", "ftp://h/a", "https://", "https:///a", "https://?a", "https://user:p@h/a", "https://u@h", "https://h\\@good/a", " https://h/a", "https://h/a\u{202e}", "https://h/a b", "file://h/a", &long] {
+        for u in ["", "http://h/a", "ftp://h/a", "https://", "https:///a", "https://?a", "https://user:p@h/a", "https://u@h", "https://h\\@good/a", " https://h/a", "https://h/a\u{202e}", "https://h/a?key=ключ", "https://h/a b", "file://h/a", &long] {
             assert_eq!(x.inst.probe(u).await, Err(Refused::BadUrl), "{u}");
-            assert_eq!(x.call("POST", "/api/modules/probe", &json!({"url": u}).to_string()).await.0, 400, "{u}");
+            let why = "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов";
+            assert_eq!(x.call("POST", "/api/modules/probe", &json!({"url": u}).to_string()).await, (400, json!({"code": "invalid_body", "message": why})), "{u}");
         }
         assert_eq!(url_ok("file:///a"), cfg!(feature = "dev"));
         assert!(x.inst.view().operation.is_none() && x.reqs().is_empty() && !x.has("mods"));
