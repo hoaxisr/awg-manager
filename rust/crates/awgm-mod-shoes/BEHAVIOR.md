@@ -14,10 +14,10 @@ answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
 The names of the lists and their ranges are from `0aa3b8a7`, the released
 `0.3.8-awgm.3` (B48, B59), checked through the module in the devkit.
-Status: Q1-Q18 and Q20 are decided (2026-12-21 to 2026-12-23); Q19, Q21, Q22,
-Q23 and Q24 are open. **The module must not be run on a router until Q24 is
-solved** (B51), and **the first thing to check on a router is what `reject` does
-to a route while shoes runs** (Q17).
+Status: Q1-Q20, Q22, Q23 and Q26 are decided (2026-12-21 to 2026-12-23); Q21 is
+open (a router check), and Q24 and Q25 are being fixed in shoes `0.3.8-awgm.4`. **The module must not be run on a router until Q24 is solved** (B51),
+and **the first thing to check on a router is what `reject` does to a route
+while shoes runs** (Q17).
 B1-B37 cover the library part, B38-B65 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
@@ -120,7 +120,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B15 - Rules keep their order; the first match decides.** Source:
   `internal/singbox/router/types.go`, shoes `src/client_proxy_selector.rs`.
-  Source addresses, destination and "is QUIC" must all hold; inside the
+  Source addresses, destination and "is QUIC" must all hold. **A rule by source
+  address may not match a LAN client**: by default the router masquerades
+  clients into the TUN, so they arrive as `172.18.0.1` (Q26). Inside the
   destination, names, suffixes, addresses and rule sets are alternatives. A
   suffix covers the name itself. The fallback is the last rule. A rule that
   looks at addresses does not make shoes resolve the name (`no_resolve`):
@@ -997,7 +999,7 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   goes direct by the router's routes. Options: (a) accept and say so in the
   panel; (b) shoes reports the address ranges of its sets through the controller;
   (c) the module downloads the lists too. Recommendation: (b). Decision
-  (2026-12-22): (b) - shoes reports the ranges through its controller and the
+  (2026-12-22, by the author of the PR): (b) - shoes reports the ranges through its controller and the
   module adds routes. Done with shoes `0.3.8-awgm.3`, B59-B62.
 - **Q17 - Traffic of routed addresses while shoes is down.** A static route to a
   missing device is inactive, so tunnel traffic by address would go direct while
@@ -1044,7 +1046,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   module computes the same hash from the URL and the format (B48), which ties it
   to shoes' internals. Options: (a) keep, with a test against shoes' output;
   (b) shoes prints the URL, without query, or reports it in `shoesReload`.
-  Recommendation: (b). Decision (2026-12-22): shoes names a failed list by a tag
+  Recommendation: (b). Decision
+  (2026-12-22, by the author of the PR): shoes names a failed list by a tag
   from the configuration or by a URL without secrets. Done with shoes
   `0.3.8-awgm.3`, B48.
 - **Q19 - Which clients use the engine.** As in 2.x Fake DNS mode, a client is
@@ -1053,7 +1056,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   the redirect of 2.x. Options: (a) leave it to the user, as now; (b) the core
   or the module offers to set the DNS server of a segment or policy; this is a new
   behaviour, not a port. Recommendation: (a) until the servers module, which
-  brings the redirect. Decision: - .
+  brings the redirect. Decision (2026-12-23): (a), it stays as it is; the page of
+  the module will need a hint with the address.
 
 - **Q20 - A start before the network is there.** The right is kept across a
   reboot and the core starts modules without waiting for WAN, so shoes can start
@@ -1114,14 +1118,18 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   change of the model.
   Recommendation: (d) after `ip route get <endpoint>` on a router shows that it
   is needed; if (d) is not taken then, (b), because lists cannot be checked by
-  hand. Decision: - .
+  hand. Decision: - . It waits
+  for the maintainer's check on a router (2026-12-23); nothing to do in the
+  module until then.
 - **Q22 - The end of a reload is read from the log.** `--ready-fd` of shoes
   tells about the first start only. At a reload the module still takes the lines
   `Servers ready` and `Reload rejected;` as the sign that an attempt ended and
   then reads `shoesReload` (B37), so their wording is a contract between the two
   programs that only tests hold. Options: (a) keep it; (b) shoes gives a signal
-  for a finished reload too. The maintainer is being asked whether (a) may stay.
-  Decision: - .
+  for a finished reload too. Decision
+  (2026-12-23): (a), on the condition that the fork of shoes has a test for both
+  lines; the worker on shoes adds it now. Not verified here that it is in a
+  release.
 
 - **Q23 - How many routes the lists may have.** A list can hold tens of
   thousands of ranges, each a static route of NDMS that lands in the saved router
@@ -1188,13 +1196,16 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
     seen. A synthetic address has no server and is refused, which shoes does
     already.
 
-  Decision: - (with the user).
+  Decision: - here. It is being fixed in shoes `0.3.8-awgm.4`; the minimum
+  version of the module follows with it, and until then the loop stands.
 
 - **Q25 - `reject` can keep shoes from starting.** shoes fetches the rule lists
   before it makes its TUN, and the routes of B63 stay in the router's
   configuration, over a reboot too. So a list whose server lies in a routed
   range cannot be fetched, shoes does not start, the TUN does not appear and
-  `reject` does not end. An ordinary setup does it: a list on
+  `reject` does not end: without a cache, the default (B56), every start and
+  restart fails the same way, though before `reject` such a start worked. An
+  ordinary setup does it: a list on
   `raw.githubusercontent.com` and a rule that sends GitHub's addresses to a
   tunnel. Measured on Linux arm64 with shoes `0.3.8-awgm.3` in network
   namespaces, an `unreachable` route standing in for the rejecting one (that the
@@ -1243,6 +1254,26 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   Until the module requires that version the above holds. The words of B48 that
   a direct download is rejected go with that change of the minimum; the rest of
   them stays true of a list that cannot be downloaded for another reason.
+
+- **Q26 - Keeping client addresses.** By default LAN clients reach shoes with
+  the TUN's address, `172.18.0.1` (2.x `CHANGELOG.md:1050`), so a rule with
+  `sources` may not match them (B15). 2.x has "Preserve client addresses", which
+  changes the NAT of the chosen segments. Options: (a) port it now, with this
+  module; (b) later, in a change of its own. Decision (2026-12-23, maintainer):
+  (b), in a PR of its own, and the core has to do it, since it changes the NAT of
+  the home network.
+
+  **Requirement for the page**: where a rule names a device (`sources`), it
+  warns that the rule may not work, and why. 2.x warns with
+  `fakeip_routes_source_lost_title` in `frontend/messages/ru.json` and
+  `en.json` ("The source of this rule is behind dynamic NAT: sing-box sees the
+  tun address instead, so the rule will not match. Turn on “Preserve client
+  addresses” on the Overview tab."), marked `fakeip_routes_source_lost`, shown
+  by `fakeip/routes/RoutesTab.svelte` when `ruleSourceMasked`
+  (`fakeip/devices/deviceTargeting.ts`) finds the source in a segment with
+  dynamic NAT. The module does not know the NAT of the segments and has no such
+  switch, so its page warns for every rule with `sources` and does not point to
+  the switch.
 
 ## Go tests
 
