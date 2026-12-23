@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,14 +28,19 @@ func packageScript(t *testing.T, name, upgradeLog string) (script, logPath, seen
 		filepath.Join(root, "opt/etc/init.d/S99awg-manager"): "#!/bin/sh\n[ \"$1\" = start ] && [ -e " + logPath + " ] && touch " + seen + "\nexit 0\n",
 		filepath.Join(root, "stubs/sleep"):                   "#!/bin/sh\n",
 	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeScriptFile(t, path, body)
 	}
 	return script, logPath, seen
+}
+
+func writeScriptFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runPackageScript(t *testing.T, script string, args ...string) {
@@ -72,6 +79,81 @@ func TestPrerm_UpgradeLog(t *testing.T) {
 		runPackageScript(t, script, action)
 		if _, err := os.Stat(logPath); (err == nil) != kept {
 			t.Errorf("%s: журнал остался = %v, want %v", action, err == nil, kept)
+		}
+	}
+}
+
+// ipkFiles — файлы, которые кладёт в пакет scripts/build-ipk.sh, по его же
+// командам копирования. Имена модулей ядра — по одному каждого вида.
+func ipkFiles(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../../scripts/build-ipk.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.ReplaceAll(string(raw), "\\\n", " ")
+	src = strings.NewReplacer("$BUNDLED_DIR", "$IPK_ROOT/opt/etc/awg-manager/modules/bundled",
+		"$dest", "$IPK_ROOT/opt/etc/awg-manager/modules").Replace(src)
+	var files []string
+	for _, m := range regexp.MustCompile(`(?m)^\s*(?:cp|ln -sf|echo) (.*?) (?:> )?"\$IPK_ROOT/(opt/[^"]+)"$`).FindAllStringSubmatch(src, -1) {
+		from, to := strings.Trim(m[1], `"`), m[2]
+		switch {
+		case strings.HasSuffix(to, "init.d/"):
+			to += "S99awg-manager"
+		case from == "$ko" && strings.HasSuffix(to, "/"):
+			to += "amneziawg-KN-1810.ko"
+		case strings.HasSuffix(to, "/"):
+			to += filepath.Base(from)
+		}
+		for _, hook := range []string{"iflayerchanged", "ifcreated", "ifdestroyed", "ifipchanged"} {
+			for _, name := range []string{"awg_proxy", "awgm_relay"} {
+				f := strings.NewReplacer("${hook}", hook, "${name}", name, "${koname}", "mt7628").Replace(to)
+				if strings.Contains(f, "$") {
+					t.Fatalf("неизвестная подстановка в %q — дополните разбор", f)
+				}
+				if !slices.Contains(files, f) {
+					files = append(files, f)
+				}
+			}
+		}
+	}
+	// 7 бинарей и ссылок, init, 4 хука, amneziawg + version, 2×2 модуля.
+	if len(files) != 18 {
+		t.Fatalf("из build-ipk.sh разобрано %d файлов, want 18: %q", len(files), files)
+	}
+	return files
+}
+
+// Отказ prerm при обновлении оставляет пакет с пустым списком файлов: opkg
+// remove не удаляет ничего, и файлы убирает сам prerm. С непустым — opkg.
+func TestPrerm_RemovesFilesWhenOpkgListIsEmpty(t *testing.T) {
+	foreign := []string{"opt/bin/opkg", "opt/sbin/ip", "opt/etc/init.d/S99firc", "opt/etc/ndm/ifcreated.d/50-other.sh",
+		"opt/etc/awg-manager/settings.json", "opt/etc/awg-manager/modules/amneziawg.ko"}
+	for _, c := range []struct {
+		action, list string
+		kept         bool
+	}{
+		{"remove", "", false},
+		{"remove", "/opt/bin/awg-manager\n", true},
+		{"upgrade", "", true},
+	} {
+		script, _, _ := packageScript(t, "prerm", "")
+		root := filepath.Dir(script)
+		files := ipkFiles(t)
+		for _, f := range append(slices.Clone(files), foreign...) {
+			writeScriptFile(t, filepath.Join(root, f), "#!/bin/sh\n")
+		}
+		writeScriptFile(t, filepath.Join(root, "opt/lib/opkg/info/awg-manager.list"), c.list)
+		runPackageScript(t, script, c.action)
+		for _, f := range files {
+			if _, err := os.Lstat(filepath.Join(root, f)); (err == nil) != c.kept {
+				t.Errorf("%s, список %q: %s остался = %v, want %v", c.action, c.list, f, err == nil, c.kept)
+			}
+		}
+		for _, f := range foreign {
+			if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+				t.Errorf("%s, список %q: удалён чужой %s", c.action, c.list, f)
+			}
 		}
 	}
 }

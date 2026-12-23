@@ -121,6 +121,22 @@ rm -rf /opt/var/lock/awg-manager /opt/var/run/awg-manager
 rm -f /opt/tmp/awg-manager-upgrade.log /opt/tmp/awg-manager-stderr.log /opt/tmp/awg-manager_*.ipk
 rm -f /tmp/awg-manager-router-login.json /tmp/awg-manager-upgrade.log
 
+# Отказ в начале этого скрипта при обновлении opkg запоминает как пакет без
+# файлов: список пуст, и opkg remove выходит с 0, не удалив ничего, — после
+# перезагрузки «удалённая» панель запустилась бы снова. Тогда файлы пакета
+# (scripts/build-ipk.sh) убираем сами.
+if [ ! -s /opt/lib/opkg/info/awg-manager.list ]; then
+    rm -f /opt/bin/awg-manager /opt/bin/awgm-xhttpd /opt/bin/awgm-fpc \
+        /opt/sbin/awg /opt/sbin/awgm-xhttpd /opt/sbin/awgm-fpc /opt/sbin/awgm-warpscout \
+        /opt/etc/init.d/S99awg-manager \
+        /opt/etc/awg-manager/modules/awg_proxy.ko /opt/etc/awg-manager/modules/awg_proxy-*.ko \
+        /opt/etc/awg-manager/modules/awgm_relay.ko /opt/etc/awg-manager/modules/awgm_relay-*.ko
+    for hook in iflayerchanged ifcreated ifdestroyed ifipchanged; do
+        rm -f "/opt/etc/ndm/${hook}.d/50-awg-manager.sh"
+    done
+    rm -rf /opt/etc/awg-manager/modules/bundled
+fi
+
 echo ""
 echo "=============================================="
 echo "  awg-manager has been removed."
