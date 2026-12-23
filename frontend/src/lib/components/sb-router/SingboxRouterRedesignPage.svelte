@@ -4,7 +4,7 @@
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { ArrowLeft } from 'lucide-svelte';
-  import { LoadingSpinner } from '$lib/components/layout';
+  import { LoadError, LoadingSpinner } from '$lib/components/layout';
   import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
   import { StagingBanner, RouteInspector, JsonConfigDrawer, ConfigSlotsDrawer } from '$lib/components/singbox-routing';
   import { ConnectionsSubTab } from '$lib/components/routing/singboxRouter';
@@ -32,7 +32,8 @@
   // лишь в режиме «Эксперт».
   let configEditorOpen = $state(false);
   const singboxRulesStore = singboxRouterStore.rules;
-  const singboxInitialized = singboxRouterStore.initialized;
+  const singboxLoaded = singboxRouterStore.loaded;
+  const singboxError = singboxRouterStore.error;
   let singboxRulesCount = $derived($singboxRulesStore.length);
 
   const SUB_VIEWS = new Set(['connections', 'logs']);
@@ -150,8 +151,10 @@
       <AddWizardPanel />
     {:else if $traceOpen}
       <TracePanel />
-    {:else if !$singboxInitialized}
+    {:else if !$singboxLoaded && $singboxError === null}
       <div class="boot-loading"><LoadingSpinner size="sm" /></div>
+    {:else if !$singboxLoaded}
+      <LoadError title={m.singbox_router_load_failed()} error={$singboxError} onretry={singboxRouterStore.loadAll} />
     {:else if singboxRulesCount === 0}
       <EmptyState />
     {:else}

@@ -4,8 +4,8 @@ import { onResourceInvalidated } from './storeRegistry';
 import type { FircStatus } from '$lib/types/firc';
 
 export const fircStatus = writable<FircStatus | null>(null);
-/** Текст последнего сбоя загрузки статуса; null — последняя загрузка удалась. */
-export const fircStatusError = writable<string | null>(null);
+/** Последний сбой загрузки статуса как есть; null — последняя загрузка удалась. */
+export const fircStatusError = writable<unknown>(null);
 
 let statusInflight: Promise<void> | null = null;
 let statusDirty = false;
@@ -28,7 +28,7 @@ export function refreshFircStatus(): Promise<void> {
 					fircStatus.set(await api.fircGetStatus());
 					fircStatusError.set(null);
 				} catch (e) {
-					fircStatusError.set((e as Error).message || String(e));
+					fircStatusError.set(e);
 					if (!statusDirty) throw e;
 				}
 			} while (statusDirty);

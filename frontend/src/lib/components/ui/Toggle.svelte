@@ -1,5 +1,5 @@
 <script lang="ts" module>
-    export type ToggleSpinnerPosition = 'before' | 'after' | 'none';
+    export type ToggleSpinnerPosition = 'before' | 'after' | 'overlay' | 'none';
     /** Status tint for flip toggles (AWG tunnel cards / list). */
     export type ToggleTint = 'recovering' | 'starting' | 'unreachable';
 </script>
@@ -23,7 +23,7 @@
         variant?: 'slider' | 'flip';
         /** Flip ON-state colour override (AWG recovering / starting / unreachable). */
         tint?: ToggleTint;
-        /** Spinner slot relative to the slider track; `none` — без слота (flip variant ignores this). */
+        /** Spinner slot relative to the slider track; `overlay` — на ручке, без отступа; `none` — без слота (flip variant ignores this). */
         spinner?: ToggleSpinnerPosition;
         // controlled: parent owns the state. The toggle does NOT self-commit
         // the click — it reverts the DOM to `checked` and lets the parent
@@ -56,11 +56,12 @@
     const fieldId = $props.id();
 
     function handleInput(event: Event) {
+        const input = event.currentTarget as HTMLInputElement;
         if (loading || disabled) {
-            event.preventDefault();
+            // input нельзя отменить: пробел уже перекинул галочку, возвращаем.
+            input.checked = checked;
             return;
         }
-        const input = event.currentTarget as HTMLInputElement;
         const nextChecked = input.checked;
         if (controlled) {
             // Revert the browser's optimistic flip; the parent re-renders
@@ -77,7 +78,7 @@
 {#if label}
     <div class="toggle-group">
         <label
-            class="toggle-container"
+            class="toggle-container hit-area"
             class:loading
             class:sm={size === 'sm'}
             class:flip={variant === 'flip'}
@@ -99,6 +100,9 @@
                 <span class="toggle-spinner-slot" aria-hidden="true">
                     {#if loading}<span class="toggle-spinner"></span>{/if}
                 </span>
+            {:else if spinner === 'overlay'}
+                <span class="toggle-slider"></span>
+                {#if loading}<span class="toggle-spinner-slot overlay" aria-hidden="true"><span class="toggle-spinner"></span></span>{/if}
             {:else if spinner === 'none'}
                 <span class="toggle-slider"></span>
             {:else}
@@ -120,7 +124,7 @@
     </div>
 {:else}
     <label
-        class="toggle-container"
+        class="toggle-container hit-area"
         class:loading
         class:sm={size === 'sm'}
         class:flip={variant === 'flip'}
@@ -142,6 +146,9 @@
             <span class="toggle-spinner-slot" aria-hidden="true">
                 {#if loading}<span class="toggle-spinner"></span>{/if}
             </span>
+        {:else if spinner === 'overlay'}
+            <span class="toggle-slider"></span>
+            {#if loading}<span class="toggle-spinner-slot overlay" aria-hidden="true"><span class="toggle-spinner"></span></span>{/if}
         {:else if spinner === 'none'}
             <span class="toggle-slider"></span>
         {:else}
@@ -175,6 +182,26 @@
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
+    }
+
+    /* Кольцо на ручке: 12 px внутри ручки 20 (sm — 16) при отступе 2. */
+    .toggle-spinner-slot.overlay {
+        position: absolute;
+        top: 50%;
+        left: 6px;
+        transform: translateY(-50%);
+    }
+
+    .toggle-container.sm .toggle-spinner-slot.overlay {
+        left: 4px;
+    }
+
+    .toggle-container input:checked ~ .toggle-spinner-slot.overlay {
+        left: 26px;
+    }
+
+    .toggle-container.sm input:checked ~ .toggle-spinner-slot.overlay {
+        left: 20px;
     }
 
     .toggle-container input {
@@ -245,7 +272,7 @@
         position: relative;
         width: 26px;
         height: 42px;
-        background: var(--color-bg-tertiary);
+        background: var(--color-border);
         border-radius: var(--radius-sm);
         box-shadow:
             inset 0 2px 4px rgba(0, 0, 0, 0.3),

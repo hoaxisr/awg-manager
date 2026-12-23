@@ -4,6 +4,7 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import type { XrayShareLinks, XrayClient, XrayEndpointConfig } from '$lib/types';
 	import { renderCrispQrDataUrl } from '$lib/utils/qrSvg';
@@ -184,7 +185,7 @@
 			}
 			await loadLinks(selectedDomain || undefined, selectedEndpointId || undefined);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_share_load_failed());
+			notifyActionFailure(m.servers_xray_share_load_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -226,7 +227,7 @@
 				generateQR(content);
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_share_links_failed());
+			notifyActionFailure(m.servers_xray_share_links_failed(), e);
 		}
 	}
 
@@ -244,7 +245,7 @@
 				notifications.success(m.servers_xray_share_all_copied({ count: urls.length }));
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_share_all_copy_failed());
+			notifyActionFailure(m.servers_xray_share_all_copy_failed(), e);
 		} finally {
 			copyAllLoading = false;
 		}

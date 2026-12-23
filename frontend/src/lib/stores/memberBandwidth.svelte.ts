@@ -3,9 +3,9 @@ import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { api } from '$lib/api/client';
 import { BandwidthBusyError } from '$lib/api/clientSingbox';
 import { m } from '$lib/i18n';
+import { notifyActionFailure } from '$lib/utils/failure';
 import { notifications } from '$lib/stores/notifications';
 import { singboxStatus } from '$lib/stores/singbox';
-import { errorMessage } from '$lib/utils/errorMessage';
 import { formatBitRate, formatRelativeTime } from '$lib/utils/format';
 
 export type BandwidthSample = ({ kbps: number } | { error: 'failed' | 'timeout' }) & { at: number };
@@ -95,7 +95,7 @@ export async function checkBandwidth(tags: string[]) {
 		}
 		if (skipped) notifications.error(m.subscriptions_bandwidth_busy());
 	} catch (error) {
-		if (!run.signal.aborted) notifications.error(errorMessage(error, m.subscriptions_bandwidth_failed()));
+		if (!run.signal.aborted) notifyActionFailure(m.subscriptions_bandwidth_failed(), error);
 	} finally {
 		controller = null;
 		bandwidthCheck.tag = '';

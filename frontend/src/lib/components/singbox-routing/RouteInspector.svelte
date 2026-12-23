@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { Modal, Button } from '$lib/components/ui';
+	import { SaveError } from '$lib/components/layout';
 	import { api } from '$lib/api/client';
-	import { notifications } from '$lib/stores/notifications';
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import type {
 		SingboxRouterInspectResult,
 		SingboxRouterInspectMatch,
@@ -67,7 +68,7 @@
 	let inspectionStartedAt = $state<number | null>(null);
 	let inspectionReport = $state<InspectorReport | null>(null);
 	let result = $state<SingboxRouterInspectResult | null>(null);
-	let error = $state('');
+	let error = $state<unknown>(null);
 	let showAllRules = $state(false);
 
 	const examples = [
@@ -361,6 +362,11 @@
 	});
 	const currentRuleSet = $derived(activeRuleSetTag);
 
+	function fail(e: unknown): void {
+		error = e;
+		notifyFailure((message) => m.singbox_routing_inspector_check_failed({ message }), e);
+	}
+
 	async function testRoute(): Promise<void> {
 		const trimmed = inputValue.trim();
 		if (!trimmed) return;
@@ -376,7 +382,7 @@
 			if (!inspectStartedAt) return;
 			elapsedSec = Math.max(0, Math.floor((Date.now() - inspectStartedAt) / 1000));
 		}, 1000);
-		error = '';
+		error = null;
 		result = null;
 		showAllRules = false;
 
@@ -419,8 +425,7 @@
 					},
 					onInspectError: (message) => {
 						if (runId !== inspectRunId) return;
-						error = message;
-						notifications.error(m.singbox_routing_inspector_check_failed({ message }));
+						fail(message);
 						testing = false;
 						stopProgressTimer();
 						inspectStream?.close();
@@ -428,8 +433,7 @@
 					},
 					onError: (message) => {
 						if (runId !== inspectRunId) return;
-						error = message;
-						notifications.error(m.singbox_routing_inspector_check_failed({ message }));
+						fail(message);
 						testing = false;
 						stopProgressTimer();
 						inspectStream?.close();
@@ -439,9 +443,7 @@
 			);
 		} catch (e) {
 			if (runId !== inspectRunId) return;
-			const msg = e instanceof Error ? e.message : String(e);
-			error = msg;
-			notifications.error(m.singbox_routing_inspector_check_failed({ message: msg }));
+			fail(e);
 			testing = false;
 			stopProgressTimer();
 			inspectStream?.close();
@@ -473,7 +475,7 @@
 		port = '';
 		protocol = '';
 		result = null;
-		error = '';
+		error = null;
 		showAllRules = false;
 		advancedOpen = false;
 		previousStep = null;
@@ -659,7 +661,7 @@
 		{/if}
 
 		{#if error}
-			<div class="error-banner">{error}</div>
+			<SaveError {error} title={m.singbox_routing_inspector_check_failed_title()} />
 		{/if}
 
 		{#if result}
@@ -965,15 +967,6 @@
 	.example-chip:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
-	}
-
-	.error-banner {
-		padding: 0.6rem 0.75rem;
-		background: var(--color-error-tint);
-		border: 1px solid var(--color-error-border);
-		border-radius: var(--radius-sm);
-		color: var(--color-error);
-		font-size: 13px;
 	}
 
 	.note-banner {

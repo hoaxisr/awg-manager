@@ -3,7 +3,7 @@
 	import { onMount } from 'svelte';
 	import { Button } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
-	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { ManagedServerExport, RestoreOutcome } from '$lib/types';
 
 	let drift = $state<ManagedServerExport[]>([]);
@@ -15,7 +15,7 @@
 			const resp = await api.managedServerDrift();
 			drift = resp.drift ?? [];
 		} catch (e) {
-			notifications.error(m.servers_drift_list_failed({ error: (e as Error).message }));
+			notifyActionFailure(m.servers_drift_list_failed(), e);
 		}
 	}
 
@@ -28,7 +28,7 @@
 			lastResult = resp.outcomes;
 			await refresh();
 		} catch (e) {
-			notifications.error((e as Error).message);
+			notifyActionFailure(m.servers_backup_restore_failed(), e);
 		} finally {
 			restoring = false;
 		}

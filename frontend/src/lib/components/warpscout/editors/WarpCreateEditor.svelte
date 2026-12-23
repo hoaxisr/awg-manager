@@ -11,6 +11,7 @@
 	import {
 		awg3SummaryTag,
 		countryFlag,
+		modeLabel,
 		parseTunnelIpv4,
 		sanitizeFilters,
 		signatureProfileLabel,
@@ -63,8 +64,8 @@
 	);
 
 	const modeOptions = $derived<{ value: WarpTargetMode; label: string; disabled?: boolean }[]>([
-		{ value: 'kernel', label: 'Kernel AWG', disabled: !!viaRoute },
-		{ value: 'native', label: 'Native WG' },
+		{ value: 'kernel', label: modeLabel('kernel'), disabled: !!viaRoute },
+		{ value: 'native', label: modeLabel('native') },
 		{ value: 'system', label: m.warpscout_mode_system_short() },
 	]);
 	const protocolOptions: { value: WarpProtocol; label: string }[] = [

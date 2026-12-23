@@ -17,6 +17,7 @@ import type {
 	WarpTunnelRef,
 } from '$lib/types/warpscout';
 import { formatDate, formatDuration, formatTime as formatClock } from '$lib/utils/format';
+import { backendLabel } from '$lib/utils/backendAvailability';
 
 export const QUICK_COLOS = ['LED', 'KJA', 'OVB', 'SVX'];
 export const SIGNATURE_PROFILES = ['quic_initial', 'dns', 'stun', 'dtls', 'sip', 'none'] as const;
@@ -137,9 +138,9 @@ export function signatureProfileLabel(prof: string | undefined): string {
 export function modeLabel(mode: WarpTargetMode): string {
 	switch (mode) {
 		case 'kernel':
-			return 'Kernel AWG';
+			return backendLabel('kernel');
 		case 'native':
-			return 'Native WG';
+			return backendLabel('nativewg');
 		case 'system':
 			return m.warpscout_mode_system();
 		default:

@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { onMount, tick } from 'svelte';
 	import { api, type SystemFileEntry, type SystemFileRoot } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Card } from '$lib/components/ui';
 	import { copyToClipboard } from '$lib/utils/clipboard';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import {
 		FileModals,
 		FileToolbar,
@@ -122,7 +122,7 @@
 				await loadDir(currentPath);
 			}
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_roots_load_failed()));
+			notifyActionFailure(m.system_files_roots_load_failed(), e);
 		}
 	}
 
@@ -138,7 +138,7 @@
 			entries = res.entries;
 			void scripts.load(res.entries);
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_dir_read_failed()));
+			notifyActionFailure(m.system_files_dir_read_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -168,7 +168,7 @@
 				}));
 			await loadDir(node.path);
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_dir_open_failed()));
+			notifyActionFailure(m.system_files_dir_open_failed(), e);
 		} finally {
 			node.loading = false;
 		}
@@ -188,7 +188,7 @@
 			editorModalPath = res.path;
 			editorModalContent = res.content;
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_file_open_failed()));
+			notifyActionFailure(m.system_files_file_open_failed(), e);
 		}
 	}
 
@@ -240,7 +240,7 @@
 			notifications.success(m.system_files_uploaded({ path: res.path }));
 			await loadDir(currentPath);
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_upload_failed()));
+			notifyActionFailure(m.system_files_upload_failed(), e);
 		}
 	}
 </script>

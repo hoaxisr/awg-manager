@@ -29,6 +29,7 @@
 -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { outboundGroupLabel } from '$lib/components/routing/singboxRouter/outboundOptions';
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
@@ -158,18 +159,19 @@
 	}
 
 	// FakeIP staging не завязан на этот bulk-эндпоинт — backend сам делает один
-	// reload после применения, поэтому здесь достаточно fakeipConfig.loadAll().
+	// reload после применения, поэтому здесь достаточно fakeipConfig.editRows().
 	async function applyBulkOutbound(value: string): Promise<void> {
 		if (selected.size === 0 || bulkBusy) return;
 		bulkBusy = true;
 		try {
-			const { updated } = await api.singboxFakeIPBulkOutbound([...selected], value);
-			notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
-			selectMode = false;
-			selected = new Set();
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(async () => {
+				const { updated } = await api.singboxFakeIPBulkOutbound([...selected], value);
+				notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
+				selectMode = false;
+				selected = new Set();
+			});
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			bulkBusy = false;
 		}
@@ -249,7 +251,7 @@
 			notifications.success(m.fakeip_routes_final_updated());
 			finalEditing = false;
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			finalBusy = false;
 		}
@@ -280,13 +282,10 @@
 			const snapshot = get(fakeipConfig.rules);
 			fakeipConfig.applyRules(reorder(snapshot, from, to));
 			try {
-				await api.singboxFakeIPMoveRule(from, to);
-				await fakeipConfig.loadAll();
+				await fakeipConfig.editRows(() => api.singboxFakeIPMoveRule(from, to));
 			} catch (e) {
 				fakeipConfig.applyRules(snapshot);
-				notifications.error(
-					m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }),
-				);
+				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
 			}
 		},
 	});
@@ -320,14 +319,16 @@
 
 	// ── Handlers ─────────────────────────────────────────────────────────────
 	async function handleRuleSave(rule: SingboxRouterRule): Promise<void> {
-		if (ruleEditIdx !== null) {
-			await api.singboxFakeIPUpdateRule(ruleEditIdx, rule);
-		} else {
+		const idx = ruleEditIdx;
+		if (idx === null) {
 			await api.singboxFakeIPAddRule(rule);
+			ruleAddOpen = false;
+			return fakeipConfig.loadAll();
 		}
-		ruleEditIdx = null;
-		ruleAddOpen = false;
-		await fakeipConfig.loadAll();
+		await fakeipConfig.editRows(async () => {
+			await api.singboxFakeIPUpdateRule(idx, rule);
+			ruleEditIdx = null;
+		});
 	}
 
 	async function confirmDelete(): Promise<void> {
@@ -335,14 +336,13 @@
 		const idx = deleteIdx;
 		deleteBusy = true;
 		try {
-			await api.singboxFakeIPDeleteRule(idx);
-			await fakeipConfig.loadAll();
+			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteRule(idx));
 			notifications.success(m.sb_router_rules_deleted());
-			deleteIdx = null;
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			deleteBusy = false;
+			deleteIdx = null;
 		}
 	}
 

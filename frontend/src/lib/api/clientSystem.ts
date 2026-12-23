@@ -52,6 +52,7 @@ import type {
 	SystemProcSummary,
 	SystemProcSnapshot,
 } from '$lib/types';
+import type { SaveStatus } from '$lib/stores/saveStatus';
 import { readDiagnosticsSanitizedPreference } from './clientCore';
 import { TunnelsClient } from './clientTunnels';
 
@@ -124,6 +125,11 @@ export class SystemClient extends TunnelsClient {
 
 	async getSystemInfo(): Promise<SystemInfo> {
 		return this.request('/system/info');
+	}
+
+	/** Несохранённая конфигурация роутера. */
+	async getSaveStatus(): Promise<SaveStatus> {
+		return this.request('/ndms/save-status');
 	}
 
 	async restartDaemon(): Promise<void> {

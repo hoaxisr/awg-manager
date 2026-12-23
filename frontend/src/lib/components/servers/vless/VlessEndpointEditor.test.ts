@@ -388,4 +388,25 @@ describe('VlessEndpointEditor: Reality', () => {
 		expect(props.onsaved).toHaveBeenCalled();
 		expect(props.onclose).not.toHaveBeenCalled();
 	});
+
+	it('состояние Reality не прочитано — причина и «Повторить»; сохранить вслепую нельзя', async () => {
+		api.getXrayReality.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		mount(REALITY, ctx({ realityState: null }));
+		expect(await screen.findByText(`${m.servers_ext_published_reality_load_error()}: панель не отвечает`)).toBeTruthy();
+		const button = () => screen.getByRole<HTMLButtonElement>('button', { name: m.common_save() });
+		expect(button().disabled).toBe(true);
+		expect(screen.queryByDisplayValue('2053')).toBeNull();
+
+		api.getXrayReality.mockResolvedValueOnce(reality());
+		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
+		expect(await screen.findByDisplayValue('2053')).toBeTruthy();
+		expect(button().disabled).toBe(false);
+	});
+
+	it('Reality не прочитан, а правят точку XHTTP — её окно работает', async () => {
+		api.getXrayReality.mockRejectedValueOnce(new Error('x'));
+		mount(edit(ep()), ctx({ realityState: null }));
+		await waitFor(() => expect(api.getXrayReality).toHaveBeenCalled());
+		expect(screen.getByRole<HTMLButtonElement>('button', { name: m.common_save() }).disabled).toBe(false);
+	});
 });

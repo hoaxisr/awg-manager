@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
 	import type {
@@ -269,7 +270,7 @@
 			if (!tlsServerName.trim() && !isIPLiteral(hostname)) tlsServerName = hostname;
 			tlsCertificatePins = result.certificate_public_key_sha256.join(', ');
 		} catch (e) {
-			lookupError = (e as Error).message;
+			lookupError = failureText(m.failure_not_done(), e);
 		} finally {
 			lookupBusy = false;
 		}
@@ -328,7 +329,7 @@
 
 			await onSave(payload);
 		} catch (e) {
-			error = (e as Error).message;
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			busy = false;
 		}

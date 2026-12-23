@@ -74,15 +74,15 @@ describe('fakeipConfig store', () => {
 		vi.mocked(api.singboxFakeIPGetDNSGlobals).mockResolvedValue(MOCK_DNS_GLOBALS);
 	});
 
-	it('starts uninitialized', () => {
-		expect(get(fakeipConfig.initialized)).toBe(false);
+	it('starts not loaded', () => {
+		expect(get(fakeipConfig.loaded)).toBe(false);
 		expect(get(fakeipConfig.loading)).toBe(false);
 	});
 
-	it('loadAll populates all substores and sets initialized', async () => {
+	it('loadAll populates all substores and sets loaded', async () => {
 		await fakeipConfig.loadAll();
 
-		expect(get(fakeipConfig.initialized)).toBe(true);
+		expect(get(fakeipConfig.loaded)).toBe(true);
 		expect(get(fakeipConfig.loading)).toBe(false);
 		expect(get(fakeipConfig.error)).toBeNull();
 
@@ -110,13 +110,13 @@ describe('fakeipConfig store', () => {
 		expect(api.singboxFakeIPListOutbounds).toHaveBeenCalledOnce();
 	});
 
-	it('loadAll on API error sets error and still sets initialized', async () => {
+	it('loadAll on API error sets error and stops loading', async () => {
 		vi.mocked(api.singboxFakeIPListRules).mockRejectedValue(new Error('network error'));
 
 		await fakeipConfig.loadAll();
 
-		expect(get(fakeipConfig.initialized)).toBe(true);
-		expect(get(fakeipConfig.error)).toBe('network error');
+		expect(get(fakeipConfig.loading)).toBe(false);
+		expect(get(fakeipConfig.error)).toEqual(new Error('network error'));
 	});
 
 	it('ruleUiKeys has same length as rules after loadAll', async () => {

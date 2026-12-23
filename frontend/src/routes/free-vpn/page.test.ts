@@ -180,7 +180,7 @@ describe('/free-vpn', () => {
 	it('shows the account, obfuscation and search sections in this order on the search tab', async () => {
 		await mount(acctState());
 		const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());
-		expect(headings).toEqual(['Аккаунт WARP', 'Обфускация AmneziaWG', 'Поиск узлов']);
+		expect(headings).toEqual(['Аккаунт WARP', 'Маскировка AmneziaWG', 'Поиск узлов']);
 		expect(screen.getByText('172.16.0.2')).toBeTruthy();
 	});
 
@@ -190,7 +190,7 @@ describe('/free-vpn', () => {
 		const section = (name: string) => screen.getByRole('heading', { name }).closest('section');
 		expect(top).not.toBeNull();
 		expect(section('Аккаунт WARP')?.parentElement).toBe(top);
-		expect(section('Обфускация AmneziaWG')?.parentElement).toBe(top);
+		expect(section('Маскировка AmneziaWG')?.parentElement).toBe(top);
 		expect(top!.contains(section('Поиск узлов'))).toBe(false);
 
 		// Две равные колонки — по ширине самой страницы (container query), узко — одна.

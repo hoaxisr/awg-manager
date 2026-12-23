@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyDeleteFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, ConfirmModal } from '$lib/components/ui';
@@ -10,14 +11,17 @@
 
 	interface Props {
 		rewrites: SingboxRouterDNSRewrite[];
-		onChange: () => Promise<void> | void;
+		/** Выполняет правку и перечитывает список; по устаревшему списку правку отклоняет. */
+		editRows: (change: () => Promise<void>) => Promise<void>;
+		/** Перечитывает список: добавлению номер строки не нужен. */
+		reload: () => Promise<void>;
 		/** Показывать встроенный заголовок (счётчик + кнопка «Добавить»). */
 		showHeader?: boolean;
 		hideColumnHeader?: boolean;
 		/** Режим добавления — bindable, чтобы триггерить add из родителя. */
 		addMode?: boolean;
 	}
-	let { rewrites, onChange, showHeader = true, hideColumnHeader = false, addMode = $bindable(false) }: Props = $props();
+	let { rewrites, editRows, reload, showHeader = true, hideColumnHeader = false, addMode = $bindable(false) }: Props = $props();
 
 	let editIndex = $state<number | null>(null);
 	let deleteIndex = $state<number | null>(null);
@@ -41,15 +45,17 @@
 
 	async function confirmDelete(): Promise<void> {
 		if (deleteIndex === null) return;
+		const pattern = rewrites[deleteIndex]?.pattern ?? '';
 		deleteBusy = true;
 		try {
-			await api.singboxRouterDeleteDNSRewrite(deleteIndex);
-			deleteIndex = null;
-			await onChange();
+			const idx = deleteIndex;
+			await editRows(() => api.singboxRouterDeleteDNSRewrite(idx));
+			notifications.success(m.routing_singbox_rewrite_deleted({ pattern }));
 		} catch (e) {
-			notifications.error((e as Error).message);
+			notifyDeleteFailure(pattern, e);
 		} finally {
 			deleteBusy = false;
+			deleteIndex = null;
 		}
 	}
 </script>
@@ -144,7 +150,7 @@
 		onSave={async (rw) => {
 			await api.singboxRouterAddDNSRewrite(rw);
 			addMode = false;
-			await onChange();
+			await reload();
 		}}
 	/>
 {/if}
@@ -154,11 +160,11 @@
 	<DNSRewriteEditModal
 		rewrite={rewrites[idx]}
 		onClose={() => (editIndex = null)}
-		onSave={async (rw) => {
-			await api.singboxRouterUpdateDNSRewrite(idx, rw);
-			editIndex = null;
-			await onChange();
-		}}
+		onSave={(rw) =>
+			editRows(async () => {
+				await api.singboxRouterUpdateDNSRewrite(idx, rw);
+				editIndex = null;
+			})}
 	/>
 {/if}
 

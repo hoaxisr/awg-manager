@@ -6,6 +6,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { api } from '$lib/api/client';
   import { awgTags } from '$lib/stores/awgTags';
   import { notifications } from '$lib/stores/notifications';
@@ -44,7 +45,7 @@
       await awgTags.refetch();
       notifications.success(m.sb_router_awg_outbound_deleted());
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       deleteBusy = false;
       deleteTag = null;

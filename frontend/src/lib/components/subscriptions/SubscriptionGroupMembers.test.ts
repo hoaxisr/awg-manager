@@ -84,7 +84,7 @@ describe('aggregate group members', () => {
 		const notify = vi.spyOn(notifications, 'error').mockReturnValue('test-notification');
 		showGroup();
 		await fireEvent.click(memberRow('Alpha').getByRole('button', { name: m.subscriptions_list_activate_aria({ name: 'Alpha' }) }));
-		expect(notify).toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledWith('Не удалось выбрать: роутер вернул ошибку', { details: 'Clash offline' });
 		expect(memberRow('Bravo').getByText(m.subscriptions_member_active())).toBeTruthy();
 	});
 

@@ -62,6 +62,8 @@ beforeEach(() => {
 	qrMock.renderCrispQrDataUrl.mockImplementation(async (url: string) => `data:${url}`);
 });
 
+const revealFailed = m.failure_action({ action: m.servers_tg_reveal_error(), reason: m.failure_technical() });
+
 describe('TgProxyRevealModal', () => {
 	it('медленный QR прежней вкладки не ложится поверх текущей', async () => {
 		const modal = setup();
@@ -86,7 +88,7 @@ describe('TgProxyRevealModal', () => {
 		await modal.show('mtproxy', undefined, 'u2');
 		apiMock.revealTgWebProxySecret.mockRejectedValueOnce(new Error('boom'));
 		await expect(modal.afterUserDeleted('u2')).resolves.toBeUndefined();
-		expect(notify.error).toHaveBeenCalledWith('boom');
+		expect(notify.error).toHaveBeenCalledWith(revealFailed, { details: 'boom' });
 		await waitFor(() => expect(document.querySelector('img.qr-img')).toBeNull());
 	});
 
@@ -99,6 +101,6 @@ describe('TgProxyRevealModal', () => {
 		apiMock.revealTgWebProxySecret.mockRejectedValueOnce(new Error('reveal down'));
 		await fireEvent.click(screen.getAllByRole('button', { name: m.tg_user_secret_generate() })[0]);
 		await waitFor(() => expect(onsecretchanged).toHaveBeenCalledWith(status));
-		expect(notify.error).toHaveBeenCalledWith('reveal down');
+		expect(notify.error).toHaveBeenCalledWith(revealFailed, { details: 'reveal down' });
 	});
 });

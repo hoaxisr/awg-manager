@@ -396,7 +396,7 @@ describe('WarpSearchSection', () => {
 			await waitFor(() =>
 				expect(screen.getByLabelText<HTMLButtonElement>(m.freevpn_route_label()).textContent).toContain('Provider'),
 			);
-			// Поле пересоздано — фокус на его новой кнопке, а не в body.
+			// На время сохранения список выключен: после отказа фокус снова на нём, а не в body.
 			await waitFor(() =>
 				expect(document.activeElement).toBe(screen.getByLabelText<HTMLButtonElement>(m.freevpn_route_label())),
 			);
@@ -596,7 +596,7 @@ describe('WarpSearchSection', () => {
 		it('blocks Create for Native WG with plain WireGuard', async () => {
 			await openCreate();
 			const d = within(drawer());
-			await fireEvent.click(d.getByLabelText<HTMLInputElement>('Native WG'));
+			await fireEvent.click(d.getByLabelText<HTMLInputElement>(m.backend_name_nativewg()));
 			await fireEvent.click(d.getByLabelText<HTMLInputElement>('WG'));
 			expect(submit().disabled).toBe(true);
 			expect(d.getByText(m.warpscout_modal_native_wg_warn())).toBeTruthy();
@@ -651,8 +651,8 @@ describe('WarpSearchSection', () => {
 			await openCreate(viaWarp());
 			const d = within(drawer());
 			expect(viaField().textContent).toContain('WARP HEL');
-			expect(d.getByLabelText<HTMLInputElement>('Native WG').checked).toBe(true);
-			expect(d.getByLabelText<HTMLInputElement>('Kernel AWG').disabled).toBe(true);
+			expect(d.getByLabelText<HTMLInputElement>(m.backend_name_nativewg()).checked).toBe(true);
+			expect(d.getByLabelText<HTMLInputElement>(m.backend_name_kernel()).disabled).toBe(true);
 			// Первый свободный адрес: .2 и .3 заняты.
 			expect(addressField().value).toBe('172.16.0.4');
 			expect(d.getByLabelText<HTMLInputElement>(m.warpscout_field_name()).value).toBe('WARP-in-WARP HEL');
@@ -662,7 +662,7 @@ describe('WarpSearchSection', () => {
 			await fireEvent.click(screen.getByRole('option', { name: m.warpscout_modal_via_direct() }));
 			expect(addressField().value).toBe('172.16.0.2');
 			expect(d.getByLabelText<HTMLInputElement>(m.warpscout_field_name()).value).toBe('WARP HEL');
-			expect(d.getByLabelText<HTMLInputElement>('Kernel AWG').disabled).toBe(false);
+			expect(d.getByLabelText<HTMLInputElement>(m.backend_name_kernel()).disabled).toBe(false);
 		});
 
 		it('blocks Create when the chosen WARP route disappears and when it comes back under Kernel AWG', async () => {
@@ -676,7 +676,7 @@ describe('WarpSearchSection', () => {
 			expect(submit().disabled).toBe(true);
 
 			// Без маршрута Kernel доступен; маршрут вернулся — Kernel с каскадом запрещён.
-			await fireEvent.click(d.getByLabelText<HTMLInputElement>('Kernel AWG'));
+			await fireEvent.click(d.getByLabelText<HTMLInputElement>(m.backend_name_kernel()));
 			st.ws!.routes = [warpRoute];
 			await tick();
 			expect(d.queryByText(m.warpscout_modal_via_lost())).toBeNull();

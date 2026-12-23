@@ -8,7 +8,7 @@
 	import ObfuscatorBinariesSection from './ObfuscatorBinariesSection.svelte';
 	import ObfuscatorRelayRow from './ObfuscatorRelayRow.svelte';
 	import SingboxSection from './SingboxSection.svelte';
-	import { backendErrorOr, type SettingsEditor } from './settingsEditor.svelte';
+	import type { SettingsEditor } from './settingsEditor.svelte';
 
 	interface Props {
 		editor: SettingsEditor;
@@ -23,7 +23,7 @@
 		return editor.save(
 			() => api.setObfuscatorRelay(process),
 			process ? m.settings_page_phobos_userspace() : m.settings_page_phobos_kernel(),
-			backendErrorOr(m.settings_page_save_error()),
+			m.settings_page_save_error(),
 		);
 	}
 </script>

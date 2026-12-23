@@ -1,11 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
+	autoBackend,
 	awgProxyOutdated,
+	backendLabel,
+	backendUnavailable,
 	supportsAwg31OnNativeWG,
-	nativewgUnavailableHint,
 	supportsAwg3,
 	supportsAwg31Proxy,
 } from './backendAvailability';
+import type { SystemInfo } from '$lib/types';
 
 describe('supportsAwg31Proxy', () => {
 	it('accepts awg_proxy >= 1.4.0 (header protection + random trailers)', () => {
@@ -24,19 +27,32 @@ describe('supportsAwg31Proxy', () => {
 	});
 });
 
-describe('nativewgUnavailableHint', () => {
-	it('explains the missing WireGuard component', () => {
-		expect(nativewgUnavailableHint('no-component')).toContain('компонент WireGuard');
+const sys = (nativewg: boolean, kernel: boolean, over: Partial<SystemInfo> = {}) =>
+	({ backendAvailability: { nativewg, kernel }, kernelModuleExists: false, ...over }) as SystemInfo;
+
+describe('вид туннеля', () => {
+	it('названия — одни на всю панель', () => {
+		expect(backendLabel('nativewg')).toBe('Средствами Keenetic');
+		expect(backendLabel('kernel')).toBe('Через модуль ядра');
+		expect(backendLabel('')).toBe('');
 	});
 
-	it('explains the missing obfuscation path', () => {
-		expect(nativewgUnavailableHint('no-obfuscation')).toContain('awg_proxy');
+	it('сам выбирает средства Keenetic, ядро — только когда их нет', () => {
+		expect(autoBackend(sys(true, true))).toBe('nativewg');
+		expect(autoBackend(sys(true, false))).toBe('nativewg');
+		expect(autoBackend(sys(false, true))).toBe('kernel');
+		expect(autoBackend(sys(false, false))).toBe('nativewg');
+		expect(autoBackend(null)).toBe('nativewg');
 	});
 
-	it('returns empty for available / unknown reasons', () => {
-		expect(nativewgUnavailableHint('')).toBe('');
-		expect(nativewgUnavailableHint(undefined)).toBe('');
-		expect(nativewgUnavailableHint('something-else')).toBe('');
+	it('причина недоступности — словами', () => {
+		expect(backendUnavailable('kernel', sys(true, true))).toBe('');
+		expect(backendUnavailable('kernel', null)).toBe('');
+		expect(backendUnavailable('kernel', sys(true, false))).toBe('Для вашей прошивки модуля ядра пока нет.');
+		expect(backendUnavailable('kernel', sys(true, false, { kernelModuleExists: true }))).toContain('не загрузился');
+		expect(backendUnavailable('nativewg', sys(false, true, { nativewgReason: 'no-component' }))).toContain('компонент WireGuard');
+		expect(backendUnavailable('nativewg', sys(false, true, { nativewgReason: 'no-obfuscation' }))).toContain('awg_proxy');
+		expect(backendUnavailable('nativewg', sys(false, true))).toBe('Прошивка этого не поддерживает.');
 	});
 });
 

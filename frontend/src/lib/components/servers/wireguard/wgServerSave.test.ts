@@ -134,7 +134,7 @@ describe('saveManagedServer: правка', () => {
 		api.setManagedServerPolicy.mockRejectedValueOnce(new Error('policy busy'));
 		const draft = saved({ mtu: 1400, natMode: 'internet-only', lanSegments: ['Home'], policy: 'P', ingress: true });
 		const res = await saveManagedServer(draft, saved(), d);
-		expect(res).toEqual({ ok: false, id: 'Wireguard5', error: 'policy busy', applied: ['basic', 'nat', 'lan'] });
+		expect(res).toEqual({ ok: false, id: 'Wireguard5', error: new Error('policy busy'), applied: ['basic', 'nat', 'lan'] });
 		expect(calls).toEqual(['basic', 'nat', 'lan']);
 		expect(d.setIngress).not.toHaveBeenCalled();
 	});
@@ -168,7 +168,8 @@ describe('saveManagedServer: создание', () => {
 			description: 'Офис',
 			endpoint: undefined,
 			mtu: 1376,
-			generateAsc: false,
+			// Маскировка у нового сервера включена.
+			generateAsc: true,
 			mode: undefined,
 		});
 		expect(api.setManagedServerNATMode).toHaveBeenCalledWith('Wireguard7', 'none');
@@ -199,14 +200,16 @@ describe('saveManagedServer: создание', () => {
 		const { d, api } = deps({ id: null });
 		api.setManagedServerNATMode.mockRejectedValueOnce(new Error('nat failed'));
 		const res = await saveManagedServer({ ...newServerDraft(51820), natMode: 'none' }, null, d);
-		expect(res).toEqual({ ok: false, id: 'Wireguard7', error: 'nat failed', applied: ['basic'] });
+		expect(res).toEqual({ ok: false, id: 'Wireguard7', error: new Error('nat failed'), applied: ['basic'] });
 	});
 
 	it('сбой create — id нет, дальше не идёт', async () => {
 		const { d, api, calls } = deps({ id: null });
 		api.createManagedServer.mockRejectedValueOnce(apiError('CREATE_FAILED', 'нет'));
 		const res = await saveManagedServer({ ...newServerDraft(51820), natMode: 'none' }, null, d);
-		expect(res).toEqual({ ok: false, id: null, error: 'нет', applied: [] });
+		expect(res).toMatchObject({ ok: false, id: null, applied: [] });
+		// Исходная ошибка: по её классу решают, что показать.
+		expect(!res.ok && res.error).toMatchObject({ message: 'нет', body: { code: 'CREATE_FAILED' } });
 		expect(calls).toEqual([]);
 	});
 
@@ -219,7 +222,7 @@ describe('saveManagedServer: создание', () => {
 		] as never);
 		const draft = { ...newServerDraft(51821), address: '10.9.0.1', policy: 'P' };
 		const res = await saveManagedServer(draft, null, d);
-		expect(res).toEqual({ ok: true, id: 'Wireguard9', warning: 'ASC не сверен' });
+		expect(res).toMatchObject({ ok: true, id: 'Wireguard9', unverified: { message: 'ASC не сверен' } });
 		expect(calls).toEqual(['policy']);
 		expect(api.setManagedServerPolicy).toHaveBeenCalledWith('Wireguard9', 'P');
 	});
@@ -228,7 +231,7 @@ describe('saveManagedServer: создание', () => {
 		const { d, api } = deps({ id: null });
 		api.createManagedServer.mockRejectedValueOnce(apiError('ASC_UNVERIFIED', 'ASC не сверен'));
 		const res = await saveManagedServer(newServerDraft(51821), null, d);
-		expect(res).toMatchObject({ ok: false, id: null, error: m.servers_wg_created_not_found({ error: 'ASC не сверен' }) });
+		expect(res).toMatchObject({ ok: false, id: null, error: new Error(m.servers_wg_created_not_found()), unverified: { message: 'ASC не сверен' } });
 	});
 
 	it('повтор с saved = перечитанный: create не вызывается, шлётся только оставшееся', async () => {
@@ -284,7 +287,7 @@ describe('saveSystemServer', () => {
 		expect(res).toEqual({
 			ok: false,
 			id: 'Wireguard0',
-			error: m.servers_wg_unsent_unread({ fields: `${m.servers_wg_nat_label()}, ${m.servers_policy_title()}` }),
+			error: new Error(m.servers_wg_unsent_unread({ fields: `${m.servers_wg_nat_label()}, ${m.servers_policy_title()}` })),
 			applied: ['ingress'],
 		});
 	});
@@ -296,7 +299,8 @@ describe('saveSystemServer', () => {
 		expect(res).toEqual({
 			ok: false,
 			id: 'Wireguard0',
-			error: `policy busy; ${m.servers_wg_unsent_unread({ fields: m.servers_wg_nat_label() })}`,
+			error: new Error('policy busy'),
+			held: m.servers_wg_unsent_unread({ fields: m.servers_wg_nat_label() }),
 			applied: [],
 		});
 	});
@@ -310,7 +314,7 @@ describe('saveSystemServer', () => {
 		const { d, api, calls } = sysDeps();
 		api.setWireguardServerNATEnabled.mockRejectedValueOnce(new Error('nat'));
 		const res = await saveSystemServer(saved({ endpoint: 'a.example.com', natMode: 'none', policy: 'P' }), saved(), d);
-		expect(res).toEqual({ ok: false, id: 'Wireguard0', error: 'nat', applied: ['basic'] });
+		expect(res).toEqual({ ok: false, id: 'Wireguard0', error: new Error('nat'), applied: ['basic'] });
 		expect(calls).toEqual(['basic']);
 	});
 });

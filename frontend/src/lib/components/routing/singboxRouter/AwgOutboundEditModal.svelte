@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { failureText, reasonText } from '$lib/utils/failure';
 	import { Button, Dropdown, Toggle, type DropdownOption } from '$lib/components/ui';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
 	import { api } from '$lib/api/client';
@@ -27,7 +28,7 @@
 	$effect(() => {
 		api.getAWGOutboundInterfaces()
 			.then((l) => { ifaces = l; })
-			.catch((e) => { ifacesError = e instanceof Error ? e.message : String(e); })
+			.catch((e) => { ifacesError = reasonText(e); })
 			.finally(() => { ifacesLoading = false; });
 	});
 
@@ -75,7 +76,7 @@
 		try {
 			await onSave({ tag: tag.trim(), bind_interface: bindInterface, dns_via_interface: dnsViaInterface });
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			busy = false;
 		}

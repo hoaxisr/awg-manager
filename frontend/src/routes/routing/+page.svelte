@@ -1,11 +1,14 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
+    import { notifyFailure } from '$lib/utils/failure';
     import { onMount, onDestroy } from 'svelte';
     import { get } from 'svelte/store';
     import { goto } from '$app/navigation';
     import { browser } from '$app/environment';
     import { page } from '$app/stores';
     import {
+        accessPoliciesStore,
+        clientRoutesStore,
         routing,
         subscribeRouting,
         invalidateAllRouting,
@@ -16,6 +19,7 @@
     import { api } from '$lib/api/client';
     import { notifications } from '$lib/stores/notifications';
     import { PageContainer, PageHeader } from '$lib/components/layout';
+    import { navLabel } from '$lib/components/layout/navMenu';
     import { Star } from 'lucide-svelte';
     import { Tabs, Button, IconButton, Modal } from '$lib/components/ui';
     import AccessPoliciesTab from './AccessPoliciesTab.svelte';
@@ -113,8 +117,6 @@
     // Стартовая вкладка: из адреса, любимая, иначе AWGM Route.
     const startTab: RoutingTab = urlTab ?? savedFavoriteTab ?? 'firc';
     let activeTab = $state(startTab);
-    // Вкладка по умолчанию убирается из адреса.
-    const defaultTab = $derived(favoriteTab ?? 'firc');
     // Любимая вкладка важнее памяти вкладок.
     const restoreTabMemory = savedFavoriteTab === null;
 
@@ -147,6 +149,16 @@
         pendingTab = null;
     }
 
+    // `chip` — раздел внутри FakeIP: у другой вкладки он в адресе лишний. Пока
+    // ждём ответа «уйти или остаться», не трогаем — переход ещё может состояться.
+    $effect(() => {
+        const url = new URL($page.url);
+        if (activeTab === 'fakeip' || pendingTab !== null) return;
+        if (url.searchParams.get('tab') === 'fakeip' || !url.searchParams.has('chip')) return;
+        url.searchParams.delete('chip');
+        void goto(url, { replaceState: true, keepFocus: true, noScroll: true });
+    });
+
     // In fakeip-tun mode, land on the FakeIP tab instead of the tproxy-
     // oriented default — the tproxy view would show the engine as "running"
     // while the tproxy slot is disabled, which is misleading. The FakeIP UI
@@ -163,7 +175,7 @@
     // selection from racing ahead of systemInfo arriving.
     //
     // Gated on settings (primed by reloadSettings() in onMount), not on
-    // `initialized`: that flag is set only by loadAll() of the sing-box tabs,
+    // `loaded`: that flag is set only by loadAll() of the sing-box tabs,
     // so on F5 / direct entry the auto-select never fired (F641). Decided once,
     // on the first settings snapshot — a later switch to fakeip-tun must not
     // yank the user off the tab they are on.
@@ -208,26 +220,27 @@
                 notifications.warning(m.routing_page_missing({ items: res.missing.join(', ') }));
             }
         } catch (e) {
-            notifications.error(m.routing_page_refresh_error({ message: (e as Error).message }));
+            notifyFailure((message) => m.routing_page_refresh_error({ message }), e);
         } finally {
             refreshing = false;
         }
     }
 
     // Derived: tab badges
-    // null — ещё не прочитано.
-    let geoFileCount = $state<number | null>(null);
+    // null — ещё не прочитано, undefined — прочитать не вышло.
+    let geoFileCount = $state<number | null | undefined>(null);
 
     async function loadGeoFileCount() {
         try {
             const files = await api.getGeoFiles();
             geoFileCount = files?.length ?? 0;
         } catch {
-            geoFileCount = 0;
+            geoFileCount = undefined;
         }
     }
-    let clientActiveCount = $derived(clientRoutes.filter(r => r.enabled).length);
-    let policyCount = $derived(accessPolicies.length);
+    // Пока данных нет (грузятся или отказ), числа нет: «0» читалось бы как «пусто».
+    let clientActiveCount = $derived($clientRoutesStore.data?.filter(r => r.enabled).length);
+    let policyCount = $derived($accessPoliciesStore.data?.length);
 
     type TabChildItem = {
         id: string;
@@ -254,7 +267,7 @@
     }
 
     const singboxRouterStatus = singboxRouterStore.status;
-    let singboxRuleCount = $derived($singboxRouterStatus?.ruleCount ?? 0);
+    let singboxRuleCount = $derived($singboxRouterStatus?.ruleCount);
 
     // Работает только один из движков: при включённом AWGM Route разделы
     // sing-box (TProxy, FakeIP, Автолист) не показываем.
@@ -279,7 +292,7 @@
                 // Автолист работает с маршрутизацией sing-box, поэтому его
                 // вкладка живёт в той же группе: Sing-box · Автолист.
                 autolistAvailable && !fircOwnsRouting
-                    ? { id: 'autolist', label: m.routing_page_tab_autolist(), badge: autolistWaitingCount }
+                    ? { id: 'autolist', label: navLabel('autolist'), badge: autolistWaitingCount }
                     : null,
             ] as (TabChildItem | null)[]
         ).filter((c): c is TabChildItem => c !== null),
@@ -289,7 +302,7 @@
         ([
             {
                 id: 'firc',
-                label: 'AWGM Route',
+                label: navLabel('firc'),
                 badge: hasUnsavedFircUi() ? '•' : undefined,
                 badgeTone: hasUnsavedFircUi() ? 'warning' : undefined,
             },
@@ -297,19 +310,19 @@
             singboxMenuChildren.length > 0
                 ? {
                         id: singboxMenuChildren[0].id,
-                        label: 'Sing-box',
+                        label: navLabel('singbox'),
                         separatorBefore: true,
                         children: singboxMenuChildren,
                     }
                 : null,
-            { id: 'clientvpn', label: m.routing_page_tab_clientvpn(), badge: clientActiveCount, separatorBefore: true },
-            { id: 'policy', label: m.routing_page_tab_policy(), badge: policyCount },
+            { id: 'clientvpn', label: navLabel('clientvpn'), badge: clientActiveCount, separatorBefore: true },
+            { id: 'policy', label: navLabel('policy'), badge: policyCount },
             // awgmautolist — сателлит автосписка: живёт в группе Sing-box
             // (см. singboxMenuChildren), отдельной вкладки нет.
             // Файлы нужны sing-box, но и без него скачанное должно быть видно:
             // только здесь их удаляют и выключают автообновление.
             singboxInstalled || (geoFileCount ?? 0) > 0
-                ? { id: 'geodata', label: m.routing_page_tab_geodata(), badge: geoFileCount ?? 0, separatorBefore: true }
+                ? { id: 'geodata', label: navLabel('geodata'), badge: geoFileCount ?? undefined, separatorBefore: true }
                 : null,
         ] as (TabItem | null)[])
             .filter((t): t is TabItem => t !== null)
@@ -369,13 +382,9 @@
 
 </script>
 
-<svelte:head>
-    <title>{m.nav_routing()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
     <div class="routing-page">
-    <PageHeader title={m.nav_routing()}>
+    <PageHeader>
         {#snippet actions()}
             <!-- TODO Phase 1: warning variant for missing>0 -->
             <Button
@@ -412,7 +421,8 @@
         skipMemorySearchParams={['policy', 'rule', 'edit']}
         memoryReady={$settings !== null && $systemInfo.lastFetchedAt > 0 && (!singboxInstalled || $singboxSettings !== null)}
         restoreMemory={restoreTabMemory}
-        defaultTab={defaultTab}
+        defaultTab="firc"
+        keepDefaultInUrl={favoriteTab !== null && favoriteTab !== 'firc'}
     />
 
     {#if activeTab === 'policy'}
@@ -420,7 +430,6 @@
                 {accessPolicies}
                 {policyDevices}
                 {policyInterfaces}
-                missing={missing.includes('accessPolicies')}
                 openPolicy={deepLinkPolicy}
             />
     {:else if activeTab === 'clientvpn'}

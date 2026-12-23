@@ -3,11 +3,12 @@
 	// Черновик и сохранённое берутся один раз при открытии: обновления списка
 	// (SSE) не трогают поля и не решают, что «изменено».
 	import { untrack } from 'svelte';
-	import { m, uiText, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import type { ManagedPeer, ManagedServer, WireguardServer, WireguardServerPeer } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { servers } from '$lib/stores/servers';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, EditorShell, Input, Toggle } from '$lib/components/ui';
 	import {
 		protocols,
@@ -33,6 +34,8 @@
 		/** LAN-адрес роутера для «DNS роутера»; пусто — переключателя нет. */
 		routerIP?: string;
 		onclose: () => void;
+		/** Новый клиент заведён: владелец показывает его конфигурацию. */
+		oncreated?: (publicKey: string, name: string) => void;
 	}
 	/** peer null — новый клиент. */
 	type Props = Common &
@@ -124,11 +127,11 @@
 	const sigOver = $derived(sigShown && calcTotalChars(draft.sigPackets) > MAX_SIGNATURE_CHARS);
 
 	let busy = $state(false);
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 	// Правка полей снимает сообщение прошлой попытки.
 	$effect(() => {
 		JSON.stringify(draft);
-		untrack(() => (saveError = ''));
+		untrack(() => (saveError = null));
 	});
 
 	function loadPresets() {
@@ -140,7 +143,7 @@
 	async function save(): Promise<void> {
 		if (busy) return;
 		busy = true;
-		saveError = '';
+		saveError = null;
 		const d = $state.snapshot(draft) as Draft;
 		const { serverId, publicKey } = opened;
 		const nets = {
@@ -148,11 +151,14 @@
 			remoteSubnets: parseRemoteSubnets(d.remoteSubnets),
 		};
 		const signature = sigDirty ? { profile: d.sigProfile, ...d.sigPackets } : undefined;
+		let created: string | undefined;
 		try {
 			if (opened.kind === 'managed') {
 				if (publicKey === null) {
 					// Ответ — сам клиент; список обновит событие servers.
-					await api.addManagedPeer(serverId, { description: d.description, tunnelIP: d.tunnelIP, dns: d.dns || undefined, ...nets });
+					created = (
+						await api.addManagedPeer(serverId, { description: d.description, tunnelIP: d.tunnelIP, dns: d.dns || undefined, ...nets })
+					).publicKey;
 				} else {
 					servers.applyMutationResponse(
 						await api.updateManagedPeer(serverId, publicKey, {
@@ -165,7 +171,7 @@
 					);
 				}
 			} else {
-				servers.applyMutationResponse(
+				const fresh =
 					publicKey === null
 						? await api.addSystemServerPeer(serverId, { description: d.description, tunnelIP: d.tunnelIP, dns: d.dns, ...nets })
 						: await api.updateSystemServerPeer(serverId, publicKey, {
@@ -174,15 +180,21 @@
 								dns: d.dns,
 								...nets,
 								signature,
-							}),
-				);
+							});
+				servers.applyMutationResponse(fresh);
+				if (publicKey === null) {
+					// Ответ — весь список: новый клиент узнаётся по своему адресу.
+					created = fresh.servers
+						.find((s) => s.id === serverId)
+						?.peers?.find((p) => p.confAvailable && hostIP(systemPeerTunnelIP(p)) === hostIP(d.tunnelIP))?.publicKey;
+				}
 				servers.invalidate();
 			}
 			notifications.success(creating ? m.servers_peer_added() : m.servers_peer_updated());
 			props.onclose();
+			if (created) props.oncreated?.(created, d.description);
 		} catch (e) {
-			const error = e instanceof Error ? e.message : creating ? m.servers_peer_add_failed() : m.system_tunnels_save_failed();
-			saveError = () => m.servers_wg_save_failed({ error });
+			saveError = e;
 		} finally {
 			busy = false;
 		}
@@ -254,9 +266,7 @@
 			}}
 		/>
 	{/if}
-	{#if saveError}
-		<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-	{/if}
+	<SaveError error={saveError} />
 
 	{#snippet actions(cancel)}
 		<Button

@@ -78,6 +78,7 @@
 	<div class="card-actions">
 		<Toggle
 			checked={route.enabled}
+			controlled
 			onchange={(checked) => ontoggle(checked)}
 			loading={toggleLoading}
 			size="sm"

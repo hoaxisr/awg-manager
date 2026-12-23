@@ -3,6 +3,7 @@
 import { m } from '$lib/i18n';
 import { validateApiResponse } from './validate';
 import { isMockDevMode as envIsMockDevMode } from '$lib/env';
+import { noteServerDate } from '$lib/utils/serverClock';
 import type { Subscription, SingboxTunnel } from '$lib/types';
 
 
@@ -54,6 +55,22 @@ export class ApiNetworkError extends Error {
 	constructor() {
 		super(m.api_network_error());
 		this.name = 'ApiNetworkError';
+	}
+}
+
+/**
+ * Ответ не от API: не JSON и не страница шлюза. Причина и тело ответа — порознь,
+ * чтобы показ (utils/failure) убрал тело под «Подробности», не разбирая текст.
+ */
+export class ApiRawResponseError extends Error {
+	readonly reason: string;
+	readonly body: string;
+
+	constructor(status: number, body: string) {
+		super(m.api_server_error_text({ status, text: body }));
+		this.name = 'ApiRawResponseError';
+		this.reason = m.api_server_error({ status });
+		this.body = body;
 	}
 }
 
@@ -170,6 +187,8 @@ export class CoreClient {
 				throw new ApiNetworkError();
 			}
 
+			noteServerDate(response.headers.get('date'));
+
 			// Handle 401 Unauthorized
 			if (response.status === 401) {
 				this.onUnauthorized?.();
@@ -213,7 +232,7 @@ export class CoreClient {
 				if (looksLikeHtml) {
 					throw new Error(m.api_server_error({ status: response.status }));
 				}
-				throw new Error(m.api_server_error_text({ status: response.status, text: text.substring(0, 100) }));
+				throw new ApiRawResponseError(response.status, text.substring(0, 100));
 			}
 
 			let data: ApiResponse<T>;

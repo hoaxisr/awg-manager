@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText, notifyActionFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { buildAutolistConfigPayload } from './configPayload';
 	import { autolistRiskItems } from './autoAddRisks';
 	import { buildDnsOptions, buildTunnelInterfaceOptions } from './options';
@@ -110,7 +110,7 @@
 				loading = false;
 			} catch (e) {
 				if (gen !== loadGen) return;
-				loadError = errorMessage(e, m.autolist_cfg_read_err());
+				loadError = failureText(m.autolist_cfg_read_err(), e);
 				loading = false;
 			}
 		})();
@@ -234,7 +234,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.autolist_wizard_err()));
+			notifyActionFailure(m.autolist_wizard_err(), e);
 		} finally {
 			busy = false;
 		}

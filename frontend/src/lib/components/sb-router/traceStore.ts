@@ -10,6 +10,7 @@
  */
 import { writable, type Readable, type Writable } from 'svelte/store';
 import { api } from '$lib/api/client';
+import { reasonText } from '$lib/utils/failure';
 import type {
   SingboxRouterInspectResult,
   SingboxRouterInspectDNSResult,
@@ -113,7 +114,7 @@ export async function runTrace(): Promise<void> {
       ...(req.protocol ? { protocol: req.protocol } : {}),
     })
     .then((result) => { traceResult.set(result); })
-    .catch((e) => { traceError.set(e instanceof Error ? e.message : String(e)); })
+    .catch((e) => { traceError.set(reasonText(e)); })
     .finally(() => { traceLoading.set(false); });
 
   const dnsP = api
@@ -123,7 +124,7 @@ export async function runTrace(): Promise<void> {
       ...(req.sourceIP ? { sourceIP: req.sourceIP } : {}),
     })
     .then((result) => { dnsResult.set(result); })
-    .catch((e) => { dnsError.set(e instanceof Error ? e.message : String(e)); })
+    .catch((e) => { dnsError.set(reasonText(e)); })
     .finally(() => { dnsLoading.set(false); });
 
   await Promise.all([routeP, dnsP]);

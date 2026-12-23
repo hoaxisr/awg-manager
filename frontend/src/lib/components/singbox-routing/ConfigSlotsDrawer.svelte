@@ -9,6 +9,8 @@
 	import { api } from '$lib/api/client';
 	import ConfigSlotEditor from './ConfigSlotEditor.svelte';
 	import { m } from '$lib/i18n';
+	import { reasonText } from '$lib/utils/failure';
+	import { formatBytes } from '$lib/utils/format';
 	import type { ConfigSlotInfo, ConfigSlotContentResponse } from '$lib/types';
 
 	interface Props {
@@ -52,7 +54,7 @@
 			const res = await api.singboxConfigSlots();
 			slots = res.slots;
 		} catch (e) {
-			listError = e instanceof Error ? e.message : String(e);
+			listError = reasonText(e);
 			slots = [];
 		} finally {
 			listLoading = false;
@@ -68,7 +70,7 @@
 			selectedInfo = info;
 			editorEpoch++;
 		} catch (e) {
-			listError = e instanceof Error ? e.message : String(e);
+			listError = reasonText(e);
 		} finally {
 			slotLoading = false;
 		}
@@ -109,12 +111,6 @@
 				};
 			}
 		});
-	}
-
-	function formatSize(bytes: number): string {
-		if (bytes <= 0) return '—';
-		if (bytes < 1024) return m.singbox_routing_slots_size_bytes({ size: bytes });
-		return m.singbox_routing_slots_size_kb({ size: (bytes / 1024).toFixed(1) });
 	}
 
 	$effect(() => {
@@ -204,7 +200,7 @@
 									<Badge variant="muted" size="sm">{m.singbox_routing_slots_badge_disabled()}</Badge>
 								{/if}
 							</span>
-							<span class="slot-size">{formatSize(s.size)}</span>
+							<span class="slot-size">{s.size > 0 ? formatBytes(s.size, 1) : '—'}</span>
 						</button>
 					{/each}
 				</div>

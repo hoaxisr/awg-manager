@@ -5,6 +5,7 @@
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { renderCrispQrDataUrl } from '$lib/utils/qrSvg';
 	import type {
@@ -18,7 +19,7 @@
 	import { Button, Dropdown, Modal, Tabs, type DropdownOption } from '$lib/components/ui';
 	import { EXTERNAL_ACCESS_LABELS } from '../external-access/connectionLabels';
 	import TgProxyRevealLinks from './TgProxyRevealLinks.svelte';
-	import { isValidSecretInput, tgErrorText } from './tgProxyModel';
+	import { isValidSecretInput, tgError } from './tgProxyModel';
 
 	interface Props {
 		users: TelegramUser[];
@@ -133,7 +134,7 @@
 			}
 			await updateRevealQR();
 		} catch (e) {
-			notifications.error(tgErrorText(e, m.servers_tg_reveal_error()));
+			notifyActionFailure(m.servers_tg_reveal_error(), tgError(e));
 			close();
 		} finally {
 			revealLoading = false;
@@ -167,7 +168,7 @@
 				syncRevealSecretInput();
 				await updateRevealQR();
 			} catch (e) {
-				notifications.error(tgErrorText(e, m.servers_tg_reveal_error()));
+				notifyActionFailure(m.servers_tg_reveal_error(), tgError(e));
 				close();
 			}
 		} else {
@@ -270,7 +271,7 @@
 					regenerate ? { user_id: targetId, regenerate_secret: true } : { user_id: targetId, secret: cleaned }
 				);
 			} catch (e) {
-				notifications.error(tgErrorText(e, m.tg_user_secret_error()));
+				notifyActionFailure(m.servers_tg_secret_save_error(), tgError(e));
 				return;
 			}
 			// Секрет уже сменён: родитель узнаёт об этом, даже если повторный
@@ -283,7 +284,7 @@
 				syncRevealSecretInput();
 				await updateRevealQR();
 			} catch (e) {
-				notifications.error(tgErrorText(e, m.servers_tg_reveal_error()));
+				notifyActionFailure(m.servers_tg_reveal_error(), tgError(e));
 			}
 			await onsecretchanged(status);
 		} finally {

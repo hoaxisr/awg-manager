@@ -113,7 +113,7 @@
 <span class="param-help" bind:this={rootEl}>
 	<button
 		type="button"
-		class="param-help-trigger"
+		class="param-help-trigger hit-area"
 		aria-label={ariaLabel ?? text}
 		aria-expanded={open}
 		bind:this={triggerEl}

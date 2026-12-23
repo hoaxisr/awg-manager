@@ -98,6 +98,7 @@
 <style>
 	.bar {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 10px;
 		padding: 10px 14px;

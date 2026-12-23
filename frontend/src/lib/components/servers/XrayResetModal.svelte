@@ -2,8 +2,9 @@
 	// Окно сброса сервера VLESS к заводскому состоянию; по выбору — и доменов
 	// KeenDNS VLESS. Монтируется при открытии: выбор каждый раз начинается с «нет».
 	import { api } from '$lib/api/client';
-	import { m, uiText, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, Modal, Toggle } from '$lib/components/ui';
 
 	interface Props {
@@ -16,12 +17,12 @@
 
 	let deleteKeenDns = $state(false);
 	let busy = $state(false);
-	let error = $state<UiText>('');
+	let error = $state.raw<unknown>(null);
 
 	async function reset(): Promise<void> {
 		if (busy) return;
 		busy = true;
-		error = '';
+		error = null;
 		try {
 			const res = await api.resetVlessServer({ delete_keendns: deleteKeenDns });
 			notifications.success(m.server_reset_vless_success());
@@ -35,8 +36,7 @@
 			onclose();
 			await ondone();
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.common_error();
-			error = () => m.servers_vless_save_failed({ error: msg });
+			error = e;
 		} finally {
 			busy = false;
 		}
@@ -59,9 +59,7 @@
 		disabled={busy}
 		onchange={(v) => (deleteKeenDns = v)}
 	/>
-	{#if error}
-		<p class="field-callout-warn" role="alert">{uiText(error)}</p>
-	{/if}
+	<SaveError title={m.servers_reset_failed()} {error} />
 
 	{#snippet actions()}
 		<Button variant="danger" onclick={reset} loading={busy}>{m.server_reset_confirm_button()}</Button>

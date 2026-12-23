@@ -5,6 +5,7 @@
 <script lang="ts">
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { ConfirmModal, Toggle } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { singboxStatus } from '$lib/stores/singbox';
@@ -39,11 +40,11 @@
 					: m.settings_page_state_unchanged(),
 			);
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.settings_page_ndms_proxy_toggle_failed();
+			const msg = e instanceof Error ? e.message : '';
 			if (msg.includes('PROXY_COMPONENT_MISSING') || msg.includes("'proxy'")) {
 				notifications.error(m.settings_page_ndms_component_missing());
 			} else {
-				notifications.error(msg);
+				notifyActionFailure(m.settings_page_ndms_proxy_toggle_failed(), e);
 			}
 		} finally {
 			op.busy = false;

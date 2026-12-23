@@ -36,12 +36,8 @@
 	]);
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_freevpn()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_freevpn()} description={m.freevpn_page_desc()} />
+	<PageHeader description={m.freevpn_page_desc()} />
 
 	{#if ws}
 		{#if !ws.engine.available}
@@ -118,7 +114,7 @@
 		margin-top: 0.55rem;
 		container-type: inline-size;
 	}
-	/* «Аккаунт WARP» и «Обфускация AmneziaWG»: рядом на широкой странице,
+	/* «Аккаунт WARP» и «Маскировка AmneziaWG»: рядом на широкой странице,
 	   друг под другом на узкой. Колонки растянуты по высоте, ссылки и кнопки
 	   раздела — внизу своей колонки. */
 	.search-top {

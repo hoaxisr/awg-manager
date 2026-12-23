@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { SideDrawer, FormToggle, Button, Dropdown } from '$lib/components/ui';
@@ -88,7 +89,7 @@
 			notifications.success(m.pingcheck_settings_saved());
 			onSaved();
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: (e as Error).message }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			saving = false;
 		}
@@ -101,7 +102,7 @@
 			notifications.success(m.pingcheck_monitoring_disabled_toast());
 			onRemoved();
 		} catch (e) {
-			notifications.error(m.sb_router_common_error({ message: (e as Error).message }));
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			removing = false;
 		}
@@ -175,7 +176,7 @@
 			<span class="restart-label">{m.pingcheck_restart_label()}</span>
 			<span class="restart-hint">{m.pingcheck_restart_hint()}</span>
 		</div>
-		<FormToggle bind:checked={restart} size="sm" />
+		<FormToggle bind:checked={restart} size="sm" ariaLabel={m.pingcheck_restart_label()} />
 	</div>
 
 	{#snippet footer()}

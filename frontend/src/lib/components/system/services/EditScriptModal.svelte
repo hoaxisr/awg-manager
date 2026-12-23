@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api, type SystemServiceItem } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, Modal } from '$lib/components/ui';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { RefreshCw, RotateCw, Check } from 'lucide-svelte';
 
 	interface Props {
@@ -31,7 +31,7 @@
 			const res = await api.systemServicesGet(target.script);
 			content = res.content;
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_services_e_load_failed()));
+			notifyActionFailure(m.system_services_e_load_failed(), e);
 			onclose();
 		} finally {
 			loading = false;
@@ -47,7 +47,7 @@
 			notifications.success(m.system_services_e_saved({ name: scriptName }));
 			await onSaved(restartAfter);
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_services_e_save_failed()));
+			notifyActionFailure(m.system_services_e_save_failed(), e);
 		} finally {
 			saving = false;
 		}

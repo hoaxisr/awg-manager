@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick, type ComponentProps } from 'svelte';
 import { m } from '$lib/i18n';
+import { notifications } from '$lib/stores/notifications';
 import type { ServersSnapshot } from '$lib/stores/servers';
 import type { ManagedServer, WireguardServer } from '$lib/types';
 
@@ -150,7 +151,7 @@ describe('WgServerEditor: managed', () => {
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 		await save();
 
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeTruthy());
 		expect(onclose).not.toHaveBeenCalled();
 		expect(api.updateManagedServer).toHaveBeenCalledTimes(1);
 
@@ -168,8 +169,8 @@ describe('WgServerEditor: managed', () => {
 		const { onclose } = mount();
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 		await save();
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_failed({ error: 'NAT занят' }))).toBeTruthy());
-		expect(screen.queryByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeNull();
+		await waitFor(() => expect(screen.getByText(`${m.save_error_title()}: NAT занят`)).toBeTruthy());
+		expect(screen.queryByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeNull();
 		expect(onclose).not.toHaveBeenCalled();
 	});
 
@@ -317,11 +318,9 @@ describe('WgServerEditor: managed', () => {
 
 describe('WgServerEditor: создание', () => {
 	// Пустое место под спиннер слева от переключателя сдвигало строку
-	// «Генерировать ASC-параметры» вправо от полей (стенд).
-	it('переключатели вровень с полями: без места под спиннер', async () => {
+	// «Маскировка» вправо от полей (стенд).
+	it('переключатели вровень с полями: без места под спиннер', () => {
 		mount({ serverId: null, supportsAwg31: true });
-		const gen = screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc());
-		if (!gen.checked) await fireEvent.click(gen);
 		expect(screen.getByLabelText(m.servers_create_awg31())).toBeTruthy();
 		expect(document.querySelectorAll('.toggle-group')).toHaveLength(3);
 		expect(document.querySelector('.toggle-spinner-slot')).toBeNull();
@@ -338,6 +337,24 @@ describe('WgServerEditor: создание', () => {
 		expect(api.createManagedServer).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		['не нашёлся в списке — только «Не сохранено»', [], 0],
+		['нашёлся — предупреждение о маскировке', [{ interfaceName: 'Wireguard7', address: '10.9.0.1', listenPort: 51821 }], 1],
+	])('маскировка не сверена, а сервер %s', async (_name, list, warnings) => {
+		const warning = vi.spyOn(notifications, 'warning');
+		api.createManagedServer.mockRejectedValue(Object.assign(new Error('asc'), { body: { code: 'ASC_UNVERIFIED' } }));
+		api.getManagedServers.mockResolvedValue(list);
+		const { onclose } = mount({ serverId: null });
+		await waitFor(() =>
+			expect(screen.getByLabelText<HTMLInputElement>(m.servers_edit_label_ip()).value).toBe('10.9.0.1'),
+		);
+		await save();
+		await waitFor(() => expect(onclose.mock.calls.length + screen.queryAllByRole('alert').length).toBe(1));
+		expect(onclose).toHaveBeenCalledTimes(warnings);
+		expect(warning).toHaveBeenCalledTimes(warnings);
+		warning.mockRestore();
+	});
+
 	it('подсказка свободного адреса, свободный порт, после сбоя — правка созданного', async () => {
 		api.createManagedServer.mockResolvedValue({ interfaceName: 'Wireguard7' });
 		api.setManagedServerNATMode.mockRejectedValueOnce(new Error('NAT занят'));
@@ -350,7 +367,7 @@ describe('WgServerEditor: создание', () => {
 
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 		await save();
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeTruthy());
 		expect(onclose).not.toHaveBeenCalled();
 
 		// Окно — уже правка созданного: create второй раз не идёт.
@@ -393,7 +410,7 @@ describe('WgServerEditor: создание', () => {
 		await fireEvent.click(radio(m.servers_wg_nat_none()));
 
 		await save();
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_partial({ error: 'NAT занят' }))).toBeTruthy());
+		await waitFor(() => expect(screen.getByText(`${m.servers_wg_save_partial()}: NAT занят`)).toBeTruthy());
 		setStore(snapshot({ managed: [managed({ interfaceName: 'Wireguard7', natMode: 'full' })] }));
 		await tick();
 		expect(toggle().checked).toBe(true);
@@ -404,9 +421,18 @@ describe('WgServerEditor: создание', () => {
 		expect(setIngress).toHaveBeenCalledWith('managed:Wireguard7', true);
 	});
 
-	it('AWG 3.1 без поддержки прошивки недоступен и назван причиной', async () => {
+	it('маскировка включена сразу и правкой не считается: закрыть можно без вопроса', async () => {
+		const { onclose } = mount({ serverId: null });
+		const gen = screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc());
+		expect(gen.checked).toBe(true);
+		await fireEvent.click(gen);
+		await fireEvent.click(gen);
+		await fireEvent.click(screen.getByRole('button', { name: m.common_cancel() }));
+		expect(onclose).toHaveBeenCalled();
+	});
+
+	it('AWG 3.1 без поддержки прошивки недоступен и назван причиной', () => {
 		mount({ serverId: null });
-		await fireEvent.click(screen.getByLabelText<HTMLInputElement>(m.servers_create_gen_asc()));
 		expect(screen.getByLabelText<HTMLInputElement>(m.servers_create_awg31()).disabled).toBe(true);
 		expect(screen.getByText(m.servers_create_awg31_unsupported())).toBeTruthy();
 	});
@@ -475,8 +501,8 @@ describe('WgServerEditor: системный', () => {
 		await save();
 		const error = m.servers_wg_unsent_unread({ fields: m.servers_wg_nat_label() });
 		// Ничего не применилось — без «уже применённое осталось в силе».
-		await waitFor(() => expect(screen.getByText(m.servers_wg_save_failed({ error }))).toBeTruthy());
-		expect(screen.queryByText(m.servers_wg_save_partial({ error }))).toBeNull();
+		await waitFor(() => expect(screen.getByText(`${m.save_error_title()}: ${error}`)).toBeTruthy());
+		expect(screen.queryByText(`${m.servers_wg_save_partial()}: ${error}`)).toBeNull();
 		expect(onclose).not.toHaveBeenCalled();
 		expect(api.setWireguardServerNATEnabled).not.toHaveBeenCalled();
 	});

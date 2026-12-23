@@ -73,10 +73,6 @@
 	}
 	.ov-title a {
 		color: inherit;
-		text-decoration: none;
-	}
-	.ov-title a:hover {
-		text-decoration: underline;
 	}
 	.ov-handle {
 		display: inline-flex;

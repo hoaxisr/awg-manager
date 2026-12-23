@@ -37,6 +37,8 @@ function expectLabelOnBorder(source: string, root: HTMLElement): void {
 	expect(caption).toMatch(/text-overflow:\s*ellipsis/);
 	expect(caption).toMatch(/min-width:\s*0/);
 	expect(ruleFor(source, '.field-label :global(.param-help)', root.querySelector('.param-help'))).toMatch(/flex-shrink:\s*0/);
+	// Зона нажатия «?» под палец не заходит на поле: касание поля достаётся полю.
+	expect(ruleFor(source, '.field-label :global(.hit-area::after)', root.querySelector('.param-help-trigger'))).toMatch(/bottom:\s*0/);
 	expect(ruleFor(source, '.is-disabled .field-label', root.querySelector('.field-label'))).toMatch(/opacity:\s*0\.5/);
 }
 

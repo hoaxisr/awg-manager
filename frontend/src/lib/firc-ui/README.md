@@ -26,7 +26,7 @@
 - `modules/settings/settings.svelte.ts` — перезапуск после смены веб-порта firc ждёт
   демон через прокси, а не уводит браузер на страницу firc.
 - `components/layout/PageControls.svelte`, `modules/settings/SettingsView.svelte` — липкая
-  панель `top: 56px`, под шапкой панели.
+  панель `top: var(--app-header-height)`, под шапкой панели.
 - `lib/dnd/draggable.ts` — плашка перетаскивания в `.firc-ui-layer`, а не в body.
 - `components/ui/GenericDialog.svelte`, `components/ui/DropdownMenu.svelte` — обёрнуты
   в `Portal` (в mt-c рисуются на месте).

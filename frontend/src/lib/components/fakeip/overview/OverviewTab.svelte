@@ -11,6 +11,7 @@
 -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
 	import { tunStackLabel } from '$lib/components/sb-router/tunStack';
 	import type { SingboxRouterSettings, SingboxRouterStatus, TunStack } from '$lib/types';
@@ -23,7 +24,6 @@
 	import EngineSettingsCard from './EngineSettingsCard.svelte';
 	import SourcePreserveSection from '$lib/components/sb-router/SourcePreserveSection.svelte';
 	import { mergeAndSaveSettings } from '$lib/components/sb-router/settingsActions';
-	import { notifications } from '$lib/stores/notifications';
 	import { activeCompositeRows } from './activeComposites';
 
 	interface Props {
@@ -71,7 +71,7 @@
 		try {
 			await mergeAndSaveSettings(patch);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.fakeip_engine_save_failed());
+			notifyActionFailure(m.fakeip_engine_save_failed(), e);
 		}
 	}
 

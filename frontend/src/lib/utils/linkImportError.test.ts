@@ -6,7 +6,7 @@ import {
 } from './linkImportError';
 
 describe('linkImportErrorText', () => {
-	it('объясняет обфускацию внутри TLS (#904) и подсказывает выход', () => {
+	it('объясняет маскировку внутри TLS (#904) и подсказывает выход', () => {
 		const got = linkImportErrorText(
 			'vlink: tcp headerType=http under tls: header obfuscation inside TLS has no sing-box equivalent'
 		);
@@ -128,7 +128,7 @@ describe('номер в причине отказа', () => {
 
 	it('у подписки в формате JSON или YAML это номер сервера, а не строки', () => {
 		expect(linkImportErrorText('node 3 (hysteria): vlink: hysteria: obfs requires password')).toBe(
-			'Сервер 3: Не указан пароль обфускации'
+			'Сервер 3: Не указан пароль маскировки'
 		);
 	});
 
@@ -138,7 +138,7 @@ describe('номер в причине отказа', () => {
 				'node 1 (hysteria): vlink: hysteria: obfs requires password',
 				'node 2 (hysteria): vlink: hysteria: obfs requires password'
 			])
-		).toEqual(['Не указан пароль обфускации (×2)']);
+		).toEqual(['Не указан пароль маскировки (×2)']);
 	});
 });
 
@@ -223,7 +223,7 @@ describe('причины отказа узлов hysteria из Xray-подпис
 		],
 		[
 			'vlink: hysteria: invalid gecko packet size range 0-1200 (want 1..2048)',
-			'Размеры пакетов обфускации 0-1200 вне допустимого диапазона 1..2048'
+			'Размеры пакетов маскировки 0-1200 вне допустимого диапазона 1..2048'
 		],
 		[
 			'vlink: hysteria: udphop remotePorts "abc" is not a valid port range',
@@ -234,7 +234,7 @@ describe('причины отказа узлов hysteria из Xray-подпис
 			'vlink: hysteria: security "none" is not usable, hysteria2 is always over TLS',
 			'Hysteria 2 работает только поверх TLS, а в узле указано «none»'
 		],
-		['vlink: hysteria: obfs requires password', 'Не указан пароль обфускации'],
+		['vlink: hysteria: obfs requires password', 'Не указан пароль маскировки'],
 		[
 			'vlink: hysteria: quicParams initStreamReceiveWindow and maxStreamReceiveWindow differ, sing-box has a single window',
 			'Стартовое и предельное окно приёма различаются, а в sing-box окно одно'

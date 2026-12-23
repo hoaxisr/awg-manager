@@ -37,6 +37,7 @@
 -->
 <script lang="ts">
 	import { m, formatLocale } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
 	import { singboxProxies } from '$lib/stores/singboxProxies';
 	import { singboxDelayHistory, triggerDelayCheck } from '$lib/stores/singbox';
@@ -120,9 +121,7 @@
 			notifications.success(m.sb_router_expert_outbound_deleted());
 			pendingDelete = null;
 		} catch (e) {
-			notifications.error(
-				m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			deleteBusy = false;
 		}
@@ -153,9 +152,7 @@
 			// Refresh the live snapshot so `now` / lastDelay reflect the probe.
 			await singboxProxies.refetch();
 		} catch (e) {
-			notifications.error(
-				m.fakeip_outbounds_test_failed({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((message) => m.fakeip_outbounds_test_failed({ message }), e);
 		} finally {
 			testingTag = null;
 		}
@@ -198,9 +195,7 @@
 			}
 			await singboxProxies.refetch();
 		} catch (e) {
-			notifications.error(
-				m.fakeip_outbounds_test_failed({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((message) => m.fakeip_outbounds_test_failed({ message }), e);
 		} finally {
 			const next = { ...memberTesting };
 			delete next[memberTag];
@@ -245,9 +240,7 @@
 			await api.singboxRouterSelectProxy({ group, member });
 			await singboxProxies.refetch();
 		} catch (e) {
-			notifications.error(
-				m.fakeip_outbounds_select_failed({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			notifyFailure((message) => m.fakeip_outbounds_select_failed({ message }), e);
 		} finally {
 			selectingTag = null;
 		}

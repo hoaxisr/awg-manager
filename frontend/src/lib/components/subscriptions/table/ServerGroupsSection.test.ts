@@ -53,7 +53,7 @@ describe('ServerGroupsSection', () => {
 		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
 		await fireEvent.click(screen.getByRole('checkbox'));
 		await waitFor(() => expect(h.api.updateSubscriptionGroup).toHaveBeenCalledWith('g1', { enabled: false }));
-		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('nope'));
+		await waitFor(() => expect(h.notify.error).toHaveBeenCalledWith('Не удалось выключить «Fast»: роутер вернул ошибку', { details: 'nope' }));
 	});
 
 	it('после успешного переключения тумблер занят, пока стор не перечитан', async () => {
@@ -102,10 +102,12 @@ describe('ServerGroupsSection', () => {
 		expect(screen.queryByText(/Нет сводных групп/)).toBeNull();
 	});
 
-	it('ошибка первой загрузки — текст ошибки', () => {
-		setState({ data: null, status: 'error', error: 'boom', lastFetchedAt: 0, consecutiveFailures: 1 });
+	it('ошибка первой загрузки — причина и «Повторить»', async () => {
+		setState({ data: null, status: 'error', error: new Error('boom'), lastFetchedAt: 0, consecutiveFailures: 1 });
 		render(ServerGroupsSection, { props: { subscriptions: subs, query: '' } });
-		expect(screen.getByText('Не удалось загрузить группы: boom')).toBeTruthy();
+		expect(screen.getByText('Не удалось загрузить группы: роутер вернул ошибку')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+		expect(h.invalidate).toHaveBeenCalled();
 		expect(screen.queryByText(/Нет сводных групп/)).toBeNull();
 	});
 

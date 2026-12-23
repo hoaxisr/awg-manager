@@ -1,4 +1,5 @@
 import { notifications } from '$lib/stores/notifications';
+import { notifyActionFailure } from '$lib/utils/failure';
 import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 import type { Settings } from '$lib/types';
 
@@ -12,13 +13,13 @@ export class SettingsEditor {
 	}
 
 	/**
-	 * Запрос → общий стор → уведомление. `fail` — текст ошибки; для полей с
-	 * валидацией на бэкенде передают `backendErrorOr(…)`.
+	 * Запрос → общий стор → уведомление. `fail` — что не вышло; причину из
+	 * ответа сервера добавит само уведомление.
 	 */
 	async save(
 		request: () => Promise<Settings>,
 		ok: string,
-		fail: string | ((e: unknown) => string),
+		fail: string,
 	): Promise<void> {
 		this.saving = true;
 		try {
@@ -26,14 +27,9 @@ export class SettingsEditor {
 			setGlobalSettings(this.settings);
 			notifications.success(ok);
 		} catch (e) {
-			notifications.error(typeof fail === 'string' ? fail : fail(e));
+			notifyActionFailure(fail, e);
 		} finally {
 			this.saving = false;
 		}
 	}
-}
-
-/** Текст ошибки бэкенда, если он есть, иначе запасной. */
-export function backendErrorOr(fallback: string): (e: unknown) => string {
-	return (e) => (e instanceof Error ? e.message : fallback);
 }

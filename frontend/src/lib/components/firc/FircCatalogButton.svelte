@@ -7,6 +7,7 @@
 	import { Button, type DropdownOption } from '$lib/components/ui';
 	import { ServiceCatalogModal } from '$lib/components/catalog';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { loadPresetCatalog, presetCatalog } from '$lib/stores/presets';
 	import { fetcher } from '$lib/firc-ui/utils/fetcher';
 	import { fetchInterfaces, interfaces } from '$lib/firc-ui/data/interfaces.svelte';
@@ -42,12 +43,12 @@
 		}
 	}
 
-	function daemonError(e: unknown): string {
-		const text = e instanceof Error ? e.message : String(e);
+	/** fircd отвечает JSON-текстом — достаём из него саму причину. */
+	function daemonError(e: unknown): unknown {
 		try {
-			return JSON.parse(text).error ?? text;
+			return JSON.parse((e as Error).message).error ?? e;
 		} catch {
-			return text;
+			return e;
 		}
 	}
 
@@ -66,7 +67,7 @@
 				});
 				created++;
 			} catch (e) {
-				notifications.error(m.firc_catalog_failed({ name: p.name, error: daemonError(e) }));
+				notifyFailure((error) => m.firc_catalog_failed({ name: p.name, error }), daemonError(e));
 			}
 		}
 		submitting = false;

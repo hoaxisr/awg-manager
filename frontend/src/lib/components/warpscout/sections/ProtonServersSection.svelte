@@ -6,7 +6,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import type { ProtonServer, WarpApplyRequest, WarpTargetMode } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
-	import { warpErrorMessage } from '../warpscoutUi';
+	import { modeLabel, warpErrorMessage } from '../warpscoutUi';
 
 	interface Props {
 		st: FreeVpnState;
@@ -22,10 +22,10 @@
 	// Туннель на ключе Proton, если уже создан: сервер меняется в нём.
 	const tunnel = $derived(st.targets.find((t) => t.isProton) ?? null);
 
-	const modeOptions: { value: WarpTargetMode; label: string }[] = [
-		{ value: 'native', label: 'Native WG' },
-		{ value: 'kernel', label: 'Kernel' },
-	];
+	const modeOptions = $derived<{ value: WarpTargetMode; label: string }[]>([
+		{ value: 'native', label: modeLabel('native') },
+		{ value: 'kernel', label: modeLabel('kernel') },
+	]);
 
 	// Каскад через WARP — только Native: внешний туннель WARP верхнего уровня.
 	const viaOptions = $derived<DropdownOption[]>([

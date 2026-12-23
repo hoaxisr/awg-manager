@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { SaveError } from '$lib/components/layout';
 	import { Button } from '$lib/components/ui';
 	import { Terminal } from 'lucide-svelte';
 
 	interface Props {
 		installing: boolean;
-		error: string | null;
+		/** Почему не установился — ошибка запроса как есть. */
+		error: unknown;
 		oninstall: () => void;
 	}
 
@@ -19,12 +21,7 @@
 	<h2>{m.nav_terminal()}</h2>
 	<p>{m.terminal_install_need()} <code>ttyd</code>.</p>
 	<p class="hint">{m.terminal_install_hint()} <code>opkg install ttyd</code></p>
-	{#if error}
-		<div class="install-error">
-			<p>{m.terminal_install_error()}</p>
-			<pre>{error}</pre>
-		</div>
-	{/if}
+	<SaveError title={m.terminal_install_error()} {error} />
 	<Button variant="primary" size="md" onclick={oninstall} loading={installing}>
 		{installing ? m.terminal_installing() : m.terminal_install_button()}
 	</Button>
@@ -58,20 +55,5 @@
 		padding: 0.1em 0.4em;
 		border-radius: 3px;
 		font-size: 0.9em;
-	}
-	.install-error {
-		background: var(--bg-error, #2d1b1b);
-		border: 1px solid var(--border-error, #5c2828);
-		border-radius: 6px;
-		padding: 0.75rem;
-		max-width: 500px;
-		width: 100%;
-		text-align: left;
-	}
-	.install-error pre {
-		font-size: 0.8rem;
-		white-space: pre-wrap;
-		word-break: break-all;
-		margin: 0.25rem 0 0;
 	}
 </style>

@@ -16,6 +16,7 @@
 	import { Button, FormToggle, SyntaxHighlightedTextarea } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { highlightJson } from '$lib/utils/shareEditorHighlight';
 	import { parseJsonErrorPosition, type JsonErrorPos } from '$lib/utils/jsonErrorPosition';
@@ -159,7 +160,7 @@
 				serverErrors = res.errors ?? [];
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyActionFailure(m.singbox_routing_slot_check_error(), e);
 		} finally {
 			checkBusy = false;
 		}
@@ -173,7 +174,7 @@
 			if (!silent) notifications.success(m.singbox_routing_slot_draft_saved());
 			return true;
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyActionFailure(m.singbox_routing_slot_save_error(), e);
 			return false;
 		}
 	}
@@ -212,7 +213,7 @@
 			} else if (err.status === 422 && err.body?.sbCheck) {
 				sbCheckError = stripAnsi(err.body.sbCheck);
 			} else {
-				notifications.error(e instanceof Error ? e.message : String(e));
+				notifyActionFailure(m.singbox_routing_slot_apply_error(), e);
 			}
 		} finally {
 			applyBusy = false;
@@ -233,7 +234,7 @@
 			notifications.success(m.singbox_routing_slot_draft_discarded());
 			onStateChanged?.();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyActionFailure(m.singbox_routing_slot_discard_error(), e);
 		} finally {
 			discardBusy = false;
 		}
@@ -249,7 +250,7 @@
 			onStateChanged?.();
 		} catch (e) {
 			slotEnabled = !next; // откат оптимистичного переключения
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyToggleFailure(filename, next, e);
 		} finally {
 			enableBusy = false;
 		}

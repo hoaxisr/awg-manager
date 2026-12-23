@@ -16,6 +16,11 @@ const api = vi.hoisted(() => {
 	});
 });
 vi.mock('$lib/api/client', () => ({ api }));
+// На настоящей странице url есть до первой отрисовки: корень SvelteKit кладёт его в стор раньше детей.
+vi.mock('$app/stores', async () => {
+	const { readable } = await import('svelte/store');
+	return { page: readable({ url: new URL('http://router/servers/wireguard') }) };
+});
 
 vi.stubGlobal(
 	'fetch',

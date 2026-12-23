@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { locale } from '$lib/i18n';
-import { NAV_SECTIONS, activeNavItemId } from './navMenu';
+import { NAV_SECTIONS, activeNavItemId, navTitle } from './navMenu';
 
 const at = (href: string) => activeNavItemId(new URL('http://r' + href));
+const title = (href: string) => navTitle(new URL('http://r' + href));
 
 const TABLE: [string, string][] = [
 	['overview', '/'],
@@ -26,8 +27,9 @@ const TABLE: [string, string][] = [
 	['geodata', '/routing?tab=geodata'],
 	['settings', '/settings'],
 	['updates', '/settings?tab=updates'],
-	['packages', '/diagnostics?tab=system'],
+	['packages', '/diagnostics?tab=system&view=packages'],
 	['system', '/diagnostics?tab=system'],
+	['terminal', '/terminal'],
 	['logs', '/diagnostics?tab=logs'],
 	['report', '/diagnostics?tab=checks'],
 	['backup', '/settings?tab=system'],
@@ -48,13 +50,13 @@ describe('navMenu', () => {
 		]);
 	});
 
-	it.each(TABLE)('%s: адрес %s подсвечивает первый пункт с этим адресом', (_id, href) => {
-		expect(at(href)).toBe(TABLE.find(([, h]) => h === href)![0]);
+	it.each(TABLE)('%s: адрес %s подсвечивает этот пункт', (id, href) => {
+		expect(at(href)).toBe(id);
 	});
 
 	it('лишние параметры не мешают', () => {
 		expect(at('/routing?tab=fakeip&chip=inbounds&x=1')).toBe('deviceproxy');
-		expect(at('/routing?tab=fakeip&chip=dns')).toBeNull();
+		expect(at('/routing?tab=fakeip&chip=dns')).toBe('singbox');
 	});
 
 	it('пункт без параметров совпадает с любой вкладкой своей страницы, если нет более точного', () => {
@@ -77,12 +79,25 @@ describe('navMenu', () => {
 
 	it('подсветка следует за фактическим URL после отскока', () => {
 		expect(at('/routing?tab=firc')).toBe('firc');
-		expect(at('/routing?tab=fakeip')).toBeNull();
+		expect(at('/routing?tab=fakeip')).toBe('singbox');
+		expect(at('/settings?tab=components')).toBe('updates');
 	});
 
 	it('адрес без вкладки = вкладка по умолчанию страницы (Tabs убирает её из адреса)', () => {
 		expect(at('/routing')).toBe('firc');
 		expect(at('/diagnostics')).toBe('logs');
+	});
+
+	it('заголовок страницы — название её пункта', () => {
+		expect(title('/diagnostics?tab=monitoring')).toBe('Мониторинг доступности');
+		expect(title('/diagnostics?tab=system&view=packages')).toBe('Пакеты opkg');
+		expect(title('/diagnostics?tab=system&view=ports')).toBe('Система');
+		expect(title('/routing')).toBe('AWGM Route');
+		expect(title('/settings?tab=access')).toBe('Настройки панели');
+		expect(title('/settings?tab=system')).toBe('Система и резервные копии');
+		expect(title('/settings?tab=updates')).toBe('Обновления и компоненты');
+		expect(title('/settings?tab=components')).toBe('Компоненты');
+		expect(title('/tunnels/abc')).toBe('');
 	});
 
 	it('неизвестная страница → null', () => {

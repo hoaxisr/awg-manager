@@ -547,7 +547,7 @@ describe('AutolistTab — recheck modal', () => {
 		const modal = screen.getByText(recheckTitle('example.com')).closest('.modal-backdrop') as HTMLElement;
 		await fireEvent.click(within(modal).getByRole('button', { name: m.autolist_action_add() }));
 
-		await vi.waitFor(() => expect(notifications.error).toHaveBeenCalledWith('ruleset is locked'));
+		await vi.waitFor(() => expect(notifications.error).toHaveBeenCalledWith(`${m.autolist_add_err()}: роутер вернул ошибку`, { details: 'ruleset is locked' }));
 		expect(screen.getByText(recheckTitle('example.com'))).toBeTruthy();
 	});
 
@@ -1130,7 +1130,7 @@ describe('AutolistTab — clear history', () => {	it('shows a danger block in se
 
 		await fireEvent.click(within(confirmModal).getByRole('button', { name: m.autolist_history_clear_confirm_yes() }));
 
-		await vi.waitFor(() => expect(notifications.error).toHaveBeenCalledWith('satellite is not answering'));
+		await vi.waitFor(() => expect(notifications.error).toHaveBeenCalledWith(`${m.autolist_history_clear_err()}: роутер вернул ошибку`, { details: 'satellite is not answering' }));
 	});
 });
 

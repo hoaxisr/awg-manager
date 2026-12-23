@@ -1,3 +1,4 @@
+import { api } from '$lib/api/client';
 import { createPollingStore } from './polling';
 import { registerStore } from './storeRegistry';
 import type { WireguardServer, ManagedServer, ManagedServerStats } from '$lib/types';
@@ -8,14 +9,7 @@ export interface ServersSnapshot {
 	managedStats: Record<string, ManagedServerStats>;
 }
 
-async function fetchServers(): Promise<ServersSnapshot> {
-	const res = await fetch('/api/servers/all');
-	if (!res.ok) throw new Error(`servers ${res.status}`);
-	const body = await res.json();
-	return body.data as ServersSnapshot;
-}
-
-export const servers = createPollingStore<ServersSnapshot>(fetchServers, {
+export const servers = createPollingStore<ServersSnapshot>(() => api.getAllServers(), {
 	staleTime: 5_000,
 	// Таймера нет. Утверждение «у managedStats публикатора НЕТ» было неверным:
 	// GetStats читает НЕ удалённого агента, а тот же WGServers локального
