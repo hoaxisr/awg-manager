@@ -1148,10 +1148,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         "при reuseAccount=false туннель получает отдельный ключ"
     );
     assert_eq!(create_req.body["backend"], "kernel");
-    assert!(
-        create_req.body.get("enabled").is_none(),
-        "enabled в POST /tunnels не добавляется"
-    );
+    assert_eq!(create_req.body["enabled"], true, "созданный по кнопке туннель сразу включён");
     let (_st_s, st1) = h.get("/api/m/freevpn/state").await;
     assert_eq!(st1["tunnelAccounts"][0]["tunnelId"], "t-dedaaa");
     assert_eq!(st1["tunnelAccounts"][0]["account"]["id"], "ded-1");
@@ -1410,6 +1407,9 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         .unwrap(),
     )
     .unwrap();
+    let mut renamed =
+        tunnel_json("t-renamd", "User Renamed It", "198.51.100.9:51820", Some("freevpn"));
+    renamed["enabled"] = json!(false);
     h3.fake.rule(
         "GET",
         "/tunnels",
@@ -1417,7 +1417,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         json!([
             tunnel_json("t-oldaaa", "Old", "162.159.192.1:2408", Some("freevpn")),
             tunnel_json("t-forgn5", "Foreign First", "198.51.100.8:51820", None),
-            tunnel_json("t-renamd", "User Renamed It", "198.51.100.9:51820", Some("freevpn")),
+            renamed,
         ]),
     );
     let m3 = h3.started().await;
@@ -1430,6 +1430,13 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
     assert!(
         tap_c.rx.try_recv().is_err(),
         "переименованный созданный туннель не должен считаться брошенным"
+    );
+    assert!(
+        h3.fake
+            .requests()
+            .iter()
+            .all(|r| r.method == "GET" || !r.path.starts_with("/tunnels")),
+        "найденный по createdBy туннель пользователь успел выключить — модуль его не трогает"
     );
 
     //    Подслучай B: нашего туннеля в ядре нет (есть только чужие) -> чужой не захватывается,

@@ -299,6 +299,7 @@ struct CreatePeer {
 #[serde(rename_all = "camelCase")]
 struct CreateBody {
     name: String,
+    enabled: bool,
     backend: &'static str,
     default_route: bool,
     wan: &'static str,
@@ -362,6 +363,8 @@ pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
     );
     let body = CreateBody {
         name: plan.name().trim().to_owned(),
+        // Туннель создаёт пользователь кнопкой — он ждёт его работающим.
+        enabled: true,
         backend: backend_of(plan.mode()),
         default_route: false,
         wan: "auto",
