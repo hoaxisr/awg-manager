@@ -14,7 +14,9 @@
 		awg3SummaryTag,
 		countryFlag,
 		modeLabel,
+		sanitizeConfig,
 		sanitizeFilters,
+		setProfileEnabled,
 		signatureProfileLabel,
 		targetKey,
 		targetOptionDescription,
@@ -26,8 +28,8 @@
 		st: FreeVpnState;
 		/** Узел, на который подменяется адрес. Окно монтируется на время правки. */
 		hit: WarpHit;
-		/** Туннель переведён на узел. */
-		ondone: () => void;
+		/** Туннель переведён на узел: владелец перечитывает состояние и туннели. */
+		ondone: () => Promise<void>;
 		onclose: () => void;
 	}
 
@@ -61,6 +63,12 @@
 	const selectedTarget = $derived(targets.find((x) => targetKey(x.mode, x.id) === target));
 	const effectiveAwg = $derived(hit.awg ?? globalAwg);
 	const protoIncompatible = $derived(filters.protocol === 'wg' && selectedTarget?.mode === 'native');
+	// Туннель уже в профиле автопилота: сервер на «следить» завёл бы новый профиль
+	// вместо него, поэтому настройки прежнего остаются только без этого запроса.
+	const profile = $derived.by(() => {
+		const own = (st.ws?.config.profiles ?? []).filter((p) => targetKey(p.targetMode, p.targetId) === target);
+		return own.find((p) => p.enabled) ?? own.at(0);
+	});
 	let autopilot = $state(false);
 	let applying = $state(false);
 	const dirty = $derived(target !== initialTarget || autopilot);
@@ -68,6 +76,8 @@
 	async function submit(): Promise<void> {
 		const t = selectedTarget;
 		if (!t || protoIncompatible) return;
+		const watch = autopilot && !profile?.enabled;
+		const resume = watch ? profile?.id : undefined;
 		applying = true;
 		try {
 			const res = await api.warpscoutApply({
@@ -78,19 +88,28 @@
 				targetId: t.id,
 				protocol: filters.protocol,
 				awg: filters.protocol === 'awg' ? hit.awg : undefined,
-				enableAutopilot: autopilot,
-				filters: autopilot ? sanitizeFilters(filters) : undefined,
+				enableAutopilot: watch && !resume,
+				filters: watch && !resume ? sanitizeFilters(filters) : undefined,
 			});
 			notifications.success(m.warpscout_swapped_ok({ name: t.name, endpoint: hit.endpoint }));
-			if (autopilot && !res.profileId) notifications.warning(m.freevpn_watch_not_enabled({ name: t.name }));
-			ondone();
+			if (watch && !resume && !res.profileId) notifications.warning(m.freevpn_watch_not_enabled({ name: t.name }));
 			onclose();
-			await Promise.all([st.reload(), st.reloadTargets()]);
+			await ondone();
+			if (resume) await resumeProfile(resume);
 		} catch (e) {
 			notifyActionFailure(m.freevpn_fail_swap(), warpCause(e));
 		} finally {
 			applying = false;
 		}
+	}
+
+	/** Включить остановленный профиль с его же настройками. Отказ сохранения — уведомлением. */
+	async function resumeProfile(id: string): Promise<void> {
+		if (!st.ws) return;
+		const c = $state.snapshot(st.ws.config);
+		setProfileEnabled(c, id, true);
+		const next = sanitizeConfig(c);
+		await st.saveConfig({ profiles: next.profiles, activeProfileId: next.activeProfileId });
 	}
 </script>
 
@@ -117,7 +136,10 @@
 				value={target}
 				{options}
 				fullWidth
-				onchange={(v) => (target = v)}
+				onchange={(v) => {
+					target = v;
+					autopilot = false;
+				}}
 			/>
 			{#if !anyTarget}
 				<p class="field-callout-warn">{m.warpscout_no_warp_tunnels()}</p>
@@ -128,7 +150,11 @@
 		{#if !autoRename && selectedTarget}
 			<p class="kv-muted">{m.warpscout_swap_autorename_off({ name: selectedTarget.name })}</p>
 		{/if}
-		<WarpWatchToggle {st} checked={autopilot} {target} onchange={(v) => (autopilot = v)} />
+		{#if profile?.enabled}
+			<p class="kv-muted">{m.freevpn_watch_already({ name: profile.name })}</p>
+		{:else}
+			<WarpWatchToggle {st} checked={autopilot} {target} onchange={(v) => (autopilot = v)} />
+		{/if}
 		<details class="kv-more">
 			<summary>{m.tunnel_edit_advanced()}</summary>
 			{#if filters.protocol === 'wg'}
@@ -161,6 +187,10 @@
 		display: flex;
 		flex-direction: column;
 		gap: 18px;
+	}
+	/* Поля окна уже разделены отступом. */
+	.kv-more {
+		margin-top: 0;
 	}
 	.editor-form .kv-desc,
 	.editor-form .kv-muted {

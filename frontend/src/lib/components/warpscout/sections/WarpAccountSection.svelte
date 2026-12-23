@@ -13,9 +13,11 @@
 
 	interface Props {
 		st: FreeVpnState;
+		/** Аккаунта не было, и он появился. */
+		onready?: () => void;
 	}
 
-	let { st }: Props = $props();
+	let { st, onready }: Props = $props();
 
 	let drawer = $state<'address' | 'license' | 'alt' | null>(null);
 	let confirm = $state<'reissue' | 'delete' | null>(null);
@@ -31,13 +33,20 @@
 	});
 	const keyLocked = $derived(!!inUseBy || !!checkError);
 
+	/** После нового аккаунта: вид раздела сменился вместе с нажатой кнопкой. */
+	async function reload(): Promise<void> {
+		const had = !!st.ws?.account;
+		await st.reload();
+		if (!had && st.ws?.account) onready?.();
+	}
+
 	async function run(action: () => Promise<unknown>, okMessage: string, failMessage: string): Promise<void> {
 		busy = true;
 		try {
 			await action();
 			notifications.success(okMessage);
 			confirm = null;
-			await st.reload();
+			await reload();
 		} catch (e) {
 			notifyActionFailure(failMessage, warpCause(e));
 		} finally {
@@ -137,7 +146,7 @@
 		accountKeyInUseBy={inUseBy}
 		accountKeyCheckError={checkError}
 		onclose={() => (drawer = null)}
-		onchanged={() => st.reload()}
+		onchanged={reload}
 	/>
 {/if}
 

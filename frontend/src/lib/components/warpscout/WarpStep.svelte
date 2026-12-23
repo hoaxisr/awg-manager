@@ -21,6 +21,8 @@
 	}
 
 	let { n, title, state, summary, open, openLabel, ontoggle, actions, children }: Props = $props();
+
+	const bodyId = $derived(`free-vpn-step-${n}`);
 </script>
 
 <section class="step" aria-current={state === 'current' ? 'step' : undefined}>
@@ -30,18 +32,19 @@
 		{:else}
 			<span class="step-num" class:current={state === 'current'}>{n}</span>
 		{/if}
-		<h2 class="kv-title">{title}</h2>
+		<!-- Фокус сюда ставит страница, когда нажатая кнопка исчезла (WarpSteps). -->
+		<h2 class="kv-title" tabindex="-1">{title}</h2>
 		{#if !open}<span class="step-summary">{summary}</span>{/if}
 		<div class="step-tools">
 			{#if !open}{@render actions?.()}{/if}
 			{#if openLabel}
-				<button type="button" class="kv-link" aria-expanded={open} aria-label="{open ? m.freevpn_step_collapse() : openLabel}: {title}" onclick={ontoggle}>
+				<button type="button" class="kv-link" aria-expanded={open} aria-controls={bodyId} aria-label="{open ? m.freevpn_step_collapse() : openLabel}: {title}" onclick={ontoggle}>
 					{open ? m.freevpn_step_collapse() : openLabel}
 				</button>
 			{/if}
 		</div>
 	</div>
-	{#if open}<div class="step-body">{@render children()}</div>{/if}
+	<div class="step-body" id={bodyId} hidden={!open}>{#if open}{@render children()}{/if}</div>
 </section>
 
 <style>

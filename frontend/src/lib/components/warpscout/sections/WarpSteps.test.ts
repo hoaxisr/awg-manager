@@ -11,6 +11,7 @@ import type {
 	WarpAccount,
 	WarpAWGParams,
 	WarpHit,
+	WarpProfile,
 	WarpScanStatus,
 	WarpScoutState,
 	WarpTunnelRef,
@@ -37,6 +38,7 @@ const api = vi.hoisted(() => ({
 	warpscoutScanStop: vi.fn(),
 	warpscoutApply: vi.fn(),
 	warpscoutExport: vi.fn(),
+	warpscoutRegister: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
@@ -144,6 +146,8 @@ async function openSettings(): Promise<void> {
 }
 
 const searchToggle = () => btn(`${m.freevpn_step_configure()}: ${m.freevpn_search_title()}`);
+/** Имя действия шага в свёрнутом и развёрнутом виде. */
+const collapse = (title: string) => btn(`${m.freevpn_step_collapse()}: ${title}`);
 const nodesToggle = () => btn(`${m.freevpn_step_nodes()}: ${m.freevpn_step_tunnel()}`);
 /** Шаг, развёрнутый как текущий. */
 const currentStep = () => document.querySelector('section[aria-current="step"] h2')?.textContent;
@@ -430,7 +434,10 @@ describe('WarpSteps', () => {
 			await mount(withHits([hit()]), [KERNEL_TARGET, { ...NATIVE_TARGET, running: false }]);
 			expect(currentStep()).toBeUndefined();
 			expect(screen.getByText(`WARP HEL, ${m.freevpn_step_tunnel_off({ name: 'WARP Native' })}`)).toBeTruthy();
-			expect(screen.getByRole('link', { name: m.freevpn_step_open_tunnels() }).getAttribute('href')).toBe('/tunnels');
+			// Имя ссылки говорит, что открывается; видна только «Открыть».
+			const link = screen.getByRole('link', { name: `${m.freevpn_step_open_tunnels()}: WARP HEL, WARP Native` });
+			expect(link.getAttribute('href')).toBe('/tunnels');
+			expect(link.textContent?.trim()).toBe(m.freevpn_step_open_tunnels());
 			expect(screen.queryByRole('table')).toBeNull();
 			await fireEvent.click(nodesToggle());
 			expect(screen.getByRole('table')).toBeTruthy();
@@ -453,6 +460,109 @@ describe('WarpSteps', () => {
 			expect(currentStep()).toBe(m.freevpn_step_tunnel());
 			expect(screen.queryByRole('progressbar')).toBeNull();
 			expect(screen.getByRole('table').textContent).toContain('162.159.193.7:2408');
+		});
+
+		it.each([
+			['failed', { total: 40, done: 4, error: 'нет маршрута до сети' }, () => 'нет маршрута до сети', () => m.freevpn_search_failed()],
+			['was stopped', { total: 40, done: 4, aborted: true }, () => m.warpscout_badge_stopped(), () => m.freevpn_search_stopped()],
+			['was stopped at once', { total: 0, done: 0, aborted: true }, () => m.warpscout_badge_stopped(), () => m.freevpn_search_stopped()],
+			['found nothing', { total: 40, done: 40 }, () => m.warpscout_empty_no_hits_title(), () => m.warpscout_empty_no_hits_title()],
+		] as [string, Partial<WarpScanStatus>, () => string, () => string][])(
+			'shows that a repeated search %s though a tunnel is ready',
+			async (_name, scan, detail, outcome) => {
+				await mount({ scan: { running: false, owner: 'manual', total: 0, done: 0, hits: [], ...scan } }, [KERNEL_TARGET]);
+				expect(currentStep()).toBe(m.freevpn_search_title());
+				expect(screen.getByText(detail(), { exact: false })).toBeTruthy();
+				expect(btn(m.freevpn_search_again()).disabled).toBe(false);
+				// Свернули — итог остаётся в строке.
+				await fireEvent.click(collapse(m.freevpn_search_title()));
+				expect(screen.getByText(outcome())).toBeTruthy();
+			},
+		);
+
+		it('shows the error and the nodes when a repeated search failed halfway', async () => {
+			await mount(withHits([hit()]), [KERNEL_TARGET]);
+			warpScanPush.set({ running: true, owner: 'manual', total: 10, done: 2, hits: [] });
+			await tick();
+			warpScanPush.set({ running: false, owner: 'manual', total: 10, done: 4, hits: [hit()], error: 'сканер завершился' });
+			await tick();
+			expect(screen.getByRole('alert').textContent).toContain('сканер завершился');
+			expect(screen.getByRole('table')).toBeTruthy();
+		});
+
+		it('folds a search stopped with nodes and says so in its row', async () => {
+			await mount(withHits([hit()], { scan: { running: false, owner: 'manual', total: 40, done: 9, aborted: true, hits: [hit()] } }));
+			expect(currentStep()).toBe(m.freevpn_step_tunnel());
+			expect(screen.queryByRole('progressbar')).toBeNull();
+			expect(screen.getByText(/^Поиск остановлен\. Найдено: 1\. Лучший: /)).toBeTruthy();
+		});
+
+		it('shows the progress in the folded row and does not offer a second search', async () => {
+			await mount({ scan: { running: true, owner: 'manual', total: 200, done: 50, hits: [hit()] } });
+			await fireEvent.click(collapse(m.freevpn_search_title()));
+			expect(screen.getByText(m.freevpn_search_progress({ done: 50, total: 200, found: 1 }))).toBeTruthy();
+			expect(screen.queryByRole('button', { name: m.freevpn_search_start() })).toBeNull();
+			expect(screen.queryByRole('button', { name: m.freevpn_search_again() })).toBeNull();
+		});
+
+		it('shows the nodes found while another tab was open', async () => {
+			const st = await mount({}, [KERNEL_TARGET]);
+			warpScanPush.set({ running: true, owner: 'manual', total: 10, done: 2, hits: [] });
+			await tick();
+			cleanup();
+			warpScanPush.set({ running: false, owner: 'manual', total: 10, done: 10, hits: [hit()] });
+			render(WarpSteps, { st });
+			expect(screen.getByRole('table').textContent).toContain('162.159.192.1:2408');
+		});
+
+		it('ties every «Подробнее» to the block it opens', async () => {
+			await mount();
+			const link = btn(`${m.freevpn_step_details()}: ${m.freevpn_acct_title()}`);
+			const body = document.getElementById(link.getAttribute('aria-controls')!)!;
+			expect(body.hidden).toBe(true);
+			await fireEvent.click(link);
+			expect(body.hidden).toBe(false);
+			expect(body.textContent).toContain('172.16.0.2');
+		});
+
+		describe('when the pressed button disappears, the focus goes to the heading of the active step', () => {
+			const press = async (b: HTMLElement) => {
+				b.focus();
+				await fireEvent.click(b);
+			};
+			const focused = (title: string) =>
+				waitFor(() => {
+					expect(document.activeElement?.tagName).toBe('H2');
+					expect(document.activeElement?.textContent).toBe(title);
+				});
+
+			it('after «Искать заново»', async () => {
+				api.warpscoutScanStart.mockResolvedValue({ ok: true });
+				await mount(withHits([hit()]), [KERNEL_TARGET]);
+				api.warpscoutState.mockResolvedValue(
+					scoutState({ scan: { running: true, owner: 'manual', total: 10, done: 0, hits: [] } }),
+				);
+				await press(btn(m.freevpn_search_again()));
+				await focused(m.freevpn_search_title());
+			});
+
+			it('after the registration', async () => {
+				api.warpscoutRegister.mockResolvedValue(ACCOUNT);
+				await mount({ account: null });
+				api.warpscoutState.mockResolvedValue(scoutState());
+				await press(btn(m.warpscout_register_btn()));
+				await focused(m.freevpn_search_title());
+			});
+
+			it('after the tunnel is created', async () => {
+				api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET, profileId: 'p1' });
+				await mount(withHits([hit()]));
+				await press(btn(m.freevpn_step_create_best()));
+				await screen.findByRole('dialog');
+				api.warpscoutTargets.mockResolvedValue([KERNEL_TARGET]);
+				await press(within(drawer()).getByRole('button', { name: m.common_create() }));
+				await focused(m.freevpn_step_tunnel());
+			});
 		});
 
 		it('folds everything once the tunnel is created', async () => {
@@ -838,6 +948,37 @@ describe('WarpSteps', () => {
 			}
 		});
 
+		it('follows the system info that came after the window opened, but not over a manual choice', async () => {
+			const info = (nativewg: boolean, kernel: boolean) =>
+				({ backendAvailability: { nativewg, kernel }, kernelModuleExists: false, nativewgReason: 'no-component' }) as SystemInfo;
+			systemInfo.applyMutationResponse(info(true, true));
+			try {
+				await openCreate();
+				const d = within(drawer());
+				const kind = (name: string) => d.getByLabelText<HTMLInputElement>(name);
+				expect(kind(m.backend_name_kernel()).checked).toBe(true);
+				systemInfo.applyMutationResponse(info(true, false));
+				await tick();
+				expect(kind(m.backend_name_nativewg()).checked).toBe(true);
+				expect(submit().disabled).toBe(false);
+
+				systemInfo.applyMutationResponse(info(true, true));
+				await tick();
+				await fireEvent.click(kind(m.backend_name_nativewg()));
+				systemInfo.applyMutationResponse(info(false, true));
+				await tick();
+				// Выбранный руками вид остался, но создать им нельзя — причина вне «Дополнительно».
+				expect(kind(m.backend_name_nativewg()).checked).toBe(true);
+				expect(submit().disabled).toBe(true);
+				const why = d
+					.getAllByText(m.tunnel_edit_kind_unavailable({ name: m.backend_name_nativewg(), reason: m.backend_no_wg_component() }))
+					.filter((el) => !el.closest('details'));
+				expect(why).toHaveLength(1);
+			} finally {
+				systemInfo.applyMutationResponse(info(true, true));
+			}
+		});
+
 		const warpRoute = {
 			name: 'nwg3',
 			label: 'WARP HEL',
@@ -1004,6 +1145,74 @@ describe('WarpSteps', () => {
 				}),
 			);
 			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		});
+
+		describe('a tunnel that already has an autopilot profile', () => {
+			const own = (over: Partial<WarpProfile> = {}): WarpProfile => ({
+				id: 'own',
+				name: 'Мой WARP',
+				enabled: true,
+				targetMode: 'kernel',
+				targetId: 'k1',
+				filters: { ...defaultFilters(0), allowedCountries: ['NL'] },
+				checkIntervalSec: 300,
+				failThreshold: 7,
+				cooldownSec: 900,
+				...over,
+			});
+			async function openSwap(profiles: WarpProfile[], targets: WarpTunnelRef[]): Promise<FreeVpnState> {
+				const awg = { signatureProfile: 'quic_initial', jc: 4, jmin: 40, jmax: 70 };
+				const st = await mount(
+					withHits([hit()], { config: { profileMode: 'single', activeProfileId: profiles.find((p) => p.enabled)?.id, profiles, awg } }),
+					targets,
+				);
+				await fireEvent.click(nodesToggle());
+				await fireEvent.click(btn(m.freevpn_hit_swap()));
+				await screen.findByRole('dialog');
+				return st;
+			}
+			const toggle = () => within(drawer()).queryByLabelText<HTMLInputElement>(m.freevpn_watch_label());
+			const already = () => within(drawer()).queryByText(m.freevpn_watch_already({ name: 'Мой WARP' }));
+
+			it('says that it is watched and leaves the profile alone', async () => {
+				api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET });
+				await openSwap([own()], [KERNEL_TARGET]);
+				expect(toggle()).toBeNull();
+				expect(already()).toBeTruthy();
+				await fireEvent.click(swapSubmit());
+				await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+				expect(api.warpscoutApply).toHaveBeenCalledWith(
+					expect.objectContaining({ targetId: 'k1', enableAutopilot: false, filters: undefined }),
+				);
+				expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
+				expect(get(notifications).some((n) => n.type === 'warning')).toBe(false);
+			});
+
+			it('shows the watching of the chosen tunnel', async () => {
+				await openSwap([own()], [KERNEL_TARGET, NATIVE_TARGET]);
+				expect(already()).toBeTruthy();
+				await fireEvent.click(within(drawer()).getByLabelText<HTMLButtonElement>(m.warpscout_field_tunnel()));
+				await fireEvent.click(screen.getByRole('option', { name: /WARP Native/ }));
+				expect(already()).toBeNull();
+				expect(toggle()?.checked).toBe(false);
+			});
+
+			it('turns a stopped profile on with its own settings', async () => {
+				api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET });
+				api.warpscoutSaveConfig.mockImplementation(async (cfg) => cfg);
+				await openSwap([own({ enabled: false })], [KERNEL_TARGET]);
+				expect(toggle()?.checked).toBe(false);
+				await fireEvent.click(toggle()!);
+				await fireEvent.click(swapSubmit());
+				await waitFor(() => expect(api.warpscoutSaveConfig).toHaveBeenCalledTimes(1));
+				expect(api.warpscoutApply).toHaveBeenCalledWith(expect.objectContaining({ enableAutopilot: false }));
+				const saved = api.warpscoutSaveConfig.mock.calls[0][0];
+				expect(saved.activeProfileId).toBe('own');
+				expect(saved.profiles).toEqual([
+					expect.objectContaining({ id: 'own', enabled: true, checkIntervalSec: 300, failThreshold: 7, cooldownSec: 900 }),
+				]);
+				expect(saved.profiles[0].filters.allowedCountries).toEqual(['NL']);
+			});
 		});
 
 		it('says that the tunnel list did not load and loads it again', async () => {

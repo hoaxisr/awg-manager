@@ -15,9 +15,11 @@
 
 	interface Props {
 		st: FreeVpnState;
+		/** Нажата «Начать поиск». */
+		onstart: () => void;
 	}
 
-	let { st }: Props = $props();
+	let { st, onstart }: Props = $props();
 
 	let stopping = $state(false);
 	let now = $state(Date.now());
@@ -27,6 +29,8 @@
 	const running = $derived(scan.running);
 	const manualOwner = $derived(!scan.owner || scan.owner === 'manual');
 	const found = $derived(scan.hits?.length ?? 0);
+	// Поиск могли остановить раньше, чем стало известно число узлов.
+	const finished = $derived(!running && (scan.total > 0 || !!scan.aborted || !!scan.error));
 	const route = $derived(
 		routeDisplayLabel(ws?.routes ?? [], ws?.defaultWan ?? '', (ws?.config.scanInterface ?? '').trim()),
 	);
@@ -91,7 +95,7 @@
 
 <p class="kv-desc">{m.freevpn_search_desc()}</p>
 
-{#if running || scan.total > 0}
+{#if running || finished}
 	<div class="scan-progress">
 		<div
 			class="progress-track"
@@ -140,12 +144,12 @@
 		<Button
 			variant="primary"
 			loading={st.startingScan}
-			onclick={() => st.startScan()}
+			onclick={onstart}
 			disabled={!!st.scanBlocked}
 			title={st.scanBlocked || undefined}
 		>
 			{#snippet iconBefore()}<Play size={13} />{/snippet}
-			{scan.total > 0 ? m.freevpn_search_again() : m.freevpn_search_start()}
+			{finished ? m.freevpn_search_again() : m.freevpn_search_start()}
 		</Button>
 		{#if st.scanBlocked}<span class="kv-muted">{st.scanBlocked}</span>{/if}
 	{/if}

@@ -114,7 +114,12 @@
 					</td>
 					{#if showTgCol}
 						<td class="col-tg">
-							{#if h.tgOk}<span class="tg-ok">✓</span>{:else}<span class="sub">—</span>{/if}
+							<span class="tg-label" aria-hidden="true">Telegram</span>
+							{#if h.tgOk}
+								<span class="tg-ok" role="img" aria-label={m.freevpn_hit_tg_ok()}>✓</span>
+							{:else}
+								<span class="sub" role="img" aria-label={m.freevpn_hit_tg_none()}>—</span>
+							{/if}
 						</td>
 					{/if}
 					<td class="col-actions">
@@ -212,6 +217,9 @@
 	.lat-fail {
 		color: var(--latency-color-fail, var(--color-error));
 	}
+	.tg-label {
+		display: none;
+	}
 	.tg-ok {
 		color: var(--color-success);
 	}
@@ -268,6 +276,16 @@
 		.col-tg {
 			grid-area: tg;
 			font-size: 12px;
+			color: var(--color-text-muted);
+		}
+		/* Шапки таблицы на телефоне нет: к чему галочка, говорит подпись. */
+		.tg-label {
+			display: inline;
+		}
+		/* Метка «Лучший» — под адресом, а не вплотную к задержке. */
+		.ep-cell {
+			flex-wrap: wrap;
+			gap: 2px 8px;
 		}
 		.col-menu {
 			grid-area: menu;

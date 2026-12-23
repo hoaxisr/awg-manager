@@ -27,8 +27,8 @@
 		st: FreeVpnState;
 		/** Узел, из которого создаётся туннель. Окно монтируется на время правки. */
 		hit: WarpHit;
-		/** Туннель создан. */
-		ondone: () => void;
+		/** Туннель создан: владелец перечитывает состояние и туннели. */
+		ondone: () => Promise<void>;
 		onclose: () => void;
 	}
 
@@ -112,8 +112,11 @@
 		initialVia ? suggestFreeTunnelIpv4('172.16.0.3', targets, usedIpv4) : accountAddressV4 || '172.16.0.2',
 	);
 	let addressV4 = $state(initialAddress);
-	const initialMode = untrack<WarpTargetMode>(() => (initialVia || kernelOff ? 'native' : 'kernel'));
-	let mode = $state<WarpTargetMode>(initialMode);
+	/** Вид, выбранный руками; null — решает панель, в том числе когда сведения о системе пришли позже окна. */
+	let pickedMode = $state<WarpTargetMode | null>(null);
+	const autoMode = $derived<WarpTargetMode>(viaKey || kernelOff ? 'native' : 'kernel');
+	const mode = $derived(pickedMode ?? autoMode);
+	const modeOff = $derived(mode === 'kernel' ? kernelOff : mode === 'native' ? nativeOff : '');
 	const initialProtocol = untrack(() => filters.protocol);
 	let protocol = $state<WarpProtocol>(initialProtocol);
 	let obfSourceKey = $state('');
@@ -125,7 +128,7 @@
 		name !== initialName ||
 			addressV4 !== initialAddress ||
 			viaKey !== initialVia ||
-			mode !== initialMode ||
+			(pickedMode !== null && pickedMode !== autoMode) ||
 			protocol !== initialProtocol ||
 			obfSourceKey !== '' ||
 			!autopilot ||
@@ -145,7 +148,7 @@
 	function onViaChange(next: string): void {
 		viaKey = next;
 		const isCascade = warpRoutes.some((r) => `${r.tunnelMode}:${r.tunnelId}` === next);
-		if (isCascade && mode === 'kernel') mode = 'native';
+		if (isCascade && pickedMode === 'kernel') pickedMode = null;
 		if (!nameEdited) {
 			name = isCascade ? defaultCascadeName : defaultDirectName;
 		}
@@ -162,7 +165,7 @@
 	const addrValid = $derived(parsedIp !== null);
 
 	async function submit(): Promise<void> {
-		if (!parsedIp || viaLost || isCascadeKernel || isNativePlainWg) return;
+		if (!parsedIp || viaLost || isCascadeKernel || modeOff || isNativePlainWg) return;
 		applying = true;
 		try {
 			const res = await api.warpscoutApply({
@@ -194,9 +197,8 @@
 				);
 			}
 			if (autopilot && !res.profileId) notifications.warning(m.freevpn_watch_not_enabled({ name: created }));
-			ondone();
 			onclose();
-			await Promise.all([st.reload(), st.reloadTargets()]);
+			await ondone();
 		} catch (e) {
 			notifyActionFailure(m.freevpn_fail_create(), warpCause(e));
 		} finally {
@@ -276,7 +278,7 @@
 					name="warp-create-mode"
 					value={mode}
 					options={modeOptions}
-					onchange={(v) => (mode = v)}
+					onchange={(v) => (pickedMode = v)}
 				/>
 				{#if kernelOff}
 					<p class="kv-muted">{m.tunnel_edit_kind_unavailable({ name: modeLabel('kernel'), reason: kernelOff })}</p>
@@ -341,6 +343,8 @@
 		<p class="field-callout-warn">{m.warpscout_modal_via_lost()}</p>
 	{:else if isCascadeKernel}
 		<p class="field-callout-warn">{m.warpscout_modal_via_kernel_warn()}</p>
+	{:else if modeOff}
+		<p class="field-callout-warn">{m.tunnel_edit_kind_unavailable({ name: modeLabel(mode), reason: modeOff })}</p>
 	{/if}
 	{#if isNativePlainWg}
 		<p class="field-callout-warn">{m.warpscout_modal_native_wg_warn()}</p>
@@ -349,7 +353,7 @@
 		<Button
 			variant="primary"
 			loading={applying}
-			disabled={!addrValid || viaLost || isCascadeKernel || isNativePlainWg}
+			disabled={!addrValid || viaLost || isCascadeKernel || !!modeOff || isNativePlainWg}
 			onclick={submit}
 		>
 			{m.common_create()}
@@ -372,6 +376,10 @@
 		display: flex;
 		flex-direction: column;
 		gap: 18px;
+	}
+	/* Поля окна уже разделены отступом. */
+	.kv-more {
+		margin-top: 0;
 	}
 	.stack {
 		display: flex;

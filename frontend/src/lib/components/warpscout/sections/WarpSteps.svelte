@@ -1,5 +1,6 @@
 <!-- Вкладка WARP: аккаунт → поиск узла → туннель. Развёрнут текущий шаг, пройденные — строкой с итогом. -->
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
@@ -26,29 +27,46 @@
 	let swapHit = $state<WarpHit | null>(null);
 	/** Что развернул или свернул пользователь; остальное решает текущий шаг. */
 	let opened = $state<Record<number, boolean>>({});
-	/** Поиск шёл при открытой странице: узлы нужны, даже если туннель WARP уже есть. */
-	let searched = $state(false);
+	let rootEl = $state<HTMLElement | null>(null);
 
 	const account = $derived(st.ws?.account ?? null);
-	const running = $derived(!!st.ws?.scan.running);
-	const manualRun = $derived(running && (st.ws?.scan.owner ?? 'manual') !== 'autopilot');
-	const hits = $derived(sortHits(st.ws?.scan.hits));
+	const scan = $derived(st.ws?.scan);
+	const running = $derived(!!scan?.running);
+	const manual = $derived((scan?.owner ?? 'manual') !== 'autopilot');
+	const manualRun = $derived(running && manual);
+	const hits = $derived(sortHits(scan?.hits));
 	const best = $derived(hits.at(0));
 	const showTgCol = $derived(st.scanFilters.requireTelegram || hits.some((h) => h.tgOk));
 	const tunnels = $derived(st.targets.filter((t) => t.isWarp));
-	const picking = $derived(hits.length > 0 && !st.targetsPending && (tunnels.length === 0 || searched));
+	const picking = $derived(hits.length > 0 && !st.targetsPending && (tunnels.length === 0 || st.searched));
+
+	/** Чем плохо кончился поиск; пусто — идёт, не запускался или прошёл как надо. */
+	const outcome = $derived(
+		running || !manual
+			? ''
+			: scan?.error
+				? m.freevpn_search_failed()
+				: scan?.aborted
+					? m.freevpn_search_stopped()
+					: scan?.total && hits.length === 0
+						? m.warpscout_empty_no_hits_title()
+						: '',
+	);
+	// Видно и при готовом туннеле: иначе повторный поиск кончился бы молча.
+	// Остановленный с находками сворачивается: дальше — выбрать узел из них.
+	const unresolved = $derived(!!outcome && (hits.length === 0 || (!!scan?.error && picking)));
 
 	// 0 — всё пройдено.
 	const current = $derived(
-		!account ? 1 : running || (hits.length === 0 && tunnels.length === 0) ? 2 : picking ? 3 : 0,
+		!account ? 1 : running || (hits.length === 0 && (tunnels.length === 0 || unresolved)) ? 2 : picking ? 3 : 0,
 	);
-	const isOpen = (n: number) => opened[n] ?? (n === current || (n === 3 && picking));
+	const isOpen = (n: number) => opened[n] ?? (n === current || (n === 2 && !!account && unresolved) || (n === 3 && picking));
 	const toggle = (n: number) => (opened[n] = !isOpen(n));
 
 	// Новый поиск раскладывает шаги заново: ход поиска, затем найденные узлы.
 	$effect(() => {
 		if (!manualRun) return;
-		searched = true;
+		st.searched = true;
 		opened = {};
 	});
 
@@ -57,9 +75,10 @@
 	const searchSummary = $derived(
 		!account
 			? m.freevpn_step_search_wait()
-			: best
-				? m.freevpn_step_search_found({ n: hits.length, best: nodeText(best) })
-				: m.freevpn_step_search_idle(),
+			: scan && running
+				? m.freevpn_search_progress({ done: scan.done, total: scan.total, found: hits.length })
+				: [outcome, best ? m.freevpn_step_search_found({ n: hits.length, best: nodeText(best) }) : ''].filter(Boolean).join('. ') ||
+					m.freevpn_step_search_idle(),
 	);
 	const tunnelSummary = $derived(
 		st.targetsPending
@@ -72,9 +91,25 @@
 	);
 
 	/** Туннель создан или переключён: узлы больше не нужны. */
-	function tunnelReady(): void {
-		searched = false;
+	async function tunnelReady(): Promise<void> {
+		st.searched = false;
 		opened = {};
+		await st.reloadAll();
+		await focusActive();
+	}
+
+	/** Нажатая кнопка исчезла вместе с шагом: фокус — на заголовок шага, который теперь идёт. */
+	async function focusActive(): Promise<void> {
+		await tick();
+		if (document.activeElement && document.activeElement !== document.body) return;
+		const steps = rootEl?.querySelectorAll('section');
+		const active = rootEl?.querySelector('[aria-current="step"]') ?? steps?.[steps.length - 1];
+		active?.querySelector<HTMLElement>('h2')?.focus();
+	}
+
+	async function search(): Promise<void> {
+		await st.startScan();
+		await focusActive();
 	}
 
 	async function exportConf(h: WarpHit): Promise<void> {
@@ -104,7 +139,7 @@
 	}
 </script>
 
-<div>
+<div bind:this={rootEl}>
 	<WarpStep
 		n={1}
 		title={m.freevpn_acct_title()}
@@ -114,7 +149,7 @@
 		openLabel={account ? m.freevpn_step_details() : undefined}
 		ontoggle={() => toggle(1)}
 	>
-		<WarpAccountSection {st} />
+		<WarpAccountSection {st} onready={focusActive} />
 	</WarpStep>
 
 	<WarpStep
@@ -127,13 +162,13 @@
 		ontoggle={() => toggle(2)}
 	>
 		{#snippet actions()}
-			{#if account}
-				<Button size="sm" loading={st.startingScan} disabled={!!st.scanBlocked} title={st.scanBlocked || undefined} onclick={() => st.startScan()}>
-					{hits.length > 0 ? m.freevpn_search_again() : m.freevpn_search_start()}
+			{#if account && !running}
+				<Button size="sm" loading={st.startingScan} disabled={!!st.scanBlocked} title={st.scanBlocked || undefined} onclick={search}>
+					{hits.length > 0 || outcome ? m.freevpn_search_again() : m.freevpn_search_start()}
 				</Button>
 			{/if}
 		{/snippet}
-		<WarpSearchSection {st} />
+		<WarpSearchSection {st} onstart={search} />
 	</WarpStep>
 
 	<WarpStep
@@ -146,7 +181,11 @@
 		ontoggle={() => toggle(3)}
 	>
 		{#snippet actions()}
-			{#if tunnels.length > 0}<a class="kv-link" href="/tunnels">{m.freevpn_step_open_tunnels()}</a>{/if}
+			{#if tunnels.length > 0}
+				<a class="kv-link" href="/tunnels" aria-label="{m.freevpn_step_open_tunnels()}: {tunnels.map((t) => t.name).join(', ')}">
+					{m.freevpn_step_open_tunnels()}
+				</a>
+			{/if}
 		{/snippet}
 		{#if best}
 			<p class="best">{m.freevpn_step_best({ node: nodeText(best) })}</p>
