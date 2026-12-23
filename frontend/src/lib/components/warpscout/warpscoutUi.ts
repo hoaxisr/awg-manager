@@ -2,6 +2,7 @@
 // состояний автопилота, разбор ошибок API и форматирование времени.
 import type { BadgeVariant } from '$lib/components/ui';
 import { m } from '$lib/i18n';
+import { apiErrorCode } from '$lib/api/clientCore';
 import type {
 	WarpAWGParams,
 	WarpCheckSample,
@@ -270,9 +271,8 @@ function errorLabelByCode(code: string): string | undefined {
 
 /** Человекочитаемое сообщение об ошибке API (с учётом кода ошибки). */
 export function warpErrorMessage(e: unknown): string {
-	const err = e as { message?: string; code?: string } | null;
-	const msg = (err?.message ?? String(e ?? '')).trim();
-	const code = err?.code ?? '';
+	const msg = ((e as { message?: string } | null)?.message ?? String(e ?? '')).trim();
+	const code = apiErrorCode(e) ?? '';
 	if (code === 'INVALID_INPUT') return msg || m.warpscout_err_invalid_input();
 	const label = errorLabelByCode(code);
 	if (!label) return msg || m.warpscout_err_unknown();
