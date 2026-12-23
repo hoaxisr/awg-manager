@@ -59,17 +59,6 @@ function apply(mode: ThemeMode): void {
 	setMeta('apple-mobile-web-app-status-bar-style', mode === 'light' ? 'default' : 'black');
 }
 
-/** Значения CSS-переменных активной темы (для xterm, которому нужны цвета строкой). */
-export function readThemeTokens(keys: string[]): Record<string, string> {
-	const style = getComputedStyle(document.documentElement);
-	const out: Record<string, string> = {};
-	for (const key of keys) {
-		const value = style.getPropertyValue(key).trim();
-		if (value) out[key] = value; // пустое не отдаём — у потребителя сработает запасной цвет
-	}
-	return out;
-}
-
 function createThemeStore() {
 	const { subscribe, set } = writable<ThemeState>({ preference: 'system', mode: 'dark' });
 	let preference: ThemeModePreference = 'system';

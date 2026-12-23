@@ -150,12 +150,6 @@ export interface WANInterfaceStatus {
 	label: string;
 }
 
-export interface TerminalStatus {
-	installed: boolean;
-	running: boolean;
-	sessionActive: boolean;
-}
-
 // #endregion
 
 // ─────────────────────────────────────────────

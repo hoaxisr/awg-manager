@@ -5,4 +5,3 @@ export { default as FileManager } from './FileManager.svelte';
 export { default as ServicesPanel } from './ServicesPanel.svelte';
 export { default as PackagesPanel } from './PackagesPanel.svelte';
 export { default as PinkPoniesPanel } from './PinkPoniesPanel.svelte';
-export { default as SystemTerminal } from './SystemTerminal.svelte';

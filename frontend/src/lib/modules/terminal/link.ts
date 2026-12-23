@@ -67,7 +67,7 @@ function lostReason(code: number): string {
  * `CSI ! p` сохранённое сбрасывает в начало экрана — новый вывод лёг бы поверх текста.
  */
 function newSessionLine(): string {
-	return `\x1b[!p\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1006l\r\n\x1b[33m[${m.terminal_view_line_reconnected()}]\x1b[0m\r\n`;
+	return `\x1b[!p\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1006l\r\n\x1b[33m[${m.m_terminal_previous_ended()}]\x1b[0m\r\n`;
 }
 
 export function createLink(deps: Deps): Link {

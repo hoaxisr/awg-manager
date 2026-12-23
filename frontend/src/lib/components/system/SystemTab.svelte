@@ -7,19 +7,17 @@
 	import FileManager from './FileManager.svelte';
 	import ServicesPanel from './ServicesPanel.svelte';
 	import PackagesPanel from './PackagesPanel.svelte';
-	import SystemTerminal from './SystemTerminal.svelte';
 	import PortsPanel from './PortsPanel.svelte';
 	import ProcessesPanel from './ProcessesPanel.svelte';
 	import PinkPoniesPanel from './PinkPoniesPanel.svelte';
 	import { poniesUnlocked } from '$lib/stores/poniesUnlocked';
 
-	type SystemView = 'files' | 'services' | 'packages' | 'terminal' | 'ports' | 'processes' | 'ponies';
+	type SystemView = 'files' | 'services' | 'packages' | 'ports' | 'processes' | 'ponies';
 
 	const baseViews: { id: SystemView; label: string }[] = $derived([
 		{ id: 'files', label: m.system_tab_files() },
 		{ id: 'services', label: m.system_tab_services() },
 		{ id: 'packages', label: m.system_tab_packages() },
-		{ id: 'terminal', label: m.nav_terminal() },
 		{ id: 'ports', label: m.system_tab_ports() },
 		{ id: 'processes', label: m.system_tab_processes() },
 	]);
@@ -33,7 +31,7 @@
 
 	function initialView(): SystemView {
 		const v = $page.url.searchParams.get('view');
-		if (v === 'services' || v === 'packages' || v === 'terminal' || v === 'ports' || v === 'processes' || v === 'ponies') return v;
+		if (v === 'services' || v === 'packages' || v === 'ports' || v === 'processes' || v === 'ponies') return v;
 		return 'files';
 	}
 
@@ -47,7 +45,7 @@
 			} else {
 				activeView = 'files';
 			}
-		} else if (v === 'files' || v === 'services' || v === 'packages' || v === 'terminal' || v === 'ports' || v === 'processes') {
+		} else if (v === 'files' || v === 'services' || v === 'packages' || v === 'ports' || v === 'processes') {
 			activeView = v;
 		} else if (!$page.url.searchParams.has('view')) {
 			activeView = 'files';
@@ -92,8 +90,6 @@
 			<ProcessesPanel />
 		{:else if activeView === 'ponies'}
 			<PinkPoniesPanel onhide={() => setView('processes')} />
-		{:else}
-			<SystemTerminal compact={true} />
 		{/if}
 	</div>
 </div>
