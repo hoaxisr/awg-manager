@@ -404,7 +404,7 @@ func (m *Mux) matchEndpoint(r *http.Request) *muxEndpoint {
 	reqHost := normalizeHost(r.Host)
 
 	// 4. For CDN requests where Host might be rewritten to the origin, check client IP affinity
-	if isCDNReq && clientIP != "" && (strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/bridge/v1/")) {
+	if isCDNReq && clientIP != "" && strings.HasPrefix(r.URL.Path, "/api/v1/") {
 		if epID, ok := m.cache.lookupClient(clientIP); ok {
 			for i := range m.endpoints {
 				if m.endpoints[i].ID == epID {
@@ -463,8 +463,8 @@ func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Special resilience for session creation: GET /api/v1/session?b=... or POST /api/v1/session or GET /bridge/v1/session.bin
-	isSessionCreate := (strings.HasPrefix(r.URL.Path, "/api/v1/session") || strings.HasPrefix(r.URL.Path, "/bridge/v1/session.bin")) &&
+	// Special resilience for session creation: GET /api/v1/session?b=... or POST /api/v1/session
+	isSessionCreate := strings.HasPrefix(r.URL.Path, "/api/v1/session") &&
 		r.URL.Query().Get("s") == "" &&
 		r.URL.Query().Get("action") == "" &&
 		(r.Method == http.MethodGet || r.Method == http.MethodPost)

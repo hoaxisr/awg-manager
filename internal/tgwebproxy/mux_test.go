@@ -933,3 +933,38 @@ func TestRelay_ResetClosesBoth(t *testing.T) {
 	client.Close()
 	waitRelay(t, done)
 }
+
+// Пути /bridge/v1/ — дело внешнего бэкенда: запрос через CDN идёт по имени узла,
+// а не к домену, где этот клиент был раньше, и ответ 404 не ищет замены.
+func TestMux_BridgePathRoutedByHost(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+	backend := func(owner string, code int) int {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Owner", owner)
+			w.WriteHeader(code)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.Listener.Addr().(*net.TCPAddr).Port
+	}
+	m := NewMux()
+	m.Update([]WebProxyEndpoint{
+		{ID: "own", Hostname: "own.example.com", ListenPort: backend("own", http.StatusOK), IsCDN: true, Enabled: true},
+		{ID: "ext", Hostname: "ext.example.com", ListenPort: backend("ext", http.StatusNotFound), IsCDN: true, Enabled: true, ExternalBackend: true},
+	}, secret)
+	get := func(host, target string) string {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = host
+		req.Header.Set("X-Real-IP", "203.0.113.5")
+		rec := httptest.NewRecorder()
+		m.ServeHTTP(rec, req)
+		return rec.Header().Get("X-Owner")
+	}
+	if got := get("own.example.com", "/?bridge="+DeriveBridgeToken("own.example.com", secret)); got != "own" {
+		t.Fatalf("мост своего домена: ответил %q", got)
+	}
+	for _, path := range []string{"/bridge/v1/echo", "/bridge/v1/session.bin?b=token"} {
+		if got := get("ext.example.com", path); got != "ext" {
+			t.Errorf("%s: ответил %q", path, got)
+		}
+	}
+}
