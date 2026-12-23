@@ -618,6 +618,11 @@ func (o *WarpTunnelOps) bindManagedVia(ctx context.Context, id, outerNDMS, outer
 	if o.Store == nil || o.Commands == nil || o.Commands.Wireguard == nil || o.Queries == nil || o.Queries.Interfaces == nil {
 		return errors.New("NDMS недоступен")
 	}
+	// Новый интерфейс мог занять номер удалённого, на который внешний туннель
+	// всё ещё ссылается, — привязка замкнула бы круг.
+	if err := validateTunnelChain(o.Store, id, outerNDMS); err != nil {
+		return err
+	}
 	if err := o.Store.Update(id, func(t *storage.AWGTunnel) error {
 		t.ISPInterface = outerNDMS
 		t.ISPInterfaceLabel = "Через " + outerLabel
