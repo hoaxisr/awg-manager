@@ -8,7 +8,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use awgm_proto::catalog::Catalog;
+use awgm_proto::catalog::{Catalog, FILE_URL_DEV_ONLY};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 
@@ -73,7 +73,7 @@ pub fn load_catalog(path: &Path) -> Catalog {
     if !cfg!(feature = "dev")
         && let Some(e) = c.modules.iter().find(|e| e.archives.values().any(|a| a.url.starts_with("file:///")))
     {
-        return bad(format!("модуль {}: ссылка file:/// только в dev-сборке", e.name));
+        return bad(format!("модуль {}: {FILE_URL_DEV_ONLY}", e.name));
     }
     c
 }
@@ -979,6 +979,8 @@ mod tests {
         let (n, lines) = load(&t, &catalog_json(crate::VERSION, "file:///opt/secret/a.tar.zst"));
         assert_eq!(n, 0);
         assert!(lines.len() == 1 && lines[0].starts_with("E каталог выпуска ") && lines[0].contains("aa"), "{lines:?}");
+        // По концу строки отказ узнаёт `awgm-devkit up`.
+        assert!(lines[0].ends_with(FILE_URL_DEV_ONLY), "{lines:?}");
         assert!(!lines[0].contains("secret"), "{lines:?}");
     }
 

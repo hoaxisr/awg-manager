@@ -9,6 +9,7 @@ mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-pack-test.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" # рабочие каталоги упаковки — под ним: видно, что не осталось ни одного
+export LC_ALL=C
 R="$T/repo"
 BINS="$T/bins"
 LOG="$T/log"
@@ -16,38 +17,66 @@ LOG="$T/log"
 fail() { echo "FAIL: $*" >&2; [[ ! -s "$LOG" ]] || cat "$LOG" >&2; exit 1; }
 eq() { [[ "$2" == "$3" ]] || fail "$1: '$2', нужно '$3'"; }
 
-pack() { bash "$R/scripts/pack-modules.sh" --arch mipsel --bins "$BINS" "$@" >"$LOG" 2>&1; }
+run() { bash "$R/scripts/pack-modules.sh" "$@" >"$LOG" 2>&1; }
+pack() { run --arch mipsel --bins "$BINS" --devkit "$DEVKIT" "$@"; }
+refused() { # $1 = что, $2 = образец текста отказа, $3 = каталог --out, дальше — аргументы pack
+    local what="$1" want="$2" out="$3" before
+    shift 3
+    before="$(state "$out")"
+    if pack --out "$out" "$@"; then fail "$what: принято"; fi
+    grep -q -- "$want" "$LOG" || fail "$what: нет '$want'"
+    eq "$what: --out" "$(state "$out")" "$before"
+}
+# Всё в каталоге, со скрытым: имя, инод, время, содержимое.
+state() { [[ ! -d "$1" ]] || find "$1" -mindepth 1 -printf '%P %i %T@\n' -type f -exec sha256sum {} + | sort; }
 
-manifest() { # $1 = имя, $2 = исполнители
+manifest() { # $1 = имя, $2 = исполнители, $3 = страницы
     mkdir -p "$R/rust/crates/awgm-mod-$1"
     cat >"$R/rust/crates/awgm-mod-$1/manifest.json" <<JSON
 {"name": "$1", "title": {"ru": "М", "en": "M"}, "description": {"ru": "", "en": ""}, "bin": "awgm-mod-$1",
  "executors": $2, "requires": {"modules": [], "kmod": false}, "capabilities": [], "resources": [],
- "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1}
+ "streams": [], "menu": [], "ui": {"routes": $3}, "schema": 1}
 JSON
 }
 
-# foo — с исполнителем и ui/ (в нём ссылки: архив их нести не может), bar — один бинарь.
+elf() { # $1 = arch или порча mipsel, $2 = файл, $3 = байт после заголовка
+    local h magic='\x7fELF'
+    case "$1" in
+        mipsel) h='\x01\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x08\0' ;;
+        mips) h='\x01\x02\x01\0\0\0\0\0\0\0\0\0\0\x02\0\x08' ;;
+        aarch64) h='\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\xb7\0' ;;
+        x86_64) h='\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0' ;;
+        class64) h='\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x08\0' ;;
+        big-endian) h='\x01\x02\x01\0\0\0\0\0\0\0\0\0\x02\0\x08\0' ;;
+        no-magic) magic='\x7fELG' h='\x01\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x08\0' ;;
+    esac
+    { printf "$magic$h" && head -c "$3" "$DEVKIT"; } >"$2"
+}
+
+# foo — с исполнителем и страницами (в них ссылки: архив их нести не может), bar — один бинарь.
 mkdir -p "$R/scripts" "$BINS/bin"
 cp "$ROOT/scripts/pack-modules.sh" "$R/scripts/"
 echo 9.8.7 >"$R/VERSION"
-manifest foo '[{"name": "exec", "path": "bin/foo-exec"}]'
-manifest bar '[]'
-head -c 300000 "$DEVKIT" >"$BINS/awgm-mod-foo"
-head -c 5000 "$DEVKIT" >"$BINS/awgm-mod-bar"
-head -c 70000 "$DEVKIT" >"$BINS/bin/foo-exec"
+manifest foo '[{"name": "exec", "path": "bin/foo-exec"}]' '["/foo"]'
+manifest bar '[]' '[]'
+elf mipsel "$BINS/awgm-mod-foo" 300000
+elf mipsel "$BINS/awgm-mod-bar" 5000
+elf mipsel "$BINS/bin/foo-exec" 70000
 UI="$R/frontend/build-modules/foo/ui"
-mkdir -p "$UI/_app"
+mkdir -p "$UI/_app/many"
 echo 'export {}' >"$UI/_app/a.js"
 ln "$UI/_app/a.js" "$UI/_app/hard.js"
 ln -s a.js "$UI/_app/sym.js"
+# Порядок создания — не по имени: порядок записей без --sort выдал бы файловую систему.
+for i in 17 03 28 11 24 06 19 01 30 14 09 22 26 05 12 29 08 20 15 02; do echo "$i" >"$UI/_app/many/$i.js"; done
 
 # Один и тот же вход, разное время файлов и umask → тот же архив. Мутация: убрать `--mtime=@0`
 # или `--mode` → красный.
-pack --devkit "$DEVKIT" --out "$T/out1" foo bar || fail "упаковка"
+pack --out "$T/out1" foo bar || fail "упаковка"
 find "$R" "$BINS" -exec touch -d '2001-02-03 04:05:06' {} +
-(umask 077 && pack --devkit "$DEVKIT" --out "$T/out2" foo bar) || fail "вторая упаковка"
-eq "состав каталога" "$(cd "$T/out1" && echo *)" "bar.manifest.json bar-mipsel.meta bar-mipsel.tar.zst foo.manifest.json foo-mipsel.meta foo-mipsel.tar.zst"
+(umask 077 && pack --out "$T/out2" foo bar) || fail "вторая упаковка"
+eq "состав каталога" "$(ls -A "$T/out1" | tr '\n' ' ')" \
+    "bar-mipsel.meta bar-mipsel.tar.zst bar.manifest.json foo-mipsel.meta foo-mipsel.tar.zst foo.manifest.json "
 for f in "$T/out1"/*; do
     eq "два прогона: ${f##*/}" "$(sha256sum <"$T/out2/${f##*/}")" "$(sha256sum <"$f")"
 done
@@ -57,18 +86,27 @@ for m in foo bar; do
     tar --zstd -tvf "$a" --full-time --utc >"$T/list"
     # Не полагаемся на разницу времени двух прогонов: дата каждой записи — ноль.
     eq "$m: даты записей" "$(awk '{print $4, $5}' "$T/list" | sort -u)" "1970-01-01 00:00:00"
+    # Мутация: без `--owner`, `--group` или `--numeric-owner` → имя или номер сборщика, красный.
+    eq "$m: владелец записей" "$(awk '{print $2}' "$T/list" | sort -u)" "0/0"
     # Мутация: `cp -r` вместо `cp -rL` → в архиве ссылка, красный.
-    eq "$m: типы записей" "$(cut -c1 "$T/list" | tr -d 'd-' | tr -d '\n')" ""
+    eq "$m: типы записей" "$(cut -c1 "$T/list" | tr -d 'd\n-')" ""
     eq "$m: .meta" "$(cat "${a%.tar.zst}.meta")" \
         "$(stat -c %s "$a") $(awk '/^-/{s += $3} END {print s}' "$T/list") $(sha256sum <"$a" | cut -d' ' -f1)"
+    zstd -qdc "$a" >"$T/tar"
+    eq "$m: ustar" "$(od -An -tx1 -j257 -N8 "$T/tar" | tr -d ' ')" 7573746172003030
+    # Описатель окна кадра (RFC 8878, 3.1.1.1.2): 0x58 — 2 МиБ; столько памяти берёт распаковка.
+    eq "$m: окно zstd" "$(od -An -tx1 -j5 -N1 "$a" | tr -d ' ')" 58
 done
+tar --zstd -tf "$T/out1/foo-mipsel.tar.zst" | grep '/many/.' >"$T/list"
+eq "порядок записей" "$(cat "$T/list")" "$(sort "$T/list")"
 
 # Содержимое — то, что лежало; версия — из VERSION.
 mkdir "$T/x"
 tar --zstd -xf "$T/out1/foo-mipsel.tar.zst" -C "$T/x"
-eq "файлы foo" "$(cd "$T/x" && find . -type f | sort | tr '\n' ' ')" \
+eq "файлы foo" "$(cd "$T/x" && find . -type f ! -path '*/many/*' | sort | tr '\n' ' ')" \
     "./awgm-mod-foo ./bin/foo-exec ./manifest.json ./ui/_app/a.js ./ui/_app/hard.js ./ui/_app/sym.js "
-cmp "$T/x/awgm-mod-foo" "$BINS/awgm-mod-foo" && cmp "$T/x/bin/foo-exec" "$BINS/bin/foo-exec" || fail "бинари foo"
+cmp "$T/x/awgm-mod-foo" "$BINS/awgm-mod-foo" || fail "bin foo"
+cmp "$T/x/bin/foo-exec" "$BINS/bin/foo-exec" || fail "исполнитель foo"
 diff -r "$T/x/ui" "$UI" || fail "ui foo"
 cmp "$T/x/manifest.json" "$T/out1/foo.manifest.json" || fail "манифест рядом не тот, что в архиве"
 eq "версия" "$(jq -r .version "$T/x/manifest.json")" 9.8.7
@@ -79,27 +117,70 @@ eq "каталог: модули" "$(jq -c '[.version, (.modules[].name)]' <<<"$
 eq "каталог: архив foo" "$(jq -r '.modules[1].archives.mipsel | "\(.size) \(.unpackedSize) \(.sha256) \(.url)"' <<<"$cat_json")" \
     "$(cat "$T/out1/foo-mipsel.meta") https://h/r/foo-mipsel.tar.zst"
 
-# Готовый архив не перезаписывается, и отказ — раньше любой работы: baz не собран. Мутация: без
-# проверки → архив bar новый, красный.
-manifest baz '[]'
-cp "$BINS/awgm-mod-foo" "$BINS/awgm-mod-baz"
+# Готовый архив не перезаписывается, и отказ — раньше любой записи: baz не собран.
+manifest baz '[]' '["/baz"]'
+elf mipsel "$BINS/awgm-mod-baz" 100
 echo tail >>"$BINS/awgm-mod-bar"
-before="$(cd "$T/out1" && stat -c '%n %i %Y' ./* && sha256sum ./*)"
-if pack --devkit "$DEVKIT" --out "$T/out1" baz bar; then fail "архив перезаписан"; fi
-grep -q 'bar-mipsel.tar.zst' "$LOG" || fail "отказ без имени архива"
-eq "после отказа" "$(cd "$T/out1" && stat -c '%n %i %Y' ./* && sha256sum ./*)" "$before"
+refused "готовый архив" 'bar-mipsel.tar.zst already exists' "$T/out1" --no-ui baz bar
+refused "повтор модуля" 'bar: named twice' "$T/out3" bar bar
 
-# Нет бинаря или исполнителя → отказ, архива нет.
-rm "$BINS/bin/foo-exec"
-if pack --devkit "$DEVKIT" --out "$T/out3" foo; then fail "упаковано без исполнителя"; fi
-[[ ! -e "$T/out3/foo-mipsel.tar.zst" ]] || fail "архив без исполнителя"
+# Страницы объявлены, а их нет (или каталог пуст) — отказ; `--no-ui` — архив без ui/, есть они или нет.
+refused "нет страниц" 'baz has ui.routes' "$T/out3" baz
+mkdir -p "$R/frontend/build-modules/baz/ui/_app"
+refused "пустой каталог страниц" 'baz has ui.routes' "$T/out3" baz
+pack --no-ui --out "$T/noui" foo baz || fail "--no-ui"
+eq "--no-ui" "$(tar --zstd -tf "$T/noui/foo-mipsel.tar.zst" | tr '\n' ' ')" "./ ./awgm-mod-foo ./bin/ ./bin/foo-exec ./manifest.json "
+
+# Чужой или пустой ELF и отсутствующий исполнитель — отказ у bin и у исполнителя.
+for bad in mips aarch64 x86_64 class64 big-endian no-magic empty short missing; do
+    for f in awgm-mod-foo bin/foo-exec; do
+        cp "$BINS/$f" "$T/good"
+        case "$bad" in
+            empty) : >"$BINS/$f" ;;
+            short) head -c 19 "$T/good" >"$BINS/$f" ;;
+            missing) rm "$BINS/$f" ;;
+            *) elf "$bad" "$BINS/$f" 100 ;;
+        esac
+        want="$f: not an ELF for mipsel"
+        [[ "$bad" != missing ]] || want="no $BINS/$f"
+        refused "$bad: $f" "$want" "$T/out3" bar foo
+        cp "$T/good" "$BINS/$f"
+    done
+done
+for a in mips aarch64 x86_64; do
+    mkdir "$T/bins-$a"
+    elf "$a" "$T/bins-$a/awgm-mod-bar" 100
+    run --arch "$a" --bins "$T/bins-$a" --devkit "$DEVKIT" --out "$T/arch" bar || fail "$a"
+done
+
+# Другая версия (или правленый манифест) рядом с архивами другой архитектуры — отказ.
+echo 9.9.0 >"$R/VERSION"
+refused "две версии" 'bar.manifest.json differs' "$T/arch" bar
+echo 9.8.7 >"$R/VERSION"
+pack --out "$T/arch" bar || fail "четвёртая архитектура той же версии"
+
+# В ui/ не файл — отказ до упаковки.
+mkfifo "$UI/pipe"
+refused "FIFO" 'not a regular file: .*/pipe' "$T/out3" bar foo
+rm "$UI/pipe"
+ln -s nowhere "$UI/broken"
+refused "битая ссылка" 'not a regular file: .*/broken' "$T/out3" bar foo
+rm "$UI/broken"
+# tar отказал посреди работы (имя не помещается в ustar) — не выходит ни один архив, и целый bar.
+# Мутация: без pipefail или с --format=gnu → принято, красный.
+long="$UI/$(printf 'n%.0s' {1..120})"
+echo x >"$long"
+mkdir "$T/out4"
+refused "упавший tar" 'file name is too long' "$T/out4" bar foo
+rm "$long"
 
 # Devkit по умолчанию: нет — отказ с командой сборки, есть — берётся он.
-if pack --out "$T/out4" bar; then fail "упаковано без awgm-devkit"; fi
+if run --arch mipsel --bins "$BINS" --out "$T/out5" bar; then fail "упаковано без awgm-devkit"; fi
 grep -q 'cargo build .*-p awgm-devkit' "$LOG" || fail "отказ без команды сборки"
 mkdir -p "$R/rust/target/debug"
 ln -s "$DEVKIT" "$R/rust/target/debug/awgm-devkit"
-pack --out "$T/out4" bar || fail "devkit по умолчанию"
+run --arch mipsel --bins "$BINS" --out "$T/out5" bar || fail "devkit по умолчанию"
 
+[[ ! -e "$T/out3" ]] || fail "отказ создал --out"
 eq "рабочие каталоги" "$(ls -A "$HOME/.cache")" ""
 echo "pack-modules: ok"

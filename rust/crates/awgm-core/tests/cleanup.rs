@@ -10,9 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, exit_within};
+use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, exit_within, is_save, ndm_bus};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
 use tokio::task::spawn_blocking;
 
 /// Срок-предохранитель: зависание — провал, а не вечный тест.
@@ -31,10 +30,6 @@ fn write(p: PathBuf, text: &str) -> PathBuf {
 /// параллельного теста и дал бы ETXTBSY при запуске.
 fn install(from: &Path, to: &Path) {
     assert!(Command::new("install").arg("-m755").arg(from).arg(to).status().unwrap().success());
-}
-
-fn is_save(v: &Value) -> bool {
-    *v == json!({"system": {"configuration": {"save": {}}}})
 }
 
 struct Cx {
@@ -173,33 +168,6 @@ impl Drop for Core {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-/// Шина ndm: на каждое сохранение, принятое фейком, — `ConfigurationSaved` (кадр — из
-/// `rci_bus_leaf_event_parsed`), время заведомо позже запроса.
-fn ndm_bus(path: &Path, f: Arc<FakeNdms>) {
-    const SAVED: &[u8] = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\
-        \x01\x00\x00\x00\x05event\x00\x00\x00\x00\
-        \x40\x00\x00\x00\x05class\x00\x00\x00\x1fEvent::Type::ConfigurationSaved\
-        \x40\x00\x00\x00\x0araise_time\x00\x00\x00\x0d999999999.000\xc0";
-    let l = tokio::net::UnixListener::bind(path).unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (mut c, _) = l.accept().await.unwrap();
-            let f = f.clone();
-            tokio::spawn(async move {
-                let saves = |r: &[awgm_devkit::Req]| r.iter().filter(|r| is_save(&r.body)).count();
-                let mut n = saves(&f.requests());
-                loop {
-                    n += 1;
-                    f.wait_reqs(|r| saves(r) >= n).await;
-                    if c.write_all(SAVED).await.is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-    });
 }
 
 // B26, Q4. Мутации: остановиться на первом отказе → `bb` или `aa` не тронут; порядок по имени → `aa`

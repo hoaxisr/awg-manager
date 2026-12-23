@@ -7,11 +7,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use awgm_devkit::{FakeNdms, KN1810, TmpDir, exit_within};
+use awgm_devkit::{FakeNdms, KN1810, TmpDir, exit_within, ndm_bus};
 use awgm_proto::VERSION;
 use serde_json::{Value, json};
 
@@ -454,12 +455,13 @@ fn up_hello_end_to_end() {
 }
 
 /// Код выхода и журнал `awgm-core cleanup`. Всё — под `d`: без `--sys-root` он снял бы файлы этой
-/// машины, а RCI — фейк. Шины ndm у фейка нет: конец сохранения ядро ждёт по своей границе (10 с).
+/// машины, а RCI и шина ndm — фейки.
 fn cleanup(d: &Path) -> (Option<i32>, String) {
     let log = d.join("cleanup.log");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let code = rt.block_on(async {
-        let ndms = FakeNdms::start(KN1810).await;
+        let ndms = Arc::new(FakeNdms::start(KN1810).await);
+        ndm_bus(&d.join("root/var/run/ndm.event.socket"), ndms.clone());
         let child = Command::new(bins().join("awgm-core"))
             .args(["cleanup", "--rci", &ndms.addr().to_string(), "--data-dir"])
             .arg(d.join("data"))
@@ -485,7 +487,7 @@ fn up_release_install_end_to_end() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let out = Command::new("bash")
         .arg(repo.join("scripts/pack-modules.sh"))
-        .args(["--arch", std::env::consts::ARCH, "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
+        .args(["--arch", std::env::consts::ARCH, "--no-ui", "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
         .arg(bins())
         .arg("--out")
         .arg(&pack)
@@ -565,6 +567,8 @@ fn up_release_install_end_to_end() {
     let (code, log) = cleanup(&d);
     assert_eq!(code, Some(0), "{log}");
     assert!(log.lines().any(|l| l == "I модуль hello удалён") && !log.lines().any(|l| l.starts_with("E ")), "{log}");
+    // Конец сохранения ядро узнало от шины, а не по сроку.
+    assert!(!log.contains("сохранение"), "{log}");
     assert!(!home.parent().unwrap().exists());
     assert_eq!(std::fs::read(&file).unwrap(), saved);
     assert_eq!(alive(&d), [] as [&str; 0]);

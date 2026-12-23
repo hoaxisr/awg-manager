@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use awgm_devkit::auth::FakeAuth;
 use awgm_devkit::{FakeNdms, KN1810, Reply, SPOOL_FILE, push_hook_line};
-use awgm_proto::catalog::{Archive, Catalog, Entry};
+use awgm_proto::catalog::{Archive, Catalog, Entry, FILE_URL_DEV_ONLY};
 use awgm_proto::manifest::{self, Manifest};
 use awgm_proto::name::ModuleName;
 use awgm_proto::{RUN_DIR, SPOOL_DIR, VERSION, module_sock_file};
@@ -35,7 +35,10 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json> <версия>
        awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>
-       ключи hook: layer, level, address, system_name";
+       ключи hook: layer, level, address, system_name
+       up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
+       установленные модули остаются там до следующего запуска. Для hook и ndms при up --release
+       или --dir каталог задаётся через --dir";
 
 /// Учётная запись фейка `/auth`.
 const LOGIN: &str = "admin";
@@ -98,6 +101,10 @@ fn to_json(c: &Catalog) -> String {
 /// `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. Модули — по имени.
 fn catalog(version: &str, base: &str, dir: &Path) -> Result<Catalog, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    // Имя файла после `?` или `#` в путь не попало бы.
+    if base.starts_with("https://") && base.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#')) {
+        return Err("--base-url: в https-адресе пробелы, `?` и `#` недопустимы".to_owned());
+    }
     let mut mods: BTreeMap<String, Entry> = BTreeMap::new();
     for e in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
         let p = e.map_err(|e| io(dir, e))?.path();
@@ -416,6 +423,11 @@ async fn run_core(core: &Path, module: Option<String>, a: &UpArgs, dir: &Path, r
                 let l = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line));
                 log::err(&l);
                 rejected |= l.starts_with("usage:");
+                // С пустым каталогом ядро осталось бы работать: остановить.
+                if fail.is_none() && l.starts_with("E ") && l.ends_with(FILE_URL_DEV_ONLY) {
+                    fail = Some(not_dev("каталог архивов", &a.what));
+                    signalled = term_core(pid);
+                }
                 if let Some(listen) = l.strip_prefix("I HTTP: ") {
                     let up = json!({"dir": dir, "rci": rci.to_string(), "auth": auth.to_string(), "listen": listen});
                     // Без `.up.json` не работают `hook` и `ndms`: ядро — остановить, как по сигналу.
@@ -439,10 +451,14 @@ async fn run_core(core: &Path, module: Option<String>, a: &UpArgs, dir: &Path, r
     } else if st.success() {
         Ok(())
     } else if rejected {
-        Err(format!("ядро отвергло --module: собрано без feature dev; соберите — {}", build_cmd(&a.what.bin())))
+        Err(not_dev("--module", &a.what))
     } else {
         Err(format!("ядро вышло: {st}"))
     }
+}
+
+fn not_dev(refused: &str, what: &What) -> String {
+    format!("ядро отвергло {refused}: собрано без feature dev; соберите — {}", build_cmd(&what.bin()))
 }
 
 /// SIGTERM ядру (pid — наш потомок, ещё не подобранный: ожидание — после конца stderr).
@@ -800,6 +816,11 @@ mod tests {
         let d = TmpDir::new("cat-url");
         put_archive(&d, "aa", "mips", &[]);
         assert!(catalog(VERSION, "http://h/r", &d).unwrap_err().contains("нужен https://"));
+        for bad in ["https://h/a b", "https://h/r?k=v", "https://h/r#x", "https://h/r\n"] {
+            assert!(catalog(VERSION, bad, &d).unwrap_err().starts_with("--base-url: "), "{bad:?}");
+        }
+        // Путь файла — не адрес: в нём они обычные символы.
+        assert!(catalog(VERSION, "file:///a b#?", &d).is_ok());
     }
 
     // Мутации: `--module` и `--release` вместе приняты; ни одного — принято → красный.
@@ -834,6 +855,21 @@ mod tests {
         assert_eq!(c.version, VERSION);
         assert_eq!(c.modules[0].archives["mips"].url, format!("file://{}/aa-mips.tar.zst", pack.display()));
         assert!(!dir.join("module").exists());
+    }
+
+    // Строка — как в журнале ядра (`disk::load_catalog`); дальше ядро работает с пустым каталогом.
+    // Мутации: строку не смотреть → `up` не выходит сам; не остановить ядро → то же, красный.
+    #[tokio::test]
+    async fn up_release_core_without_dev_refused() {
+        let repo = fake_repo(false, false);
+        std::fs::create_dir_all(repo.join("rust/target/debug")).unwrap();
+        std::fs::write(repo.join("rust/target/debug/awgm-fetch"), "").unwrap();
+        put_archive(&repo, "aa", "mips", &[]);
+        stub_core(&repo, &format!("echo 'E каталог выпуска /c: модуль aa: {FILE_URL_DEV_ONLY}' >&2\nexec tail -f /dev/null"));
+        let a = UpArgs { what: What::Release(repo.to_path_buf()), dir: Some(repo.join("dev")), listen: DEFAULT_LISTEN.to_owned() };
+        let r = tokio::time::timeout(std::time::Duration::from_secs(60), up(&repo, a)).await.expect("ядро не остановлено");
+        let e = r.unwrap_err();
+        assert!(e.contains("без feature dev") && e.contains(&build_cmd("awgm-fetch")), "{e}");
     }
 
     // Литерал — строка скрипта хука (`ndms/hook-script.sh`) при `t` из одних нулей. Мутация:

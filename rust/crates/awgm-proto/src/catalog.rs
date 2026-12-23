@@ -10,6 +10,9 @@ use crate::fetch::is_sha256;
 use crate::manifest::L10n;
 use crate::name::ModuleName;
 
+/// Причина, с которой ядро без feature `dev` отвергает каталог; по ней его узнаёт `awgm-devkit up`.
+pub const FILE_URL_DEV_ONLY: &str = "ссылка file:/// только в dev-сборке";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Catalog {

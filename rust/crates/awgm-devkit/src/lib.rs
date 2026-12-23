@@ -74,6 +74,39 @@ pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::proc
     }
 }
 
+/// Команда сохранения конфигурации NDMS.
+pub fn is_save(v: &Value) -> bool {
+    *v == json!({"system": {"configuration": {"save": {}}}})
+}
+
+/// Шина ndm: на каждое сохранение, принятое фейком, — `ConfigurationSaved` (кадр — из
+/// `rci_bus_leaf_event_parsed`), время заведомо позже запроса.
+/// Без неё конец сохранения ядро ждёт по своей границе (10 с).
+pub fn ndm_bus(path: &Path, f: Arc<FakeNdms>) {
+    const SAVED: &[u8] = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x01\x00\x00\x00\x05event\x00\x00\x00\x00\
+        \x40\x00\x00\x00\x05class\x00\x00\x00\x1fEvent::Type::ConfigurationSaved\
+        \x40\x00\x00\x00\x0araise_time\x00\x00\x00\x0d999999999.000\xc0";
+    let l = tokio::net::UnixListener::bind(path).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut c, _) = l.accept().await.unwrap();
+            let f = f.clone();
+            tokio::spawn(async move {
+                let saves = |r: &[Req]| r.iter().filter(|r| is_save(&r.body)).count();
+                let mut n = saves(&f.requests());
+                loop {
+                    n += 1;
+                    f.wait_reqs(|r| saves(r) >= n).await;
+                    if c.write_all(SAVED).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Один запрос: голова в нижнем регистре и тело по Content-Length. `None` — клиент закрыл.
 pub async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::new();
