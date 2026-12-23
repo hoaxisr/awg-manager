@@ -223,10 +223,16 @@ fn parse(url: &str) -> Result<hyper::Uri, FetchError> {
         Some(_) => return Err(FetchError::Scheme),
         None => return Err(FetchError::InvalidUrl),
     }
-    match uri.host() {
-        Some(h) if !h.is_empty() => Ok(uri),
+    match uri.authority() {
+        Some(a) if !a.host().is_empty() && port_ok(a) => Ok(uri),
         _ => Err(FetchError::InvalidUrl),
     }
+}
+
+/// Порт, если указан, — от 0 до 65535: на негодном `port_u16` молча даёт `None`. Учётные данные
+/// в адресе тоже отказ.
+pub(crate) fn port_ok(a: &hyper::http::uri::Authority) -> bool {
+    a.as_str() == a.host() || (a.port_u16().is_some() && !a.as_str().contains('@'))
 }
 
 pub(crate) fn build_tls_config(roots: &rustls::RootCertStore) -> Result<rustls::ClientConfig, FetchError> {
@@ -734,7 +740,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn fetch_rejects_invalid_url() {
-        for u in ["not a url", "https://", "https:///path"] {
+        for u in ["not a url", "https://", "https:///path", "https://localhost:99999/f", "https://u:p@localhost:1/f"] {
             let r = fetch(u, &Tmp::new("badurl").0).await;
             assert!(matches!(r, Err(FetchError::InvalidUrl)), "{u}: {r:?}");
         }

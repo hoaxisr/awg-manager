@@ -26,7 +26,7 @@ use hyper_util::rt::TokioIo;
 use tokio::time::{Instant, timeout_at};
 
 use crate::dns::{self, NetError};
-use crate::fetch::{self, FetchError};
+use crate::fetch::{self, FetchError, port_ok};
 
 /// Запас на JSON-экранирование тела 1 МиБ и заголовков в одной строке stdin.
 const MAX_STDIN: u64 = 8 << 20;
@@ -235,12 +235,9 @@ fn parse_https_uri(url: &str) -> Result<hyper::Uri, FetchError> {
     if valid_authority(&uri) { Ok(uri) } else { Err(FetchError::InvalidUrl) }
 }
 
-/// Узел без учётных данных; порт, если указан, — от 0 до 65535 (иначе `port_u16` молча даёт `None`).
+/// Узел без учётных данных, порт годен (`port_ok`), имя годно для сертификата.
 fn valid_authority(uri: &hyper::Uri) -> bool {
-    let Some(a) = uri.authority() else { return false };
-    !a.as_str().contains('@')
-        && (a.as_str() == a.host() || a.port_u16().is_some())
-        && rustls::pki_types::ServerName::try_from(bare_host(a.host())).is_ok()
+    uri.authority().is_some_and(|a| port_ok(a) && rustls::pki_types::ServerName::try_from(bare_host(a.host())).is_ok())
 }
 
 fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, RequestError> {

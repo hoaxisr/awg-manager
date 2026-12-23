@@ -183,7 +183,7 @@ pub(crate) async fn resolve_via_dns(
                 _ => {}
             }
         }
-        let not_found = [&a_res, &aaaa_res].iter().any(|r| matches!(r, Err(NetError::NameNotFound)));
+        let not_found = [&a_res, &aaaa_res].iter().any(|r| matches!(r, Err(NetError::NameNotFound))) || (a_res.is_ok() && aaaa_res.is_ok());
         let mut addrs: Vec<SocketAddr> = Vec::new();
         for ips in [a_res, aaaa_res].into_iter().flatten() {
             for ip in ips {
@@ -196,7 +196,7 @@ pub(crate) async fn resolve_via_dns(
         if !addrs.is_empty() {
             return Ok(addrs);
         }
-        // NXDOMAIN — ответ об имени, а не сбой сервера: следующего не спрашиваем. Адрес из второго
+        // NXDOMAIN или имя без адресов — ответ, а не сбой сервера: следующего не спрашиваем. Адрес из второго
         // ответа важнее: есть серверы, отвечающие на AAAA так, когда записи есть только у A.
         if not_found {
             return Err(NetError::NameNotFound);
@@ -670,7 +670,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn nxdomain_fails_without_asking_next_server() {
+    async fn no_address_fails_without_asking_next_server() {
+        for rcode in [3, 0] {
+            no_address(rcode).await;
+        }
+    }
+
+    async fn no_address(rcode: u16) {
         let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let next = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let servers = [udp.local_addr().unwrap(), next.local_addr().unwrap()];
@@ -678,7 +684,7 @@ pub(crate) mod tests {
             let mut buf = [0u8; 512];
             for _ in 0..2 {
                 let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
-                let r = build_dns_reply(&buf[..n], 3, false, &[]);
+                let r = build_dns_reply(&buf[..n], rcode, false, &[]);
                 udp.send_to(&r, peer).await.unwrap();
             }
         });
