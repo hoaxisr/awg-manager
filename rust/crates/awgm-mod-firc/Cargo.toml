@@ -14,11 +14,12 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "io-util", "macros"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = { version = "0.1", default-features = false }
+futures-core = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
 awgm-devkit = { path = "../awgm-devkit" }
 tokio = { version = "1", features = ["macros", "test-util"] }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
