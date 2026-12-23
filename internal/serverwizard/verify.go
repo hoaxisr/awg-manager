@@ -551,6 +551,14 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 		}
 
 		tgDomains := SplitPublicHostnames(cfg.PublicHostname)
+		publicCount := len(tgDomains)
+		for _, ep := range cfg.Endpoints {
+			for _, host := range SplitPublicHostnames(ep.Hostname) {
+				if ep.Enabled && !slices.ContainsFunc(tgDomains, func(d string) bool { return strings.EqualFold(d, host) }) {
+					tgDomains = append(tgDomains, host)
+				}
+			}
+		}
 		dispPort := s.dispatcherPort()
 		routeTitle := fmt.Sprintf("Telegram: Маршрут входящих подключений (:%d)", dispPort)
 		dispTarget := fmt.Sprintf("127.0.0.1:%d/", dispPort)
@@ -578,7 +586,28 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 				}
 
 				routeHdr, code, err := s.probeDispatcherRoute(ctx, dispPort, pubHost, "/")
-				if err != nil {
+				// Домен формы настроек без маршрута может вести прямо на мультиплексор.
+				noRoute := idx >= publicCount && err == nil && routeHdr == "" && !serviceDown(code)
+				if noRoute {
+					status := CheckStatusWarning
+					message := fmt.Sprintf("Домен %s работает, но маршрута во «Входящих подключениях (:%d)» у него нет: посетители попадут на него, только если он направлен прямо на веб-прокси (:%d)", pubHost, dispPort, webPort)
+					remediation := fmt.Sprintf("Если домен направлен на :%d, добавьте для него маршрут Telegram.", dispPort)
+					if _, code, err := s.probeDispatcherRoute(ctx, webPort, pubHost, "/"); err != nil || serviceDown(code) {
+						status = CheckStatusBlocked
+						message = fmt.Sprintf("Веб-прокси (:%d) не открывает домен %s: не запущен его сервер либо недоступен сайт, который он показывает посетителям", webPort, pubHost)
+						remediation = "Посмотрите причину в журнале и примените настройки Telegram-прокси заново."
+					}
+					*checks = append(*checks, VerificationCheck{
+						ID:            dispID,
+						Service:       "tg_web",
+						Title:         dispTitle,
+						Status:        status,
+						Category:      VerifyCategoryHTTPOrigin,
+						Message:       message,
+						Remediation:   remediation,
+						TargetAddress: webTarget,
+					})
+				} else if err != nil {
 					cat := VerifyCategoryHTTPOrigin
 					if isTimeoutError(err) {
 						cat = VerifyCategoryTimeout
@@ -990,10 +1019,11 @@ func (s *WizardService) probeTCP(target string) error {
 	return nil
 }
 
-// serviceDown — ответ диспетчера или мультиплексора за молчащую службу. Прочие
-// коды законны: обычный запрос без ключа получает и 404, и 400.
+// serviceDown — ответ диспетчера или мультиплексора за молчащую службу либо за
+// петлю между ними. Прочие коды законны: обычный запрос без ключа получает и 404,
+// и 400.
 func serviceDown(code int) bool {
-	return code >= http.StatusBadGateway && code <= http.StatusGatewayTimeout
+	return code >= http.StatusBadGateway && code <= http.StatusGatewayTimeout || code == http.StatusLoopDetected
 }
 
 func (s *WizardService) probeDispatcherRoute(ctx context.Context, dispPort int, host, path string) (route string, code int, err error) {
