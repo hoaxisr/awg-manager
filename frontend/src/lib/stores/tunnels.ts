@@ -225,7 +225,6 @@ async function start(id: string): Promise<void> {
 	}
 	try {
 		await api.startTunnel(id);
-		basePolling.invalidate();
 		// Переключатель показывает список: ждём свежий, иначе он мелькнёт прежним.
 		await basePolling.refetch();
 	} finally {
@@ -239,7 +238,6 @@ async function stop(id: string): Promise<void> {
 	}
 	try {
 		await api.stopTunnel(id);
-		basePolling.invalidate();
 		await basePolling.refetch();
 	} finally {
 		endOperation(id);

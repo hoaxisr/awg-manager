@@ -4,7 +4,8 @@
 
   interface Props {
     value: string;
-    onChange: (next: string) => void;
+    /** Сохраняет список; false — сервер отказал. */
+    onChange: (next: string) => Promise<boolean>;
     inputId?: string;
   }
   let { value, onChange, inputId }: Props = $props();
@@ -22,6 +23,11 @@
 
   let draft = $state('');
   let error = $state('');
+
+  // Отказ: на экране — сохранённое, а не то, что не записалось.
+  async function save() {
+    if (!(await onChange(serializePorts(chips)))) chips = parsePortsString(value);
+  }
 
   function commitDraft() {
     const raw = draft.trim();
@@ -45,7 +51,7 @@
     error = '';
     if (additions.length === 0) return;
     chips = [...chips, ...additions];
-    onChange(serializePorts(chips));
+    void save();
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -57,7 +63,7 @@
 
   function remove(c: PortEntry) {
     chips = chips.filter((x) => portKey(x) !== portKey(c));
-    onChange(serializePorts(chips));
+    void save();
   }
 </script>
 

@@ -102,7 +102,8 @@
   let issueBadge = $derived<'error' | 'warning'>(issues.some((i) => i.tone === 'error') ? 'error' : 'warning');
 
   let wanInterfaces = $state<SingboxRouterWANInterface[]>([]);
-  let saving = $state(false);
+  // Число идущих сохранений.
+  let saving = $state(0);
   let restarting = $state(false);
   let lastError = $state<string | null>(null);
   let wanAutoOverride = $state<WanAutoOverride>(null);
@@ -218,18 +219,24 @@
   }
 
   // ── Settings (expert, auto-save) ──
-  async function applyPatch(patch: Partial<SingboxRouterSettings>) {
-    if (!cfg) return;
-    saving = true;
+  // Ответ — у каждого сохранения свой: общий lastError принадлежит последнему.
+  async function savePatch(patch: Partial<SingboxRouterSettings>): Promise<boolean> {
+    if (!cfg) return false;
+    saving++;
     lastError = null;
     try {
       await mergeAndSaveSettings(patch);
+      return true;
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e);
       notifications.error(m.sb_router_common_save_failed({ message: lastError }));
+      return false;
     } finally {
-      saving = false;
+      saving--;
     }
+  }
+  async function applyPatch(patch: Partial<SingboxRouterSettings>): Promise<void> {
+    await savePatch(patch);
   }
   function toggleAutoDetect(checked: boolean) {
     const { override, patch } = planToggleAutoDetect(checked);
@@ -240,8 +247,7 @@
   // возвращает сохранённое значение: сам список остался бы на выборе, который
   // не применился.
   async function applySelect(el: HTMLSelectElement, patch: Partial<SingboxRouterSettings>, saved: () => string) {
-    await applyPatch(patch);
-    if (lastError) el.value = saved();
+    if (!(await savePatch(patch))) el.value = saved();
   }
   function onInterceptFamilyChange(e: Event) {
     const el = e.currentTarget as HTMLSelectElement;
@@ -584,7 +590,7 @@
         </div>
         <div class="field">
           <label class="lbl" for="ed-ports-input">{m.sb_router_status_extra_ports()}</label>
-          <PortChipsInput inputId="ed-ports-input" value={cfg.bypassExtraPorts ?? ''} onChange={(v) => void applyPatch({ bypassExtraPorts: v })} />
+          <PortChipsInput inputId="ed-ports-input" value={cfg.bypassExtraPorts ?? ''} onChange={(v) => savePatch({ bypassExtraPorts: v })} />
         </div>
         <p class="hint">{m.sb_router_status_ports_hint_pre()}<code class="mono">443 TCP</code>{m.sb_router_status_ports_hint_mid()}<code class="mono">5000-5500 UDP</code>{m.sb_router_status_ports_hint_post()}</p>
         <!-- В «Политики + tun» перехвата netfilter нет вовсе, поэтому исключения
@@ -599,7 +605,7 @@
         {/if}
         <div class="field">
           <label class="lbl" for="ed-subnets-input">{m.sb_router_status_extra_subnets()}</label>
-          <SubnetChipsInput inputId="ed-subnets-input" value={cfg.bypassExtraSubnets ?? ''} allowIPv6={v6Intercept} onChange={(v) => void applyPatch({ bypassExtraSubnets: v })} />
+          <SubnetChipsInput inputId="ed-subnets-input" value={cfg.bypassExtraSubnets ?? ''} allowIPv6={v6Intercept} onChange={(v) => savePatch({ bypassExtraSubnets: v })} />
         </div>
         <p class="hint">{m.sb_router_status_subnets_hint()}</p>
         <!-- Набор AWGM-BYPASS живёт только в TPROXY-перехвате: в policy-tun

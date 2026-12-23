@@ -233,6 +233,41 @@ describe('Настройки движка: сохранение отклонен
 		await waitFor(() => expect(select.value).toBe(saved));
 	});
 
+	it.each([
+		{ id: 'ed-ports-input', saved: { bypassExtraPorts: '443 TCP' }, typed: '993 TCP' },
+		{ id: 'ed-subnets-input', saved: { bypassExtraSubnets: '10.0.0.0/8' }, typed: '192.168.0.0/16' },
+	])('$id: добавленное исчезает, удалённое возвращается', async ({ id, saved, typed }) => {
+		settings.set({ routingMode: 'tproxy', deviceMode: 'policy', policyName: 'p1', ...saved });
+		render(StatusDrawer);
+		const input = document.getElementById(id) as HTMLInputElement;
+		const chips = () => [...input.closest('.chips-box')!.querySelectorAll('.port-chip')].map((c) => c.textContent);
+		const before = chips();
+		expect(before).toHaveLength(1);
+
+		await fireEvent.input(input, { target: { value: typed } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		expect(patchSpy).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(chips()).toEqual(before));
+
+		await fireEvent.click(input.closest('.chips-box')!.querySelector('.chip-x')!);
+		expect(patchSpy).toHaveBeenCalledTimes(2);
+		await waitFor(() => expect(chips()).toEqual(before));
+	});
+
+	it('отказ одного сохранения не откатывает другое, идущее одновременно', async () => {
+		let accept = () => {};
+		patchSpy.mockImplementationOnce(() => new Promise<void>((resolve) => (accept = resolve)));
+		render(StatusDrawer);
+		const family = screen.getByLabelText<HTMLSelectElement>('Перехватывать');
+		const cache = document.getElementById('ed-cache-location') as HTMLSelectElement;
+		await fireEvent.change(family, { target: { value: 'both' } });
+		await fireEvent.change(cache, { target: { value: 'flash' } });
+		await waitFor(() => expect(cache.value).toBe('tmp'));
+		accept();
+		await new Promise((r) => setTimeout(r));
+		expect(family.value).toBe('both');
+	});
+
 	it('анализ трафика остаётся включённым', async () => {
 		render(StatusDrawer);
 		const row = screen.getByText(m.sb_router_status_sniff_enable()).closest('.field-row')!;

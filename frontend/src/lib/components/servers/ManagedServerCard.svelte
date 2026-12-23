@@ -25,6 +25,7 @@
 	import { classifyAwgVersionFromAsc } from '$lib/utils/classifyAwgVersion';
 	import { formatSubnetPlaceholder, maskToPrefix, resolveNatMode, type NatMode } from '$lib/utils/network';
 	import { countActiveManagedPeers } from '$lib/utils/serverPeerActivity';
+	import { patchManagedServerEnabledInSnapshot } from '$lib/utils/systemServerState';
 
 	interface Props {
 		server: ManagedServer;
@@ -178,10 +179,11 @@
 	let restartingServer = $state(false);
 
 	async function handleToggleEnabled() {
+		const enabled = !isUp;
 		togglingEnabled = true;
 		try {
-			const fresh = await api.setManagedServerEnabled(serverId, !isUp);
-			servers.applyMutationResponse(fresh);
+			const fresh = await api.setManagedServerEnabled(serverId, enabled);
+			servers.applyMutationResponse(patchManagedServerEnabledInSnapshot(fresh, serverId, enabled));
 			onUpdated();
 		} catch (e) {
 			notifications.error(e instanceof Error ? e.message : m.servers_card_toggle_failed());

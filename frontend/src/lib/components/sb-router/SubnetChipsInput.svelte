@@ -4,7 +4,8 @@
 
   interface Props {
     value: string;
-    onChange: (next: string) => void;
+    /** Сохраняет список; false — сервер отказал. */
+    onChange: (next: string) => Promise<boolean>;
     inputId?: string;
     /**
      * Принимать ли IPv6. Такие исключения действуют только при включённом
@@ -26,6 +27,11 @@
   let draft = $state('');
   let invalidValue = $state<string | null>(null);
   let ipv6OffValue = $state<string | null>(null);
+
+  // Отказ: на экране — сохранённое, а не то, что не записалось.
+  async function save() {
+    if (!(await onChange(serializeSubnets(chips)))) chips = parseSubnets(value);
+  }
 
   function commitDraft() {
     const raw = draft.trim();
@@ -52,7 +58,7 @@
     ipv6OffValue = null;
     if (additions.length === 0) return;
     chips = [...chips, ...additions];
-    onChange(serializeSubnets(chips));
+    void save();
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -64,7 +70,7 @@
 
   function remove(c: string) {
     chips = chips.filter((x) => x !== c);
-    onChange(serializeSubnets(chips));
+    void save();
   }
 </script>
 

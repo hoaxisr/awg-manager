@@ -27,3 +27,18 @@ it.each(['start', 'stop'] as const)('%s завершается, когда сп�
 		vi.unstubAllGlobals();
 	}
 });
+
+it('при открытом списке операция перечитывает его один раз', async () => {
+	const fetchMock = vi.fn(async () => Response.json({ data: { tunnels: [], external: [], system: [] } }));
+	vi.stubGlobal('fetch', fetchMock);
+	const unsubscribe = tunnels.subscribe(() => {});
+	try {
+		await vi.waitFor(() => expect(tunnels.peek().status).toBe('fresh'));
+		fetchMock.mockClear();
+		await tunnels.start('awg1');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	} finally {
+		unsubscribe();
+		vi.unstubAllGlobals();
+	}
+});
