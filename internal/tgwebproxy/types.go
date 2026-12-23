@@ -634,6 +634,46 @@ func (c Config) GetEndpoints() []WebProxyEndpoint {
 	return nil
 }
 
+// WithHostEndpoints даёт каждому домену из PublicHostname свою запись: сервер домена
+// запускается по записи, а имени через запятую у него быть не может. Первая запись
+// переименовывается, если её домена в списке нет; новые повторяют её режим.
+func (c Config) WithHostEndpoints() Config {
+	var hosts []string
+	for _, h := range strings.Split(strings.ToLower(c.PublicHostname), ",") {
+		if h = strings.TrimSpace(h); h != "" && !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	if len(hosts) == 0 || (len(c.Endpoints) == 0 && len(hosts) == 1) {
+		return c
+	}
+	c.Endpoints = c.GetEndpoints()
+
+	var missing []string
+	for _, h := range hosts {
+		if !slices.ContainsFunc(c.Endpoints, func(ep WebProxyEndpoint) bool { return strings.EqualFold(ep.Hostname, h) }) {
+			missing = append(missing, h)
+		}
+	}
+	if len(missing) > 0 && !slices.Contains(hosts, strings.ToLower(c.Endpoints[0].Hostname)) {
+		c.Endpoints[0].Hostname, missing = missing[0], missing[1:]
+	}
+	for _, h := range missing {
+		first := c.Endpoints[0]
+		for i := len(c.Endpoints); ; i++ {
+			ep := WebProxyEndpoint{ID: fmt.Sprintf("ep-%d", i+1), Hostname: h, Preset: first.Preset, CarrierMode: first.CarrierMode, IsCDN: first.IsCDN, Enabled: true}
+			normalizeEndpointPorts(&ep, i)
+			if !slices.ContainsFunc(c.Endpoints, func(o WebProxyEndpoint) bool {
+				return o.ID == ep.ID || o.ListenPort == ep.ListenPort || o.AdminPort == ep.AdminPort || o.ListenPort == ep.AdminPort || o.AdminPort == ep.ListenPort
+			}) {
+				c.Endpoints = append(c.Endpoints, ep)
+				break
+			}
+		}
+	}
+	return c
+}
+
 // primaryIsExternal — первый домен обслуживает внешний бэкенд: встроенный
 // сервер для него не запускается, config.json и profiles.json не пишутся.
 func (c Config) primaryIsExternal() bool {

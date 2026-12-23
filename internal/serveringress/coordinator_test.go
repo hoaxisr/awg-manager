@@ -2366,6 +2366,89 @@ func TestSetTelegramEnabled_RoutesBesideVless(t *testing.T) {
 	}
 }
 
+// Мастер, карточка диспетчера и запуск называют домены списком: у каждого своя запись
+// и маршрут, и то и другое переживает остановку. Не названный мастером домен
+// остаётся, переименованный — теряет маршрут.
+func TestTelegramDomainList_EndpointsAndRoutes(t *testing.T) {
+	ep := func(id, host string, port int) tgwebproxy.WebProxyEndpoint {
+		return tgwebproxy.WebProxyEndpoint{ID: id, Hostname: host, ListenPort: port, AdminPort: port + 2, Enabled: true}
+	}
+	two := []tgwebproxy.WebProxyEndpoint{ep("a", "a.example.com", 8084), ep("b", "b.example.com", 18084)}
+	rule := func(host string) cdndispatcher.CDNRouteRule {
+		return cdndispatcher.CDNRouteRule{ID: host, Domain: host, RouteTelegram: true, Enabled: true}
+	}
+	wizard := func(host string) func(*Coordinator) error {
+		return func(c *Coordinator) error {
+			return c.ExecuteIngressTransaction(t.Context(), IngressTransactionParams{ServerKind: "tgwebproxy", Telegram: &IngressTelegramCandidate{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, PublicHostname: host}})
+		}
+	}
+	for name, tc := range map[string]struct {
+		cfg    tgwebproxy.Config
+		routes []cdndispatcher.CDNRouteRule
+		run    func(*Coordinator) error
+		want   string
+	}{
+		"мастер, первый запуск списком": {run: wizard("a.example.com, B.example.com"), want: "a.example.com b.example.com"},
+		"мастер добавляет домен": {
+			cfg:    tgwebproxy.Config{Enabled: true, PublicHostname: "a.example.com", Endpoints: two[:1]},
+			routes: []cdndispatcher.CDNRouteRule{rule("a.example.com")},
+			run:    wizard("a.example.com, b.example.com"), want: "a.example.com b.example.com",
+		},
+		"мастер переименовывает первый": {
+			cfg:    tgwebproxy.Config{Enabled: true, PublicHostname: "a.example.com,b.example.com", Endpoints: two},
+			routes: []cdndispatcher.CDNRouteRule{rule("a.example.com"), rule("b.example.com")},
+			run:    wizard("c.example.com"), want: "b.example.com c.example.com",
+		},
+		"мастер на остановленном прокси": {
+			cfg:    tgwebproxy.Config{PublicHostname: "a.example.com,b.example.com", Endpoints: two},
+			routes: []cdndispatcher.CDNRouteRule{{ID: "a", Domain: "a.example.com"}, {ID: "b", Domain: "b.example.com"}},
+			run:    wizard("a.example.com"), want: "a.example.com b.example.com",
+		},
+		"запуск со списком без записей": {
+			cfg: tgwebproxy.Config{PublicHostname: "a.example.com,b.example.com"},
+			run: func(c *Coordinator) error { return c.SetTelegramEnabled(t.Context(), true) }, want: "a.example.com b.example.com",
+		},
+		"второй домен в карточке диспетчера": {
+			cfg:    tgwebproxy.Config{Enabled: true, PublicHostname: "a.example.com"},
+			routes: []cdndispatcher.CDNRouteRule{rule("a.example.com")},
+			run: func(c *Coordinator) error {
+				cfg := c.GetDispatcherConfig()
+				cfg.Routes = append(slices.Clone(cfg.Routes), rule("b.example.com"))
+				_, err := c.ApplyDispatcherConfig(t.Context(), cfg)
+				return err
+			}, want: "a.example.com b.example.com",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.cfg.Scenario, tc.cfg.ListenPort = tgwebproxy.ScenarioCDNHTTP, 8085
+			tg := &mockTgWebProxy{cfg: tc.cfg}
+			disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085", Routes: tc.routes}}
+			coord := New(t.TempDir(), &mockXray{}, disp, tg)
+			if err := tc.run(coord); err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []string{"сразу", "после остановки", "после запуска"} {
+				if step != "сразу" {
+					if err := coord.SetTelegramEnabled(t.Context(), step == "после запуска"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := tgRoutes(disp); step != "после остановки" && got != tc.want {
+					t.Errorf("%s маршруты %q, ждали %q", step, got, tc.want)
+				}
+				var hosts []string
+				for _, ep := range tg.GetInternalConfig().Endpoints {
+					hosts = append(hosts, ep.Hostname)
+				}
+				slices.Sort(hosts)
+				if got := strings.Join(hosts, " "); got != tc.want {
+					t.Errorf("%s записи доменов %q, ждали %q", step, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // Пути Telegram на имени уже отданы другому: отказ до записи. Выключенная запись
 // никого не держит, но её VLESS вместе с Telegram не включается.
 func TestUpdateTelegramConfig_DomainConflict(t *testing.T) {

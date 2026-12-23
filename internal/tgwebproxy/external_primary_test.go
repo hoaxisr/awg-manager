@@ -405,3 +405,56 @@ func TestSaveFromOldPage_FileHTTPSMode(t *testing.T) {
 		})
 	}
 }
+
+// Список доменов без записей — так его отдают мастер и карточка диспетчера: каждый
+// домен получает свой сервер со своими портами и отвечает через Mux.
+func TestWithHostEndpoints(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hosts     string
+		endpoints []WebProxyEndpoint
+		want      string // домены записей по порядку
+	}{
+		"записей нет":              {hosts: "one.example.com, Two.example.com,two.example.com", want: "one.example.com two.example.com"},
+		"новый рядом с прежним":    {hosts: "two.example.com,one.example.com", endpoints: []WebProxyEndpoint{{ID: "ep-1", Hostname: "one.example.com", Enabled: true}}, want: "one.example.com two.example.com"},
+		"прежний первый не назван": {hosts: "two.example.com,three.example.com", endpoints: []WebProxyEndpoint{{ID: "ep-1", Hostname: "one.example.com", Enabled: true}, {ID: "ep-2", Hostname: "three.example.com", Enabled: true}}, want: "two.example.com three.example.com"},
+		"порты и ID заняты":        {hosts: "one.example.com,two.example.com", endpoints: []WebProxyEndpoint{{ID: "ep-3", Hostname: "one.example.com", ListenPort: 18084, AdminPort: 18086, Enabled: true}}, want: "one.example.com two.example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newExternalPrimaryService(t)
+			cfg := Config{Enabled: true, Scenario: ScenarioCDNHTTP, ListenPort: testutil.FreePort(t), Secret: externalPrimarySecret, NetworkPreset: PresetCDNStatic, PublicHostname: tc.hosts, Endpoints: tc.endpoints}.WithHostEndpoints()
+			var hosts []string
+			for i, ep := range cfg.Endpoints {
+				hosts = append(hosts, ep.Hostname)
+				if !ep.Enabled {
+					t.Errorf("запись выключена: %+v", ep)
+				}
+				for _, o := range cfg.Endpoints[:i] {
+					if o.ID == ep.ID || (o.ListenPort > 0 && o.ListenPort == ep.ListenPort) {
+						t.Errorf("записи совпали: %+v и %+v", o, ep)
+					}
+				}
+			}
+			if got := strings.Join(hosts, " "); got != tc.want {
+				t.Fatalf("записи %q, ждали %q", got, tc.want)
+			}
+			for i := range cfg.Endpoints { // порты по умолчанию на машине теста могут быть заняты
+				cfg.Endpoints[i].ListenPort, cfg.Endpoints[i].AdminPort = testutil.FreePort(t), testutil.FreePort(t)
+			}
+			tx, err := svc.PrepareCandidate("", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.CommitPrepared(tx); err != nil {
+				t.Fatal(err)
+			}
+			for _, host := range hosts {
+				checkServedBy(t, name, svc, host, false)
+			}
+		})
+	}
+
+	// Один домен без записей остаётся как был: запись для него выводит GetEndpoints.
+	if got := (Config{PublicHostname: "one.example.com"}).WithHostEndpoints(); got.Endpoints != nil {
+		t.Errorf("лишняя запись: %+v", got.Endpoints)
+	}
+}

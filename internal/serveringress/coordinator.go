@@ -1532,6 +1532,9 @@ func (c *Coordinator) SetTelegramEnabled(ctx context.Context, enabled bool) erro
 		}
 		cfg := c.activeTgConfig()
 		cfg.Enabled = enabled
+		if len(cfg.Endpoints) == 0 {
+			cfg = cfg.WithHostEndpoints()
+		}
 		desired := c.topologyForTelegramConfig(cfg)
 		return c.applyLocked(ctx, txID, desired, nil, &cfg)
 	})
@@ -1855,6 +1858,9 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 			tgCfg := c.tgSvc.GetInternalConfig()
 			if !sameDomains(tgDomains, strings.Split(tgCfg.PublicHostname, ",")) {
 				tgCfg.PublicHostname = strings.Join(tgDomains, ",")
+				if len(tgCfg.Endpoints) == 0 {
+					tgCfg = tgCfg.WithHostEndpoints()
+				}
 				if err := c.tgSvc.UpdateConfig(tgCfg); err != nil {
 					warning = "маршруты сохранены, домены Telegram не обновлены: " + err.Error()
 				}
@@ -1929,8 +1935,11 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 		}
 
 		var candTg *tgwebproxy.Config
+		var tgRemoved []string // домены, которые мастер снял или переименовал
 		if params.Telegram != nil && c.tgSvc != nil {
-			cfg := c.tgSvc.GetInternalConfig()
+			active := c.activeTgConfig()
+			cfg := active
+			cfg.Endpoints = slices.Clone(cfg.Endpoints)
 			cfg.Enabled = params.Telegram.Enabled
 			if params.Telegram.Scenario != "" {
 				cfg.Scenario = params.Telegram.Scenario
@@ -1970,9 +1979,6 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 				}, cfg)
 			}
 			if len(cfg.Endpoints) > 0 {
-				if cfg.PublicHostname != "" {
-					cfg.Endpoints[0].Hostname = cfg.PublicHostname
-				}
 				if params.Telegram.CarrierMode != "" {
 					cfg.Endpoints[0].CarrierMode = params.Telegram.CarrierMode
 				}
@@ -1988,6 +1994,19 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			}
 			if params.Telegram.Secret != "" {
 				cfg.Secret = params.Telegram.Secret
+			}
+			cfg = cfg.WithHostEndpoints()
+			// Мастер называет только свои домены: остальные включённые сохраняют маршрут.
+			now := tgDomains(cfg)
+			for _, host := range splitDomains(active.PublicHostname) {
+				if slices.Contains(now, host) && !slices.Contains(splitDomains(cfg.PublicHostname), host) {
+					cfg.PublicHostname += "," + host
+				}
+			}
+			for _, host := range tgDomains(active) {
+				if !slices.Contains(now, host) {
+					tgRemoved = append(tgRemoved, host)
+				}
 			}
 			candTg = &cfg
 
@@ -2182,7 +2201,7 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 					ListenAddr:             fmt.Sprintf(":%d", dispPort),
 					XrayTarget:             fmt.Sprintf("http://%s:%d", xrayAddr, xrayPort),
 					TgTarget:               fmt.Sprintf("http://%s:%d", tgAddr, tgPort),
-					Routes:                 mergeTopologyRoutesWithEndpoints(existingDisp.Routes, desiredTopo, effXray.Endpoints),
+					Routes:                 mergeTopologyRoutesWithEndpoints(withoutTgRoutes(existingDisp.Routes, tgRemoved), desiredTopo, effXray.Endpoints),
 					DefaultAction:          dispDefaultAction,
 					PublicHostname:         desiredTopo.PublicHostname,
 					XrayPublicHost:         desiredTopo.XrayPublicHostname,
