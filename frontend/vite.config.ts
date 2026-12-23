@@ -65,6 +65,7 @@ export default defineConfig(({ mode }) => {
 	const envValue = (key: string) => env[key] ?? process.env[key] ?? '';
 	const isTruthy = (value: string) => ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
 	const apiTarget = envValue('VITE_API_TARGET') || 'http://127.0.0.1:8080';
+	const coreTarget = envValue('VITE_CORE_TARGET');
 	const useMockRewrite = isTruthy(envValue('VITE_API_STRIP_PREFIX'));
 
 	return {
@@ -95,6 +96,9 @@ export default defineConfig(({ mode }) => {
 		},
 		server: {
 			proxy: {
+				// Модули ядра 3.0. Слэш обязателен: без него сюда попали бы /api/managed и /api/mcp.
+				// Без changeOrigin: ядро сверяет Host с Origin.
+				...(coreTarget ? { '/api/m/': { target: coreTarget, ws: true } } : {}),
 				'/api': {
 					target: apiTarget,
 					changeOrigin: true,
