@@ -24,7 +24,6 @@ const props = {
 	currentVersion: '3.0.0',
 	isPreRelease: false,
 	updateAvailable: false,
-	onLogout: () => {},
 	onOpenDonate: () => {},
 	children,
 };

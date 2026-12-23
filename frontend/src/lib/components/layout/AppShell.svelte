@@ -14,12 +14,11 @@
 		currentVersion: string;
 		isPreRelease: boolean;
 		updateAvailable: boolean;
-		onLogout: () => void;
 		onOpenDonate: () => void;
 		children: Snippet;
 	}
 
-	let { authenticated, authDisabled, currentVersion, isPreRelease, updateAvailable, onLogout, onOpenDonate, children }: Props =
+	let { authenticated, authDisabled, currentVersion, isPreRelease, updateAvailable, onOpenDonate, children }: Props =
 		$props();
 
 	let mobileMenuOpen = $state(false);
@@ -55,7 +54,6 @@
 		{authDisabled}
 		{currentVersion}
 		{isPreRelease}
-		{onLogout}
 		onOpenDonate={() => {
 			drawerOpen = false;
 			onOpenDonate();
