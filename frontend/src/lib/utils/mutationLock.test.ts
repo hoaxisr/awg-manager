@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createIngressMutationLock } from './ingressMutation';
+import { createMutationLock } from './mutationLock';
 
-describe('createIngressMutationLock', () => {
+describe('createMutationLock', () => {
 	it('runs mutations sequentially', async () => {
-		const withLock = createIngressMutationLock();
+		const withLock = createMutationLock();
 		const order: number[] = [];
 
 		const first = withLock(async () => {
@@ -21,7 +21,7 @@ describe('createIngressMutationLock', () => {
 	});
 
 	it('continues chain after failure', async () => {
-		const withLock = createIngressMutationLock();
+		const withLock = createMutationLock();
 
 		await expect(
 			withLock(async () => {

@@ -16,7 +16,7 @@ vi.mock('$lib/stores/singboxRouter', () => ({
 
 import { api } from '$lib/api/client';
 import { singboxRouter } from '$lib/stores/singboxRouter';
-import { BYPASS_PRESETS, mergeAndSaveSettings } from './settingsActions';
+import { BYPASS_PRESETS, mergeAndSaveSettings, withSettingsLock } from './settingsActions';
 
 const baseSettings: SingboxRouterSettings = {
   enabled: true,
@@ -112,6 +112,22 @@ describe('settingsActions', () => {
     });
     await Promise.all([mergeAndSaveSettings({ snifferEnabled: true }), mergeAndSaveSettings({ policyName: 'p2' })]);
     expect(stored).toEqual({ ...baseSettings, snifferEnabled: true, policyName: 'p2' });
+  });
+
+  it('withSettingsLock: своя запись настроек стоит в той же очереди', async () => {
+    let stored = baseSettings;
+    vi.mocked(api.singboxRouterGetSettings).mockImplementation(async () => stored);
+    vi.mocked(api.singboxRouterPutSettings).mockImplementation(async (next) => {
+      stored = next;
+    });
+    await Promise.all([
+      mergeAndSaveSettings({ snifferEnabled: true }),
+      withSettingsLock(async () => {
+        const s = await api.singboxRouterGetSettings();
+        await api.singboxRouterPutSettings({ ...s, ingressInterfaces: ['iface:br0'] });
+      }),
+    ]);
+    expect(stored).toEqual({ ...baseSettings, snifferEnabled: true, ingressInterfaces: ['iface:br0'] });
   });
 
   it('mergeAndSaveSettings: отказ одного не останавливает следующее', async () => {
