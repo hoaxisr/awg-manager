@@ -394,14 +394,15 @@ export function buildExternalAccessSummary(input: ExternalAccessInput): External
 	if (tCfg && tCfg.enabled === false) {
 		overallState = tSt?.running || mtprotoOnline || webOnline ? 'partial' : 'stopped';
 	} else if (tSt?.running || mtprotoOnline || webOnline) {
+		const online = tSt?.running ? 'running' : 'partial'; // не поднялась часть, например один из доменов
 		if (tgScenario === 'dual') {
-			if (mtprotoOnline && webOnline) overallState = 'running';
+			if (mtprotoOnline && webOnline) overallState = online;
 			else if (mtprotoOnline || webOnline) overallState = 'partial';
 			else overallState = 'stopped';
 		} else if (tgScenario === 'direct_fake_tls') {
-			overallState = mtprotoOnline ? 'running' : 'stopped';
+			overallState = mtprotoOnline ? online : 'stopped';
 		} else if (tgScenario === 'cdn_http') {
-			overallState = webOnline ? 'running' : 'stopped';
+			overallState = webOnline ? online : 'stopped';
 		} else {
 			overallState = tSt?.running ? 'running' : 'stopped';
 		}

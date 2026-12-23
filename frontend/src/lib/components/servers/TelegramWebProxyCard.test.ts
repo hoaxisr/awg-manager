@@ -86,6 +86,19 @@ describe('TelegramWebProxyCard', () => {
 		await findByText(m.servers_tg_reach_unchecked());
 	});
 
+	// Один домен не поднялся: сервер снимает running, но прокси работает.
+	it('останавливает прокси, который работает частично', async () => {
+		vi.mocked(api.getTgWebProxyConfig).mockResolvedValue(baseConfig({ enabled: true }));
+		vi.mocked(api.getTgWebProxyStatus).mockResolvedValue(baseStatus({ running: false, webproxy_online: true }));
+		vi.mocked(api.tgWebProxyAction).mockResolvedValue(baseStatus());
+
+		render(TelegramWebProxyCard, {});
+
+		await fireEvent.click(await screen.findByRole('button', { name: m.common_stop() }));
+		await waitFor(() => expect(notifications.success).toHaveBeenCalledWith(m.servers_tg_stopped()));
+		expect(api.tgWebProxyAction).toHaveBeenCalledWith('stop');
+	});
+
 	it('closes Settings & Diagnostics modal via Закрыть and × even after ConnectionChecks completes', async () => {
 		const report: VerificationReport = {
 			kind: 'tgwebproxy',

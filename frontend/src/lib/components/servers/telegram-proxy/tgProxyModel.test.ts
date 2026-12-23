@@ -5,9 +5,13 @@ import {
 	endpointSpecs,
 	getPresetMeta,
 	inferEndpointPreset,
+	overallState,
+	partialReason,
 	setEndpointCarrier,
 } from './tgProxyModel';
 import { formatTelegramEgressLabel } from '../external-access/connectionLabels';
+import { m } from '$lib/i18n';
+import type { TgWebProxyConfig, TgWebProxyStatus } from '$lib/types';
 
 describe('tgProxyModel KeenDNS preset & egress disambiguation', () => {
 	it('configures keendns preset with websocket-lanes and 256 KB batch', () => {
@@ -112,4 +116,23 @@ describe('tgProxyModel KeenDNS preset & egress disambiguation', () => {
 		expect(formatTelegramEgressLabel('t2s0', choices)).toBe('Edge Tunnel (t2s0)');
 		expect(choices.find((c) => c.value === 'tunvless4')?.label).toBe('Edge Tunnel (tunvless4)');
 	});
+});
+
+// Мутации: любой из трёх return online → 'running' → красный.
+describe('overallState: сервер снял running, хотя прокси отвечает', () => {
+	const config = { enabled: true } as TgWebProxyConfig;
+	const status = (over: Partial<TgWebProxyStatus>) => over as TgWebProxyStatus;
+
+	for (const [name, expectsMt, expectsWeb, online] of [
+		['dual', true, true, { direct_online: true, webproxy_online: true }],
+		['прямое', true, false, { direct_online: true }],
+		['веб', false, true, { webproxy_online: true }],
+	] as const) {
+		it(name, () => {
+			const failed = status({ running: false, ...online });
+			expect(overallState(config, failed, expectsMt, expectsWeb)).toBe('partial');
+			expect(partialReason('partial', config, failed, expectsMt, expectsWeb)).toBe(m.servers_tg_partial_one_down());
+			expect(overallState(config, status({ running: true, ...online }), expectsMt, expectsWeb)).toBe('running');
+		});
+	}
 });

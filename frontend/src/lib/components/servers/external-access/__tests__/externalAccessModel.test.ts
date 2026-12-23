@@ -751,6 +751,18 @@ describe('externalAccessModel', () => {
 		expect(stoppedSummary.telegram.overallState).toBe('stopped');
 	});
 
+	it('Telegram работает частично, когда сервер снял running, а прокси отвечает', () => {
+		for (const scenario of ['dual', 'direct_fake_tls', 'cdn_http']) {
+			const state = (running: boolean) =>
+				buildExternalAccessSummary({
+					tgConfig: { enabled: true, scenario } as unknown as TgWebProxyConfig,
+					tgStatus: { running, direct_online: true, webproxy_online: true } as unknown as TgWebProxyStatus,
+				}).telegram.overallState;
+			expect(state(false)).toBe('partial');
+			expect(state(true)).toBe('running');
+		}
+	});
+
 	it('disables KeenDNS and web-only fields for MTProto-only (direct_fake_tls) while keeping them for web proxy / VLESS', () => {
 		expect(isTgDirectOnlyDraft({ selectedKind: 'tgwebproxy', tgScenario: 'direct_fake_tls' })).toBe(true);
 		expect(draftNeedsWebIngress({ selectedKind: 'tgwebproxy', tgScenario: 'direct_fake_tls' })).toBe(false);
