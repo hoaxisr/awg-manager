@@ -258,17 +258,7 @@ func (s *ServiceImpl) FakeIPListCompositeOutbounds(ctx context.Context) ([]Compo
 	if err != nil {
 		return nil, err
 	}
-	own := cfg.CompositeOutbounds()
-	out := make([]CompositeOutboundView, 0, len(own))
-	for _, o := range own {
-		out = append(out, CompositeOutboundView{Outbound: o, Source: "router"})
-	}
-	if s.deps.SubscriptionComposites != nil {
-		for _, o := range s.deps.SubscriptionComposites.ListSubscriptionComposites() {
-			out = append(out, CompositeOutboundView{Outbound: o, Source: "subscription"})
-		}
-	}
-	return out, nil
+	return s.compositeOutboundViews(cfg), nil
 }
 
 func (s *ServiceImpl) FakeIPAddCompositeOutbound(ctx context.Context, o Outbound) error {

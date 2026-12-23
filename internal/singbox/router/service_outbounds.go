@@ -146,6 +146,12 @@ func (s *ServiceImpl) ListCompositeOutbounds(ctx context.Context) ([]CompositeOu
 	if err != nil {
 		return nil, err
 	}
+	return s.compositeOutboundViews(cfg), nil
+}
+
+// compositeOutboundViews — группы конфига и группы подписок: этот вид отдаёт
+// запрос списка и несёт событие singbox-router:outbounds.
+func (s *ServiceImpl) compositeOutboundViews(cfg *RouterConfig) []CompositeOutboundView {
 	own := cfg.CompositeOutbounds()
 	out := make([]CompositeOutboundView, 0, len(own))
 	for _, o := range own {
@@ -156,7 +162,7 @@ func (s *ServiceImpl) ListCompositeOutbounds(ctx context.Context) ([]CompositeOu
 			out = append(out, CompositeOutboundView{Outbound: o, Source: "subscription"})
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (s *ServiceImpl) AddCompositeOutbound(ctx context.Context, o Outbound) error {
