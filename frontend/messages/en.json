@@ -927,6 +927,8 @@
 	"tunnel_detail_isp_down": "{label} ({name}) — no connection",
 	"tunnel_detail_isp_via_tunnel_group": "Via tunnel",
 	"tunnel_detail_isp_cycle": "A tunnel cannot connect through itself or in a loop.",
+	"tunnel_detail_isp_parent_not_found": "The tunnel selected for the connection was not found.",
+	"tunnel_detail_isp_chain_unsupported": "Connecting through a tunnel is not supported on KeeneticOS 4.x.",
 	"tunnel_detail_section_isp": "Connection (ISP)",
 	"tunnel_detail_isp_hint": "Which WAN interface the router uses to connect to the VPN server. By default the primary internet connection is used.",
 	"tunnel_detail_show_all_ifaces": "Show all interfaces",

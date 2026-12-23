@@ -945,6 +945,8 @@
 	"tunnel_detail_isp_down": "{label} ({name}) — нет подключения",
 	"tunnel_detail_isp_via_tunnel_group": "Через туннель",
 	"tunnel_detail_isp_cycle": "Туннель нельзя подключить через самого себя или по кругу.",
+	"tunnel_detail_isp_parent_not_found": "Туннель, через который выбрано подключение, не найден.",
+	"tunnel_detail_isp_chain_unsupported": "На KeeneticOS 4.x подключение через туннель не поддерживается.",
 	"tunnel_detail_section_isp": "Подключение (ISP)",
 	"tunnel_detail_isp_hint": "Через какой WAN-интерфейс роутер будет подключаться к серверу VPN. По умолчанию используется основной интернет-канал.",
 	"tunnel_detail_show_all_ifaces": "Показать все интерфейсы",
