@@ -2,6 +2,10 @@
 //! старт и остановка по MODULES.md §4.
 
 mod log;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 5"))]
+mod modes;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 5"))]
+mod ring;
 
 use std::fmt::Display;
 use std::future::Future;
