@@ -132,6 +132,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-freevpn"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "base64",
+ "ed25519-dalek",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "awgm-mod-hello"
 version = "3.0.0"
 dependencies = [
