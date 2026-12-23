@@ -189,6 +189,16 @@ func (s *WizardService) SetKeenDNS(k serveringress.KeenDNSOperator) {
 	}
 }
 
+// dispatcherPort — порт диспетчера: его задают в настройках VLESS.
+func (s *WizardService) dispatcherPort() int {
+	if s.xray != nil {
+		if port := s.xray.GetConfig().DispatcherPort; port > 0 {
+			return port
+		}
+	}
+	return 9009
+}
+
 // DiscoverKeenDNS reads current KeenDNS status, publications, and local WAN address facts.
 func (s *WizardService) DiscoverKeenDNS(ctx context.Context) serveringress.KeenDNSDiscovery {
 	if s.keendns == nil {
@@ -197,11 +207,7 @@ func (s *WizardService) DiscoverKeenDNS(ctx context.Context) serveringress.KeenD
 			StatusMessage: "Подсистема KeenDNS недоступна",
 		}
 	}
-	dispPort := 9009
-	if s.xray != nil && s.xray.GetConfig().DispatcherPort > 0 {
-		dispPort = s.xray.GetConfig().DispatcherPort
-	}
-	disc, err := s.keendns.Discover(ctx, dispPort)
+	disc, err := s.keendns.Discover(ctx, s.dispatcherPort())
 	if err != nil {
 		return serveringress.KeenDNSDiscovery{
 			State:         "read_error",

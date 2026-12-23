@@ -115,7 +115,7 @@ func DialAndVerifyFQDNCertificate(ctx context.Context, fqdn string, addr string,
 
 const (
 	VerificationScopeRouterAndDNS = "router_and_dns"
-	VerificationScopeNote         = "Проверка выполняется с самого роутера: проверяются DNS-записи публичных доменов, готовность локальных служб, маршрутизация входящих подключений (:9009) и маршрут выхода трафика. Доступность снаружи через внешнюю сеть или мобильного оператора проверяется отдельно при подключении клиента."
+	VerificationScopeNote         = "Проверка выполняется с самого роутера: проверяются DNS-записи публичных доменов, готовность локальных служб, маршрутизация входящих подключений и маршрут выхода трафика. Доступность снаружи через внешнюю сеть или мобильного оператора проверяется отдельно при подключении клиента."
 )
 
 // Verify executes post-configuration readiness and diagnostic checks without exposing secrets.
@@ -205,10 +205,7 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 	if listenPort <= 0 {
 		listenPort = 9008
 	}
-	dispPort := cfg.DispatcherPort
-	if dispPort <= 0 {
-		dispPort = 9009
-	}
+	dispPort := s.dispatcherPort()
 	pathPrefix := cdndispatcher.NormalizePathPrefix(cfg.Path)
 	localTarget := fmt.Sprintf("127.0.0.1:%d", listenPort)
 
@@ -277,14 +274,15 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 		})
 	}
 
-	// 3. Dispatcher (:9009) origin route check + 4. DNS resolution check for each configured domain
+	// 3. Dispatcher origin route check + 4. DNS resolution check for each configured domain
 	domains := SplitPublicHostnames(cfg.PublicDomain)
+	routeTitle := fmt.Sprintf("Маршрут входящих подключений (:%d)", dispPort)
 	dispTarget := fmt.Sprintf("127.0.0.1:%d%s", dispPort, pathPrefix)
 	if len(domains) == 0 {
 		*checks = append(*checks, VerificationCheck{
 			ID:          "xray_dispatcher",
 			Service:     "dispatcher",
-			Title:       "Маршрут входящих подключений (:9009)",
+			Title:       routeTitle,
 			Status:      CheckStatusBlocked,
 			Category:    VerifyCategoryHTTPOrigin,
 			Message:     "Не указан публичный домен для маршрутизации VLESS (XHTTP)",
@@ -293,12 +291,12 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 	} else {
 		for idx, domain := range domains {
 			dispID := "xray_dispatcher"
-			dispTitle := "Маршрут входящих подключений (:9009)"
+			dispTitle := routeTitle
 			dnsID := "xray_dns"
 			dnsTitle := "DNS публичного домена VLESS"
 			if len(domains) > 1 {
 				dispID = fmt.Sprintf("xray_dispatcher_%d", idx+1)
-				dispTitle = fmt.Sprintf("Маршрут входящих подключений (:9009) — %s", domain)
+				dispTitle = routeTitle + " — " + domain
 				dnsID = fmt.Sprintf("xray_dns_%d", idx+1)
 				dnsTitle = fmt.Sprintf("DNS публичного домена VLESS — %s", domain)
 			}
@@ -316,7 +314,7 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 					Status:        CheckStatusBlocked,
 					Category:      cat,
 					Message:       fmt.Sprintf("Диспетчер (:%d) недоступен для домена %s", dispPort, domain),
-					Remediation:   "Убедитесь, что служба входящих подключений (:9009) запущена.",
+					Remediation:   fmt.Sprintf("Убедитесь, что служба входящих подключений (:%d) запущена.", dispPort),
 					TargetAddress: dispTarget,
 				})
 			} else if routeHdr != "xray" {
@@ -327,7 +325,7 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 					Status:        CheckStatusBlocked,
 					Category:      VerifyCategoryHTTPOrigin,
 					Message:       fmt.Sprintf("Запрос к %s%s не направляется в VLESS (получен маршрут %q)", domain, pathPrefix, routeHdr),
-					Remediation:   "Проверьте правила доменов во «Входящих подключениях (:9009)» и совпадение пути сервиса.",
+					Remediation:   fmt.Sprintf("Проверьте правила доменов во «Входящих подключениях (:%d)» и совпадение пути сервиса.", dispPort),
 					TargetAddress: dispTarget,
 				})
 			} else if serviceDown(code) {
@@ -508,7 +506,7 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 		*checks = append(*checks, s.verifyDirectWANFirewall(directHost, directPort, st.DirectWANError))
 	}
 
-	// 2. Web connection (CDN / Web Proxy + :9009 dispatcher) — independent from MTProto
+	// 2. Web connection (CDN / Web Proxy + dispatcher) — independent from MTProto
 	if scenario == "cdn_http" || scenario == "dual" {
 		webPort := cfg.ListenPort
 		if webPort <= 0 {
@@ -553,13 +551,14 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 		}
 
 		tgDomains := SplitPublicHostnames(cfg.PublicHostname)
-		dispPort := 9009
+		dispPort := s.dispatcherPort()
+		routeTitle := fmt.Sprintf("Telegram: Маршрут входящих подключений (:%d)", dispPort)
 		dispTarget := fmt.Sprintf("127.0.0.1:%d/", dispPort)
 		if len(tgDomains) == 0 {
 			*checks = append(*checks, VerificationCheck{
 				ID:          "tg_web_dispatcher",
 				Service:     "tg_web",
-				Title:       "Telegram: Маршрут входящих подключений (:9009)",
+				Title:       routeTitle,
 				Status:      CheckStatusBlocked,
 				Category:    VerifyCategoryHTTPOrigin,
 				Message:     "Не указан публичный домен для веб-подключения Telegram",
@@ -568,12 +567,12 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 		} else {
 			for idx, pubHost := range tgDomains {
 				dispID := "tg_web_dispatcher"
-				dispTitle := "Telegram: Маршрут входящих подключений (:9009)"
+				dispTitle := routeTitle
 				dnsID := "tg_web_dns"
 				dnsTitle := "DNS публичного домена Telegram"
 				if len(tgDomains) > 1 {
 					dispID = fmt.Sprintf("tg_web_dispatcher_%d", idx+1)
-					dispTitle = fmt.Sprintf("Telegram: Маршрут входящих подключений (:9009) — %s", pubHost)
+					dispTitle = routeTitle + " — " + pubHost
 					dnsID = fmt.Sprintf("tg_web_dns_%d", idx+1)
 					dnsTitle = fmt.Sprintf("DNS публичного домена Telegram — %s", pubHost)
 				}
@@ -591,7 +590,7 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 						Status:        CheckStatusBlocked,
 						Category:      cat,
 						Message:       fmt.Sprintf("Диспетчер (:%d) недоступен для домена %s", dispPort, pubHost),
-						Remediation:   "Убедитесь, что служба входящих подключений (:9009) включена.",
+						Remediation:   fmt.Sprintf("Убедитесь, что служба входящих подключений (:%d) включена.", dispPort),
 						TargetAddress: dispTarget,
 					})
 				} else if routeHdr != "tgwebproxy" {
@@ -602,7 +601,7 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 						Status:        CheckStatusBlocked,
 						Category:      VerifyCategoryHTTPOrigin,
 						Message:       fmt.Sprintf("Запрос к %s/ не направляется в веб-прокси Telegram (маршрут %q)", pubHost, routeHdr),
-						Remediation:   "Включите маршрут Telegram для домена во «Входящих подключениях (:9009)».",
+						Remediation:   fmt.Sprintf("Включите маршрут Telegram для домена во «Входящих подключениях (:%d)».", dispPort),
 						TargetAddress: dispTarget,
 					})
 				} else if serviceDown(code) {

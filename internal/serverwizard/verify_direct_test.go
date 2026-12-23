@@ -2,6 +2,7 @@ package serverwizard
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -142,5 +143,64 @@ func TestVerify_DispatcherRouteServiceDown(t *testing.T) {
 		if found != 2 {
 			t.Fatalf("код %d: проверок маршрута %d", code, found)
 		}
+	}
+}
+
+// Порт диспетчера сменили в настройках VLESS: проверки обоих сервисов идут на
+// него и его же называют, что бы диспетчер ни ответил.
+// Мутации: 9009 у Telegram; у VLESS; в любом из текстов → красный.
+func TestVerify_DispatcherPort(t *testing.T) {
+	svc, _, xray, tg, _ := setupTestWizard(t)
+	xray.cfg.Enabled, xray.st.Running = true, true
+	xray.cfg.Path, xray.cfg.DispatcherPort = "/cdn-bridge", 9443
+	tg.st = tgwebproxy.Status{WebProxyOnline: true}
+
+	for name, tc := range map[string]struct {
+		vless, telegram string
+		do              func(*http.Request) (*http.Response, error)
+		status          CheckStatus
+	}{
+		"работает":      {vless: "vless.example.com", telegram: "tg.example.com", status: CheckStatusOK},
+		"по два домена": {vless: "a.example.com,b.example.com", telegram: "c.example.com,d.example.com", status: CheckStatusOK},
+		"доменов нет":   {status: CheckStatusBlocked},
+		"недоступен": {vless: "vless.example.com", telegram: "tg.example.com", status: CheckStatusBlocked,
+			do: func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") }},
+		"маршрута нет": {vless: "vless.example.com", telegram: "tg.example.com", status: CheckStatusBlocked,
+			do: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			xray.cfg.PublicDomain = tc.vless
+			tg.cfg = tgwebproxy.PublicConfig{Enabled: true, Scenario: "cdn_http", PublicHostname: tc.telegram}
+			doer := &mockHTTPDoer{doFn: tc.do}
+			svc.SetHTTPDoer(&mockHTTPDoer{doFn: func(req *http.Request) (*http.Response, error) {
+				if req.URL.Port() != "9443" {
+					t.Errorf("запрос на порт %s", req.URL.Port())
+				}
+				return doer.Do(req)
+			}})
+			rep, err := svc.Verify(context.Background(), "both")
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := 0
+			for _, c := range rep.Checks {
+				if !strings.HasPrefix(c.ID, "xray_dispatcher") && !strings.HasPrefix(c.ID, "tg_web_dispatcher") {
+					continue
+				}
+				found++
+				if c.Status != tc.status {
+					t.Errorf("%s: %s (%s), ждали %s", c.ID, c.Status, c.Message, tc.status)
+				}
+				text := strings.Join([]string{c.Title, c.Message, c.Remediation, c.TargetAddress}, " | ")
+				if strings.Contains(text, "9009") || !strings.Contains(c.Title, "(:9443)") {
+					t.Errorf("%s: %s", c.ID, text)
+				}
+			}
+			if want := 2 * max(1, len(SplitPublicHostnames(tc.vless))); found != want {
+				t.Errorf("проверок маршрута %d, ждали %d", found, want)
+			}
+		})
 	}
 }
