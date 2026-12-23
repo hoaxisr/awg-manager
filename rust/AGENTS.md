@@ -34,6 +34,8 @@ rust/
   crates/awgm-mod-firc/  FIRC module: wired to the core, reports the package status; does not start
                          fircd yet
   crates/awgm-mod-terminal/  router shell on a panel page: session, WebSocket, close; no page yet
+  crates/awgm-mod-mcp/   MCP module: wired to the core, settings and key API; request admission and
+                         tool catalogue are not served yet (no MCP transport)
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
@@ -62,7 +64,7 @@ also GNU tar and `jq`.
 ```
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
-cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-terminal -p awgm-devkit --features awgm-core/dev
+cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-devkit --features awgm-core/dev
 bash scripts/pack-modules.test.sh
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings

@@ -1,0 +1,15 @@
+{
+  "name": "mcp",
+  "title": {"ru": "MCP-сервер", "en": "MCP server"},
+  "description": {"ru": "Доступ ИИ-агентов к роутеру по протоколу MCP", "en": "Router access for AI agents over MCP"},
+  "bin": "awgm-mod-mcp",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "capabilities": [],
+  "resources": ["mcp.keys", "mcp.settings"],
+  "streams": [],
+  "public": [],
+  "menu": [],
+  "ui": {"routes": []},
+  "schema": 1
+}
