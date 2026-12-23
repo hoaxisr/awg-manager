@@ -575,6 +575,11 @@ fn fail_third(ctx: &Ctx, view: &Mutex<View>, what: &str, name: Option<ModuleName
     }
 }
 
+/// Операцию прервала остановка ядра: не отказ. `Unavailable` без неё — NDMS недоступна.
+fn cut(e: &OpError, stop: &watch::Receiver<()>) -> bool {
+    e.code == Code::Unavailable && stop.has_changed().is_err()
+}
+
 fn log_failure(what: &str, name: &ModuleName, e: &OpError) {
     // Отказ хука в журнал уже написал владелец модуля.
     if e.code != Code::HookFailed {
@@ -775,11 +780,14 @@ async fn run(
         let Some(op) = op else { return };
         match op {
             Op::Install(name) => {
-                if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await {
+                if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await
+                    && !cut(&e, &stop)
+                {
                     fail(&view, "установка", name, e);
                 }
             }
             Op::Uninstall { name, settings, force } => match remove(&ctx, &name, settings, force).await {
+                Err(e) if cut(&e, &stop) => {}
                 Err(e) => fail(&view, "удаление", name, e),
                 // Показанное ждёт дальше, но обновлять ему уже нечего.
                 Ok(()) => {
@@ -807,7 +815,9 @@ async fn run(
             Op::Confirm(p) => {
                 ctx.bus.publish(changed("install"));
                 let name = p.manifest.name.clone();
-                if let Err(e) = confirm(&ctx, p).await {
+                if let Err(e) = confirm(&ctx, p).await
+                    && !cut(&e, &stop)
+                {
                     fail_third(&ctx, &view, "установка", Some(name), e);
                 }
             }
@@ -1793,6 +1803,16 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         assert_eq!((x.inst.view().errors.len(), x.has("mods/aa"), x.removals()), (0, false, 1));
     }
 
+    // Ядро не останавливается: `Unavailable` — отказ. Мутация: смотреть только код → отказа нет, красный.
+    #[tokio::test]
+    async fn uninstall_unavailable_without_stop_is_failure() {
+        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", "exit 0", |_| {}))]).await;
+        x.m.clone().shutdown().await;
+        assert_eq!(x.uninstall("aa", Settings::Keep, false).await.map(|e| e.code), Some(Code::Unavailable));
+        assert!(matches!(&x.errors()[..], [l] if l.contains("модуль aa: удаление: ")));
+        x.fin().await;
+    }
+
     fn server() -> crate::Server {
         crate::Server::spawn(|rx| async move {
             let _ = rx.await;
@@ -1802,7 +1822,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
 
     // Хук и модуль глухи к SIGTERM: команда — обоим сразу, SIGKILL обоих — через один `STOP_BOUND`.
     // Мутации: ждать установщик, потом звать `modules.shutdown()` → модули не закрыты, висит;
-    // наоборот → установщик не закрыт, красный.
+    // наоборот → установщик не закрыт; прерванное удаление — отказ → красный.
     #[tokio::test(start_paused = true)]
     async fn halt_stops_installer_and_modules_together() {
         let h = hold();
@@ -1824,6 +1844,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         });
         assert_eq!((r, t0.elapsed()), (Ok(()), STOP_BOUND));
         assert_eq!(pids.map(alive), [false, false]);
+        assert_eq!((x.code("aa"), x.errors()), (None, Vec::new()));
         assert!(x.has("mods/aa/current/run.sh"));
         drop(h);
     }
@@ -2510,7 +2531,7 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     // Review Focus 3, П7. Мутации: `shutdown` не прерывает помощника → висит; прерван, но жив →
-    // `alive` — красный.
+    // `alive`; прерванное остановкой — отказ → красный.
     #[tokio::test]
     async fn install_shutdown_kills_fetch() {
         let mut x = ix(|d| {
@@ -2527,7 +2548,7 @@ while :; do sleep 1000 & wait; done"#;
         wait_dead(pids[1]).await;
         assert_eq!((x.m.pid("aa"), alive(old)), (Some(old), true));
         assert_eq!((x.link("aa").as_deref(), x.ls("mods/aa")), (Some(crate::VERSION), vec![crate::VERSION.to_owned(), "current".into()]));
-        assert_eq!(x.code("aa"), Some(Code::Unavailable));
+        assert_eq!((x.code("aa"), x.errors()), (None, Vec::new()));
         assert_eq!(x.inst.install("aa").await, Err(Refused::Closed));
         x.m.shutdown().await;
     }
@@ -3484,6 +3505,27 @@ while :; do sleep 1000 & wait; done"#;
         assert!(!alive(pid) && x.link("x-foo").as_deref() == Some("0.4.1"));
         assert_eq!((x.pending(), x.has("mods/.staging")), (None, false));
         x.fin().await;
+    }
+
+    // Ядро остановилось, пока прежний процесс не вышел: не отказ, прежняя версия на месте. Мутация:
+    // прерванная установка — отказ → красный.
+    #[tokio::test(start_paused = true)]
+    async fn confirm_cut_by_shutdown_is_not_failure() {
+        let h = hold();
+        let deaf = "trap 'echo TERM > \"$D/at\"' TERM; echo $$ > \"$AWGM_MODULE_DIR/up\"; while :; do sleep 1000 & wait; done";
+        let mut x = ix(|d| vec![third_own(d, "0.4.1", deaf, 'a')]).await;
+        x.line("mods/x-foo/current/up").await;
+        x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
+        assert_eq!(x.probe(URL).await, None);
+        x.inst.confirm(&sha('b')).await.unwrap();
+        assert_eq!(x.line("at").await, "TERM");
+        let (i, m) = (x.inst.clone().shutdown(), x.m.clone().shutdown());
+        tokio::join!(i, m, tokio::time::advance(STOP_BOUND));
+        let v = x.inst.view();
+        assert_eq!((v.errors.len(), v.probe_error, x.link("x-foo").as_deref()), (0, None, Some("0.4.1")));
+        let log = crate::log::take_lines();
+        assert!(!log.iter().any(|l| l.starts_with("E ")), "{log:?}");
+        drop(h);
     }
 
     // Новый модуль не встал: в списке его нет, и отказ — в `probeError`. Мутация: под именем модуля →
