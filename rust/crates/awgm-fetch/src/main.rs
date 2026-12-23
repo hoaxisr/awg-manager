@@ -6,26 +6,17 @@ mod unpack;
 
 use std::process::ExitCode;
 
+use awgm_proto::fetch::exit;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("module") => return module_cmd(&args[1..]),
-        Some("request") => return request::cmd(&args[1..]),
-        _ => {}
-    }
-    let [url, out] = args.as_slice() else {
-        eprintln!("usage: awgm-fetch <https-url> <out>");
-        return ExitCode::from(2);
-    };
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-    match rt.block_on(fetch::fetch(url, std::path::Path::new(out))) {
-        Ok(n) => {
-            println!("{n} bytes");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("fetch {url}: {e}");
-            ExitCode::FAILURE
+        Some("module") => module_cmd(&args[1..]),
+        Some("request") => request::cmd(&args[1..]),
+        // Аргументов не повторяем: в них могла оказаться ссылка с ключом.
+        _ => {
+            eprintln!("usage: awgm-fetch module|request < запрос.json");
+            ExitCode::from(exit::USAGE)
         }
     }
 }

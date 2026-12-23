@@ -75,11 +75,17 @@ fn cli_rejects_legacy_json_flag_and_extra_request_args() {
     assert!(out.stdout.is_empty());
     assert_single_line_stderr_without_secrets(&out, &["SECRET"]);
 
-    // Существующие подкоманда `module` и старая форма сохраняют usage-код 2.
     let out = run_cli(&["module", "extra"], b"");
     assert_eq!(out.status.code(), Some(i32::from(exit::USAGE)));
     let out = run_cli(&[], b"");
     assert_eq!(out.status.code(), Some(i32::from(exit::USAGE)));
+
+    // Ссылка и файл в argv: отказ, ссылка не повторяется, файла нет.
+    let f = std::env::temp_dir().join(format!("awgm-fetch-argv-{}", std::process::id()));
+    let out = run_cli(&["https://127.0.0.1:1/p?k=SECRET", f.to_str().unwrap()], b"");
+    assert_eq!(out.status.code(), Some(i32::from(exit::USAGE)));
+    assert!(out.stdout.is_empty() && !f.exists());
+    assert_single_line_stderr_without_secrets(&out, &["SECRET", "127.0.0.1"]);
 }
 
 #[test]

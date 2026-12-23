@@ -42,8 +42,6 @@ pub(crate) struct Opts {
     pub connect_timeout: Duration,
     /// Тишина между кусками тела.
     pub idle_timeout: Duration,
-    /// /tmp на роутере — это RAM.
-    pub max_bytes: u64,
     pub max_redirects: u8,
 }
 
@@ -60,15 +58,9 @@ impl Opts {
             roots,
             connect_timeout: Duration::from_secs(15),
             idle_timeout: Duration::from_secs(30),
-            max_bytes: 64 << 20,
             max_redirects: 5,
         }
     }
-}
-
-/// Скачивает `url` (только https, проверка по webpki-roots) в `out` атомарно.
-pub async fn fetch(url: &str, out: &Path) -> Result<u64, FetchError> {
-    fetch_with(url, out, &Opts::web()).await
 }
 
 /// `<out>.part`: суффикс дописывается, а не заменяет расширение (иначе
@@ -85,23 +77,9 @@ pub(crate) struct Got {
     pub sha256: String,
 }
 
-pub(crate) async fn fetch_with(url: &str, out: &Path, opts: &Opts) -> Result<u64, FetchError> {
-    Ok(download(url, out, opts, opts.max_bytes, &mut |_, _| Ok(())).await?.bytes)
-}
-
-/// Как `fetch_with`: sha256 считается по ходу записи, предел тела — `max`,
-/// `on(сделано, Content-Length или 0)` вызывается на каждом куске; ошибка `on` прекращает загрузку.
-pub(crate) async fn download(
-    url: &str,
-    out: &Path,
-    opts: &Opts,
-    max: u64,
-    on: &mut dyn FnMut(u64, u64) -> std::io::Result<()>,
-) -> Result<Got, FetchError> {
-    download_from(url, out, opts, max, on, &mut String::new()).await
-}
-
-/// `download`, который ещё и называет узел, с которым говорил последним (после перенаправлений).
+/// Скачивает `url` (только https) в `out` атомарно: sha256 считается по ходу записи, предел тела —
+/// `max`, `on(сделано, Content-Length или 0)` вызывается на каждом куске; ошибка `on` прекращает
+/// загрузку. В `host` — узел, с которым говорили последним (после перенаправлений).
 pub(crate) async fn download_from(
     url: &str,
     out: &Path,
@@ -473,6 +451,15 @@ pub(crate) mod tests {
         Opts { connect_timeout: Duration::from_millis(300), idle_timeout: Duration::from_millis(300), ..Opts::new(roots) }
     }
 
+    /// Загрузка с пределом `max`, без хода; итог — сколько байт.
+    async fn fetch_max(url: &str, out: &Path, opts: &Opts, max: u64) -> Result<u64, FetchError> {
+        Ok(download_from(url, out, opts, max, &mut |_, _| Ok(()), &mut String::new()).await?.bytes)
+    }
+
+    async fn fetch_with(url: &str, out: &Path, opts: &Opts) -> Result<u64, FetchError> {
+        fetch_max(url, out, opts, 1 << 20).await
+    }
+
     #[tokio::test]
     async fn fetch_user_agent_has_no_version() {
         let p = pki(Validity::Ok);
@@ -546,8 +533,8 @@ pub(crate) mod tests {
         let (port, _) = serve_once(p.server, ok("hello")).await;
         // Каталога нет: создание файла дало бы Fs, а не TooLarge.
         let out = std::env::temp_dir().join(format!("awgm-fetch-nodir-{}/a", std::process::id()));
-        let r = download(&format!("https://localhost:{port}/f"), &out, &Opts::new(p.roots), 3, &mut |_, _| Ok(())).await;
-        assert!(matches!(r, Err(FetchError::TooLarge)), "{:?}", r.err());
+        let r = fetch_max(&format!("https://localhost:{port}/f"), &out, &Opts::new(p.roots), 3).await;
+        assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
     }
 
     #[tokio::test]
@@ -592,7 +579,7 @@ pub(crate) mod tests {
         let p = pki(Validity::Ok);
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("selfsigned");
-        let r = fetch(&format!("https://localhost:{port}/f"), &out.0).await;
+        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::web()).await;
         assert!(matches!(r, Err(FetchError::Tls(_))), "{r:?}");
         assert!(!out.0.exists());
     }
@@ -604,7 +591,7 @@ pub(crate) mod tests {
         let out = Tmp::new("keep");
         std::fs::write(&out.0, "old").unwrap();
         std::fs::write(part_path(&out.0), "foreign").unwrap();
-        let r = fetch(&format!("https://localhost:{port}/f"), &out.0).await;
+        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::web()).await;
         assert!(matches!(r, Err(FetchError::Tls(_))), "{r:?}");
         assert_eq!(std::fs::read_to_string(&out.0).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(part_path(&out.0)).unwrap(), "foreign");
@@ -669,8 +656,7 @@ pub(crate) mod tests {
         let p = pki(Validity::Ok);
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("large");
-        let opts = Opts { max_bytes: 3, ..Opts::new(p.roots) };
-        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &opts).await;
+        let r = fetch_max(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots), 3).await;
         assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
         assert!(!out.0.exists());
     }
@@ -682,8 +668,7 @@ pub(crate) mod tests {
         let act = Act::Respond("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(), b"hello".to_vec());
         let (port, _) = serve_once(p.server, act).await;
         let out = Tmp::new("large-nolen");
-        let opts = Opts { max_bytes: 3, ..Opts::new(p.roots) };
-        let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &opts).await;
+        let r = fetch_max(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots), 3).await;
         assert!(matches!(r, Err(FetchError::TooLarge)), "{r:?}");
         assert!(!out.0.exists() && !part_path(&out.0).exists());
     }
@@ -734,14 +719,14 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn fetch_rejects_http_scheme() {
-        let r = fetch("http://example.com/", &Tmp::new("scheme").0).await;
+        let r = fetch_with("http://example.com/", &Tmp::new("scheme").0, &Opts::web()).await;
         assert!(matches!(r, Err(FetchError::Scheme)), "{r:?}");
     }
 
     #[tokio::test]
     async fn fetch_rejects_invalid_url() {
         for u in ["not a url", "https://", "https:///path", "https://localhost:99999/f", "https://u:p@localhost:1/f"] {
-            let r = fetch(u, &Tmp::new("badurl").0).await;
+            let r = fetch_with(u, &Tmp::new("badurl").0, &Opts::web()).await;
             assert!(matches!(r, Err(FetchError::InvalidUrl)), "{u}: {r:?}");
         }
     }
