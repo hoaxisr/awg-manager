@@ -19,6 +19,7 @@ func TestServiceApplyUpgrade_ResetsUpgradingAfterDownloadError(t *testing.T) {
 		},
 		cached: &UpdateInfo{
 			DownloadURL: "http://repo.local/awg-manager_2.12.0_aarch64-3.10-kn.ipk",
+			SHA256:      fakeIPKSum,
 			CheckedAt:   time.Now(),
 		},
 	}

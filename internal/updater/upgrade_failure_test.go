@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/hoaxisr/awg-manager/internal/downloader"
 )
 
 // Лог пользователя (aarch64, 2.20.6 → 2.21.0, F933) плюс итог нашего скрипта.
@@ -71,12 +69,8 @@ func TestApplyUpgrade_FailureReachesLastUpgradeFailure(t *testing.T) {
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	s := New("2.20.6", nil, nil, t.TempDir(), nil)
-	s.SetDownloader(&fakeDownloader{
-		downloadFileFn: func(_ context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
-			return downloader.FileResult{Path: req.DestPath}, nil
-		},
-	})
-	s.cached = &UpdateInfo{DownloadURL: "http://repo.example/aarch64-k3.10/awg-manager_2.21.0_aarch64-3.10-kn.ipk"}
+	s.SetDownloader(&fakeDownloader{downloadFileFn: fakeIPKDownload(t)})
+	s.cached = &UpdateInfo{DownloadURL: "http://repo.example/aarch64-k3.10/awg-manager_2.21.0_aarch64-3.10-kn.ipk", SHA256: fakeIPKSum}
 	s.snapshot = nil
 
 	if err := s.ApplyUpgrade(context.Background()); err != nil {

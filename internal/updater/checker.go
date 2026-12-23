@@ -24,7 +24,6 @@ const (
 	defaultEntwareRepoURL = "http://repo.hoaxisr.ru"
 	repoTimeout           = 30 * time.Second
 	downloadTimeout       = 5 * time.Minute
-	downloadDir           = "/opt/tmp"
 	pkgName               = "awg-manager"
 )
 
@@ -35,6 +34,9 @@ const (
 
 // entwareRepoURL is a variable so tests can override it with httptest server URL.
 var entwareRepoURL = defaultEntwareRepoURL
+
+// downloadDir — куда скачивается пакет. Переменная — тесты подменяют путь.
+var downloadDir = "/opt/tmp"
 
 // channelBaseURL возвращает базовый URL репозитория для канала. develop
 // отдаётся из подкаталога /develop того же сервера.
@@ -153,6 +155,9 @@ var startDetachedUpgrade = func(ipkPath string, done func(error)) error {
 }
 
 func downloadPackage(ctx context.Context, downloadURL, wantSHA256, packageName string, dl Downloader) (string, error) {
+	if wantSHA256 == "" {
+		return "", fmt.Errorf("в списке пакетов репозитория нет контрольной суммы для %s — пакет не скачан и не установлен", packageName)
+	}
 	if dl == nil {
 		dl = newDefaultDownloader()
 	}
@@ -204,13 +209,9 @@ func upgradeWithDownloader(ctx context.Context, downloadURL, wantSHA256 string, 
 	return nil
 }
 
-// verifyFileSHA256 checks path against the hex digest want. Empty want is
-// accepted (older repo indexes without SHA256sum) — but when the index does
-// provide a digest, a mismatch aborts the root opkg install of the file.
+// verifyFileSHA256 checks path against the hex digest want: a mismatch aborts
+// the root opkg install of the file.
 func verifyFileSHA256(path, want string) error {
-	if want == "" {
-		return nil
-	}
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("verify IPK: %w", err)

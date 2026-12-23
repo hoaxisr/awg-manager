@@ -341,7 +341,7 @@ func managerUpdateDownloader(t *testing.T, newVersion string, downloadFileFn fun
 	t.Helper()
 	arch := archSuffix()
 	ipkName := "awg-manager_" + newVersion + "_" + arch + "-kn.ipk"
-	packages := "Package: awg-manager\nVersion: " + newVersion + "\nFilename: " + ipkName + "\n"
+	packages := "Package: awg-manager\nVersion: " + newVersion + "\nFilename: " + ipkName + "\nSHA256sum: " + fakeIPKSum + "\n"
 	return &fakeDownloader{
 		readAllFn: func(_ context.Context, _ downloader.Request) ([]byte, downloader.ResponseMeta, error) {
 			return gzipBytes(t, packages), downloader.ResponseMeta{}, nil
