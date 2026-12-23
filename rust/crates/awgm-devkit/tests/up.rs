@@ -1,4 +1,4 @@
-//! `awgm-devkit up` целиком: ядро dev-сборки и модули hello, firc и terminal против фейков devkit — из
+//! `awgm-devkit up` целиком: ядро dev-сборки и модули hello, firc, terminal и mcp против фейков devkit — из
 //! исходников и установкой из архива. Бинари собираются заранее (`BUILD`): `cargo test` их в нужном виде не
 //! обещает.
 #![cfg(feature = "e2e")]
@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
 
 /// Граница каждого ожидания (READY_BOUND ядра).
 const WAIT: Duration = Duration::from_secs(60);
-const BUILD: &str = "cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-terminal -p awgm-devkit --features awgm-core/dev";
+const BUILD: &str = "cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-devkit --features awgm-core/dev";
 
 fn bins() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_awgm-devkit")).parent().unwrap().to_owned()
@@ -48,7 +48,7 @@ fn newer_source(bin: &Path) -> Option<PathBuf> {
 fn check_bins() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
     assert_eq!(bins().canonicalize().unwrap(), repo.join("rust/target/debug"), "up берёт бинари из rust/target/debug");
-    for b in ["awgm-core", "awgm-fetch", "awgm-mod-hello", "awgm-mod-firc", "awgm-mod-terminal", "awgm-devkit"] {
+    for b in ["awgm-core", "awgm-fetch", "awgm-mod-hello", "awgm-mod-firc", "awgm-mod-terminal", "awgm-mod-mcp", "awgm-devkit"] {
         let bin = bins().join(b);
         assert!(bin.is_file(), "нет {b}: соберите — {BUILD}");
         if let Some(f) = newer_source(&bin) {
@@ -485,6 +485,94 @@ fn up_firc_status_end_to_end() {
     assert!(st.success(), "{st}; вывод up: {seen:#?}");
     assert_eq!(alive(&d), [] as [&str; 0]);
     stopped_clean(&d, "firc");
+}
+
+// B12–B19, B42, B44, B46, B47 mcp: модуль из архива `pack-modules.sh` — настоящие ядро и модуль.
+// Мутации: ключи не в файле → после перезапуска список пуст; битый файл стартует со значениями по
+// умолчанию; хук `uninstall` не знаком → удаление не проходит; адрес MCP обслуживается → красный.
+#[test]
+fn up_mcp_keys_end_to_end() {
+    check_bins();
+    let d = TmpDir::new("up-mcp");
+    let pack = d.join("pack");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let out = Command::new("bash")
+        .arg(repo.join("scripts/pack-modules.sh"))
+        .args(["--arch", std::env::consts::ARCH, "--no-ui", "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
+        .arg(bins())
+        .arg("--out")
+        .arg(&pack)
+        .arg("mcp")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let Dev { mut up, seen, addr, ev, rx: _rx } = start_up(&["--release", pack.to_str().unwrap()], &d);
+    let ok = |method: &str, path: &str, body: Option<Value>, want: u16| {
+        let (st, b) = call(&addr, method, path, body);
+        assert_eq!(st, want, "{method} {path}: {b}");
+        if b.is_empty() { Value::Null } else { serde_json::from_str::<Value>(&b).unwrap() }
+    };
+    let op = |name: &str, body: Option<Value>| {
+        ok("POST", &format!("/api/modules/mcp/{name}"), body, 202);
+        until_event(&ev, invalidated("modules", "finished"));
+        assert_eq!(ok("GET", "/api/modules/catalog", None, 200)["errors"], json!({}), "{name}");
+    };
+    op("install", None);
+    until_running(&addr, &ev, "mcp");
+
+    let created = ok("POST", "/api/m/mcp/keys", Some(json!({"name": "laptop"})), 201);
+    until_event(&ev, invalidated("mcp.keys", "created"));
+    let second = ok("POST", "/api/m/mcp/keys", Some(json!({"name": "reader", "readOnly": true})), 201);
+    ok("PUT", "/api/m/mcp/settings", Some(json!({"enabled": true})), 204);
+    until_event(&ev, invalidated("mcp.settings", "saved"));
+    let keys = ok("GET", "/api/m/mcp/keys", None, 200);
+    assert_eq!((keys[0]["name"].as_str(), keys[1]["name"].as_str()), (Some("laptop"), Some("reader")), "{keys}");
+    ok("POST", "/api/m/mcp/rpc", Some(json!({})), 404);
+    let file = d.join("data/modules/mcp.json");
+    for k in [&created, &second] {
+        let secret = k["key"].as_str().unwrap().strip_prefix("awgm_").unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(secret));
+        assert!(!seen.iter().any(|l| l.contains(secret)));
+    }
+
+    // Перезапуск модуля: ключи и настройка на месте.
+    ok("POST", "/api/modules/mcp/stop", None, 204);
+    ok("POST", "/api/modules/mcp/start", None, 204);
+    until_running(&addr, &ev, "mcp");
+    assert_eq!(ok("GET", "/api/m/mcp/keys", None, 200), keys);
+    assert_eq!(ok("GET", "/api/m/mcp/settings", None, 200), json!({"enabled": true}));
+    ok("DELETE", &format!("/api/m/mcp/keys/{}", created["id"].as_str().unwrap()), None, 204);
+    until_event(&ev, invalidated("mcp.keys", "revoked"));
+    assert_eq!(ok("GET", "/api/m/mcp/keys", None, 200).as_array().unwrap().len(), 1);
+
+    // Файл не читается: модуль выходит с 78, ядро называет причину и файл не трогает.
+    ok("POST", "/api/modules/mcp/stop", None, 204);
+    let saved = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"{").unwrap();
+    ok("POST", "/api/modules/mcp/start", None, 204);
+    until_event(&ev, invalidated("modules", "failed"));
+    let row = modules(&addr).remove(0);
+    let reason = row["reason"].as_str().unwrap();
+    assert!(row["state"] == "failed" && reason.contains("mcp.json") && reason.contains("строка 1"), "{row}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"{");
+    std::fs::write(&file, &saved).unwrap();
+    ok("POST", "/api/modules/mcp/start", None, 204);
+    until_running(&addr, &ev, "mcp");
+
+    // Удаление через ядро: хук прошёл, процесса и каталога нет, файл данных цел.
+    let core = child_named(up.pid, "awgm-core");
+    op("uninstall", Some(json!({"settings": "keep"})));
+    assert_eq!(modules(&addr), [] as [Value; 0]);
+    assert_eq!(children(core), []);
+    assert!(!d.join("root/opt/lib/awg-manager/modules/mcp").exists());
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    kill("-TERM", up.pid);
+    let st = up.wait();
+    assert!(st.success(), "{st}; вывод up: {seen:#?}");
+    assert_eq!(alive(&d), [] as [&str; 0]);
+    stopped_clean(&d, "mcp");
 }
 
 /// WebSocket терминала через порт ядра и `sid` из `hello`.
