@@ -33,7 +33,7 @@ rust/
   crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
   crates/awgm-mod-firc/  FIRC module: wired to the core, reports the package status; does not start
                          fircd yet
-  crates/awgm-mod-terminal/  router shell on a panel page; so far start and stop only
+  crates/awgm-mod-terminal/  router shell on a panel page: session, WebSocket, close; no page yet
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh

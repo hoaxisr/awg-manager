@@ -66,7 +66,7 @@ jobs:
 
       - name: build binaries for e2e
         # Сквозной тест devkit берёт готовые бинари: обычный `cargo test` их в нужном виде не обещает.
-        run: cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-devkit --features awgm-core/dev
+        run: cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-terminal -p awgm-devkit --features awgm-core/dev
 
       - name: pack modules test
         # zstd и jq есть в образе раннера.

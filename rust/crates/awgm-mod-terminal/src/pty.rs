@@ -18,7 +18,6 @@ use tokio::process::Child;
 /// Сколько ждать выхода лидера после закрытия терминала (B14).
 pub const HUP_BOUND: Duration = Duration::from_secs(3);
 /// Где искать `login`, по порядку (B6).
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 6"))]
 pub const LOGIN: [&str; 3] = ["/opt/bin/login", "/bin/login", "/usr/bin/login"];
 
 const TERM: &str = "xterm-256color";
@@ -30,7 +29,6 @@ pub struct Size {
     pub rows: u16,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 6"))]
 impl Size {
     pub const DEFAULT: Size = Size { cols: 80, rows: 24 };
 
@@ -498,7 +496,7 @@ pub mod tests {
     async fn pty_initial_size_and_resize_b11() {
         let script = format!("trap 'stty size' WINCH; stty size; echo R; {STAY}");
         let mut r = Run::new(&script, Size::new(120, 40).unwrap(), std::env::var_os("PATH").as_deref());
-        r.until("R").await;
+        r.until("R\r\n").await;
         assert_eq!(r.out, "40 120\r\nR\r\n");
         r.pty().resize(Size::new(100, 30).unwrap()).unwrap();
         r.until("30 100").await;

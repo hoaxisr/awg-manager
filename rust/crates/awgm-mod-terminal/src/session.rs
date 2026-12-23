@@ -499,7 +499,7 @@ fn ended(exit: Exit, why: &str) {
     log::info(format_args!("сеанс завершён: {what} {n}, причина: {why}"));
 }
 
-async fn until(at: Option<Instant>) {
+pub async fn until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
@@ -514,7 +514,7 @@ fn new_sid() -> io::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::os::unix::net::UnixStream as StdStream;
 
@@ -533,31 +533,31 @@ mod tests {
     }
 
     /// Процесса нет: вышел и подобран.
-    fn dead(pid: i32) -> bool {
+    pub fn dead(pid: i32) -> bool {
         !kill(pid, 0)
     }
 
     /// Программы, запущенные `open`; в конце теста, и при провале, их группы убиты.
     #[derive(Clone, Default)]
-    struct Pids(Arc<Mutex<Vec<i32>>>);
+    pub struct Pids(Arc<Mutex<Vec<i32>>>);
 
     impl Pids {
         fn add(&self, c: &Child) {
             self.0.lock().unwrap().push(c.id().unwrap() as i32);
         }
 
-        fn all(&self) -> Vec<i32> {
+        pub fn all(&self) -> Vec<i32> {
             self.0.lock().unwrap().clone()
         }
 
         /// Программа была одна.
-        fn only(&self) -> i32 {
+        pub fn only(&self) -> i32 {
             let [pid] = self.all()[..] else { panic!("{:?}", self.all()) };
             pid
         }
     }
 
-    struct Killed(Pids);
+    pub struct Killed(pub Pids);
 
     impl Drop for Killed {
         fn drop(&mut self) {
@@ -576,7 +576,7 @@ mod tests {
         }
     }
 
-    fn sh_cfg(script: &str) -> (Cfg, Pids) {
+    pub fn sh_cfg(script: &str) -> (Cfg, Pids) {
         let (script, pids) = (script.to_owned(), Pids::default());
         let seen = pids.clone();
         let open = move |size| {
@@ -588,38 +588,42 @@ mod tests {
         (Cfg { open: Box::new(open), idle: IDLE_BOUND, hup: BOUND / 2 }, pids)
     }
 
-    fn sh(script: &str) -> (Hub, Pids, Killed) {
+    pub fn sh(script: &str) -> (Hub, Pids, Killed) {
         let (cfg, pids) = sh_cfg(script);
         (Hub::spawn(cfg), pids.clone(), Killed(pids))
     }
 
-    /// Вместо терминала — `socketpair`, вторая сторона у теста; программа — праздный `sleep`. Весь
-    /// ввод-вывод внутри рантайма, поэтому годятся подменные часы.
-    struct Pair {
-        hub: Hub,
+    /// Вместо терминала — `socketpair`, вторая сторона уходит в канал; программа — праздный `sleep`,
+    /// SIGHUP ему не приходит. Весь ввод-вывод внутри рантайма, поэтому годятся подменные часы.
+    pub fn pair_cfg() -> (Cfg, mpsc::UnboundedReceiver<StdStream>, Pids) {
+        let pids = Pids::default();
+        let seen = pids.clone();
+        let (tx, far) = mpsc::unbounded_channel();
+        let open = move |_| {
+            let (ours, theirs) = StdStream::pair().unwrap();
+            theirs.set_nonblocking(true).unwrap();
+            let child = tokio::process::Command::new("sleep").arg("1000").process_group(0).spawn().unwrap();
+            seen.add(&child);
+            tx.send(theirs).unwrap();
+            Ok((Pty::from_fd(ours.into()).unwrap(), child))
+        };
+        (Cfg { open: Box::new(open), idle: IDLE_BOUND, hup: HUP_BOUND }, far, pids)
+    }
+
+    pub struct Pair {
+        pub hub: Hub,
         far: mpsc::UnboundedReceiver<StdStream>,
-        pids: Pids,
+        pub pids: Pids,
         _killed: Killed,
     }
 
     impl Pair {
-        fn new() -> Pair {
-            let pids = Pids::default();
-            let seen = pids.clone();
-            let (tx, far) = mpsc::unbounded_channel();
-            let open = move |_| {
-                let (ours, theirs) = StdStream::pair().unwrap();
-                theirs.set_nonblocking(true).unwrap();
-                let child = tokio::process::Command::new("sleep").arg("1000").process_group(0).spawn().unwrap();
-                seen.add(&child);
-                tx.send(theirs).unwrap();
-                Ok((Pty::from_fd(ours.into()).unwrap(), child))
-            };
-            let hub = Hub::spawn(Cfg { open: Box::new(open), idle: IDLE_BOUND, hup: HUP_BOUND });
-            Pair { hub, far, pids: pids.clone(), _killed: Killed(pids) }
+        pub fn new() -> Pair {
+            let (cfg, far, pids) = pair_cfg();
+            Pair { hub: Hub::spawn(cfg), far, pids: pids.clone(), _killed: Killed(pids) }
         }
 
-        fn far(&mut self) -> UnixStream {
+        pub fn far(&mut self) -> UnixStream {
             UnixStream::from_std(self.far.try_recv().unwrap()).unwrap()
         }
     }
@@ -731,12 +735,12 @@ mod tests {
     }
 
     /// Байты с номерами `0..n`: по значению виден сдвиг.
-    fn bytes(n: usize) -> Vec<u8> {
+    pub fn bytes(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i % 251) as u8).collect()
     }
 
     /// Оболочка исполняет, что ей напишут; терминал ничего не добавляет.
-    const EVAL: &str = "stty raw -echo; echo R; while read -r x; do eval \"$x\"; done";
+    pub const EVAL: &str = "stty raw -echo; echo R; while read -r x; do eval \"$x\"; done";
 
     // Мутации: `open` в `Hub::spawn`; `sid` постоянный → красный (второе — в
     // `session_exit_follows_leader_not_eof`).
@@ -1322,7 +1326,7 @@ mod tests {
         let typed = bytes(INPUT_MAX);
         assert!(link.input(Bytes::from(typed.clone())));
         let mut got = vec![0; INPUT_MAX];
-        far.read_exact(&mut got).await.unwrap();
+        within("ввод", far.read_exact(&mut got)).await.unwrap();
         assert!(got == typed);
         assert!(link.flow.lock().input.capacity() <= CHUNK);
     }
