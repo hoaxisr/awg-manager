@@ -165,6 +165,28 @@ describe('Modal: фокус', () => {
 		opener.remove();
 	});
 
+	// Мутации: не смотреть на открытые окна → фокус под верхним; смотреть только на них → фокус не вернётся в нижнее.
+	it('закрытие не уводит фокус под окно, которое ещё открыто', async () => {
+		const opener = openerButton();
+		const lower = render(Modal, { props: { open: true, title: 'Нижнее', onclose: vi.fn(), children: body('<input />') } });
+		await settle();
+		const input = document.querySelector<HTMLInputElement>('.modal-card input')!;
+		input.focus();
+		const upper = render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn() } });
+		await settle();
+		await upper.rerender({ open: false });
+		await settle();
+		expect(document.activeElement).toBe(input);
+
+		await upper.rerender({ open: true });
+		await settle();
+		(document.activeElement as HTMLElement).blur();
+		await lower.rerender({ open: false });
+		await settle();
+		expect(document.activeElement).toBe(document.body);
+		opener.remove();
+	});
+
 	it('закрытие не отбирает фокус у того, кому его уже отдали', async () => {
 		const opener = openerButton();
 		const other = document.createElement('input');

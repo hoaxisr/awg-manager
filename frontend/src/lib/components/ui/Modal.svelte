@@ -153,15 +153,16 @@
     function holdFocus(card: HTMLElement) {
         const back = opener;
         void tick().then(() => {
-            if (openStack[openStack.length - 1] !== instanceId) return;
             if (card.contains(document.activeElement)) return;
             (card.querySelector<HTMLElement>('[autofocus]') ?? card).focus({ preventScroll: true });
         });
         return {
             destroy() {
-                // После всех окон, закрытых разом: верхнее ещё держит фокус. Уже уведённый не отбираем.
+                // После всех окон, закрытых разом: верхнее ещё держит фокус. Уже уведённый не отбираем
+                // и под окно, которое ещё открыто, не уводим.
                 void tick().then(() => {
-                    if (document.activeElement === document.body && back instanceof HTMLElement) back.focus({ preventScroll: true });
+                    if (document.activeElement !== document.body || !(back instanceof HTMLElement)) return;
+                    if (openStack.length === 0 || back.closest('.modal-card')) back.focus({ preventScroll: true });
                 });
             },
         };
