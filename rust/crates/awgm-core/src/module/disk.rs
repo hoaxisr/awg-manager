@@ -42,6 +42,8 @@ pub const SPACE_RESERVE: u64 = 4 << 20;
 /// временное, и снимает его `discard`.
 pub(super) const NEW: &str = ".new";
 pub(super) const ARCHIVE: &str = ".archive";
+/// Прежний каталог той же версии, пока новый встаёт на место (`place`).
+const OLD: &str = ".old";
 
 /// Каталог неподтверждённого стороннего модуля в каталоге модулей (B27): `archive` и `tree`. Именем
 /// модуля быть не может, старт ядра его стирает (`sweep`).
@@ -412,29 +414,34 @@ pub(super) fn strip(dir: &Path) -> io::Result<()> {
 
 /// Проверенный каталог `new` — на место `<версия>`, затем `current` на неё и прочь прежняя версия (B6,
 /// П9). Процесса модуля в это время нет. Отказ до замены ссылки оставляет её прежней, а каталога
-/// новой версии не оставляет: на него наткнулась бы следующая установка. Та же версия с `rename`
-/// уже установлена: отказ `fsync` — не отказ. Блокирующее.
+/// новой версии не оставляет: на него наткнулась бы следующая установка. Та же версия: прежний
+/// каталог отложен и при отказе возвращается; с `rename` новая уже установлена, отказ `fsync` — не
+/// отказ. Блокирующее.
 pub(super) fn place(modules: &Path, name: &ModuleName, version: &str, new: &Path) -> io::Result<()> {
     let home = modules.join(name.as_str());
     let dir = home.join(version);
     let old = current_dir(&home);
     // Ссылка уже та: замены нет, и отказать ей нечем.
-    let same = old.as_ref() == Some(&dir);
-    if same {
-        strip(&dir)?;
+    if old.as_ref() == Some(&dir) {
+        let aside = home.join(OLD);
+        std::fs::rename(&dir, &aside).map_err(|e| at(&aside, e))?;
+        if let Err(e) = std::fs::rename(new, &dir) {
+            if let Err(e) = std::fs::rename(&aside, &dir) {
+                log::error(format_args!("прежний каталог не вернулся: {}", at(&dir, e)));
+            }
+            return Err(at(&dir, e));
+        }
+        if let Err(e) = sync_dir(&home) {
+            log::warn(format_args!("fsync: {e}"));
+        }
+        remove(&aside);
+        return Ok(());
     }
-    // Та же версия или остаток неудачной операции. Файл или ссылка здесь — не наши: `rename`
-    // откажет.
+    // Остаток неудачной операции. Файл или ссылка здесь — не наши: `rename` откажет.
     if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         remove(&dir);
     }
     std::fs::rename(new, &dir).map_err(|e| at(&dir, e))?;
-    if same {
-        if let Err(e) = sync_dir(&home) {
-            log::warn(format_args!("fsync: {e}"));
-        }
-        return Ok(());
-    }
     let r = sync_dir(&home).and_then(|()| swap_current(modules, name, version));
     if r.is_err() {
         remove(&dir);
@@ -1343,6 +1350,24 @@ mod tests {
     // Срез обрывается на `bin` (не удалить): остальное цело. Так обрыв питания посреди среза не
     // оставляет модуль, который `find` счёл бы целым. Мутация: удалять в порядке каталога →
     // `ui` стёрт, красный.
+    // Та же версия. Новый каталог не встал (его нет) — прежний цел. Встал — отложенный стёрт. Мутации:
+    // прежний стереть раньше или не вернуть; не стирать отложенный → красный.
+    #[test]
+    fn place_same_version_failure_keeps_old_dir() {
+        let t = TmpDir::new("place");
+        let aa: ModuleName = "aa".parse().unwrap();
+        put(&t, "aa", "aa", "1.0", true);
+        link(&t, "aa", "1.0");
+        let (home, before) = (t.join("aa"), tree(&t));
+        let e = place(&t, &aa, "1.0", &home.join(NEW)).unwrap_err();
+        assert!(e.kind() == ErrorKind::NotFound && e.to_string().contains("aa/1.0"), "{e}");
+        assert_eq!(tree(&t), before);
+        std::fs::create_dir(home.join(NEW)).unwrap();
+        std::fs::write(home.join(NEW).join("fresh"), "").unwrap();
+        place(&t, &aa, "1.0", &home.join(NEW)).unwrap();
+        assert_eq!(tree(&home), [home.join("1.0"), home.join("1.0/fresh"), home.join("current")]);
+    }
+
     #[test]
     fn strip_removes_bin_first() {
         let t = TmpDir::new("strip");
