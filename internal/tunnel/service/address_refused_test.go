@@ -70,7 +70,7 @@ func TestUpdateNWG_AddressInUse_RouterUnchanged(t *testing.T) {
 	upd.Interface.Address = "10.2.0.2/32"
 
 	err := s.Update(context.Background(), old, &upd)
-	if !errors.Is(err, tunnel.ErrAddressInUse) || !strings.Contains(err.Error(), "«Proton» (Wireguard2)") {
+	if !errors.Is(err, tunnel.ErrAddressInUse) || !strings.HasPrefix(err.Error(), "адрес 10.2.0.2/32 пересекается с включённым интерфейсом «Proton» (Wireguard2)") {
 		t.Fatalf("err = %v, ждали отказ с держателем адреса", err)
 	}
 	all := strings.Join(f.Posts, "\n")

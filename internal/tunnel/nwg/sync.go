@@ -10,6 +10,7 @@ package nwg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/ndms/payloads"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 // SyncDNS reconciles DNS servers for a NativeWG tunnel: clears oldDNS
@@ -87,6 +89,9 @@ func (o *OperatorNativeWG) SyncAddressMTU(ctx context.Context, iface query.Confi
 	// RCI, а не заменяется дефолтным /32 (issue #531).
 	addr, mask := splitAddressMask(extractIPv4(stored.Interface.Address))
 	if err := o.commands.Interfaces.SetAddress(ctx, iface, addr, mask); err != nil {
+		if errors.Is(err, tunnel.ErrAddressInUse) {
+			return err // текст уже для пользователя
+		}
 		return fmt.Errorf("sync address: %w", err)
 	}
 
