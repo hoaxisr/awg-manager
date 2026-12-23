@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { notifications } from '$lib/stores/notifications';
 import { createListFreshness } from './listFreshness';
 
 /** Список, ответы которого отдаются вручную: порядок чтений под управлением теста. */
@@ -73,5 +74,26 @@ describe('createListFreshness', () => {
 		const { list, pending } = manual();
 		await expect(list.editRows(() => Promise.reject(new Error('Конфиг занят')))).rejects.toThrow('Конфиг занят');
 		expect(pending).toHaveLength(1);
+	});
+
+	it('чтение после отказа правки о своём сбое не сообщает, обычное — сообщает', async () => {
+		const { list, pending } = manual();
+		const error = vi.spyOn(notifications, 'error');
+		const first = list.loadAll();
+		pending[0].ok([]);
+		await first;
+
+		await expect(list.editRows(() => Promise.reject(new Error('нет связи')))).rejects.toThrow('нет связи');
+		pending[1].fail(new Error('нет связи'));
+		await vi.waitFor(() => expect(get(list.error)).toEqual(new Error('нет связи')));
+		await expect(list.editRows(async () => {})).rejects.toThrow('устарел');
+		pending[2].fail(new Error('нет связи'));
+		await vi.waitFor(() => expect(get(list.loading)).toBe(false));
+		expect(error).not.toHaveBeenCalled();
+
+		const again = list.loadAll();
+		pending[3].fail(new Error('нет связи'));
+		await again;
+		expect(error).toHaveBeenCalledOnce();
 	});
 });

@@ -20,7 +20,7 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 	let seq = 0;
 	let editing = false;
 
-	async function run(mine: number): Promise<void> {
+	async function run(mine: number, quiet: boolean): Promise<void> {
 		try {
 			const apply = await read();
 			// Начато более позднее чтение: этот ответ мог быть снят до правки.
@@ -31,23 +31,25 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 		} catch (e) {
 			if (mine !== seq) return latest;
 			error.set(e);
-			// Плашка с «Повторить» может быть выше экрана.
-			if (get(loaded)) notifyActionFailure(m.singbox_list_stale(), e);
+			// Плашка с «Повторить» может быть выше экрана. После отказа правки о сбое уже сказано.
+			if (get(loaded) && !quiet) notifyActionFailure(m.singbox_list_stale(), e);
 		}
 		loading.set(false);
 		settled?.();
 	}
 
-	function loadAll(): Promise<void> {
+	function reload(quiet: boolean): Promise<void> {
 		loading.set(true);
-		return (latest = run(++seq));
+		return (latest = run(++seq, quiet));
 	}
+
+	const loadAll = () => reload(false);
 
 	/** Правка по номеру строки с перечитыванием. Номер с устаревшего экрана не уходит на сервер. */
 	async function editRows<T>(change: () => Promise<T>): Promise<T> {
 		if (editing || get(loading)) throw new Error(m.singbox_list_refreshing());
 		if (get(error) !== null) {
-			void loadAll();
+			void reload(true);
 			throw new Error(m.singbox_list_outdated());
 		}
 		editing = true;
@@ -57,7 +59,7 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 			return result;
 		} catch (e) {
 			// Отказ не значит, что ничего не изменилось: номера снова под вопросом.
-			void loadAll();
+			void reload(true);
 			throw e;
 		} finally {
 			editing = false;

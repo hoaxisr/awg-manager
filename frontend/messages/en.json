@@ -2773,6 +2773,7 @@
 	"singbox_routing_staging_missing_rule_set": "The DNS rule references rule_set “{tag}”, which is not in Route → Sets. Add the set or delete the DNS rule that references it.",
 	"singbox_routing_staging_discard_title": "Discard changes?",
 	"singbox_routing_staging_discard_body": "All accumulated changes will be discarded.",
+	"singbox_routing_staging_discard_failed": "Failed to discard changes",
 	"singbox_routing_staging_discarding": "Reverting…",
 	"singbox_routing_inspector_waiting_backend": "Waiting for the backend response…",
 	"singbox_routing_inspector_rule_of": "Rule #{index} of {total}",

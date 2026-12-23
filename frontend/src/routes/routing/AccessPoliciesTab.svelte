@@ -83,6 +83,7 @@
 
     async function refreshPolicyData() {
         invalidateAllRouting();
+        await accessPoliciesStore.refetch();
     }
 
     async function refreshPolicies() {

@@ -23,7 +23,7 @@
 
     let clientRouteSaving = $state(false);
     let clientRouteDeleteId = $state<string | null>(null);
-    let clientRouteToggling = $state<string | null>(null);
+    let clientRoutesToggling = $state<string[]>([]);
     let clientRouteModalOpen = $state(false);
     let editingClientRoute = $state<ClientRoute | null>(null);
     let clientSelectionMode = $state(false);
@@ -77,7 +77,7 @@
     }
 
     async function toggleClientRoute(id: string, enabled: boolean) {
-        clientRouteToggling = id;
+        clientRoutesToggling = [...clientRoutesToggling, id];
         try {
             await api.toggleClientRoute(id, enabled);
             await clientRoutesStore.refetch();
@@ -85,7 +85,7 @@
         } catch (e) {
             notifyActionFailure(m.routing_error_toggle(), e);
         } finally {
-            clientRouteToggling = null;
+            clientRoutesToggling = clientRoutesToggling.filter((x) => x !== id);
         }
     }
 
@@ -230,7 +230,7 @@
                 ontoggle={(enabled) => toggleClientRoute(route.id, enabled)}
                 onedit={() => { editingClientRoute = route; clientRouteModalOpen = true; }}
                 ondelete={() => clientRouteDeleteId = route.id}
-                toggleLoading={clientRouteToggling === route.id}
+                toggleLoading={clientRoutesToggling.includes(route.id)}
                 selectable={clientSelectionMode}
                 selected={clientSelected.has(route.id)}
                 onselect={() => toggleClientSelect(route.id)}

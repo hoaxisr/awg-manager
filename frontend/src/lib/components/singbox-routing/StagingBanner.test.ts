@@ -1,16 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, fireEvent } from '@testing-library/svelte';
+import { render, fireEvent, waitFor, within } from '@testing-library/svelte';
 import StagingBanner from './StagingBanner.svelte';
+import { notifications } from '$lib/stores/notifications';
 
-const { stagingWritable } = vi.hoisted(() => {
+const { stagingWritable, loadAll } = vi.hoisted(() => {
 	const { writable } = require('svelte/store') as typeof import('svelte/store');
 	const stagingWritable = writable<{ hasDraft: boolean; draftedAt?: string } | null>(null);
-	return { stagingWritable };
+	return { stagingWritable, loadAll: vi.fn(async () => {}) };
 });
 
 vi.mock('$lib/stores/singboxRouter', () => ({
 	singboxRouter: {
 		staging: { subscribe: stagingWritable.subscribe },
+		loadAll,
 	},
 }));
 
@@ -96,5 +98,23 @@ describe('StagingBanner', () => {
 		expect(queryByText('Откатить правки?')).toBeNull();
 		await fireEvent.click(getByText('Сбросить'));
 		expect(queryByText('Откатить правки?')).toBeTruthy();
+	});
+
+	it('сброс: списки перечитаны и без события сервера; отказ — причина, списки не трогаем', async () => {
+		stagingWritable.set({ hasDraft: true, draftedAt: '2026-05-11T16:32:00Z' });
+		const error = vi.spyOn(notifications, 'error');
+		const { getByText, getByRole } = render(StagingBanner);
+		const discard = async () => {
+			await fireEvent.click(getByText('Сбросить'));
+			await fireEvent.click(within(getByRole('dialog')).getByRole('button', { name: 'Сбросить' }));
+		};
+		vi.mocked(apiFn.singboxRouterStagingDiscard).mockRejectedValueOnce(new Error('роутер занят'));
+		await discard();
+		await waitFor(() => expect(error.mock.calls[0]?.[0]).toBe('Не удалось откатить правки: роутер занят'));
+		expect(loadAll).not.toHaveBeenCalled();
+
+		await discard();
+		await waitFor(() => expect(loadAll).toHaveBeenCalledOnce());
+		expect(error).toHaveBeenCalledOnce();
 	});
 });

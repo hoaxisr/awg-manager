@@ -2935,6 +2935,7 @@
 	"singbox_routing_staging_missing_rule_set": "DNS-правило ссылается на rule_set «{tag}», которого нет в Route → Наборы. Добавьте набор или удалите DNS-правило, которое на него ссылается.",
 	"singbox_routing_staging_discard_title": "Откатить правки?",
 	"singbox_routing_staging_discard_body": "Все накопленные изменения будут отброшены.",
+	"singbox_routing_staging_discard_failed": "Не удалось откатить правки",
 	"singbox_routing_staging_discarding": "Откатываю…",
 	"singbox_routing_inspector_waiting_backend": "Ожидаем ответ backend…",
 	"singbox_routing_inspector_rule_of": "Правило #{index} из {total}",
