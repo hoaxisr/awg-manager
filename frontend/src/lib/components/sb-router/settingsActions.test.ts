@@ -102,6 +102,28 @@ describe('settingsActions', () => {
     expect(api.singboxRouterPutSettings).not.toHaveBeenCalled();
   });
 
+  // Настройки пишутся целиком: второе сохранение, прочитавшее их до записи
+  // первого, вернуло бы его поле обратно.
+  it('mergeAndSaveSettings: одновременные сохранения не затирают друг друга', async () => {
+    let stored = baseSettings;
+    vi.mocked(api.singboxRouterGetSettings).mockImplementation(async () => stored);
+    vi.mocked(api.singboxRouterPutSettings).mockImplementation(async (next) => {
+      stored = next;
+    });
+    await Promise.all([mergeAndSaveSettings({ snifferEnabled: true }), mergeAndSaveSettings({ policyName: 'p2' })]);
+    expect(stored).toEqual({ ...baseSettings, snifferEnabled: true, policyName: 'p2' });
+  });
+
+  it('mergeAndSaveSettings: отказ одного не останавливает следующее', async () => {
+    vi.mocked(api.singboxRouterPutSettings).mockReset().mockRejectedValueOnce(new Error('boom'));
+    const [first, second] = await Promise.allSettled([
+      mergeAndSaveSettings({ snifferEnabled: true }),
+      mergeAndSaveSettings({ policyName: 'p2' }),
+    ]);
+    expect([first.status, second.status]).toEqual(['rejected', 'fulfilled']);
+    expect(api.singboxRouterPutSettings).toHaveBeenLastCalledWith({ ...baseSettings, policyName: 'p2' });
+  });
+
   it('mergeAndSaveSettings: empty patch → put with current', async () => {
     await mergeAndSaveSettings({});
     expect(api.singboxRouterPutSettings).toHaveBeenCalledWith(

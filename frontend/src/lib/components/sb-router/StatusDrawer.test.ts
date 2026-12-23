@@ -350,3 +350,78 @@ describe('Исключения по подсетям: IPv6 только при �
 		expect(live?.classList.contains('inert')).toBe(false);
 	});
 });
+
+describe('Исключения: правки подряд', () => {
+	const answers: Array<(ok: boolean) => void> = [];
+	const base = { routingMode: 'tproxy', deviceMode: 'policy', policyName: 'p1' } as const;
+
+	beforeEach(() => {
+		answers.length = 0;
+		patchSpy.mockReset();
+		// Как настоящее сохранение: записанное видно в настройках до ответа.
+		patchSpy.mockImplementation(
+			(patch: Partial<SingboxRouterSettings>) =>
+				new Promise<void>((resolve, reject) =>
+					answers.push((ok) => {
+						if (!ok) return reject(new Error('занято'));
+						settings.update((s) => ({ ...s, ...patch }));
+						resolve();
+					}),
+				),
+		);
+		uiMode.set('expert');
+		settings.set(base);
+		openDrawer();
+	});
+	afterEach(() => patchSpy.mockReset());
+
+	describe.each([
+		{ id: 'ed-ports-input', key: 'bypassExtraPorts', typed: ['1 TCP', '2 TCP', '3 TCP'], shown: ['1/TCP', '2/TCP', '3/TCP'] },
+		{
+			id: 'ed-subnets-input',
+			key: 'bypassExtraSubnets',
+			typed: ['10.1.0.0/16', '10.2.0.0/16', '10.3.0.0/16'],
+			shown: ['10.1.0.0/16', '10.2.0.0/16', '10.3.0.0/16'],
+		},
+	])('$id', ({ id, key, typed, shown }) => {
+		const chips = () =>
+			[...document.getElementById(id)!.closest('.chips-box')!.querySelectorAll('.port-chip')].map((c) =>
+				c.textContent!.replace('✕', '').trim(),
+			);
+
+		async function typeAll() {
+			render(StatusDrawer);
+			const input = document.getElementById(id) as HTMLInputElement;
+			for (const value of typed) {
+				await fireEvent.input(input, { target: { value } });
+				await fireEvent.keyDown(input, { key: 'Enter' });
+			}
+			expect(chips()).toEqual(shown);
+		}
+
+		async function answer(n: number, ok: boolean) {
+			await waitFor(() => expect(answers).toHaveLength(n + 1));
+			answers[n](ok);
+			await new Promise((r) => setTimeout(r));
+		}
+
+		it('записанная ранняя правка не прячет более поздние', async () => {
+			await typeAll();
+			for (const n of [0, 1, 2]) {
+				await answer(n, true);
+				expect(chips()).toEqual(shown);
+			}
+			expect(patchSpy).toHaveBeenLastCalledWith({ [key]: typed.join(', ') });
+		});
+
+		it('отказ убирает только свою правку, остальные записываются', async () => {
+			await typeAll();
+			await answer(0, false);
+			expect(chips()).toEqual(shown.slice(1));
+			await answer(1, true);
+			await answer(2, true);
+			expect(chips()).toEqual(shown.slice(1));
+			expect(patchSpy).toHaveBeenLastCalledWith({ [key]: typed.slice(1).join(', ') });
+		});
+	});
+});

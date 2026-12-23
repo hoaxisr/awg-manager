@@ -1,6 +1,7 @@
 <script lang="ts">
   import { m } from '$lib/i18n';
   import { isIPv6Subnet, normalizeSubnet, parseSubnets, serializeSubnets } from '$lib/utils/subnets';
+  import { createChipEdits } from './chipEdits.svelte';
 
   interface Props {
     value: string;
@@ -17,21 +18,15 @@
   }
   let { value, onChange, inputId, allowIPv6 = false }: Props = $props();
 
-  // Оптимистичное локальное состояние (см. PortChipsInput): onChange сохраняет
-  // асинхронно, value лагает. $effect ресинкает при внешнем изменении.
-  let chips = $state<string[]>([]);
-  $effect(() => {
-    chips = parseSubnets(value);
-  });
+  const edits = createChipEdits(
+    () => parseSubnets(value),
+    (next) => onChange(serializeSubnets(next)),
+  );
+  const chips = $derived(edits.list);
 
   let draft = $state('');
   let invalidValue = $state<string | null>(null);
   let ipv6OffValue = $state<string | null>(null);
-
-  // Отказ: на экране — сохранённое, а не то, что не записалось.
-  async function save() {
-    if (!(await onChange(serializeSubnets(chips)))) chips = parseSubnets(value);
-  }
 
   function commitDraft() {
     const raw = draft.trim();
@@ -57,8 +52,7 @@
     invalidValue = null;
     ipv6OffValue = null;
     if (additions.length === 0) return;
-    chips = [...chips, ...additions];
-    void save();
+    void edits.apply((list) => [...list, ...additions.filter((n) => !list.includes(n))]);
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -69,8 +63,7 @@
   }
 
   function remove(c: string) {
-    chips = chips.filter((x) => x !== c);
-    void save();
+    void edits.apply((list) => list.filter((x) => x !== c));
   }
 </script>
 

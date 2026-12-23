@@ -18,9 +18,18 @@ export const BYPASS_PRESETS: readonly BypassPresetMeta[] = [
   { id: 'keendns', label: 'KeenDNS / CrazeDNS', get desc() { return m.sb_router_bypass_keendns_desc(); } },
 ];
 
-export async function mergeAndSaveSettings(
-  patch: Partial<SingboxRouterSettings>,
-): Promise<void> {
+// Настройки пишутся целиком, поэтому сохранения идут по одному: начатое раньше,
+// чем записалось предыдущее, вернуло бы его поля к прежним значениям.
+let lastSave: Promise<void> = Promise.resolve();
+
+export function mergeAndSaveSettings(patch: Partial<SingboxRouterSettings>): Promise<void> {
+  const save = lastSave.then(() => mergeAndSave(patch));
+  // Отказ узнаёт тот, кто сохранял; следующих он не останавливает.
+  lastSave = save.catch(() => {});
+  return save;
+}
+
+async function mergeAndSave(patch: Partial<SingboxRouterSettings>): Promise<void> {
   // База для merge — СВЕЖИЙ GET с сервера, а не значение стора: настройки
   // меняются и вне settings-форм (fakeipRealServer пишет бэкенд при правке
   // адреса DNS-сервера «real» — #487), а PUT уносит полный объект, поэтому
