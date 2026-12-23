@@ -7,17 +7,21 @@ the controller's (B21-B30) at `85cc3f1c`, groups and B32-B36 at `2b25c66c`. The
 reload status of B37, and what B17, B22 and B35 say about shoes, are from the
 same branch at `d6d54d69`; `close_on_failure` and `dns_https_records` are at
 `9ca464dd`, version `0.3.8-awgm.2`; `--ready-fd` is at `dd291094` and belongs
-to `0.3.8-awgm.3`, the oldest the module runs (B58). The first two were
+to `0.3.8-awgm.3` (B58). The first two were
 checked through the module in the devkit: `shoes check` takes them, a reload
 switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
 answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
 The names of the lists and their ranges are from `0aa3b8a7`, the released
 `0.3.8-awgm.3` (B48, B59), checked through the module in the devkit.
-Status: Q1-Q20, Q22, Q23 and Q26 are decided (2026-12-21 to 2026-12-23); Q21 is
-open (a router check), and Q24 and Q25 are being fixed in shoes `0.3.8-awgm.4`. **The module must not be run on a router until Q24 is solved** (B51),
-and **the first thing to check on a router is what `reject` does to a route
-while shoes runs** (Q17).
+`0.3.8-awgm.4` (`8ead05f9`) keeps the dials of shoes out of its own TUN (Q24)
+and makes the TUN before the first downloads (Q25). It is the oldest the module
+runs, and the module was run with it in the devkit and in network namespaces.
+Status: Q1-Q20 and Q22-Q26 are decided (2026-12-21 to 2026-12-23); Q21 is open
+(a router check). **The module may be tried on a test router.** It has not been
+tried on any router, shoes has not been built for MIPS by us, and the wait of up
+to 15 s at a first start (B58) is unmeasured there. **The first thing to check on
+a router is what `reject` does to a route while shoes runs** (Q17).
 B1-B37 cover the library part, B38-B65 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
@@ -42,8 +46,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
   unrecognized output, no marker whatever the number, version below the minimum
-  `0.3.8-awgm.3`: `0.3.8-awgm.2` has no `--ready-fd` (B58), and
-  `0.3.8-awgm.1` also refuses `close_on_failure` (B34) and `dns_https_records`
+  `0.3.8-awgm.4`: `0.3.8-awgm.3` sends its own dials back into its TUN (Q24)
+  and fetches the lists before the TUN exists (Q25), `0.3.8-awgm.2` has no
+  `--ready-fd` (B58), and `0.3.8-awgm.1` also refuses `close_on_failure` (B34) and `dns_https_records`
   (B17) as unknown fields). Versions compare by number, the marker's last; the build part
   does not count. `-V` is run once while the file of the binary is the same one
   (device, inode, size, change times), so an updated binary is asked again; a
@@ -469,11 +474,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   of their tags in byte order. A start or a rejected reload that fails for a
   list prints `rule bootstrap <name>: <error>`. The state then gives the tag,
   the URL without credentials, query and fragment, the tunnel it was tried
-  through, the error and what may help: for a direct download, a tunnel; and,
-  since the routes reject while shoes does not run (Q25), a direct rule by the
-  server's address. The words do not claim that the address is routed, which the
-  module does not know without looking the name up. For a shared name it is the
-  list of that tag. The next start or reload that succeeds
+  through, the error and what may help: for a direct download, a tunnel. An
+  error `the route to <address> is refused: <why>; no direct fallback` is what
+  shoes says when the router's table keeps its dial out, after it has waited for
+  the route (B58); then the state also names a direct rule with that address
+  before the rules that route or block it, which takes the route away. For a
+  shared name it is the list of that tag. The next start or reload that succeeds
   clears it. shoes refuses two lists that have one URL and format and differ in
   tunnel or interval, so the module refuses such a model itself (B42): shoes
   would see it only for lists that rules use, and only while it is ready.
@@ -520,19 +526,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   (B32), `/0`, ranges with an upstream DNS server, ranges that overlap the
   addresses of an earlier direct rule, and everything after a direct rule that
   has a rule set or no destination, since it may take any address (Q17).
-  **Not covered, and it loops** (measured with shoes `0.3.8-awgm.3`, the
-  module's configuration and network namespaces): shoes dials direct without a
-  bound interface, so what it dials direct to a routed address comes back to it
-  as a new connection. That happens when a rule goes direct by name alone and a
-  routed address carries that name, when a route outlives its rule or list entry
-  and the default is direct, and when shoes dials direct a hostname that
-  resolves to a routed address (a list download, or a synthetic address a client
-  got before the name went direct). One TCP connection or one UDP datagram then
-  makes thousands of sockets within seconds, nothing reaches the server and
-  nothing is logged. Addresses written in rules are routed the same way, so this
-  is in the module without the lists too. 2.x has the same from its code:
-  `desiredTunCIDRs` does not look at direct rules and fakeip-tun binds no
-  interface. The options are in Q24. The
+  **What these exclusions do not cover** (a rule that goes direct by name while
+  a routed address carries the name, a route that outlives its rule or list
+  entry, a hostname shoes itself resolves to a routed address) shoes handles
+  from `0.3.8-awgm.4` (Q24): such a dial leaves by the default route and does
+  not come back. 2.x has the same gap from its code: `desiredTunCIDRs` does not
+  look at direct rules and fakeip-tun binds no interface. The
   addresses inside rule lists get routes under the same exclusions (B60). Routes
   are written to `owned` before they are sent, reject (B63) and follow the model:
   while a shoes answers, once it has taken the configuration; while none does,
@@ -679,8 +678,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   `dd291094`. The module gives shoes the write end of a pipe as `--ready-fd`.
   The byte `1` means the start serves; then the controller is asked (B12, B37).
   A pipe closed without it means the start failed: it is noted in the journal,
-  and the exit of shoes is handled as B12 says. The module sends no signal for
-  it: shoes closes the pipe on its way out and may still be saying why. Nothing
+  and the exit of shoes is handled as B12 says. A first start with a list to
+  download can take up to 15 s longer: shoes waits that long, once, for the
+  router to open the way to the server. Nothing of the module cuts it off: it
+  sets no time on a start, and it answers the core's `POST /ready` (60 s) when
+  its own start is done, without waiting for shoes. The module sends no signal
+  for it: shoes closes the pipe on its way out and may still be saying why. Nothing
   of the output is read for the start; a reload writes nothing to the
   descriptor, and its end is still read from the output (B37, Q22). The end of
   the pipe is close-on-exec in the module and cleared in the child of shoes
@@ -790,11 +793,14 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   - ranges that get no route (B51, B62) go direct as before;
   - ranges of a list that was never read, so never recorded;
-  - a destination that shoes must reach directly and that lies in a routed
-    range, the server of a list for one, is rejected to the router's own
-    programs too, if the router applies the route to them; what that means for
-    tunnel endpoints is part of Q21. Not verified. For the server of a list it
-    can keep shoes from starting at all (Q25).
+  - what the rejecting routes mean for the router's own programs, tunnel
+    endpoints among them, is part of Q21. Not verified. A destination shoes
+    dials direct inside a routed range leaves by the default route once the TUN
+    exists (Q24, Q25), unless a rejecting route stays beside the route into the
+    TUN (Q17).
+
+  The link is set up before shoes is started and the routes are written right
+  after, not when shoes says it is ready (B58): shoes may be waiting for them.
 
   Failure: a route the router refuses is not there, and its traffic goes direct;
   the state shows the error (B61).
@@ -1028,6 +1034,16 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
      - It is refused, the route is `rejecting` or `unreachable`: `reject` acts
        always. All routed traffic is blocked while shoes runs, and **the module
        is useless until this is changed** (the fallback below, or `REJECT` off).
+     **Also while shoes runs**, for an address of the rule:
+     `ip route show table all | grep -E 'unreachable|prohibit|blackhole'`. A
+     rejecting route that stays there beside the route into the TUN (a higher
+     metric, say) does harm of its own, even where it takes nothing from the
+     clients: a socket bound to the WAN cannot pass it, so shoes refuses every
+     direct dial to a routed address, and a first start with a list whose server
+     is routed fails after 15 s. shoes says `Refused a direct TCP connection to
+     <address>: its route leads into shoes' own TUN <name> and no default route
+     avoids it`, or for a list `the route to <address> is refused`. Whether
+     Keenetic leaves such a route is not known.
   2. Kill shoes twice, so that it stays stopped, and send the packet again: it
      must be refused and must not leave by the WAN (`tcpdump` on the WAN
      interface). The same after `ip link` shows `opkgtun0` gone.
@@ -1196,8 +1212,15 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
     seen. A synthetic address has no server and is refused, which shoes does
     already.
 
-  Decision: - here. It is being fixed in shoes `0.3.8-awgm.4`; the minimum
-  version of the module follows with it, and until then the loop stands.
+  Decision: (E), and it also refuses its own dial when that comes back into the
+  TUN. **Solved in shoes `0.3.8-awgm.4`**, which the module requires. Before a
+  direct dial shoes asks the kernel for the output interface; a route into its
+  own TUN makes it bind that one dial to the interface of a default route that
+  avoids the TUN, or refuse it with the line `Refused a direct TCP connection to
+  <address>: its route leads into shoes' own TUN <name> and no default route
+  avoids it`, at most once in 10 s. Everything else is routed as before. The
+  module reads none of these lines; they reach its journal. Not tried on a
+  router.
 
 - **Q25 - `reject` can keep shoes from starting.** shoes fetches the rule lists
   before it makes its TUN, and the routes of B63 stay in the router's
@@ -1249,31 +1272,19 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   Recommendation: (a), together with the protection of `0.3.8-awgm.4`, which it
   rests on; until then (b) or (d), which the state names (B48).
 
-  Decision (2026-12-23, maintainer): (a), shoes makes its TUN before it fetches
-  the lists, in `0.3.8-awgm.4` together with the loop protection. **Being fixed.**
-  Until the module requires that version the above holds. The words of B48 that
-  a direct download is rejected go with that change of the minimum; the rest of
-  them stays true of a list that cannot be downloaded for another reason.
-
-- **Q26 - Keeping client addresses.** By default LAN clients reach shoes with
-  the TUN's address, `172.18.0.1` (2.x `CHANGELOG.md:1050`), so a rule with
-  `sources` may not match them (B15). 2.x has "Preserve client addresses", which
-  changes the NAT of the chosen segments. Options: (a) port it now, with this
-  module; (b) later, in a change of its own. Decision (2026-12-23, maintainer):
-  (b), in a PR of its own, and the core has to do it, since it changes the NAT of
-  the home network.
-
-  **Requirement for the page**: where a rule names a device (`sources`), it
-  warns that the rule may not work, and why. 2.x warns with
-  `fakeip_routes_source_lost_title` in `frontend/messages/ru.json` and
-  `en.json` ("The source of this rule is behind dynamic NAT: sing-box sees the
-  tun address instead, so the rule will not match. Turn on “Preserve client
-  addresses” on the Overview tab."), marked `fakeip_routes_source_lost`, shown
-  by `fakeip/routes/RoutesTab.svelte` when `ruleSourceMasked`
-  (`fakeip/devices/deviceTargeting.ts`) finds the source in a segment with
-  dynamic NAT. The module does not know the NAT of the segments and has no such
-  switch, so its page warns for every rule with `sources` and does not point to
-  the switch.
+  Decision (2026-12-23, maintainer): (a). **Solved in shoes `0.3.8-awgm.4`**,
+  which the module requires. shoes opens the TUN before the first downloads and
+  leaves its link and routes to the module. A download the kernel refused waits
+  for a change of links or routes, at most 15 s from when the device exists, and
+  is tried again when the route is no longer refused. So the routes of B63 lead
+  into the TUN and the dial leaves by the default route (Q24). What the router
+  sends into the TUN meanwhile waits in the queue of the device or is dropped;
+  it does not go direct. A route that keeps refusing gives `rule bootstrap
+  <name>: the route to <address> is refused: <why>; no direct fallback` (B48). A
+  DNS upstream given by name and asked through the system resolver is still not
+  covered: such a resolver behind a rejecting route fails the start. How NDMS
+  brings `opkgtunN` up and installs the routes, and how long it takes, is not
+  known.
 
 ## Go tests
 
