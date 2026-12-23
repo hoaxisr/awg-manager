@@ -18,7 +18,7 @@ Status: Q1-Q18 and Q20 are decided (2026-12-21 to 2026-12-23); Q19, Q21, Q22,
 Q23 and Q24 are open. **The module must not be run on a router until Q24 is
 solved** (B51), and **the first thing to check on a router is what `reject` does
 to a route while shoes runs** (Q17).
-B1-B37 cover the library part, B38-B64 the module; both follow the agreed scope.
+B1-B37 cover the library part, B38-B65 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
 
@@ -492,7 +492,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   address for clients, the tunnels without a link and the last error, the number
   of routes still to be written (B61), what became of each rule list that sends
   its addresses somewhere (B60, B62) and why the lists are not followed, if they
-  are not (B59). A change is published as `shoes.state`, a change of the model as `shoes.model`.
+  are not (B59), the lists the route limit leaves out (`listsOverLimit`, B62),
+  the addresses of rules that get no route (`unrouted`, B65) and
+  the destinations rejected while shoes does not run (`blocked`, B63). A change is published as `shoes.state`, a change of the model as `shoes.model`.
 
 - **B50 - The TUN interface is an `OpkgTun`.** Source:
   `singbox/router/fakeip_enable.go`, `fakeip_provision.go`,
@@ -733,7 +735,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   the other removals, not the additions. The core logs each write, one line of
   up to 10 KB.
 
-- **B62 - Lists have at most 2000 routes.** Source: Q23, provisional; 2.x has no
+- **B62 - Lists have at most 2000 routes.** Source: Q23, decided; 2.x has no
   limit and only warns (`CHANGELOG.md`, the list `rknasnblock`). One constant,
   `LIST_ROUTE_LIMIT`, counts the routes of all lists after merging, not those of
   written addresses or pools. Lists are taken whole, in the order of the rules
@@ -741,7 +743,14 @@ tunnel interfaces that already exist, and never passes through the module itself
   one after it may still fit. A list that outgrows the limit on a refresh loses
   all its routes. The state names it with the number of routes it needs, the
   limit and that its addresses go direct unless the connection enters the TUN for
-  another reason; the journal warns.
+  another reason; the journal warns. `listsOverLimit` gives the same without
+  reading `ruleLists`: the tag of each such list and the number of routes it
+  needs, empty when the limit leaves nothing out.
+
+  **Requirement for the page** (decision on Q23): the warning is noticeable,
+  since that traffic goes past the tunnel. While `listsOverLimit` is not empty
+  the page says so where the state of the module is shown, not only beside the
+  list, and names the lists and the routes each needs.
 
 - **B63 - What is routed is rejected rather than sent direct.** Source:
   decision of 2026-12-23 on Q17; 2.x `internal/ndms/command/routes.go`
@@ -778,6 +787,20 @@ tunnel interfaces that already exist, and never passes through the module itself
   answers 502 `shoes.teardown_failed` and keeps the right (B44), uninstall leaves
   the interface, says so and exits 1 (B57). The routes that stay keep rejecting
   until a repeated run removes them.
+
+- **B65 - A range without a route is said.** Source: review of 2026-12-23. A
+  model is accepted although some of its addresses cannot be routed: with the
+  default upstream `1.1.1.1`, a rule that sends `1.0.0.0/8` to a tunnel routes
+  nothing and the traffic goes direct. State: `unrouted` lists, for each rule
+  that does not go direct, the ranges that no route covers, with the index of
+  the rule in `rules`, the tag of the list they come from if any, their number
+  and why: a default route, a private range, a DNS server, an overlap with an
+  earlier direct rule, a direct rule before it that may take any address, or a
+  source or QUIC condition (B51). The ranges written in the rule are all named,
+  of a list the first 10. A range that another rule's route covers is not
+  listed. What a list over the limit loses is said by `ruleLists` (B62). The
+  journal warns when an entry appears or changes. The state follows the routes:
+  it is computed when they are.
 
 ## Start, stop, removal
 
@@ -1091,8 +1114,12 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   uninstall. Options: (a) at most 2000 routes for lists: about 40 s to write,
   disable and uninstall unchanged. (b) another number. (c) no limit, as 2.x;
   then disable and uninstall only delete the interface and rest on NDMS dropping
-  its routes, which no router has confirmed. Recommendation: (a). Decision: - ;
-  2000 is a provisional value (B62) that is still to be agreed.
+  its routes, which no router has confirmed. Recommendation: (a). Decision
+  (2026-12-23, maintainer): (a), 2000 stays (B62). Measured by the maintainer on
+  a KN-1810: 2251 routes took about 45 s to write; 25000 would take about
+  8 minutes and swell the router's configuration. The warning about a list over
+  the limit has to be noticeable. For larger lists a mode through an access
+  policy, as in 2.x, comes later; it is not built.
 
 - **Q24 - What shoes dials direct can come back to it.** B51 says when and what
   was measured; written addresses have the loop as routes of lists do. Measured

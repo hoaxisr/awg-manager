@@ -1443,7 +1443,8 @@ async fn b62_a_list_that_outgrows_the_limit_loses_its_routes() {
     };
     h.lists(&[("ads", &grown(2), 0)]);
     let m = h.started().await;
-    h.written(|s| s["ruleLists"][0]["routes"] == 2).await;
+    let state = h.written(|s| s["ruleLists"][0]["routes"] == 2).await;
+    assert_eq!(state["listsOverLimit"], json!([]));
 
     let before = h.commands().len();
     h.lists(&[("ads", &grown(crate::data::LIST_ROUTE_LIMIT + 1), 0)]);
@@ -1453,6 +1454,11 @@ async fn b62_a_list_that_outgrows_the_limit_loses_its_routes() {
     assert_eq!(
         state["ruleLists"][0]["routes"],
         crate::data::LIST_ROUTE_LIMIT + 1
+    );
+    // What a page needs for its warning, without going through the lists.
+    assert_eq!(
+        state["listsOverLimit"],
+        json!([{"tag": "ads", "routes": crate::data::LIST_ROUTE_LIMIT + 1}])
     );
     assert_eq!(
         h.route_changes(before),
@@ -1912,6 +1918,23 @@ async fn b64_uninstall_keeps_the_interface_of_a_route_that_stays() {
         h.requests()
     );
     assert_eq!(h.data()["owned"]["tun"], "OpkgTun0");
+}
+
+// B65: the model of the review is accepted, and the state says that its rule
+// routes nothing.
+#[tokio::test]
+async fn b65_the_state_names_what_is_not_routed() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    let direct = model(json!({
+        "rules": [{"ipCidrs": ["1.0.0.0/8"], "target": {"tunnel": "t-aaaaaa"}}]
+    }));
+    assert_eq!(h.put_model(&direct).await.0, 204);
+    let state = soon(&mut h, |s| s["unrouted"] != json!([])).await;
+    assert_eq!(state["unrouted"][0]["rule"], 0);
+    assert_eq!(state["unrouted"][0]["ranges"], json!(["1.0.0.0/8"]));
+    assert_eq!(m.stop().await, exit::OK);
 }
 
 // B42: what is refused leaves the file as it was.

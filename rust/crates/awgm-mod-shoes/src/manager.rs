@@ -25,7 +25,7 @@ use tokio::sync::oneshot;
 use crate::api::Fail;
 use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
-use crate::data::{Data, ListState, Owned, RULE_CACHE_DIR};
+use crate::data::{Data, ListState, OverLimit, Owned, RULE_CACHE_DIR, Unrouted};
 use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
@@ -103,8 +103,13 @@ pub struct Snapshot {
     /// Routes that are still to be added or removed.
     pub pending_routes: usize,
     pub rule_lists: Vec<ListState>,
+    /// The lists that have no routes for the limit, so that their traffic goes
+    /// past the tunnel (B62). Empty: none does for that reason.
+    pub lists_over_limit: Vec<OverLimit>,
     /// Why the ranges of the lists are not followed.
     pub rule_lists_error: Option<String>,
+    /// Addresses of rules that get no route and go direct (B65).
+    pub unrouted: Vec<Unrouted>,
     /// Destinations the router rejects while shoes does not take them (Q17).
     pub blocked: Vec<String>,
 }
@@ -189,6 +194,7 @@ pub struct Manager {
     watches: u64,
     lists_error: Option<String>,
     list_states: Vec<ListState>,
+    unrouted: Vec<Unrouted>,
     /// A disable was asked for and did not complete, whichever step failed:
     /// while the right is still ours, nothing starts shoes.
     disable_incomplete: bool,
@@ -277,6 +283,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         watches: 0,
         lists_error: None,
         list_states: Vec::new(),
+        unrouted: Vec::new(),
         disable_incomplete: false,
         firc: setup.firc,
         releasing: None,
@@ -360,7 +367,17 @@ impl Manager {
             last_error: self.last_error.clone(),
             pending_routes: self.routes.pending(),
             rule_lists: self.list_states.clone(),
+            lists_over_limit: self
+                .list_states
+                .iter()
+                .filter(|l| l.over_limit.is_some())
+                .map(|l| OverLimit {
+                    tag: l.tag.clone(),
+                    routes: l.routes,
+                })
+                .collect(),
             rule_lists_error: self.lists_error.clone(),
+            unrouted: self.unrouted.clone(),
             blocked: self.blocked(running && self.answered),
         };
         let changed = {
@@ -668,7 +685,7 @@ impl Manager {
         // recorded stays.
         let unread = model.routes_by_lists() && self.lists.is_none();
         let none = Lists::new();
-        let (mut wanted, states) = model.routes(self.lists.as_ref().unwrap_or(&none));
+        let (mut wanted, states, unrouted) = model.routes(self.lists.as_ref().unwrap_or(&none));
         if unread {
             wanted.extend(self.store.get().owned.routes.iter().cloned());
         }
@@ -680,6 +697,16 @@ impl Manager {
             }
         }
         self.list_states = states;
+        for entry in unrouted.iter().filter(|e| !self.unrouted.contains(e)) {
+            log::warn(format_args!(
+                "rule {}: {} of {} range(s) without a route, {}",
+                entry.rule,
+                entry.ranges.join(", "),
+                entry.count,
+                entry.reason
+            ));
+        }
+        self.unrouted = unrouted;
         self.routes.wanted = wanted;
         self.routes.removal_failed = false;
         self.routes.refused.clear();
@@ -798,6 +825,7 @@ impl Manager {
         };
         self.lists = None;
         self.list_states.clear();
+        self.unrouted.clear();
         self.unavailable.clear();
         Ok(())
     }

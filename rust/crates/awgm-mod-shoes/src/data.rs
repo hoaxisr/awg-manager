@@ -29,7 +29,7 @@ pub const TUN_MTU: u16 = 1500;
 pub const RULE_CACHE_DIR: &str = "shoes-rules";
 
 /// Routes into the TUN that the rule lists may add, counted after their ranges
-/// are merged (B62). Provisional, Q23: not confirmed by the maintainer.
+/// are merged (B62). Decided, Q23.
 pub const LIST_ROUTE_LIMIT: usize = 2000;
 
 fn default_rule_cache_dir() -> Option<String> {
@@ -401,19 +401,20 @@ impl Model {
     }
 
     /// The destinations the router has to send into the TUN (B51, B60, B62),
-    /// with what became of each list that was to give some. The model has
-    /// passed [`Self::engine_config`].
-    pub fn routes(&self, lists: &Lists) -> (BTreeSet<String>, Vec<ListState>) {
+    /// with what became of each list that was to give some, and the addresses
+    /// of rules that get no route (B65). The model has passed
+    /// [`Self::engine_config`].
+    pub fn routes(&self, lists: &Lists) -> (BTreeSet<String>, Vec<ListState>, Vec<Unrouted>) {
         // The pools and the written addresses: no list takes a route from them.
         let mut routes = BTreeSet::new();
         if self.fake_ip.enabled {
             routes.insert(self.fake_ip.ipv4_range.clone());
             routes.extend(self.fake_ip.ipv6_range.clone());
         }
-        // What shoes dials direct must not come back to it.
-        let mut direct: Vec<Net> = PRIVATE_RANGES
+        // What shoes dials direct must not come back to it, and why.
+        let mut direct: Vec<(Net, Why)> = PRIVATE_RANGES
             .iter()
-            .filter_map(|r| Net::parse(r))
+            .filter_map(|r| Some((Net::parse(r)?, Why::Private)))
             .collect();
         for server in &self.dns_servers {
             let host = server.split_once("://").map_or("", |(_, rest)| rest);
@@ -422,42 +423,85 @@ impl Model {
                 .parse::<std::net::SocketAddr>()
                 .map(|a| a.ip())
                 .or_else(|_| host.trim_matches(['[', ']']).parse::<IpAddr>());
-            direct.extend(address.map(Net::host));
+            direct.extend(address.map(|a| (Net::host(a), Why::Server(a))));
         }
         // The lists of rules that send somewhere, and what of each is routed.
         let mut used: BTreeMap<&str, BTreeSet<Net>> = BTreeMap::new();
         // Those that can get routes, in the order of their rules.
         let mut order: Vec<&str> = Vec::new();
-        let mut open = true;
-        for rule in &self.rules {
+        // The direct rule after which nothing is safe.
+        let mut closed: Option<usize> = None;
+        let mut unrouted: Vec<Unrouted> = Vec::new();
+        for (index, rule) in self.rules.iter().enumerate() {
             let sets = rule.rule_sets.iter().filter_map(|tag| {
                 let set = self.rule_sets.iter().find(|s| &s.tag == tag)?;
                 Some((tag.as_str(), list_name(&self.rule_sets, set)))
             });
             if rule.target == TargetModel::Direct {
                 let by_address = rule.ip_cidrs.iter().filter_map(|c| Net::parse(c));
-                direct.extend(by_address);
+                direct.extend(by_address.map(|net| (net, Why::Direct(index))));
                 // A list may hold addresses, and a rule without a destination
                 // takes any: nothing after it is safe to route.
                 let any = rule.domains.is_empty()
                     && rule.domain_suffixes.is_empty()
                     && rule.ip_cidrs.is_empty();
-                open &= !any && rule.rule_sets.is_empty();
+                if (any || !rule.rule_sets.is_empty()) && closed.is_none() {
+                    closed = Some(index);
+                }
                 continue;
             }
-            let routable = open && rule.sources.is_empty() && !rule.quic;
-            let safe = |net: &Net| net.prefix != 0 && !direct.iter().any(|d| d.overlaps(net));
-            if routable {
-                let written = rule.ip_cidrs.iter().filter_map(|c| Net::parse(c));
-                routes.extend(written.filter(safe).map(|n| n.to_string()));
+            // Why no range of this rule can have a route.
+            let barred = if !rule.sources.is_empty() {
+                Some("the rule has a source condition, which a route cannot carry".to_owned())
+            } else if rule.quic {
+                Some("the rule has a QUIC condition, which a route cannot carry".to_owned())
+            } else {
+                closed.map(|by| {
+                    format!(
+                        "the rule comes after direct rule {by}, which may take any address: \
+                         it has a rule list or no destination"
+                    )
+                })
+            };
+            let excluded = |net: &Net| {
+                if net.prefix == 0 {
+                    return Some("a default route is never made".to_owned());
+                }
+                let (held, why) = direct.iter().find(|(d, _)| d.overlaps(net))?;
+                Some(match why {
+                    Why::Private => format!("it overlaps the private range {held} (B32)"),
+                    Why::Server(address) => {
+                        format!("it holds the DNS server {address}, which shoes dials direct")
+                    }
+                    Why::Direct(by) => format!("it overlaps {held} of direct rule {by}"),
+                })
+            };
+            let refusal = |net: &Net| barred.clone().or_else(|| excluded(net));
+            for net in rule.ip_cidrs.iter().filter_map(|c| Net::parse(c)) {
+                match refusal(&net) {
+                    None => {
+                        routes.insert(net.to_string());
+                    }
+                    Some(reason) => Unrouted::add(&mut unrouted, index, None, net, reason),
+                }
             }
             for (tag, name) in sets {
                 let of_list = used.entry(tag).or_default();
-                if let Some(list) = lists.get(name).filter(|_| routable) {
-                    of_list.extend(list.ranges.iter().copied().filter(safe));
-                    if !order.contains(&tag) {
-                        order.push(tag);
+                let Some(list) = lists.get(name) else {
+                    continue;
+                };
+                for net in &list.ranges {
+                    match refusal(net) {
+                        None => {
+                            of_list.insert(*net);
+                        }
+                        Some(reason) => {
+                            Unrouted::add(&mut unrouted, index, Some(tag), *net, reason)
+                        }
                     }
+                }
+                if barred.is_none() && !order.contains(&tag) {
+                    order.push(tag);
                 }
             }
         }
@@ -512,7 +556,26 @@ impl Model {
         }
         report.sort_by(|a, b| a.tag.cmp(&b.tag));
         routes.extend(of_lists.iter().map(Net::to_string));
-        (routes, report)
+        // What another rule routes all the same is not missing.
+        let there: Vec<Net> = routes.iter().filter_map(|r| Net::parse(r)).collect();
+        let covered = |net: &Net| {
+            there
+                .iter()
+                .any(|w| w.prefix <= net.prefix && w.overlaps(net))
+        };
+        for entry in &mut unrouted {
+            entry.nets.retain(|net| !covered(net));
+            entry.count = entry.nets.len();
+            // A list can hold thousands: a few of them say which.
+            let shown = if entry.rule_set.is_some() {
+                UNROUTED_SHOWN
+            } else {
+                entry.count
+            };
+            entry.ranges = entry.nets.iter().take(shown).map(Net::to_string).collect();
+        }
+        unrouted.retain(|entry| entry.count > 0);
+        (routes, report, unrouted)
     }
 
     /// Whether some rule sends what a list holds somewhere.
@@ -570,6 +633,55 @@ fn merged(mut nets: Vec<Net>) -> Vec<Net> {
     out
 }
 
+/// Ranges of one list the state names for one reason.
+const UNROUTED_SHOWN: usize = 10;
+
+/// Why an address goes direct whatever a later rule says.
+enum Why {
+    Private,
+    Server(IpAddr),
+    /// The number of the direct rule.
+    Direct(usize),
+}
+
+/// Addresses of one rule that get no route, for one reason (B65): the router
+/// sends them by its own routes, past the tunnel or the block of the rule.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unrouted {
+    /// Index of the rule in `rules` of the model.
+    pub rule: usize,
+    /// The tag of the list the ranges come from; `None` for those written in
+    /// the rule.
+    pub rule_set: Option<String>,
+    /// The written ones all, of a list the first few.
+    pub ranges: Vec<String>,
+    /// How many there are.
+    pub count: usize,
+    pub reason: String,
+    #[serde(skip)]
+    nets: Vec<Net>,
+}
+
+impl Unrouted {
+    fn add(all: &mut Vec<Unrouted>, rule: usize, set: Option<&str>, net: Net, reason: String) {
+        let same = all
+            .iter_mut()
+            .find(|e| e.rule == rule && e.rule_set.as_deref() == set && e.reason == reason);
+        match same {
+            Some(entry) => entry.nets.push(net),
+            None => all.push(Unrouted {
+                rule,
+                rule_set: set.map(str::to_owned),
+                ranges: Vec::new(),
+                count: 0,
+                reason,
+                nets: vec![net],
+            }),
+        }
+    }
+}
+
 /// What shoes read out of one list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListRanges {
@@ -593,6 +705,13 @@ pub struct ListState {
     pub routes: usize,
     /// Why the list has none of them (B62).
     pub over_limit: Option<String>,
+}
+
+/// A list without routes for the limit, and how many it needs (B62).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OverLimit {
+    pub tag: String,
+    pub routes: usize,
 }
 
 /// An address range with its host bits cleared.
@@ -941,7 +1060,7 @@ mod tests {
             ("d".to_owned(), list(&["4.0.0.0/24"], 0)),
             ("plain".to_owned(), list(&["3.0.0.0/24"], 0)),
         ]);
-        let (routes, states) = model(changes).routes(&lists);
+        let (routes, states, _) = model(changes).routes(&lists);
         assert_eq!(
             routes.into_iter().collect::<Vec<_>>(),
             ["2001:db9::/32", "5.0.0.0/23"]
@@ -963,6 +1082,85 @@ mod tests {
                 state("d", 1, 1, 0, 0),
             ]
         );
+    }
+
+    // B65: every range of a rule that gets no route is named with its rule and
+    // why. The first case is the one of the review.
+    #[test]
+    fn b65_ranges_without_a_route_are_named() {
+        let tunnel = json!({"tunnel": "t-aaaaaa"});
+        let off = json!({"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null});
+        let one = model(json!({
+            "fakeIp": off,
+            "rules": [{"ipCidrs": ["1.0.0.0/8"], "target": tunnel}]
+        }));
+        let (routes, _, unrouted) = one.routes(&Lists::new());
+        assert!(routes.is_empty());
+        assert_eq!(
+            serde_json::to_value(&unrouted).expect("serializes"),
+            json!([{"rule": 0, "ruleSet": null, "ranges": ["1.0.0.0/8"], "count": 1,
+                    "reason": "it holds the DNS server 1.1.1.1, which shoes dials direct"}])
+        );
+
+        let changes = json!({
+            "fakeIp": off,
+            "ruleSets": [{"tag": "a", "url": "https://e/a", "format": "srs"}],
+            "rules": [
+                {"ipCidrs": ["7.0.0.0/8"], "target": "direct"},
+                {"ipCidrs": ["10.1.0.0/16", "0.0.0.0/0", "7.1.0.0/16", "8.0.0.0/8"],
+                 "target": tunnel},
+                {"sources": ["192.168.1.2"], "ipCidrs": ["5.0.0.0/8", "8.1.0.0/16"],
+                 "target": tunnel},
+                {"quic": true, "ipCidrs": ["6.0.0.0/8"], "target": "block"},
+                {"ruleSets": ["a"], "target": tunnel},
+                {"domains": [], "target": "direct"},
+                {"ipCidrs": ["9.0.0.0/8"], "target": "block"}
+            ]
+        });
+        let many: Vec<String> = (0..12).map(|i| format!("192.168.{i}.0/24")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let lists = Lists::from([("a".to_owned(), list(&many, 0))]);
+        let (_, _, unrouted) = model(changes).routes(&lists);
+        let said: Vec<(usize, &str, usize, &str)> = unrouted
+            .iter()
+            .map(|e| (e.rule, e.ranges[0].as_str(), e.count, e.reason.as_str()))
+            .collect();
+        let source = "the rule has a source condition, which a route cannot carry";
+        assert_eq!(
+            said,
+            [
+                (
+                    1,
+                    "10.1.0.0/16",
+                    1,
+                    "it overlaps the private range 10.0.0.0/8 (B32)"
+                ),
+                (1, "0.0.0.0/0", 1, "a default route is never made"),
+                (1, "7.1.0.0/16", 1, "it overlaps 7.0.0.0/8 of direct rule 0"),
+                // 8.1.0.0/16 is routed by rule 1 all the same.
+                (2, "5.0.0.0/8", 1, source),
+                (
+                    3,
+                    "6.0.0.0/8",
+                    1,
+                    "the rule has a QUIC condition, which a route cannot carry"
+                ),
+                (
+                    4,
+                    "192.168.0.0/24",
+                    12,
+                    "it overlaps the private range 192.168.0.0/16 (B32)"
+                ),
+                (
+                    6,
+                    "9.0.0.0/8",
+                    1,
+                    "the rule comes after direct rule 5, which may take any address: \
+                     it has a rule list or no destination"
+                ),
+            ]
+        );
+        assert_eq!(unrouted[5].ranges.len(), UNROUTED_SHOWN);
     }
 
     /// `count` single addresses from `first`, no two of which merge.
@@ -1005,7 +1203,7 @@ mod tests {
             ("small".to_owned(), scattered(0x0300_0000, room - 1)),
             ("merging".to_owned(), merging),
         ]);
-        let (routes, states) = model(changes).routes(&lists);
+        let (routes, states, _) = model(changes).routes(&lists);
         // The two pools and the written range, then the lists.
         assert_eq!(routes.len(), 3 + LIST_ROUTE_LIMIT);
         for route in [
