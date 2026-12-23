@@ -458,10 +458,12 @@ pub fn remove_hook_files(ndm: &Path, module: Option<&ModuleName>) -> io::Result<
     };
     let ours = |name: &[u8]| {
         let (nn, tail) = name.split_at_checked(2)?;
-        // В имени модуля `-` нет.
-        let owner: ModuleName = std::str::from_utf8(tail.strip_prefix(b"-awgm-")?.split(|b| *b == b'-').next()?).ok()?.parse().ok()?;
-        let whole = tail.len() > "-awgm-".len() + owner.as_str().len();
-        (nn.iter().all(u8::is_ascii_digit) && whole && module.is_none_or(|m| *m == owner)).then_some(())
+        let tail = tail.strip_prefix(b"-awgm-")?;
+        // В имени модуля `-` — только второй байт стороннего (`x-…`): имя кончается на следующем.
+        let from = if tail.starts_with(b"x-") { 2 } else { 0 };
+        let end = from + tail[from..].iter().position(|b| *b == b'-')?;
+        let owner: ModuleName = std::str::from_utf8(&tail[..end]).ok()?.parse().ok()?;
+        (nn.iter().all(u8::is_ascii_digit) && module.is_none_or(|m| *m == owner)).then_some(())
     };
     let (mut gone, mut first) = (Vec::new(), None);
     for dir in list(ndm)?.iter().filter(|e| e.file_name().as_encoded_bytes().ends_with(b".d")) {
@@ -532,7 +534,7 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Man
     }
     // У прежней версии файлов может и не быть: перед обновлением от неё остаётся один манифест
     // (П9). Она не запускается, но в списке обязана остаться `outdated`, иначе её не обновят.
-    if m.version == crate::VERSION {
+    if m.compatible(crate::VERSION) {
         let bin = dir.join(&m.bin);
         if !std::fs::symlink_metadata(&bin).map_err(|e| at(&bin, e))?.is_file() {
             return Err(format!("{} — не файл", bin.display()));
@@ -603,6 +605,30 @@ mod tests {
         let before = tree(&t);
         assert_eq!(found(&t), BTreeMap::from([("aa".to_owned(), Ok(t.join("aa/current")))]));
         assert_eq!(tree(&t), before);
+    }
+
+    // Q11: своя версия, `bin` проверяется по номеру контракта; уборка каталог стороннего не трогает.
+    // Мутация: сверять версию у всех → `x-cut` исправен, красный.
+    #[test]
+    fn find_third_party_by_contract() {
+        let t = TmpDir::new("find");
+        for (n, contract, bin) in [("x-ok", 1, true), ("x-cut", 1, false), ("x-old", 2, false)] {
+            put(&t, n, "aa", "0.4.1", bin);
+            let mf = t.join(n).join("0.4.1/manifest.json");
+            let mut m = Manifest::parse(&std::fs::read(&mf).unwrap()).unwrap();
+            m.name = n.parse().unwrap();
+            (m.contract, m.author) = (Some(contract), Some("a".into()));
+            std::fs::write(&mf, serde_json::to_vec(&m).unwrap()).unwrap();
+            link(&t, n, "0.4.1");
+        }
+        let before = tree(&t);
+        sweep(&t);
+        assert_eq!(tree(&t), before);
+        let mut got = found(&t);
+        assert_eq!(got.remove("x-ok"), Some(Ok(t.join("x-ok/current"))));
+        assert_eq!(got.remove("x-old"), Some(Ok(t.join("x-old/current"))));
+        let why = got.remove("x-cut").unwrap().unwrap_err();
+        assert!(why.contains("awgm-mod-hello"), "{why}");
     }
 
     // B14. Мутации: `metadata` вместо `symlink_metadata` у цели `current` → `ee` найден; проверять
@@ -902,6 +928,26 @@ mod tests {
         // Любой модуль: скрипт ядра `50-awgm-core.sh` — не модульный.
         assert_eq!(remove_hook_files(&t, None).unwrap(), [t.join("netfilter.d/50-awgm-aab-x.sh")]);
         assert_eq!(tree(&t).len(), want.len() - 1);
+    }
+
+    // Q14: дефис в имени стороннего модуля. Мутации: имя до первого `-` → свои файлы целы; имя по
+    // префиксу строки → `x-foo2` снесён — красный.
+    #[test]
+    fn remove_hook_files_third_party() {
+        let t = TmpDir::new("ndm");
+        std::fs::create_dir(t.join("wan.d")).unwrap();
+        let f = |n: &str| t.join("wan.d").join(n);
+        let all = ["50-awgm-x-foo-a.sh", "51-awgm-x-foo-b-c.sh", "50-awgm-x-foo2-a.sh", "50-awgm-foo-a.sh", "50-awgm-x-foo.sh", "50-awgm-x-.sh", "50-awgm-x.sh"];
+        all.iter().for_each(|n| std::fs::write(f(n), "x").unwrap());
+        let sorted = |m: Option<&str>| {
+            let mut v = remove_hook_files(&t, m.map(|m| m.parse().unwrap()).as_ref()).unwrap();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(Some("x-foo")), [f(all[0]), f(all[1])]);
+        assert_eq!(sorted(Some("foo")), [f("50-awgm-foo-a.sh")]);
+        assert_eq!(sorted(None), [f("50-awgm-x-foo2-a.sh")]);
+        assert_eq!(tree(&t).len(), 1 + 3);
     }
 
     // Отказ называет путь и остальное не держит. Мутация: выход на первом отказе → файл второго

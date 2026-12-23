@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use awgm_proto::CONTRACT;
 use awgm_proto::events::{Dep, ModuleState};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
@@ -135,7 +136,7 @@ pub struct ModuleInfo {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyError {
-    /// Модуль собран не с этой версией ядра (MODULES.md §4): 409 `version_mismatch`.
+    /// Модуль собран не с этой версией ядра, сторонний — не с этим контрактом (MODULES.md §4): 409 `version_mismatch`.
     VersionMismatch,
 }
 
@@ -456,10 +457,11 @@ impl Modules {
         }
     }
 
-    /// `POST /ready`: версия модуля — версия ядра (выпуск один); переход `starting → running`
-    /// сделан к возврату.
-    pub async fn ready(&self, name: &ModuleName, version: &str) -> Result<(), ReadyError> {
-        if version != crate::VERSION {
+    /// `POST /ready`: версия модуля — версия ядра (выпуск один), у стороннего сверяется номер
+    /// контракта (Q11); переход `starting → running` сделан к возврату.
+    pub async fn ready(&self, name: &ModuleName, version: &str, contract: u32) -> Result<(), ReadyError> {
+        let fits = if name.is_third_party() { contract == CONTRACT } else { version == crate::VERSION };
+        if !fits {
             return Err(ReadyError::VersionMismatch);
         }
         let Some(tx) = self.tx(name.as_str()) else { return Ok(()) };

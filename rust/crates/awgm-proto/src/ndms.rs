@@ -138,6 +138,15 @@ mod tests {
         assert_eq!(owner_of(&d), Some((hello, srv)));
     }
 
+    // Q14: дефис в имени разбора метки не сдвигает. Мутация: имя до `-` вместо `/` → красный.
+    #[test]
+    fn owner_label_with_dash() {
+        assert_eq!(owner_of("d [awgm:x-foo/s1]"), Some((m("x-foo"), own("s1"))));
+        let d = labeled("d", &m("x-foo"), &own("s-1-a")).unwrap();
+        assert_eq!(owner_of(&d), Some((m("x-foo"), own("s-1-a"))));
+        assert_eq!(owner_of("d [awgm:x-foo-bar/s1]"), None);
+    }
+
     #[test]
     fn wire_shapes() {
         let w: WriteReq = serde_json::from_str(r#"{"cmds":[{"a":1}]}"#).unwrap();

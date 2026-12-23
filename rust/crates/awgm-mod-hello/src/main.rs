@@ -301,7 +301,7 @@ mod tests {
         let got: Vec<(String, String)> = h.fake.requests().into_iter().map(|r| (r.method, r.path)).collect();
         let want = [("GET", "/events"), ("GET", "/tunnels"), ("POST", "/ready")];
         assert_eq!(got, want.map(|(m, p)| (m.to_owned(), p.to_owned())));
-        assert_eq!(h.fake.requests()[2].body, json!({ "version": VERSION }));
+        assert_eq!(h.fake.requests()[2].body, json!({ "version": VERSION, "contract": awgm_proto::CONTRACT }));
         assert!(!h.data().exists());
         assert_eq!(m.stop().await, exit::OK);
     }

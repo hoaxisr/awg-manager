@@ -193,7 +193,7 @@ mod tests {
         ];
         let mut tap = w.bus.tap();
         let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data") }, w.bus.clone(), Some(t.clone()), Boot::Run);
-        m.ready(&"hello".parse().unwrap(), crate::VERSION).await.unwrap();
+        m.ready(&"hello".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         while m.state("bad") != Some(ModuleState::Failed) {
             tap.recv().await.unwrap();
         }

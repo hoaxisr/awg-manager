@@ -110,7 +110,7 @@ fn catalog(version: &str, base: &str, dir: &Path) -> Result<Catalog, String> {
         let p = e.map_err(|e| io(dir, e))?.path();
         let Some(file) = p.file_name().and_then(|n| n.to_str()) else { continue };
         let Some(stem) = file.strip_suffix(".tar.zst") else { continue };
-        let (name, arch) = stem.split_once('-').ok_or_else(|| format!("{}: нужно <имя>-<arch>.tar.zst", p.display()))?;
+        let (name, arch) = stem.rsplit_once('-').ok_or_else(|| format!("{}: нужно <имя>-<arch>.tar.zst", p.display()))?;
         if !mods.contains_key(name) {
             let mf = dir.join(format!("{name}.manifest.json"));
             let m = Manifest::parse(&std::fs::read(&mf).map_err(|e| io(&mf, e))?).map_err(|e| format!("{}: {e}", mf.display()))?;
@@ -792,7 +792,7 @@ mod tests {
     #[test]
     fn catalog_refuses_bad_input() {
         type Case = (&'static str, &'static str, fn(&Path), &'static str);
-        let cases: [Case; 9] = [
+        let cases: [Case; 10] = [
             ("версия", "0.0.1", |_| {}, "aa.manifest.json: модуль aa версии"),
             ("чужой манифест", VERSION, |d| {
                 put_archive(d, "bb", "mips", &[]);
@@ -804,6 +804,15 @@ mod tests {
             ("недописанный архив", VERSION, |d| std::fs::write(d.join("aa-mips.tar.zst"), "a").unwrap(), "aa-mips.tar.zst: 1 байт, а в .meta — 2"),
             ("имя без архитектуры", VERSION, |d| std::fs::write(d.join("aa.tar.zst"), "aa").unwrap(), "aa.tar.zst: нужно"),
             ("зависимости нет", VERSION, |d| put_archive(d, "bb", "mips", &["cc"]), "bb.requires"),
+            // Q14: архитектура — после последнего дефиса.
+            ("сторонний", VERSION, |d| {
+                let mf = std::fs::read_to_string(d.join("aa.manifest.json")).unwrap();
+                let mf = mf.replace("\"name\": \"aa\"", "\"name\": \"x-foo\", \"contract\": 1, \"author\": \"a\"");
+                std::fs::write(d.join("x-foo.manifest.json"), mf).unwrap();
+                for e in ["tar.zst", "meta"] {
+                    std::fs::copy(d.join(format!("aa-mips.{e}")), d.join(format!("x-foo-mips.{e}"))).unwrap();
+                }
+            }, "\"x-foo\": имя стороннего модуля"),
             ("архивов нет", VERSION, |d| std::fs::remove_file(d.join("aa-mips.tar.zst")).unwrap(), "архивов"),
         ];
         for (what, version, f, want) in cases {

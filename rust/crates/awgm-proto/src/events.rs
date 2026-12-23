@@ -94,6 +94,8 @@ pub enum Publish {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Ready {
     pub version: String,
+    /// Номер контракта, с которым собран модуль: у стороннего ядро сверяет его, а не версию.
+    pub contract: u32,
 }
 
 /// Тело `POST /blocked`.
@@ -209,8 +211,10 @@ mod tests {
     // F7: лишнее поле запроса — отказ с его именем.
     #[test]
     fn requests_deny_unknown_fields() {
-        assert_eq!(serde_json::from_str::<Ready>(r#"{"version":"3.0.0"}"#).unwrap(), Ready { version: "3.0.0".into() });
-        let e = serde_json::from_str::<Ready>(r#"{"version":"3.0.0","x":1}"#).unwrap_err();
+        assert_eq!(serde_json::from_str::<Ready>(r#"{"version":"3.0.0","contract":1}"#).unwrap(), Ready { version: "3.0.0".into(), contract: 1 });
+        let e = serde_json::from_str::<Ready>(r#"{"version":"3.0.0"}"#).unwrap_err();
+        assert!(e.to_string().contains("contract"), "{e}");
+        let e = serde_json::from_str::<Ready>(r#"{"version":"3.0.0","contract":1,"x":1}"#).unwrap_err();
         assert!(e.to_string().contains('x'), "{e}");
         let b: Blocked = serde_json::from_str(r#"{"dep":{"kind":"iface","id":"Wireguard2"}}"#).unwrap();
         assert_eq!(b, Blocked { dep: Dep { kind: DepKind::Iface, id: "Wireguard2".into() } });

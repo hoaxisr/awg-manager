@@ -75,6 +75,9 @@ impl Catalog {
     fn check(&self) -> Result<(), String> {
         let mut seen = BTreeSet::new();
         for e in &self.modules {
+            if e.name.is_third_party() {
+                return Err(format!("каталог: modules.name = {:?}: имя стороннего модуля", e.name.as_str()));
+            }
             if !seen.insert(e.name.as_str()) {
                 return Err(format!("каталог: modules.name = {:?}: имя повторено", e.name.as_str()));
             }
@@ -227,6 +230,17 @@ mod tests {
             assert!(!e.contains("secret"), "{what}: ссылка в тексте: {e}");
         }
         assert!(Catalog::parse(b"{").is_err());
+    }
+
+    // Q14: имя стороннего модуля каталогу не принадлежит. Мутация: снять проверку → красный.
+    #[test]
+    fn catalog_rejects_third_party_name() {
+        let e = Catalog::parse(&with(|v| {
+            v["modules"][0]["name"] = json!("x-firc");
+            v["modules"][1]["requires"] = json!([]);
+        }))
+        .unwrap_err();
+        assert!(e.contains("\"x-firc\"") && e.contains("сторонн"), "{e}");
     }
 
     // Мутация: вернуть `names` → красный.

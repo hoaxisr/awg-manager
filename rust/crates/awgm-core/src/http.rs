@@ -287,8 +287,8 @@ async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
 }
 
 /// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
-/// `waitingFor` — только у `waiting`, исключение — `outdated` вне каталога выпуска (B20): причина
-/// есть и у него. У повреждённого модуля манифеста нет: название — из каталога выпуска, нет
+/// `waitingFor` — только у `waiting`, исключение — `outdated` вне каталога выпуска (B20) и сторонний
+/// (Q11): причина есть и у него. У повреждённого модуля манифеста нет: название — из каталога выпуска, нет
 /// там — имя; без `version`, `menu` и `ui` пусты.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -351,6 +351,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         name: &i.name,
         version: m.map(|m| m.version.as_str()),
         source: match i.source {
+            Source::Disk if i.name.is_third_party() => "thirdParty",
             Source::Disk => "catalog",
             #[cfg(feature = "dev")]
             Source::Flag => "flag",
@@ -362,7 +363,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         },
         description: m.map_or(&NO_TEXT, |m| &m.description),
         state: i.state,
-        reason: i.reason.as_deref().filter(|_| failed).or((i.state == Outdated && !in_release)
+        reason: i.reason.as_deref().filter(|_| failed || i.state == Outdated).or((i.state == Outdated && !in_release)
             .then_some(if catalog.modules.is_empty() { CATALOG_UNREAD } else { NOT_IN_RELEASE })),
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
@@ -740,7 +741,7 @@ mod tests {
             Ok::<(), ()>(())
         }).await.unwrap();
         let m = x.modules(vec![bad, waits, cc, test_module(&d, "dd", "exec sleep 1000")]);
-        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        m.ready(&"cc".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         until(&mut tap, &m, "aa", ModuleState::Failed).await;
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
@@ -833,6 +834,32 @@ mod tests {
         m.shutdown().await;
     }
 
+    // Q11, Q14. Мутации: `source` всем с диска `catalog`; причина `outdated` стороннего — от каталога
+    // выпуска → красный.
+    #[tokio::test]
+    async fn modules_list_third_party_rows() {
+        let mut x = hx().await;
+        let third = |name: &str, contract| {
+            let mut i = test_module(&x.d.join("mods"), name, "exec sleep 1000");
+            let m = Arc::make_mut(&mut i.manifest);
+            (m.version, m.contract, m.author) = ("0.4.1".into(), Some(contract), Some("a".into()));
+            Found::Ok(i)
+        };
+        let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
+        let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad]).unwrap();
+        let m = x.registry(reg);
+        m.sync().await;
+        let (_, v) = x.call("GET", "/api/modules", None).await;
+        let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]])).collect();
+        let want = [
+            json!(["x-bad", "thirdParty", "failed", null, "файлы модуля повреждены: x"]),
+            json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
+            json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия модуля для контракта 1"]),
+        ];
+        assert_eq!(rows, want);
+        m.shutdown().await;
+    }
+
     // M5: каталог не прочитан — `outdated` получает «каталог выпуска не прочитан», а не «модуля
     // нет». Мутация: причина всегда «в этом выпуске модуля нет» → красный.
     #[tokio::test]
@@ -854,7 +881,7 @@ mod tests {
         let mut tap = x.w.bus.tap();
         let d = x.d.join("mods");
         let m = x.modules(vec![test_module(&d, "aa", "exit 1"), test_module(&d, "cc", "exec sleep 1000")]);
-        m.ready(&"cc".parse().unwrap(), crate::VERSION).await.unwrap();
+        m.ready(&"cc".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         until(&mut tap, &m, "aa", ModuleState::Failed).await;
         let data = x.d.join("data/aa.json");
         std::fs::write(&data, "{}").unwrap();

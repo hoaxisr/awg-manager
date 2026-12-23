@@ -20,7 +20,7 @@ use std::time::Duration;
 use awgm_proto::events::{CoreEvent, Dep, DepKind, ModuleState};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
-use awgm_proto::{CORE_SOCK_FILE, check_sock_len, env, exit, module_run_dir};
+use awgm_proto::{CONTRACT, CORE_SOCK_FILE, check_sock_len, env, exit, module_run_dir};
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
@@ -723,11 +723,13 @@ impl Owner {
         self.set(ModuleState::Failed, Some(reason.into()));
     }
 
-    /// Старт ядра и «Запустить» из `stopped`/`failed`: версия, `requires`, затем запуск.
+    /// Старт ядра и «Запустить» из `stopped`/`failed`: версия или контракт, `requires`, затем запуск.
     fn begin(&mut self) {
         let m = self.manifest();
-        if m.version != crate::VERSION {
-            return self.set(ModuleState::Outdated, None);
+        if !m.compatible(crate::VERSION) {
+            // Модулю каталога причину даёт каталог выпуска (`http::module_out`).
+            let why = m.name.is_third_party().then(|| format!("нужна версия модуля для контракта {CONTRACT}"));
+            return self.set(ModuleState::Outdated, why);
         }
         // В6(а): до первого потребителя.
         if m.requires.kmod {
@@ -1410,7 +1412,7 @@ pub(crate) mod tests {
         }
 
         async fn ready(&self, name: &str) {
-            self.m.ready(&name.parse().unwrap(), crate::VERSION).await.unwrap();
+            self.m.ready(&name.parse().unwrap(), crate::VERSION, CONTRACT).await.unwrap();
         }
 
         async fn blocked(&self, name: &str, kind: DepKind, id: &str) {
@@ -2496,7 +2498,7 @@ echo secret > "$AWGM_RUN_DIR/conf""#;
     async fn module_ready_moves_to_running() {
         let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
         x.expect("hello", Starting).await;
-        assert_eq!(x.m.ready(&"hello".parse().unwrap(), "0.0.0").await, Err(ReadyError::VersionMismatch));
+        assert_eq!(x.m.ready(&"hello".parse().unwrap(), "0.0.0", CONTRACT).await, Err(ReadyError::VersionMismatch));
         assert_eq!(x.m.state("hello"), Some(Starting));
         x.ready("hello").await;
         assert_eq!(x.m.state("hello"), Some(Running));
@@ -3813,6 +3815,43 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         assert_eq!(m.reset("hello").await, Err(ActionError::Closed));
         assert_eq!(m.start("nosuch").await, Err(ActionError::NotFound));
         assert!(f.exists());
+    }
+
+    // Q11: у стороннего своя версия, сверяется номер контракта. Мутация: сверять версию у всех →
+    // `x-foo` не запущен, красный.
+    #[tokio::test]
+    async fn third_party_own_version_runs_q11() {
+        let third = |i: Installed, contract| {
+            edit(i, |m| (m.version, m.contract, m.author) = ("0.4.1".into(), Some(contract), Some("a".into())))
+        };
+        let mut x = mx(|d| vec![third(module(d, "x-foo", UP_SLEEP), CONTRACT), third(module(d, "x-new", "exit 0"), CONTRACT + 1)]).await;
+        x.expect("x-foo", Starting).await;
+        assert!(alive(x.up("x-foo").await));
+        let foo: ModuleName = "x-foo".parse().unwrap();
+        assert_eq!(x.m.ready(&foo, crate::VERSION, CONTRACT + 1).await, Err(ReadyError::VersionMismatch));
+        assert_eq!(x.m.state("x-foo"), Some(Starting));
+        assert_eq!(x.m.ready(&foo, "0.0.0", CONTRACT).await, Ok(()));
+        x.expect("x-foo", Running).await;
+        assert_eq!(x.info("x-foo").reason, None);
+        x.expect("x-new", Outdated).await;
+        assert_eq!((x.count("x-foo"), x.count("x-new")), (1, 0));
+        assert_eq!(x.reason("x-new"), "нужна версия модуля для контракта 1");
+        x.fin().await;
+    }
+
+    // Мутация: номер контракта вместо версии у всех → чужая версия запущена и готова, красный.
+    #[tokio::test]
+    async fn catalog_module_still_by_version() {
+        let mut x = mx(|d| vec![module(d, "aa", WAIT_CMD), edit(module(d, "bb", "exit 0"), |m| m.version = "0.0.1".into())]).await;
+        x.expect("aa", Starting).await;
+        x.expect("bb", Outdated).await;
+        assert_eq!((x.count("bb"), x.info("bb").reason), (0, None));
+        assert_eq!(x.m.ready(&"aa".parse().unwrap(), "0.0.1", CONTRACT).await, Err(ReadyError::VersionMismatch));
+        assert_eq!(x.m.state("aa"), Some(Starting));
+        // Контракт модуля каталога задан версией: номер из тела не сверяется.
+        assert_eq!(x.m.ready(&"aa".parse().unwrap(), crate::VERSION, CONTRACT + 1).await, Ok(()));
+        x.expect("aa", Running).await;
+        x.fin().await;
     }
 
     // Файлы прежнего ядра сняты и без запуска. Мутации: без сверки версии → запуск; без `tidy`,

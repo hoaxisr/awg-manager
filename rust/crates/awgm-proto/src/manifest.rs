@@ -15,6 +15,11 @@ pub struct Manifest {
     pub name: ModuleName,
     /// В исходнике поля нет — его дописывает упаковка (`stamp`, решение В2).
     pub version: String,
+    /// Номер контракта и автор — у стороннего модуля оба обязательны, у прочих их нет (Q11, Q14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     pub title: L10n,
     pub description: L10n,
     pub bin: String,
@@ -158,6 +163,12 @@ impl Manifest {
         Ok(m)
     }
 
+    /// Модуль годен этому ядру (Q11): модуль каталога — той же версии, сторонний — по номеру
+    /// контракта.
+    pub fn compatible(&self, core_version: &str) -> bool {
+        if self.name.is_third_party() { self.contract == Some(crate::CONTRACT) } else { self.version == core_version }
+    }
+
     fn check(&self) -> Result<(), ManifestError> {
         let bad = |field: String, v: &str, why: &str| Err(ManifestError::Invalid(format!("{field} = {v:?}: {why}")));
         // П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
@@ -168,6 +179,17 @@ impl Manifest {
             && self.version != "current";
         if !v_ok {
             return bad("version".to_owned(), &self.version, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_-]{0,31}, не current");
+        }
+        for (field, set) in [("contract", self.contract.is_some()), ("author", self.author.is_some())] {
+            if set != self.name.is_third_party() {
+                let why = if set { "только у стороннего модуля (имя x-…)" } else { "обязательно у стороннего модуля (имя x-…)" };
+                return Err(ManifestError::Invalid(format!("{field}: {why}")));
+            }
+        }
+        if let Some(a) = &self.author
+            && (!(1..=64).contains(&a.chars().count()) || a.chars().any(char::is_control))
+        {
+            return bad("author".to_owned(), a, "1…64 символа, без управляющих");
         }
         let key = format!("{}.", self.name);
         for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
@@ -256,6 +278,8 @@ mod tests {
         Manifest {
             name: "servers".parse().unwrap(),
             version: "3.1.0".into(),
+            contract: None,
+            author: None,
             title: l("Серверы", "Servers"),
             description: l("WireGuard- и VLESS-серверы на роутере", "…"),
             bin: "awgm-mod-servers".into(),
@@ -341,6 +365,58 @@ mod tests {
         for ok in ["3.0.0", "dev-1+g0a", "origin.json", &"1".repeat(32)] {
             let m = Manifest::parse(&with(|v| v["version"] = json!(ok))).unwrap();
             assert_eq!(m.version, ok);
+        }
+    }
+
+    /// Манифест стороннего модуля `x-foo`.
+    fn third(f: impl FnOnce(&mut Value)) -> Vec<u8> {
+        with(|v| {
+            for (k, x) in [("name", json!("x-foo")), ("version", json!("0.4.1")), ("contract", json!(1)), ("author", json!("Автор"))] {
+                v[k] = x;
+            }
+            v["resources"] = json!(["x-foo.list"]);
+            v["streams"] = json!([]);
+            f(v);
+        })
+    }
+
+    // Q11, Q14. Мутация на правило: снять проверку → свой случай красный.
+    #[test]
+    fn manifest_third_party_fields() {
+        let m = Manifest::parse(&third(|v| v["public"] = json!(["/api/m/x-foo/sub"]))).unwrap();
+        assert_eq!((m.name.as_str(), m.contract, m.author.as_deref()), ("x-foo", Some(1), Some("Автор")));
+        assert_eq!(m.resources, ["x-foo.list"]);
+        // Номер, которого ядро не знает, — не порча манифеста: решает `compatible`.
+        assert_eq!(Manifest::parse(&third(|v| v["contract"] = json!(2))).unwrap().contract, Some(2));
+        let long = "я".repeat(64);
+        assert_eq!(Manifest::parse(&third(|v| v["author"] = json!(long))).unwrap().author, Some(long));
+        let without = |k: &str| third(|v| drop(v.as_object_mut().unwrap().remove(k)));
+        for (what, src, field) in [
+            ("без contract", without("contract"), "contract"),
+            ("без author", without("author"), "author"),
+            ("пустой author", third(|v| v["author"] = json!("")), "author"),
+            ("65 символов", third(|v| v["author"] = json!("a".repeat(65))), "author"),
+            ("перевод строки", third(|v| v["author"] = json!("a\nb")), "author"),
+            ("contract у модуля каталога", with(|v| v["contract"] = json!(1)), "contract"),
+            ("author у модуля каталога", with(|v| v["author"] = json!("a")), "author"),
+            ("чужой ключ", third(|v| v["resources"] = json!(["foo.list"])), "resources[0]"),
+        ] {
+            match Manifest::parse(&src) {
+                Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{what}: {e}"),
+                r => panic!("{what}: {r:?}"),
+            }
+        }
+    }
+
+    // Q11. Мутации: версия у всех; номер контракта у всех → красный.
+    #[test]
+    fn manifest_compatible_by_version_or_contract() {
+        let own = Manifest::parse(SERVERS.as_bytes()).unwrap();
+        assert!(own.compatible("3.1.0") && !own.compatible("3.1.1"));
+        let x = |c: u32| Manifest::parse(&third(|v| v["contract"] = json!(c))).unwrap();
+        assert!(x(crate::CONTRACT).compatible("3.1.0"));
+        for bad in [crate::CONTRACT + 1, crate::CONTRACT - 1] {
+            assert!(!x(bad).compatible("0.4.1"), "{bad}");
         }
     }
 

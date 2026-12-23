@@ -956,7 +956,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         /// Модуль работает и держит право группы.
         async fn running_holder(&mut self, n: &str) -> i32 {
             self.line(&format!("mods/{n}/current/up")).await;
-            self.m.ready(&name(n), crate::VERSION).await.unwrap();
+            self.m.ready(&name(n), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
             self.until(n, ModuleState::Running).await;
             self.ex.take(&name(n)).await.unwrap();
             self.m.pid(n).unwrap()

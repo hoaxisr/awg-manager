@@ -191,10 +191,15 @@ async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, GuestErro
 
 async fn ready_h(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let r: Ready = body(&b)?;
-    match st.s.modules.ready(&c.name, &r.version).await {
+    match st.s.modules.ready(&c.name, &r.version, r.contract).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(ReadyError::VersionMismatch) => {
-            Err(ApiError::new(Code::VersionMismatch, format!("версия модуля {}, ядра {}", r.version, crate::VERSION)))
+            let why = if c.name.is_third_party() {
+                format!("контракт модуля {}, ядра {}", r.contract, awgm_proto::CONTRACT)
+            } else {
+                format!("версия модуля {}, ядра {}", r.version, crate::VERSION)
+            };
+            Err(ApiError::new(Code::VersionMismatch, why))
         }
     }
 }
@@ -967,12 +972,25 @@ mod tests {
     #[tokio::test]
     async fn coresock_ready_version_mismatch_409() {
         let c = cx().await;
-        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": "0.0.0"})).await;
+        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": "0.0.0", "contract": 1})).await;
         assert_eq!((s, err(&v)), (409, "version_mismatch"), "{v}");
-        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": crate::VERSION, "x": 1})).await;
+        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": crate::VERSION, "contract": 1, "x": 1})).await;
         assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
         c.core("hello").ready().await.unwrap();
         c.core("hello").blocked(awgm_proto::events::Dep { kind: awgm_proto::events::DepKind::Iface, id: "Wireguard9".into() }).await.unwrap();
+    }
+
+    // Q11. Мутация: сверять версию у всех → 409 на первом запросе, красный.
+    #[tokio::test]
+    async fn coresock_third_party_ready_by_contract() {
+        let mut x = installed("x-foo", &[], &["x-foo.list"], &[]);
+        let m = Arc::make_mut(&mut x.manifest);
+        (m.version, m.contract, m.author) = ("0.4.1".into(), Some(1), Some("a".into()));
+        let c = cx_on(FakeNdms::start(KN1810).await, None, vec![(x, me())]).await;
+        assert_eq!(c.call("POST", "/ready", "x-foo", json!({"version": "0.0.0", "contract": 1})).await, (204, Value::Null));
+        let (s, v) = c.call("POST", "/ready", "x-foo", json!({"version": "0.4.1", "contract": 2})).await;
+        assert_eq!((s, err(&v), v["message"].as_str()), (409, "version_mismatch", Some("контракт модуля 2, ядра 1")), "{v}");
+        assert_eq!(c.call("POST", "/events", "x-foo", json!({"resource": "x-foo.list", "reason": "r"})).await.0, 204);
     }
 
     // --- tunnels.write (задача 8а) ---
