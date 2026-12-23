@@ -2215,7 +2215,7 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!(e.code, Code::DownloadFailed);
         assert_eq!(x.log(), ["TERM: новый нет", "manifest.json"]);
         let row = x.row("aa").await.unwrap();
-        assert_eq!((&row["state"], &row["actions"]), (&json!("failed"), &json!(["install", "uninstall"])), "{row}");
+        assert_eq!((&row["state"], &row["version"], &row["actions"]), (&json!("failed"), &json!(crate::VERSION), &json!(["install", "uninstall"])), "{row}");
         assert!(row["reason"].as_str().unwrap().starts_with("файлы модуля повреждены"), "{row}");
         assert_eq!(x.right().as_deref(), Some("aa"));
         // Без перезапуска ядра.
@@ -3399,6 +3399,28 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!((&p["installedSource"], &p["same"]), (&json!("https://h/p/a.tar.zst"), &json!(false)));
         assert_eq!(x.confirm("x-bad", 'b').await, None);
         assert!(x.m.manifest("x-bad").is_some() && x.ls("mods/x-bad") == ["1.0", "current"]);
+        x.fin().await;
+    }
+
+    // B14: бинаря нет, а манифест цел — версия названа, но модуль остаётся повреждённым. Мутации:
+    // `version` в `Found::version` — `None`; `same` без `broken` → 409 — красный.
+    #[tokio::test]
+    async fn third_party_broken_with_version_reinstalls() {
+        let mut x = ix(|d| {
+            let Found::Ok(i) = third_own(d, "0.4.1", "exit 0", 'a') else { unreachable!() };
+            std::fs::remove_file(i.dir.join(&i.manifest.bin)).unwrap();
+            disk::find(&d.join("mods")).unwrap()
+        })
+        .await;
+        let row = x.row("x-foo").await.unwrap();
+        assert_eq!((&row["state"], &row["version"], &row["actions"]), (&json!("failed"), &json!("0.4.1"), &json!(["uninstall"])), "{row}");
+        assert_eq!(x.call("POST", "/api/modules/x-foo/install", "").await.0, 409);
+        x.fetch(&third_archive(&x.d, "x-foo", "0.4.1", 'a'));
+        assert_eq!(x.probe(URL).await, None);
+        let p = x.catalog().await["pending"].clone();
+        assert_eq!((&p["installed"], &p["same"]), (&json!("0.4.1"), &json!(false)));
+        assert_eq!(x.confirm("x-foo", 'a').await, None);
+        assert!(x.m.manifest("x-foo").is_some());
         x.fin().await;
     }
 

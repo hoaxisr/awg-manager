@@ -870,7 +870,7 @@ mod tests {
     async fn http_modules_broken_row() {
         let mut x = hx().await;
         let cc = test_module(&x.d.join("mods"), "cc", "exec sleep 1000");
-        let aa = Broken { name: "aa".parse().unwrap(), reason: "файлы модуля повреждены: x".into() };
+        let aa = Broken { name: "aa".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() };
         let m = x.registry(Registry::new(vec![Found::Ok(cc), Found::Broken(aa)]).unwrap());
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
@@ -907,7 +907,7 @@ mod tests {
             Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
             i
         };
-        let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
+        let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
         let mut tap = x.w.bus.tap();
         let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
         let m = x.registry(reg);
@@ -938,7 +938,7 @@ mod tests {
             (m.version, m.contract, m.author) = ("0.4.1".into(), Some(contract), Some("a".into()));
             Found::Ok(i)
         };
-        let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
+        let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
         let foreign = |n: &str, v: Option<&str>| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned) });
         let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0")), foreign("x-two", None)]).unwrap();
         let m = x.registry(reg);
