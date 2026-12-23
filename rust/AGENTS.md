@@ -21,8 +21,8 @@ rust/
     src/ndms/            the single channel to the router (RCI), save coordination, hooks
     src/tunnel/          tunnel lifecycle
     tests/               integration tests against the built binary
-  crates/awgm-fetch/     HTTPS download and module archive unpacking, a separate binary so TLS, zstd
-                         and tar stay out of the core
+  crates/awgm-fetch/     HTTPS download, module archive unpacking and HTTPS requests for modules, a
+                         separate binary so TLS, zstd and tar stay out of the core
   crates/awgm-proto/     the module contract as types: wire formats, manifest, release catalog,
                          environment, exit codes, the `Core` client, module log; feature
                          `testkit` = fake core.sock
