@@ -50,9 +50,9 @@ const MAX_IPK: u64 = 16 << 20;
 const MAX_LIST: u64 = 16 << 20;
 /// Срок одной команды `opkg`, как в Go: `install` ещё качает зависимости.
 const OPKG_BOUND: Duration = Duration::from_secs(10 * 60);
-/// Срок загрузки (fetch.md B16). Молчащий узел `awgm-fetch` снимает сам через
-/// 30 с, здесь — предел для медленного: 2,2 МиБ на 4 КБ/с. Не успевшее
-/// следующая попытка докачает.
+/// Срок загрузки: своего у `awgm-fetch file` нет (MODULES.md §8). Молчащий узел
+/// он бросает сам через 30 с, здесь — предел для медленного: 2,2 МиБ на 4 КБ/с.
+/// Не успевшее следующая попытка докачает.
 const FETCH_BOUND: Duration = Duration::from_secs(10 * 60);
 
 /// Отказ пакетной операции.
@@ -1134,7 +1134,8 @@ mod tests {
         let fx = Fx::new("parallel");
         let (mut seen, ours) = fifo(&fx.d.join("seen"));
         let (_, release) = fifo(&fx.d.join("release"));
-        fx.hook("fetch", "exec 4< \"$D/release\"; printf x > \"$D/seen\"; cat <&4; cp \"$D/source.ipk\" \"$out\"");
+        // Ждёт только первая загрузка: дойди до неё вторая операция, тест упадёт, а не зависнет.
+        fx.hook("fetch", "[ $(wc -l < \"$D/requests\") = 1 ] || exit 9; exec 4< \"$D/release\"; printf x > \"$D/seen\"; cat <&4; cp \"$D/source.ipk\" \"$out\"");
         let ops = fx.ops();
         let busy = |calls: usize| {
             let going = OpStatus { busy: true, action: Some(Action::Install), error: None };
