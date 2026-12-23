@@ -196,7 +196,7 @@ fn push_tail(tail: &mut std::collections::VecDeque<String>, line: String) {
 
 /// Байты строки — текст с заменой не-UTF-8; замена может удлинить строку, граница — по
 /// символу.
-fn text(b: Vec<u8>) -> String {
+pub(super) fn text(b: Vec<u8>) -> String {
     let mut s = String::from_utf8_lossy(&b).into_owned();
     let mut n = s.len().min(STDERR_LINE_MAX);
     while !s.is_char_boundary(n) {
@@ -240,7 +240,7 @@ pub(super) fn kill(target: i32, sig: libc::c_int) {
 }
 
 /// Чем кончился процесс, кроме кода 0: текст причины.
-fn ended(status: Option<ExitStatus>) -> String {
+pub(super) fn ended(status: Option<ExitStatus>) -> String {
     match (status.and_then(|s| s.code()), status.and_then(|s| s.signal())) {
         (Some(c), _) => format!("код {c}"),
         (None, Some(s)) => format!("сигнал {s}"),
@@ -1459,7 +1459,7 @@ pub(crate) mod tests {
     }
 
     /// Ждать конца чужого (не своего ребёнка) процесса: pidfd читаем, когда процесс вышел.
-    async fn wait_dead(pid: i32) {
+    pub(crate) async fn wait_dead(pid: i32) {
         tokio::task::spawn_blocking(move || {
             // SAFETY: системный вызов без указателей.
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as libc::c_int;
@@ -1748,6 +1748,36 @@ pub(crate) mod tests {
         c.retire().await.unwrap();
         assert!(x.m.list().is_empty());
         x.fin().await;
+    }
+
+    // Файлы сокета и замка у прежнего и нового владельца общие: новый ждёт конца прежнего. После
+    // `shutdown` запись не меняется. Мутации: не ждать → запуск при живом прежнем; не смотреть на
+    // «закрыт» → `Ok` — красный.
+    #[tokio::test(start_paused = true)]
+    async fn claim_replace_starts_after_old_owner() {
+        let h = hold();
+        let mut x = mx(|d| vec![module(d, "aa", "exit 0")]).await;
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        let i = edit(module(&x.d, "bb", "exit 0"), |m| m.name = "aa".parse().unwrap());
+        let c = x.m.claim("aa").await.unwrap();
+        let held = x.m.hold("aa");
+        c.replace(Found::Ok(i.clone())).await.unwrap();
+        // Часы сами двинутся, когда всем задачам нечего делать.
+        drop(h);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!((changes(&mut x, "aa"), x.count("bb")), (vec![], 0));
+        let h = hold();
+        drop(held);
+        x.expect("aa", Starting).await;
+        x.expect("aa", Stopped).await;
+        assert_eq!(x.count("bb"), 1);
+        let c = x.m.claim("aa").await.unwrap();
+        let down = x.m.clone().shutdown();
+        assert_eq!(c.replace(Found::Ok(i)).await, Err(ActionError::Closed));
+        down.await;
+        assert_eq!((changes(&mut x, "aa"), x.count("bb")), (vec![], 1));
+        drop(h);
     }
 
     /// Процесс, глухой к SIGTERM, чей замок держит и потомок с общей таблицей дескрипторов вне

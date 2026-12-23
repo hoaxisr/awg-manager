@@ -66,6 +66,7 @@ pub fn router(app: App) -> Router {
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
+        .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
         .route("/api/modules/{name}/stop", post(module_stop))
@@ -336,6 +337,9 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         actions.push("reset");
     }
     if i.source == Source::Disk {
+        if catalog.get(i.name.as_str()).is_some_and(|e| e.archives.contains_key(ARCH)) {
+            actions.push("install");
+        }
         actions.push("uninstall");
     }
     if busy {
@@ -421,6 +425,11 @@ struct Uninstall {
     force: bool,
 }
 
+async fn module_install(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.installer.install(&name).await.map_err(|e| refused(&name, e))?;
+    Ok(StatusCode::ACCEPTED)
+}
+
 async fn module_uninstall(State(a): State<App>, Path(name): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let u: Uninstall = body(&b)?;
     a.installer.uninstall(&name, u.settings, u.force).await.map_err(|e| refused(&name, e))?;
@@ -437,8 +446,14 @@ fn refused(name: &str, e: Refused) -> ApiError {
         }
         #[cfg(feature = "dev")]
         Refused::Flag => ApiError::new(Code::Conflict, format!("модуль {name} задан флагом --module")),
+        Refused::NoSpace { need, have } => no_space(need, have),
         Refused::Closed => action_error(name, ActionError::Closed),
     }
+}
+
+/// Место (B9), байт.
+pub(crate) fn no_space(need: u64, have: u64) -> ApiError {
+    ApiError::new(Code::NoSpace, format!("не хватает места: нужно {need} байт, есть {have}")).with_details(serde_json::json!({ "need": need, "have": have }))
 }
 
 pub(crate) fn action_error(name: &str, e: ActionError) -> ApiError {

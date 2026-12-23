@@ -1,7 +1,10 @@
 //! Установленные модули на диске (B2, B3): `<каталог>/<имя>/<версия>/` и ссылка `current` на
 //! версию. Модуль установлен, когда ссылка есть; годны ли его файлы — отдельный вопрос (B14).
 
-use std::io::{self, ErrorKind};
+use std::ffi::CString;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,6 +32,14 @@ pub const ARCH: &str = "aarch64";
 pub const ARCH: &str = "x86_64";
 #[cfg(not(any(target_arch = "mips", target_arch = "aarch64", target_arch = "x86_64")))]
 compile_error!("архитектура без архивов в каталоге выпуска");
+
+/// Запас места сверх архива и распакованного (П8).
+pub const SPACE_RESERVE: u64 = 4 << 20;
+
+/// Сюда помощник распаковывает и качает. Версия с точки не начинается (П16): всё такое в `<имя>/` —
+/// временное, и снимает его `discard`.
+pub(super) const NEW: &str = ".new";
+pub(super) const ARCHIVE: &str = ".archive";
 
 /// Каталог выпуска без модулей.
 pub fn empty_catalog() -> Catalog {
@@ -150,15 +161,210 @@ fn sweep_module(home: &Path) {
 
 /// Путь удаляется как есть: каталог — с содержимым, всё прочее, и ссылка, — одним unlink.
 pub(super) fn remove(path: &Path) {
-    let r = match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return,
+    if let Err(e) = try_remove(path) {
+        log::error(format_args!("уборка {}: {e}", path.display()));
+    }
+}
+
+fn try_remove(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
-    };
-    if let Err(e) = r {
-        log::error(format_args!("уборка {}: {e}", path.display()));
     }
+}
+
+/// Место под установку (B9): архив, распакованное и запас. `statfs` на ubifs сжатия не
+/// учитывает: распакованное делится на 2, архив уже сжат.
+pub fn need(archive: u64, unpacked: u64, ubifs: bool) -> u64 {
+    archive.saturating_add(packed(unpacked, ubifs)).saturating_add(SPACE_RESERVE)
+}
+
+fn packed(n: u64, ubifs: bool) -> u64 {
+    if ubifs { n / 2 } else { n }
+}
+
+/// Что освободит `strip` (П8): файлы версии, кроме её `manifest.json`. Блокирующее.
+pub fn freed(old: &Path, ubifs: bool) -> u64 {
+    fn size(p: &Path) -> u64 {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.is_dir() => entries(p).map(|p| size(&p)).sum(),
+            m => m.map_or(0, |m| m.len()),
+        }
+    }
+    packed(entries(old).filter(|p| *p != old.join("manifest.json")).map(|p| size(&p)).sum(), ubifs)
+}
+
+/// Содержимое каталога; что не прочиталось — нет.
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
+}
+
+/// Свободно байт и «это ubifs» — у `dir` или ближайшего существующего родителя; отказ `statfs` —
+/// `None`. Блокирующее.
+pub fn free_space(dir: &Path) -> Option<(u64, bool)> {
+    const UBIFS: u32 = 0x2405_1905;
+    let s = dir.ancestors().map(statfs).find(|r| !r.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound))?.ok()?;
+    Some((s.f_bavail.saturating_mul(u64::try_from(s.f_bsize).ok()?), s.f_type as u32 == UBIFS))
+}
+
+fn statfs(p: &Path) -> io::Result<libc::statfs> {
+    let c = CString::new(p.as_os_str().as_bytes())?;
+    // SAFETY: `statfs` — POD, нули — допустимое значение; ядро заполняет его в вызове.
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: строка с завершающим нулём и структура живут до конца вызова.
+    if unsafe { libc::statfs(c.as_ptr(), &mut s) } == 0 { Ok(s) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Распакованный каталог годен (B8): манифест, имя (если задано), своего `origin.json` нет (П17),
+/// `bin` и исполнители — непустые ELF под `arch`; им ставится 0755. На запись бинари не
+/// открываются: их предстоит запустить (R006). Блокирующее.
+pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manifest, String> {
+    let fail = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    let mf = dir.join("manifest.json");
+    let m = Manifest::parse(&std::fs::read(&mf).map_err(|e| fail(&mf, &e))?).map_err(|e| fail(&mf, &e))?;
+    if name.is_some_and(|n| *n != m.name) {
+        return Err(fail(&mf, &format_args!("имя {}", m.name)));
+    }
+    let origin = dir.join("origin.json");
+    if std::fs::symlink_metadata(&origin).is_ok() {
+        return Err(fail(&origin, &"файла с этим именем в архиве быть не должно"));
+    }
+    for bin in std::iter::once(&m.bin).chain(m.executors.iter().map(|e| &e.path)) {
+        let p = dir.join(bin);
+        let meta = std::fs::symlink_metadata(&p).map_err(|e| fail(&p, &e))?;
+        let bad = || fail(&p, &format_args!("не исполняемый файл {arch} ({} байт)", meta.len()));
+        if !meta.is_file() {
+            return Err(bad());
+        }
+        let check = || {
+            let mut f = std::fs::File::open(&p)?;
+            let mut h = Vec::new();
+            (&mut f).take(20).read_to_end(&mut h)?;
+            if !is_elf(&h, arch) {
+                return Ok(false);
+            }
+            f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            f.sync_all()?;
+            Ok(true)
+        };
+        if !check().map_err(|e: io::Error| fail(&p, &e))? {
+            return Err(bad());
+        }
+    }
+    Ok(m)
+}
+
+/// Начало файла — заголовок ELF под `arch`: магия, разрядность, порядок байт, `e_machine`.
+fn is_elf(h: &[u8], arch: &str) -> bool {
+    let (class, data, machine) = match arch {
+        "mipsel" => (1, 1, 8u16.to_le_bytes()),
+        "mips" => (1, 2, 8u16.to_be_bytes()),
+        "aarch64" => (2, 1, 183u16.to_le_bytes()),
+        "x86_64" => (2, 1, 62u16.to_le_bytes()),
+        _ => return false,
+    };
+    h.len() == 20 && h.starts_with(&[0x7f, b'E', b'L', b'F', class, data]) && h[18..] == machine
+}
+
+/// Каталоги `modules` и `<имя>/`, 0755 (П4). Блокирующее.
+pub(super) fn make_home(modules: &Path, home: &Path) -> io::Result<()> {
+    for (d, up) in [(modules, modules.parent()), (home, Some(modules))] {
+        match std::fs::create_dir(d) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(at(d, e)),
+            Ok(()) => {
+                // `mkdir` режется umask.
+                std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).map_err(|e| at(d, e))?;
+                up.map_or(Ok(()), sync_dir)?;
+            }
+        }
+    }
+    // Ссылка увела бы установку наружу; `find` такой модуль не видит.
+    if std::fs::symlink_metadata(home)?.is_dir() { Ok(()) } else { Err(io::Error::other(format!("{} — не каталог", home.display()))) }
+}
+
+fn sync_dir(d: &Path) -> io::Result<()> {
+    std::fs::File::open(d).and_then(|f| f.sync_all()).map_err(|e| at(d, e))
+}
+
+/// Каталог версии, на которую указывает `current`; ссылки нет, она не на каталог рядом или его
+/// нет — `None`. Блокирующее.
+pub(super) fn current_dir(home: &Path) -> Option<PathBuf> {
+    let to = std::fs::read_link(home.join("current")).ok()?;
+    let dir = (to.file_name() == Some(to.as_os_str())).then(|| home.join(&to))?;
+    std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()).then_some(dir)
+}
+
+/// От версии остаётся один `manifest.json` (П9). `bin` — первым: оборвётся питание — модуль без
+/// части файлов на старте ядра не сойдёт за целый (`load`). Блокирующее.
+pub(super) fn strip(dir: &Path) -> io::Result<()> {
+    let mf = dir.join("manifest.json");
+    if let Some(m) = std::fs::read(&mf).ok().and_then(|b| Manifest::parse(&b).ok()) {
+        let bin = dir.join(m.bin);
+        match std::fs::remove_file(&bin) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(at(&bin, e)),
+            _ => {}
+        }
+    }
+    for e in std::fs::read_dir(dir).map_err(|e| at(dir, e))? {
+        let p = e?.path();
+        if p != mf {
+            try_remove(&p).map_err(|e| at(&p, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Проверенный `.new` — на место `<версия>`, затем `current` на неё и прочь прежняя версия (B6,
+/// П9). Процесса модуля в это время нет. Отказ до замены ссылки оставляет её прежней, а каталога
+/// новой версии не оставляет: на него наткнулась бы следующая установка. Блокирующее.
+pub(super) fn place(modules: &Path, name: &ModuleName, version: &str) -> io::Result<()> {
+    let home = modules.join(name.as_str());
+    let dir = home.join(version);
+    let old = current_dir(&home);
+    // Ссылка уже та: замены нет, и отказать ей нечем.
+    let same = old.as_ref() == Some(&dir);
+    if same {
+        strip(&dir)?;
+    }
+    // Та же версия или остаток неудачной операции. Файл или ссылка здесь — не наши: `rename`
+    // откажет.
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        remove(&dir);
+    }
+    std::fs::rename(home.join(NEW), &dir).map_err(|e| at(&dir, e))?;
+    let r = sync_dir(&home).and_then(|()| if same { Ok(()) } else { swap_current(modules, name, version) });
+    if r.is_err() {
+        remove(&dir);
+    } else if let Some(old) = old.filter(|_| !same) {
+        remove(&old);
+    }
+    r
+}
+
+/// `current` → `version` через `.current` и `rename`: ссылка есть всегда, прежняя или новая. Отказ
+/// `fsync` — не отказ: ссылка уже новая. Блокирующее.
+pub fn swap_current(modules: &Path, name: &ModuleName, version: &str) -> io::Result<()> {
+    let home = modules.join(name.as_str());
+    let tmp = home.join(".current");
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(at(&tmp, e)),
+        _ => {}
+    }
+    symlink(version, &tmp).map_err(|e| at(&tmp, e))?;
+    let to = home.join("current");
+    std::fs::rename(&tmp, &to).map_err(|e| at(&to, e))?;
+    if let Err(e) = sync_dir(&home) {
+        log::warn(format_args!("fsync: {e}"));
+    }
+    Ok(())
+}
+
+/// Остатки незаконченной установки: всё в `<имя>/`, что начинается с точки. Блокирующее.
+pub(super) fn discard(home: &Path) {
+    entries(home).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))).for_each(|p| remove(&p));
 }
 
 fn at(p: &Path, e: io::Error) -> io::Error {
@@ -249,12 +455,17 @@ pub fn find(modules: &Path) -> io::Result<Vec<Found>> {
         if link.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
             continue;
         }
-        out.push(match load(&home, &name, link) {
-            Ok(m) => Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }),
-            Err(e) => Found::Broken(Broken { name, reason: format!("файлы модуля повреждены: {e}") }),
-        });
+        out.push(inspect(&home, name, link));
     }
     Ok(out)
+}
+
+/// Что сейчас на диске у установленного модуля; `link` — куда указывает `current`. Блокирующее.
+pub(super) fn inspect(home: &Path, name: ModuleName, link: io::Result<PathBuf>) -> Found {
+    match load(home, &name, link) {
+        Ok(m) => Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }),
+        Err(e) => Found::Broken(Broken { name, reason: format!("файлы модуля повреждены: {e}") }),
+    }
 }
 
 /// Манифест версии, на которую указывает `current`. Хэши не пересчитываются (B4).
@@ -290,7 +501,6 @@ mod tests {
     use super::*;
     use crate::testutil::TmpDir;
     use std::collections::BTreeMap;
-    use std::os::unix::fs::symlink;
 
     /// `<d>/<имя>/<версия>/` с манифестом и, если `bin`, файлом `bin`.
     fn put(d: &Path, home: &str, name: &str, version: &str, bin: bool) {
@@ -710,5 +920,138 @@ mod tests {
         let t = TmpDir::new("cat");
         let (n, lines) = load(&t, &catalog_json(crate::VERSION, "file:///opt/a.tar.zst"));
         assert_eq!((n, lines), (1, vec![]));
+    }
+
+    // B9, П8. Мутации: запас не прибавлен; архив на ubifs тоже делится; `manifest.json` входит в
+    // срез; вложенные файлы не считаются; имена вниз по пути не ищутся → красный.
+    #[test]
+    fn space_need_freed_and_nearest_parent_b9() {
+        assert_eq!(need(10, 100, false), 110 + SPACE_RESERVE);
+        assert_eq!(need(10, 100, true), 60 + SPACE_RESERVE);
+        let t = TmpDir::new("space");
+        std::fs::create_dir_all(t.join("a/v/ui")).unwrap();
+        for (f, n) in [("a/v/manifest.json", 500), ("a/v/bin", 30), ("a/v/ui/manifest.json", 70)] {
+            std::fs::write(t.join(f), vec![0; n]).unwrap();
+        }
+        symlink(t.join("a/v/bin"), t.join("link")).unwrap();
+        assert_eq!((freed(&t.join("a/v"), false), freed(&t.join("a/v"), true)), (100, 50));
+        assert_eq!(freed(&t.join("none"), false), 0);
+        let (n, ubifs) = free_space(&t.join("a/b/c")).unwrap();
+        assert!(n > 0 && !ubifs);
+        assert_eq!(free_space(&t.join("a/v/bin/x")), None);
+    }
+
+    /// Каталог с манифестом `aa` (`bin` и исполнитель `sub/ex`) и копиями `/bin/true` без права
+    /// на запуск.
+    fn unpacked(t: &TmpDir) -> PathBuf {
+        let d = t.join("new");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let mut m = crate::grant::manifest(&[]);
+        m.name = "aa".parse().unwrap();
+        m.executors = vec![awgm_proto::manifest::Executor { name: "ex".into(), path: "sub/ex".into() }];
+        std::fs::write(d.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        for b in [d.join(&m.bin), d.join("sub/ex")] {
+            std::fs::copy("/bin/true", &b).unwrap();
+            std::fs::set_permissions(b, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        d
+    }
+
+    // B8. Мутации: не смотреть `e_machine`, `EI_DATA`, `EI_CLASS`; исполнителей не проверять;
+    // права не ставить → красный.
+    #[test]
+    fn accept_checks_binaries_b8() {
+        let t = TmpDir::new("accept");
+        let aa: ModuleName = "aa".parse().unwrap();
+        for bin in ["awgm-mod-hello", "sub/ex"] {
+            let d = unpacked(&t);
+            let p = d.join(bin);
+            let elf = std::fs::read(&p).unwrap();
+            let refused = |why: &str| {
+                let e = accept(&d, Some(&aa), ARCH).expect_err(why);
+                assert!(e.contains(&p.display().to_string()), "{why}: {e}");
+            };
+            let with = |at: usize, x: u8| {
+                let mut b = elf.clone();
+                b[at] ^= x;
+                std::fs::write(&p, b).unwrap();
+            };
+            std::fs::remove_file(&p).unwrap();
+            refused("нет");
+            std::fs::create_dir(&p).unwrap();
+            refused("каталог");
+            std::fs::remove_dir(&p).unwrap();
+            symlink("/bin/true", &p).unwrap();
+            refused("ссылка");
+            std::fs::remove_file(&p).unwrap();
+            std::fs::write(&p, "").unwrap();
+            refused("0 байт");
+            std::fs::write(&p, "#!/bin/sh\nexit 0 # длиннее заголовка\n").unwrap();
+            refused("текст");
+            for (at, x) in [(0, 1), (4, 3), (5, 3), (18, 1), (19, 1)] {
+                with(at, x);
+                refused(&format!("байт {at}"));
+            }
+            with(0, 0);
+            let m = accept(&d, Some(&aa), ARCH).unwrap();
+            assert_eq!(m.name, aa);
+            let mode = |f: &Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o7777;
+            assert_eq!((mode(&p), mode(&d.join("manifest.json"))), (0o755, 0o644));
+            assert!(accept(&d, Some(&aa), "mipsel").is_err() && accept(&d, Some(&aa), "sparc").is_err());
+            accept(&d, None, ARCH).unwrap();
+        }
+    }
+
+    // Заголовки роутерных архитектур. Мутация: перепутан порядок байт у `mips` → красный.
+    #[test]
+    fn accept_elf_header_per_arch() {
+        let hdr = |class: u8, data: u8, machine: [u8; 2]| {
+            let mut h = [0u8; 20];
+            h[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, data]);
+            h[18..].copy_from_slice(&machine);
+            h
+        };
+        let all = [("mipsel", hdr(1, 1, [8, 0])), ("mips", hdr(1, 2, [0, 8])), ("aarch64", hdr(2, 1, [183, 0])), ("x86_64", hdr(2, 1, [62, 0]))];
+        for (a, _) in all {
+            for (b, h) in all {
+                assert_eq!(is_elf(&h, a), a == b, "{a} {b}");
+            }
+        }
+    }
+
+    // Мутации: оставшаяся `.current` не убирается → `EEXIST`; ссылка пишется на место `current`
+    // удалением → при помехе её нет — красный.
+    #[test]
+    fn swap_current_replaces_link_atomically() {
+        let t = TmpDir::new("swap");
+        let aa: ModuleName = "aa".parse().unwrap();
+        link(&t, "aa", "1.0");
+        symlink("0.1", t.join("aa/.current")).unwrap();
+        swap_current(&t, &aa, "2.0").unwrap();
+        assert_eq!(tree(&t), [t.join("aa"), t.join("aa/current")]);
+        assert_eq!(std::fs::read_link(t.join("aa/current")).unwrap(), Path::new("2.0"));
+        std::fs::create_dir(t.join("aa/.current")).unwrap();
+        assert!(swap_current(&t, &aa, "3.0").unwrap_err().to_string().contains(".current"));
+        assert_eq!(std::fs::read_link(t.join("aa/current")).unwrap(), Path::new("2.0"));
+    }
+
+    // Срез обрывается на `bin` (не удалить): остальное цело. Так обрыв питания посреди среза не
+    // оставляет модуль, который `find` счёл бы целым. Мутация: удалять в порядке каталога →
+    // `ui` стёрт, красный.
+    #[test]
+    fn strip_removes_bin_first() {
+        let t = TmpDir::new("strip");
+        put(&t, "aa", "aa", crate::VERSION, true);
+        let v = t.join("aa").join(crate::VERSION);
+        std::fs::create_dir(v.join("ui")).unwrap();
+        strip(&v).unwrap();
+        assert_eq!(tree(&v), [v.join("manifest.json")]);
+        std::fs::create_dir_all(v.join("awgm-mod-hello/x")).unwrap();
+        for i in 0..8 {
+            std::fs::write(v.join(format!("f{i}")), "").unwrap();
+        }
+        let before = tree(&v);
+        assert!(strip(&v).is_err());
+        assert_eq!(tree(&v), before);
     }
 }

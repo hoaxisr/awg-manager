@@ -1,5 +1,6 @@
 //! Внешние команды (`ip`, `awg`, `insmod`): единственное место ядра, кроме ndmc
-//! (`ndms/token.rs`) и процессов модулей (`module/sup.rs`), которое запускает процессы
+//! (`ndms/token.rs`), процессов модулей (`module/sup.rs`) и `awgm-fetch`
+//! (`module/install.rs`), которое запускает процессы
 //! (страж `rci_b5_ndmc_only_from_token`).
 //!
 //! Через stdin идут ключи (`awg setconf <dev> /dev/stdin`, B8), поэтому сам stdin в ошибку

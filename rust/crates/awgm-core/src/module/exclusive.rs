@@ -105,6 +105,11 @@ impl Exclusive {
         self.detached(name, |i, name| async move { i.forget(name).await }).await
     }
 
+    /// У модуля есть право и на другую группу, кроме `group`.
+    pub fn holds_other(&self, name: &ModuleName, group: Option<&str>) -> bool {
+        self.0.store.get().exclusive.iter().any(|(g, h)| h == name && Some(g.as_str()) != group)
+    }
+
     /// `forget` каждому держателю, которого нет в реестре: файлов модуля нет, вернуть право
     /// некому. Только под замком spool: до него `core.json` может вести другое ядро. Возврат —
     /// чьё право снято.

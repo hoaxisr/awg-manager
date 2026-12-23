@@ -250,6 +250,38 @@ struct Env {
     tunnels: Tunnels,
 }
 
+impl Env {
+    /// Задача-владелец записи; начинает, когда прежний владелец этого имени (`old`) кончен: файлы
+    /// сокета и замка у них общие.
+    fn owner(&self, slot: &Arc<Slot>, reg: &Registry, old: Option<Hand>) -> Hand {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (me, reg) = (slot.clone(), reg.clone());
+        let ended = async move {
+            if let Some(h) = old {
+                let _ = h.tx.send(Cmd::Shutdown);
+                let _ = h.task.await;
+            }
+        };
+        let task = match &slot.installed {
+            Some(i) => {
+                let o = sup::Owner::new(i.clone(), me, reg, self, rx);
+                tokio::spawn(async move {
+                    ended.await;
+                    o.run().await;
+                })
+            }
+            None => {
+                let (paths, bus) = (self.paths.clone(), self.bus.clone());
+                tokio::spawn(async move {
+                    ended.await;
+                    sup::broken(me, reg, paths, bus, rx).await;
+                })
+            }
+        };
+        Hand { tx, task }
+    }
+}
+
 /// Записи реестра — через `adopt`: задача-владелец на каждый модуль, запуск — в ней.
 pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
     let env = Env { paths: Arc::new(paths), bus, tunnels };
@@ -285,13 +317,7 @@ impl Modules {
             {
                 return Err(ActionError::Conflict(old.state()));
             }
-            let (tx, rx) = mpsc::unbounded_channel();
-            let (me, reg) = (slot.clone(), self.x.reg.clone());
-            let task = match &slot.installed {
-                Some(i) => tokio::spawn(sup::Owner::new(i.clone(), me, reg, env, rx).run()),
-                None => tokio::spawn(sup::broken(me, reg, env.paths.clone(), env.bus.clone(), rx)),
-            };
-            hands.insert(slot.name.clone(), Hand { tx, task });
+            hands.insert(slot.name.clone(), env.owner(&slot, &self.x.reg, None));
             r.slots.insert(slot.name.clone(), slot.clone());
         }
         slot.log_broken();
@@ -491,7 +517,7 @@ impl Modules {
 pub struct Claim {
     m: Modules,
     slot: Arc<Slot>,
-    /// Записи в реестре уже нет: владелец доживает занятым и ничего не запустит.
+    /// Этой записи в реестре уже нет: владелец доживает занятым и ничего не запустит.
     retired: bool,
 }
 
@@ -508,6 +534,30 @@ impl Claim {
         let (tx, rx) = oneshot::channel();
         let _ = owner.send(Cmd::Hook(tx));
         rx.await.unwrap_or(Err(HookError::Closed))
+    }
+
+    /// Запись заменена одной операцией (П5), имя в `f` то же: ни список, ни право группы не видят
+    /// модуль отсутствующим. Новый владелец запускает модуль, как при старте ядра. После
+    /// `shutdown` — `Closed`, запись прежняя.
+    pub async fn replace(mut self, f: Found) -> Result<(), ActionError> {
+        let x = self.m.x.clone();
+        // Записи без окружения занять нельзя: `claim` ждёт владельца.
+        let Some(env) = &x.env else { return Err(ActionError::Closed) };
+        let slot = Arc::new(Slot::new(f));
+        {
+            let mut r = x.reg.lock();
+            if r.closed {
+                return Err(ActionError::Closed);
+            }
+            let mut hands = lock(&x.hands);
+            let old = hands.remove(&slot.name);
+            hands.insert(slot.name.clone(), env.owner(&slot, &x.reg, old));
+            r.slots.insert(slot.name.clone(), slot.clone());
+            self.retired = true;
+        }
+        slot.log_broken();
+        env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "replaced".to_owned() });
+        Ok(())
     }
 
     /// Модуля больше нет: владелец кончен, имя свободно. Право группы и файлы — дело

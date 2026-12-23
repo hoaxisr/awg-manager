@@ -309,6 +309,8 @@ pub(crate) struct TunnelEnv {
     pub modules_dir: PathBuf,
     /// Каталог выпуска (`catalog.json`).
     pub catalog: Catalog,
+    /// `awgm-fetch` — рядом с бинарём ядра (П11).
+    pub fetch: PathBuf,
     pub paths: Paths,
     /// `--sys-root`: под ним чужие замки групп взаимоисключения.
     pub root: PathBuf,
@@ -350,6 +352,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let found = found.into_iter().chain(flags.into_iter().map(Found::Ok)).collect();
     let modules = Registry::new(found)?;
     let catalog = disk::load_catalog(&under(root, CATALOG_FILE));
+    let fetch = std::env::current_exe().map_err(|e| format!("путь бинаря ядра: {e}"))?.with_file_name("awgm-fetch");
     create_data_dir(&a.data_dir)?;
     let mut rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
     // Номер экземпляра ядра (`connected`): модуль по нему видит рестарт ядра.
@@ -378,6 +381,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         modules_read: unread.is_none(),
         modules_dir: modules_dir.clone(),
         catalog,
+        fetch,
         paths: Paths { run, data: a.data_dir.join("modules") },
         root: root.clone(),
     };
@@ -500,7 +504,7 @@ pub(crate) async fn serve_with(
             Err(e)
         }
         Ok(cl) => {
-            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog) };
+            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.fetch, space: disk::free_space };
             let modules = module::spawn(env.modules, env.paths, bus.clone(), tunnels.clone());
             let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ndms: ndms.clone(), bus: bus.clone() });
             let r = coresock::router(CoreSock { tunnels: tunnels.clone(), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
@@ -547,6 +551,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         modules_read: true,
         modules_dir: dir.join("modules_dir"),
         catalog: disk::empty_catalog(),
+        fetch: dir.join("awgm-fetch"),
         paths: Paths { run: dir.join("run"), data: dir.join("modules") },
         root: dir.join("root"),
     }
