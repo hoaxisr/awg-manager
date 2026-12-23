@@ -298,6 +298,7 @@
 	"settings_update_in_progress": "Updating... do not close the page",
 	"settings_update_version_available": "Version {version} is available",
 	"settings_update_latest": "The latest version is installed",
+	"settings_update_never_checked": "Updates have not been checked since the panel started",
 	"settings_update_checked": "AWGM {version} · checked {date}",
 	"settings_update_whats_new": "What's new",
 	"settings_update_install_title": "Installing updates",

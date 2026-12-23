@@ -168,3 +168,22 @@ describe('UpdateSection: opkg работает дольше ожидания', (
 		expect(error).toHaveBeenCalledExactlyOnceWith(m.settings_update_no_response());
 	});
 });
+
+// После запуска панели Go отдаёт нулевое время проверки.
+describe('UpdateSection: проверок ещё не было', () => {
+	afterEach(cleanup);
+	const never: UpdateInfo = { available: false, currentVersion: '2.22.2', checkedAt: '0001-01-01T00:00:00Z', checking: false };
+
+	it('не утверждает, что версия последняя, и не пишет дату', () => {
+		render(UpdateSection, { props: { updateInfo: never } });
+		expect(screen.getByText(m.settings_update_never_checked())).toBeInTheDocument();
+		expect(screen.queryByText(m.settings_update_latest())).not.toBeInTheDocument();
+		expect(screen.getByText('AWGM 2.22.2')).toBeInTheDocument();
+	});
+
+	it('рядом с причиной отказа о проверках не пишет', () => {
+		render(UpdateSection, { props: { updateInfo: { ...never, upgradeError: 'upgrade FAILED: opkg rc=0' } } });
+		expect(screen.queryByText(m.settings_update_never_checked())).not.toBeInTheDocument();
+		expect(screen.getByText('upgrade FAILED: opkg rc=0')).toBeInTheDocument();
+	});
+});

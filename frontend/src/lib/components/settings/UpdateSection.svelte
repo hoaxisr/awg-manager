@@ -25,6 +25,9 @@
 	let confirmVersion = $state('');
 	let showChangelog = $state(false);
 
+	// Нулевое время Go: с запуска панели проверок не было.
+	const neverChecked = $derived(!!updateInfo?.checkedAt?.startsWith('0001-'));
+
 	const failureHint = $derived(
 		updateInfo?.upgradeErrorHint === 'dns'
 			? m.settings_update_failed_hint_dns()
@@ -152,13 +155,15 @@
 		{:else if updateInfo?.error}
 			<DownloadErrorNotice error={updateInfo.error} hideSettingsLink />
 		{:else if !updateInfo?.upgradeError}
-			<span class="font-medium" class:update-available={updateInfo}>
-				{m.settings_update_latest()}
+			<span class="font-medium" class:update-available={updateInfo && !neverChecked}>
+				{neverChecked ? m.settings_update_never_checked() : m.settings_update_latest()}
 			</span>
 		{/if}
 		{#if updateInfo && !op.upgrading}
 			<span class="setting-description">
-				{m.settings_update_checked({ version: updateInfo.currentVersion, date: formatDate(updateInfo.checkedAt) })}
+				{neverChecked
+					? `AWGM ${updateInfo.currentVersion}`
+					: m.settings_update_checked({ version: updateInfo.currentVersion, date: formatDate(updateInfo.checkedAt) })}
 			</span>
 		{/if}
 		{#if updateInfo?.warning}

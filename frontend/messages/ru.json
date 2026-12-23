@@ -304,6 +304,7 @@
 	"settings_update_in_progress": "Обновление... не закрывайте страницу",
 	"settings_update_version_available": "Доступна версия {version}",
 	"settings_update_latest": "Установлена последняя версия",
+	"settings_update_never_checked": "Обновления после запуска панели ещё не проверялись",
 	"settings_update_checked": "AWGM {version} · проверено {date}",
 	"settings_update_whats_new": "Что нового",
 	"settings_update_install_title": "Установка обновлений",
