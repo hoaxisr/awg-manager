@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+libc = "0.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "time", "process", "macros"] }
 awgm-proto = { path = "../awgm-proto" }
 
 [dev-dependencies]

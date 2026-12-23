@@ -154,6 +154,7 @@ dependencies = [
  "awgm-devkit",
  "awgm-proto",
  "axum",
+ "libc",
  "serde_json",
  "tokio",
 ]
