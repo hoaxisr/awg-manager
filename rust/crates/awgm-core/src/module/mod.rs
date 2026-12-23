@@ -247,7 +247,9 @@ struct Hand {
 struct Env {
     paths: Arc<Paths>,
     bus: Bus,
-    tunnels: Tunnels,
+    /// `None` — зависимость `tunnel` не выполнена.
+    tunnels: Option<Tunnels>,
+    boot: Boot,
 }
 
 impl Env {
@@ -282,9 +284,18 @@ impl Env {
     }
 }
 
+/// Запускать ли модули.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Boot {
+    Run,
+    /// Никогда — ни на старте, ни по просьбе, ни по событию (`awgm-core cleanup`). Процесс прежнего
+    /// ядра снимается, занять модуль и выполнить хук удаления можно.
+    Held,
+}
+
 /// Записи реестра — через `adopt`: задача-владелец на каждый модуль, запуск — в ней.
-pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Tunnels) -> Modules {
-    let env = Env { paths: Arc::new(paths), bus, tunnels };
+pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Option<Tunnels>, boot: Boot) -> Modules {
+    let env = Env { paths: Arc::new(paths), bus, tunnels, boot };
     let m = Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: Some(env) }) };
     for s in m.x.reg.slots() {
         let f = match &s.installed {

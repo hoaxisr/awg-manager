@@ -397,11 +397,20 @@ async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleName>, stop: 
 
 /// Отказ операции `what` над модулем: в журнал и в `View`.
 fn fail(view: &Mutex<View>, what: &str, name: ModuleName, e: OpError) {
+    log_failure(what, &name, &e);
+    lock(view).errors.insert(name, e);
+}
+
+fn log_failure(what: &str, name: &ModuleName, e: &OpError) {
     // Отказ хука в журнал уже написал владелец модуля.
     if e.code != Code::HookFailed {
         log::error(format_args!("модуль {name}: {what}: {}", escape(&e.message)));
     }
-    lock(view).errors.insert(name, e);
+}
+
+/// Модулю `m` нужен `name`.
+fn needs(m: &ModuleInfo, name: &ModuleName) -> bool {
+    m.manifest.as_ref().is_some_and(|m| m.requires.modules.contains(name))
 }
 
 /// Удаление модуля (B22) — общее для ручки и `cleanup`. Отказ до удаления `current` оставляет
@@ -419,16 +428,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
             HookError::Closed => action_error(name.as_str(), ActionError::Closed).into(),
         })?;
     }
-    let unless_forced = |r: Result<(), OpError>| match r {
-        Err(e) if force => {
-            log::warn(format_args!("модуль {name}: удаление продолжено: {}", escape(&e.message)));
-            Ok(())
-        }
-        r => r,
-    };
-    unless_forced(ctx.ndms.remove_labeled(name).await.map(drop).map_err(|e| guest_error(e).into()))?;
-    let (ndm, n) = (ctx.cfg.ndm.clone(), name.clone());
-    unless_forced(files(move || disk::remove_hook_files(&ndm, &n).map(drop)).await)?;
+    unmark(ctx, name, force).await?;
     // До каталога: модуль, установленный заново, не должен получить прежнее право (R018).
     ctx.exclusive.forget(name).await.map_err(|e| OpError::new(Code::Internal, e.text()))?;
     if settings == Settings::Delete {
@@ -450,6 +450,50 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     .await?;
     log::info(format_args!("модуль {name} удалён"));
     Ok(())
+}
+
+/// Снять то, что узнаётся по метке модуля (Q3): интерфейсы NDMS и файлы хуков NDM. С `force` отказ —
+/// `W` (В6).
+async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError> {
+    let unless_forced = |r: Result<(), OpError>| match r {
+        Err(e) if force => {
+            log::warn(format_args!("модуль {name}: удаление продолжено: {}", escape(&e.message)));
+            Ok(())
+        }
+        r => r,
+    };
+    unless_forced(ctx.ndms.remove_labeled(name).await.map(drop).map_err(|e| guest_error(e).into()))?;
+    let (ndm, n) = (ctx.cfg.ndm.clone(), name.clone());
+    unless_forced(files(move || disk::remove_hook_files(&ndm, &n).map(drop)).await)
+}
+
+/// Все модули каталога (B26): зависимые раньше тех, кто им нужен. Отказ — в журнал и в возврат, а
+/// модуль удаляется ещё раз с `force`. Не вышло и так (процесс не снялся, раскладка не наша) —
+/// снимаются хотя бы его метки; право на группу и файлы — дело вызвавшего. К возврату процесс
+/// прежнего ядра снят или назван в отказе — у каждого модуля.
+pub async fn remove_all(ctx: &Ctx) -> Vec<(ModuleName, OpError)> {
+    let mut left: Vec<ModuleInfo> = ctx.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
+    let mut failed = Vec::new();
+    while !left.is_empty() {
+        // Зависят друг от друга — порядок любой.
+        let next = left.iter().position(|m| !left.iter().any(|o| needs(o, &m.name))).unwrap_or(0);
+        let name = left.remove(next).name;
+        let Err(e) = remove(ctx, &name, Settings::Keep, false).await else { continue };
+        log_failure("удаление", &name, &e);
+        let again = remove(ctx, &name, Settings::Keep, true).await.err();
+        failed.push((name.clone(), e.clone()));
+        if let Some(again) = again {
+            if again != e {
+                log_failure("удаление", &name, &again);
+                failed.push((name.clone(), again));
+            }
+            // `remove` мог отказать раньше занятия, а оно и ждёт снятия прежнего процесса.
+            let _claim = ctx.modules.claim(name.as_str()).await;
+            // С `force` отказа нет.
+            let _ = unmark(ctx, &name, true).await;
+        }
+    }
+    failed
 }
 
 enum Op {
@@ -606,8 +650,7 @@ impl Installer {
             if v.operation.is_some() {
                 return Err(Refused::Busy);
             }
-            let needs = |o: &super::ModuleInfo| o.manifest.as_ref().is_some_and(|o| o.requires.modules.contains(&m.name));
-            let dependents: Vec<ModuleName> = list.iter().filter(|o| needs(o)).map(|o| o.name.clone()).collect();
+            let dependents: Vec<ModuleName> = list.iter().filter(|o| needs(o, &m.name)).map(|o| o.name.clone()).collect();
             if !dependents.is_empty() {
                 return Err(Refused::Dependents(dependents));
             }
@@ -662,7 +705,7 @@ mod tests {
     use crate::module::sup::STOP_BOUND;
     use crate::module::exclusive::{Refusal, tests::service_at};
     use crate::module::sup::tests::{alive, edit, hold, mkfifo, module, wait_dead, with_hook};
-    use crate::module::{Found, Installed, Paths, Registry};
+    use crate::module::{Boot, Found, Installed, Paths, Registry};
     use crate::ndms::forms;
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
@@ -847,7 +890,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let reg = Registry::new(mods).unwrap();
         let ex = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg.clone());
         let p = Paths { run: d.join("run"), data: d.join("data") };
-        let m = crate::module::spawn(reg, p, w.bus.clone(), t.clone());
+        let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
         let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
         let wan = watch::channel(0).0;
         let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
@@ -1049,6 +1092,24 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         assert_eq!((x.removals(), x.has("data/aa.json")), (1, true));
         x.gone().await;
         assert!(crate::log::take_lines().iter().any(|l| l.contains("модуль aa удалён")));
+        x.fin().await;
+    }
+
+    // B26. Хук `aa` отказал, модули нужны друг другу. Мутации: без прохода с `force` → `aa` остался;
+    // `unwrap_or(0)` → паника; отказ не в возврате; настройки удаляются — красный.
+    #[tokio::test]
+    async fn remove_all_forces_refused_b26() {
+        let needs = |n: &'static str| move |m: &mut Manifest| m.requires.modules = vec![name(n)];
+        let x = ix(|d| vec![
+            Found::Ok(put(d, "aa", &with_hook("exit 0", "exit 1"), needs("bb"))),
+            Found::Ok(put(d, "bb", &with_hook("exit 0", NO_HOOK), needs("aa"))),
+        ]).await;
+        let cfg = Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space };
+        let failed = remove_all(&Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() }).await;
+        assert_eq!(failed.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::HookFailed)]);
+        assert!(x.m.list().is_empty() && !x.has("mods/aa") && !x.has("mods/bb") && !x.has(HOOK_FILE));
+        assert_eq!((x.log(), x.removals()), (vec!["хук".to_owned()], 1));
+        assert!(x.has("data/aa.json") && x.has("data/bb.json"));
         x.fin().await;
     }
 

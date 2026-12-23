@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Env, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path};
+use super::{ActionError, Boot, Env, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path};
 use crate::bus::{Bus, Event};
 use crate::log;
 use crate::tunnel::record::TunnelId;
@@ -464,7 +464,9 @@ pub(crate) struct Owner {
     reg: Registry,
     paths: Arc<Paths>,
     bus: Bus,
-    tunnels: Tunnels,
+    tunnels: Option<Tunnels>,
+    /// `Boot::Held`: модуль всегда занят.
+    held: bool,
     rx: mpsc::UnboundedReceiver<Cmd>,
     /// Без границы буфера: разбор — без ожиданий снаружи (проверка туннеля — в `checks`).
     tap: mpsc::UnboundedReceiver<Arc<Event>>,
@@ -530,6 +532,7 @@ impl Owner {
             paths: env.paths.clone(),
             bus: env.bus.clone(),
             tunnels: env.tunnels.clone(),
+            held: env.boot == Boot::Held,
             rx,
             tap: env.bus.tap(),
             run: None,
@@ -550,7 +553,7 @@ impl Owner {
 
     pub(crate) async fn run(mut self) {
         let begin = !self.closed() && self.oust().await;
-        if self.closed() {
+        if self.closed() || self.held && begin {
             self.set(ModuleState::Stopped, None);
         } else if begin {
             self.begin();
@@ -598,9 +601,9 @@ impl Owner {
         self.closing || self.reg.lock().closed
     }
 
-    /// Модуль занят (`Modules::claim`): не запускать.
+    /// Модуль занят (`Modules::claim` или `Boot::Held`): не запускать.
     fn claimed(&self) -> bool {
-        lock(&self.slot.sh).claimed
+        self.held || lock(&self.slot.sh).claimed
     }
 
     fn manifest(&self) -> Arc<Manifest> {
@@ -902,6 +905,7 @@ impl Owner {
 
     /// Зависимость `tunnel` (C1): включён и интерфейс поднят (`is_up`); ответ — в цикл.
     fn check(&mut self, dep: Dep, by: Met) {
+        let Some(t) = self.tunnels.clone() else { return };
         if let Some(c) = self.flying.iter_mut().find(|c| c.dep == dep) {
             if c.again != Some(Met::Event) {
                 c.again = Some(by);
@@ -909,7 +913,6 @@ impl Owner {
             return;
         }
         self.flying.push(Check { dep: dep.clone(), by, again: None });
-        let t = self.tunnels.clone();
         self.checks.spawn(async move {
             // Негодный id — такого туннеля нет и не будет.
             let up = match dep.id.parse::<TunnelId>() {
@@ -1360,7 +1363,7 @@ pub(crate) mod tests {
         let tap = w.bus.tap();
         let fifos = mods.iter().flat_map(fifos).collect();
         let reg = Registry::of(mods);
-        let m = crate::module::spawn(reg.clone(), p, w.bus.clone(), t.clone());
+        let m = crate::module::spawn(reg.clone(), p, w.bus.clone(), Some(t.clone()), Boot::Run);
         Mx { f, d, w, t, m, reg, tap, seen: VecDeque::new(), fifos, _hooks: hooks }
     }
 
@@ -1689,6 +1692,36 @@ pub(crate) mod tests {
         x.fin().await;
     }
 
+    // П14, R009. `Boot::Held`: прежний процесс снят, запуска нет ни на старте, ни по просьбе, ни по
+    // событию, ни после отпущенного занятия, а хук удаления идёт. Мутации: `begin()` на старте;
+    // `claimed` не смотрит на `held`; `Held` пропускает `oust` → красный.
+    #[tokio::test]
+    async fn held_ousts_but_never_starts() {
+        let x = mx(|_| Vec::new()).await;
+        let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
+        std::fs::create_dir_all(x.d.join("run/mod-hello")).unwrap();
+        let hello = module(&x.d, "hello", "exit 0");
+        let dep = |m: &mut Manifest| m.requires.modules = vec!["hello".parse().unwrap()];
+        let reg = Registry::of(vec![hello, edit(module(&x.d, "aa", "exit 0"), dep)]);
+        let m = crate::module::spawn(reg, paths(&x.d), x.w.bus.clone(), None, Boot::Held);
+        m.sync().await;
+        assert_eq!(orphan::holder(&x.d.join("run/mod-hello.lock")).unwrap(), None, "процесс не снят");
+        old.wait().unwrap();
+        for n in ["hello", "aa"] {
+            assert_eq!(m.state(n), Some(Stopped));
+            assert_eq!(m.start(n).await, Err(ActionError::Conflict(Stopped)));
+        }
+        x.publish(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: Running });
+        let c = m.claim("hello").await.unwrap();
+        c.hook().await.unwrap();
+        drop(c);
+        m.sync().await;
+        // Одна строка — хук удаления.
+        assert_eq!((m.start("hello").await, x.count("hello"), x.count("aa")), (Err(ActionError::Conflict(Stopped)), 1, 0));
+        m.shutdown().await;
+        x.fin().await;
+    }
+
     // Мутация: `claim` не снимает ожидание → событие о зависимости меняет состояние, красный.
     #[tokio::test]
     async fn claim_dependency_event_does_not_launch() {
@@ -1811,7 +1844,7 @@ sleep 1000 while 1'"#,
         let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
         std::fs::create_dir_all(x.d.join("run/mod-hello")).unwrap();
         let reg = Registry::new(vec![broken_hello()]).unwrap();
-        let m = crate::module::spawn(reg, paths(&x.d), x.w.bus.clone(), x.t.clone());
+        let m = crate::module::spawn(reg, paths(&x.d), x.w.bus.clone(), Some(x.t.clone()), Boot::Run);
         wait_dead(old.id() as i32).await;
         assert_eq!(old.wait().unwrap().signal(), Some(libc::SIGTERM));
         m.sync().await;
@@ -3609,7 +3642,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         let me = module(&x.d, "hello", "exit 0");
         let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
         let (_tx, rx) = mpsc::unbounded_channel();
-        let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: x.t.clone() };
+        let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: Some(x.t.clone()), boot: Boot::Run };
         let mut o = Owner::new(me, slot, x.reg.clone(), &env, rx);
         let dep = Dep { kind: DepKind::Tunnel, id: A.into() };
         o.spent.push(dep.clone());
@@ -3636,7 +3669,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         let me = module(&x.d, "hello", "exit 0");
         let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
         let (_tx, rx) = mpsc::unbounded_channel();
-        let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: x.t.clone() };
+        let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: Some(x.t.clone()), boot: Boot::Run };
         let mut o = Owner::new(me, slot, x.reg.clone(), &env, rx);
         // Такого туннеля нет: ответ — «не поднят».
         o.wait = Some(Wait::Blocked(Dep { kind: DepKind::Tunnel, id: A.into() }));

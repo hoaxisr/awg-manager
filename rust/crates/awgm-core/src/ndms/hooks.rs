@@ -159,6 +159,21 @@ fn install_one(path: &Path, body: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Снимает `50-awgm-core.sh` из всех каталогов хуков (удаление пакета); нет файла — успех. Все
+/// каталоги пробуются; наружу — первая ошибка.
+pub fn remove(ndm_dir: &Path) -> io::Result<()> {
+    let mut first = None;
+    for d in HOOK_DIRS {
+        let path = ndm_dir.join(d).join(SCRIPT_NAME);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            first.get_or_insert(io::Error::new(e.kind(), format!("{}: {e}", path.display())));
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
 /// Читатель spool. `stop()` — упорядоченная остановка (дожидается задачи); брошенный без
 /// `stop()` читатель (Drop) снимает задачу и так же синхронно сносит каталог spool.
 pub struct SpoolReader {
@@ -564,6 +579,26 @@ mod tests {
     }
     fn line(id: &str) -> String {
         format!("type=iflayerchanged&id={id}&system_name=nwg0&layer=conf&level=running&address=&t=12.5\n")
+    }
+
+    // Отказ в одном каталоге остальные не держит. Мутации: остановиться на первом отказе → скрипт
+    // остался; `NotFound` — отказ → `Err` на чистом роутере, красный.
+    #[test]
+    fn remove_takes_all_scripts_and_only_them() {
+        let t = TmpDir::new("rmhooks");
+        remove(&t).unwrap();
+        install(&t, &t.join("events")).unwrap();
+        let other = t.join(HOOK_DIRS[0]).join("50-awgm-hello-x.sh");
+        std::fs::write(&other, "x").unwrap();
+        // Не снять: на месте файла каталог.
+        let stuck = t.join(HOOK_DIRS[0]).join(SCRIPT_NAME);
+        std::fs::remove_file(&stuck).unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+        let e = remove(&t).unwrap_err();
+        assert!(e.to_string().starts_with(stuck.to_str().unwrap()), "{e}");
+        assert!(HOOK_DIRS[1..].iter().all(|d| !t.join(d).join(SCRIPT_NAME).exists()) && other.exists());
+        std::fs::remove_dir(&stuck).unwrap();
+        remove(&t).unwrap();
     }
 
     #[test]

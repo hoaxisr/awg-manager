@@ -119,7 +119,7 @@ mod tests {
 
     use super::*;
     use crate::http::{App, router};
-    use crate::module::{Paths, Registry, test_module};
+    use crate::module::{Boot, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::supervisor;
@@ -192,7 +192,7 @@ mod tests {
             test_module(&d, "bad", "exit 1"),
         ];
         let mut tap = w.bus.tap();
-        let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data") }, w.bus.clone(), t.clone());
+        let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data") }, w.bus.clone(), Some(t.clone()), Boot::Run);
         m.ready(&"hello".parse().unwrap(), crate::VERSION).await.unwrap();
         while m.state("bad") != Some(ModuleState::Failed) {
             tap.recv().await.unwrap();

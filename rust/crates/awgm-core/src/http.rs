@@ -555,7 +555,7 @@ mod tests {
     use tokio::sync::mpsc;
     use tower::ServiceExt;
 
-    use crate::module::{Broken, Found, Installed, Paths, Registry, test_module};
+    use crate::module::{Boot, Broken, Found, Installed, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::{Observed, State as St};
@@ -635,7 +635,7 @@ mod tests {
         fn registry(&mut self, reg: Registry) -> Modules {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
-            let m = crate::module::spawn(reg, p, self.w.bus.clone(), self.t.clone());
+            let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
             self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()) });
             m
         }
