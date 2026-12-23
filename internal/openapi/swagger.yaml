@@ -8374,6 +8374,11 @@ definitions:
         type: string
       error:
         type: string
+      errorCode:
+        description: ErrorCode — код отказа, у которого есть перевод; пусто — показать
+          Error.
+        example: UPDATE_NO_CHECKSUM
+        type: string
       progress:
         type: number
     type: object
@@ -9720,6 +9725,15 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/api.autolistStatusResponse'
+        "409":
+          description: AUTOLIST_NEED_API_KEY — auth is on but there is no API key;
+            UPDATE_NO_CHECKSUM — the repository index has no checksum for the package
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
       summary: Install Autolist satellite
@@ -21404,8 +21418,9 @@ paths:
         "409":
           description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
             — a restore is running; UPDATE_VERSION_CHANGED — the latest check found
-            another version, re-read /system/update/check; UPDATE_NO_CHECKSUM — the
-            repository index has no checksum for the package
+            another version, re-read /system/update/check; UPDATE_CHECK_REQUIRED —
+            no version to install is known, run /system/update/check first; UPDATE_NO_CHECKSUM
+            — the repository index has no checksum for the package
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":

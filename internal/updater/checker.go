@@ -17,6 +17,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/sys/appver"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 	"github.com/hoaxisr/awg-manager/internal/sys/semver"
 )
 
@@ -159,7 +160,7 @@ var startDetachedUpgrade = func(ipkPath string, done func(error)) error {
 
 func downloadPackage(ctx context.Context, downloadURL, wantSHA256, packageName string, dl Downloader) (string, error) {
 	if wantSHA256 == "" {
-		return "", fmt.Errorf("%s: %w", packageName, ErrNoChecksum)
+		return "", fmt.Errorf("%s: %w", packageName, opkg.ErrNoChecksum)
 	}
 	if dl == nil {
 		dl = newDefaultDownloader()

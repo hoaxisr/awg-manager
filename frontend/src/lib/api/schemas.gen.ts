@@ -2960,6 +2960,7 @@ const fircpkg_OpStatus: v.GenericSchema = v.looseObject({
 	busy: v.optional(v.nullable(v.boolean())),
 	busyAction: v.optional(v.nullable(v.string())),
 	error: v.optional(v.nullable(v.string())),
+	errorCode: v.optional(v.nullable(v.string())),
 	progress: v.optional(v.nullable(v.number())),
 });
 

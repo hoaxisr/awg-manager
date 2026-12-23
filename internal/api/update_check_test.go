@@ -16,6 +16,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 )
 
@@ -153,8 +154,8 @@ func TestApplyConflict(t *testing.T) {
 		{updater.ErrUpgradeInProgress, "UPGRADE_IN_PROGRESS", true},
 		{fmt.Errorf("apply: %w", updater.ErrRestoreInProgress), "RESTORE_IN_PROGRESS", true},
 		{updater.ErrVersionChanged, "UPDATE_VERSION_CHANGED", true},
-		{fmt.Errorf("awg-manager: %w", updater.ErrNoChecksum), "UPDATE_NO_CHECKSUM", true},
-		{errors.New("no download URL"), "", false},
+		{fmt.Errorf("awg-manager: %w", opkg.ErrNoChecksum), "UPDATE_NO_CHECKSUM", true},
+		{errors.New("disk full"), "", false},
 	} {
 		if _, code, ok := applyConflict(c.err); code != c.code || ok != c.ok {
 			t.Errorf("%v: code %q ok %v, want %q %v", c.err, code, ok, c.code, c.ok)
@@ -198,9 +199,9 @@ func TestUpdateHandler_Apply_ConfirmedVersion(t *testing.T) {
 		status           int
 	}{
 		// Проверок ещё не было: ставить нечего, но и другой версии нет.
-		{"с версией", `{"version":"9.9.9"}`, "INTERNAL_ERROR", http.StatusInternalServerError},
-		{"без тела", "", "INTERNAL_ERROR", http.StatusInternalServerError},
-		{"без версии", "{}", "INTERNAL_ERROR", http.StatusInternalServerError},
+		{"с версией", `{"version":"9.9.9"}`, "UPDATE_CHECK_REQUIRED", http.StatusConflict},
+		{"без тела", "", "UPDATE_CHECK_REQUIRED", http.StatusConflict},
+		{"без версии", "{}", "UPDATE_CHECK_REQUIRED", http.StatusConflict},
 		{"не JSON", "{", "INVALID_JSON", http.StatusBadRequest},
 	} {
 		rr := perform(newUpdateHandlerForTest(t, false).Apply, http.MethodPost, "/api/system/update/apply", c.body)

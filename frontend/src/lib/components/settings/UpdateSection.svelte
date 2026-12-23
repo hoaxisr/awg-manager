@@ -7,6 +7,7 @@
 	import ChangelogModal from './ChangelogModal.svelte';
 	import DownloadErrorNotice from '$lib/components/downloads/DownloadErrorNotice.svelte';
 	import { downloadErrorToText } from '$lib/utils/downloadError';
+	import { packageErrorText } from '$lib/utils/packageError';
 	import { formatDate } from '$lib/utils/format';
 	import type { UpdateInfo } from '$lib/types';
 	import { pageState } from './pageState.svelte';
@@ -92,7 +93,7 @@
 				updateInfo = await api.checkUpdate(true).catch(() => updateInfo);
 				notifications.error(m.settings_update_version_changed());
 			} else {
-				const error = code === 'UPDATE_NO_CHECKSUM' ? m.settings_update_no_checksum() : downloadErrorToText(e);
+				const error = packageErrorText(code) ?? downloadErrorToText(e);
 				notifications.error(m.settings_update_start_failed({ error }));
 			}
 			op.upgrading = false;

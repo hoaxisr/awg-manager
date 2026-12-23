@@ -269,7 +269,7 @@ func (s *Service) DownloadPackage(ctx context.Context, channel, packageName stri
 // ApplyUpgrade ставит обновление, найденное последней проверкой. version —
 // версия, которую подтвердил человек; фоновая проверка могла найти уже другую,
 // тогда ErrVersionChanged. Пустая version — поставить ту, что есть. Проверка не
-// нашла никакой (упала или ещё не шла) — отказ applyUpgrade «сначала проверка».
+// нашла никакой (упала или ещё не шла) — ErrCheckRequired.
 func (s *Service) ApplyUpgrade(ctx context.Context, version string) error {
 	info := s.GetCached()
 	if version != "" && info.LatestVersion != "" && info.LatestVersion != version {
@@ -285,7 +285,7 @@ func (s *Service) applyUpgrade(ctx context.Context, info *UpdateInfo) error {
 		return ErrRestoreInProgress
 	}
 	if info.DownloadURL == "" {
-		return fmt.Errorf("no download URL available, run check first")
+		return ErrCheckRequired
 	}
 	s.mu.Lock()
 	if s.upgrading {

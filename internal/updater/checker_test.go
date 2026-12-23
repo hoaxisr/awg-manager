@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/downloader"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // --- archSuffix sanity check (the function lives in repo.go now) ---
@@ -301,7 +302,7 @@ func TestDownloadPackage_RefusesWithoutChecksum(t *testing.T) {
 			return downloader.FileResult{}, nil
 		},
 	}}
-	if _, err := svc.DownloadPackage(context.Background(), "stable", "firc"); !errors.Is(err, ErrNoChecksum) || !strings.Contains(err.Error(), "firc") {
+	if _, err := svc.DownloadPackage(context.Background(), "stable", "firc"); !errors.Is(err, opkg.ErrNoChecksum) || !strings.Contains(err.Error(), "firc") {
 		t.Fatalf("err = %v, want отказ с причиной", err)
 	}
 }

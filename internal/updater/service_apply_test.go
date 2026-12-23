@@ -43,12 +43,12 @@ func TestServiceApplyUpgrade_NoDownloadURLDoesNotSetUpgrading(t *testing.T) {
 	}
 
 	err1 := svc.ApplyUpgrade(context.Background(), "")
-	if err1 == nil || !strings.Contains(err1.Error(), "no download URL") {
-		t.Fatalf("first ApplyUpgrade error = %v, want no download URL", err1)
+	if !errors.Is(err1, ErrCheckRequired) {
+		t.Fatalf("first ApplyUpgrade error = %v, want ErrCheckRequired", err1)
 	}
 	err2 := svc.ApplyUpgrade(context.Background(), "")
-	if err2 == nil || !strings.Contains(err2.Error(), "no download URL") {
-		t.Fatalf("second ApplyUpgrade error = %v, want no download URL (not ErrUpgradeInProgress)", err2)
+	if !errors.Is(err2, ErrCheckRequired) {
+		t.Fatalf("second ApplyUpgrade error = %v, want ErrCheckRequired (not ErrUpgradeInProgress)", err2)
 	}
 }
 
@@ -140,7 +140,7 @@ func TestApplyUpgrade_NoCheckResultIsNotVersionChange(t *testing.T) {
 	for name, cached := range map[string]*UpdateInfo{"кэш пуст": nil, "проверка упала": {Error: "timeout"}} {
 		svc := &Service{cached: cached}
 		err := svc.ApplyUpgrade(context.Background(), "2.22.2")
-		if err == nil || errors.Is(err, ErrVersionChanged) || !strings.Contains(err.Error(), "run check first") {
+		if !errors.Is(err, ErrCheckRequired) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}

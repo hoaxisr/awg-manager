@@ -25,6 +25,9 @@ const (
 	maxUpdateErr = 512
 )
 
+// ErrNoChecksum — в списке пакетов репозитория нет контрольной суммы.
+var ErrNoChecksum = errors.New("в списке пакетов репозитория нет контрольной суммы — пакет не скачан и не установлен")
+
 // Update — `opkg update`.
 func Update(ctx context.Context, bin string) error {
 	res, err := exec.RunWithOptions(ctx, bin, []string{"update"}, exec.Options{Timeout: updateTimeout})

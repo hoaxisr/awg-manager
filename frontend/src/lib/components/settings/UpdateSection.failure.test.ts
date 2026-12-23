@@ -86,15 +86,18 @@ describe('UpdateSection: подтверждённая версия', () => {
 		expect(screen.getByRole('button', { name: m.common_update() })).toBeEnabled();
 	});
 
-	it('нет контрольной суммы — текст из словаря, а не ответ сервера', async () => {
+	it.each([
+		['UPDATE_NO_CHECKSUM', m.settings_update_no_checksum()],
+		['UPDATE_CHECK_REQUIRED', m.settings_update_check_required()],
+	])('отказ %s — текст из словаря, а не ответ сервера', async (code, text) => {
 		const error = vi.spyOn(notifications, 'error');
 		applyUpdateMock.mockRejectedValue(
-			Object.assign(new Error('сырой текст'), { status: 409, body: { code: 'UPDATE_NO_CHECKSUM', message: 'сырой текст' } }),
+			Object.assign(new Error('сырой текст'), { status: 409, body: { code, message: 'сырой текст' } }),
 		);
 		render(UpdateSection, { props: { updateInfo: { ...available } } });
 		await confirmUpdate();
 		await waitFor(() =>
-			expect(error).toHaveBeenCalledWith(m.settings_update_start_failed({ error: m.settings_update_no_checksum() })),
+			expect(error).toHaveBeenCalledWith(m.settings_update_start_failed({ error: text })),
 		);
 	});
 });

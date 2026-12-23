@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // opsHost — поддельные демон и opkg с общим журналом вызовов. Пакет «ставится»
@@ -29,6 +32,7 @@ type opsHost struct {
 	running, autostart bool
 	installVersion     string
 	updateErr          error
+	fetchErr           error
 	installErr         error
 	removeErr          error
 	updateGate         chan struct{}
@@ -150,7 +154,7 @@ func (h *opsHost) Install(_ context.Context, target string) error {
 // fetch — пакет из канала панели: файл, который «Обновить» ставит.
 func (h *opsHost) fetch(context.Context) (string, error) {
 	h.calls = append(h.calls, "fetch")
-	return "/tmp/firc_new.ipk", nil
+	return "/tmp/firc_new.ipk", h.fetchErr
 }
 
 func (h *opsHost) Remove(_ context.Context, name string) error {
@@ -680,6 +684,30 @@ func TestOps_OnFinishedCalledOnErrorToo(t *testing.T) {
 	h.wait(t)
 	if st := m.Status(); st.Error != "" {
 		t.Fatalf("status = %+v", st)
+	}
+}
+
+// Отказ без контрольной суммы панель переводит по коду; прочие идут текстом.
+func TestUpgrade_NoChecksumHasCode(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("firc: %w", opkg.ErrNoChecksum), `"errorCode":"UPDATE_NO_CHECKSUM"`},
+		{errors.New("нет сети"), ""},
+	} {
+		h := newOpsHost(t, StateReady)
+		h.fetchErr = c.err
+		m := h.manager()
+		if err := m.StartUpgrade(); err != nil {
+			t.Fatal(err)
+		}
+		h.wait(t)
+		body, _ := json.Marshal(m.Status())
+		if !strings.Contains(string(body), c.err.Error()) || !strings.Contains(string(body), c.code) ||
+			strings.Contains(string(body), "errorCode") != (c.code != "") {
+			t.Errorf("%v: status = %s", c.err, body)
+		}
 	}
 }
 

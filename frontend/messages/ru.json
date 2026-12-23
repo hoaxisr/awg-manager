@@ -285,6 +285,7 @@
 	"settings_update_start_failed": "Запуск обновления: {error}",
 	"settings_update_version_changed": "Доступна уже другая версия. Проверьте номер и подтвердите обновление ещё раз.",
 	"settings_update_no_checksum": "в списке пакетов репозитория нет контрольной суммы, пакет не скачан",
+	"settings_update_check_required": "сначала проверьте обновления: версия для установки ещё не найдена",
 	"settings_update_still_running": "Установка обновления ещё идёт. Когда она закончится, панель перезапустится сама.",
 	"settings_update_no_response": "Сервер не ответил после обновления",
 	"settings_update_failed": "Обновление не установлено",

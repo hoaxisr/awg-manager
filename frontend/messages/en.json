@@ -279,6 +279,7 @@
 	"settings_update_start_failed": "Starting update: {error}",
 	"settings_update_version_changed": "A different version is available now. Check the number and confirm the update again.",
 	"settings_update_no_checksum": "the repository package list has no checksum, the package was not downloaded",
+	"settings_update_check_required": "check for updates first: no version to install has been found yet",
 	"settings_update_still_running": "The update is still being installed. The panel will restart by itself when it is done.",
 	"settings_update_no_response": "The server did not respond after the update",
 	"settings_update_failed": "The update was not installed",
