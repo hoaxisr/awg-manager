@@ -46,8 +46,8 @@ pub enum NameError {
     Empty,
     #[error("имя ключа длиннее {NAME_MAX} символов")]
     TooLong,
-    #[error("в имени ключа управляющий символ")]
-    Control,
+    #[error("в имени ключа управляющий или невидимый символ")]
+    Hidden,
 }
 
 /// Проверенное имя ключа (B12).
@@ -63,10 +63,17 @@ pub fn name(s: &str) -> Result<Name, NameError> {
     if s.chars().count() > NAME_MAX {
         return Err(NameError::TooLong);
     }
-    if s.chars().any(char::is_control) {
-        return Err(NameError::Control);
+    if s.chars().any(hidden) {
+        return Err(NameError::Hidden);
     }
     Ok(Name(s.to_owned()))
+}
+
+/// Управляющий или невидимый символ. Список — как у видимых строк манифеста: в `awgm-proto`
+/// он закрыт внутри разбора манифеста.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 fn hex(b: &[u8]) -> String {
@@ -137,7 +144,15 @@ mod tests {
         assert!(name(&"я".repeat(NAME_MAX)).is_ok());
         assert_eq!(name(&"я".repeat(NAME_MAX + 1)), Err(NameError::TooLong));
         for bad in ["a\nb", "a\u{0}b", "a\u{85}b"] {
-            assert_eq!(name(bad), Err(NameError::Control), "{bad:?}");
+            assert_eq!(name(bad), Err(NameError::Hidden), "{bad:?}");
+        }
+        // Оба края каждого диапазона невидимых. Мутация: выкинуть или укоротить диапазон → красный.
+        for c in "\u{AD}\u{61C}\u{200B}\u{200F}\u{2028}\u{202E}\u{2060}\u{2064}\u{2066}\u{2069}\u{FEFF}".chars() {
+            assert_eq!(name(&format!("a{c}b")), Err(NameError::Hidden), "{c:?}");
+        }
+        // Соседи диапазонов — обычные символы.
+        for good in ["a\u{200A}b", "a\u{2010}b", "a\u{2027}b", "a\u{202F}b", "a\u{206A}b"] {
+            assert!(name(good).is_ok(), "{good:?}");
         }
     }
 
