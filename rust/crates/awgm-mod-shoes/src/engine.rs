@@ -108,12 +108,6 @@ pub struct DetectError {
     source: io::Error,
 }
 
-impl DetectError {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
 impl fmt::Display for DetectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -347,6 +341,6 @@ mod tests {
         let dir = TestDir::new("engine");
         let file = dir.file("plain", b"");
         let error = detect(&file.join("shoes"), MINIMUM_VERSION).expect_err("ENOTDIR");
-        assert_eq!(error.path(), file.join("shoes"));
+        assert!(error.to_string().contains("plain"), "{error}");
     }
 }

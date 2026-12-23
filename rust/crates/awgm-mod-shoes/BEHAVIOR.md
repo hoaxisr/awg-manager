@@ -173,17 +173,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   have been applied); an answer shoes does not give; an error status with shoes'
   message. Nothing is repeated. The 5 s are a limit on one wait, not a pause.
 
-- **B22 - Version of the running process.** Source: `clash.go` (`Version`,
-  `IsHealthy`), shoes `src/clash_api/router.rs`. `/version` says
-  `shoes <version>` without the build part; it is compared as in B2. It is the
-  package version, which carries the marker of B2 since `d6d54d69`.
-  Any answer means that the controller is up.
+- **B22 - Version of the running process.** Not used: a start that serves is
+  reported by the descriptor (B58), and the version is that of the binary (B2).
+  The call was removed after the review of 2026-12-23.
 
 - **B23 - Nodes and latency.** Source: `clash.go` (`GetProxies`, `HasOutbound`,
   `SelectorActive`), `internal/monitoring/clashstate.go`. Clients and groups come
   by name with kind, members, selected member and up to ten delay tests. The
-  latency is the last test; after a failed one there is none. An unknown name is
-  "none", not an error. A reload empties the history. A selector's own history
+  latency is the last test; after a failed one there is none. A reload empties
+  the history. A selector's own history
   has only tests made by its own name.
 
 - **B24 - Testing one node.** Source: `delaychecker.go`, shoes
@@ -200,35 +198,21 @@ tunnel interfaces that already exist, and never passes through the module itself
   names the members that answered. 504 means that every member failed: an empty
   result, not an error.
 
-- **B26 - Selecting and closing.** Source: `clash.go` (`SetSelector`). Selecting a
-  member applies to new connections. shoes refuses it for anything but a selector
-  and for a foreign member. One connection or all of them can be closed; one that
-  is gone already is not an error.
+- **B26 - Selecting.** Source: `clash.go` (`SetSelector`). Selecting a member
+  applies to new connections. shoes refuses it for anything but a selector and
+  for a foreign member.
 
-- **B27 - Connections.** Source: `clash.go` (`GetConnections`),
-  `frontend/src/lib/types/singboxConnections.ts`, shoes `src/control/flows.rs`.
-  Read once, or from the WebSocket on which shoes pushes the whole list at once
-  and then every second. `chains` starts with the last hop's client, then its
-  groups, then the hop before it. So `chains[0]` is the tunnel the traffic leaves
-  through: with B14 its tag, or `DIRECT`. A tunnel of several hops has to carry
-  its tag as the name of the last hop. `rule` shows a target as `via.<tag>`.
+- **B27-B29 - Connections and traffic by tunnel.** Not in the module. Nothing
+  read them, so the client of `/connections`, its stream, the sums by tag and the
+  closing of connections were removed after the review of 2026-12-23. They come
+  back with the page that shows them (Q9, Q12), from `clash.go`
+  (`GetConnections`) and `internal/singbox/traffic.go`: read the list record by
+  record, since Go drops a stream above 1 MiB, about 1300 connections.
 
-- **B28 - Traffic by tag.** Source: `internal/singbox/traffic.go`. Every name in a
-  chain is credited with the connection's bytes, once per connection. The
-  `via.<tag>` groups are left out. These sums cover open connections and fall
-  when one closes; the process totals include closed ones and only grow.
-
-- **B29 - No size limit on the list.** Source: `traffic.go` (`SetReadLimit`). Go
-  drops the stream when a list exceeds 1 MiB, about 1300 connections. Here the
-  list is decoded from the socket while it arrives, and one record is held at a
-  time. Memory depends on the longest record (shoes cuts rule texts at 4 KiB) and
-  on the number of tags, not on the number of connections. shoes itself sends no
-  list above 32 MiB; that is reported as such.
-
-- **B30 - End of the stream.** Source: `traffic.go` (`Run`). It ends when shoes
-  stops, or when its owner closes it, from another thread too, which also wakes a
-  waiting read. The client does not reconnect: Go's 3 s pause is dropped. The
-  owner opens a new stream when shoes has started.
+- **B30 - End of a stream.** Source: `traffic.go` (`Run`). The stream of the
+  rule list notices (B59) ends when shoes stops, or when its owner closes it
+  from another thread, which also wakes a waiting read. The client does not
+  reconnect: Go's 3 s pause is dropped.
 
 - **B31 - Groups and 2.x features of shoes.** Source: shoes
   `src/config/types/groups.rs`, `src/control/url_test.rs`, checked live. shoes has
@@ -292,7 +276,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   (`internal/mcp/localdeps/singbox_router.go`); neither is carried over yet. A
   selector starts at its first member. A group tag follows the rules of a tunnel
   tag and shares its namespace. Failure: refused for a group without members, a
-  repeated or unknown member, a taken tag, and load balancing. Not supported yet:
+  repeated or unknown member or a taken tag. Load balancing is not a kind of
+  the model. Not supported yet:
   `direct` or another group as a member, which 2.x allows.
 
   A selection: 2.x keeps it in `cache.db` (`experimental.cache_file` is always
@@ -947,7 +932,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 - **Q9 - Traffic numbers.** Per-tunnel traffic comes from `/connections`. Reading it
   on a timer is polling; as a WebSocket, shoes pushes it every second.
   Recommendation: WebSocket, open only while `viewers.present`. Decision:
-  accepted. The client is here (B27-B30); opening it waits for the core socket.
+  accepted. Opening it comes with the page; the module has no client for it now
+  (B27).
 - **Q10 - Rule-set files.** Who downloads them, and where they live. Decision:
   shoes downloads remote sets and keeps them in memory; a cache directory only
   when the user sets one, B35, B56.
@@ -1285,15 +1271,15 @@ are not reviewed yet and belong to later parts.
 | `TestFakeipWithConfig_*`, `TestFakeipGuard_*`, `TestGetStatus_FakeIPMode_*` | not needed: one configuration, written whole; the state is B49 |
 | `TestEnsurePolicyTunInbound`, `TestFilterPolicyTunInbound` | B13; merging of slots is dropped |
 | `TestClashClient_GetProxies`, `TestClashClient_HasOutbound`, `TestClashClient_SelectorActive` | ported: B23 |
-| `TestClashClient_HasOutbound_ClashDown`, `TestClashClient_IsHealthy` | B21, B22: "not reachable" is an error of its own, not "no such node" |
+| `TestClashClient_HasOutbound_ClashDown`, `TestClashClient_IsHealthy` | B21: "not reachable" is an error of its own, not "no such node" |
 | `TestClashClient_DelayTest` | ported: B24 |
 | `TestClashClient_DelayTestHonorsContext` | not ported: a running test cannot be cancelled; it ends with its timeout |
-| `TestClashClient_Version` | ported: B22 |
+| `TestClashClient_Version` | not needed: B22 |
 | `TestClashClient_SetSelector` | ported: B26 |
-| `TestClashClient_GetConnections` | ported: B27; ports as numbers are not needed, shoes sends text |
+| `TestClashClient_GetConnections` | not ported: B27, with the page that shows connections |
 | `TestClashClient_SetAddressConcurrent`, `TestClashPort_ReachesBaseConfig`, `TestSetClashController`, `TestOperator_ApplyClashPort`, `TestEffectiveClashPort` | not needed: a unix socket, no port to change |
-| `TestTrafficAggregator_Ingest`, `_IngestEmptyChains`, `_IngestCreditsEveryChainHop`, `_IngestDedupsWithinSingleConnection`, `_IngestAccumulatesAcrossConnections` | ported: B28 |
-| `TestTrafficAggregator_IngestBadJSON` | B30: an error that ends the stream, not a skipped message |
+| `TestTrafficAggregator_Ingest`, `_IngestEmptyChains`, `_IngestCreditsEveryChainHop`, `_IngestDedupsWithinSingleConnection`, `_IngestAccumulatesAcrossConnections` | not ported: B28, with the page that shows traffic |
+| `TestTrafficAggregator_IngestBadJSON` | not ported: B28; an error ends a stream of shoes, B30 |
 | `TestTrafficAggregator_Publish*`, `_WatchedPublishes`, `_IdleSkipsPublishButFeedsHistory` | later: publishing needs the core socket; Q12 |
 | `TestDelayChecker_CheckOne_Success`, `_CheckOne_Timeout`, `_Check_AllTunnels` | ported in part: B24 |
 | `TestDelayChecker_CheckOne_Retry*`, `_CheckOne_CtxCanceledDuringBackoff` | not needed: pauses are forbidden, B24 |

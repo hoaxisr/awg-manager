@@ -166,8 +166,6 @@ pub struct Group {
 pub enum GroupKind {
     Selector,
     UrlTest,
-    /// Refused: AWG Manager does not set up load balancing.
-    LoadBalance,
     /// The first member that works, in order.
     Fallback,
 }
@@ -193,13 +191,6 @@ pub struct Rule {
 /// A sing-box rule set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleSet {
-    /// A local file. shoes reads it at start and on reload only. A changed list
-    /// has to come under a new path: the configuration then differs and is
-    /// reloaded, and until the reload a restart still finds the old list.
-    File {
-        path: PathBuf,
-        format: RuleSetFormat,
-    },
     /// A list shoes downloads and refreshes itself.
     Remote {
         /// How shoes reports the list: 1-64 of `A-Z a-z 0-9 . _ -`. One name
@@ -270,9 +261,6 @@ pub enum ConfigError {
     DuplicateTunnelTag {
         tag: String,
     },
-    UnsupportedGroup {
-        tag: String,
-    },
     EmptyGroup {
         tag: String,
     },
@@ -331,12 +319,6 @@ impl fmt::Display for ConfigError {
             Self::InvalidFakeRange { value } => write!(f, "{value:?} is not a Fake DNS range"),
             Self::InvalidTunnelTag { tag } => write!(f, "{tag:?} is not a tunnel tag"),
             Self::DuplicateTunnelTag { tag } => write!(f, "tunnel tag {tag:?} is used twice"),
-            Self::UnsupportedGroup { tag } => {
-                write!(
-                    f,
-                    "group {tag:?}: the shoes module does not set up load balancing"
-                )
-            }
             Self::EmptyGroup { tag } => write!(f, "group {tag:?} has no member"),
             Self::DuplicateGroupMember { group, tag } => {
                 write!(f, "group {group:?} has tunnel {tag:?} twice")
@@ -587,7 +569,6 @@ fn client_group(group: &Group, tunnels: &[&str]) -> Result<String, ConfigError> 
         GroupKind::Fallback => {
             format!("fallback\n{check}  lazy: false\n  close_on_failure: true\n")
         }
-        GroupKind::LoadBalance => return Err(ConfigError::UnsupportedGroup { tag: tag() }),
     };
     if group.members.is_empty() {
         return Err(ConfigError::EmptyGroup { tag: tag() });
@@ -674,11 +655,6 @@ fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, C
         RuleSetFormat::Source => "singbox_json",
     };
     match set {
-        RuleSet::File { path, format } => Ok(format!(
-            "{{path: {}, format: {}}}",
-            quoted(absolute(path)?),
-            name(format)
-        )),
         RuleSet::Remote {
             name: label,
             url,
@@ -1156,9 +1132,12 @@ pub(crate) mod tests {
                 sources: strings(&["192.168.1.50", "192.168.1.64/26"]),
                 domain_suffixes: strings(&["example.com"]),
                 ip_cidrs: strings(&["203.0.113.0/24", "2001:db8::/32"]),
-                rule_sets: vec![RuleSet::File {
-                    path: dir.join("set.json"),
+                rule_sets: vec![RuleSet::Remote {
+                    name: "set".to_owned(),
+                    url: "https://lists.example/set.json".to_owned(),
                     format: RuleSetFormat::Source,
+                    update_interval: None,
+                    via: Target::Direct,
                 }],
                 target: Target::Tunnel("t-7f3k2q".to_owned()),
                 ..Rule::default()
@@ -1244,7 +1223,7 @@ pub(crate) mod tests {
   rules:
     - {domain: ["awgm-fake.invalid"]}
     - {domain_suffix: ["example.com"]}
-    - {path: "/run/x/set.json", format: singbox_json}
+    - {name: "set", url: "https://lists.example/set.json", format: singbox_json, download: {client_chain: {protocol: {type: direct}}, bootstrap_url: system}}
     - {domain_suffix: ["example.com", "example.org"]}
 
 - device_name: "opkgtun0"
@@ -1277,7 +1256,7 @@ pub(crate) mod tests {
       action: block
     - conditions: {domain: ["direct.example"]}
       client_chain: {protocol: {type: direct}}
-    - conditions: {all: [{source_ip_cidr: ["192.168.1.50/32", "192.168.1.64/26"]}, {any: [{domain_suffix: ["example.com"]}, {path: "/run/x/set.json", format: singbox_json}, {ip_cidr: ["203.0.113.0/24", "2001:db8::/32"]}]}]}
+    - conditions: {all: [{source_ip_cidr: ["192.168.1.50/32", "192.168.1.64/26"]}, {any: [{domain_suffix: ["example.com"]}, {name: "set", url: "https://lists.example/set.json", format: singbox_json, download: {client_chain: {protocol: {type: direct}}, bootstrap_url: system}}, {ip_cidr: ["203.0.113.0/24", "2001:db8::/32"]}]}]}
       client_chain: "via.t-7f3k2q"
       no_resolve: true
     - conditions: {domain_suffix: ["example.com", "example.org"]}
@@ -1719,17 +1698,6 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            edit(|c| {
-                c.rules[2].rule_sets[0] = RuleSet::File {
-                    path: PathBuf::from("lists/set.json"),
-                    format: RuleSetFormat::Source,
-                }
-            }),
-            ConfigError::InvalidPath {
-                path: PathBuf::from("lists/set.json")
-            }
-        );
-        assert_eq!(
             edit(|c| c.controller.secret = Secret::new("")),
             ConfigError::InvalidSecret
         );
@@ -1934,7 +1902,7 @@ pub(crate) mod tests {
     fn b34_selector_choices_are_kept_in_the_run_directory() {
         let run = Path::new("/run/x");
         let mut config = minimal();
-        config.controller.selection_file = crate::ConfigFile::in_dir(run).selections();
+        config.controller.selection_file = crate::process::ConfigFile::in_dir(run).selections();
         let yaml = render(&config).expect("renders");
         assert!(
             yaml.contains("\n- cache_file_path: \"/run/x/selections.json\"\n"),
@@ -1955,12 +1923,6 @@ pub(crate) mod tests {
         let refused = |groups| error(&with_groups(groups));
         let one = |tag: &str, kind, members: &[&str]| refused(vec![group(tag, kind, members)]);
         let selector = GroupKind::Selector;
-        assert_eq!(
-            one("g", GroupKind::LoadBalance, &["t-work"]),
-            ConfigError::UnsupportedGroup {
-                tag: "g".to_owned()
-            }
-        );
         assert_eq!(
             one("g", selector, &[]),
             ConfigError::EmptyGroup {
