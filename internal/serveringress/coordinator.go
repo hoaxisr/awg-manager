@@ -1299,7 +1299,10 @@ func (c *Coordinator) topologyForXrayConfig(cfg vlessserver.Config) IngressTopol
 		desired.PublicHostname = cfg.PublicDomain
 	} else if prev.TgPublicHostname == "" || prev.PublicHostname == prev.XrayPublicHostname {
 		desired.PublicHostname = ""
-		desired.TgPublicHostname = ""
+		// Домен, заданный самому Telegram-прокси, остаётся при нём.
+		if prev.TgPublicHostname == prev.XrayPublicHostname && len(c.activeTgConfig().Endpoints) == 0 {
+			desired.TgPublicHostname = ""
+		}
 	}
 	if cfg.PublicPort > 0 {
 		desired.XrayPublicPort = cfg.PublicPort

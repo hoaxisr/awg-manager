@@ -233,6 +233,37 @@ func TestDispatcherCard_WhileServicesStopped(t *testing.T) {
 	r.wantRoutes("снят в карточке", "a.example.com:t v.example.com:v w.example.com:v")
 }
 
+// VLESS остаётся без домена, пока Telegram стоит: домены Telegram при нём, и
+// маршрут не достаётся прежнему домену VLESS. VLESS без своего домена занимает
+// домены Telegram (:vt) — так и раньше, здесь это не проверяется.
+// Правка: в topologyForXrayConfig обнулять TgPublicHostname всегда; только при
+// совпадении с доменом VLESS.
+func TestVlessDomainCleared_TelegramStopped(t *testing.T) {
+	t.Parallel()
+	for vless, tc := range map[string]struct{ public, routes string }{
+		"v.example.com": {"a.example.com,b.example.com", "a.example.com:t b.example.com:t v.example.com:v"},
+		"a.example.com": {"a.example.com", "a.example.com:t"},
+	} {
+		r := newRealIngress(t)
+		r.saveVless(vless == "v.example.com", vless)
+		var eps []tgwebproxy.WebProxyEndpoint
+		for _, host := range splitDomains(tc.public) {
+			eps = append(eps, r.ep(host))
+		}
+		r.must(r.saveTg(eps...))
+		r.startTg(true)
+		r.startTg(false)
+		r.saveVless(vless == "v.example.com", "")
+		r.startTg(true)
+		if got := strings.ReplaceAll(r.routes(), ":vt", ":t"); got != tc.routes {
+			t.Errorf("домен VLESS %s: маршруты %q, ждали %q", vless, got, tc.routes)
+		}
+		if got := r.tg.GetInternalConfig().PublicHostname; got != tc.public {
+			t.Errorf("домен VLESS %s: public_hostname %q", vless, got)
+		}
+	}
+}
+
 // Домен добавляют, пока прокси стоит: чужая цель в выключенной записи — отказ с
 // причиной, а выключенный маршрут VLESS вместе с Telegram не включается.
 // Правка: пропускать выключенные записи в tgRouteConflict; в upsertRoute
