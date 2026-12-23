@@ -1003,6 +1003,36 @@ func TestTgWebProxy_UpdateConfig_BadPorts(t *testing.T) {
 	}
 }
 
+// Сохранение доменов через API: public_hostname прежней формы — первый домен, а в
+// настройке остаются все домены с маршрутом. Имя, чей маршрут Telegram ведёт на
+// другой адрес, — 409, и настройки не меняются.
+func TestTgWebProxy_UpdateConfig_Domains(t *testing.T) {
+	handler, svc, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	disp := cdndispatcher.New(cdndispatcher.Config{ListenAddr: "127.0.0.1:9009", Routes: []cdndispatcher.CDNRouteRule{
+		{Domain: "busy.example.com", RouteTelegram: true, TelegramTarget: "http://127.0.0.1:9099", Enabled: true},
+	}})
+	handler.SetCoordinator(serveringress.New(tempDir, nil, disp, svc))
+	for _, tc := range []struct {
+		second string
+		code   int
+	}{{"two.example.com", http.StatusOK}, {"busy.example.com", http.StatusConflict}} {
+		body := fmt.Sprintf(`{"scenario":"cdn_http","public_hostname":"one.example.com","endpoints":[{"id":"a","hostname":"one.example.com","listen_port":8084,"enabled":true},{"id":"b","hostname":%q,"listen_port":18084,"enabled":true}]}`, tc.second)
+		req := httptest.NewRequest(http.MethodPut, "http://192.168.10.1:2222/api/servers/tgwebproxy", strings.NewReader(body))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", getValidCSRFToken(t, handler, sessionToken))
+		w := httptest.NewRecorder()
+		handler.UpdateConfig(w, req)
+		if w.Code != tc.code || (tc.code != http.StatusOK && !strings.Contains(w.Body.String(), "busy.example.com")) {
+			t.Errorf("%s: %d %s", tc.second, w.Code, w.Body.String())
+		}
+		if got := svc.GetConfig(); got.PublicHostname != "one.example.com,two.example.com" || len(got.Endpoints) != 2 || got.Endpoints[1].Hostname != "two.example.com" {
+			t.Fatalf("%s: сохранено %q %+v", tc.second, got.PublicHostname, got.Endpoints)
+		}
+	}
+}
+
 // Новый порт мультиплексора доходит до диспетчера и переживает перезапуск, а
 // отказ оставляет обоих на прежнем: запрос через диспетчер отвечает всегда.
 func TestTgWebProxy_UpdateConfig_ListenPortReachesDispatcher(t *testing.T) {

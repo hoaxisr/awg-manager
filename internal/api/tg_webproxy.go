@@ -219,10 +219,10 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 		body.Config.DirectHost = *body.DirectHost
 		update = h.svc.UpdateConfigWithDirectHost
 	}
-	if err := h.updateConfig(body.Config, func() error {
+	if err := h.updateConfig(&body.Config, func() error {
 		return update(body.Config)
 	}); err != nil {
-		if errors.Is(err, serveringress.ErrListenPortTaken) {
+		if errors.Is(err, serveringress.ErrListenPortTaken) || errors.Is(err, serveringress.ErrDomainTaken) {
 			WriteError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -250,8 +250,8 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 }
 
 // updateConfig выполняет update под общим замком входа; новый порт
-// мультиплексора координатор передаёт диспетчеру.
-func (h *TgWebProxyHandler) updateConfig(cfg tgwebproxy.Config, update func() error) error {
+// мультиплексора и домены координатор передаёт диспетчеру.
+func (h *TgWebProxyHandler) updateConfig(cfg *tgwebproxy.Config, update func() error) error {
 	if h.coord == nil {
 		return update()
 	}
@@ -259,7 +259,7 @@ func (h *TgWebProxyHandler) updateConfig(cfg tgwebproxy.Config, update func() er
 	if h.adminPort != nil {
 		adminPort = h.adminPort()
 	}
-	return h.coord.UpdateTelegramConfig(cfg.ListenPort, cfg.Endpoints, adminPort, update)
+	return h.coord.UpdateTelegramConfig(cfg, adminPort, update)
 }
 
 func (h *TgWebProxyHandler) GetStatus(w http.ResponseWriter, r *http.Request) {

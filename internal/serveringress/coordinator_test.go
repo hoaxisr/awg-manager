@@ -1,12 +1,14 @@
 package serveringress
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1882,7 +1884,7 @@ func TestUpdateTelegramConfig_DispatcherFollowsPort(t *testing.T) {
 			}
 
 			updated := false
-			err := coord.UpdateTelegramConfig(tc.port, nil, 2222, func() error {
+			err := coord.UpdateTelegramConfig(&tgwebproxy.Config{ListenPort: tc.port}, 2222, func() error {
 				updated = true
 				return tc.updateErr
 			})
@@ -2009,7 +2011,7 @@ func TestUpdateTelegramConfig_RouteTargets(t *testing.T) {
 	coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 8085}})
 
 	failed := errors.New("отказ")
-	if err := coord.UpdateTelegramConfig(18500, nil, 2222, func() error { return failed }); !errors.Is(err, failed) {
+	if err := coord.UpdateTelegramConfig(&tgwebproxy.Config{ListenPort: 18500}, 2222, func() error { return failed }); !errors.Is(err, failed) {
 		t.Fatalf("отказ сервиса: %v", err)
 	}
 	for _, r := range disp.GetConfig().Routes {
@@ -2017,7 +2019,7 @@ func TestUpdateTelegramConfig_RouteTargets(t *testing.T) {
 			t.Errorf("после отказа цель %q стала %q", r.ID, r.TelegramTarget)
 		}
 	}
-	if err := coord.UpdateTelegramConfig(18500, nil, 2222, func() error { return nil }); err != nil {
+	if err := coord.UpdateTelegramConfig(&tgwebproxy.Config{ListenPort: 18500}, 2222, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range disp.GetConfig().Routes {
@@ -2095,7 +2097,7 @@ func TestUpdateTelegramConfig_BackendPorts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			coord := New(t.TempDir(), &mockXray{}, &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009"}}, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 8085}})
 			updated := false
-			err := coord.UpdateTelegramConfig(0, tc.endpoints, 2222, func() error { updated = true; return nil })
+			err := coord.UpdateTelegramConfig(&tgwebproxy.Config{Endpoints: tc.endpoints}, 2222, func() error { updated = true; return nil })
 			if updated != (tc.owner == "") {
 				t.Errorf("настройки изменены: %v (%v)", updated, err)
 			}
@@ -2210,6 +2212,202 @@ func TestValidatePanelPort(t *testing.T) {
 	}
 	if err := New(t.TempDir(), nil, nil, nil).ValidatePanelPort(9443); err != nil {
 		t.Errorf("без Telegram-прокси: %v", err)
+	}
+}
+
+// tgRoutes — домены, чьи запросы диспетчер отдаёт Telegram-прокси.
+func tgRoutes(d *mockDispatcher) string {
+	var out []string
+	for _, r := range d.GetConfig().Routes {
+		if r.Enabled && r.RouteTelegram {
+			out = append(out, r.Domain)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+// Сохранение настроек Telegram меняет маршруты вместе с доменами, а остановка и
+// запуск возвращают то же самое. Тело — как у формы: public_hostname в нём только
+// первый домен. Правка: в UpdateTelegramConfig оставить присланный
+// public_hostname; в getCurrentTopology и SetTelegramEnabled брать его из файла.
+func TestUpdateTelegramConfig_DomainRoutes(t *testing.T) {
+	ep := func(host string) tgwebproxy.WebProxyEndpoint {
+		port := 18000 + 3*int(host[0])
+		return tgwebproxy.WebProxyEndpoint{ID: host, Hostname: host, ListenPort: port, AdminPort: port + 1, Enabled: true}
+	}
+	off, ext := ep("b.example.com"), ep("b.example.com")
+	off.Enabled = false
+	ext.ExternalBackend, ext.ListenPort = true, 18443
+	a, b, c := ep("a.example.com"), ep("b.example.com"), ep("c.example.com")
+	tgRule := func(host string) cdndispatcher.CDNRouteRule {
+		return cdndispatcher.CDNRouteRule{ID: host, Domain: host, RouteTelegram: true, Enabled: true}
+	}
+	vless := cdndispatcher.CDNRouteRule{ID: "v", Domain: "b.example.com", RouteXray: true, Enabled: true}
+	both := vless
+	both.RouteTelegram = true
+
+	type eps = []tgwebproxy.WebProxyEndpoint
+	type rules = []cdndispatcher.CDNRouteRule
+	for name, tc := range map[string]struct {
+		stopped bool
+		before  eps
+		public  string
+		routes  rules
+		body    tgwebproxy.Config
+		want    string // сразу после сохранения
+		restart string // после остановки и запуска, пусто — то же, что want
+	}{
+		"новый домен":                            {before: eps{a}, public: "a.example.com", routes: rules{tgRule("a.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "a.example.com b.example.com"},
+		"новый внешний бэкенд":                   {before: eps{a}, public: "a.example.com", routes: rules{tgRule("a.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, ext}, PublicHostname: "a.example.com"}, want: "a.example.com b.example.com"},
+		"новый выключенный":                      {before: eps{a}, public: "a.example.com", routes: rules{tgRule("a.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, off}, PublicHostname: "a.example.com"}, want: "a.example.com"},
+		"домен включён":                          {before: eps{a, off}, public: "a.example.com", routes: rules{tgRule("a.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "a.example.com b.example.com"},
+		"домен выключен":                         {before: eps{a, b}, public: "a.example.com,b.example.com", routes: rules{tgRule("a.example.com"), tgRule("b.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, off}, PublicHostname: "a.example.com"}, want: "a.example.com"},
+		"домены не менялись":                     {before: eps{a, b}, public: "a.example.com,b.example.com", routes: rules{tgRule("a.example.com"), tgRule("b.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "a.example.com b.example.com"},
+		"прежнее сохранение сузило список":       {before: eps{a, b}, public: "a.example.com", routes: rules{tgRule("a.example.com"), tgRule("b.example.com")}, body: tgwebproxy.Config{CarrierMode: "websocket"}, want: "a.example.com b.example.com"},
+		"маршрут снят намеренно":                 {before: eps{a, b}, public: "a.example.com", routes: rules{tgRule("a.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "a.example.com"},
+		"маршрут снят с первого":                 {before: eps{a, b}, public: "b.example.com", routes: rules{tgRule("b.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "b.example.com"},
+		"переименован":                           {before: eps{a, b}, public: "a.example.com,b.example.com", routes: rules{tgRule("a.example.com"), tgRule("b.example.com")}, body: tgwebproxy.Config{Endpoints: eps{a, c}, PublicHostname: "a.example.com"}, want: "a.example.com c.example.com"},
+		"удалён первый":                          {before: eps{a, b}, public: "a.example.com,b.example.com", routes: rules{tgRule("a.example.com"), tgRule("b.example.com")}, body: tgwebproxy.Config{Endpoints: eps{b}, PublicHostname: "b.example.com"}, want: "b.example.com"},
+		"рядом с VLESS":                          {before: eps{a}, public: "a.example.com", routes: rules{tgRule("a.example.com"), vless}, body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "a.example.com b.example.com"},
+		"добавлен при остановленном прокси":      {stopped: true, before: eps{a}, public: "a.example.com", routes: rules{{ID: "a", Domain: "a.example.com"}}, body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "", restart: "a.example.com b.example.com"},
+		"удалён при остановленном прокси":        {stopped: true, before: eps{a, b}, public: "a.example.com,b.example.com", routes: rules{{ID: "a", Domain: "a.example.com"}, both}, body: tgwebproxy.Config{Endpoints: eps{a}, PublicHostname: "a.example.com"}, want: "", restart: "a.example.com"},
+		"только public_hostname через API":       {before: nil, public: "a.example.com", routes: rules{tgRule("a.example.com")}, body: tgwebproxy.Config{PublicHostname: "c.example.com"}, want: "c.example.com"},
+		"записи удалены, домен работал по имени": {before: eps{a}, public: "a.example.com", body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "a.example.com b.example.com"},
+		"маршрутов ещё нет":                      {before: nil, public: "", body: tgwebproxy.Config{Endpoints: eps{a, b}, PublicHostname: "a.example.com"}, want: "a.example.com b.example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: !tc.stopped, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, PublicHostname: tc.public, Endpoints: tc.before}}
+			disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085", Routes: tc.routes}}
+			coord := New(t.TempDir(), &mockXray{}, disp, tg)
+			body := tc.body
+			if err := coord.UpdateTelegramConfig(&body, 2222, func() error {
+				next := tg.GetInternalConfig()
+				if body.Endpoints != nil {
+					next.Endpoints = body.Endpoints
+				}
+				if body.PublicHostname != "" {
+					next.PublicHostname = body.PublicHostname
+				}
+				return tg.UpdateConfig(next)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := tgRoutes(disp); got != tc.want {
+				t.Errorf("маршруты после сохранения: %q, ждали %q", got, tc.want)
+			}
+			if data, err := os.ReadFile(coord.dispatcherConfigPath()); err == nil {
+				var onDisk cdndispatcher.Config
+				if err := json.Unmarshal(data, &onDisk); err != nil || !slices.Equal(onDisk.Routes, disp.GetConfig().Routes) {
+					t.Errorf("в файле другие маршруты: %s", data)
+				}
+			}
+			for _, old := range tc.routes {
+				if i := routeIndex(disp.GetConfig().Routes, old.Domain); i < 0 || disp.GetConfig().Routes[i].RouteXray != old.RouteXray || (old.RouteXray && !disp.GetConfig().Routes[i].Enabled) {
+					t.Errorf("маршрут %s испорчен: %+v", old.Domain, disp.GetConfig().Routes)
+				}
+			}
+			for _, enabled := range []bool{false, true} {
+				if err := coord.SetTelegramEnabled(t.Context(), enabled); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := cmp.Or(tc.restart, tc.want)
+			if got := tgRoutes(disp); got != want {
+				t.Errorf("маршруты после остановки и запуска: %q, ждали %q", got, want)
+			}
+		})
+	}
+}
+
+// Настройка, где прежнее сохранение свело public_hostname к первому домену:
+// остановка и запуск маршрут второго не снимают, намеренно снятый — не возвращают.
+func TestSetTelegramEnabled_KeepsRoutedDomains(t *testing.T) {
+	tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, PublicHostname: "a.example.com", Endpoints: []tgwebproxy.WebProxyEndpoint{
+		{ID: "a", Hostname: "a.example.com", ListenPort: 8084, AdminPort: 8086, Enabled: true},
+		{ID: "b", Hostname: "b.example.com", ListenPort: 18084, AdminPort: 18086, Enabled: true},
+		{ID: "c", Hostname: "c.example.com", ListenPort: 18087, AdminPort: 18089, Enabled: true},
+	}}}
+	disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009", Routes: []cdndispatcher.CDNRouteRule{
+		{ID: "wizard-a", Domain: "a.example.com", RouteTelegram: true, Enabled: true},
+		{ID: "b", Domain: "B.example.com", RouteTelegram: true, Enabled: true},
+		{ID: "c", Domain: "c.example.com"},
+		{ID: "old", Domain: "old.example.com", RouteTelegram: true, Enabled: true},
+	}}}
+	coord := New(t.TempDir(), &mockXray{}, disp, tg)
+	for _, enabled := range []bool{false, true} {
+		if err := coord.SetTelegramEnabled(t.Context(), enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := tgRoutes(disp); got != "B.example.com a.example.com" {
+		t.Errorf("маршруты после остановки и запуска: %q", got)
+	}
+}
+
+// Пути Telegram на имени уже отданы другому: отказ до записи. Выключенная запись
+// никого не держит, но её VLESS вместе с Telegram не включается.
+func TestUpdateTelegramConfig_DomainConflict(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rule   cdndispatcher.CDNRouteRule
+		prefix string
+		reason string
+	}{
+		"своя цель Telegram":             {rule: cdndispatcher.CDNRouteRule{RouteTelegram: true, TelegramTarget: "http://127.0.0.1:9099", Enabled: true}, reason: "http://127.0.0.1:9099"},
+		"цель — мультиплексор":           {rule: cdndispatcher.CDNRouteRule{RouteTelegram: true, TelegramTarget: "http://127.0.0.1:8085", Enabled: true}},
+		"VLESS на пути Telegram":         {rule: cdndispatcher.CDNRouteRule{RouteXray: true, Enabled: true}, prefix: "/api/v1", reason: "/api/v1"},
+		"VLESS на своём пути":            {rule: cdndispatcher.CDNRouteRule{RouteXray: true, Enabled: true}, prefix: "/cdn-bridge"},
+		"выключенная запись":             {rule: cdndispatcher.CDNRouteRule{RouteXray: true, RouteTelegram: true, TelegramTarget: "http://127.0.0.1:9099"}, prefix: "/api/v1"},
+		"путь занят, но на другом имени": {rule: cdndispatcher.CDNRouteRule{Domain: "v.example.com", RouteXray: true, Enabled: true}, prefix: "/api"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.rule.ID, tc.rule.Domain = "r", cmp.Or(tc.rule.Domain, "b.example.com")
+			first := tgwebproxy.WebProxyEndpoint{Hostname: "a.example.com", Enabled: true}
+			tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, PublicHostname: "a.example.com", Endpoints: []tgwebproxy.WebProxyEndpoint{first}}}
+			disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085", XrayPathPrefix: tc.prefix, Routes: []cdndispatcher.CDNRouteRule{{Domain: "a.example.com", RouteTelegram: true, Enabled: true}, tc.rule}}}
+			coord := New(t.TempDir(), &mockXray{}, disp, tg)
+
+			updated := false
+			err := coord.UpdateTelegramConfig(&tgwebproxy.Config{Endpoints: []tgwebproxy.WebProxyEndpoint{first, {Hostname: "b.example.com", Enabled: true}}}, 2222, func() error { updated = true; return nil })
+			if tc.reason != "" {
+				if !errors.Is(err, ErrDomainTaken) || !strings.Contains(err.Error(), "b.example.com") || !strings.Contains(err.Error(), tc.reason) {
+					t.Errorf("отказ без причины: %v", err)
+				}
+				if updated || disp.GetConfig().Routes[1] != tc.rule {
+					t.Errorf("после отказа записано: %v %+v", updated, disp.GetConfig().Routes)
+				}
+				return
+			}
+			if err != nil || !updated || tgRoutes(disp) != "a.example.com b.example.com" {
+				t.Fatalf("ждали маршрут: %v, %+v", err, disp.GetConfig().Routes)
+			}
+			i := routeIndex(disp.GetConfig().Routes, "b.example.com")
+			if r := disp.GetConfig().Routes[i]; !tc.rule.Enabled && (r.RouteXray || r.TelegramTarget != "") {
+				t.Errorf("вместе с Telegram включилось чужое: %+v", r)
+			}
+		})
+	}
+}
+
+// Отказ сервиса возвращает маршруты в памяти и на диске.
+func TestUpdateTelegramConfig_DomainRoutesRollback(t *testing.T) {
+	tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, PublicHostname: "a.example.com"}}
+	disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085", Routes: []cdndispatcher.CDNRouteRule{{Domain: "a.example.com", RouteTelegram: true, Enabled: true}}}}
+	coord := New(t.TempDir(), &mockXray{}, disp, tg)
+	failed := errors.New("отказ")
+	during := ""
+	err := coord.UpdateTelegramConfig(&tgwebproxy.Config{PublicHostname: "b.example.com"}, 2222, func() error {
+		during = tgRoutes(disp)
+		return failed
+	})
+	if !errors.Is(err, failed) || during != "b.example.com" {
+		t.Errorf("ошибка %v, маршруты при правке %q", err, during)
+	}
+	if got := tgRoutes(disp); got != "a.example.com" {
+		t.Errorf("после отказа маршруты %q", got)
+	}
+	if data, err := os.ReadFile(coord.dispatcherConfigPath()); err != nil || strings.Contains(string(data), "b.example.com") {
+		t.Errorf("на диске не возвращено: %v %s", err, data)
 	}
 }
 

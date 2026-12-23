@@ -328,6 +328,17 @@ func isLoopbackHost(host string) bool {
 	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
+// XrayTelegramPath — путь VLESS, лежащий среди путей Telegram-прокси: на общем домене
+// диспетчер отдаёт его VLESS. Пусто — такого нет.
+func (c Config) XrayTelegramPath() string {
+	for _, p := range append([]string{c.XrayPathPrefix}, c.XrayAdditionalPrefixes...) {
+		if p = NormalizePathPrefix(p); isTelegramEndpoint(p) {
+			return p
+		}
+	}
+	return ""
+}
+
 func isTelegramEndpoint(path string) bool {
 	if path == "/" || path == "" {
 		return true
