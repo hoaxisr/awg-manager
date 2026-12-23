@@ -72,6 +72,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - **B19** — после создания и отзыва публикуется `mcp.keys`, после смены настройки публикуется
   `mcp.settings`. Настройка не изменилась или в запросе отказано — события нет. Источник: `TestMcpKeys_MutationsPublishInvalidation`.
 - **B20** — время последнего вызова ключа видно в списке; хранится только в памяти (§5 контракта).
+  Отмечать его будет транспорт: пока вызовов нет, поля в списке нет.
 
 ### Область ключа
 
@@ -176,7 +177,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - `GET /api/m/mcp/keys` → массив `{"id","name","createdAt","readOnly","lastUsedAt"?}`.
 - `POST /api/m/mcp/keys` `{"name","readOnly"?}` → 201, запись ключа и поле `key` с открытым текстом.
 - `DELETE /api/m/mcp/keys/{id}` → 204.
-- `POST /api/m/mcp/rpc` — адрес MCP.
+- `POST /api/m/mcp/rpc` — адрес MCP; вместе с транспортом (B47).
 - Доменные коды: `mcp.invalid_name`.
 - `resources`: `mcp.keys`, `mcp.settings` (B19). `streams`: нет.
 - `public`: `/api/m/mcp/rpc` — у агента нет сессии панели, его пускает ключ (B2).
@@ -418,8 +419,9 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   Инструменты sing-box один в один не переезжают: модуль движка опишет свои. `list_connections` —
   `core`.
 
-Ещё не написано: сокет модуля, `/ready`, `uninstall` и API ключей (следующий PR); транспорт MCP,
-вызов инструментов и манифест — после ручек `mcp.tools` в ядре.
+Ещё не написано: транспорт MCP и адрес (B1–B11, B37 — код допуска есть, к сокету не подключён),
+каталог из ядра и вызов инструментов (после ручек `mcp.tools`), страница (B43), приём ключа в своём
+заголовке (после проверки на роутере).
 Не выяснено: как модуль узнаёт выбранный движок, от которого в 2.x зависит список частых инструментов
 (B25; `GET /exclusive` модулю без `exclusive` отвечает 403); доходит ли `Authorization` через KeenDNS
 (скорее нет, Q1); какие версии протокола нужны клиентам; сколько памяти модуль занимает на mipsel (прототип на arm64 —
@@ -431,19 +433,19 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 
 | Go-тест | Итог |
 |---|---|
-| `TestMcpKeys_CreateListRevoke` | с кодом адреса и API: B13–B15 |
-| `TestMcpKeys_Validation` | перенесён: B12 (код ответа — с API) |
-| `TestMcpKeys_StorageErrorsSurfaceAs500` | с кодом адреса и API: B16 |
-| `TestMcpKeys_MutationsPublishInvalidation` | с кодом адреса и API: B19 |
-| `TestMcpKeys_CreateReadOnlyKey` | перенесён: B13 |
-| `TestMcpKeys_CreateDefaultsToFullAccess` | с кодом адреса и API: B18 |
+| `TestMcpKeys_CreateListRevoke` | перенесён: B13–B15 |
+| `TestMcpKeys_Validation` | перенесён: B12 |
+| `TestMcpKeys_StorageErrorsSurfaceAs500` | перенесён: B16 |
+| `TestMcpKeys_MutationsPublishInvalidation` | перенесён: B19 |
+| `TestMcpKeys_CreateReadOnlyKey` | перенесён: B13, B18 |
+| `TestMcpKeys_CreateDefaultsToFullAccess` | перенесён: B18 |
 | `TestKeyMiddleware_LoopbackSkipsThrottle` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_LanClientStillThrottled` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_Matrix` | перенесён: B1, B2, B4 (код ответа — с адресом) |
 | `TestKeyMiddleware_EnabledNil` | не нужен: `enabled` всегда есть |
 | `TestKeyMiddleware_VerifyNil` | не нужен: проверка всегда есть |
 | `TestKeyMiddleware_DuplicateAuthorizationHeaders` | перенесён: B3 |
-| `TestKeyMiddleware_TouchCalledOnce` | с кодом адреса и API: B20 |
+| `TestKeyMiddleware_TouchCalledOnce` | с кодом адреса: B20 (хранение и показ времени — перенесены) |
 | `TestKeyMiddleware_ThrottleSlotReleasedBeforeHandler` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_Throttle` | не нужен: блокировки нет (Q3) |
 | `TestKeyMiddleware_LogsBlockTransitionAndThrottledRequests` | не нужен: блокировки нет (Q3) |
@@ -459,7 +461,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestCompact_WrongTierIsRefusedAndNothingRuns` | перенесён: B29 |
 | `TestCompact_ReadOnlyKeyStillCannotWriteThroughTheProxies` | перенесён: B32 |
 | `TestCompact_DescribeToolReturnsInputSchemaAndTier` | перенесён: B28 |
-| `TestCompact_ValidationFailureReturnsTheInputSchema` | с кодом адреса и API: B33 |
+| `TestCompact_ValidationFailureReturnsTheInputSchema` | с кодом адреса: B33 |
 | `TestCompact_BadProxyRequestsAreRefused` | перенесён: B30 |
 | `TestCompact_UnlistedToolIsStillCallableByName` | перенесён: B31 |
 | `TestCompact_InstructionsExplainTheCatalogue` | перенесён: B34 |
@@ -482,22 +484,22 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestScope_ReadOnlyKeyAndAccessPolicies` | перенесён: B21, B22 (правило); аннотации — у владельца инструмента |
 | `TestServer_ListsToolsWithAnnotations` | с первым набором инструментов: B27 |
 | `TestServer_GetSystemStatus` | у владельца: core |
-| `TestServer_ToolErrorIsNotProtocolError` | с кодом адреса и API: B23 |
+| `TestServer_ToolErrorIsNotProtocolError` | с кодом адреса: B23 |
 | `TestServer_OpenAPIResource` | не нужен: ресурс отброшен (Q8) |
-| `TestCallDeadline_BoundsHangingTool` | с кодом адреса и API: B8 |
-| `TestCallDeadline_ShutdownCancelsInFlightCalls` | с кодом адреса и API: B9 |
-| `TestCallDeadline_LeavesOtherMethodsAlone` | с кодом адреса и API: B8 |
+| `TestCallDeadline_BoundsHangingTool` | с кодом адреса: B8 |
+| `TestCallDeadline_ShutdownCancelsInFlightCalls` | с кодом адреса: B9 |
+| `TestCallDeadline_LeavesOtherMethodsAlone` | с кодом адреса: B8 |
 | `TestServer_PointsAtSubscriptions` | у владельца: sing-box |
 | `TestRegisterMcpRoutes_SkippedWithoutKeyStore` | не нужен: хранилище есть всегда |
-| `TestRegisterMcpRoutes_RegistersKeyManagement` | с кодом адреса и API: B12–B15 |
-| `TestMcpEndpoint_NotFoundWhenDisabled` | с кодом адреса и API: B1 |
-| `TestMcpEndpoint_UnauthorizedWithoutValidKey` | с кодом адреса и API: B2, B4 |
-| `TestMcpEndpoint_TrailingSlashIsGuarded` | с кодом адреса и API: B5 |
+| `TestRegisterMcpRoutes_RegistersKeyManagement` | перенесён: B12–B15 |
+| `TestMcpEndpoint_NotFoundWhenDisabled` | с кодом адреса: B1 |
+| `TestMcpEndpoint_UnauthorizedWithoutValidKey` | с кодом адреса: B2, B4 |
+| `TestMcpEndpoint_TrailingSlashIsGuarded` | с кодом адреса: B5 |
 | `TestSkipSlowRequestLogCoversMcp` | не нужен: журнала медленных запросов в ядре нет |
 | `TestOAuthProtectedResourceMetadataIs404` | в ядре: «Что нужно от ядра» |
 | `TestOAuthDiscoveryVariantsAre404` | в ядре: «Что нужно от ядра» |
 | `TestOAuthProtectedResourceMetadataHidesHintWhenMcpDisabled` | не нужен: ответ ядра один и подсказки не несёт |
-| `TestMcpEndpoint_LazyServerAnswersToolsList` | с кодом адреса и API: B25 |
+| `TestMcpEndpoint_LazyServerAnswersToolsList` | с кодом адреса: B25 |
 | `TestMcpEndpoint_ReadOnlyKeyThroughCompactProxies` | перенесён: B32 |
 | `TestLazyHandler_BuildsOnceOnFirstRequest` | не нужен: ленивой сборки нет |
 | `TestRegisterMcpRoutes_DisabledDoesNotBuildServer` | не нужен: ленивой сборки нет |
@@ -507,10 +509,10 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestMcpKeyStore_ListHidesHashAndPersists` | перенесён: B14 (запись — `awgm-store`) |
 | `TestMcpKeyStore_CreateRejectsBadName` | перенесён: B12 |
 | `TestMcpKeyStore_CreateBadNameWrapsSentinel` | перенесён: B12 (`NameError`) |
-| `TestMcpKeyStore_CreateSaveFailureDoesNotWrapInvalidName` | с кодом адреса и API: B16 |
+| `TestMcpKeyStore_CreateSaveFailureDoesNotWrapInvalidName` | перенесён: B16 |
 | `TestMcpKeyStore_PlaintextNeverPersisted` | перенесён: B13 |
-| `TestMcpKeyStore_CreateRollsBackOnSaveFailure` | с кодом адреса и API: B16 |
-| `TestMcpKeyStore_RevokeRollsBackOnSaveFailure` | с кодом адреса и API: B16 |
+| `TestMcpKeyStore_CreateRollsBackOnSaveFailure` | перенесён: B16 |
+| `TestMcpKeyStore_RevokeRollsBackOnSaveFailure` | перенесён: B16 |
 | `TestMcpKeyStore_TouchThrottled` | не нужен: время вызова на диск не пишется (B20) |
 | `TestMcpKeyStore_NewerFileVersionIsReadOnly` | в `awgm-store`: отказ загрузки (78) или значения по умолчанию |
 | `TestMcpKeyStore_CorruptFileRestoresFromBackup` | не нужен: карантина и копии нет (§5) |
@@ -530,7 +532,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `TestMcpKeyStore_ScopedKeysAreWrittenAsANewerFileVersion` | не нужен: версии формата 2.x |
 | `TestMcpKeyStore_FileVersionStaysOldWithoutScopedKeys` | не нужен: версии формата 2.x |
 | `TestMcpEnabled_DefaultFalse` | перенесён: B1 |
-| `TestMcpEnabled_PatchRoundTrip` | с кодом адреса и API: `PUT /settings` |
+| `TestMcpEnabled_PatchRoundTrip` | перенесён: B1, B19 (`PUT /settings`) |
 | `TestTextResult_ResultTypeWithoutInitialize` | перенесён: B38 |
 | `TestCompact_ResultTypeMatchesTheServer` | B38: свои ответы — перенесён; прежние версии протокола — с транспортом |
 | `TestScope_RefusalCarriesResultType` | перенесён: B38 |
