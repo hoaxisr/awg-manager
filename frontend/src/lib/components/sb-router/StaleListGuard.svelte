@@ -36,7 +36,7 @@
 
 <style>
   .notice {
-    margin-bottom: 12px;
+    margin: 12px 0;
   }
 
   .guarded[inert] {
