@@ -17,6 +17,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/auth"
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
+	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
@@ -1011,7 +1012,7 @@ func TestTgWebProxy_UpdateConfig_ListenPortReachesDispatcher(t *testing.T) {
 		check(name, disp, oldPort)
 	}
 
-	busy, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", newPort))
+	busy, err := proxyutil.Listen(fmt.Sprintf("127.0.0.1:%d", newPort))
 	if err != nil {
 		t.Fatal(err)
 	}

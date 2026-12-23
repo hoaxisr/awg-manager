@@ -236,6 +236,17 @@ func (e *TproxyEngine) applyLocked(cfg Config, forceRestart bool) error {
 		}
 	}
 
+	// Меняющиеся серверы снимаются все сразу: порт одного домена может достаться
+	// другому.
+	for _, spec := range specs {
+		if inst := e.instances[spec.key]; inst != nil {
+			if data, err := os.ReadFile(spec.configPath); err != nil || !bytes.Equal(inst.cfgBytes, data) {
+				stopTproxyInstance(inst)
+				delete(e.instances, spec.key)
+			}
+		}
+	}
+
 	e.degraded = false
 	for _, spec := range specs {
 		if err := e.reconcileInstanceLocked(spec); err != nil {

@@ -303,7 +303,7 @@ func (e *MtgEngine) startLocked(spec mtgActiveSpec, upstreams []UpstreamSpec) er
 		rawLis, err = net.Listen("tcp", spec.RawAddr)
 		if err != nil {
 			if directLis != nil {
-				_ = directLis.Close()
+				_ = proxyutil.CloseListener(directLis)
 			}
 			proxy.Shutdown()
 			evStream.Shutdown()

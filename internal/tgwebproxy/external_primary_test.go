@@ -2,7 +2,6 @@ package tgwebproxy
 
 import (
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
@@ -35,7 +35,7 @@ func newExternalPrimaryService(t *testing.T) (*Service, *TproxyEngine) {
 // serveExternal поднимает на port чужой бэкенд.
 func serveExternal(t *testing.T, port int) *http.Server {
 	t.Helper()
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	ln, err := proxyutil.Listen(fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatalf("порт внешнего бэкенда занят: %v", err)
 	}
@@ -323,5 +323,34 @@ func TestDomainFailure_OthersServeAndStatusTells(t *testing.T) {
 	engine.Stop()
 	if engine.HasFailedDomains() {
 		t.Error("после остановки остался отказ домена")
+	}
+}
+
+// Домены обменялись портами: новый владелец порта не застаёт на нём прежнего.
+// Мутация: снимать серверы по одному, перед подъёмом каждого → красный.
+func TestDomainsSwapPorts(t *testing.T) {
+	svc, _ := newExternalPrimaryService(t)
+	cfg := externalPrimaryConfig(t, false)
+	cfg.Endpoints = append(cfg.Endpoints, WebProxyEndpoint{
+		ID: "third", Hostname: "third.example.com", ListenPort: testutil.FreePort(t), AdminPort: testutil.FreePort(t), Preset: PresetStaticIP, Enabled: true,
+	})
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	swapped := cfg
+	swapped.Endpoints = append([]WebProxyEndpoint(nil), cfg.Endpoints...)
+	swapped.Endpoints[1].ListenPort, swapped.Endpoints[2].ListenPort = cfg.Endpoints[2].ListenPort, cfg.Endpoints[1].ListenPort
+	// Движок напрямую: сохранение ещё и перезапускает его целиком, что скрыло бы отказ.
+	svc.mu.Lock()
+	_, err := svc.syncProfilesLocked(swapped)
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.workers.tproxy.Apply(swapped); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if svc.workers.tproxy.HasFailedDomains() {
+		t.Error("домен не поднялся на освобождённом порту")
 	}
 }
