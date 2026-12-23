@@ -883,7 +883,6 @@ pub async fn register_account(
                 && warp::public_key_of(&pk.private_key)
                     .is_ok_and(|derived| derived == pk.public_key)
         });
-        let reused_pending_key = reused_pending.is_some();
         let (rot_priv, rot_pub) = if let Some(pk) = reused_pending {
             (pk.private_key.clone(), pk.public_key.clone())
         } else {
@@ -902,9 +901,10 @@ pub async fn register_account(
             (priv_b64, pub_b64)
         };
 
-        // Если pendingKey уже пережил прошлый неопределённый PATCH/остановку, он снимается
-        // только при 2xx, 404 или удалении/замене аккаунта — временный отказ на повторе его не стирает.
-        let any_ambiguous = AtomicBool::new(reused_pending_key);
+        // Определённый отказ убирает pendingKey и на повторе: оставь его — и отвергнутый ключ
+        // уходил бы в каждый следующий перевыпуск. Потерять его безопасно: токен на месте, а
+        // удачный PATCH с любым ключом снова приводит обе стороны к одному.
+        let any_ambiguous = AtomicBool::new(false);
         let last_idx = AtomicUsize::new(0);
         let path = format!("/reg/{}", existing.id);
         let body = json!({"key": rot_pub}).to_string();
@@ -994,8 +994,8 @@ pub async fn register_account(
             }
             Err(err) => {
                 if !any_ambiguous.load(Ordering::Relaxed) {
-                    // Определённый отказ на первом PATCH (400/401/403/422/429/TLS/Unavailable):
-                    // сервер точно не принял новый ключ — убираем pendingKey, рабочий слот не тронут.
+                    // Определённый отказ (400/401/403/422/429/TLS/Unavailable): этим запросом ключ
+                    // не принят — убираем pendingKey, рабочий слот не тронут.
                     if let Err(ce) = update_store(store, |d| {
                         d.pending_key = None;
                         Ok(())

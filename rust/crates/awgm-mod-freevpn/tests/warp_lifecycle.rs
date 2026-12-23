@@ -659,7 +659,8 @@ async fn warp_retired_draft_is_not_queued_again() {
 // - успешный PATCH с пустым телом (204 / 200 "") переносит ключ в основной слот и очищает `pendingKey`;
 // - при определённом отказе PATCH (403/400/TLS) `pendingKey` убирается, рабочий слот не затронут;
 // - при неопределённом отказе PATCH (503/сеть) рабочий слот остаётся нетронутым (можно создавать
-//   туннели), `pendingKey` сохраняется на диске и повторно отправляется при следующем перевыпуске;
+//   туннели), `pendingKey` сохраняется на диске и повторно отправляется при следующем перевыпуске,
+//   а определённый отказ на этот повтор его убирает;
 // - B5: при неудачном переносе лицензии (1014) новый аккаунт сохраняется, а прежняя регистрация
 //   у Cloudflare не снимается.
 #[tokio::test]
@@ -897,8 +898,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
 
     // 3c. Неопределённый транспортный отказ PATCH (Network exit 10 на обоих хостах) ->
     //     рабочий слот не испорчен (создание туннеля с reuseAccount=true берёт рабочий ключ),
-    //     pendingKey остаётся на диске, сохраняется при повторных отказах (403/429/TLS)
-    //     и подтверждается при 204.
+    //     pendingKey остаётся на диске до ответа на повтор.
     let (_, net_pub) = warp::keypair_from_secret_bytes([94u8; 32]);
     let s3c = TmpDir::new("fv-rot-net-s");
     let (p3c, st3c) = open_store(
@@ -963,133 +963,59 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     .unwrap();
     assert_eq!(reuse_plan.tunnel_account().public_key, old_pub);
 
-    // Повтор после сетевого обрыва получает временные отказы (403, 429, TLS) ->
-    // обязан каждый раз слать прежний net_pub и НЕ стирать pendingKey (ключ уже мог
-    // примениться на сервере на первом шаге), а затем подтвердить его на 204.
-    let net_pub_403 = net_pub.clone();
-    let f_net_403 = FakeFetch::new("fv-rot-net-403-f", move |call| {
-        assert_eq!(call.method, "PATCH");
-        let body: Value = serde_json::from_str(&call.body).unwrap();
-        assert_eq!(body["key"], net_pub_403);
-        FakeReply::ok(403, "rejected")
-    });
-    let err_net_403 = warp_http::register_account(
-        f_net_403.client(),
-        &st3c,
-        RegisterParams {
+    // Повтор шлёт прежний net_pub; определённый отказ (403, 429, TLS) убирает pendingKey,
+    // и следующий перевыпуск идёт с новым ключом, а не упирается в отвергнутый.
+    for (n, reply, code) in [
+        (0u8, FakeReply::ok(403, "rejected"), "freevpn.upstream_error"),
+        (1, FakeReply::ok(429, "rate limited"), "freevpn.rate_limited"),
+        (2, FakeReply::exit(14, "tls handshake failed"), "freevpn.upstream_error"),
+    ] {
+        let dir = TmpDir::new(&format!("fv-rot-rep-{n}-s"));
+        let (path, store) = open_store(&dir, Some(&mid3c));
+        let sent = |f: &FakeFetch| -> Vec<String> {
+            f.calls()
+                .iter()
+                .map(|c| {
+                    assert_eq!(c.method, "PATCH");
+                    let body: Value = serde_json::from_str(&c.body).unwrap();
+                    body["key"].as_str().unwrap().to_owned()
+                })
+                .collect()
+        };
+        let params = |req, secret| RegisterParams {
             tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [95u8; 32],
+            req,
+            secret,
             now_unix: 1770,
             route: None,
-        },
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(err_net_403.code(), "freevpn.upstream_error");
-    let mid_after_403 = read_disk_data(&p3c);
-    assert_eq!(mid_after_403.account.as_ref().unwrap().public_key, old_pub);
-    assert_eq!(
-        mid_after_403.pending_key.as_ref().map(|pk| pk.public_key.as_str()),
-        Some(net_pub.as_str()),
-        "403 на повторе после неизвестного результата не должен стирать pendingKey"
-    );
+        };
+        let force = RegisterRequest {
+            force: true,
+            relay_url: String::new(),
+        };
 
-    let net_pub_429 = net_pub.clone();
-    let f_net_429 = FakeFetch::new("fv-rot-net-429-f", move |call| {
-        assert_eq!(call.method, "PATCH");
-        let body: Value = serde_json::from_str(&call.body).unwrap();
-        assert_eq!(body["key"], net_pub_429);
-        FakeReply::ok(429, "rate limited")
-    });
-    let err_net_429 = warp_http::register_account(
-        f_net_429.client(),
-        &st3c,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [96u8; 32],
-            now_unix: 1775,
-            route: None,
-        },
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(err_net_429.code(), "freevpn.rate_limited");
-    let mid_after_429 = read_disk_data(&p3c);
-    assert_eq!(
-        mid_after_429.pending_key.as_ref().map(|pk| pk.public_key.as_str()),
-        Some(net_pub.as_str()),
-        "429 на повторе после неизвестного результата не должен стирать pendingKey"
-    );
+        let refused = FakeFetch::new(&format!("fv-rot-rep-{n}-no"), move |_| reply.clone());
+        let err =
+            warp_http::register_account(refused.client(), &store, params(&force, [95 + n; 32]))
+                .await
+                .err()
+                .unwrap();
+        assert_eq!(err.code(), code);
+        assert_eq!(sent(&refused), [net_pub.clone(), net_pub.clone()]);
+        let disk = read_disk_data(&path);
+        assert_eq!(disk.account.unwrap().public_key, old_pub);
+        assert!(disk.pending_key.is_none(), "отказ на повторе обязан убрать pendingKey");
 
-    let net_pub_tls = net_pub.clone();
-    let f_net_tls = FakeFetch::new("fv-rot-net-tls-f", move |call| {
-        assert_eq!(call.method, "PATCH");
-        let body: Value = serde_json::from_str(&call.body).unwrap();
-        assert_eq!(body["key"], net_pub_tls);
-        FakeReply::exit(14, "tls handshake failed")
-    });
-    let err_net_tls = warp_http::register_account(
-        f_net_tls.client(),
-        &st3c,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [97u8; 32],
-            now_unix: 1780,
-            route: None,
-        },
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(err_net_tls.code(), "freevpn.upstream_error");
-    let mid_after_tls = read_disk_data(&p3c);
-    assert_eq!(
-        mid_after_tls.pending_key.as_ref().map(|pk| pk.public_key.as_str()),
-        Some(net_pub.as_str()),
-        "ошибка TLS на повторе после неизвестного результата не должна стирать pendingKey"
-    );
-
-    let net_pub_ok = net_pub.clone();
-    let f_net_ok = FakeFetch::new("fv-rot-net-ok-f", move |call| {
-        assert_eq!(call.method, "PATCH");
-        let body: Value = serde_json::from_str(&call.body).unwrap();
-        assert_eq!(body["key"], net_pub_ok);
-        FakeReply::ok(204, "")
-    });
-    let rot_after_retries = warp_http::register_account(
-        f_net_ok.client(),
-        &st3c,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [98u8; 32],
-            now_unix: 1785,
-            route: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(rot_after_retries.account.public_key, net_pub);
-    let after3c = read_disk_data(&p3c);
-    assert_eq!(after3c.account.unwrap().public_key, net_pub);
-    assert!(after3c.pending_key.is_none());
+        let (_, next_pub) = warp::keypair_from_secret_bytes([105 + n; 32]);
+        let accepted = FakeFetch::new(&format!("fv-rot-rep-{n}-ok"), |_| FakeReply::ok(204, ""));
+        warp_http::register_account(accepted.client(), &store, params(&force, [105 + n; 32]))
+            .await
+            .unwrap();
+        assert_eq!(sent(&accepted), [next_pub.as_str()]);
+        let disk = read_disk_data(&path);
+        assert_eq!(disk.account.unwrap().public_key, next_pub);
+        assert!(disk.pending_key.is_none());
+    }
 
     // 3d. После неопределённого PATCH (503) повтор получает 404 -> pendingKey снимается
     //     и выполняется новая регистрация POST /reg.
