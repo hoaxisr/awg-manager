@@ -132,7 +132,7 @@ const initBackupPath = "/tmp/awg-manager-S99.bak"
 // --force-reinstall сперва удаляет пакет. Поэтому в команде починки бинарь
 // стирается (иначе prerm запустит уборку туннелей и настроек), а пакет
 // переименован (иначе prerm удалит и его).
-const upgradeScript = `ipk=$1 want=$2 bin=$3 init=$4 initbak=$5
+const upgradeScript = `ipk=$AWGM_IPK want=$AWGM_VERSION bin=$AWGM_BIN init=$AWGM_INIT initbak=$AWGM_INIT_BACKUP
 sleep 2; rm -f "$initbak"; cp -p "$init" "$initbak"
 opkg update; opkg install "$ipk"; rc=$?
 got=$("$bin" --version 2>/dev/null)
@@ -167,11 +167,20 @@ else
 fi
 exit 1`
 
+// upgradeCommand — команда скрипта установки. Значения идут через окружение:
+// системный /bin/sh Keenetic отбрасывает аргументы после -c.
+func upgradeCommand(ipkPath, version, binPath, initPath, initBackup string) *osexec.Cmd {
+	cmd := osexec.Command("sh", "-c", upgradeScript)
+	cmd.Env = append(os.Environ(), "AWGM_IPK="+ipkPath, "AWGM_VERSION="+version,
+		"AWGM_BIN="+binPath, "AWGM_INIT="+initPath, "AWGM_INIT_BACKUP="+initBackup)
+	return cmd
+}
+
 // startDetachedUpgrade запускает установку отдельным сеансом. done (может
 // быть nil) зовётся с итогом скрипта, если демон его дождался: при успехе
 // prerm пакета останавливает демон раньше, так что done(nil) почти не бывает.
 var startDetachedUpgrade = func(ipkPath, version string, done func(error)) error {
-	cmd := osexec.Command("sh", "-c", upgradeScript, "sh", ipkPath, version, installedBinPath, installedInitPath, initBackupPath)
+	cmd := upgradeCommand(ipkPath, version, installedBinPath, installedInitPath, initBackupPath)
 	if logf, err := os.OpenFile(upgradeLogPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		cmd.Stdout = logf
 		cmd.Stderr = logf

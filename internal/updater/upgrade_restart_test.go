@@ -126,9 +126,11 @@ func (b *upgradeBench) startDaemon() int {
 func (b *upgradeBench) run(opkgInstall string) (exitCode int) {
 	b.t.Helper()
 	b.stub("opkg", "echo \"$@\" >> "+b.opkgCalls+"\n[ \"$1\" = update ] && exit 0\n"+opkgInstall)
-	script := strings.Replace(upgradeScript, "sleep 2;", "", 1)
-	cmd := exec.Command("sh", "-c", script, "sh", b.ipk, newVersion, b.bin, b.init, b.initBackup)
-	cmd.Env = b.env()
+	b.stub("keenetic-sh", "exec sh -c \"$2\"") // /bin/sh Keenetic: аргументы после -c пропадают
+	cmd := upgradeCommand(b.ipk, newVersion, b.bin, b.init, b.initBackup)
+	cmd.Path = filepath.Join(b.stubs, "keenetic-sh")
+	cmd.Args[2] = strings.Replace(cmd.Args[2], "sleep 2;", "", 1)
+	cmd.Env = append(cmd.Env, "PATH="+b.stubs+":"+os.Getenv("PATH"))
 	logf, err := os.Create(b.log)
 	if err != nil {
 		b.t.Fatal(err)
