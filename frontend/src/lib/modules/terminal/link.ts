@@ -6,6 +6,8 @@ import { CLOSE_URL, phaseForClose, retriesAtOnce, wsUrl, type Phase, type Server
 const CLIENT_KEY = 'awgm.terminal.client';
 /** Кадр ввода, байт: большую вставку модуль засчитывает как знак жизни по частям (B27). */
 const INPUT_FRAME = 16_384;
+/** Сколько неразобранного вывода скрытая вкладка принимает, байт (B26): предел памяти браузера. */
+const HIDDEN_QUEUE = 8 * 1024 * 1024;
 
 export interface Deps {
 	socket(url: string): WebSocket;
@@ -91,6 +93,10 @@ export function createLink(deps: Deps): Link {
 	let sid: string | undefined;
 	/** Принято байт вывода от начала сеанса. */
 	let have = 0;
+	/** Подтверждено этому соединению. */
+	let acked = 0;
+	/** Отдано терминалу и ещё не разобрано, байт; вместе с выводом прежних соединений. */
+	let queued = 0;
 	/** Чей вывод на экране. */
 	let shown: string | undefined;
 	/**
@@ -130,7 +136,7 @@ export function createLink(deps: Deps): Link {
 		s.onmessage = (ev: MessageEvent<string | ArrayBuffer>) => {
 			if (mine !== gen) return;
 			if (typeof ev.data === 'string') onText(JSON.parse(ev.data));
-			else onBytes(s, new Uint8Array(ev.data));
+			else onBytes(new Uint8Array(ev.data));
 		};
 		s.onclose = (ev) => {
 			if (mine === gen) onClose(ev.code);
@@ -166,7 +172,7 @@ export function createLink(deps: Deps): Link {
 				}
 			}
 			sid = shown = msg.sid;
-			have = msg.from;
+			have = acked = msg.from;
 			greeted = true;
 			ready();
 			// Окно могло измениться, пока шло подключение.
@@ -189,16 +195,34 @@ export function createLink(deps: Deps): Link {
 		if (greeted && phase === 'connecting' && view.seen >= view.to) set('connected');
 	}
 
-	function onBytes(s: WebSocket, data: Uint8Array) {
+	function ack(n: number) {
+		if (n <= acked) return;
+		acked = n;
+		ws?.send(JSON.stringify({ t: 'ack', n }));
+	}
+
+	/**
+	 * Разбор в скрытой вкладке браузер прореживает: подтверждать по нему — остановить программу на
+	 * роутере. Поэтому принятое подтверждается сразу, пока очередь терминала не больше предела (B26).
+	 */
+	function ackHidden() {
+		if (greeted && !deps.visible() && queued <= HIDDEN_QUEUE) ack(have);
+	}
+
+	function onBytes(data: Uint8Array) {
 		have += data.length;
+		queued += data.length;
 		const n = have;
 		const mine = gen;
 		const at = view;
 		deps.screen.write(data, () => {
+			queued -= data.length;
 			at.seen = n;
-			if (mine === gen) s.send(JSON.stringify({ t: 'ack', n }));
+			if (mine === gen) ack(n);
+			ackHidden();
 			ready();
 		});
+		ackHidden();
 	}
 
 	function onClose(code: number) {
@@ -242,6 +266,7 @@ export function createLink(deps: Deps): Link {
 		}),
 		deps.on('document', 'visibilitychange', () => {
 			if (phase === 'lost' && deps.visible()) cause();
+			ackHidden();
 		}),
 		deps.on('window', 'pagehide', leave),
 	];
