@@ -305,6 +305,25 @@ impl Model {
             if !valid_url(&set.url) {
                 return Err(Invalid::at(field(), "the URL is not an HTTP(S) URL"));
             }
+            // shoes keeps one copy for a URL and a format, and refuses two
+            // ways to fetch it (`conflicting remote sources`). Said here: a
+            // list no rule uses yet, or without a ready shoes, is not checked
+            // there.
+            let clash = self.rule_sets[..index].iter().find(|other| {
+                other.url == set.url
+                    && other.format == set.format
+                    && (other.update_interval != set.update_interval || other.via != set.via)
+            });
+            if let Some(other) = clash {
+                return Err(Invalid::at(
+                    field(),
+                    format!(
+                        "the lists {:?} and {:?} have one URL and format and differ in \
+                         `updateInterval` or `via`",
+                        other.tag, set.tag
+                    ),
+                ));
+            }
             let often = set.update_interval.as_deref().and_then(seconds);
             if self.rule_cache_dir.is_some() && often.is_some_and(|s| s < MIN_CACHED_INTERVAL) {
                 return Err(Invalid::at(
@@ -1054,6 +1073,26 @@ mod tests {
             .map(|rest| rest.split_once('"').expect("closed").0)
             .collect();
         assert_eq!(named, ["beta", "own", "beta", "Raw", "Raw"], "{yaml}");
+    }
+
+    // B48: two tags for one URL and format are one list to shoes, which takes
+    // one way to fetch it. Another format is another list.
+    #[test]
+    fn b48_two_tags_of_one_url_are_fetched_one_way() {
+        let tunnel = json!("t-aaaaaa");
+        let second = |format: &str, interval: Value, via: Value| {
+            let changes = json!({"ruleSets": [
+                {"tag": "a", "url": "https://e/a", "format": "srs"},
+                {"tag": "b", "url": "https://e/a", "format": format,
+                 "updateInterval": interval, "via": via}
+            ]});
+            build(&model(changes), &[]).map(drop).map_err(|e| e.field)
+        };
+        assert_eq!(second("srs", Value::Null, Value::Null), Ok(()));
+        assert_eq!(second("json", json!("1d"), tunnel.clone()), Ok(()));
+        let refused = Err(Some("ruleSets[1]".to_owned()));
+        assert_eq!(second("srs", json!("1d"), Value::Null), refused);
+        assert_eq!(second("srs", Value::Null, tunnel), refused);
     }
 
     fn list(ranges: &[&str], omitted: u64) -> ListRanges {

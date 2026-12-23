@@ -473,7 +473,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   module does not know without looking the name up. For a shared name it is the
   list of that tag. The next start or reload that succeeds
   clears it. shoes refuses two lists that have one URL and format and differ in
-  tunnel or interval, so such a model is refused (B42).
+  tunnel or interval, so the module refuses such a model itself (B42): shoes
+  would see it only for lists that rules use, and only while it is ready.
 
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
