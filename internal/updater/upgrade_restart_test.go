@@ -5,6 +5,7 @@ package updater
 import (
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -216,5 +217,50 @@ func TestUpgradeScript_SuccessLeavesPostinstDaemon(t *testing.T) {
 	testutil.WaitFor(t, func() bool { return !b.alive(old) }, "прежний демон жив")
 	if !b.alive(b.pid()) || b.starts() != 2 {
 		t.Fatalf("pid %d, запусков %d, want живой и 2", b.pid(), b.starts())
+	}
+}
+
+// `S99awg-manager restart` из терминала панели: вместе с панелью закрывается и
+// терминал, скрипт получает HUP (и PIPE, если его вывод читали) посреди
+// остановки. Панель обязана подняться, и без унаследованного игнорирования.
+func TestInitRestart_SurvivesLosingTerminal(t *testing.T) {
+	// Запуск тестов под nohup: игнорируемый HUP скрипт вернуть уже не смог бы.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGPIPE)
+	defer signal.Stop(sigs)
+
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGPIPE} {
+		t.Run(sig.String(), func(t *testing.T) {
+			b := newUpgradeBench(t)
+			old := b.startDaemon()
+			realSleep, err := exec.LookPath("sleep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Первая пауза скрипта — ожидание остановки демона.
+			b.stub("sleep", `if [ ! -e `+b.dir+`/sent ]; then : > `+b.dir+`/sent; kill -`+strconv.Itoa(int(sig))+` $PPID; fi
+exec `+realSleep+` "$@"`)
+			cmd := exec.Command("sh", b.init, "restart")
+			cmd.Env = b.env()
+			err = cmd.Run()
+			if b.starts() != 2 || err != nil {
+				t.Fatalf("restart: %v, запусков %d, want 2", err, b.starts())
+			}
+			pid := b.pid()
+			if pid == old || !b.alive(pid) {
+				t.Fatalf("панель не поднята: pid %d (был %d)", pid, old)
+			}
+			_, ignored, _ := strings.Cut(b.read("/proc/"+strconv.Itoa(pid)+"/status"), "SigIgn:\t")
+			ignored, _, _ = strings.Cut(ignored, "\n")
+			mask, err := strconv.ParseUint(ignored, 16, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []syscall.Signal{syscall.SIGHUP, syscall.SIGPIPE} {
+				if mask&(1<<(uint(s)-1)) != 0 {
+					t.Errorf("демон унаследовал игнорирование %v (SigIgn %s)", s, ignored)
+				}
+			}
+		})
 	}
 }
