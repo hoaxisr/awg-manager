@@ -207,10 +207,9 @@
 				if (data.resource === 'singbox.router.staging') {
 					void singboxRouter.loadStaging();
 				}
-				// Rules snapshot: emitted by emitRulesEvent after staging apply/discard
-				// flips the live config. Reloads rules + rule-sets + outbounds + status.
+				// Emitted by emitRulesEvent after staging apply/discard flips the live config.
 				if (data.resource === 'singbox.router.rules') {
-					void singboxRouter.loadRulesSnapshot();
+					void singboxRouter.loadAll();
 				}
 				// Engine died/restarted: operator publishes singbox.status on exit
 				// (operator.go). singboxRouter is not a PollingStore, so refetch the

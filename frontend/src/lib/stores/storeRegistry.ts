@@ -29,7 +29,7 @@ export type ResourceKey =
 	| 'deviceproxy.outbounds'       // публикатора НЕТ: ключ живёт ради invalidateAll() при выходе из отказа
 	| 'deviceproxy.runtime'         // ResourceDeviceProxyRuntime
 	| 'singbox.router.staging'      // emitted by emitStagingEvent — triggers loadStaging()
-	| 'singbox.router.rules'        // emitted by emitRulesEvent — triggers loadRulesSnapshot()
+	| 'singbox.router.rules'        // emitted by emitRulesEvent — triggers singboxRouter.loadAll()
 	| 'mcpKeys'                     // ResourceMcpKeys — ключи MCP-сервера
 	| 'updateSnapshots'             // ResourceUpdateSnapshots — снимки настроек перед обновлением
 	| 'bypass-set'                  // публикуется после наполнения AWGM-BYPASS (storeBypassSetOutcome)

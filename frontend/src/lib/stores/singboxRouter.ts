@@ -116,25 +116,6 @@ function createSingboxRouterStore() {
 		}
 	}
 
-	// Reload the live rule snapshot (rules + rule-sets + outbounds + status)
-	// after a staging apply/discard flips the running config.
-	async function loadRulesSnapshot(): Promise<void> {
-		try {
-			const [r, rs, o, st] = await Promise.all([
-				api.singboxRouterListRules(),
-				api.singboxRouterListRuleSets(),
-				api.singboxRouterListOutbounds(),
-				api.singboxRouterStatus(),
-			]);
-			setRulesWithKeys(r);
-			setRuleSetsForUI(rs);
-			outbounds.set(o);
-			status.set(st);
-		} catch {
-			// silent — stale data is better than an uncaught error
-		}
-	}
-
 	async function reloadStatus(): Promise<void> {
 		try {
 			status.set(await api.singboxRouterStatus());
@@ -206,7 +187,6 @@ function createSingboxRouterStore() {
 		reloadStatus,
 		reloadSettings,
 		loadStaging,
-		loadRulesSnapshot,
 		applyStatus,
 		applyRules,
 		applyRuleSets,
