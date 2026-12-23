@@ -2491,8 +2491,8 @@ func TestTelegramDomainList_EndpointsAndRoutes(t *testing.T) {
 	}
 }
 
-// Пути Telegram на имени уже отданы другому: отказ до записи. Выключенная запись
-// никого не держит, но её VLESS вместе с Telegram не включается.
+// Пути Telegram на имени уже отданы другому: отказ до записи. VLESS в выключенной
+// записи никого не держит, но и вместе с Telegram не включается.
 func TestUpdateTelegramConfig_DomainConflict(t *testing.T) {
 	for name, tc := range map[string]struct {
 		rule   cdndispatcher.CDNRouteRule
@@ -2503,7 +2503,8 @@ func TestUpdateTelegramConfig_DomainConflict(t *testing.T) {
 		"цель — мультиплексор":           {rule: cdndispatcher.CDNRouteRule{RouteTelegram: true, TelegramTarget: "http://127.0.0.1:8085", Enabled: true}},
 		"VLESS на пути Telegram":         {rule: cdndispatcher.CDNRouteRule{RouteXray: true, Enabled: true}, prefix: "/api/v1", reason: "/api/v1"},
 		"VLESS на своём пути":            {rule: cdndispatcher.CDNRouteRule{RouteXray: true, Enabled: true}, prefix: "/cdn-bridge"},
-		"выключенная запись":             {rule: cdndispatcher.CDNRouteRule{RouteXray: true, RouteTelegram: true, TelegramTarget: "http://127.0.0.1:9099"}, prefix: "/api/v1"},
+		"выключенная запись":             {rule: cdndispatcher.CDNRouteRule{RouteXray: true, RouteTelegram: true, TelegramTarget: "http://127.0.0.1:8085"}, prefix: "/api/v1"},
+		"выключенная со своей целью":     {rule: cdndispatcher.CDNRouteRule{TelegramTarget: "http://127.0.0.1:9099"}, reason: "http://127.0.0.1:9099"},
 		"путь занят, но на другом имени": {rule: cdndispatcher.CDNRouteRule{Domain: "v.example.com", RouteXray: true, Enabled: true}, prefix: "/api"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2528,7 +2529,7 @@ func TestUpdateTelegramConfig_DomainConflict(t *testing.T) {
 				t.Fatalf("ждали маршрут: %v, %+v", err, disp.GetConfig().Routes)
 			}
 			i := routeIndex(disp.GetConfig().Routes, "b.example.com")
-			if r := disp.GetConfig().Routes[i]; !tc.rule.Enabled && (r.RouteXray || r.TelegramTarget != "") {
+			if r := disp.GetConfig().Routes[i]; !tc.rule.Enabled && r.RouteXray {
 				t.Errorf("вместе с Telegram включилось чужое: %+v", r)
 			}
 		})

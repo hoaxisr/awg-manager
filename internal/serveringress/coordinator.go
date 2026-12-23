@@ -826,25 +826,23 @@ func (c *Coordinator) withTgDomains(disp cdndispatcher.Config, topo IngressTopol
 		return disp, nil
 	}
 	for _, host := range added {
-		if i := routeIndex(disp.Routes, host); i >= 0 && !disp.Routes[i].Enabled {
-			disp.Routes[i].RouteXray, disp.Routes[i].TelegramTarget = false, ""
-		}
 		disp.Routes = upsertRoute(disp.Routes, host, false, true, "Telegram")
 	}
 	return disp, nil
 }
 
 // tgRouteConflict отказывает, если пути Telegram на домене host уже отданы другому.
+// Чужая цель мешает и в выключенной записи: включение вернёт и её.
 func tgRouteConflict(disp cdndispatcher.Config, host string, muxPort int) error {
 	i := routeIndex(disp.Routes, host)
-	if i < 0 || !disp.Routes[i].Enabled {
+	if i < 0 {
 		return nil
 	}
 	r := disp.Routes[i]
-	if port, _ := cdndispatcher.LoopbackTargetPort(r.TelegramTarget); r.RouteTelegram && r.TelegramTarget != "" && port != muxPort {
+	if port, _ := cdndispatcher.LoopbackTargetPort(r.TelegramTarget); r.TelegramTarget != "" && port != muxPort {
 		return fmt.Errorf("%w: маршрут Telegram домена %s ведёт на %s", ErrDomainTaken, host, r.TelegramTarget)
 	}
-	if prefix := disp.XrayTelegramPath(); r.RouteXray && prefix != "" {
+	if prefix := disp.XrayTelegramPath(); r.Enabled && r.RouteXray && prefix != "" {
 		return fmt.Errorf("%w: на домене %s путь %s отдан VLESS, а он нужен Telegram-прокси", ErrDomainTaken, host, prefix)
 	}
 	return nil
@@ -2607,8 +2605,9 @@ func upsertRoute(routes []cdndispatcher.CDNRouteRule, domain string, wantXray, w
 		return routes
 	}
 	if i := routeIndex(routes, domain); i >= 0 {
+		// Маршрут VLESS в выключенной записи выключен пользователем.
+		routes[i].RouteXray = routes[i].Enabled && routes[i].RouteXray || wantXray
 		routes[i].Enabled = true
-		routes[i].RouteXray = routes[i].RouteXray || wantXray
 		routes[i].RouteTelegram = routes[i].RouteTelegram || wantTg
 		return routes
 	}
