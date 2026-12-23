@@ -44,6 +44,9 @@ if [ -f /opt/etc/ndm/netfilter.d/64-awgm-tproxy-dnat.sh ]; then
     "$IPT" -w -t nat -D OUTPUT -p tcp --dport 8085 -j DNAT --to-destination 127.0.0.1:8085 2>/dev/null
 fi
 rm -f /opt/tmp/awg-manager-upgrade.log /opt/tmp/awg-manager-stderr.log
+# Отказ прежней установки: новая панель показала бы его как свой. Живой скрипт
+# пишет эту строку последней, уже после postinst, — его журнал не заденем.
+grep -q '^upgrade FAILED' /tmp/awg-manager-upgrade.log 2>/dev/null && rm -f /tmp/awg-manager-upgrade.log
 
 # Start awg-manager
 START_OK=1
