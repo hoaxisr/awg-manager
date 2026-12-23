@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// Пределы и значения по умолчанию `awgm-fetch request` (MODULES.md §9).
+/// Пределы и значения по умолчанию `awgm-fetch request` (MODULES.md §8).
 pub const MAX_REQUEST_BODY: u64 = 1 << 20;
 pub const DEFAULT_MAX_RESPONSE: u64 = 1 << 20;
 pub const MAX_RESPONSE_LIMIT: u64 = 16 << 20;
@@ -16,7 +16,7 @@ pub const DEFAULT_TIMEOUT_SEC: u64 = 30;
 pub const MAX_TIMEOUT_SEC: u64 = 300;
 pub const MAX_REDIRECTS: u8 = 5;
 
-/// Запрос `awgm-fetch request`, одна JSON-строка в stdin (MODULES.md §9).
+/// Запрос `awgm-fetch request`, одна JSON-строка в stdin (MODULES.md §8).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct HttpRequest {
@@ -55,7 +55,7 @@ impl fmt::Debug for HttpRequest {
     }
 }
 
-/// Первая строка stdout ответа `awgm-fetch request` (MODULES.md §9).
+/// Первая строка stdout ответа `awgm-fetch request` (MODULES.md §8).
 ///
 /// Повторные заголовки склеены через `", "`, `Set-Cookie` — через `"\n"`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +74,45 @@ impl fmt::Debug for HttpResponseHead {
     }
 }
 
-/// Запрос `awgm-fetch`, одна JSON-строка в stdin. Ссылки в argv нет (в ней бывает строка
+/// Запрос `awgm-fetch file`, одна JSON-строка в stdin (MODULES.md §8).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileRequest {
+    pub url: String,
+    /// Куда положить: появляется только целым.
+    pub out: PathBuf,
+    /// Предел размера, байт.
+    pub max: u64,
+    /// Задан — сверка и докачка с места обрыва.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<Vec<String>>,
+}
+
+// Ссылка и заголовки не должны попадать в Debug.
+impl fmt::Debug for FileRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileRequest")
+            .field("url", &"..")
+            .field("out", &self.out)
+            .field("max", &self.max)
+            .field("sha256", &self.sha256)
+            .field("size", &self.size)
+            .field("headers_len", &self.headers.len())
+            .field("interface", &self.interface)
+            .field("dns", &self.dns)
+            .finish()
+    }
+}
+
+/// Запрос `awgm-fetch module`, одна JSON-строка в stdin. Ссылки в argv нет (в ней бывает строка
 /// запроса).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -113,7 +151,7 @@ impl fmt::Debug for Source {
 }
 
 /// SHA-256 в записи: ровно 64 символа `[0-9a-f]`.
-pub(crate) fn is_sha256(s: &str) -> bool {
+pub fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -126,7 +164,10 @@ pub enum Progress {
     /// истинного размера до конца потока нет. Промежуточные строки — только если в запросе задан
     /// `size`; итоговая — всегда, `N N`.
     Unpack { done: u64, total: u64 },
+    /// Конец `module`.
     Done { sha256: String, archive: u64, unpacked: u64 },
+    /// Конец `file`.
+    Saved { sha256: String, size: u64 },
 }
 
 impl fmt::Display for Progress {
@@ -136,6 +177,7 @@ impl fmt::Display for Progress {
             Progress::Verify => f.write_str("verify"),
             Progress::Unpack { done, total } => write!(f, "unpack {done} {total}"),
             Progress::Done { sha256, archive, unpacked } => write!(f, "done {sha256} {archive} {unpacked}"),
+            Progress::Saved { sha256, size } => write!(f, "done {sha256} {size}"),
         }
     }
 }
@@ -154,6 +196,7 @@ impl FromStr for Progress {
             ["done", h, a, u] if is_sha256(h) => {
                 Ok(Progress::Done { sha256: h.to_owned(), archive: num(a)?, unpacked: num(u)? })
             }
+            ["done", h, n] if is_sha256(h) => Ok(Progress::Saved { sha256: h.to_owned(), size: num(n)? }),
             _ => Err(bad()),
         }
     }
@@ -182,6 +225,7 @@ mod tests {
             Progress::Verify,
             Progress::Unpack { done: 5, total: 9 },
             Progress::Done { sha256: h.clone(), archive: 200, unpacked: 900 },
+            Progress::Saved { sha256: h.clone(), size: 200 },
         ] {
             assert_eq!(p.to_string().parse::<Progress>(), Ok(p.clone()), "{p}");
         }
@@ -189,8 +233,9 @@ mod tests {
         assert_eq!(Progress::Verify.to_string(), "verify");
         assert_eq!(Progress::Unpack { done: 5, total: 9 }.to_string(), "unpack 5 9");
         assert_eq!(Progress::Done { sha256: h.clone(), archive: 200, unpacked: 900 }.to_string(), format!("done {h} 200 900"));
+        assert_eq!(Progress::Saved { sha256: h.clone(), size: 200 }.to_string(), format!("done {h} 200"));
         let upper = format!("done {} 1 2", "AB".repeat(32));
-        for bad in ["download x 1", "done", "", "verify 1", "download 1", "unpack 1 2 3", "done zz 1 2", "done ab 1 2", "nope", upper.as_str()] {
+        for bad in ["download x 1", "done", "", "verify 1", "download 1", "unpack 1 2 3", "done zz 1 2", "done ab 1 2", "done ab 1", "nope", upper.as_str()] {
             assert!(bad.parse::<Progress>().is_err(), "{bad:?}");
         }
     }
@@ -222,6 +267,22 @@ mod tests {
             [exit::OK, exit::USAGE, exit::DOWNLOAD, exit::HASH, exit::ARCHIVE, exit::NO_SPACE, exit::TLS],
             [0, 2, 10, 11, 12, 13, 14]
         );
+    }
+
+    #[test]
+    fn file_request_json_shape_and_redacted_debug() {
+        let minimal = r#"{"url":"https://h/a?key=SECRET_URL","out":"/o","max":9}"#;
+        let r: FileRequest = serde_json::from_str(minimal).unwrap();
+        assert_eq!((r.sha256.as_ref(), r.size, r.headers.len(), r.interface.as_ref(), r.dns.as_ref()), (None, None, 0, None, None));
+        assert_eq!(serde_json::to_string(&r).unwrap(), minimal);
+        let full = r#"{"url":"https://h/a?key=SECRET_URL","out":"/o","max":9,"sha256":"ab","size":5,"headers":{"Authorization":"SECRET_HDR"},"interface":"opkgtun0","dns":["10.2.0.1"]}"#;
+        let r: FileRequest = serde_json::from_str(full).unwrap();
+        assert_eq!(serde_json::to_string(&r).unwrap(), full);
+        let dbg = format!("{r:?}");
+        assert!(!dbg.contains("SECRET") && !dbg.contains("Authorization") && dbg.contains("opkgtun0"), "{dbg}");
+        for bad in [r#"{"url":"https://h/a","out":"/o","max":9,"x":1}"#, r#"{"url":"https://h/a","out":"/o"}"#] {
+            assert!(serde_json::from_str::<FileRequest>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

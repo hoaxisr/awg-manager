@@ -269,7 +269,7 @@ async fn download(ctx: &Ctx, name: Option<&ModuleName>, req: &fetch::Request, st
                 Ok(Progress::Verify) => progress(&ctx.bus, name, "verify", 0, 0),
                 Ok(Progress::Unpack { done, total }) => progress(&ctx.bus, name, "unpack", done, total),
                 Ok(d @ Progress::Done { .. }) => end = Some(d),
-                Err(_) => {}
+                Ok(Progress::Saved { .. }) | Err(_) => {}
             }
         }
         end
