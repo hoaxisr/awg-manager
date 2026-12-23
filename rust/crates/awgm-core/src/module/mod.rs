@@ -49,6 +49,8 @@ pub struct Installed {
 #[derive(Debug, Clone)]
 pub struct Broken {
     pub name: ModuleName,
+    /// `None` — манифест не прочитан.
+    pub version: Option<String>,
     pub reason: String,
 }
 
@@ -78,7 +80,7 @@ impl Found {
     fn version(&self) -> Option<&str> {
         match self {
             Found::Ok(i) => Some(&i.manifest.version),
-            Found::Broken(_) => None,
+            Found::Broken(b) => b.version.as_deref(),
             Found::Foreign(f) => f.version.as_deref(),
         }
     }

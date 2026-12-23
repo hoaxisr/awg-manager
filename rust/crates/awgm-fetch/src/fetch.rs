@@ -162,7 +162,7 @@ pub(crate) async fn download_from(
 /// `Location` относительно текущего адреса по RFC 3986 §5: абсолютный, `//узел/…`, `/путь`,
 /// `?запрос`, `#фрагмент`, путь от каталога текущего (с `.` и `..`). Схема только https:
 /// любая другая — `Scheme`; фрагмент отбрасывается.
-fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
+pub(crate) fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
     let Some(auth) = base.authority() else { return Err(FetchError::InvalidUrl) };
     if loc.is_empty() {
         return Err(FetchError::InvalidUrl);
@@ -223,10 +223,23 @@ fn parse(url: &str) -> Result<hyper::Uri, FetchError> {
         Some(_) => return Err(FetchError::Scheme),
         None => return Err(FetchError::InvalidUrl),
     }
-    match uri.host() {
-        Some(h) if !h.is_empty() => Ok(uri),
+    match uri.authority() {
+        Some(a) if !a.host().is_empty() && port_ok(a) => Ok(uri),
         _ => Err(FetchError::InvalidUrl),
     }
+}
+
+/// Порт, если указан, — от 0 до 65535: на негодном `port_u16` молча даёт `None`. Учётные данные
+/// в адресе тоже отказ.
+pub(crate) fn port_ok(a: &hyper::http::uri::Authority) -> bool {
+    a.as_str() == a.host() || (a.port_u16().is_some() && !a.as_str().contains('@'))
+}
+
+pub(crate) fn build_tls_config(roots: &rustls::RootCertStore) -> Result<rustls::ClientConfig, FetchError> {
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| FetchError::Tls(e.to_string()))
+        .map(|b| b.with_root_certificates(roots.clone()).with_no_client_auth())
 }
 
 async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper::body::Incoming>, FetchError> {
@@ -236,11 +249,7 @@ async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper:
     // RFC 9110 §7.2: порт в Host, если он не порт схемы по умолчанию.
     let host_hdr = if port == 443 { host.to_owned() } else { format!("{host}:{port}") };
 
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| FetchError::Tls(e.to_string()))?
-        .with_root_certificates(opts.roots.clone())
-        .with_no_client_auth();
+    let cfg = build_tls_config(&opts.roots)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| FetchError::InvalidUrl)?;
     let tcp = tokio::net::TcpStream::connect((host, port)).await?;
     // Ошибка рукопожатия (недоверенный/просроченный сертификат) приходит как io::Error.
@@ -731,7 +740,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn fetch_rejects_invalid_url() {
-        for u in ["not a url", "https://", "https:///path"] {
+        for u in ["not a url", "https://", "https:///path", "https://localhost:99999/f", "https://u:p@localhost:1/f"] {
             let r = fetch(u, &Tmp::new("badurl").0).await;
             assert!(matches!(r, Err(FetchError::InvalidUrl)), "{u}: {r:?}");
         }

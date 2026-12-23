@@ -1,13 +1,17 @@
+mod dns;
 mod fetch;
 mod module;
+mod request;
 mod unpack;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("module") {
-        return module_cmd(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("module") => return module_cmd(&args[1..]),
+        Some("request") => return request::cmd(&args[1..]),
+        _ => {}
     }
     let [url, out] = args.as_slice() else {
         eprintln!("usage: awgm-fetch <https-url> <out>");
