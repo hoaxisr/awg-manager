@@ -175,6 +175,13 @@ pub struct ModuleInfo {
     pub startable: bool,
 }
 
+impl ModuleInfo {
+    /// Файлы повреждены (B14); чужой контракт — не порча.
+    pub fn broken(&self) -> bool {
+        self.manifest.is_none() && self.state == ModuleState::Failed
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyError {
     /// Модуль собран не с этой версией ядра, сторонний — не с этим контрактом (MODULES.md §4): 409 `version_mismatch`.

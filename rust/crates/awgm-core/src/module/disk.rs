@@ -2,17 +2,19 @@
 //! версию. Модуль установлен, когда ссылка есть; годны ли его файлы — отдельный вопрос (B14).
 
 use std::ffi::CString;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use awgm_proto::catalog::{Catalog, FILE_URL_DEV_ONLY};
-use awgm_proto::manifest::{Foreign, Manifest};
+use awgm_proto::error::Code;
+use awgm_proto::manifest::{Foreign, Manifest, ManifestError};
 use awgm_proto::name::ModuleName;
+use serde::{Deserialize, Serialize};
 
-use super::{Broken, Found, Installed, Source};
+use super::{Broken, Found, Installed, Source, wrong_contract};
 use crate::log;
 
 /// Каталог модулей на роутере.
@@ -40,6 +42,41 @@ pub const SPACE_RESERVE: u64 = 4 << 20;
 /// временное, и снимает его `discard`.
 pub(super) const NEW: &str = ".new";
 pub(super) const ARCHIVE: &str = ".archive";
+
+/// Каталог неподтверждённого стороннего модуля в каталоге модулей (B27): `archive` и `tree`. Именем
+/// модуля быть не может, старт ядра его стирает (`sweep`).
+pub(super) const STAGING: &str = ".staging";
+
+/// Манифест из архива ядро держит в памяти целиком.
+const MANIFEST_MAX: u64 = 64 << 10;
+
+/// Откуда взят сторонний модуль: `<версия>/origin.json`, 0600 (П17, B28). В ссылке бывает ключ —
+/// `Debug` нет намеренно.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub url: String,
+    pub sha256: String,
+}
+
+const ORIGIN: &str = "origin.json";
+
+/// Блокирующее.
+pub(super) fn write_origin(dir: &Path, o: &Origin) -> io::Result<()> {
+    let p = dir.join(ORIGIN);
+    let write = || {
+        let mut f = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&p)?;
+        f.write_all(&serde_json::to_vec(o)?)?;
+        f.sync_all()
+    };
+    write().map_err(|e| at(&p, e))?;
+    sync_dir(dir)
+}
+
+/// Файла нет или он не читается — `None`: ставить заново по ссылке. Блокирующее.
+pub(super) fn origin(dir: &Path) -> Option<Origin> {
+    serde_json::from_slice(&std::fs::read(dir.join(ORIGIN)).ok()?).ok()
+}
 
 /// Каталог выпуска без модулей.
 pub fn empty_catalog() -> Catalog {
@@ -169,7 +206,7 @@ pub(super) fn remove(path: &Path) {
 }
 
 /// `remove` с отказом вместо строки журнала; пути нет — успех.
-fn try_remove(path: &Path) -> io::Result<()> {
+pub(super) fn try_remove(path: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -240,17 +277,49 @@ fn statfs(p: &Path) -> io::Result<libc::statfs> {
     if unsafe { libc::statfs(c.as_ptr(), &mut s) } == 0 { Ok(s) } else { Err(io::Error::last_os_error()) }
 }
 
-/// Распакованный каталог годен (B8): манифест, имя (если задано), своего `origin.json` нет (П17),
-/// `bin` и исполнители — непустые ELF под `arch`; им ставится 0755. На запись бинари не
-/// открываются: их предстоит запустить (R006). Блокирующее.
-pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manifest, String> {
-    let fail = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+/// Чем не годится распакованное (`accept`).
+#[derive(Debug)]
+pub struct Unfit {
+    pub code: Code,
+    pub why: String,
+    /// Имя из манифеста, если прочитано.
+    pub name: Option<ModuleName>,
+}
+
+/// Распакованный каталог годен (B8). `name` — какой модуль каталога ждали; `None` — сторонний: имя
+/// `x-…` и контракт этого ядра (Q11, Q14). Блокирующее.
+pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manifest, Unfit> {
     let mf = dir.join("manifest.json");
-    let m = Manifest::parse(&std::fs::read(&mf).map_err(|e| fail(&mf, &e))?).map_err(|e| fail(&mf, &e))?;
-    if name.is_some_and(|n| *n != m.name) {
-        return Err(fail(&mf, &format_args!("имя {}", m.name)));
+    let bad = |e: &dyn std::fmt::Display| Unfit { code: Code::BadArchive, why: format!("{}: {e}", mf.display()), name: None };
+    let foreign = |name: ModuleName| Unfit { code: Code::VersionMismatch, why: wrong_contract(), name: Some(name) };
+    let mut b = Vec::new();
+    std::fs::File::open(&mf).and_then(|f| f.take(MANIFEST_MAX + 1).read_to_end(&mut b)).map_err(|e| bad(&e))?;
+    if b.len() as u64 > MANIFEST_MAX {
+        return Err(bad(&format_args!("больше {MANIFEST_MAX} байт")));
     }
-    let origin = dir.join("origin.json");
+    let m = Manifest::parse(&b).map_err(|e| match (Foreign::read(&b).filter(|_| name.is_none()), &e) {
+        (Some(f), _) => foreign(f.name),
+        // В тексте serde — имена полей из архива как есть.
+        (None, ManifestError::Json(s)) => bad(&s.escape_debug()),
+        (None, e) => bad(e),
+    })?;
+    match name {
+        Some(n) if *n != m.name => return Err(bad(&format_args!("имя {}", m.name))),
+        None if !m.name.is_third_party() => return Err(bad(&format_args!("имя {}, а у стороннего модуля — x-…", m.name))),
+        None if !m.compatible(crate::VERSION) => return Err(foreign(m.name)),
+        _ => {}
+    }
+    match check_files(dir, &m, arch) {
+        Ok(()) => Ok(m),
+        Err(why) => Err(Unfit { code: Code::BadArchive, why, name: Some(m.name) }),
+    }
+}
+
+/// Своего `origin.json` нет (П17), `bin` и исполнители — непустые ELF под `arch`; им ставится 0755.
+/// На запись бинари не открываются: их предстоит запустить (R006).
+fn check_files(dir: &Path, m: &Manifest, arch: &str) -> Result<(), String> {
+    let fail = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    let origin = dir.join(ORIGIN);
     if std::fs::symlink_metadata(&origin).is_ok() {
         return Err(fail(&origin, &"файла с этим именем в архиве быть не должно"));
     }
@@ -276,7 +345,7 @@ pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manif
             return Err(bad());
         }
     }
-    Ok(m)
+    Ok(())
 }
 
 /// Начало файла — заголовок ELF под `arch`: магия, разрядность, порядок байт, `e_machine`.
@@ -339,11 +408,11 @@ pub(super) fn strip(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Проверенный `.new` — на место `<версия>`, затем `current` на неё и прочь прежняя версия (B6,
+/// Проверенный каталог `new` — на место `<версия>`, затем `current` на неё и прочь прежняя версия (B6,
 /// П9). Процесса модуля в это время нет. Отказ до замены ссылки оставляет её прежней, а каталога
 /// новой версии не оставляет: на него наткнулась бы следующая установка. Та же версия с `rename`
 /// уже установлена: отказ `fsync` — не отказ. Блокирующее.
-pub(super) fn place(modules: &Path, name: &ModuleName, version: &str) -> io::Result<()> {
+pub(super) fn place(modules: &Path, name: &ModuleName, version: &str, new: &Path) -> io::Result<()> {
     let home = modules.join(name.as_str());
     let dir = home.join(version);
     let old = current_dir(&home);
@@ -357,7 +426,7 @@ pub(super) fn place(modules: &Path, name: &ModuleName, version: &str) -> io::Res
     if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         remove(&dir);
     }
-    std::fs::rename(home.join(NEW), &dir).map_err(|e| at(&dir, e))?;
+    std::fs::rename(new, &dir).map_err(|e| at(&dir, e))?;
     if same {
         if let Err(e) = sync_dir(&home) {
             log::warn(format_args!("fsync: {e}"));
@@ -1119,7 +1188,7 @@ mod tests {
             let elf = std::fs::read(&p).unwrap();
             let refused = |why: &str| {
                 let e = accept(&d, Some(&aa), ARCH).expect_err(why);
-                assert!(e.contains(&p.display().to_string()), "{why}: {e}");
+                assert!(e.code == Code::BadArchive && e.why.contains(&p.display().to_string()), "{why}: {e:?}");
             };
             let with = |at: usize, x: u8| {
                 let mut b = elf.clone();
@@ -1148,8 +1217,46 @@ mod tests {
             let mode = |f: &Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o7777;
             assert_eq!((mode(&p), mode(&d.join("manifest.json"))), (0o755, 0o644));
             assert!(accept(&d, Some(&aa), "mipsel").is_err() && accept(&d, Some(&aa), "sparc").is_err());
-            accept(&d, None, ARCH).unwrap();
         }
+    }
+
+    // Q11, Q14: `None` — сторонний. Мутации: предел манифеста не проверяется → «манифест: EOF»;
+    // чужой контракт у модуля каталога — `version_mismatch` → красный.
+    #[test]
+    fn accept_third_party() {
+        let t = TmpDir::new("accept");
+        let d = unpacked(&t);
+        let mf = d.join("manifest.json");
+        let aa: ModuleName = "aa".parse().unwrap();
+        let own = std::fs::read(&mf).unwrap();
+        let e = accept(&d, None, ARCH).unwrap_err();
+        assert!(e.code == Code::BadArchive && e.why.contains("имя aa"), "{e:?}");
+        let mut m = Manifest::parse(&own).unwrap();
+        (m.name, m.version, m.contract, m.author) = ("x-foo".parse().unwrap(), "0.4.1".into(), Some(1), Some("a".into()));
+        let put = |m: &Manifest, pad: usize| {
+            let mut b = serde_json::to_vec(m).unwrap();
+            b.resize(pad.max(b.len()), b' ');
+            std::fs::write(&mf, b).unwrap();
+        };
+        put(&m, MANIFEST_MAX as usize);
+        assert_eq!(accept(&d, None, ARCH).unwrap(), m);
+        put(&m, MANIFEST_MAX as usize + 1);
+        let e = accept(&d, None, ARCH).unwrap_err();
+        assert!(e.code == Code::BadArchive && e.why.contains("больше 65536 байт"), "{e:?}");
+        // Имя известно и у негодных файлов, и у чужого контракта — раньше, чем смотрятся бинари.
+        std::fs::remove_file(d.join("sub/ex")).unwrap();
+        put(&m, 0);
+        let e = accept(&d, None, ARCH).unwrap_err();
+        assert_eq!((e.code, e.name.as_ref()), (Code::BadArchive, Some(&m.name)), "{e:?}");
+        m.contract = Some(2);
+        put(&m, 0);
+        let e = accept(&d, None, ARCH).unwrap_err();
+        assert_eq!((e.code, e.why, e.name.as_ref()), (Code::VersionMismatch, wrong_contract(), Some(&m.name)));
+        let loose = r#"{"name": "x-foo", "contract": 2, "colour": 1}"#;
+        std::fs::write(&mf, loose).unwrap();
+        assert_eq!(accept(&d, None, ARCH).unwrap_err().code, Code::VersionMismatch);
+        // Модуль каталога контрактом не меряется.
+        assert_eq!(accept(&d, Some(&aa), ARCH).unwrap_err().code, Code::BadArchive);
     }
 
     // Заголовки роутерных архитектур. Мутация: перепутан порядок байт у `mips` → красный.
@@ -1201,7 +1308,7 @@ mod tests {
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o300)).unwrap();
             let denied = std::fs::File::open(&home).is_err();
             crate::log::take_lines();
-            let r = place(&t, &aa, v);
+            let r = place(&t, &aa, v, &t.join("aa").join(NEW));
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
             if denied {
                 assert_eq!((r.is_ok(), home.join(v).join("fresh").exists()), (v == "1.0", v == "1.0"), "{v}: {r:?}");

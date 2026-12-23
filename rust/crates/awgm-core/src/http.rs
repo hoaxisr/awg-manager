@@ -13,7 +13,7 @@ use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
-use awgm_proto::manifest::{L10n, MenuItem, Ui};
+use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
@@ -21,7 +21,7 @@ use axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Path, Request, State
 use axum::http::StatusCode;
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete as del, get, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::module::disk::ARCH;
 use crate::module::exclusive::Exclusive;
-use crate::module::install::{Installer, OpError, Refused, Settings};
+use crate::module::install::{self, Installer, OpError, Pending, Refused, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
@@ -67,6 +67,9 @@ pub fn router(app: App) -> Router {
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
         .route("/api/modules/update", post(modules_update))
+        .route("/api/modules/probe", post(module_probe))
+        .route("/api/modules/confirm", post(module_confirm))
+        .route("/api/modules/pending", del(module_cancel))
         .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
@@ -340,7 +343,8 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
     }
     let in_release = catalog.get(i.name.as_str()).is_some_and(|e| e.archives.contains_key(ARCH));
     if i.source == Source::Disk {
-        if in_release {
+        // Сторонний обновляется по своей ссылке (Q15); у повреждённого её не прочитать.
+        if in_release || i.name.is_third_party() && !i.broken() {
             actions.push("install");
         }
         actions.push("uninstall");
@@ -380,7 +384,7 @@ async fn modules_list(State(a): State<App>) -> Response {
     let op = a.installer.view().operation;
     let mut out = Vec::with_capacity(list.len());
     for i in &list {
-        let busy = op.as_ref().is_some_and(|(n, _)| *n == i.name);
+        let busy = op.as_ref().is_some_and(|(n, _)| n.as_ref() == Some(&i.name));
         out.push(module_out(i, busy, a.exclusive.view(&i.name).await, a.installer.catalog()));
     }
     Json(out).into_response()
@@ -399,6 +403,46 @@ struct EntryOut<'a> {
     installed: bool,
 }
 
+/// Что показать до подтверждения стороннего модуля (Q13). `source` — ссылка без строки запроса (В4).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingOut<'a> {
+    name: &'a ModuleName,
+    author: Option<&'a str>,
+    version: &'a str,
+    title: &'a L10n,
+    source: &'a str,
+    sha256: &'a str,
+    capabilities: &'a [Capability],
+    public: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exclusive: Option<&'a Group>,
+    size: u64,
+    unpacked_size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed: Option<&'a str>,
+    same: bool,
+}
+
+fn pending_out(p: &Pending) -> PendingOut<'_> {
+    let m = &*p.manifest;
+    PendingOut {
+        name: &m.name,
+        author: m.author.as_deref(),
+        version: &m.version,
+        title: &m.title,
+        source: install::shown(&p.url),
+        sha256: &p.sha256,
+        capabilities: &m.capabilities,
+        public: &m.public,
+        exclusive: m.exclusive.as_ref(),
+        size: p.size,
+        unpacked_size: p.unpacked_size,
+        installed: p.installed.as_deref(),
+        same: p.same,
+    }
+}
+
 async fn modules_catalog(State(a): State<App>) -> Response {
     let modules: Vec<EntryOut> = a.installer.catalog().modules.iter().filter_map(|e| {
         let ar = e.archives.get(ARCH)?;
@@ -414,7 +458,8 @@ async fn modules_catalog(State(a): State<App>) -> Response {
     }).collect();
     let v = a.installer.view();
     let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }));
-    Json(serde_json::json!({ "modules": modules, "operation": operation, "errors": v.errors })).into_response()
+    let pending = v.pending.as_ref().map(pending_out);
+    Json(serde_json::json!({ "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error })).into_response()
 }
 
 /// Тело `POST /api/modules/{name}/uninstall`; `force` — «Удалить всё равно» (Q3).
@@ -443,10 +488,48 @@ async fn module_uninstall(State(a): State<App>, Path(name): Path<String>, Raw(b)
     Ok(StatusCode::ACCEPTED)
 }
 
+/// Тело `POST /api/modules/probe`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Probe {
+    url: String,
+}
+
+/// Скачать и показать сторонний модуль (Q13).
+async fn module_probe(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    // Текст serde повторил бы присланное, а в ссылке бывает ключ.
+    let p: Probe = body(&b).map_err(|_| ApiError::new(Code::InvalidBody, "нужно тело {\"url\": \"https://…\"}"))?;
+    a.installer.probe(&p.url).await.map_err(|e| refused("", e))?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Тело `POST /api/modules/confirm`: sha256 показанного архива.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Confirm {
+    sha256: String,
+}
+
+async fn module_confirm(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    let c: Confirm = body(&b)?;
+    a.installer.confirm(&c.sha256).await.map_err(|e| match e {
+        Refused::NotFound => ApiError::new(Code::NotFound, "нет скачанного модуля, который ждёт подтверждения"),
+        e => refused("", e),
+    })?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn module_cancel(State(a): State<App>) -> StatusCode {
+    a.installer.cancel().await;
+    StatusCode::NO_CONTENT
+}
+
 fn refused(name: &str, e: Refused) -> ApiError {
     match e {
         Refused::NotFound => action_error(name, ActionError::NotFound),
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над модулями"),
+        Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля"),
+        Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
         Refused::Dependents(v) => {
             let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
             ApiError::new(Code::Conflict, format!("модуль {name} нужен модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
@@ -864,7 +947,7 @@ mod tests {
         // Что не прочитано, не выдумано: название — имя, версии нет.
         let bare = json!({
             "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
-            "state": "outdated", "reason": "нужна версия модуля для контракта 1", "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
+            "state": "outdated", "reason": "нужна версия модуля для контракта 1", "actions": ["install", "uninstall"], "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[4], bare);
         m.shutdown().await;
