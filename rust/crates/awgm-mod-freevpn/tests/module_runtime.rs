@@ -348,6 +348,9 @@ impl H {
 }
 
 fn tunnel_json(id: &str, name: &str, endpoint: &str, created_by: Option<&str>) -> Value {
+    let _ = id
+        .parse::<TunnelId>()
+        .unwrap_or_else(|e| panic!("невалидный TunnelId в фикстуре: {e}"));
     let mut t: Value =
         serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
     t["id"] = json!(id);
@@ -450,7 +453,10 @@ async fn freevpn_b1_b7_start_order_and_sigterm() {
         let _ = tx.send(m);
     });
     let m = h.started().await;
-    assert_eq!(seen.recv().await.unwrap(), Some((true, 0o600)));
+    assert_eq!(
+        recv_timeout(&mut seen, "POST /ready metadata").await,
+        Some((true, 0o600))
+    );
     let got: Vec<(String, String)> = h
         .fake
         .requests()
@@ -483,7 +489,12 @@ async fn freevpn_b8_corrupt_or_newer_data_exits_78_untouched() {
         std::fs::write(h.data(), bytes).unwrap();
         awgm_proto::log::take_lines();
         let get = |k: &str| h.env.get(k).cloned();
-        assert_eq!(run(get, std::future::pending()).await, exit::CONFIG);
+        assert_eq!(
+            tokio::time::timeout(TEST_WAIT_TIMEOUT, run(get, std::future::pending()))
+                .await
+                .expect("таймаут выхода exit::CONFIG"),
+            exit::CONFIG
+        );
         let lines = awgm_proto::log::take_lines();
         assert!(has_error(&lines, &parts), "{lines:?}");
         assert_eq!(std::fs::read(h.data()).unwrap(), bytes);
@@ -503,7 +514,13 @@ async fn freevpn_b6_b9_b10_version_ready_and_core_gone() {
     assert_eq!((s2, v2["code"].as_str()), (409, Some("version_mismatch")));
     h.fake.refuse_events(true);
     h.fake.drop_events();
-    assert_eq!(m.task.await.unwrap(), exit::CORE_GONE);
+    assert_eq!(
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, m.task)
+            .await
+            .expect("таймаут выхода после drop_events")
+            .unwrap(),
+        exit::CORE_GONE
+    );
 
     let h409 = H::new("fv-b10a").await;
     h409.fake.rule(
@@ -512,7 +529,14 @@ async fn freevpn_b6_b9_b10_version_ready_and_core_gone() {
         409,
         json!({"code":"version_mismatch","message":"версия"}),
     );
-    assert_eq!(h409.spawn().task.await.unwrap(), exit::CONFIG);
+    let m409 = h409.spawn();
+    assert_eq!(
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, m409.task)
+            .await
+            .expect("таймаут выхода на ready 409")
+            .unwrap(),
+        exit::CONFIG
+    );
 
     let h500 = H::new("fv-b10b").await;
     h500.fake.rule(
@@ -521,7 +545,14 @@ async fn freevpn_b6_b9_b10_version_ready_and_core_gone() {
         500,
         json!({"code":"internal","message":"сбой"}),
     );
-    assert_eq!(h500.spawn().task.await.unwrap(), exit::CORE_GONE);
+    let m500 = h500.spawn();
+    assert_eq!(
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, m500.task)
+            .await
+            .expect("таймаут выхода на ready 500")
+            .unwrap(),
+        exit::CORE_GONE
+    );
 }
 
 // B62: стартовое сведение снимает устаревшие регистрации строго ПОСЛЕ POST /ready,
@@ -648,7 +679,7 @@ async fn freevpn_http_api_end_to_end_warp() {
     });
 
     let foreign = tunnel_json("t-forgn2", "Foreign WARP", "162.159.192.9:2408", None);
-    let mut orphan_own = tunnel_json("t-orphn1", "Old After Reset", "162.159.192.8:2408", Some("freevpn"));
+    let mut orphan_own = tunnel_json("t-orphna", "Old After Reset", "162.159.192.8:2408", Some("freevpn"));
     orphan_own["interface"]["addresses"] = json!(["172.16.0.55/32"]);
     h.fake
         .rule("GET", "/tunnels", 200, json!([foreign.clone(), orphan_own.clone()]));
@@ -935,7 +966,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
     // 1. Успешный reuseAccount=false через HTTP (с переносом лицензии и сборкой CreateBody напрямую).
     let mut post_hits = h.hits("POST", "/tunnels");
     h.fake.rule("GET", "/tunnels", 200, json!([]));
-    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-ded001"}));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-dedaaa"}));
 
     let m = h.started().await;
     let (s1, v1) = h
@@ -952,7 +983,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         )
         .await;
     assert_eq!(s1, 200);
-    assert_eq!(v1["tunnelId"], "t-ded001");
+    assert_eq!(v1["tunnelId"], "t-dedaaa");
     assert_eq!(v1["name"], "WARP HEL");
     assert_eq!(v1["accountReused"], false);
     assert!(v1.get("warnings").is_none());
@@ -968,12 +999,12 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         "enabled в POST /tunnels не добавляется"
     );
     let (_st_s, st1) = h.get("/api/m/freevpn/state").await;
-    assert_eq!(st1["tunnelAccounts"][0]["tunnelId"], "t-ded001");
+    assert_eq!(st1["tunnelAccounts"][0]["tunnelId"], "t-dedaaa");
     assert_eq!(st1["tunnelAccounts"][0]["account"]["id"], "ded-1");
     assert_eq!(st1["tunnelAccounts"][0]["account"]["warpPlus"], true);
 
     // 2. Определённый отказ ядра (400) -> откат временной регистрации через DELETE /reg/ded-2.
-    let tun1 = tunnel_json("t-ded001", "WARP HEL", "162.159.192.1:2408", Some("freevpn"));
+    let tun1 = tunnel_json("t-dedaaa", "WARP HEL", "162.159.192.1:2408", Some("freevpn"));
     h.fake.rule("GET", "/tunnels", 200, json!([tun1.clone()]));
     h.fake.rule(
         "POST",
@@ -1011,7 +1042,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
     let tun1_amb = tun1.clone();
     h.fake.on("POST", "/tunnels", move |_| {
         let created_renamed =
-            tunnel_json("t-ambig1", "Renamed Immediately", "1.2.3.4:51820", Some("freevpn"));
+            tunnel_json("t-ambiga", "Renamed Immediately", "1.2.3.4:51820", Some("freevpn"));
         fake_amb.rule("GET", "/tunnels", 200, json!([tun1_amb.clone(), created_renamed]));
     });
     h.fake.rule(
@@ -1038,7 +1069,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         )
         .await;
     assert_eq!(s3, 200);
-    assert_eq!(v3["tunnelId"], "t-ambig1");
+    assert_eq!(v3["tunnelId"], "t-ambiga");
     let post_count_after = h
         .fake
         .requests()
@@ -1150,7 +1181,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
 
     // Ядро ожило (туннель так и не создался): следующее /apply сводит хвост amb-2 без ложного 409.
     h2.fake.rule("GET", "/tunnels", 200, json!([]));
-    h2.fake.rule("POST", "/tunnels", 201, json!({"id": "t-rec003"}));
+    h2.fake.rule("POST", "/tunnels", 201, json!({"id": "t-recaac"}));
     let (s6, v6) = h2
         .post(
             "/api/m/freevpn/apply",
@@ -1163,7 +1194,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         )
         .await;
     assert_eq!(s6, 200, "хвост pendingCreate не должен давать вечный 409: {v6}");
-    assert_eq!(v6["tunnelId"], "t-rec003");
+    assert_eq!(v6["tunnelId"], "t-recaac");
     recv_timeout(&mut del_amb2_rx, "DELETE /reg/amb-2 при сведении хвоста").await;
     assert_eq!(m2.stop().await, exit::OK);
     assert!(
@@ -1262,6 +1293,9 @@ async fn freevpn_client_disconnect_completes_mutations() {
     let fs = FetchServer::install(&mut h, move |req| {
         let method = req["method"].as_str().unwrap_or("").to_owned();
         let url = req["url"].as_str().unwrap_or("").to_owned();
+        if method == "DELETE" {
+            return (204, String::new());
+        }
         let _ = entered_tx.send((method.clone(), url));
         let _ = release_rx.lock().unwrap().recv();
         if method == "PATCH" {
@@ -1275,7 +1309,7 @@ async fn freevpn_client_disconnect_completes_mutations() {
     let release_tx = release_tx_init;
 
     h.fake.rule("GET", "/tunnels", 200, json!([]));
-    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-survv1"}));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-survva"}));
     let mut events_rx = h.hits("POST", "/events");
     let m = h.started().await;
     wait_event_reason(&mut events_rx, "ready").await;
@@ -1358,7 +1392,7 @@ async fn freevpn_client_disconnect_completes_mutations() {
     wait_event_reason(&mut events_rx, "apply_create").await;
 
     let (_, st2) = h.get("/api/m/freevpn/state").await;
-    assert_eq!(st2["owned"], json!(["t-survv1"]));
+    assert_eq!(st2["owned"], json!(["t-survva"]));
     assert_eq!(st2["tunnelAccounts"][0]["account"]["id"], "surv-2");
 
     // Следующий POST /apply работает штатно и НЕ отвечает 409.
@@ -1366,7 +1400,7 @@ async fn freevpn_client_disconnect_completes_mutations() {
         "GET",
         "/tunnels",
         200,
-        json!([tunnel_json("t-survv1", "WARP", "162.159.192.1:2408", Some("freevpn"))]),
+        json!([tunnel_json("t-survva", "WARP", "162.159.192.1:2408", Some("freevpn"))]),
     );
     h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-survv2"}));
     release_tx.send(()).unwrap();
@@ -1720,13 +1754,13 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
         assert!(disk_mid.owned.is_empty());
         assert!(disk_mid.tunnel_accounts.is_empty());
 
-        // Ядро ожило с уже созданным туннелем t-live01, но событие TunnelChanged ещё не дошло.
+        // Ядро ожило с уже созданным туннелем t-liveaa, но событие TunnelChanged ещё не дошло.
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
             json!([tunnel_json(
-                "t-live01",
+                "t-liveaa",
                 "WARP",
                 "162.159.192.1:2408",
                 Some("freevpn")
@@ -1747,9 +1781,9 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
         );
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
         assert!(disk.pending_create.is_none());
-        assert_eq!(disk.owned, vec!["t-live01"]);
+        assert_eq!(disk.owned, vec!["t-liveaa"]);
         assert_eq!(disk.tunnel_accounts.len(), 1);
-        assert_eq!(disk.tunnel_accounts[0].tunnel_id, "t-live01");
+        assert_eq!(disk.tunnel_accounts[0].tunnel_id, "t-liveaa");
         assert!(disk.account.is_some());
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -1768,11 +1802,11 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
         );
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
         assert!(disk.pending_create.is_none());
-        assert_eq!(disk.owned, vec!["t-live01"]);
+        assert_eq!(disk.owned, vec!["t-liveaa"]);
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // 3. account/import нового аккаунта не должен снимать регистрацию старого, занятого t-live01.
+    // 3. account/import нового аккаунта не должен снимать регистрацию старого, занятого t-liveaa.
     {
         let (h, fs, m) = setup_pending_live("fv-bl1-imp", [75u8; 32]).await;
         let (new_priv, _) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([76u8; 32]);
@@ -1789,7 +1823,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
         assert_eq!(v["id"], "imp-bl1-new");
         assert!(
             fs.calls().is_empty(),
-            "прежняя регистрация занята живым t-live01 и не должна сниматься: {:?}",
+            "прежняя регистрация занята живым t-liveaa и не должна сниматься: {:?}",
             fs.calls()
         );
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
@@ -1800,17 +1834,17 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // 4. apply swap на t-live01 до converge обязан свести pending_create и вернуть 200 (не 403).
+    // 4. apply swap на t-liveaa до converge обязан свести pending_create и вернуть 200 (не 403).
     {
         let (h, _fs, m) = setup_pending_live("fv-bl1-swap", [77u8; 32]).await;
-        h.fake.rule("PUT", "/tunnels/t-live01", 204, Value::Null);
+        h.fake.rule("PUT", "/tunnels/t-liveaa", 204, Value::Null);
         let (s, v) = h
             .post(
                 "/api/m/freevpn/apply",
                 &json!({
                     "action": "swap",
                     "mode": "kernel",
-                    "targetId": "t-live01",
+                    "targetId": "t-liveaa",
                     "endpoint": "162.159.192.9:2408"
                 }),
             )
@@ -1819,7 +1853,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
         assert_eq!(v["endpoint"], "162.159.192.9:2408");
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
         assert!(disk.pending_create.is_none());
-        assert_eq!(disk.owned, vec!["t-live01"]);
+        assert_eq!(disk.owned, vec!["t-liveaa"]);
         assert_eq!(m.stop().await, exit::OK);
     }
 }

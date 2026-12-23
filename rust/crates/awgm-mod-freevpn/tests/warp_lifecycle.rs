@@ -1553,7 +1553,10 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     });
     tokio::task::yield_now().await;
     stop_tx.send(true).unwrap();
-    let res = task.await.unwrap();
+    let res = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        .await
+        .expect("таймаут отмены awgm-fetch")
+        .unwrap();
     assert_eq!(res, Err(FetchError::Cancelled));
 }
 
@@ -1842,7 +1845,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let res4 = plan4
         .finish(TunnelRef {
             mode: TargetMode::Kernel,
-            id: "t-bl3001".to_owned(),
+            id: "t-bl3aaa".to_owned(),
             name: "WARP".to_owned(),
             iface: String::new(),
             endpoint: "162.159.192.1:2408".to_owned(),
