@@ -550,6 +550,7 @@ describe('уход', () => {
 
 	it('back_button_steps_history', async () => {
 		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		await mount();
 		h.link.session = true;
 		expect(navigate(TUNNELS, { type: 'popstate', delta: -1 })).toBe(true);
@@ -557,8 +558,10 @@ describe('уход', () => {
 		await fireEvent.click(button(m.m_terminal_leave_action()));
 		expect(h.link.leave).toHaveBeenCalledOnce();
 		expect(go).toHaveBeenCalledExactlyOnceWith(-1);
+		expect(back).not.toHaveBeenCalled();
 		expect(h.goto).not.toHaveBeenCalled();
 		go.mockRestore();
+		back.mockRestore();
 	});
 
 	it('same_page_and_unload_ask_no_dialog', async () => {
