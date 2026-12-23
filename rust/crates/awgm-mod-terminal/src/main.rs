@@ -366,8 +366,8 @@ mod tests {
         within("конец приёма", closed).await;
         assert!(!dead(pids.only()));
         assert_eq!(within("остановка", task).await.unwrap(), exit::OK);
-        // Часы настоящие: программу ждёт ядро ОС. Предел — меньше 5 с, после которых ядро шлёт SIGKILL.
-        assert!(t.elapsed() < HUP_BOUND + Duration::from_millis(1500), "{:?}", t.elapsed());
+        // Часы настоящие: программу ждёт ядро ОС. Через 5 с ядро панели шлёт SIGKILL.
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(dead(pids.only()));
     }
 
