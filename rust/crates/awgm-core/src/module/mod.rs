@@ -93,6 +93,8 @@ impl Found {
     }
 }
 
+const NO_KMOD: &str = "requires.kmod не поддержан";
+
 /// Причина `outdated` стороннего модуля (Q11).
 pub(crate) fn wrong_contract() -> String {
     format!("нужна версия модуля для контракта {CONTRACT}")

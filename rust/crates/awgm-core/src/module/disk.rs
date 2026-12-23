@@ -14,7 +14,7 @@ use awgm_proto::manifest::{Foreign, Manifest, ManifestError};
 use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 
-use super::{Broken, Found, Installed, Source, wrong_contract};
+use super::{Broken, Found, Installed, NO_KMOD, Source, wrong_contract};
 use crate::log;
 
 /// Каталог модулей на роутере.
@@ -307,6 +307,8 @@ pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manif
         Some(n) if *n != m.name => return Err(bad(&format_args!("имя {}", m.name))),
         None if !m.name.is_third_party() => return Err(bad(&format_args!("имя {}, а у стороннего модуля — x-…", m.name))),
         None if !m.compatible(crate::VERSION) => return Err(foreign(m.name)),
+        // Подтверждать нечего: такой модуль не запустится.
+        None if m.requires.kmod => return Err(Unfit { code: Code::BadArchive, why: NO_KMOD.to_owned(), name: Some(m.name) }),
         _ => {}
     }
     match check_files(dir, &m, arch) {
@@ -1243,6 +1245,11 @@ mod tests {
         put(&m, MANIFEST_MAX as usize + 1);
         let e = accept(&d, None, ARCH).unwrap_err();
         assert!(e.code == Code::BadArchive && e.why.contains("больше 65536 байт"), "{e:?}");
+        m.requires.kmod = true;
+        put(&m, 0);
+        let e = accept(&d, None, ARCH).unwrap_err();
+        assert_eq!((e.code, e.why.as_str(), e.name.as_ref()), (Code::BadArchive, "requires.kmod не поддержан", Some(&m.name)));
+        m.requires.kmod = false;
         // Имя известно и у негодных файлов, и у чужого контракта — раньше, чем смотрятся бинари.
         std::fs::remove_file(d.join("sub/ex")).unwrap();
         put(&m, 0);
