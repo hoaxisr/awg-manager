@@ -991,9 +991,6 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 				candidate.PublicHostname = ""
 			} else {
 				candidate.PublicHostname = desired.TgPublicHostname
-				if candidate.PublicHostname == "" && desired.PublicHostname != "" {
-					candidate.PublicHostname = desired.PublicHostname
-				}
 			}
 		}
 
@@ -2626,9 +2623,6 @@ func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopo
 	var tgHost string
 	if topo.TgEnabled && topo.TgScenario != "direct_fake_tls" {
 		tgHost = strings.ToLower(strings.TrimSpace(topo.TgPublicHostname))
-		if tgHost == "" {
-			tgHost = strings.ToLower(strings.TrimSpace(topo.PublicHostname))
-		}
 	}
 
 	upsertHost := func(domainsCSV string, wantXray, wantTg bool, defaultDesc string) {

@@ -315,6 +315,26 @@ func TestTelegramRoutesRemovedInCard_Restart(t *testing.T) {
 	}
 }
 
+// Telegram без своего домена не занимает домен VLESS: ни маршрутом, ни записью в
+// свои настройки.
+// Правка: брать для Telegram общий PublicHostname в mergeTopologyRoutes; в applyLocked.
+func TestTelegramWithoutDomain_VlessDomain(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	cfg := r.tg.GetInternalConfig()
+	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
+	r.must(r.tg.UpdateConfig(cfg))
+	r.startTg(true)
+	r.wantRoutes("запуск Telegram", "v.example.com:v")
+	r.must(r.SetXrayEnabled(t.Context(), false))
+	r.must(r.SetXrayEnabled(t.Context(), true))
+	r.wantRoutes("перезапуск VLESS", "v.example.com:v")
+	if got := r.tg.GetInternalConfig().PublicHostname; got != "" {
+		t.Errorf("в настройки Telegram записано %q", got)
+	}
+}
+
 // VLESS запускают, когда диспетчер держит Telegram: домен, чей маршрут снял
 // перезапуск Telegram или который сохранили при выключенном VLESS, доступен, и
 // сохранение карточки его не стирает.
