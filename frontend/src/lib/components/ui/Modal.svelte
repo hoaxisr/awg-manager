@@ -15,7 +15,7 @@
 
 <script lang="ts">
     import { m } from '$lib/i18n';
-    import type { Snippet } from 'svelte';
+    import { tick, type Snippet } from 'svelte';
     import ConfirmModal from './ConfirmModal.svelte';
 
     interface Props {
@@ -140,6 +140,33 @@
         };
     });
 
+    // Кто был в фокусе до открытия. Запоминается до отрисовки окна: поле внутри
+    // может забрать фокус сразу.
+    let opener: Element | null = null;
+    $effect.pre(() => {
+        if (open) opener = document.activeElement;
+    });
+
+    // Фокус — в окно: иначе клавиши уходят в то, что под ним. Сначала `autofocus`:
+    // сам Svelte ставит по нему фокус, только если он ни на чём не стоял. Без него —
+    // карточка, а не подложка: та по Enter и пробелу закрывает окно.
+    function holdFocus(card: HTMLElement) {
+        const back = opener;
+        void tick().then(() => {
+            if (openStack[openStack.length - 1] !== instanceId) return;
+            if (card.contains(document.activeElement)) return;
+            (card.querySelector<HTMLElement>('[autofocus]') ?? card).focus({ preventScroll: true });
+        });
+        return {
+            destroy() {
+                const now = document.activeElement;
+                // Закрывший окно уже увёл фокус сам.
+                if (now && now !== document.body && !card.contains(now)) return;
+                if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+            },
+        };
+    }
+
     function handleBackdropPointerDown(e: PointerEvent) {
         pointerDownOnBackdrop = e.target === backdropEl;
     }
@@ -199,6 +226,8 @@
             class:modal-editor={variant === 'editor'}
             style:max-width={width ? `min(${width}, calc(100vw - 2rem))` : undefined}
             role="document"
+            tabindex="-1"
+            use:holdFocus
         >
             <header class="modal-header">
                 <div class="modal-heading">
@@ -280,6 +309,8 @@
         max-height: calc(100dvh - 2rem);
         display: flex;
         flex-direction: column;
+        /* В фокусе бывает только программно, при открытии. */
+        outline: none;
     }
 
     /* Each size class caps at its target width but never exceeds the
