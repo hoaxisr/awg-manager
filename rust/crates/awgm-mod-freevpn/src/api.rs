@@ -240,7 +240,10 @@ impl From<FreeVpnError> for Fail {
             ErrorBody {
                 code: e.code().to_owned(),
                 message: e.to_string(),
-                details: None,
+                details: match e {
+                    FreeVpnError::KeyInUse { tunnels, .. } => Some(json!({"tunnels": tunnels})),
+                    _ => None,
+                },
             },
         )
     }

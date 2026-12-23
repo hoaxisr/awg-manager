@@ -22,9 +22,6 @@ use crate::warp::{
 };
 
 /// Снимок туннелей ядра, собранный свежим `GET /tunnels` в момент операции.
-///
-/// Ядро пока не отдаёт открытый ключ интерфейса туннеля, поэтому `local_public_key`
-/// известен только для собственных WARP-туннелей из `tunnel_accounts`.
 #[derive(Debug, Clone)]
 pub struct SnapshotDir {
     raw: Vec<Tunnel>,
@@ -56,10 +53,6 @@ impl SnapshotDir {
                         .account
                         .as_ref()
                         .is_some_and(|a| a.peer_public_key == t.peer.public_key));
-            // Не приписываем ключ основного слота туннелю без записи в tunnel_accounts.
-            let local_public_key = account
-                .map(|ta| ta.account.public_key.clone())
-                .unwrap_or_default();
             let protected = !owned && is_warp;
             // Для маршрутизации awgm-fetch нужно имя интерфейса ядра (link.kernel).
             let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
@@ -91,7 +84,7 @@ impl SnapshotDir {
                 iface,
                 endpoint: t.peer.endpoint.clone(),
                 address_v4,
-                local_public_key,
+                local_public_key: t.public_key.clone().unwrap_or_default(),
                 peer_public_key: t.peer.public_key.clone(),
                 is_warp,
                 owned,

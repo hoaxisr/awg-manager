@@ -703,6 +703,66 @@ async fn freevpn_items_1_2_retire_after_ready_and_on_tunnel_deleted() {
     );
 }
 
+// B18: туннель создан не модулем, но работает на ключе аккаунта — перевыпуск, удаление, повторное
+// использование и импорт того же ключа отвечают 409 с именами туннелей, Cloudflare не тронут.
+#[tokio::test]
+async fn freevpn_b18_key_used_by_foreign_tunnels() {
+    let mut h = H::new("fv-foreign-key").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "PATCH");
+        (204, String::new())
+    });
+    let acct = sample_acct("prim-fk", "tok-fk", [63u8; 32]);
+    let init = ModuleData {
+        account: Some(acct.clone()),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let foreign = |id, name, by| {
+        let mut t = tunnel_json(id, name, "198.51.100.1:51820", by);
+        t["publicKey"] = json!(acct.public_key);
+        t
+    };
+    // Ключ третьего туннеля другой: в отказе его быть не должно.
+    let other = tunnel_json("t-other2", "Other", "198.51.100.2:51820", None);
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([
+            foreign("t-manua2", "Manual", None),
+            foreign("t-hello2", "Hello", Some("hello")),
+            other.clone(),
+        ]),
+    );
+    let m = h.started().await;
+
+    let raw = json!({"id": "imp", "token": "tok-imp", "privateKey": acct.private_key}).to_string();
+    for (path, body) in [
+        ("account/register", json!({"force": true})),
+        ("account/delete", json!({})),
+        ("account/import", json!({"raw": raw})),
+        (
+            "apply",
+            json!({"action": "create", "endpoint": "162.159.192.1:2408", "reuseAccount": true}),
+        ),
+    ] {
+        let (status, v) = h.post(&format!("/api/m/freevpn/{path}"), &body).await;
+        assert_eq!((status, v["code"].as_str()), (409, Some("freevpn.key_in_use")), "{path}: {v}");
+        assert_eq!(v["details"], json!({"tunnels": ["Manual", "Hello"]}), "{path}");
+    }
+    assert!(fs.calls().is_empty());
+
+    // Мешающих туннелей не стало — перевыпуск проходит.
+    h.fake.rule("GET", "/tunnels", 200, json!([other]));
+    let (status, v) = h
+        .post("/api/m/freevpn/account/register", &json!({"force": true}))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_ne!(v["publicKey"], json!(acct.public_key));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B62: `tunnel.changed` приходит на каждый хук интерфейса — неудавшийся `DELETE` он не повторяет.
 #[tokio::test]
 async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {

@@ -840,14 +840,13 @@ pub async fn register_account(
         });
     }
     if let Some(existing) = &old {
-        let owners =
-            warp::key_owners_in_list(params.tunnels, &data.tunnel_accounts, &existing.public_key);
-        if let Some(owner) = owners.first() {
-            return Err(FreeVpnError::KeyInUse(format!(
-                "ключ текущего аккаунта используется туннелем {:?}",
-                owner.name
-            )));
-        }
+        warp::check_key_free(
+            params.tunnels,
+            &data.tunnel_accounts,
+            &existing.public_key,
+            "ключ текущего аккаунта",
+            "перевыпуск разорвёт их соединение; сначала удалите туннели или импортируйте отдельный аккаунт",
+        )?;
     }
 
     let use_custom_relay = !relay_base.is_empty();

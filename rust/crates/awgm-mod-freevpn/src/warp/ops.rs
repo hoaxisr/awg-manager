@@ -55,8 +55,9 @@ pub struct ApplyResult {
     pub warnings: Vec<LicenseWarning>,
 }
 
-/// Все известные модулю туннели, использующие открытый ключ `pub_key`.
-pub fn key_owners_in_list(
+/// Все туннели ядра, работающие на ключе `pub_key`: по `publicKey` из `GET /tunnels` — чьи бы они
+/// ни были, и по записям `tunnel_accounts` живых своих туннелей.
+fn key_owners_in_list(
     tunnels: &[TunnelRef],
     tunnel_accounts: &[TunnelAccount],
     pub_key: &str,
@@ -90,6 +91,28 @@ pub fn key_owners_in_list(
         }
     }
     owners
+}
+
+/// Отказ `409 freevpn.key_in_use` с именами туннелей, если ключ `pub_key` занят (B18).
+/// `what` — чей это ключ, `advice` — чем грозит действие и что делать.
+pub(crate) fn check_key_free(
+    tunnels: &[TunnelRef],
+    tunnel_accounts: &[TunnelAccount],
+    pub_key: &str,
+    what: &str,
+    advice: &str,
+) -> Result<(), FreeVpnError> {
+    let names: Vec<String> = key_owners_in_list(tunnels, tunnel_accounts, pub_key)
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(FreeVpnError::KeyInUse {
+        message: format!("{what} занят туннелями: {} — {advice}", names.join(", ")),
+        tunnels: names,
+    })
 }
 
 /// Проверяет, что IPv4-адрес не занят ни одним туннелем ядра (B14).
@@ -249,13 +272,13 @@ pub fn import_account(
     now_unix: i64,
 ) -> Result<AccountChangeOutcome, FreeVpnError> {
     let mut acct = parse_account_import(raw, now_unix)?;
-    let owners = key_owners_in_list(tunnels, &data.tunnel_accounts, &acct.public_key);
-    if let Some(owner) = owners.first() {
-        return Err(FreeVpnError::KeyInUse(format!(
-            "ключ из импортируемых данных уже используется туннелем {:?}",
-            owner.name
-        )));
-    }
+    check_key_free(
+        tunnels,
+        &data.tunnel_accounts,
+        &acct.public_key,
+        "ключ из импортируемых данных",
+        "действия с аккаунтом разорвут их соединение; используйте отдельный конфиг или аккаунт",
+    )?;
 
     let old = data.account.clone();
     let old_in_use = old.as_ref().is_some_and(|o| {
@@ -314,13 +337,13 @@ pub fn delete_account(
 ) -> Result<Option<WarpAccount>, FreeVpnError> {
     let old = data.account.clone();
     if let Some(existing) = &old {
-        let owners = key_owners_in_list(tunnels, &data.tunnel_accounts, &existing.public_key);
-        if let Some(owner) = owners.first() {
-            return Err(FreeVpnError::KeyInUse(format!(
-                "ключ аккаунта используется туннелем {:?}",
-                owner.name
-            )));
-        }
+        check_key_free(
+            tunnels,
+            &data.tunnel_accounts,
+            &existing.public_key,
+            "ключ текущего аккаунта",
+            "удаление снимет его регистрацию у Cloudflare; сначала удалите туннели",
+        )?;
     }
     data.account = None;
     data.pending_key = None;
@@ -597,13 +620,13 @@ pub fn prepare_create_reuse_account(
         ));
     }
     let awg = resolve_awg_for_conf(&data.config.awg, req.awg.as_ref(), protocol)?;
-    let owners = key_owners_in_list(tunnels, &data.tunnel_accounts, &primary.public_key);
-    if let Some(owner) = owners.first() {
-        return Err(FreeVpnError::KeyInUse(format!(
-            "ключ текущего аккаунта уже используется туннелем {:?}",
-            owner.name
-        )));
-    }
+    check_key_free(
+        tunnels,
+        &data.tunnel_accounts,
+        &primary.public_key,
+        "ключ текущего аккаунта",
+        "для ещё одного туннеля нужна отдельная регистрация или другой импорт",
+    )?;
     let clean = validate_account_for_conf(&primary)?;
     let address_v4 = resolve_create_address_v4(&req.address_v4, &clean.address_v4, used_ipv4)?;
     let (stale_tunnel_ids, retired_accounts) = collect_stale_tunnels(data, tunnels, &primary);
