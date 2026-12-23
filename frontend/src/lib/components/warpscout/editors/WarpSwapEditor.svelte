@@ -7,7 +7,7 @@
 	import type { DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import type { WarpHit } from '$lib/types/warpscout';
-	import { notifyActionFailure } from '$lib/utils/failure';
+	import { notifyActionFailure, reasonText } from '$lib/utils/failure';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpWatchToggle from '../WarpWatchToggle.svelte';
 	import {
@@ -95,7 +95,7 @@
 			if (watch && !resume && !res.profileId) notifications.warning(m.freevpn_watch_not_enabled({ name: t.name }));
 			onclose();
 			await ondone();
-			if (resume) await resumeProfile(resume);
+			if (resume) await resumeProfile(resume, t.name);
 		} catch (e) {
 			notifyActionFailure(m.freevpn_fail_swap(), warpCause(e));
 		} finally {
@@ -103,13 +103,16 @@
 		}
 	}
 
-	/** Включить остановленный профиль с его же настройками. Отказ сохранения — уведомлением. */
-	async function resumeProfile(id: string): Promise<void> {
-		if (!st.ws) return;
-		const c = $state.snapshot(st.ws.config);
+	/** Включить остановленный профиль туннеля `name` с его же настройками. Узел уже заменён: отказ — предупреждение. */
+	async function resumeProfile(id: string, name: string): Promise<void> {
+		const failed = (e: unknown) => {
+			notifications.warning(m.freevpn_watch_not_enabled({ name }), { details: reasonText(e) });
+		};
+		const c = $state.snapshot(st.ws?.config);
+		if (!c?.profiles.some((p) => p.id === id)) return failed(m.freevpn_watch_profile_gone());
 		setProfileEnabled(c, id, true);
 		const next = sanitizeConfig(c);
-		await st.saveConfig({ profiles: next.profiles, activeProfileId: next.activeProfileId });
+		await st.saveConfig({ profiles: next.profiles, activeProfileId: next.activeProfileId }, failed);
 	}
 </script>
 

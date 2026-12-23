@@ -27,6 +27,14 @@ describe('failure', () => {
 		expect(failure(new Error(text))).toEqual({ reason: text });
 	});
 
+	it('причина словами с ответом сервера в cause — ответ в подробностях', () => {
+		const raw = new Error('модуль сканера не найден');
+		expect(failure(new Error('модуль сканера не установлен', { cause: raw }))).toEqual({
+			reason: 'модуль сканера не установлен',
+			details: 'модуль сканера не найден',
+		});
+	});
+
 	it('ответа не было', () => {
 		expect(failure(new ApiNetworkError())).toEqual({ reason: 'панель не отвечает' });
 		expect(failure(new TypeError('Failed to fetch'))).toEqual({ reason: 'панель не отвечает', details: 'Failed to fetch' });

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { api } from '$lib/api/client';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef, WarpTunnelRef } from '$lib/types/warpscout';
 import { m } from '$lib/i18n';
+import { failure } from '$lib/utils/failure';
 import { formatDuration } from '$lib/utils/format';
 import { noteServerDate } from '$lib/utils/serverClock';
 import {
@@ -132,9 +133,11 @@ describe('warpscoutUi', () => {
 		expect((invalid as Error).message).toBe('профиль «x» — не выбран туннель');
 		const offline = new TypeError('Failed to fetch');
 		expect(warpCause(offline)).toBe(offline);
-		expect((warpCause(await refused('WARP_BUSY', 'scan running')) as Error).message).toBe(
-			'сканер занят: уже идёт ручной скан или подмена автопилотом (scan running)',
-		);
+		// Ответ сервера — под «Подробности», а не вторым текстом о том же.
+		expect(failure(warpCause(await refused('WARP_ENGINE_MISSING', 'модуль сканера awgm-warpscout не найден')))).toEqual({
+			reason: 'модуль сканера awgm-warpscout не установлен',
+			details: 'модуль сканера awgm-warpscout не найден',
+		});
 	});
 
 	it('formatUptime counts by the clock of the router, not of the browser', () => {

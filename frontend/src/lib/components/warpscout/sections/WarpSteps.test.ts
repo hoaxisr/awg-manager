@@ -470,7 +470,11 @@ describe('WarpSteps', () => {
 		] as [string, Partial<WarpScanStatus>, () => string, () => string][])(
 			'shows that a repeated search %s though a tunnel is ready',
 			async (_name, scan, detail, outcome) => {
-				await mount({ scan: { running: false, owner: 'manual', total: 0, done: 0, hits: [], ...scan } }, [KERNEL_TARGET]);
+				await mount({}, [KERNEL_TARGET]);
+				warpScanPush.set({ running: true, owner: 'manual', total: 0, done: 0, hits: [] });
+				await tick();
+				warpScanPush.set({ running: false, owner: 'manual', total: 0, done: 0, hits: [], ...scan });
+				await tick();
 				expect(currentStep()).toBe(m.freevpn_search_title());
 				expect(screen.getByText(detail(), { exact: false })).toBeTruthy();
 				expect(btn(m.freevpn_search_again()).disabled).toBe(false);
@@ -480,6 +484,14 @@ describe('WarpSteps', () => {
 			},
 		);
 
+		it('leaves the steps folded when the search failed before this visit and a tunnel is ready', async () => {
+			await mount({ scan: { running: false, owner: 'manual', total: 40, done: 4, hits: [], error: 'нет маршрута' } }, [KERNEL_TARGET]);
+			expect(currentStep()).toBeUndefined();
+			expect(screen.queryByRole('alert')).toBeNull();
+			// Итог поиска остаётся в строке.
+			expect(screen.getByText(m.freevpn_search_failed())).toBeTruthy();
+		});
+
 		it('shows the error and the nodes when a repeated search failed halfway', async () => {
 			await mount(withHits([hit()]), [KERNEL_TARGET]);
 			warpScanPush.set({ running: true, owner: 'manual', total: 10, done: 2, hits: [] });
@@ -488,6 +500,8 @@ describe('WarpSteps', () => {
 			await tick();
 			expect(screen.getByRole('alert').textContent).toContain('сканер завершился');
 			expect(screen.getByRole('table')).toBeTruthy();
+			const step = screen.getByRole('heading', { name: m.freevpn_search_title() }).closest('section')!;
+			expect(within(step).queryByRole('img', { name: m.freevpn_step_done() })).toBeNull();
 		});
 
 		it('folds a search stopped with nodes and says so in its row', async () => {
@@ -1212,6 +1226,37 @@ describe('WarpSteps', () => {
 					expect.objectContaining({ id: 'own', enabled: true, checkIntervalSec: 300, failThreshold: 7, cooldownSec: 900 }),
 				]);
 				expect(saved.profiles[0].filters.allowedCountries).toEqual(['NL']);
+			});
+
+			const troubles = () => get(notifications).filter((n) => n.type === 'warning' || n.type === 'error');
+
+			it('says why the watching did not start when the profile could not be saved', async () => {
+				api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET });
+				api.warpscoutSaveConfig.mockRejectedValue(new Error('нет места'));
+				await openSwap([own({ enabled: false })], [KERNEL_TARGET]);
+				await fireEvent.click(toggle()!);
+				await fireEvent.click(swapSubmit());
+				await waitFor(() => expect(troubles()).toHaveLength(1));
+				expect(troubles()[0]).toMatchObject({
+					type: 'warning',
+					message: m.freevpn_watch_not_enabled({ name: 'WARP HEL' }),
+					details: 'нет места',
+				});
+			});
+
+			it('says that the watching did not start when the profile was deleted meanwhile', async () => {
+				api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET });
+				const st = await openSwap([own({ enabled: false })], [KERNEL_TARGET]);
+				await fireEvent.click(toggle()!);
+				api.warpscoutState.mockResolvedValue({ ...st.ws!, config: { ...st.ws!.config, profiles: [] } });
+				await fireEvent.click(swapSubmit());
+				await waitFor(() => expect(troubles()).toHaveLength(1));
+				expect(troubles()[0]).toMatchObject({
+					type: 'warning',
+					message: m.freevpn_watch_not_enabled({ name: 'WARP HEL' }),
+					details: m.freevpn_watch_profile_gone(),
+				});
+				expect(api.warpscoutSaveConfig).not.toHaveBeenCalled();
 			});
 		});
 

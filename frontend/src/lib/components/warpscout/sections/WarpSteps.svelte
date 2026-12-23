@@ -38,7 +38,9 @@
 	const best = $derived(hits.at(0));
 	const showTgCol = $derived(st.scanFilters.requireTelegram || hits.some((h) => h.tgOk));
 	const tunnels = $derived(st.targets.filter((t) => t.isWarp));
-	const picking = $derived(hits.length > 0 && !st.targetsPending && (tunnels.length === 0 || st.searched));
+	// Туннель уже есть: давний поиск не разворачивает шаги, только начатый в этом посещении.
+	const relevant = $derived(tunnels.length === 0 || st.searched);
+	const picking = $derived(hits.length > 0 && !st.targetsPending && relevant);
 
 	/** Чем плохо кончился поиск; пусто — идёт, не запускался или прошёл как надо. */
 	const outcome = $derived(
@@ -54,7 +56,7 @@
 	);
 	// Видно и при готовом туннеле: иначе повторный поиск кончился бы молча.
 	// Остановленный с находками сворачивается: дальше — выбрать узел из них.
-	const unresolved = $derived(!!outcome && (hits.length === 0 || (!!scan?.error && picking)));
+	const unresolved = $derived(!!outcome && relevant && (hits.length === 0 || (!!scan?.error && picking)));
 
 	// 0 — всё пройдено.
 	const current = $derived(
@@ -155,7 +157,7 @@
 	<WarpStep
 		n={2}
 		title={m.freevpn_search_title()}
-		state={current === 2 ? 'current' : hits.length > 0 ? 'done' : 'todo'}
+		state={current === 2 ? 'current' : hits.length > 0 && !scan?.error ? 'done' : 'todo'}
 		summary={searchSummary}
 		open={isOpen(2)}
 		openLabel={m.freevpn_step_configure()}

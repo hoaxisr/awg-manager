@@ -264,16 +264,14 @@ function errorLabelByCode(code: string): string | undefined {
 
 /**
  * Ошибка для notifyActionFailure, SaveError и LoadError: код сканера — словами
- * панели, остальное — как есть. Ответ сервера остаётся в скобках. Код клиент
- * API кладёт в тело ответа (`body`).
+ * панели, остальное — как есть. Ответ сервера — в `cause`, показ уберёт его под
+ * «Подробности». Код клиент API кладёт в тело ответа (`body`).
  */
 export function warpCause(e: unknown): unknown {
 	const err = e as { message?: string; body?: { code?: string } } | null;
 	const label = errorLabelByCode(err?.body?.code ?? '');
 	if (!label) return e;
-	const msg = (err?.message ?? '').trim();
-	const reason = label.charAt(0).toLowerCase() + label.slice(1);
-	return new Error(!msg || msg === label ? reason : `${reason} (${msg})`);
+	return new Error(label.charAt(0).toLowerCase() + label.slice(1), { cause: e });
 }
 
 /** Время из Go: нулевое `0001-01-01T00:00:00Z` считается отсутствующим. */

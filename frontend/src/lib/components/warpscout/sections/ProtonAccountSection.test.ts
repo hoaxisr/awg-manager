@@ -243,7 +243,7 @@ describe('ProtonAccountSection', () => {
 			await rekey();
 			await waitFor(() =>
 				expect(screen.getByRole('alert').textContent?.trim()).toBe(
-					m.failure_action({ action: m.proton_move_incomplete(), reason: 'перезапустите туннель «ProtonVPN»' }),
+					m.failure_action({ action: m.proton_key_new_failed(), reason: 'перезапустите туннель «ProtonVPN»' }),
 				),
 			);
 		});
@@ -371,6 +371,41 @@ describe('ProtonAccountSection', () => {
 		expect(screen.getByText(m.proton_route_note({ route: m.warpscout_route_auto_named({ name: 'Provider' }) }))).toBeTruthy();
 		await fireEvent.click(btn(m.freevpn_proton_replace_cancel()));
 		expect(screen.queryByText(m.proton_free_title())).toBeNull();
+	});
+
+	describe('pasted private keys', () => {
+		async function paste(): Promise<FreeVpnState> {
+			const st = mount();
+			await fireEvent.click(btn(m.freevpn_proton_replace_link()));
+			await fireEvent.input(screen.getByRole('textbox'), { target: { value: '[Interface]\nPrivateKey = secret-a\n' } });
+			expect(st.protonConfs).toContain('secret-a');
+			return st;
+		}
+		async function connectFree(): Promise<void> {
+			await fireEvent.click(screen.getByRole('checkbox'));
+			await fireEvent.click(btn(m.proton_free_connect()));
+		}
+
+		it('are forgotten when the change of the source is cancelled', async () => {
+			const st = await paste();
+			await fireEvent.click(btn(m.freevpn_proton_replace_cancel()));
+			expect(st.protonConfs).toBe('');
+		});
+
+		it('are forgotten once ProtonVPN Free is connected instead', async () => {
+			api.protonConnect.mockResolvedValue(proton());
+			const st = await paste();
+			await connectFree();
+			await waitFor(() => expect(st.protonConfs).toBe(''));
+		});
+
+		it('stay when the connection is refused', async () => {
+			api.protonConnect.mockRejectedValue(new Error('отказ'));
+			const st = await paste();
+			await connectFree();
+			await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('отказ'));
+			expect(st.protonConfs).toContain('secret-a');
+		});
 	});
 
 	describe('without an account', () => {

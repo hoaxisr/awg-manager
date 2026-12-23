@@ -1,6 +1,7 @@
 // Общий модуль «Бесплатных VPN»: загрузка, SSE, страховочный опрос, сохранение.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { ApiNetworkError } from '$lib/api/clientCore';
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
@@ -256,6 +257,64 @@ describe('FreeVpnState', () => {
 		older(tunnel('old'));
 		await first;
 		expect(st.targets.map((t) => t.id)).toEqual(['new']);
+	});
+
+	describe('refusal of a ProtonVPN action', () => {
+		const withKey = (publicKey: string, oldKeys?: string[], protonMoveError?: string) =>
+			state({ proton: { source: 'free', publicKey, servers: [], oldKeys }, protonMoveError });
+		const errors = () => get(notifications).filter((n) => n.type === 'error').map((n) => n.message);
+
+		it.each([
+			['the answer is lost, but the key has changed', withKey('old'), withKey('new'), new ApiNetworkError(), () => m.proton_key_new_failed()],
+			['the answer to the first connection is lost', state(), withKey('new'), new ApiNetworkError(), () => m.proton_key_new_failed()],
+			['refused, while an earlier move has finished', withKey('k', ['old']), withKey('k'), new Error('отказ'), () => m.proton_fail_rekey()],
+		] as [string, WarpScoutState, WarpScoutState, Error, () => string][])(
+			'claims only what is known: %s',
+			async (_name, before, after, error, title) => {
+				const st = await started(before);
+				api.warpscoutState.mockResolvedValue(after);
+				await st.runProton(() => Promise.reject(error), m.proton_fail_rekey, 'key');
+				expect(st.protonFailed?.title()).toBe(title());
+				// Плашка на открытой странице — единственное сообщение.
+				expect(errors()).toEqual([]);
+			},
+		);
+
+		it('is judged by the newest state when its own request was overtaken', async () => {
+			const st = await started(withKey('old'));
+			const own = late<WarpScoutState>(api.warpscoutState);
+			const run = st.runProton(() => Promise.reject(new Error('туннель занят')), m.proton_fail_rekey, 'key');
+			await vi.waitFor(() => expect(api.warpscoutState).toHaveBeenCalledTimes(2));
+			const newer = late<WarpScoutState>(api.warpscoutState);
+			void st.reload();
+			own(withKey('old'));
+			await new Promise((r) => setTimeout(r));
+			expect(st.protonBusy).toBe(true);
+			newer(withKey('new', ['old'], 'туннель занят'));
+			expect(await run).toEqual({ ok: false, renewed: true });
+			// Причину уже показывает плашка перевода, второй нет.
+			expect(st.protonFailed).toBeNull();
+		});
+
+		it.each([
+			['key', withKey('old'), () => m.proton_fail_rekey()],
+			['server', withKey('old'), () => m.proton_fail_rekey()],
+			['key', withKey('new', ['old'], 'туннель занят'), () => m.proton_key_new_failed()],
+			['server', withKey('old', ['older'], 'Proton не отвечает'), () => m.proton_move_waiting()],
+		] as ['key' | 'server', WarpScoutState, () => string][])(
+			'is a single notification once the page is closed: %s',
+			async (kind, after, title) => {
+				const st = await started(withKey('old'));
+				let fail!: (e: Error) => void;
+				const run = st.runProton(() => new Promise<void>((_, reject) => (fail = reject)), m.proton_fail_rekey, kind);
+				stop?.();
+				stop = null;
+				api.warpscoutState.mockResolvedValue(after);
+				fail(new Error('Proton не отвечает'));
+				await run;
+				expect(errors()).toEqual([m.failure_action({ action: title(), reason: 'Proton не отвечает' })]);
+			},
+		);
 	});
 
 	it('says why the search cannot start', async () => {

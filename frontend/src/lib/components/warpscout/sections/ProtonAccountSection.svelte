@@ -35,22 +35,31 @@
 	const cert = $derived(protonCert(account));
 
 	/** `done` — что сказать об успехе по ответу сервера. */
-	async function run<T>(action: () => Promise<T>, failTitle: () => string, done: (value: T) => string, moves = true): Promise<boolean> {
-		const res = await st.runProton(action, failTitle, moves);
+	async function run<T>(
+		action: () => Promise<T>,
+		failTitle: () => string,
+		done: (value: T) => string,
+		kind: 'key' | 'other' = 'key',
+	): Promise<boolean> {
+		const res = await st.runProton(action, failTitle, kind);
 		confirm = null;
 		if (res.ok) notifications.success(done(res.value));
 		return res.ok || res.renewed;
 	}
 
+	/** Источник выбран или остаётся прежним: вставленные ключи больше не нужны. */
+	function closeForm(): void {
+		replacing = false;
+		st.protonConfs = '';
+	}
+
 	// Запись новая и после отказа на полпути: подключаться ещё раз незачем.
 	async function connect(failTitle: () => string, done: () => string): Promise<void> {
-		if (await run(() => api.protonConnect(true), failTitle, done)) replacing = false;
+		if (await run(() => api.protonConnect(true), failTitle, done)) closeForm();
 	}
 
 	async function importConfs(confs: string[]): Promise<void> {
-		if (!(await run(() => api.protonImport(confs), m.proton_fail_import, m.proton_imported))) return;
-		replacing = false;
-		st.protonConfs = '';
+		if (await run(() => api.protonImport(confs), m.proton_fail_import, m.proton_imported)) closeForm();
 	}
 
 	function refresh(): void {
@@ -145,7 +154,7 @@
 				type="button"
 				class="kv-link"
 				disabled={st.protonBusy}
-				onclick={() => run(() => api.protonPing(), m.proton_fail_ping, m.proton_pinged, false)}
+				onclick={() => run(() => api.protonPing(), m.proton_fail_ping, m.proton_pinged, 'other')}
 			>
 				{m.freevpn_proton_ping_link()}
 			</button>
@@ -154,7 +163,7 @@
 					{m.proton_rekey()}
 				</button>
 			{/if}
-			<button type="button" class="kv-link" disabled={st.protonBusy} onclick={() => (replacing = !replacing)}>
+			<button type="button" class="kv-link" disabled={st.protonBusy} onclick={() => (replacing ? closeForm() : (replacing = true))}>
 				{replacing ? m.freevpn_proton_replace_cancel() : m.freevpn_proton_replace_link()}
 			</button>
 			<button
@@ -203,7 +212,7 @@
 	confirmLabel={m.common_delete()}
 	variant="danger"
 	busy={st.protonBusy}
-	onConfirm={() => void run(() => api.protonDelete(), m.proton_fail_delete, m.proton_deleted)}
+	onConfirm={() => void run(() => api.protonDelete(), m.proton_fail_delete, m.proton_deleted, 'other')}
 	onClose={() => (confirm = null)}
 />
 

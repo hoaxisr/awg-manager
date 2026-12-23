@@ -7,7 +7,6 @@
 	import { systemInfo } from '$lib/stores/system';
 	import type { ProtonServer, WarpApplyRequest, WarpTargetMode } from '$lib/types/warpscout';
 	import { backendUnavailable } from '$lib/utils/backendAvailability';
-	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpWatchToggle from '../WarpWatchToggle.svelte';
 	import { modeLabel, protonCert } from '../warpscoutUi';
@@ -64,12 +63,9 @@
 		const res = await st.runProton(
 			() => api.warpscoutApply(req),
 			req.action === 'swap' ? m.freevpn_fail_proton_switch : m.freevpn_fail_create,
+			'server',
 		);
-		if (!res.ok) {
-			// Плашка отказа — в разделе аккаунта, а нажатая строка может быть далеко под ним.
-			if (st.protonFailed) notifyActionFailure(st.protonFailed.title(), st.protonFailed.error);
-			return;
-		}
+		if (!res.ok) return;
 		notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
 		if (req.enableAutopilot && !res.value.profileId) {
 			notifications.warning(m.freevpn_watch_not_enabled({ name: res.value.tunnel?.name || 'ProtonVPN' }));

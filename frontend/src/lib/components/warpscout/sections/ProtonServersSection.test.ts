@@ -204,7 +204,8 @@ describe('ProtonServersSection', () => {
 				enableAutopilot: false,
 			}),
 		);
-		expect(get(notifications).some((n) => n.message === m.proton_switched())).toBe(true);
+		// Уведомление — после перечитывания состояния.
+		await waitFor(() => expect(get(notifications).some((n) => n.message === m.proton_switched())).toBe(true));
 	});
 
 	it.each([
@@ -224,6 +225,20 @@ describe('ProtonServersSection', () => {
 			expect(st.protonFailed?.title()).toBe(title());
 		},
 	);
+
+	it('reports a refused switch even if the key changed in the background meanwhile', async () => {
+		api.warpscoutApply.mockRejectedValue(new Error('порт занят'));
+		const { st } = mount([protonTunnel], servers);
+		api.warpscoutState.mockResolvedValue({
+			...st.ws!,
+			proton: { source: 'free', publicKey: 'new', servers, oldKeys: ['k'] },
+			protonMoveError: 'туннель «ProtonVPN» выключен',
+		});
+		await fireEvent.click(screen.getByRole('button', { name: m.proton_switch() }));
+		const message = m.failure_action({ action: m.freevpn_fail_proton_switch(), reason: 'порт занят' });
+		await waitFor(() => expect(get(notifications).map((n) => n.message)).toEqual([message]));
+		expect(st.protonFailed?.title()).toBe(m.freevpn_fail_proton_switch());
+	});
 
 	it('says nothing twice when the account section already shows why the move is not finished', async () => {
 		const reason = 'туннели переведены на новый ключ ProtonVPN, но запись не сохранена';

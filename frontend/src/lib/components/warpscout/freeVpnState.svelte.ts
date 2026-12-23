@@ -103,24 +103,30 @@ export class FreeVpnState {
 	#watchTimer: ReturnType<typeof setTimeout> | null = null;
 	// Поколение запроса состояния: ответ устаревшего запроса не применяется.
 	#loadSeq = 0;
+	#loading: Promise<void> | null = null;
 	#targetsSeq = 0;
 	// Последние снимки из событий: ответ, запрошенный до события, старше него.
 	#scan: WarpScanStatus | null = null;
 	#findJunk: WarpFindJunkStatus | null = null;
 
-	async #loadState(): Promise<void> {
+	/** Запрос состояния; ждёт, пока применено его состояние или более новое. */
+	#loadState(): Promise<void> {
+		return (this.#loading = this.#fetchState());
+	}
+
+	async #fetchState(): Promise<void> {
 		const my = ++this.#loadSeq;
 		const scan = this.#scan;
 		const findJunk = this.#findJunk;
 		try {
 			let next = await api.warpscoutState();
-			if (my !== this.#loadSeq) return;
+			if (my !== this.#loadSeq) return this.#loading ?? undefined;
 			if (this.#scan && this.#scan !== scan) next = { ...next, scan: this.#scan };
 			if (this.#findJunk && this.#findJunk !== findJunk) next = withFindJunk(next, this.#findJunk);
 			this.ws = next;
 			this.loadError = null;
 		} catch (e) {
-			if (my !== this.#loadSeq) return;
+			if (my !== this.#loadSeq) return this.#loading ?? undefined;
 			if (e instanceof DOMException && e.name === 'AbortError') return;
 			this.loadError = e;
 		}
@@ -221,9 +227,12 @@ export class FreeVpnState {
 
 	/**
 	 * Отправить сохранённую конфигурацию с `patch`: черновики открытых окон
-	 * на сервер не уходят. Ошибка — уведомлением; true при успехе.
+	 * на сервер не уходят. Ошибка — уведомлением или в `onfail`; true при успехе.
 	 */
-	async saveConfig(patch: Partial<WarpConfig>): Promise<boolean> {
+	async saveConfig(
+		patch: Partial<WarpConfig>,
+		onfail = (e: unknown) => notifyActionFailure(m.save_error_title(), e),
+	): Promise<boolean> {
 		if (!this.ws) return false;
 		this.saving = true;
 		try {
@@ -234,7 +243,7 @@ export class FreeVpnState {
 			await this.reload();
 			return true;
 		} catch (e) {
-			notifyActionFailure(m.save_error_title(), warpCause(e));
+			onfail(warpCause(e));
 			return false;
 		} finally {
 			this.saving = false;
@@ -245,9 +254,9 @@ export class FreeVpnState {
 	 * Действие ProtonVPN. После любого исхода состояние и туннели перечитываются:
 	 * отказ мог случиться на полпути — ключ уже новый, а туннель ещё на прежнем.
 	 * Отказ попадает в `protonFailed`; раздел аккаунта показывает его плашкой.
-	 * `moves` — действие переводит туннели на ключ записи: их отказ — особый случай.
+	 * `kind`: `key` — действие меняет ключ, `server` — сервер туннеля.
 	 */
-	async runProton<T>(action: () => Promise<T>, failTitle: () => string, moves = true): Promise<ProtonResult<T>> {
+	async runProton<T>(action: () => Promise<T>, failTitle: () => string, kind: 'key' | 'server' | 'other'): Promise<ProtonResult<T>> {
 		const before = this.ws?.proton;
 		this.protonBusy = true;
 		this.protonFailed = null;
@@ -257,14 +266,17 @@ export class FreeVpnState {
 			return { ok: true, value };
 		} catch (e) {
 			await this.reloadAll();
-			const after = moves ? this.ws?.proton : null;
-			const waiting = !!after?.oldKeys?.length;
-			const newKey = !!after && after.publicKey !== before?.publicKey;
+			const after = this.ws?.proton;
+			// Остальные действия ключ не меняют: новый — след фоновой смены, не этого отказа.
+			const newKey = kind === 'key' && !!after && after.publicKey !== before?.publicKey;
 			// Перевод ждёт причины продолжиться: её уже показывает `protonMoveError`.
-			const shown = waiting && (newKey || this.ws?.protonMoveError === (e as Error)?.message);
-			// Ключ у туннеля новый, но, например, перезапустить туннель не вышло.
-			const moved = !!after && !waiting && (newKey || !!before?.oldKeys?.length);
-			if (!shown) this.protonFailed = { title: moved ? m.proton_move_incomplete : failTitle, error: warpCause(e) };
+			const shown = !!after?.oldKeys?.length && (newKey || this.ws?.protonMoveError === (e as Error)?.message);
+			// Почему отказ при новом ключе, неизвестно: туннель не перезапустился, потерян ответ…
+			const title = newKey ? m.proton_key_new_failed : shown ? m.proton_move_waiting : failTitle;
+			const error = warpCause(e);
+			if (!shown) this.protonFailed = { title, error };
+			// Плашку не увидеть: страница закрыта или раздел аккаунта далеко над нажатой строкой.
+			if (this.#stopped || (kind === 'server' && !shown)) notifyActionFailure(title(), error);
 			return { ok: false, renewed: newKey };
 		} finally {
 			this.protonBusy = false;
