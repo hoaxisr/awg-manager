@@ -191,8 +191,13 @@ pub fn verify_file(
     Ok(())
 }
 
+/// SHA-256 задаётся ровно 64 hex-символами в любом регистре.
+pub(crate) fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn normalize_sha256(value: &str) -> Result<String, VerifyError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !valid_sha256(value) {
         return Err(VerifyError::InvalidSha256);
     }
     Ok(value.to_ascii_lowercase())

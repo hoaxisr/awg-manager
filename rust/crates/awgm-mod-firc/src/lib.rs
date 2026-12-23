@@ -17,8 +17,8 @@ pub use package::{
     is_supported,
 };
 pub use pkgops::{
-    Action, Artifact, ArtifactError, CommandRunner, OpStatus, PackageOpError, PackageOps,
-    RunOutput, SystemRunner, verify_artifact,
+    Action, ArtifactError, OpStatus, PackageOpError, PackageOps, RunOutput, SystemRunner,
+    verify_artifact,
 };
 pub use process::{
     ExitInfo, FircdProcess, LaunchRefused, LaunchSpec, MINIMUM_EXTERNAL_LIFECYCLE_VERSION,
