@@ -271,11 +271,12 @@ describe('/free-vpn', () => {
 		expect(banners()).toHaveLength(2);
 		expect(banners()[0]).toContain('/opt/sbin/x');
 
-		// Опрос не удался после загрузки — снимок остаётся, сверху «связь потеряна».
+		// Опрос не удался после загрузки — снимок остаётся, над ним «связь прервана» с повтором.
 		api.warpscoutState.mockRejectedValueOnce(new Error('offline'));
 		document.dispatchEvent(new Event('visibilitychange'));
-		await waitFor(() => expect(banners()).toHaveLength(3));
-		expect(banners().some((t) => t.includes('offline'))).toBe(true);
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.freevpn_stale());
+		expect(alert.textContent).toContain('offline');
 		expect(searchShown()).toBe(true);
 		const tabs = container.querySelector('.overflow-tabs')!;
 		for (const b of container.querySelectorAll('.banner')) {
@@ -294,6 +295,18 @@ describe('/free-vpn', () => {
 		await fireEvent.click(retry);
 		await waitFor(() => expect(searchShown()).toBe(true));
 		expect(api.warpscoutState).toHaveBeenCalledTimes(2);
+	});
+
+	it('says that the tunnel list did not load and loads it again on Retry', async () => {
+		api.warpscoutState.mockResolvedValue(acctState());
+		api.warpscoutTargets.mockRejectedValueOnce(new Error('boom'));
+		render(Page);
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain(m.freevpn_targets_failed());
+
+		api.warpscoutTargets.mockResolvedValue([]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 	});
 
 	it('keeps the find-junk fields and the picked attempt when leaving for Автопилот and back', async () => {

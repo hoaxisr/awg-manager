@@ -4,11 +4,11 @@
 import { untrack } from 'svelte';
 import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
-import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
 import type { WarpConfig, WarpFilters, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
+import { notifyActionFailure } from '$lib/utils/failure';
 import type { FindJunkForm } from './WarpFindJunkPanel.svelte';
-import { LIMITS, defaultFilters, warpErrorMessage } from './warpscoutUi';
+import { LIMITS, defaultFilters, sanitizeFilters, sanitizeInt, warpCause } from './warpscoutUi';
 
 // Состояние приходит по SSE (`warpscout:scan`, `warpscout:watchdog`);
 // опрос — редкая страховка на случай потерянного события.
@@ -19,6 +19,12 @@ export const WATCHDOG_RELOAD_DELAY_MS = 500;
 export class FreeVpnState {
 	ws = $state<WarpScoutState | null>(null);
 	targets = $state<WarpTunnelRef[]>([]);
+	/** Почему список туннелей не загрузился; null — загружен. */
+	targetsError = $state<unknown>(null);
+	/** Первая загрузка списка туннелей ещё идёт. */
+	targetsPending = $state(false);
+	/** Пустой `targets` ничего не значит: список не загружен. */
+	targetsUnknown = $derived(this.targetsPending || !!this.targetsError);
 	/**
 	 * Идёт сохранение конфигурации. Сохранение отправляет всю конфигурацию,
 	 * поэтому второе, начатое до ответа первого, затёрло бы его: элементы,
@@ -46,8 +52,17 @@ export class FreeVpnState {
 	/** Запуск подбора, к которому относится выбранная попытка; новый запуск сбрасывает выбор. */
 	junkRunId = 0;
 
-	#loadErr = $state<unknown>(null);
-	loadError = $derived(this.#loadErr ? warpErrorMessage(this.#loadErr) : '');
+	/** Почему состояние не загрузилось; null — загружено. */
+	loadError = $state<unknown>(null);
+
+	/** Идёт запуск поиска. */
+	startingScan = $state(false);
+	/** Причина, по которой поиск сейчас не запустить; пусто — можно. */
+	scanBlocked = $derived.by(() => {
+		if (!this.ws?.engine.available) return m.warpscout_err_engine_missing();
+		if (!this.ws.account) return m.warpscout_scan_need_account_hint();
+		return this.ws.findJunk?.running ? m.warpscout_err_busy() : '';
+	});
 
 	#stopped = false;
 	#pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -61,20 +76,23 @@ export class FreeVpnState {
 			const next = await api.warpscoutState();
 			if (my !== this.#loadSeq) return;
 			this.ws = next;
-			this.#loadErr = null;
+			this.loadError = null;
 		} catch (e) {
 			if (my !== this.#loadSeq) return;
 			if (e instanceof DOMException && e.name === 'AbortError') return;
-			this.#loadErr = e;
+			this.loadError = e;
 		}
 	}
 
 	async reloadTargets(): Promise<void> {
 		try {
 			this.targets = await api.warpscoutTargets();
+			this.targetsError = null;
 		} catch (e) {
 			if (e instanceof DOMException && e.name === 'AbortError') return;
-			notifications.error(m.warpscout_targets_err({ err: warpErrorMessage(e) }));
+			this.targetsError = e;
+		} finally {
+			this.targetsPending = false;
 		}
 	}
 
@@ -98,7 +116,10 @@ export class FreeVpnState {
 	}
 
 	#onVisibility = (): void => {
-		if (document.visibilityState === 'visible') void this.reload();
+		if (document.visibilityState !== 'visible') return;
+		void this.reload();
+		// Туннель могли удалить или создать на другой странице.
+		void this.reloadTargets();
 	};
 
 	/** Загрузка, SSE, опрос; возвращает остановку. */
@@ -137,6 +158,7 @@ export class FreeVpnState {
 			];
 			live = true;
 			this.#stopped = false;
+			this.targetsPending = true;
 			document.addEventListener('visibilitychange', this.#onVisibility);
 			void (async () => {
 				await Promise.all([this.#loadState(), this.reloadTargets()]);
@@ -157,7 +179,7 @@ export class FreeVpnState {
 
 	/**
 	 * Отправить сохранённую конфигурацию с `patch`: черновики открытых окон
-	 * на сервер не уходят. Ошибка — тостом; true при успехе.
+	 * на сервер не уходят. Ошибка — уведомлением; true при успехе.
 	 */
 	async saveConfig(patch: Partial<WarpConfig>): Promise<boolean> {
 		if (!this.ws) return false;
@@ -170,10 +192,30 @@ export class FreeVpnState {
 			await this.reload();
 			return true;
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.save_error_title(), warpCause(e));
 			return false;
 		} finally {
 			this.saving = false;
+		}
+	}
+
+	/** Начать поиск узлов WARP с текущими настройками. */
+	async startScan(): Promise<void> {
+		const maxHits = sanitizeInt(this.scanMaxHits, LIMITS.maxHits);
+		this.scanMaxHits = String(maxHits);
+		this.startingScan = true;
+		try {
+			await api.warpscoutScanStart({
+				filters: sanitizeFilters(this.scanFilters),
+				maxHits,
+				maxCandidates: 0,
+				ifname: (this.ws?.config.scanInterface ?? '').trim() || undefined,
+			});
+			await this.reload();
+		} catch (e) {
+			notifyActionFailure(m.freevpn_fail_scan_start(), warpCause(e));
+		} finally {
+			this.startingScan = false;
 		}
 	}
 }

@@ -1,6 +1,7 @@
 // Общий модуль «Бесплатных VPN»: загрузка, SSE, страховочный опрос, сохранение.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
 import type { WarpConfig, WarpScoutState } from '$lib/types/warpscout';
@@ -69,7 +70,7 @@ describe('FreeVpnState', () => {
 		expect(api.warpscoutState).toHaveBeenCalledTimes(1);
 		expect(api.warpscoutTargets).toHaveBeenCalledTimes(1);
 		expect(st.ws?.engine.available).toBe(true);
-		expect(st.loadError).toBe('');
+		expect(st.loadError).toBeNull();
 	});
 
 	it('reports a failed load and clears it on reload', async () => {
@@ -77,12 +78,12 @@ describe('FreeVpnState', () => {
 		api.warpscoutTargets.mockResolvedValue([]);
 		const st = createFreeVpnState();
 		stop = st.start();
-		await vi.waitFor(() => expect(st.loadError).toContain('boom'));
+		await vi.waitFor(() => expect(st.loadError).toEqual(new Error('boom')));
 		expect(st.ws).toBeNull();
 
 		api.warpscoutState.mockResolvedValue(state());
 		await st.reload();
-		expect(st.loadError).toBe('');
+		expect(st.loadError).toBeNull();
 		expect(st.ws).not.toBeNull();
 	});
 
@@ -163,11 +164,54 @@ describe('FreeVpnState', () => {
 		expect(st.saving).toBe(false);
 	});
 
-	it('toasts a failed save and returns false', async () => {
+	it('reports a failed save with its reason and returns false', async () => {
 		const st = await started();
-		api.warpscoutSaveConfig.mockRejectedValue(new Error('denied'));
+		api.warpscoutSaveConfig.mockRejectedValue(new Error('нет места'));
 		expect(await st.saveConfig({ autoRename: false })).toBe(false);
-		expect(get(notifications).some((n) => n.type === 'error' && n.message.includes('denied'))).toBe(true);
+		const message = m.failure_action({ action: m.save_error_title(), reason: 'нет места' });
+		expect(get(notifications).some((n) => n.type === 'error' && n.message === message)).toBe(true);
 		expect(st.ws?.config.autoRename).toBeUndefined();
+	});
+
+	it('tells a failed tunnel list from an empty one and clears the error on reload', async () => {
+		api.warpscoutState.mockResolvedValue(state());
+		api.warpscoutTargets.mockRejectedValue(new Error('boom'));
+		const st = createFreeVpnState();
+		stop = st.start();
+		expect(st.targetsUnknown).toBe(true);
+		await vi.waitFor(() => expect(st.targetsError).toEqual(new Error('boom')));
+		expect(st.targetsPending).toBe(false);
+		expect(st.targetsUnknown).toBe(true);
+
+		api.warpscoutTargets.mockResolvedValue([]);
+		await st.reloadTargets();
+		expect(st.targetsError).toBeNull();
+		expect(st.targetsUnknown).toBe(false);
+	});
+
+	it('reads the tunnels again when the browser tab becomes visible', async () => {
+		await started();
+		const calls = api.warpscoutTargets.mock.calls.length;
+		document.dispatchEvent(new Event('visibilitychange'));
+		await vi.waitFor(() => expect(api.warpscoutTargets).toHaveBeenCalledTimes(calls + 1));
+	});
+
+	it('says why the search cannot start', async () => {
+		const account = {
+			id: 'dev-1',
+			warpPlus: false,
+			accountType: 'free',
+			addressV4: '172.16.0.2',
+			addressV6: '',
+			publicKey: 'pub',
+			peerPublicKey: 'peer',
+			createdAt: '2026-11-12T10:00:00Z',
+		};
+		const st = await started();
+		expect(st.scanBlocked).toBe(m.warpscout_scan_need_account_hint());
+		st.ws = state({ account });
+		expect(st.scanBlocked).toBe('');
+		st.ws = state({ account, engine: { path: '/x', available: false } });
+		expect(st.scanBlocked).toBe(m.warpscout_err_engine_missing());
 	});
 });

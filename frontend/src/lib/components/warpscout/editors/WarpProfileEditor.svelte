@@ -4,6 +4,7 @@
 	import { m } from '$lib/i18n';
 	import { Badge, Button, ConfirmModal, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { WarpProfile } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpProfileForm from '../WarpProfileForm.svelte';
@@ -17,7 +18,7 @@
 		profileStatePlate,
 		sanitizeConfig,
 		sectionEqual,
-		warpErrorMessage,
+		warpCause,
 	} from '../warpscoutUi';
 
 	interface Props {
@@ -106,7 +107,7 @@
 			notifications.success(m.warpscout_stats_reset_ok());
 			await st.reload();
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.freevpn_fail_stats(), warpCause(e));
 		} finally {
 			resettingStats = false;
 			askResetStats = false;
