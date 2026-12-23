@@ -25,6 +25,7 @@ import (
 type TgWebProxyHandler struct {
 	svc          *tgwebproxy.Service
 	coord        *serveringress.Coordinator
+	adminPort    func() int
 	sessions     *auth.SessionStore
 	authChecker  auth.AuthChecker
 	revealMu     sync.Mutex
@@ -64,6 +65,11 @@ func (h *TgWebProxyHandler) authDisabled() bool {
 // serialize with other ingress transactions.
 func (h *TgWebProxyHandler) SetCoordinator(coord *serveringress.Coordinator) {
 	h.coord = coord
+}
+
+// SetAdminPortProvider даёт порт панели: мультиплексор на него не ставится.
+func (h *TgWebProxyHandler) SetAdminPortProvider(fn func() int) {
+	h.adminPort = fn
 }
 
 func (h *TgWebProxyHandler) withIngressLock(op string, fn func() error) error {
@@ -213,9 +219,13 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 		body.Config.DirectHost = *body.DirectHost
 		update = h.svc.UpdateConfigWithDirectHost
 	}
-	if err := h.withIngressLock("update-config", func() error {
+	if err := h.updateConfig(body.ListenPort, func() error {
 		return update(body.Config)
 	}); err != nil {
+		if errors.Is(err, serveringress.ErrListenPortTaken) {
+			WriteError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if errors.Is(err, tgwebproxy.ErrRecoveryRequired) || errors.Is(err, serveringress.ErrRecoveryRequired) {
 			WriteError(w, http.StatusServiceUnavailable, err.Error())
 			return
@@ -233,6 +243,19 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 	}
 	h.publishIngress("tg-config-updated")
 	WriteJSON(w, http.StatusOK, h.svc.GetConfig())
+}
+
+// updateConfig выполняет update под общим замком входа; новый порт
+// мультиплексора координатор передаёт диспетчеру.
+func (h *TgWebProxyHandler) updateConfig(listenPort int, update func() error) error {
+	if h.coord == nil {
+		return update()
+	}
+	adminPort := 0
+	if h.adminPort != nil {
+		adminPort = h.adminPort()
+	}
+	return h.coord.UpdateTelegramConfig(listenPort, adminPort, update)
 }
 
 func (h *TgWebProxyHandler) GetStatus(w http.ResponseWriter, r *http.Request) {

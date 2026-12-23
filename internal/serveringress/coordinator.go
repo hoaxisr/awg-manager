@@ -1194,6 +1194,54 @@ func (c *Coordinator) ApplyTelegramConfig(ctx context.Context, cfg tgwebproxy.Co
 	})
 }
 
+// UpdateTelegramConfig выполняет update — правку настроек Telegram-прокси — и
+// ведёт диспетчер на listenPort, если правка меняет порт мультиплексора.
+// listenPort <= 0 — порт прежний, adminPort — порт панели. При отказе настройка
+// диспетчера возвращается в памяти и на диске; update откатывает себя сам.
+func (c *Coordinator) UpdateTelegramConfig(listenPort, adminPort int, update func() error) error {
+	txID := fmt.Sprintf("ing-tg-update-config-%d-%d", time.Now().UnixNano(), os.Getpid())
+	return c.withIngressLock(txID, func() error {
+		topo := c.getCurrentTopology()
+		if listenPort <= 0 || listenPort == topo.TgWebPort || c.dispatcher == nil {
+			return update()
+		}
+		if c.recoveryFlagged() {
+			return ErrRecoveryRequired
+		}
+		for _, busy := range []struct {
+			port  int
+			owner string
+		}{
+			{topo.DispatcherPort, "диспетчер входящих соединений"},
+			{topo.XrayPort, "сервер VLESS"},
+			{adminPort, "панель"},
+		} {
+			if listenPort == busy.port {
+				return fmt.Errorf("%w: %d использует %s", ErrListenPortTaken, listenPort, busy.owner)
+			}
+		}
+
+		prev := c.dispatcher.GetConfig()
+		next := prev
+		next.TgTarget = tgMuxTarget(listenPort)
+		if err := c.dispatcher.ApplyConfig(next); err != nil {
+			return fmt.Errorf("apply dispatcher config: %w", err)
+		}
+		err := c.saveDispatcherConfigLocked(next)
+		if err != nil {
+			err = fmt.Errorf("save dispatcher config: %w", err)
+		} else if err = update(); err == nil {
+			return nil
+		}
+		return errors.Join(err, c.dispatcher.ApplyConfig(prev), c.saveDispatcherConfigLocked(prev))
+	})
+}
+
+// tgMuxTarget — адрес мультиплексора Telegram-прокси для диспетчера.
+func tgMuxTarget(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
+}
+
 // SetXrayEnabled toggles Xray enabled status and coordinates Dispatcher state.
 func (c *Coordinator) SetXrayEnabled(ctx context.Context, enabled bool) error {
 	txID := fmt.Sprintf("ing-xray-enable-%d-%d", time.Now().UnixNano(), os.Getpid())
@@ -1329,6 +1377,12 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 		hasXrayCfg = true
 	}
 
+	// Порт мультиплексора хранит сервис Telegram: в файле диспетчера он мог
+	// остаться прежним.
+	if c.tgSvc != nil {
+		dispCfg.TgTarget = tgMuxTarget(c.getCurrentTopology().TgWebPort)
+	}
+
 	if persisted != nil {
 		if persisted.ListenAddr != "" {
 			dispCfg.ListenAddr = persisted.ListenAddr
@@ -1336,7 +1390,7 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 		if persisted.XrayTarget != "" {
 			dispCfg.XrayTarget = persisted.XrayTarget
 		}
-		if persisted.TgTarget != "" {
+		if persisted.TgTarget != "" && c.tgSvc == nil {
 			dispCfg.TgTarget = persisted.TgTarget
 		}
 		if persisted.DefaultAction != "" {
@@ -1362,7 +1416,7 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 		}
 		if len(persisted.Routes) > 0 {
 			dispCfg.Routes = persisted.Routes
-			changed := false
+			changed := dispCfg.TgTarget != persisted.TgTarget
 			if dispCfg.DefaultAction == "" {
 				dispCfg.DefaultAction = "404"
 				changed = true
@@ -1421,6 +1475,9 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 	}
 
 	if len(xrayDomains) == 0 && len(tgDomains) == 0 {
+		cfg := c.dispatcher.GetConfig()
+		cfg.TgTarget = dispCfg.TgTarget
+		_ = c.dispatcher.ApplyConfig(cfg)
 		return nil
 	}
 
@@ -1503,6 +1560,10 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		}
 		if cfg.DefaultAction == "" {
 			cfg.DefaultAction = "404"
+		}
+		// Открытая страница могла прислать порт, который уже сменили.
+		if c.tgSvc != nil {
+			cfg.TgTarget = tgMuxTarget(c.getCurrentTopology().TgWebPort)
 		}
 
 		// 1. Apply to dispatcher in memory (lock-free snapshot swap)

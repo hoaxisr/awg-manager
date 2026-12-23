@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/auth"
+	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
@@ -915,4 +917,126 @@ func TestTgWebProxy_UpdateConfig_EmptyDirectHostClears(t *testing.T) {
 	if got := svc.GetConfig(); got.DirectHost != "" || got.TlsDomain != "www.example.org" {
 		t.Fatalf("адрес не снят: %+v", got)
 	}
+}
+
+// Новый порт мультиплексора доходит до диспетчера и переживает перезапуск, а
+// отказ оставляет обоих на прежнем: запрос через диспетчер отвечает всегда.
+func TestTgWebProxy_UpdateConfig_ListenPortReachesDispatcher(t *testing.T) {
+	handler, svc, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Owner", "backend")
+	}))
+	defer backend.Close()
+
+	oldPort, newPort, dispPort, adminPort := testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t)
+	target := func(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
+	cfg := svc.GetInternalConfig()
+	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
+	cfg.Backend = fmt.Sprintf("127.0.0.1:%d", testutil.FreePort(t))
+	cfg.Endpoints = []tgwebproxy.WebProxyEndpoint{{
+		ID: "ep-1", Hostname: "tg.example.com", ListenPort: backend.Listener.Addr().(*net.TCPAddr).Port,
+		IsCDN: true, Enabled: true, ExternalBackend: true,
+	}}
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	if err := svc.ApplyManagedIngress(tgwebproxy.ManagedIngressConfig{Enabled: true, ListenPort: oldPort, PublicHostname: "tg.example.com"}); err != nil {
+		t.Fatalf("ApplyManagedIngress: %v", err)
+	}
+
+	startDispatcher := func(cfg cdndispatcher.Config) *cdndispatcher.Dispatcher {
+		t.Helper()
+		disp := cdndispatcher.NewWithDataDir(tempDir, cfg)
+		if err := disp.Start(); err != nil {
+			t.Fatalf("диспетчер: %v", err)
+		}
+		t.Cleanup(func() { _ = disp.Stop() })
+		return disp
+	}
+	disp := startDispatcher(cdndispatcher.Config{
+		Enabled:       true,
+		ListenAddr:    fmt.Sprintf("127.0.0.1:%d", dispPort),
+		TgTarget:      target(oldPort),
+		DefaultAction: "404",
+		Routes:        []cdndispatcher.CDNRouteRule{{ID: "r", Domain: "tg.example.com", RouteTelegram: true, Enabled: true}},
+	})
+	handler.SetCoordinator(serveringress.New(tempDir, nil, disp, svc))
+	handler.SetAdminPortProvider(func() int { return adminPort })
+
+	check := func(step string, disp *cdndispatcher.Dispatcher, port int) {
+		t.Helper()
+		if got := svc.GetConfig().ListenPort; got != port {
+			t.Errorf("%s: порт мультиплексора %d, ждали %d", step, got, port)
+		}
+		if got := disp.GetConfig().TgTarget; got != target(port) {
+			t.Errorf("%s: диспетчер ведёт на %s, ждали %s", step, got, target(port))
+		}
+		req, err := http.NewRequest(http.MethodGet, target(dispPort)+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "tg.example.com"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Owner") != "backend" {
+			t.Errorf("%s: через диспетчер ответ %d", step, resp.StatusCode)
+		}
+	}
+	put := func(port int) *httptest.ResponseRecorder {
+		t.Helper()
+		body := cfg
+		body.ListenPort = port
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "http://192.168.10.1:2222/api/servers/tgwebproxy", bytes.NewReader(data))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", getValidCSRFToken(t, handler, sessionToken))
+		w := httptest.NewRecorder()
+		handler.UpdateConfig(w, req)
+		return w
+	}
+	check("начало", disp, oldPort)
+
+	for name, port := range map[string]int{"порт диспетчера": dispPort, "порт панели": adminPort} {
+		if w := put(port); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "порт занят") {
+			t.Errorf("%s: ждали 409 с пояснением, получили %d: %s", name, w.Code, w.Body.String())
+		}
+		check(name, disp, oldPort)
+	}
+
+	busy, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", newPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := put(newPort); w.Code != http.StatusInternalServerError {
+		t.Errorf("чужой слушатель на порту: %d: %s", w.Code, w.Body.String())
+	}
+	check("отказ сервиса", disp, oldPort)
+	_ = busy.Close()
+
+	if w := put(newPort); w.Code != http.StatusOK {
+		t.Fatalf("смена порта: %d: %s", w.Code, w.Body.String())
+	}
+	check("смена порта", disp, newPort)
+	if w := put(0); w.Code != http.StatusOK {
+		t.Fatalf("порт не прислан: %d: %s", w.Code, w.Body.String())
+	}
+	check("порт не прислан", disp, newPort)
+
+	// Перезапуск панели: настройка диспетчера собирается из его файла.
+	if err := disp.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := cdndispatcher.NewWithDataDir(tempDir, cdndispatcher.Config{ListenAddr: ":9009", TgTarget: target(8085)})
+	if err := serveringress.New(tempDir, nil, restarted, nil).HydrateDispatcherRoutes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check("перезапуск", startDispatcher(restarted.GetConfig()), newPort)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1839,5 +1840,112 @@ func TestCoordinatorRealXrayIntegration_RouterOutboundIsDirect(t *testing.T) {
 	}
 	if len(modes) == 0 || modes[len(modes)-1] != "direct" {
 		t.Fatalf("xhttpd egress modes = %v, want last direct", modes)
+	}
+}
+
+// Смена порта мультиплексора: диспетчер ведёт на новый в памяти и в файле, а
+// отказ на любом шаге возвращает прежнее. Остановленный диспетчер не запускается.
+func TestUpdateTelegramConfig_DispatcherFollowsPort(t *testing.T) {
+	const oldTarget, newTarget = "http://127.0.0.1:8085", "http://127.0.0.1:18500"
+	updateErr := errors.New("отказ сервиса")
+	for _, tc := range []struct {
+		name      string
+		port      int
+		updateErr error
+		noDisk    bool
+		want      error
+		target    string
+		updated   bool // сервис менял настройки
+		saved     bool // файл диспетчера записан
+	}{
+		{name: "новый порт", port: 18500, target: newTarget, updated: true, saved: true},
+		{name: "порт не прислан", port: 0, target: oldTarget, updated: true},
+		{name: "порт прежний", port: 8085, target: oldTarget, updated: true},
+		{name: "порт диспетчера", port: 9009, want: ErrListenPortTaken, target: oldTarget},
+		{name: "порт VLESS", port: 9008, want: ErrListenPortTaken, target: oldTarget},
+		{name: "порт панели", port: 2222, want: ErrListenPortTaken, target: oldTarget},
+		{name: "отказ сервиса", port: 18500, updateErr: updateErr, want: updateErr, target: oldTarget, updated: true, saved: true},
+		{name: "файл не записан", port: 18500, noDisk: true, target: oldTarget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			disp := &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: oldTarget}}
+			tg := &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 8085}}
+			coord := New(dataDir, &mockXray{}, disp, tg)
+			if tc.noDisk {
+				// Битая ссылка вместо каталога: каталог не создать.
+				if err := os.Symlink(filepath.Join(dataDir, "missing", "dir"), filepath.Join(dataDir, "dispatcher")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			updated := false
+			err := coord.UpdateTelegramConfig(tc.port, 2222, func() error {
+				updated = true
+				return tc.updateErr
+			})
+			if tc.noDisk {
+				if err == nil {
+					t.Error("незаписанный файл не дал отказа")
+				}
+			} else if !errors.Is(err, tc.want) {
+				t.Errorf("ошибка %v, ждали %v", err, tc.want)
+			}
+			if updated != tc.updated {
+				t.Errorf("сервис вызван: %v", updated)
+			}
+			if got := disp.GetConfig().TgTarget; got != tc.target {
+				t.Errorf("диспетчер ведёт на %s, ждали %s", got, tc.target)
+			}
+			if disp.IsRunning() {
+				t.Error("остановленный диспетчер запущен")
+			}
+			data, err := os.ReadFile(coord.dispatcherConfigPath())
+			if (err == nil) != tc.saved {
+				t.Fatalf("файл диспетчера: %v", err)
+			}
+			if tc.saved && !strings.Contains(string(data), tc.target) {
+				t.Errorf("в файле диспетчера не %s: %s", tc.target, data)
+			}
+		})
+	}
+}
+
+// После запуска диспетчер ведёт на порт из настроек Telegram, даже если в его
+// файле остался прежний, — с маршрутами в файле и без доменов вовсе.
+func TestHydrateDispatcherRoutes_TelegramPort(t *testing.T) {
+	for name, routes := range map[string]string{
+		"маршруты в файле": `[{"id":"r","domain":"tg.example.com","route_telegram":true,"enabled":true}]`,
+		"без доменов":      `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			disp := &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085"}}
+			coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 18500}})
+			if err := os.MkdirAll(filepath.Dir(coord.dispatcherConfigPath()), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(coord.dispatcherConfigPath(), []byte(`{"tg_target":"http://127.0.0.1:8085","routes":`+routes+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := coord.HydrateDispatcherRoutes(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := disp.GetConfig().TgTarget; got != "http://127.0.0.1:18500" {
+				t.Errorf("диспетчер ведёт на %s", got)
+			}
+		})
+	}
+}
+
+// Страница, открытая до смены порта, присылает маршруты с прежним tg_target:
+// диспетчер остаётся на действующем порту.
+func TestApplyDispatcherConfig_KeepsTelegramPort(t *testing.T) {
+	disp := &mockDispatcher{}
+	coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 18500}})
+	if _, err := coord.ApplyDispatcherConfig(t.Context(), cdndispatcher.Config{TgTarget: "http://127.0.0.1:8085"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := disp.GetConfig().TgTarget; got != "http://127.0.0.1:18500" {
+		t.Errorf("диспетчер ведёт на %s", got)
 	}
 }
