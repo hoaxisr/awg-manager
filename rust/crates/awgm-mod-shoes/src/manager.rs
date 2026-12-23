@@ -1049,22 +1049,25 @@ impl Manager {
             error = error.replace(&set.url, &list.url);
         }
         let name = list.as_ref().map_or("?", |l| l.tag.as_str());
-        // The routes reject while shoes does not run, and a list is fetched
-        // before its TUN (Q25). The address of the server is not known here, so
-        // the words hold whether it is routed or not.
-        let advice = match list.as_ref().and_then(|l| l.via.as_ref()) {
-            None => {
-                "It can be downloaded through a tunnel. If rules route or block the address \
-                     of its server, a direct download is rejected while shoes does not run: put a \
-                     direct rule with that address before them and enable again. A list kept on disk \
-                     (ruleCacheDir) needs no download at a start once a copy is there"
-            }
-            Some(_) => {
-                "Check the tunnel. If rules route or block the IPv6 address of its server \
-                        and the tunnel has no IPv6 route, the download is rejected while shoes does \
-                        not run: put a direct rule with that address before them and enable again"
-            }
+        let via = list.as_ref().and_then(|l| l.via.as_ref());
+        let mut advice = match via {
+            None => "It can be downloaded through a tunnel".to_owned(),
+            Some(_) => "Check the tunnel".to_owned(),
         };
+        // shoes waits for the router to open the way into its TUN (B48). What
+        // it still refuses then, a rejecting route keeps closed (Q17).
+        if error.contains("the route to ") && error.contains(" is refused") {
+            advice.push_str(
+                ". The router refuses the way to the server: if a rule routes or blocks its \
+                 address, put a direct rule with that address before it and enable again",
+            );
+        }
+        if via.is_none() {
+            advice.push_str(
+                ". A list kept on disk (ruleCacheDir) needs no download at a start once a copy \
+                 is there",
+            );
+        }
         let message = format!("the rule list {name} could not be downloaded: {error}. {advice}");
         self.problem("shoes.rule_list", message);
         if let Some(last) = &mut self.last_error {

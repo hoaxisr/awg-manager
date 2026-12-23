@@ -16,7 +16,7 @@ use serde_json::json;
 const SHOES: &str = r#"#!/bin/sh
 D=$(dirname "$0")/../..
 case "$1" in
--V) echo 'shoes 0.3.8-awgm.3+gtest' ;;
+-V) echo 'shoes 0.3.8-awgm.4+gtest' ;;
 check) ;;
 *) trap '' TERM
    echo 'Servers ready'; printf 1 >"/dev/fd/$3"

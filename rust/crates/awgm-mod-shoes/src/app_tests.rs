@@ -28,7 +28,7 @@ use crate::testdir::TestDir;
 /// file `fail` makes a start print it and exit; `refuse` makes `check` fail.
 const SHOES: &str = r#"D=$(dirname "$0")/../..
 case "$1" in
--V) echo >> "$D/asked"; echo 'shoes 0.3.8-awgm.3+gtest' ;;
+-V) echo >> "$D/asked"; echo 'shoes 0.3.8-awgm.4+gtest' ;;
 check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
 *)
   echo $$ >> "$D/starts"
@@ -37,6 +37,7 @@ check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
   trap 'echo >> "$D/hups"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap '[ -z "$S" ] || kill $S; exit 0' TERM
   [ -f "$D/unsaved" ] && cat "$D/unsaved"
+  while [ -f "$D/slow" ]; do sleep 0.02; done
   echo 'Servers ready'; printf 1 >"/dev/fd/$3"
   while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
 esac"#;
@@ -638,7 +639,7 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
     );
     assert_eq!(state["clientDns"], "172.18.0.2");
     assert_eq!(state["right"]["held"], true);
-    assert_eq!(state["engine"]["version"], "0.3.8-awgm.3");
+    assert_eq!(state["engine"]["version"], "0.3.8-awgm.4");
     assert_eq!(state["missing"], json!(["desyncReset", "bandwidthTest"]));
     assert!(h.yaml().contains("device_name: \"opkgtun0\""));
     assert!(h.yaml().contains("bind_interface: \"nwg0\""));
@@ -1306,11 +1307,8 @@ async fn b46_b48_a_failed_list_is_named_and_not_retried() {
         message.contains("through a tunnel") && message.contains("404"),
         "{message}"
     );
-    // The routes may be what keeps the list away (Q25).
-    assert!(
-        message.contains("rejected while shoes does not run") && message.contains("direct rule"),
-        "{message}"
-    );
+    // Nothing said that a route is in the way.
+    assert!(!message.contains("direct rule"), "{message}");
     assert!(!state.to_string().contains("secret"), "{state}");
     h.events(3).await;
     assert_eq!(h.starts().len(), 2);
@@ -1319,6 +1317,33 @@ async fn b46_b48_a_failed_list_is_named_and_not_retried() {
     let state = h.serving().await;
     assert_eq!(state["lastError"], Value::Null);
     assert_eq!(h.starts().len(), 3);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B48: the line of shoes 0.3.8-awgm.4 for a route that stays in the way is read
+// as any other, and the state says what helps.
+#[tokio::test]
+async fn b48_a_refused_route_to_a_list_is_said() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    std::fs::write(
+        h.path("fail"),
+        "shoes: Could not validate config files [\"/x/shoes.yaml\"]: rule bootstrap ads: the \
+         route to 198.51.100.10:8000 is refused: No route to host (os error 113); no direct \
+         fallback\n",
+    )
+    .expect("written");
+    let m = h.started().await;
+    let state = h
+        .state_where(|s| s["lastError"]["code"] == "shoes.rule_list" && s["running"] == false)
+        .await;
+    assert_eq!(state["lastError"]["ruleList"]["tag"], "ads");
+    let message = state["lastError"]["message"].as_str().expect("text");
+    assert!(
+        message.contains("the route to 198.51.100.10:8000 is refused")
+            && message.contains("direct rule"),
+        "{message}"
+    );
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -1350,10 +1375,7 @@ async fn b48_a_list_that_fails_a_reload_is_named() {
         json!({"tag": "ads", "url": "https://lists.example/a.srs", "via": "t-aaaaaa"})
     );
     let message = state["lastError"]["message"].as_str().expect("text");
-    assert!(
-        message.contains("Check the tunnel") && message.contains("IPv6"),
-        "{message}"
-    );
+    assert!(message.contains("Check the tunnel"), "{message}");
     // The refused file is replaced, and what was said of the list remains.
     while h.yaml().contains("lists.example") {
         tokio::task::yield_now().await;
@@ -1890,6 +1912,31 @@ async fn b63_a_start_that_fails_still_rejects() {
     assert_eq!(h.put_model(&changed).await.0, 204);
     let state = h.serving().await;
     assert_eq!(state["blocked"], json!([]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B63, B58: shoes may wait for the way into its TUN before it says it is ready
+// (0.3.8-awgm.4), so the link and the routes are there while it starts.
+#[tokio::test]
+async fn b63_the_link_and_the_routes_do_not_wait_for_a_ready_shoes() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let router = Router::serve(&h);
+    std::fs::write(h.path("slow"), "").expect("written");
+    let m = h.started().await;
+    let route = routed(&["203.0.113.0"]).remove(0);
+    let state = soon(&mut h, |s| {
+        s["running"] == true && s["interface"].is_object() && router.table().contains(&route)
+    })
+    .await;
+    assert_eq!(state["ready"], false, "{state}");
+    let up = h
+        .commands()
+        .into_iter()
+        .any(|c| c["interface"]["OpkgTun0"]["up"] == true);
+    assert!(up, "{:?}", h.commands());
+    std::fs::remove_file(h.path("slow")).expect("removed");
+    h.serving().await;
     assert_eq!(m.stop().await, exit::OK);
 }
 
