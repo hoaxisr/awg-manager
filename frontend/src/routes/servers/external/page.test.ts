@@ -128,7 +128,7 @@ describe('/servers/external', () => {
 		api.getDispatcherConfig.mockRejectedValue(new Error('disp 500'));
 		render(Page);
 		expect(await screen.findByText('disp 500')).toBeTruthy();
-		expect(screen.getByText(m.servers_page_load_error())).toBeTruthy();
+		expect(screen.getByText(new RegExp(`^${m.servers_ext_dispatcher_load_error()}`))).toBeTruthy();
 	});
 
 	it('диспетчер запущен — раздел есть', async () => {

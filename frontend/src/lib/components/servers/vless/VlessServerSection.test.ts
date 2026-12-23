@@ -232,6 +232,17 @@ describe('VlessServerSection: раздел «Сервер»', () => {
 		expect(h.checks).toMatchObject({ kind: 'xray' });
 	});
 
+	it('проверка не выполнилась — причина в строке, ответ сервера под «Подробности»', async () => {
+		setup();
+		api.verifyWizard.mockRejectedValueOnce(new Error('verify: exit 1'));
+		mount();
+		await serverHeading();
+		await fireEvent.click(screen.getByRole('button', { name: m.common_check() }));
+		const row = screen.getByText(m.servers_vless_row_check()).closest('.kv-row') as HTMLElement;
+		await waitFor(() => expect(row.textContent).toContain('ошибка: роутер вернул ошибку'));
+		expect(within(row).getByText('verify: exit 1').tagName).toBe('DETAILS');
+	});
+
 	for (const overall of ['warning', 'blocked'] as const) {
 		it(`итог проверки ${overall} — строка «Проверка» выделена`, async () => {
 			setup();

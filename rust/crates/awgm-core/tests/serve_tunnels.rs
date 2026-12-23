@@ -25,6 +25,7 @@ type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 struct Fake {
     addr: SocketAddr,
     seen: Seen,
+    list: Arc<Mutex<Value>>,
 }
 
 impl Fake {
@@ -36,10 +37,10 @@ impl Fake {
             "PPPoE0": {"id": "PPPoE0", "type": "PPPoE", "security-level": "public", "state": "up",
                        "summary": {"layer": {"ipv4": "running", "conf": "running"}}}
         })));
-        let s = seen.clone();
+        let (s, ifaces) = (seen.clone(), list.clone());
         thread::spawn(move || {
             for conn in l.incoming() {
-                let (mut c, s, list) = (conn.unwrap(), s.clone(), list.clone());
+                let (mut c, s, list) = (conn.unwrap(), s.clone(), ifaces.clone());
                 thread::spawn(move || {
                     while let Some((method, path, body)) = read_req(&mut c) {
                         s.lock().unwrap().push((method.clone(), body.clone()));
@@ -64,7 +65,7 @@ impl Fake {
                 });
             }
         });
-        Fake { addr, seen }
+        Fake { addr, seen, list }
     }
 
     fn requests(&self) -> usize {
@@ -258,7 +259,7 @@ fn tick() {
 /// Поток `/api/events` ядра: каждый кадр (`\n\n`) — `tick`. Кончается с ядром.
 fn watch_events(addr: &str, bound: Duration) {
     let mut c = TcpStream::connect(addr).unwrap();
-    c.write_all(b"GET /api/events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    c.write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
     // Отказ (401, 503) — провал сразу, а не ожидание до предохранителя; молчание — провал
     // по `bound`. Дальше поток читается без срока: кончается с ядром.
     c.set_read_timeout(Some(bound)).unwrap();
@@ -454,6 +455,36 @@ fn serve_native_lifecycle_against_fake_ndms() {
     assert_eq!(disk["tunnels"][&id]["enabled"], true, "{disk}");
     let (ok, lines) = s.term();
     assert!(ok, "{lines:?}");
+}
+
+// B18, Q2 установщика: поводы обновить модуль — старт ядра и подъём WAN; скачать неоткуда — каждая
+// попытка оставляет одну строку `E`. Мутация: установщику отдан не счёт `Tunnels` → второй строки
+// нет, красный по предохранителю.
+#[test]
+fn serve_updates_modules_on_start_and_wan_up() {
+    let (d, f) = (TmpDir::new("modupd"), Fake::start());
+    f.list.lock().unwrap()["PPPoE0"]["summary"]["layer"]["ipv4"] = json!("pending");
+    let root = sys_root(&d, None);
+    let lib = root.join("opt/lib/awg-manager");
+    let old = lib.join("modules/aa/0.9");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("manifest.json"), "{}").unwrap();
+    std::os::unix::fs::symlink("0.9", lib.join("modules/aa/current")).unwrap();
+    let ar = json!({"url": "https://127.0.0.1:1/a", "size": 1, "unpackedSize": 1, "sha256": "0".repeat(64)});
+    let text = json!({"ru": "А", "en": "A"});
+    let c = json!({"version": awgm_proto::VERSION, "modules": [
+        {"name": "aa", "title": text, "description": text, "requires": [], "archives": {std::env::consts::ARCH: ar}}
+    ]});
+    std::fs::write(lib.join("catalog.json"), c.to_string()).unwrap();
+    let s = Serve::start(&d, &root, f.addr);
+    let tries = |l: &[String]| l.iter().filter(|l| l.starts_with("E модуль aa: обновление: ")).count();
+    wait_for(&s, "попытка старта", || tries(&s.lines.lock().unwrap()) == 1);
+    let up = b"type=iflayerchanged&id=PPPoE0&system_name=ppp0&layer=ipv4&level=running&address=&t=0.00\n";
+    std::fs::OpenOptions::new().append(true).open(root.join("var/run/awgm-core/hooks/ndm-hooks")).unwrap().write_all(up).unwrap();
+    wait_for(&s, "попытка по подъёму WAN", || tries(&s.lines.lock().unwrap()) == 2);
+    let (ok, lines) = s.term();
+    assert!(ok, "{lines:?}");
+    assert_eq!(tries(&lines), 2, "{lines:#?}");
 }
 
 // B23. Мутация: `Tunnels::shutdown` шлёт задачам остановку → `up:false` у фейка, красный.

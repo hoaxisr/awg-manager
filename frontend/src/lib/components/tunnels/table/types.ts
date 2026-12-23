@@ -1,4 +1,5 @@
 import type { WarpAutopilotInfo } from '$lib/types';
+import type { PingView } from '$lib/utils/tunnelState';
 
 export type RowTone = 'success' | 'warning' | 'danger' | 'muted';
 
@@ -19,7 +20,9 @@ export interface TunnelCell {
 export interface TunnelRowView {
 	key: string;
 	name: string;
-	/** Имя — кнопка-ссылка. */
+	/** Имя — ссылка на страницу. */
+	href?: string;
+	/** Имя — кнопка: открывает окно, а не страницу. */
 	onopen?: () => void;
 	/** Значок замка у имени. */
 	locked?: boolean;
@@ -32,13 +35,17 @@ export interface TunnelRowView {
 	/** «AmneziaWG 2.0», «ядро». Нет — ячейка пустая. */
 	type?: string;
 	typeSub?: string;
-	/** Красный значок «not default»: интерфейс может не работать в политиках доступа. */
+	/** typeSub на телефоне не показывать: рядом с трафиком от него остаются две буквы. */
+	typeSubWide?: boolean;
+	/** Значок «Не для политик доступа»: у туннеля нет маршрута по умолчанию. */
 	notDefaultRoute?: boolean;
 	/** Автопилот WARP: значок у имени, ведёт в диагностику. */
 	warpAutopilot?: WarpAutopilotInfo;
 	server?: { host: string; port?: string; hidden: boolean; ontoggle: () => void };
 	/** Нет — ячейка пустая. */
-	state?: { label: string; tone: RowTone; title?: string };
+	state?: { label: string; tone: RowTone; title?: string; /** Приглушённо после подписи: сколько работает или почему нет. */ sub?: string };
+	/** Задержка через туннель; нажатие измеряет заново. Нет — ячейка пустая. */
+	ping?: PingView & { checking: boolean; onclick: () => void };
 	/** «↓ 12 Мбит/с ↑ 1 Мбит/с». */
 	traffic?: string;
 	/** Активный узел; на телефоне не показывается. */
@@ -63,7 +70,7 @@ interface PhoneOptIn {
 }
 
 export type TunnelColumn =
-	| (TunnelColumnBase & { id: 'type' | 'state' | 'traffic' })
+	| (TunnelColumnBase & { id: 'type' | 'state' | 'ping' | 'traffic' })
 	| (TunnelColumnBase & PhoneOptIn & { id: 'server' | 'node' })
 	/** 'text': key — ключ в row.cells, уникален среди колонок. */
 	| (TunnelColumnBase & PhoneOptIn & { id: 'text'; key: string });

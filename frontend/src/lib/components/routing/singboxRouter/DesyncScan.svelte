@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
@@ -41,7 +42,7 @@
 			// Идущая задача (окно открыли заново) показывает свой набор.
 			if (next.running) set = next.set as SingboxDesyncScanSet;
 		} catch (e) {
-			error = (e as Error).message;
+			error = failureText(m.failure_not_done(), e);
 		}
 	}
 	const load = () => request(() => api.singboxRouterDesyncScanState());

@@ -7,7 +7,7 @@
 	import { Button } from '$lib/components/ui';
 	import { TerminalInstall, TerminalView, TerminalCredentialsBar } from '$lib/components/terminal';
 	import type { TerminalStatus } from '$lib/types';
-	import { errorMessage } from '$lib/utils/errorMessage';
+	import { notifyFailure } from '$lib/utils/failure';
 	import {
 		loadTerminalAutoLogin,
 		type TerminalAutoLogin,
@@ -17,8 +17,7 @@
 
 	let pageState: PageState = $state('loading');
 	let installing = $state(false);
-	// Текст ошибки установки; пустое message подменяется при отрисовке (язык может смениться).
-	let installError = $state<{ message: string } | null>(null);
+	let installError = $state.raw<unknown>(null);
 	let autoLogin = $state<Pick<TerminalAutoLogin, 'login' | 'password'> | null>(null);
 
 	onMount(async () => {
@@ -55,7 +54,7 @@
 			notifications.success(m.terminal_ttyd_installed());
 			await startTerminal();
 		} catch (e) {
-			installError = { message: errorMessage(e, '') };
+			installError = e;
 		} finally {
 			installing = false;
 		}
@@ -67,7 +66,7 @@
 			await api.terminalStart();
 			pageState = 'active';
 		} catch (e) {
-			notifications.error(m.terminal_start_failed({ error: errorMessage(e, '') }));
+			notifyFailure((error) => m.terminal_start_failed({ error }), e);
 			pageState = 'error';
 		}
 	}
@@ -100,7 +99,7 @@
 	<PageContainer>
 		<TerminalInstall
 				{installing}
-				error={installError ? installError.message || m.terminal_unknown_error() : null}
+				error={installError}
 				oninstall={handleInstall}
 			/>
 	</PageContainer>

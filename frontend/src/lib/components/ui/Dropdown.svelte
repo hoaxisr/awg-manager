@@ -31,6 +31,7 @@
     name?: string;
     id?: string;
     fullWidth?: boolean;
+    /** Выбор меняет родитель; вместе с bind:value не используется. */
     onchange?: (v: T) => void;
   }
 
@@ -156,9 +157,12 @@
   function selectIndex(idx: number) {
     const opt = options[idx];
     if (!opt || opt.disabled) return;
+    // С onchange список показывает источник (value у родителя): своя копия
+    // после отказа сохранения разошлась бы с ним, и вернуть её было бы нечему.
+    // Без onchange — двусторонняя привязка bind:value.
     if (value !== opt.value) {
-      value = opt.value;
-      onchange?.(opt.value);
+      if (onchange) onchange(opt.value);
+      else value = opt.value;
     }
     closePanel();
     triggerEl?.focus();
@@ -417,6 +421,8 @@
     pointer-events: auto;
     flex-shrink: 0;
   }
+  /* Зона нажатия «?» растёт только вверх и вбок: ниже — само поле. */
+  .field-label :global(.hit-area::after) { bottom: 0; }
 
   .required {
     color: var(--ndwu-color-red-40);

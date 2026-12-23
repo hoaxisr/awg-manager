@@ -4,6 +4,7 @@
 	import { fetchTrafficDetail, subscribeTraffic, getTrafficRates } from '$lib/stores/traffic';
 	import Modal from './Modal.svelte';
 	import { m, formatLocale } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 
 	interface Props {
 		open: boolean;
@@ -95,7 +96,7 @@
 
 	let loading = $state(true);
 	/** Сообщение сервера или `null` — тогда показываем локализованный текст по умолчанию. */
-	let error = $state<{ message: string | null } | null>(null);
+	let error = $state<string | null>(null);
 	let selectedPeriod = $state<TrafficPeriod>('24h');
 	let timestamps = $state<number[]>([]);
 	let rxRates = $state<number[]>([]);
@@ -169,7 +170,7 @@
 			applyTrafficDetail(d);
 		} catch (e) {
 			if (token !== lastLoadToken) return;
-			error = { message: e instanceof Error ? e.message : null };
+			error = failureText(m.ui_traffic_chart_load_failed(), e);
 		} finally {
 			if (token !== lastLoadToken) return;
 			loading = false;
@@ -382,7 +383,7 @@
 
 	let chartStageMessage = $derived.by((): { text: string; error: boolean } | null => {
 		if (loading && !showChart) return { text: m.common_loading(), error: false };
-		if (error) return { text: error.message || m.ui_traffic_chart_load_failed(), error: true };
+		if (error) return { text: error, error: true };
 		if (!loading && !hasSufficientPeriodData) {
 			return { text: m.ui_traffic_chart_not_enough(), error: false };
 		}

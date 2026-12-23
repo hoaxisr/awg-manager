@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Сборка Rust-бинарей под роутеры: build-rust.sh <mipsel|mips|aarch64|all>
-# Результат: build/rust/<bin>-<arch> для awgm-core и awgm-fetch.
+# Результат: build/rust/<arch>/<bin> для awgm-core, awgm-fetch и модулей (MODS).
 # Рецепт — как в ibbur (scripts/build-keenetic.sh): musl, статика; mips/mipsel
 # без готового std (tier 3) — nightly -Z build-std, unwind из libgcc_eh.a.
 set -euo pipefail
@@ -9,10 +9,14 @@ MANIFEST="$ROOT/rust/Cargo.toml"
 TARGET_DIR="$ROOT/rust/target"
 OUT="$ROOT/build/rust"
 BINS=(awgm-core awgm-fetch)
+MODS=(awgm-mod-firc awgm-mod-terminal)
 # Пакеты, а не `--bin`: с одними `--bin` выбраны все члены workspace, и features их
 # зависимостей (axum и др. у модулей и devkit) объединяются с ядром. Имя пакета = имя бинаря.
 # `--features` не передаётся: dev-сборка отсюда не выходит.
 PKGS=("${BINS[@]/#/--package=}")
+# Модули — отдельным вызовом cargo, после ядра: в одном features их зависимостей (axum/ws) достались
+# бы ядру.
+MOD_PKGS=("${MODS[@]/#/--package=}")
 # -Z build-std ломается между nightly: дата закреплена.
 NIGHTLY="${NIGHTLY:-nightly-2026-12-10}"
 CORE_BUDGET=3145728 # бюджет ядра mipsel, байт (дизайн 2026-12-20)
@@ -25,7 +29,6 @@ MIPS_SIZE_RUSTFLAGS="-C force-unwind-tables=no"
 AWGM_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 [[ -n "$AWGM_VERSION" ]] || { echo "ERROR: VERSION is empty" >&2; exit 1; }
 export AWGM_VERSION
-mkdir -p "$OUT"
 
 need_toolchain() { # $1 = toolchain, $2 = target or "rust-src"
     rustup "+$1" component list --installed 2>/dev/null | grep -q "^$2" ||
@@ -40,7 +43,7 @@ install_bin() { # $1 = built file, $2 = dest, $3 = want byte
     got="$(od -An -tx1 -j5 -N1 "$1" | tr -d ' ')"
     [[ "$got" == "$3" ]] || { echo "ERROR: $1: ELF byte 5 = $got, want $3" >&2; exit 1; }
     "$ROOT/scripts/rust-dev-gate.sh" "$1"
-    cp "$1" "$2"
+    install -D -m755 "$1" "$2"
 }
 
 build_mips_family() { # $1 = mipsel|mips
@@ -53,22 +56,26 @@ build_mips_family() { # $1 = mipsel|mips
     mkdir -p "$shim"
     ln -sf "$("$cc" -print-file-name=libgcc_eh.a)" "$shim/libunwind.a"
     var="$(echo "$triple" | tr 'a-z-' 'A-Z_')"
-    env "CARGO_TARGET_${var}_LINKER=$cc" \
-        "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim $MIPS_SIZE_RUSTFLAGS" \
-        cargo "+$NIGHTLY" build -q --locked --manifest-path "$MANIFEST" "${MIPS_BUILD_STD[@]}" \
-        --release --target "$triple" "${PKGS[@]}"
-    for bin in "${BINS[@]}"; do
-        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$bin-$arch" "$want"
+    local build=(env "CARGO_TARGET_${var}_LINKER=$cc"
+        "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim $MIPS_SIZE_RUSTFLAGS"
+        cargo "+$NIGHTLY" build -q --locked --manifest-path "$MANIFEST" "${MIPS_BUILD_STD[@]}"
+        --release --target "$triple")
+    "${build[@]}" "${PKGS[@]}"
+    "${build[@]}" "${MOD_PKGS[@]}"
+    for bin in "${BINS[@]}" "${MODS[@]}"; do
+        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$arch/$bin" "$want"
     done
 }
 
 build_aarch64() {
     local triple=aarch64-unknown-linux-musl bin
     need_toolchain stable "$triple"
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static" \
-        cargo +stable build -q --locked --manifest-path "$MANIFEST" --release --target "$triple" "${PKGS[@]}"
-    for bin in "${BINS[@]}"; do
-        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$bin-aarch64" 01
+    local build=(env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static"
+        cargo +stable build -q --locked --manifest-path "$MANIFEST" --release --target "$triple")
+    "${build[@]}" "${PKGS[@]}"
+    "${build[@]}" "${MOD_PKGS[@]}"
+    for bin in "${BINS[@]}" "${MODS[@]}"; do
+        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/aarch64/$bin" 01
     done
 }
 
@@ -78,7 +85,7 @@ case "${1:-all}" in
     all) build_mips_family mipsel; build_mips_family mips; build_aarch64 ;;
     *) echo "usage: $0 <mipsel|mips|aarch64|all>" >&2; exit 2 ;;
 esac
-ls -l "$OUT"
-if [[ -f "$OUT/awgm-core-mipsel" ]]; then
-    "$ROOT/scripts/rust-size-gate.sh" "$OUT/awgm-core-mipsel" "$CORE_BUDGET"
+ls -l "$OUT"/*/
+if [[ -f "$OUT/mipsel/awgm-core" ]]; then
+    "$ROOT/scripts/rust-size-gate.sh" "$OUT/mipsel/awgm-core" "$CORE_BUDGET"
 fi

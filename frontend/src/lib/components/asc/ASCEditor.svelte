@@ -10,6 +10,7 @@
 	} from '$lib/utils/protocols';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
+	import { failureText, notifyActionFailure } from '$lib/utils/failure';
 	import type { ASCParams, ASCParamsExtended } from '$lib/types';
 	import { isExtendedASCParams } from '$lib/utils/asc-validation';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
@@ -95,10 +96,8 @@
 	let customDomainInput = $state('');
 	let capturing = $state(false);
 	let generating = $state(false);
-	/** Предупреждение/текст ошибки от бэкенда; общий текст сбоя выводится из `captureFailed`. */
+	/** Предупреждение бэкенда или текст сбоя. */
 	let captureError = $state('');
-	let captureFailed = $state(false);
-	const captureErrorText = $derived(captureError || (captureFailed ? m.asc_capture_failed() : ''));
 	let captureSource = $state('');
 
 	let totalChars = $derived.by(() => {
@@ -149,7 +148,7 @@
 					: m.asc_signature_generated({ name: protocols[selectedProtocol].name }),
 			);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.asc_generate_failed());
+			notifyActionFailure(m.asc_generate_failed(), e);
 		} finally {
 			generating = false;
 		}
@@ -164,7 +163,6 @@
 
 		capturing = true;
 		captureError = '';
-		captureFailed = false;
 		captureSource = '';
 		try {
 			const result = await api.captureSignature(domainInput.trim());
@@ -182,9 +180,8 @@
 				notifications.success(m.asc_capture_done());
 			}
 		} catch (e: unknown) {
-			captureError = e instanceof Error ? e.message : '';
-			captureFailed = true;
-			notifications.error(captureErrorText);
+			captureError = failureText(m.asc_capture_failed(), e);
+			notifyActionFailure(m.asc_capture_failed(), e);
 		} finally {
 			capturing = false;
 		}
@@ -270,11 +267,11 @@
 							<span>{m.asc_mode_domain()}</span>
 						</label>
 					</div>
-					{#if captureSource && !captureErrorText}
+					{#if captureSource && !captureError}
 						<span class="capture-badge">{captureSource.toUpperCase()}</span>
 					{/if}
 				</div>
-			{:else if captureSource && !captureErrorText}
+			{:else if captureSource && !captureError}
 				<div class="mode-options mode-options-badge-only">
 					<span class="capture-badge">{captureSource.toUpperCase()}</span>
 				</div>
@@ -305,8 +302,8 @@
 						{capturing ? m.asc_capturing() : m.asc_capture()}
 					</Button>
 				</div>
-				{#if captureErrorText}
-					<p class="capture-info" class:capture-warning={!!captureSource}>{captureErrorText}</p>
+				{#if captureError}
+					<p class="capture-info" class:capture-warning={!!captureSource}>{captureError}</p>
 				{/if}
 			{:else}
 				{@const protocolOpts: DropdownOption<ProtocolKey>[] = Object.entries(protocols).map(

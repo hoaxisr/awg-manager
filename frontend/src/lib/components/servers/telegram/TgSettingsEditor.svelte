@@ -10,6 +10,8 @@
 	import { m, formatLocale, uiText, type UiText } from '$lib/i18n';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
+	import { LoadError, SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal, EditorShell, Input } from '$lib/components/ui';
 	import type { TgWebProxyConfig, TgWebProxyStatus, TelegramUpstream, WebProxyEndpoint } from '$lib/types';
 	import type { KeenDNSDiscovery } from '$lib/types/serverWizard';
@@ -26,7 +28,7 @@
 		primaryDirectDevice,
 		upstreamsDraftError,
 		type EgressEntry,
-		tgErrorText,
+		tgError,
 	} from '../telegram-proxy/tgProxyModel';
 	import TgDiagnostics from './TgDiagnostics.svelte';
 	import TgEndpointsFields from './TgEndpointsFields.svelte';
@@ -56,7 +58,7 @@
 	}
 
 	let config = $state<TgWebProxyConfig | null>(null);
-	let loadError = $state('');
+	let loadError = $state.raw<unknown>(null);
 	let egressEntries = $state<EgressEntry[]>([{ value: 'direct', name: '', available: true }]);
 	let keendns = $state<KeenDNSDiscovery | null>(null);
 	// Снимок на момент открытия (строкой — для сравнения групп) и черновик.
@@ -73,7 +75,8 @@
 		};
 	}
 
-	onMount(async () => {
+	async function load(): Promise<void> {
+		loadError = null;
 		try {
 			const [c, caps] = await Promise.all([
 				api.getTgWebProxyConfig(),
@@ -87,9 +90,11 @@
 			saved = fromConfig(c);
 			draft = structuredClone(saved);
 		} catch (e) {
-			loadError = tgErrorText(e, m.servers_tg_load_error());
+			loadError = tgError(e);
 		}
-	});
+	}
+
+	onMount(load);
 
 	const egressOptions = $derived(egressChoices(egressEntries));
 
@@ -125,12 +130,13 @@
 	let portError = $state<UiText>('');
 	let tlsError = $state<UiText>('');
 	let upstreamError = $state<UiText>('');
-	let saveError = $state<UiText>('');
+	let saveError = $state.raw<unknown>(null);
 	let shell = $state<{ requestClose: (then?: () => void) => void } | null>(null);
 
 	async function save(): Promise<void> {
 		if (busy) return;
-		portError = tlsError = upstreamError = saveError = '';
+		portError = tlsError = upstreamError = '';
+		saveError = null;
 		if (!draft || !dirty) {
 			onclose();
 			return;
@@ -175,8 +181,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			const error = tgErrorText(e, m.servers_tg_settings_save_error());
-			saveError = () => m.servers_tg_save_failed({ error });
+			saveError = tgError(e);
 		} finally {
 			busy = false;
 		}
@@ -227,7 +232,7 @@
 			// Кэш сканеров не трогает ссылки и секреты: раскрытое остаётся годным.
 			onsaved(action === 'clear_scanner_cache');
 		} catch (e) {
-			notifications.error(tgErrorText(e, SECURITY[action].fail()));
+			notifyActionFailure(SECURITY[action].fail(), tgError(e));
 		} finally {
 			acting = false;
 		}
@@ -251,7 +256,7 @@
 	aside={right}
 >
 	{#if loadError}
-		<p class="field-callout-warn" role="alert">{loadError}</p>
+		<LoadError title={m.servers_tg_load_error()} error={loadError} onretry={load} />
 	{:else if !draft}
 		<div role="status" aria-label={m.servers_tg_loading()}>
 			{#each [70, 55, 60] as w (w)}
@@ -347,9 +352,7 @@
 			</button>
 		</div>
 
-		{#if saveError}
-			<p class="field-callout-warn" role="alert">{uiText(saveError)}</p>
-		{/if}
+		<SaveError error={saveError} />
 	{/if}
 
 	{#snippet actions(cancel)}

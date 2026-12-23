@@ -2,10 +2,11 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { Button, Modal, RowMenuItem } from '$lib/components/ui';
 	import RichText from '$lib/components/ui/RichText.svelte';
-	import LoadingSpinner from '$lib/components/layout/LoadingSpinner.svelte';
+	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
 	import TunnelSection from '$lib/components/tunnels/table/TunnelSection.svelte';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
@@ -57,7 +58,7 @@
 			await subscriptionGroupsStore.refetch();
 		} catch (e) {
 			// Переключатель управляемый: без записи в стор он остаётся в прежнем положении.
-			notifications.error(e instanceof Error ? e.message : String(e));
+			notifyToggleFailure(g.label, !g.enabled, e);
 		} finally {
 			busy[g.id] = false;
 		}
@@ -72,7 +73,7 @@
 			pendingDelete = null;
 			await subscriptionGroupsStore.refetch();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_groups_delete_failed());
+			notifyActionFailure(m.subscriptions_groups_delete_failed(), e);
 		} finally {
 			deleting = false;
 		}
@@ -116,7 +117,7 @@
 	{#if firstLoad}
 		<LoadingSpinner size="sm" message={m.common_loading()} />
 	{:else if loadFailed}
-		<p>{m.subscriptions_groups_load_failed({ error: snap.error ?? '' })}</p>
+		<LoadError title={m.subscriptions_groups_load_failed()} error={snap.error} onretry={() => subscriptionGroupsStore.refetch()} />
 	{:else}
 		<p>{m.subscriptions_groups_empty()}</p>
 		<Button variant="primary" size="md" iconBefore={createIcon} onclick={() => openEditor(null)}>

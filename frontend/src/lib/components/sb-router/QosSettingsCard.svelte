@@ -203,6 +203,7 @@
                 <Toggle
                   size="sm"
                   checked={cls.enabled}
+                  controlled
                   ariaLabel={m.sb_router_qos_toggle_aria({ dscp: cls.dscp })}
                   onchange={(v) => handleToggle(idx, v)}
                 />

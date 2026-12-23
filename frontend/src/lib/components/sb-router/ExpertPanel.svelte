@@ -15,6 +15,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure } from '$lib/utils/failure';
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
@@ -49,6 +50,7 @@
   import { deleteDeviceProxyInstanceWithNotice } from '$lib/utils/deviceProxyDeleteNotice';
 
   import StatStrip, { type StatCellData } from './StatStrip.svelte';
+  import StaleListNotice from './StaleListNotice.svelte';
   import SidePanel from './SidePanel.svelte';
   import RoutingTable from './RoutingTable.svelte';
   import RuleSetsTable from './RuleSetsTable.svelte';
@@ -88,6 +90,8 @@
   const storeDnsRules = singboxRouterStore.dnsRules;
   const storeDnsRewrites = singboxRouterStore.dnsRewrites;
   const storeDnsGlobals = singboxRouterStore.dnsGlobals;
+  const storeListError = singboxRouterStore.error;
+  const storeListLoaded = singboxRouterStore.loaded;
   const storeOptions = singboxRouterStore.options;
 
   // Сортировка наборов rule-sets по алфавиту (только отображение, UI-преференс)
@@ -141,7 +145,7 @@
       await api.singboxRouterPutRouteFinal(draftRouteFinal);
       await singboxRouterStore.loadAll();
     } catch (e) {
-      notifications.error(e instanceof Error ? e.message : String(e));
+      notifyFailure((message) => m.sb_router_common_save_failed({ message }), e);
     } finally {
       routeFinalBusy = false;
     }
@@ -309,7 +313,7 @@
           await loadActiveProxyCount();
           await loadAllInbounds();
         } catch (e) {
-          notifications.error(m.sb_router_expert_delete_failed({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_expert_delete_failed({ message }), e);
         }
       },
     };
@@ -329,9 +333,10 @@
 
   // Ошибку намеренно не глушим: её показывает сама карточка.
   async function handleDnsChainPresetApply(preset: SingboxRouterDNSChainPreset) {
-    await api.singboxRouterSetDNSChainPreset(preset);
-    await loadDnsChainPreset();
-    await singboxRouterStore.loadAll();
+    await singboxRouterStore.editRows(async () => {
+      await api.singboxRouterSetDNSChainPreset(preset);
+      await loadDnsChainPreset();
+    });
   }
 
   onMount(() => {
@@ -565,13 +570,14 @@
     if (rulesSelected.size === 0 || rulesBulkBusy) return;
     rulesBulkBusy = true;
     try {
-      const { updated } = await api.singboxRouterBulkOutbound([...rulesSelected], value);
-      notifications.success(m.sb_router_expert_changed({ count: updated }));
-      rulesSelectMode = false;
-      rulesSelected = new Set();
-      await singboxRouterStore.loadAll();
+      await singboxRouterStore.editRows(async () => {
+        const { updated } = await api.singboxRouterBulkOutbound([...rulesSelected], value);
+        notifications.success(m.sb_router_expert_changed({ count: updated }));
+        rulesSelectMode = false;
+        rulesSelected = new Set();
+      });
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       rulesBulkBusy = false;
     }
@@ -635,7 +641,7 @@
       rsSelectMode = false;
       rsSelected = new Set();
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       rsBulkBusy = false;
     }
@@ -674,11 +680,10 @@
       message: () => m.sb_router_expert_rule_delete_message({ n: idx }),
       run: async () => {
         try {
-          await api.singboxRouterDeleteRule(idx);
-          await singboxRouterStore.loadAll();
+          await singboxRouterStore.editRows(() => api.singboxRouterDeleteRule(idx));
           notifications.success(m.sb_router_expert_rule_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -690,11 +695,10 @@
       message: () => m.sb_router_expert_dns_rule_delete_message({ n: idx + 1 }),
       run: async () => {
         try {
-          await api.singboxRouterDeleteDNSRule(idx);
-          await singboxRouterStore.loadAll();
+          await singboxRouterStore.editRows(() => api.singboxRouterDeleteDNSRule(idx));
           notifications.success(m.sb_router_expert_dns_rule_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -710,7 +714,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_dns_server_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -721,23 +725,24 @@
     if (idx < 0 || idx >= $storeRules.length || to < 0 || to >= $storeRules.length) return;
     if (isSystemRule($storeRules[idx]) || isSystemRule($storeRules[to])) return;
     try {
-      await api.singboxRouterMoveRule(idx, to);
-      await singboxRouterStore.loadAll();
+      await singboxRouterStore.editRows(() => api.singboxRouterMoveRule(idx, to));
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     }
   }
 
   // Rule save handlers (called by modals)
   async function handleRuleSave(rule: SingboxRouterRule) {
-    if (ruleEditIdx !== null) {
-      await api.singboxRouterUpdateRule(ruleEditIdx, rule);
-    } else {
+    const idx = ruleEditIdx;
+    if (idx === null) {
       await api.singboxRouterAddRule(rule);
+      ruleAddOpen = false;
+      return singboxRouterStore.loadAll();
     }
-    ruleEditIdx = null;
-    ruleAddOpen = false;
-    await singboxRouterStore.loadAll();
+    await singboxRouterStore.editRows(async () => {
+      await api.singboxRouterUpdateRule(idx, rule);
+      ruleEditIdx = null;
+    });
   }
 
   // RuleSet handlers
@@ -751,7 +756,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_ruleset_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -793,13 +798,13 @@
       }
 
       if (result.failures.length > 0) {
-        const msg = result.failures.map((f) => `${f.tag}: ${f.error}`).join('; ');
-        notifications.error(m.sb_router_expert_add_failed({ message: msg }));
+        const details = result.failures.map((f) => `${f.tag}: ${f.error}`).join('\n');
+        notifications.error(m.sb_router_expert_add_failed({ message: result.failures.map((f) => f.tag).join(', ') }), { details });
       } else if (result.added.length > 0 || result.emptyPresets.length === 0) {
         rsCatalogOpen = false;
       }
     } catch (e) {
-      notifications.error(e instanceof Error ? e.message : String(e));
+      notifyFailure((message) => m.sb_router_expert_add_failed({ message }), e);
     } finally {
       rsCatalogBusy = false;
     }
@@ -819,13 +824,13 @@
       }
 
       if (result.failures.length > 0) {
-        const msg = result.failures.map((f) => `${f.tag}: ${f.error}`).join('; ');
-        notifications.error(m.sb_router_expert_add_failed({ message: msg }));
+        const details = result.failures.map((f) => `${f.tag}: ${f.error}`).join('\n');
+        notifications.error(m.sb_router_expert_add_failed({ message: result.failures.map((f) => f.tag).join(', ') }), { details });
       } else {
         geositeCatalogOpen = false;
       }
     } catch (e) {
-      notifications.error(e instanceof Error ? e.message : String(e));
+      notifyFailure((message) => m.sb_router_expert_add_failed({ message }), e);
     } finally {
       geositeCatalogBusy = false;
     }
@@ -858,7 +863,7 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_outbound_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          notifyFailure((message) => m.sb_router_common_error({ message }), e);
         }
       },
     };
@@ -887,11 +892,12 @@
   }
 
   async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule) {
-    if (dnsRuleEditIdx !== null) {
-      await api.singboxRouterUpdateDNSRule(dnsRuleEditIdx, rule);
-    }
-    dnsRuleEditIdx = null;
-    await singboxRouterStore.loadAll();
+    await singboxRouterStore.editRows(async () => {
+      if (dnsRuleEditIdx !== null) {
+        await api.singboxRouterUpdateDNSRule(dnsRuleEditIdx, rule);
+      }
+      dnsRuleEditIdx = null;
+    });
   }
 
   let lanNamesBusy = $state(false);
@@ -902,9 +908,11 @@
     lanNamesBusy = true;
     try {
       let created: 'created' | 'exists' | null = null;
-      if (on) await removeLanNamesRule();
-      else created = (await ensureLanNamesRule()) === 'created' ? 'created' : 'exists';
-      await singboxRouterStore.loadAll();
+      // Правило встаёт первым или снимается — номера остальных DNS-правил сдвигаются.
+      await singboxRouterStore.editRows(async () => {
+        if (on) await removeLanNamesRule();
+        else created = (await ensureLanNamesRule()) === 'created' ? 'created' : 'exists';
+      });
       notifications.success(
         created === null
           ? m.sb_router_expert_lan_names_removed()
@@ -913,7 +921,7 @@
             : m.sb_router_expert_lan_names_exists()
       );
     } catch (e) {
-      notifications.error(m.sb_router_expert_action_failed({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_expert_action_failed({ message }), e);
     } finally {
       lanNamesBusy = false;
     }
@@ -929,11 +937,10 @@
     next.splice(to, 0, moved);
     singboxRouterStore.applyDNSRules(next);
     try {
-      await api.singboxRouterMoveDNSRule(from, to);
-      await singboxRouterStore.loadAll();
+      await singboxRouterStore.editRows(() => api.singboxRouterMoveDNSRule(from, to));
     } catch (e) {
       singboxRouterStore.applyDNSRules(snapshot);
-      notifications.error(m.sb_router_expert_move_failed({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
     }
   }
 
@@ -952,6 +959,7 @@
 <div class="wrap">
   <StatStrip cells={statCells} />
 
+  <StaleListNotice error={$storeListError} loaded={$storeListLoaded} onretry={singboxRouterStore.loadAll} />
   <div class="main-grid">
     <div class="col-main">
       <SidePanel
@@ -1187,7 +1195,8 @@
       >
         <DNSRewritesList
           rewrites={$storeDnsRewrites}
-          onChange={() => singboxRouterStore.loadAll()}
+          editRows={singboxRouterStore.editRows}
+          reload={singboxRouterStore.loadAll}
           showHeader={false}
           hideColumnHeader={true}
           bind:addMode={rewriteAddMode}

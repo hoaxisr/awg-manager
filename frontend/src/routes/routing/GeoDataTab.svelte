@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import type { GeoFileEntry, GeoFileSettings, Settings } from '$lib/types';
 	import { GeoDataView, GeoRefreshSettings } from '$lib/components/geodata';
@@ -64,7 +65,7 @@
 			await loadGeoFiles();
 			notifications.success(m.routing_geo_updated());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.routing_geo_update_error());
+			notifyActionFailure(m.routing_geo_update_error(), e);
 		} finally {
 			updatingAll = false;
 		}

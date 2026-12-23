@@ -21,10 +21,6 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_overview()} - AWG Manager</title>
-</svelte:head>
-
 {#snippet card(id: OverviewCardId)}
 	<OverviewCard {id} title={CARDS[id].title()} href={CARDS[id].href}>
 		{#if id === 'tunnels'}
@@ -40,7 +36,7 @@
 {/snippet}
 
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_overview()} />
+	<PageHeader />
 
 	<OverviewGrid {card} />
 

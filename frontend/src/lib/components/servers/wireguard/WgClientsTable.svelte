@@ -6,6 +6,7 @@
 	import type { ManagedPeer, ManagedPeerStats, WireguardServerPeer } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyDeleteFailure, notifyFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { servers, type ServersSnapshot } from '$lib/stores/servers';
 	import { peerSort } from '$lib/stores/peerSort';
 	import { Button, ConfirmModal, Input, RowMenuItem } from '$lib/components/ui';
@@ -13,7 +14,7 @@
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
 	import { comparePeerFieldsDirected, type PeerSortKey } from '$lib/utils/peerSort';
 	import { stripHostMask, systemPeerTunnelIP } from '$lib/utils/serverPeerOptions';
-	import { formatBytesLocale, formatRelativeTime } from '$lib/utils/format';
+	import { formatBytes, formatRelativeTime } from '$lib/utils/format';
 
 	interface Common {
 		serverId: string;
@@ -123,7 +124,7 @@
 			activity: c.enabled && c.online ? 'online' : 'offline',
 			copy: c.ip || undefined,
 			toggle: { checked: c.enabled, busy: toggling.has(c.key), disabled: toggling.has(c.key), onchange: () => toggle(c) },
-			traffic: c.rx === null || c.tx === null ? '—' : `${formatBytesLocale(c.rx)} / ${formatBytesLocale(c.tx)}`,
+			traffic: c.rx === null || c.tx === null ? '—' : `${formatBytes(c.rx)} / ${formatBytes(c.tx)}`,
 			cells: {
 				address: c.ip || '—',
 				handshake: c.handshake ? formatRelativeTime(c.handshake) : '—',
@@ -132,12 +133,12 @@
 		})),
 	);
 
-	async function mutate(run: () => Promise<ServersSnapshot>, fallback: string): Promise<boolean> {
+	async function mutate(run: () => Promise<ServersSnapshot>, onfail: (e: unknown) => void): Promise<boolean> {
 		try {
 			servers.applyMutationResponse(await run());
 			return true;
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : fallback);
+			onfail(e);
 			return false;
 		}
 	}
@@ -150,7 +151,7 @@
 				props.kind === 'managed'
 					? api.toggleManagedPeer(props.serverId, c.key, !c.enabled)
 					: api.toggleSystemServerPeer(props.serverId, c.key, !c.enabled),
-			m.common_error(),
+			(e) => notifyToggleFailure(c.name, !c.enabled, e),
 		);
 		const next = new Set(toggling);
 		next.delete(c.key);
@@ -166,13 +167,16 @@
 		busy = true;
 		const ok =
 			action === 'reset'
-				? await mutate(() => api.resetManagedPeerTraffic(props.serverId, c.key), m.common_error())
+				? await mutate(
+						() => api.resetManagedPeerTraffic(props.serverId, c.key),
+						(e) => notifyFailure((reason) => m.servers_wg_peer_reset_failed({ name: c.name, reason }), e),
+					)
 				: await mutate(
 						() =>
 							props.kind === 'managed'
 								? api.deleteManagedPeer(props.serverId, c.key)
 								: api.deleteSystemServerPeer(props.serverId, c.key),
-						m.servers_card_delete_failed(),
+						(e) => notifyDeleteFailure(c.name, e),
 					);
 		busy = false;
 		if (!ok) return;

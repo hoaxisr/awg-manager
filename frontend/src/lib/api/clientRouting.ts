@@ -13,7 +13,9 @@ import type {
 	AutolistSatellitePath,
 	AutolistStatus,
 	ClientRoute,
-	PolicyDevice
+	PolicyDevice,
+	PolicyGlobalInterface,
+	RoutingTunnel
 } from '$lib/types';
 import { ServersClient } from './clientServers';
 
@@ -54,7 +56,7 @@ export class RoutingClient extends ServersClient {
 	 * у бэкенда нет, обратное членство ищется по этому списку.
 	 */
 	async listAccessPolicies(): Promise<AccessPolicy[]> {
-		return this.request<AccessPolicy[]>('/access-policies');
+		return this.request<AccessPolicy[]>('/routing/access-policies');
 	}
 
 	async createAccessPolicy(description: string): Promise<AccessPolicy> {
@@ -114,6 +116,10 @@ export class RoutingClient extends ServersClient {
 		return this.request<PolicyDevice[]>('/routing/policy-devices');
 	}
 
+	async listPolicyInterfaces(): Promise<PolicyGlobalInterface[]> {
+		return this.request<PolicyGlobalInterface[]>('/routing/policy-interfaces');
+	}
+
 	async setPolicyInterfaceUp(name: string, up: boolean): Promise<void> {
 		return this.request('/access-policies/interface-up', {
 			method: 'POST',
@@ -127,6 +133,15 @@ export class RoutingClient extends ServersClient {
 	// ─────────────────────────────────────────────
 	// #region Client Routes
 	// ─────────────────────────────────────────────
+
+	async listClientRoutes(): Promise<ClientRoute[]> {
+		return this.request('/routing/client-routes');
+	}
+
+	/** Туннели, доступные правилам маршрутизации. */
+	async listRoutingTunnels(): Promise<RoutingTunnel[]> {
+		return this.request('/routing/tunnels');
+	}
 
 	async createClientRoute(data: Partial<ClientRoute>): Promise<ClientRoute> {
 		return this.request('/client-routes/create', {

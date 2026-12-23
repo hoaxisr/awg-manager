@@ -89,12 +89,8 @@ pub fn load<T>(path: PathBuf, schema: u32, warn: Warn) -> Result<StoreHandle<T>,
 where
     T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
 {
-    // Недописанный `.part` — след оборванной записи; настоящий файл при этом цел.
-    match std::fs::remove_file(part_path(&path)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_err(&part_path(&path))(e)),
-    }
+    // Файл `.part` не наш: след оборванной записи (его снимет первая правка) или запись другого
+    // процесса в эту минуту.
     let state = match std::fs::read(&path) {
         Ok(bytes) => parse::<T>(&path, &bytes, schema)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
@@ -289,6 +285,7 @@ mod tests {
         assert_ne!(ino(&p), before);
     }
 
+    // Мутация: снимать остаток в `load` → его нет сразу после чтения, красный.
     #[tokio::test]
     async fn storage_b1_stale_part_is_ignored_on_load() {
         let d = TmpDir::new("stale");
@@ -298,8 +295,10 @@ mod tests {
         let before = ino(&p);
         let h = load::<Counter>(p.clone(), 1, no_warn).unwrap();
         assert_eq!(h.get().n, 7);
-        assert!(!part(&p).exists());
+        assert_eq!(std::fs::read(part(&p)).unwrap(), b"garbage{");
         assert_eq!(ino(&p), before);
+        assert!(matches!(h.update(inc).await, Ok(Changed::Written)));
+        assert!(!part(&p).exists());
     }
 
     #[tokio::test]
@@ -408,15 +407,6 @@ mod tests {
         assert!(matches!(r, Err(StoreError::Parse { .. })), "{:?}", r.err());
         assert_eq!(std::fs::read(&p).unwrap(), b"[1]");
         assert_eq!(ino(&p), before);
-    }
-
-    #[tokio::test]
-    async fn storage_b1_stale_part_undeletable_is_io_error() {
-        let d = TmpDir::new("partdir");
-        let p = d.join("core.json");
-        std::fs::create_dir_all(part(&p).join("x")).unwrap();
-        let r = load::<Counter>(p, 1, no_warn);
-        assert!(matches!(r, Err(StoreError::Io { .. })), "{:?}", r.err());
     }
 
     #[tokio::test]

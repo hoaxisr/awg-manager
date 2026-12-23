@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
 	updateTunnel: vi.fn(async () => ({})),
 	getTunnelsAll: vi.fn(async () => ({ tunnels: [] })),
 	getPingCheckLogs: vi.fn(async () => []),
+	getPingCheckStatus: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api }));
 
@@ -62,7 +63,7 @@ describe('MonitoringTab: загрузка конфигов', () => {
 		target = 'old.example';
 		api.getTunnel.mockReset();
 		api.getTunnel.mockImplementation(async () => ({ pingCheck: pingCheck() }));
-		globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ data: { tunnels: current } }) })) as never;
+		api.getPingCheckStatus.mockImplementation(async () => current);
 		setStatus([status('a'), status('b')]);
 	});
 
@@ -130,5 +131,18 @@ describe('MonitoringTab: загрузка конфигов', () => {
 		await tick();
 		expect(queryByText(/stale\.example/)).toBeNull();
 		expect(queryByText(/fresh\.example/)).not.toBeNull();
+	});
+
+	it('статус не загрузился — причина и «Повторить», а не туннели без мониторинга', async () => {
+		pingCheckStatus.applyMutationResponse(null as never);
+		api.getPingCheckStatus.mockRejectedValue(new Error('Роутер занят обновлением'));
+		await pingCheckStatus.refetch();
+		const { findByRole, getByRole, findByText } = render(MonitoringTab);
+		expect((await findByRole('alert')).textContent).toContain('Не удалось загрузить мониторинг: Роутер занят обновлением');
+
+		current = [status('a')];
+		api.getPingCheckStatus.mockImplementation(async () => current);
+		getByRole('button', { name: 'Повторить' }).click();
+		await findByText('a');
 	});
 });

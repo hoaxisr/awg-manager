@@ -15,8 +15,9 @@ const PROPS = {
 	open: true,
 	tunnelId: 'awg5',
 	tunnelName: 'fx-tunnel-old',
-	tunnelState: 'stopped',
-	backendLabel: 'Kernel',
+	running: false,
+	liveState: { kind: 'off', label: 'Выключен', tone: 'muted' } as const,
+	backendLabel: 'Через модуль ядра',
 	ndmsName: 'OpkgTun5',
 	onclose: () => {},
 	onreplaced: () => {}
@@ -49,6 +50,17 @@ describe('ReplaceTunnelConfigModal', () => {
 		});
 		// Конфига из ключа не получилось — заменять нечего.
 		expect(screen.getByRole('button', { name: 'Заменить' }).hasAttribute('disabled')).toBe(true);
+	});
+
+	it('состояние — плашкой того же цвета, что в карточке; о перезапуске — только у включённого', async () => {
+		const { rerender } = render(ReplaceTunnelConfigModal, {
+			props: { ...PROPS, running: true, liveState: { kind: 'no_link', label: 'Нет связи', tone: 'danger' } as const },
+		});
+		expect(screen.getByText('Нет связи').closest('.badge')!.classList.contains('state-err')).toBe(true);
+		expect(screen.getByText(/Туннель будет остановлен/)).toBeTruthy();
+		await rerender({ ...PROPS });
+		expect(screen.getByText('Выключен').closest('.badge')!.classList.contains('state-off')).toBe(true);
+		expect(screen.queryByText(/Туннель будет остановлен/)).toBeNull();
 	});
 
 	it('неизменённое длинное имя не показывает ошибку 256 байт', async () => {

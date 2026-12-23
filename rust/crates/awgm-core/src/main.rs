@@ -14,7 +14,8 @@ mod testutil;
 mod tunnel;
 
 use awgm_store as store;
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Read};
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -24,21 +25,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::catalog::Catalog;
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
-use cli::USAGE;
+use cli::{CLI_TOKEN_DESCRIPTION, USAGE};
 use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
 use http::App;
 use module::disk::{self, CATALOG_FILE, MODULES_DIR};
 use module::exclusive::Exclusive;
+use module::install::{self, Installer};
 #[cfg(feature = "dev")]
 use module::{Found, Installed, Source};
-use module::{Modules, Paths, Registry};
+use module::{Boot, Modules, Paths, Registry};
 use ndms::bus::BUS_SOCKET;
+use ndms::Firmware;
 use ndms::facade::{self, NdmsConfig};
 use ndms::firmware::{self, COMPONENTS_XML, Release};
-use ndms::hooks::NDM_DIR;
-use ndms::token::SysNdmc;
+use ndms::hooks::{self, NDM_DIR, SpoolLock};
+use ndms::token::{self, SysNdmc, TOKEN_DESCRIPTION};
 use ndms::transport::RciConfig;
+use ndms::write::escape;
 use store::StoreHandle;
 use sys::exec::{EXEC_TIMEOUT, SysRunner};
 use sys::kmod::Kmod;
@@ -95,6 +99,28 @@ fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
         #[cfg(feature = "dev")]
         modules,
     })
+}
+
+struct CleanupArgs {
+    data_dir: PathBuf,
+    rci: Option<SocketAddr>,
+    sys_root: PathBuf,
+}
+
+/// Флаги `cleanup` — те же, что у `serve`, кроме `--listen` и `--module`.
+fn parse_cleanup(args: &[&str]) -> Option<CleanupArgs> {
+    let (mut data_dir, mut rci, mut sys_root) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(&flag) = it.next() {
+        let v = *it.next()?;
+        match flag {
+            "--data-dir" if data_dir.is_none() => data_dir = Some(v),
+            "--rci" if rci.is_none() => rci = Some(v.parse().ok()?),
+            "--sys-root" if sys_root.is_none() => sys_root = Some(v),
+            _ => return None,
+        }
+    }
+    Some(CleanupArgs { data_dir: data_dir.unwrap_or(DATA_DIR).into(), rci, sys_root: sys_root.unwrap_or("/").into() })
 }
 
 /// Метка dev-сборки: её строку `scripts/rust-dev-gate.sh` ищет в бинаре и не пускает такой
@@ -157,19 +183,11 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["serve", rest @ ..] => match parse_serve(rest) {
-            Some(a) => {
-                let r = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("tokio runtime")
-                    .block_on(serve(a));
-                // Отказ serve — строка журнала ядра с уровнем; usage и вывод CLI — без него.
-                if let Err(e) = r {
-                    log::error(e);
-                    return ExitCode::FAILURE;
-                }
-                Ok(())
-            }
+            Some(a) => return core(serve(a)),
+            None => Err(USAGE.to_owned()),
+        },
+        ["cleanup", rest @ ..] => match parse_cleanup(rest) {
+            Some(a) => return core(cleanup(a)),
             None => Err(USAGE.to_owned()),
         },
         ["ndms", rest @ ..] => cli::run(rest),
@@ -181,6 +199,19 @@ fn main() -> ExitCode {
         Err(e) => {
             // Текст usage и отказы CLI стенда — как есть, без уровня журнала.
             eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `serve` или `cleanup` до конца. Отказ — строка журнала ядра с уровнем; usage и вывод CLI — без
+/// него.
+fn core(run: impl Future<Output = Result<(), String>>) -> ExitCode {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+    match rt.block_on(run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            log::error(e);
             ExitCode::FAILURE
         }
     }
@@ -245,30 +276,42 @@ impl Server {
     }
 }
 
-/// Остановка серверов и модулей по причине (сигнал, конец читателя spool). Модулям —
-/// `Shutdown`, затем закрытие шины: потоки событий (панель, модули) кончаются по ней, и
+/// Остановка серверов, установщика и модулей по причине (сигнал, конец читателя spool).
+/// Установщику и модулям — команда сразу обоим и общее окно: идущий хук удаления снимает
+/// владелец модуля. Затем закрытие шины: потоки событий (панель, модули) кончаются по ней, и
 /// плавная остановка не ждёт их до границы. Дренаж HTTP — одновременно с остановкой модулей и,
 /// после них, `core.sock` (П10): всё в одном окне `HTTP_DRAIN_BOUND` от причины; затем — снятие
 /// файла `core.sock`. Модуль, не вышедший за `MODULES_DOWN_BOUND`, остановку туннелей и сохранение конфигурации не держит.
-async fn halt(bus: &bus::Bus, http: (Server, &str), modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
+async fn halt(bus: &bus::Bus, http: (Server, &str), installer: Installer, modules: Modules, cs: Server, cs_path: &Path) -> Result<(), String> {
     let now = Instant::now();
     let deadline = now + HTTP_DRAIN_BOUND;
     // `Shutdown` владельцам — до закрытия шины (см. `Modules::shutdown`).
-    let modules_down = modules.shutdown();
+    let (installer_down, modules_down) = (installer.shutdown(), modules.shutdown());
     bus.close();
     let modules_then_cs = async {
-        if tokio::time::timeout_at(now + MODULES_DOWN_BOUND, modules_down).await.is_err() {
+        let bound = now + MODULES_DOWN_BOUND;
+        let (i, m) = tokio::join!(tokio::time::timeout_at(bound, installer_down), tokio::time::timeout_at(bound, modules_down));
+        if i.is_err() {
+            log::warn(format_args!("остановка: операция над модулем не закончилась за {MODULES_DOWN_BOUND:?} — её не ждём"));
+        }
+        if m.is_err() {
             log::warn(format_args!("остановка: модули не вышли за {MODULES_DOWN_BOUND:?} — их не ждём"));
         }
-        cs.stop_logged(deadline, &format!("core.sock {}", cs_path.display())).await
+        stop_core_sock(cs, cs_path, deadline).await
     };
     let (served, cs) = tokio::join!(http.0.stop_logged(deadline, http.1), modules_then_cs);
-    if let Err(e) = std::fs::remove_file(cs_path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::warn(format_args!("остановка: {}: {e}", cs_path.display()));
-    }
     served.and(cs)
+}
+
+/// Остановка сервера `core.sock` и снятие файла сокета.
+async fn stop_core_sock(cs: Server, path: &Path, deadline: Instant) -> Result<(), String> {
+    let r = cs.stop_logged(deadline, &format!("core.sock {}", path.display())).await;
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != ErrorKind::NotFound
+    {
+        log::warn(format_args!("остановка: {}: {e}", path.display()));
+    }
+    r
 }
 
 /// Без каталога первое сохранение core.json упало бы уже после старта. Созданным нами
@@ -307,6 +350,40 @@ pub(crate) struct TunnelEnv {
     pub root: PathBuf,
 }
 
+/// Канал NDMS под `--sys-root`. Токен — только ядру и только на ≥ 5.02 (Р1, решает `Token` по
+/// версии).
+fn ndms_config(root: &Path, rci: Option<SocketAddr>, firmware: Option<Firmware>, spool: Arc<SpoolLock>) -> NdmsConfig {
+    let router = RciConfig::router();
+    NdmsConfig {
+        rci: RciConfig {
+            addr: rci.unwrap_or(router.addr),
+            firmware,
+            ndmc: Some(Arc::new(SysNdmc)),
+            scgi_socket: under(root, &router.scgi_socket),
+            ..router
+        },
+        bus_socket: under(root, BUS_SOCKET),
+        spool,
+        ndm_dir: under(root, NDM_DIR),
+        sysfs: under(root, "/sys/class/net"),
+        uptime: ndms::save::read_uptime,
+    }
+}
+
+/// Первое действие `serve` и `cleanup`: `core.json` и каталог модулей может вести другой процесс.
+fn lock_core(root: &Path) -> Result<Arc<SpoolLock>, String> {
+    SpoolLock::take(under(root, SPOOL_DIR)).map(Arc::new).map_err(|e| format!("замок: {e}"))
+}
+
+fn load_core(data_dir: &Path) -> Result<StoreHandle<CoreData>, String> {
+    store::load(data_dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).map_err(|e| e.to_string())
+}
+
+/// `awgm-fetch` — рядом с бинарём ядра (П11).
+fn fetch_bin() -> Result<PathBuf, String> {
+    Ok(std::env::current_exe().map_err(|e| format!("путь бинаря ядра: {e}"))?.with_file_name("awgm-fetch"))
+}
+
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Р2: API без авторизации — только loopback; отказ до любых действий.
     let listen: SocketAddr = a.listen.parse().map_err(|e| format!("--listen {}: {e}", a.listen))?;
@@ -316,6 +393,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     let root = &a.sys_root;
     let run = under(root, RUN_DIR);
+    let lock = lock_core(root)?;
     #[cfg(feature = "dev")]
     let flags = dev_modules(&a.modules, &run)?;
     let components = under(root, COMPONENTS_XML);
@@ -332,8 +410,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Чтение core.json и components.xml — блокирующее, но до того, как рантайм занят
     // работой: задач ещё нет, ждать некому.
     // Битый или чужой файл — отказ старта до NDMS, файл не трогаем (ADR-0011).
-    let store = store::load::<CoreData>(a.data_dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).map_err(|e| e.to_string())?;
-    // До замка spool диск только читается: установку может вести другое ядро.
+    let store = load_core(&a.data_dir)?;
     let modules_dir = under(root, MODULES_DIR);
     let (found, unread) = match disk::find(&modules_dir) {
         Ok(f) => (f, None),
@@ -343,23 +420,13 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let found = found.into_iter().chain(flags.into_iter().map(Found::Ok)).collect();
     let modules = Registry::new(found)?;
     let catalog = disk::load_catalog(&under(root, CATALOG_FILE));
+    let fetch = fetch_bin()?;
     create_data_dir(&a.data_dir)?;
     let mut rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
     // Номер экземпляра ядра (`connected`): модуль по нему видит рестарт ядра.
     let mut instance = [0u8; 8];
     rand.read_exact(&mut instance).map_err(|e| format!("/dev/urandom: {e}"))?;
     let instance_id: String = instance.iter().map(|b| format!("{b:02x}")).collect();
-    // Токен — только ядру и только на ≥ 5.02 (Р1, решает Token по версии).
-    let router = RciConfig::router();
-    let mut rci = RciConfig {
-        firmware: fw,
-        ndmc: Some(Arc::new(SysNdmc)),
-        scgi_socket: under(root, &router.scgi_socket),
-        ..router
-    };
-    if let Some(addr) = rci_addr {
-        rci.addr = addr;
-    }
     let env = TunnelEnv {
         store,
         proc: under(root, "/proc"),
@@ -371,17 +438,10 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         modules_read: unread.is_none(),
         modules_dir: modules_dir.clone(),
         catalog,
-        paths: Paths { run, data: a.data_dir.join("modules") },
+        paths: Paths { run, data: a.data_dir.join("modules"), fetch },
         root: root.clone(),
     };
-    let cfg = NdmsConfig {
-        rci,
-        bus_socket: under(root, BUS_SOCKET),
-        spool_dir: under(root, SPOOL_DIR),
-        ndm_dir: under(root, NDM_DIR),
-        sysfs: under(root, "/sys/class/net"),
-        ..NdmsConfig::router()
-    };
+    let cfg = ndms_config(root, rci_addr, fw, lock);
     // Обработчики — до старта канала: сигнал во время старта не убивает процесс мимо shutdown.
     let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM: {e}"))?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("SIGINT: {e}"))?;
@@ -424,6 +484,8 @@ pub(crate) async fn serve_with(
     env: TunnelEnv,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
+    // Отпускается последним.
+    let _lock = cfg.spool.clone();
     let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
     let what = format!("HTTP {addr}");
     let mut stop = Box::pin(stop);
@@ -440,7 +502,7 @@ pub(crate) async fn serve_with(
     // это время заняла бы замок.
     let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root, env.modules.clone());
     exclusive.start().await;
-    let sysfs = cfg.sysfs.clone();
+    let (sysfs, ndm) = (cfg.sysfs.clone(), cfg.ndm_dir.clone());
     let started = tokio::select! {
         r = facade::start(cfg) => r.map_err(|e| e.to_string()),
         () = &mut stop => {
@@ -455,12 +517,11 @@ pub(crate) async fn serve_with(
             return Err(e);
         }
     };
-    // Замок spool взят: `core.json` и каталог модулей больше никто не ведёт. Каталог модулей не
-    // прочитан — модуль, которого не видно, может быть установлен: его право не трогаем, мусор
-    // не убираем. Уборка — до запуска модулей.
+    // Каталог модулей не прочитан — модуль, которого не видно, может быть установлен: его право не
+    // трогаем, мусор не убираем. Уборка — до запуска модулей.
     if env.modules_read {
         exclusive.forget_absent().await;
-        let dir = env.modules_dir;
+        let dir = env.modules_dir.clone();
         if let Err(e) = tokio::task::spawn_blocking(move || disk::sweep(&dir)).await {
             log::error(format_args!("уборка каталога модулей: {e}"));
         }
@@ -485,23 +546,25 @@ pub(crate) async fn serve_with(
     let reader_end = running.reader_end();
     let cs_path = env.paths.run.join(CORE_SOCK_FILE);
     let mut died = false;
-    // `bind` снимает оставшийся файл сокета — только под замком spool (взят в `facade::start`):
-    // второе ядро откажет на замке, не тронув сокет работающего.
+    // `bind` снимает оставшийся файл сокета — только под замком: второе ядро откажет
+    // на нём, не тронув сокет работающего.
     let served = match coresock::bind(&env.paths.run) {
         Err(e) => {
             let _ = http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
             Err(e)
         }
         Ok(cl) => {
-            let modules = module::spawn(env.modules, env.paths, bus.clone(), tunnels.clone());
-            let r = coresock::router(CoreSock { tunnels: tunnels.clone(), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
+            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
+            let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
+            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
+            let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
                 coresock::serve(cl, r, async move {
                     let _ = rx.await;
                 })
             });
-            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), catalog: Arc::new(env.catalog) }));
+            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), installer: installer.clone() }));
             log::info("ядро готово");
             tokio::select! {
                 () = &mut stop => {}
@@ -510,7 +573,7 @@ pub(crate) async fn serve_with(
                     died = true;
                 }
             }
-            halt(&bus, (http, &what), modules, cs, &cs_path).await
+            halt(&bus, (http, &what), installer, modules, cs, &cs_path).await
         }
     };
     tunnels.shutdown().await;
@@ -522,6 +585,99 @@ pub(crate) async fn serve_with(
         .map_err(|_| "остановка: конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
     let hooks = if died { Err("остановка: читатель spool хуков ndm остановился (причина — выше)".to_owned()) } else { Ok(()) };
     served.and(saved).and(hooks)
+}
+
+/// Удаление пакета (B26, Q4): модули — их хуками, метками и файлами, затем каталог модулей, скрипты
+/// хуков ядра и его токены. Настройки остаются. Туннели и модули не запускаются. Прерванное
+/// доделывает повторный запуск.
+async fn cleanup(a: CleanupArgs) -> Result<(), String> {
+    let lock = lock_core(&a.sys_root)?;
+    let components = under(&a.sys_root, COMPONENTS_XML);
+    let fw = firmware::read(&components);
+    if fw.is_none() {
+        log::warn(format_args!("версия прошивки не прочитана ({}): токены ядра в роутере не сняты", components.display()));
+    }
+    cleanup_with(&a.data_dir, &a.sys_root, ndms_config(&a.sys_root, a.rci, fw, lock)).await
+}
+
+/// Отказ одного шага остальные не держит: другого случая снять остаток может не быть. `Err` — шаг
+/// не вышел; отказы модулей и NDMS — только в журнале (П14).
+async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(), String> {
+    // До конца, а не до остановки канала: ядро, стартовавшее раньше, осталось бы без скриптов хуков
+    // и токена.
+    let _lock = cfg.spool.clone();
+    let store = load_core(data_dir)?;
+    let dir = under(root, MODULES_DIR);
+    let mut failed = Vec::new();
+    let (found, read) = match disk::find(&dir) {
+        Ok(f) => (f, true),
+        Err(e) => {
+            failed.push(format!("каталог модулей {}: {e}", dir.display()));
+            (Vec::new(), false)
+        }
+    };
+    let reg = Registry::new(found)?;
+    let bus = bus::Bus::new("cleanup".to_owned());
+    let exclusive = Exclusive::new(store.clone(), bus.clone(), root.to_owned(), reg.clone());
+    let (ndm, ndmc, fw) = (cfg.ndm_dir.clone(), cfg.rci.ndmc.clone(), cfg.rci.firmware);
+    // Без хуков: события здесь никто не ждёт, а отказ spool или скриптов отменил бы удаление.
+    let ndms = facade::connect(cfg);
+    let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules"), fetch: fetch_bin()? };
+    let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
+    let listener = coresock::bind(&paths.run);
+    let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
+    let cs = match listener {
+        Ok(cl) => {
+            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
+            Some(Server::spawn(|rx| coresock::serve(cl, r, async move {
+                let _ = rx.await;
+            })))
+        }
+        // Хук, которому ядро нужно, откажет сам.
+        Err(e) => {
+            failed.push(e);
+            None
+        }
+    };
+    // Каталог выпуска и помощник — для установки: её здесь нет.
+    let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ndms: ndms.clone(), bus };
+    let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
+    if let Some(cs) = cs {
+        failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
+    }
+    // Под маску файлов попадают и скрипты панели 2.x (`51-awgm-tunnel-fw.sh`): рядом с 3.0 они лишние.
+    failed.extend(install::unmark_all(&ctx).await.err().map(|e| format!("хуки модулей: {}", e.message)));
+    if read {
+        let left = tokio::task::spawn_blocking(move || disk::remove_modules(&dir)).await.unwrap_or_else(|e| vec![e.into()]);
+        if left.is_empty() {
+            // Модулей больше нет — права тоже. После каталога: на полном `/opt` место для записи
+            // `core.json` освобождает он.
+            failed.extend(exclusive.forget_all().await.into_iter().map(|(n, e)| format!("право модуля {n}: {}", e.text())));
+        }
+        failed.extend(left.into_iter().map(|e| format!("каталог модулей {e}")));
+        for n in refused.iter().filter(|n| ctx.cfg.modules.join(n.as_str()).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)) {
+            log::info(format_args!("модуль {n}: файлы удалены, несмотря на отказ"));
+        }
+    }
+    // Снятое прежним `cleanup`, который прервали до сохранения, иначе вернулось бы с перезагрузкой.
+    ndms.saver().request();
+    if ndms.close().await.is_err() {
+        failed.push("конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
+    }
+    failed.extend(blocking(move || hooks::remove(&ndm)).await.err().map(|e| format!("скрипты хуков ndm: {e}")));
+    // Последними: с токеном идёт и сохранение.
+    if let Some(ndmc) = ndmc.filter(|_| fw.is_some_and(|f| f.supports_token())) {
+        for desc in [TOKEN_DESCRIPTION, CLI_TOKEN_DESCRIPTION] {
+            failed.extend(token::revoke_all(&*ndmc, desc).await);
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(escape(&failed.join("; "))) }
+}
+
+/// Файловый шаг — вне потока рантайма.
+async fn blocking(f: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| Err(e.into()))
 }
 
 /// Окружение туннелей в каталоге теста: пустой `core.json`, модуля ядра нет, версия неизвестна.
@@ -538,7 +694,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         modules_read: true,
         modules_dir: dir.join("modules_dir"),
         catalog: disk::empty_catalog(),
-        paths: Paths { run: dir.join("run"), data: dir.join("modules") },
+        paths: Paths { run: dir.join("run"), data: dir.join("modules"), fetch: dir.join("awgm-fetch") },
         root: dir.join("root"),
     }
 }
@@ -546,6 +702,9 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir};
+    use serde_json::json;
+    use std::sync::Mutex;
     use tokio::time::Instant;
 
     /// Метки `dead_code` (`expect`/`allow`) в коде: файл и строка за меткой.
@@ -562,9 +721,8 @@ mod tests {
         out
     }
 
-    // Всё P3 и надзор модулей (задача 10) подключены к `serve`: метка — только у
-    // `Saver::status` (потребитель — статус сохранения в UI, P4). Мутация: вернуть метку на
-    // `coresock::bind` → красный.
+    // Всё P3, надзор модулей и установщик подключены к `serve`: метка — только у `Saver::status`
+    // (потребитель — статус сохранения в UI, P4). Мутация: вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
@@ -818,7 +976,7 @@ mod tests {
         let http = http_server(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), axum::Router::new());
         let (bus, modules) = (bus::Bus::new("x".into()), Modules::fixed(Vec::new()));
         let t0 = Instant::now();
-        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), modules, cs, &path)).await.expect("остановка без границы");
+        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), modules, cs, &path)).await.expect("остановка без границы");
         assert_eq!(r, Ok(()));
         assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
         assert!(!path.exists(), "core.sock остался");
@@ -841,7 +999,7 @@ mod tests {
         log::take_lines();
         let t0 = Instant::now();
         let b = bus::Bus::new("x".into());
-        let halted = halt(&b, (http, "HTTP"), Modules::stuck(), cs, &path);
+        let halted = halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::stuck(), cs, &path);
         assert!(tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halted).await.expect("остановка ждёт модуль").is_ok());
         assert_eq!(t0.elapsed(), MODULES_DOWN_BOUND);
         let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
@@ -862,7 +1020,7 @@ mod tests {
         let http = Server::spawn(|_| std::future::pending());
         log::take_lines();
         let b = bus::Bus::new("x".into());
-        assert_eq!(halt(&b, (http, "HTTP"), Modules::fixed(Vec::new()), cs, &run.join(CORE_SOCK_FILE)).await, Ok(()));
+        assert_eq!(halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &run.join(CORE_SOCK_FILE)).await, Ok(()));
         let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
         assert!(matches!(&warns[..], [w] if w.contains("соединения HTTP")), "{warns:?}");
     }
@@ -912,7 +1070,7 @@ mod tests {
         let r2 = tx2.send_request(req()).await.unwrap();
         assert_eq!((r1.status().as_u16(), r2.status().as_u16()), (200, 200));
         let t0 = Instant::now();
-        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Modules::fixed(Vec::new()), cs, &path)).await.unwrap();
+        let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &path)).await.unwrap();
         assert_eq!(r, Ok(()));
         assert!(t0.elapsed() < HTTP_DRAIN_BOUND, "{:?}", t0.elapsed());
         // Тела кончились штатно (конец потока), а не обрывом.
@@ -936,5 +1094,230 @@ mod tests {
         let r = quick.stop(t0 + HTTP_DRAIN_BOUND).await.unwrap();
         assert_eq!(r.unwrap_err().to_string(), "x");
         assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND / 2);
+    }
+
+    fn put(p: PathBuf, text: &str) -> PathBuf {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// Токены роутера: id и описание. Рядом с каждой командой — сколько сохранений принял фейк RCI и
+    /// занят ли замок ядра.
+    struct Tokens {
+        list: Mutex<Vec<(u32, &'static str)>>,
+        cmds: Mutex<Vec<(String, usize, bool)>>,
+        /// Этот токен роутер не снимает.
+        stuck: Mutex<Option<u32>>,
+        f: Arc<FakeNdms>,
+        spool: PathBuf,
+    }
+
+    impl ndms::Ndmc for Tokens {
+        fn run<'a>(&'a self, cmd: &'a str) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ndms::NdmcError>> + Send + 'a>> {
+            let locked = SpoolLock::take(self.spool.clone()).is_err();
+            self.cmds.lock().unwrap().push((cmd.to_owned(), saves(&self.f).len(), locked));
+            let mut l = self.list.lock().unwrap();
+            let out = if cmd == "show authentication token" {
+                l.iter().map(|(id, d)| format!("token:\n  id: {id}\n  user-data: {d}\n")).collect()
+            } else if cmd == "authentication token generate awgm-core" {
+                l.push((9, "awgm-core"));
+                format!("id: 9\nvalue: \n   {}\n", "A".repeat(56))
+            } else {
+                let id: u32 = cmd.strip_prefix("authentication token delete ").expect(cmd).parse().unwrap();
+                if *self.stuck.lock().unwrap() == Some(id) {
+                    return Box::pin(std::future::ready(Err(ndms::NdmcError::Timeout { cmd: cmd.to_owned() })));
+                }
+                l.retain(|t| t.0 != id);
+                String::new()
+            };
+            Box::pin(std::future::ready(Ok(out)))
+        }
+    }
+
+    fn saves(f: &FakeNdms) -> Vec<Instant> {
+        f.requests().iter().filter(|r| r.body.to_string().contains("\"save\"")).map(|r| r.at).collect()
+    }
+
+    /// Фейк RCI и канал NDMS к нему: срок запроса — вне игры.
+    async fn cleanup_env() -> (TmpDir, Arc<FakeNdms>, Arc<Tokens>, NdmsConfig) {
+        let t = TmpDir::new("cleanup");
+        std::fs::create_dir(t.join("data")).unwrap();
+        let f = Arc::new(FakeNdms::start(KN1810).await);
+        let spool = under(&t.join("root"), SPOOL_DIR);
+        let tokens = Arc::new(Tokens {
+            list: Mutex::new(vec![(1, "awgm-core"), (2, "xkeen"), (3, "awgm-core-cli"), (4, "awg-manager"), (5, "awgm-core-cli")]),
+            cmds: Mutex::default(),
+            stuck: Mutex::default(),
+            f: f.clone(),
+            spool: spool.clone(),
+        });
+        let lock = Arc::new(SpoolLock::take(spool).unwrap());
+        let mut cfg = ndms_config(&t.join("root"), Some(f.addr()), Some(Firmware { major: 5, minor: 2 }), lock);
+        cfg.rci.ndmc = Some(tokens.clone());
+        cfg.rci.timeout = Duration::from_secs(1 << 20);
+        cfg.rci.queue_timeout = cfg.rci.timeout;
+        (t, f, tokens, cfg)
+    }
+
+    // NDMS отвечает медленно, а на сохранение молчит: у сохранения своя граница, а не остаток общей.
+    // Мутации: ждать сохранение без границы → тест висит до `timeout`; общий срок с `remove_all` →
+    // граница короче; не считать отказ сохранения → `Ok` — красный.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_final_save_own_bound() {
+        let (t, f, tokens, cfg) = cleanup_env().await;
+        // Повреждённый модуль: процесса у него нет.
+        put(t.join("root/opt/lib/awg-manager/modules/aa/1.0/x"), "x");
+        std::os::unix::fs::symlink("нет", t.join("root/opt/lib/awg-manager/modules/aa/current")).unwrap();
+        let script = put(t.join("root/opt/etc/ndm/ifcreated.d/50-awgm-core.sh"), "x");
+        f.list_delay(Duration::from_secs(40));
+        f.rule("configuration", Reply::Delay(Duration::from_secs(1 << 19), Box::new(Reply::Ok)));
+        let begun = Instant::now();
+        let r = tokio::time::timeout(Duration::from_secs(1 << 18), cleanup_with(&t.join("data"), &t.join("root"), cfg)).await;
+        let e = r.expect("cleanup завис").unwrap_err();
+        assert!(e.contains("могла не попасть во флеш"), "{e}");
+        let s = saves(&f);
+        assert_eq!(s.len(), 1);
+        assert!(s[0] - begun >= Duration::from_secs(40), "{:?}", s[0] - begun);
+        assert_eq!(s[0].elapsed(), ndms::facade::SHUTDOWN_FLUSH_BOUND);
+        assert!(!t.join("root/opt/lib/awg-manager/modules").exists());
+        // Отказ сохранения остальное не держит.
+        assert!(!script.exists());
+        assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (4, "awg-manager")]);
+    }
+
+    // П14. Хук повреждённых не запустить; `aa` удалён всё равно, `bb` не удаляется. Мутации: без
+    // строки; строка без проверки каталога → `bb` «удалён» — красный. Под root прав не отнять: `bb`
+    // там удаляется.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_reports_files_removed_after_refusal() {
+        let (t, _f, _tokens, cfg) = cleanup_env().await;
+        let mods = t.join("root/opt/lib/awg-manager/modules");
+        for n in ["aa", "bb"] {
+            put(mods.join(n).join("1.0/x"), "x");
+            std::os::unix::fs::symlink("нет", mods.join(n).join("current")).unwrap();
+        }
+        let ro = mods.join("bb/1.0");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let denied = std::fs::File::create(ro.join("y")).is_err();
+        log::take_lines();
+        let r = cleanup_with(&t.join("data"), &t.join("root"), cfg).await;
+        let lines = log::take_lines();
+        if denied {
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let at = |l: &str| lines.iter().position(|x| x == l);
+        let refused = at("E модуль aa: хук удаления: файлы модуля повреждены");
+        let gone = at("I модуль aa: файлы удалены, несмотря на отказ");
+        assert!(refused.is_some() && refused < gone && !mods.join("aa").exists(), "{lines:?}");
+        assert!(at("E модуль bb: хук удаления: файлы модуля повреждены").is_some(), "{lines:?}");
+        assert_eq!((r.is_err(), ro.exists(), at("I модуль bb: файлы удалены, несмотря на отказ").is_none()), (denied, denied, denied), "{lines:?}");
+    }
+
+    // B26. Токены обоих описаний снимаются после сохранения (до него токен ещё нужен) и под
+    // замком: ядро, стартовавшее в эту минуту, осталось бы без токена и скриптов хуков. Мутации:
+    // только `awgm-core` → остались 3 и 5; снятие до `shutdown` → снято при нуле сохранений; замок
+    // отпущен вместе с каналом → второй претендент его взял — красный.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_revokes_own_tokens_after_save_under_lock() {
+        let (t, _f, tokens, cfg) = cleanup_env().await;
+        cleanup_with(&t.join("data"), &t.join("root"), cfg).await.unwrap();
+        assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (4, "awg-manager")]);
+        let cmds = tokens.cmds.lock().unwrap();
+        let last = |id: u32| cmds.iter().find(|(c, ..)| *c == format!("authentication token delete {id}")).unwrap().1;
+        assert_eq!([last(9), last(3), last(5)], [1, 1, 1], "{cmds:?}");
+        assert!(cmds.iter().all(|c| c.2), "{cmds:?}");
+        SpoolLock::take(tokens.spool.clone()).map(drop).expect("замок пережил cleanup");
+    }
+
+    // Отказ одного токена остальные не держит и виден. Мутации: выход на первом отказе → остался
+    // 5; отказ не в итоге → `Ok` — красный.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_token_refusal_is_failure() {
+        let (t, _f, tokens, cfg) = cleanup_env().await;
+        *tokens.stuck.lock().unwrap() = Some(3);
+        let e = cleanup_with(&t.join("data"), &t.join("root"), cfg).await.unwrap_err();
+        assert!(e.starts_with("токен awgm-core-cli 3: ") && !e.contains("AAAA"), "{e}");
+        assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (3, "awgm-core-cli"), (4, "awg-manager")]);
+    }
+
+    // До 5.02 команд токена нет. Мутация: не смотреть на прошивку → `ndmc` позван, красный.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_old_firmware_runs_no_ndmc() {
+        let (t, _f, tokens, mut cfg) = cleanup_env().await;
+        cfg.rci.firmware = Some(Firmware { major: 5, minor: 1 });
+        cleanup_with(&t.join("data"), &t.join("root"), cfg).await.unwrap();
+        assert!(tokens.cmds.lock().unwrap().is_empty());
+    }
+
+    // П14. Пока идёт хук `aa`, проходит срок `GATEWAY_STABLE`: запущенные туннели сделали бы запись
+    // NDMS, а у запущенного `bb` был бы файл замка. Часы приостановлены: срок не настенный. Мутации:
+    // `Boot::Run` → `runs` не пуст; супервизор туннелей в `cleanup` → импорт у фейка — красный.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_does_not_start_modules_or_tunnels() {
+        use module::{hold_clock, mkfifo};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::unix::pipe;
+        let (t, f, _tokens, cfg) = cleanup_env().await;
+        put(t.join("root/etc/components.xml"), r#"<components version="5.02.C.2.0-1" model="KN-1810"></components>"#);
+        // Поднятый WAN: без него супервизор туннель не запускает.
+        f.rule(r#""name":"PPPoE0""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
+        std::fs::create_dir_all(t.join("root/sys/class/net/ppp0")).unwrap();
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        put(t.join("data/core.json"), &json!({"schema": 1, "tunnels": {"t-aaaaaa": {
+            "name": "tun", "enabled": true, "backend": "nativewg", "defaultRoute": false, "wan": "auto",
+            "interface": {"privateKey": key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
+                "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0, "h1": "", "h2": "", "h3": "", "h4": ""}},
+            "peer": {"publicKey": key, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}, "createdAt": 1
+        }}}).to_string());
+        let wait = "echo > \"$D/at\"; read x < \"$D/gate\"; [ ! -e \"$D/root/var/run/awgm-core/mod-bb.lock\" ] || echo bb >> \"$D/runs\"";
+        for (name, hook, iface) in [("aa", wait, "Wireguard8"), ("bb", "exit 0", "Wireguard9")] {
+            let home = t.join("root/opt/lib/awg-manager/modules").join(name);
+            put(home.join("1/manifest.json"), &json!({
+                "name": name, "version": VERSION, "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""},
+                "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},
+                "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
+            }).to_string());
+            let src = put(home.join("1/run.src"), &format!("#!/bin/sh\nD='{}'\nif [ \"$1\" = uninstall ]; then\n{hook}\nexit 0\nfi\necho {name} >> \"$D/runs\"\nexec sleep 1000\n", t.display()));
+            // Не этот процесс: копия дескриптора записи в чужом `fork` дала бы ETXTBSY.
+            assert!(std::process::Command::new("install").arg("-m755").arg(&src).arg(home.join("1/run.sh")).status().unwrap().success());
+            std::os::unix::fs::symlink("1", home.join("current")).unwrap();
+            f.set_iface(iface, json!({"description": format!("[awgm:{name}/s1]")}));
+        }
+        mkfifo(&t.join("at"));
+        mkfifo(&t.join("gate"));
+        // Оба конца открыты здесь: `open` FIFO не ждёт другой стороны, и упавший тест не повиснет на нём.
+        let mut both = pipe::OpenOptions::new();
+        both.read_write(true);
+        let (mut at, mut gate) = (both.open_receiver(t.join("at")).unwrap(), both.open_sender(t.join("gate")).unwrap());
+        let removed = |id: &str| json!({"interface": {id: {"no": true}}});
+        let (aa, bb) = (removed("Wireguard8"), removed("Wireguard9"));
+        let hook = async {
+            // Пока работают процессы, а не сроки, часы стоят.
+            let clock = hold_clock();
+            at.read_u8().await.unwrap();
+            drop(clock);
+            tokio::time::sleep(supervisor::GATEWAY_STABLE + Duration::from_secs(1)).await;
+            let clock = hold_clock();
+            gate.write_all(b"x\n").await.unwrap();
+            f.wait_post(&bb).await;
+            drop(clock);
+        };
+        let (data, root) = (t.join("data"), t.join("root"));
+        let mut clean = std::pin::pin!(cleanup_with(&data, &root, cfg));
+        tokio::select! {
+            biased;
+            () = hook => clean.await.unwrap(),
+            r = &mut clean => panic!("cleanup кончился раньше хука: {r:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(t.join("runs")).unwrap_or_default(), "");
+        let flat = f.posts().into_iter().flat_map(|p| match p {
+            serde_json::Value::Array(a) => a,
+            p => vec![p],
+        });
+        let writes: Vec<_> = flat.filter(|p| p.get("show").is_none() && p.get("system").is_none()).collect();
+        assert_eq!(writes, [aa, bb]);
+        let core: serde_json::Value = serde_json::from_slice(&std::fs::read(t.join("data/core.json")).unwrap()).unwrap();
+        assert_eq!(core["tunnels"]["t-aaaaaa"]["enabled"], true);
     }
 }

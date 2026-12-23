@@ -18,6 +18,7 @@
 -->
 <script lang="ts">
 	import { m, formatLocale } from '$lib/i18n';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button, ConfirmModal, ChipMultiSelect, type ChipOption } from '$lib/components/ui';
@@ -151,7 +152,7 @@
 			notifications.success(m.settings_http_address_applied());
 			window.location.href = `${target}/settings#listen-confirm=${res.confirmToken}`;
 		} catch (e) {
-			notifications.error(m.settings_http_change_failed({ error: e instanceof Error ? e.message : String(e) }));
+			notifyFailure((error) => m.settings_http_change_failed({ error }), e);
 			op.busy = false;
 		}
 	}

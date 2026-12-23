@@ -6,6 +6,7 @@
 	import type { Snippet } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { m, type UiText } from '$lib/i18n';
+	import { failure, notifyActionFailure } from '$lib/utils/failure';
 	import { notifications } from '$lib/stores/notifications';
 	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 	import { singboxStatus } from '$lib/stores/singbox';
@@ -59,7 +60,7 @@
 			singboxStatus.applyMutationResponse(await api.singboxUninstall());
 			notifications.success(m.settings_page_singbox_removed());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_singbox_remove_failed());
+			notifyActionFailure(m.settings_page_singbox_remove_failed(), e);
 		} finally {
 			op.uninstalling = false;
 		}
@@ -87,7 +88,7 @@
 				action === 'stop' ? m.settings_page_singbox_stopped() : m.settings_page_singbox_started(),
 			);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_singbox_control_failed());
+			notifyActionFailure(m.settings_page_singbox_control_failed(), e);
 		} finally {
 			op.controlling = false;
 		}
@@ -102,7 +103,7 @@
 			setGlobalSettings(editor.settings);
 			notifications.success(value ? m.settings_page_bootstrap_set({ value }) : m.settings_page_bootstrap_cleared());
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_bootstrap_save_failed());
+			notifyActionFailure(m.settings_page_bootstrap_save_failed(), e);
 		} finally {
 			op.savingBootstrapDNS = false;
 		}
@@ -120,9 +121,8 @@
 			setGlobalSettings(editor.settings);
 			notifications.success(m.settings_page_clash_port_saved({ value }));
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : m.settings_page_clash_port_save_failed();
-			op.clashPortError = msg;
-			notifications.error(msg);
+			op.clashPortError = `${m.settings_page_clash_port_save_failed()}: ${failure(e).reason}`;
+			notifyActionFailure(m.settings_page_clash_port_save_failed(), e);
 		} finally {
 			op.savingClashPort = false;
 		}

@@ -13,13 +13,14 @@
 		resolveDownloadRouteLabel,
 	} from '$lib/stores/downloadRoute';
 	import { ConfirmModal, Button, Dropdown, IconButton, Modal } from '$lib/components/ui';
-	import { formatRelativeTime } from '$lib/utils/format';
+	import { formatBytes, formatBytesStable, formatRelativeTime } from '$lib/utils/format';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { geoDownloadProgress } from '$lib/stores/geoDownload';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
 	import DownloadErrorNotice from '$lib/components/downloads/DownloadErrorNotice.svelte';
 	import { Link } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
+	import { notifyDeleteFailure, reasonText } from '$lib/utils/failure';
 
 	interface Props {
 		files: GeoFileEntry[];
@@ -31,7 +32,6 @@
 	let addUrl = $state('');
 	let addType = $state<'geoip' | 'geosite'>('geosite');
 	let busy = $state<string | null>(null);
-	let err = $state('');
 	// URL of the in-flight add — captured at submit time so the progress
 	// bar in the Add section keeps tracking the original download even
 	// if the user starts typing a different URL into the input or the
@@ -189,7 +189,6 @@
 		if (!submitted) return;
 		const op = captureDownloadOperation('add', submitted);
 		busy = 'add';
-		err = '';
 		lastDownload = null;
 		inFlightAddUrl = submitted;
 		activeDownload = op;
@@ -220,7 +219,6 @@
 		if (!routeSettingsReady || routeSettingsError) return;
 		const op = captureDownloadOperation('preset', url);
 		busy = 'add';
-		err = '';
 		lastDownload = null;
 		inFlightAddUrl = url;
 		activeDownload = op;
@@ -250,7 +248,6 @@
 		if (!routeSettingsReady || routeSettingsError) return;
 		const op = captureDownloadOperation('update', path);
 		busy = path;
-		err = '';
 		lastDownload = null;
 		activeDownload = op;
 		try {
@@ -294,7 +291,6 @@
 		if (!routeSettingsReady || routeSettingsError) return;
 		const op = captureDownloadOperation('sync', 'all');
 		busy = 'sync';
-		err = '';
 		lastDownload = null;
 		activeDownload = op;
 		const notes: string[] = [];
@@ -311,7 +307,7 @@
 				}
 			} catch (e: unknown) {
 				await onrefresh();
-				notes.push(e instanceof Error ? e.message : String(e));
+				notes.push(reasonText(e));
 			}
 
 			if (notes.length > 0) {
@@ -344,22 +340,15 @@
 		if (!pendingDelete) return;
 		const f = pendingDelete;
 		busy = f.path;
-		err = '';
 		try {
 			await api.deleteGeoFile(f.path);
-			pendingDelete = null;
 			onrefresh();
 		} catch (e: unknown) {
-			err = e instanceof Error ? e.message : String(e);
+			notifyDeleteFailure(fileName(f.path), e);
 		} finally {
 			busy = null;
+			pendingDelete = null;
 		}
-	}
-
-	function humanSize(n: number): string {
-		if (n < 1024) return `${n} B`;
-		if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-		return `${(n / 1024 / 1024).toFixed(1)} MB`;
 	}
 
 	function fileName(p: string): string {
@@ -408,8 +397,6 @@
 			</Button>
 		</div>
 	</header>
-
-	{#if err}<div class="error-banner">{err}</div>{/if}
 
     <div>
 		{#if routeSettingsError}
@@ -464,7 +451,7 @@
 								{fileName(f.path)}
 							{/if}
 						</button>
-						<span class="file-meta">{humanSize(f.size)} · {m.routing_singbox_geo_tags_count({ count: f.tagCount })} · {formatRelativeTime(f.updated)}</span>
+						<span class="file-meta">{formatBytes(f.size, 1)} · {m.routing_singbox_geo_tags_count({ count: f.tagCount })} · {formatRelativeTime(f.updated)}</span>
 						{#if f.url}
 							<IconButton
 								ariaLabel={m.geodata_source_aria()}
@@ -479,7 +466,7 @@
 						{#if busy === f.path && fp}
 							<span class="row-progress">
 								{#if fp.phase === 'download'}
-									{fmtPercent(fp)} {humanSize(fp.downloaded)}
+									{fmtPercent(fp)} {formatBytesStable(fp.downloaded)}
 								{:else if fp.phase === 'validate'}
 									{m.geodata_validating()}
 								{/if}
@@ -568,13 +555,13 @@
 						? m.geodata_downloading_of({
 								route: activeDownload?.routeLabel ?? downloadRouteLabel,
 								percent: fmtPercent(progress),
-								downloaded: humanSize(progress.downloaded),
-								total: humanSize(progress.total),
+								downloaded: formatBytesStable(progress.downloaded),
+								total: formatBytesStable(progress.total),
 							})
 						: m.geodata_downloading({
 								route: activeDownload?.routeLabel ?? downloadRouteLabel,
 								percent: fmtPercent(progress),
-								downloaded: humanSize(progress.downloaded),
+								downloaded: formatBytesStable(progress.downloaded),
 							})}
 				{:else if progress?.phase === 'validate'}
 					{m.geodata_validating_file()}
@@ -666,15 +653,6 @@
 		font-size: 0.8125rem;
 	}
 
-	.error-banner {
-		background: rgba(247, 118, 142, 0.1);
-		border-left: 3px solid var(--error);
-		color: var(--error);
-		padding: 8px 12px;
-		border-radius: 4px;
-		font-size: 0.8125rem;
-	}
-
 	.empty {
 		padding: 24px;
 		text-align: center;
@@ -720,11 +698,11 @@
 	}
 	.type-geosite {
 		background: rgba(122, 162, 247, 0.15);
-		color: var(--accent);
+		color: var(--color-accent-hover);
 	}
 	.type-geoip {
 		background: rgba(125, 207, 255, 0.15);
-		color: var(--info);
+		color: var(--color-accent-hover);
 	}
 
 	.file-name {

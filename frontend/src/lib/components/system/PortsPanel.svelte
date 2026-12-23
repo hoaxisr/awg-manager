@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { onMount } from 'svelte';
 	import { api, type SystemPortBinding } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { PortInspectorCard, PortsTableCard, KillProcessModal } from './ports';
 	import type { GroupedProcessPort, PortInspectResult, ProtoFilter } from './ports/types';
 
@@ -90,7 +90,7 @@
 		try {
 			bindings = await api.systemPortsList();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_ports_load_failed()));
+			notifyActionFailure(m.system_ports_load_failed(), e);
 		} finally {
 			loading = false;
 		}
@@ -121,7 +121,7 @@
 				totalSockets: items.length,
 			};
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_ports_inspect_failed()));
+			notifyActionFailure(m.system_ports_inspect_failed(), e);
 		} finally {
 			busy = false;
 		}
@@ -149,7 +149,7 @@
 			}
 			await load();
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_ports_kill_failed()));
+			notifyActionFailure(m.system_ports_kill_failed(), e);
 		} finally {
 			busy = false;
 		}

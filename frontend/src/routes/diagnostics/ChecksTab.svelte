@@ -14,6 +14,7 @@
 		ChecksGroup,
 		ClientDnsCheck,
 	} from '$lib/components/diagnostics';
+	import { failureText } from '$lib/utils/failure';
 	import { collectDiagnosticsEnvironmentSnapshot } from '$lib/utils/diagnostics-environment';
 	import {
 		GLOBAL_TARGET_ID,
@@ -171,6 +172,7 @@
 		try {
 			environment = await collectDiagnosticsEnvironmentSnapshot();
 		} catch (e) {
+			// В отчёт для разработчика — исходный текст: сбой в браузере, роутер ни при чём.
 			environment = {
 				source: 'frontend',
 				partial: true,
@@ -185,7 +187,7 @@
 		try {
 			await downloadCurrentReport();
 		} catch (e) {
-			diagnosticsStore.fail((e as Error).message);
+			diagnosticsStore.fail(failureText(m.diag_checks_report_failed(), e));
 		} finally {
 			downloadingReport = false;
 		}
@@ -275,7 +277,7 @@
 			incidentModalOpen = false;
 		} catch (e) {
 			issueWindow?.close();
-			diagnosticsStore.fail((e as Error).message);
+			diagnosticsStore.fail(failureText(m.diag_checks_report_failed(), e));
 		} finally {
 			creatingIncident = false;
 			downloadingReport = false;

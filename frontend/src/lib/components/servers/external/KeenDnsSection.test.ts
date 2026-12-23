@@ -57,8 +57,10 @@ function cloud(over: Partial<KeenDnsCloudData> = {}): KeenDnsCloudData {
 	};
 }
 
+const onretry = vi.fn();
+
 function mount(props: { discovery: KeenDNSDiscovery | null; error?: string }) {
-	render(KeenDnsSection, { props: { error: '', ...props } });
+	render(KeenDnsSection, { props: { error: null, onretry, ...props } });
 }
 
 const row = (label: string) => screen.getByText(label).closest('.kv-row')!;
@@ -92,8 +94,10 @@ describe('KeenDnsSection: сведения KeenDNS', () => {
 
 	it('разведка не удалась — плашка с причиной, облако через туннель на месте', async () => {
 		mount({ discovery: null, error: 'ndm timeout' });
-		expect(screen.getByText(m.servers_ext_keendns_load_error())).toBeTruthy();
+		expect(screen.getByText(new RegExp(`^${m.servers_ext_keendns_load_error()}`))).toBeTruthy();
 		expect(screen.getByText('ndm timeout')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: m.common_retry() }));
+		expect(onretry).toHaveBeenCalledOnce();
 		await waitFor(() => expect(cloudToggle().disabled).toBe(false));
 	});
 });
@@ -147,8 +151,37 @@ describe('KeenDnsSection: облако через туннель', () => {
 		await waitFor(() => expect(cloudToggle().checked).toBe(true));
 		await fireEvent.click(cloudToggle());
 		await waitFor(() => expect(api.keenDnsCloudSave).toHaveBeenCalledWith(false, 'nwg0'));
-		await waitFor(() => expect(notifications.error).toHaveBeenCalledWith('ndm busy'));
+		await waitFor(() =>
+			expect(notifications.error).toHaveBeenCalledWith(
+				m.failure_action({ action: m.keendns_cloud_save_failed(), reason: m.failure_technical() }),
+				{ details: 'ndm busy' },
+			),
+		);
 		expect(api.keenDnsCloud).toHaveBeenCalledTimes(2);
+	});
+
+	it('выбор не записался и перечитать не вышло — показан прежний туннель', async () => {
+		api.keenDnsCloud.mockResolvedValueOnce(
+			cloud({
+				enabled: true,
+				interface: 'nwg0',
+				candidates: [
+					{ iface: 'nwg0', label: 'WARP HEL', up: true },
+					{ iface: 'nwg1', label: 'NL', up: true },
+				],
+			}),
+		);
+		api.keenDnsCloud.mockRejectedValue(new Error('cloud 500'));
+		api.keenDnsCloudSave.mockRejectedValue(new Error('ndm busy'));
+		mount({ discovery: disc() });
+		const picker = () => row(m.keendns_cloud_iface_label()).querySelector('button')!;
+		await waitFor(() => expect(picker()).toHaveTextContent('WARP HEL'));
+		await fireEvent.click(picker());
+		await fireEvent.click(screen.getByRole('option', { name: /NL/ }));
+		expect(api.keenDnsCloudSave).toHaveBeenCalledWith(true, 'nwg1');
+		await waitFor(() => expect(notifications.error).toHaveBeenCalled());
+		await waitFor(() => expect(picker().disabled).toBe(false));
+		expect(picker()).toHaveTextContent('WARP HEL');
 	});
 
 	it('туннель не подключён — «напрямую»; ошибка облака видна', async () => {

@@ -10,11 +10,11 @@
 -->
 <script lang="ts">
   import { m, formatLocale } from '$lib/i18n';
+  import { notifyFailure, reasonText } from '$lib/utils/failure';
   import { onMount, tick } from 'svelte';
   import { api } from '$lib/api/client';
   import { Button } from '$lib/components/ui';
   import { bypassSetStatus } from '$lib/stores/bypassSet';
-  import { notifications } from '$lib/stores/notifications';
   import { formatRelativeTime } from '$lib/utils/format';
   import {
     aggregateGeoIPTags,
@@ -71,7 +71,7 @@
       );
       options = aggregateGeoIPTags(perFile);
     } catch (e) {
-      catalogError = e instanceof Error ? e.message : String(e);
+      catalogError = reasonText(e);
     } finally {
       catalogLoading = false;
     }
@@ -109,7 +109,7 @@
       bypassSetStatus.applyMutationResponse(fresh);
     } catch (e) {
       const pkg = what === 'ipset' ? 'ipset' : 'conntrack-tools';
-      notifications.error(m.sb_router_bypass_geo_install_failed({ pkg, message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_bypass_geo_install_failed({ pkg, message }), e);
     } finally {
       installing = null;
     }
@@ -126,7 +126,7 @@
   {:else if geoFileCount === 0}
     <p class="hint">
       {m.sb_router_bypass_geo_no_files_pre()} <code class="mono">geoip.dat</code> {m.sb_router_bypass_geo_no_files_post()}
-      <a class="geo-link" href="/routing?tab=geodata">{m.sb_router_bypass_geo_no_files_link()}</a>.
+      <a href="/routing?tab=geodata">{m.sb_router_bypass_geo_no_files_link()}</a>.
     </p>
   {:else}
     <input
@@ -234,8 +234,6 @@
   }
   .hint { margin: 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.4; }
   .hint.warn { color: var(--color-warning, #dab856); }
-  .geo-link { color: var(--accent); text-decoration: none; }
-  .geo-link:hover { text-decoration: underline; }
   .inp {
     padding: 6px 10px;
     border-radius: var(--radius-sm);

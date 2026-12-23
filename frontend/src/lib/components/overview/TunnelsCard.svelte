@@ -1,26 +1,36 @@
 <!-- «Обзор» → Туннели: строка на управляемый туннель (системные и внешние — на /tunnels). -->
 <script lang="ts">
-	import { Badge, Button, Toggle } from '$lib/components/ui';
+	import { LoadError } from '$lib/components/layout';
+	import { Badge, Button, PingButton, Toggle } from '$lib/components/ui';
+	import { awgVersionLabel } from '$lib/components/tunnels/sections/awgRows';
+	import { watchLinkChecks } from '$lib/components/tunnels/linkChecks.svelte';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
-	import { notifications } from '$lib/stores/notifications';
-	import { formatBitRate, formatUptimeClock } from '$lib/utils/format';
+	import { backendLabel } from '$lib/utils/backendAvailability';
+	import { formatBitRate, formatDuration } from '$lib/utils/format';
+	import { serverNow } from '$lib/utils/serverClock';
+	import { checkTunnelLink, toggleTunnel } from '$lib/utils/tunnelActions';
+	import { TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 	import type { TunnelListItem } from '$lib/types';
 
+	const connectivity = tunnels.connectivityMap;
 	const list = $derived<TunnelListItem[]>($tunnels.data?.tunnels ?? []);
 	let busy = $state<Record<string, boolean>>({});
+	let checking = $state<Record<string, boolean>>({});
 	let tick = $state(0);
-	let now = $state(Date.now());
+	let now = $state(serverNow());
+
+	watchLinkChecks(() => list);
 
 	$effect(() => subscribeTraffic(() => tick++));
 	$effect(() => {
 		for (const t of list) if (isTunnelOn(t.status)) void loadHistory(t.id);
 	});
-	// Часы «подключён чч:мм:сс» идут каждую секунду, пока карточка на экране.
+	// Время работы идёт каждую секунду, пока карточка на экране.
 	$effect(() => {
-		const timer = setInterval(() => (now = Date.now()), 1000);
+		const timer = setInterval(() => (now = serverNow()), 1000);
 		return () => clearInterval(timer);
 	});
 
@@ -31,58 +41,70 @@
 		return getCurrentTrafficRate(t.id);
 	}
 
-	async function toggle(t: TunnelListItem): Promise<void> {
-		busy = { ...busy, [t.id]: true };
-		try {
-			if (isTunnelOn(t.status)) {
-				await tunnels.stop(t.id);
-				notifications.success(m.tunnels_stopped_toast());
-			} else {
-				await tunnels.start(t.id);
-				notifications.success(m.tunnels_started_toast());
-			}
-		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.common_error());
-		} finally {
-			const { [t.id]: _, ...rest } = busy;
-			busy = rest;
-		}
+	function uptime(t: TunnelListItem): string | undefined {
+		const started = Date.parse(t.startedAt ?? '');
+		return Number.isFinite(started) ? formatDuration(Math.max(0, Math.floor((now - started) / 1000))) : undefined;
 	}
 
-	function stateText(t: TunnelListItem): { text: string; tone: 'ok' | 'warn' | 'off' } {
-		switch (t.status) {
-			case 'running': {
-				const started = Date.parse(t.startedAt ?? '');
-				return {
-					text: Number.isFinite(started)
-						? m.overview_tunnel_connected_for({ duration: formatUptimeClock((now - started) / 1000) })
-						: m.overview_tunnel_connected(),
-					tone: 'ok',
-				};
-			}
-			case 'broken':
-				return { text: m.overview_tunnel_no_handshake(), tone: 'warn' };
-			case 'starting':
-				return { text: m.overview_tunnel_connecting(), tone: 'off' };
-			default:
-				return { text: m.overview_tunnel_off(), tone: 'off' };
-		}
+	async function toggle(t: TunnelListItem): Promise<void> {
+		busy[t.id] = true;
+		await toggleTunnel(t);
+		busy[t.id] = false;
+	}
+
+	async function check(t: TunnelListItem): Promise<void> {
+		checking[t.id] = true;
+		await checkTunnelLink(t.id, t.name);
+		checking[t.id] = false;
 	}
 </script>
 
-{#if list.length === 0}
+{#if !$tunnels.data}
+	{#if $tunnels.status === 'error'}
+		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
+	{:else}
+		<p class="empty">{m.tunnels_loading()}</p>
+	{/if}
+{:else if list.length === 0}
 	<p class="empty">{m.overview_tunnels_empty()}</p>
 {:else}
 	<ul class="rows">
 		{#each list as t (t.id)}
-			{@const st = stateText(t)}
+			{@const conn = $connectivity.get(t.id)}
+			{@const st = tunnelState(t, conn, now)}
+			{@const ping = tunnelPing(t, conn)}
 			{@const r = rate(t)}
+			{@const note = st.kind === 'up' ? uptime(t) : st.reason}
 			<li class="row">
-				<Toggle checked={isTunnelOn(t.status)} onchange={() => toggle(t)} loading={busy[t.id]} ariaLabel={t.name} size="sm" />
+				<Toggle
+					checked={isTunnelOn(t.status)}
+					onchange={() => toggle(t)}
+					loading={busy[t.id]}
+					disabled={toggleBlock(t) !== undefined}
+					ariaLabel={t.name}
+					size="sm"
+					spinner="overlay"
+					controlled
+				/>
 				<div class="name">
 					<a href="/tunnels/{t.id}">{t.name}</a>
-					<span class="meta">{t.type}{t.backend ? ` · ${t.backend}` : ''}</span>
-					<span class="pill"><Badge state={st.tone}>{st.text}</Badge></span>
+					<span class="meta">{[awgVersionLabel(t.awgVersion), backendLabel(t.backend)].filter(Boolean).join(' · ')}</span>
+					<div class="status">
+						<Badge state={TONE_BADGE[st.tone]}>{st.label}</Badge>
+						{#if ping}
+							<PingButton
+								label={ping.label}
+								state={ping.state}
+								title={ping.title}
+								checking={checking[t.id]}
+								ariaLabel={m.tunnel_ping_aria({ name: t.name, ping: ping.label })}
+								refreshIcon
+								onclick={() => void check(t)}
+							/>
+						{/if}
+						{#if note}<span class="note">{note}</span>{/if}
+						{#if t.locked}<span class="note">{toggleBlock(t)}</span>{/if}
+					</div>
 				</div>
 				{#if r}
 					<span class="rates">↓ {formatBitRate(r.rx)}<br />↑ {formatBitRate(r.tx)}</span>
@@ -93,7 +115,6 @@
 {/if}
 <div class="actions">
 	<Button variant="secondary" size="sm" href="/tunnels/new">{m.overview_tunnels_add()}</Button>
-	<Button variant="secondary" size="sm" href="/tunnels?import=file">{m.overview_tunnels_import()}</Button>
 	<a class="all" href="/tunnels">{m.overview_tunnels_all()}</a>
 </div>
 
@@ -119,7 +140,6 @@
 	.name a {
 		overflow: hidden;
 		color: var(--color-text-primary);
-		text-decoration: none;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -131,8 +151,15 @@
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 	}
-	.pill {
-		align-self: flex-start;
+	.status {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px 8px;
+	}
+	.note {
+		color: var(--color-text-muted);
+		font-size: 0.75rem;
 	}
 	.rates {
 		color: var(--color-text-muted);
@@ -156,9 +183,5 @@
 	}
 	.all {
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-	.all:hover {
-		text-decoration: underline;
 	}
 </style>

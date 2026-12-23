@@ -11,6 +11,7 @@
 //! токена снимут. Выпуск не чаще раза в минуту — ограничение прошивки (стенд 5.02.A.11).
 
 use super::transport::RciError;
+use super::write::escape;
 use super::{Firmware, Ndmc, NdmcError};
 use std::future::Future;
 use std::pin::Pin;
@@ -162,12 +163,29 @@ async fn issue(ndmc: &dyn Ndmc, desc: &str) -> Option<String> {
     }
 }
 
+/// Снимает токены с описанием `desc` (`cleanup`); отказ одного остальные не держит. Команда есть с
+/// 5.02 (`Firmware::supports_token`). Возврат — отказы; значений токенов в них нет: у списка в отказ
+/// идёт только stderr ndmc.
+pub async fn revoke_all(ndmc: &dyn Ndmc, desc: &str) -> Vec<String> {
+    let out = match ndmc.run("show authentication token").await {
+        Ok(out) => out,
+        Err(e) => return vec![format!("токены {desc}: {e}")],
+    };
+    let mut failed = Vec::new();
+    for id in ids_by_description(&out, desc) {
+        if let Err(e) = ndmc.run(&format!("authentication token delete {id}")).await {
+            failed.push(format!("токен {desc} {id}: {e}"));
+        }
+    }
+    failed
+}
+
 /// Снимает токены с описанием `desc`, кроме `keep`.
 async fn revoke_ours(ndmc: &dyn Ndmc, desc: &str, keep: Option<&str>) {
     let out = match ndmc.run("show authentication token").await {
         Ok(out) => out,
         Err(e) => {
-            crate::log::warn(format_args!("rci: список токенов: {e}"));
+            crate::log::warn(format_args!("rci: список токенов: {}", escape(&e.to_string())));
             return;
         }
     };
@@ -186,7 +204,7 @@ async fn revoke_ours(ndmc: &dyn Ndmc, desc: &str, keep: Option<&str>) {
             continue;
         }
         if let Err(e) = ndmc.run(&format!("authentication token delete {id}")).await {
-            crate::log::warn(format_args!("rci: снятие токена {id}: {e}"));
+            crate::log::warn(format_args!("rci: снятие токена {id}: {}", escape(&e.to_string())));
             return;
         }
     }
@@ -763,6 +781,8 @@ Core::Security::Authenticator: Added a token for user \"admin\".
         assert_eq!(
             found,
             vec![
+                at("module/install.rs", "process::Command"),
+                at("module/install.rs", "tokio::process"),
                 at("module/sup.rs", "process::Command"),
                 at("ndms/token.rs", "/bin/ndmc"),
                 at("ndms/token.rs", "process::Command"),

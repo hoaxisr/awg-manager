@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { m } from '$lib/i18n';
+  import { notifyFailure, reasonText } from '$lib/utils/failure';
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
   import { singboxRouter as singboxRouterStore } from '$lib/stores/singboxRouter';
@@ -85,7 +86,7 @@
         }
       }
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       submitting = false;
     }
@@ -128,7 +129,8 @@
   });
 
   function failureFor(id: string): string | undefined {
-    return lastFailures.find((f) => f.id === id)?.error;
+    const error = lastFailures.find((f) => f.id === id)?.error;
+    return error && reasonText(error);
   }
 </script>
 

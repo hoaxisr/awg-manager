@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { failureText } from '$lib/utils/failure';
 	import { Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
 	import type { SingboxRouterDNSServer, SingboxRouterDNSStrategy } from '$lib/types';
@@ -75,7 +76,7 @@
 		try {
 			await onSave({ final: draftFinal, strategy: draftStrategy, timeout: draftTimeout });
 		} catch (e) {
-			error = (e as Error).message;
+			error = failureText(m.save_error_title(), e);
 		} finally {
 			busy = false;
 		}

@@ -38,7 +38,7 @@
 
 {#if awg}
 	<section class="kv-section">
-		<h2 class="kv-title">{m.freevpn_obf_title()}</h2>
+		<h3 class="kv-title">{m.freevpn_obf_title()}</h3>
 		<p class="kv-desc">{m.freevpn_obf_desc()}</p>
 
 		<div class="kv-row">

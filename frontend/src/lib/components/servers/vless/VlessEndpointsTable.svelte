@@ -7,6 +7,7 @@
 	import type { XrayRealityState } from '$lib/types/xray';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyDeleteFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { Button, ConfirmModal, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
@@ -139,7 +140,7 @@
 			notifications.success(next ? m.servers_xray_route_on({ name: nameOf(ep) }) : m.servers_xray_route_off({ name: nameOf(ep) }));
 			onchanged();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_route_toggle_failed());
+			notifyToggleFailure(nameOf(ep), next, e);
 		} finally {
 			setBusy(ep.id, false);
 		}
@@ -158,7 +159,7 @@
 			notifications.success(next ? m.servers_xray_reality_route_on() : m.servers_xray_reality_route_off());
 			onchanged();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_reality_toggle_failed());
+			notifyToggleFailure('Reality TLS', next, e);
 			onchanged();
 		} finally {
 			setBusy(REALITY, false);
@@ -175,20 +176,14 @@
 		const key = confirmKey;
 		if (!key || busy) return;
 		busy = true;
+		const name = key === REALITY ? 'Reality TLS' : confirmEp ? nameOf(confirmEp) : key;
 		try {
-			const name = confirmEp ? nameOf(confirmEp) : key;
 			await removeVlessEndpoint(key);
 			notifications.success(key === REALITY ? m.servers_xray_reality_deleted() : m.servers_xray_route_deleted({ name }));
 			confirmKey = null;
 			onchanged();
 		} catch (e) {
-			notifications.error(
-				e instanceof Error
-					? e.message
-					: key === REALITY
-						? m.servers_xray_reality_delete_failed()
-						: m.servers_xray_route_delete_failed(),
-			);
+			notifyDeleteFailure(name, e);
 		} finally {
 			busy = false;
 		}

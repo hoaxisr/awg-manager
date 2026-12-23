@@ -1,9 +1,8 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { api, type SystemFileEntry } from '$lib/api/client';
 	import { Button } from '$lib/components/ui';
-	import { notifications } from '$lib/stores/notifications';
-	import { errorMessage } from '$lib/utils/errorMessage';
 	import { Hash } from 'lucide-svelte';
 	import FileCopyButton from './FileCopyButton.svelte';
 
@@ -32,7 +31,7 @@
 			const res = await api.systemFilesChecksum(entry.path, 'md5');
 			md5Hash = res.checksum;
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_sum_md5_failed()));
+			notifyActionFailure(m.system_files_sum_md5_failed(), e);
 		} finally {
 			calculatingMd5 = false;
 		}
@@ -44,7 +43,7 @@
 			const res = await api.systemFilesChecksum(entry.path, 'sha256');
 			sha256Hash = res.checksum;
 		} catch (e) {
-			notifications.error(errorMessage(e, m.system_files_sum_sha_failed()));
+			notifyActionFailure(m.system_files_sum_sha_failed(), e);
 		} finally {
 			calculatingSha = false;
 		}

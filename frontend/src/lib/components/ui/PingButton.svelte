@@ -94,7 +94,7 @@
 
 <button
 	type="button"
-	class="ping-btn {size} {tierClass}"
+	class="ping-btn hit-area {size} {tierClass}"
 	class:force-border={forceBorder}
 	class:spinning={isSpinning}
 	{title}
@@ -116,7 +116,7 @@
 		background: none;
 		border: 1px solid transparent;
 		color: var(--color-text-muted);
-		font-family: var(--font-mono, monospace);
+		font-family: inherit;
 		font-size: 12px;
 		font-weight: 500;
 		padding: 2px 6px;

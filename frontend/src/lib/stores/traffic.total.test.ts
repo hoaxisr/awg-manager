@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/api/client', () => ({ api: {} }));
 
-import { clearTraffic, feedTraffic, getCurrentTrafficRate, getTotalCurrentRate, getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec } from './traffic';
+import { clearTraffic, feedTraffic, getCurrentTrafficRate, getTotalCurrentRate, getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec, getTrafficRates } from './traffic';
 
 // n точек по 10 с с постоянной скоростью rate байт/с.
 function feed(id: string, n: number, rate: number) {
@@ -35,6 +35,17 @@ describe('getTotalTrafficRates', () => {
 
 	it('нет туннелей — пустые ряды', () => {
 		expect(getTotalTrafficRates([])).toEqual({ rx: [], tx: [] });
+	});
+});
+
+describe('getCurrentTrafficRate', () => {
+	it('последняя сырая точка, а не максимум минуты из ряда графика', () => {
+		vi.useFakeTimers();
+		feed('a', 360, 100);
+		vi.setSystemTime(Date.now() + 10_000);
+		feedTraffic('a', 36_000 * 10, 36_000 * 10); // за последние 10 с не прошло ничего
+		expect(getCurrentTrafficRate('a')).toEqual({ rx: 0, tx: 0 });
+		expect(getTrafficRates('a').rx.at(-1)).toBe(100);
 	});
 });
 

@@ -3,7 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { api } from '$lib/api/client';
-	import { PageContainer, PageHeader } from '$lib/components/layout';
+	import { LoadError, PageContainer, PageHeader } from '$lib/components/layout';
 	import { ExternalAccessWizard } from '$lib/components/servers';
 	import KeenDnsSection from '$lib/components/servers/external/KeenDnsSection.svelte';
 	import PublishedTable from '$lib/components/servers/external/PublishedTable.svelte';
@@ -15,16 +15,15 @@
 
 	// Разведка KeenDNS — один запрос за открытие страницы, без опроса.
 	let discovery = $state<KeenDNSDiscovery | null>(null);
-	let discoveryError = $state('');
+	let discoveryError = $state.raw<unknown>(null);
 
-	function loadDiscovery(): void {
-		api.getWizardKeenDNS('xray').then(
-			(d) => {
-				discovery = d;
-				discoveryError = '';
-			},
-			(e) => (discoveryError = e instanceof Error ? e.message : m.common_error()),
-		);
+	async function loadDiscovery(): Promise<void> {
+		try {
+			discovery = await api.getWizardKeenDNS('xray');
+			discoveryError = null;
+		} catch (e) {
+			discoveryError = e;
+		}
 	}
 
 	onMount(() => {
@@ -32,7 +31,7 @@
 		void data.loadXray();
 		void data.loadTg();
 		void data.loadDispatcher();
-		loadDiscovery();
+		void loadDiscovery();
 		return unsub;
 	});
 
@@ -69,20 +68,16 @@
 	});
 </script>
 
-<svelte:head>
-	<title>{m.nav_item_srv_external()} - AWG Manager</title>
-</svelte:head>
-
 <PageContainer width="full">
-	<PageHeader title={m.nav_item_srv_external()} description={m.servers_ext_page_desc()} />
+	<PageHeader description={m.servers_ext_page_desc()} />
 
-	<KeenDnsSection {discovery} error={discoveryError} />
+	<KeenDnsSection {discovery} error={discoveryError} onretry={loadDiscovery} />
 
 	<PublishedTable
 		xrayStatus={data.xray}
-		xrayError={data.loadError.xray ?? ''}
+		xrayError={data.loadError.xray}
 		tgStatus={data.tg}
-		tgError={data.loadError.tg ?? ''}
+		tgError={data.loadError.tg}
 		keendnsDiscovery={discovery}
 		onadd={() => (wizardOpen = true)}
 		onopenwizard={() => (wizardOpen = true)}
@@ -95,16 +90,17 @@
 			<DispatcherSection
 				config={data.dispatcher}
 				onsaved={() => void data.loadDispatcher()}
-				onrefresh={() => void data.loadDispatcher()}
-				error={data.loadError.dispatcher ?? ''}
+				onrefresh={() => data.loadDispatcher()}
+				error={data.loadError.dispatcher}
 			/>
 		{/if}
 	{:else if data.loadError.dispatcher}
 		<!-- Нужен ли раздел, без конфига не узнать: причину показываем всегда. -->
-		<div class="kv-plate">
-			<b>{m.servers_page_load_error()}</b>
-			<span>{data.loadError.dispatcher}</span>
-		</div>
+		<LoadError
+			title={m.servers_ext_dispatcher_load_error()}
+			error={data.loadError.dispatcher}
+			onretry={() => data.loadDispatcher()}
+		/>
 	{/if}
 
 	<ExternalAccessWizard
@@ -116,7 +112,7 @@
 			void data.loadDispatcher();
 			if (wizardApplied) {
 				wizardApplied = false;
-				loadDiscovery();
+				void loadDiscovery();
 			}
 		}}
 		onapplied={() => {

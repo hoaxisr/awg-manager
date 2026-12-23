@@ -1,47 +1,35 @@
 import { m, formatLocale, locale } from '$lib/i18n';
 
-/**
- * Format bytes to human readable string
- */
-export function formatBytes(bytes: number, decimals = 2): string {
-    if (bytes === 0) return '0 B';
-
-    const k = 1024;
-    const dm = decimals < 0 ? 0 : decimals;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-
-    // Дробные значения < 1 (например, скорость 0.5 Б/с) дают log < 0 и
-    // sizes[-1] === undefined; сверху ограничиваем последним юнитом.
-    const i = Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(k)), 0), sizes.length - 1);
-
-    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
-}
-
 /** Объём с единицами и разделителем по языку интерфейса (ru «1,69 ГБ», en «1.69 GB»). */
-export function formatBytesLocale(bytes: number, digits = 2): string {
-    const units = [m.format_bytes_b(), m.format_bytes_kb(), m.format_bytes_mb(), m.format_bytes_gb(), m.format_bytes_tb()];
-    const i = bytes > 0 ? Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(1024)), 0), units.length - 1) : 0;
-    const n = (bytes / Math.pow(1024, i)).toLocaleString(locale.current, { maximumFractionDigits: Math.max(digits, 0) });
-    return `${n} ${units[i]}`;
+export function formatBytes(bytes: number, digits = 2): string {
+    return bytesText(bytes, { maximumFractionDigits: Math.max(digits, 0) });
 }
 
-/**
- * Скорость в байтах/с с ФИКСИРОВАННЫМ одним знаком после запятой — ширина
- * строки не прыгает между тиками живых обновлений (та же причина, что у
- * formatTrafficStable в liveConnectionsStore).
- */
+/** То же с ФИКСИРОВАННЫМ одним знаком («12,0 МБ») — для живых значений: ширина не прыгает. */
+export function formatBytesStable(bytes: number): string {
+    return bytesText(Math.max(bytes, 0), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
+
+function bytesText(bytes: number, digits: Intl.NumberFormatOptions): string {
+    const units = [m.format_bytes_b(), m.format_bytes_kb(), m.format_bytes_mb(), m.format_bytes_gb(), m.format_bytes_tb()];
+    // Дробные значения < 1 дают log < 0; сверху ограничиваем последним юнитом.
+    const i = bytes > 0 ? Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(1024)), 0), units.length - 1) : 0;
+    return `${(bytes / Math.pow(1024, i)).toLocaleString(locale.current, digits)} ${units[i]}`;
+}
+
+/** Скорость в байтах/с, один знак после запятой всегда. */
 export function formatByteRate(bytesPerSec: number): string {
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    if (bytesPerSec <= 0) return m.format_per_second({ value: `0.0 ${sizes[0]}` });
-    const i = Math.min(Math.max(Math.floor(Math.log(bytesPerSec) / Math.log(k)), 0), sizes.length - 1);
-    return m.format_per_second({ value: `${(bytesPerSec / Math.pow(k, i)).toFixed(1)} ${sizes[i]}` });
+    return m.format_per_second({ value: formatBytesStable(bytesPerSec) });
 }
 
 /**
  * Format bytes/sec to human readable bits/sec string (Кбит/с, Мбит/с, Гбит/с)
  */
 export function formatBitRate(bytesPerSec: number): string {
+    return bitRateText(bytesPerSec, 1);
+}
+
+function bitRateText(bytesPerSec: number, digits: number): string {
     const bits = bytesPerSec * 8;
     if (bits === 0) return `0 ${m.format_bitrate_bit()}`;
 
@@ -56,12 +44,18 @@ export function formatBitRate(bytesPerSec: number): string {
     const i = Math.floor(Math.log(bits) / Math.log(k));
     const idx = Math.min(i, sizes.length - 1);
 
-    return `${parseFloat((bits / Math.pow(k, idx)).toFixed(1))} ${sizes[idx]}`;
+    return `${(bits / Math.pow(k, idx)).toLocaleString(locale.current, { maximumFractionDigits: digits })} ${sizes[idx]}`;
+}
+
+/** Число мегабит в секунду для замеров: 3 значащих цифры, единица стоит рядом отдельно. */
+export function formatMbps(mbps: number): string {
+    const digits = mbps >= 100 ? 0 : mbps >= 10 ? 1 : 2;
+    return mbps.toLocaleString(locale.current, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
 /** Скорость для легенды и колонок под графиком: без дробной части, чтобы живое значение не дёргалось. */
 export function formatChartRate(bytesPerSec: number): string {
-	return formatBitRate(bytesPerSec).replace(/(\d+)\.\d+/, '$1');
+	return bitRateText(bytesPerSec, 0);
 }
 
 /**
@@ -93,10 +87,10 @@ export function formatUptimeClock(sec: number): string {
 /**
  * Calculate seconds elapsed since an ISO timestamp
  */
-export function secondsSince(isoTimestamp: string): number {
+export function secondsSince(isoTimestamp: string, now = Date.now()): number {
     const d = new Date(isoTimestamp);
     if (isNaN(d.getTime())) return 0;
-    return Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    return Math.max(0, Math.floor((now - d.getTime()) / 1000));
 }
 
 /**
@@ -158,16 +152,15 @@ export function formatDateTimeWithOffset(timestamp: string, offsetMinutes?: numb
 
 /**
  * Относительное время на языке интерфейса («2 минуты назад» / "2 minutes ago").
+ * now — «сейчас» в мс; для штампов роутера — serverNow().
  */
-export function formatRelativeTime(timestamp: string | Date): string {
+export function formatRelativeTime(timestamp: string | Date, now = Date.now()): string {
     const date = typeof timestamp === 'string' ? new Date(timestamp) : timestamp;
 
     // Handle invalid dates
     if (isNaN(date.getTime())) return '—';
 
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffSec = Math.floor(diffMs / 1000);
+    const diffSec = Math.floor((now - date.getTime()) / 1000);
 
     if (diffSec < 10) return m.format_just_now(); // и «будущее» при расхождении часов
     if (diffSec < 60) return m.format_seconds_ago({ count: diffSec });

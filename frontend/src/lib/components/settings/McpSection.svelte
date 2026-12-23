@@ -7,6 +7,7 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { mcpKeys } from '$lib/stores/mcpKeys';
 	import type { PollingState } from '$lib/stores/polling';
 	import type { McpKey, McpKeyCreated } from '$lib/types';
@@ -31,7 +32,7 @@
 		}
 		return mcpKeys.subscribe((s) => {
 			if (s.status === 'error' && keysState?.status !== 'error') {
-				notifications.error(s.error ?? m.settings_page_mcp_keys_load_failed());
+				notifyActionFailure(m.settings_page_mcp_keys_load_failed(), s.error);
 			}
 			keysState = s;
 		});
@@ -49,7 +50,7 @@
 			notifications.success(m.settings_page_key_revoked());
 			await mcpKeys.refetch();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.settings_page_key_revoke_failed());
+			notifyActionFailure(m.settings_page_key_revoke_failed(), e);
 		}
 	}
 </script>

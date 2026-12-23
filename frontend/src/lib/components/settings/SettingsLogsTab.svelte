@@ -8,7 +8,7 @@
 	import LoggingSettings from './LoggingSettings.svelte';
 	import PingTargetsCard from './PingTargetsCard.svelte';
 	import SettingsSectionLabel from './SettingsSectionLabel.svelte';
-	import { backendErrorOr, type SettingsEditor } from './settingsEditor.svelte';
+	import type { SettingsEditor } from './settingsEditor.svelte';
 
 	interface Props {
 		editor: SettingsEditor;
@@ -38,7 +38,7 @@
 		return editor.save(
 			() => api.updateSettings({ pingCheck: { defaults: { target } }, connectivityCheckUrl }),
 			m.settings_page_ping_targets_saved(),
-			backendErrorOr(m.settings_page_ping_targets_save_failed()),
+			m.settings_page_ping_targets_save_failed(),
 		);
 	}
 </script>

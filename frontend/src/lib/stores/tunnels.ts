@@ -21,6 +21,7 @@ import { m } from '$lib/i18n';
 import { writable, get } from 'svelte/store';
 import { api } from '$lib/api/client';
 import { clearTraffic } from '$lib/stores/traffic';
+import { serverNow } from '$lib/utils/serverClock';
 import { createPollingStore, type PollingStore, type PollingState } from './polling';
 import { registerStore } from './storeRegistry';
 import type {
@@ -40,11 +41,24 @@ export interface TunnelsSnapshot {
 	system: SystemTunnel[];
 }
 
+// Туннели, чьё состояние в снимке уже неправда: операция идёт или только что
+// закончилась, а снимок ещё прежний. Автопроверку связи по ним не запускаем.
+const unsettled = writable<Set<string>>(new Set());
+
 async function fetchTunnels(): Promise<TunnelsSnapshot> {
-	const res = await fetch('/api/tunnels/all');
-	if (!res.ok) throw new Error(`tunnels ${res.status}`);
-	const body = await res.json();
-	return body.data as TunnelsSnapshot;
+	// Только законченное ДО запроса: снимок, начатый посреди операции, о ней не знает.
+	const running = get(operationsInProgress);
+	const settled = [...get(unsettled)].filter((id) => !running.has(id));
+	const snap = await api.getTunnelsAll();
+	if (settled.length > 0) {
+		unsettled.update((ids) => {
+			const next = new Set(ids);
+			// Пока ждали ответ, могла начаться новая операция над тем же туннелем.
+			for (const id of settled) if (!get(operationsInProgress).has(id)) next.delete(id);
+			return next;
+		});
+	}
+	return snap;
 }
 
 const basePolling: PollingStore<TunnelsSnapshot> = createPollingStore<TunnelsSnapshot>(
@@ -73,11 +87,8 @@ const operationsInProgress = writable<Set<string>>(new Set());
 function startOperation(id: string): boolean {
 	const current = get(operationsInProgress);
 	if (current.has(id)) return false;
-	operationsInProgress.update((ops) => {
-		const next = new Set(ops);
-		next.add(id);
-		return next;
-	});
+	operationsInProgress.update((ops) => new Set(ops).add(id));
+	unsettled.update((ids) => new Set(ids).add(id));
 	return true;
 }
 
@@ -89,35 +100,95 @@ function endOperation(id: string): void {
 	});
 }
 
+/**
+ * Операция над туннелем. Снимок перечитывается и после отказа: сервер мог
+ * сделать часть работы, а до свежего снимка туннель остаётся в unsettled.
+ */
+async function runOperation<T>(id: string, op: () => Promise<T>): Promise<T> {
+	if (!startOperation(id)) {
+		throw new Error(m.store_tunnels_operation_busy());
+	}
+	// Проверка, начатая до операции, расскажет уже о прошлом туннеле.
+	bumpLinkGeneration(id);
+	try {
+		return await op();
+	} finally {
+		operationEndedAt.set(id, serverNow());
+		endOperation(id);
+		basePolling.invalidate();
+	}
+}
+
 // ─────────────────────────────────────────────
 // Connectivity side-channel — derived from the monitoring matrix snapshot.
-// The card reads `connectivityMap[tunnelId]`; the map is rebuilt on every
+// The card reads `connectivityMap[tunnelId]`; the map is updated on every
 // monitoring:matrix-update SSE event by picking the cell flagged isSelf
 // (the per-tunnel connectivity-check probe). updateConnectivity() is still
 // exported for the manual one-shot recheck button (api.checkConnectivity).
 // ─────────────────────────────────────────────
-const connectivityMap = writable<Map<string, { connected: boolean; latency: number | null }>>(
-	new Map()
-);
+interface LinkResult {
+	connected: boolean;
+	latency: number | null;
+}
 
-function updateConnectivity(id: string, connected: boolean, latency: number | null): void {
-	connectivityMap.update((m) => {
-		const next = new Map(m);
-		next.set(id, { connected, latency });
-		return next;
-	});
+const connectivityMap = writable<Map<string, LinkResult>>(new Map());
+
+// Когда итог получен. Туннель вне фонового обхода (исключён из мониторинга)
+// иначе показывал бы последний удачный итог вечно.
+const linkAt = new Map<string, number>();
+// Когда закончилась последняя операция — по часам роутера, как и штамп замера.
+const operationEndedAt = new Map<string, number>();
+/** Дольше одна проверка обхода не длится: законченная раньше могла начаться до операции. */
+const PROBE_MAX_MS = 10_000;
+/** Обход идёт раз в минуту; три пропуска подряд — итог устарел. */
+const LINK_TTL_MS = 180_000;
+
+// Поколение связи туннеля: растёт на каждой операции над ним. Ответ проверки,
+// начатой в прежнем поколении, — про туннель, которого уже нет.
+const linkGenerations = new Map<string, number>();
+
+function linkGeneration(id: string): number {
+	return linkGenerations.get(id) ?? 0;
+}
+
+function bumpLinkGeneration(id: string): void {
+	linkGenerations.set(id, linkGeneration(id) + 1);
+}
+
+/** generation — linkGeneration(id), взятое ДО проверки; устарело — итог отбрасывается. */
+function updateConnectivity(id: string, generation: number, connected: boolean, latency: number | null): void {
+	if (generation !== linkGeneration(id)) return;
+	linkAt.set(id, Date.now());
+	connectivityMap.update((m) => new Map(m).set(id, { connected, latency }));
 }
 
 function applyMatrixSnapshot(snap: MonitoringSnapshot): void {
-	const next = new Map<string, { connected: boolean; latency: number | null }>();
+	const next = new Map(get(connectivityMap));
+	const now = Date.now();
+	const busy = get(unsettled);
 	for (const cell of snap.cells) {
-		if (!cell.isSelf) continue;
-		next.set(cell.tunnelId, {
-			connected: cell.ok,
-			latency: cell.latencyMs,
-		});
+		// Обход мог измерить туннель до операции, итога которой мы ещё не видели.
+		if (!cell.isSelf || busy.has(cell.tunnelId)) continue;
+		if (Date.parse(cell.ts) < (operationEndedAt.get(cell.tunnelId) ?? 0) + PROBE_MAX_MS) continue;
+		next.set(cell.tunnelId, { connected: cell.ok, latency: cell.latencyMs });
+		linkAt.set(cell.tunnelId, now);
+	}
+	// У туннеля вне обхода ячейки нет: прежний итог живёт, пока не устареет, —
+	// потом watchLinkChecks спросит заново.
+	for (const id of next.keys()) {
+		if (now - (linkAt.get(id) ?? 0) > LINK_TTL_MS) next.delete(id);
 	}
 	connectivityMap.set(next);
+}
+
+// Туннель включили, выключили или удалили — прежний итог о нём уже неправда.
+function forgetConnectivity(id: string): void {
+	bumpLinkGeneration(id);
+	connectivityMap.update((m) => {
+		const next = new Map(m);
+		next.delete(id);
+		return next;
+	});
 }
 
 function clearConnectivity(): void {
@@ -198,61 +269,36 @@ async function updateTunnel(id: string, tunnel: Partial<AWGTunnel>): Promise<Upd
 	return updated;
 }
 
-async function remove(id: string): Promise<DeleteResult> {
-	if (!startOperation(id)) {
-		throw new Error(m.store_tunnels_operation_busy());
-	}
-	try {
+function remove(id: string): Promise<DeleteResult> {
+	return runOperation(id, async () => {
 		const result = await api.deleteTunnel(id);
 		if (result.success && result.verified) {
 			clearTraffic(id);
-			connectivityMap.update((m) => {
-				const next = new Map(m);
-				next.delete(id);
-				return next;
-			});
+			forgetConnectivity(id);
 		}
-		basePolling.invalidate();
 		return result;
-	} finally {
-		endOperation(id);
-	}
+	});
 }
 
-async function start(id: string): Promise<void> {
-	if (!startOperation(id)) {
-		throw new Error(m.store_tunnels_operation_busy());
-	}
-	try {
+function start(id: string): Promise<void> {
+	return runOperation(id, async () => {
 		await api.startTunnel(id);
-		basePolling.invalidate();
-	} finally {
-		endOperation(id);
-	}
+		forgetConnectivity(id);
+	});
 }
 
-async function stop(id: string): Promise<void> {
-	if (!startOperation(id)) {
-		throw new Error(m.store_tunnels_operation_busy());
-	}
-	try {
+function stop(id: string): Promise<void> {
+	return runOperation(id, async () => {
 		await api.stopTunnel(id);
-		basePolling.invalidate();
-	} finally {
-		endOperation(id);
-	}
+		forgetConnectivity(id);
+	});
 }
 
-async function restart(id: string): Promise<void> {
-	if (!startOperation(id)) {
-		throw new Error(m.store_tunnels_operation_busy());
-	}
-	try {
+function restart(id: string): Promise<void> {
+	return runOperation(id, async () => {
 		await api.restartTunnel(id);
-		basePolling.invalidate();
-	} finally {
-		endOperation(id);
-	}
+		forgetConnectivity(id);
+	});
 }
 
 async function importConfig(req: ImportConfRequest): Promise<CreateResult> {
@@ -276,6 +322,9 @@ async function adoptExternal(
 // ─────────────────────────────────────────────
 export interface TunnelsStore extends PollingStore<TunnelsSnapshot> {
 	connectivityMap: { subscribe: typeof connectivityMap.subscribe };
+	/** Туннели с идущей операцией или ещё не перечитанным после неё снимком. */
+	unsettled: { subscribe: typeof unsettled.subscribe };
+	linkGeneration: typeof linkGeneration;
 	updateConnectivity: typeof updateConnectivity;
 	applyMatrixSnapshot: typeof applyMatrixSnapshot;
 	clearConnectivity: () => void;
@@ -296,6 +345,8 @@ export const tunnels: TunnelsStore = {
 	invalidate: basePolling.invalidate,
 	applyMutationResponse: basePolling.applyMutationResponse,
 	connectivityMap: { subscribe: connectivityMap.subscribe },
+	unsettled: { subscribe: unsettled.subscribe },
+	linkGeneration,
 	updateConnectivity,
 	applyMatrixSnapshot,
 	clearConnectivity,

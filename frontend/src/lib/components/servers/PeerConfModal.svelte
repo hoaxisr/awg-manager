@@ -3,6 +3,7 @@
 	import { Modal, Button } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import QRCode from 'qrcode';
 
@@ -12,10 +13,12 @@
 		pubkey: string;
 		peerName: string;
 		kind?: 'managed' | 'system';
+		/** Начать с QR-кода (новый клиент), а не с текста. */
+		qrFirst?: boolean;
 		onclose: () => void;
 	}
 
-	let { open = $bindable(false), serverId, pubkey, peerName, kind = 'managed', onclose }: Props = $props();
+	let { open = $bindable(false), serverId, pubkey, peerName, kind = 'managed', qrFirst = false, onclose }: Props = $props();
 
 	let conf = $state('');
 	let loading = $state(false);
@@ -50,11 +53,12 @@
 				? await api.getSystemServerPeerConf(serverId, pubkey)
 				: await api.getManagedPeerConf(serverId, pubkey);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_conf_load_failed());
+			notifyFailure((reason) => m.servers_conf_load_failed_reason({ name: peerName, reason }), e);
 			conf = '';
 		} finally {
 			loading = false;
 		}
+		if (qrFirst && conf) await toggleQR();
 	}
 
 	async function toggleQR() {
@@ -106,7 +110,7 @@
 	}
 </script>
 
-<Modal {open} title={m.servers_conf_title()} description={m.servers_wg_conf_desc()} variant="editor" width="560px" {onclose}>
+<Modal {open} title={m.servers_conf_title({ name: peerName })} description={m.servers_wg_conf_desc()} variant="editor" width="560px" {onclose}>
 	{#if loading}
 		<div class="loading">{m.tunnels_loading()}</div>
 	{:else if conf}

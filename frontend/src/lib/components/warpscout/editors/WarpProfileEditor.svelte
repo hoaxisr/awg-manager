@@ -4,6 +4,8 @@
 	import { m } from '$lib/i18n';
 	import { Badge, Button, ConfirmModal, EditorShell } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
+	import { serverNow } from '$lib/utils/serverClock';
 	import type { WarpProfile } from '$lib/types/warpscout';
 	import type { FreeVpnState } from '../freeVpnState.svelte';
 	import WarpProfileForm from '../WarpProfileForm.svelte';
@@ -17,7 +19,7 @@
 		profileStatePlate,
 		sanitizeConfig,
 		sectionEqual,
-		warpErrorMessage,
+		warpCause,
 	} from '../warpscoutUi';
 
 	interface Props {
@@ -59,7 +61,7 @@
 	);
 	const endpoint = $derived(watch?.endpoint || liveTarget?.endpoint || stats?.currentEndpoint || '');
 	const pauseUntil = $derived(
-		(parseGoTime(watch?.nextSwapAfter)?.getTime() ?? 0) > Date.now() ? watch?.nextSwapAfter : undefined,
+		(parseGoTime(watch?.nextSwapAfter)?.getTime() ?? 0) > serverNow() ? watch?.nextSwapAfter : undefined,
 	);
 	const facts = $derived(
 		[
@@ -106,7 +108,7 @@
 			notifications.success(m.warpscout_stats_reset_ok());
 			await st.reload();
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.freevpn_fail_stats(), warpCause(e));
 		} finally {
 			resettingStats = false;
 			askResetStats = false;

@@ -8,16 +8,16 @@ use std::io::Write;
 use std::path::Path;
 
 use awgm_proto::fetch::{Progress, Request, Source, exit};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
-use crate::fetch::{self, FetchError, Got, Opts};
+use crate::fetch::{self, FetchError, Got, Opts, Sum};
 use crate::unpack;
 
 #[derive(Debug)]
 pub(crate) enum Fail {
     Usage(String),
     Download(String),
+    Cert(String),
     Hash(String),
     Archive(String),
     NoSpace(String),
@@ -29,6 +29,7 @@ impl Fail {
         match self {
             Fail::Usage(_) => exit::USAGE,
             Fail::Download(_) => exit::DOWNLOAD,
+            Fail::Cert(_) => exit::TLS,
             Fail::Hash(_) => exit::HASH,
             Fail::Archive(_) => exit::ARCHIVE,
             Fail::NoSpace(_) => exit::NO_SPACE,
@@ -39,15 +40,14 @@ impl Fail {
 
 impl fmt::Display for Fail {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Fail::Usage(m) | Fail::Download(m) | Fail::Hash(m) | Fail::Archive(m) | Fail::NoSpace(m) | Fail::Other(m)) = self;
+        let (Fail::Usage(m) | Fail::Download(m) | Fail::Cert(m) | Fail::Hash(m) | Fail::Archive(m) | Fail::NoSpace(m) | Fail::Other(m)) = self;
         f.write_str(m)
     }
 }
 
 /// Ошибка ввода-вывода: нет места на носителе отдельным кодом.
 pub(crate) fn io_fail(what: &str, e: std::io::Error) -> Fail {
-    let m = format!("{what}: {e}");
-    if e.raw_os_error() == Some(libc::ENOSPC) { Fail::NoSpace(m) } else { Fail::Other(m) }
+    if e.raw_os_error() == Some(libc::ENOSPC) { Fail::NoSpace(format!("{what}: закончилось место")) } else { Fail::Other(format!("{what}: {e}")) }
 }
 
 /// Запрос из stdin. Текст ошибки serde несёт значения полей (в них ссылка), поэтому
@@ -57,17 +57,17 @@ pub(crate) fn parse_request(s: &[u8]) -> Result<Request, Fail> {
 }
 
 /// Какие из строк хода (`download`, `unpack`) печатать: на каждые 5 % и последняя.
-struct Pace {
+pub(crate) struct Pace {
     bucket: u64,
     last: Option<u64>,
 }
 
 impl Pace {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Pace { bucket: 0, last: None }
     }
 
-    fn step(&mut self, done: u64, total: u64) -> Option<(u64, u64)> {
+    pub fn step(&mut self, done: u64, total: u64) -> Option<(u64, u64)> {
         if total == 0 {
             return None;
         }
@@ -85,11 +85,11 @@ impl Pace {
     }
 }
 
-fn emit_io(out: &mut dyn Write, p: &Progress) -> std::io::Result<()> {
+pub(crate) fn emit_io(out: &mut dyn Write, p: &Progress) -> std::io::Result<()> {
     writeln!(out, "{p}").and_then(|()| out.flush())
 }
 
-fn emit(out: &mut dyn Write, p: &Progress) -> Result<(), Fail> {
+pub(crate) fn emit(out: &mut dyn Write, p: &Progress) -> Result<(), Fail> {
     emit_io(out, p).map_err(|e| io_fail("stdout", e))
 }
 
@@ -105,25 +105,31 @@ fn download_fail(url: &str, host: &str, e: FetchError, size_limited: bool) -> Fa
         FetchError::Sink(e) => io_fail("stdout", e),
         FetchError::TooLarge if size_limited => Fail::Hash(format!("{host}: тело больше заявленного размера")),
         FetchError::TooLarge => Fail::Archive(format!("{host}: тело больше предела размера архива")),
+        FetchError::Cert(_) => Fail::Cert(format!("{host}: {e}")),
         e => Fail::Download(format!("{host}: {e}")),
     }
 }
 
 async fn read_file(path: &Path, max: u64) -> Result<Got, Fail> {
     let mut f = tokio::fs::File::open(path).await.map_err(|e| io_fail("чтение файла", e))?;
-    let (mut sha, mut n, mut buf) = (Sha256::new(), 0u64, vec![0u8; 64 << 10]);
-    loop {
-        let k = f.read(&mut buf).await.map_err(|e| io_fail("чтение файла", e))?;
+    let sum = sum_file(&mut f, max).await.map_err(|e| io_fail("чтение файла", e))?;
+    if sum.bytes > max {
+        return Err(Fail::Archive("файл больше предела размера архива".into()));
+    }
+    Ok(sum.got())
+}
+
+/// Сумма файла до конца; за пределом `max` дальше не читает.
+pub(crate) async fn sum_file(f: &mut tokio::fs::File, max: u64) -> std::io::Result<Sum> {
+    let (mut sum, mut buf) = (Sum::default(), vec![0u8; 64 << 10]);
+    while sum.bytes <= max {
+        let k = f.read(&mut buf).await?;
         if k == 0 {
             break;
         }
-        n += k as u64;
-        if n > max {
-            return Err(Fail::Archive("файл больше предела размера архива".into()));
-        }
-        sha.update(&buf[..k]);
+        sum.add(&buf[..k]);
     }
-    Ok(Got { bytes: n, sha256: fetch::hex(&sha.finalize()) })
+    Ok(sum)
 }
 
 pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Result<(), Fail> {
@@ -163,7 +169,7 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
         }
         Source::File(path) => (read_file(path, req.max_archive).await?, false),
     };
-    let r = verify(&req, &got, &pace, out).and_then(|()| {
+    let r = verify(req.sha256.as_deref(), req.size, &got, &pace, out).and_then(|()| {
         let src = match &req.source {
             Source::File(p) => p,
             Source::Url(_) => &req.archive,
@@ -199,20 +205,20 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
     r
 }
 
-fn verify(req: &Request, got: &Got, pace: &Pace, out: &mut dyn Write) -> Result<(), Fail> {
+pub(crate) fn verify(sha256: Option<&str>, size: Option<u64>, got: &Got, pace: &Pace, out: &mut dyn Write) -> Result<(), Fail> {
     if let Some((done, total)) = pace.finish(got.bytes) {
         emit(out, &Progress::Download { done, total })?;
     }
     emit(out, &Progress::Verify)?;
-    if let Some(size) = req.size
+    if let Some(size) = size
         && size != got.bytes
     {
-        return Err(Fail::Hash(format!("размер архива {} вместо {size}", got.bytes)));
+        return Err(Fail::Hash(format!("размер {} вместо {size}", got.bytes)));
     }
-    if let Some(want) = &req.sha256
-        && *want != got.sha256
+    if let Some(want) = sha256
+        && want != got.sha256
     {
-        return Err(Fail::Hash(format!("sha256 архива {} вместо {want}", got.sha256)));
+        return Err(Fail::Hash(format!("sha256 {} вместо {want}", got.sha256)));
     }
     Ok(())
 }
@@ -353,16 +359,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn module_http_and_tls_errors_code_10() {
+    async fn module_http_errors_code_10() {
         let p = pki(Validity::Ok);
         let nf = Act::Respond("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(), vec![]);
         let cut = Act::Respond("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".into(), vec![b'x'; 500]);
-        for (name, act, selfsigned) in [("404", nf, false), ("tls", ok("hello"), true), ("cut", cut, false)] {
+        for (name, act) in [("404", nf), ("cut", cut)] {
             let (port, _) = serve_once(p.server.clone(), act).await;
             let a = Tmp::new("m-10");
-            let roots = if selfsigned { rustls::RootCertStore::empty() } else { p.roots.clone() };
             let mut out = Vec::new();
-            let e = run(req(url(port), &a, None, None), &Opts::new(roots), &mut out).await.unwrap_err();
+            let e = run(req(url(port), &a, None, None), &Opts::new(p.roots.clone()), &mut out).await.unwrap_err();
             assert!(matches!(e, Fail::Download(_)), "{name}: {e:?}");
             assert_eq!(e.code(), 10, "{name}");
             assert!(!a.0.exists() && !part_path(&a.0).exists(), "{name}");
@@ -400,6 +405,31 @@ mod tests {
         assert!(!t.contains("SECRET") && !t.contains("/p/"), "{t}");
     }
 
+    // B6. Мутации: `Cert` — как отказ сети; любой сбой рукопожатия — как `Cert` → красный.
+    #[tokio::test]
+    async fn module_cert_failure_code_14() {
+        let (ny, ex, un) = (pki(Validity::NotYet), pki(Validity::Expired), pki(Validity::Ok));
+        for (server, roots, text) in [(ny.server, ny.roots, "not valid yet"), (ex.server, ex.roots, "expired"), (un.server, rustls::RootCertStore::empty(), "UnknownIssuer")] {
+            let (port, _) = serve_once(server, ok(b"x")).await;
+            let a = Tmp::new("m-cert");
+            let e = run(req(url(port), &a, None, None), &Opts::new(roots), &mut Vec::new()).await.unwrap_err();
+            let t = e.to_string();
+            assert!(e.code() == 14 && t.starts_with("localhost: tls: ") && t.contains(text), "{} {t}", e.code());
+            assert!(!a.0.exists() && !part_path(&a.0).exists());
+        }
+        // Узел говорит не TLS: сертификат ни при чём.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut hello = [0; 4096];
+            let _ = s.read(&mut hello).await;
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut s, b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        });
+        let e = run(req(url(port), &Tmp::new("m-plain"), None, None), &Opts::new(pki(Validity::Ok).roots), &mut Vec::new()).await.unwrap_err();
+        assert!(e.code() == 10 && e.to_string().starts_with("localhost: tls: "), "{e:?}");
+    }
+
     #[test]
     fn module_bad_request_is_usage_without_values() {
         let e = parse_request(br#"{"source":"https://h/p/SECRET"}"#).unwrap_err();
@@ -419,9 +449,13 @@ mod tests {
     fn exit_code_for_enospc() {
         let e = io_fail("x", std::io::Error::from_raw_os_error(libc::ENOSPC));
         assert!(matches!(e, Fail::NoSpace(_)), "{e:?}");
-        assert_eq!(e.code(), 13);
-        let e = io_fail("x", std::io::Error::from_raw_os_error(libc::EACCES));
-        assert_eq!(e.code(), 1);
+        assert_eq!((e.code(), e.to_string().as_str()), (13, "x: закончилось место"));
+        let os = || std::io::Error::from_raw_os_error(libc::EACCES);
+        let e = io_fail("x", os());
+        assert_eq!((e.code(), e.to_string()), (1, format!("x: {}", os())));
+        // Запись при скачивании — тот же путь. Мутация: `Fs` — как отказ сети → код 10, красный.
+        let e = download_fail("https://h/a", "h", FetchError::Fs(std::io::Error::from_raw_os_error(libc::ENOSPC)), true);
+        assert_eq!((e.code(), e.to_string().as_str()), (13, "файл архива: закончилось место"));
         assert_eq!(Fail::Archive(String::new()).code(), 12);
     }
 

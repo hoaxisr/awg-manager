@@ -62,6 +62,9 @@
 	$effect(() => updateAvailable.set(hasUpdate));
 
 	let disconnectSSE: (() => void) | null = null;
+	// Первое подключение потока — не обрыв: проверки, запущенные страницей при
+	// открытии, могли уже ответить, стирать их итог нельзя.
+	let sseWasUp = false;
 	let unsubSysInfo: (() => void) | null = null;
 	let unsubSubscriptions: (() => void) | null = null;
 
@@ -94,7 +97,8 @@
 				// событий — их единственный источник обновлений. Пропущенные за
 				// обрыв подсказки иначе не догнать. Подписанные перечитывают сразу,
 				// остальные помечаются несвежими и перечитают на следующей подписке.
-				tunnels.clearConnectivity();
+				if (sseWasUp) tunnels.clearConnectivity();
+				sseWasUp = true;
 				invalidateAll();
 
 				// Log catch-up: fetch entries we missed during the outage so the
@@ -203,10 +207,9 @@
 				if (data.resource === 'singbox.router.staging') {
 					void singboxRouter.loadStaging();
 				}
-				// Rules snapshot: emitted by emitRulesEvent after staging apply/discard
-				// flips the live config. Reloads rules + rule-sets + outbounds + status.
+				// Emitted by emitRulesEvent after staging apply/discard flips the live config.
 				if (data.resource === 'singbox.router.rules') {
-					void singboxRouter.loadRulesSnapshot();
+					void singboxRouter.loadAll();
 				}
 				// Engine died/restarted: operator publishes singbox.status on exit
 				// (operator.go). singboxRouter is not a PollingStore, so refetch the
@@ -238,6 +241,7 @@
 
 	function stopSSE() {
 		if (disconnectSSE) {
+			sseWasUp = false;
 			disconnectSSE();
 			disconnectSSE = null;
 		}
@@ -380,18 +384,34 @@
 				{/if}
 				{#each $notifications as notification (notification.id)}
 					<div class="toast toast-{notification.type}">
-						<button
-							type="button"
-							class="toast-message"
-							onclick={() => notifications.remove(notification.id)}
-							aria-label={m.app_toast_dismiss_aria()}
-						>{notification.message}</button>
-						{#if notification.action}
-							<a
-								class="toast-action"
-								href={notification.action.href}
+						<div class="toast-body">
+							<button
+								type="button"
+								class="toast-message"
 								onclick={() => notifications.remove(notification.id)}
-							>{notification.action.label}</a>
+								aria-label={m.app_toast_dismiss_aria()}
+							>{notification.message}</button>
+							{#if notification.details}
+								<details class="toast-details">
+									<summary>{m.failure_details()}</summary>
+									{notification.details}
+								</details>
+							{/if}
+						</div>
+						{#if notification.action}
+							{@const action = notification.action}
+							{#if 'href' in action}
+								<a class="toast-action" href={action.href} onclick={() => notifications.remove(notification.id)}>{action.label}</a>
+							{:else}
+								<button
+									type="button"
+									class="toast-action"
+									onclick={() => {
+										notifications.remove(notification.id);
+										action.onclick();
+									}}
+								>{action.label}</button>
+							{/if}
 						{/if}
 					</div>
 				{/each}
@@ -562,10 +582,5 @@
 		background: var(--bg-tertiary);
 		padding: 0.5rem 0.75rem;
 		border-radius: var(--radius-sm);
-		text-decoration: none;
-	}
-
-	.donate-wallet-link:hover {
-		text-decoration: underline;
 	}
 </style>

@@ -4,6 +4,7 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import type { XrayShareLinks, XrayEndpointConfig } from '$lib/types';
 	import { Copy } from 'lucide-svelte';
@@ -59,7 +60,7 @@
 			const dom = ep?.public_domain?.split(',')[0]?.trim();
 			links = await api.getXrayClientLinks(clientId, dom || undefined, ep?.id || undefined);
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.servers_xray_data_load_failed());
+			notifyActionFailure(m.servers_xray_data_load_failed(), e);
 		} finally {
 			if (initial) loading = false;
 		}

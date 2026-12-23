@@ -16,6 +16,7 @@
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Badge, Button, ConfirmModal, Dropdown, Input } from '$lib/components/ui';
 	import type { DropdownOption } from '$lib/components/ui';
 	import type { WarpAWGParams, WarpFindJunkStatus } from '$lib/types/warpscout';
@@ -31,7 +32,7 @@
 		resolveSelectedJunkAttempt,
 		sanitizeInt,
 		signatureProfileLabel,
-		warpErrorMessage,
+		warpCause,
 	} from './warpscoutUi';
 
 	interface Props {
@@ -124,7 +125,7 @@
 			});
 			await onfindjunkchanged?.();
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.freevpn_fail_findjunk(), warpCause(e));
 		} finally {
 			startingJunk = false;
 		}
@@ -136,7 +137,7 @@
 			await api.warpscoutFindJunkStop();
 			await onfindjunkchanged?.();
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.freevpn_fail_findjunk_stop(), warpCause(e));
 		} finally {
 			stoppingJunk = false;
 		}
@@ -164,7 +165,7 @@
 			});
 			await onfindjunkapplied?.(nextAwg);
 		} catch (e) {
-			notifications.error(warpErrorMessage(e));
+			notifyActionFailure(m.freevpn_fail_findjunk_apply(), warpCause(e));
 		} finally {
 			applyingJunk = false;
 		}

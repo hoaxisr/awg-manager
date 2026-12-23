@@ -9,6 +9,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, oneshot};
@@ -159,34 +160,89 @@ fn install_one(path: &Path, body: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Снимает `50-awgm-core.sh` из всех каталогов хуков (удаление пакета); нет файла — успех. Все
+/// каталоги пробуются; наружу — первая ошибка.
+pub fn remove(ndm_dir: &Path) -> io::Result<()> {
+    let mut first = None;
+    for d in HOOK_DIRS {
+        let path = ndm_dir.join(d).join(SCRIPT_NAME);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            first.get_or_insert(io::Error::new(e.kind(), format!("{}: {e}", path.display())));
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
 /// Читатель spool. `stop()` — упорядоченная остановка (дожидается задачи); брошенный без
 /// `stop()` читатель (Drop) снимает задачу и так же синхронно сносит каталог spool.
 pub struct SpoolReader {
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
-    dir: PathBuf,
-    /// Каталог над spool создан этим читателем — и снимается им при остановке.
+    /// Отпускается после сноса каталога spool (Drop).
+    lock: Arc<SpoolLock>,
+}
+
+/// Замок `awgm-core`: пока он жив, `core.json`, каталог модулей, скрипты хуков, токены и spool
+/// ведёт один процесс. Берётся до первого чтения и живёт дольше читателя: `cleanup` снимает
+/// скрипты и токены уже без канала. Это `flock` на каталоге над spool.
+pub struct SpoolLock {
+    spool_dir: PathBuf,
+    /// Каталог над spool создан здесь — и снимается вместе с замком.
     parent_created: bool,
-    /// Дескриптор каталога над spool с `flock`: отпускается в конце Drop, после сноса.
     lock: File,
+}
+
+impl SpoolLock {
+    /// Кроме каталога над spool, ничего не создаёт и не открывает; занят — отказ сразу.
+    pub fn take(spool_dir: PathBuf) -> io::Result<SpoolLock> {
+        let Some(parent) = spool_dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("spool {}: нет каталога над ним", spool_dir.display())));
+        };
+        let parent_created = std::fs::symlink_metadata(parent).is_err();
+        // 0700: в этом же каталоге `core.sock` (MODULES.md §8); замок создаёт его первым.
+        let dir = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
+        let lock = dir.and_then(|()| lock_exclusive(parent)).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", parent.display())))?;
+        Ok(SpoolLock { spool_dir, parent_created, lock })
+    }
+
+    pub fn spool_dir(&self) -> &Path {
+        &self.spool_dir
+    }
+}
+
+impl Drop for SpoolLock {
+    fn drop(&mut self) {
+        // Каталог над spool (`/var/run/awgm-core`) снимается, только если создан здесь: иначе он
+        // оставался бы пустым после каждой остановки. Существовавший до старта — не наш.
+        // `remove_dir` снимает только пустой — чужое содержимое оставляет вместе с каталогом;
+        // выше одного уровня не поднимаемся.
+        if self.parent_created
+            && let Some(parent) = self.spool_dir.parent()
+            && let Err(e) = std::fs::remove_dir(parent)
+            && !matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound)
+        {
+            crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", parent.display()));
+        }
+        // Замок снимается явно, а не закрытием: flock — на открытом файле, а дочерний процесс,
+        // порождённый в это время (ndmc), держит копию дескриптора до exec, и close не отпустил
+        // бы замок — перезапуск сразу после stop получил бы «занят». LOCK_UN отпускает для всех.
+        // SAFETY: fd открыт и принадлежит `self.lock`; flock не принимает указателей.
+        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// Запускает читателя spool: создаёт каталог (признак «ядро читает» для скрипта) и файл,
 /// встаёт в конец файла — пропущенное до старта покрывает полный список интерфейсов.
-/// Spool — у одного читателя: второй (`ndms watch` рядом с `serve`) отказывает до того, как
-/// что-либо создаст или откроет, иначе его остановка снесла бы каталог работающего.
-pub fn spawn_reader(spool_dir: PathBuf) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
-    spawn_reader_with(spool_dir, SPOOL_CAP)
+/// Spool — у одного читателя: второй (`ndms watch` рядом с `serve`) отказывает на замке, иначе его
+/// остановка снесла бы каталог работающего.
+pub fn spawn_reader(lock: Arc<SpoolLock>) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
+    spawn_reader_with(lock, SPOOL_CAP)
 }
 
-pub fn spawn_reader_with(spool_dir: PathBuf, cap: u64) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
-    let Some(parent) = spool_dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("spool {}: нет каталога над ним", spool_dir.display())));
-    };
-    let parent_created = std::fs::symlink_metadata(parent).is_err();
-    // 0700: в этом же каталоге `core.sock` (MODULES.md §8); читатель создаёт его первым.
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
-    let lock = lock_exclusive(parent)?;
+pub fn spawn_reader_with(lock: Arc<SpoolLock>, cap: u64) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
+    let spool_dir = lock.spool_dir.clone();
     match std::fs::DirBuilder::new().mode(0o755).create(&spool_dir) {
         // Остался после SIGKILL прежнего читателя: замок отпущен вместе с процессом.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -205,14 +261,14 @@ pub fn spawn_reader_with(spool_dir: PathBuf, cap: u64) -> io::Result<(SpoolReade
     let ino = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?;
     let (tx, rx) = mpsc::channel(HOOKS_CAP);
     let (stop, stopped) = oneshot::channel();
-    let mut r = Reader { dir: spool_dir.clone(), path, cap, cur: Some(SpoolFile::new(f, pos)), prev: None, rotate_warned: false, tx };
+    let mut r = Reader { dir: spool_dir, path, cap, cur: Some(SpoolFile::new(f, pos)), prev: None, rotate_warned: false, tx };
     let task = tokio::spawn(async move {
         tokio::select! {
             _ = stopped => {}
             _ = r.run(ino) => {}
         }
     });
-    Ok((SpoolReader { stop: Some(stop), task: Some(task), dir: spool_dir, parent_created, lock }, rx))
+    Ok((SpoolReader { stop: Some(stop), task: Some(task), lock }, rx))
 }
 
 /// `flock(LOCK_EX|LOCK_NB)` на каталоге над spool. Замок на нём, а не на самом spool:
@@ -225,7 +281,7 @@ fn lock_exclusive(dir: &Path) -> io::Result<File> {
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
         let e = io::Error::last_os_error();
         if e.kind() == io::ErrorKind::WouldBlock {
-            return Err(io::Error::new(e.kind(), format!("spool {}: занят другим процессом awgm-core", dir.display())));
+            return Err(io::Error::new(e.kind(), "занят другим процессом awgm-core: ядром, `cleanup` или `ndms watch`"));
         }
         return Err(e);
     }
@@ -238,7 +294,7 @@ fn lock_exclusive(dir: &Path) -> io::Result<File> {
 fn locked_at(f: File, dir: &Path) -> io::Result<File> {
     let (held, at) = (f.metadata()?, std::fs::metadata(dir)?);
     if (held.dev(), held.ino()) != (at.dev(), at.ino()) {
-        return Err(io::Error::other(format!("spool {}: каталог заменён во время захвата", dir.display())));
+        return Err(io::Error::other("каталог заменён во время захвата"));
     }
     Ok(f)
 }
@@ -264,25 +320,10 @@ impl Drop for SpoolReader {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-            crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", self.dir.display()));
+        let dir = self.lock.spool_dir();
+        if let Err(e) = std::fs::remove_dir_all(dir) {
+            crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", dir.display()));
         }
-        // Каталог над spool (`/var/run/awgm-core`) снимается, только если создан этим читателем:
-        // иначе он оставался бы пустым после каждой остановки. Существовавший до старта — не
-        // наш. `remove_dir` снимает только пустой — чужое содержимое оставляет вместе с
-        // каталогом; выше одного уровня не поднимаемся.
-        if self.parent_created
-            && let Some(parent) = self.dir.parent()
-            && let Err(e) = std::fs::remove_dir(parent)
-            && !matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound)
-        {
-            crate::log::warn(format_args!("хуки ndm: удаление {}: {e}", parent.display()));
-        }
-        // Замок снимается явно, а не закрытием: flock — на открытом файле, а дочерний процесс,
-        // порождённый в это время (ndmc), держит копию дескриптора до exec, и close не отпустил
-        // бы замок — перезапуск сразу после stop получил бы «занят». LOCK_UN отпускает для всех.
-        // SAFETY: fd открыт и принадлежит `self.lock`; flock не принимает указателей.
-        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
@@ -546,6 +587,25 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::Duration;
 
+    /// Читатель со своим замком.
+    fn spawn_reader(d: PathBuf) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
+        spawn_reader_with(d, SPOOL_CAP)
+    }
+    fn spawn_reader_with(d: PathBuf, cap: u64) -> io::Result<(SpoolReader, mpsc::Receiver<Hook>)> {
+        super::spawn_reader_with(Arc::new(SpoolLock::take(d)?), cap)
+    }
+
+    // Причина без пути не говорит, что чинить. Мутация: без `map_err` в `take` → пути нет, красный.
+    #[test]
+    fn spool_lock_error_names_path() {
+        let t = TmpDir::new("lock-path");
+        std::fs::write(t.join("run"), "x").unwrap();
+        for d in ["run", "run/awgm-core"] {
+            let e = SpoolLock::take(t.join(d).join("spool")).map(drop).unwrap_err();
+            assert!(e.to_string().starts_with(&format!("{}: ", t.join(d).display())), "{e}");
+        }
+    }
+
     fn ino(p: &Path) -> u64 {
         std::fs::metadata(p).unwrap().ino()
     }
@@ -564,6 +624,26 @@ mod tests {
     }
     fn line(id: &str) -> String {
         format!("type=iflayerchanged&id={id}&system_name=nwg0&layer=conf&level=running&address=&t=12.5\n")
+    }
+
+    // Отказ в одном каталоге остальные не держит. Мутации: остановиться на первом отказе → скрипт
+    // остался; `NotFound` — отказ → `Err` на чистом роутере, красный.
+    #[test]
+    fn remove_takes_all_scripts_and_only_them() {
+        let t = TmpDir::new("rmhooks");
+        remove(&t).unwrap();
+        install(&t, &t.join("events")).unwrap();
+        let other = t.join(HOOK_DIRS[0]).join("50-awgm-hello-x.sh");
+        std::fs::write(&other, "x").unwrap();
+        // Не снять: на месте файла каталог.
+        let stuck = t.join(HOOK_DIRS[0]).join(SCRIPT_NAME);
+        std::fs::remove_file(&stuck).unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+        let e = remove(&t).unwrap_err();
+        assert!(e.to_string().starts_with(stuck.to_str().unwrap()), "{e}");
+        assert!(HOOK_DIRS[1..].iter().all(|d| !t.join(d).join(SCRIPT_NAME).exists()) && other.exists());
+        std::fs::remove_dir(&stuck).unwrap();
+        remove(&t).unwrap();
     }
 
     #[test]

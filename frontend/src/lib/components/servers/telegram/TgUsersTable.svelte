@@ -5,10 +5,11 @@
 	import type { TelegramUser } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyToggleFailure } from '$lib/utils/failure';
 	import { Button, RowMenuItem } from '$lib/components/ui';
 	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
 	import type { TunnelColumn, TunnelRowView } from '$lib/components/tunnels/table/types';
-	import { tgErrorText } from '../telegram-proxy/tgProxyModel';
+	import { tgError } from '../telegram-proxy/tgProxyModel';
 
 	interface Props {
 		users: TelegramUser[];
@@ -57,7 +58,7 @@
 			);
 			onchanged();
 		} catch (e) {
-			notifications.error(tgErrorText(e, m.servers_tg_user_toggle_error()));
+			notifyToggleFailure(u.remark, !u.enabled, tgError(e));
 		} finally {
 			const next = new Set(toggling);
 			next.delete(u.id);

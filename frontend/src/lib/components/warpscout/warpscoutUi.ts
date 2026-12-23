@@ -1,8 +1,10 @@
 // Вспомогательные функции вкладки «WARP Сканер»: флаги, подписи
 // состояний автопилота, разбор ошибок API и форматирование времени.
 import type { BadgeVariant } from '$lib/components/ui';
-import { m } from '$lib/i18n';
+import { locale, m } from '$lib/i18n';
 import type {
+	ProtonAccount,
+	WarpAccount,
 	WarpAWGParams,
 	WarpCheckSample,
 	WarpConfig,
@@ -17,6 +19,8 @@ import type {
 	WarpTunnelRef,
 } from '$lib/types/warpscout';
 import { formatDate, formatDuration, formatTime as formatClock } from '$lib/utils/format';
+import { backendLabel } from '$lib/utils/backendAvailability';
+import { serverNow } from '$lib/utils/serverClock';
 
 export const QUICK_COLOS = ['LED', 'KJA', 'OVB', 'SVX'];
 export const SIGNATURE_PROFILES = ['quic_initial', 'dns', 'stun', 'dtls', 'sip', 'none'] as const;
@@ -137,9 +141,9 @@ export function signatureProfileLabel(prof: string | undefined): string {
 export function modeLabel(mode: WarpTargetMode): string {
 	switch (mode) {
 		case 'kernel':
-			return 'Kernel AWG';
+			return backendLabel('kernel');
 		case 'native':
-			return 'Native WG';
+			return backendLabel('nativewg');
 		case 'system':
 			return m.warpscout_mode_system();
 		default:
@@ -258,16 +262,16 @@ function errorLabelByCode(code: string): string | undefined {
 	}
 }
 
-/** Человекочитаемое сообщение об ошибке API (с учётом кода ошибки). */
-export function warpErrorMessage(e: unknown): string {
-	const err = e as { message?: string; code?: string } | null;
-	const msg = (err?.message ?? String(e ?? '')).trim();
-	const code = err?.code ?? '';
-	if (code === 'INVALID_INPUT') return msg || m.warpscout_err_invalid_input();
-	const label = errorLabelByCode(code);
-	if (!label) return msg || m.warpscout_err_unknown();
-	if (!msg || msg === label) return label;
-	return `${label} (${msg})`;
+/**
+ * Ошибка для notifyActionFailure, SaveError и LoadError: код сканера — словами
+ * панели, остальное — как есть. Ответ сервера — в `cause`, показ уберёт его под
+ * «Подробности». Код клиент API кладёт в тело ответа (`body`).
+ */
+export function warpCause(e: unknown): unknown {
+	const err = e as { message?: string; body?: { code?: string } } | null;
+	const label = errorLabelByCode(err?.body?.code ?? '');
+	if (!label) return e;
+	return new Error(label.charAt(0).toLowerCase() + label.slice(1), { cause: e });
 }
 
 /** Время из Go: нулевое `0001-01-01T00:00:00Z` считается отсутствующим. */
@@ -276,6 +280,12 @@ export function parseGoTime(s: string | undefined | null): Date | null {
 	const d = new Date(s);
 	if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return null;
 	return d;
+}
+
+/** Срок сертификата ключа ProtonVPN по часам роутера; null — срока нет (свои конфиги). */
+export function protonCert(a: ProtonAccount | null | undefined): { until: Date; expired: boolean } | null {
+	const until = a?.source === 'free' ? parseGoTime(a.certExpires) : null;
+	return until && { until, expired: until.getTime() <= serverNow() };
 }
 
 /** Время проверки: сегодня — только часы, иначе дата и время; нулевое время Go — прочерк. */
@@ -294,7 +304,7 @@ export function formatElapsed(ms: number): string {
 }
 
 /** Сколько узел работает без подмены; нулевое время Go — прочерк. */
-export function formatUptime(sinceIso: string | undefined | null, nowMs = Date.now()): string {
+export function formatUptime(sinceIso: string | undefined | null, nowMs = serverNow()): string {
 	const d = parseGoTime(sinceIso);
 	if (!d) return '—';
 	return formatDuration(Math.max(0, Math.floor((nowMs - d.getTime()) / 1000)));
@@ -763,6 +773,20 @@ export function suggestFreeTunnelIpv4(
 export function sortHits(hits: WarpHit[] | null | undefined): WarpHit[] {
 	const key = (h: WarpHit) => (h.pingMs > 0 ? h.pingMs : Number.MAX_SAFE_INTEGER);
 	return [...(hits ?? [])].sort((a, b) => key(a) - key(b) || a.handshakeMs - b.handshakeMs);
+}
+
+/** Где выйдет трафик через узел: страна по-человечески, без неё — код дата-центра. */
+export function hitPlace(h: WarpHit): string {
+	const cc = (h.loc ?? '').trim().toUpperCase();
+	const flag = countryFlag(cc);
+	if (!flag) return h.colo || h.loc || '';
+	return `${flag} ${new Intl.DisplayNames([locale.current], { type: 'region' }).of(cc) ?? cc}`;
+}
+
+export function accountTierLabel(a: WarpAccount): string {
+	if (a.warpPlus) return 'WARP+';
+	if (a.licenseUnverified) return m.warpscout_acct_unverified_pill();
+	return !a.accountType || a.accountType === 'free' ? 'WARP Free' : a.accountType;
 }
 
 function routeNamed(r: WarpRouteRef): string {

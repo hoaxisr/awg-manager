@@ -231,11 +231,6 @@
 
 	.faq-a :global(a) {
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.faq-a :global(a:hover) {
-		text-decoration: underline;
 	}
 
 	.acceptance-banner {
@@ -267,11 +262,6 @@
 	.back-link {
 		font-size: 0.875rem;
 		color: var(--color-accent);
-		text-decoration: none;
-	}
-
-	.back-link:hover {
-		text-decoration: underline;
 	}
 
 	@media (max-width: 640px) {

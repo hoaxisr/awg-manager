@@ -5,6 +5,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { checkSystemTunnelConnectivity: vi.fn(() => new Promise(() => {})) } }));
 
 import { goto } from '$app/navigation';
+import { m } from '$lib/i18n';
 import AwgSection from './AwgSection.svelte';
 import SystemSection from './SystemSection.svelte';
 import ExternalSection from './ExternalSection.svelte';
@@ -40,7 +41,6 @@ function handlers(): AwgSectionHandlers {
 		handleDrop: vi.fn(),
 		handleDragOver: vi.fn(),
 		handleDragLeave: vi.fn(),
-		handleFileSelect: vi.fn(),
 		handleExportAll: vi.fn(),
 		handleAdoptClick: vi.fn(),
 	};
@@ -62,9 +62,6 @@ function mountAwg(list: TunnelListItem[], h = handlers(), extra: Record<string, 
 			handlers: h,
 			view,
 			externals: [],
-			sysInfo: null,
-			nativewgHint: '',
-			selectedBackend: 'nativewg',
 			dragOver: false,
 			importing: false,
 			exporting: false,
@@ -84,8 +81,8 @@ describe('AwgSection', () => {
 		mountAwg([tunnel()]);
 		const items = await openMenu();
 		expect(items).toEqual([
-			'Открыть',
 			'Изменить',
+			'График трафика',
 			'Проверить связь',
 			'Диагностика',
 			'Настройки проверки связи',
@@ -115,7 +112,7 @@ describe('AwgSection', () => {
 	it('пункты меню зовут свои обработчики', async () => {
 		const h = mountAwg([tunnel()]);
 		for (const [label, fn] of [
-			['Открыть', h.openDetail],
+			['График трафика', h.openDetail],
 			['Проверить связь', h.checkPing],
 			['Защитить от изменений', h.handleLockClick],
 		] as const) {
@@ -131,43 +128,32 @@ describe('AwgSection', () => {
 		expect(h.openConnectivitySettings).toHaveBeenCalledWith(expect.objectContaining({ id: 'awg0' }));
 	});
 
-	it('кнопки над таблицей: добавить, импорт, экспорт', async () => {
+	it('кнопки над таблицей: добавить и экспорт, отдельного импорта нет', async () => {
 		const h = mountAwg([tunnel()]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Добавить туннель' }));
 		expect(goto).toHaveBeenCalledWith('/tunnels/new');
 		await fireEvent.click(screen.getByRole('button', { name: 'Экспорт всех' }));
 		expect(h.handleExportAll).toHaveBeenCalled();
-		expect(screen.queryByRole('button', { name: 'NativeWG' })).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Импорт из файла' }));
-		expect(screen.getByRole('button', { name: 'NativeWG' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Импорт из файла' })).toBeNull();
 	});
 
-	it('?import=file открывает панель импорта и убирает параметр из адреса', () => {
-		history.replaceState(null, '', '/tunnels?tab=awg&import=file');
-		vi.mocked(goto).mockClear();
-		mountAwg([tunnel()]);
-		expect(screen.getByRole('button', { name: 'NativeWG' })).toBeTruthy();
-		expect(goto).toHaveBeenCalledWith('/tunnels?tab=awg', expect.objectContaining({ replaceState: true }));
-		history.replaceState(null, '', '/');
+	it('файл можно бросить на непустой список', async () => {
+		const h = mountAwg([tunnel()]);
+		await fireEvent.drop(screen.getByTestId('awg-import-drop'));
+		expect(h.handleDrop).toHaveBeenCalled();
 	});
 
-	it('без ?import=file панель закрыта, адрес не трогаем', () => {
-		history.replaceState(null, '', '/tunnels');
-		vi.mocked(goto).mockClear();
-		mountAwg([tunnel()]);
-		expect(screen.queryByRole('button', { name: 'NativeWG' })).toBeNull();
-		expect(goto).not.toHaveBeenCalled();
+	it('над разделом тащат файл — подсказка, что будет', () => {
+		mountAwg([tunnel()], handlers(), { dragOver: true });
+		expect(screen.getByRole('status').textContent).toContain(m.tunnels_awg_drop_release());
 	});
 
-	it('пустой: серый блок с кнопками, выбор бэкенда, drop файла', async () => {
+	it('пустой: серый блок с кнопками, drop файла', async () => {
 		const h = mountAwg([], handlers(), {
 			externals: [{ interfaceName: 'opkgtun9', tunnelNumber: 9, isAWG: true, rxBytes: 0, txBytes: 0 }],
 		});
 		expect(screen.getByText('Туннелей нет')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Добавить туннель' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Импорт из файла' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'NativeWG' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Kernel' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Экспорт всех' })).toBeNull();
 
 		await fireEvent.drop(screen.getByTestId('awg-import-drop'));
@@ -193,12 +179,12 @@ function sys(over: Partial<SystemTunnel> = {}): SystemTunnel {
 }
 
 describe('SystemSection', () => {
-	it('меню: открыть, изменить, диагностика, сделать сервером', async () => {
+	it('меню: изменить, график, диагностика, сделать сервером', async () => {
 		const h = { openDetail: vi.fn(), toggleEndpointVisible: vi.fn(), openAwgDiagnostics: vi.fn(), markAsServer: vi.fn(), handleAwgSortChange: vi.fn() };
 		render(SystemSection, { props: { list: [sys()], pollList: [sys()], handlers: h, view } });
 		expect(screen.queryByRole('checkbox')).toBeNull();
 		const items = await openMenu();
-		expect(items).toEqual(['Открыть', 'Изменить', 'Диагностика', 'Сделать сервером']);
+		expect(items).toEqual(['Изменить', 'График трафика', 'Диагностика', 'Сделать сервером']);
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Сделать сервером' }));
 		expect(h.markAsServer).toHaveBeenCalledWith('Wireguard0');
 	});

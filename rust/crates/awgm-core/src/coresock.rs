@@ -45,7 +45,8 @@ use crate::tunnel::supervisor::{TunnelError, Tunnels};
 const EVENT_BODY_MAX: usize = 16 * 1024;
 
 pub struct CoreSock {
-    pub tunnels: Tunnels,
+    /// `None` — туннелей нет (`awgm-core cleanup`): `/tunnels*` — 503.
+    pub tunnels: Option<Tunnels>,
     pub ndms: Ndms,
     pub store: StoreHandle<CoreData>,
     pub bus: Bus,
@@ -152,12 +153,17 @@ impl<C: Cap> FromRequestParts<St> for Granted<C> {
     }
 }
 
-/// Чтение туннелей модулем — только с правом.
-fn tunnels_for<'a>(_: &Granted<TunnelsRead>, t: &'a Tunnels) -> &'a Tunnels {
-    t
+/// Туннели для модуля; их нет — 503.
+fn tunnels(st: &St) -> Result<&Tunnels, ApiError> {
+    st.s.tunnels.as_ref().ok_or_else(|| ApiError::new(Code::Unavailable, "ядро удаляется, туннели не ведутся"))
 }
 
-fn guest_error(e: GuestError) -> ApiError {
+/// Чтение туннелей модулем — только с правом.
+fn tunnels_for<'a>(_: &Granted<TunnelsRead>, st: &'a St) -> Result<&'a Tunnels, ApiError> {
+    tunnels(st)
+}
+
+pub(crate) fn guest_error(e: GuestError) -> ApiError {
     match e {
         GuestError::Invalid(m) => ApiError::new(Code::InvalidBody, m),
         GuestError::NotOwned => ApiError::new(Code::NotOwned, "интерфейс не принадлежит модулю"),
@@ -185,10 +191,15 @@ async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, GuestErro
 
 async fn ready_h(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let r: Ready = body(&b)?;
-    match st.s.modules.ready(&c.name, &r.version).await {
+    match st.s.modules.ready(&c.name, &r.version, r.contract).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(ReadyError::VersionMismatch) => {
-            Err(ApiError::new(Code::VersionMismatch, format!("версия модуля {}, ядра {}", r.version, crate::VERSION)))
+            let why = if c.name.is_third_party() {
+                format!("контракт модуля {}, ядра {}", r.contract, awgm_proto::CONTRACT)
+            } else {
+                format!("версия модуля {}, ядра {}", r.version, crate::VERSION)
+            };
+            Err(ApiError::new(Code::VersionMismatch, why))
         }
     }
 }
@@ -276,14 +287,14 @@ async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw<EVENT_BODY_MAX
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn tunnels_list(State(st): State<St>, g: Granted<TunnelsRead>) -> Response {
-    let views = tunnels_for(&g, &st.s.tunnels).list().await;
-    Json(views.iter().map(out).collect::<Vec<_>>()).into_response()
+async fn tunnels_list(State(st): State<St>, g: Granted<TunnelsRead>) -> Result<Response, ApiError> {
+    let views = tunnels_for(&g, &st)?.list().await;
+    Ok(Json(views.iter().map(out).collect::<Vec<_>>()).into_response())
 }
 
 async fn tunnel_view(State(st): State<St>, g: Granted<TunnelsRead>, UrlPath(s): UrlPath<String>) -> Result<Response, ApiError> {
     let id = tunnel_id(&s)?;
-    let v = tunnels_for(&g, &st.s.tunnels).view(&id).await.ok_or(ApiError::from(TunnelError::Record(RecordError::NotFound(id))))?;
+    let v = tunnels_for(&g, &st)?.view(&id).await.ok_or(ApiError::from(TunnelError::Record(RecordError::NotFound(id))))?;
     Ok(Json(out(&v)).into_response())
 }
 
@@ -291,14 +302,14 @@ async fn tunnel_view(State(st): State<St>, g: Granted<TunnelsRead>, UrlPath(s): 
 /// вкл/выкл у модуля нет — это действия пользователя.
 async fn tunnel_create(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, Raw(b): Raw) -> Result<Response, ApiError> {
     let tc: TunnelCreate = body(&b)?;
-    let id = st.s.tunnels.create_by(&g, &c.name, tc).await?;
+    let id = tunnels(&st)?.create_by(&g, &c.name, tc).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
 async fn tunnel_edit(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, UrlPath(s): UrlPath<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let id = tunnel_id(&s)?;
     let e: TunnelEdit = body(&b)?;
-    st.s.tunnels.edit_by(&g, &c.name, &id, e).await?;
+    tunnels(&st)?.edit_by(&g, &c.name, &id, e).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -455,7 +466,7 @@ mod tests {
         let reg = Registry::of(mods.iter().map(|(i, _)| i.clone()).collect());
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg);
         exclusive.start().await;
-        let cs = CoreSock { tunnels: t.clone(), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: Modules::fixed(mods), exclusive: exclusive.clone() };
+        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: Modules::fixed(mods), exclusive: exclusive.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
         Cx { f, d, w, t, x: exclusive, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
     }
@@ -494,7 +505,7 @@ mod tests {
         async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
             let b = if body.is_null() { String::new() } else { body.to_string() };
             let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
-            let app = crate::http::App { tunnels: self.t.clone(), modules: Modules::fixed(Vec::new()), exclusive: self.x.clone(), bus: self.w.bus.clone(), catalog: Arc::new(crate::module::disk::empty_catalog()) };
+            let app = crate::http::App { tunnels: self.t.clone(), modules: Modules::fixed(Vec::new()), exclusive: self.x.clone(), bus: self.w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()) };
             let resp = crate::http::router(app).oneshot(req).await.unwrap();
             let s = resp.status().as_u16();
             (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
@@ -534,6 +545,32 @@ mod tests {
 
     fn mode(p: &Path) -> u32 {
         std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    // `awgm-core cleanup`: туннелей нет, остальное работает; право — раньше. Мутация: 404 или 200 на
+    // `None` → красный.
+    #[tokio::test]
+    async fn coresock_tunnels_unavailable_without_supervisor() {
+        let mut x = cx().await;
+        let l = bind(&x.d.join("run2")).unwrap();
+        let cs = CoreSock { tunnels: None, ndms: x.w.ndms.clone(), store: x.w.store.clone(), bus: x.w.bus.clone(), modules: Modules::fixed(mods()), exclusive: x.x.clone() };
+        tokio::spawn(serve(l, router(cs), std::future::pending()));
+        x.sock = x.d.join("run2").join(CORE_SOCK_FILE);
+        let mut edit = create_body("b");
+        edit.as_object_mut().unwrap().remove("backend");
+        for (method, path, body) in [
+            ("GET", "/tunnels", Value::Null),
+            ("GET", "/tunnels/t-aaaaaa", Value::Null),
+            ("POST", "/tunnels", create_body("a")),
+            ("PUT", "/tunnels/t-aaaaaa", edit),
+        ] {
+            let (s, v) = x.call(method, path, "hello", body.clone()).await;
+            assert_eq!((s, err(&v)), (503, "unavailable"), "{method} {path}: {v}");
+            if method != "GET" {
+                assert_eq!(x.call(method, path, "ro", body).await.0, 403);
+            }
+        }
+        assert_eq!(x.call("GET", "/ndms/interfaces", "hello", Value::Null).await.0, 200);
     }
 
     // Мутация: не трогать существующий каталог → 0755 остаётся, красный.
@@ -935,12 +972,25 @@ mod tests {
     #[tokio::test]
     async fn coresock_ready_version_mismatch_409() {
         let c = cx().await;
-        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": "0.0.0"})).await;
+        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": "0.0.0", "contract": 1})).await;
         assert_eq!((s, err(&v)), (409, "version_mismatch"), "{v}");
-        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": crate::VERSION, "x": 1})).await;
+        let (s, v) = c.call("POST", "/ready", "hello", json!({"version": crate::VERSION, "contract": 1, "x": 1})).await;
         assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
         c.core("hello").ready().await.unwrap();
         c.core("hello").blocked(awgm_proto::events::Dep { kind: awgm_proto::events::DepKind::Iface, id: "Wireguard9".into() }).await.unwrap();
+    }
+
+    // Q11. Мутация: сверять версию у всех → 409 на первом запросе, красный.
+    #[tokio::test]
+    async fn coresock_third_party_ready_by_contract() {
+        let mut x = installed("x-foo", &[], &["x-foo.list"], &[]);
+        let m = Arc::make_mut(&mut x.manifest);
+        (m.version, m.contract, m.author) = ("0.4.1".into(), Some(1), Some("a".into()));
+        let c = cx_on(FakeNdms::start(KN1810).await, None, vec![(x, me())]).await;
+        assert_eq!(c.call("POST", "/ready", "x-foo", json!({"version": "0.0.0", "contract": 1})).await, (204, Value::Null));
+        let (s, v) = c.call("POST", "/ready", "x-foo", json!({"version": "0.4.1", "contract": 2})).await;
+        assert_eq!((s, err(&v), v["message"].as_str()), (409, "version_mismatch", Some("контракт модуля 2, ядра 1")), "{v}");
+        assert_eq!(c.call("POST", "/events", "x-foo", json!({"resource": "x-foo.list", "reason": "r"})).await.0, 204);
     }
 
     // --- tunnels.write (задача 8а) ---

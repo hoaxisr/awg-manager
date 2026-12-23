@@ -2,10 +2,11 @@
 	// Окно сброса Telegram-прокси к заводскому состоянию; по выбору — и доменов
 	// KeenDNS Telegram. Монтируется при открытии: выбор каждый раз начинается с «нет».
 	import { api } from '$lib/api/client';
-	import { m, uiText, type UiText } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
+	import { SaveError } from '$lib/components/layout';
 	import { Button, Modal, Toggle } from '$lib/components/ui';
-	import { tgErrorText } from './tgProxyModel';
+	import { tgError } from './tgProxyModel';
 
 	interface Props {
 		onclose: () => void;
@@ -17,12 +18,12 @@
 
 	let deleteKeenDns = $state(false);
 	let busy = $state(false);
-	let error = $state<UiText>('');
+	let error = $state.raw<unknown>(null);
 
 	async function reset(): Promise<void> {
 		if (busy) return;
 		busy = true;
-		error = '';
+		error = null;
 		try {
 			const res = await api.resetTgWebProxy({ delete_keendns: deleteKeenDns });
 			notifications.success(m.server_reset_tg_success());
@@ -36,8 +37,7 @@
 			onclose();
 			await ondone();
 		} catch (e) {
-			const msg = tgErrorText(e, m.common_error());
-			error = () => m.servers_tg_save_failed({ error: msg });
+			error = tgError(e);
 		} finally {
 			busy = false;
 		}
@@ -60,9 +60,7 @@
 		disabled={busy}
 		onchange={(v) => (deleteKeenDns = v)}
 	/>
-	{#if error}
-		<p class="field-callout-warn" role="alert">{uiText(error)}</p>
-	{/if}
+	<SaveError title={m.servers_reset_failed()} {error} />
 
 	{#snippet actions()}
 		<Button variant="danger" onclick={reset} loading={busy}>{m.server_reset_confirm_button()}</Button>

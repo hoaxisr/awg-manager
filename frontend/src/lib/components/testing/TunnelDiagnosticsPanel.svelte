@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { notifyActionFailure } from '$lib/utils/failure';
+	import { formatMbps } from '$lib/utils/format';
 	import { onDestroy, onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
@@ -12,7 +14,7 @@
 	} from '$lib/types';
 	import { BackLink, FormToggle, Button, Dropdown, SpeedGauge, type DropdownOption } from '$lib/components/ui';
 	import { CircleCheck, CircleX, Globe, Zap, CircleAlert, Check, ChevronDown } from 'lucide-svelte';
-	import { PageContainer } from '$lib/components/layout';
+	import { PageContainer, SaveError } from '$lib/components/layout';
 	import TunnelTestIcon from '$lib/components/tunnels/TunnelTestIcon.svelte';
 
 	type DiagnosticsKind = 'awg' | 'system' | 'singbox' | 'subscription' | 'firc';
@@ -68,7 +70,7 @@
 	let speedPhase = $state<'idle' | 'ping' | 'download' | 'upload' | 'done' | 'error' | 'cancelled'>('idle');
 	let downloadResult: SpeedTestResult | null = $state(null);
 	let uploadResult: SpeedTestResult | null = $state(null);
-	let speedError: string | null = $state(null);
+	let speedError = $state<unknown>(null);
 	let currentBandwidth = $state(0);
 	let currentSecond = $state(0);
 	let activeEventSource: EventSource | null = $state(null);
@@ -161,7 +163,7 @@
 		try {
 			speedTestInfo = await api.getSpeedTestInfo();
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnel_test_info_load_failed());
+			notifyActionFailure(m.tunnel_test_info_load_failed(), e);
 		} finally {
 			infoLoading = false;
 		}
@@ -187,7 +189,7 @@
 				connectivityResult = await api.singboxCheckConnectivity(targetId);
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnel_test_connectivity_failed());
+			notifyActionFailure(m.tunnel_test_connectivity_failed(), e);
 		} finally {
 			connectivityLoading = false;
 		}
@@ -222,7 +224,7 @@
 				ipResult = await api.singboxCheckIP(targetId, serviceURL || undefined);
 			}
 		} catch (e) {
-			notifications.error(e instanceof Error ? e.message : m.tunnel_test_ip_failed());
+			notifyActionFailure(m.tunnel_test_ip_failed(), e);
 		} finally {
 			ipLoading = false;
 		}
@@ -245,7 +247,8 @@
 		return { host, port };
 	}
 
-	function friendlyError(msg: string): string {
+	function friendlyError(e: unknown): unknown {
+		const msg = e instanceof Error ? e.message : String(e);
 		if (msg.includes('exit 1') || msg.includes('server busy') || msg.includes('the server is busy')) {
 			return m.tunnel_test_err_server_busy();
 		}
@@ -261,12 +264,11 @@
 		if (msg.includes('no IPv4 address') || msg.includes('no kernel interface') || (msg.includes('interface') && msg.includes('not found'))) {
 			return m.tunnel_test_err_iface_unavailable();
 		}
-		return msg;
+		return e;
 	}
 
 	function formatMetric(mbps: number | null): string {
-		if (mbps === null) return '—';
-		return mbps.toFixed(mbps >= 10 ? 1 : 2);
+		return mbps === null ? '—' : formatMbps(mbps);
 	}
 
 	type StepState = 'pending' | 'active' | 'done';
@@ -426,8 +428,7 @@
 			try {
 				downloadResult = await runPhase(server, port, 'download');
 			} catch (e) {
-				const raw = e instanceof Error ? e.message : m.tunnel_test_speed_failed();
-				speedError = friendlyError(raw);
+				speedError = friendlyError(e);
 				speedPhase = 'error';
 				return;
 			}
@@ -438,8 +439,7 @@
 			try {
 				uploadResult = await runPhase(server, port, 'upload');
 			} catch (e) {
-				const raw = e instanceof Error ? e.message : m.tunnel_test_speed_failed();
-				speedError = friendlyError(raw);
+				speedError = friendlyError(e);
 			}
 			speedPhase = 'done';
 		} else {
@@ -447,8 +447,7 @@
 				await runSingboxStream(server, port);
 				speedPhase = 'done';
 			} catch (e) {
-				const raw = e instanceof Error ? e.message : m.tunnel_test_speed_failed();
-				speedError = friendlyError(raw);
+				speedError = friendlyError(e);
 				speedPhase = 'error';
 			}
 		}
@@ -624,14 +623,14 @@
 					<div class="metric">
 						<div class="m-label">{m.tunnel_test_gauge_download()}</div>
 						<div class="m-value" class:has-value={displayDownload !== null}>
-							{formatMetric(displayDownload)}<span class="m-unit">Mbps</span>
+							{formatMetric(displayDownload)}<span class="m-unit">{m.format_bitrate_mbit()}</span>
 						</div>
 					</div>
 
 					<div class="metric">
 						<div class="m-label">{m.tunnel_test_gauge_upload()}</div>
 						<div class="m-value upload" class:has-value={displayUpload !== null}>
-							{formatMetric(displayUpload)}<span class="m-unit">Mbps</span>
+							{formatMetric(displayUpload)}<span class="m-unit">{m.format_bitrate_mbit()}</span>
 						</div>
 					</div>
 				</div>
@@ -690,11 +689,11 @@
 				{/if}
 
 				{#if speedPhase === 'error' && speedError}
-					<div class="speed-error">{speedError}</div>
+					<SaveError error={speedError} title={m.tunnel_test_speed_failed()} />
 				{/if}
 
 				{#if speedPhase === 'done' && !uploadResult && speedError}
-					<div class="hint hint-warning">{speedError}</div>
+					<SaveError error={speedError} title={m.tunnel_test_speed_failed()} />
 				{/if}
 
 				{#if uploadResult && uploadResult.retransmits > 0}
@@ -1114,15 +1113,6 @@
 		letter-spacing: 0.05em;
 	}
 
-	.speed-error {
-		padding: 8px 12px;
-		background: rgba(239, 68, 68, 0.08);
-		border-left: 2px solid var(--error);
-		border-radius: 3px;
-		font-size: 12px;
-		color: var(--error);
-	}
-
 	.hint {
 		padding: 6px 10px;
 		font-size: 12px;
@@ -1134,17 +1124,11 @@
 		color: var(--text-muted);
 	}
 
-	.hint-warning {
-		background: rgba(245, 158, 11, 0.08);
-		color: var(--warning);
-	}
-
 	.servers-link {
 		display: block;
 		text-align: center;
 		font-size: 0.8125rem;
 		color: var(--text-muted);
-		text-decoration: none;
 		margin-top: auto;
 		padding: 0.25rem;
 		border-radius: var(--radius-sm);

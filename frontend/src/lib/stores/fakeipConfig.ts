@@ -1,7 +1,7 @@
-import { m } from '$lib/i18n';
 import { writable, derived, get } from 'svelte/store';
 import { api } from '$lib/api/client';
 import { awgTags } from './awgTags';
+import { createListFreshness } from './listFreshness';
 import { subscriptionsStore } from './subscriptions';
 import { singboxTunnels } from './singbox';
 import { buildOutboundOptions } from '$lib/components/routing/singboxRouter/outboundOptions';
@@ -27,9 +27,6 @@ function createFakeipConfigStore() {
 	const dnsServers = writable<SingboxRouterDNSServer[]>([]);
 	const dnsRules = writable<SingboxRouterDNSRule[]>([]);
 	const dnsGlobals = writable<SingboxRouterDNSGlobals>({ final: '', strategy: '' });
-	const loading = writable(false);
-	const initialized = writable(false);
-	const error = writable<string | null>(null);
 
 	// options — unified outbound dropdown groups for fakeip sub-tabs.
 	// Combines awgTags + sing-box tunnels + this store's composite outbounds,
@@ -68,31 +65,24 @@ function createFakeipConfigStore() {
 		ruleSets.set(normalizeRuleSetsForUI(next));
 	}
 
-	async function loadAll(): Promise<void> {
-		loading.set(true);
-		error.set(null);
-		try {
-			const [r, rs, o, ds, dr, dg] = await Promise.all([
-				api.singboxFakeIPListRules(),
-				api.singboxFakeIPListRuleSets(),
-				api.singboxFakeIPListOutbounds(),
-				api.singboxFakeIPListDNSServers(),
-				api.singboxFakeIPListDNSRules(),
-				api.singboxFakeIPGetDNSGlobals(),
-			]);
+	const list = createListFreshness(async () => {
+		const [r, rs, o, ds, dr, dg] = await Promise.all([
+			api.singboxFakeIPListRules(),
+			api.singboxFakeIPListRuleSets(),
+			api.singboxFakeIPListOutbounds(),
+			api.singboxFakeIPListDNSServers(),
+			api.singboxFakeIPListDNSRules(),
+			api.singboxFakeIPGetDNSGlobals(),
+		]);
+		return () => {
 			setRulesWithKeys(r);
 			setRuleSetsForUI(rs);
 			outbounds.set(o);
 			dnsServers.set(ds);
 			dnsRules.set(dr);
 			dnsGlobals.set(dg);
-		} catch (e) {
-			error.set(e instanceof Error ? e.message : m.fakeip_config_load_failed());
-		} finally {
-			loading.set(false);
-			initialized.set(true);
-		}
-	}
+		};
+	});
 
 	function applyRules(data: SingboxRouterRule[]): void {
 		setRulesWithKeys(data);
@@ -128,10 +118,7 @@ function createFakeipConfigStore() {
 		dnsGlobals: { subscribe: dnsGlobals.subscribe },
 		options: { subscribe: options.subscribe },
 		optionsReady: { subscribe: optionsReady.subscribe },
-		loading: { subscribe: loading.subscribe },
-		initialized: { subscribe: initialized.subscribe },
-		error: { subscribe: error.subscribe },
-		loadAll,
+		...list,
 		applyRules,
 		applyRuleSets,
 		applyOutbounds,

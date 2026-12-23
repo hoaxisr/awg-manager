@@ -4,6 +4,7 @@
 	import { Button, Modal } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { notifyActionFailure } from '$lib/utils/failure';
 	import ManagedServerImportModal from './ManagedServerImportModal.svelte';
 	import type { ManagedServerBackupFile } from '$lib/types';
 
@@ -81,7 +82,7 @@
 			}
 			exportModalOpen = false;
 		} catch (e) {
-			notifications.error((e as Error).message);
+			notifyActionFailure(m.servers_backup_export_failed(), e);
 		} finally {
 			exporting = false;
 		}
@@ -104,7 +105,9 @@
 				pendingFile = parsed;
 				importModalOpen = true;
 			} catch (e) {
-				notifications.error(m.servers_backup_read_failed({ error: (e as Error).message }));
+				// Не JSON — просто не тот файл; иначе его не отдал браузер.
+				if (e instanceof SyntaxError) notifications.error(m.servers_backup_not_backup_file());
+				else notifications.error(m.servers_backup_read_failed(), { details: (e as Error).message });
 			}
 		};
 		input.click();
