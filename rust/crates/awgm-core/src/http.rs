@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::convert::Infallible;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
@@ -18,7 +19,10 @@ use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::header::HOST;
+use axum::http::uri::Authority;
+use axum::http::{Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete as del, get, post};
@@ -97,15 +101,38 @@ impl Gate {
 }
 
 /// HTTP с первой секунды: `GET /api/health` с `ready`, остальное — 503 «ядро запускается»
-/// до `open`, после — полный API.
+/// до `open`, после — полный API. `own` — над всем.
 pub fn gated() -> (Router, Gate) {
     let gate = Gate(Arc::default());
     let r = Router::new()
         .route("/api/health", get(|State(g): State<Gate>| async move { health(g.0.get().is_some()) }))
         .fallback(pass)
         .method_not_allowed_fallback(pass)
+        .layer(middleware::from_fn(own))
         .with_state(gate.clone());
     (r, gate)
+}
+
+/// Запрос из браузера с чужой страницы — отказ. Узел — только IP-адрес или `localhost`; меняющий
+/// запрос — без `Sec-Fetch-Site` (не браузер) или со своей страницы.
+async fn own(req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let host = req.uri().authority().cloned().or_else(|| Authority::try_from(h.get(HOST)?.as_bytes()).ok());
+    if !host.is_some_and(|a| own_host(a.host())) {
+        return ApiError::new(Code::Forbidden, "заголовок Host: нужен IP-адрес или localhost").into_response();
+    }
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    if !read && h.get("sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none") {
+        return ApiError::new(Code::Forbidden, "запрос с чужой страницы").into_response();
+    }
+    next.run(req).await
+}
+
+fn own_host(h: &str) -> bool {
+    match h.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
+        None => h.eq_ignore_ascii_case("localhost") || h.parse::<Ipv4Addr>().is_ok(),
+    }
 }
 
 async fn pass(State(g): State<Gate>, req: Request) -> Response {
@@ -797,7 +824,7 @@ mod tests {
         let call = |path: &'static str| {
             let r = gated.clone();
             async move {
-                let resp = r.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
+                let resp = r.oneshot(Request::builder().uri(path).header("host", "127.0.0.1").body(Body::empty()).unwrap()).await.unwrap();
                 let s = resp.status();
                 let b = resp.into_body().collect().await.unwrap().to_bytes();
                 (s, serde_json::from_slice::<Value>(&b).unwrap())
@@ -811,6 +838,53 @@ mod tests {
         assert_eq!(call("/api/health").await.1["ready"], true);
         let (s, v) = call("/api/tunnels").await;
         assert_eq!((s, v), (StatusCode::OK, json!([])));
+    }
+
+    // Чужая страница меняющий запрос не проведёт, а чужое имя узла не читает и `health`. Мутации: снять
+    // любую из проверок; отклонять и GET; запрос без `Sec-Fetch-Site` или `none` — отказ; узел с портом
+    // или в скобках — чужой → красный.
+    #[tokio::test]
+    async fn http_foreign_page_and_host_refused() {
+        let x = hx().await;
+        let (gated, gate) = gated();
+        gate.open(x.app.clone());
+        let call = |method: &'static str, uri: &'static str, host: Option<&'static str>, site: Option<&'static str>, name: &str| {
+            let r = gated.clone();
+            let mut q = Request::builder().method(method).uri(uri);
+            for (k, v) in [("host", host), ("sec-fetch-site", site)] {
+                if let Some(v) = v {
+                    q = q.header(k, v);
+                }
+            }
+            let q = q.body(Body::from(create_body(name, json!("auto")).to_string())).unwrap();
+            async move {
+                let resp = r.oneshot(q).await.unwrap();
+                let s = resp.status().as_u16();
+                let b = resp.into_body().collect().await.unwrap().to_bytes();
+                (s, serde_json::from_slice::<Value>(&b).unwrap_or_default()["code"].as_str().map(str::to_owned))
+            }
+        };
+        let no = (403, Some("forbidden".to_owned()));
+        let own = Some("127.0.0.1:8090");
+        for site in ["cross-site", "same-site", "", "x"] {
+            assert_eq!(call("POST", "/api/tunnels", own, Some(site), "a").await, no, "{site}");
+            assert_eq!(call("GET", "/api/tunnels", own, Some(site), "a").await, (200, None), "{site}");
+            assert_eq!(call("HEAD", "/api/tunnels", own, Some(site), "a").await, (200, None), "{site}");
+        }
+        for host in [None, Some(""), Some("evil.example"), Some("evil.example:8090"), Some("127.0.0.1.evil.example"), Some("localhost.evil.example:8090"), Some("[evil]")] {
+            for (m, p) in [("GET", "/api/health"), ("GET", "/api/tunnels"), ("POST", "/api/tunnels")] {
+                assert_eq!(call(m, p, host, None, "a").await, no, "{m} {p} {host:?}");
+            }
+        }
+        assert_eq!(call("GET", "http://evil.example/api/tunnels", own, None, "a").await, no);
+        assert_eq!(x.call("GET", "/api/tunnels", None).await.1, json!([]));
+        for (i, site) in [None, Some("same-origin"), Some("none")].into_iter().enumerate() {
+            assert_eq!(call("POST", "/api/tunnels", own, site, &format!("t{i}")).await, (201, None), "{site:?}");
+        }
+        for host in ["127.0.0.1", "192.168.1.1:80", "[::1]:8090", "[::1]", "localhost", "LocalHost:8090"] {
+            assert_eq!(call("GET", "/api/tunnels", Some(host), None, "a").await, (200, None), "{host}");
+        }
+        assert_eq!(x.call("GET", "/api/tunnels", None).await.1.as_array().map(Vec::len), Some(3));
     }
 
     // В9 + F3. Мутация: `reason`/`stderrTail` без проверки состояния или `start` у ждущего
