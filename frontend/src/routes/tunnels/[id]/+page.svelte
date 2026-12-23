@@ -18,6 +18,7 @@
 	import { SettingsSectionLabel } from '$lib/components/settings';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
 	import { awgProxyOutdated, supportsAwg3, supportsAwg31OnNativeWG } from '$lib/utils/backendAvailability';
+	import { ispLabelToSave, withCurrentIsp } from '$lib/utils/ispChoice';
 	import { keepaliveHint, keepaliveIsZeroed } from '$lib/utils/keepalive';
 	import { Network, Route, Router, Server, Shuffle, Tag } from 'lucide-svelte';
 
@@ -132,7 +133,7 @@
 		return true;
 	});
 
-	let ispValue = $derived(tunnel?.ispInterface || 'auto');
+	let currentIsp = $derived({ value: tunnel?.ispInterface || 'auto', label: tunnel?.ispInterfaceLabel ?? '' });
 
 	let otherTunnels = $derived(allTunnels.filter(t => t.id !== tunnelId));
 
@@ -347,16 +348,7 @@
 		if (!tunnel) return;
 		savingIsp = true;
 		try {
-			let ispLabel = '';
-			if (value.startsWith('tunnel:')) {
-				const targetId = value.replace('tunnel:', '');
-				const target = allTunnels.find(t => t.id === targetId);
-				ispLabel = target ? `Через ${target.name}` : value;
-			} else if (value !== 'auto' && value !== '') {
-				const iface = wanInterfaces.find(i => i.name === value)
-					|| allInterfaces.find(i => i.name === value);
-				ispLabel = iface?.label || value;
-			}
+			const ispLabel = ispLabelToSave(value, currentIsp, allTunnels, [...wanInterfaces, ...allInterfaces]);
 			await api.updateTunnel(tunnelId, {
 				ispInterface: value,
 				ispInterfaceLabel: ispLabel,
@@ -553,8 +545,8 @@
 						<SettingsSectionLabel label={m.tunnel_detail_section_isp()} icon={Router} tone="orange" header />
 						<p class="section-hint">{m.tunnel_detail_isp_hint()}</p>
 						<Dropdown
-							value={ispValue}
-							options={ispOpts}
+							value={currentIsp.value}
+							options={withCurrentIsp(ispOpts, currentIsp)}
 							onchange={updateIspInterface}
 							disabled={savingIsp}
 							fullWidth
