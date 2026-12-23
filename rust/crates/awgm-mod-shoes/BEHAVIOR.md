@@ -680,7 +680,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   A pipe closed without it means the start failed: it is noted in the journal,
   and the exit of shoes is handled as B12 says. A first start with a list to
   download can take up to 15 s longer: shoes waits that long, once, for the
-  router to open the way to the server. Nothing of the module cuts it off: it
+  router to open the way to the server. A start that fails after the wait is
+  tried once more (B12), so it gives up after about 30 s (31 s measured).
+  Nothing of the module cuts it off: it
   sets no time on a start, and it answers the core's `POST /ready` (60 s) when
   its own start is done, without waiting for shoes. The module sends no signal
   for it: shoes closes the pipe on its way out and may still be saying why. Nothing
@@ -1040,7 +1042,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
      metric, say) does harm of its own, even where it takes nothing from the
      clients: a socket bound to the WAN cannot pass it, so shoes refuses every
      direct dial to a routed address, and a first start with a list whose server
-     is routed fails after 15 s. shoes says `Refused a direct TCP connection to
+     is routed fails after 15 s. Measured in network namespaces with an
+     `unreachable` route of a higher metric standing in: so it is for IPv4; an
+     IPv6 dial and list download passed by such a route. shoes says `Refused a direct TCP connection to
      <address>: its route leads into shoes' own TUN <name> and no default route
      avoids it`, or for a list `the route to <address> is refused`. Whether
      Keenetic leaves such a route is not known.
@@ -1219,8 +1223,10 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   avoids the TUN, or refuse it with the line `Refused a direct TCP connection to
   <address>: its route leads into shoes' own TUN <name> and no default route
   avoids it`, at most once in 10 s. Everything else is routed as before. The
-  module reads none of these lines; they reach its journal. Not tried on a
-  router.
+  module reads none of these lines; they reach its journal. Run through the
+  module in network namespaces, a direct name rule before an address rule, TCP
+  and QUIC, IPv4 and IPv6: `0.3.8-awgm.3` loops in all four (2400-28000
+  descriptors), `0.3.8-awgm.4` answers in all four. Not tried on a router.
 
 - **Q25 - `reject` can keep shoes from starting.** shoes fetches the rule lists
   before it makes its TUN, and the routes of B63 stay in the router's
