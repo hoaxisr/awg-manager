@@ -205,7 +205,9 @@ struct Routes {
     doubtful: BTreeSet<String>,
     /// A removal failed: the rest of them wait for the next reason to
     /// converge, the additions do not.
-    refused: bool,
+    removal_failed: bool,
+    /// Additions the router refused: they wait too, the others do not.
+    refused: BTreeSet<String>,
     /// A [`Msg::Routes`] is on its way.
     queued: bool,
 }
@@ -218,6 +220,11 @@ impl Routes {
 
     fn to_add(&self) -> impl Iterator<Item = &String> {
         self.wanted.difference(&self.added)
+    }
+
+    /// The additions to write now.
+    fn to_try(&self) -> impl Iterator<Item = &String> {
+        self.to_add().filter(|r| !self.refused.contains(*r))
     }
 
     fn pending(&self) -> usize {
@@ -618,7 +625,8 @@ impl Manager {
         }
         self.list_states = states;
         self.routes.wanted = wanted;
-        self.routes.refused = false;
+        self.routes.removal_failed = false;
+        self.routes.refused.clear();
         // Each route is recorded before it is asked for.
         let owned: BTreeSet<String> = self.store.get().owned.routes.iter().cloned().collect();
         if !self.routes.wanted.is_subset(&owned) {
@@ -635,26 +643,36 @@ impl Manager {
         let Some(iface) = self.iface.clone() else {
             return;
         };
-        let remove: Vec<String> = if self.routes.refused {
+        let remove: Vec<String> = if self.routes.removal_failed {
             Vec::new()
         } else {
             let unwanted = self.routes.to_remove().take(tun::ROUTE_BATCH);
             unwanted.cloned().collect()
         };
         if remove.is_empty() {
-            let add = self.routes.to_add().take(tun::ROUTE_BATCH);
+            let add = self.routes.to_try().take(tun::ROUTE_BATCH);
             let add: Vec<String> = add.cloned().collect();
             // Any of them may be there from here on, whatever the answer.
             self.routes.doubtful.extend(add.iter().cloned());
+            let mut refused = BTreeSet::new();
             if let Err(e) = self.block(tun::route(&self.core, &iface.id, &[], &add)) {
-                return self.problem("shoes.ndms", e);
+                // Without the indices nothing is known of any of them.
+                let Some(indices) = tun::refused(&e) else {
+                    return self.problem("shoes.ndms", e);
+                };
+                refused = indices;
+                self.problem("shoes.ndms", e);
             }
-            for route in add {
-                self.routes.doubtful.remove(&route);
-                self.routes.added.insert(route);
+            for (index, route) in add.into_iter().enumerate() {
+                if refused.contains(&index) {
+                    self.routes.refused.insert(route);
+                } else {
+                    self.routes.doubtful.remove(&route);
+                    self.routes.added.insert(route);
+                }
             }
         } else if let Err(e) = self.block(tun::route(&self.core, &iface.id, &remove, &[])) {
-            self.routes.refused = true;
+            self.routes.removal_failed = true;
             self.problem("shoes.ndms", e);
         } else {
             for route in &remove {
@@ -662,8 +680,8 @@ impl Manager {
                 self.routes.doubtful.remove(route);
             }
         }
-        let more = self.routes.to_add().next().is_some()
-            || !self.routes.refused && self.routes.to_remove().next().is_some();
+        let more = self.routes.to_try().next().is_some()
+            || !self.routes.removal_failed && self.routes.to_remove().next().is_some();
         if more {
             if !std::mem::replace(&mut self.routes.queued, true) {
                 let _ = self.host.0.send(Msg::Routes);

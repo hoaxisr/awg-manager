@@ -1459,6 +1459,8 @@ struct Router {
     table: Arc<Mutex<std::collections::BTreeSet<String>>>,
     broken: Arc<std::sync::atomic::AtomicUsize>,
     strange: Arc<std::sync::atomic::AtomicBool>,
+    /// Destinations an addition of which is refused, each by its index.
+    refuses: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl Router {
@@ -1466,9 +1468,19 @@ impl Router {
         let router = Router::default();
         let (this, fake) = (router.clone(), h.fake.clone());
         h.fake.on("POST", "/ndms/write", move |r| {
-            let tolerate = r.body["tolerate"].as_array().expect("a list");
-            let ok = this.apply(r.body["cmds"].as_array().expect("commands"), tolerate);
-            let (status, body) = if ok {
+            let none = Vec::new();
+            let tolerate = r.body["tolerate"].as_array().unwrap_or(&none);
+            let cmds = r.body["cmds"].as_array().expect("commands");
+            let (ok, refused) = this.apply(cmds, tolerate);
+            let (status, body) = if !refused.is_empty() {
+                let errors: Vec<Value> = refused
+                    .iter()
+                    .map(|i| json!({"index": i, "message": "file exists"}))
+                    .collect();
+                let body = json!({"code": "ndms_rejected", "message": "refused",
+                                  "details": {"errors": errors}});
+                (502, body)
+            } else if ok {
                 (200, json!({"replies": []}))
             } else {
                 (502, json!({"code": "ndms", "message": "refused"}))
@@ -1478,7 +1490,7 @@ impl Router {
         router
     }
 
-    fn apply(&self, cmds: &[Value], tolerate: &[Value]) -> bool {
+    fn apply(&self, cmds: &[Value], tolerate: &[Value]) -> (bool, Vec<usize>) {
         use std::sync::atomic::Ordering::SeqCst;
         let routes: Vec<&Value> = cmds
             .iter()
@@ -1499,16 +1511,20 @@ impl Router {
         let tolerated = !self.strange.load(SeqCst) && tolerate.iter().any(|t| t == "no such route");
         let mut table = self.table.lock().expect("no panic");
         let mut ok = !broken;
-        for route in &routes[..count] {
+        let mut refused = Vec::new();
+        let refuses = self.refuses.lock().expect("no panic");
+        for (index, route) in routes[..count].iter().enumerate() {
             let text = |key: &str| route[key].as_str().expect("an address").to_owned();
             let name = format!("{}/{}", text("network"), text("mask"));
             if route["no"] == true {
                 ok &= table.remove(&name) || tolerated;
+            } else if refuses.contains(&name) {
+                refused.push(index);
             } else {
                 table.insert(name);
             }
         }
-        ok
+        (ok, refused)
     }
 
     fn table(&self) -> Vec<String> {
@@ -1622,6 +1638,39 @@ async fn b61_a_refused_removal_does_not_hold_back_the_additions() {
         .lock()
         .expect("no panic")
         .insert(format!("45.0.0.0/{C}"));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B61: a route the router refuses holds no other one back, in its own write or
+// a later one, and is asked for again on the next reason to converge.
+#[tokio::test]
+async fn b61_a_refused_route_holds_no_other_back() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    // Every other /32 and more than one write; the first is the refused one.
+    let many: Vec<String> = (0..150)
+        .map(|i| format!("45.0.0.{}/32", i * 2 % 256))
+        .take(128)
+        .chain((0..22).map(|i| format!("45.0.1.{}/32", i * 2)))
+        .collect();
+    h.lists(&[("ads", &many, 0)]);
+    let router = Router::serve(&h);
+    let bad = "45.0.0.0/255.255.255.255".to_owned();
+    router.refuses.lock().expect("no panic").insert(bad.clone());
+    let m = h.started().await;
+    let state = soon(&mut h, |s| {
+        s["ruleLists"][0]["ranges"] == 150 && s["pendingRoutes"] == 1
+    })
+    .await;
+    assert_eq!(state["lastError"]["code"], "shoes.ndms");
+    // The written range and all of the list but one.
+    assert_eq!(router.table().len(), 1 + 149);
+    assert!(!router.table().contains(&bad));
+
+    router.refuses.lock().expect("no panic").clear();
+    h.events(1).await;
+    soon(&mut h, |s| s["pendingRoutes"] == 0).await;
+    assert!(router.table().contains(&bad));
     assert_eq!(m.stop().await, exit::OK);
 }
 

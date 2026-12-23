@@ -3,6 +3,7 @@
 //! (`internal/ndms/command/{interfaces,acl,routes}.go`); none of them is
 //! confirmed on a router.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
 use awgm_proto::core::{Core, CoreError};
@@ -130,8 +131,10 @@ pub async fn route(
     // What means the route is not there: `toleratesRouteRemoval` of 2.x, whose
     // `file exists` is an answer to a removal that was made, and `no such
     // route`, which its stand notes for a route that is not on the router.
+    // Nothing is tolerated of an addition: there `file exists` is a refusal
+    // (`tolerate_file_exists` of the core).
     let gone: &[&str] = &["no such interface", "no such route", "file exists"];
-    for (destinations, add, tolerate) in [(remove, false, gone), (add, true, &["file exists"])] {
+    for (destinations, add, tolerate) in [(remove, false, gone), (add, true, &[])] {
         for batch in destinations.chunks(ROUTE_BATCH) {
             let nets = batch.iter().filter_map(|d| Net::parse(d));
             let cmds = nets.map(|net| route_command(id, net, add)).collect();
@@ -186,9 +189,49 @@ async fn write(core: &Core, cmds: Vec<Value>, tolerate: &[&str]) -> Result<(), C
         .map(drop)
 }
 
+/// Which commands of a write NDMS refused, when it says so: the others of the
+/// same write were applied (`MODULES.md` §1).
+pub fn refused(error: &CoreError) -> Option<BTreeSet<usize>> {
+    let CoreError::Api { body, .. } = error else {
+        return None;
+    };
+    let errors = body.details.as_ref()?["errors"].as_array()?;
+    let indices = errors
+        .iter()
+        .map(|e| usize::try_from(e["index"].as_u64()?).ok());
+    indices.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::TestDir;
+    use awgm_proto::testkit::FakeCore;
+
+    // B61: what of a removal and of an addition may be refused. Mutations:
+    // `file exists` for an addition, or not for a removal: red.
+    #[tokio::test]
+    async fn b61_only_a_removal_tolerates_file_exists() {
+        let dir = TestDir::new("tun");
+        let socket = dir.path().join("c.sock");
+        let fake = FakeCore::start(&socket).await;
+        fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));
+        let one = ["203.0.113.0/24".to_owned()];
+        route(&core, "OpkgTun0", &one, &one).await.expect("written");
+        let tolerated: Vec<Value> = fake
+            .requests()
+            .iter()
+            .map(|r| r.body["tolerate"].clone())
+            .collect();
+        assert_eq!(
+            tolerated,
+            [
+                json!(["no such interface", "no such route", "file exists"]),
+                json!([])
+            ]
+        );
+    }
 
     // B51: the forms of 2.x for both families.
     #[test]

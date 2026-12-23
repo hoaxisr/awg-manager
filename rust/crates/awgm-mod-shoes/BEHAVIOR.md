@@ -690,12 +690,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   answers. Each route is in `owned` before it is sent, and removals and
   additions go in separate writes, removals first. A write can fail after a part
   of it was applied, so routes of a failed addition count as there: they are
-  removed once unwanted and added again while wanted. Failure: the state shows
-  the error. A failed addition ends the writing; a failed removal holds back the
-  other removals, not the additions. The next reason to converge goes on with
-  what is left. A removal is taken as done when the router answers `no such
-  interface`, `no such route` or `file exists` (B51). The core logs each write,
-  one line of up to 10 KB.
+  removed once unwanted and added again while wanted. A removal is taken as done
+  when the router answers `no such interface`, `no such route` or `file exists`
+  (B51): 2.x `toleratesRouteRemoval`. Nothing is tolerated of an addition, where
+  `file exists` is a real refusal (core `tolerate_file_exists`, rci B10).
+  Failure: the state shows the error. When the core says which commands of a
+  write the router refused (`details.errors`), the others of that write are
+  done, the writing goes on with the rest, and the refused routes wait for the
+  next reason to converge; so one refused route holds no other back. An addition
+  that fails without saying which ends the writing. A failed removal holds back
+  the other removals, not the additions. The core logs each write, one line of
+  up to 10 KB.
 
 - **B62 - Lists have at most 2000 routes.** Source: Q23, provisional; 2.x has no
   limit and only warns (`CHANGELOG.md`, the list `rknasnblock`). One constant,
@@ -766,7 +771,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   B50; `ip route` and `ipv6 route` of B51, removal with `no`, tolerating
   `no such interface`, `no such route` (the message a stand note of 2.x gives
   for a route that is not there; whether the router sends it as an error is not
-  known) and `file exists` (2.x `toleratesRouteRemoval`).
+  known) and `file exists` (2.x `toleratesRouteRemoval`); nothing is tolerated
+  of an addition.
 - Files outside the module's directories: none are written. `fircd` of another
   package is run (B55).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
