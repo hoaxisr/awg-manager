@@ -211,3 +211,49 @@ func TestCheck_TunnelGoneDropsProfile(t *testing.T) {
 	s.checkOnce(ctx, p, &watcherState{})
 	assertForgotten(t, s, "p1")
 }
+
+// Старая вкладка присылает обратно профиль удалённого туннеля.
+func TestSaveConfig_RefusesProfileOfRemovedTunnel(t *testing.T) {
+	save := func(s *Service, p Profile) error {
+		_, err := s.SaveConfig(context.Background(), Config{Profiles: []Profile{p}, AWG: AWGParams{SignatureProfile: "none"}})
+		return err
+	}
+	off := testProfile()
+	off.Enabled = false
+
+	t.Run("id достался новому туннелю", func(t *testing.T) {
+		for _, p := range []Profile{off, testProfile()} {
+			s, _, _, _ := newTestService(t)
+			if err := save(s, p); err != nil {
+				t.Fatal(err)
+			}
+			s.TunnelRemoved("awg10")
+			if err := save(s, p); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("включён=%v: %v", p.Enabled, err)
+			}
+			assertForgotten(t, s, "p1")
+			p.ID = "p2" // новый профиль того же туннеля — можно
+			if err := save(s, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	t.Run("после перезапуска", func(t *testing.T) {
+		s, _, tun, _ := newTestService(t)
+		tun.getErr = fmt.Errorf("%w: awg10", ErrTunnelGone)
+		for _, p := range []Profile{off, testProfile()} {
+			if err := save(s, p); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("включён=%v: %v", p.Enabled, err)
+			}
+		}
+		tun.getErr = errors.New("NDMS не отвечает")
+		if err := save(s, off); err != nil {
+			t.Fatalf("непрочитанный туннель принят за удалённый: %v", err)
+		}
+		// Уже сохранённый выключенный профиль не мешает сохранять остальное.
+		tun.getErr = fmt.Errorf("%w: awg10", ErrTunnelGone)
+		if err := save(s, off); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

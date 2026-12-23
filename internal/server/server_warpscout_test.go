@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -132,11 +134,12 @@ func TestRegisterRoutes_ProtonEventsWired(t *testing.T) {
 	want("freed awg12")
 }
 
-// Удаление туннеля доходит до автопилота общими путями: запись туннеля (все
-// способы удаления и создание с тем же id) и хук NDMS о снятом интерфейсе.
+// Удаление туннеля доходит до автопилота через запись туннеля: все способы
+// удаления и создание с тем же id.
 func TestRegisterRoutes_TunnelRemovalDropsAutopilot(t *testing.T) {
 	s, _ := newGuardServer(t)
-	s.tunnels = storage.NewAWGTunnelStoreWithLockDir(t.TempDir(), t.TempDir())
+	dir := t.TempDir()
+	s.tunnels = storage.NewAWGTunnelStoreWithLockDir(dir, t.TempDir())
 	s.hookSink = api.NewHookSink(nil, nil)
 	s.registerRoutes(http.NewServeMux())
 	t.Cleanup(s.warpScout.Stop)
@@ -151,15 +154,19 @@ func TestRegisterRoutes_TunnelRemovalDropsAutopilot(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := warpscout.Config{AWG: warpscout.AWGParams{SignatureProfile: "none"}}
-	for mode, id := range map[warpscout.TargetMode]string{warpscout.TargetNative: "awg20", warpscout.TargetKernel: "awg12", warpscout.TargetSystem: "Wireguard3"} {
+	if err := s.tunnels.Create(&storage.AWGTunnel{ID: "awg12", Name: "прежний"}); err != nil {
+		t.Fatal(err)
+	}
+	for mode, id := range map[warpscout.TargetMode]string{warpscout.TargetNative: "awg20", warpscout.TargetKernel: "awg12"} {
 		cfg.Profiles = append(cfg.Profiles, warpscout.Profile{TargetMode: mode, TargetID: id})
 	}
 	if _, err := s.warpScout.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(filepath.Join(dir, "awg12.json")); err != nil {
+		t.Fatal(err)
+	}
 
-	s.hookSink.Handle(ndmsevents.Event{Type: ndmsevents.EventIfDestroyed, ID: "Wireguard3"})
-	testutil.WaitFor(t, func() bool { return !slices.Contains(profiles(), "Wireguard3") }, "профиль снятого интерфейса остался")
 	// Профиль пережил удаление, о котором не узнали: новому не достаётся.
 	if err := s.tunnels.Create(&storage.AWGTunnel{ID: "awg12", Name: "новый"}); err != nil {
 		t.Fatal(err)
@@ -176,5 +183,50 @@ func TestRegisterRoutes_TunnelRemovalDropsAutopilot(t *testing.T) {
 	}
 	if got := profiles(); len(got) != 0 {
 		t.Fatalf("после удаления awg20: %v", got)
+	}
+}
+
+// Хук о снятом системном интерфейсе опаздывает: профиль удаляется, только когда
+// интерфейса нет в свежем списке роутера.
+func TestRegisterRoutes_IfDestroyedConfirmsBeforeDrop(t *testing.T) {
+	const listed = `{"Wireguard3":{"id":"Wireguard3","type":"Wireguard"}}`
+	for name, c := range map[string]struct {
+		list string
+		err  error
+		kept bool
+	}{
+		"пересоздан под тем же номером": {listed, nil, true},
+		"список не прочитан":            {"", errors.New("NDMS не отвечает"), true},
+		"интерфейса нет":                {`{"Bridge0":{"id":"Bridge0","type":"Bridge"}}`, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newGuardServer(t)
+			fg := ndmsquery.NewFakeGetter()
+			fg.SetJSON("/show/interface/", listed)
+			s.ndmsQueries.Interfaces = ndmsquery.NewInterfaceStore(fg, nil)
+			s.hookSink = api.NewHookSink(nil, nil)
+			s.registerRoutes(http.NewServeMux())
+			t.Cleanup(s.warpScout.Stop)
+			if _, err := s.warpScout.SaveConfig(context.Background(), warpscout.Config{
+				AWG:      warpscout.AWGParams{SignatureProfile: "none"},
+				Profiles: []warpscout.Profile{{TargetMode: warpscout.TargetSystem, TargetID: "Wireguard3"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if c.err != nil {
+				fg.SetError("/show/interface/", c.err)
+			} else {
+				fg.SetJSON("/show/interface/", c.list)
+			}
+			if c.kept {
+				s.onIfDestroyed("Wireguard3") // исход «ничего не случилось» ждать нельзя
+				if !s.warpScout.HasTarget("Wireguard3") {
+					t.Fatal("профиль живого или непрочитанного интерфейса удалён")
+				}
+				return
+			}
+			s.hookSink.Handle(ndmsevents.Event{Type: ndmsevents.EventIfDestroyed, ID: "Wireguard3"})
+			testutil.WaitFor(t, func() bool { return !s.warpScout.HasTarget("Wireguard3") }, "профиль снятого интерфейса остался")
+		})
 	}
 }
