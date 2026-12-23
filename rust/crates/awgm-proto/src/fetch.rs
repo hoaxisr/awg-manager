@@ -1,11 +1,66 @@
 //! Протокол `awgm-fetch` (installer.md B7): запрос в stdin, ход — строками в stdout, итог —
 //! кодом выхода.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+
+/// Пределы и значения по умолчанию `awgm-fetch request` (MODULES.md §9).
+pub const MAX_REQUEST_BODY: u64 = 1 << 20;
+pub const DEFAULT_MAX_RESPONSE: u64 = 1 << 20;
+pub const MAX_RESPONSE_LIMIT: u64 = 16 << 20;
+pub const DEFAULT_TIMEOUT_SEC: u64 = 30;
+pub const MAX_TIMEOUT_SEC: u64 = 300;
+pub const MAX_REDIRECTS: u8 = 5;
+
+/// Запрос `awgm-fetch request`, одна JSON-строка в stdin (MODULES.md §9).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirects: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<Vec<String>>,
+}
+
+// Секреты (ссылка, заголовки, тело) не должны попадать в Debug.
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &"..")
+            .field("headers_len", &self.headers.len())
+            .field("body_len", &self.body.len())
+            .field("max", &self.max)
+            .field("timeout_sec", &self.timeout_sec)
+            .field("redirects", &self.redirects)
+            .field("interface", &self.interface)
+            .field("dns", &self.dns)
+            .finish()
+    }
+}
+
+/// Первая строка stdout ответа `awgm-fetch request` (MODULES.md §9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpResponseHead {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+}
 
 /// Запрос `awgm-fetch`, одна JSON-строка в stdin. Ссылки в argv нет (в ней бывает строка
 /// запроса).
@@ -100,6 +155,7 @@ pub mod exit {
     pub const HASH: u8 = 11;
     pub const ARCHIVE: u8 = 12;
     pub const NO_SPACE: u8 = 13;
+    pub const TLS: u8 = 14;
 }
 
 #[cfg(test)]
@@ -150,6 +206,40 @@ mod tests {
 
     #[test]
     fn exit_codes_are_contract() {
-        assert_eq!([exit::OK, exit::USAGE, exit::DOWNLOAD, exit::HASH, exit::ARCHIVE, exit::NO_SPACE], [0, 2, 10, 11, 12, 13]);
+        assert_eq!(
+            [exit::OK, exit::USAGE, exit::DOWNLOAD, exit::HASH, exit::ARCHIVE, exit::NO_SPACE, exit::TLS],
+            [0, 2, 10, 11, 12, 13, 14]
+        );
+    }
+
+    #[test]
+    fn http_request_json_shape_and_redacted_debug() {
+        let minimal = r#"{"method":"GET","url":"https://h/a?key=SECRET_URL"}"#;
+        let r: HttpRequest = serde_json::from_str(minimal).unwrap();
+        assert_eq!(r.method, "GET");
+        assert!(r.headers.is_empty() && r.body.is_empty());
+        assert_eq!((r.max, r.timeout_sec, r.redirects, r.interface.as_deref(), r.dns.as_ref()), (None, None, None, None, None));
+        assert_eq!(serde_json::to_string(&r).unwrap(), minimal);
+
+        let full = r#"{"method":"POST","url":"https://h/a?t=SECRET_URL","headers":{"Authorization":"Bearer SECRET_HDR"},"body":"SECRET_BODY","max":2048,"timeoutSec":45,"redirects":0,"interface":"opkgtun0","dns":["10.2.0.1"]}"#;
+        let r: HttpRequest = serde_json::from_str(full).unwrap();
+        assert_eq!(r.max, Some(2048));
+        assert_eq!(r.timeout_sec, Some(45));
+        assert_eq!(r.redirects, Some(0));
+        assert_eq!(r.interface.as_deref(), Some("opkgtun0"));
+        assert_eq!(r.dns.as_deref(), Some(&["10.2.0.1".to_owned()][..]));
+        let dbg = format!("{r:?}");
+        for secret in ["SECRET_URL", "SECRET_HDR", "SECRET_BODY", "Authorization"] {
+            assert!(!dbg.contains(secret), "{dbg}");
+        }
+
+        // Неизвестное поле (в т.ч. отвергнутое rejectPrivateIps) отклоняется.
+        let legacy = r#"{"method":"GET","url":"https://h/a","rejectPrivateIps":true}"#;
+        assert!(serde_json::from_str::<HttpRequest>(legacy).unwrap_err().to_string().contains("unknown field `rejectPrivateIps`"));
+        let extra = r#"{"method":"GET","url":"https://h/a","extra":1}"#;
+        assert!(serde_json::from_str::<HttpRequest>(extra).unwrap_err().to_string().contains("unknown field `extra`"));
+
+        let head = HttpResponseHead { status: 201, headers: BTreeMap::from([("x-a".into(), "1".into())]) };
+        assert_eq!(serde_json::to_string(&head).unwrap(), r#"{"status":201,"headers":{"x-a":"1"}}"#);
     }
 }

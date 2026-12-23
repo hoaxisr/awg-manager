@@ -162,7 +162,7 @@ pub(crate) async fn download_from(
 /// `Location` относительно текущего адреса по RFC 3986 §5: абсолютный, `//узел/…`, `/путь`,
 /// `?запрос`, `#фрагмент`, путь от каталога текущего (с `.` и `..`). Схема только https:
 /// любая другая — `Scheme`; фрагмент отбрасывается.
-fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
+pub(crate) fn resolve(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, FetchError> {
     let Some(auth) = base.authority() else { return Err(FetchError::InvalidUrl) };
     if loc.is_empty() {
         return Err(FetchError::InvalidUrl);
@@ -229,6 +229,13 @@ fn parse(url: &str) -> Result<hyper::Uri, FetchError> {
     }
 }
 
+pub(crate) fn build_tls_config(roots: &rustls::RootCertStore) -> Result<rustls::ClientConfig, FetchError> {
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| FetchError::Tls(e.to_string()))
+        .map(|b| b.with_root_certificates(roots.clone()).with_no_client_auth())
+}
+
 async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper::body::Incoming>, FetchError> {
     let host = uri.host().ok_or(FetchError::InvalidUrl)?;
     let port = uri.port_u16().unwrap_or(443);
@@ -236,11 +243,7 @@ async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper:
     // RFC 9110 §7.2: порт в Host, если он не порт схемы по умолчанию.
     let host_hdr = if port == 443 { host.to_owned() } else { format!("{host}:{port}") };
 
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| FetchError::Tls(e.to_string()))?
-        .with_root_certificates(opts.roots.clone())
-        .with_no_client_auth();
+    let cfg = build_tls_config(&opts.roots)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| FetchError::InvalidUrl)?;
     let tcp = tokio::net::TcpStream::connect((host, port)).await?;
     // Ошибка рукопожатия (недоверенный/просроченный сертификат) приходит как io::Error.
