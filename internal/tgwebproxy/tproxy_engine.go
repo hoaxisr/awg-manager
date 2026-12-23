@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 	tproxyserver "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/server"
 	tproxysession "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/session"
@@ -267,7 +268,7 @@ func (e *TproxyEngine) reconcileInstanceLocked(spec tproxySpec) error {
 		return fmt.Errorf("init tproxy %s: %w", spec.key, err)
 	}
 
-	lis, err := net.Listen("tcp", parsed.Listen)
+	lis, err := proxyutil.Listen(parsed.Listen)
 	if err != nil {
 		app.Shutdown()
 		return fmt.Errorf("listen tproxy %s on %s: %w", spec.key, parsed.Listen, err)

@@ -1,19 +1,24 @@
 package cdndispatcher
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"testing"
 )
 
 // Имя узла — из Host; X-Forwarded-Host на маршрут не влияет. Напрямую по пути
-// идут запросы, у которых и соединение, и Host — loopback.
+// идут запросы, у которых и соединение, и Host — loopback. Telegram получает то
+// же имя, по которому выбран маршрут, — и по TCP, и в процессе.
+// Мутация: читать X-Forwarded-Host в addressTg или в ветке «в процессе» → красный.
 func TestDispatcher_RouteByHost(t *testing.T) {
-	var tgHost string
+	var tgHost, tgForwarded string
 	backend := func(name string) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if name == "tg" {
-				tgHost = r.Host
+				tgHost, tgForwarded = r.Host, r.Header.Get("X-Forwarded-Host")
 			}
 			w.Header().Set("X-Backend", name)
 		}))
@@ -55,34 +60,58 @@ func TestDispatcher_RouteByHost(t *testing.T) {
 		{"заголовок, KeenDNS 3", router, other, "127.0.0.1", "/", rules, ""},
 		{"заголовок, KeenDNS 4", router, "127.0.0.1", other, "/", rules, "tg"},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-			req.RemoteAddr, req.Host = tc.remote, tc.host
-			if tc.fwd != "" {
-				req.Header.Set("X-Forwarded-Host", tc.fwd)
-			}
-			w := httptest.NewRecorder()
-			NewWithDataDir(t.TempDir(), tc.cfg).ServeHTTP(w, req)
-			wantCode := http.StatusOK
-			if tc.want == "" {
-				wantCode = http.StatusNotFound
-			}
-			if got := w.Header().Get("X-Backend"); w.Code != wantCode || got != tc.want {
-				t.Fatalf("код %d, бэкенд %q; ждали %d, %q", w.Code, got, wantCode, tc.want)
-			}
-		})
+	tgURL, err := url.Parse(tg.URL)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Telegram-бэкенду уходит то же имя, по которому выбран маршрут.
-	for _, remote := range []string{external, router} {
-		tgHost = ""
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		req.RemoteAddr, req.Host = remote, public
-		req.Header.Set("X-Forwarded-Host", other)
-		NewWithDataDir(t.TempDir(), rules).ServeHTTP(httptest.NewRecorder(), req)
-		if tgHost != public {
-			t.Errorf("%s: Telegram получил Host %q, ждали %q", remote, tgHost, public)
+	tgPort, err := strconv.Atoi(tgURL.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inProcess := range []bool{false, true} {
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("%s, в процессе %v", tc.name, inProcess), func(t *testing.T) {
+				tgHost, tgForwarded = "", ""
+				req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+				req.RemoteAddr, req.Host = tc.remote, tc.host
+				if tc.fwd != "" {
+					req.Header.Set("X-Forwarded-Host", tc.fwd)
+				}
+				d := NewWithDataDir(t.TempDir(), tc.cfg)
+				inProcessHits := 0
+				if inProcess {
+					d.SetInProcessTgMux(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						inProcessHits++
+						tg.Config.Handler.ServeHTTP(w, r)
+					}), func() int { return tgPort })
+				}
+				w := httptest.NewRecorder()
+				d.ServeHTTP(w, req)
+				wantCode := http.StatusOK
+				if tc.want == "" {
+					wantCode = http.StatusNotFound
+				}
+				if got := w.Header().Get("X-Backend"); w.Code != wantCode || got != tc.want {
+					t.Fatalf("код %d, бэкенд %q; ждали %d, %q", w.Code, got, wantCode, tc.want)
+				}
+				if tc.want != "tg" {
+					return
+				}
+				if (inProcessHits == 1) != inProcess {
+					t.Errorf("вызовов в процессе: %d", inProcessHits)
+				}
+				// Адрес роутера в Host заменяется именем из настройки, если оно есть.
+				wantHost, wantForwarded := normalizeHost(tc.host), normalizeHost(tc.host)
+				if isLoopbackHost(wantHost) {
+					wantHost, wantForwarded = tc.cfg.PublicHostname, ""
+					if wantHost == "" {
+						wantHost = tc.host
+					}
+				}
+				if tgHost != wantHost || tgForwarded != wantForwarded {
+					t.Errorf("Telegram получил Host %q, X-Forwarded-Host %q; ждали %q, %q", tgHost, tgForwarded, wantHost, wantForwarded)
+				}
+			})
 		}
 	}
 }

@@ -92,12 +92,12 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 	}
 	if candidate.NetworkPreset == "" {
 		isCDN := (candidate.Scenario == ScenarioCDNHTTP || candidate.Scenario == ScenarioDual) &&
-			!strings.EqualFold(candidate.CarrierMode, "websocket")
+			!isWebSocketCarrier(candidate.CarrierMode)
 		if len(candidate.Endpoints) > 0 {
 			ep0 := candidate.Endpoints[0]
 			if ep0.IsCDN || ep0.Preset == PresetCDNKeenDNS || ep0.Preset == PresetCDNStatic || ep0.Preset == PresetCDNFileHTTPS {
 				isCDN = true
-			} else if ep0.Preset == PresetKeenDNS || ep0.Preset == PresetStaticIP || strings.EqualFold(ep0.CarrierMode, "websocket") {
+			} else if ep0.Preset == PresetKeenDNS || ep0.Preset == PresetStaticIP || isWebSocketCarrier(ep0.CarrierMode) {
 				isCDN = false
 			}
 		}

@@ -342,6 +342,9 @@ export interface WebProxyStatusLink {
 	description?: string;
 	preset?: TgNetworkPreset | string;
 	carrier_mode?: string;
+	/** Действующие размеры с учётом ОЗУ роутера; есть только в status, у домена с внешним бэкендом их нет. */
+	carrier_batch_bytes?: number;
+	max_pending_per_session?: number;
 	is_cdn: boolean;
 }
 

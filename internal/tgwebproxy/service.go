@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
+	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 )
 
 var (
@@ -380,7 +382,7 @@ func (s *Service) loadAndMigrateConfig() error {
 				epCarrier = loaded.CarrierMode
 			}
 			isDirectCarrier := epPreset == PresetKeenDNS || epPreset == PresetStaticIP ||
-				(epPreset == "" && strings.EqualFold(epCarrier, "websocket"))
+				(epPreset == "" && isWebSocketCarrier(epCarrier))
 			if idLower == "edge" || strings.Contains(hostLower, "edge.") ||
 				strings.Contains(hostLower, "cdn.") || strings.Contains(hostLower, "selcdn") ||
 				(!isDirectCarrier && len(loaded.Endpoints) == 1 && (loaded.Scenario == ScenarioCDNHTTP || loaded.Scenario == ScenarioDual)) {
@@ -1007,7 +1009,7 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 					epCarrier = newCfg.CarrierMode
 				}
 				isDirectCarrier := epPreset == PresetKeenDNS || epPreset == PresetStaticIP ||
-					(epPreset == "" && strings.EqualFold(epCarrier, "websocket"))
+					(epPreset == "" && isWebSocketCarrier(epCarrier))
 				if idLower == "edge" || strings.Contains(hostLower, "edge.") ||
 					strings.Contains(hostLower, "cdn.") || strings.Contains(hostLower, "selcdn") ||
 					(!isDirectCarrier && len(newCfg.Endpoints) == 1 && (newCfg.Scenario == ScenarioCDNHTTP || newCfg.Scenario == ScenarioDual)) {
@@ -1822,6 +1824,15 @@ func (s *Service) EnsureMuxRunning() {
 	}
 }
 
+// MuxHandler returns the in-process HTTP handler for the Telegram Web Proxy multiplexer
+// along with a dynamic getter for its active listen port (0 when stopped).
+func (s *Service) MuxHandler() (http.Handler, func() int) {
+	if s == nil || s.mux == nil {
+		return nil, nil
+	}
+	return s.mux, s.mux.ListenPort
+}
+
 // IsRunning reports whether any managed daemon workers are actively running.
 func (s *Service) IsRunning() bool {
 	s.mu.Lock()
@@ -2023,14 +2034,31 @@ func buildStatusWebProxyLinks(cfg Config) []WebProxyStatusLink {
 		return nil
 	}
 	var out []WebProxyStatusLink
+	primaryID := ""
+	if eps := cfg.GetEndpoints(); len(eps) > 0 {
+		primaryID = eps[0].ID
+	}
 	for _, ep := range linkableEndpoints(cfg) {
+		var batch, pending int
+		if !ep.ExternalBackend || ep.ID == primaryID { // чужим бэкендом управляем не мы, а основной домен всегда наш
+			// Без пресета в настройках config.json пишется без него же, хотя
+			// для показа пресет угадан; основному домену его выводит
+			// GenerateTproxyConfigJSON.
+			preset := ep.Preset
+			if preset == "" && cfg.NetworkPreset != "" && ep.ID == primaryID {
+				preset = InferEndpointPreset(ep, cfg)
+			}
+			batch, pending = effectiveCarrierSizes(preset, osdetect.GetTotalMemoryMB())
+		}
 		out = append(out, WebProxyStatusLink{
-			ID:          ep.ID,
-			Hostname:    ep.Hostname,
-			Description: ep.Description,
-			Preset:      InferEndpointPreset(ep, cfg),
-			CarrierMode: EffectiveEndpointCarrierMode(ep, cfg),
-			IsCDN:       ep.IsCDN,
+			ID:                   ep.ID,
+			Hostname:             ep.Hostname,
+			Description:          ep.Description,
+			Preset:               InferEndpointPreset(ep, cfg),
+			CarrierMode:          EffectiveEndpointCarrierMode(ep, cfg),
+			CarrierBatchBytes:    batch,
+			MaxPendingPerSession: pending,
+			IsCDN:                ep.IsCDN,
 		})
 	}
 	return out

@@ -52,6 +52,15 @@ func (a *app) newCDNDispatcher() *cdndispatcher.Dispatcher {
 	return d
 }
 
+// newTgWebProxy собирает Telegram-прокси и отдаёт диспетчеру его мультиплексор:
+// запросы к нему идут в процессе, без второго соединения через loopback.
+func (a *app) newTgWebProxy(onReload func()) *tgwebproxy.Service {
+	s := tgwebproxy.New(a.dataDir, onReload)
+	s.SetAppLogger(a.loggingService)
+	a.cdnDispatcher.SetInProcessTgMux(s.MuxHandler())
+	return s
+}
+
 // setupServer registers routing snapshot providers and constructs the HTTP
 // server with its dependency set.
 func (a *app) setupServer() {
@@ -101,8 +110,7 @@ func (a *app) setupServer() {
 	if a.sbOrch != nil {
 		a.vlessServerService.SetOrchestrator(a.sbOrch)
 	}
-	a.tgWebProxyService = tgwebproxy.New(a.dataDir, onReload)
-	a.tgWebProxyService.SetAppLogger(a.loggingService)
+	a.tgWebProxyService = a.newTgWebProxy(onReload)
 
 	// Cross-Component Ingress Coordinator and Crash Recovery
 	a.ingressCoordinator = serveringress.New(a.dataDir, a.vlessServerService, a.cdnDispatcher, a.tgWebProxyService)

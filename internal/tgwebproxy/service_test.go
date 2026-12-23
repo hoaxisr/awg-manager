@@ -2,6 +2,7 @@ package tgwebproxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1544,7 +1545,7 @@ func TestPresets_FourPresetsAndPerEndpointConfigGen(t *testing.T) {
 		t.Errorf("unexpected cdn_keendns spec: %+v", specCDNKeen)
 	}
 	specKeen, ok := ResolvePresetSpec(PresetKeenDNS)
-	if !ok || specKeen.IsCDN || specKeen.CarrierMode != "websocket" || specKeen.CarrierBatchBytes != 1024*1024 {
+	if !ok || specKeen.IsCDN || specKeen.CarrierMode != "websocket-lanes" || specKeen.CarrierBatchBytes != 256*1024 {
 		t.Errorf("unexpected keendns spec: %+v", specKeen)
 	}
 }
@@ -1826,15 +1827,23 @@ func TestConstrainTproxyLimitsForRAMMB_AndDirectKeenDNSNonCDN(t *testing.T) {
 	if constrained["max_pending_global"] != 16*1024*1024 || constrained["max_sessions_global"] != 16 {
 		t.Fatalf("expected 16 MiB / 16 sessions global cap on 248 MB device, got %+v", constrained)
 	}
-	if constrained["carrier_batch_bytes"] != 512*1024 {
-		t.Fatalf("expected 512 KiB carrier_batch_bytes on 248 MB device, got %v", constrained["carrier_batch_bytes"])
+	if constrained["carrier_batch_bytes"] != 256*1024 {
+		t.Fatalf("expected 256 KiB carrier_batch_bytes preserved on 248 MB device, got %v", constrained["carrier_batch_bytes"])
+	}
+	constrainedBigBatch := constrainTproxyLimitsForRAMMB(map[string]interface{}{
+		"carrier_batch_bytes":     2 * 1024 * 1024,
+		"max_pending_per_session": 32 * 1024 * 1024,
+		"max_streams_per_session": 128,
+	}, 248)
+	if constrainedBigBatch["carrier_batch_bytes"] != 512*1024 {
+		t.Fatalf("expected 2 MiB carrier_batch_bytes capped to 512 KiB on 248 MB device, got %v", constrainedBigBatch["carrier_batch_bytes"])
 	}
 
 	tmp := t.TempDir()
 	profPath := filepath.Join(tmp, "profiles.json")
 	tokPath := filepath.Join(tmp, "token.key")
 	cfgPath := filepath.Join(tmp, "config.json")
-	if err := os.WriteFile(profPath, []byte(`{"profiles":[{"name":"default","secret":"000102030405060708090a0b0c0d0e0f","backend":"127.0.0.1:2398","carrier_mode":"websocket"}]}`), 0600); err != nil {
+	if err := os.WriteFile(profPath, []byte(fmt.Sprintf(`{"profiles":[{"name":"default","secret":"000102030405060708090a0b0c0d0e0f","backend":"127.0.0.1:2398","carrier_mode":%q}]}`, specKeen.CarrierMode)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(tokPath, bytes.Repeat([]byte{0x11}, 32), 0600); err != nil {
@@ -1900,6 +1909,220 @@ func TestConstrainTproxyLimitsForRAMMB_AndDirectKeenDNSNonCDN(t *testing.T) {
 	}
 	if eps := prep.GetEndpoints(); len(eps) != 1 || eps[0].IsCDN {
 		t.Fatalf("expected endpoint IsCDN=false for direct KeenDNS websocket, got %+v", eps)
+	}
+
+	// 3. Direct CrazeDNS (.crazedns.ru) with websocket-lanes infers PresetKeenDNS and stays IsCDN=false
+	svcCraze, _, _ := setupTestService(t)
+	candCraze := Config{
+		Enabled:        true,
+		Scenario:       ScenarioCDNHTTP,
+		PublicHostname: "connect.example.crazedns.ru",
+		DirectHost:     "connect.example.crazedns.ru",
+		Secret:         "000102030405060708090a0b0c0d0e0f",
+		CarrierMode:    "websocket-lanes",
+	}
+	txCraze, err := svcCraze.PrepareCandidate("tx-craze-wslanes", candCraze)
+	if err != nil {
+		t.Fatalf("PrepareCandidate crazedns: %v", err)
+	}
+	if err := svcCraze.CommitPrepared(txCraze); err != nil {
+		t.Fatalf("CommitPrepared crazedns: %v", err)
+	}
+	if err := svcCraze.FinalizePrepared(txCraze); err != nil {
+		t.Fatalf("FinalizePrepared crazedns: %v", err)
+	}
+	prepCraze := svcCraze.GetInternalConfig()
+	if prepCraze.NetworkPreset != PresetKeenDNS || prepCraze.CarrierMode != "websocket-lanes" {
+		t.Fatalf("expected crazedns websocket-lanes to infer preset=%s carrier=websocket-lanes, got preset=%s carrier=%s", PresetKeenDNS, prepCraze.NetworkPreset, prepCraze.CarrierMode)
+	}
+	if eps := prepCraze.GetEndpoints(); len(eps) != 1 || eps[0].IsCDN || eps[0].Preset != PresetKeenDNS {
+		t.Fatalf("expected crazedns endpoint non-CDN PresetKeenDNS, got %+v", eps)
+	}
+}
+
+// Сохранённый режим сам не меняется; повторный выбор пресета и сохранение
+// (то, что шлёт форма) доводят новый до файлов движка.
+// Мутация: в updateConfig не брать Endpoints из запроса → красный.
+func TestUpdateConfig_ReselectedPresetSwitchesCarrier(t *testing.T) {
+	svc, dir, _ := setupTestService(t)
+	ep := func(id, host, carrier string, port int) WebProxyEndpoint {
+		return WebProxyEndpoint{ID: id, Hostname: host, Preset: PresetKeenDNS, CarrierMode: carrier, ListenPort: port, AdminPort: port + 2, Enabled: true}
+	}
+	form := func(carrier string) Config {
+		return Config{
+			Scenario:       ScenarioCDNHTTP,
+			NetworkPreset:  PresetKeenDNS,
+			PublicHostname: "a.example.keenetic.pro",
+			CarrierMode:    carrier,
+			Endpoints: []WebProxyEndpoint{
+				ep("ep-1", "a.example.keenetic.pro", carrier, 8084),
+				ep("ep-2", "b.example.keenetic.pro", carrier, 18084),
+			},
+		}
+	}
+	saved := form("websocket")
+	saved.Enabled, saved.SchemaVersion, saved.Secret = true, CurrentSchemaVersion, "0123456789abcdef0123456789abcdef"
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(svc.cfgPath(), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(step, carrier string) {
+		t.Helper()
+		for _, suffix := range []string{"", "_ep-2"} {
+			var prof struct {
+				Profiles []struct {
+					CarrierMode string `json:"carrier_mode"`
+				} `json:"profiles"`
+			}
+			var conf struct {
+				Limits struct {
+					CarrierBatchBytes int `json:"carrier_batch_bytes"`
+				} `json:"limits"`
+			}
+			for name, dst := range map[string]any{"profiles": &prof, "config": &conf} {
+				raw, err := os.ReadFile(filepath.Join(dir, "tproxy", name+suffix+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(prof.Profiles) != 1 || prof.Profiles[0].CarrierMode != carrier || conf.Limits.CarrierBatchBytes != 256*1024 {
+				t.Errorf("%s, файлы %q: %+v, порция %d; ждали %s и 256 КиБ", step, suffix, prof.Profiles, conf.Limits.CarrierBatchBytes, carrier)
+			}
+		}
+		links := buildStatusWebProxyLinks(svc.GetInternalConfig())
+		if len(links) != 2 {
+			t.Fatalf("%s: в статусе %d доменов", step, len(links))
+		}
+		for _, l := range links {
+			if l.CarrierMode != carrier || l.CarrierBatchBytes != 256*1024 {
+				t.Errorf("%s: в статусе %+v", step, l)
+			}
+		}
+	}
+	for _, step := range []struct{ name, carrier string }{
+		{"сохранение без выбора пресета", "websocket"},
+		{"пресет выбран заново", "websocket-lanes"},
+	} {
+		if err := svc.UpdateConfig(form(step.carrier)); err != nil {
+			t.Fatal(err)
+		}
+		check(step.name, step.carrier)
+	}
+}
+
+// Показываем то, с чем движок работает на этом роутере, а не числа пресета.
+func TestEffectiveCarrierSizes(t *testing.T) {
+	const mib = 1024 * 1024
+	for _, tc := range []struct {
+		preset              string
+		ram, batch, pending int
+	}{
+		{PresetStaticIP, 1024, 2 * mib, 64 * mib},
+		{PresetStaticIP, 256, 512 * 1024, 4 * mib},
+		{PresetKeenDNS, 256, 256 * 1024, 4 * mib},
+		{"", 1024, 2 * mib, 32 * mib}, // без пресета — умолчания движка
+	} {
+		if batch, pending := effectiveCarrierSizes(tc.preset, tc.ram); batch != tc.batch || pending != tc.pending {
+			t.Errorf("%q, ОЗУ %d: порция %d, буфер %d; ждали %d, %d", tc.preset, tc.ram, batch, pending, tc.batch, tc.pending)
+		}
+	}
+}
+
+// Размеры в статусе — те же, что в config.json домена, а у домена с внешним
+// бэкендом их нет.
+// Мутация: выводить пресет для всех доменов → красный.
+func TestStatusLinks_SizesMatchEndpointConfig(t *testing.T) {
+	cfg := Config{
+		Scenario:      ScenarioCDNHTTP,
+		NetworkPreset: PresetKeenDNS,
+		Endpoints: []WebProxyEndpoint{
+			{ID: "ep-1", Hostname: "one.example.com", ListenPort: 8084, AdminPort: 8086, Enabled: true},
+			{ID: "ep-2", Hostname: "two.example.com", ListenPort: 8087, AdminPort: 8088, Enabled: true},
+			{ID: "ep-3", Hostname: "three.example.com", ListenPort: 8089, AdminPort: 8090, Enabled: true, ExternalBackend: true},
+		},
+	}
+	sizes := func(raw []byte, err error) (int, int) {
+		t.Helper()
+		var c struct {
+			Limits struct {
+				Batch   int `json:"carrier_batch_bytes"`
+				Pending int `json:"max_pending_per_session"`
+			} `json:"limits"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &c)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		def := tproxyconfig.Defaults().Limits
+		return cmp.Or(c.Limits.Batch, def.CarrierBatchBytes), cmp.Or(c.Limits.Pending, def.MaxPendingPerSession)
+	}
+	batch, pending := sizes(GenerateTproxyConfigJSON(cfg, "p", "k"))
+	// Основной домен всегда обслуживает наш движок, что бы ни стояло в поле.
+	cfg.Endpoints[0].ExternalBackend = true
+	links := buildStatusWebProxyLinks(cfg)
+	if len(links) != 3 {
+		t.Fatalf("доменов %d, ждали 3", len(links))
+	}
+	if links[0].CarrierBatchBytes != batch || links[0].MaxPendingPerSession != pending {
+		t.Errorf("основной домен: %+v, в config.json %d и %d", links[0], batch, pending)
+	}
+	batch, pending = sizes(GenerateEndpointTproxyConfigJSON(cfg.Endpoints[1], "p", "k"))
+	if links[1].CarrierBatchBytes != batch || links[1].MaxPendingPerSession != pending {
+		t.Errorf("второй домен: %+v, в config.json %d и %d", links[1], batch, pending)
+	}
+	if links[2].CarrierBatchBytes != 0 || links[2].MaxPendingPerSession != 0 {
+		t.Errorf("внешний бэкенд: показаны наши размеры %+v", links[2])
+	}
+}
+
+func TestIsKeenDNSCloudHostname(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"connect.example.crazedns.ru", true},
+		{"CONNECT.ROUTER.CRAZEDNS.RU:443", true},
+		{"router.crazedns.net.", true},
+		{"connect.example.netcraze.club", true},
+		{"home.netcraze.io", true},
+		{"home.netcraze.pro", true},
+		{"home.keenetic.pro", true},
+		{"home.keenetic.link", true},
+		{"home.keenetic.name", true},
+		{"home.keenetic.example", true},
+		{"connect.example.crazedns.ru, edge.example.com", true},
+		{"edge.example.com, connect.example.crazedns.ru", true},
+		{"..crazedns.ru", false},
+		{".router.crazedns.ru", false},
+		{"a..b.crazedns.ru", false},
+		{"https://connect.example.crazedns.ru", true},
+		{"https://connect.example.crazedns.ru:8443/?a=1", true},
+		{"https://evil.com/foo.crazedns.ru", false},
+		{"evil.com/foo.crazedns.ru", false},
+		{"router.crazedns.ru:abc", false},
+		{"router.crazedns.ru:", false},
+		{"[router.crazedns.ru]:443", false},
+		{"evil.crazedns.ru.attacker.com", false},
+		{"crazedns.ru", false},
+		{"tg.example.com", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isKeenDNSCloudHostname(tc.host); got != tc.want {
+			t.Errorf("isKeenDNSCloudHostname(%q) = %v, want %v", tc.host, got, tc.want)
+		}
 	}
 }
 

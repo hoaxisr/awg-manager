@@ -654,7 +654,14 @@ describe('externalAccessModel', () => {
 		const directReq = buildPlanRequestFromDraft(draft);
 		expect(directReq.mode).toBe('xhttp_get');
 		expect(directReq.cdn_profile_id).toBe('direct');
-		expect(directReq.carrier_mode).toBe('websocket');
+		expect(directReq.carrier_mode).toBe('websocket-lanes');
+		// Мастер не меняет режим, выбранный в настройках работающего прокси.
+		const single = { ...draft, tgInitiallyEnabled: true, tgCarrierMode: 'websocket' };
+		expect(buildPlanRequestFromDraft(single).carrier_mode).toBe('websocket');
+		// Прокси ещё не настроен: websocket в черновике — умолчание, а не выбор.
+		expect(buildPlanRequestFromDraft({ ...single, tgInitiallyEnabled: false }).carrier_mode).toBe('websocket-lanes');
+		// Со схемы CDN на прямую — режим новой схемы.
+		expect(buildPlanRequestFromDraft({ ...single, tgCarrierMode: 'https-lanes' }).carrier_mode).toBe('websocket-lanes');
 
 		// 2. External HTTPS + direct_fake_tls: tgwebproxy-only forces 'direct',
 		//    while 'both' keeps VLESS's 'cdn_get' (backend forTelegram() normalizes Telegram to 'direct')

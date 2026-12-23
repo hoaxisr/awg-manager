@@ -222,7 +222,7 @@
 		</div>
 
 		{#if settingsTab === 'general'}
-			<TgProxySettingsGeneral bind:editConfig bind:editUpstreams {egressOptions} {keendnsInfo} {onrequestreset} />
+			<TgProxySettingsGeneral bind:editConfig bind:editUpstreams {egressOptions} {keendnsInfo} webProxies={status?.web_proxies} {onrequestreset} />
 		{:else if settingsTab === 'security'}
 			<TgProxySecurityPane {status} onchanged={onstatus} />
 		{:else if settingsTab === 'diagnostics'}
