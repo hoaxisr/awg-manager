@@ -303,7 +303,7 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 				dnsTitle = fmt.Sprintf("DNS публичного домена VLESS — %s", domain)
 			}
 
-			routeHdr, err := s.probeDispatcherRoute(ctx, dispPort, domain, pathPrefix)
+			routeHdr, code, err := s.probeDispatcherRoute(ctx, dispPort, domain, pathPrefix)
 			if err != nil {
 				cat := VerifyCategoryHTTPOrigin
 				if isTimeoutError(err) {
@@ -328,6 +328,17 @@ func (s *WizardService) verifyXray(ctx context.Context, checks *[]VerificationCh
 					Category:      VerifyCategoryHTTPOrigin,
 					Message:       fmt.Sprintf("Запрос к %s%s не направляется в VLESS (получен маршрут %q)", domain, pathPrefix, routeHdr),
 					Remediation:   "Проверьте правила доменов во «Входящих подключениях (:9009)» и совпадение пути сервиса.",
+					TargetAddress: dispTarget,
+				})
+			} else if serviceDown(code) {
+				*checks = append(*checks, VerificationCheck{
+					ID:            dispID,
+					Service:       "dispatcher",
+					Title:         dispTitle,
+					Status:        CheckStatusBlocked,
+					Category:      VerifyCategoryHTTPOrigin,
+					Message:       fmt.Sprintf("Запрос к %s%s доходит до диспетчера, но VLESS (:%d) не отвечает (код %d)", domain, pathPrefix, listenPort, code),
+					Remediation:   "Проверьте, что сервер VLESS запущен; причина отказа — в журнале.",
 					TargetAddress: dispTarget,
 				})
 			} else {
@@ -567,7 +578,7 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 					dnsTitle = fmt.Sprintf("DNS публичного домена Telegram — %s", pubHost)
 				}
 
-				routeHdr, err := s.probeDispatcherRoute(ctx, dispPort, pubHost, "/")
+				routeHdr, code, err := s.probeDispatcherRoute(ctx, dispPort, pubHost, "/")
 				if err != nil {
 					cat := VerifyCategoryHTTPOrigin
 					if isTimeoutError(err) {
@@ -592,6 +603,17 @@ func (s *WizardService) verifyTelegram(ctx context.Context, checks *[]Verificati
 						Category:      VerifyCategoryHTTPOrigin,
 						Message:       fmt.Sprintf("Запрос к %s/ не направляется в веб-прокси Telegram (маршрут %q)", pubHost, routeHdr),
 						Remediation:   "Включите маршрут Telegram для домена во «Входящих подключениях (:9009)».",
+						TargetAddress: dispTarget,
+					})
+				} else if serviceDown(code) {
+					*checks = append(*checks, VerificationCheck{
+						ID:            dispID,
+						Service:       "tg_web",
+						Title:         dispTitle,
+						Status:        CheckStatusBlocked,
+						Category:      VerifyCategoryHTTPOrigin,
+						Message:       fmt.Sprintf("Запрос к %s/ доходит до диспетчера, но домен не отвечает (код %d): не запущен его сервер либо недоступен сайт, который он показывает посетителям", pubHost, code),
+						Remediation:   "Посмотрите причину в журнале и примените настройки Telegram-прокси заново.",
 						TargetAddress: dispTarget,
 					})
 				} else {
@@ -969,7 +991,13 @@ func (s *WizardService) probeTCP(target string) error {
 	return nil
 }
 
-func (s *WizardService) probeDispatcherRoute(ctx context.Context, dispPort int, host, path string) (string, error) {
+// serviceDown — ответ диспетчера или мультиплексора за молчащую службу. Прочие
+// коды законны: обычный запрос без ключа получает и 404, и 400.
+func serviceDown(code int) bool {
+	return code >= http.StatusBadGateway && code <= http.StatusGatewayTimeout
+}
+
+func (s *WizardService) probeDispatcherRoute(ctx context.Context, dispPort int, host, path string) (route string, code int, err error) {
 	dialFn := s.dialTimeout
 	if dialFn == nil {
 		dialFn = net.DialTimeout
@@ -989,15 +1017,15 @@ func (s *WizardService) probeDispatcherRoute(ctx context.Context, dispPort int, 
 	urlStr := fmt.Sprintf("http://127.0.0.1:%d%s", dispPort, path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	req.Host = host
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
-	return resp.Header.Get("X-CDN-Route"), nil
+	return resp.Header.Get("X-CDN-Route"), resp.StatusCode, nil
 }
 
 func isTimeoutError(err error) bool {

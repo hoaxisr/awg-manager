@@ -2,7 +2,9 @@ package serverwizard
 
 import (
 	"context"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +96,51 @@ func TestVerify_DirectHostAddressesAgainstWAN(t *testing.T) {
 				t.Fatalf("сообщение не называет адреса: %s", c.Message)
 			}
 		})
+	}
+}
+
+// Маршрут есть, а служба за ним молчит: заголовок маршрута диспетчер ставит и
+// тогда. Прочие коды законны.
+// Мутации: код не смотреть у Telegram; у VLESS; считать отказом любой код от 400;
+// только 502 → красный.
+func TestVerify_DispatcherRouteServiceDown(t *testing.T) {
+	svc, _, xray, tg, _ := setupTestWizard(t)
+	xray.cfg.Enabled, xray.st.Running = true, true
+	xray.cfg.PublicDomain, xray.cfg.Path = "vless.example.com", "/cdn-bridge"
+	tg.cfg = tgwebproxy.PublicConfig{Enabled: true, Scenario: "cdn_http", PublicHostname: "tg.example.com"}
+	tg.st = tgwebproxy.Status{WebProxyOnline: true}
+	svc.SetDialTimeout(func(string, string, time.Duration) (net.Conn, error) { return &mockTestConn{}, nil })
+
+	for code, want := range map[int]CheckStatus{
+		http.StatusOK:                 CheckStatusOK,
+		http.StatusBadRequest:         CheckStatusOK,
+		http.StatusNotFound:           CheckStatusOK,
+		http.StatusBadGateway:         CheckStatusBlocked,
+		http.StatusServiceUnavailable: CheckStatusBlocked,
+	} {
+		svc.SetHTTPDoer(&mockHTTPDoer{doFn: func(req *http.Request) (*http.Response, error) {
+			route := "tgwebproxy"
+			if req.Host == "vless.example.com" {
+				route = "xray"
+			}
+			return &http.Response{StatusCode: code, Header: http.Header{"X-Cdn-Route": {route}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}})
+		rep, err := svc.Verify(context.Background(), "both")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for _, c := range rep.Checks {
+			if c.ID != "xray_dispatcher" && c.ID != "tg_web_dispatcher" {
+				continue
+			}
+			found++
+			if c.Status != want {
+				t.Errorf("код %d, %s: %s (%s), ждали %s", code, c.ID, c.Status, c.Message, want)
+			}
+		}
+		if found != 2 {
+			t.Fatalf("код %d: проверок маршрута %d", code, found)
+		}
 	}
 }
