@@ -1,7 +1,7 @@
 # Модуль `mcp` — описание поведения
 
 Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/api/mcp_keys.go`,
-`internal/server/server_routes.go` (`registerMcpRoutes`) — справочник. Статус: на решении (открыт Q10).
+`internal/server/server_routes.go` (`registerMcpRoutes`) — справочник. Статус: принято; Q1–Q10 решены.
 
 ## Назначение
 
@@ -187,10 +187,12 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   - `Authorization` ядро передаёт как есть и ключ MCP ключом панели не считает, `Cookie` срезает (Q1);
   - запрос без `Origin` проходит: клиент MCP — не страница браузера;
   - `/api/m/mcp/rpc` покрывает себя и `/api/m/mcp/rpc/…` (B5, B6), но не `/api/m/mcp/rpcx`;
-  - запрос с именем роутера в `Host` проходит: сейчас ядро отказывает не-IP и не-`localhost`
-    (`MODULES.md` §4), а клиент снаружи приходит с именем KeenDNS.
-- Доходит ли `Authorization` через KeenDNS, не проверено: сопровождающий проверит на роутере; не
-  доходит — ключ понадобится принимать и в отдельном заголовке.
+  - запрос с именем KeenDNS в `Host` проходит: сейчас ядро отказывает не-IP и не-`localhost`
+    (`MODULES.md` §4), а клиент снаружи приходит с этим именем. Это сделает сопровождающий в ядре
+    вместе со входом в панель.
+- Через KeenDNS `Authorization`, скорее всего, приходит пустым: nginx прошивки 5.2 ставит его пустым
+  (по конфигу, запросом не проверено). Вероятно, ключ придётся принимать и в отдельном заголовке;
+  кода под это нет, пока сопровождающий не проверит.
 - Формы RCI: нет.
 - Вне своих каталогов: ничего.
 - Исполнители: нет.
@@ -201,7 +203,8 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 ## Инструменты 2.x
 
 Всего 117: чтений 45, чтений с секретами 3, обратимых записей 58, необратимых
-11. Владелец `core` — 32, `firc` — 8, не назначен — 77 (sing-box 51, маршрутизация 26).
+11. Владелец `core` — 32, `firc` — 8, не назначен — 77 (sing-box 51, маршрутизация 26): владелец появляется вместе с переносом
+функции (Q10).
 
 Как считали: `develop` на 684e520ef, `mcp.NewServer` из `internal/mcp` с фейком `mcptest`, ответ
 `tools/list` без компактного каталога; область — из аннотаций и `credentialTools` (`scope.go`). Число
@@ -215,41 +218,41 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 
 | Инструмент | Владелец | Область | Переносится |
 |---|---|---|---|
-| `add_dns_route` | — (Q10) | запись | не решено: маршрутизация |
+| `add_dns_route` | — (Q10) | запись | с функцией: маршрутизация |
 | `add_firc_rule` | firc | запись | да |
 | `add_server_peer` | core | запись | да |
-| `add_singbox_dns_rewrite` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_ruleset` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_rule` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_subscription_server` | — (Q10) | запись | не решено: sing-box |
-| `add_singbox_tunnel` | — (Q10) | запись | не решено: sing-box |
-| `add_static_route` | — (Q10) | запись | не решено: маршрутизация |
-| `apply_singbox_staging` | — (Q10) | запись | не решено: sing-box |
-| `apply_singbox_user_config` | — (Q10) | запись | не решено: sing-box |
-| `assign_device_policy` | — (Q10) | запись | не решено: маршрутизация |
+| `add_singbox_dns_rewrite` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_ruleset` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_rule` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_subscription_server` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_singbox_tunnel` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `add_static_route` | — (Q10) | запись | с функцией: маршрутизация |
+| `apply_singbox_staging` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `apply_singbox_user_config` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `assign_device_policy` | — (Q10) | запись | с функцией: маршрутизация |
 | `check_ip` | core | чтение | да |
 | `control_firc` | firc | запись | да |
-| `control_singbox` | — (Q10) | запись | не решено: sing-box |
+| `control_singbox` | — (Q10) | запись | не один в один: модуль движка опишет свои |
 | `control_tunnel` | core | запись | да |
-| `create_access_policy` | — (Q10) | запись | не решено: маршрутизация |
-| `create_singbox_outbound_group` | — (Q10) | запись | не решено: sing-box |
-| `create_singbox_subscription_group` | — (Q10) | запись | не решено: sing-box |
-| `create_singbox_subscription` | — (Q10) | запись | не решено: sing-box |
+| `create_access_policy` | — (Q10) | запись | с функцией: маршрутизация |
+| `create_singbox_outbound_group` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `create_singbox_subscription_group` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `create_singbox_subscription` | — (Q10) | запись | не один в один: модуль движка опишет свои |
 | `create_tunnel` | core | запись | да |
 | `create_wireguard_server` | core | запись | да |
-| `delete_access_policy` | — (Q10) | необратимая запись | не решено: маршрутизация |
-| `delete_singbox_dns_rewrite` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_ruleset` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_rule` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_subscription` | — (Q10) | необратимая запись | не решено: sing-box |
-| `delete_singbox_tunnel` | — (Q10) | необратимая запись | не решено: sing-box |
-| `discard_singbox_staging` | — (Q10) | необратимая запись | не решено: sing-box |
-| `discard_singbox_user_config` | — (Q10) | необратимая запись | не решено: sing-box |
-| `exclude_singbox_subscription_servers` | — (Q10) | запись | не решено: sing-box |
-| `explain_route` | — (Q10) | чтение | не решено: маршрутизация |
+| `delete_access_policy` | — (Q10) | необратимая запись | с функцией: маршрутизация |
+| `delete_singbox_dns_rewrite` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_ruleset` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_rule` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_subscription` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `delete_singbox_tunnel` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `discard_singbox_staging` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `discard_singbox_user_config` | — (Q10) | необратимая запись | не один в один: модуль движка опишет свои |
+| `exclude_singbox_subscription_servers` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `explain_route` | — (Q10) | чтение | с функцией: маршрутизация |
 | `export_tunnel_config` | core | секреты | да |
 | `get_diagnostics` | core | чтение | да |
-| `get_dns_route` | — (Q10) | чтение | не решено: маршрутизация |
+| `get_dns_route` | — (Q10) | чтение | с функцией: маршрутизация |
 | `get_firc_events` | firc | чтение | да |
 | `get_firc_group` | firc | чтение | да |
 | `get_firc_status` | firc | чтение | да |
@@ -258,78 +261,78 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 | `get_monitoring_matrix` | core | чтение | да |
 | `get_pingcheck_logs` | core | чтение | да |
 | `get_server_peer_config` | core | секреты | да |
-| `get_singbox_outbound` | — (Q10) | чтение | не решено: sing-box |
-| `get_singbox_router_status` | — (Q10) | чтение | не решено: sing-box |
-| `get_singbox_staging` | — (Q10) | чтение | не решено: sing-box |
-| `get_singbox_user_config` | — (Q10) | секреты | не решено: sing-box |
+| `get_singbox_outbound` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `get_singbox_router_status` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `get_singbox_staging` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `get_singbox_user_config` | — (Q10) | секреты | не один в один: модуль движка опишет свои |
 | `get_system_status` | core | чтение | да |
 | `get_tunnel` | core | чтение | да |
 | `get_wireguard_server` | core | чтение | да |
-| `list_access_policies` | — (Q10) | чтение | не решено: маршрутизация |
-| `list_client_routes` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_access_policies` | — (Q10) | чтение | с функцией: маршрутизация |
+| `list_client_routes` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_connections` | core | чтение | да |
-| `list_devices` | — (Q10) | чтение | не решено: маршрутизация |
-| `list_dns_routes` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_devices` | — (Q10) | чтение | с функцией: маршрутизация |
+| `list_dns_routes` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_firc_tunnels` | firc | чтение | да |
-| `list_geo_files` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_geo_files` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_managed_servers` | core | чтение | да |
-| `list_policy_interfaces` | — (Q10) | чтение | не решено: маршрутизация |
-| `list_routing_targets` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_policy_interfaces` | — (Q10) | чтение | с функцией: маршрутизация |
+| `list_routing_targets` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_server_peers` | core | чтение | да |
-| `list_singbox_awg_outbounds` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_connections` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_dns_rewrites` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_dns_rules` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_dns_servers` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_outbounds` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_rulesets` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_rules` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_subscriptions` | — (Q10) | чтение | не решено: sing-box |
-| `list_singbox_tunnels` | — (Q10) | чтение | не решено: sing-box |
-| `list_static_routes` | — (Q10) | чтение | не решено: маршрутизация |
+| `list_singbox_awg_outbounds` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_connections` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_dns_rewrites` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_dns_rules` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_dns_servers` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_outbounds` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_rulesets` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_rules` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_subscriptions` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_singbox_tunnels` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
+| `list_static_routes` | — (Q10) | чтение | с функцией: маршрутизация |
 | `list_tunnels` | core | чтение | да |
 | `list_wireguard_server_options` | core | чтение | да |
-| `move_singbox_rule` | — (Q10) | запись | не решено: sing-box |
-| `refresh_singbox_subscription` | — (Q10) | запись | не решено: sing-box |
-| `remove_dns_route` | — (Q10) | необратимая запись | не решено: маршрутизация |
+| `move_singbox_rule` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `refresh_singbox_subscription` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `remove_dns_route` | — (Q10) | необратимая запись | с функцией: маршрутизация |
 | `remove_firc_rule` | firc | необратимая запись | да |
-| `remove_static_route` | — (Q10) | необратимая запись | не решено: маршрутизация |
+| `remove_static_route` | — (Q10) | необратимая запись | с функцией: маршрутизация |
 | `replace_tunnel_config` | core | запись | да |
-| `restore_singbox_subscription_servers` | — (Q10) | запись | не решено: sing-box |
+| `restore_singbox_subscription_servers` | — (Q10) | запись | не один в один: модуль движка опишет свои |
 | `run_diagnostics_with_restart` | core | запись | да |
 | `run_diagnostics` | core | чтение | да |
 | `run_pingcheck` | core | запись | да |
 | `run_tunnel_diagnostics` | core | чтение | да |
-| `save_singbox_user_config` | — (Q10) | запись | не решено: sing-box |
-| `set_access_policy_interface` | — (Q10) | запись | не решено: маршрутизация |
-| `set_client_route_enabled` | — (Q10) | запись | не решено: маршрутизация |
-| `set_client_route` | — (Q10) | запись | не решено: маршрутизация |
-| `set_dns_route_enabled` | — (Q10) | запись | не решено: маршрутизация |
+| `save_singbox_user_config` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_access_policy_interface` | — (Q10) | запись | с функцией: маршрутизация |
+| `set_client_route_enabled` | — (Q10) | запись | с функцией: маршрутизация |
+| `set_client_route` | — (Q10) | запись | с функцией: маршрутизация |
+| `set_dns_route_enabled` | — (Q10) | запись | с функцией: маршрутизация |
 | `set_server_peer_enabled` | core | запись | да |
-| `set_singbox_dns_server_detour` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_outbound_group_members` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_route_final` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_router_mode` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_router_settings` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_rule_outbound` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_ruleset_detour` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_active_member` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_enabled` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_mode` | — (Q10) | запись | не решено: sing-box |
-| `set_singbox_subscription_settings` | — (Q10) | запись | не решено: sing-box |
-| `set_static_route_enabled` | — (Q10) | запись | не решено: маршрутизация |
+| `set_singbox_dns_server_detour` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_outbound_group_members` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_route_final` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_router_mode` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_router_settings` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_rule_outbound` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_ruleset_detour` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_active_member` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_enabled` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_mode` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_singbox_subscription_settings` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `set_static_route_enabled` | — (Q10) | запись | с функцией: маршрутизация |
 | `set_wireguard_server_access` | core | запись | да |
 | `set_wireguard_server_enabled` | core | запись | да |
 | `set_wireguard_server_obfuscation` | core | запись | да |
-| `singbox_delay_check` | — (Q10) | чтение | не решено: sing-box |
+| `singbox_delay_check` | — (Q10) | чтение | не один в один: модуль движка опишет свои |
 | `sync_firc_group` | firc | запись | да |
 | `test_connectivity` | core | чтение | да |
-| `update_access_policy` | — (Q10) | запись | не решено: маршрутизация |
-| `update_dns_route` | — (Q10) | запись | не решено: маршрутизация |
-| `update_geo_files` | — (Q10) | запись | не решено: маршрутизация |
-| `update_singbox_dns_rewrite` | — (Q10) | запись | не решено: sing-box |
-| `update_singbox_rule` | — (Q10) | запись | не решено: sing-box |
-| `update_static_route` | — (Q10) | запись | не решено: маршрутизация |
+| `update_access_policy` | — (Q10) | запись | с функцией: маршрутизация |
+| `update_dns_route` | — (Q10) | запись | с функцией: маршрутизация |
+| `update_geo_files` | — (Q10) | запись | с функцией: маршрутизация |
+| `update_singbox_dns_rewrite` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `update_singbox_rule` | — (Q10) | запись | не один в один: модуль движка опишет свои |
+| `update_static_route` | — (Q10) | запись | с функцией: маршрутизация |
 | `update_tunnel_settings` | core | запись | да |
 | `update_wireguard_server` | core | запись | да |
 
@@ -353,9 +356,9 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
 - **Q1** — ключ не доходит до модуля. Где: `MODULES.md` §4 — прокси срезает `Authorization`. Чем грозит:
   MCP в модуле невозможен. Варианты: (а) на путях `public` заголовок не срезается; (б) ключи проверяет
   ядро. Рекомендация: (а) — ядро не узнаёт о чужих ключах. Решение: (а): на `public` ядро передаёт
-  `Authorization` как есть, `Cookie` срезает; `/rpc` покрывает `/rpc/…`, но не `/rpcx`. Если через
-  KeenDNS заголовок не доходит, ключ понадобится принимать и в отдельном заголовке — проверка на
-  роутере за сопровождающим, кода под это нет.
+  `Authorization` как есть, `Cookie` срезает; `/rpc` покрывает `/rpc/…`, но не `/rpcx`. Через KeenDNS
+  заголовок, скорее всего, не дойдёт (nginx прошивки 5.2), и ключ придётся принимать ещё и в
+  отдельном заголовке — проверка за сопровождающим, кода под это нет.
 - **Q2** — инструменты других модулей. Где: `MODULES.md` §0 — запросов модуль → модуль нет. Чем грозит:
   MCP видит только туннели, без маршрутизации, sing-box и серверов. Варианты: (а) вызовы через ядро;
   (б) MCP в ядре рукописным слоем без `rmcp`: в прототипе около 42 КБ, но протокол придётся вести самим;
@@ -378,7 +381,7 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   Варианты: (а) уникальность имён модулей выпуска проверяет тест сборки по всем `mcp.json`,
   инструменты `x-…` не берутся; (б) имя получает префикс модуля. Рекомендация: (а) — имена
   инструментов 2.x сохраняются. Решение: (а), в первой версии; свои инструменты модуль описывает в
-  `mcp.json`.
+  `mcp.json`. Из двух одноимённых не берётся ни один (B35).
 - **Q6** — запрос с заголовком `Origin`. Go его принимает. Клиенты MCP — не страницы браузера, `Origin`
   означает чужую страницу. Варианты: (а) 403; (б) принимать. Рекомендация: (а). Решение: (а).
 - **Q7** — журнал и диагностика ядра (`get_logs`, `get_system_status`): на `core.sock` ручек нет,
@@ -399,13 +402,16 @@ Go-источник: `internal/mcp/`, `internal/storage/mcp_keys.go`, `internal/
   называет описание того модуля, который берёт подсистему (sing-box — вместе с вопросом, заменяет ли
   его `shoes`), а таблица дополняется тогда; (б) маршрутные списки и политики NDMS тоже отдать `core`.
   Рекомендация: (а) — модулю MCP перечень владельцев не нужен, он берёт то, что отдаёт
-  `GET /mcp/tools`. Решение: — .
+  `GET /mcp/tools`. Решение: (а): инструмент даёт тот модуль, который
+  забирает себе саму функцию, и появляется он вместе с ней; заранее все 77 не расписываются.
+  Инструменты sing-box один в один не переезжают: модуль движка опишет свои. `list_connections` —
+  `core`.
 
 Ещё не написано: сокет модуля, `/ready`, `uninstall` и API ключей (следующий PR); транспорт MCP,
 вызов инструментов и манифест — после ручек `mcp.tools` в ядре.
 Не выяснено: как модуль узнаёт выбранный движок, от которого в 2.x зависит список частых инструментов
-(B25; `GET /exclusive` модулю без `exclusive` отвечает 403); доходит ли `Authorization` через KeenDNS;
-какие версии протокола нужны клиентам; сколько памяти модуль занимает на mipsel (прототип на arm64 —
+(B25; `GET /exclusive` модулю без `exclusive` отвечает 403); доходит ли `Authorization` через KeenDNS
+(скорее нет, Q1); какие версии протокола нужны клиентам; сколько памяти модуль занимает на mipsel (прототип на arm64 —
 1,4 МБ RSS в простое).
 
 ## Учёт Go-тестов
