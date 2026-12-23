@@ -197,14 +197,9 @@ async fn talk(mut link: Link, net: Net, tx: &mut Tx, rx: &mut Rx) -> Option<u16>
             tx.feed(Message::Ping(Bytes::new())).await.ok()?;
         }
         tokio::select! {
-            // Пришедший кадр важнее срока, вышедшего одновременно с ним.
+            // Конец сеанса — первым: поток кадров его не задерживает. Пришедший кадр важнее срока,
+            // вышедшего одновременно с ним.
             biased;
-            m = rx.next() => {
-                pong_at = None;
-                if let Err(code) = incoming(&link, m) {
-                    return code;
-                }
-            }
             why = &mut link.gone, if held => match why {
                 Ok(Gone::TakenOver) => return Some(TAKEN),
                 Ok(Gone::Closed) => return Some(CLOSED),
@@ -212,6 +207,12 @@ async fn talk(mut link: Link, net: Net, tx: &mut Tx, rx: &mut Rx) -> Option<u16>
                 // Сеанс кончился сам: дописать `out` до `Out::Exit`.
                 Err(_) => held = false,
             },
+            m = rx.next() => {
+                pong_at = None;
+                if let Err(code) = incoming(&link, m) {
+                    return code;
+                }
+            }
             () = until(pong_at) => return None,
             () = sleep_until(ping_at) => {
                 ping = true;
@@ -681,6 +682,18 @@ pub mod tests {
         a.ws.flush().await.unwrap();
         sleep(PONG_BOUND + SEC).await;
         assert!(busy(&s).await);
+    }
+
+    // Перехват и кадр готовы разом: владелец сеанса в очереди рантайма раньше задачи соединения. Кадр
+    // негодный — по коду видно, что взято первым. Мутация: чтение раньше `gone` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn ws_takeover_beats_arrived_frame() {
+        let mut p = Pair::new();
+        let mut a = Srv::new(&p.hub).open(A).await;
+        let _far = p.far();
+        let (b, ()) = tokio::join!(p.hub.attach(attach(&format!("{B}&takeover=1")).unwrap()), a.text("{"));
+        assert!(b.is_ok());
+        assert_eq!(a.code().await, TAKEN);
     }
 
     // Клиент пропал. Мутации: без срока; срок вдвое больше; `hangup` по таймеру → красный.

@@ -74,10 +74,14 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     // B18: сеанс закрыт, окна получили 1001, запросы в полёте доработаны — всё одним сроком: через 5 с
     // ядро пришлёт SIGKILL. Файл сокета снимает ядро.
     let bound = Instant::now() + HUP_BOUND;
-    tokio::join!(hub.shutdown(), conns.drained(HUP_BOUND));
+    // Первым — приём: соединение, принятое позже остальных, тоже дождутся.
     let _ = down.send(());
-    // Ошибка — срок или паника задачи сервера; её текст уже в stderr.
-    let _ = timeout_at(bound, server).await;
+    let drain = async {
+        // Ошибка — срок или паника задачи сервера; её текст уже в stderr.
+        let _ = timeout_at(bound, server).await;
+        conns.drained(bound.saturating_duration_since(Instant::now())).await;
+    };
+    tokio::join!(hub.shutdown(), drain);
     code
 }
 
@@ -342,20 +346,25 @@ mod tests {
     }
 
     // Н2: программа SIGHUP не слышит, окно не читает и на Close не отвечает, запрос не дочитан.
-    // Мутации: у соединений срок `PONG_BOUND`; ожидания друг за другом; у сервера срока нет → красный.
+    // Новых соединений нет с начала остановки, а не после выхода программы. Мутации: у соединений срок
+    // `PONG_BOUND`; ожидания друг за другом; у сервера срока нет; приём закрыт последним → красный.
     #[tokio::test]
     async fn run_stop_with_silent_client_in_bound() {
         let h = H::new("silent").await;
         let (cfg, mut far, pids) = pair_cfg();
         let _killed = Killed(pids.clone());
-        let m = h.started(cfg).await;
+        let Running { task, stop } = h.started(cfg).await;
         let _a = h.win().await;
         let _far = far.recv().await;
         let mut half = UnixStream::connect(h.sock()).await.unwrap();
         let head = format!("POST {} HTTP/1.1\r\nhost: t\r\nawgm-core-version: {VERSION}\r\ncontent-length: 100\r\n\r\n{{", ws::CLOSE_PATH);
         half.write_all(head.as_bytes()).await.unwrap();
         let t = Instant::now();
-        assert_eq!(within("остановка", m.stop()).await, exit::OK);
+        stop.send(()).unwrap();
+        let closed = async { while UnixStream::connect(h.sock()).await.is_ok() { tokio::time::sleep(Duration::from_millis(1)).await } };
+        within("конец приёма", closed).await;
+        assert!(!dead(pids.only()));
+        assert_eq!(within("остановка", task).await.unwrap(), exit::OK);
         // Часы настоящие: программу ждёт ядро ОС. Предел — меньше 5 с, после которых ядро шлёт SIGKILL.
         assert!(t.elapsed() < HUP_BOUND + Duration::from_millis(1500), "{:?}", t.elapsed());
         assert!(dead(pids.only()));
