@@ -880,7 +880,7 @@ func checkSystemAddressConflict(ipv4, ipv6 string, excludeIfaceNames []string) (
 				continue
 			}
 			if iface.Up {
-				return warnings, fmt.Errorf("%w: address %s already assigned to interface %s", tunnel.ErrAddressInUse, taken, iface.Name)
+				return warnings, &tunnel.AddressInUseError{Address: taken, Iface: iface.Name}
 			}
 			warnings = append(warnings, fmt.Sprintf("address %s is also assigned to %s (interface is down); it will collide if that interface comes up", taken, iface.Name))
 		}

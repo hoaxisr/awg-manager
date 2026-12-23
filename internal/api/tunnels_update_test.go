@@ -298,8 +298,10 @@ type stubTunnelSvc struct {
 	replaceNames   []string
 	startCalls     int
 	startCtxErrs   []error
+	startErr       error
 	restartCalls   int
 	restartCtxErrs []error
+	restartErr     error
 
 	setEnabledCalls      []toggleCall
 	setDefaultRouteCalls []toggleCall
@@ -329,7 +331,7 @@ func (s *stubTunnelSvc) Delete(ctx context.Context, tunnelID string) error {
 func (s *stubTunnelSvc) Start(ctx context.Context, _ string) error {
 	s.startCalls++
 	s.startCtxErrs = append(s.startCtxErrs, ctx.Err())
-	return nil
+	return s.startErr
 }
 func (s *stubTunnelSvc) Stop(ctx context.Context, tunnelID string) error {
 	if s.stopFn != nil {
@@ -340,7 +342,7 @@ func (s *stubTunnelSvc) Stop(ctx context.Context, tunnelID string) error {
 func (s *stubTunnelSvc) Restart(ctx context.Context, _ string) error {
 	s.restartCalls++
 	s.restartCtxErrs = append(s.restartCtxErrs, ctx.Err())
-	return nil
+	return s.restartErr
 }
 func (s *stubTunnelSvc) CheckAddressConflicts(context.Context, string) []string { return nil }
 func (s *stubTunnelSvc) GetState(_ context.Context, tunnelID string) tunnel.StateInfo {
@@ -349,7 +351,10 @@ func (s *stubTunnelSvc) GetState(_ context.Context, tunnelID string) tunnel.Stat
 	}
 	return tunnel.StateInfo{}
 }
-func (s *stubTunnelSvc) SetEnabled(_ context.Context, id string, v bool) error {
+func (s *stubTunnelSvc) SetEnabled(ctx context.Context, id string, v bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.setEnabledCalls = append(s.setEnabledCalls, toggleCall{id, v})
 	return s.setEnabledErr
 }
@@ -1265,5 +1270,76 @@ func TestTunnelReplaceConf_FailedStopRestartsTunnel(t *testing.T) {
 	if stub.restartCalls != 1 || stub.restartCtxErrs[0] != nil || stub.startCalls != 0 {
 		t.Fatalf("ждали один Restart на живом контексте: restart=%d ctx=%v start=%d",
 			stub.restartCalls, stub.restartCtxErrs, stub.startCalls)
+	}
+}
+
+// Туннель не запустился после нашего Stop — автозапуск возвращается, даже
+// если клиент ушёл; выключенный пользователем и удачный запуск не трогаем.
+// Мутации: без keepEnabled в любой из трёх веток, без проверки stored.Enabled,
+// с контекстом запроса — красный.
+func TestTunnelReplaceConf_FailedStartKeepsAutostart(t *testing.T) {
+	boom := errors.New("boom")
+	for name, stub := range map[string]*stubTunnelSvc{
+		"запуск после замены": {startErr: boom},
+		"замена отказала":     {startErr: boom, replaceErr: boom},
+		"остановка отказала":  {restartErr: boom, stopFn: func(context.Context, string) error { return boom }},
+		"запустился":          {},
+	} {
+		for _, enabled := range []bool{true, false} {
+			s := *stub
+			s.stateFn = func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tunnel.StateRunning} }
+			h, store := newTunnelsUpdateHarness(t, &s)
+			if err := store.Create(&storage.AWGTunnel{ID: "awg11", Name: "NL", Enabled: enabled}); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			body, _ := json.Marshal(map[string]string{"content": "[Interface]\n"})
+			h.ReplaceConf(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/tunnels/replace?id=awg11", bytes.NewReader(body)).WithContext(ctx))
+			var want []toggleCall
+			if enabled && name != "запустился" {
+				want = []toggleCall{{"awg11", true}}
+			}
+			if !reflect.DeepEqual(s.setEnabledCalls, want) {
+				t.Errorf("%s, enabled=%v: SetEnabled %v, ждали %v", name, enabled, s.setEnabledCalls, want)
+			}
+		}
+	}
+}
+
+// NativeWG без рукопожатия (Starting, Broken) поднят в NDMS — замена .conf
+// перезапускает его через оркестратор, и отказ запуска доходит до ответа
+// (F1046). Зависший kernel-туннель правится на месте. Мутация: wasRunning
+// только по Running → нет ни Start, ни предупреждения.
+func TestTunnelReplaceConf_StalledNativeWGRestarts(t *testing.T) {
+	for _, tc := range []struct {
+		backend string
+		state   tunnel.State
+		starts  int
+	}{
+		{"nativewg", tunnel.StateStarting, 1},
+		{"nativewg", tunnel.StateBroken, 1},
+		{"kernel", tunnel.StateStarting, 0},
+	} {
+		stub := &stubTunnelSvc{
+			stateFn: func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tc.state} },
+			getFn: func(_ context.Context, id string) (*service.TunnelWithStatus, error) {
+				return &service.TunnelWithStatus{ID: id}, nil
+			},
+			startErr: &tunnel.AddressInUseError{Address: "10.2.0.2/32", Iface: "Wireguard2", Name: "Proton"},
+		}
+		h, store := newTunnelsUpdateHarness(t, stub)
+		if err := store.Create(&storage.AWGTunnel{ID: "awg11", Name: "NL", Backend: tc.backend}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		body, _ := json.Marshal(map[string]string{"content": "[Interface]\n"})
+		rec := httptest.NewRecorder()
+		h.ReplaceConf(rec, httptest.NewRequest(http.MethodPost, "/tunnels/replace?id=awg11", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK || stub.startCalls != tc.starts {
+			t.Fatalf("%s/%v: код %d, запусков %d, ждали %d; %s", tc.backend, tc.state, rec.Code, stub.startCalls, tc.starts, rec.Body)
+		}
+		if got := strings.Contains(rec.Body.String(), "«Proton» (Wireguard2)"); got != (tc.starts > 0) {
+			t.Fatalf("%s/%v: причина в ответе = %v: %s", tc.backend, tc.state, got, rec.Body)
+		}
 	}
 }

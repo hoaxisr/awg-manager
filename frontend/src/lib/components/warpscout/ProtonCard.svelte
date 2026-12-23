@@ -51,7 +51,16 @@
 	}
 
 	function apply(req: WarpApplyRequest): void {
-		void run(() => api.warpscoutApply(req), req.action === 'create' ? m.proton_created() : m.proton_switched(), true);
+		void run(
+			async () => {
+				const { tunnel: created } = await api.warpscoutApply(req);
+				if (created?.startError) {
+					notifications.warning(m.warpscout_created_not_started({ name: created.name, reason: created.startError }));
+				}
+			},
+			req.action === 'create' ? m.proton_created() : m.proton_switched(),
+			true,
+		);
 	}
 
 	/** Обновление может кончиться новым ключом: прежний Proton уже не продлевает. */

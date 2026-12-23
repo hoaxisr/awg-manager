@@ -741,7 +741,7 @@ func sub(m map[string]any, keys ...string) (map[string]any, bool) {
 	return cur, cur != nil
 }
 
-// statusError — вложенный конверт отказа, который ловит command.ndmsStatusErrors.
+// statusError — вложенный конверт отказа, который ловит command.StatusErrors.
 func statusError(msgs ...string) json.RawMessage {
 	st := make([]map[string]string, len(msgs))
 	for i, m := range msgs {

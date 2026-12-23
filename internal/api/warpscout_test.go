@@ -474,6 +474,55 @@ func TestWarpOps_CreateCascadeRollsBackWhenViaFails(t *testing.T) {
 	}
 }
 
+// F1046: туннель создан, но роутер отказал в запуске — создание удалось, а
+// причина уходит в ответ. Мутация: без StartError — пусто, красный.
+func TestWarpOps_CreateReportsStartRefusal(t *testing.T) {
+	ops, svc, store, _ := newWarpOpsHarness(t, map[string]tunnel.State{"awg60": tunnel.StateStopped})
+	svc.importFn = func(_ context.Context, _, name, backend string) (*service.TunnelWithStatus, error) {
+		seedWarpTunnel(t, store, "awg60", backend)
+		return &service.TunnelWithStatus{ID: "awg60", Name: name}, nil
+	}
+	svc.startErr = &tunnel.AddressInUseError{Address: "172.16.0.2", Iface: "Wireguard2", Name: "WARP HEL"}
+
+	ref, err := ops.Create(context.Background(), warpscout.TargetNative, "WARP FRA", "[Interface]\n", warpscout.CreateOptions{})
+	if err != nil || ref == nil {
+		t.Fatalf("ref=%v err=%v: отказ старта не должен отменять создание", ref, err)
+	}
+	if ref.StartError != svc.startErr.Error() {
+		t.Fatalf("StartError = %q, ждали %q", ref.StartError, svc.startErr)
+	}
+}
+
+// refusingUpPoster — роутер без конфликтов во всём, кроме `up`.
+type refusingUpPoster struct{ *ndmsquery.FakeNDMS }
+
+func (p refusingUpPoster) Post(ctx context.Context, payload any) (json.RawMessage, error) {
+	if b, _ := json.Marshal(payload); strings.Contains(string(b), `"up":true`) {
+		return json.RawMessage(`{"interface":{"Wireguard0":{"up":{"status":[{"status":"error",
+			"message":"\"Wireguard0\": network 172.16.0.2/32 conflicts with interface \"Wireguard2\"."}]}}}}`), nil
+	}
+	return p.FakeNDMS.Post(ctx, payload)
+}
+
+// То же для системного туннеля: причина на русском и с именем держателя.
+func TestWarpOps_CreateSystemReportsStartRefusal(t *testing.T) {
+	f := ndmsquery.NewFakeNDMS(ndms.Interface{ID: "Wireguard2", Type: "Wireguard", Description: "WARP HEL"})
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: f, Logger: ndmsquery.NopLogger(), IsOS5: func() bool { return true }})
+	poster := refusingUpPoster{f}
+	cmds := ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Queries: queries, IsOS5: func() bool { return true },
+		Save: ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil)})
+	ops := &WarpTunnelOps{Commands: cmds, Queries: queries,
+		System: &stubSystemTunnelSvc{queries: queries, cmds: cmds, tunnel: &ndms.SystemWireguardTunnel{ID: "Wireguard0"}}}
+
+	ref, err := ops.Create(context.Background(), warpscout.TargetSystem, "WARP FRA", "[Interface]\n", warpscout.CreateOptions{})
+	if err != nil || ref == nil {
+		t.Fatalf("ref=%v err=%v: отказ up не должен отменять создание", ref, err)
+	}
+	if !strings.Contains(ref.StartError, "172.16.0.2/32 пересекается с включённым интерфейсом «WARP HEL» (Wireguard2)") {
+		t.Fatalf("StartError = %q", ref.StartError)
+	}
+}
+
 // Get одного туннеля без привязки не опрашивает состояние остальных: сторож
 // зовёт его на каждой проверке, и лишние запросы шли бы в NDMS каждый тик.
 func TestWarpOps_GetWithoutViaQueriesOnlyItself(t *testing.T) {

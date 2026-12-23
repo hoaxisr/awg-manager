@@ -7363,6 +7363,7 @@
 	"warpscout_license_unverified_hint": "Ключ лицензии уже отправлен в Cloudflare (устройство могло появиться в приложении 1.1.1.1), но проверить тариф WARP+ не удалось. Введите ключ повторно позже, чтобы обновить статус.",
 	"warpscout_acct_plus_unverified_chip": "WARP (проверить)",
 	"warpscout_acct_unverified_pill": "тариф не подтверждён",
+	"warpscout_created_not_started": "Туннель «{name}» создан, но не запущен: {reason}",
 	"warpscout_created_license_warn": "Туннель «{name}» — предупреждение WARP+: {reason}",
 	"warpscout_license_warn_device_limit": "достигнут лимит устройств по ключу (максимум 5) — удалите лишние в приложении 1.1.1.1",
 	"warpscout_license_warn_invalid_key": "Cloudflare отверг ключ как неверный",

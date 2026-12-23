@@ -1212,6 +1212,13 @@ func (o *Orchestrator) updateState(action Action) {
 	}
 }
 
+// NoteStopped сообщает, что туннель остановлен мимо оркестратора и поднять его
+// не удалось: иначе кэш считал бы его работающим и «Запустить» был бы пустым.
+// Зовут под WithTunnelLock.
+func (o *Orchestrator) NoteStopped(tunnelID string) {
+	o.updateState(Action{Type: ActionStopNativeWG, Tunnel: tunnelID})
+}
+
 // QuiescentUntil returns the tunnel's current boot-quiescence deadline (the
 // time until which a just-(re)started tunnel is considered "coming up"), or
 // the zero time if the tunnel is unknown or no bring-up was attempted this

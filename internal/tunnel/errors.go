@@ -52,6 +52,23 @@ var (
 	ErrInterfaceGone = errors.New("интерфейс туннеля снят в NDMS")
 )
 
+// AddressInUseError — адрес пересекается с адресом другого включённого интерфейса.
+type AddressInUseError struct {
+	Address string
+	Iface   string // имя интерфейса: "Wireguard2", "opkgtun13"
+	Name    string // описание интерфейса; пусто — не известно
+}
+
+func (e *AddressInUseError) Error() string {
+	holder := e.Iface
+	if e.Name != "" && e.Name != e.Iface {
+		holder = fmt.Sprintf("«%s» (%s)", e.Name, e.Iface)
+	}
+	return fmt.Sprintf("адрес %s пересекается с включённым интерфейсом %s. Смените адрес или выключите один из интерфейсов", e.Address, holder)
+}
+
+func (e *AddressInUseError) Is(target error) bool { return target == ErrAddressInUse }
+
 // OpError represents an error that occurred during a tunnel operation.
 // It provides context about which operation failed and in which component.
 type OpError struct {

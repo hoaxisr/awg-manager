@@ -548,7 +548,7 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 	}
 	if enabled {
 		if err := s.rciInterfaceUp(ctx, iface); err != nil {
-			return fmt.Errorf("interface up: %w", err)
+			return err
 		}
 	} else {
 		if err := s.rciInterfaceDown(ctx, iface); err != nil {
@@ -585,7 +585,7 @@ func (s *Service) RestartOrStart(ctx context.Context, id string) error {
 	}
 
 	if err := s.rciInterfaceUp(ctx, iface); err != nil {
-		return fmt.Errorf("interface up: %w", err)
+		return err
 	}
 
 	s.log.Info("managed server restart-or-start", "interface", server.InterfaceName, "wasUp", wasUp)
