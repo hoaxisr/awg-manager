@@ -3,7 +3,8 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { LoadingSpinner } from '$lib/components/layout';
-	import { auth, logoutRequest } from '$lib/stores/auth';
+	import { auth } from '$lib/stores/auth';
+	import { logoutRequest } from '$lib/stores/logoutRequest';
 
 	onMount(async () => {
 		if (logoutRequest.pending) await auth.logout();

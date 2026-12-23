@@ -7,7 +7,7 @@
 	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
 	import { theme, type ThemeModePreference } from '$lib/stores/theme';
 	import { handleVersionBadgeClick } from '$lib/utils/versionBadgeEasterEgg';
-	import { logoutRequest } from '$lib/stores/auth';
+	import { logoutRequest } from '$lib/stores/logoutRequest';
 
 	interface Props {
 		open: boolean;

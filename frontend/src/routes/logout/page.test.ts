@@ -18,7 +18,7 @@ vi.mock('$lib/stores/auth', async (orig) => {
 });
 
 import { m } from '$lib/i18n';
-import { logoutRequest } from '$lib/stores/auth';
+import { logoutRequest } from '$lib/stores/logoutRequest';
 import AppDrawer from '$lib/components/layout/AppDrawer.svelte';
 import Page from './+page.svelte';
 
