@@ -313,7 +313,7 @@ struct ModuleOut<'a> {
     ui: &'a Ui,
 }
 
-/// B20: прежняя версия модуля, которого в этом выпуске нет, — только удалить.
+/// B20: прежняя версия модуля, которого в этом выпуске нет (или нет под это ядро), — только удалить.
 const NOT_IN_RELEASE: &str = "в этом выпуске модуля нет";
 /// Каталог выпуска пуст — не прочитан (нет файла, битый, чужая версия, П10): «модуля нет» было
 /// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
@@ -337,8 +337,9 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
     if m.is_some() && matches!(i.state, Stopped | Failed | Waiting | Outdated) {
         actions.push("reset");
     }
+    let in_release = catalog.get(i.name.as_str()).is_some_and(|e| e.archives.contains_key(ARCH));
     if i.source == Source::Disk {
-        if catalog.get(i.name.as_str()).is_some_and(|e| e.archives.contains_key(ARCH)) {
+        if in_release {
             actions.push("install");
         }
         actions.push("uninstall");
@@ -361,7 +362,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         },
         description: m.map_or(&NO_TEXT, |m| &m.description),
         state: i.state,
-        reason: i.reason.as_deref().filter(|_| failed).or((i.state == Outdated && catalog.get(i.name.as_str()).is_none())
+        reason: i.reason.as_deref().filter(|_| failed).or((i.state == Outdated && !in_release)
             .then_some(if catalog.modules.is_empty() { CATALOG_UNREAD } else { NOT_IN_RELEASE })),
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
@@ -795,17 +796,19 @@ mod tests {
     }
 
     // B14, B20. Повреждённый модуль — название из каталога выпуска, нет там — имя; `outdated`
-    // вне каталога — «в этом выпуске модуля нет», в каталоге — без причины. Мутации: название
-    // всегда имя; причина всем `outdated`; причина никому → красный.
+    // вне каталога или без архива под это ядро — «в этом выпуске модуля нет» и без «Обновить», с
+    // архивом — без причины. Мутации: название всегда имя; причина всем `outdated`; причина никому;
+    // причина только по имени в каталоге → красный.
     #[tokio::test]
     async fn modules_list_broken_and_outdated_rows() {
         let mut x = hx().await;
         let h = "0".repeat(64);
-        let entry = |n: &str, ru: &str| {
+        let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
+        let entry = |n: &str, ru: &str, arch: &str| {
             json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "requires": [],
-                "archives": {"mipsel": {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
+                "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
         };
-        let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа"), entry("pp", "Пэ")]});
+        let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
         x.catalog = awgm_proto::catalog::Catalog::parse(c.to_string().as_bytes()).unwrap();
         let d = x.d.join("mods");
         let old = |name: &str| {
@@ -815,18 +818,21 @@ mod tests {
         };
         let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), reason: "файлы модуля повреждены: x".into() });
         let mut tap = x.w.bus.tap();
-        let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp"))]).unwrap();
+        let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
         let m = x.registry(reg);
         until(&mut tap, &m, "oo", ModuleState::Outdated).await;
         until(&mut tap, &m, "pp", ModuleState::Outdated).await;
+        until(&mut tap, &m, "qq", ModuleState::Outdated).await;
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
         let row = |n: &str| v.as_array().unwrap().iter().find(|r| r["name"] == n).unwrap().clone();
-        let (aa, zz, oo, pp) = (row("aa"), row("zz"), row("oo"), row("pp"));
+        let (aa, zz, pp) = (row("aa"), row("zz"), row("pp"));
         assert_eq!((&aa["title"], &aa["state"], aa.get("version")), (&json!({"ru": "Альфа", "en": "aa"}), &json!("failed"), None), "{aa}");
         assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
-        assert_eq!((&oo["state"], &oo["reason"]), (&json!("outdated"), &json!("в этом выпуске модуля нет")), "{oo}");
-        assert_eq!((&pp["state"], pp.get("reason")), (&json!("outdated"), None), "{pp}");
+        for r in [row("oo"), row("qq")] {
+            assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске модуля нет"), &json!(["reset", "uninstall"])), "{r}");
+        }
+        assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
         m.shutdown().await;
     }
 
