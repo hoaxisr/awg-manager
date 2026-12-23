@@ -492,6 +492,15 @@ mod tests {
             );
         }
 
+        /// Waits until the stand-in of `SERVING` has answered a SIGHUP: two
+        /// signals that come before the shell runs its trap are one.
+        fn hung_up(&self) {
+            self.events
+                .iter()
+                .find(|event| matches!(event, Event::Line(l) if l.contains("Reload rejected")))
+                .expect("the answer to a signal");
+        }
+
         /// The run of the next start or reload that shoes finished.
         fn settled(&self) -> u64 {
             self.events
@@ -804,6 +813,7 @@ mod tests {
         let (third, _, refused_third) = changed(&second);
 
         reload(&mut fixture, &second, status(&first, 0, "null"));
+        fixture.hung_up();
         reload(&mut fixture, &third, status(&first, 0, "null"));
         assert_eq!(
             fixture.on_settled(&status(&first, 1, &refused_second)),
@@ -836,6 +846,7 @@ mod tests {
         let (third, _, refused_third) = changed(&second);
 
         reload(&mut fixture, &second, status(&first, 0, "null"));
+        fixture.hung_up();
         reload(&mut fixture, &third, status(&first, 0, "null"));
         let applied =
             format!(r#"{{"applied":true,"configSha256":["{second_hash}"],"error":null}}"#);
@@ -902,6 +913,7 @@ mod tests {
         let (second, second_hash, _) = changed(&accepted);
         let (third, _, _) = changed(&second);
         reload(&mut fixture, &second, status(&first, 0, "null"));
+        fixture.hung_up();
         reload(&mut fixture, &third, status(&first, 0, "null"));
         let applied =
             format!(r#"{{"applied":true,"configSha256":["{second_hash}"],"error":null}}"#);
