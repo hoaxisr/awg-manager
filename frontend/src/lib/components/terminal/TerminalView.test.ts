@@ -23,6 +23,8 @@ vi.mock('$lib/stores/theme', async () => ({
 	theme: (await import('svelte/store')).readable({}),
 	resolveThemeTokens: () => ({}),
 }));
+const { terminalStatus } = vi.hoisted(() => ({ terminalStatus: vi.fn() }));
+vi.mock('$lib/api/client', () => ({ api: { terminalStatus } }));
 vi.mock('$lib/utils/xterm-theme', () => ({ buildXtermTheme: () => ({}) }));
 
 import TerminalView from './TerminalView.svelte';
@@ -30,6 +32,8 @@ import TerminalView from './TerminalView.svelte';
 class FakeSocket {
 	static OPEN = 1;
 	static all: FakeSocket[] = [];
+	/** Сервер отвечает на рукопожатие отказом (409). */
+	static refuse = false;
 	readyState = 1;
 	binaryType = '';
 	onopen: ((ev: Event) => void) | null = null;
@@ -38,7 +42,11 @@ class FakeSocket {
 	onmessage: ((ev: MessageEvent) => void) | null = null;
 	constructor() {
 		FakeSocket.all.push(this);
-		queueMicrotask(() => this.onopen?.(new Event('open')));
+		queueMicrotask(() => {
+			if (!FakeSocket.refuse) return this.onopen?.(new Event('open'));
+			this.onerror?.(new Event('error'));
+			this.drop(1006);
+		});
 	}
 	send() {}
 	close() {}
@@ -49,20 +57,22 @@ class FakeSocket {
 	}
 }
 
+beforeEach(() => {
+	FakeSocket.all = [];
+	FakeSocket.refuse = false;
+	vi.stubGlobal('WebSocket', FakeSocket);
+	vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+});
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
+
 // F1042: `exit` — конец сеанса, а не обрыв.
 describe('TerminalView: конец сеанса и обрыв', () => {
 	const onreconnect = vi.fn(async () => {});
 
-	beforeEach(() => {
-		FakeSocket.all = [];
-		onreconnect.mockClear();
-		vi.stubGlobal('WebSocket', FakeSocket);
-		vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-	});
-	afterEach(() => {
-		cleanup();
-		vi.unstubAllGlobals();
-	});
+	beforeEach(() => onreconnect.mockClear());
 
 	async function connected() {
 		render(TerminalView, { props: { onreconnect } });
@@ -90,5 +100,40 @@ describe('TerminalView: конец сеанса и обрыв', () => {
 		await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
 		expect(onreconnect).toHaveBeenCalledOnce();
 		expect(screen.queryByText(m.terminal_view_ended())).not.toBeInTheDocument();
+	});
+});
+
+// Причину отказа рукопожатия браузер не отдаёт — её называет состояние терминала.
+describe('TerminalView: подключиться не удалось', () => {
+	async function refused(status: () => Promise<unknown>) {
+		FakeSocket.refuse = true;
+		terminalStatus.mockReset().mockImplementation(status);
+		const onbusy = vi.fn();
+		const onerror = vi.fn();
+		const onreconnect = vi.fn(async () => {});
+		render(TerminalView, { props: { onbusy, onerror, onreconnect } });
+		await waitFor(() => expect(onbusy.mock.calls.length + onerror.mock.calls.length).toBe(1));
+		expect(FakeSocket.all).toHaveLength(1);
+		expect(onreconnect).not.toHaveBeenCalled();
+		return { onbusy, onerror };
+	}
+
+	it('сеанс открыт в другой вкладке — «занят», а не ошибка', async () => {
+		const { onbusy, onerror } = await refused(async () => ({ installed: true, running: true, sessionActive: true }));
+		expect(onbusy).toHaveBeenCalledOnce();
+		expect(onerror).not.toHaveBeenCalled();
+	});
+
+	it('сеанс свободен или состояние не прочитать — ошибка подключения', async () => {
+		for (const status of [
+			async () => ({ installed: true, running: true, sessionActive: false }),
+			async () => Promise.reject(new Error('down')),
+		]) {
+			FakeSocket.all = [];
+			const { onbusy, onerror } = await refused(status);
+			expect(onerror).toHaveBeenCalledExactlyOnceWith(m.terminal_view_err_connect());
+			expect(onbusy).not.toHaveBeenCalled();
+			cleanup();
+		}
 	});
 });

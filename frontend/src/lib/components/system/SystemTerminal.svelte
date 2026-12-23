@@ -49,7 +49,7 @@
 			if (!status.installed) {
 				pageState = 'not-installed';
 			} else if (status.sessionActive) {
-				pageState = 'active';
+				pageState = 'session-busy';
 			} else {
 				pageState = compact ? 'idle' : 'active';
 				if (!compact) {
@@ -176,6 +176,7 @@
 				{compact}
 				onclose={handleTerminalClose}
 				onerror={handleTerminalError}
+				onbusy={() => (pageState = 'session-busy')}
 				onreconnect={handleTerminalReconnect}
 			/>
 		</div>

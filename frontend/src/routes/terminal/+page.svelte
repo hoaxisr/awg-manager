@@ -123,6 +123,7 @@
 				compact={false}
 				onclose={handleTerminalClose}
 				onerror={handleTerminalError}
+				onbusy={() => (pageState = 'session-busy')}
 				onreconnect={handleTerminalReconnect}
 			/>
 		</div>
