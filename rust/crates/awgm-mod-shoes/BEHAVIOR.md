@@ -45,8 +45,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   `0.3.8-awgm.3`: `0.3.8-awgm.2` has no `--ready-fd` (B58), and
   `0.3.8-awgm.1` also refuses `close_on_failure` (B34) and `dns_https_records`
   (B17) as unknown fields). Versions compare by number, the marker's last; the build part
-  does not count. Failure: a path that cannot be examined is an error, not
-  "absent".
+  does not count. `-V` is run once while the file of the binary is the same one
+  (device, inode, size, change times), so an updated binary is asked again; a
+  binary that could not be run is tried again. Failure: a path that cannot be
+  examined is an error, not "absent".
 - **B3 - TUN is the only capture method.** Source: agreed scope. No tproxy,
   redirect or socks listener is written.
 
@@ -429,7 +431,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   complete, at either step, events do not start shoes: the right may still be
   held. That ends when the user enables or disables once more, when the module
   starts again, or when the right turns out to be gone, which is then the normal
-  loss of it (B43).
+  loss of it (B43). The state keeps why: `shoes.not_ready` with what the binary
+  is for a refused enable, `shoes.right_not_freed` with the core's answer for a
+  right that was not given back.
 
 - **B45 - Convergence.** Source: `MODULES.md` §4 step 4, `rust/AGENTS.md`. On
   start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, and after a
@@ -492,7 +496,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   that is no longer the module's stays. Then,
   as 2.x configures it: `security-level public`, the address `172.18.0.1/30` and
   `fdfe:dcba:9876::1`, permit-all ACLs for IPv4 and IPv6, MTU 1500 with MSS by
-  path MTU, up. shoes creates the kernel device `opkgtunN` itself, as sing-box
+  path MTU, up, in three writes: the IPv4 settings, the IPv6 ACL, the rest.
+  Firmware without IPv6 ACLs answers `no such command`, which is tolerated of
+  the IPv6 write only. A permit rule is not added to a list that the
+  configuration of the interface (`GET /ndms/rci/show/rc/interface/<id>`,
+  `ip.access-group` and `ipv6.access-group`) shows as bound: the rule is added
+  before the binding, and adding it again makes the router log an error line.
+  When the read fails or has another form, the rule is added and the answer
+  `a duplicate was found` tolerated; that form is not confirmed on a router.
+  shoes creates the kernel device `opkgtunN` itself, as sing-box
   does in 2.x (shoes `docs/.../config/tun.md`). When the interface is destroyed
   from outside, shoes is stopped and both are made again. No RCI form here is
   confirmed on a router.

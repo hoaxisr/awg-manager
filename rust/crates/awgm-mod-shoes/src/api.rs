@@ -28,7 +28,7 @@ use tokio::sync::oneshot;
 use crate::config::{GROUP_CHECK_URL, Secret, render};
 use crate::controller::{Client, ControllerError, Delay};
 use crate::data::{Data, GroupKindModel, Model};
-use crate::engine::{EngineInfo, Feature, MINIMUM_VERSION, detect, missing_features};
+use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 
@@ -41,7 +41,7 @@ pub struct St {
     pub store: StoreHandle<Data>,
     pub tx: Sender<Msg>,
     pub shared: Arc<Mutex<Shared>>,
-    pub executable: PathBuf,
+    pub engine: Arc<Engine>,
     pub run_dir: PathBuf,
     /// The directory of the data file.
     pub data_dir: PathBuf,
@@ -137,8 +137,8 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 }
 
 async fn engine(st: &St) -> Result<Result<EngineInfo, String>, Fail> {
-    let executable = st.executable.clone();
-    blocking(move || detect(&executable, MINIMUM_VERSION).map_err(|e| e.to_string())).await
+    let engine = Arc::clone(&st.engine);
+    blocking(move || engine.detect().map_err(|e| e.to_string())).await
 }
 
 #[derive(Serialize)]
@@ -305,7 +305,7 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     let Ok(engine @ EngineInfo::Ready { .. }) = engine(st).await? else {
         return Ok(());
     };
-    let executable = st.executable.clone();
+    let executable = st.engine.executable().to_path_buf();
     let checked = blocking(move || {
         std::fs::create_dir_all(&dir).map_err(CheckError::Io)?;
         let file = ConfigFile::in_dir(&dir);

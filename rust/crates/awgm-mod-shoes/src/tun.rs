@@ -87,33 +87,70 @@ pub async fn configure(core: &Core, id: &str) -> Result<(), CoreError> {
     let set = |settings: Value| json!({ "interface": { id: settings } });
     let parse = |line: String| json!({ "parse": line });
     let acl = format!("_WEBADMIN_{id}");
-    let cmds = vec![
+    // A list that is bound to the interface has its permit rule: it is added
+    // before the binding. Adding it again makes the router log an error.
+    let (bound4, bound6) = bound(core, id, &acl).await;
+
+    let mut ipv4 = vec![
         set(json!({ "security-level": { "public": true } })),
         set(json!({ "ip": { "address": { "no": true } } })),
         set(json!({ "ip": { "address": { "address": ADDRESS4, "mask": MASK4 } } })),
         set(
             json!({ "ipv6": { "address": [{ "no": true }, { "block": format!("{ADDRESS6}/128") }] } }),
         ),
-        parse(format!(
+    ];
+    if !bound4 {
+        ipv4.push(parse(format!(
             "access-list {acl} permit ip 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0"
-        )),
-        parse(format!("interface {id} ip access-group {acl} in")),
-        parse(format!("access-list {acl} auto-delete")),
-        parse(format!("ipv6 access-list {acl} permit ipv6 ::/0 ::/0")),
-        parse(format!("interface {id} ipv6 access-group {acl} in")),
-        parse(format!("ipv6 access-list {acl} auto-delete")),
+        )));
+    }
+    ipv4.push(parse(format!("interface {id} ip access-group {acl} in")));
+    ipv4.push(parse(format!("access-list {acl} auto-delete")));
+    // A rule that is there already.
+    let duplicate = "a duplicate was found";
+    write(core, ipv4, &[duplicate]).await?;
+
+    let mut ipv6 = Vec::new();
+    if !bound6 {
+        ipv6.push(parse(format!(
+            "ipv6 access-list {acl} permit ipv6 ::/0 ::/0"
+        )));
+    }
+    ipv6.push(parse(format!("interface {id} ipv6 access-group {acl} in")));
+    ipv6.push(parse(format!("ipv6 access-list {acl} auto-delete")));
+    // Firmware without IPv6 ACLs.
+    let tolerate = [
+        duplicate,
+        "no such command: access-list",
+        "no such command: access-group",
+    ];
+    write(core, ipv6, &tolerate).await?;
+
+    let rest = vec![
         set(
             json!({ "ip": { "mtu": crate::data::TUN_MTU, "tcp": { "adjust-mss": { "pmtu": true } } } }),
         ),
         set(json!({ "up": true })),
     ];
-    // A rule that is there already, and firmware without IPv6 ACLs.
-    let tolerate = [
-        "a duplicate was found",
-        "no such command: access-list",
-        "no such command: access-group",
-    ];
-    write(core, cmds, &tolerate).await
+    write(core, rest, &[]).await
+}
+
+/// Whether the router's configuration of the interface has `acl` bound for
+/// IPv4 and for IPv6. What cannot be read counts as not bound.
+async fn bound(core: &Core, id: &str, acl: &str) -> (bool, bool) {
+    let Ok(config) = core.ndms_rci(&format!("show/rc/interface/{id}")).await else {
+        return (false, false);
+    };
+    let has = |family: &str| {
+        let group = &config[family]["access-group"];
+        // A list, or a single entry as an object.
+        let entries = match group.as_array() {
+            Some(list) => list.as_slice(),
+            None => std::slice::from_ref(group),
+        };
+        entries.iter().any(|e| e["acl"] == acl)
+    };
+    (has("ip"), has("ipv6"))
 }
 
 /// Whether routes are added as rejecting ones, the `reject` of 2.x
@@ -291,6 +328,60 @@ mod tests {
             routes_of(&core, "OpkgTun0").await.expect("read"),
             ["203.0.113.0/24", "192.0.2.7/32", "2001:db8::/32"]
         );
+    }
+
+    // B50: firmware without IPv6 ACLs is tolerated for the IPv6 commands only,
+    // and a list that is bound already gets no rule again.
+    #[tokio::test]
+    async fn b50_the_access_lists_of_the_two_families() {
+        let dir = TestDir::new("tun");
+        let socket = dir.path().join("c.sock");
+        let fake = FakeCore::start(&socket).await;
+        fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));
+        let writes = || {
+            fake.requests()
+                .into_iter()
+                .filter(|r| r.path == "/ndms/write")
+                .map(|r| {
+                    let cmds = r.body["cmds"].as_array().expect("commands").clone();
+                    let lines: Vec<String> = cmds
+                        .iter()
+                        .filter_map(|c| c["parse"].as_str().map(str::to_owned))
+                        .collect();
+                    (lines, r.body["tolerate"].clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        configure(&core, "OpkgTun0").await.expect("set up");
+        let first = writes();
+        assert_eq!(first.len(), 3);
+        for (lines, tolerate) in &first {
+            let ipv6 = lines.iter().any(|l| l.starts_with("ipv6 "));
+            let excuses = tolerate
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t == "no such command: access-list"));
+            assert_eq!(excuses, ipv6, "{lines:?}");
+        }
+        let permits = |writes: &[(Vec<String>, Value)]| {
+            writes
+                .iter()
+                .flat_map(|w| &w.0)
+                .filter(|l| l.contains(" permit "))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(permits(&first).len(), 2);
+
+        let group = json!({"acl": "_WEBADMIN_OpkgTun0", "in": true});
+        fake.rule(
+            "GET",
+            "/ndms/rci/show/rc/interface/OpkgTun0",
+            200,
+            json!({"ip": {"access-group": [group]}, "ipv6": {"access-group": group}}),
+        );
+        configure(&core, "OpkgTun0").await.expect("set up");
+        assert_eq!(permits(&writes()[3..]), Vec::<String>::new());
     }
 
     // B61: what of a removal and of an addition may be refused. Mutations:

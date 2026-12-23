@@ -26,7 +26,7 @@ use crate::api::Fail;
 use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{Data, ListState, OverLimit, Owned, RULE_CACHE_DIR, Unrouted};
-use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
+use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
 use crate::log;
@@ -182,7 +182,7 @@ pub struct Manager {
     rt: Handle,
     host: Arc<ToManager>,
     shared: Arc<Mutex<Shared>>,
-    executable: PathBuf,
+    engine: Arc<Engine>,
     run_dir: PathBuf,
     data_dir: PathBuf,
     secret: Secret,
@@ -265,7 +265,7 @@ pub struct Setup {
     pub core: Core,
     pub store: StoreHandle<Data>,
     pub shared: Arc<Mutex<Shared>>,
-    pub executable: PathBuf,
+    pub engine: Arc<Engine>,
     pub run_dir: PathBuf,
     /// The directory of the data file.
     pub data_dir: PathBuf,
@@ -281,7 +281,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         rt: Handle::current(),
         host: Arc::new(ToManager(tx)),
         shared: setup.shared,
-        executable: setup.executable,
+        engine: setup.engine,
         run_dir: setup.run_dir,
         data_dir: setup.data_dir,
         secret: setup.secret,
@@ -506,7 +506,7 @@ impl Manager {
 
     /// shoes and its configuration.
     fn run_engine(&mut self, iface: Result<Iface, CoreError>) {
-        let engine = match detect(&self.executable, MINIMUM_VERSION) {
+        let engine = match self.engine.detect() {
             Ok(engine @ EngineInfo::Ready { .. }) => engine,
             Ok(other) => {
                 self.stop_engine();
@@ -555,7 +555,7 @@ impl Manager {
         }
         if self.supervisor.is_none() {
             let file = ConfigFile::in_dir(&self.run_dir);
-            match LaunchSpec::authorize(&self.executable, file, &engine) {
+            match LaunchSpec::authorize(self.engine.executable(), file, &engine) {
                 Ok(spec) => self.supervisor = Some(Supervisor::new(spec, Arc::clone(&self.host))),
                 Err(e) => return self.problem("shoes.not_ready", e),
             }
@@ -897,7 +897,7 @@ impl Manager {
                 self.last_error = self
                     .last_error
                     .take()
-                    .filter(|e| e.code.starts_with("shoes.firc"));
+                    .filter(|e| e.code.starts_with("shoes.firc") || e.code == "shoes.not_ready");
             }
             Err(e) => self.problem("shoes.teardown_failed", e),
         }
@@ -905,10 +905,13 @@ impl Manager {
 
     /// B44, B55. The answer waits while `fircd --release` runs.
     fn enable(&mut self, done: Done) -> Answer {
-        if !matches!(
-            detect(&self.executable, MINIMUM_VERSION),
-            Ok(EngineInfo::Ready { .. })
-        ) {
+        let why = match self.engine.detect() {
+            Ok(EngineInfo::Ready { .. }) => None,
+            Ok(other) => Some(format!("{other:?}")),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = why {
+            self.problem("shoes.not_ready", why);
             let fail = Fail::module(409, "shoes.not_ready", "shoes is not ready to run");
             return answer(vec![done], Err(fail));
         }
@@ -1010,8 +1013,10 @@ impl Manager {
             return Err(Fail::module(502, "shoes.teardown_failed", e.to_string()));
         }
         self.last_error = None;
-        self.block(self.core.exclusive_free())
-            .map_err(Fail::from_core)?;
+        if let Err(e) = self.block(self.core.exclusive_free()) {
+            self.problem("shoes.right_not_freed", &e);
+            return Err(Fail::from_core(e));
+        }
         self.disable_incomplete = false;
         Ok(())
     }

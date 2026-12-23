@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use crate::api;
 use crate::config::Secret;
 use crate::data::SCHEMA;
+use crate::engine::Engine;
 use crate::firc::Firc;
 use crate::log;
 use crate::manager::{self, Msg, Setup, Shared};
@@ -49,7 +50,7 @@ pub async fn run(
     };
     let core = Core::from_env(&env, NAME.parse().expect("a valid module name"));
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let executable = env.module_dir.join("bin/shoes");
+    let engine = Arc::new(Engine::new(env.module_dir.join("bin/shoes")));
     let data_dir = env
         .data_file
         .parent()
@@ -59,7 +60,7 @@ pub async fn run(
         core: core.clone(),
         store: store.clone(),
         shared: Arc::clone(&shared),
-        executable: executable.clone(),
+        engine: Arc::clone(&engine),
         run_dir: env.run_dir.clone(),
         data_dir: data_dir.clone(),
         secret,
@@ -73,7 +74,7 @@ pub async fn run(
         store,
         tx: tx.clone(),
         shared,
-        executable,
+        engine,
         run_dir: env.run_dir.clone(),
         data_dir,
         validating: Arc::default(),

@@ -2,8 +2,10 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use crate::lines::for_each_line;
 
@@ -183,6 +185,62 @@ pub fn detect(executable: &Path, minimum: Version) -> Result<EngineInfo, DetectE
         ));
     }
     Ok(EngineInfo::Ready { version, build })
+}
+
+/// The executor of one path, asked for its version once while its file is the
+/// same one: an update of the binary is asked again.
+pub struct Engine {
+    executable: PathBuf,
+    seen: Mutex<Option<(Stamp, EngineInfo)>>,
+}
+
+/// What changes when a file is replaced or written over.
+type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let m = fs::metadata(path).ok()?;
+    Some((
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ))
+}
+
+impl Engine {
+    pub fn new(executable: PathBuf) -> Engine {
+        Engine {
+            executable,
+            seen: Mutex::default(),
+        }
+    }
+
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    /// [`detect`] with [`MINIMUM_VERSION`], or what it last said of this file.
+    /// Blocks while another caller asks.
+    pub fn detect(&self) -> Result<EngineInfo, DetectError> {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = stamp(&self.executable);
+        if let Some((then, info)) = seen.as_ref()
+            && now == Some(*then)
+        {
+            return Ok(info.clone());
+        }
+        let info = detect(&self.executable, MINIMUM_VERSION)?;
+        // A file that could not be run may run at the next try.
+        let lasting = !matches!(
+            info,
+            EngineInfo::Unsupported(UnsupportedReason::NotRunnable { .. })
+        );
+        *seen = now.filter(|_| lasting).map(|s| (s, info.clone()));
+        Ok(info)
+    }
 }
 
 /// Parses `shoes 0.3.8-awgm.1+g6d999799abcd` into the version and the build

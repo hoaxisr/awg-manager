@@ -28,7 +28,7 @@ use crate::testdir::TestDir;
 /// file `fail` makes a start print it and exit; `refuse` makes `check` fail.
 const SHOES: &str = r#"D=$(dirname "$0")/../..
 case "$1" in
--V) echo 'shoes 0.3.8-awgm.3+gtest' ;;
+-V) echo >> "$D/asked"; echo 'shoes 0.3.8-awgm.3+gtest' ;;
 check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
 *)
   echo $$ >> "$D/starts"
@@ -653,7 +653,13 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
         json!({"class": "OpkgTun", "ownId": "tun", "description": "AWG Manager shoes"})
     );
 
-    let (setup, _) = at_write.recv().await.expect("the settings");
+    // The IPv4 settings, the IPv6 ones and the rest.
+    let mut cmds = Vec::new();
+    for _ in 0..3 {
+        let (write, _) = at_write.recv().await.expect("the settings");
+        cmds.extend(write["cmds"].as_array().expect("commands").clone());
+    }
+    let setup = json!({ "cmds": cmds });
     let set = |v: Value| json!({"interface": {"OpkgTun0": v}});
     let parse = |line: &str| json!({ "parse": line });
     assert_eq!(
@@ -1991,6 +1997,57 @@ async fn b65_the_state_names_what_is_not_routed() {
     let state = soon(&mut h, |s| s["unrouted"] != json!([])).await;
     assert_eq!(state["unrouted"][0]["rule"], 0);
     assert_eq!(state["unrouted"][0]["ranges"], json!(["1.0.0.0/8"]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B2: `shoes -V` is run once for a binary, whatever asks, and again for a
+// replaced one.
+#[tokio::test]
+async fn b2_the_version_is_asked_once_per_binary() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    h.events(3).await;
+    assert_eq!(h.get("state").await.0, 200);
+    assert_eq!(h.get("state").await.0, 200);
+    let asked = || {
+        std::fs::read_to_string(h.path("asked"))
+            .expect("asked")
+            .len()
+    };
+    assert_eq!(asked(), 1);
+    // As an update does: another file under the same name.
+    let binary = h.path("mod/bin/shoes");
+    std::fs::copy(&binary, h.path("mod/bin/next")).expect("copied");
+    std::fs::rename(h.path("mod/bin/next"), &binary).expect("replaced");
+    assert_eq!(h.get("state").await.0, 200);
+    assert_eq!(asked(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B44, B49: why an enable was refused, and why the right was not given back,
+// stay in the state.
+#[tokio::test]
+async fn b49_the_reasons_of_refusals_are_in_the_state() {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    let no = json!({"code": "internal", "message": "the core says no"});
+    h.fake.rule("DELETE", "/exclusive", 500, no);
+    assert_ne!(h.post("disable", json!({})).await.0, 204);
+    let state = h.get("state").await.1;
+    assert_eq!(
+        state["lastError"]["code"], "shoes.right_not_freed",
+        "{state}"
+    );
+    let message = state["lastError"]["message"].as_str().expect("text");
+    assert!(message.contains("the core says no"), "{message}");
+
+    std::fs::remove_file(h.path("mod/bin/shoes")).expect("removed");
+    assert_eq!(h.post("enable", json!({})).await.0, 409);
+    let state = h.get("state").await.1;
+    assert_eq!(state["lastError"]["code"], "shoes.not_ready", "{state}");
+    assert_eq!(state["lastError"]["message"], "Absent");
     assert_eq!(m.stop().await, exit::OK);
 }
 
