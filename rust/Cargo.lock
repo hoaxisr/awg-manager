@@ -74,6 +74,7 @@ dependencies = [
  "tokio",
  "tower",
  "tower-service",
+ "x25519-dalek",
 ]
 
 [[package]]

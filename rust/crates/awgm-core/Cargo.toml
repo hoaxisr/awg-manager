@@ -20,6 +20,8 @@ hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
 http-body-util = "0.1"
 futures-core = { version = "0.3", default-features = false }
 tower-service = "0.3"
+# Открытый ключ туннеля (R036). Без `precomputed-tables`: таблица не нужна ради редкого счёта.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
 awgm-store = { path = "../awgm-store" }
 awgm-proto = { path = "../awgm-proto" }
 

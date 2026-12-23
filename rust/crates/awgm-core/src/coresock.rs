@@ -1044,6 +1044,17 @@ mod tests {
         assert_eq!(list, serde_json::from_str::<Value>(&public).unwrap());
         let by = |i: &str| list.as_array().unwrap().iter().find(|t| t["id"] == i).unwrap().get("createdBy").cloned();
         assert_eq!((by(&id), by(&uid)), (Some(json!("hello")), None), "{list}");
+        let key = "fE/wdxzl0klVp/IR8UcaoGUMjqaWi3jAd7KzHKFS6Ds=";
+        assert!(list.as_array().unwrap().iter().all(|t| t["publicKey"] == key), "{list}");
+        // R038: включить можно только при создании — в правке поля нет.
+        let mut on = create_body("on");
+        on["enabled"] = json!(true);
+        let (s, v) = c.call("POST", "/tunnels", "hello", on).await;
+        assert_eq!(s, 201, "{v}");
+        let on = v["id"].as_str().unwrap();
+        assert_eq!(c.disk_json()["tunnels"][on]["enabled"], true);
+        let (s, v) = c.call("PUT", &format!("/tunnels/{on}"), "hello", json!({"enabled": false})).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
         // Клиент модуля — тот же путь.
         let tid = c.core("other").create_tunnel(&create_body("via-client")).await.unwrap();
         assert_eq!(c.core("ro").tunnel(&tid).await.unwrap().created_by.map(|m| m.to_string()).as_deref(), Some("other"));
