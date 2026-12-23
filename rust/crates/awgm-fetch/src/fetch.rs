@@ -324,8 +324,12 @@ where
 /// отключение питания.
 pub(crate) async fn rename_durable(from: &Path, to: &Path) -> Result<(), FetchError> {
     tokio::fs::rename(from, to).await.map_err(FetchError::Fs)?;
-    tokio::fs::File::open(dir_of(to)).await.map_err(FetchError::Fs)?.sync_all().await.map_err(FetchError::Fs)?;
-    Ok(())
+    sync_dir(to).await.map_err(FetchError::Fs)
+}
+
+/// fsync каталога, где лежит `file`.
+pub(crate) async fn sync_dir(file: &Path) -> std::io::Result<()> {
+    tokio::fs::File::open(dir_of(file)).await?.sync_all().await
 }
 
 pub(crate) fn dir_of(file: &Path) -> &Path {

@@ -1,6 +1,7 @@
 //! Офлайн-тесты публичного CLI-контракта `awgm-fetch request` и `file` (MODULES.md §8).
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
+use std::os::fd::AsRawFd;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
@@ -224,6 +225,45 @@ async fn hanging(sub: &str) -> (TcpListener, String) {
         _ => serde_json::json!({"method": "GET", "url": url}),
     };
     (listener, req.to_string())
+}
+
+// B18: каталог не сбросить (открыть его на чтение нельзя), а файл уже на месте. Мутации: отказ fsync —
+// отказом; молчать о нём → красный.
+#[test]
+fn cli_file_dir_fsync_failure_is_a_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let d = std::env::temp_dir().join(format!("awgm-fetch-fsync-{}", std::process::id()));
+    std::fs::create_dir(&d).unwrap();
+    std::fs::write(d.join(format!("a.{}.part", &sha[..16])), "hello").unwrap();
+    let stale = d.join("a.part");
+    std::fs::write(&stale, "x").unwrap();
+    // Полный канал держит процесс на первой строке хода: права меняются после чистки, до переименования.
+    let (mut rx, mut tx) = std::io::pipe().unwrap();
+    // SAFETY: системный вызов без указателей.
+    assert_eq!(unsafe { libc::fcntl(tx.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) }, 4096);
+    tx.write_all(&[b'\n'; 4096]).unwrap();
+    let mut child = Command::new(bin()).arg("file").stdin(Stdio::piped()).stdout(tx).stderr(Stdio::piped()).spawn().unwrap();
+    // Узла нет: всё уже скачано.
+    let req = serde_json::json!({"url": "https://127.0.0.1:1/p?k=SECRET", "out": d.join("a"), "max": 5, "size": 5, "sha256": sha});
+    child.stdin.take().unwrap().write_all(req.to_string().as_bytes()).unwrap();
+    while stale.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o300)).unwrap();
+    // Под root прав не отнять: тест пуст.
+    let refused = std::fs::read_dir(&d).is_err();
+    let mut steps = String::new();
+    rx.read_to_string(&mut steps).unwrap();
+    let out = child.wait_with_output().unwrap();
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let text = std::fs::read(d.join("a"));
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!((out.status.code(), left, text.unwrap()), (Some(0), vec!["a".into()], b"hello".to_vec()));
+    assert_eq!(steps.trim_start().lines().last(), Some(format!("done {sha} 5").as_str()));
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(!refused || why.lines().count() == 1 && why.contains("fsync каталога") && !why.contains("SECRET"), "{why:?}");
 }
 
 // B21. Мутация: не слушать SIGTERM → процесс убит сигналом, кода нет, красный.

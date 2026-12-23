@@ -171,24 +171,30 @@ pub(crate) async fn run(job: &Job, cfg: &RunConfig, out: &mut dyn Write, stop: i
     };
     // Дальше не прервать: файл либо встал на место, либо нет.
     let r = match r {
-        Ok(got) => settle(job, got, &pace, out).await.map_err(spoiled),
+        Ok(got) => settle(job, got, &pace, out).await,
         Err(s) => Err(s),
     };
     r.map_err(|s| {
-        if !(s.cut && job.sha256.is_some()) {
+        // Нет места — освободить его, чем бы ни кончилось.
+        if !s.cut || job.sha256.is_none() || matches!(s.why, Fail::NoSpace(_)) {
             let _ = std::fs::remove_file(&job.part);
         }
         s.why
     })
 }
 
-async fn settle(job: &Job, got: Got, pace: &Pace, out: &mut dyn Write) -> Result<(), Fail> {
-    module::verify(job.sha256.as_deref(), job.size, &got, pace, out)?;
-    fetch::rename_durable(&job.part, &job.out).await.map_err(|e| match e {
-        FetchError::Fs(e) => io_fail("out", e),
-        e => Fail::Other(e.to_string()),
-    })?;
-    module::emit(out, &Progress::Saved { sha256: got.sha256, size: got.bytes })
+/// Скачанное целиком негодно, только если не сошлась сверка: закрытый stdout и отказ `rename` — причины
+/// не в файле, следующая попытка обойдётся без загрузки.
+async fn settle(job: &Job, got: Got, pace: &Pace, out: &mut dyn Write) -> Result<(), Stop> {
+    module::verify(job.sha256.as_deref(), job.size, &got, pace, out).map_err(|why| Stop { cut: !matches!(why, Fail::Hash(_)), why })?;
+    tokio::fs::rename(&job.part, &job.out).await.map_err(|e| cut(io_fail("out", e)))?;
+    // `out` уже новый: отказ после этого означал бы, что остался прежний.
+    if let Err(e) = fetch::sync_dir(&job.out).await {
+        // Не `eprintln!`: он паникует, когда stderr закрыт.
+        let _ = writeln!(std::io::stderr(), "файл на месте, fsync каталога: {e}");
+    }
+    let _ = module::emit(out, &Progress::Saved { sha256: got.sha256, size: got.bytes });
+    Ok(())
 }
 
 /// Недокачанное прошлой попытки: файл открыт на дописывание, `Sum` — то, что в нём есть.
@@ -293,12 +299,14 @@ async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pa
     let total = total.or(job.size).unwrap_or(0);
     let mut on = |done, total| pace.step(done, total).map_or(Ok(()), |(done, total)| module::emit_io(out, &Progress::Download { done, total }));
     let r = fetch::write_body(resp.into_body(), &mut file, job.idle, job.limit(), total, sum, &mut on).await;
-    let e = match r {
+    let mut e = match r {
         Ok(got) => return Ok(got),
         Err(e) => e,
     };
-    // Пришедшее до обрыва — в файл: запись у tokio идёт в фоне.
-    let _ = file.flush().await;
+    // Пришедшее до обрыва — в файл: запись у tokio идёт в фоне, и её отказ виден только здесь.
+    if let Err(f) = file.flush().await {
+        e = FetchError::Fs(f);
+    }
     Err(match e {
         FetchError::Fs(e) => io(e),
         FetchError::Sink(e) => cut(io_fail("stdout", e)),
@@ -392,7 +400,7 @@ mod tests {
         req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: ").map(str::to_owned))
     }
 
-    // B3, B5, B11, B18. Мутации: не вызывать `rename_durable`; терять заголовки запроса → красный.
+    // B3, B5, B11, B18. Мутации: не вызывать `rename`; терять заголовки запроса → красный.
     #[tokio::test]
     async fn file_saved_with_steps_and_headers() {
         let (p, d, b) = (pki(Validity::Ok), Dir::new("ok"), body(3000));
@@ -587,16 +595,72 @@ mod tests {
         assert_eq!(d.read("a.bin"), b);
     }
 
-    // B18. Мутации: оставить `.part` при нехватке места; отдать отказ записи как сетевой → красный.
+    // B18. Мутации: оставить `.part` при нехватке места; отдать отказ записи как сетевой; не смотреть на
+    // отказ последней записи перед обрывом → красный.
     #[tokio::test]
     async fn file_no_space_is_13_and_frees_it() {
         let (p, d, b) = (pki(Validity::Ok), Dir::new("full"), body(1000));
-        let (port, _) = serve_once(p.server.clone(), ok(&b)).await;
         let mut cfg = RunConfig::new(p.roots.clone());
         cfg.test_no_space = true;
-        let e = run(&d.job(port, json!({"sha256": sha(&b)})), &cfg, &mut Vec::new(), std::future::pending()).await.unwrap_err();
-        assert_eq!((e.code(), e.to_string().as_str()), (13, "временный файл: закончилось место"));
-        assert!(d.untouched(), "{:?}", d.ls());
+        for act in [ok(&b), torn(&b, 500)] {
+            let (port, _) = serve_once(p.server.clone(), act).await;
+            let e = run(&d.job(port, json!({"sha256": sha(&b)})), &cfg, &mut Vec::new(), std::future::pending()).await.unwrap_err();
+            assert_eq!((e.code(), e.to_string().as_str()), (13, "временный файл: закончилось место"));
+            assert!(d.untouched(), "{:?}", d.ls());
+        }
+    }
+
+    /// Писатель, на строке с образцом отдающий итог функции.
+    struct At<'a>(&'static str, &'a dyn Fn() -> std::io::Result<()>);
+
+    impl Write for At<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if String::from_utf8_lossy(b).contains(self.0) {
+                (self.1)()?;
+            }
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // B18, B19: сверка сошлась. Мутации: стирать целый `.part`, когда закрыт stdout или отказал `rename`;
+    // беречь его и без места; отказ на `done` → красный.
+    #[tokio::test]
+    async fn file_broken_stdout_keeps_whole_part() {
+        let (p, d, b) = (pki(Validity::Ok), Dir::new("stdout"), body(1000));
+        let whole = || vec!["a.bin".to_owned(), part(&b)];
+        let closed = || Err(ErrorKind::BrokenPipe.into());
+        for at in ["download", "verify"] {
+            // Тело идёт без длины: `download` одна — после всей загрузки.
+            let (port, _) = serve_once(p.server.clone(), reply("200 OK", "Connection: close\r\n", &b)).await;
+            let job = d.job(port, json!({"sha256": sha(&b)}));
+            let e = run(&job, &RunConfig::new(p.roots.clone()), &mut At(at, &closed), std::future::pending()).await.unwrap_err();
+            assert!(e.code() == 1 && e.to_string().starts_with("stdout:"), "{at}: {e}");
+            assert_eq!((d.ls(), d.read("a.bin"), d.read(&part(&b))), (whole(), b"old".to_vec(), b.clone()), "{at}");
+        }
+        // Без суммы продолжать нечего.
+        let (port, _) = serve_once(p.server.clone(), ok(&b)).await;
+        run(&d.job(port, json!({})), &RunConfig::new(p.roots.clone()), &mut At("verify", &closed), std::future::pending()).await.unwrap_err();
+        assert!(!d.at("a.bin.part").exists());
+        // `out` нельзя заменить: за время загрузки на его месте появился каталог.
+        std::fs::write(d.at(&part(&b)), &b).unwrap();
+        let job = d.job(1, json!({"sha256": sha(&b), "size": 1000}));
+        let swap = || std::fs::remove_file(d.at("a.bin")).and_then(|()| std::fs::create_dir(d.at("a.bin")));
+        let e = run(&job, &RunConfig::new(p.roots.clone()), &mut At("verify", &swap), std::future::pending()).await.unwrap_err();
+        assert!(e.code() == 1 && e.to_string().starts_with("out:"), "{e}");
+        assert_eq!((d.ls(), d.read(&part(&b))), (whole(), b.clone()));
+        std::fs::remove_dir(d.at("a.bin")).unwrap();
+        // Нет места — и целый не остаётся.
+        let full = || Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+        let e = run(&job, &RunConfig::new(p.roots.clone()), &mut At("verify", &full), std::future::pending()).await.unwrap_err();
+        assert_eq!((e.code(), d.ls()), (13, vec![]));
+        // Файл встал на место — отказа нет, и `done` не прочитан.
+        std::fs::write(d.at(&part(&b)), &b).unwrap();
+        run(&job, &RunConfig::new(p.roots.clone()), &mut At("done", &closed), std::future::pending()).await.unwrap();
+        assert_eq!((d.ls(), d.read("a.bin")), (vec!["a.bin".to_owned()], b));
     }
 
     // B10, B19. Мутации: заголовки запроса — и на другой узел; `Range` терять вместе с ними → красный.
