@@ -71,9 +71,10 @@ func TestUpgradeScript_Outcome(t *testing.T) {
 			if b.alive(b.pid()) == broken {
 				t.Errorf("панель работает = %v", !broken)
 			}
-			// Бинарь не запускается — в syslog команда починки, которая не
-			// запустит уборку туннелей и не тронет настройки.
-			if broken != strings.Contains(syslog, "tar xzOf "+b.ipk+" ./data.tar.gz | tar xzf - -C / && sh /opt/lib/opkg/info/awg-manager.postinst") {
+			// Пакет распакован не до конца — в syslog и в причине для UI команда
+			// починки, которая не запустит уборку туннелей и не тронет настройки.
+			repair := broken || c.name == "init-скрипт удалён, бинарь новый"
+			if repair != strings.Contains(upgradeFailureReason(log), upgradeRepairMark) || repair != strings.Contains(syslog, "tar xzOf "+b.ipk+" ./data.tar.gz | tar xzf - -C / && sh /opt/lib/opkg/info/awg-manager.postinst") {
 				t.Errorf("команда починки: syslog %q", syslog)
 			}
 			if fi, err := os.Stat(b.init); err != nil || fi.Mode().Perm() != 0o755 || b.read(b.init) != initBefore {

@@ -105,6 +105,9 @@ const installedInitPath = "/opt/etc/init.d/S99awg-manager"
 // upgradeFailedMark — начало строки, которой скрипт отмечает отказ в журнале.
 const upgradeFailedMark = "upgrade FAILED"
 
+// upgradeRepairMark — начало строки с командой починки.
+const upgradeRepairMark = "to repair: "
+
 // initBackupPath — копия init-скрипта на время установки.
 const initBackupPath = "/tmp/awg-manager-S99.bak"
 
@@ -126,9 +129,11 @@ const initBackupPath = "/tmp/awg-manager-S99.bak"
 //
 // Отказ мог случиться уже после prerm, то есть при остановленной панели. Поэтому
 // запускающийся бинарь любой версии поднимает init-скрипт; живой демон он не
-// задваивает. Вывод — в /dev/null: демон не должен держать файл журнала.
+// задваивает. Вывод — в /dev/null: демон не должен держать файл журнала. sh —
+// права на запуск ставит postinst, а он мог не выполниться.
 //
-// Команда починки распаковывает файлы пакета поверх: повторный opkg install той
+// Нет бинаря или init-скрипта — пакет распакован не до конца, хотя панель и могла
+// подняться. Команда починки распаковывает его файлы поверх: повторный opkg install той
 // же версии ничего не делает («up to date»), а --force-reinstall сперва удаляет
 // пакет — вместе со снимком настроек, который тут и нужен. Права ставит и панель
 // запускает postinst.
@@ -140,14 +145,14 @@ case "$got" in
 	"awg-manager version "*) got=${got#awg-manager version } ;;
 	*) got= ;;
 esac
-fault=
+fault= broken=
 if [ -z "$got" ]; then
-	fault=", $bin does not run"
+	fault=", $bin does not run" broken=1
 elif [ "$got" != "$want" ]; then
 	fault=", installed version is still $got, not $want"
 fi
 if [ ! -s "$init" ]; then
-	fault="$fault, $init is missing"
+	fault="$fault, $init is missing" broken=1
 	cp -p "$initbak" "$init"
 fi
 rm -f "$initbak"
@@ -158,13 +163,12 @@ if [ "$rc" = 0 ] && [ -z "$fault" ]; then
 fi
 echo "upgrade FAILED: opkg rc=$rc$fault"
 logger -t awg-manager -p daemon.err "upgrade FAILED: opkg rc=$rc$fault; ipk kept: $ipk"
-if [ -n "$got" ]; then
-	"$init" start </dev/null >/dev/null 2>&1
-else
-	fix="tar xzOf $ipk ./data.tar.gz | tar xzf - -C / && sh /opt/lib/opkg/info/awg-manager.postinst"
-	echo "to repair: check free space, then run over SSH: $fix"
-	logger -t awg-manager -p daemon.err "to repair: check free space, then run over SSH: $fix"
+if [ -n "$broken" ]; then
+	fix="to repair: check free space, then run over SSH: tar xzOf $ipk ./data.tar.gz | tar xzf - -C / && sh /opt/lib/opkg/info/awg-manager.postinst"
+	echo "$fix"
+	logger -t awg-manager -p daemon.err "$fix"
 fi
+[ -z "$got" ] || sh "$init" start </dev/null >/dev/null 2>&1
 exit 1`
 
 // upgradeCommand — команда скрипта установки. Значения идут через окружение:
@@ -326,7 +330,8 @@ func takeUpgradeFailure() (f UpgradeFailure, failed bool) {
 }
 
 // upgradeFailureReason вынимает из лога установки строки ошибок: «* …» из
-// «Collected errors» opkg, «wget: …» и итог скрипта «upgrade FAILED: …».
+// «Collected errors» opkg, «wget: …», итог скрипта «upgrade FAILED: …» и команду
+// починки.
 // Повторы схлопываются, берутся последние maxReasonLines.
 func upgradeFailureReason(log string) string {
 	const maxReasonLines = 6
@@ -340,7 +345,7 @@ func upgradeFailureReason(log string) string {
 				continue
 			}
 			l = rest
-		} else if !strings.HasPrefix(l, "wget: ") && !strings.HasPrefix(l, upgradeFailedMark) {
+		} else if !strings.HasPrefix(l, "wget: ") && !strings.HasPrefix(l, upgradeFailedMark) && !strings.HasPrefix(l, upgradeRepairMark) {
 			continue
 		}
 		if !seen[l] {
