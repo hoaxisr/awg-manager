@@ -760,6 +760,9 @@ func (s *Service) SetAppLogger(appLogger logging.AppLogger) {
 	defer s.mu.Unlock()
 	s.appLog = logging.NewScopedLogger(appLogger, logging.GroupServer, logging.SubFirewall)
 	s.workerLog = logging.NewScopedLogger(appLogger, logging.GroupServer, logging.SubProxy)
+	if s.workers != nil {
+		s.workers.tproxy.SetLogger(s.workerLog)
+	}
 }
 
 // SyncDirectWANFirewall reconciles Keenetic's WAN firewall rule with the current config under s.mu.
@@ -2206,7 +2209,7 @@ func (s *Service) GetStatus() Status {
 	}
 	s.mu.Unlock()
 
-	var directOnline, rawOnline, webProxyOnline bool
+	var directOnline, rawOnline, webProxyOnline, domainFailed bool
 	var pid, directPID int
 
 	if workers != nil && !recovery {
@@ -2215,6 +2218,7 @@ func (s *Service) GetStatus() Status {
 		rawOnline = workers.GetWorkerState(workerRaw).Running
 		web := workers.GetWorkerState(workerTproxy)
 		webProxyOnline, pid = web.Running, web.PID
+		domainFailed = workers.tproxy.HasFailedDomains()
 	}
 
 	s.upstreamMu.RLock()
@@ -2234,12 +2238,15 @@ func (s *Service) GetStatus() Status {
 
 	// Движки встроены в бинарь — «установлены» всегда; поля остаются ради
 	// формы ответа API (installed_telemt/installed_tproxy читает фронт).
-	running := directOnline && webProxyOnline && rawOnline
+	// Running — работает всё, что настроено: не поднявшийся домен его снимает,
+	// а WebProxyOnline остаётся — остальные домены отвечают.
+	webRunning := webProxyOnline && !domainFailed
+	running := directOnline && webRunning && rawOnline
 	switch cfg.Scenario {
 	case ScenarioDirectFakeTLS:
 		running = directOnline
 	case ScenarioCDNHTTP:
-		running = webProxyOnline && rawOnline
+		running = webRunning && rawOnline
 	}
 
 	return Status{

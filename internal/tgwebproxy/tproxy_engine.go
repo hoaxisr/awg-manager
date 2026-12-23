@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 	tproxyserver "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/server"
@@ -23,6 +24,7 @@ const defaultTproxyDir = "/opt/etc/awg-manager/tproxy"
 
 type tproxySpec struct {
 	key          string
+	host         string
 	configPath   string
 	profilesPath string
 }
@@ -53,6 +55,8 @@ type TproxyEngine struct {
 	hasCfg    bool
 	active    bool // движок поднят; без своего первого домена иного признака нет
 	instances map[string]*tproxyInstance
+	degraded  bool // не первый домен не поднялся: остальные работают без него
+	log       *logging.ScopedLogger
 }
 
 func NewTproxyEngine(dir string) *TproxyEngine {
@@ -112,15 +116,13 @@ func (e *TproxyEngine) desiredSpecsLocked(cfg Config) []tproxySpec {
 			continue
 		}
 		epCfg := filepath.Join(dir, fmt.Sprintf("config_%s.json", ep.ID))
-		if !fileExists(epCfg) {
-			continue
-		}
 		epProf := filepath.Join(dir, fmt.Sprintf("profiles_%s.json", ep.ID))
 		if !fileExists(epProf) {
 			epProf = defaultProfiles
 		}
 		specs = append(specs, tproxySpec{
 			key:          ep.ID,
+			host:         ep.Hostname,
 			configPath:   epCfg,
 			profilesPath: epProf,
 		})
@@ -160,6 +162,21 @@ func (e *TproxyEngine) IsPrimaryRunning() bool {
 	}
 	inst := e.instances["primary"]
 	return inst != nil && inst.app != nil && inst.lis != nil
+}
+
+// HasFailedDomains — есть ли домен, сервер которого не поднялся.
+func (e *TproxyEngine) HasFailedDomains() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.degraded
+}
+
+// SetLogger подключает журнал: отказ одного домена остальные не останавливает
+// и виден только в нём и в статусе.
+func (e *TproxyEngine) SetLogger(log *logging.ScopedLogger) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.log = log
 }
 
 func (e *TproxyEngine) CheckPrimaryReady(ctx context.Context) error {
@@ -219,11 +236,17 @@ func (e *TproxyEngine) applyLocked(cfg Config, forceRestart bool) error {
 		}
 	}
 
+	e.degraded = false
 	for _, spec := range specs {
 		if err := e.reconcileInstanceLocked(spec); err != nil {
 			if spec.key == "primary" {
 				return err
 			}
+			// Прежний сервер домена не оставляем: он работал бы со старыми секретами.
+			stopTproxyInstance(e.instances[spec.key])
+			delete(e.instances, spec.key)
+			e.degraded = true
+			e.log.Warn("start-domain", spec.host, "веб-прокси домена не запущен: "+err.Error())
 		}
 	}
 	e.active = true
@@ -336,6 +359,7 @@ func (e *TproxyEngine) reconcileInstanceLocked(spec tproxySpec) error {
 
 func (e *TproxyEngine) stopAllLocked() {
 	e.active = false
+	e.degraded = false
 	for key, inst := range e.instances {
 		stopTproxyInstance(inst)
 		delete(e.instances, key)

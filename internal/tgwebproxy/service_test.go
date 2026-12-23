@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 	tproxysession "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/session"
@@ -125,6 +126,10 @@ func (f fakeTproxy) IsPrimaryRunning() bool {
 	defer f.mu.Unlock()
 	return f.web
 }
+
+func (f fakeTproxy) HasFailedDomains() bool { return false }
+
+func (f fakeTproxy) SetLogger(*logging.ScopedLogger) {}
 
 func (f fakeTproxy) CheckPrimaryReady(context.Context) error {
 	f.mu.Lock()

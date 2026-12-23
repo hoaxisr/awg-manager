@@ -264,3 +264,62 @@ func TestExternalBackendPortKept(t *testing.T) {
 	}
 	check("загрузка со старыми портами")
 }
+
+// Отказ не первого домена: остальные работают, статус не говорит, что работает
+// всё, в журнале — имя домена. Порт освободился — следующее применение
+// поднимает и его.
+// Мутации: degraded не ставится, не сбрасывается при применении и остановке; из
+// GetStatus убран domainFailed; нет записи в журнал; отказ прерывает цикл;
+// прежний сервер домена оставлен работать → красный.
+func TestDomainFailure_OthersServeAndStatusTells(t *testing.T) {
+	svc, engine := newExternalPrimaryService(t)
+	spy := &appLogSpy{}
+	svc.SetAppLogger(spy)
+	cfg := externalPrimaryConfig(t, false)
+	cfg.Endpoints = append(cfg.Endpoints, WebProxyEndpoint{
+		ID: "third", Hostname: "third.example.com", ListenPort: testutil.FreePort(t), AdminPort: testutil.FreePort(t), Preset: PresetStaticIP, Enabled: true,
+	})
+	blocker := serveExternal(t, cfg.Endpoints[1].ListenPort)
+	check := func(step string, running bool) {
+		t.Helper()
+		checkServedBy(t, step, svc, "first.example.com", false)
+		checkServedBy(t, step, svc, "third.example.com", false)
+		if st := svc.GetStatus(); st.Running != running || !st.WebProxyOnline {
+			t.Errorf("%s: running=%v, webproxy_online=%v; ждали %v, true", step, st.Running, st.WebProxyOnline, running)
+		}
+		if got := strings.Contains(strings.Join(spy.lines, "\n"), "second.example.com"); got == running {
+			t.Errorf("%s: журнал: %q", step, spy.lines)
+		}
+		spy.lines = nil
+	}
+
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	check("порт занят", false)
+
+	_ = blocker.Close()
+	if err := svc.ReconcileRuntime(); err != nil {
+		t.Fatalf("ReconcileRuntime: %v", err)
+	}
+	check("порт свободен", true)
+	checkServedBy(t, "порт свободен", svc, "second.example.com", false)
+
+	// Конфигурация домена нечитаема: сервер с прежними секретами не остаётся.
+	epCfg := filepath.Join(svc.tproxyDir(), "config_second.json")
+	if err := os.Remove(epCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Apply(svc.GetInternalConfig()); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	check("нет конфигурации", false)
+	if engine.instances["second"] != nil {
+		t.Error("нет конфигурации: прежний сервер домена работает")
+	}
+
+	engine.Stop()
+	if engine.HasFailedDomains() {
+		t.Error("после остановки остался отказ домена")
+	}
+}
