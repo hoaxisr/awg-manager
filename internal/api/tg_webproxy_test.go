@@ -1015,7 +1015,7 @@ func TestTgWebProxy_UpdateConfig_Domains(t *testing.T) {
 	for _, tc := range []struct {
 		second string
 		code   int
-	}{{"two.example.com", http.StatusOK}, {"busy.example.com", http.StatusConflict}} {
+	}{{"two.example.com", http.StatusOK}, {"busy.example.com", http.StatusConflict}, {"bad host", http.StatusBadRequest}} {
 		body := fmt.Sprintf(`{"scenario":"cdn_http","public_hostname":"one.example.com","endpoints":[{"id":"a","hostname":"one.example.com","listen_port":8084,"enabled":true},{"id":"b","hostname":%q,"listen_port":18084,"enabled":true}]}`, tc.second)
 		req := httptest.NewRequest(http.MethodPut, "http://192.168.10.1:2222/api/servers/tgwebproxy", strings.NewReader(body))
 		req.Host = "192.168.10.1:2222"
@@ -1024,11 +1024,14 @@ func TestTgWebProxy_UpdateConfig_Domains(t *testing.T) {
 		req.Header.Set("X-CSRF-Token", getValidCSRFToken(t, handler, sessionToken))
 		w := httptest.NewRecorder()
 		handler.UpdateConfig(w, req)
-		if w.Code != tc.code || (tc.code != http.StatusOK && !strings.Contains(w.Body.String(), "busy.example.com")) {
+		if w.Code != tc.code || (tc.code != http.StatusOK && !strings.Contains(w.Body.String(), tc.second)) {
 			t.Errorf("%s: %d %s", tc.second, w.Code, w.Body.String())
 		}
 		if got := svc.GetConfig(); got.PublicHostname != "one.example.com,two.example.com" || len(got.Endpoints) != 2 || got.Endpoints[1].Hostname != "two.example.com" {
 			t.Fatalf("%s: сохранено %q %+v", tc.second, got.PublicHostname, got.Endpoints)
+		}
+		if got := disp.GetConfig().Routes; tc.code != http.StatusOK && len(got) != 1 {
+			t.Errorf("%s: после отказа маршруты %+v", tc.second, got)
 		}
 	}
 }

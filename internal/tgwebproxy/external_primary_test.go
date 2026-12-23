@@ -1,10 +1,12 @@
 package tgwebproxy
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -456,5 +458,52 @@ func TestWithHostEndpoints(t *testing.T) {
 	// Один домен без записей остаётся как был: запись для него выводит GetEndpoints.
 	if got := (Config{PublicHostname: "one.example.com"}).WithHostEndpoints(); got.Endpoints != nil {
 		t.Errorf("лишняя запись: %+v", got.Endpoints)
+	}
+}
+
+// Неверное имя нового или включённого домена — отказ до записи. Сохранённое прежде
+// не мешает ни другим правкам, ни запуску.
+// Правка: убрать проверку имён из updateConfig; убрать исключение для сохранённых.
+func TestUpdateConfig_BadHostname(t *testing.T) {
+	svc, _ := newExternalPrimaryService(t)
+	cfg := externalPrimaryConfig(t, false)
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	with := func(i int, host string, enabled bool) Config {
+		next := cfg
+		next.Endpoints = slices.Clone(cfg.Endpoints)
+		next.Endpoints[i].Hostname, next.Endpoints[i].Enabled = host, enabled
+		return next
+	}
+	for i := range cfg.Endpoints {
+		for _, host := range []string{"bad host", "single", "a.example.com,b.example.com"} {
+			err := svc.UpdateConfig(with(i, host, true))
+			if !errors.As(err, new(ConfigError)) || !strings.Contains(err.Error(), host) {
+				t.Errorf("домен %d, %q: %v", i+1, host, err)
+			}
+		}
+	}
+	if err := svc.UpdateConfig(with(1, "", true)); !errors.As(err, new(ConfigError)) {
+		t.Errorf("включённый домен без имени: %v", err)
+	}
+	if got := svc.GetInternalConfig().Endpoints; got[0].Hostname != "first.example.com" || got[1].Hostname != "second.example.com" {
+		t.Fatalf("после отказа записано: %+v", got)
+	}
+
+	if err := svc.UpdateConfig(with(1, "bad host", false)); err != nil {
+		t.Errorf("выключенный домен: %v", err)
+	}
+	if err := svc.UpdateConfig(with(1, "bad host", true)); !errors.As(err, new(ConfigError)) {
+		t.Errorf("включение неверного имени: %v", err)
+	}
+	old := with(1, "bad host", true)
+	svc.config.Endpoints = slices.Clone(old.Endpoints)
+	old.Endpoints[1].Description = "прежний"
+	if err := svc.UpdateConfig(old); err != nil || svc.GetInternalConfig().Endpoints[1].Description != "прежний" {
+		t.Errorf("правка рядом с сохранённым именем: %v", err)
+	}
+	if _, err := svc.PrepareCandidate("start", svc.GetInternalConfig()); err != nil {
+		t.Errorf("запуск с сохранённым именем: %v", err)
 	}
 }

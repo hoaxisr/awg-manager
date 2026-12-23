@@ -29,6 +29,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
+	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 )
 
 var (
@@ -1004,6 +1005,20 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 
 	if s.recoveryRequired {
 		return ErrRecoveryRequired
+	}
+
+	saved := s.config.GetEndpoints()
+	for i, ep := range cfg.Endpoints {
+		// Уже сохранённое имя другим правкам не мешает; пустое бывает у первой
+		// записи, пока домена нет.
+		if !ep.Enabled || (i == 0 && ep.Hostname == "") || slices.ContainsFunc(saved, func(old WebProxyEndpoint) bool {
+			return old.Enabled && old.Hostname == ep.Hostname
+		}) {
+			continue
+		}
+		if err := tproxyconfig.ValidateHostname(strings.ToLower(strings.TrimSpace(ep.Hostname))); err != nil {
+			return ConfigError{fmt.Errorf("домен %q: %w", ep.Hostname, err)}
+		}
 	}
 
 	// Страница, открытая до обновления панели, присылает удалённый режим.
