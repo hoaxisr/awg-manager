@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
 	EXTERNAL_ACCESS_LABELS,
 	VLESS_PRESET_LABELS,
-	TELEGRAM_WEB_PRESETS,
 	formatTelegramCarrierLabel,
 	formatXrayEgressLabel,
 	formatTelegramEgressLabel,
@@ -70,7 +69,6 @@ describe('connectionLabels', () => {
 		const serialized = JSON.stringify({
 			EXTERNAL_ACCESS_LABELS,
 			VLESS_PRESET_LABELS,
-			TELEGRAM_WEB_PRESETS,
 		});
 		expect(serialized).not.toMatch(/Mihomo/i);
 		expect(serialized).not.toMatch(/Xray-core/i);

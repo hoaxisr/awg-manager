@@ -321,7 +321,7 @@ export interface XrayShareLinks {
 	uuid: string;
 }
 
-export type TgNetworkPreset = 'cdn_keendns' | 'cdn_static' | 'cdn_file_https' | 'keendns' | 'static_ip';
+export type TgNetworkPreset = 'cdn_keendns' | 'cdn_static' | 'keendns' | 'static_ip';
 
 export interface WebProxyEndpoint {
 	id: string;

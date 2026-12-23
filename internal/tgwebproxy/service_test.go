@@ -1684,7 +1684,7 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 
 	// 1. Start two local HTTP servers representing:
 	//    - primary managed tproxy-server on primaryPort (normal endpoint)
-	//    - standalone external file-https-v1 harness on extPort (ExternalBackend: true)
+	//    - standalone external backend on extPort (ExternalBackend: true)
 	primaryLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen primary: %v", err)
@@ -1706,9 +1706,9 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	defer extLn.Close()
 	extPort := extLn.Addr().(*net.TCPAddr).Port
 	extSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Owner", "standalone-file-https-harness")
+		w.Header().Set("X-Owner", "standalone-backend")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ext-harness-ok:" + r.Host + ":" + r.URL.Path))
+		_, _ = w.Write([]byte("ext-ok:" + r.Host + ":" + r.URL.Path))
 	})}
 	go extSrv.Serve(extLn)
 	defer extSrv.Close()
@@ -1744,9 +1744,9 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 				ID:              "ep-twcdn-ext",
 				Hostname:        "twcdn.example.com",
 				ListenPort:      extPort,
-				Description:     "Standalone File-HTTPS Harness",
-				Preset:          PresetCDNFileHTTPS,
-				CarrierMode:     CarrierModeFileHTTPS,
+				Description:     "Standalone Backend",
+				Preset:          PresetCDNStatic,
+				CarrierMode:     "https-lanes",
 				IsCDN:           true,
 				Enabled:         true,
 				ExternalBackend: true,
@@ -1778,11 +1778,11 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	}
 
 	// 4. Prove single owner of extPort and host-only routing through Mux:
-	//    - Request for twcdn.example.com with file-https-v1 token routes to extSrv
+	//    - Request for twcdn.example.com with its bridge token routes to extSrv
 	//    - Request for primary.example.com routes to primarySrv
 	hc := &http.Client{Timeout: 2 * time.Second}
-	fileTok := DeriveFileBridgeToken("twcdn.example.com", secret)
-	reqExt, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/bridge/v1/session.bin?b=%s", muxPort, fileTok), nil)
+	extTok := DeriveBridgeToken("twcdn.example.com", secret)
+	reqExt, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/?bridge=%s", muxPort, extTok), nil)
 	reqExt.Host = "twcdn.example.com"
 	respExt, err := hc.Do(reqExt)
 	if err != nil {
@@ -1790,7 +1790,7 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	}
 	bodyExt, _ := io.ReadAll(respExt.Body)
 	respExt.Body.Close()
-	if respExt.Header.Get("X-Owner") != "standalone-file-https-harness" || string(bodyExt) != "ext-harness-ok:twcdn.example.com:/bridge/v1/session.bin" {
+	if respExt.Header.Get("X-Owner") != "standalone-backend" || string(bodyExt) != "ext-ok:twcdn.example.com:/" {
 		t.Fatalf("unexpected response from external backend via mux: owner=%q body=%q", respExt.Header.Get("X-Owner"), string(bodyExt))
 	}
 
@@ -1806,6 +1806,73 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	respPri.Body.Close()
 	if respPri.Header.Get("X-Owner") != "primary-tproxy" || string(bodyPri) != "primary-ok:primary.example.com" {
 		t.Fatalf("unexpected response from primary endpoint via mux: owner=%q body=%q", respPri.Header.Get("X-Owner"), string(bodyPri))
+	}
+}
+
+// Запись с удалённым режимом file-https-v1 переезжает на обычный при загрузке и
+// не мешает ни запуску, ни сохранению — у своего домена, у домена с внешним
+// бэкендом и у верхних полей.
+func TestLoadConfig_ReplacesFileHTTPSMode(t *testing.T) {
+	svc, _, engines := setupTestService(t)
+	svc.tproxyValidator = defaultTproxyValidator
+	extPort := testutil.FreePort(t)
+	saved := Config{
+		SchemaVersion:  CurrentSchemaVersion,
+		Enabled:        true,
+		Scenario:       ScenarioCDNHTTP,
+		ListenPort:     testutil.FreePort(t),
+		AdminPort:      DefaultAdminPort,
+		DirectPort:     DefaultDirectPort,
+		Backend:        DefaultBackend,
+		Secret:         "0123456789abcdef0123456789abcdef",
+		PublicHostname: "files.example.com",
+		NetworkPreset:  "cdn_file_https",
+		CarrierMode:    "file-https-v1",
+		Endpoints: []WebProxyEndpoint{
+			{ID: "own", Hostname: "files.example.com", ListenPort: 8084, AdminPort: 8086, Preset: "cdn_file_https", CarrierMode: "file-https-v1", Enabled: true},
+			{ID: "ext", Hostname: "ext.example.com", ListenPort: extPort, Preset: "cdn_file_https", CarrierMode: "file-https-v1", ExternalBackend: true, Enabled: true},
+			{ID: "kept", Hostname: "kept.example.com", ListenPort: 18087, AdminPort: 18089, Preset: "cdn_file_https", CarrierMode: "https", Enabled: true},
+			{ID: "direct", Hostname: "direct.example.com", ListenPort: 18090, AdminPort: 18092, Preset: PresetStaticIP, CarrierMode: "file-https-v1", Enabled: true},
+		},
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(svc.cfgPath(), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	cfg := svc.GetInternalConfig()
+	if cfg.NetworkPreset != PresetCDNStatic || cfg.CarrierMode != "https-lanes" {
+		t.Errorf("верхние поля: %q/%q", cfg.NetworkPreset, cfg.CarrierMode)
+	}
+	want := map[string][2]string{
+		"own":    {PresetCDNStatic, "https-lanes"},
+		"ext":    {PresetCDNStatic, "https-lanes"},
+		"kept":   {PresetCDNStatic, "https"},
+		"direct": {PresetStaticIP, "websocket-lanes"},
+	}
+	for _, ep := range cfg.Endpoints {
+		if got := [2]string{ep.Preset, ep.CarrierMode}; got != want[ep.ID] {
+			t.Errorf("%s: %v, ожидалось %v", ep.ID, got, want[ep.ID])
+		}
+		if ep.IsCDN != (ep.ID != "direct") {
+			t.Errorf("%s: is_cdn = %v", ep.ID, ep.IsCDN)
+		}
+	}
+	if disk, err := os.ReadFile(svc.cfgPath()); err != nil || strings.Contains(string(disk), "file-https-v1") || strings.Contains(string(disk), "cdn_file_https") {
+		t.Errorf("прежний режим остался в файле (%v): %s", err, disk)
+	}
+
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("сохранение: %v", err)
+	}
+	if !(fakeTproxy{engines}).IsPrimaryRunning() {
+		t.Error("встроенный сервер не запущен")
 	}
 }
 

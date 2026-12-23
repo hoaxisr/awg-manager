@@ -37,25 +37,6 @@ func DeriveBridgeToken(host, secretHex string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// DeriveFileBridgeToken generates the version-separated HMAC-SHA256 URL-safe token for file-https-v1 bridge validation.
-func DeriveFileBridgeToken(host, secretHex string) string {
-	h := strings.ToLower(strings.TrimSpace(host))
-	s := strings.ToLower(strings.TrimSpace(secretHex))
-	if len(s) == 34 && (strings.HasPrefix(s, "dd") || strings.HasPrefix(s, "ee")) {
-		s = s[2:]
-	} else if len(s) > 34 && strings.HasPrefix(s, "ee") {
-		s = s[2:34]
-	}
-	secretBytes, err := hex.DecodeString(s)
-	if err != nil || len(secretBytes) == 0 {
-		return ""
-	}
-	context := []byte("telegram-web-proxy-bridge-file-https-v1\n" + h)
-	mac := hmac.New(sha256.New, secretBytes)
-	mac.Write(context)
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
 type muxEndpoint struct {
 	ID       string
 	Hostname string
@@ -318,9 +299,6 @@ func (m *Mux) buildEndpointsWithSecrets(muxListenPort int, eps []WebProxyEndpoin
 		for _, sec := range secrets {
 			if tok := DeriveBridgeToken(host, sec); tok != "" {
 				tokens = append(tokens, tok)
-			}
-			if fTok := DeriveFileBridgeToken(host, sec); fTok != "" {
-				tokens = append(tokens, fTok)
 			}
 		}
 		var primaryToken string

@@ -7,22 +7,15 @@ import {
 	inferEndpointPreset,
 	setEndpointCarrier,
 } from './tgProxyModel';
-import { TELEGRAM_WEB_PRESETS, formatTelegramEgressLabel } from '../external-access/connectionLabels';
+import { formatTelegramEgressLabel } from '../external-access/connectionLabels';
 
 describe('tgProxyModel KeenDNS preset & egress disambiguation', () => {
-	it('configures keendns preset with websocket-lanes and 256 KB batch across both preset tables', () => {
+	it('configures keendns preset with websocket-lanes and 256 KB batch', () => {
 		const mainKeen = WEBPROXY_PRESETS.find((p) => p.id === 'keendns');
 		expect(mainKeen).toBeDefined();
 		expect(mainKeen?.carrier_mode).toBe('websocket-lanes');
 		expect(mainKeen?.is_cdn).toBe(false);
 		expect(mainKeen?.batch_bytes).toBe(256 * 1024);
-
-		const extKeen = TELEGRAM_WEB_PRESETS.find((p) => p.id === 'keendns');
-		expect(extKeen).toBeDefined();
-		expect(extKeen?.carrier_mode).toBe('websocket-lanes');
-		expect(extKeen?.is_cdn).toBe(false);
-		expect(extKeen?.specs).toContain('websocket-lanes');
-		expect(extKeen?.specs).toContain('256');
 	});
 
 	it('infers keendns preset for crazedns.ru, netcraze.*, keenetic.* and rejects spoofed suffixes', () => {

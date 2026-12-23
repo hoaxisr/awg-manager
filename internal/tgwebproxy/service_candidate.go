@@ -95,7 +95,7 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 			!isWebSocketCarrier(candidate.CarrierMode)
 		if len(candidate.Endpoints) > 0 {
 			ep0 := candidate.Endpoints[0]
-			if ep0.IsCDN || ep0.Preset == PresetCDNKeenDNS || ep0.Preset == PresetCDNStatic || ep0.Preset == PresetCDNFileHTTPS {
+			if ep0.IsCDN || ep0.Preset == PresetCDNKeenDNS || ep0.Preset == PresetCDNStatic {
 				isCDN = true
 			} else if ep0.Preset == PresetKeenDNS || ep0.Preset == PresetStaticIP || isWebSocketCarrier(ep0.CarrierMode) {
 				isCDN = false

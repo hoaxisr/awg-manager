@@ -367,6 +367,10 @@ func (s *Service) loadAndMigrateConfig() error {
 		needsMigration = true
 	}
 
+	if replaceFileHTTPSMode(&loaded) {
+		needsMigration = true
+	}
+
 	// Migrate endpoints: ensure CDN endpoints (e.g. edge, cdn, selcdn) are marked as is_cdn: true
 	// and sanitize any endpoint port collisions (especially legacy 8087 which collides with entware-server)
 	for i := range loaded.Endpoints {
@@ -480,6 +484,37 @@ func (s *Service) loadAndMigrateConfig() error {
 
 	s.config = loaded
 	return nil
+}
+
+// replaceFileHTTPSMode переводит записи удалённого режима file-https-v1 на
+// обычный: пресет выводится заново (режим был только для CDN), транспорт
+// берётся от него.
+func replaceFileHTTPSMode(cfg *Config) bool {
+	replace := func(host string, isCDN *bool, preset, carrier *string) bool {
+		oldPreset := strings.EqualFold(strings.TrimSpace(*preset), "cdn_file_https")
+		oldCarrier := strings.EqualFold(strings.TrimSpace(*carrier), "file-https-v1")
+		if !oldPreset && !oldCarrier {
+			return false
+		}
+		if oldPreset || *preset == "" {
+			*isCDN = true
+		}
+		*preset = InferEndpointPreset(WebProxyEndpoint{Hostname: host, IsCDN: *isCDN, Preset: *preset}, *cfg)
+		if spec, ok := ResolvePresetSpec(*preset); ok && oldCarrier {
+			*carrier = spec.CarrierMode
+		}
+		return true
+	}
+
+	var primaryCDN bool
+	changed := replace(cfg.PublicHostname, &primaryCDN, &cfg.NetworkPreset, &cfg.CarrierMode)
+	for i := range cfg.Endpoints {
+		ep := &cfg.Endpoints[i]
+		if replace(ep.Hostname, &ep.IsCDN, &ep.Preset, &ep.CarrierMode) {
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *Service) saveSettingsFileLocked(cfg Config) error {

@@ -34,17 +34,14 @@ const (
 	DefaultTlsDomain      = ""
 	DefaultLegacyGraceTTL = 7 * 24 * time.Hour
 
-	CarrierModeFileHTTPS = "file-https-v1"
-
 	ScenarioDirectFakeTLS = "direct_fake_tls"
 	ScenarioCDNHTTP       = "cdn_http"
 	ScenarioDual          = "dual"
 
-	PresetCDNKeenDNS   = "cdn_keendns"
-	PresetCDNStatic    = "cdn_static"
-	PresetCDNFileHTTPS = "cdn_file_https"
-	PresetKeenDNS      = "keendns"
-	PresetStaticIP     = "static_ip"
+	PresetCDNKeenDNS = "cdn_keendns"
+	PresetCDNStatic  = "cdn_static"
+	PresetKeenDNS    = "keendns"
+	PresetStaticIP   = "static_ip"
 
 	UpstreamTypeDirect = "direct"
 	UpstreamTypeSocks5 = "socks5"
@@ -98,21 +95,6 @@ func ResolvePresetSpec(preset string) (PresetSpec, bool) {
 			CarrierBatchBytes:    512 * 1024,       // 512 KiB (eliminates 2 MiB arrayBuffer window-drain pauses)
 			MaxPendingPerSession: 64 * 1024 * 1024, // 64 MiB
 			MaxStreamsPerSession: 256,
-			IdleTimeout:          "300s",
-			ReconnectGrace:       "120s",
-			LongPollTimeout:      "20s",
-		}, true
-	case PresetCDNFileHTTPS:
-		return PresetSpec{
-			ID:                   PresetCDNFileHTTPS,
-			Title:                "CDN + File HTTPS",
-			Badge:                "CDN File HTTPS",
-			Description:          "CDN через безопасные GET-запросы с расширениями (.bin/.html) для жестких фильтров",
-			IsCDN:                true,
-			CarrierMode:          CarrierModeFileHTTPS,
-			CarrierBatchBytes:    2048,
-			MaxPendingPerSession: 16 * 1024 * 1024,
-			MaxStreamsPerSession: 128,
 			IdleTimeout:          "300s",
 			ReconnectGrace:       "120s",
 			LongPollTimeout:      "20s",
