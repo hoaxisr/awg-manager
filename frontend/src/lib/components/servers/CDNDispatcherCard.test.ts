@@ -139,8 +139,12 @@ describe('CDNDispatcherCard', () => {
 		expect(screen.queryByText('old.example.com')).not.toBeInTheDocument();
 		expect(notifications.error).toHaveBeenCalledWith(m.servers_cdn_routes_changed());
 
+		await fireEvent.click(screen.getByRole('button', { name: m.servers_cdn_route_disable() }));
 		await save();
 		await waitFor(() => expect(updateDispatcherConfig).toHaveBeenCalledTimes(2));
-		expect(updateDispatcherConfig.mock.calls[1][0].expected_routes).toEqual(current.routes);
+		expect(updateDispatcherConfig.mock.calls[1][0]).toMatchObject({
+			routes: [{ ...route('new.example.com'), enabled: false }],
+			expected_routes: current.routes,
+		});
 	});
 });
