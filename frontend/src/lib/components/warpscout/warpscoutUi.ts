@@ -264,6 +264,8 @@ function errorLabelByCode(code: string): string | undefined {
 			return m.warpscout_err_not_warp();
 		case 'OPERATION_IN_PROGRESS':
 			return m.warpscout_err_op_in_progress();
+		case 'TUNNEL_CHAIN_CYCLE':
+			return m.tunnel_detail_isp_cycle();
 		default:
 			return undefined;
 	}

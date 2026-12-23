@@ -1,4 +1,7 @@
+import { m } from '$lib/i18n';
+import { apiErrorCode } from '$lib/api/clientCore';
 import type { DropdownOption } from '$lib/components/ui';
+import { errorMessage } from './errorMessage';
 
 export interface IspChoice {
 	value: string;
@@ -30,4 +33,9 @@ export function ispLabelToSave(
 		return target ? `Через ${target.name}` : value;
 	}
 	return interfaces.find((i) => i.name === value)?.label || value;
+}
+
+/** Почему подключение не сохранилось: известный отказ — по коду, прочее — текстом сервера. */
+export function ispSaveErrorText(e: unknown): string {
+	return apiErrorCode(e) === 'TUNNEL_CHAIN_CYCLE' ? m.tunnel_detail_isp_cycle() : errorMessage(e);
 }
