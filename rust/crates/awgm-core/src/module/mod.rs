@@ -46,18 +46,51 @@ pub struct Installed {
 }
 
 /// Модуль установлен, но файлы его негодны (B14): в списке он `failed` с этой причиной.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Broken {
     pub name: ModuleName,
     pub reason: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Found {
     Ok(Installed),
     Broken(Broken),
     /// Сторонний под другой контракт, манифест целиком не разобрать (Q11): в списке он `outdated`.
     Foreign(Foreign),
+}
+
+impl Found {
+    pub fn name(&self) -> &ModuleName {
+        match self {
+            Found::Ok(i) => &i.manifest.name,
+            Found::Broken(b) => &b.name,
+            Found::Foreign(f) => &f.name,
+        }
+    }
+
+    /// `None` — файлы повреждены или контракт чужой.
+    fn installed(&self) -> Option<&Installed> {
+        if let Found::Ok(i) = self { Some(i) } else { None }
+    }
+
+    /// `None` — не прочитана.
+    fn version(&self) -> Option<&str> {
+        match self {
+            Found::Ok(i) => Some(&i.manifest.version),
+            Found::Broken(_) => None,
+            Found::Foreign(f) => f.version.as_deref(),
+        }
+    }
+
+    /// Чем негоден; у исправного — `None`.
+    fn reason(&self) -> Option<String> {
+        match self {
+            Found::Ok(_) => None,
+            Found::Broken(b) => Some(b.reason.clone()),
+            Found::Foreign(_) => Some(wrong_contract()),
+        }
+    }
 }
 
 /// Причина `outdated` стороннего модуля (Q11).
@@ -83,8 +116,8 @@ impl Registry {
         let mut slots = BTreeMap::new();
         for f in found {
             let s = Slot::new(f);
-            if let Some(old) = slots.insert(s.name.clone(), Arc::new(s)) {
-                return Err(format!("модуль {} задан дважды", old.name));
+            if let Some(old) = slots.insert(s.name().clone(), Arc::new(s)) {
+                return Err(format!("модуль {} задан дважды", old.name()));
             }
         }
         Ok(Registry(Arc::new(Mutex::new(Reg { slots, closed: false }))))
@@ -92,11 +125,11 @@ impl Registry {
 
     /// Манифест модуля с годными файлами.
     pub fn manifest(&self, name: &str) -> Option<Arc<Manifest>> {
-        Some(self.slot(name)?.installed.as_ref()?.manifest.clone())
+        Some(self.slot(name)?.found.installed()?.manifest.clone())
     }
 
     fn slot(&self, name: &str) -> Option<Arc<Slot>> {
-        self.lock().slots.values().find(|s| s.name.as_str() == name).cloned()
+        self.lock().slots.values().find(|s| s.name().as_str() == name).cloned()
     }
 
     fn slots(&self) -> Vec<Arc<Slot>> {
@@ -189,30 +222,25 @@ impl Shared {
 }
 
 pub(crate) struct Slot {
-    name: ModuleName,
-    /// `None` — файлы повреждены или контракт чужой: состояние — всегда `failed` или `outdated`,
-    /// владелец (`sup::broken`) только снимает процесс прежнего ядра.
-    installed: Option<Installed>,
-    foreign: Option<Foreign>,
-    /// Чем негоден; у исправного — пусто.
-    broken: String,
+    /// Не `Ok` — состояние всегда `failed` или `outdated`, владелец (`sup::broken`) только снимает
+    /// процесс прежнего ядра.
+    found: Found,
     sh: Mutex<Shared>,
 }
 
 impl Slot {
     fn new(f: Found) -> Slot {
-        let sh = Shared::new(None);
-        match f {
-            Found::Ok(i) => Slot { name: i.manifest.name.clone(), installed: Some(i), foreign: None, broken: String::new(), sh: Mutex::new(sh) },
-            Found::Broken(b) => {
-                let sh = Shared { state: ModuleState::Failed, reason: Some(b.reason.clone()), ..sh };
-                Slot { name: b.name, installed: None, foreign: None, broken: b.reason, sh: Mutex::new(sh) }
-            }
-            Found::Foreign(f) => {
-                let sh = Shared { state: ModuleState::Outdated, reason: Some(wrong_contract()), ..sh };
-                Slot { name: f.name.clone(), installed: None, foreign: Some(f), broken: wrong_contract(), sh: Mutex::new(sh) }
-            }
-        }
+        let state = match &f {
+            Found::Ok(_) => ModuleState::Stopped,
+            Found::Broken(_) => ModuleState::Failed,
+            Found::Foreign(_) => ModuleState::Outdated,
+        };
+        let sh = Shared { state, reason: f.reason(), ..Shared::new(None) };
+        Slot { found: f, sh: Mutex::new(sh) }
+    }
+
+    fn name(&self) -> &ModuleName {
+        self.found.name()
     }
 
     fn state(&self) -> ModuleState {
@@ -221,8 +249,8 @@ impl Slot {
 
     /// Повреждённый — причиной в журнал.
     fn log_broken(&self) {
-        if self.installed.is_none() && self.foreign.is_none() {
-            log::error(format_args!("модуль {}: {}", self.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
+        if let Found::Broken(b) = &self.found {
+            log::error(format_args!("модуль {}: {}", b.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
         }
     }
 }
@@ -278,7 +306,7 @@ impl Env {
                 let _ = h.task.await;
             }
         };
-        let task = match &slot.installed {
+        let task = match slot.found.installed() {
             Some(i) => {
                 let o = sup::Owner::new(i.clone(), me, reg, self, rx);
                 tokio::spawn(async move {
@@ -312,13 +340,8 @@ pub fn spawn(reg: Registry, paths: Paths, bus: Bus, tunnels: Option<Tunnels>, bo
     let env = Env { paths: Arc::new(paths), bus, tunnels, boot };
     let m = Modules { x: Arc::new(Inner { reg, hands: Mutex::default(), env: Some(env) }) };
     for s in m.x.reg.slots() {
-        let f = match (&s.installed, &s.foreign) {
-            (Some(i), _) => Found::Ok(i.clone()),
-            (None, Some(f)) => Found::Foreign(f.clone()),
-            (None, None) => Found::Broken(Broken { name: s.name.clone(), reason: s.broken.clone() }),
-        };
         // Отказа нет: имя в реестре одно, `shutdown` звать ещё некому.
-        let _ = m.adopt(f);
+        let _ = m.adopt(s.found.clone());
     }
     m
 }
@@ -338,13 +361,13 @@ impl Modules {
             }
             let mut hands = lock(&self.x.hands);
             // Запись без владельца — из `spawn`: он её сейчас и получает.
-            if let Some(old) = r.slots.get(&slot.name)
-                && hands.contains_key(&slot.name)
+            if let Some(old) = r.slots.get(slot.name())
+                && hands.contains_key(slot.name())
             {
                 return Err(ActionError::Conflict(old.state()));
             }
-            hands.insert(slot.name.clone(), env.owner(&slot, &self.x.reg, None));
-            r.slots.insert(slot.name.clone(), slot.clone());
+            hands.insert(slot.name().clone(), env.owner(&slot, &self.x.reg, None));
+            r.slots.insert(slot.name().clone(), slot.clone());
         }
         slot.log_broken();
         env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "added".to_owned() });
@@ -369,13 +392,10 @@ impl Modules {
             .map(|s| {
                 let sh = lock(&s.sh);
                 ModuleInfo {
-                    name: s.name.clone(),
-                    manifest: s.installed.as_ref().map(|i| i.manifest.clone()),
-                    version: match (&s.installed, &s.foreign) {
-                        (Some(i), _) => Some(i.manifest.version.clone()),
-                        (None, f) => f.as_ref().and_then(|f| f.version.clone()),
-                    },
-                    source: s.installed.as_ref().map_or(Source::Disk, |i| i.source),
+                    name: s.name().clone(),
+                    manifest: s.found.installed().map(|i| i.manifest.clone()),
+                    version: s.found.version().map(str::to_owned),
+                    source: s.found.installed().map_or(Source::Disk, |i| i.source),
                     state: sh.state,
                     reason: sh.reason.clone(),
                     waiting_for: sh.waiting_for.clone(),
@@ -394,7 +414,7 @@ impl Modules {
     /// Путь `mod-<имя>.sock`.
     pub fn sock(&self, name: &str) -> Option<PathBuf> {
         let s = self.x.reg.slot(name)?;
-        Some(sock_path(&self.x.env.as_ref()?.paths.run, &s.name))
+        Some(sock_path(&self.x.env.as_ref()?.paths.run, s.name()))
     }
 
     fn tx(&self, name: &str) -> Option<mpsc::UnboundedSender<Cmd>> {
@@ -438,7 +458,7 @@ impl Modules {
     pub async fn claim(&self, name: &str) -> Result<Claim, ActionError> {
         let claim = {
             let r = self.x.reg.lock();
-            let slot = r.slots.values().find(|s| s.name.as_str() == name).ok_or(ActionError::NotFound)?;
+            let slot = r.slots.values().find(|s| s.name().as_str() == name).ok_or(ActionError::NotFound)?;
             if r.closed {
                 return Err(ActionError::Closed);
             }
@@ -561,7 +581,7 @@ impl Claim {
             return Err(HookError::Closed);
         }
         // Владельца нет или он кончился, не ответив, — ядро останавливается.
-        let owner = self.m.tx(self.slot.name.as_str()).ok_or(HookError::Closed)?;
+        let owner = self.m.tx(self.slot.name().as_str()).ok_or(HookError::Closed)?;
         let (tx, rx) = oneshot::channel();
         let _ = owner.send(Cmd::Hook(tx));
         rx.await.unwrap_or(Err(HookError::Closed))
@@ -581,9 +601,9 @@ impl Claim {
                 return Err(ActionError::Closed);
             }
             let mut hands = lock(&x.hands);
-            let old = hands.remove(&slot.name);
-            hands.insert(slot.name.clone(), env.owner(&slot, &x.reg, old));
-            r.slots.insert(slot.name.clone(), slot.clone());
+            let old = hands.remove(slot.name());
+            hands.insert(slot.name().clone(), env.owner(&slot, &x.reg, old));
+            r.slots.insert(slot.name().clone(), slot.clone());
             self.retired = true;
         }
         slot.log_broken();
@@ -598,16 +618,16 @@ impl Claim {
     /// трогает — они уже могут быть у новой записи с тем же именем.
     pub async fn retire(mut self) -> Result<(), ActionError> {
         // Хук, брошенный вызвавшим.
-        self.m.act(self.slot.name.as_str(), Cmd::Claim).await?;
+        self.m.act(self.slot.name().as_str(), Cmd::Claim).await?;
         let x = self.m.x.clone();
         let hand = {
             let mut r = x.reg.lock();
             if r.closed {
                 return Err(ActionError::Closed);
             }
-            r.slots.remove(&self.slot.name);
+            r.slots.remove(self.slot.name());
             self.retired = true;
-            lock(&x.hands).remove(&self.slot.name)
+            lock(&x.hands).remove(self.slot.name())
         };
         if let Some(env) = &x.env {
             env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "removed".to_owned() });

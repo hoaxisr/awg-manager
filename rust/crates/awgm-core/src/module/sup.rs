@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Boot, Env, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
+use super::{ActionError, Boot, Env, Found, HookError, Installed, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
 use crate::bus::{Bus, Event};
 use crate::log;
 use crate::tunnel::record::TunnelId;
@@ -393,7 +393,7 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
             biased;
             cmd = rx.recv() => cmd,
             () = next_gone(&mut gone) => {
-                broken_reason(&slot, &bus, prior(&paths, &slot.name).err().as_ref());
+                broken_reason(&slot, &bus, prior(&paths, slot.name()).err().as_ref());
                 continue;
             }
         };
@@ -412,8 +412,8 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
             }
             Cmd::Hook(r) => {
                 // `bin` чужого контракта не прочитан: запускать нечего.
-                let why = if slot.foreign.is_some() { wrong_contract() } else { "файлы модуля повреждены".to_owned() };
-                drop(r.send(Err(hook_failed(&slot.name, why))));
+                let why = if let Found::Foreign(_) = slot.found { wrong_contract() } else { "файлы модуля повреждены".to_owned() };
+                drop(r.send(Err(hook_failed(slot.name(), why))));
             }
             Cmd::Ready(ack) | Cmd::Blocked(_, ack) => drop(ack.send(())),
             Cmd::Shutdown => return,
@@ -433,14 +433,14 @@ fn hook_failed(name: &ModuleName, why: String) -> HookError {
 
 /// `prior` повреждённого; живой процесс снимается.
 async fn oust_broken(slot: &Slot, paths: &Paths, bus: &Bus, gone: &mut Option<oneshot::Receiver<()>>) -> Result<(), Left> {
-    let res = match prior(paths, &slot.name) {
+    let res = match prior(paths, slot.name()) {
         // Иначе номер не наш (`holder`): сигнал слать нельзя.
-        Err(Left::Pid(pid)) if pid > 1 => evict(paths, &slot.name, pid, gone).await,
+        Err(Left::Pid(pid)) if pid > 1 => evict(paths, slot.name(), pid, gone).await,
         res => res,
     };
     if let Err(Left::Pid(_)) = res {
         // Ждать нечем — причину сменит следующее занятие.
-        let _ = waiting(gone, &lock_path(paths, &slot.name));
+        let _ = waiting(gone, &lock_path(paths, slot.name()));
     }
     broken_reason(slot, bus, res.as_ref().err());
     res
@@ -448,15 +448,16 @@ async fn oust_broken(slot: &Slot, paths: &Paths, bus: &Bus, gone: &mut Option<on
 
 /// Причина повреждённого: рядом с повреждением — почему прежний процесс не снят.
 fn broken_reason(slot: &Slot, bus: &Bus, left: Option<&Left>) {
+    let broken = slot.found.reason().unwrap_or_default();
     let reason = match left {
-        None => slot.broken.clone(),
-        Some(l) => format!("{}; {}", slot.broken, l.reason()),
+        None => broken,
+        Some(l) => format!("{broken}; {}", l.reason()),
     };
     if left.is_some() {
-        log::error(format_args!("модуль {}: {reason}", slot.name));
+        log::error(format_args!("модуль {}: {reason}", slot.name()));
     }
     if lock(&slot.sh).reason.replace(reason.clone()) != Some(reason) {
-        bus.publish(Event::Core(CoreEvent::ModuleChanged { name: slot.name.clone(), state: slot.state() }));
+        bus.publish(Event::Core(CoreEvent::ModuleChanged { name: slot.name().clone(), state: slot.state() }));
     }
 }
 
@@ -1114,7 +1115,8 @@ impl Owner {
 
     /// Хук удаления (Q3): `bin uninstall` по тем же правилам, что модуль, — окружение, группа,
     /// замок, stderr в журнал. Вызвавшего хук не требует: брошенный идёт до конца или срока, и
-    /// повторный вызов ждёт его же. Брошенный раньше запуска — не запускается.
+    /// повторный вызов ждёт его же. Брошенный раньше запуска — не запускается. Чужой версии и чужого
+    /// контракта — тоже выполняется: форма `bin uninstall` у всех номеров контракта одна.
     fn hook(&mut self, reply: oneshot::Sender<Result<(), HookError>>) {
         if reply.is_closed() {
             return;
@@ -1281,7 +1283,7 @@ impl Owner {
 pub(crate) mod tests {
     use super::*;
     use crate::data::CoreData;
-    use crate::module::{Broken, Found, HookError, ModuleInfo, Modules, ReadyError, Source};
+    use crate::module::{Broken, HookError, ModuleInfo, Modules, ReadyError, Source};
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::State;
@@ -3873,6 +3875,25 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         assert_eq!(x.m.state("x-foo"), Some(Outdated));
         assert!(!ver.join("count").exists());
         assert_eq!(std::fs::read_to_string(home.join("current/manifest.json")).unwrap(), m);
+        x.fin().await;
+    }
+
+    // Манифест чужого контракта, прочитанный целиком: модуль не запускается, а хук удаления — да.
+    // Мутация: не запускать хук при `!compatible` → красный.
+    #[tokio::test]
+    async fn third_party_foreign_contract_hook_runs() {
+        let mut x = mx(|d| {
+            let i = module(d, "x-foo", &with_hook("exit 0", r#"echo "$1" > "$AWGM_MODULE_DIR/hooked""#));
+            vec![edit(i, |m| (m.version, m.contract, m.author) = ("0.4.1".into(), Some(CONTRACT + 1), Some("a".into())))]
+        })
+        .await;
+        x.expect("x-foo", Outdated).await;
+        assert_eq!(x.count("x-foo"), 0);
+        let c = x.m.claim("x-foo").await.unwrap();
+        assert_eq!(c.hook().await, Ok(()));
+        assert_eq!(std::fs::read_to_string(x.d.join("x-foo/hooked")).unwrap(), "uninstall\n");
+        assert_eq!((x.count("x-foo"), x.m.state("x-foo")), (1, Some(Outdated)));
+        drop(c);
         x.fin().await;
     }
 

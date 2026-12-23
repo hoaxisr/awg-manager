@@ -60,12 +60,12 @@ impl Exclusive {
     }
 
     /// Замки держателей — до запуска модулей: служба, стартующая с роутером, не успеет раньше.
-    /// Держатель без манифеста: его замков ядро не знает; право остаётся у него.
+    /// Манифест держателя не прочитан: его замков ядро не знает; право остаётся у него.
     pub async fn start(&self) {
         let mut st = self.0.st.lock().await;
         for (group, name) in &self.0.store.get().exclusive {
             let r = match self.0.reg.manifest(name.as_str()) {
-                None => Err("манифеста нет, замки не взяты".to_owned()),
+                None => Err("манифест не прочитан, замки не взяты".to_owned()),
                 Some(m) => match m.exclusive.as_ref().filter(|d| d.group == *group) {
                     Some(d) => self.0.confirm(d, &mut st).map_err(|e| e.text()),
                     None => Ok(()),
@@ -639,7 +639,7 @@ pub(crate) mod tests {
         log::take_lines();
         x.start().await;
         let w = log::take_lines();
-        assert!(matches!(&w[..], [l] if l.starts_with("W модуль aa: группа routing")), "{w:?}");
+        assert!(matches!(&w[..], [l] if l == "W модуль aa: группа routing: манифест не прочитан, замки не взяты"), "{w:?}");
         assert!(service(&d).is_some(), "замки держателя без манифеста неизвестны");
         assert_eq!(x.take(&name("bb")).await, Err(Refusal::Held(name("aa"))));
         assert_eq!(x.get(&name("bb")).await, Ok(state(Some("aa"), None)));
