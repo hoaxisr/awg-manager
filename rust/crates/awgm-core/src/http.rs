@@ -13,7 +13,7 @@ use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
-use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Ui};
+use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
@@ -417,14 +417,20 @@ struct PendingOut<'a> {
     public: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     exclusive: Option<&'a Group>,
+    requires: &'a Requires,
+    /// Чего из `requires.modules` нет сейчас: установку не держит, но модуль без него не встанет.
+    missing: Vec<&'a ModuleName>,
     size: u64,
     unpacked_size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     installed: Option<&'a str>,
+    /// Откуда взят установленный — тоже без строки запроса.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_source: Option<&'a str>,
     same: bool,
 }
 
-fn pending_out(p: &Pending) -> PendingOut<'_> {
+fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
     let m = &*p.manifest;
     PendingOut {
         name: &m.name,
@@ -436,9 +442,12 @@ fn pending_out(p: &Pending) -> PendingOut<'_> {
         capabilities: &m.capabilities,
         public: &m.public,
         exclusive: m.exclusive.as_ref(),
+        requires: &m.requires,
+        missing: m.requires.modules.iter().filter(|n| mods.state(n.as_str()).is_none()).collect(),
         size: p.size,
         unpacked_size: p.unpacked_size,
         installed: p.installed.as_deref(),
+        installed_source: p.from.as_deref().map(install::shown),
         same: p.same,
     }
 }
@@ -458,7 +467,7 @@ async fn modules_catalog(State(a): State<App>) -> Response {
     }).collect();
     let v = a.installer.view();
     let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }));
-    let pending = v.pending.as_ref().map(pending_out);
+    let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
     Json(serde_json::json!({ "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error })).into_response()
 }
 
