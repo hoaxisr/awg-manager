@@ -1949,3 +1949,38 @@ func TestApplyDispatcherConfig_KeepsTelegramPort(t *testing.T) {
 		t.Errorf("диспетчер ведёт на %s", got)
 	}
 }
+
+// Правка VLESS сверяется с портами, которые заняты на самом деле: у нашего
+// домена — оба, у внешнего бэкенда — его собственный.
+func TestApplyXrayConfig_TelegramEndpointPorts(t *testing.T) {
+	ep := func(port, admin int, enabled, external bool) tgwebproxy.WebProxyEndpoint {
+		return tgwebproxy.WebProxyEndpoint{ID: "e", Hostname: "e.example.com", ListenPort: port, AdminPort: admin, Enabled: enabled, ExternalBackend: external}
+	}
+	own, external := ep(8084, 8086, true, false), ep(18500, 0, true, true)
+	for name, tc := range map[string]struct {
+		endpoints []tgwebproxy.WebProxyEndpoint
+		port      int
+		conflict  bool
+	}{
+		"порт нашего домена":              {[]tgwebproxy.WebProxyEndpoint{own}, 8084, true},
+		"admin-порт нашего домена":        {[]tgwebproxy.WebProxyEndpoint{own}, 8086, true},
+		"наш первый домен выключен":       {[]tgwebproxy.WebProxyEndpoint{ep(8084, 8086, false, false)}, 8084, true},
+		"доменов нет":                     {nil, 8084, true},
+		"порт второго домена":             {[]tgwebproxy.WebProxyEndpoint{external, ep(18087, 18089, true, false)}, 18087, true},
+		"порт выключенного второго":       {[]tgwebproxy.WebProxyEndpoint{own, ep(18087, 18089, false, false)}, 18087, false},
+		"порт внешнего бэкенда":           {[]tgwebproxy.WebProxyEndpoint{external}, 18500, true},
+		"8084 при внешнем первом":         {[]tgwebproxy.WebProxyEndpoint{external}, 8084, false},
+		"8086 при внешнем первом":         {[]tgwebproxy.WebProxyEndpoint{external}, 8086, false},
+		"порт выключенного внешнего":      {[]tgwebproxy.WebProxyEndpoint{ep(18500, 0, false, true)}, 18500, false},
+		"порт mtproto raw при любом виде": {[]tgwebproxy.WebProxyEndpoint{external}, tgwebproxy.DefaultRawPort, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, Endpoints: tc.endpoints}}
+			coord := New(t.TempDir(), &mockXray{}, &mockDispatcher{}, tg)
+			err := coord.ApplyXrayConfig(t.Context(), vlessserver.Config{Enabled: true, ListenPort: tc.port})
+			if conflict := err != nil && strings.Contains(err.Error(), "port conflict"); conflict != tc.conflict || (err != nil) != tc.conflict {
+				t.Errorf("порт %d: %v, отказ ожидался: %v", tc.port, err, tc.conflict)
+			}
+		})
+	}
+}

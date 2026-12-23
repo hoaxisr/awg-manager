@@ -537,7 +537,9 @@ func (c *Coordinator) Apply(ctx context.Context, desired IngressTopology) error 
 	})
 }
 
-func validateTopologyAndChains(desired IngressTopology, candXray *vlessserver.Config, candTg *tgwebproxy.Config) error {
+// validateTopologyAndChains: candTg — новая настройка Telegram, nil — остаётся
+// activeTg.
+func validateTopologyAndChains(desired IngressTopology, candTg *tgwebproxy.Config, activeTg tgwebproxy.Config) error {
 	used := make(map[int]string)
 	reserve := func(port int, owner string) error {
 		if port <= 0 {
@@ -593,43 +595,54 @@ func validateTopologyAndChains(desired IngressTopology, candXray *vlessserver.Co
 			if err := reserve(webPort, "Telegram Web Proxy Mux"); err != nil {
 				return err
 			}
+			if err := reserve(tgwebproxy.DefaultRawPort, "Telegram MTProto raw"); err != nil {
+				return err
+			}
+			tg := activeTg
 			if candTg != nil {
 				if err := tgwebproxy.ValidatePortsAndUpstreams(*candTg); err != nil {
 					return err
 				}
-				for i, ep := range candTg.GetEndpoints() {
-					if !ep.Enabled || ep.ExternalBackend {
-						continue
-					}
-					epListen := ep.ListenPort
-					if epListen <= 0 {
-						epListen = 8084
-					}
-					if prev, exists := used[epListen]; exists {
-						return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d", epListen, prev, i+1)
-					}
-					epAdmin := ep.AdminPort
-					if epAdmin <= 0 {
-						epAdmin = 8086
-					}
-					if prev, exists := used[epAdmin]; exists {
-						return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d admin", epAdmin, prev, i+1)
-					}
+				tg = *candTg
+			}
+			eps := tg.GetEndpoints()
+			if len(eps) == 0 { // без доменов встроенный сервер слушает порты по умолчанию
+				eps = []tgwebproxy.WebProxyEndpoint{{}}
+			}
+			for i, ep := range eps {
+				// Сервер первого домена работает и у выключенного.
+				if !ep.Enabled && (i > 0 || ep.ExternalBackend) {
+					continue
 				}
-			} else {
-				for port, label := range map[int]string{
-					tgwebproxy.DefaultRawPort:   "Telegram MTProto raw",
-					8084:                        "Telegram tproxy endpoint",
-					tgwebproxy.DefaultAdminPort: "Telegram tproxy admin",
-				} {
-					if err := reserve(port, label); err != nil {
-						return err
-					}
+				epListen := ep.ListenPort
+				if epListen <= 0 {
+					epListen = 8084
+				}
+				if prev, exists := used[epListen]; exists {
+					return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d", epListen, prev, i+1)
+				}
+				if ep.ExternalBackend { // порт бэкенда на loopback занят, admin-порта нет
+					continue
+				}
+				epAdmin := ep.AdminPort
+				if epAdmin <= 0 {
+					epAdmin = 8086
+				}
+				if prev, exists := used[epAdmin]; exists {
+					return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d admin", epAdmin, prev, i+1)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// activeTgConfig — действующая настройка Telegram.
+func (c *Coordinator) activeTgConfig() tgwebproxy.Config {
+	if c.tgSvc == nil {
+		return tgwebproxy.Config{}
+	}
+	return c.tgSvc.GetInternalConfig()
 }
 
 // validateTgDirectPort отказывает до журнала и подготовки: откатывать после
@@ -646,7 +659,7 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 	if candidateXray != nil {
 		desired.XrayOutboundMode = vlessserver.NormalizeOutboundMode(candidateXray.OutboundMode)
 	}
-	if err := validateTopologyAndChains(desired, candidateXray, candidateTg); err != nil {
+	if err := validateTopologyAndChains(desired, candidateTg, c.activeTgConfig()); err != nil {
 		return err
 	}
 	if err := c.validateTgDirectPort(candidateTg); err != nil {
@@ -1806,7 +1819,7 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			candTg = &cfg
 		}
 
-		if err := validateTopologyAndChains(desiredTopo, candXray, candTg); err != nil {
+		if err := validateTopologyAndChains(desiredTopo, candTg, c.activeTgConfig()); err != nil {
 			return err
 		}
 		if err := c.validateTgDirectPort(candTg); err != nil {
