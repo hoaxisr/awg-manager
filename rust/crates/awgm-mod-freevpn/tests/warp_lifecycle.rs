@@ -2740,6 +2740,46 @@ async fn warp_b3_storage_error_with_failed_delete_keeps_pending_token() {
     }
 }
 
+// B2: черновик не записался на диск и `DELETE` не прошёл — токен живой регистрации не забыт:
+// он пишется вместо черновика, как только диск снова доступен.
+#[tokio::test]
+async fn warp_unwritten_draft_with_failed_delete_is_saved() {
+    let dir = TmpDir::new("fv-nodraft-s");
+    let (path, store) = open_store(&dir, None);
+    let part = PathBuf::from(format!("{}.part", path.display()));
+    let fetch = FakeFetch::new("fv-nodraft-f", move |call| match call.method.as_str() {
+        "POST" => {
+            // Каталог на месте временного файла: запись черновика откажет.
+            std::fs::create_dir(&part).unwrap();
+            FakeReply::ok(200, reg_ok_json("lost", "tok-lost", false, "free", ""))
+        }
+        "DELETE" => {
+            let _ = std::fs::remove_dir(&part);
+            FakeReply::ok(503, "delete down")
+        }
+        other => panic!("неожиданный вызов: {other}"),
+    });
+    let err = warp_http::register_account(
+        fetch.client(),
+        &store,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest::default(),
+            secret: [47u8; 32],
+            now_unix: 2420,
+            route: None,
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(err.code(), "freevpn.storage_error");
+    let kept = read_disk_data(&path)
+        .pending_register
+        .expect("неснятая регистрация обязана остаться на диске");
+    assert_eq!((kept.id.as_str(), kept.token.as_str()), ("lost", "tok-lost"));
+}
+
 // Регрессия B4: `collect_stale_tunnels` не включает аккаунт, занятый другим живым туннелем,
 // и дедуплицирует `retired_accounts`.
 #[test]

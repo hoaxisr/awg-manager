@@ -794,7 +794,6 @@ async fn promote_primary_account(
     store: &StoreHandle<ModuleData>,
     next: WarpAccount,
     retire_old: Option<WarpAccount>,
-    abandoned: Vec<WarpAccount>,
     alive_tunnels: Option<BTreeSet<String>>,
 ) -> Result<Vec<WarpAccount>, FreeVpnError> {
     update_store(store, move |d| {
@@ -808,9 +807,6 @@ async fn promote_primary_account(
         d.pending_key = None;
         if let Some(prev) = retire_old {
             d.push_pending_retire(prev);
-        }
-        for acct in abandoned {
-            d.push_pending_retire(acct);
         }
         Ok(extra_retired)
     })
@@ -1093,7 +1089,6 @@ pub async fn register_account(
                         store,
                         fresh.clone(),
                         retire_candidate.clone(),
-                        abandoned.clone(),
                         alive_tunnels,
                     )
                     .await?;
@@ -1125,15 +1120,6 @@ pub async fn register_account(
                 Err(err) if err.is_cancelled() => {
                     // Остановка модуля во время переноса лицензии: сохраняем прежний рабочий
                     // аккаунт и его лицензию, черновик pendingRegister снимется после перезапуска.
-                    if !abandoned.is_empty() {
-                        let _ = update_store(store, move |d| {
-                            for acct in abandoned {
-                                d.push_pending_retire(acct);
-                            }
-                            Ok(())
-                        })
-                        .await;
-                    }
                     return Err(err.to_domain_error());
                 }
                 Err(err) => {
@@ -1160,7 +1146,6 @@ pub async fn register_account(
         store,
         fresh,
         retired_account.clone(),
-        abandoned.clone(),
         alive_tunnels,
     )
     .await?;
@@ -1297,21 +1282,6 @@ pub async fn prepare_create_new_account(
             return Err(err);
         }
     };
-    if !abandoned.is_empty() {
-        let abn = abandoned.clone();
-        if let Err(ue) = update_store(store, move |d| {
-            for acct in abn {
-                d.push_pending_retire(acct);
-            }
-            Ok(())
-        })
-        .await
-        {
-            log::warn(format_args!(
-                "не удалось сохранить брошенные регистрации WARP в pendingRetire: {ue}"
-            ));
-        }
-    }
 
     let mut warnings = Vec::new();
     if warp::should_carry_license(Some(&primary)) {
@@ -1325,7 +1295,6 @@ pub async fn prepare_create_new_account(
         )
         .await
         {
-            Err(err) if err.is_cancelled() => return Err(err.to_domain_error()),
             Err(err) => warnings.push(err.license_warning()),
             Ok((lic_bases, put_idx)) => {
                 // PUT уже принят Cloudflare: фиксируем ключ в pendingCreate до подтверждения GET.
