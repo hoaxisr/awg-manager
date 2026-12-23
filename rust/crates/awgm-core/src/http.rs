@@ -19,7 +19,7 @@ use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Path, Request, State};
-use axum::http::header::HOST;
+use axum::http::header::{HOST, HeaderMap, ORIGIN, UPGRADE};
 use axum::http::uri::Authority;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -114,15 +114,17 @@ pub fn gated() -> (Router, Gate) {
 }
 
 /// Запрос из браузера с чужой страницы — отказ. Узел — только IP-адрес или `localhost`; меняющий
-/// запрос — без `Sec-Fetch-Site` (не браузер) или со своей страницы.
+/// запрос — без `Sec-Fetch-Site` (не браузер) или со своей страницы; запрос с `Upgrade` — без
+/// `Origin` или со своим.
 async fn own(req: Request, next: Next) -> Response {
     let h = req.headers();
     let host = req.uri().authority().cloned().or_else(|| Authority::try_from(h.get(HOST)?.as_bytes()).ok());
-    if !host.is_some_and(|a| own_host(a.host())) {
+    let Some(host) = host.filter(|a| own_host(a.host())) else {
         return ApiError::new(Code::Forbidden, "заголовок Host: нужен IP-адрес или localhost").into_response();
-    }
+    };
     let read = matches!(*req.method(), Method::GET | Method::HEAD);
-    if !read && h.get("sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none") {
+    let foreign = !read && h.get("sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none");
+    if foreign || h.contains_key(UPGRADE) && h.contains_key(ORIGIN) && !own_origin(h, &host) {
         return ApiError::new(Code::Forbidden, "запрос с чужой страницы").into_response();
     }
     next.run(req).await
@@ -133,6 +135,26 @@ fn own_host(h: &str) -> bool {
         Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
         None => h.eq_ignore_ascii_case("localhost") || h.parse::<Ipv4Addr>().is_ok(),
     }
+}
+
+/// Единственный `Origin` — с узла и порта `host`. Порт не назван — по схеме `Origin` у обоих: за
+/// прокси с TLS схему запроса видно только по нему.
+fn own_origin(h: &HeaderMap, host: &Authority) -> bool {
+    let mut all = h.get_all(ORIGIN).iter();
+    let (Some(o), None) = (all.next(), all.next()) else { return false };
+    let Some((scheme, origin)) = o.to_str().ok().and_then(|o| o.split_once("://")) else { return false };
+    let default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    let Ok(origin) = Authority::try_from(origin) else { return false };
+    // `None` — после узла не порт, перед узлом — имя пользователя.
+    let port = |a: &Authority| match a.as_str().strip_prefix(a.host())? {
+        "" => Some(default),
+        p => p.strip_prefix(':')?.parse::<u16>().ok(),
+    };
+    origin.host().eq_ignore_ascii_case(host.host()) && port(&origin).is_some_and(|p| port(host) == Some(p))
 }
 
 async fn pass(State(g): State<Gate>, req: Request) -> Response {
@@ -885,6 +907,63 @@ mod tests {
             assert_eq!(call("GET", "/api/tunnels", Some(host), None, "a").await, (200, None), "{host}");
         }
         assert_eq!(x.call("GET", "/api/tunnels", None).await.1.as_array().map(Vec::len), Some(3));
+    }
+
+    // Запрос с `Upgrade` — без `Origin` (не браузер) или со своего; прошедший — 404 от API: модуля нет.
+    // Мутации: не требовать своего `Origin`; не сверять узел, порт или схему; не учитывать порт схемы;
+    // сверять регистр; брать первый из двух; негодный — как отсутствующий; требовать `Origin` и без
+    // `Upgrade` → красный.
+    #[tokio::test]
+    async fn http_upgrade_foreign_origin_refused() {
+        let x = hx().await;
+        let (gated, gate) = gated();
+        gate.open(x.app.clone());
+        let call = |upgrade: Option<&'static str>, host: &'static str, origins: &'static [&'static str]| {
+            let r = gated.clone();
+            let mut q = Request::builder().uri("/api/m/nope/ws").header("host", host);
+            for (k, v) in upgrade.iter().map(|v| ("upgrade", v)).chain(origins.iter().map(|v| ("origin", v))) {
+                q = q.header(k, *v);
+            }
+            async move { r.oneshot(q.body(Body::empty()).unwrap()).await.unwrap().status().as_u16() }
+        };
+        const OWN: &str = "127.0.0.1:8090";
+        let foreign: [&[&str]; 14] = [
+            &["http://evil.example"],
+            &["http://evil.example:8090"],
+            &["http://127.0.0.1"],
+            &["http://127.0.0.1:80"],
+            &["http://192.168.1.1:8090"],
+            &["null"],
+            &[""],
+            &["127.0.0.1:8090"],
+            &["ftp://127.0.0.1:8090"],
+            &["http://127.0.0.1:8090/"],
+            &["http://x@127.0.0.1:8090"],
+            &["http://127.0.0.1:"],
+            &["http://127.0.0.1:8090", "http://127.0.0.1:8090"],
+            &["http://127.0.0.1:8090", "http://evil.example"],
+        ];
+        for o in foreign {
+            for up in ["websocket", "h2c"] {
+                assert_eq!(call(Some(up), OWN, o).await, 403, "{up} {o:?}");
+            }
+            assert_eq!(call(None, OWN, o).await, 404, "без Upgrade {o:?}");
+        }
+        assert_eq!(call(Some("websocket"), "127.0.0.1:", &["http://127.0.0.1:"]).await, 403);
+        for (host, o) in [
+            (OWN, &[][..]),
+            (OWN, &["http://127.0.0.1:8090"]),
+            ("LocalHost:8090", &["http://localhost:8090"]),
+            ("[::1]:8090", &["http://[::1]:8090"]),
+            ("192.168.1.1", &["http://192.168.1.1"]),
+            ("192.168.1.1:80", &["http://192.168.1.1"]),
+            ("192.168.1.1", &["http://192.168.1.1:80"]),
+            ("192.168.1.1", &["https://192.168.1.1"]),
+            ("192.168.1.1:443", &["https://192.168.1.1"]),
+        ] {
+            assert_eq!(call(Some("websocket"), host, o).await, 404, "{host} {o:?}");
+        }
+        assert_eq!(call(Some("websocket"), "192.168.1.1:443", &["http://192.168.1.1"]).await, 403);
     }
 
     // В9 + F3. Мутация: `reason`/`stderrTail` без проверки состояния или `start` у ждущего
