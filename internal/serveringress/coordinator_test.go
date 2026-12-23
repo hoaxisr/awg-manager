@@ -2345,6 +2345,27 @@ func TestSetTelegramEnabled_KeepsRoutedDomains(t *testing.T) {
 	}
 }
 
+// Диспетчер уже работает для VLESS: запуск Telegram всё равно ставит маршруты
+// доменам, добавленным, пока прокси стоял.
+func TestSetTelegramEnabled_RoutesBesideVless(t *testing.T) {
+	tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, PublicHostname: "a.example.com,b.example.com", Endpoints: []tgwebproxy.WebProxyEndpoint{
+		{ID: "a", Hostname: "a.example.com", ListenPort: 8084, AdminPort: 8086, Enabled: true},
+		{ID: "b", Hostname: "b.example.com", ListenPort: 18084, AdminPort: 18086, Enabled: true},
+	}}}
+	vless := cdndispatcher.CDNRouteRule{ID: "v", Domain: "v.example.com", RouteXray: true, Enabled: true}
+	disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009", Routes: []cdndispatcher.CDNRouteRule{vless}}}
+	coord := New(t.TempDir(), &mockXray{cfg: vlessserver.Config{Enabled: true, ListenPort: 9008, PublicDomain: "v.example.com"}}, disp, tg)
+	if err := coord.SetTelegramEnabled(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := tgRoutes(disp); got != "a.example.com b.example.com" {
+		t.Errorf("маршруты после запуска: %q", got)
+	}
+	if got := disp.GetConfig().Routes; got[0] != vless {
+		t.Errorf("маршрут VLESS изменился: %+v", got[0])
+	}
+}
+
 // Пути Telegram на имени уже отданы другому: отказ до записи. Выключенная запись
 // никого не держит, но её VLESS вместе с Telegram не включается.
 func TestUpdateTelegramConfig_DomainConflict(t *testing.T) {
