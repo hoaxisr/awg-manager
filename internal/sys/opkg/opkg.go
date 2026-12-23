@@ -82,7 +82,7 @@ func (c *Client) run(args ...string) (stdout string, exitCode int, err error) {
 	if runErr != nil {
 		return stdout, exitCode, runErr
 	}
-	return stdout, exitCode, nil
+	return stdout, exitCode, keptOldVersion(result.Stdout + "\n" + result.Stderr)
 }
 
 // ErrLocked — база opkg занята другим процессом (ручной opkg по SSH,

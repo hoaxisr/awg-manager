@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -110,5 +111,21 @@ func runOut(ctx context.Context, bin, dir string, args ...string) (string, error
 	if res != nil {
 		out = strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + res.Stderr)
 	}
+	if err == nil {
+		err = keptOldVersion(out)
+	}
 	return out, err
+}
+
+var missingDependency = regexp.MustCompile(`cannot find dependency (\S+) for (\S+)`)
+
+// keptOldVersion — opkg не нашёл зависимость новой версии, оставил прежнюю
+// («Package X (версия) installed in root is up to date») и вышел с 0.
+func keptOldVersion(out string) error {
+	for _, m := range missingDependency.FindAllStringSubmatch(out, -1) {
+		if strings.Contains(out, "Package "+m[2]+" (") {
+			return fmt.Errorf("пакет %s остался прежней версии: в репозиториях нет зависимости %s", m[2], m[1])
+		}
+	}
+	return nil
 }

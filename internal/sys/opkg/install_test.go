@@ -103,3 +103,30 @@ func TestDownload(t *testing.T) {
 		t.Fatalf("no file: err=%v", err)
 	}
 }
+
+// opkg не нашёл зависимость, оставил прежнюю версию и вышел с 0: это отказ.
+// Та же строка о другом кандидате при состоявшейся установке — не отказ.
+func TestInstall_KeptOldVersionIsFailure(t *testing.T) {
+	const noDep = "echo 'Collected errors:' >&2; echo ' * pkg_hash_check_unresolved: cannot find dependency nosuchpkg for firc' >&2\n"
+	for _, c := range []struct {
+		name, body string
+		fail       bool
+	}{
+		{"осталась прежняя", noDep + "echo 'Package firc (1.4.0) installed in root is up to date.'", true},
+		{"поставлена", noDep + "echo 'Configuring firc.'", false},
+		{"прежним остался другой пакет", noDep + "echo 'Package firc-extra (1.4.0) installed in root is up to date.'", false},
+		{"новее нет", "echo 'Package firc (1.4.0) installed in root is up to date.'", false},
+	} {
+		bin := filepath.Join(t.TempDir(), "opkg")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.body+"\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Install(context.Background(), bin, "firc")
+		_, clientErr := (&Client{Bin: bin}).Install([]string{"firc"})
+		for who, err := range map[string]error{"Install": err, "Client.Install": clientErr} {
+			if (err != nil) != c.fail || c.fail && !strings.Contains(err.Error(), "nosuchpkg") {
+				t.Errorf("%s, %s: err = %v, want отказ %v", who, c.name, err, c.fail)
+			}
+		}
+	}
+}
