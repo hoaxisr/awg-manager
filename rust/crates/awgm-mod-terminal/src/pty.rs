@@ -72,7 +72,9 @@ impl Pty {
 
     /// Конца у чтения нет (B13): 0 и EIO — «нечего читать», `WouldBlock`. Он достоверен: вывод,
     /// о котором epoll ещё не сообщил, тоже отдаётся — после выхода лидера ждать его некому.
+    /// `buf` не пуст: чтение в пустой даёт 0, и готовность снялась бы при непрочитанном выводе.
     pub fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        debug_assert!(!buf.is_empty(), "чтение в пустой буфер");
         let mut read = |mut f: &File| match f.read(buf) {
             Ok(0) => Err(io::ErrorKind::WouldBlock.into()),
             Err(e) if e.raw_os_error() == Some(libc::EIO) => Err(io::ErrorKind::WouldBlock.into()),
@@ -181,7 +183,8 @@ impl From<ExitStatus> for Exit {
 }
 
 /// B14: повесить трубку, ждать лидера до `bound`, затем SIGKILL его группе; лидер подобран.
-/// Остальные процессы сеанса не трогаем (B15).
+/// Остальные процессы сеанса не трогаем (B15). Только для лидера своей группы (`spawn` или
+/// `process_group(0)`): иначе SIGKILL уходит несуществующей группе, и ожидание без предела.
 pub async fn hangup(pty: Pty, child: &mut Child, bound: Duration) -> Exit {
     // Номер группы лидера — его pid (`setsid`); пока лидер не подобран, номер не переиспользуется.
     let leader = child.id();
@@ -566,6 +569,15 @@ mod tests {
         would_block(pty.try_read(&mut buf));
     }
 
+    // Мутация: без `debug_assert!` → `WouldBlock` при непрочитанном выводе, красный.
+    #[tokio::test]
+    #[should_panic(expected = "чтение в пустой буфер")]
+    async fn pty_read_into_empty_buffer_panics() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs.write_all(b"x").unwrap();
+        let _ = Pty::from_fd(ours.into()).unwrap().try_read(&mut []);
+    }
+
     // Канал, по которому std узнаёт об отказе exec, цел. Мутация: `close` вместо FD_CLOEXEC → красный,
     // если номер канала попал в список; соседние тесты номера занимают, потому и повторы.
     #[tokio::test]
@@ -589,20 +601,26 @@ mod tests {
         assert_eq!(line(&mut said).await, "hup");
     }
 
-    // Лидер и его потомок SIGHUP не слушают, оба держат FIFO. Мутации: без SIGKILL → `hangup` не
-    // кончается; SIGKILL одному лидеру → у FIFO нет конца, красный.
+    // Лидер и его потомок SIGHUP не слушают, оба держат FIFO; задача `set -m` — в своей группе и
+    // отвечает после `hangup`. Мутации: без SIGKILL → `hangup` не кончается; SIGKILL одному лидеру →
+    // у FIFO нет конца; SIGKILL всему сеансу → задача не ответит, красный.
     #[tokio::test]
-    async fn hangup_kills_stubborn_leader_b14() {
+    async fn hangup_kills_stubborn_leader_b14_b15() {
         let d = TmpDir::new("stubborn");
-        let f = d.join("f");
+        let (f, a, b) = (d.join("f"), d.join("a"), d.join("b"));
         mkfifo(&f);
         let mut held = pipe::OpenOptions::new().open_receiver(&f).unwrap();
-        let mut r = Run::sh(&format!("trap '' HUP; exec 3>{}; echo R; {STAY}", f.display()));
+        let (mut said, mut say) = (from_child(&a), to_child(&b));
+        let job = format!("echo up >{0}; read x <{1}; echo alive >{0}", a.display(), b.display());
+        let mut r = Run::sh(&format!("trap '' HUP; set -m; sh -c '{job}' & set +m; exec 3>{}; echo R; {STAY}", f.display()));
+        assert_eq!(line(&mut said).await, "up");
         r.until("R").await;
         let t = std::time::Instant::now();
         assert_eq!(r.hangup(HUP_BOUND).await, Exit::Signal(libc::SIGKILL));
         assert!(t.elapsed() >= HUP_BOUND);
         within("конец FIFO", held.read_to_end(&mut Vec::new())).await.unwrap();
+        say.write_all(b"\n").await.unwrap();
+        assert_eq!(line(&mut said).await, "alive");
     }
 
     // Задача отвечает уже после закрытия сеанса, а не просто числится. Мутация: SIGKILL группе и
