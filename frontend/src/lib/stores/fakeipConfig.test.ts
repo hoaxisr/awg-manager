@@ -119,6 +119,35 @@ describe('fakeipConfig store', () => {
 		expect(get(fakeipConfig.error)).toBe('network error');
 	});
 
+	it('загрузка во время загрузки: вторая не начинается, но изменение не теряется', async () => {
+		const replies: ((v: SingboxRouterDNSRule[]) => void)[] = [];
+		vi.mocked(api.singboxFakeIPListDNSRules).mockImplementation(() => new Promise((r) => replies.push(r)));
+
+		const own = fakeipConfig.loadAll();
+		const hint = fakeipConfig.loadAll();
+		const another = fakeipConfig.loadAll();
+		expect(replies).toHaveLength(1);
+
+		replies[0]([]);
+		await vi.waitFor(() => expect(replies).toHaveLength(2));
+		expect(get(fakeipConfig.loading)).toBe(true);
+		replies[1](MOCK_DNS_RULES);
+		await Promise.all([own, hint, another]);
+
+		expect(replies).toHaveLength(2);
+		expect(get(fakeipConfig.dnsRules)).toEqual(MOCK_DNS_RULES);
+		expect(get(fakeipConfig.loading)).toBe(false);
+	});
+
+	it('повтор после неудачной загрузки удался — ошибки нет', async () => {
+		vi.mocked(api.singboxFakeIPListRules).mockRejectedValueOnce(new Error('network error'));
+
+		await Promise.all([fakeipConfig.loadAll(), fakeipConfig.loadAll()]);
+
+		expect(api.singboxFakeIPListRules).toHaveBeenCalledTimes(2);
+		expect(get(fakeipConfig.error)).toBeNull();
+	});
+
 	it('ruleUiKeys has same length as rules after loadAll', async () => {
 		await fakeipConfig.loadAll();
 

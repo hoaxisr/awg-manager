@@ -70,9 +70,32 @@ function createFakeipConfigStore() {
 		ruleSets.set(normalizeRuleSetsForUI(next));
 	}
 
-	async function loadAll(): Promise<void> {
+	// Своя правка и подсказка о ней приходят вместе: вторая загрузка не
+	// начинается, пока идёт первая, а повторяет её один раз после — ответы первой
+	// могли уже устареть.
+	let inFlight: Promise<void> | null = null;
+	let again = false;
+
+	function loadAll(): Promise<void> {
+		if (inFlight) {
+			again = true;
+			return inFlight;
+		}
 		loading.set(true);
 		error.set(null);
+		inFlight = (async () => {
+			do {
+				again = false;
+				await fetchAll();
+			} while (again);
+			inFlight = null;
+			loading.set(false);
+			initialized.set(true);
+		})();
+		return inFlight;
+	}
+
+	async function fetchAll(): Promise<void> {
 		try {
 			const [r, rs, o, ds, dr, dg] = await Promise.all([
 				api.singboxFakeIPListRules(),
@@ -88,6 +111,7 @@ function createFakeipConfigStore() {
 			dnsServers.set(ds);
 			dnsRules.set(dr);
 			dnsGlobals.set(dg);
+			error.set(null);
 		} catch (e) {
 			const message = e instanceof Error ? e.message : String(e);
 			// На экране остаётся прежний список — без сообщения он выглядит свежим.
@@ -96,9 +120,6 @@ function createFakeipConfigStore() {
 				notifications.error(`${m.fakeip_config_load_failed()}: ${message}`);
 			}
 			error.set(message);
-		} finally {
-			loading.set(false);
-			initialized.set(true);
 		}
 	}
 
