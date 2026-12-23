@@ -356,7 +356,9 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", net.display())),
         _ => {}
     }
-    for d in [&data, &net] {
+    // Каталог пакета ядра есть на роутере всегда: ядро ставит модули в него.
+    let catalog_file = root.join(CATALOG_FILE.trim_start_matches('/'));
+    for d in [&data, &net, catalog_file.parent().expect("путь с каталогом")] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let (core, module) = match &input {
@@ -365,10 +367,7 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
             (&src.core, Some(format!("{name}={}", dir.join("module").display())))
         }
         Input::Release { core, catalog } => {
-            let p = root.join(CATALOG_FILE.trim_start_matches('/'));
-            std::fs::create_dir_all(p.parent().expect("путь с каталогом"))
-                .and_then(|()| std::fs::write(&p, to_json(catalog)))
-                .map_err(|e| format!("{}: {e}", p.display()))?;
+            std::fs::write(&catalog_file, to_json(catalog)).map_err(|e| format!("{}: {e}", catalog_file.display()))?;
             (core, None)
         }
     };
