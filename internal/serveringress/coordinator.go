@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
+	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
@@ -651,15 +652,30 @@ func portOwner(topo IngressTopology, adminPort, port int) string {
 	return ""
 }
 
+// isRouterPort — порт, который наружу не отдают: веб-интерфейс роутера, RCI, SSH и
+// служебные порты панели. Правило — то же, что у публикаций KeenDNS.
+func isRouterPort(port int) bool {
+	return errors.Is(ndmscommand.ValidatePublicationSpec(ndmscommand.HTTPProxyPublicationSpec{
+		Label: "tg", UpstreamHost: "127.0.0.1", UpstreamPort: port, AllowedPorts: []int{port},
+	}), ndmscommand.ErrForbiddenPublicationPort)
+}
+
 // validateTgBackends отказывает, если домен Telegram-прокси ведёт на порт нашей
-// службы. VLESS в public_upstream законен: его мастер и ставит сайтом прикрытия.
-func validateTgBackends(endpoints []tgwebproxy.WebProxyEndpoint, topo IngressTopology, adminPort int) error {
+// службы, а с routerPorts — и на порт роутера. VLESS в public_upstream законен:
+// его мастер и ставит сайтом прикрытия.
+func validateTgBackends(endpoints []tgwebproxy.WebProxyEndpoint, topo IngressTopology, adminPort int, routerPorts bool) error {
+	owner := func(port int, topo IngressTopology) string {
+		if name := portOwner(topo, adminPort, port); name != "" || !routerPorts || !isRouterPort(port) {
+			return name
+		}
+		return "служебный порт роутера или панели"
+	}
 	noVless := topo
 	noVless.XrayPort = 0
 	for i, ep := range endpoints {
 		if ep.ExternalBackend {
-			if owner := portOwner(topo, adminPort, ep.ListenPort); ep.Enabled && owner != "" {
-				return fmt.Errorf("%w: %d — внешний бэкенд домена %s, а его использует %s", ErrListenPortTaken, ep.ListenPort, ep.Hostname, owner)
+			if name := owner(ep.ListenPort, topo); ep.Enabled && name != "" {
+				return fmt.Errorf("%w: %d — это и внешний бэкенд домена %s, и %s", ErrListenPortTaken, ep.ListenPort, ep.Hostname, name)
 			}
 			continue
 		}
@@ -667,8 +683,8 @@ func validateTgBackends(endpoints []tgwebproxy.WebProxyEndpoint, topo IngressTop
 			continue
 		}
 		port, _ := cdndispatcher.LoopbackTargetPort(ep.PublicUpstream)
-		if owner := portOwner(noVless, adminPort, port); owner != "" {
-			return fmt.Errorf("%w: %d — сайт прикрытия домена %s, а его использует %s", ErrListenPortTaken, port, ep.Hostname, owner)
+		if name := owner(port, noVless); name != "" {
+			return fmt.Errorf("%w: %d — это и сайт прикрытия домена %s, и %s", ErrListenPortTaken, port, ep.Hostname, name)
 		}
 	}
 	return nil
@@ -684,7 +700,7 @@ func (c *Coordinator) validateMovedPorts(prev, desired IngressTopology) error {
 	if desired.XrayPort == prev.XrayPort && (prev.XrayEnabled || !desired.XrayEnabled) {
 		desired.XrayPort = 0
 	}
-	return validateTgBackends(c.activeTgConfig().Endpoints, desired, 0)
+	return validateTgBackends(c.activeTgConfig().Endpoints, desired, 0, false)
 }
 
 // activeTgConfig — действующая настройка Telegram.
@@ -1269,7 +1285,7 @@ func (c *Coordinator) UpdateTelegramConfig(listenPort int, endpoints []tgwebprox
 	txID := fmt.Sprintf("ing-tg-update-config-%d-%d", time.Now().UnixNano(), os.Getpid())
 	return c.withIngressLock(txID, func() error {
 		topo := c.getCurrentTopology()
-		if err := validateTgBackends(endpoints, topo, adminPort); err != nil {
+		if err := validateTgBackends(endpoints, topo, adminPort, true); err != nil {
 			return err
 		}
 		if listenPort <= 0 || listenPort == topo.TgWebPort || c.dispatcher == nil {

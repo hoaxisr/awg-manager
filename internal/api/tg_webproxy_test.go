@@ -954,7 +954,7 @@ func TestTgWebProxy_UpdateConfig_BadPorts(t *testing.T) {
 		text     string
 	}{
 		"порт мультиплексора": {port: muxPort, code: http.StatusBadRequest, text: "failed to update config: endpoint"},
-		"порт mtproto raw":    {port: tgwebproxy.DefaultRawPort, code: http.StatusBadRequest, text: "failed to update config: endpoint"},
+		"порт роутера":        {port: 79, code: http.StatusConflict, text: "служебный порт роутера"},
 		"нет выхода":          {port: backendPort, device: "awgm-none0", code: http.StatusBadRequest, text: "failed to update config: egress validation failed"},
 		"нет канала выхода":   {port: backendPort, upstream: "awgm-none0", code: http.StatusBadRequest, text: "failed to update config: egress validation failed"},
 		"порт диспетчера":     {port: dispPort, code: http.StatusConflict, text: "диспетчер"},

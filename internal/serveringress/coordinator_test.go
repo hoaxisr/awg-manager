@@ -2079,6 +2079,10 @@ func TestUpdateTelegramConfig_BackendPorts(t *testing.T) {
 		"бэкенд: VLESS":                {[]tgwebproxy.WebProxyEndpoint{external(9008, true)}, "VLESS"},
 		"бэкенд: панель":               {[]tgwebproxy.WebProxyEndpoint{external(2222, true)}, "панель"},
 		"бэкенд второго домена":        {[]tgwebproxy.WebProxyEndpoint{own("", true), external(2222, true)}, "панель"},
+		"бэкенд: RCI роутера":          {[]tgwebproxy.WebProxyEndpoint{external(79, true)}, "роутера"},
+		"бэкенд: веб роутера":          {[]tgwebproxy.WebProxyEndpoint{own("", true), external(80, true)}, "роутера"},
+		"бэкенд: порт не прислан":      {[]tgwebproxy.WebProxyEndpoint{external(0, true)}, ""},
+		"прикрытие: RCI роутера":       {[]tgwebproxy.WebProxyEndpoint{own("http://127.0.0.1:79", true)}, "роутера"},
 		"бэкенд: свободный":            {[]tgwebproxy.WebProxyEndpoint{external(18500, true)}, ""},
 		"бэкенд выключен":              {[]tgwebproxy.WebProxyEndpoint{external(2222, false)}, ""},
 		"прикрытие: диспетчер":         {[]tgwebproxy.WebProxyEndpoint{own("http://127.0.0.1:9009", true)}, "диспетчер"},
@@ -2154,7 +2158,7 @@ func TestMovedServicePort_TelegramBackend(t *testing.T) {
 // Настройку, где внешний бэкенд уже стоит на порту нашей службы, сохранила
 // прежняя версия: остальные домены запускаются, прочие правки проходят.
 func TestSavedBackendOnServicePort(t *testing.T) {
-	for _, port := range []int{9009, 9008} {
+	for _, port := range []int{9009, 9008, 79} {
 		for name, run := range map[string]func(*Coordinator) error{
 			"запуск Telegram":    func(c *Coordinator) error { return c.SetTelegramEnabled(t.Context(), true) },
 			"остановка Telegram": func(c *Coordinator) error { return c.SetTelegramEnabled(t.Context(), false) },
