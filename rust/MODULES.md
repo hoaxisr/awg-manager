@@ -9,7 +9,7 @@ awg-manager 3.0 — ядро (`awgm-core`) и модули. Модуль — о�
 | Часть | Состояние |
 |---|---|
 | Ядро: туннели, канал к NDMS, журнал, `awgm-core serve` | есть (`crates/awgm-core`) |
-| Крейт `awgm-proto`: типы провода, манифест, окружение, клиент `Core`, коды выхода, журнал модуля, `testkit` | есть |
+| Крейт `awgm-proto`: типы провода, манифест, окружение, клиент `Core`, коды выхода, журнал модуля, старт и остановка по §4 (feature `start`), `testkit` | есть |
 | Крейт `awgm-store`: файл данных модуля (§5) | есть |
 | `core.sock` со всеми ручками §1, события §2 | есть |
 | Надзор за процессом (§4), прокси `/api/m/<имя>/*`, `GET /api/modules`, «Запустить», «Остановить» и «Сбросить настройки», `GET /api/events` для панели | есть |
@@ -304,7 +304,7 @@ HTTP/1.1 поверх unix-сокета, слушает ядро. Каждый �
 
 - статический, с musl. Цели Rust: `mipsel-unknown-linux-musl`, `mips-unknown-linux-musl`, `aarch64-unknown-linux-musl`; для MIPS — soft-float.
 - Образец целей, тулчейна и флагов — `scripts/build-rust.sh`; сам он собирает только ядро, `awgm-fetch` и модули выпуска из этого репозитория.
-- `awgm-proto` берётся из этого репозитория. Без него модуль говорит с ядром сам, по §0–§4.
+- `awgm-proto` берётся из этого репозитория. Старт и остановку по §4 даёт его модуль `start` (feature `start`): порядок шагов и коды выхода повторять не нужно. Без `awgm-proto` модуль говорит с ядром сам, по §0–§4.
 - Ядро смотрит только заголовок ELF: разрядность, порядок байт и `e_machine`. Бинарь, который роутер не исполнит (например, собранный динамически), поставится и упадёт при запуске.
 
 Упаковать, имея `manifest.json` с `"bin": "awgm-mod-x-foo"` и собранный бинарь:
@@ -539,7 +539,7 @@ curl -X POST -d '{"sha256":"<sha256 из pending>"}' http://127.0.0.1:8090/api/m
 crates/awgm-mod-hello/
   manifest.json   capabilities: ["tunnels.read"], resources: ["hello.note"], один пункт меню
   BEHAVIOR.md     описание поведения по BEHAVIOR-TEMPLATE.md
-  src/main.rs     старт по §4: данные → сокет → /events → /ready; SIGTERM → 0; `uninstall` → 0; тесты
+  src/main.rs     старт по §4 через `awgm_proto::start`: данные → сокет → /events → /ready; SIGTERM → 0; `uninstall` → 0; тесты
   src/log.rs      единственное место печати
   src/api.rs      GET/PUT /api/m/hello/note (PUT: update → POST /events hello.note)
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String }

@@ -10,12 +10,15 @@ tokio = { version = "1", default-features = false, features = ["net", "io-util",
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = { version = "0.1", default-features = false }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
 
 [features]
+# Старт модуля (`start`): нужен модулям, ядру и `awgm-fetch` — нет.
+start = ["dep:axum", "tokio/signal"]
 # Харнесс тестов модулей: `cfg(test)` чужого крейта не действует. `FakeCore` — сервер `core.sock`.
 testkit = ["hyper/server"]
 
 [dev-dependencies]
-# Сам себе с `testkit`: тесты `take_lines` и `core` идут в обычном гейте.
-awgm-proto = { path = ".", features = ["testkit"] }
+# Сам себе с features: тесты `take_lines`, `core` и `start` идут в обычном гейте.
+awgm-proto = { path = ".", features = ["testkit", "start"] }
 tokio = { version = "1", features = ["macros"] }

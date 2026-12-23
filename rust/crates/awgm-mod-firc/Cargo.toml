@@ -7,10 +7,10 @@ edition.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 libc = "0.2"
-awgm-proto = { path = "../awgm-proto" }
+awgm-proto = { path = "../awgm-proto", features = ["start"] }
 awgm-store = { path = "../awgm-store" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "io-util", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "io-util", "macros"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
