@@ -93,4 +93,27 @@ describe('CDNDispatcherCard', () => {
 		await waitFor(() => expect(notifications.warning).toHaveBeenCalledWith('домены Telegram не обновлены'));
 		expect(notifications.success).not.toHaveBeenCalled();
 	});
+
+	// Настройки VLESS и Telegram сменились в другой вкладке, пока карточка открыта.
+	it('не возвращает чужие поля, загруженные при открытии', async () => {
+		const opened: CDNDispatcherConfig = {
+			enabled: true, running: true, listen_addr: ':9009', xray_target: 'http://127.0.0.1:9008', tg_target: 'http://127.0.0.1:8085',
+			xray_path_prefix: '/old', default_action: '404',
+			routes: [{ id: 'r', domain: 'tg.example.com', description: '', route_xray: false, route_telegram: true, enabled: true }],
+		};
+		const current: CDNDispatcherConfig = { ...opened, listen_addr: ':9443', tg_target: 'http://127.0.0.1:18500', xray_path_prefix: '/new', routes: [], default_action: 'reject' };
+		getDispatcherConfig.mockResolvedValueOnce(opened).mockResolvedValueOnce(current);
+		updateDispatcherConfig.mockResolvedValueOnce(current);
+		render(CDNDispatcherCard, { props: {} });
+		await screen.findByTestId('dispatcher-status-badge');
+		await fireEvent.click(screen.getByRole('button', { name: new RegExp(m.servers_cdn_save_changes()) }));
+		await waitFor(() =>
+			expect(updateDispatcherConfig).toHaveBeenCalledWith({
+				...current,
+				tg_target: opened.tg_target,
+				routes: opened.routes,
+				default_action: '404',
+			}),
+		);
+	});
 });

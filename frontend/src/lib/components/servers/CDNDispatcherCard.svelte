@@ -143,7 +143,15 @@
 		if (!config) return;
 		saving = true;
 		try {
-			const updated = await api.updateDispatcherConfig(config);
+			// Карточка правит только маршруты и ответ по умолчанию; остальное за время
+			// её жизни могли сменить настройки VLESS и Telegram. tg_target — той же
+			// давности, что и маршруты: по нему сервер переводит их цели на новый порт.
+			const updated = await api.updateDispatcherConfig({
+				...(await api.getDispatcherConfig()),
+				tg_target: config.tg_target,
+				routes: config.routes,
+				default_action: config.default_action,
+			});
 			config = updated;
 			onStatusChange?.(Boolean(updated.running));
 			if (updated.warning) {
