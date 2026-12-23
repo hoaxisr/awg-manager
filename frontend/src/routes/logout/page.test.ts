@@ -18,6 +18,7 @@ vi.mock('$lib/stores/auth', async (orig) => {
 });
 
 import { m } from '$lib/i18n';
+import { hasSecrets, secret } from '$lib/modules/terminal/prefs';
 import { logoutRequest } from '$lib/stores/logoutRequest';
 import AppDrawer from '$lib/components/layout/AppDrawer.svelte';
 import Page from './+page.svelte';
@@ -38,6 +39,7 @@ beforeEach(() => {
 	h.goto.mockReset();
 	h.logout.mockReset().mockResolvedValue(undefined);
 	logoutRequest.pending = false;
+	sessionStorage.clear();
 });
 afterEach(cleanup);
 
@@ -58,6 +60,23 @@ it('открытый адрес не выводит: прямой заход, в
 	await tick();
 	expect(h.goto).toHaveBeenCalledExactlyOnceWith(...HOME);
 	expect(h.logout).not.toHaveBeenCalled();
+});
+
+it('«Выйти» забывает логин и пароль терминала, не дожидаясь роутера; открытый адрес — нет', async () => {
+	await secret('login', sessionStorage, async () => 'root');
+	await secret('password', sessionStorage, async () => 'p');
+	const { unmount } = render(Page);
+	await tick();
+	expect(await secret('password', sessionStorage, async () => null)).toBe('p');
+	unmount();
+	h.goto.mockClear();
+
+	h.logout.mockReturnValue(new Promise<void>(() => {}));
+	await pressLogout();
+	render(Page);
+	await tick();
+	expect(h.logout).toHaveBeenCalledOnce();
+	expect(hasSecrets(sessionStorage)).toBe(false);
 });
 
 it('одно нажатие — один выход: вход с того же адреса снова не выводит', async () => {
