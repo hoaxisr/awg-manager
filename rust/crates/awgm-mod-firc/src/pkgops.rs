@@ -2,141 +2,58 @@
 //!
 //! Библиотечный слой не управляет меткой `disabled`, остановкой/запуском
 //! `fircd`, владением и takeover: эти предусловия остаются вызывающему
-//! (B31/B32). Здесь только проверенная последовательность пакетной операции:
-//! проверка состояния → один `opkg update` → `opkg info` и выбор актуальной
-//! записи → адрес и `Filename` → проверка минимальной версии и новизны версии
-//! → загрузка → потоковая проверка SHA-256, размера и `Version` внутри ipk →
-//! `opkg install` локального ipk (зависимости разрешает opkg) → повторное
-//! определение состояния пакета. Любая ошибка прекращает операцию с текстом и
-//! без автоматического повтора.
+//! (B31/B32). Операция — два шага под одним замком [`OpLock`]:
+//!
+//! 1. «подготовить»: проверка состояния → один `opkg update` → `opkg info` и
+//!    выбор записи → минимальная версия и новизна → фид, в списке которого есть
+//!    запись → загрузка `awgm-fetch file` → `Version` внутри ipk;
+//! 2. «установить»: `opkg install` готового ipk (зависимости разрешает opkg) →
+//!    повторное определение состояния пакета.
+//!
+//! Между шагами вызывающий останавливает `fircd`: маршрутизация не лежит, пока
+//! идёт загрузка. Любая ошибка прекращает операцию с текстом и без
+//! автоматического повтора.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::error::Error;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
 
-use crate::ipk::{IpkError, version_from_ipk};
-use crate::opkg::{PackageRecord, VerifyError, newest_record, valid_sha256, verify_file};
+use awgm_proto::fetch::{FileRequest, exit, is_sha256};
+use flate2::read::MultiGzDecoder;
+
+use crate::command::{self, Output};
+use crate::ipk::version_from_ipk;
+use crate::opkg::{PackageRecord, newest_record};
+use crate::oplock::{Action, OpGuard, OpLock};
 use crate::package::{
     MINIMUM_VERSION, PackageInfo, UnsupportedReason, compare_versions, detect, is_supported,
 };
 
-/// Предел текста вывода команды в ошибке, байт (как `clip(out, 2048)` в Go).
-const OUTPUT_MAX: usize = 2048;
 const PACKAGE_NAME: &str = "firc";
 const OPKG_CONF: &str = "opt/etc/opkg.conf";
 const OPKG_CONF_DIR: &str = "opt/etc/opkg";
-
-/// Результат запуска внешней команды.
-///
-/// stdout и stderr хранятся целиком: диагностика берёт хвост, а разбор
-/// успешного `opkg info` не должен зависеть от усечения.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunOutput {
-    pub success: bool,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-impl RunOutput {
-    /// Диагностический текст отказа: хвост вывода (не больше [`OUTPUT_MAX`]),
-    /// stderr приоритетнее stdout; URL заменены на `[url]` (B17).
-    pub fn diagnostic(&self) -> String {
-        let source = if self.stderr.trim().is_empty() {
-            &self.stdout
-        } else {
-            &self.stderr
-        };
-        command_text(source)
-    }
-}
-
-/// Боевой запуск через `std::process::Command`: без shell, stdin — `/dev/null`
-/// или переданные байты, stdout и stderr читаются раздельно.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemRunner;
-
-impl SystemRunner {
-    pub fn run(
-        &self,
-        program: &Path,
-        args: &[OsString],
-        stdin: Option<&[u8]>,
-    ) -> Result<RunOutput, String> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("{}: {e}", program.display()))?;
-        let pipe = child.stdin.take();
-        let (output, written) = std::thread::scope(|scope| {
-            let writer = pipe.map(|mut pipe| {
-                let data = stdin.unwrap_or_default();
-                scope.spawn(move || {
-                    let result = pipe.write_all(data).and_then(|()| pipe.flush());
-                    drop(pipe);
-                    result
-                })
-            });
-            let output = child.wait_with_output();
-            let written = writer.map(|handle| handle.join());
-            (output, written)
-        });
-        let output = output.map_err(|e| format!("{}: {e}", program.display()))?;
-        let write_error = match written {
-            None => None,
-            Some(Ok(Ok(()))) => None,
-            Some(Ok(Err(e))) => Some(e.to_string()),
-            Some(Err(_)) => Some("поток записи stdin завершился аварийно".to_owned()),
-        };
-        let success = output.status.success();
-        if success && let Some(error) = write_error {
-            return Err(format!("{}: stdin: {error}", program.display()));
-        }
-        Ok(RunOutput {
-            success,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
-    }
-}
-
-/// Действие пакетной операции (пока только независимые установка и обновление).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Install,
-    Upgrade,
-}
-
-impl fmt::Display for Action {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Install => f.write_str("install"),
-            Self::Upgrade => f.write_str("upgrade"),
-        }
-    }
-}
-
-/// Наблюдаемое состояние пакетной операции; читается без блокировки на ходе.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct OpStatus {
-    pub busy: bool,
-    pub action: Option<Action>,
-    pub error: Option<String>,
-}
+/// Имя скачанного ipk: одно на все версии, поэтому `awgm-fetch` сам удаляет
+/// недокачанное от прежней версии, а в каталоге не больше одного ipk.
+const IPK: &str = "firc.ipk";
+/// Предел размера ipk. Пакет 0.9.2 — 2,2 МиБ на всех трёх архитектурах; файл
+/// лежит в памяти роутера (tmpfs), у младших её 128 МиБ.
+const MAX_IPK: u64 = 16 << 20;
+/// Предел распакованного списка фида: у Entware он 1,6 МиБ.
+const MAX_LIST: u64 = 16 << 20;
+/// Срок одной команды `opkg`, как в Go: `install` ещё качает зависимости.
+const OPKG_BOUND: Duration = Duration::from_secs(10 * 60);
+/// Срок загрузки (fetch.md B16). Молчащий узел `awgm-fetch` снимает сам через
+/// 30 с, здесь — предел для медленного: 2,2 МиБ на 4 КБ/с. Не успевшее
+/// следующая попытка докачает.
+const FETCH_BOUND: Duration = Duration::from_secs(10 * 60);
 
 /// Отказ пакетной операции.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +66,24 @@ pub enum PackageOpError {
     Verify(String),
     Install(String),
     State(String),
+}
+
+impl PackageOpError {
+    /// Приписать к отказу вывод `opkg update`, если тот был неудачным: причина
+    /// часто в нём.
+    fn after_update(mut self, update: Option<&str>) -> Self {
+        if let Some(update) = update {
+            match &mut self {
+                Self::Busy => {}
+                Self::Refused(m) | Self::Update(m) | Self::Info(m) | Self::Fetch(m) | Self::Verify(m)
+                | Self::Install(m) | Self::State(m) => {
+                    m.push_str("; до этого не удался opkg update: ");
+                    m.push_str(update);
+                }
+            }
+        }
+        self
+    }
 }
 
 impl fmt::Display for PackageOpError {
@@ -168,145 +103,76 @@ impl fmt::Display for PackageOpError {
 
 impl Error for PackageOpError {}
 
-/// Ошибка проверки скачанного артефакта.
-#[derive(Debug)]
-pub enum ArtifactError {
-    Verify(VerifyError),
-    Ipk(IpkError),
-    VersionMismatch { expected: String, actual: String },
-}
-
-impl fmt::Display for ArtifactError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Verify(error) => write!(f, "файл не прошёл проверку: {error}"),
-            Self::Ipk(error) => write!(f, "пакет не разобран: {error}"),
-            Self::VersionMismatch { expected, actual } => {
-                write!(f, "версия в ipk {actual}, ожидалась {expected}")
-            }
-        }
-    }
-}
-
-impl Error for ArtifactError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Verify(error) => Some(error),
-            Self::Ipk(error) => Some(error),
-            Self::VersionMismatch { .. } => None,
-        }
-    }
-}
-
-/// Проверяет скачанный ipk: SHA-256, необязательный размер и версию в
-/// `control.tar.gz/control`; возвращает версию из пакета.
-///
-/// Сначала сверяется файл целиком (потоково), затем разбирается ipk; неверный
-/// файл не читается как архив пакета.
-pub fn verify_artifact(
-    path: &Path,
-    expected_version: &str,
-    expected_sha256: &str,
-    expected_size: Option<u64>,
-) -> Result<String, ArtifactError> {
-    verify_file(path, expected_sha256, expected_size).map_err(ArtifactError::Verify)?;
-    let actual = version_from_ipk(path).map_err(ArtifactError::Ipk)?;
-    if actual != expected_version {
-        return Err(ArtifactError::VersionMismatch {
-            expected: expected_version.to_owned(),
-            actual,
-        });
-    }
-    Ok(actual)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Artifact {
-    url: String,
-    filename: String,
-    version: String,
-    sha256: String,
-    size: Option<u64>,
-}
-
 /// Независимый исполнитель пакетных операций FIRC.
 ///
-/// Одновременно идёт не более одной операции: вторая получает [`PackageOpError::Busy`]
-/// и не запускает команд, не меняя состояние текущей. `status()` не ждёт команду.
 /// Операции синхронны; вызывающий модуль запускает их фоновой задачей, чтобы
-/// обрыв HTTP-клиента не отменял уже начатую операцию (B33). Метка `disabled`,
-/// остановка/запуск `fircd` и takeover в этот слой не входят (B31/B32).
+/// обрыв HTTP-клиента не отменял уже начатую операцию (B33). Идёт ли операция и
+/// чем кончилась прежняя, говорит [`OpLock::status`].
+#[derive(Debug)]
 pub struct PackageOps {
     root: PathBuf,
-    run_dir: PathBuf,
+    dir: PathBuf,
     opkg: PathBuf,
-    fetch: PathBuf,
-    state: Mutex<OpStatus>,
+    fetch: Option<PathBuf>,
+    lock: Arc<OpLock>,
+    opkg_bound: Duration,
+    fetch_bound: Duration,
 }
 
 impl PackageOps {
+    /// `dir` — каталог для ipk. Не `AWGM_RUN_DIR`: тот ядро стирает после выхода
+    /// модуля, а `opkg install`, переживший модуль, свой ipk ещё читает.
+    /// `fetch` — `Env::fetch`. `lock` — общий с остальными изменяющими операциями.
     pub fn new(
         root: impl Into<PathBuf>,
-        run_dir: impl Into<PathBuf>,
+        dir: impl Into<PathBuf>,
         opkg: impl Into<PathBuf>,
-        fetch: impl Into<PathBuf>,
+        fetch: Option<PathBuf>,
+        lock: Arc<OpLock>,
     ) -> Self {
         Self {
             root: root.into(),
-            run_dir: run_dir.into(),
+            dir: dir.into(),
             opkg: opkg.into(),
-            fetch: fetch.into(),
-            state: Mutex::new(OpStatus::default()),
+            fetch,
+            lock,
+            opkg_bound: OPKG_BOUND,
+            fetch_bound: FETCH_BOUND,
         }
     }
 
-    pub fn status(&self) -> OpStatus {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    /// Подготовить установку; допустима только при отсутствии пакета FIRC.
+    pub fn prepare_install(&self) -> Result<Prepared<'_>, PackageOpError> {
+        self.prepare(Action::Install, || self.check_install_state().map(|()| None))
     }
 
-    /// Установка допустима только при отсутствии пакета FIRC.
-    pub fn install(&self) -> Result<(), PackageOpError> {
-        self.run(Action::Install, |ops| {
-            ops.check_install_state()?;
-            ops.execute(None)
-        })
+    /// Подготовить обновление; допустимо только при установленном пакете и
+    /// версии в фиде новее установленной.
+    pub fn prepare_upgrade(&self) -> Result<Prepared<'_>, PackageOpError> {
+        self.prepare(Action::Upgrade, || self.check_upgrade_state().map(Some))
     }
 
-    /// Обновление допустимо только при установленном пакете и версии в фиде
-    /// новее установленной.
-    pub fn upgrade(&self) -> Result<(), PackageOpError> {
-        self.run(Action::Upgrade, |ops| {
-            let current = ops.check_upgrade_state()?;
-            ops.execute(Some(&current))
-        })
-    }
-
-    fn run(
+    fn prepare(
         &self,
         action: Action,
-        f: impl FnOnce(&Self) -> Result<(), PackageOpError>,
-    ) -> Result<(), PackageOpError> {
-        let guard = self.begin(action)?;
-        let result = f(self);
-        guard.finish(&result);
-        result
-    }
-
-    fn begin(&self, action: Action) -> Result<OpGuard<'_>, PackageOpError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.busy {
-            return Err(PackageOpError::Busy);
+        installed: impl FnOnce() -> Result<Option<String>, PackageOpError>,
+    ) -> Result<Prepared<'_>, PackageOpError> {
+        let guard = self.lock.begin(action).ok_or(PackageOpError::Busy)?;
+        let mut update = None;
+        match installed().and_then(|installed| self.obtain(installed.as_deref(), &mut update)) {
+            Ok((ipk, version)) => Ok(Prepared {
+                ops: self,
+                version,
+                update,
+                ipk,
+                guard,
+            }),
+            Err(e) => {
+                let e = e.after_update(update.as_deref());
+                guard.fail(e.to_string());
+                Err(e)
+            }
         }
-        *state = OpStatus {
-            busy: true,
-            action: Some(action),
-            error: None,
-        };
-        drop(state);
-        Ok(OpGuard {
-            ops: self,
-            finished: false,
-        })
     }
 
     fn check_install_state(&self) -> Result<(), PackageOpError> {
@@ -348,85 +214,108 @@ impl PackageOps {
         detect(&self.root, MINIMUM_VERSION).map_err(|e| PackageOpError::State(e.to_string()))
     }
 
-    fn execute(&self, installed: Option<&str>) -> Result<(), PackageOpError> {
-        // Ровно один update на действие пользователя; зависимости ставит opkg.
-        self.run_command(&self.opkg, &[OsString::from("update")], None, PackageOpError::Update)?;
+    /// Проверенный ipk и его версия. `update` — вывод неудачного `opkg update`.
+    fn obtain(
+        &self,
+        installed: Option<&str>,
+        update: &mut Option<String>,
+    ) -> Result<(Ipk, String), PackageOpError> {
+        let fetch = self.fetch.as_deref().ok_or_else(|| {
+            PackageOpError::Refused("загрузчик awgm-fetch неизвестен: нет AWGM_FETCH".to_owned())
+        })?;
+        fs::create_dir_all(&self.dir)
+            .map_err(|e| PackageOpError::State(format!("{}: {e}", self.dir.display())))?;
 
-        // Полный stdout успешного opkg info разбирается без диагностического усечения.
-        let info = self.run_command(
-            &self.opkg,
-            &[OsString::from("info"), OsString::from(PACKAGE_NAME)],
-            None,
-            PackageOpError::Info,
-        )?;
+        // Ровно один update на действие пользователя. Его код — число фидов, списки
+        // которых не скачались: сторонний мёртвый фид операцию не срывает.
+        let out = self.opkg(["update".as_ref()]).map_err(PackageOpError::Update)?;
+        if !out.status.success() {
+            *update = Some(out.reason());
+        }
+
+        let info = self
+            .opkg(["info".as_ref(), PACKAGE_NAME.as_ref()])
+            .map_err(PackageOpError::Info)?;
+        if !info.status.success() {
+            return Err(PackageOpError::Info(info.reason()));
+        }
         let record = newest_record(&info.stdout, PACKAGE_NAME)
             .map_err(|e| PackageOpError::Info(e.to_string()))?
             .ok_or_else(|| {
                 PackageOpError::Refused(format!("в фидах opkg нет пакета {PACKAGE_NAME}"))
             })?;
-        let artifact = self.artifact_from_record(record)?;
+        let sha256 = check_record(&record, installed).map_err(PackageOpError::Refused)?;
+        let url = self.package_url(&record, &sha256)?;
 
-        // Минимальная версия проверяется до загрузки и установки.
-        if !is_supported(&artifact.version, MINIMUM_VERSION) {
-            return Err(PackageOpError::Refused(format!(
-                "версия пакета {} ниже минимальной {MINIMUM_VERSION}",
-                artifact.version
+        let ipk = Ipk(self.dir.join(IPK));
+        let request = FileRequest {
+            url,
+            out: ipk.0.clone(),
+            max: MAX_IPK,
+            sha256: Some(sha256),
+            size: record.size,
+            headers: BTreeMap::new(),
+            interface: None,
+            dns: None,
+        };
+        self.download(fetch, &request).map_err(PackageOpError::Fetch)?;
+        // Сумму и размер сверил загрузчик, иначе файла не было бы.
+        let version = version_from_ipk(&ipk.0)
+            .map_err(|e| PackageOpError::Verify(format!("пакет не разобран: {e}")))?;
+        if version != record.version {
+            return Err(PackageOpError::Verify(format!(
+                "версия в ipk {version}, ожидалась {}",
+                record.version
             )));
         }
-        if let Some(installed) = installed
-            && compare_versions(&artifact.version, installed) != Ordering::Greater
-        {
-            return Err(PackageOpError::Refused(format!(
-                "версия {} не новее установленной {installed}",
-                artifact.version
-            )));
-        }
-
-        self.run_transaction(&artifact)
+        Ok((ipk, version))
     }
 
-    fn artifact_from_record(&self, record: PackageRecord) -> Result<Artifact, PackageOpError> {
-        if !valid_filename(&record.filename) {
-            return Err(PackageOpError::Refused(format!(
-                "недопустимое имя файла пакета {:?}",
-                record.filename
-            )));
+    fn opkg<const N: usize>(&self, args: [&OsStr; N]) -> Result<Output, String> {
+        let mut command = Command::new(&self.opkg);
+        command.args(args);
+        command::run(command, None, self.opkg_bound, &self.dir)
+    }
+
+    fn download(&self, fetch: &Path, request: &FileRequest) -> Result<(), String> {
+        let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+        let mut command = Command::new(fetch);
+        command.arg("file");
+        let out = command::run(command, Some(&body), self.fetch_bound, &self.dir)?;
+        if out.status.success() {
+            return Ok(());
         }
-        if record.version.trim().is_empty()
-            || record
-                .version
-                .bytes()
-                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        {
-            return Err(PackageOpError::Refused(
-                "версия пакета пуста или содержит недопустимые символы".to_owned(),
-            ));
-        }
-        let Some(sha256) = record.sha256.clone() else {
-            return Err(PackageOpError::Refused(
-                "в записи opkg info нет SHA256sum".to_owned(),
-            ));
+        let what = match out.status.code().and_then(|c| u8::try_from(c).ok()) {
+            Some(exit::USAGE) => "запрос отклонён",
+            Some(exit::DOWNLOAD) => "загрузка не удалась",
+            Some(exit::HASH) => "файл не тот, что записан в фиде",
+            Some(exit::NO_SPACE) => "нет места",
+            Some(exit::TLS) => "сертификат узла не принят",
+            _ => "сбой загрузчика",
         };
-        if !valid_sha256(&sha256) {
-            return Err(PackageOpError::Refused(
-                "SHA256 пакета должен быть 64 hex-символами".to_owned(),
-            ));
-        }
+        // Только stderr: в stdout — ход загрузки.
+        let why = command::tail(&out.stderr);
+        Err(format!("{what} ({}){}{why}", out.exit(), if why.is_empty() { "" } else { ": " }))
+    }
+
+    /// Адрес пакета — по фиду, в списке которого есть эта запись.
+    fn package_url(&self, record: &PackageRecord, sha256: &str) -> Result<String, PackageOpError> {
         let (feeds, lists_dir) = self.feeds()?;
-        let feed = feeds
-            .iter()
-            .find(|feed| list_has_record(&lists_dir.join(&feed.name), &record))
-            .or_else(|| feeds.first())
-            .ok_or_else(|| PackageOpError::Refused("в opkg.conf нет фидов".to_owned()))?;
-        let url = format!("{}/{}", feed.url.trim_end_matches('/'), record.filename);
-        validate_url(&url).map_err(PackageOpError::Refused)?;
-        Ok(Artifact {
-            url,
-            filename: record.filename,
-            version: record.version,
-            sha256,
-            size: record.size,
-        })
+        let mut unread = String::new();
+        for feed in &feeds {
+            match list_has(&lists_dir.join(&feed.name), feed.gzip, record, sha256) {
+                Ok(true) => {
+                    let base = feed.https().map_err(PackageOpError::Refused)?;
+                    return Ok(format!("{}/{}", base.trim_end_matches('/'), record.filename));
+                }
+                Ok(false) => {}
+                Err(e) => unread.push_str(&format!("; список фида {} не прочитан: {e}", feed.name)),
+            }
+        }
+        Err(PackageOpError::Refused(format!(
+            "пакета {PACKAGE_NAME} {} нет в списках фидов opkg{unread}",
+            record.version
+        )))
     }
 
     fn feeds(&self) -> Result<(Vec<Feed>, PathBuf), PackageOpError> {
@@ -468,6 +357,7 @@ impl PackageOps {
                             feeds.push(Feed {
                                 name: name.to_owned(),
                                 url: url.to_owned(),
+                                gzip: kind == "src/gz",
                             });
                         }
                     }
@@ -489,148 +379,109 @@ impl PackageOps {
         Ok((feeds, lists_dir))
     }
 
-    fn run_transaction(&self, artifact: &Artifact) -> Result<(), PackageOpError> {
-        fs::create_dir_all(&self.run_dir)
-            .map_err(|e| PackageOpError::State(format!("{}: {e}", self.run_dir.display())))?;
-        let dest = self.run_dir.join(&artifact.filename);
-        let artifact_file = ArtifactFile::new(dest);
-        artifact_file
-            .clear()
-            .map_err(|e| PackageOpError::State(format!("{}: {e}", artifact_file.path.display())))?;
-
-        // До появления в upstream контракта `awgm-fetch file` (одна строка JSON
-        // в stdin, путь из AWGM_FETCH, проверка SHA-256/размера внутри загрузчика)
-        // используется существующая форма загрузчика; stdin уже поддерживается
-        // SystemRunner, локальная проверка артефакта сохраняется.
-        let fetch_args = [
-            OsString::from(&artifact.url),
-            OsString::from(artifact_file.path.as_os_str()),
-        ];
-        self.run_command(&self.fetch, &fetch_args, None, PackageOpError::Fetch)?;
-        verify_artifact(
-            &artifact_file.path,
-            &artifact.version,
-            &artifact.sha256,
-            artifact.size,
-        )
-        .map_err(|e| PackageOpError::Verify(e.to_string()))?;
-
-        self.run_command(
-            &self.opkg,
-            &[
-                OsString::from("install"),
-                OsString::from(artifact_file.path.as_os_str()),
-            ],
-            None,
-            PackageOpError::Install,
-        )?;
-
-        match self.detect()? {
-            PackageInfo::Ready { version } if version == artifact.version => Ok(()),
-            PackageInfo::Ready { version } => Err(PackageOpError::State(format!(
-                "после установки версия {version}, ожидалась {}",
-                artifact.version
-            ))),
-            PackageInfo::Unsupported(reason) => Err(PackageOpError::State(format!(
-                "после установки пакет не поддерживается: {reason}"
-            ))),
-            PackageInfo::Absent => Err(PackageOpError::State(
-                "после opkg install пакет firc не установлен".to_owned(),
-            )),
+    fn install(&self, ipk: &Path, expected: &str) -> Result<(), PackageOpError> {
+        let out = self
+            .opkg(["install".as_ref(), ipk.as_os_str()])
+            .map_err(PackageOpError::Install)?;
+        if !out.status.success() {
+            return Err(PackageOpError::Install(out.reason()));
         }
-    }
-
-    fn run_command(
-        &self,
-        program: &Path,
-        args: &[OsString],
-        stdin: Option<&[u8]>,
-        variant: fn(String) -> PackageOpError,
-    ) -> Result<RunOutput, PackageOpError> {
-        let out = SystemRunner
-            .run(program, args, stdin)
-            .map_err(|e| variant(command_text(&e)))?;
-        if out.success {
-            Ok(out)
-        } else {
-            Err(variant(out.diagnostic()))
-        }
-    }
-}
-
-struct OpGuard<'a> {
-    ops: &'a PackageOps,
-    finished: bool,
-}
-
-impl OpGuard<'_> {
-    fn finish(mut self, result: &Result<(), PackageOpError>) {
-        let mut state = self.ops.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.busy = false;
-        state.action = None;
-        state.error = result.as_ref().err().map(ToString::to_string);
-        self.finished = true;
-    }
-}
-
-impl Drop for OpGuard<'_> {
-    fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
-        let mut state = self.ops.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.busy = false;
-        state.action = None;
-    }
-}
-
-/// Скачанный файл и его `.part` (тем же суффиксом пользуется `awgm-fetch`):
-/// удаляются в любом исходе, включая ошибки.
-struct ArtifactFile {
-    path: PathBuf,
-    part: PathBuf,
-}
-
-impl ArtifactFile {
-    fn new(path: PathBuf) -> Self {
-        let mut part = path.as_os_str().to_owned();
-        part.push(".part");
-        Self {
-            path,
-            part: PathBuf::from(part),
-        }
-    }
-
-    fn clear(&self) -> io::Result<()> {
-        for path in [&self.path, &self.part] {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+        let mut wrong = match detect(&self.root, MINIMUM_VERSION) {
+            Ok(PackageInfo::Ready { version }) if version == expected => return Ok(()),
+            Ok(PackageInfo::Ready { version }) => {
+                format!("после установки версия {version}, ожидалась {expected}")
             }
+            Ok(PackageInfo::Unsupported(reason)) => {
+                format!("после установки пакет не поддерживается: {reason}")
+            }
+            Ok(PackageInfo::Absent) => "после opkg install пакет firc не установлен".to_owned(),
+            Err(e) => e.to_string(),
+        };
+        // `opkg` выходит с 0 и ничего не поставив (нет зависимости): причина — только в выводе.
+        let tail = out.tail();
+        if !tail.is_empty() {
+            wrong.push_str("; вывод opkg: ");
+            wrong.push_str(&tail);
         }
-        Ok(())
+        Err(PackageOpError::State(wrong))
     }
 }
 
-impl Drop for ArtifactFile {
+/// Готовая к установке операция: проверенный ipk и занятый замок.
+///
+/// Получить её можно только подготовкой, установить — только один раз. Брошенная
+/// — удаляет ipk и освобождает замок.
+#[must_use = "без install() подготовленное удаляется"]
+#[derive(Debug)]
+pub struct Prepared<'a> {
+    ops: &'a PackageOps,
+    version: String,
+    update: Option<String>,
+    // Поля уничтожаются по порядку: файл — раньше, чем замок достанется следующей операции.
+    ipk: Ipk,
+    guard: OpGuard<'a>,
+}
+
+impl Prepared<'_> {
+    /// Поставить подготовленный пакет и сверить состояние после `opkg`.
+    pub fn install(self) -> Result<(), PackageOpError> {
+        let Self {
+            ops,
+            version,
+            update,
+            ipk,
+            guard,
+        } = self;
+        let result = ops
+            .install(&ipk.0, &version)
+            .map_err(|e| e.after_update(update.as_deref()));
+        // Раньше замка — как при уничтожении `Prepared`.
+        drop(ipk);
+        if let Err(e) = &result {
+            guard.fail(e.to_string());
+        }
+        result
+    }
+}
+
+/// Скачанный ipk: удаляется в любом исходе. Недокачанное рядом — `awgm-fetch`:
+/// следующая попытка его продолжит.
+#[derive(Debug)]
+struct Ipk(PathBuf);
+
+impl Drop for Ipk {
     fn drop(&mut self) {
-        let _ = self.clear();
+        let _ = fs::remove_file(&self.0);
     }
 }
 
-fn validate_url(url: &str) -> Result<(), String> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| "URL пакета должен начинаться с https://".to_owned())?;
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err("URL пакета не содержит допустимого хоста".to_owned());
+/// Годна ли запись для загрузки; возврат — её SHA-256.
+fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<String, String> {
+    if !valid_filename(&record.filename) {
+        return Err(format!("недопустимое имя файла пакета {:?}", record.filename));
     }
-    if url.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
-        return Err("URL пакета содержит недопустимые символы".to_owned());
+    let version = &record.version;
+    if version.is_empty() || version.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        return Err("версия пакета пуста или содержит недопустимые символы".to_owned());
     }
-    Ok(())
+    if !is_supported(version, MINIMUM_VERSION) {
+        return Err(format!("версия пакета {version} ниже минимальной {MINIMUM_VERSION}"));
+    }
+    if let Some(installed) = installed
+        && compare_versions(version, installed) != Ordering::Greater
+    {
+        return Err(format!("версия {version} не новее установленной {installed}"));
+    }
+    if let Some(size) = record.size.filter(|size| *size > MAX_IPK) {
+        return Err(format!("размер пакета {size} Б больше предела {MAX_IPK} Б"));
+    }
+    match &record.sha256 {
+        None => Err("в записи opkg info нет SHA256sum".to_owned()),
+        Some(sha256) if !is_sha256(sha256) => {
+            Err("SHA256sum пакета — не 64 шестнадцатеричных знака".to_owned())
+        }
+        Some(sha256) => Ok(sha256.clone()),
+    }
 }
 
 fn valid_filename(name: &str) -> bool {
@@ -645,10 +496,24 @@ fn valid_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && b != b'/' && b != b'\\')
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct Feed {
     name: String,
     url: String,
+    /// `src/gz`: список лежит сжатым.
+    gzip: bool,
+}
+
+impl Feed {
+    /// Адрес для загрузки: `awgm-fetch` ходит только по HTTPS, а фиды Entware и
+    /// наш репозиторий прописаны через `http://` и отвечают по обеим схемам.
+    fn https(&self) -> Result<String, String> {
+        let rest = ["https://", "http://"].iter().find_map(|scheme| self.url.strip_prefix(scheme));
+        match rest {
+            Some(rest) => Ok(format!("https://{rest}")),
+            None => Err(format!("адрес фида {} — не http и не https", self.name)),
+        }
+    }
 }
 
 fn rooted(root: &Path, path: &str) -> PathBuf {
@@ -656,1136 +521,672 @@ fn rooted(root: &Path, path: &str) -> PathBuf {
     root.join(relative)
 }
 
-fn list_has_record(path: &Path, record: &PackageRecord) -> bool {
-    let Ok(text) = fs::read_to_string(path) else {
-        return false;
+/// Есть ли эта запись в списке фида.
+///
+/// Вид списков — по исходникам opkg-lede: `opkg update` кладёт скачанное как
+/// есть в `<lists_dir>/<имя фида>`: у `src/gz` это `Packages.gz`, у `src` —
+/// `Packages` (`opkg_cmd.c`, `opkg_update_cmd`); так же и читает: gzip только у
+/// `src/gz` (`pkg_hash.c`, `pkg_hash_add_from_file`). Внутри — блоки
+/// `Поле: значение` через пустую строку.
+fn list_has(path: &Path, gzip: bool, record: &PackageRecord, sha256: &str) -> io::Result<bool> {
+    let file = File::open(path)?;
+    let text: Box<dyn Read> = if gzip {
+        Box::new(MultiGzDecoder::new(file))
+    } else {
+        Box::new(file)
     };
-    let text = text.replace("\r\n", "\n");
-    text.split("\n\n").any(|block| {
-        let mut package = None;
-        let mut filename = None;
-        let mut version = None;
-        for line in block.lines() {
-            let Some((key, value)) = line.split_once(':') else {
-                continue;
-            };
+    let mut text = BufReader::new(text.take(MAX_LIST));
+    let want = [
+        ("Package", PACKAGE_NAME),
+        ("Version", &record.version),
+        ("Filename", &record.filename),
+        ("SHA256sum", sha256),
+    ];
+    let mut same = [false; 4];
+    let mut line = Vec::new();
+    while text.read_until(b'\n', &mut line)? > 0 {
+        let field = String::from_utf8_lossy(&line);
+        if field.trim_end().is_empty() {
+            same = [false; 4];
+        } else if let Some((key, value)) = field.split_once(':')
+            && let Some(i) = want.iter().position(|(name, _)| *name == key)
+        {
             let value = value.trim();
-            match key {
-                "Package" => package = Some(value),
-                "Filename" => filename = Some(value),
-                "Version" => version = Some(value),
-                _ => {}
+            same[i] = value == want[i].1 || i == 3 && value.eq_ignore_ascii_case(sha256);
+            if same == [true; 4] {
+                return Ok(true);
             }
         }
-        package == Some(PACKAGE_NAME)
-            && filename == Some(record.filename.as_str())
-            && version == Some(record.version.as_str())
-    })
-}
-
-fn tail(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
+        line.clear();
     }
-    let mut start = text.len() - max;
-    while !text.is_char_boundary(start) {
-        start += 1;
+    if text.get_ref().limit() == 0 {
+        return Err(io::Error::other(format!("распакованный больше {MAX_LIST} Б")));
     }
-    &text[start..]
-}
-
-/// Текст сбоя команды: хвост, trim и URL заменены на `[url]` (B17).
-fn command_text(text: &str) -> String {
-    let redacted = redact_urls(text);
-    let clean = tail(redacted.trim(), OUTPUT_MAX).trim();
-    if clean.is_empty() {
-        "команда завершилась с ошибкой".to_owned()
-    } else {
-        clean.to_owned()
-    }
-}
-
-fn redact_urls(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = find_url(rest) {
-        out.push_str(&rest[..start]);
-        out.push_str("[url]");
-        let tail = &rest[start..];
-        let end = tail
-            .char_indices()
-            .find(|(i, c)| {
-                *i > 0
-                    && (matches!(c, ')' | ']' | '}' | '"' | '\'')
-                        || c.is_whitespace()
-                        || c.is_control())
-            })
-            .map_or(tail.len(), |(i, _)| i);
-        rest = &tail[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn find_url(text: &str) -> Option<usize> {
-    [text.find("http://"), text.find("https://")]
-        .into_iter()
-        .flatten()
-        .min()
+    Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_devkit::TmpDir;
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
     use std::thread;
-    use tar::{Builder, EntryType, Header};
+    use tar::{Builder, Header};
+
+    use crate::command::OUTPUT_MAX;
+    use crate::oplock::OpStatus;
 
     const VERSION: &str = "0.9.3-1";
+    const FILENAME: &str = "firc_0.9.3-1_entware_mipsel-3.4_kn.ipk";
+    const SHA: &str = "504c14e2053fbc2d52e27511ea4b7cf0a12d184cd94039612f5383cd3a06224e";
+    const URL: &str = "https://repo.hoaxisr.ru/mipsel-k3.4/firc_0.9.3-1_entware_mipsel-3.4_kn.ipk";
+    /// Так конфигурация opkg выглядит на роутере: установщик Entware и `scripts/install.sh`.
+    const ENTWARE_CONF: &str = "src/gz entware http://bin.entware.net/mipselsf-k3.4\ndest root /\nlists_dir ext /opt/var/opkg-lists\narch all 100\narch mipsel-3.4 160\n";
+    const OUR_CONF: &str = "src/gz hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4\n";
+    const OTHER: &str = "Package: zlib\nVersion: 1.3.1-1\nFilename: zlib_1.3.1-1_mipsel-3.4.ipk\nSize: 10\nSHA256sum: 00\nDescription: Zlib \u{2014} library\n\n";
 
-    struct TempDir {
-        path: PathBuf,
+    /// Команды opkg до загрузки и установка целиком.
+    const LOOKUP: [&str; 2] = ["opkg update", "opkg info firc"];
+
+    fn entry(version: &str, filename: &str, sha: &str, size: u64) -> String {
+        format!("Package: firc\nVersion: {version}\nDepends: libc, socat\nArchitecture: mipsel-3.4\nFilename: {filename}\nSize: {size}\nSHA256sum: {sha}\nDescription:  DNS-based routing.\n\n")
     }
 
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "awgm-mod-firc-pkg-{}-{nonce}-{name}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&path);
-            Self { path }
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
-    struct Fixture {
-        dir: TempDir,
-        root: PathBuf,
-        run: PathBuf,
-        bin: PathBuf,
-        log: PathBuf,
-        info: PathBuf,
-    }
-
-    impl Fixture {
-        fn new(name: &str) -> Self {
-            let dir = TempDir::new(name);
-            let root = dir.path.join("root");
-            let run = dir.path.join("run");
-            let bin = dir.path.join("bin");
-            let log = dir.path.join("calls.log");
-            let info = dir.path.join("info.txt");
-            Self {
-                dir,
-                root,
-                run,
-                bin,
-                log,
-                info,
-            }
-        }
-
-        fn write_file(&self, path: &Path, bytes: &[u8]) {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).expect("родительский каталог");
-            }
-            fs::write(path, bytes).expect("файл записан");
-        }
-
-        fn write_root(&self, relative: &str, bytes: &[u8]) {
-            self.write_file(&self.root.join(relative), bytes);
-        }
-
-        fn write_control(&self, version: &str) {
-            self.write_root(
-                "opt/lib/opkg/info/firc.control",
-                format!("Package: firc\nVersion: {version}\n").as_bytes(),
-            );
-        }
-
-        fn feeds(&self, urls: &[&str]) {
-            let mut text = String::new();
-            for (index, url) in urls.iter().enumerate() {
-                text.push_str(&format!("src/gz feed{index} {url}\n"));
-            }
-            self.write_root("opt/etc/opkg.conf", text.as_bytes());
-        }
-
-        fn script(&self, name: &str, body: &str) -> PathBuf {
-            let path = self.bin.join(name);
-            self.write_file(&path, format!("#!/bin/sh\n{body}\n").as_bytes());
-            let mut perms = fs::metadata(&path).expect("метаданные").permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&path, perms).expect("права");
-            path
-        }
-
-        fn log_snippet(&self) -> String {
-            format!(
-                "{{ printf '%s' \"$0\"; for a in \"$@\"; do printf '\\t%s' \"$a\"; done; printf '\\n'; }} >> {}",
-                sh_quote(&self.log.to_string_lossy())
-            )
-        }
-
-        fn calls(&self) -> Vec<Vec<String>> {
-            match fs::read_to_string(&self.log) {
-                Ok(text) => text
-                    .lines()
-                    .filter(|line| !line.is_empty())
-                    .map(|line| line.split('\t').map(str::to_owned).collect())
-                    .collect(),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-                Err(e) => panic!("журнал вызовов не прочитан: {e}"),
-            }
-        }
-
-        fn assert_run_empty(&self) {
-            if self.run.exists() {
-                let names: Vec<_> = fs::read_dir(&self.run)
-                    .expect("run_dir читается")
-                    .map(|entry| entry.expect("entry").file_name())
-                    .collect();
-                assert!(names.is_empty(), "в run_dir остались файлы: {names:?}");
-            }
-        }
-    }
-
-    fn sh_quote(value: &str) -> String {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
-
-    fn call(program: &Path, args: &[&str]) -> Vec<String> {
-        std::iter::once(program.display().to_string())
-            .chain(args.iter().map(|arg| (*arg).to_owned()))
-            .collect()
-    }
-
-    fn tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let encoder = GzEncoder::new(Vec::new(), Compression::default());
-        let mut builder = Builder::new(encoder);
-        for (name, body) in entries {
-            let mut header = Header::new_gnu();
-            header.set_size(body.len() as u64);
-            header.set_mode(0o644);
-            header.set_mtime(0);
-            header.set_entry_type(EntryType::Regular);
-            header.set_cksum();
-            builder.append_data(&mut header, name, *body).expect("член tar");
-        }
-        let encoder = builder.into_inner().expect("tar закрыт");
-        encoder.finish().expect("gzip закрыт")
+    fn gz(bytes: &[u8]) -> Vec<u8> {
+        let mut e = GzEncoder::new(Vec::new(), Compression::fast());
+        e.write_all(bytes).unwrap();
+        e.finish().unwrap()
     }
 
     fn ipk_bytes(version: &str) -> Vec<u8> {
-        let control = format!("Package: firc\nVersion: {version}\n");
-        let control_tgz = tar_gz(&[("./control", control.as_bytes())]);
-        tar_gz(&[
-            ("debian-binary", b"2.0\n"),
-            ("control.tar.gz", &control_tgz),
-        ])
+        let tgz = |name: &str, body: &[u8]| {
+            let mut tar = Builder::new(Vec::new());
+            let mut header = Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, body).unwrap();
+            gz(&tar.into_inner().unwrap())
+        };
+        tgz("control.tar.gz", &tgz("./control", format!("Package: firc\nVersion: {version}\n").as_bytes()))
     }
 
-    fn sha256_hex(bytes: &[u8]) -> String {
-        let mut h = Sha256::new();
-        h.update(bytes);
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    /// Роутер в каталоге: корень `root`, поддельные `opkg` и `awgm-fetch` и что они делают —
+    /// `<шаг>.sh`. Запись фида, `opkg info` и ipk согласованы, всё проходит.
+    struct Fx {
+        d: TmpDir,
+        lock: Arc<OpLock>,
     }
 
-    fn filename_for(version: &str) -> String {
-        format!("firc_{version}_mipsel.ipk")
-    }
-
-    fn info_block(version: &str, filename: &str, sha: &str, size: Option<u64>) -> String {
-        let mut text =
-            format!("Package: firc\nVersion: {version}\nFilename: {filename}\nSHA256sum: {sha}\n");
-        if let Some(size) = size {
-            text.push_str(&format!("Size: {size}\n"));
+    impl Fx {
+        fn new(name: &str) -> Self {
+            let fx = Self { d: TmpDir::new(name), lock: Arc::default() };
+            let opkg = r#"case "$1" in update|info|install) . "$D/$1.sh" ;; *) exit 90 ;; esac"#;
+            let fetch = "req=$(cat)\nprintf '%s\\n' \"$req\" >> \"$D/requests\"\nout=${req##*\\\"out\\\":\\\"}\nout=${out%%\\\"*}\n. \"$D/fetch.sh\"";
+            for (name, body) in [("opkg", opkg), ("awgm-fetch", fetch)] {
+                let src = fx.write(
+                    &format!("{name}.src"),
+                    format!("#!/bin/sh\nD='{}'\nprintf '%s\\n' \"{name} $*\" >> \"$D/calls\"\n{body}\n", fx.d.display()),
+                );
+                // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи
+                // в чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
+                let status = Command::new("install").arg("-m755").arg(&src).arg(fx.d.join(name)).status();
+                assert!(status.unwrap().success());
+            }
+            fx.hook("update", "echo Updated list of available packages");
+            fx.hook("info", "cat \"$D/info\"");
+            fx.hook("install", &fx.installs(VERSION));
+            fx.hook("fetch", "cp \"$D/source.ipk\" \"$out\"");
+            fx.write("source.ipk", ipk_bytes(VERSION));
+            fx.write("root/opt/etc/opkg.conf", ENTWARE_CONF);
+            fx.write("root/opt/etc/opkg/awg_manager.conf", OUR_CONF);
+            fx.list("entware", OTHER);
+            fx.publish(&entry(VERSION, FILENAME, SHA, 2244868));
+            fx
         }
-        text.push('\n');
+
+        fn write(&self, name: &str, body: impl AsRef<[u8]>) -> PathBuf {
+            let path = self.d.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, body).unwrap();
+            path
+        }
+
+        fn hook(&self, step: &str, body: &str) {
+            self.write(&format!("{step}.sh"), body);
+        }
+
+        /// Сжатый список фида, как его оставляет `opkg update`.
+        fn list(&self, feed: &str, text: &str) {
+            self.write(&format!("root/opt/var/opkg-lists/{feed}"), gz(text.as_bytes()));
+        }
+
+        /// Запись — и в нашем фиде, и в `opkg info`.
+        fn publish(&self, entry: &str) {
+            self.list("hoaxisr", &format!("{OTHER}{entry}"));
+            self.write("info", entry);
+        }
+
+        fn install_control(&self, version: &str) {
+            self.write("root/opt/lib/opkg/info/firc.control", format!("Package: firc\nVersion: {version}\n"));
+        }
+
+        /// Скрипт удачного `opkg install`.
+        fn installs(&self, version: &str) -> String {
+            format!("[ -s \"$2\" ] || exit 91\nI=\"$D/root/opt/lib/opkg/info\"; mkdir -p \"$I\"; printf 'Package: firc\\nVersion: {version}\\n' > \"$I/firc.control\"")
+        }
+
+        fn ops(&self) -> PackageOps {
+            ops_at(&self.d, self.lock.clone())
+        }
+
+        fn install(&self) -> Result<(), PackageOpError> {
+            self.ops().prepare_install()?.install()
+        }
+
+        fn ipk(&self) -> PathBuf {
+            self.d.join("ipk/firc.ipk")
+        }
+
+        fn calls(&self) -> Vec<String> {
+            fs::read_to_string(self.d.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
+        }
+
+        fn requests(&self) -> Vec<FileRequest> {
+            let text = fs::read_to_string(self.d.join("requests")).unwrap_or_default();
+            text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        }
+
+        /// Что осталось в каталоге ipk.
+        fn left(&self) -> Vec<String> {
+            match fs::read_dir(self.d.join("ipk")) {
+                Ok(dir) => dir.map(|e| e.unwrap().file_name().into_string().unwrap()).collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+
+        /// Все команды удачной операции.
+        fn whole(&self) -> Vec<String> {
+            let install = format!("opkg install {}", self.ipk().display());
+            LOOKUP.into_iter().chain(["awgm-fetch file", &install]).map(str::to_owned).collect()
+        }
+    }
+
+    fn ops_at(d: &Path, lock: Arc<OpLock>) -> PackageOps {
+        PackageOps::new(d.join("root"), d.join("ipk"), d.join("opkg"), Some(d.join("awgm-fetch")), lock)
+    }
+
+    /// FIFO, открытый с обеих сторон: чтение кончается, когда закрыты все пишущие, — вечно ждать
+    /// того, кто не придёт, нельзя. Скрипт открывает свой конец до того, как подать знак: без
+    /// второй стороны открытие FIFO ждёт само.
+    fn fifo(path: &Path) -> (File, File) {
+        assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+        let both = File::options().read(true).write(true).open(path).unwrap();
+        let read = File::open(path).unwrap();
+        let write = File::options().write(true).open(path).unwrap();
+        drop(both);
+        (read, write)
+    }
+
+    fn rest(mut read: File) -> String {
+        let mut text = String::new();
+        read.read_to_string(&mut text).unwrap();
         text
     }
 
-    fn simple_opkg(fx: &Fixture, info: &str, install_version: &str) -> PathBuf {
-        fx.write_file(&fx.info, info.as_bytes());
-        let log = fx.log_snippet();
-        let info_q = sh_quote(&fx.info.to_string_lossy());
-        let info_dir_q = sh_quote(&fx.root.join("opt/lib/opkg/info").to_string_lossy());
-        let control_q = sh_quote(&format!(
-            "Package: firc\nVersion: {install_version}\n"
-        ));
-        let control_path_q = sh_quote(
-            &fx.root
-                .join("opt/lib/opkg/info/firc.control")
-                .to_string_lossy(),
-        );
-        fx.script(
-            "opkg",
-            &format!(
-                "{log}\ncase \"$1\" in\nupdate) exit 0 ;;\ninfo) cat {info_q}; exit 0 ;;\ninstall)\n  [ \"$#\" -eq 2 ] && [ -f \"$2\" ] || exit 91\n  mkdir -p {info_dir_q}\n  printf '%s' {control_q} > {control_path_q}\nexit 0 ;;\n*) exit 90 ;;\nesac"
-            ),
-        )
-    }
-
-    fn simple_fetch(fx: &Fixture, source: &Path) -> PathBuf {
-        let log = fx.log_snippet();
-        let source_q = sh_quote(&source.to_string_lossy());
-        fx.script(
-            "awgm-fetch",
-            &format!(
-                "{log}\n[ \"$#\" -eq 2 ] || exit 92\nprintf 'part' > \"$2.part\"\ncp {source_q} \"$2\" || exit 93\nprintf 'fetched\\n'"
-            ),
-        )
-    }
-
-    fn install_fixture(fx: &Fixture, version: &str, bytes: &[u8]) -> (PathBuf, PathBuf) {
-        fx.feeds(&["https://feed.example/entware"]);
-        let filename = filename_for(version);
-        let info = info_block(
-            version,
-            &filename,
-            &sha256_hex(bytes),
-            Some(bytes.len() as u64),
-        );
-        let opkg = simple_opkg(fx, &info, version);
-        let src = fx.dir.path.join("source.ipk");
-        fx.write_file(&src, bytes);
-        let fetch = simple_fetch(fx, &src);
-        (opkg, fetch)
-    }
-
-    fn mkfifo(path: &Path) {
-        let status = Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .expect("mkfifo запускается");
-        assert!(status.success(), "mkfifo {}: {status}", path.display());
-    }
-
-    // B31/Q6: установка — update → info → fetch → install, ровно один запуск
-    // каждой команды; артефакт и .part удаляются, состояние перечитывается.
+    // B31, Q6: до установки — update, info и загрузка по одному разу; установка — только вторым
+    // шагом. Запрос загрузчику: HTTPS, сумма и размер из записи, предел.
     #[test]
-    fn b31_install_update_info_fetch_install_once_and_cleans() {
-        let fx = Fixture::new("sequence");
-        let version = VERSION;
-        let bytes = ipk_bytes(version);
-        let filename = filename_for(version);
-        let (opkg, fetch) = install_fixture(&fx, version, &bytes);
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        ops.install().expect("установка");
-
-        let dest = fx.run.join(&filename);
-        let dest_s = dest.to_string_lossy().into_owned();
-        let url = format!("https://feed.example/entware/{filename}");
-        assert_eq!(
-            fx.calls(),
-            vec![
-                call(&opkg, &["update"]),
-                call(&opkg, &["info", "firc"]),
-                call(&fetch, &[&url, &dest_s]),
-                call(&opkg, &["install", &dest_s]),
-            ]
-        );
-        assert!(!dest.exists(), "артефакт удалён");
-        assert!(!PathBuf::from(format!("{dest_s}.part")).exists());
-        fx.assert_run_empty();
-        assert_eq!(ops.status(), OpStatus::default());
-        assert_eq!(
-            detect(&fx.root, MINIMUM_VERSION).unwrap(),
-            PackageInfo::Ready {
-                version: version.to_owned()
-            }
-        );
-    }
-
-    // B31/Q6: устаревшие списки — info вызывается после update и берёт свежую
-    // запись; старый Filename/URL не используется.
-    #[test]
-    fn b31_stale_indexes_use_metadata_after_update() {
-        let fx = Fixture::new("stale");
-        fx.feeds(&["https://feed.example/entware"]);
-        let version = VERSION;
-        let bytes = ipk_bytes(version);
-        let filename = filename_for(version);
-        let sha = sha256_hex(&bytes);
-        let fresh = info_block(version, &filename, &sha, Some(bytes.len() as u64));
-        let old = info_block(
-            "0.9.1-1",
-            "firc_0.9.1-1_old.ipk",
-            &"0".repeat(64),
-            Some(1),
-        );
-        fx.write_file(&fx.info, old.as_bytes());
-
-        let log = fx.log_snippet();
-        let info_q = sh_quote(&fx.info.to_string_lossy());
-        let fresh_q = sh_quote(&fresh);
-        let info_dir_q = sh_quote(&fx.root.join("opt/lib/opkg/info").to_string_lossy());
-        let control_q = sh_quote(&format!("Package: firc\nVersion: {version}\n"));
-        let control_path_q = sh_quote(
-            &fx.root
-                .join("opt/lib/opkg/info/firc.control")
-                .to_string_lossy(),
-        );
-        let opkg = fx.script(
-            "opkg",
-            &format!(
-                "{log}\ncase \"$1\" in\nupdate) printf '%s' {fresh_q} > {info_q}; exit 0 ;;\ninfo) cat {info_q}; exit 0 ;;\ninstall) mkdir -p {info_dir_q}; printf '%s' {control_q} > {control_path_q}; exit 0 ;;\n*) exit 90 ;;\nesac"
-            ),
-        );
-        let src = fx.dir.path.join("source.ipk");
-        fx.write_file(&src, &bytes);
-        let fetch = simple_fetch(&fx, &src);
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        ops.install().expect("свежая запись после update");
-
-        let dest = fx.run.join(&filename);
-        let dest_s = dest.to_string_lossy().into_owned();
-        let url = format!("https://feed.example/entware/{filename}");
-        assert_eq!(
-            fx.calls(),
-            vec![
-                call(&opkg, &["update"]),
-                call(&opkg, &["info", "firc"]),
-                call(&fetch, &[&url, &dest_s]),
-                call(&opkg, &["install", &dest_s]),
-            ]
-        );
-        assert!(!dest.exists());
-        fx.assert_run_empty();
-    }
-
-    // B31/Q6: адрес пакета строится по фиду, в обновлённом списке которого
-    // есть выбранная запись; дополнительный conf-файл тоже учитывается.
-    #[test]
-    fn b31_feed_address_uses_feed_list_containing_record() {
-        let fx = Fixture::new("feed-address");
-        let bytes = ipk_bytes(VERSION);
-        let filename = filename_for(VERSION);
-        let info = info_block(
-            VERSION,
-            &filename,
-            &sha256_hex(&bytes),
-            Some(bytes.len() as u64),
-        );
-        fx.write_root(
-            "opt/etc/opkg.conf",
-            b"src/gz entware https://feed.example/entware\nlists_dir ext /opt/var/opkg-lists\n",
-        );
-        fx.write_root(
-            "opt/etc/opkg/awg_manager.conf",
-            b"src/gz custom https://feed.example/custom/\n",
-        );
-        fx.write_root("opt/var/opkg-lists/entware", b"Package: other\nVersion: 1\nFilename: other.ipk\n\n");
-        fx.write_root("opt/var/opkg-lists/custom", info.as_bytes());
-        let opkg = simple_opkg(&fx, &info, VERSION);
-        let src = fx.dir.path.join("source.ipk");
-        fx.write_file(&src, &bytes);
-        let fetch = simple_fetch(&fx, &src);
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        ops.install().expect("установка с выбором фида");
-
-        let dest = fx.run.join(&filename);
-        let dest_s = dest.to_string_lossy().into_owned();
-        let url = format!("https://feed.example/custom/{filename}");
-        assert_eq!(
-            fx.calls()[2],
-            call(&fetch, &[&url, &dest_s]),
-            "должен использоваться фид с записью"
-        );
-        assert!(!dest.exists());
-        fx.assert_run_empty();
-    }
-
-    // B31/Q6: обновление — та же последовательность; версия записи должна быть
-    // новее установленной и не ниже минимальной.
-    #[test]
-    fn b31_upgrade_uses_newer_record_and_runs_once() {
-        let fx = Fixture::new("upseq");
-        fx.write_control("0.9.1-1");
-        let bytes = ipk_bytes(VERSION);
-        let filename = filename_for(VERSION);
-        let (opkg, fetch) = install_fixture(&fx, VERSION, &bytes);
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        ops.upgrade().expect("обновление");
-
-        let dest = fx.run.join(&filename);
-        let dest_s = dest.to_string_lossy().into_owned();
-        let url = format!("https://feed.example/entware/{filename}");
-        assert_eq!(
-            fx.calls(),
-            vec![
-                call(&opkg, &["update"]),
-                call(&opkg, &["info", "firc"]),
-                call(&fetch, &[&url, &dest_s]),
-                call(&opkg, &["install", &dest_s]),
-            ]
-        );
-        assert!(!dest.exists());
-        fx.assert_run_empty();
-        assert_eq!(ops.status(), OpStatus::default());
-        assert_eq!(
-            detect(&fx.root, MINIMUM_VERSION).unwrap(),
-            PackageInfo::Ready {
-                version: VERSION.to_owned()
-            }
-        );
-    }
-
-    // B31/B33: неверное состояние — отказ до команд; неуспешная версия — отказ
-    // после update/info, но до загрузки и установки.
-    #[test]
-    fn b31_state_and_version_refusals_run_no_install_commands() {
-        let fx = Fixture::new("refuse");
-        let bytes = ipk_bytes(VERSION);
-        let record = info_block(
-            VERSION,
-            &filename_for(VERSION),
-            &sha256_hex(&bytes),
-            Some(bytes.len() as u64),
-        );
-        let opkg = simple_opkg(&fx, &record, VERSION);
-        let src = fx.dir.path.join("source.ipk");
-        fx.write_file(&src, &bytes);
-        let fetch = simple_fetch(&fx, &src);
-
-        // Установка при уже установленном пакете — до любых команд.
-        fx.write_control("0.9.1-1");
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        let err = ops.install().expect_err("пакет уже установлен");
-        assert!(err.to_string().contains("уже установлен"), "{err}");
-        assert!(fx.calls().is_empty());
-        assert_eq!(ops.status().error.as_deref(), Some(err.to_string().as_str()));
-
-        // Обновление при отсутствующем пакете — до любых команд.
-        let fx2 = Fixture::new("refuse-absent");
-        let (opkg2, fetch2) = install_fixture(&fx2, VERSION, &bytes);
-        let ops2 = PackageOps::new(&fx2.root, &fx2.run, &opkg2, &fetch2);
-        let err = ops2.upgrade().expect_err("пакет не установлен");
-        assert!(err.to_string().contains("не установлен"), "{err}");
-        assert!(fx2.calls().is_empty());
-
-        // Бинарь без пакета — тоже до команд.
-        let fx3 = Fixture::new("refuse-binary");
-        let (opkg3, fetch3) = install_fixture(&fx3, VERSION, &bytes);
-        fx3.write_root("opt/sbin/fircd", b"x");
-        let ops3 = PackageOps::new(&fx3.root, &fx3.run, &opkg3, &fetch3);
-        let err = ops3.install().expect_err("бинарь без пакета");
-        assert!(err.to_string().contains("уже присутствует"), "{err}");
-        let err = ops3.upgrade().expect_err("бинарь без пакета");
-        assert!(err.to_string().contains("без пакета"), "{err}");
-        assert!(fx3.calls().is_empty());
-
-        // Версия ниже минимальной — после update/info, но без fetch/install.
-        let fx4 = Fixture::new("below-min-install");
-        let low = "0.9.0-1";
-        let low_bytes = ipk_bytes(low);
-        let (opkg4, fetch4) = install_fixture(&fx4, low, &low_bytes);
-        let ops4 = PackageOps::new(&fx4.root, &fx4.run, &opkg4, &fetch4);
-        let err = ops4.install().expect_err("версия ниже минимальной");
-        assert!(err.to_string().contains("ниже минимальной"), "{err}");
-        assert!(err.to_string().contains(MINIMUM_VERSION), "{err}");
-        assert_eq!(
-            fx4.calls(),
-            vec![
-                call(&opkg4, &["update"]),
-                call(&opkg4, &["info", "firc"]),
-            ]
-        );
-        assert!(!fx4.run.exists(), "загрузка не начиналась");
-
-        // Та же проверка для upgrade: запись ниже минимальной отвергается до загрузки.
-        let fx5 = Fixture::new("below-min-upgrade");
-        fx5.write_control("0.8.5-1");
-        let low2 = "0.9.0-2";
-        let low2_bytes = ipk_bytes(low2);
-        let (opkg5, fetch5) = install_fixture(&fx5, low2, &low2_bytes);
-        let ops5 = PackageOps::new(&fx5.root, &fx5.run, &opkg5, &fetch5);
-        let err = ops5.upgrade().expect_err("версия ниже минимальной");
-        assert!(err.to_string().contains("ниже минимальной"), "{err}");
-        assert_eq!(
-            fx5.calls(),
-            vec![
-                call(&opkg5, &["update"]),
-                call(&opkg5, &["info", "firc"]),
-            ]
-        );
-        assert!(!fx5.run.exists());
-
-        // Версия не новее установленной — после update/info, до загрузки.
-        for (name, candidate) in [
-            ("same-version", VERSION),
-            ("older-version", "0.9.1-1"),
-        ] {
-            let fx = Fixture::new(name);
-            fx.write_control(VERSION);
-            let bytes = ipk_bytes(candidate);
-            let (opkg, fetch) = install_fixture(&fx, candidate, &bytes);
-            let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-            let err = ops.upgrade().expect_err("не новее");
-            assert!(err.to_string().contains("не новее"), "{err}");
+    fn b31_two_steps_run_each_command_once() {
+        for upgrade in [false, true] {
+            let fx = Fx::new("steps");
+            let ops = fx.ops();
+            let action = if upgrade { Action::Upgrade } else { Action::Install };
+            let ready = if upgrade {
+                fx.install_control("0.9.1-1");
+                ops.prepare_upgrade()
+            } else {
+                ops.prepare_install()
+            };
+            let ready = ready.unwrap();
+            assert_eq!(fx.calls(), fx.whole()[..3]);
+            assert_eq!(fx.left(), ["firc.ipk"]);
+            assert_eq!(fx.lock.status(), OpStatus { busy: true, action: Some(action), error: None });
+            ready.install().unwrap();
+            assert_eq!(fx.calls(), fx.whole());
             assert_eq!(
-                fx.calls(),
-                vec![
-                    call(&opkg, &["update"]),
-                    call(&opkg, &["info", "firc"]),
-                ]
+                fx.requests(),
+                [FileRequest {
+                    url: URL.into(),
+                    out: fx.ipk(),
+                    max: 16 << 20,
+                    sha256: Some(SHA.into()),
+                    size: Some(2244868),
+                    headers: BTreeMap::new(),
+                    interface: None,
+                    dns: None,
+                }]
             );
-            assert!(!fx.run.exists());
+            assert!(fx.left().is_empty());
+            assert_eq!(fx.lock.status(), OpStatus::default());
         }
     }
 
-    // B31/Q6: ошибка update прекращает операцию без дальнейших команд и без повтора.
+    // B31, Q6: запись берётся после update; большой вывод info разбирается целиком.
     #[test]
-    fn b31_update_failure_stops_without_further_commands() {
-        let fx = Fixture::new("update-fail");
-        let log = fx.log_snippet();
-        let opkg = fx.script(
-            "opkg",
-            &format!(
-                "{log}\ncase \"$1\" in\nupdate) printf 'Cannot update feeds https://feed.invalid/secret?token=x\\n' >&2; exit 5 ;;\ninfo) exit 91 ;;\ninstall) exit 92 ;;\nesac"
-            ),
-        );
-        let fetch = fx.script("awgm-fetch", &format!("{log}\nexit 93"));
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        let err = ops.install().expect_err("update упал");
-        let text = err.to_string();
-        assert!(matches!(err, PackageOpError::Update(_)), "{err}");
-        assert!(text.contains("Cannot update feeds"), "{text}");
-        assert!(text.contains("[url]"), "{text}");
-        assert!(!text.contains("feed.invalid") && !text.contains("token"), "{text}");
-        assert_eq!(fx.calls(), vec![call(&opkg, &["update"])]);
-        assert!(!fx.run.exists());
-        let status = ops.status();
-        assert!(!status.busy && status.action.is_none());
-        assert_eq!(status.error.as_deref(), Some(text.as_str()));
+    fn b31_record_is_read_after_update() {
+        let fx = Fx::new("stale");
+        let fresh = entry(VERSION, FILENAME, SHA, 5);
+        fx.list("fresh", &fresh);
+        fx.write("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
+        assert!(OTHER.len() * 60 > OUTPUT_MAX);
+        fx.publish(&entry("0.9.3-0", "firc_old.ipk", SHA, 5));
+        fx.hook("update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/hoaxisr\"; mv \"$D/fresh-info\" \"$D/info\"");
+        fx.install().unwrap();
+        assert_eq!(fx.requests()[0].url, URL);
     }
 
-    // B31/Q6: успешный opkg info больше 2048 байт разбирается целиком, а не по
-    // усечённой диагностике; актуальная запись находится в конце вывода.
+    // B31: фид — тот, чей список содержит запись с тем же именем, версией, файлом и суммой;
+    // сжаты только списки `src/gz`.
     #[test]
-    fn b31_large_info_is_parsed_without_truncation() {
-        let fx = Fixture::new("large-info");
-        fx.feeds(&["https://feed.example/entware"]);
-        let bytes = ipk_bytes(VERSION);
-        let filename = filename_for(VERSION);
-        let mut info = String::new();
-        for index in 0..60 {
-            info.push_str(&format!(
-                "Package: other{index}\nVersion: 1.0.{index}\nFilename: other{index}.ipk\n\n"
-            ));
-        }
-        info.push_str(&info_block(
-            VERSION,
-            &filename,
-            &sha256_hex(&bytes),
-            Some(bytes.len() as u64),
-        ));
-        assert!(info.len() > OUTPUT_MAX, "{}", info.len());
-        let opkg = simple_opkg(&fx, &info, VERSION);
-        let src = fx.dir.path.join("source.ipk");
-        fx.write_file(&src, &bytes);
-        let fetch = simple_fetch(&fx, &src);
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        ops.install().expect("info разобран целиком");
-        let dest = fx.run.join(&filename);
-        assert!(!dest.exists());
-        assert_eq!(fx.calls().len(), 4);
-    }
-
-    // B31/Q6/B17: все стадии отказывают текстом, без повтора; артефакт и .part
-    // убираются, ошибка остаётся в статусе до следующей операции.
-    #[test]
-    fn b31_stage_errors_cleanup_text_and_no_retry() {
-        for mode in [
-            "fetch",
-            "verify-sha",
-            "verify-size",
-            "verify-ipk",
-            "verify-version",
-            "info",
-            "install",
-            "absent",
-            "unsupported",
-            "mismatch",
+    fn b31_feed_is_found_by_whole_record() {
+        let ours = entry(VERSION, FILENAME, SHA, 2244868);
+        for (name, near) in [
+            ("package", ours.replace("Package: firc\n", "Package: tunvless\n")),
+            ("version", ours.replace("Version: 0.9.3-1\n", "Version: 0.9.3-2\n")),
+            ("file", ours.replace(FILENAME, "firc_other.ipk")),
+            ("sum", ours.replace(SHA, &"0".repeat(64))),
+            // Поля двух соседних записей не складываются в одну.
+            ("split", ours.replace("Filename:", "\nFilename:")),
         ] {
-            let fx = Fixture::new(mode);
-            fx.feeds(&["https://feed.example/entware"]);
-            let version = VERSION;
-            let good = ipk_bytes(version);
-            let (record_version, record_sha, record_size, downloaded) = match mode {
-                "verify-sha" => (
-                    version.to_owned(),
-                    "0".repeat(64),
-                    Some(good.len() as u64),
-                    good.clone(),
-                ),
-                "verify-size" => (
-                    version.to_owned(),
-                    sha256_hex(&good),
-                    Some(good.len() as u64 + 1),
-                    good.clone(),
-                ),
-                "verify-ipk" => {
-                    let bad = b"not an ipk".to_vec();
-                    (
-                        version.to_owned(),
-                        sha256_hex(&bad),
-                        Some(bad.len() as u64),
-                        bad,
-                    )
-                }
-                "verify-version" => {
-                    let old = ipk_bytes("0.9.1-1");
-                    (
-                        version.to_owned(),
-                        sha256_hex(&old),
-                        Some(old.len() as u64),
-                        old,
-                    )
-                }
-                _ => (
-                    version.to_owned(),
-                    sha256_hex(&good),
-                    Some(good.len() as u64),
-                    good.clone(),
-                ),
-            };
-            let filename = filename_for(&record_version);
-            let info = info_block(&record_version, &filename, &record_sha, record_size);
-            let log = fx.log_snippet();
-            let info_q = sh_quote(&fx.info.to_string_lossy());
-            let info_dir_q = sh_quote(&fx.root.join("opt/lib/opkg/info").to_string_lossy());
-            let control_path_q = sh_quote(
-                &fx.root
-                    .join("opt/lib/opkg/info/firc.control")
-                    .to_string_lossy(),
-            );
+            let fx = Fx::new(name);
+            fx.list("entware", &format!("{near}{OTHER}"));
+            fx.install().unwrap();
+            assert_eq!(fx.requests()[0].url, URL, "{name}");
+        }
 
-            let install_body = match mode {
-                "install" => "printf 'opkg install failed\\n' >&2; exit 1".to_owned(),
-                "absent" => "exit 0".to_owned(),
-                "unsupported" => format!(
-                    "mkdir -p {info_dir_q}; printf '%s' {} > {control_path_q}; exit 0",
-                    sh_quote("Package: firc\nVersion: 0.8.0\n")
-                ),
-                "mismatch" => format!(
-                    "mkdir -p {info_dir_q}; printf '%s' {} > {control_path_q}; exit 0",
-                    sh_quote("Package: firc\nVersion: 0.9.3-1\n")
-                ),
-                _ => format!(
-                    "mkdir -p {info_dir_q}; printf '%s' {} > {control_path_q}; exit 0",
-                    sh_quote(&format!("Package: firc\nVersion: {version}\n"))
-                ),
-            };
-            let opkg_body = match mode {
-                "info" => format!(
-                    "{log}\ncase \"$1\" in\nupdate) exit 0 ;;\ninfo) printf 'opkg info failed\\n' >&2; exit 1 ;;\ninstall) exit 92 ;;\nesac"
-                ),
-                _ => {
-                    fx.write_file(&fx.info, info.as_bytes());
-                    format!(
-                        "{log}\ncase \"$1\" in\nupdate) exit 0 ;;\ninfo) cat {info_q}; exit 0 ;;\ninstall) {install_body} ;;\n*) exit 90 ;;\nesac"
-                    )
-                }
-            };
-            let opkg = fx.script("opkg", &opkg_body);
+        let fx = Fx::new("plain");
+        fx.write("root/opt/etc/opkg/awg_manager.conf", "src hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4/\n");
+        fx.write("root/opt/var/opkg-lists/hoaxisr", ours.replace('\n', "\r\n").replace(SHA, &SHA.to_uppercase()));
+        fx.install().unwrap();
+        assert_eq!(fx.requests()[0].url, URL);
+    }
 
-            let fetch_body = match mode {
-                "fetch" => format!(
-                    "{log}\nprintf 'partial' > \"$2\"\nprintf 'part' > \"$2.part\"\nprintf 'fetch https://feed.invalid/secret/firc.ipk: tls: bad cert\\n' >&2\nexit 1"
-                ),
-                _ => {
-                    let src = fx.dir.path.join("source.ipk");
-                    fx.write_file(&src, &downloaded);
-                    let src_q = sh_quote(&src.to_string_lossy());
-                    format!(
-                        "{log}\n[ \"$#\" -eq 2 ] || exit 92\nprintf 'part' > \"$2.part\"\ncp {src_q} \"$2\" || exit 93\nexit 0"
-                    )
-                }
-            };
-            let fetch = fx.script("awgm-fetch", &fetch_body);
+    // B31: записи нет ни в одном списке — отказ без загрузки; непрочитанные списки — в тексте.
+    // Нечитаемый список не мешает, если запись нашлась в другом.
+    #[test]
+    fn b31_unlisted_record_is_refused_with_read_errors() {
+        let refused = |fx: &Fx| {
+            let e = fx.install().unwrap_err();
+            assert!(matches!(e, PackageOpError::Refused(_)), "{e}");
+            assert_eq!(fx.calls(), LOOKUP);
+            e.to_string()
+        };
+        let fx = Fx::new("unlisted");
+        fx.list("hoaxisr", OTHER);
+        let e = refused(&fx);
+        assert!(e.contains("0.9.3-1 нет в списках") && !e.contains("не прочитан"), "{e}");
 
-            let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-            let err = ops.install().expect_err(mode);
-            let got = fx.calls();
-            let text = err.to_string();
-            let dest = fx.run.join(&filename);
-            let update_count = got
-                .iter()
-                .filter(|c| c.first() == Some(&opkg.display().to_string()) && c.get(1).map(String::as_str) == Some("update"))
-                .count();
-            let fetch_count = got
-                .iter()
-                .filter(|c| c.first() == Some(&fetch.display().to_string()))
-                .count();
-            let install_count = got
-                .iter()
-                .filter(|c| c.first() == Some(&opkg.display().to_string()) && c.get(1).map(String::as_str) == Some("install"))
-                .count();
-            assert!(update_count <= 1 && fetch_count <= 1 && install_count <= 1, "{mode}: {got:?}");
+        let fx = Fx::new("unread");
+        fs::remove_file(fx.d.join("root/opt/var/opkg-lists/entware")).unwrap();
+        // Список `src/gz` лежит несжатым.
+        fx.write("root/opt/var/opkg-lists/hoaxisr", entry(VERSION, FILENAME, SHA, 2244868));
+        let e = refused(&fx);
+        assert!(e.contains("фида entware не прочитан: ") && e.contains("фида hoaxisr не прочитан: "), "{e}");
 
-            match mode {
-                "fetch" => {
-                    assert_eq!(update_count, 1, "{got:?}");
-                    assert_eq!(fetch_count, 1, "{got:?}");
-                    assert_eq!(install_count, 0, "{got:?}");
-                    assert!(text.contains("tls: bad cert"), "{text}");
-                    assert!(!text.contains("feed.invalid") && !text.contains("secret"), "{text}");
-                }
-                "verify-sha" | "verify-size" | "verify-ipk" | "verify-version" => {
-                    assert_eq!(update_count, 1, "{got:?}");
-                    assert_eq!(fetch_count, 1, "{got:?}");
-                    assert_eq!(install_count, 0, "{got:?}");
-                    assert!(matches!(err, PackageOpError::Verify(_)), "{mode}: {err}");
-                    if mode == "verify-version" {
-                        assert!(text.contains("0.9.1-1") && text.contains(version), "{text}");
-                    }
-                }
-                "info" => {
-                    assert_eq!(update_count, 1, "{got:?}");
-                    assert_eq!(fetch_count, 0, "{got:?}");
-                    assert_eq!(install_count, 0, "{got:?}");
-                    assert!(text.contains("opkg info failed"), "{text}");
-                }
-                "install" => {
-                    assert_eq!(update_count, 1, "{got:?}");
-                    assert_eq!(fetch_count, 1, "{got:?}");
-                    assert_eq!(install_count, 1, "{got:?}");
-                    assert!(text.contains("opkg install failed"), "{text}");
-                }
-                "absent" | "unsupported" | "mismatch" => {
-                    assert_eq!(update_count, 1, "{got:?}");
-                    assert_eq!(fetch_count, 1, "{got:?}");
-                    assert_eq!(install_count, 1, "{got:?}");
-                    assert!(matches!(err, PackageOpError::State(_)), "{mode}: {err}");
-                    match mode {
-                        "absent" => assert!(text.contains("не установлен"), "{text}"),
-                        "unsupported" => {
-                            assert!(text.contains("0.8.0") && text.contains("не поддерживается"), "{text}")
-                        }
-                        "mismatch" => {
-                            assert!(text.contains("0.9.3-1") && text.contains(version), "{text}")
-                        }
-                        _ => {}
-                    }
-                }
-                _ => unreachable!(),
+        let fx = Fx::new("no-feeds");
+        fs::remove_dir_all(fx.d.join("root/opt/etc")).unwrap();
+        refused(&fx);
+
+        let fx = Fx::new("one-unread");
+        fx.write("root/opt/var/opkg-lists/entware", "не gzip");
+        fx.install().unwrap();
+        assert_eq!(fx.requests()[0].url, URL);
+    }
+
+    // B31: у распакованного списка есть предел.
+    #[test]
+    fn b31_unpacked_list_is_bounded() {
+        let fx = Fx::new("bomb");
+        fx.write("root/opt/var/opkg-lists/hoaxisr", [gz(&vec![b' '; MAX_LIST as usize]), gz(entry(VERSION, FILENAME, SHA, 2244868).as_bytes())].concat());
+        let e = fx.install().unwrap_err().to_string();
+        assert!(e.contains("фида hoaxisr не прочитан: распакованный больше"), "{e}");
+    }
+
+    // B31: http:// фида — это https:// загрузки; прочие схемы — отказ до загрузки.
+    #[test]
+    fn b31_feed_scheme() {
+        for (base, url) in [
+            ("https://repo.hoaxisr.ru/mipsel-k3.4/", Some(URL)),
+            ("http://repo.hoaxisr.ru/mipsel-k3.4", Some(URL)),
+            ("ftp://repo.hoaxisr.ru/mipsel-k3.4", None),
+            ("file:///opt/feed", None),
+        ] {
+            let fx = Fx::new("scheme");
+            fx.write("root/opt/etc/opkg/awg_manager.conf", format!("src/gz hoaxisr {base}\n"));
+            let r = fx.install();
+            assert_eq!(fx.requests().first().map(|r| r.url.as_str()), url, "{base}");
+            assert_eq!(r.is_ok(), url.is_some(), "{base}");
+            if let Err(e) = r {
+                assert!(e.to_string().contains("адрес фида hoaxisr — не http и не https"), "{e}");
             }
-            assert!(!dest.exists(), "{mode}: артефакт не удалён");
-            assert!(
-                !PathBuf::from(format!("{}.part", dest.display())).exists(),
-                "{mode}: .part не удалён"
-            );
-            fx.assert_run_empty();
-            let status = ops.status();
-            assert!(!status.busy && status.action.is_none(), "{mode}: {status:?}");
-            assert_eq!(status.error.as_deref(), Some(text.as_str()), "{mode}");
         }
     }
 
-    // B31/B17: диагностика сохраняет хвост, stderr приоритетнее stdout; большой
-    // вывод не прячет причину отказа.
+    // B31, B34: негодная запись — отказ с причиной до загрузки.
+    #[test]
+    fn b31_bad_record_is_refused_before_download() {
+        let good = entry(VERSION, FILENAME, SHA, MAX_IPK);
+        for (entry, why) in [
+            (entry(VERSION, "../firc_1.ipk", SHA, 5), "недопустимое имя файла"),
+            (entry(VERSION, "firc_1.txt", SHA, 5), "недопустимое имя файла"),
+            (entry(VERSION, "firc2_1_all.ipk", SHA, 5), "недопустимое имя файла"),
+            (entry("", FILENAME, SHA, 5), "версия пакета пуста"),
+            (entry(VERSION, FILENAME, "abc", 5), "SHA256sum пакета — не 64"),
+            (entry(VERSION, FILENAME, SHA, MAX_IPK + 1), "больше предела"),
+            (good.replace("SHA256sum", "MD5Sum"), "нет SHA256sum"),
+            (good.replace("Size: ", "Size: x"), "не является числом"),
+            (good.replace("Package: firc\n", "Package: firc2\n"), "нет пакета firc"),
+        ] {
+            let fx = Fx::new("record");
+            fx.publish(&entry);
+            let e = fx.install().unwrap_err().to_string();
+            assert!(e.contains(why), "{e}, а не {why}");
+            assert_eq!(fx.calls(), LOOKUP, "{why}");
+        }
+        // Размер ровно в предел — годен; размера нет — предел держит загрузчик.
+        for (entry, size) in [(good.clone(), Some(MAX_IPK)), (good.replace("Size", "Installed-Size"), None)] {
+            let fx = Fx::new("size");
+            fx.publish(&entry);
+            fx.install().unwrap();
+            assert_eq!((fx.requests()[0].size, fx.requests()[0].max), (size, MAX_IPK));
+        }
+    }
+
+    // B31, B33: негодное состояние пакета и неизвестный загрузчик — отказ до команд; негодная
+    // версия в фиде — после update и info, до загрузки.
+    #[test]
+    fn b31_state_and_version_refusals() {
+        let state = |version: Option<&str>, binary: bool, upgrade: bool, why: &str| {
+            let fx = Fx::new("state");
+            if let Some(version) = version {
+                fx.install_control(version);
+            }
+            if binary {
+                fx.write("root/opt/sbin/fircd", "x");
+            }
+            let ops = fx.ops();
+            let e = if upgrade { ops.prepare_upgrade() } else { ops.prepare_install() }.unwrap_err().to_string();
+            assert!(e.contains(why), "{e}, а не {why}");
+            assert!(fx.calls().is_empty(), "{why}: {:?}", fx.calls());
+            assert_eq!(fx.lock.status(), OpStatus { error: Some(e), ..OpStatus::default() });
+        };
+        state(Some(VERSION), false, false, "уже установлен");
+        state(Some("0.9.1-1"), false, false, "уже присутствует");
+        state(None, true, false, "уже присутствует");
+        state(None, false, true, "не установлен");
+        state(None, true, true, "без пакета");
+        state(Some(""), false, true, "версия установленного пакета firc не определена");
+
+        let fx = Fx::new("no-fetch");
+        let ops = PackageOps::new(fx.d.join("root"), fx.d.join("ipk"), fx.d.join("opkg"), None, fx.lock.clone());
+        let e = ops.prepare_install().unwrap_err().to_string();
+        assert!(e.contains("AWGM_FETCH") && fx.calls().is_empty(), "{e}");
+
+        for (installed, offered, why) in [
+            (None, "0.9.2-1", "ниже минимальной 0.9.3"),
+            (Some("0.9.1-1"), "0.9.2-1", "ниже минимальной 0.9.3"),
+            (Some(VERSION), VERSION, "не новее установленной"),
+            (Some("0.9.4-1"), VERSION, "не новее установленной"),
+        ] {
+            let fx = Fx::new("version");
+            fx.publish(&entry(offered, FILENAME, SHA, 5));
+            let ops = fx.ops();
+            let r = match installed {
+                Some(version) => {
+                    fx.install_control(version);
+                    ops.prepare_upgrade()
+                }
+                None => ops.prepare_install(),
+            };
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains(why), "{e}, а не {why}");
+            assert_eq!(fx.calls(), LOOKUP);
+        }
+    }
+
+    // B31: неудачный update операцию не срывает; его вывод — в следующем отказе этой операции,
+    // на каком бы шаге тот ни был, и только в нём.
+    #[test]
+    fn b31_update_failure_goes_on_and_explains_next_refusal() {
+        const DEAD: &str = "echo 'Failed to download http://dead.example/x?token=1, wget returned 4' >&2; exit 1";
+        let fx = Fx::new("update");
+        fx.hook("update", DEAD);
+        fx.install().unwrap();
+        assert_eq!((fx.calls(), fx.lock.status()), (fx.whole(), OpStatus::default()));
+
+        for step in ["info", "fetch", "install"] {
+            let fx = Fx::new(step);
+            fx.hook("update", DEAD);
+            fx.hook(step, "echo причина >&2; exit 1");
+            let e = fx.install().unwrap_err().to_string();
+            assert!(e.contains("причина; до этого не удался opkg update: Failed to download [url] wget returned 4"), "{e}");
+            assert_eq!(fx.lock.status().error, Some(e));
+            // Следующая операция с удачным update прежний вывод не поминает.
+            fx.hook("update", ":");
+            let e = fx.install().unwrap_err().to_string();
+            assert!(e.ends_with("причина"), "{e}");
+        }
+
+        // Молчаливый отказ — хотя бы код. Не запустить opkg совсем — отказ сразу.
+        let fx = Fx::new("silent");
+        fx.hook("update", "exit 3");
+        fx.hook("info", "exit 4");
+        let e = fx.install().unwrap_err();
+        assert_eq!(e, PackageOpError::Info("код 4; до этого не удался opkg update: код 3".into()));
+        fs::remove_file(fx.d.join("opkg")).unwrap();
+        assert!(matches!(fx.install(), Err(PackageOpError::Update(_))));
+    }
+
+    // B31: коды загрузчика различимы, его stderr — в тексте, ход из stdout — нет. Недокачанное
+    // остаётся для докачки, готового ipk нет, установки нет.
+    #[test]
+    fn b31_fetch_refusals() {
+        for (code, what) in [
+            (exit::USAGE, "запрос отклонён (код 2)"),
+            (exit::DOWNLOAD, "загрузка не удалась (код 10)"),
+            (exit::HASH, "файл не тот, что записан в фиде (код 11)"),
+            (exit::NO_SPACE, "нет места (код 13)"),
+            (exit::TLS, "сертификат узла не принят (код 14)"),
+            (1, "сбой загрузчика (код 1)"),
+        ] {
+            let fx = Fx::new("fetch");
+            let part = format!("firc.ipk.{}.part", &SHA[..16]);
+            fx.hook("fetch", &format!("echo download 5 9; echo x > \"${{out%/*}}/{part}\"; echo x > \"$out\"; echo 'repo.hoaxisr.ru: причина' >&2; exit {code}"));
+            let e = fx.install().unwrap_err();
+            assert_eq!(e, PackageOpError::Fetch(format!("{what}: repo.hoaxisr.ru: причина")));
+            assert_eq!((fx.calls(), fx.left()), (fx.whole()[..3].to_vec(), vec![part]));
+        }
+        let fx = Fx::new("mute");
+        fx.hook("fetch", "echo download 5 9; kill -KILL $$");
+        assert_eq!(fx.install(), Err(PackageOpError::Fetch("сбой загрузчика (сигнал 9)".into())));
+    }
+
+    // B31, B34: версия внутри ipk сверяется до установки.
+    #[test]
+    fn b31_version_inside_ipk_is_checked() {
+        for (ipk, why) in [
+            (ipk_bytes("0.9.4-1"), "версия в ipk 0.9.4-1, ожидалась 0.9.3-1"),
+            (b"not an ipk".to_vec(), "пакет не разобран"),
+        ] {
+            let fx = Fx::new("inside");
+            fx.write("source.ipk", ipk);
+            let e = fx.install().unwrap_err();
+            assert!(matches!(e, PackageOpError::Verify(_)) && e.to_string().contains(why), "{e}");
+            assert_eq!((fx.calls(), fx.left()), (fx.whole()[..3].to_vec(), vec![]));
+        }
+    }
+
+    // B31: после install верен только `ready` ожидаемой версии. Код 0 без установки — отказ с
+    // выводом opkg: другой причины нет нигде.
+    #[test]
+    fn b31_install_outcome() {
+        let fx = Fx::new("outcome");
+        let missing = "echo Installing firc; echo ' * satisfy_dependencies_for: cannot find socat' >&2";
+        for (body, why) in [
+            (missing.to_owned(), "не установлен"),
+            (format!("{}; {missing}", fx.installs("0.8.0")), "не поддерживается: версия firc 0.8.0"),
+            (format!("{}; {missing}", fx.installs("0.9.5-1")), "версия 0.9.5-1, ожидалась 0.9.3-1"),
+        ] {
+            let fx = Fx::new("outcome");
+            fx.hook("install", &body);
+            let e = fx.install().unwrap_err();
+            let text = e.to_string();
+            assert!(matches!(e, PackageOpError::State(_)) && text.contains(why), "{text}");
+            assert!(text.ends_with("; вывод opkg: * satisfy_dependencies_for: cannot find socat"), "{text}");
+            assert_eq!((fx.calls(), fx.left()), (fx.whole(), vec![]));
+            assert_eq!(fx.lock.status(), OpStatus { error: Some(text), ..OpStatus::default() });
+        }
+        let fx = Fx::new("mute");
+        fx.hook("install", ":");
+        assert!(fx.install().unwrap_err().to_string().ends_with("не установлен"));
+    }
+
+    // B31, B17: в тексте — конец вывода, stderr важнее stdout, ссылок нет.
     #[test]
     fn b31_diagnostics_keep_tail_and_stderr_priority() {
-        let fx = Fixture::new("diag");
-        let bytes = ipk_bytes(VERSION);
-        let filename = filename_for(VERSION);
-        let (opkg, fetch) = install_fixture(&fx, VERSION, &bytes);
-        let log = fx.log_snippet();
-        let info_q = sh_quote(&fx.info.to_string_lossy());
-        let failing_opkg = fx.script(
-            "opkg",
-            &format!(
-                "{log}\ncase \"$1\" in\nupdate) exit 0 ;;\ninfo) cat {info_q}; exit 0 ;;\ninstall)\n  i=1; while [ \"$i\" -le 200 ]; do printf 'stdout line %s\\n' \"$i\"; i=$((i+1)); done\n  i=1; while [ \"$i\" -le 200 ]; do printf 'stderr line %s\\n' \"$i\" >&2; i=$((i+1)); done\n  printf 'Cannot install package firc: final cause\\n' >&2\n  exit 1 ;;\nesac"
-            ),
-        );
-        let ops = PackageOps::new(&fx.root, &fx.run, &failing_opkg, &fetch);
-        let err = ops.install().expect_err("install упал");
-        let text = err.to_string();
-        assert!(text.contains("Cannot install package firc: final cause"), "{text}");
-        assert!(text.contains("stderr line 200"), "{text}");
-        assert!(!text.contains("stderr line 1\n"), "{text}");
-        assert!(!text.contains("stdout line 200"), "{text}");
-        assert!(text.len() <= "opkg install: ".len() + OUTPUT_MAX, "{}", text.len());
-        let dest = fx.run.join(&filename);
-        assert!(!dest.exists());
-        fx.assert_run_empty();
-        let _ = opkg;
+        let fx = Fx::new("diag");
+        fx.hook("install", "i=1; while [ $i -le 200 ]; do echo \"stdout line $i\"; echo \"stderr line $i\" >&2; i=$((i+1)); done; echo 'final (https://h/x?key=1) cause' >&2; exit 1");
+        let e = fx.install().unwrap_err().to_string();
+        assert!(e.ends_with("stderr line 200\nfinal ([url]) cause"), "{e}");
+        assert!(!e.contains("stderr line 1\n") && !e.contains("stdout"), "{e}");
+        assert!(e.len() <= "opkg install: ".len() + OUTPUT_MAX, "{}", e.len());
+        fx.hook("install", "echo причина; exit 1");
+        assert_eq!(fx.install(), Err(PackageOpError::Install("причина".into())));
     }
 
-    // B34/B31: проверка скачанного ipk до установки.
+    // B31: срок команды вышел — снята вся её группа, ответ — отказ, замок свободен.
     #[test]
-    fn b34_artifact_check_rejects_bad_file_and_spec() {
-        let fx = Fixture::new("artifact");
-        let good = ipk_bytes(VERSION);
-        let path = fx.dir.path.join("firc.ipk");
-        fx.write_file(&path, &good);
-        let sha = sha256_hex(&good);
-        assert_eq!(
-            verify_artifact(&path, VERSION, &sha, Some(good.len() as u64)).unwrap(),
-            VERSION
-        );
-        assert!(matches!(
-            verify_artifact(&path, VERSION, &"0".repeat(64), None),
-            Err(ArtifactError::Verify(VerifyError::Sha256Mismatch { .. }))
-        ));
-        assert!(matches!(
-            verify_artifact(&path, VERSION, &sha, Some(1)),
-            Err(ArtifactError::Verify(VerifyError::SizeMismatch { .. }))
-        ));
-        assert!(matches!(
-            verify_artifact(&path, "0.9.1-1", &sha, None),
-            Err(ArtifactError::VersionMismatch { .. })
-        ));
-        assert!(matches!(
-            verify_artifact(&path, VERSION, "zz", None),
-            Err(ArtifactError::Verify(VerifyError::InvalidSha256))
-        ));
-        assert!(matches!(
-            verify_artifact(&path, "", &sha, None),
-            Err(ArtifactError::VersionMismatch { .. })
-        ));
-        fx.write_file(&path, b"broken");
-        let broken_sha = sha256_hex(b"broken");
-        assert!(matches!(
-            verify_artifact(&path, VERSION, &broken_sha, Some(6)),
-            Err(ArtifactError::Ipk(_))
-       ));
-    }
-
-    // B31/B34: негодная запись opkg info и фиды отклоняются до загрузки.
-    #[test]
-    fn b31_bad_record_and_feed_are_refused_before_download() {
-        let bytes = ipk_bytes(VERSION);
-        let filename = filename_for(VERSION);
-        let sha = sha256_hex(&bytes);
-        let cases: Vec<(&str, Option<&str>, String)> = vec![
-            ("no-feeds", None, info_block(VERSION, &filename, &sha, Some(bytes.len() as u64))),
-            (
-                "http-feed",
-                Some("http://feed.example/entware"),
-                info_block(VERSION, &filename, &sha, Some(bytes.len() as u64)),
-            ),
-            (
-                "bad-filename-path",
-                Some("https://feed.example/entware"),
-                info_block(VERSION, "../firc.ipk", &sha, Some(bytes.len() as u64)),
-            ),
-            (
-                "bad-filename-ext",
-                Some("https://feed.example/entware"),
-                info_block(VERSION, "firc.txt", &sha, Some(bytes.len() as u64)),
-            ),
-            (
-                "bad-filename-prefix",
-                Some("https://feed.example/entware"),
-                info_block(VERSION, "firc2_1_all.ipk", &sha, Some(bytes.len() as u64)),
-            ),
-            (
-                "missing-sha",
-                Some("https://feed.example/entware"),
-                format!("Package: firc\nVersion: {VERSION}\nFilename: {filename}\n\n"),
-            ),
-            (
-                "bad-sha",
-                Some("https://feed.example/entware"),
-                info_block(VERSION, &filename, "abc", Some(bytes.len() as u64)),
-            ),
-            (
-                "bad-size",
-                Some("https://feed.example/entware"),
-                format!(
-                    "Package: firc\nVersion: {VERSION}\nFilename: {filename}\nSHA256sum: {sha}\nSize: 4x\n\n"
-                ),
-            ),
-            (
-                "empty-version",
-                Some("https://feed.example/entware"),
-                info_block("", &filename, &sha, Some(bytes.len() as u64)),
-            ),
-        ];
-        for (name, feed, info) in cases {
-            let fx = Fixture::new(name);
-            if let Some(feed) = feed {
-                fx.feeds(&[feed]);
+    fn b31_overdue_command_is_killed_with_descendants() {
+        thread::scope(|scope| {
+            for step in ["update", "info", "fetch", "install"] {
+                scope.spawn(move || {
+                    let fx = Fx::new(step);
+                    let (seen, ours) = fifo(&fx.d.join("seen"));
+                    fx.hook(step, "echo шум >&2; ( printf x; sleep 5; printf late ) > \"$D/seen\" & wait");
+                    let mut ops = fx.ops();
+                    let bound = if step == "fetch" { &mut ops.fetch_bound } else { &mut ops.opkg_bound };
+                    *bound = Duration::from_secs(1);
+                    let e = ops.prepare_install().and_then(Prepared::install).unwrap_err().to_string();
+                    assert!(e.contains("не закончилась за 1 с, снята"), "{step}: {e}");
+                    drop(ours);
+                    // Чтение кончается, когда пишущих нет: живой потомок дописал бы `late`.
+                    let seen = rest(seen);
+                    assert!(!seen.contains("late"), "{step}: потомок пережил срок");
+                    assert_eq!(fx.lock.status(), OpStatus { error: Some(e), ..OpStatus::default() });
+                    assert!(fx.lock.begin(Action::Install).is_some(), "{step}");
+                });
             }
-            let opkg = simple_opkg(&fx, &info, VERSION);
-            let fetch = fx.script("awgm-fetch", &format!("{}\nexit 93", fx.log_snippet()));
-            let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-            let err = ops.install().expect_err(name);
-            assert!(
-                matches!(err, PackageOpError::Refused(_) | PackageOpError::Info(_)),
-                "{name}: {err}"
-            );
-            assert_eq!(
-                fx.calls(),
-                vec![
-                    call(&opkg, &["update"]),
-                    call(&opkg, &["info", "firc"]),
-                ],
-                "{name}"
-            );
-            assert!(!fx.run.exists(), "{name}: загрузка не начиналась");
-        }
+        });
+        assert_eq!((OPKG_BOUND, FETCH_BOUND), (Duration::from_secs(600), Duration::from_secs(600)));
     }
 
-    // B33: параллельная операция получает Busy без команд и не меняет состояние
-    // текущей; статус читается во время операции.
+    // B31: модуль со всей группой убит посреди `opkg install` — opkg пишет вывод дальше и
+    // доделывает установку. Модулем служит этот же тест в отдельном процессе.
+    #[test]
+    fn b31_opkg_outlives_module() {
+        const DIR: &str = "AWGM_FIRC_TEST_MODULE";
+        if let Some(d) = std::env::var_os(DIR) {
+            let _ = ops_at(Path::new(&d), Arc::default()).prepare_install().unwrap().install();
+            return;
+        }
+        let fx = Fx::new("outlives");
+        let (mut seen, ours) = fifo(&fx.d.join("seen"));
+        let (_, release) = fifo(&fx.d.join("release"));
+        fx.hook("install", &format!("exec 3> \"$D/seen\" 4< \"$D/release\"; printf x >&3; cat <&4; echo out; echo err >&2; {}; printf done >&3", fx.installs(VERSION)));
+        // Пишущий конец — у модуля (stdin): кончится раньше времени — чтение вернёт конец файла.
+        let mut module = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pkgops::tests::b31_opkg_outlives_module"])
+            .env(DIR, &*fx.d)
+            .process_group(0)
+            .stdin(ours)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut entered = [0];
+        let n = seen.read(&mut entered).unwrap();
+        // SAFETY: системный вызов без указателей; процесс ещё не подобран.
+        unsafe { libc::kill(-(module.id() as libc::pid_t), libc::SIGKILL) };
+        module.wait().unwrap();
+        drop(release);
+        assert_eq!((n, rest(seen).as_str()), (1, "done"));
+        assert!(matches!(detect(&fx.d.join("root"), MINIMUM_VERSION), Ok(PackageInfo::Ready { .. })));
+    }
+
+    // B33: пока операция идёт — и между её шагами — вторая получает `Busy` без команд и не меняет
+    // состояние первой; оно читается, не дожидаясь команды.
     #[test]
     fn b33_parallel_operation_is_busy_without_side_effects() {
-        let fx = Fixture::new("parallel");
-        fx.feeds(&["https://feed.example/entware"]);
-        let bytes = ipk_bytes(VERSION);
-        let filename = filename_for(VERSION);
-        let info = info_block(
-            VERSION,
-            &filename,
-            &sha256_hex(&bytes),
-            Some(bytes.len() as u64),
-        );
-        let opkg = simple_opkg(&fx, &info, VERSION);
-        let src = fx.dir.path.join("source.ipk");
-        fx.write_file(&src, &bytes);
-        let entered = fx.dir.path.join("entered.fifo");
-        let release = fx.dir.path.join("release.fifo");
-        mkfifo(&entered);
-        mkfifo(&release);
-        let log = fx.log_snippet();
-        let entered_q = sh_quote(&entered.to_string_lossy());
-        let release_q = sh_quote(&release.to_string_lossy());
-        let src_q = sh_quote(&src.to_string_lossy());
-        let fetch = fx.script(
-            "awgm-fetch",
-            &format!(
-                "{log}\nprintf 'x' > {entered_q}\ncat {release_q} > /dev/null\ncp {src_q} \"$2\" || exit 93"
-            ),
-        );
-        let ops = Arc::new(PackageOps::new(&fx.root, &fx.run, &opkg, &fetch));
-        let op = ops.clone();
-        let handle = thread::spawn(move || op.install());
-
-        {
-            use std::io::Read;
-            let mut fifo = fs::File::open(&entered).expect("вход в fetch");
-            let mut byte = [0u8; 1];
-            fifo.read_exact(&mut byte).expect("байт входа");
-        }
-        assert_eq!(
-            ops.status(),
-            OpStatus {
-                busy: true,
-                action: Some(Action::Install),
-                error: None,
+        let fx = Fx::new("parallel");
+        let (mut seen, ours) = fifo(&fx.d.join("seen"));
+        let (_, release) = fifo(&fx.d.join("release"));
+        fx.hook("fetch", "exec 4< \"$D/release\"; printf x > \"$D/seen\"; cat <&4; cp \"$D/source.ipk\" \"$out\"");
+        let ops = fx.ops();
+        let busy = |calls: usize| {
+            let going = OpStatus { busy: true, action: Some(Action::Install), error: None };
+            assert_eq!(fx.lock.status(), going);
+            assert_eq!(ops.prepare_install().unwrap_err(), PackageOpError::Busy);
+            assert_eq!(ops.prepare_upgrade().unwrap_err(), PackageOpError::Busy);
+            assert!(fx.lock.begin(Action::Upgrade).is_none());
+            assert_eq!((fx.calls().len(), fx.lock.status()), (calls, going));
+        };
+        thread::scope(|scope| {
+            let op = scope.spawn(|| {
+                // Пишущий конец — у операции: кончилась, не дойдя до загрузки, — чтение вернёт 0.
+                let _ours = ours;
+                ops.prepare_install()
+            });
+            let release = release;
+            if seen.read(&mut [0]).unwrap() == 0 {
+                panic!("операция кончилась до загрузки: {:?}", op.join());
             }
-        );
-        assert_eq!(ops.install(), Err(PackageOpError::Busy));
-        assert_eq!(ops.upgrade(), Err(PackageOpError::Busy));
-        assert_eq!(fx.calls().len(), 3, "вторая операция не запускает команд");
-        assert_eq!(
-            ops.status(),
-            OpStatus {
-                busy: true,
-                action: Some(Action::Install),
-                error: None,
-            }
-        );
-        {
-            let mut fifo = fs::OpenOptions::new()
-                .write(true)
-                .open(&release)
-                .expect("выпуск fetch");
-            fifo.write_all(b"go").expect("сигнал выпуска");
-        }
-        handle.join().expect("поток операции").expect("установка");
-        assert_eq!(ops.status(), OpStatus::default());
-        assert_eq!(fx.calls().len(), 4);
-        fx.assert_run_empty();
+            busy(3);
+            drop(release);
+            let ready = op.join().unwrap().unwrap();
+            busy(3);
+            ready.install().unwrap();
+        });
+        assert_eq!((fx.lock.status(), fx.calls().len()), (OpStatus::default(), 4));
     }
 
-    // B33: ошибка не остаётся навсегда — следующая операция сбрасывает status.error.
+    // B33: брошенная подготовка удаляет ipk и освобождает замок, установки нет.
+    #[test]
+    fn b33_dropped_preparation_frees_lock_and_file() {
+        let fx = Fx::new("dropped");
+        let ops = fx.ops();
+        let ready = ops.prepare_install().unwrap();
+        assert_eq!((fx.left(), fx.lock.status().busy), (vec!["firc.ipk".to_owned()], true));
+        drop(ready);
+        assert_eq!((fx.left(), fx.lock.status()), (vec![], OpStatus::default()));
+        assert_eq!(fx.calls(), fx.whole()[..3]);
+    }
+
+    // B33: ошибка живёт до начала следующей операции.
     #[test]
     fn b33_next_operation_clears_previous_error() {
-        let fx = Fixture::new("clearerr");
-        fx.feeds(&["https://feed.example/entware"]);
-        let bytes = ipk_bytes(VERSION);
-        let filename = filename_for(VERSION);
-        let info = info_block(
-            VERSION,
-            &filename,
-            &sha256_hex(&bytes),
-            Some(bytes.len() as u64),
-        );
-        let opkg = simple_opkg(&fx, &info, VERSION);
-        let src = fx.dir.path.join("source.ipk");
-        fx.write_file(&src, &bytes);
-        let flag = fx.dir.path.join("fail.flag");
-        fx.write_file(&flag, b"1");
-        let log = fx.log_snippet();
-        let flag_q = sh_quote(&flag.to_string_lossy());
-        let src_q = sh_quote(&src.to_string_lossy());
-        let fetch = fx.script(
-            "awgm-fetch",
-            &format!(
-                "{log}\nif [ -e {flag_q} ]; then printf 'fetch failed\\n' >&2; exit 1; fi\ncp {src_q} \"$2\" || exit 93"
-            ),
-        );
-        let ops = PackageOps::new(&fx.root, &fx.run, &opkg, &fetch);
-        let err = ops.install().expect_err("первый отказ");
-        assert!(err.to_string().contains("fetch failed"), "{err}");
-        assert!(ops.status().error.is_some());
-        fs::remove_file(&flag).expect("флаг снят");
-        ops.install().expect("вторая попытка");
-        assert_eq!(ops.status(), OpStatus::default());
-        assert!(!fx.run.join(&filename).exists());
-        fx.assert_run_empty();
-    }
-
-    // B31: SystemRunner передаёт stdin дочернему процессу и сохраняет полный stdout/stderr.
-    #[test]
-    fn b31_system_runner_passes_stdin_and_captures_output() {
-        let fx = Fixture::new("stdin");
-        let script = fx.script(
-            "echo-stdin",
-            "cat > \"$1\"\nprintf 'arg=%s\\n' \"$2\"",
-        );
-        let out1 = fx.dir.path.join("stdin-1.txt");
-        let out1_q = out1.to_string_lossy().into_owned();
-        let payload = b"{\"url\":\"https://feed.example/file.ipk\"}\n";
-        let got = SystemRunner
-            .run(
-                &script,
-                &[OsString::from(&out1_q), OsString::from("yes")],
-                Some(payload),
-            )
-            .expect("запуск со stdin");
-        assert!(got.success, "{got:?}");
-        assert_eq!(got.stdout, "arg=yes\n");
-        assert!(got.stderr.is_empty(), "{got:?}");
-        assert_eq!(fs::read(&out1).unwrap(), payload);
-
-        let out2 = fx.dir.path.join("stdin-2.txt");
-        let out2_q = out2.to_string_lossy().into_owned();
-        let got = SystemRunner
-            .run(
-                &script,
-                &[OsString::from(&out2_q), OsString::from("none")],
-                None,
-            )
-            .expect("запуск без stdin");
-        assert!(got.success, "{got:?}");
-        assert!(fs::read(&out2).unwrap().is_empty());
+        let fx = Fx::new("clearerr");
+        fx.hook("install", "exit 1");
+        let e = fx.install().unwrap_err().to_string();
+        assert_eq!(fx.lock.status().error, Some(e));
+        fx.hook("install", &fx.installs(VERSION));
+        let ops = fx.ops();
+        let ready = ops.prepare_install().unwrap();
+        assert_eq!(fx.lock.status().error, None);
+        ready.install().unwrap();
+        assert_eq!(fx.lock.status(), OpStatus::default());
     }
 }

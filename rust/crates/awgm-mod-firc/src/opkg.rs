@@ -1,11 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
-
-use sha2::{Digest, Sha256};
 
 use crate::package::compare_versions;
 
@@ -107,151 +102,9 @@ pub fn newest_record(info: &str, package: &str) -> Result<Option<PackageRecord>,
     }))
 }
 
-/// Ошибка проверки локального файла пакета.
-#[derive(Debug)]
-pub enum VerifyError {
-    Io { path: PathBuf, source: io::Error },
-    InvalidSha256,
-    SizeMismatch { actual: u64, expected: u64 },
-    Sha256Mismatch { actual: String, expected: String },
-}
-
-impl fmt::Display for VerifyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
-            Self::InvalidSha256 => write!(f, "SHA256 в фиде не является 64 hex-символами"),
-            Self::SizeMismatch { actual, expected } => {
-                write!(f, "размер {actual}, в фиде {expected}")
-            }
-            Self::Sha256Mismatch { actual, expected } => {
-                write!(f, "SHA256 {actual}, в фиде {expected}")
-            }
-        }
-    }
-}
-
-impl Error for VerifyError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-}
-
-/// Потоково проверяет локальный файл по SHA-256 и необязательному размеру.
-///
-/// SHA-256 задаётся 64 hex-символами в любом регистре. Размер — только
-/// `Some(bytes)` или `None`; отдельного значения `-1` нет. Файл читается
-/// блоками, поэтому его размер не влияет на занимаемую память.
-pub fn verify_file(
-    path: &Path,
-    expected_sha256: &str,
-    expected_size: Option<u64>,
-) -> Result<(), VerifyError> {
-    let expected_sha256 = normalize_sha256(expected_sha256)?;
-    let mut file = File::open(path).map_err(|source| VerifyError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    let mut actual_size = 0u64;
-    loop {
-        let read = file.read(&mut buffer).map_err(|source| VerifyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if read == 0 {
-            break;
-        }
-        actual_size = actual_size
-            .checked_add(read as u64)
-            .expect("размер файла не переполняет u64");
-        hasher.update(&buffer[..read]);
-    }
-
-    if let Some(expected) = expected_size
-        && actual_size != expected
-    {
-        return Err(VerifyError::SizeMismatch {
-            actual: actual_size,
-            expected,
-        });
-    }
-
-    let actual = hex_lower(&hasher.finalize());
-    if actual != expected_sha256 {
-        return Err(VerifyError::Sha256Mismatch {
-            actual,
-            expected: expected_sha256,
-        });
-    }
-    Ok(())
-}
-
-/// SHA-256 задаётся ровно 64 hex-символами в любом регистре.
-pub(crate) fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn normalize_sha256(value: &str) -> Result<String, VerifyError> {
-    if !valid_sha256(value) {
-        return Err(VerifyError::InvalidSha256);
-    }
-    Ok(value.to_ascii_lowercase())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    const IPK_SHA256: &str = "e1a46534019edc5f6ba61481f95765aa5ef5a4b17a7629a11b4961326d253acd";
-
-    struct TempFile {
-        path: PathBuf,
-    }
-
-    impl TempFile {
-        fn with_bytes(bytes: &[u8]) -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("время не должно идти назад")
-                .as_nanos();
-            let dir = std::env::temp_dir().join(format!(
-                "awgm-mod-firc-verify-{}-{nanos}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&dir).expect("временный каталог создаётся");
-            let path = dir.join("artifact.ipk");
-            fs::write(&path, bytes).expect("временный файл записывается");
-            Self { path }
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            if let Some(dir) = self.path.parent() {
-                let _ = fs::remove_dir_all(dir);
-            }
-        }
-    }
 
     // B34: TestOpkgAvailable — установленная запись без Filename не участвует.
     #[test]
@@ -320,54 +173,6 @@ mod tests {
         assert!(matches!(
             newest_record(&with("Size: 3x\n"), "firc"),
             Err(MetadataError::InvalidSize { .. })
-        ));
-    }
-
-    // B34: TestOpkgDownload_FallbackChecksSum — проверка локального файла.
-    #[test]
-    fn b34_verify_file_checks_size_and_sha256() {
-        let file = TempFile::with_bytes(b"ipk");
-        verify_file(&file.path, IPK_SHA256, Some(3)).expect("верный файл принимается");
-        verify_file(&file.path, &IPK_SHA256.to_ascii_uppercase(), None)
-            .expect("регистр SHA и отсутствие размера допустимы");
-
-        let error = verify_file(&file.path, IPK_SHA256, Some(4)).expect_err("размер не совпал");
-        assert!(matches!(
-            error,
-            VerifyError::SizeMismatch {
-                actual: 3,
-                expected: 4
-            }
-        ));
-
-        let wrong = "0".repeat(64);
-        let error = verify_file(&file.path, &wrong, Some(3)).expect_err("хеш не совпал");
-        assert!(matches!(error, VerifyError::Sha256Mismatch { .. }));
-    }
-
-    // B34: некорректный формат SHA-256 отклоняется до чтения файла.
-    #[test]
-    fn b34_verify_file_rejects_malformed_sha256() {
-        let path = Path::new("/definitely/missing/artifact.ipk");
-        for malformed in ["", "abc", &"z".repeat(64), &"0".repeat(63)] {
-            assert!(matches!(
-                verify_file(path, malformed, None).expect_err("нужен отказ формата"),
-                VerifyError::InvalidSha256
-            ));
-        }
-    }
-
-    // B34: файл читается потоково и учитываются все фактически прочитанные байты.
-    #[test]
-    fn b34_verify_file_counts_large_file_and_reports_io() {
-        let bytes = vec![0x5a; 256 * 1024 + 17];
-        let file = TempFile::with_bytes(&bytes);
-        let digest = hex_lower(&Sha256::digest(&bytes));
-        verify_file(&file.path, &digest, Some(bytes.len() as u64)).expect("большой файл проверен");
-        assert!(matches!(
-            verify_file(Path::new("/definitely/missing/artifact.ipk"), &digest, None)
-                .expect_err("нужна ошибка I/O"),
-            VerifyError::Io { .. }
         ));
     }
 }
