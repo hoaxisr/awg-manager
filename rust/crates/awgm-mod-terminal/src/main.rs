@@ -361,6 +361,7 @@ mod tests {
         half.write_all(head.as_bytes()).await.unwrap();
         let t = Instant::now();
         stop.send(()).unwrap();
+        // Повтором: о закрытии слушателя чужому процессу ничто не сообщает. Срок держит `within`.
         let closed = async { while UnixStream::connect(h.sock()).await.is_ok() { tokio::time::sleep(Duration::from_millis(1)).await } };
         within("конец приёма", closed).await;
         assert!(!dead(pids.only()));
