@@ -166,8 +166,10 @@ impl View {
 /// Блокирующий файловый шаг — вне потока рантайма.
 async fn files<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + Send + 'static) -> Result<T, OpError> {
     spawn_blocking(f).await.unwrap_or_else(|e| Err(e.into())).map_err(|e| {
-        let code = if e.kind() == io::ErrorKind::StorageFull { Code::NoSpace } else { Code::Internal };
-        OpError::new(code, e.to_string())
+        if e.kind() == io::ErrorKind::StorageFull {
+            return OpError::new(Code::NoSpace, "закончилось место".into());
+        }
+        OpError::new(Code::Internal, e.to_string())
     })
 }
 
@@ -2583,11 +2585,14 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
-    // `ENOSPC` у самого ядра — тоже `no_space` (B9). Мутация: всё — `internal` → красный.
+    // `ENOSPC` у самого ядра — тоже `no_space` (B9). Мутации: всё — `internal`; текст
+    // системы → красный.
     #[tokio::test]
     async fn install_enospc_is_no_space_b9() {
         let e = files(|| Err::<(), _>(io::Error::from_raw_os_error(libc::ENOSPC))).await.unwrap_err();
-        assert_eq!(e.code, Code::NoSpace);
+        assert_eq!((e.code, e.message.as_str()), (Code::NoSpace, "закончилось место"));
+        let e = files(|| Err::<(), _>(io::Error::from_raw_os_error(libc::EACCES))).await.unwrap_err();
+        assert_eq!((e.code, e.message), (Code::Internal, io::Error::from_raw_os_error(libc::EACCES).to_string()));
     }
 
     // Мутации: модуль без архива под это ядро → 202; занятость не проверяется → 202; `mods`
