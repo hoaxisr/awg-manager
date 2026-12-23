@@ -278,7 +278,7 @@ fn incoming(link: &Link, m: Option<Result<Message, axum::Error>>) -> Result<(), 
 }
 
 fn hello(h: &Hello) -> Message {
-    let mut v = json!({"t": "hello", "sid": h.sid, "from": h.from, "reset": h.reset});
+    let mut v = json!({"t": "hello", "sid": h.sid, "from": h.from, "to": h.to, "reset": h.reset});
     if h.reset {
         v["pre"] = json!(h.pre);
     }
@@ -494,7 +494,7 @@ pub mod tests {
         let mut a = Srv::new(&hub).open(A).await;
         let sid = a.sid();
         assert!(sid.len() == 32 && sid.bytes().all(|b| b.is_ascii_hexdigit()), "{sid}");
-        assert_eq!(a.hello(), &json!({"t": "hello", "sid": sid, "from": 0, "reset": true, "pre": "\u{1b}[0m"}));
+        assert_eq!(a.hello(), &json!({"t": "hello", "sid": sid, "from": 0, "to": 0, "reset": true, "pre": "\u{1b}[0m"}));
         a.until("R\n").await;
         a.say("привет\n").await;
         a.until("<привет>\n").await;
@@ -502,7 +502,7 @@ pub mod tests {
         assert_eq!(a.texts.len(), 1);
     }
 
-    // Мутации: `have` не читается; `sid` не читается → красный.
+    // Мутации: `have` не читается; `sid` не читается; `to` не шлётся → красный.
     #[tokio::test]
     async fn ws_resume_query_b20() {
         let (hub, _p, _k) = sh(EVAL);
@@ -513,7 +513,7 @@ pub mod tests {
         a.until("9\n").await;
         let sid = a.sid();
         let mut b = s.open(&format!("{A}&sid={sid}&have=5&cols=80&rows=24&takeover=0")).await;
-        assert_eq!(b.hello(), &json!({"t": "hello", "sid": sid, "from": 5, "reset": false}));
+        assert_eq!(b.hello(), &json!({"t": "hello", "sid": sid, "from": 5, "to": 13, "reset": false}));
         b.until("9\n").await;
         assert_eq!(b.got, b"3456789\n");
     }
