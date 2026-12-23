@@ -2,6 +2,10 @@
 //! старт и остановка по MODULES.md §4.
 
 mod log;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 5"))]
+mod modes;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 5"))]
+mod ring;
 
 use std::fmt::Display;
 use std::future::Future;
@@ -220,8 +224,7 @@ mod tests {
     }
 
     // Запрос через прокси не повисает: незнакомый путь — 404 в форме контракта (MODULES.md §0).
-    // Мутация: сокет слушается, но соединений никто не принимает → тест висит; без `fallback` →
-    // тело пустое, красный.
+    // Мутация: без `fallback` → тело пустое, красный.
     #[tokio::test]
     async fn terminal_unknown_path_404() {
         let h = H::new("404").await;

@@ -18,10 +18,15 @@ fn main() -> ExitCode {
         Some("request") => orphan_dies(|| request::cmd(&args[1..])),
         // Аргументов не повторяем: в них могла оказаться ссылка с ключом.
         _ => {
-            eprintln!("usage: awgm-fetch module|file|request < запрос.json");
+            complain("usage: awgm-fetch module|file|request < запрос.json");
             ExitCode::from(exit::USAGE)
         }
     }
+}
+
+/// Причина — строкой в stderr. Не `eprintln!`: он паникует, когда читать уже некому, и код отказа терялся бы.
+fn complain(line: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// Запускает модуль: он умер — процессу незачем жить (B21). Сигнал привязан к потоку, запустившему
@@ -35,8 +40,7 @@ fn orphan_dies(cmd: impl FnOnce() -> ExitCode) -> ExitCode {
         0 => "запустивший процесс уже завершился".to_owned(),
         _ => format!("PR_SET_PDEATHSIG: {}", std::io::Error::last_os_error()),
     };
-    // Не `eprintln!`: читать stderr уже могло стать некому, а он тогда паникует.
-    let _ = writeln!(std::io::stderr(), "{why}");
+    complain(why);
     ExitCode::FAILURE
 }
 
@@ -44,7 +48,7 @@ fn orphan_dies(cmd: impl FnOnce() -> ExitCode) -> ExitCode {
 fn module_cmd(args: &[String]) -> ExitCode {
     use std::io::Read;
     let fail = |f: module::Fail| {
-        eprintln!("{f}");
+        complain(&f);
         ExitCode::from(f.code())
     };
     if !args.is_empty() {

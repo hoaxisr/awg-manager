@@ -28,6 +28,17 @@ fn run_cli(args: &[&str], stdin_bytes: &[u8]) -> Output {
     child.wait_with_output().expect("wait awgm-fetch")
 }
 
+// B6. Мутация: `eprintln!` → паника вместо кода, красный.
+#[test]
+fn cli_exit_code_survives_closed_stderr() {
+    for cmd in ["module", "file", "request", "x"] {
+        let (gone, err) = std::io::pipe().unwrap();
+        drop(gone);
+        let st = Command::new(bin()).arg(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(err).status().unwrap();
+        assert_eq!(st.code(), Some(i32::from(exit::USAGE)), "{cmd}: {st}");
+    }
+}
+
 async fn run_cli_async(args: Vec<String>, stdin_bytes: Vec<u8>) -> Output {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {

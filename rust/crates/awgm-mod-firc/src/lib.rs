@@ -1,13 +1,15 @@
 //! FIRC-модуль AWG Manager 3.0.
 //!
 //! Библиотечная часть: определение установленного opkg-пакета, версии, разбор
-//! метаданных, проверка файла и владение дочерним процессом `fircd`. Сокет
-//! ядра, API и исполнение пакетных операций появятся отдельно.
+//! метаданных, проверка файла, владение дочерним процессом `fircd` и прокси его
+//! API (`proxy`, пока не подключён). Сокет модуля и статус — в бинаре
+//! (`main.rs`); исполнение пакетных операций появится отдельно.
 
 mod ipk;
 mod opkg;
 mod package;
 mod process;
+pub mod proxy;
 
 pub use ipk::{IpkError, version_from_ipk};
 pub use opkg::{MetadataError, PackageRecord, VerifyError, newest_record, verify_file};
@@ -16,6 +18,6 @@ pub use package::{
     is_supported,
 };
 pub use process::{
-    ExitInfo, FircdProcess, LaunchRefused, LaunchSpec, MINIMUM_EXTERNAL_LIFECYCLE_VERSION,
-    ReadyError, ShutdownError, SpawnError, TerminateError, WaitError,
+    ExitInfo, FircdProcess, LaunchRefused, LaunchSpec, ReadyError, ShutdownError, SpawnError,
+    TerminateError, WaitError,
 };

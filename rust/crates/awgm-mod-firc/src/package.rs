@@ -5,12 +5,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Минимальная поддерживаемая версия пакета firc.
+/// Минимальная поддерживаемая версия пакета firc — одна на статус и запуск (B4, B35).
 ///
-/// Вендорная копия интерфейса FIRC рассчитана на mt-c 0.9.1: более старые
-/// сборки не умеют часть используемых панелью возможностей. В upstream уже
-/// есть 0.9.2, но 0.9.1 остаётся нижней границей совместимости.
-pub const MINIMUM_VERSION: &str = "0.9.1";
+/// Модулю нужны изменения PR firc #89 (`disabled`) и #90 (readiness-FD). В 0.9.2
+/// их нет, релиз 0.9.3 должен выйти с обоими; сборочные `0.9.3~git…` отклоняются:
+/// их наличия они не доказывают.
+pub const MINIMUM_VERSION: &str = "0.9.3";
 
 const OPKG_INFO_DIR: &str = "opt/lib/opkg/info";
 const PACKAGE_CONTROL: &str = "opt/lib/opkg/info/firc.control";
@@ -40,6 +40,9 @@ pub enum UnsupportedReason {
 impl fmt::Display for UnsupportedReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::VersionBelowMinimum { version, minimum } if version.is_empty() => {
+                write!(f, "у пакета firc нет версии, нужна не ниже {minimum}")
+            }
             Self::VersionBelowMinimum { version, minimum } => {
                 write!(f, "версия firc {version} ниже минимальной {minimum}")
             }
@@ -377,15 +380,16 @@ mod tests {
         assert!(text.contains("0.9.0"), "{text}");
     }
 
-    // B4: минимальная версия 0.9.1 и граница вокруг неё.
+    // B4/B35: минимальная версия 0.9.3 и граница вокруг неё.
     #[test]
-    fn b4_minimum_version_is_pinned_to_compatible_floor() {
-        assert_eq!(MINIMUM_VERSION, "0.9.1");
+    fn b4_minimum_version_is_pinned_to_launch_floor() {
+        assert_eq!(MINIMUM_VERSION, "0.9.3");
         for (version, expected) in [
-            ("0.9.0-1", false),
-            ("0.9.1~git20261210140241.4eefeb08-1", false),
-            ("0.9.1-1", true),
-            ("0.9.2-1", true),
+            ("0.9.1-1", false),
+            ("0.9.2-1", false),
+            ("0.9.3~git20261221120000.abcdef1-1", false),
+            ("0.9.3-1", true),
+            ("0.9.4-1", true),
         ] {
             assert_eq!(
                 is_supported(version, MINIMUM_VERSION),
@@ -465,16 +469,15 @@ mod tests {
             let root = TempRoot::new();
             root.write("opt/lib/opkg/info/firc.control", control);
 
+            let info = detect(root.path(), MINIMUM_VERSION).expect("состояние читается");
+            let PackageInfo::Unsupported(reason) = info else {
+                panic!("control {control:?}: {info:?}");
+            };
             assert!(
-                matches!(
-                    detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
-                    PackageInfo::Unsupported(UnsupportedReason::VersionBelowMinimum {
-                        ref version,
-                        ..
-                    }) if version.is_empty()
-                ),
+                matches!(&reason, UnsupportedReason::VersionBelowMinimum { version, .. } if version.is_empty()),
                 "control: {control:?}"
             );
+            assert!(reason.to_string().contains("нет версии"), "{reason}");
         }
     }
 
@@ -484,13 +487,13 @@ mod tests {
         let root = TempRoot::new();
         root.write(
             "opt/lib/opkg/info/firc.control",
-            "Package: firc\nVersion: 0.9.1-1\n",
+            "Package: firc\nVersion: 0.9.3-1\n",
         );
 
         assert_eq!(
             detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Ready {
-                version: "0.9.1-1".to_owned()
+                version: "0.9.3-1".to_owned()
             }
         );
     }
@@ -521,13 +524,13 @@ mod tests {
         let root = TempRoot::new();
         root.write(
             "opt/lib/opkg/info/firc.control",
-            "Package: firc\r\nVersion: 0.9.2-3\r\nVersion: 0.1.0\r\n",
+            "Package: firc\r\nVersion: 0.9.3-3\r\nVersion: 0.1.0\r\n",
         );
 
         assert_eq!(
             detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Ready {
-                version: "0.9.2-3".to_owned()
+                version: "0.9.3-3".to_owned()
             }
         );
     }

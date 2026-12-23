@@ -65,7 +65,7 @@ pub(crate) fn cmd(args: &[String]) -> ExitCode {
     match start(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{}", request::sanitize_line(&e.to_string()));
+            crate::complain(request::sanitize_line(&e.to_string()));
             ExitCode::from(e.code())
         }
     }
@@ -190,8 +190,7 @@ async fn settle(job: &Job, got: Got, pace: &Pace, out: &mut dyn Write) -> Result
     tokio::fs::rename(&job.part, &job.out).await.map_err(|e| cut(io_fail("out", e)))?;
     // `out` уже новый: отказ после этого означал бы, что остался прежний.
     if let Err(e) = fetch::sync_dir(&job.out).await {
-        // Не `eprintln!`: он паникует, когда stderr закрыт.
-        let _ = writeln!(std::io::stderr(), "файл на месте, fsync каталога: {e}");
+        crate::complain(format_args!("файл на месте, fsync каталога: {e}"));
     }
     let _ = module::emit(out, &Progress::Saved { sha256: got.sha256, size: got.bytes });
     Ok(())

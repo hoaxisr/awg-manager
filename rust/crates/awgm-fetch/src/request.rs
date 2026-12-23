@@ -128,7 +128,7 @@ impl RunConfig {
 pub(crate) fn cmd(args: &[String]) -> ExitCode {
     let mut input = Vec::new();
     if args.is_empty() && let Err(e) = std::io::stdin().lock().take(MAX_STDIN + 1).read_to_end(&mut input) {
-        eprintln!("{}", sanitize_line(&format!("stdin: {}", e.kind())));
+        crate::complain(sanitize_line(&format!("stdin: {}", e.kind())));
         return ExitCode::from(exit::USAGE);
     }
     let mut out = std::io::stdout().lock();
