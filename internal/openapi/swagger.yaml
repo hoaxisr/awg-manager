@@ -4016,12 +4016,24 @@ definitions:
     type: object
   api.SingboxDNSRewriteDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxDNSRewriteMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -4031,6 +4043,12 @@ definitions:
     type: object
   api.SingboxDNSRewriteUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -4125,12 +4143,24 @@ definitions:
     type: object
   api.SingboxDNSRuleDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxDNSRuleMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -4140,6 +4170,12 @@ definitions:
     type: object
   api.SingboxDNSRuleUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -4199,6 +4235,12 @@ definitions:
     type: object
   api.SingboxDNSServerMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSServerDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -5202,6 +5244,14 @@ definitions:
     type: object
   api.SingboxRouterRuleBulkOutboundRequest:
     properties:
+      expected:
+        description: |-
+          Expected — правила, какими их видел клиент, в порядке indices.
+          Необязательно; если хоть одно не совпало с текущим, не меняется ни одно
+          и ответ — 409.
+        items:
+          $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        type: array
       indices:
         example:
         - 0
@@ -5282,12 +5332,24 @@ definitions:
     type: object
   api.SingboxRouterRuleDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxRouterRuleMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -5403,6 +5465,12 @@ definitions:
     type: object
   api.SingboxRouterRuleUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -15040,6 +15108,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15097,6 +15169,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15128,6 +15204,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15256,6 +15336,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15528,6 +15612,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15559,6 +15647,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15618,6 +15710,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15649,6 +15745,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16574,6 +16674,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16630,6 +16734,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16661,6 +16769,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16728,6 +16840,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16784,6 +16900,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16815,6 +16935,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16978,6 +17102,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -17770,6 +17898,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -17800,6 +17932,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -17858,6 +17994,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -17889,6 +18029,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":

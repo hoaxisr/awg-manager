@@ -269,6 +269,7 @@
 			<span class="val">
 				<Toggle
 					checked={snifferEnabled}
+					controlled
 					size="sm"
 					loading={saving}
 					onchange={handleSniffer}

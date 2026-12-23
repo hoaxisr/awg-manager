@@ -363,6 +363,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 		h.hookHandler.SetEndpointGuardNudge(s.nwgOp.NudgeEndpointGuard)
 	}
 	h.hookHandler.SetIPv4RunningHook(s.onIPv4Running)
+	h.hookHandler.SetIfDestroyedHook(s.onIfDestroyed)
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
 	mux.HandleFunc("/api/wan/status", h.guarded(h.wanHandler.GetStatus))

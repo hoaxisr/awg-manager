@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -2147,5 +2148,39 @@ func TestWarpOps_UsedIPv4_DisabledSystemTunnel(t *testing.T) {
 	one, err := queries.WGServers.GetSystemTunnel(context.Background(), "Wireguard3")
 	if err != nil || one.Address != "172.16.0.2" || one.Mask != "255.255.255.255" {
 		t.Errorf("карточка: %+v, %v", one, err)
+	}
+}
+
+// Отличить удалённый туннель от непрочитанного: первый забирает с собой
+// профиль автопилота.
+func TestWarpOps_Get_TunnelGone(t *testing.T) {
+	ctx := context.Background()
+	fg := ndmsquery.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard3":{"id":"Wireguard3","type":"Wireguard","state":"down","link":"down"}}`)
+	fg.SetRC("Wireguard3", `{}`)
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+	dir := t.TempDir()
+	store := storage.NewAWGTunnelStore(dir)
+	ops := &WarpTunnelOps{Store: store, Queries: queries, System: systemtunnel.New(queries, nil, nil, nil)}
+
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard3"); err != nil {
+		t.Errorf("существующий интерфейс без ключа: %v", err)
+	}
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard4"); !errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("удалённый интерфейс: %v", err)
+	}
+	fg.SetError("/show/interface/", errors.New("NDMS не отвечает"))
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard4"); errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Error("непрочитанный список принят за удаление")
+	}
+
+	if _, err := ops.Get(ctx, warpscout.TargetNative, "awg22"); !errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("удалённый туннель: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "awg22.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.Get(ctx, warpscout.TargetNative, "awg22"); err == nil || errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("нечитаемая запись: %v", err)
 	}
 }

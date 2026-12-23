@@ -28,6 +28,7 @@
 		saving = true;
 		try {
 			data = await api.keenDnsCloudSave(enabled, next);
+			iface = data.interface || next;
 			if (enabled) notifications.info(m.keendns_cloud_reconnect_hint());
 		} catch (e) {
 			notifications.error((e as Error).message);
@@ -71,6 +72,7 @@
 			</div>
 			<Toggle
 				checked={data?.enabled ?? false}
+				controlled
 				loading={saving}
 				disabled={!data}
 				ariaLabel={m.keendns_cloud_title()}
@@ -86,8 +88,8 @@
 			disabled={saving || !data}
 			fullWidth
 			onchange={(v) => {
-				iface = v;
 				if (data?.enabled) void save(true, v);
+				else iface = v;
 			}}
 		/>
 

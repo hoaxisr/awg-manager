@@ -86,7 +86,17 @@ describe('статусные хелперы', () => {
 	it('managedRouteMeta собирает метку маршрута', () => {
 		expect(managedRouteMeta(awg({ ispInterface: 'ppp0', ispInterfaceLabel: 'Dom.Ru' }))).toBe('Dom.Ru (ppp0)');
 		expect(managedRouteMeta(awg({ ispInterface: 'ppp0', ispInterfaceLabel: 'ppp0' }))).toBe('ppp0');
+		expect(managedRouteMeta(awg({ ispInterface: 'ppp0' }))).toBe('ppp0');
 		expect(managedRouteMeta(awg({}))).toBe('Маршрут не установлен');
+	});
+
+	it('подключение через туннель — без «tunnel:<id>» в скобках', () => {
+		const chained = { ispInterface: 'tunnel:awg20', ispInterfaceLabel: 'Через WARP HEL' };
+		expect(managedRouteMeta(awg(chained))).toBe('Через WARP HEL');
+		// Запущенный: известен интерфейс, в который уходит трафик, — его показываем.
+		expect(managedRouteMeta(awg({ ...chained, resolvedIspInterface: 'nwg1' }))).toBe('Через WARP HEL (nwg1)');
+		// Подписи нет — показать больше нечего.
+		expect(managedRouteMeta(awg({ ispInterface: 'tunnel:awg20' }))).toBe('tunnel:awg20');
 	});
 
 	it('system/external статусы', () => {

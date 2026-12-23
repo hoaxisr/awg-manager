@@ -436,7 +436,7 @@
 			{clients}
 			onadd={() => (addClientOpen = true)}
 			onshare={(c) => openShare(c)}
-			ontoggle={(c) => void handleToggleClient(c)}
+			ontoggle={handleToggleClient}
 			onautotunnel={openAutoTunnel}
 			oncopyuuid={(c) => void copyClientUuid(c)}
 			onrotate={(c) => void handleRotateClientFP(c)}

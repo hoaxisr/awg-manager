@@ -617,7 +617,7 @@ type TrafficStats struct {
 
 type TunnelDetail struct {
 	TunnelSummary
-	ISPInterface string       `json:"ispInterface,omitempty"`
+	ISPInterface string       `json:"ispInterface,omitempty"` // as TunnelSettingsInput takes it
 	AllowedIPs   []string     `json:"allowedIPs,omitempty"`
 	Address      string       `json:"address,omitempty"`
 	ProcessPID   int          `json:"processPID,omitempty"`

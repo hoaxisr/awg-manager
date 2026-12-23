@@ -52,8 +52,13 @@ func (s *ServiceImpl) FakeIPDeleteDNSServer(ctx context.Context, tag string, for
 	return s.fakeipWithConfig(ctx, "dns-servers", func(c *RouterConfig) error { return c.DeleteDNSServer(tag, force) })
 }
 
-func (s *ServiceImpl) FakeIPMoveDNSServer(ctx context.Context, from, to int) error {
-	return s.fakeipWithConfig(ctx, "dns-servers", func(c *RouterConfig) error { return c.MoveDNSServer(from, to) })
+func (s *ServiceImpl) FakeIPMoveDNSServer(ctx context.Context, from, to int, expected *DNSServer) error {
+	return s.fakeipWithConfig(ctx, "dns-servers", func(c *RouterConfig) error {
+		if err := checkExpectedMove(expected, c.DNS.Servers, from, to); err != nil {
+			return err
+		}
+		return c.MoveDNSServer(from, to)
+	})
 }
 
 // --- DNS rules ---
@@ -70,16 +75,31 @@ func (s *ServiceImpl) FakeIPAddDNSRule(ctx context.Context, r DNSRule) error {
 	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.AddDNSRule(r) })
 }
 
-func (s *ServiceImpl) FakeIPUpdateDNSRule(ctx context.Context, index int, r DNSRule) error {
-	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.UpdateDNSRule(index, r) })
+func (s *ServiceImpl) FakeIPUpdateDNSRule(ctx context.Context, index int, r DNSRule, expected *DNSRule) error {
+	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error {
+		if err := checkExpectedDNSRule(expected, c.DNS.Rules, index); err != nil {
+			return err
+		}
+		return c.UpdateDNSRule(index, r)
+	})
 }
 
-func (s *ServiceImpl) FakeIPDeleteDNSRule(ctx context.Context, index int) error {
-	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.DeleteDNSRule(index) })
+func (s *ServiceImpl) FakeIPDeleteDNSRule(ctx context.Context, index int, expected *DNSRule) error {
+	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error {
+		if err := checkExpectedDNSRule(expected, c.DNS.Rules, index); err != nil {
+			return err
+		}
+		return c.DeleteDNSRule(index)
+	})
 }
 
-func (s *ServiceImpl) FakeIPMoveDNSRule(ctx context.Context, from, to int) error {
-	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error { return c.MoveDNSRule(from, to) })
+func (s *ServiceImpl) FakeIPMoveDNSRule(ctx context.Context, from, to int, expected *DNSRule) error {
+	return s.fakeipWithConfig(ctx, "dns-rules", func(c *RouterConfig) error {
+		if err := checkExpectedDNSRuleMove(expected, c.DNS.Rules, from, to); err != nil {
+			return err
+		}
+		return c.MoveDNSRule(from, to)
+	})
 }
 
 // --- DNS globals ---
@@ -115,22 +135,40 @@ func (s *ServiceImpl) FakeIPAddRule(ctx context.Context, r Rule) error {
 	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error { return c.AddRule(r) })
 }
 
-func (s *ServiceImpl) FakeIPUpdateRule(ctx context.Context, index int, r Rule) error {
-	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error { return c.UpdateRule(index, r) })
+func (s *ServiceImpl) FakeIPUpdateRule(ctx context.Context, index int, r Rule, expected *Rule) error {
+	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedAt(expected, c.Route.Rules, index); err != nil {
+			return err
+		}
+		return c.UpdateRule(index, r)
+	})
 }
 
-func (s *ServiceImpl) FakeIPDeleteRule(ctx context.Context, index int) error {
-	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error { return c.DeleteRule(index) })
+func (s *ServiceImpl) FakeIPDeleteRule(ctx context.Context, index int, expected *Rule) error {
+	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedAt(expected, c.Route.Rules, index); err != nil {
+			return err
+		}
+		return c.DeleteRule(index)
+	})
 }
 
-func (s *ServiceImpl) FakeIPMoveRule(ctx context.Context, from, to int) error {
-	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error { return c.MoveRule(from, to) })
+func (s *ServiceImpl) FakeIPMoveRule(ctx context.Context, from, to int, expected *Rule) error {
+	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedMove(expected, c.Route.Rules, from, to); err != nil {
+			return err
+		}
+		return c.MoveRule(from, to)
+	})
 }
 
 // FakeIPBulkSetRuleOutbound is the fakeip-tun (SlotFakeIP) counterpart of
 // BulkSetRuleOutbound — same validation, routed through fakeipWithConfig.
-func (s *ServiceImpl) FakeIPBulkSetRuleOutbound(ctx context.Context, indices []int, outbound string) error {
+func (s *ServiceImpl) FakeIPBulkSetRuleOutbound(ctx context.Context, indices []int, outbound string, expected []Rule) error {
 	return s.fakeipWithConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedRules(expected, c.Route.Rules, indices); err != nil {
+			return err
+		}
 		return bulkSetRuleOutbound(c, indices, outbound, func(t string) bool { return s.isKnownOutboundTag(ctx, t, c) })
 	})
 }
@@ -406,14 +444,14 @@ type FakeIPConfigService interface {
 	FakeIPAddDNSServer(ctx context.Context, srv DNSServer) error
 	FakeIPUpdateDNSServer(ctx context.Context, tag string, srv DNSServer) error
 	FakeIPDeleteDNSServer(ctx context.Context, tag string, force bool) error
-	FakeIPMoveDNSServer(ctx context.Context, from, to int) error
+	FakeIPMoveDNSServer(ctx context.Context, from, to int, expected *DNSServer) error
 
 	// DNS rules
 	FakeIPListDNSRules(ctx context.Context) ([]DNSRule, error)
 	FakeIPAddDNSRule(ctx context.Context, r DNSRule) error
-	FakeIPUpdateDNSRule(ctx context.Context, index int, r DNSRule) error
-	FakeIPDeleteDNSRule(ctx context.Context, index int) error
-	FakeIPMoveDNSRule(ctx context.Context, from, to int) error
+	FakeIPUpdateDNSRule(ctx context.Context, index int, r DNSRule, expected *DNSRule) error
+	FakeIPDeleteDNSRule(ctx context.Context, index int, expected *DNSRule) error
+	FakeIPMoveDNSRule(ctx context.Context, from, to int, expected *DNSRule) error
 
 	// DNS globals
 	FakeIPGetDNSGlobals(ctx context.Context) (final, strategy, timeout string, err error)
@@ -422,10 +460,10 @@ type FakeIPConfigService interface {
 	// Route rules
 	FakeIPListRules(ctx context.Context) ([]Rule, error)
 	FakeIPAddRule(ctx context.Context, r Rule) error
-	FakeIPUpdateRule(ctx context.Context, index int, r Rule) error
-	FakeIPDeleteRule(ctx context.Context, index int) error
-	FakeIPMoveRule(ctx context.Context, from, to int) error
-	FakeIPBulkSetRuleOutbound(ctx context.Context, indices []int, outbound string) error
+	FakeIPUpdateRule(ctx context.Context, index int, r Rule, expected *Rule) error
+	FakeIPDeleteRule(ctx context.Context, index int, expected *Rule) error
+	FakeIPMoveRule(ctx context.Context, from, to int, expected *Rule) error
+	FakeIPBulkSetRuleOutbound(ctx context.Context, indices []int, outbound string, expected []Rule) error
 
 	// Route final
 	FakeIPSetRouteFinal(ctx context.Context, tag string) error

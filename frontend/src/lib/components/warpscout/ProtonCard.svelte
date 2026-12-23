@@ -151,7 +151,7 @@
 			/>
 		{/if}
 		{#if account && !replacing}
-			<ProtonServerList servers={account.servers ?? []} {tunnel} {targets} {busy} onapply={apply} />
+			<ProtonServerList servers={account.servers ?? []} {tunnel} {targets} {busy} {expired} onapply={apply} />
 		{/if}
 	</div>
 </Card>

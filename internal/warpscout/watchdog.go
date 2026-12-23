@@ -330,6 +330,11 @@ func (s *Service) checkOnce(ctx context.Context, p Profile, st *watcherState) {
 		s.protonSeen("wan", true)
 	}
 	ref, err := s.d.Tunnels.Get(ctx, p.TargetMode, p.TargetID)
+	if errors.Is(err, ErrTunnelGone) {
+		// Туннель удалили, пока демон не работал: другого сигнала не будет.
+		s.dropTarget(ctx, p.TargetID)
+		return
+	}
 	if err != nil || ref == nil {
 		s.setWatch(ctx, p.ID, func(ws *WatchStatus) {
 			ws.State, ws.LastCheck = WatchTargetMissing, now

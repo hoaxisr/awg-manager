@@ -29,3 +29,20 @@ export function patchSystemServerEnabledInSnapshot(
 		),
 	};
 }
+
+/** То же для серверов AWG: их состояние — в статистике, снятой до ответа роутера. */
+export function patchManagedServerEnabledInSnapshot(
+	snapshot: ServersSnapshot,
+	serverId: string,
+	enabled: boolean,
+): ServersSnapshot {
+	const stats = snapshot.managedStats[serverId];
+	if (!stats) return snapshot;
+	return {
+		...snapshot,
+		managedStats: {
+			...snapshot.managedStats,
+			[serverId]: { ...stats, status: enabled ? 'up' : 'down' },
+		},
+	};
+}

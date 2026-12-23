@@ -510,8 +510,11 @@ func (o *WarpTunnelOps) Get(ctx context.Context, mode warpscout.TargetMode, id s
 			return nil, errors.New("хранилище туннелей недоступно")
 		}
 		t, err := o.Store.Get(id)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %s", warpscout.ErrTunnelGone, id)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("туннель %s не найден", id)
+			return nil, fmt.Errorf("туннель %s не прочитан: %w", id, err)
 		}
 		ref, ok := o.managedRef(ctx, t)
 		if !ok || ref.Mode != mode {
@@ -534,6 +537,13 @@ func (o *WarpTunnelOps) Get(ctx context.Context, mode warpscout.TargetMode, id s
 		t, err := o.System.Get(ctx, id)
 		if err != nil || t == nil {
 			return nil, fmt.Errorf("системный туннель %s не найден", id)
+		}
+		// Об отсутствующем интерфейсе System.Get говорит пустой карточкой без
+		// ошибки; что его нет, решает свежий список NDMS, а не кэш.
+		if t.PublicKey == "" && o.Queries != nil && o.Queries.Interfaces != nil {
+			if _, _, present, cerr := o.Queries.Interfaces.Confirm(ctx, id); cerr == nil && !present {
+				return nil, fmt.Errorf("%w: %s", warpscout.ErrTunnelGone, id)
+			}
 		}
 		slice := []warpscout.TunnelRef{o.systemRef(t)}
 		var seedVia map[string]string

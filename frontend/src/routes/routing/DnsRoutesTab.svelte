@@ -80,7 +80,7 @@
     let dnsImportOpen = $state(false);
     let dnsPresetOpen = $state(false);
     let dnsDeleteId = $state<string | null>(null);
-    let dnsToggling = $state<string | null>(null);
+    let dnsToggling = $state<string[]>([]);
     let dnsSaving = $state(false);
     let dnsModalOpen = $state(false);
     let iconPickerOpen = $state(false);
@@ -148,14 +148,14 @@
     }
 
     async function toggleDnsRoute(id: string, enabled: boolean) {
-        dnsToggling = id;
+        dnsToggling = [...dnsToggling, id];
         try {
             const fresh = await api.setDnsRouteEnabled(id, enabled);
             dnsRoutesStore.applyMutationResponse(fresh);
         } catch (e) {
             notifications.error(errorMessage(e, m.common_error()));
         } finally {
-            dnsToggling = null;
+            dnsToggling = dnsToggling.filter((x) => x !== id);
         }
     }
 
@@ -441,7 +441,7 @@
                         onedit={() => { editingDnsRoute = route; dnsModalOpen = true; }}
                         ondelete={() => dnsDeleteId = route.id}
                         onrefresh={() => refreshDnsRouteSubscriptions(route.id)}
-                        toggleLoading={dnsToggling === route.id}
+                        toggleLoading={dnsToggling.includes(route.id)}
                         selectable={dnsSelectionMode}
                         selected={dnsSelected.has(route.id)}
                         onselect={() => toggleDnsSelect(route.id)}
@@ -463,7 +463,7 @@
                     onedit={() => { editingDnsRoute = route; dnsModalOpen = true; }}
                     ondelete={() => dnsDeleteId = route.id}
                     onrefresh={() => refreshDnsRouteSubscriptions(route.id)}
-                    toggleLoading={dnsToggling === route.id}
+                    toggleLoading={dnsToggling.includes(route.id)}
                     selectable={dnsSelectionMode}
                     selected={dnsSelected.has(route.id)}
                     onselect={() => toggleDnsSelect(route.id)}

@@ -591,6 +591,26 @@ func (s *Server) onIPv4Running(ndmsID string) {
 	}
 }
 
+// onIfDestroyed — NDMS снял интерфейс: профиль автопилота системного туннеля
+// уходит вместе с ним. Хук опаздывает на секунды (см. handleIfDestroyed
+// оркестратора), и под тем же именем интерфейс мог появиться снова — решает
+// свежий список. Он не прочитан — профиль остаётся до проверки автопилота.
+func (s *Server) onIfDestroyed(ndmsID string) {
+	if s.warpScout == nil || !s.warpScout.HasTarget(ndmsID) || s.ndmsQueries == nil || s.ndmsQueries.Interfaces == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _, present, err := s.ndmsQueries.Interfaces.Confirm(ctx, ndmsID)
+	if err != nil {
+		s.appLog.Warn("autopilot", ndmsID, "интерфейс снят, но список не прочитан — профиль автопилота пока остаётся: "+err.Error())
+		return
+	}
+	if !present {
+		s.warpScout.TunnelRemoved(ndmsID)
+	}
+}
+
 // Start starts the HTTP server.
 func (s *Server) Start() error {
 	if addr := strings.TrimSpace(s.config.PprofStandaloneAddr); addr != "" {

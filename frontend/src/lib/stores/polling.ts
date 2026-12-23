@@ -17,6 +17,8 @@ export interface PollingStore<T> extends Readable<PollingState<T>> {
         invalidate?: Invalidator<PollingState<T>>,
     ) => () => void;
     refetch: () => Promise<void>;
+    /** Дождаться первого снимка: годится и запрос, который уже идёт. */
+    load: () => Promise<void>;
     invalidate: () => void;
     applyMutationResponse: (data: T) => void;
     /**
@@ -55,6 +57,8 @@ export interface PollingOptions {
  *  - Last unsubscribe: stop polling (data preserved in memory).
  *  - Tab hidden: pause polling. On visible: immediate refetch.
  *  - invalidate(): immediate refetch if subscribed, else mark stale.
+ *  - refetch(): resolves with the state requested AFTER the call; a fetch
+ *    already in flight is followed by one more.
  *  - applyMutationResponse(data): update cache, reset error counter.
  *  - Failed fetches: increment consecutiveFailures; stay in 'error' status
  *    once threshold is crossed. Cached data is NOT discarded.
@@ -184,8 +188,14 @@ export function createPollingStore<T>(
         peek() {
             return get(state);
         },
+        load: doFetch,
         async refetch() {
-            await doFetch();
+            if (!inflight) return doFetch();
+            // Идущий запрос стартовал до вызова и может нести прежнее состояние:
+            // ждём его и следующий за ним.
+            refetchAfterInflight = true;
+            await inflight;
+            await inflight;
         },
         invalidate() {
             // Идущий запрос — повтор после него, есть подписчики или нет:

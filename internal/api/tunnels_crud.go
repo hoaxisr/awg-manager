@@ -24,7 +24,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/config"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/netutil"
-	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 )
 
@@ -284,6 +283,10 @@ func editRefused(message, code string) error {
 	return &TunnelEditError{Status: http.StatusBadRequest, Code: code, Message: message}
 }
 
+func chainParentNotFound(parentID string) error {
+	return editRefused("туннель "+parentID+" не найден", "TUNNEL_CHAIN_PARENT_NOT_FOUND")
+}
+
 // validateTunnelChain проверяет «подключение через туннель» kernel-туннеля
 // (F806). На OS4 маршрутами до endpoint оператор не управляет — выбор молча
 // ничего бы не сделал. Цикл A→B→A не поднимет ни одного из двух: endpoint
@@ -307,11 +310,7 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	for i := range list {
 		t := &list[i]
 		byID[t.ID] = t
-		if t.Backend == "nativewg" {
-			byNDMS[nwg.NewNWGNames(t.NWGIndex).NDMSName] = t.ID
-		} else {
-			byNDMS[tunnel.NewNames(t.ID).NDMSName] = t.ID
-		}
+		byNDMS[tunnelNDMSName(t)] = t.ID
 	}
 	cur := isp
 	for hops := 0; hops <= 16; hops++ {
@@ -327,7 +326,7 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 		}
 		parent := byID[parentID]
 		if parent == nil {
-			return editRefused("туннель "+parentID+" не найден", "TUNNEL_CHAIN_PARENT_NOT_FOUND")
+			return chainParentNotFound(parentID)
 		}
 		cur = parent.ISPInterface
 	}
@@ -395,12 +394,17 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		if tunnel.IsTunnelRoute(req.ISPInterface) {
 			// Tunnel chaining: resolve parent tunnel's NDMS interface name.
 			parentID := tunnel.TunnelRouteID(req.ISPInterface)
-			if parent, err := h.store.Get(parentID); err == nil {
-				if parent.Backend == "nativewg" {
-					req.ISPInterface = nwg.NewNWGNames(parent.NWGIndex).NDMSName
-				} else {
-					req.ISPInterface = tunnel.NewNames(parentID).NDMSName
-				}
+			parent, err := h.store.Get(parentID)
+			switch {
+			case err == nil:
+				req.ISPInterface = tunnelNDMSName(parent)
+			case req.ISPInterface == existing.ISPInterface:
+				// В записи уже лежит tunnel:<id> без родителя (старая ошибка):
+				// привязку не меняют, правка другого поля не должна застрять.
+			case errors.Is(err, storage.ErrNotFound):
+				return EditedTunnel{}, chainParentNotFound(parentID)
+			default:
+				return EditedTunnel{}, editRefused(err.Error(), "UPDATE_FAILED")
 			}
 		} else if ndmsID := h.svc.WANModel().IDFor(req.ISPInterface); ndmsID != "" {
 			req.ISPInterface = ndmsID

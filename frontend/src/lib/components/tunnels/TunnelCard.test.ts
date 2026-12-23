@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import TunnelCard from './TunnelCard.svelte';
 import type { TunnelListItem } from '$lib/types';
 
@@ -137,5 +137,16 @@ describe('TunnelCard: метка автопилота WARP', () => {
 	it('без warpAutopilot бейдж не рендерится', () => {
 		render(TunnelCard, { props: { tunnel: base } });
 		expect(screen.queryByText('автопилот')).toBeNull();
+	});
+});
+
+describe('TunnelCard: переключатель', () => {
+	it('показывает статус туннеля, а не щелчок: после отказа роутера он на месте', async () => {
+		const onToggleOnOff = vi.fn();
+		render(TunnelCard, { props: { tunnel: base, onToggleOnOff } });
+		const toggle = screen.getAllByRole<HTMLInputElement>('checkbox')[0];
+		await fireEvent.click(toggle);
+		expect(onToggleOnOff).toHaveBeenCalledOnce();
+		expect(toggle.checked).toBe(true);
 	});
 });

@@ -345,6 +345,31 @@ func (s *Store) SetConfig(c Config) error {
 	return nil
 }
 
+// RemoveTarget убирает профили автопилота удалённого туннеля и возвращает их.
+// Память при сбое записи не откатывается: туннеля уже нет, а на диск правка
+// уйдёт со следующей записью.
+func (s *Store) RemoveTarget(targetID string) ([]Profile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var removed []Profile
+	kept := []Profile{}
+	for _, p := range s.state.Config.Profiles {
+		if p.TargetID != targetID {
+			kept = append(kept, p)
+			continue
+		}
+		removed = append(removed, p)
+		if s.state.Config.ActiveProfileID == p.ID {
+			s.state.Config.ActiveProfileID = ""
+		}
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	s.state.Config.Profiles = kept
+	return removed, s.saveLocked()
+}
+
 // SetAWG транзакционно обновляет только параметры обфускации Config.AWG,
 // не затрагивая параллельно изменённые профили, режим или маршрут сканера.
 func (s *Store) SetAWG(awg AWGParams) error {

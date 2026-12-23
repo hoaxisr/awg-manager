@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/opkgtun"
@@ -45,6 +46,19 @@ type AWGTunnelStore struct {
 	lockName string
 	lockDir  string
 	timeout  time.Duration
+	onRemove atomic.Pointer[func(id string)] // см. SetRemoveHook
+}
+
+// SetRemoveHook подключает коллбэк «туннеля с этим id больше нет»: после
+// удаления записи и после создания новой. Второе — для того, что пережило
+// удаление, о котором не узнали: номера переиспользуются, и чужое иначе
+// досталось бы новому туннелю. Зовётся вне лока записи.
+func (s *AWGTunnelStore) SetRemoveHook(fn func(id string)) { s.onRemove.Store(&fn) }
+
+func (s *AWGTunnelStore) notifyRemoved(id string) {
+	if fn := s.onRemove.Load(); fn != nil {
+		(*fn)(id)
+	}
 }
 
 // NewAWGTunnelStore creates a new AWG tunnel store.
@@ -306,6 +320,14 @@ func (s *AWGTunnelStore) Update(id string, mut func(*AWGTunnel) error) error {
 // Единственный законный способ создать туннель; существующий правится через
 // Update.
 func (s *AWGTunnelStore) Create(tunnel *AWGTunnel) error {
+	if err := s.create(tunnel); err != nil {
+		return err
+	}
+	s.notifyRemoved(tunnel.ID) // прежний владелец номера
+	return nil
+}
+
+func (s *AWGTunnelStore) create(tunnel *AWGTunnel) error {
 	if tunnel.ID == "" {
 		return fmt.Errorf("create tunnel: empty ID")
 	}
@@ -328,6 +350,14 @@ func (s *AWGTunnelStore) Create(tunnel *AWGTunnel) error {
 
 // Delete removes tunnel file.
 func (s *AWGTunnelStore) Delete(id string) error {
+	if err := s.remove(id); err != nil {
+		return err
+	}
+	s.notifyRemoved(id)
+	return nil
+}
+
+func (s *AWGTunnelStore) remove(id string) error {
 	path, err := s.tunnelPath(id)
 	if err != nil {
 		return err

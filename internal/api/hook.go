@@ -42,6 +42,7 @@ type HookHandler struct {
 	endpointNudge func()
 	wanNudge      func() // nil — выключено; см. SetWANChangeNudge
 	ipv4Running   func(ndmsID string)
+	ifDestroyed   func(ndmsID string)
 	wanPublic     func(ndmsID string) bool // nil — проверка «потерянного» WAN выключена
 	uptime        func() float64           // nil — events.ReadUptime; см. SetUptimeReader
 	log           *logging.ScopedLogger
@@ -105,6 +106,11 @@ func (h *HookHandler) SetWANPublicCheck(fn func(ndmsID string) bool) {
 // (F497; ядро снимает `default dev` на down/up интерфейса).
 func (h *HookHandler) SetIPv4RunningHook(fn func(ndmsID string)) {
 	h.ipv4Running = fn
+}
+
+// SetIfDestroyedHook — колбэк на снятие ЛЮБОГО интерфейса NDMS, своё или чужое.
+func (h *HookHandler) SetIfDestroyedHook(fn func(ndmsID string)) {
+	h.ifDestroyed = fn
 }
 
 // SetUptimeReader подменяет источник аптайма для «hook age» (тесты).
@@ -254,6 +260,10 @@ func (h *HookHandler) Handle(event events.Event) {
 				}
 			}(event)
 		}
+	}
+
+	if event.Type == events.EventIfDestroyed && h.ifDestroyed != nil {
+		go h.ifDestroyed(event.ID)
 	}
 
 	// 3) ifdestroyed — в оркестратор явным событием: реакция на снятие нашей

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { ProtonAccount, WarpTunnelRef } from '$lib/types/warpscout';
+import { m } from '$lib/i18n';
 import { api } from '$lib/api/client';
 import { notifications } from '$lib/stores/notifications';
 import ProtonCard from './ProtonCard.svelte';
@@ -63,6 +64,21 @@ describe('ProtonCard', () => {
 		expect(screen.getByRole('alert').textContent).toMatch(/Сменить ключ|Change key/);
 	});
 
+	it.each([
+		{ name: 'переключить', targets: [tunnel], button: () => m.proton_switch() },
+		{ name: 'создать', targets: [warp], button: () => m.proton_create() },
+	])('с истёкшим ключом $name нельзя, причина — у списка серверов', async ({ targets, button }) => {
+		const apply = vi.spyOn(api, 'warpscoutApply');
+		const view = render(ProtonCard, { ...props(), targets });
+		expect(screen.getByRole('button', { name: button() }).hasAttribute('disabled')).toBe(false);
+		expect(screen.queryByText(m.proton_servers_expired())).toBeNull();
+		await view.rerender({ ...props(), targets, renewError: 'нет связи', account: { ...account, certExpires: '2020-01-01T00:00:00Z' } });
+		expect(screen.getByRole('button', { name: button() }).hasAttribute('disabled')).toBe(true);
+		expect(screen.getByText(m.proton_servers_expired())).toBeTruthy();
+		expect(apply).not.toHaveBeenCalled();
+		apply.mockRestore();
+	});
+
 	it('«Обновить» сообщает о новом ключе и перечитывает туннели', async () => {
 		const refresh = vi.spyOn(api, 'protonRefresh').mockResolvedValue({ ...account, publicKey: 'pubkey-new' });
 		const success = vi.spyOn(notifications, 'success');
@@ -107,14 +123,14 @@ describe('ProtonServerList', () => {
 	it('без туннеля — создание, с туннелем — смена сервера в нём', async () => {
 		const onapply = vi.fn();
 		const servers = [srv('NL-FREE#1', '203.0.113.10:51820'), srv('JP-FREE#2', '203.0.113.20:51820')];
-		const view = render(ProtonServerList, { servers, tunnel: null, targets: [warp], busy: false, onapply });
+		const view = render(ProtonServerList, { servers, tunnel: null, targets: [warp], busy: false, expired: false, onapply });
 		await fireEvent.click(screen.getAllByRole('button', { name: /Создать туннель|Create tunnel/ })[1]);
 		expect(onapply).toHaveBeenLastCalledWith(
 			expect.objectContaining({ action: 'create', provider: 'proton', endpoint: '203.0.113.20:51820', mode: 'native', enableAutopilot: true }),
 		);
 
 		const tunnel = { ...warp, id: 'pv1', name: 'ProtonVPN', isWarp: false, isProton: true, endpoint: '203.0.113.10:51820' };
-		await view.rerender({ servers, tunnel, targets: [warp, tunnel], busy: false, onapply });
+		await view.rerender({ servers, tunnel, targets: [warp, tunnel], busy: false, expired: false, onapply });
 		expect(screen.getByRole('button', { name: /Текущий|Current/ }).hasAttribute('disabled')).toBe(true);
 		await fireEvent.click(screen.getByRole('button', { name: /Переключить|Switch/ }));
 		expect(onapply).toHaveBeenLastCalledWith({
