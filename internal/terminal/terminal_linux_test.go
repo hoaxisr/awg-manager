@@ -303,6 +303,26 @@ func TestStop_WaitsAfterKill(t *testing.T) {
 	}
 }
 
+// Процесс не вышел и после SIGKILL (завис в ядре): Stop держит только срок ctx.
+func TestStop_HonoursContextAfterKill(t *testing.T) {
+	old := stopTimeout
+	stopTimeout = time.Millisecond
+	t.Cleanup(func() { stopTimeout = old })
+	cmd := exec.Command("sleep", "600")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	m := newTestManager(t)
+	m.cmd, m.exited = cmd, make(chan struct{})
+	defer func() { m.cmd = nil }()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := m.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want DeadlineExceeded", err)
+	}
+}
+
 // Сеанс один; освобождает его только тот, кто занял.
 func TestAcquireSession(t *testing.T) {
 	m := New(nopLog{})
