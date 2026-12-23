@@ -254,6 +254,11 @@ func TestInterfaceUp_AddressConflict(t *testing.T) {
 		if err == nil || errors.Is(err, tunnel.ErrAddressInUse) != tc.inUse || !strings.Contains(err.Error(), tc.wanted) {
 			t.Errorf("%s: err = %v", tc.wanted, err)
 		}
+		// Смена адреса включённого интерфейса на занятый отвечает тем же текстом.
+		err = cmds.SetAddress(ctx, confirmed(t, "Wireguard0"), "10.2.0.2", "255.255.255.255")
+		if err == nil || errors.Is(err, tunnel.ErrAddressInUse) != tc.inUse || !strings.Contains(err.Error(), tc.wanted) {
+			t.Errorf("SetAddress, %s: err = %v", tc.wanted, err)
+		}
 	}
 }
 

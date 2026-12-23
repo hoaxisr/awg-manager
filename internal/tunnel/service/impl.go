@@ -371,9 +371,7 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		}
 	}
 
-	// Состояние — до любой записи в NDMS: отказ смены пути (F658) обязан
-	// случиться раньше переименования ниже, иначе описание в NDMS уехало бы
-	// на новое имя, а запись осталась бы прежней.
+	// Состояние — до любой записи в NDMS: отказ смены пути (F658) ничего не шлёт.
 	var stateInfo tunnel.StateInfo
 	if s.isNativeWG(newStored) && s.nwgOperator != nil {
 		stateInfo = s.nwgOperator.GetState(ctx, newStored)
@@ -385,9 +383,12 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		return tunnel.ErrPathSwitchNotRunning
 	}
 
-	// Description rename — cheap, dispatch on change.
-	if oldStored.Name != newStored.Name {
-		s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
+	// Описание — последним: отказ правки (занятый адрес, ключ, пир) оставляет
+	// запись прежней, и переименованное раньше описание с ней разошлось бы.
+	rename := func() {
+		if oldStored.Name != newStored.Name {
+			s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
+		}
 	}
 
 	// Below this point we only act on the running interface. Skip if not.
@@ -402,6 +403,7 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 				return err
 			}
 		}
+		rename()
 		s.logInfo("update", tunnelID, "Tunnel updated (not running, runtime sync skipped)")
 		return nil
 	}
@@ -422,6 +424,7 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		}
 	}
 
+	rename()
 	s.logInfo("update", tunnelID, "Tunnel updated")
 	s.invalidateState(newStored.ID)
 	return nil
@@ -649,17 +652,25 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		}
 	}
 
+	// Адрес первым: занятый (F1046) — отказ всей правки, пока ничего другого не
+	// отправлено. Сам адрес роутер при этом уже принял — возвращаем прежний.
+	if addrChanged {
+		if err := s.nwgOperator.SyncAddressMTU(ctx, iface, newStored); err != nil {
+			s.logWarn("update", tunnelID, "Failed to sync NWG address/MTU: "+err.Error())
+			if errors.Is(err, tunnel.ErrAddressInUse) {
+				if rErr := s.nwgOperator.SyncAddressMTU(context.WithoutCancel(ctx), iface, oldStored); rErr != nil {
+					s.logWarn("update", tunnelID, "Failed to restore NWG address/MTU: "+rErr.Error())
+				}
+				return err
+			}
+			errs = append(errs, fmt.Errorf("sync address/MTU: %w", err))
+		}
+	}
+
 	if keyChanged {
 		if err := s.nwgOperator.SyncPrivateKey(ctx, iface, newStored); err != nil {
 			s.logWarn("update", tunnelID, "Failed to sync NWG private-key: "+err.Error())
 			errs = append(errs, fmt.Errorf("sync private-key: %w", err))
-		}
-	}
-
-	if addrChanged {
-		if err := s.nwgOperator.SyncAddressMTU(ctx, iface, newStored); err != nil {
-			s.logWarn("update", tunnelID, "Failed to sync NWG address/MTU: "+err.Error())
-			errs = append(errs, fmt.Errorf("sync address/MTU: %w", err))
 		}
 	}
 

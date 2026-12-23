@@ -914,6 +914,15 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 		}
 	}
 	wasRunning := st != nil && service.ShouldSyncRuntime(st, l.c.Tunnels.GetState(ctx, id))
+	// Не запустился — автозапуск, снятый Stop, возвращается, как в HTTP-ручке.
+	keepEnabled := func() {
+		if !st.Enabled {
+			return
+		}
+		if err := l.c.Tunnels.SetEnabled(context.WithoutCancel(ctx), id, true); err != nil {
+			l.tunnelLog.Warn("replace-config", id, "Restore autostart failed (MCP): "+err.Error())
+		}
+	}
 	if wasRunning {
 		if err := l.c.Tunnels.Stop(ctx, id); err != nil {
 			// Замок занят — конфиг и туннель не тронуты, повтор пройдёт.
@@ -924,6 +933,7 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 			if !errors.Is(err, tunnel.ErrOperationInProgress) {
 				if rErr := l.c.Tunnels.Restart(context.WithoutCancel(ctx), id); rErr != nil {
 					l.tunnelLog.Warn("replace-config", id, "Restart after failed stop failed (MCP): "+rErr.Error())
+					keepEnabled()
 				}
 			}
 			return nil, fmt.Errorf("failed to stop tunnel before config replace: %w", err)
@@ -936,6 +946,7 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 		if wasRunning {
 			if sErr := l.c.Tunnels.Start(context.WithoutCancel(ctx), id); sErr != nil {
 				l.tunnelLog.Warn("start", id, "Failed to restart tunnel after failed config replace (MCP): "+sErr.Error())
+				keepEnabled()
 			}
 		}
 		return nil, err
@@ -946,6 +957,7 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 		if err := l.c.Tunnels.Start(context.WithoutCancel(ctx), id); err != nil {
 			l.tunnelLog.Warn("start", id, "Failed to start tunnel after config replace (MCP): "+err.Error())
 			warnings = append(warnings, "tunnel config replaced but failed to restart: "+err.Error())
+			keepEnabled()
 		}
 	}
 	l.publishTunnelList("mcp-replace-config")

@@ -914,6 +914,17 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	// рукопожатия (Starting, Broken) — тоже: замена .conf его и чинит (#702).
 	wasRunning := service.ShouldSyncRuntime(stored, h.svc.GetState(r.Context(), id))
 
+	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop ниже,
+	// возвращается: пользователь туннель не выключал.
+	keepEnabled := func() {
+		if !stored.Enabled {
+			return
+		}
+		if err := h.svc.SetEnabled(restartCtx, id, true); err != nil {
+			h.log.Warn("replace", stored.Name, "Restore autostart failed: "+err.Error())
+		}
+	}
+
 	if wasRunning {
 		if err := h.svc.Stop(r.Context(), id); err != nil {
 			if errors.Is(err, tunnel.ErrOperationInProgress) {
@@ -936,6 +947,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 			// туннель и пишет Enabled=true. Конфиг не тронут — прежний.
 			if rErr := h.svc.Restart(restartCtx, id); rErr != nil {
 				h.log.Warn("replace", stored.Name, "Restart after failed stop failed: "+rErr.Error())
+				keepEnabled()
 			}
 			response.InternalError(w, "failed to stop tunnel before config replace: "+err.Error())
 			return
@@ -951,6 +963,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		if wasRunning {
 			if startErr := h.svc.Start(restartCtx, id); startErr != nil {
 				h.log.Warn("replace", stored.Name, "Restart after failed config replace failed: "+startErr.Error())
+				keepEnabled()
 			}
 		}
 		if errors.Is(err, tunnel.ErrNotFound) {
@@ -973,6 +986,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	if wasRunning {
 		if err := h.svc.Start(restartCtx, id); err != nil {
 			warnings = append(warnings, "tunnel config replaced but failed to restart: "+err.Error())
+			keepEnabled()
 		}
 	}
 

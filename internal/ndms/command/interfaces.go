@@ -160,6 +160,8 @@ func clearAddressPayload(name string) map[string]any {
 
 // SetAddress sets the IPv4 address on the interface. Composite: clears
 // any existing address first (best-effort), then sets the new one.
+// Отказ с ErrAddressInUse не отменяет правку: у включённого интерфейса NDMS
+// уже держит новый адрес (стенд 5.02), прежний возвращает вызывающий.
 func (c *InterfaceCommands) SetAddress(ctx context.Context, iface query.Confirmed, address, mask string) error {
 	name := iface.Name()
 	_, _ = c.poster.Post(ctx, clearAddressPayload(name))
@@ -173,10 +175,10 @@ func (c *InterfaceCommands) SetAddress(ctx context.Context, iface query.Confirme
 			},
 		},
 	}
-	return postMutationChecked(ctx, c.poster, c.save, setPayload, "set address "+name,
+	return c.orAddressConflict(ctx, postMutationChecked(ctx, c.poster, c.save, setPayload, "set address "+name,
 		func() { c.queries.Interfaces.Invalidate(name) },
 		c.queries.Routes.InvalidateAll,
-		c.queries.RunningConfig.InvalidateAll)
+		c.queries.RunningConfig.InvalidateAll))
 }
 
 // ClearAddress removes the configured IPv4 address from the interface.
@@ -330,7 +332,12 @@ func (c *InterfaceCommands) ClearDNSByKernelName(ctx context.Context, name strin
 // which fire on every interface up/down.
 func (c *InterfaceCommands) InterfaceUp(ctx context.Context, iface query.Confirmed) error {
 	name := iface.Name()
-	err := c.setUp(ctx, iface, true, "interface up "+name, func() { c.queries.Peers.Invalidate(name) })
+	return c.orAddressConflict(ctx, c.setUp(ctx, iface, true, "interface up "+name, func() { c.queries.Peers.Invalidate(name) }))
+}
+
+// orAddressConflict заменяет отказ из-за пересечения адресов понятным
+// (AddressConflict), прочее отдаёт как есть.
+func (c *InterfaceCommands) orAddressConflict(ctx context.Context, err error) error {
 	if err != nil {
 		if inUse := AddressConflict(ctx, c.queries, err.Error()); inUse != nil {
 			return inUse

@@ -866,6 +866,7 @@ type lifecycleTunnels struct {
 	state       tunnel.State
 	stopErr     error
 	startErr    error
+	restartErr  error
 	replaceErr  error
 	conflicts   []string
 	imported    *service.TunnelWithStatus
@@ -885,7 +886,7 @@ func (f *lifecycleTunnels) Start(context.Context, string) error {
 }
 func (f *lifecycleTunnels) Restart(context.Context, string) error {
 	f.calls = append(f.calls, "restart")
-	return nil
+	return f.restartErr
 }
 func (f *lifecycleTunnels) ReplaceConfig(_ context.Context, _, cfg, _ string) error {
 	f.calls = append(f.calls, "replace")
@@ -1010,6 +1011,31 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 		}
 		if want := []string{"stop", "restart"}; !reflect.DeepEqual(ft.calls, want) {
 			t.Fatalf("calls = %v, want %v", ft.calls, want)
+		}
+	})
+
+	// Не запустился после нашего Stop — автозапуск возвращается; выключенный
+	// пользователем и удачный запуск не трогаем. Мутации: без keepEnabled в
+	// любой из трёх веток, без проверки st.Enabled — красный.
+	t.Run("a failed start keeps autostart", func(t *testing.T) {
+		boom := fmt.Errorf("boom")
+		for name, fail := range map[string]func(*lifecycleTunnels){
+			"start":   func(f *lifecycleTunnels) { f.startErr = boom },
+			"replace": func(f *lifecycleTunnels) { f.startErr, f.replaceErr = boom, boom },
+			"stop":    func(f *lifecycleTunnels) { f.stopErr, f.restartErr = boom, boom },
+			"none":    func(*lifecycleTunnels) {},
+		} {
+			for _, enabled := range []bool{true, false} {
+				l, ft, store := newLifecycle(t, tunnel.StateRunning)
+				if err := store.Update("tn-1", func(st *storage.AWGTunnel) error { st.Enabled = enabled; return nil }); err != nil && !errors.Is(err, storage.ErrNoChange) {
+					t.Fatal(err)
+				}
+				fail(ft)
+				_, _ = l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", "")
+				if got, want := ft.enabled["tn-1"], enabled && name != "none"; got != want {
+					t.Errorf("%s, enabled=%v: autostart restored = %v, want %v", name, enabled, got, want)
+				}
+			}
 		}
 	})
 
