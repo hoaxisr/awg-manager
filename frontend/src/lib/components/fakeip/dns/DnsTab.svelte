@@ -266,10 +266,9 @@
 	}
 
 	async function handleDnsRuleAddSave(rule: SingboxRouterDNSRule): Promise<void> {
-		await fakeipConfig.editRows(async () => {
-			await api.singboxFakeIPAddDNSRule(rule);
-			dnsRuleAddOpen = false;
-		});
+		await api.singboxFakeIPAddDNSRule(rule);
+		dnsRuleAddOpen = false;
+		await fakeipConfig.loadAll();
 	}
 	async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule): Promise<void> {
 		await fakeipConfig.editRows(async () => {

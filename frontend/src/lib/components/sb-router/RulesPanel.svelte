@@ -18,7 +18,7 @@
   import { openAddWizard, openEditWizard } from './addWizardStore';
   import RuleCard from './RuleCard.svelte';
   import BulkSelectBar from './BulkSelectBar.svelte';
-  import StaleListGuard from './StaleListGuard.svelte';
+  import StaleListNotice from './StaleListNotice.svelte';
   import { isSystemRule, singboxRuleToCard } from './adapters';
   import { classifyRuleSimplicity } from './simpleRule';
   import { prefillWizardFromRule } from './ruleWizardPrefill';
@@ -313,8 +313,6 @@
     try {
       await singboxRouterStore.editRows(async () => {
         await api.singboxRouterDeleteRule(target.index);
-        deleteIndex = null;
-        deleteTarget = null;
         try {
           await syncTunnelDnsRule();
         } catch (e) {
@@ -326,6 +324,8 @@
       notifyFailure((message) => m.sb_router_common_error({ message }), e);
     } finally {
       deleteBusy = false;
+      deleteIndex = null;
+      deleteTarget = null;
     }
   }
 
@@ -851,7 +851,7 @@
   }
 </script>
 
-<StaleListGuard error={$listError} loaded={$listLoaded} onretry={singboxRouterStore.loadAll}>
+<StaleListNotice error={$listError} loaded={$listLoaded} onretry={singboxRouterStore.loadAll} />
 <section class="rules-panel" bind:this={panelEl}>
   <header class="panel-header">
     <div class="title-group">
@@ -953,7 +953,6 @@
     />
   {/if}
 </section>
-</StaleListGuard>
 
 <ConfirmModal
   open={deleteIndex !== null}

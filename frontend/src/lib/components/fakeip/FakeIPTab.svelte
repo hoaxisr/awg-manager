@@ -33,7 +33,7 @@
 		// loadAll(). On direct navigation to /fakeip the store may still be cold
 		// (settings === null → routingMode undefined → 'not-fakeip'), so prime it
 		// once. Idempotent; refreshes status too.
-		if (!get(singboxRouter.initialized)) void singboxRouter.loadAll();
+		if (!get(singboxRouter.loaded)) void singboxRouter.loadAll();
 	});
 
 	// FE-spec §3: fixed order + labels of the 8 FakeIP sub-pages. Real chip

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { ApiNetworkError } from '$lib/api/clientCore';
 import { createListFreshness } from './listFreshness';
 
 /** Список, ответы которого отдаются вручную: порядок чтений под управлением теста. */
@@ -34,7 +33,7 @@ describe('createListFreshness', () => {
 		expect(second).toHaveBeenCalledOnce();
 	});
 
-	it('перечитать не вышло — правки закрыты до удачного чтения, а не до начала повтора', async () => {
+	it('перечитать не вышло — правка не уходит, а запускает чтение; после удачного уходит', async () => {
 		const { list, pending } = manual();
 		const reason = new Error('занято');
 		const change = vi.fn(async () => {});
@@ -43,14 +42,19 @@ describe('createListFreshness', () => {
 		pending[0].fail(reason);
 		await done;
 		expect(get(list.error)).toBe(reason);
-		await expect(list.editRows(change)).rejects.toThrow('устарел');
 
-		const retry = list.loadAll();
+		await expect(list.editRows(change)).rejects.toThrow('устарел');
+		expect(pending).toHaveLength(2);
 		expect(get(list.error)).toBe(reason);
-		pending[1].ok(['a']);
-		await retry;
-		expect(get(list.error)).toBeNull();
 		expect(change).toHaveBeenCalledOnce();
+
+		pending[1].ok(['a']);
+		await vi.waitFor(() => expect(get(list.error)).toBeNull());
+		const again = list.editRows(change);
+		await vi.waitFor(() => expect(pending).toHaveLength(3));
+		pending[2].ok(['a']);
+		await again;
+		expect(change).toHaveBeenCalledTimes(2);
 	});
 
 	it('ответ прежнего чтения не снимает отказ нового и не возвращает старые строки', async () => {
@@ -65,11 +69,9 @@ describe('createListFreshness', () => {
 		expect(get(list.loading)).toBe(false);
 	});
 
-	it('на правку не ответили — она могла пройти, список перечитывается; отказ сервера этого не требует', async () => {
+	it('правке отказано — часть её могла пройти, список перечитывается', async () => {
 		const { list, pending } = manual();
 		await expect(list.editRows(() => Promise.reject(new Error('Конфиг занят')))).rejects.toThrow('Конфиг занят');
-		expect(pending).toHaveLength(0);
-		await expect(list.editRows(() => Promise.reject(new ApiNetworkError()))).rejects.toThrow(ApiNetworkError);
 		expect(pending).toHaveLength(1);
 	});
 });

@@ -50,7 +50,7 @@
   import { deleteDeviceProxyInstanceWithNotice } from '$lib/utils/deviceProxyDeleteNotice';
 
   import StatStrip, { type StatCellData } from './StatStrip.svelte';
-  import StaleListGuard from './StaleListGuard.svelte';
+  import StaleListNotice from './StaleListNotice.svelte';
   import SidePanel from './SidePanel.svelte';
   import RoutingTable from './RoutingTable.svelte';
   import RuleSetsTable from './RuleSetsTable.svelte';
@@ -733,14 +733,15 @@
 
   // Rule save handlers (called by modals)
   async function handleRuleSave(rule: SingboxRouterRule) {
-    await singboxRouterStore.editRows(async () => {
-      if (ruleEditIdx !== null) {
-        await api.singboxRouterUpdateRule(ruleEditIdx, rule);
-      } else {
-        await api.singboxRouterAddRule(rule);
-      }
-      ruleEditIdx = null;
+    const idx = ruleEditIdx;
+    if (idx === null) {
+      await api.singboxRouterAddRule(rule);
       ruleAddOpen = false;
+      return singboxRouterStore.loadAll();
+    }
+    await singboxRouterStore.editRows(async () => {
+      await api.singboxRouterUpdateRule(idx, rule);
+      ruleEditIdx = null;
     });
   }
 
@@ -885,10 +886,9 @@
 
   // DNS rule handlers
   async function handleDnsRuleAddSave(rule: SingboxRouterDNSRule) {
-    await singboxRouterStore.editRows(async () => {
-      await api.singboxRouterAddDNSRule(rule);
-      dnsRuleAddOpen = false;
-    });
+    await api.singboxRouterAddDNSRule(rule);
+    dnsRuleAddOpen = false;
+    await singboxRouterStore.loadAll();
   }
 
   async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule) {
@@ -959,7 +959,7 @@
 <div class="wrap">
   <StatStrip cells={statCells} />
 
-  <StaleListGuard error={$storeListError} loaded={$storeListLoaded} onretry={singboxRouterStore.loadAll}>
+  <StaleListNotice error={$storeListError} loaded={$storeListLoaded} onretry={singboxRouterStore.loadAll} />
   <div class="main-grid">
     <div class="col-main">
       <SidePanel
@@ -1196,6 +1196,7 @@
         <DNSRewritesList
           rewrites={$storeDnsRewrites}
           editRows={singboxRouterStore.editRows}
+          reload={singboxRouterStore.loadAll}
           showHeader={false}
           hideColumnHeader={true}
           bind:addMode={rewriteAddMode}
@@ -1221,7 +1222,6 @@
       </SidePanel>
     </div>
   </div>
-  </StaleListGuard>
 </div>
 
 <!-- RuleEditModal: add -->

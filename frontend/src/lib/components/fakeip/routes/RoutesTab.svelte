@@ -319,14 +319,15 @@
 
 	// ── Handlers ─────────────────────────────────────────────────────────────
 	async function handleRuleSave(rule: SingboxRouterRule): Promise<void> {
-		await fakeipConfig.editRows(async () => {
-			if (ruleEditIdx !== null) {
-				await api.singboxFakeIPUpdateRule(ruleEditIdx, rule);
-			} else {
-				await api.singboxFakeIPAddRule(rule);
-			}
-			ruleEditIdx = null;
+		const idx = ruleEditIdx;
+		if (idx === null) {
+			await api.singboxFakeIPAddRule(rule);
 			ruleAddOpen = false;
+			return fakeipConfig.loadAll();
+		}
+		await fakeipConfig.editRows(async () => {
+			await api.singboxFakeIPUpdateRule(idx, rule);
+			ruleEditIdx = null;
 		});
 	}
 
@@ -335,15 +336,13 @@
 		const idx = deleteIdx;
 		deleteBusy = true;
 		try {
-			await fakeipConfig.editRows(async () => {
-				await api.singboxFakeIPDeleteRule(idx);
-				deleteIdx = null;
-			});
+			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteRule(idx));
 			notifications.success(m.sb_router_rules_deleted());
 		} catch (e) {
 			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			deleteBusy = false;
+			deleteIdx = null;
 		}
 	}
 

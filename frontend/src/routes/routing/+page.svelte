@@ -175,7 +175,7 @@
     // selection from racing ahead of systemInfo arriving.
     //
     // Gated on settings (primed by reloadSettings() in onMount), not on
-    // `initialized`: that flag is set only by loadAll() of the sing-box tabs,
+    // `loaded`: that flag is set only by loadAll() of the sing-box tabs,
     // so on F5 / direct entry the auto-select never fired (F641). Decided once,
     // on the first settings snapshot — a later switch to fakeip-tun must not
     // yank the user off the tab they are on.

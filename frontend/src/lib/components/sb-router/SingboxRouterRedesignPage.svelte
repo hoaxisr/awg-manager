@@ -32,7 +32,6 @@
   // лишь в режиме «Эксперт».
   let configEditorOpen = $state(false);
   const singboxRulesStore = singboxRouterStore.rules;
-  const singboxInitialized = singboxRouterStore.initialized;
   const singboxLoaded = singboxRouterStore.loaded;
   const singboxError = singboxRouterStore.error;
   let singboxRulesCount = $derived($singboxRulesStore.length);
@@ -152,7 +151,7 @@
       <AddWizardPanel />
     {:else if $traceOpen}
       <TracePanel />
-    {:else if !$singboxInitialized}
+    {:else if !$singboxLoaded && $singboxError === null}
       <div class="boot-loading"><LoadingSpinner size="sm" /></div>
     {:else if !$singboxLoaded}
       <LoadError title={m.singbox_router_load_failed()} error={$singboxError} onretry={singboxRouterStore.loadAll} />

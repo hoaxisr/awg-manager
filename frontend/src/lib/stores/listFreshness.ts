@@ -1,6 +1,6 @@
 import { get, writable } from 'svelte/store';
 import { m } from '$lib/i18n';
-import { ApiNetworkError } from '$lib/api/clientCore';
+import { notifyActionFailure } from '$lib/utils/failure';
 
 /**
  * Свежесть списков, строки которых сервер знает только по номеру. Пока после правки
@@ -11,8 +11,6 @@ import { ApiNetworkError } from '$lib/api/clientCore';
  */
 export function createListFreshness(read: () => Promise<() => void>, settled?: () => void) {
 	const loading = writable(false);
-	/** Чтение закончилось хоть раз, удачно или нет. */
-	const initialized = writable(false);
 	/** Список получен хоть раз. */
 	const loaded = writable(false);
 	/** Почему список устарел; снимается только удачным чтением, не началом повтора. */
@@ -33,9 +31,10 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 		} catch (e) {
 			if (mine !== seq) return latest;
 			error.set(e);
+			// Плашка с «Повторить» может быть выше экрана.
+			if (get(loaded)) notifyActionFailure(m.singbox_list_stale(), e);
 		}
 		loading.set(false);
-		initialized.set(true);
 		settled?.();
 	}
 
@@ -47,15 +46,18 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 	/** Правка по номеру строки с перечитыванием. Номер с устаревшего экрана не уходит на сервер. */
 	async function editRows<T>(change: () => Promise<T>): Promise<T> {
 		if (editing || get(loading)) throw new Error(m.singbox_list_refreshing());
-		if (get(error) !== null) throw new Error(m.singbox_list_outdated());
+		if (get(error) !== null) {
+			void loadAll();
+			throw new Error(m.singbox_list_outdated());
+		}
 		editing = true;
 		try {
 			const result = await change();
 			await loadAll();
 			return result;
 		} catch (e) {
-			// Ответа не было — правка могла и пройти: номера снова под вопросом.
-			if (e instanceof ApiNetworkError) void loadAll();
+			// Отказ не значит, что ничего не изменилось: номера снова под вопросом.
+			void loadAll();
 			throw e;
 		} finally {
 			editing = false;
@@ -64,7 +66,6 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 
 	return {
 		loading: { subscribe: loading.subscribe },
-		initialized: { subscribe: initialized.subscribe },
 		loaded: { subscribe: loaded.subscribe },
 		error: { subscribe: error.subscribe },
 		loadAll,
