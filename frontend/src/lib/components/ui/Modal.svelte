@@ -159,10 +159,10 @@
         });
         return {
             destroy() {
-                const now = document.activeElement;
-                // Закрывший окно уже увёл фокус сам.
-                if (now && now !== document.body && !card.contains(now)) return;
-                if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+                // После всех окон, закрытых разом: верхнее ещё держит фокус. Уже уведённый не отбираем.
+                void tick().then(() => {
+                    if (document.activeElement === document.body && back instanceof HTMLElement) back.focus({ preventScroll: true });
+                });
             },
         };
     }
@@ -262,18 +262,21 @@
             {/if}
         </div>
     </div>
-    {#if hasUnsavedChanges}
-        <ConfirmModal
-            open={confirmOpen}
-            title={m.ui_modal_discard_title()}
-            message={m.ui_modal_discard_message()}
-            confirmLabel={m.common_close()}
-            cancelLabel={m.routing_page_stay()}
-            variant="danger"
-            onConfirm={() => { confirmOpen = false; onclose(); }}
-            onClose={() => { confirmOpen = false; }}
-        />
-    {/if}
+{/if}
+
+<!-- Вне блока окна: подложку portal уносит в body, а Svelte, закрывая блок из нескольких узлов,
+     удаляет всё от первого до последнего — и вместе с подложкой то, что стоит в body после неё. -->
+{#if hasUnsavedChanges}
+    <ConfirmModal
+        open={confirmOpen}
+        title={m.ui_modal_discard_title()}
+        message={m.ui_modal_discard_message()}
+        confirmLabel={m.common_close()}
+        cancelLabel={m.routing_page_stay()}
+        variant="danger"
+        onConfirm={() => { confirmOpen = false; onclose(); }}
+        onClose={() => { confirmOpen = false; }}
+    />
 {/if}
 
 <style>

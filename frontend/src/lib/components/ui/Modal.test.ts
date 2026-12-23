@@ -72,6 +72,19 @@ describe('Modal: Esc', () => {
 	});
 });
 
+describe('Modal: два открытых окна', () => {
+	const titles = () => [...document.querySelectorAll('.modal-card h3')].map((h) => h.textContent);
+
+	it('закрытие нижнего не убирает верхнее', async () => {
+		const lower = render(Modal, { props: { open: true, title: 'Нижнее', onclose: vi.fn() } });
+		render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn() } });
+		await tick();
+		expect(titles()).toEqual(['Нижнее', 'Верхнее']);
+		await lower.rerender({ open: false });
+		expect(titles()).toEqual(['Верхнее']);
+	});
+});
+
 describe('Modal: фокус', () => {
 	const body = (html: string) => createRawSnippet(() => ({ render: () => html }));
 	async function settle() {
@@ -133,6 +146,23 @@ describe('Modal: фокус', () => {
 		render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn() } });
 		await settle();
 		expect(document.activeElement).toBe(document.querySelectorAll('.modal-card')[1]);
+	});
+
+	it('закрытие с отказом от правок возвращает фокус из обоих окон', async () => {
+		const opener = openerButton();
+		const props = { open: true, title: 'Окно', hasUnsavedChanges: () => true, onclose: () => void view.rerender({ open: false }) };
+		const view = render(Modal, { props });
+		await settle();
+		await fireEvent.click(document.querySelector('.modal-close')!);
+		await settle();
+		expect(document.querySelectorAll('.modal-card')).toHaveLength(2);
+		const discard = [...document.querySelectorAll<HTMLElement>('.modal-footer button')].at(-1)!;
+		discard.focus();
+		await fireEvent.click(discard);
+		await settle();
+		expect(document.querySelector('.modal-card')).toBeNull();
+		expect(document.activeElement).toBe(opener);
+		opener.remove();
 	});
 
 	it('закрытие не отбирает фокус у того, кому его уже отдали', async () => {
