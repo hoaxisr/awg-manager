@@ -348,7 +348,7 @@ func TestPeerCommands_FailureLogged(t *testing.T) {
 }
 
 // Включение рядом с работающим соседом той же подсети роутер отвергает (стенд,
-// KeeneticOS 5.2): его слова — в ошибке, а не «включено».
+// KeeneticOS 5.2): в ошибке — с кем пересечение, а не «включено».
 func TestSetEnabled_RouterRefusalReachesCaller(t *testing.T) {
 	const refusal = `"Wireguard1": network 10.7.0.0/24 conflicts with interface "Wireguard6".`
 	svc, store, getter := newCreateTestService(t)
@@ -362,11 +362,12 @@ func TestSetEnabled_RouterRefusalReachesCaller(t *testing.T) {
 		}
 		return nil
 	}
+	const shown = "адрес 10.7.0.0/24 пересекается с включённым интерфейсом Wireguard6"
 	for name, call := range map[string]func() error{
 		"включение": func() error { return svc.SetEnabled(context.Background(), "Wireguard1", true) },
 		"запуск":    func() error { return svc.RestartOrStart(context.Background(), "Wireguard1") },
 	} {
-		if err := call(); err == nil || !strings.Contains(err.Error(), refusal) {
+		if err := call(); err == nil || !strings.HasPrefix(err.Error(), shown) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}

@@ -1268,3 +1268,40 @@ func TestTunnelReplaceConf_FailedStopRestartsTunnel(t *testing.T) {
 			stub.restartCalls, stub.restartCtxErrs, stub.startCalls)
 	}
 }
+
+// NativeWG без рукопожатия (Starting, Broken) поднят в NDMS — замена .conf
+// перезапускает его через оркестратор, и отказ запуска доходит до ответа
+// (F1046). Зависший kernel-туннель правится на месте. Мутация: wasRunning
+// только по Running → нет ни Start, ни предупреждения.
+func TestTunnelReplaceConf_StalledNativeWGRestarts(t *testing.T) {
+	for _, tc := range []struct {
+		backend string
+		state   tunnel.State
+		starts  int
+	}{
+		{"nativewg", tunnel.StateStarting, 1},
+		{"nativewg", tunnel.StateBroken, 1},
+		{"kernel", tunnel.StateStarting, 0},
+	} {
+		stub := &stubTunnelSvc{
+			stateFn: func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tc.state} },
+			getFn: func(_ context.Context, id string) (*service.TunnelWithStatus, error) {
+				return &service.TunnelWithStatus{ID: id}, nil
+			},
+			startErr: &tunnel.AddressInUseError{Address: "10.2.0.2/32", Iface: "Wireguard2", Name: "Proton"},
+		}
+		h, store := newTunnelsUpdateHarness(t, stub)
+		if err := store.Create(&storage.AWGTunnel{ID: "awg11", Name: "NL", Backend: tc.backend}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		body, _ := json.Marshal(map[string]string{"content": "[Interface]\n"})
+		rec := httptest.NewRecorder()
+		h.ReplaceConf(rec, httptest.NewRequest(http.MethodPost, "/tunnels/replace?id=awg11", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK || stub.startCalls != tc.starts {
+			t.Fatalf("%s/%v: код %d, запусков %d, ждали %d; %s", tc.backend, tc.state, rec.Code, stub.startCalls, tc.starts, rec.Body)
+		}
+		if got := strings.Contains(rec.Body.String(), "«Proton» (Wireguard2)"); got != (tc.starts > 0) {
+			t.Fatalf("%s/%v: причина в ответе = %v: %s", tc.backend, tc.state, got, rec.Body)
+		}
+	}
+}

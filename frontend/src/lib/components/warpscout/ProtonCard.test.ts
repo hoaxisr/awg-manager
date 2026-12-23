@@ -79,6 +79,18 @@ describe('ProtonCard', () => {
 		apply.mockRestore();
 	});
 
+	it('созданный туннель не запустился — причина видна', async () => {
+		const reason = 'адрес 10.2.0.2/32 пересекается с включённым интерфейсом «Proton» (Wireguard2)';
+		const apply = vi.spyOn(api, 'warpscoutApply').mockResolvedValue({ tunnel: { ...tunnel, startError: reason } });
+		const warning = vi.spyOn(notifications, 'warning');
+		render(ProtonCard, { ...props(), targets: [warp] });
+		await fireEvent.click(screen.getByRole('button', { name: m.proton_create() }));
+		await vi.waitFor(() => expect(warning).toHaveBeenCalled());
+		expect(warning.mock.calls[0][0]).toContain(reason);
+		apply.mockRestore();
+		warning.mockRestore();
+	});
+
 	it('«Обновить» сообщает о новом ключе и перечитывает туннели', async () => {
 		const refresh = vi.spyOn(api, 'protonRefresh').mockResolvedValue({ ...account, publicKey: 'pubkey-new' });
 		const success = vi.spyOn(notifications, 'success');

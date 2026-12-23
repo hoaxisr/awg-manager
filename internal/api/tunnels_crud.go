@@ -910,16 +910,16 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	// закрытая вкладка оставила бы туннель выключенным и после ребута (F520).
 	restartCtx := context.WithoutCancel(r.Context())
 
-	// Check if running — need to stop before replacing config
-	stateInfo := h.svc.GetState(r.Context(), id)
-	wasRunning := stateInfo.State == tunnel.StateRunning
+	// Check if running — need to stop before replacing config. NativeWG без
+	// рукопожатия (Starting, Broken) — тоже: замена .conf его и чинит (#702).
+	wasRunning := service.ShouldSyncRuntime(stored, h.svc.GetState(r.Context(), id))
 
 	if wasRunning {
 		if err := h.svc.Stop(r.Context(), id); err != nil {
 			if errors.Is(err, tunnel.ErrOperationInProgress) {
 				// Замок занят — конфиг не тронут, повтор через несколько
 				// секунд пройдёт. Ветка ловит только случай «туннель виден
-				// работающим»: если залипшая операция уже уронила видимое
+				// поднятым»: если залипшая операция уже уронила видимое
 				// состояние, Stop пропускается и замена идёт мимо замка
 				// оркестратора — отдельная дыра, не эта.
 				response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "OPERATION_IN_PROGRESS")

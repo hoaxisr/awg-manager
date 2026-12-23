@@ -1437,3 +1437,26 @@ func TestStop_RemovesNDMSMirrors(t *testing.T) {
 		})
 	}
 }
+
+// upRefusedPoster — `up` отвергнут: адрес занят (ответ стенда 5.02).
+type upRefusedPoster struct{ recordingPoster }
+
+func (p *upRefusedPoster) Post(ctx context.Context, payload any) (json.RawMessage, error) {
+	if js, _ := json.Marshal(payload); strings.Contains(string(js), `"up":true`) {
+		return json.RawMessage(`{"interface":{"OpkgTun10":{"up":{"status":[{"status":"error",
+			"message":"\"OpkgTun10\": network 10.9.7.2/26 conflicts with interface \"Wireguard2\"."}]}}}}`), nil
+	}
+	return p.recordingPoster.Post(ctx, payload)
+}
+
+// F1046: отказ из-за занятого адреса доходит до пользователя одной фразой, без
+// обёрток операции.
+func TestColdStart_AddressInUse_PlainText(t *testing.T) {
+	f := ndmsquery.NewFakeNDMS()
+	f.ExpectCreate("OpkgTun10")
+	o, _ := newOS5LifecycleOn(t, &upRefusedPoster{recordingPoster{f: f}}, f, &MockBackend{}, true)
+	err := o.ColdStart(context.Background(), lifecycleCfg(t))
+	if !errors.Is(err, tunnel.ErrAddressInUse) || !strings.HasPrefix(err.Error(), "адрес 10.9.7.2/26 ") {
+		t.Fatalf("err = %v", err)
+	}
+}

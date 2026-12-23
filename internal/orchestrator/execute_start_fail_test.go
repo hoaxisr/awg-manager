@@ -104,3 +104,20 @@ func TestHandleEvent_StartAfterRefusalRunsAgain(t *testing.T) {
 		t.Fatalf("запусков после отказа %d, ждали 1", got)
 	}
 }
+
+// Туннель остановили мимо оркестратора и поднять не смогли: после NoteStopped
+// «Запустить» запускает. Мутация: пустой NoteStopped → 0 запусков.
+func TestNoteStopped_StartRuns(t *testing.T) {
+	o, op := reconcileFixture(t, tunnel.StateInfo{})
+	o.appLog = logging.NewScopedLogger(&capturingLog{}, logging.GroupTunnel, logging.SubOrchestrator)
+	start := Event{Type: EventStart, Tunnel: "awg0"}
+	for range 2 {
+		if err := o.HandleEvent(context.Background(), start); err != nil {
+			t.Fatal(err)
+		}
+		o.NoteStopped("awg0")
+	}
+	if got := op.starts.Load(); got != 2 {
+		t.Fatalf("запусков %d, ждали 2", got)
+	}
+}

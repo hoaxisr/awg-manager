@@ -441,6 +441,9 @@ func (o *OperatorOS5Impl) ColdStart(ctx context.Context, cfg tunnel.Config) erro
 	up = true
 	if err := o.commands.Interfaces.InterfaceUp(ctx, iface); err != nil {
 		o.rollbackStart(ctx, cfg, names, iface, justCreated, up, applied)
+		if errors.Is(err, tunnel.ErrAddressInUse) {
+			return err // текст уже для пользователя
+		}
 		return tunnel.NewOpError("start", cfg.ID, "ndms", fmt.Errorf("interface up: %w", err))
 	}
 

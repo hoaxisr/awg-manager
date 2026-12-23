@@ -1256,7 +1256,7 @@ describe('WarpScoutTab', () => {
 			},
 		};
 		api.warpscoutApply.mockResolvedValue({
-			tunnel: { mode: 'kernel', id: 'awg9', name: 'WARP HEL', iface: 'awg9', endpoint: '162.159.193.9:2408', isWarp: true, running: false, protected: false, startError: 'адрес 172.16.0.2 уже занят: «WARP FRA» (Wireguard2)' },
+			tunnel: { mode: 'kernel', id: 'awg9', name: 'WARP HEL', iface: 'awg9', endpoint: '162.159.193.9:2408', isWarp: true, running: false, protected: false, startError: 'адрес 172.16.0.2/32 пересекается с включённым интерфейсом «WARP FRA» (Wireguard2)' },
 		});
 
 		await mount(initial);
@@ -1269,7 +1269,7 @@ describe('WarpScoutTab', () => {
 		await waitFor(() => {
 			const list = get(notifications);
 			expect(list.some((n) => n.type === 'success' && n.message.includes('WARP HEL'))).toBe(true);
-			expect(list.some((n) => n.type === 'warning' && n.message.includes('не запущен: адрес 172.16.0.2 уже занят'))).toBe(true);
+			expect(list.some((n) => n.type === 'warning' && n.message.includes('не запущен: адрес 172.16.0.2/32 пересекается'))).toBe(true);
 		});
 	});
 

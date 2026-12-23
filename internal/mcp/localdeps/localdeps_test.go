@@ -934,6 +934,25 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 		}
 	})
 
+	// NativeWG без рукопожатия поднят в NDMS: замена его и чинит (#702).
+	for backend, want := range map[string][]string{
+		"nativewg": {"stop", "replace", "start"},
+		"kernel":   {"replace"},
+	} {
+		t.Run("a stalled "+backend+" tunnel", func(t *testing.T) {
+			l, ft, store := newLifecycle(t, tunnel.StateBroken)
+			if err := store.Update("tn-1", func(st *storage.AWGTunnel) error { st.Backend = backend; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", ""); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(ft.calls, want) {
+				t.Fatalf("calls = %v, want %v", ft.calls, want)
+			}
+		})
+	}
+
 	t.Run("stopped tunnel is not started", func(t *testing.T) {
 		l, ft, _ := newLifecycle(t, tunnel.StateStopped)
 		warnings, err := l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", "")

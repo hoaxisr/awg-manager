@@ -11,6 +11,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/netdev"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 func testQueries() *query.Queries {
@@ -229,6 +230,30 @@ func TestInterfaceUp_Refused_CreditBack(t *testing.T) {
 	}
 	if q.Interfaces.ClaimOwnConf("OpkgTun0", "disabled") {
 		t.Fatal("no-op down после отказанного up получил кредит: слой не возвращён")
+	}
+}
+
+// F1046: отказ `up` из-за пересечения адресов называет держателя по-русски —
+// этим путём идут системные и ядровые туннели и серверы. Другой отказ — как был.
+func TestInterfaceUp_AddressConflict(t *testing.T) {
+	ctx := context.Background()
+	f := query.NewFakeNDMS(ndms.Interface{ID: "Wireguard0"}, ndms.Interface{ID: "Wireguard2", Description: "Proton"})
+	q := query.NewQueries(query.Deps{Getter: f, Logger: query.NopLogger(), IsOS5: func() bool { return true }})
+	for _, tc := range []struct {
+		msg    string
+		inUse  bool
+		wanted string
+	}{
+		{`\"Wireguard0\": network 10.2.0.2/32 conflicts with interface \"Wireguard2\".`, true, "10.2.0.2/32 пересекается с включённым интерфейсом «Proton» (Wireguard2)"},
+		{"system failed", false, "system failed"},
+	} {
+		poster := &fakePoster{}
+		poster.SetResponse(`{"interface":{"Wireguard0":{"up":{"status":[{"status":"error","message":"` + tc.msg + `"}]}}}}`)
+		cmds := NewInterfaceCommands(poster, NewSaveCoordinator(poster, &fakePublisher{}, time.Hour, time.Hour, 0, nil), q)
+		err := cmds.InterfaceUp(ctx, confirmed(t, "Wireguard0"))
+		if err == nil || errors.Is(err, tunnel.ErrAddressInUse) != tc.inUse || !strings.Contains(err.Error(), tc.wanted) {
+			t.Errorf("%s: err = %v", tc.wanted, err)
+		}
 	}
 }
 

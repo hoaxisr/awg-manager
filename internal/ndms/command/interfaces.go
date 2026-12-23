@@ -330,7 +330,13 @@ func (c *InterfaceCommands) ClearDNSByKernelName(ctx context.Context, name strin
 // which fire on every interface up/down.
 func (c *InterfaceCommands) InterfaceUp(ctx context.Context, iface query.Confirmed) error {
 	name := iface.Name()
-	return c.setUp(ctx, iface, true, "interface up "+name, func() { c.queries.Peers.Invalidate(name) })
+	err := c.setUp(ctx, iface, true, "interface up "+name, func() { c.queries.Peers.Invalidate(name) })
+	if err != nil {
+		if inUse := AddressConflict(ctx, c.queries, err.Error()); inUse != nil {
+			return inUse
+		}
+	}
+	return err
 }
 
 // InterfaceDown brings the interface administratively down. См. InterfaceUp.

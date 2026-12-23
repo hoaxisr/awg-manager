@@ -52,7 +52,7 @@ var (
 	ErrInterfaceGone = errors.New("интерфейс туннеля снят в NDMS")
 )
 
-// AddressInUseError — адрес туннеля держит другой включённый интерфейс.
+// AddressInUseError — адрес пересекается с адресом другого включённого интерфейса.
 type AddressInUseError struct {
 	Address string
 	Iface   string // имя интерфейса: "Wireguard2", "opkgtun13"
@@ -64,7 +64,7 @@ func (e *AddressInUseError) Error() string {
 	if e.Name != "" && e.Name != e.Iface {
 		holder = fmt.Sprintf("«%s» (%s)", e.Name, e.Iface)
 	}
-	return fmt.Sprintf("адрес %s уже занят: %s. Остановите его или смените адрес туннеля", e.Address, holder)
+	return fmt.Sprintf("адрес %s пересекается с включённым интерфейсом %s. Смените адрес или выключите один из интерфейсов", e.Address, holder)
 }
 
 func (e *AddressInUseError) Is(target error) bool { return target == ErrAddressInUse }
