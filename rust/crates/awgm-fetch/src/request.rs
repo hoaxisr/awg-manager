@@ -380,7 +380,7 @@ fn resolve_redirect(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, RequestE
     Ok(next)
 }
 
-fn classify_tls_error(err: std::io::Error) -> RequestError {
+pub(crate) fn classify_tls_error(err: std::io::Error) -> RequestError {
     if let Some(rustls_err) = err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
         match rustls_err {
             rustls::Error::InvalidCertificate(cert_err) => {

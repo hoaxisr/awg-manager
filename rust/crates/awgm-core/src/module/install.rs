@@ -306,7 +306,7 @@ fn exit(status: std::process::ExitStatus, why: Vec<u8>) -> Result<(), OpError> {
         return Ok(());
     }
     let code = match status.code().and_then(|c| u8::try_from(c).ok()) {
-        Some(fetch::exit::DOWNLOAD) => Code::DownloadFailed,
+        Some(fetch::exit::DOWNLOAD | fetch::exit::TLS) => Code::DownloadFailed,
         Some(fetch::exit::HASH) => Code::HashMismatch,
         Some(fetch::exit::ARCHIVE) => Code::BadArchive,
         Some(fetch::exit::NO_SPACE) => Code::NoSpace,
@@ -2080,7 +2080,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             Vec::new()
         })
         .await;
-        for (exit, code) in [(10, Code::DownloadFailed), (11, Code::HashMismatch), (12, Code::BadArchive), (13, Code::NoSpace), (1, Code::Internal)] {
+        for (exit, code) in [(10, Code::DownloadFailed), (11, Code::HashMismatch), (12, Code::BadArchive), (13, Code::NoSpace), (14, Code::DownloadFailed), (1, Code::Internal)] {
             x.fetch(&format!("mkdir \"$dir\"; : > \"${{dir%.new}}.archive.part\"; printf 'h: причина {exit}\\033\\n' >&2; exit {exit}"));
             let e = x.install("aa").await.unwrap();
             assert_eq!((e.code, e.message.as_str()), (code, format!("h: причина {exit}\u{1b}").as_str()));

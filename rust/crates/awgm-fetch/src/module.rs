@@ -105,6 +105,7 @@ fn download_fail(url: &str, host: &str, e: FetchError, size_limited: bool) -> Fa
         FetchError::Sink(e) => io_fail("stdout", e),
         FetchError::TooLarge if size_limited => Fail::Hash(format!("{host}: тело больше заявленного размера")),
         FetchError::TooLarge => Fail::Archive(format!("{host}: тело больше предела размера архива")),
+        FetchError::Cert(_) => Fail::Cert(format!("{host}: {e}")),
         e => Fail::Download(format!("{host}: {e}")),
     }
 }
@@ -358,16 +359,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn module_http_and_tls_errors_code_10() {
+    async fn module_http_errors_code_10() {
         let p = pki(Validity::Ok);
         let nf = Act::Respond("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(), vec![]);
         let cut = Act::Respond("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".into(), vec![b'x'; 500]);
-        for (name, act, selfsigned) in [("404", nf, false), ("tls", ok("hello"), true), ("cut", cut, false)] {
+        for (name, act) in [("404", nf), ("cut", cut)] {
             let (port, _) = serve_once(p.server.clone(), act).await;
             let a = Tmp::new("m-10");
-            let roots = if selfsigned { rustls::RootCertStore::empty() } else { p.roots.clone() };
             let mut out = Vec::new();
-            let e = run(req(url(port), &a, None, None), &Opts::new(roots), &mut out).await.unwrap_err();
+            let e = run(req(url(port), &a, None, None), &Opts::new(p.roots.clone()), &mut out).await.unwrap_err();
             assert!(matches!(e, Fail::Download(_)), "{name}: {e:?}");
             assert_eq!(e.code(), 10, "{name}");
             assert!(!a.0.exists() && !part_path(&a.0).exists(), "{name}");
@@ -403,6 +403,31 @@ mod tests {
         let r = req(Source::Url("not a url /p/SECRET".into()), &a, None, None);
         let t = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err().to_string();
         assert!(!t.contains("SECRET") && !t.contains("/p/"), "{t}");
+    }
+
+    // B6. Мутации: `Cert` — как отказ сети; любой сбой рукопожатия — как `Cert` → красный.
+    #[tokio::test]
+    async fn module_cert_failure_code_14() {
+        let (ny, ex, un) = (pki(Validity::NotYet), pki(Validity::Expired), pki(Validity::Ok));
+        for (server, roots, text) in [(ny.server, ny.roots, "not valid yet"), (ex.server, ex.roots, "expired"), (un.server, rustls::RootCertStore::empty(), "UnknownIssuer")] {
+            let (port, _) = serve_once(server, ok(b"x")).await;
+            let a = Tmp::new("m-cert");
+            let e = run(req(url(port), &a, None, None), &Opts::new(roots), &mut Vec::new()).await.unwrap_err();
+            let t = e.to_string();
+            assert!(e.code() == 14 && t.starts_with("localhost: tls: ") && t.contains(text), "{} {t}", e.code());
+            assert!(!a.0.exists() && !part_path(&a.0).exists());
+        }
+        // Узел говорит не TLS: сертификат ни при чём.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut hello = [0; 4096];
+            let _ = s.read(&mut hello).await;
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut s, b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        });
+        let e = run(req(url(port), &Tmp::new("m-plain"), None, None), &Opts::new(pki(Validity::Ok).roots), &mut Vec::new()).await.unwrap_err();
+        assert!(e.code() == 10 && e.to_string().starts_with("localhost: tls: "), "{e:?}");
     }
 
     #[test]

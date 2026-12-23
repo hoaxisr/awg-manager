@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
+use crate::request::{RequestError, classify_tls_error};
+
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     #[error("invalid url")]
@@ -17,6 +19,9 @@ pub enum FetchError {
     Scheme,
     #[error("tls: {0}")]
     Tls(String),
+    /// Сертификат узла не прошёл проверку: свой код выхода, текст — как у `Tls`.
+    #[error("tls: {0}")]
+    Cert(String),
     #[error("http status {0}")]
     Http(u16),
     #[error("timeout")]
@@ -251,11 +256,13 @@ async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper:
     let cfg = build_tls_config(&opts.roots)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| FetchError::InvalidUrl)?;
     let tcp = tokio::net::TcpStream::connect((host, port)).await?;
-    // Ошибка рукопожатия (недоверенный/просроченный сертификат) приходит как io::Error.
     let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg))
         .connect(name, tcp)
         .await
-        .map_err(|e| FetchError::Tls(e.to_string()))?;
+        .map_err(|e| match (e.to_string(), classify_tls_error(e)) {
+            (m, RequestError::Cert(_)) => FetchError::Cert(m),
+            (m, _) => FetchError::Tls(m),
+        })?;
 
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
         .await
@@ -599,7 +606,7 @@ pub(crate) mod tests {
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("selfsigned");
         let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::web()).await;
-        assert!(matches!(r, Err(FetchError::Tls(_))), "{r:?}");
+        assert!(matches!(r, Err(FetchError::Cert(_))), "{r:?}");
         assert!(!out.0.exists());
     }
 
@@ -611,7 +618,7 @@ pub(crate) mod tests {
         std::fs::write(&out.0, "old").unwrap();
         std::fs::write(part_path(&out.0), "foreign").unwrap();
         let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::web()).await;
-        assert!(matches!(r, Err(FetchError::Tls(_))), "{r:?}");
+        assert!(matches!(r, Err(FetchError::Cert(_))), "{r:?}");
         assert_eq!(std::fs::read_to_string(&out.0).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(part_path(&out.0)).unwrap(), "foreign");
     }
@@ -622,7 +629,7 @@ pub(crate) mod tests {
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("expired");
         let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots)).await;
-        assert!(matches!(&r, Err(FetchError::Tls(m)) if m.contains("expired")), "{r:?}");
+        assert!(matches!(&r, Err(FetchError::Cert(m)) if m.contains("expired")), "{r:?}");
         assert!(!out.0.exists());
     }
 
@@ -632,7 +639,7 @@ pub(crate) mod tests {
         let (port, _) = serve_once(p.server, ok("hello")).await;
         let out = Tmp::new("notyet");
         let r = fetch_with(&format!("https://localhost:{port}/f"), &out.0, &Opts::new(p.roots)).await;
-        assert!(matches!(&r, Err(FetchError::Tls(m)) if m.contains("not valid yet")), "{r:?}");
+        assert!(matches!(&r, Err(FetchError::Cert(m)) if m.contains("not valid yet")), "{r:?}");
         assert!(!out.0.exists());
     }
 
