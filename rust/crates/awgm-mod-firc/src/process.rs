@@ -177,7 +177,7 @@ pub struct ExitInfo {
 }
 
 impl ExitInfo {
-    fn from_status(status: ExitStatus) -> Self {
+    pub(crate) fn from_status(status: ExitStatus) -> Self {
         use std::os::unix::process::ExitStatusExt;
         Self {
             code: status.code(),
@@ -658,11 +658,8 @@ mod tests {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
     const READY_VERSION: &str = "0.9.3";
     const READY_FD_ARG: &str = "ready_fd=
@@ -695,14 +692,13 @@ done
         }
 
         fn script(&self, name: &str, body: &str) -> PathBuf {
-            let _guard = SPAWN_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let path = self.path.join(name);
-            fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("скрипт записывается");
-            let mut permissions = fs::metadata(&path).expect("метаданные").permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&path, permissions).expect("права скрипта");
+            let src = self.path.join(format!("{name}.src"));
+            fs::write(&src, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("скрипт записывается");
+            // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи
+            // в чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
+            let status = Command::new("install").arg("-m755").arg(&src).arg(&path).status();
+            assert!(status.expect("install запускается").success());
             path
         }
 
@@ -758,9 +754,6 @@ done
     }
 
     fn spawn_process(dir: &TempDir, script: &Path) -> Result<FircdProcess, SpawnError> {
-        let _guard = SPAWN_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         FircdProcess::spawn(spec(dir, script))
     }
 
