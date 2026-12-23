@@ -155,9 +155,23 @@ done
 
 # Другая версия (или правленый манифест) рядом с архивами другой архитектуры — отказ.
 echo 9.9.0 >"$R/VERSION"
-refused "две версии" 'bar.manifest.json differs' "$T/arch" bar
+refused "две версии" 'bar.manifest.json is missing or differs' "$T/arch" bar
 echo 9.8.7 >"$R/VERSION"
+mv "$T/arch/bar.manifest.json" "$T/kept"
+refused "архив без манифеста" 'bar.manifest.json is missing or differs' "$T/arch" bar
+mv "$T/kept" "$T/arch/bar.manifest.json"
 pack --out "$T/arch" bar || fail "четвёртая архитектура той же версии"
+# Остаток прерванной упаковки другой версии (архивов bar нет) перезаписывается; архив модуля с
+# общим началом имени — не архив bar.
+mkdir "$T/left"
+jq '.version = "1.0.0"' "$T/arch/bar.manifest.json" >"$T/left/bar.manifest.json"
+echo old >"$T/left/bar-mipsel.meta"
+pack --out "$T/left" bar || fail "остаток манифеста"
+cmp "$T/left/bar.manifest.json" "$T/out1/bar.manifest.json" || fail "остаток манифеста не заменён"
+eq "остаток .meta" "$(awk '{print $1}' "$T/left/bar-mipsel.meta")" "$(stat -c %s "$T/left/bar-mipsel.tar.zst")"
+mkdir "$T/prefix"
+: >"$T/prefix/bar-x-mips.tar.zst"
+pack --out "$T/prefix" bar || fail "архив bar-x принят за архив bar"
 
 # В ui/ не файл — отказ до упаковки.
 mkfifo "$UI/pipe"

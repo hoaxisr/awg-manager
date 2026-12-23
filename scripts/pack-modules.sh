@@ -57,9 +57,12 @@ for m in "$@"; do
     mkdir "$tree"
     # `stamp` разбирает манифест целиком: пути в нём относительные, без `..`.
     "$devkit" stamp "$ROOT/rust/crates/awgm-mod-$m/manifest.json" "$version" > "$tree/manifest.json"
-    # Манифест один на все архитектуры: другой — значит, рядом архивы другого выпуска.
-    old="$out/$m.manifest.json"
-    [[ ! -e "$old" ]] || cmp -s "$old" "$tree/manifest.json" || die "$old differs: $out holds archives of another build"
+    # Манифест один на все архитектуры: рядом с архивами он обязан быть тем же. Без архивов — остаток
+    # прерванной упаковки, перезаписывается. Архитектуры перечислены: `$m-*` взял бы и `$m-x-mips`.
+    for a in mipsel mips aarch64 x86_64; do
+        [[ ! -e "$out/$m-$a.tar.zst" ]] || cmp -s "$out/$m.manifest.json" "$tree/manifest.json" ||
+            die "$out/$m-$a.tar.zst: $m.manifest.json is missing or differs, the archive is from another build"
+    done
     jq -r '.bin, .executors[].path' "$tree/manifest.json" > "$work/$m.files"
     while IFS= read -r f; do check_elf "$bins/$f"; done < "$work/$m.files"
 
