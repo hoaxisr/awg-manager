@@ -496,6 +496,5 @@ fn build_imported_account(f: ImportedFields, now_unix: i64) -> Result<WarpAccoun
         license,
         created_at_unix: now_unix,
         token_origin,
-        api_route: None,
     })
 }

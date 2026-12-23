@@ -1,17 +1,6 @@
 //! Доменные ошибки и HTTP-статусы модуля `freevpn` (MODULES.md §0).
 
-use serde::Serialize;
 use thiserror::Error;
-
-/// Стандартный формат тела ошибки API модуля (`MODULES.md` §0).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ErrorBody {
-    pub code: &'static str,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<serde_json::Value>,
-}
 
 /// Доменные ошибки модуля `freevpn` (WARP).
 ///
@@ -99,15 +88,6 @@ impl FreeVpnError {
             Self::RateLimited(_) => 429,
             Self::Storage(_) => 500,
             Self::Upstream(_) | Self::TunnelsUnavailable(_) => 502,
-        }
-    }
-
-    /// Преобразует ошибку в сериализуемое тело ответа без секретов.
-    pub fn to_body(&self) -> ErrorBody {
-        ErrorBody {
-            code: self.code(),
-            message: self.to_string(),
-            details: None,
         }
     }
 }

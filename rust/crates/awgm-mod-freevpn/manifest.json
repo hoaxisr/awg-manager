@@ -9,10 +9,7 @@
   "resources": ["freevpn.state"],
   "streams": [],
   "public": [],
-  "menu": [
-    {"section": "internet", "id": "freevpn", "href": "/freevpn",
-     "label": {"ru": "Бесплатный VPN", "en": "Free VPN"}, "order": 60}
-  ],
-  "ui": {"routes": ["/freevpn"]},
+  "menu": [],
+  "ui": {"routes": []},
   "schema": 1
 }

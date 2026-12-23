@@ -1,7 +1,7 @@
 //! Адаптер рантайма к ядру (`MODULES.md` §1): чтение/создание/правка туннелей
 //! через `awgm_proto::Core`, сборка тел `POST/PUT /tunnels` и публикация событий.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
@@ -15,16 +15,16 @@ use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::log;
 use crate::warp::{
-    self, AwgParams as WarpAwgParams, ObfuscationSource, Protocol, SwapOptions, TargetMode,
-    TunnelDirectory, TunnelKeyRef, TunnelRef, WARP_JITTER_KEEPALIVE, WARP_KEEPALIVE_TIMEOUT,
-    WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY, WARP_REJECT_AFTER_TIME,
-    WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT,
+    self, AwgParams as WarpAwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, ObfuscationSource,
+    Protocol, SwapOptions, TargetMode, TargetsSnapshot, TunnelRef, WARP_JITTER_KEEPALIVE,
+    WARP_KEEPALIVE_TIMEOUT, WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY,
+    WARP_REJECT_AFTER_TIME, WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT, WarpCreatePlan,
 };
 
 /// Снимок туннелей ядра, собранный свежим `GET /tunnels` в момент операции.
 ///
 /// Ядро пока не отдаёт открытый ключ интерфейса туннеля, поэтому `local_public_key`
-/// известен только для собственных WARP-туннелей из данных модуля.
+/// известен только для собственных WARP-туннелей из `tunnel_accounts`.
 #[derive(Debug, Clone)]
 pub struct SnapshotDir {
     raw: Vec<Tunnel>,
@@ -56,18 +56,13 @@ impl SnapshotDir {
                         .account
                         .as_ref()
                         .is_some_and(|a| a.peer_public_key == t.peer.public_key));
-            let local_public_key = if let Some(ta) = account {
-                ta.account.public_key.clone()
-            } else if is_warp && owned {
-                data.account
-                    .as_ref()
-                    .map(|a| a.public_key.clone())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
+            // П. 3: не приписываем ключ основного слота туннелю без записи в tunnel_accounts.
+            let local_public_key = account
+                .map(|ta| ta.account.public_key.clone())
+                .unwrap_or_default();
             let protected = !owned && is_warp;
-            let iface = t.link.as_ref().map(|l| l.ndms.clone()).unwrap_or_default();
+            // П. 7: для маршрутизации awgm-fetch нужно имя интерфейса ядра (link.kernel).
+            let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
             let address_v4 = t
                 .interface
                 .addresses
@@ -121,11 +116,27 @@ impl SnapshotDir {
         &self.tunnels
     }
 
+    pub fn used_ipv4(&self) -> &[String] {
+        &self.used_ipv4
+    }
+
+    pub fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
+        self.tunnels
+            .iter()
+            .find(|t| t.id == id && t.mode == mode)
+            .cloned()
+            .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))
+    }
+
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
         self.raw
             .iter()
             .find(|t| t.id.to_string() == id && mode_of(t.backend) == mode)
             .cloned()
+    }
+
+    pub fn into_targets_snapshot(self) -> TargetsSnapshot {
+        warp::list_targets(self.tunnels, self.sources, &self.used_ipv4)
     }
 
     pub fn owned_by_core_ids(&self) -> Vec<String> {
@@ -140,14 +151,9 @@ impl SnapshotDir {
             .collect()
     }
 
-    pub fn find_created_tunnel(
-        &self,
-        mode: TargetMode,
-        name: &str,
-        endpoint: &str,
-        peer_public_key: &str,
-        exclude_ids: &BTreeSet<String>,
-    ) -> Option<TunnelRef> {
+    /// П. 2: ищет незавершённое создание только по `createdBy == "freevpn"` и отсутствию в `exclude_ids`
+    /// (незавершённое создание всегда одно, туннель могли переименовать или изменить).
+    pub fn find_created_tunnel(&self, exclude_ids: &BTreeSet<String>) -> Option<TunnelRef> {
         self.raw.iter().find_map(|raw| {
             let id = raw.id.to_string();
             let is_creator = raw
@@ -157,52 +163,8 @@ impl SnapshotDir {
             if !is_creator || exclude_ids.contains(&id) {
                 return None;
             }
-            if mode_of(raw.backend) != mode || raw.name != name || raw.peer.endpoint != endpoint {
-                return None;
-            }
-            if !peer_public_key.is_empty() && raw.peer.public_key != peer_public_key {
-                return None;
-            }
-            self.tunnels
-                .iter()
-                .find(|t| t.id == id && t.mode == mode)
-                .cloned()
+            self.tunnels.iter().find(|t| t.id == id).cloned()
         })
-    }
-}
-
-impl TunnelDirectory for SnapshotDir {
-    fn list_tunnels(&self) -> Result<Vec<TunnelRef>, FreeVpnError> {
-        Ok(self.tunnels.clone())
-    }
-
-    fn list_keys(&self) -> Result<Vec<TunnelKeyRef>, FreeVpnError> {
-        Ok(self
-            .tunnels
-            .iter()
-            .map(|t| TunnelKeyRef {
-                mode: t.mode,
-                id: t.id.clone(),
-                name: t.name.clone(),
-                local_public_key: t.local_public_key.clone(),
-            })
-            .collect())
-    }
-
-    fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
-        self.tunnels
-            .iter()
-            .find(|t| t.id == id && t.mode == mode)
-            .cloned()
-            .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))
-    }
-
-    fn used_ipv4(&self) -> Result<Vec<String>, FreeVpnError> {
-        Ok(self.used_ipv4.clone())
-    }
-
-    fn obfuscation_sources(&self) -> Result<Vec<ObfuscationSource>, FreeVpnError> {
-        Ok(self.sources.clone())
     }
 }
 
@@ -258,11 +220,16 @@ pub fn proto_awg_from_warp(a: &WarpAwgParams, protocol: Option<Protocol>) -> Pro
     if protocol == Some(Protocol::Wg) {
         return ProtoAwgParams::default();
     }
+    let (jc, jmin, jmax) = if a.jc > 0 {
+        (u32::from(a.jc), u32::from(a.jmin), u32::from(a.jmax))
+    } else {
+        (0, 0, 0)
+    };
     ProtoAwgParams {
         qlen: 0,
-        jc: u32::from(a.jc),
-        jmin: u32::from(a.jmin),
-        jmax: u32::from(a.jmax),
+        jc,
+        jmin,
+        jmax,
         s1: 0,
         s2: 0,
         s3: 0,
@@ -365,140 +332,47 @@ pub struct EditSwapBody {
     peer: EditPeer,
 }
 
-/// Разбирает сгенерированный `.conf` в тело `POST /tunnels` (MODULES.md §1).
-pub fn conf_to_create_body(name: &str, mode: TargetMode, conf: &str) -> Result<Value, FreeVpnError> {
-    let mut section = String::new();
-    let mut kv: BTreeMap<(String, String), String> = BTreeMap::new();
-    for raw_line in conf.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        kv.insert(
-            (section.clone(), k.trim().to_ascii_lowercase()),
-            v.trim().to_owned(),
-        );
+/// Собирает тело `POST /tunnels` напрямую из плана создания (без промежуточного `.conf`).
+pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
+    let acct = plan.tunnel_account();
+    let mut addr = plan.address_v4().trim().to_owned();
+    if addr.is_empty() {
+        addr = DEFAULT_TUNNEL_IPV4.to_owned();
     }
-    let get = |sec: &str, key: &str| kv.get(&(sec.to_owned(), key.to_owned())).cloned();
-    let bad = |what: &str| {
-        FreeVpnError::InvalidInput(format!("конфигурация туннеля: некорректное поле {what}"))
-    };
-
-    let private_key = get("interface", "privatekey")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad("PrivateKey"))?;
-    let address = get("interface", "address")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad("Address"))?;
-    let addresses: Vec<String> = address
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if addresses.is_empty() {
-        return Err(bad("Address"));
+    if !addr.contains('/') {
+        addr.push_str("/32");
     }
-    let mtu = match get("interface", "mtu") {
-        Some(v) => v.parse::<u16>().map_err(|_| bad("MTU"))?,
-        None => warp::DEFAULT_MTU,
+    let peer_public_key = if acct.peer_public_key.is_empty() {
+        WARP_PEER_PUBLIC_KEY.to_owned()
+    } else {
+        acct.peer_public_key.clone()
     };
-    let dns = get("interface", "dns")
-        .map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .filter_map(|s| s.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let p_u32 = |key: &str| -> Result<u32, FreeVpnError> {
-        match get("interface", key) {
-            Some(v) if !v.is_empty() => v.parse::<u32>().map_err(|_| bad(key)),
-            _ => Ok(0),
-        }
-    };
-    let on = |key: &str| -> bool {
-        get("interface", key).is_some_and(|v| {
-            let low = v.to_ascii_lowercase();
-            matches!(low.as_str(), "on" | "true" | "yes" | "1")
-        })
-    };
-    let text = |key: &str| get("interface", key).unwrap_or_default();
-    let awg = ProtoAwgParams {
-        qlen: 0,
-        jc: p_u32("jc")?,
-        jmin: p_u32("jmin")?,
-        jmax: p_u32("jmax")?,
-        s1: p_u32("s1")?,
-        s2: p_u32("s2")?,
-        s3: p_u32("s3")?,
-        s4: p_u32("s4")?,
-        h1: text("h1"),
-        h2: text("h2"),
-        h3: text("h3"),
-        h4: text("h4"),
-        i1: text("i1"),
-        i2: text("i2"),
-        i3: text("i3"),
-        i4: text("i4"),
-        i5: text("i5"),
-        header_protection_key: text("headerprotectionkey"),
-        content_padding_addition: text("contentpaddingaddition"),
-        rekey_after_time: text("rekeyaftertime"),
-        rekey_timeout: text("rekeytimeout"),
-        reject_after_time: text("rejectaftertime"),
-        keepalive_timeout: text("keepalivetimeout"),
-        max_handshake_attempts: text("maxhandshakeattempts"),
-        random_trailers: on("randomtrailers"),
-        disable_cookies: on("disablecookies"),
-    };
-    let peer_public_key = get("peer", "publickey")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad("PublicKey"))?;
-    let endpoint = get("peer", "endpoint")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad("Endpoint"))?;
-    let allowed_ips = get("peer", "allowedips")
-        .map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec!["0.0.0.0/0".to_owned()]);
-    let persistent_keepalive = get("peer", "persistentkeepalive").filter(|s| !s.is_empty());
-    if let Some(k) = &persistent_keepalive
-        && k != "25"
-        && k != WARP_JITTER_KEEPALIVE
-    {
-        return Err(bad("PersistentKeepalive"));
-    }
+    let persistent_keepalive = Some(
+        if plan.protocol() != Protocol::Wg
+            && plan.mode() == TargetMode::Kernel
+            && plan.awg().timing_jitter
+        {
+            WARP_JITTER_KEEPALIVE.to_owned()
+        } else {
+            "25".to_owned()
+        },
+    );
     let body = CreateBody {
-        name: name.trim().to_owned(),
-        backend: backend_of(mode),
+        name: plan.name().trim().to_owned(),
+        backend: backend_of(plan.mode()),
         default_route: false,
         wan: "auto",
         interface: CreateInterface {
-            private_key,
-            addresses,
-            mtu,
-            dns,
-            awg,
+            private_key: acct.private_key.clone(),
+            addresses: vec![addr],
+            mtu: DEFAULT_MTU,
+            dns: vec!["1.1.1.1".to_owned(), "1.0.0.1".to_owned()],
+            awg: proto_awg_from_warp(plan.awg(), Some(plan.protocol())),
         },
         peer: CreatePeer {
             public_key: peer_public_key,
-            endpoint,
-            allowed_ips,
+            endpoint: plan.endpoint().to_owned(),
+            allowed_ips: vec!["0.0.0.0/0".to_owned()],
             persistent_keepalive,
         },
     };
@@ -506,17 +380,24 @@ pub fn conf_to_create_body(name: &str, mode: TargetMode, conf: &str) -> Result<V
         .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
 }
 
-/// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля.
+/// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` (п. 9).
 pub fn build_swap_body(t: &Tunnel, endpoint: &str, opts: &SwapOptions) -> EditSwapBody {
     let clears_wg = opts.protocol == Some(Protocol::Wg);
     let interface = if clears_wg || opts.awg.is_some() {
         let awg = if clears_wg {
-            ProtoAwgParams::default()
+            ProtoAwgParams {
+                qlen: t.interface.awg.qlen,
+                ..ProtoAwgParams::default()
+            }
         } else {
             opts.awg
                 .as_ref()
-                .map(|a| proto_awg_from_warp(a, opts.protocol))
-                .unwrap_or_default()
+                .map(|a| {
+                    let mut p = proto_awg_from_warp(a, opts.protocol);
+                    p.qlen = t.interface.awg.qlen;
+                    p
+                })
+                .unwrap_or_else(|| t.interface.awg.clone())
         };
         Some(EditInterface {
             addresses: t.interface.addresses.clone(),
@@ -530,11 +411,7 @@ pub fn build_swap_body(t: &Tunnel, endpoint: &str, opts: &SwapOptions) -> EditSw
     EditSwapBody {
         interface,
         peer: EditPeer {
-            public_key: opts
-                .peer_public_key
-                .clone()
-                .filter(|k| !k.trim().is_empty())
-                .unwrap_or_else(|| t.peer.public_key.clone()),
+            public_key: t.peer.public_key.clone(),
             endpoint: endpoint.to_owned(),
             allowed_ips: t.peer.allowed_ips.clone(),
             persistent_keepalive: t.peer.persistent_keepalive.clone(),

@@ -1,5 +1,5 @@
 //! Доменная логика Cloudflare WARP: типы учётных записей, конфигурация, ошибки API,
-//! валидация (`validate`), сборка `.conf` и маскировка (`conf`), операции и восстановление (`ops`).
+//! валидация (`validate`), сборка `.conf` и маскировка (`conf`), операции (`ops`).
 
 mod conf;
 mod ops;
@@ -18,20 +18,21 @@ pub use crate::warp_import::parse_account_import;
 pub use conf::{
     ConfOptions, ExportRequest, ExportResult, build_conf_with_options, check_signature_packets,
     cps_to_raw, derive_warp_tunnel_name, export_conf, export_tunnel_conf, is_valid_colo_code,
-    normalize_awg_params, normalize_config, normalize_content_padding, sanitize_conf_name,
-    validate_awg_params,
+    normalize_awg_params, normalize_config, normalize_content_padding, validate_awg_params,
 };
 pub use ops::{
-    AccountChangeOutcome, ApplyRequest, ApplyResult, ExecutedWarpCreate, PendingOpOutcome,
-    PendingRecoveryPlan, PreparedWarpSwap, SwapOptions, TunnelDirectory, WarpCreatePlan,
-    apply_config_patch, check_owned_warp_target_exact, delete_account, import_account,
-    inspect_pending_op, key_owners_in_list, list_targets, prepare_create_reuse_account,
-    recover_pending_ops, set_address,
+    AccountChangeOutcome, ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap,
+    SwapOptions, WarpCreatePlan, apply_config_patch, check_address_available,
+    check_owned_warp_target_exact, delete_account, import_account, key_owners_in_list,
+    list_targets, prepare_create_reuse_account, set_address,
 };
-pub(crate) use ops::{collect_stale_tunnels, resolve_awg_for_conf, validate_account_for_conf};
+pub(crate) use ops::{
+    collect_stale_tunnels, resolve_awg_for_conf, resolve_create_address_v4, resolve_create_name,
+    validate_account_for_conf,
+};
 pub(crate) use validate::{
     has_control_bytes, hex_encode, normalize_imported_ipv6, parse_registration_response_with_patch,
-    parse_rotation_account_response, registration_status,
+    parse_rotation_account_response, preliminary_registration_account, registration_status,
 };
 pub use validate::{
     alt_api_base_for, bare_ip_host, canonical_base64, is_disallowed_relay_ip,
@@ -168,7 +169,6 @@ pub struct WarpAccount {
     pub license: String,
     pub created_at_unix: i64,
     pub token_origin: TokenOrigin,
-    pub api_route: Option<FetchRoute>,
 }
 
 impl WarpAccount {
@@ -204,8 +204,7 @@ impl Serialize for WarpAccount {
     where
         S: Serializer,
     {
-        let extra = usize::from(!matches!(self.token_origin, TokenOrigin::Unknown))
-            + usize::from(self.api_route.is_some());
+        let extra = usize::from(!matches!(self.token_origin, TokenOrigin::Unknown));
         let mut st = serializer.serialize_struct("WarpAccount", 15 + extra)?;
         st.serialize_field("id", &self.id)?;
         st.serialize_field("token", &self.token)?;
@@ -232,9 +231,6 @@ impl Serialize for WarpAccount {
             TokenOrigin::Official => st.serialize_field("tokenOrigin", "official")?,
             TokenOrigin::CustomRelay(base) => st.serialize_field("relayBase", base)?,
             TokenOrigin::Unknown => {}
-        }
-        if let Some(route) = &self.api_route {
-            st.serialize_field("apiRoute", route)?;
         }
         st.end()
     }
@@ -272,8 +268,6 @@ struct WarpAccountWire {
     relay_base: String,
     #[serde(default)]
     token_origin: Option<String>,
-    #[serde(default)]
-    api_route: Option<FetchRoute>,
 }
 
 impl<'de> Deserialize<'de> for WarpAccount {
@@ -330,7 +324,6 @@ impl<'de> Deserialize<'de> for WarpAccount {
             license: wire.license,
             created_at_unix: wire.created_at_unix,
             token_origin,
-            api_route: wire.api_route,
         })
     }
 }
@@ -354,7 +347,6 @@ impl fmt::Debug for WarpAccount {
             .field("license", &"<redacted>")
             .field("created_at_unix", &self.created_at_unix)
             .field("token_origin", &self.token_origin)
-            .field("api_route", &self.api_route)
             .finish()
     }
 }
@@ -547,15 +539,6 @@ pub struct TunnelRef {
     pub protect_reason: String,
 }
 
-/// Облегчённая запись туннеля для проверки занятости открытых ключей (B18).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TunnelKeyRef {
-    pub mode: TargetMode,
-    pub id: String,
-    pub name: String,
-    pub local_public_key: String,
-}
-
 /// Источник параметров маскировки для копирования в настройках.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -670,6 +653,7 @@ pub enum CloudflareApiError {
     Transport {
         message: String,
         retryable: bool,
+        ambiguous: bool,
     },
     Parse(String),
 }
@@ -688,12 +672,22 @@ impl CloudflareApiError {
     pub fn from_fetch_error(err: FetchError) -> Self {
         Self::Transport {
             retryable: err.is_retryable(),
+            ambiguous: err.is_ambiguous(),
             message: err.message().to_owned(),
         }
     }
 
     pub fn is_not_found(&self) -> bool {
         matches!(self, Self::Http { status: 404, .. })
+    }
+
+    /// Могла ли удалённая мутация (`PATCH`) уже примениться на сервере до этой ошибки.
+    pub fn is_ambiguous_mutation(&self) -> bool {
+        match self {
+            Self::Transport { ambiguous, .. } => *ambiguous,
+            Self::Http { status, .. } => *status >= 500,
+            Self::Parse(_) => true,
+        }
     }
 
     pub fn is_applicable_license_status(&self) -> bool {
@@ -850,7 +844,6 @@ pub fn should_carry_license(primary: Option<&WarpAccount>) -> bool {
 pub fn apply_license_meta(
     account: &mut WarpAccount,
     license: &str,
-    _put_meta: &AccountMeta,
     get_meta: Option<&AccountMeta>,
 ) {
     account.license = license.trim().to_owned();

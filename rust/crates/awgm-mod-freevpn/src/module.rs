@@ -1,6 +1,6 @@
 //! Жизненный цикл модуля `freevpn` (MODULES.md §4):
-//! данные → сокет → `/events` → сведение под `op_lock` → `/ready` → цикл событий и
-//! фоновое снятие регистраций Cloudflare вне `op_lock`, после `ready` и вне цикла событий.
+//! данные → сокет → `/events` → сведение под `op_lock` → `/ready` → цикл чтения событий
+//! (без блокировки на `op_lock`, п. 5) и фоновое снятие регистраций Cloudflare после `ready`.
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -19,43 +19,39 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::{self, St};
-use crate::data::{DATA_SCHEMA_VERSION, ModuleData, PENDING_CREATE_PREFIX, PendingOpKind};
+use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchClient, FetchRoute};
 use crate::log;
-use crate::runtime;
-use crate::warp::{self, TunnelAccount, WarpAccount};
+use crate::runtime::{self, SnapshotDir};
+use crate::warp::{TunnelAccount, WarpAccount};
 use crate::warp_http;
 
 pub const NAME: &str = "freevpn";
 
 /// Задача снятия регистраций у Cloudflare: запускается только после `POST /ready`,
-/// работает вне `op_lock` и не блокирует цикл чтения `/events`.
-type RetireItem = (WarpAccount, Option<(String, Vec<String>)>);
-
+/// работает вне `op_lock`, вне цикла событий и берёт актуальный маршрут из `config.warpApiRoute` (п. 4).
 struct RetireQueue {
-    tx: Option<mpsc::UnboundedSender<RetireItem>>,
     task: Option<JoinHandle<()>>,
 }
 
 impl RetireQueue {
     fn new() -> Self {
-        Self {
-            tx: None,
-            task: None,
-        }
+        Self { task: None }
     }
 
-    fn start(&mut self, fetch: FetchClient) {
-        let (tx, mut rx) = mpsc::unbounded_channel::<RetireItem>();
+    fn start(&mut self, st: St) {
+        let (tx, mut rx) = mpsc::unbounded_channel::<WarpAccount>();
+        st.set_retire_tx(Some(tx));
         let task = tokio::spawn(async move {
-            while let Some((acct, default_route)) = rx.recv().await {
-                let route = acct
-                    .api_route
+            while let Some(acct) = rx.recv().await {
+                let route = st
+                    .data()
+                    .config
+                    .warp_api_route
                     .as_ref()
-                    .map(FetchRoute::to_tuple)
-                    .or(default_route);
-                if let Err(err) = warp_http::retire_account(&fetch, &acct, route).await {
+                    .map(FetchRoute::to_tuple);
+                if let Err(err) = warp_http::retire_account(&st.fetch, &acct, route).await {
                     log::warn(format_args!(
                         "регистрация WARP не снята удалённо: {}",
                         err.short_reason()
@@ -63,25 +59,19 @@ impl RetireQueue {
                 }
             }
         });
-        self.tx = Some(tx);
         self.task = Some(task);
     }
 
-    fn enqueue(&self, accounts: Vec<WarpAccount>, default_route: Option<(String, Vec<String>)>) {
-        let Some(tx) = &self.tx else {
-            return;
-        };
-        for acct in accounts {
-            let _ = tx.send((acct, default_route.clone()));
-        }
-    }
-
     async fn shutdown(mut self) {
-        drop(self.tx.take());
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
     }
+}
+
+enum EventJob {
+    Converge(&'static str),
+    TunnelDeleted(String),
 }
 
 pub fn entry() -> ! {
@@ -146,13 +136,18 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     });
 
     let mut retire_queue = RetireQueue::new();
+    let mut event_worker: Option<JoinHandle<()>> = None;
     let code = tokio::select! {
         () = stop => exit::OK,
-        c = lifecycle(&core, &st, &mut retire_queue) => c,
+        c = lifecycle(&core, &st, &mut retire_queue, &mut event_worker) => c,
     };
     ready.store(false, Ordering::SeqCst);
     let _ = stop_tx.send(true);
     let _ = down.send(());
+    if let Some(worker) = event_worker.take() {
+        let _ = worker.await;
+    }
+    st.set_retire_tx(None);
     retire_queue.shutdown().await;
     let _ = server.await;
     code
@@ -163,133 +158,132 @@ fn fail(code: u8, e: impl Display) -> u8 {
     code
 }
 
-/// Итог сведения состояния с ядром (под `op_lock`, без сетевых запросов к Cloudflare).
-pub struct ConvergeOutcome {
-    pub changed: bool,
-    pub retired: Vec<WarpAccount>,
-    pub default_route: Option<(String, Vec<String>)>,
+/// Сводит незавершённое создание `pending_create` со снимком ядра по `createdBy` и `!owned` (п. 2).
+/// Возвращает брошенный временный аккаунт (если туннель так и не был создан).
+pub(crate) fn reconcile_pending_create(
+    d: &mut ModuleData,
+    snapshot: &SnapshotDir,
+) -> Vec<WarpAccount> {
+    let Some(pending) = d.pending_create.take() else {
+        return Vec::new();
+    };
+    let mut known_owned: BTreeSet<String> = d.owned.iter().cloned().collect();
+    for ta in &d.tunnel_accounts {
+        known_owned.insert(ta.tunnel_id.clone());
+    }
+    if let Some(found) = snapshot.find_created_tunnel(&known_owned) {
+        d.mark_owned(found.id.clone());
+        let already = d
+            .tunnel_accounts
+            .iter()
+            .any(|ta| ta.tunnel_mode == found.mode && ta.tunnel_id == found.id);
+        if !already {
+            d.tunnel_accounts.push(TunnelAccount {
+                tunnel_mode: found.mode,
+                tunnel_id: found.id,
+                account: pending.account,
+            });
+        }
+        Vec::new()
+    } else if pending.temp_created && pending.account.can_retire_remotely() {
+        vec![pending.account]
+    } else {
+        Vec::new()
+    }
 }
 
-/// Сводит `owned`/`tunnel_accounts`/`pending_ops` с `GET /tunnels` под `op_lock` (п. 1, п. 2).
+/// Сводит `owned`/`tunnel_accounts`/`pending_create` с `GET /tunnels` под `op_lock`.
 ///
-/// Запросы к Cloudflare здесь не выполняются: возвращённый список `retired` передаётся
+/// Запросы к Cloudflare здесь не выполняются: возвращённый список аккаунтов передаётся
 /// фоновой задаче снятия регистраций уже после освобождения `op_lock` и после `ready`.
-pub async fn converge(core: &Core, st: &St) -> Result<ConvergeOutcome, FreeVpnError> {
+async fn converge(core: &Core, st: &St) -> Result<Vec<WarpAccount>, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
     let data = st.data();
-    let default_route = data.config.warp_api_route.as_ref().map(FetchRoute::to_tuple);
     let snapshot = runtime::snapshot(core, &data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
 
-    let mut known_owned: BTreeSet<String> = data.owned.iter().cloned().collect();
-    for ta in &data.tunnel_accounts {
-        known_owned.insert(ta.tunnel_id.clone());
-    }
-    let mut promoted_creates = Vec::new();
-    let mut abandoned_creates = Vec::new();
-    let mut data_for_swap_recovery = data.clone();
-    data_for_swap_recovery
-        .pending_ops
-        .retain(|op| !op.target_id.starts_with(PENDING_CREATE_PREFIX));
-
-    for op in &data.pending_ops {
-        if !op.target_id.starts_with(PENDING_CREATE_PREFIX)
-            || op.kind != PendingOpKind::WarpCreate
-        {
-            continue;
-        }
-        if let Some(found) = snapshot.find_created_tunnel(
-            op.target_mode,
-            &op.target_name,
-            &op.target_endpoint,
-            &op.target_peer_public_key,
-            &known_owned,
-        ) {
-            known_owned.insert(found.id.clone());
-            promoted_creates.push((op.clone(), found));
-        } else {
-            abandoned_creates.push(op.clone());
-        }
-    }
-
-    let plan = warp::recover_pending_ops(&data_for_swap_recovery, &snapshot);
-
     let apply_converge = move |d: &mut ModuleData| -> Vec<WarpAccount> {
-        let mut to_retire = Vec::new();
-        for (op, found) in &promoted_creates {
-            d.mark_owned(found.id.clone());
-            if let Some(pending_acct) = d.take_pending_create_account(&op.target_id) {
-                let already = d
-                    .tunnel_accounts
-                    .iter()
-                    .any(|ta| ta.tunnel_mode == found.mode && ta.tunnel_id == found.id);
-                if !already {
-                    d.tunnel_accounts.push(TunnelAccount {
-                        tunnel_mode: found.mode,
-                        tunnel_id: found.id.clone(),
-                        account: pending_acct.account,
-                    });
-                }
-            }
-            d.clear_matching_pending_op(op);
-        }
-        for op in &abandoned_creates {
-            if let Some(pending_acct) = d.take_pending_create_account(&op.target_id)
-                && pending_acct.temp_created
-                && pending_acct.account.can_retire_remotely()
-            {
-                to_retire.push(pending_acct.account);
-            }
-            d.clear_matching_pending_op(op);
-        }
+        let mut to_retire = reconcile_pending_create(d, &snapshot);
         for id in &core_owned {
             d.mark_owned(id.clone());
         }
-        plan.apply_to_data(d);
-        // П. 2: не теряем аккаунты удалённых туннелей из reconcile_owned.
-        let reconciled_retired = d.reconcile_owned(&alive);
-        to_retire.extend(reconciled_retired);
+        to_retire.extend(d.reconcile_owned(&alive));
         to_retire
     };
 
     let mut preview = data.clone();
     let _ = apply_converge(&mut preview);
     if preview == data {
-        return Ok(ConvergeOutcome {
-            changed: false,
-            retired: Vec::new(),
-            default_route,
-        });
+        return Ok(Vec::new());
     }
 
-    let retired = st.update(move |d| Ok(apply_converge(d))).await?;
-    Ok(ConvergeOutcome {
-        changed: true,
-        retired,
-        default_route,
-    })
+    st.update(move |d| Ok(apply_converge(d))).await
 }
 
-/// Обрабатывает `tunnel.deleted` под `op_lock` и возвращает аккаунты к снятию регистрации (п. 1, п. 2).
-async fn handle_tunnel_deleted(
-    st: &St,
-    tunnel_id: String,
-) -> Result<(bool, Vec<WarpAccount>, Option<(String, Vec<String>)>), FreeVpnError> {
+/// Обрабатывает `tunnel.deleted` под `op_lock` и возвращает аккаунты к снятию регистрации.
+async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<Vec<WarpAccount>, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
-    let default_route = st
-        .data()
-        .config
-        .warp_api_route
-        .as_ref()
-        .map(FetchRoute::to_tuple);
-    let (changed, retired) = st
+    let (_changed, retired) = st
         .update(move |d| Ok(d.remove_deleted_tunnel(&tunnel_id)))
         .await?;
-    Ok((changed, retired, default_route))
+    Ok(retired)
 }
 
-async fn lifecycle(core: &Core, st: &St, retire_queue: &mut RetireQueue) -> u8 {
+async fn run_event_worker(core: Core, st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) {
+    while let Some(mut job) = ev_rx.recv().await {
+        loop {
+            match job {
+                EventJob::Converge(mut reason) => {
+                    let mut next_job = None;
+                    while let Ok(more) = ev_rx.try_recv() {
+                        match more {
+                            EventJob::Converge(r) => reason = r,
+                            other => {
+                                next_job = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    match converge(&core, &st).await {
+                        Ok(retired) => {
+                            for acct in retired {
+                                st.enqueue_retire(acct);
+                            }
+                        }
+                        Err(e) => log::warn(format_args!("сведение с ядром ({reason}): {e}")),
+                    }
+                    st.publish(reason).await;
+                    match next_job {
+                        Some(n) => job = n,
+                        None => break,
+                    }
+                }
+                EventJob::TunnelDeleted(id) => {
+                    match handle_tunnel_deleted(&st, id.clone()).await {
+                        Ok(retired) => {
+                            for acct in retired {
+                                st.enqueue_retire(acct);
+                            }
+                            st.publish("tunnel_deleted").await;
+                        }
+                        Err(e) => {
+                            log::warn(format_args!("туннель {id} не удалён из данных: {e}"))
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn lifecycle(
+    core: &Core,
+    st: &St,
+    retire_queue: &mut RetireQueue,
+    event_worker: &mut Option<JoinHandle<()>>,
+) -> u8 {
     let mut events = match core.events().await {
         Ok(ev) => ev,
         Err(gone) => return fail(exit::CORE_GONE, gone),
@@ -301,8 +295,8 @@ async fn lifecycle(core: &Core, st: &St, retire_queue: &mut RetireQueue) -> u8 {
             Err(gone) => return fail(exit::CORE_GONE, gone),
         }
     }
-    let startup_converge = match converge(core, st).await {
-        Ok(outcome) => outcome,
+    let startup_retired = match converge(core, st).await {
+        Ok(retired) => retired,
         Err(e) => {
             let code = if matches!(e, FreeVpnError::Storage(_)) {
                 exit::CONFIG
@@ -324,47 +318,31 @@ async fn lifecycle(core: &Core, st: &St, retire_queue: &mut RetireQueue) -> u8 {
     }
     log::info("готов");
 
-    // П. 1: фоновое снятие регистраций запускается строго после `POST /ready`.
-    retire_queue.start(st.fetch.clone());
-    if !startup_converge.retired.is_empty() {
-        retire_queue.enqueue(startup_converge.retired, startup_converge.default_route);
+    // Фоновое снятие регистраций запускается строго после `POST /ready`.
+    retire_queue.start(st.clone());
+    for acct in startup_retired {
+        st.enqueue_retire(acct);
     }
     st.publish("ready").await;
+
+    // П. 5: обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel::<EventJob>();
+    *event_worker = Some(tokio::spawn(run_event_worker(
+        core.clone(),
+        st.clone(),
+        ev_rx,
+    )));
 
     loop {
         match events.next().await {
             Ok(CoreEvent::Connected { .. }) => {
-                match converge(core, st).await {
-                    Ok(outcome) => {
-                        if !outcome.retired.is_empty() {
-                            retire_queue.enqueue(outcome.retired, outcome.default_route);
-                        }
-                    }
-                    Err(e) => log::warn(format_args!("сведение после переподключения: {e}")),
-                }
-                st.publish("connected").await;
+                let _ = ev_tx.send(EventJob::Converge("connected"));
             }
-            Ok(CoreEvent::TunnelChanged { id }) => {
-                match converge(core, st).await {
-                    Ok(outcome) => {
-                        if !outcome.retired.is_empty() {
-                            retire_queue.enqueue(outcome.retired, outcome.default_route);
-                        }
-                    }
-                    Err(e) => log::warn(format_args!("туннель {id} не перечитан: {e}")),
-                }
-                st.publish("tunnel_changed").await;
+            Ok(CoreEvent::TunnelChanged { .. }) => {
+                let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
             }
             Ok(CoreEvent::TunnelDeleted { id }) => {
-                match handle_tunnel_deleted(st, id.to_string()).await {
-                    Ok((_changed, retired, default_route)) => {
-                        if !retired.is_empty() {
-                            retire_queue.enqueue(retired, default_route);
-                        }
-                        st.publish("tunnel_deleted").await;
-                    }
-                    Err(e) => log::warn(format_args!("туннель {id} не удалён из данных: {e}")),
-                }
+                let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
             }
             Ok(_) => {}
             Err(gone) => return fail(exit::CORE_GONE, gone),

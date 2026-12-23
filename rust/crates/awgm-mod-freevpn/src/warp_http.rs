@@ -1,108 +1,92 @@
 //! Единый асинхронный HTTP-путь Cloudflare WARP поверх [`crate::fetch::FetchClient`].
 //!
 //! Реализует контракт Go-клиента (`internal/warpscout/account.go` и `service.go`):
-//! переход на запасной хост `api.cloudflareclient.com` при сетевых ошибках, TLS, 403, 429, 5xx
-//! (в том числе при новой регистрации и создании туннеля), запрет передачи токена на
-//! пользовательский relay, двухфазную привязку лицензии `PUT` + `GET /account`,
-//! откат незавершённой регистрации `DELETE /reg/{id}` и поддержку импортированных аккаунтов с токеном.
+//! переход на запасной хост `api.cloudflareclient.com` при сетевых ошибках, TLS, 403, 429, 5xx,
+//! запрет передачи токена на пользовательский relay, запись регистрации сразу после ответа
+//! Cloudflare и нового ключа до `PATCH`, двухфазную привязку лицензии `PUT` + `GET /account`,
+//! сохранение нового аккаунта при неудаче переноса лицензии (B5) и срок запроса 15 с.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::Read;
-use std::pin::Pin;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use awgm_store::StoreHandle;
 use serde_json::json;
 
-use crate::data::ModuleData;
+use crate::data::{ModuleData, PendingCreate, read_store, update_store};
 use crate::error::FreeVpnError;
-use crate::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
+use crate::fetch::{FetchClient, FetchRequest};
+use crate::log;
 use crate::warp::{
     self, API_BASE_ALT, API_BASE_PRIMARY, AccountMeta, ApplyRequest, CloudflareApiError,
-    ConfOptions, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, LicenseWarning, Protocol, PublicWarpAccount,
-    RegisterRequest, TargetMode, TokenOrigin, TunnelDirectory, WarpAccount, WarpCreatePlan,
+    DEFAULT_TUNNEL_IPV4, LicenseWarning, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
+    TokenOrigin, TunnelRef, WarpAccount, WarpCreatePlan,
 };
 
 const CF_CLIENT_VERSION: &str = "a-6.11-2223";
 const CF_USER_AGENT: &str = "okhttp/3.12.1";
+/// Срок HTTP-запроса к Cloudflare WARP API (как в 2.x, п. 5).
+pub const WARP_API_TIMEOUT_SEC: u64 = 15;
+const WARP_API_MAX_BYTES: u64 = 64 << 10;
 
-pub type TransportReply = (u16, BTreeMap<String, String>, String);
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Асинхронный HTTPS-транспорт для операций Cloudflare WARP.
-/// В бою вызывает [`FetchClient::request`] (`tokio::process` + `select!`);
-/// в тестах позволяет проверять полный рабочий путь без сети.
-pub trait WarpTransport: Send + Sync {
-    fn request<'a>(
-        &'a self,
-        method: &'a str,
-        url: &'a str,
-        headers: &'a [(&'a str, &'a str)],
-        body: &'a str,
-    ) -> BoxFuture<'a, Result<TransportReply, FetchError>>;
-
-    fn stamped_route(&self) -> Option<FetchRoute> {
-        None
-    }
+/// Входные параметры регистрации или перевыпуска основного слота WARP.
+pub struct RegisterParams<'a> {
+    pub tunnels: &'a [TunnelRef],
+    pub req: &'a RegisterRequest,
+    pub secret: [u8; 32],
+    pub now_unix: i64,
+    pub route: Option<(String, Vec<String>)>,
 }
 
-/// Боевой транспорт поверх `awgm-fetch request`.
-pub struct FetchWarpTransport {
-    fetch: FetchClient,
-    route: Option<(String, Vec<String>)>,
-}
-
-impl FetchWarpTransport {
-    pub fn new(fetch: FetchClient, route: Option<(String, Vec<String>)>) -> Self {
-        Self { fetch, route }
-    }
-}
-
-impl WarpTransport for FetchWarpTransport {
-    fn request<'a>(
-        &'a self,
-        method: &'a str,
-        url: &'a str,
-        headers: &'a [(&'a str, &'a str)],
-        body: &'a str,
-    ) -> BoxFuture<'a, Result<TransportReply, FetchError>> {
-        Box::pin(async move {
-            self.fetch
-                .request(FetchRequest {
-                    method,
-                    url,
-                    headers,
-                    body,
-                    route: self.route.as_ref(),
-                    timeout_sec: None,
-                    max_bytes: None,
-                })
-                .await
-        })
-    }
-
-    fn stamped_route(&self) -> Option<FetchRoute> {
-        self.route
-            .as_ref()
-            .and_then(|(ifname, dns)| FetchRoute::new(ifname, dns).ok())
-    }
-}
-
-/// Итог удалённой части регистрации до чистой фиксации в `ModuleData`.
-pub struct RegisterPlan {
-    pub account: WarpAccount,
-    pub public: PublicWarpAccount,
+/// Итог регистрации / перевыпуска основного слота WARP (новая запись уже сохранена на диске).
+pub struct RegisterOutcome {
+    pub account: PublicWarpAccount,
     pub retired_account: Option<WarpAccount>,
-    pub fresh_created: bool,
+    pub abandoned: Vec<WarpAccount>,
 }
 
-struct LicenseOutcome {
-    put_meta: AccountMeta,
-    get_meta: Option<AccountMeta>,
+/// Входные параметры создания нового туннеля с выделенной регистрацией (`reuseAccount=false`).
+pub struct CreateNewParams<'a> {
+    pub tunnels: &'a [TunnelRef],
+    pub used_ipv4: &'a [String],
+    pub req: &'a ApplyRequest,
+    pub secret: [u8; 32],
+    pub now_unix: i64,
+    pub route: Option<(String, Vec<String>)>,
+}
+
+struct ApiCall<'a> {
+    method: &'a str,
+    base: &'a str,
+    path: &'a str,
+    token: &'a str,
+    body_json: Option<&'a str>,
+    is_license_request: bool,
+    route: Option<&'a (String, Vec<String>)>,
+}
+
+enum PersistTarget {
+    PrimaryAccount { custom_ipv4: Option<String> },
+    PendingTunnel { mode: TargetMode },
+}
+
+enum RegStepError {
+    Api(CloudflareApiError),
+    Storage(FreeVpnError),
 }
 
 fn is_official_base(base: &str) -> bool {
     let base = base.trim().trim_end_matches('/');
     base == API_BASE_PRIMARY.trim_end_matches('/') || base == API_BASE_ALT.trim_end_matches('/')
+}
+
+fn token_origin_for_base(base: &str) -> TokenOrigin {
+    if is_official_base(base) {
+        TokenOrigin::Official
+    } else {
+        TokenOrigin::CustomRelay(base.trim_end_matches('/').to_owned())
+    }
 }
 
 fn cf_unknown_origin_error() -> CloudflareApiError {
@@ -142,37 +126,40 @@ fn bases_for_origin(origin: &TokenOrigin) -> Result<Vec<String>, CloudflareApiEr
 }
 
 async fn api_request_once(
-    transport: &dyn WarpTransport,
-    method: &str,
-    base: &str,
-    path: &str,
-    token: &str,
-    body_json: Option<&str>,
-    is_license_request: bool,
+    fetch: &FetchClient,
+    call: ApiCall<'_>,
 ) -> Result<String, CloudflareApiError> {
     let url = format!(
         "{}/{}",
-        base.trim_end_matches('/'),
-        path.trim_start_matches('/')
+        call.base.trim_end_matches('/'),
+        call.path.trim_start_matches('/')
     );
-    let auth = if token.is_empty() {
+    let auth = if call.token.is_empty() {
         None
     } else {
-        Some(format!("Bearer {token}"))
+        Some(format!("Bearer {}", call.token))
     };
     let mut headers: Vec<(&str, &str)> = vec![
         ("CF-Client-Version", CF_CLIENT_VERSION),
         ("User-Agent", CF_USER_AGENT),
         ("Accept", "application/json"),
     ];
-    if body_json.is_some() {
+    if call.body_json.is_some() {
         headers.push(("Content-Type", "application/json"));
     }
     if let Some(ref auth_val) = auth {
         headers.push(("Authorization", auth_val.as_str()));
     }
-    let (status, _headers, body) = transport
-        .request(method, &url, &headers, body_json.unwrap_or(""))
+    let (status, _headers, body) = fetch
+        .request(FetchRequest {
+            method: call.method,
+            url: &url,
+            headers: &headers,
+            body: call.body_json.unwrap_or(""),
+            route: call.route,
+            timeout_sec: Some(WARP_API_TIMEOUT_SEC),
+            max_bytes: Some(WARP_API_MAX_BYTES),
+        })
         .await
         .map_err(CloudflareApiError::from_fetch_error)?;
     if (200..300).contains(&status) {
@@ -181,35 +168,21 @@ async fn api_request_once(
         Err(CloudflareApiError::from_response(
             status,
             body.as_bytes(),
-            is_license_request,
+            call.is_license_request,
         ))
     }
 }
 
-async fn request_with_origin(
-    transport: &dyn WarpTransport,
-    method: &str,
-    path: &str,
-    token: &str,
-    body_json: Option<&str>,
-    origin: &TokenOrigin,
-    is_license_request: bool,
-) -> Result<String, CloudflareApiError> {
-    let bases = bases_for_origin(origin)?;
+/// Единый цикл перебора хостов Cloudflare (`api.devices.cloudflare.com` → `api.cloudflareclient.com`).
+async fn try_bases<'a, T, F, Fut>(bases: &'a [String], mut op: F) -> Result<T, CloudflareApiError>
+where
+    F: FnMut(usize, &'a str) -> Fut,
+    Fut: Future<Output = Result<T, CloudflareApiError>>,
+{
     let mut first_err = None;
     for (idx, base) in bases.iter().enumerate() {
-        match api_request_once(
-            transport,
-            method,
-            base,
-            path,
-            token,
-            body_json,
-            is_license_request,
-        )
-        .await
-        {
-            Ok(body) => return Ok(body),
+        match op(idx, base.as_str()).await {
+            Ok(val) => return Ok(val),
             Err(err) => {
                 if !err.should_retry_fallback() {
                     return Err(err);
@@ -223,203 +196,257 @@ async fn request_with_origin(
             }
         }
     }
-    Err(first_err.unwrap_or_else(|| {
-        CloudflareApiError::Transport {
-            message: "нет доступного адреса Cloudflare API".to_owned(),
-            retryable: false,
-        }
+    Err(first_err.unwrap_or_else(|| CloudflareApiError::Transport {
+        message: "нет доступного адреса Cloudflare API".to_owned(),
+        retryable: false,
+        ambiguous: false,
     }))
 }
 
 async fn rollback_failed_registration(
-    transport: &dyn WarpTransport,
+    fetch: &FetchClient,
     base: &str,
     id: &str,
     token: &str,
-) {
+    route: Option<&(String, Vec<String>)>,
+) -> bool {
     let path = format!("/reg/{id}");
-    if let Err(err) = api_request_once(transport, "DELETE", base, &path, token, None, false).await {
-        crate::log::warn(format_args!(
-            "незавершённая регистрация WARP не снята удалённо: {}",
-            err.short_reason()
-        ));
+    match api_request_once(
+        fetch,
+        ApiCall {
+            method: "DELETE",
+            base,
+            path: &path,
+            token,
+            body_json: None,
+            is_license_request: false,
+            route,
+        },
+    )
+    .await
+    {
+        Ok(_) => true,
+        Err(err) => {
+            log::warn(format_args!(
+                "незавершённая регистрация WARP не снята удалённо: {}",
+                err.short_reason()
+            ));
+            false
+        }
     }
 }
 
+async fn persist_target_account(
+    store: &StoreHandle<ModuleData>,
+    target: &PersistTarget,
+    mut account: WarpAccount,
+) -> Result<WarpAccount, FreeVpnError> {
+    match target {
+        PersistTarget::PrimaryAccount { custom_ipv4 } => {
+            if let Some(v4) = custom_ipv4 {
+                account.address_v4 = v4.clone();
+            }
+            let saved = account.clone();
+            update_store(store, move |d| {
+                d.account = Some(saved);
+                Ok(())
+            })
+            .await?;
+            Ok(account)
+        }
+        PersistTarget::PendingTunnel { mode } => {
+            let entry = PendingCreate {
+                tunnel_mode: *mode,
+                account: account.clone(),
+                temp_created: true,
+            };
+            update_store(store, move |d| {
+                d.pending_create = Some(entry);
+                Ok(())
+            })
+            .await?;
+            Ok(account)
+        }
+    }
+}
+
+struct NewRegState {
+    abandoned: Mutex<Vec<WarpAccount>>,
+    wrote_disk: AtomicBool,
+}
+
 async fn register_new_on_base(
-    transport: &dyn WarpTransport,
+    fetch: &FetchClient,
+    store: &StoreHandle<ModuleData>,
     base: &str,
-    pub_key: &str,
-    priv_key: &str,
-    now_unix: i64,
-) -> Result<WarpAccount, CloudflareApiError> {
-    let body = json!({"key": pub_key}).to_string();
-    let reg_body = api_request_once(transport, "POST", base, "/reg", "", Some(&body), false).await?;
+    input: &NewRegInput<'_>,
+    state: &NewRegState,
+) -> Result<WarpAccount, RegStepError> {
+    let body = json!({"key": input.pub_key}).to_string();
+    let reg_body = api_request_once(
+        fetch,
+        ApiCall {
+            method: "POST",
+            base,
+            path: "/reg",
+            token: "",
+            body_json: Some(&body),
+            is_license_request: false,
+            route: input.route,
+        },
+    )
+    .await
+    .map_err(RegStepError::Api)?;
     let (id, token, warp_enabled) = warp::registration_status(reg_body.as_bytes())
-        .map_err(|e| CloudflareApiError::Parse(e.to_string()))?;
+        .map_err(|e| RegStepError::Api(CloudflareApiError::Parse(e.to_string())))?;
+    let origin = token_origin_for_base(base);
+
     let mut patch_body = None;
     if !warp_enabled {
+        // П. 1: сохраняем id/token на диск сразу после ответа POST /reg, до PATCH warp_enabled.
+        let prelim = warp::preliminary_registration_account(
+            id.clone(),
+            token.clone(),
+            input.priv_key,
+            input.pub_key,
+            input.now_unix,
+            origin.clone(),
+        );
+        let prelim = match persist_target_account(store, &input.target, prelim).await {
+            Ok(saved) => {
+                state.wrote_disk.store(true, Ordering::Relaxed);
+                saved
+            }
+            Err(err) => {
+                let _ = rollback_failed_registration(fetch, base, &id, &token, input.route).await;
+                return Err(RegStepError::Storage(err));
+            }
+        };
+
         let path = format!("/reg/{id}");
         let patch = json!({"warp_enabled": true}).to_string();
-        match api_request_once(transport, "PATCH", base, &path, &token, Some(&patch), false).await {
+        match api_request_once(
+            fetch,
+            ApiCall {
+                method: "PATCH",
+                base,
+                path: &path,
+                token: &token,
+                body_json: Some(&patch),
+                is_license_request: false,
+                route: input.route,
+            },
+        )
+        .await
+        {
             Ok(resp) => {
                 if !resp.trim().is_empty() {
                     patch_body = Some(resp);
                 }
             }
             Err(err) => {
-                rollback_failed_registration(transport, base, &id, &token).await;
-                return Err(err);
+                if !rollback_failed_registration(fetch, base, &id, &token, input.route).await
+                    && let Ok(mut list) = state.abandoned.lock()
+                {
+                    list.push(prelim);
+                }
+                return Err(RegStepError::Api(err));
             }
         }
     }
+
     match warp::parse_registration_response_with_patch(
         reg_body.as_bytes(),
         patch_body.as_deref().map(str::as_bytes),
-        priv_key,
-        pub_key,
-        now_unix,
+        input.priv_key,
+        input.pub_key,
+        input.now_unix,
     ) {
         Ok((mut account, _)) => {
-            account.token_origin = if is_official_base(base) {
-                TokenOrigin::Official
-            } else {
-                TokenOrigin::CustomRelay(base.trim_end_matches('/').to_owned())
-            };
-            Ok(account)
+            account.token_origin = origin;
+            match persist_target_account(store, &input.target, account).await {
+                Ok(saved) => {
+                    state.wrote_disk.store(true, Ordering::Relaxed);
+                    Ok(saved)
+                }
+                Err(err) => {
+                    let _ =
+                        rollback_failed_registration(fetch, base, &id, &token, input.route).await;
+                    Err(RegStepError::Storage(err))
+                }
+            }
         }
         Err(err) => {
-            rollback_failed_registration(transport, base, &id, &token).await;
-            Err(CloudflareApiError::Parse(err.to_string()))
+            let failed_acct = warp::preliminary_registration_account(
+                id.clone(),
+                token.clone(),
+                input.priv_key,
+                input.pub_key,
+                input.now_unix,
+                origin,
+            );
+            if !rollback_failed_registration(fetch, base, &id, &token, input.route).await
+                && let Ok(mut list) = state.abandoned.lock()
+            {
+                list.push(failed_acct);
+            }
+            Err(RegStepError::Api(CloudflareApiError::Parse(err.to_string())))
         }
     }
 }
 
-async fn rotate_key_on_base(
-    transport: &dyn WarpTransport,
-    base: &str,
-    existing: &WarpAccount,
-    new_pub_key: &str,
-    new_priv_key: &str,
+struct NewRegInput<'a> {
+    bases: &'a [String],
+    pub_key: &'a str,
+    priv_key: &'a str,
     now_unix: i64,
-) -> Result<WarpAccount, CloudflareApiError> {
-    let path = format!("/reg/{}", existing.id);
-    let body = json!({"key": new_pub_key}).to_string();
-    let resp = api_request_once(
-        transport,
-        "PATCH",
-        base,
-        &path,
-        &existing.token,
-        Some(&body),
-        false,
-    )
-    .await?;
-    warp::parse_rotation_account_response(
-        resp.as_bytes(),
-        existing,
-        new_priv_key,
-        new_pub_key,
-        now_unix,
-    )
-    .map_err(|e| CloudflareApiError::Parse(e.to_string()))
+    route: Option<&'a (String, Vec<String>)>,
+    target: PersistTarget,
 }
 
-/// Новая регистрация с переходом на запасной хост при ошибке сети, TLS, 403, 429, 5xx (п. 5).
-async fn register_new_with_fallback(
-    transport: &dyn WarpTransport,
-    relay_base: &str,
-    pub_key: &str,
-    priv_key: &str,
-    now_unix: i64,
-) -> Result<WarpAccount, CloudflareApiError> {
-    let bases = bases_for_request_relay(relay_base);
-    let mut first_err = None;
-    for (idx, base) in bases.iter().enumerate() {
-        match register_new_on_base(transport, base, pub_key, priv_key, now_unix).await {
-            Ok(account) => return Ok(account),
-            Err(err) => {
-                if !err.should_retry_fallback() {
-                    return Err(err);
+async fn register_new_persisted(
+    fetch: &FetchClient,
+    store: &StoreHandle<ModuleData>,
+    input: NewRegInput<'_>,
+) -> Result<(WarpAccount, Vec<WarpAccount>), (FreeVpnError, Vec<WarpAccount>, bool)> {
+    let state = NewRegState {
+        abandoned: Mutex::new(Vec::new()),
+        wrote_disk: AtomicBool::new(false),
+    };
+    let storage_err = Mutex::new(None);
+    let input_ref = &input;
+    let state_ref = &state;
+    let storage_err_ref = &storage_err;
+    let res = try_bases(input.bases, |_idx, base| async move {
+        match register_new_on_base(fetch, store, base, input_ref, state_ref).await {
+            Ok(account) => Ok(account),
+            Err(RegStepError::Api(err)) => Err(err),
+            Err(RegStepError::Storage(err)) => {
+                if let Ok(mut slot) = storage_err_ref.lock() {
+                    *slot = Some(err);
                 }
-                if idx + 1 >= bases.len() {
-                    return Err(first_err.take().unwrap_or(err));
-                }
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
+                Err(CloudflareApiError::Parse("storage".to_owned()))
             }
         }
-    }
-    Err(first_err.unwrap_or_else(|| CloudflareApiError::Transport {
-        message: "нет доступного адреса Cloudflare API".to_owned(),
-        retryable: false,
-    }))
-}
+    })
+    .await;
 
-/// Полный цикл регистрации / ротации с переходом на запасной хост Cloudflare (п. 5).
-async fn register_flow_with_fallback(
-    transport: &dyn WarpTransport,
-    relay_base: &str,
-    existing: Option<&WarpAccount>,
-    pub_key: &str,
-    priv_key: &str,
-    now_unix: i64,
-) -> Result<(WarpAccount, bool, bool), CloudflareApiError> {
-    let use_custom_relay = !relay_base.trim().is_empty();
-    let can_rotate = !use_custom_relay
-        && existing.is_some_and(|e| {
-            e.token_origin.is_official()
-                && e.has_token
-                && !e.id.is_empty()
-                && !e.token.is_empty()
-        });
-    let bases = bases_for_request_relay(relay_base);
-    let mut first_err = None;
-    for (idx, base) in bases.iter().enumerate() {
-        let attempt = if can_rotate
-            && let Some(existing) = existing
-        {
-            match rotate_key_on_base(transport, base, existing, pub_key, priv_key, now_unix).await {
-                Ok(account) => Ok((account, false, false)),
-                Err(err) if err.is_not_found() => {
-                    register_new_on_base(transport, base, pub_key, priv_key, now_unix)
-                        .await
-                        .map(|fresh| (fresh, true, true))
-                }
-                Err(err) => Err(err),
+    let abandoned_list = state
+        .abandoned
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner());
+    let wrote = state.wrote_disk.load(Ordering::Relaxed);
+    match res {
+        Ok(account) => Ok((account, abandoned_list)),
+        Err(api_err) => {
+            if let Ok(mut slot) = storage_err.lock()
+                && let Some(err) = slot.take()
+            {
+                return Err((err, abandoned_list, wrote));
             }
-        } else {
-            register_new_on_base(transport, base, pub_key, priv_key, now_unix)
-                .await
-                .map(|fresh| (fresh, false, true))
-        };
-        match attempt {
-            Ok(res) => return Ok(res),
-            Err(err) => {
-                if !err.should_retry_fallback() {
-                    return Err(err);
-                }
-                if idx + 1 >= bases.len() {
-                    return Err(first_err.take().unwrap_or(err));
-                }
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
+            Err((api_err.to_domain_error(), abandoned_list, wrote))
         }
     }
-    Err(first_err.unwrap_or_else(|| CloudflareApiError::Transport {
-        message: "нет доступного адреса Cloudflare API".to_owned(),
-        retryable: false,
-    }))
-}
-
-fn parse_put_license_response(body: &str) -> AccountMeta {
-    if body.trim().is_empty() {
-        return AccountMeta::default();
-    }
-    serde_json::from_str::<AccountMeta>(body).unwrap_or_default()
 }
 
 fn parse_account_meta_response(body: &str) -> Result<AccountMeta, CloudflareApiError> {
@@ -457,178 +484,165 @@ fn parse_account_meta_response(body: &str) -> Result<AccountMeta, CloudflareApiE
 }
 
 async fn put_license_on_base(
-    transport: &dyn WarpTransport,
+    fetch: &FetchClient,
     base: &str,
     account: &WarpAccount,
     license: &str,
-) -> Result<AccountMeta, CloudflareApiError> {
+    route: Option<&(String, Vec<String>)>,
+) -> Result<(), CloudflareApiError> {
     let license = license.trim();
     if license.is_empty() {
-        return Err(CloudflareApiError::from_response(
-            400,
-            b"empty license",
-            true,
-        ));
+        return Err(CloudflareApiError::from_response(400, b"empty license", true));
     }
     let path = format!("/reg/{}/account", account.id);
     let body = json!({"license": license}).to_string();
-    let resp = api_request_once(
-        transport,
-        "PUT",
-        base,
-        &path,
-        &account.token,
-        Some(&body),
-        true,
-    )
-    .await?;
-    Ok(parse_put_license_response(&resp))
-}
-
-async fn get_account_meta_on_base(
-    transport: &dyn WarpTransport,
-    base: &str,
-    account: &WarpAccount,
-) -> Result<AccountMeta, CloudflareApiError> {
-    let path = format!("/reg/{}/account", account.id);
-    let body = api_request_once(transport, "GET", base, &path, &account.token, None, false).await?;
-    parse_account_meta_response(&body)
-}
-
-async fn apply_license_with(
-    transport: &dyn WarpTransport,
-    account: &WarpAccount,
-    license: &str,
-    origin: &TokenOrigin,
-) -> Result<LicenseOutcome, CloudflareApiError> {
-    let bases = bases_for_origin(origin)?;
-    let mut first_err = None;
-    let mut success: Option<(usize, AccountMeta, Result<AccountMeta, CloudflareApiError>)> = None;
-    for (idx, base) in bases.iter().enumerate() {
-        let put_res = put_license_on_base(transport, base, account, license).await;
-        match put_res {
-            Ok(put_meta) => {
-                let get_res = get_account_meta_on_base(transport, base, account).await;
-                success = Some((idx, put_meta, get_res));
-                break;
-            }
-            Err(err) => {
-                if !err.should_retry_fallback() {
-                    return Err(err);
-                }
-                if idx + 1 >= bases.len() {
-                    return Err(first_err.take().unwrap_or(err));
-                }
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
-        }
-    }
-    let (put_idx, put_meta, get_result) = success.ok_or_else(|| {
-        first_err.take().unwrap_or_else(|| CloudflareApiError::Transport {
-            message: "нет доступного адреса Cloudflare API".to_owned(),
-            retryable: false,
-        })
-    })?;
-    let get_meta = match get_result {
-        Ok(meta) => Some(meta),
-        Err(err) if err.should_retry_fallback() => {
-            let mut verified = None;
-            for (idx, base) in bases.iter().enumerate() {
-                if idx == put_idx {
-                    continue;
-                }
-                match get_account_meta_on_base(transport, base, account).await {
-                    Ok(meta) => {
-                        verified = Some(meta);
-                        break;
-                    }
-                    Err(retry_err) if !retry_err.should_retry_fallback() => break,
-                    Err(_) => {}
-                }
-            }
-            verified
-        }
-        Err(_) => None,
-    };
-    Ok(LicenseOutcome { put_meta, get_meta })
-}
-
-async fn delete_registration_with(
-    transport: &dyn WarpTransport,
-    account: &WarpAccount,
-) -> Result<(), CloudflareApiError> {
-    let path = format!("/reg/{}", account.id);
-    let _ = request_with_origin(
-        transport,
-        "DELETE",
-        &path,
-        &account.token,
-        None,
-        &account.token_origin,
-        false,
+    let _ = api_request_once(
+        fetch,
+        ApiCall {
+            method: "PUT",
+            base,
+            path: &path,
+            token: &account.token,
+            body_json: Some(&body),
+            is_license_request: true,
+            route,
+        },
     )
     .await?;
     Ok(())
 }
 
-/// Снимает регистрацию лучшим усилием только для аккаунта с токеном и известным `TokenOrigin`.
-pub async fn retire_account_with(
-    transport: &dyn WarpTransport,
+async fn get_account_meta_on_base(
+    fetch: &FetchClient,
+    base: &str,
     account: &WarpAccount,
-) -> Result<(), CloudflareApiError> {
-    if !account.can_retire_remotely() {
-        return Ok(());
-    }
-    delete_registration_with(transport, account).await
+    route: Option<&(String, Vec<String>)>,
+) -> Result<AccountMeta, CloudflareApiError> {
+    let path = format!("/reg/{}/account", account.id);
+    let body = api_request_once(
+        fetch,
+        ApiCall {
+            method: "GET",
+            base,
+            path: &path,
+            token: &account.token,
+            body_json: None,
+            is_license_request: false,
+            route,
+        },
+    )
+    .await?;
+    parse_account_meta_response(&body)
 }
 
+async fn verify_license_meta(
+    fetch: &FetchClient,
+    bases: &[String],
+    put_idx: usize,
+    account: &WarpAccount,
+    route: Option<&(String, Vec<String>)>,
+) -> Option<AccountMeta> {
+    let first = get_account_meta_on_base(fetch, &bases[put_idx], account, route).await;
+    match first {
+        Ok(meta) => Some(meta),
+        Err(err) if err.should_retry_fallback() => {
+            let others: Vec<String> = bases
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| *idx != put_idx)
+                .map(|(_, b)| b.clone())
+                .collect();
+            if others.is_empty() {
+                return None;
+            }
+            try_bases(&others, |_idx, base| async move {
+                get_account_meta_on_base(fetch, base, account, route).await
+            })
+            .await
+            .ok()
+        }
+        Err(_) => None,
+    }
+}
+
+async fn apply_license(
+    fetch: &FetchClient,
+    account: &WarpAccount,
+    license: &str,
+    origin: &TokenOrigin,
+    route: Option<&(String, Vec<String>)>,
+) -> Result<Option<AccountMeta>, CloudflareApiError> {
+    let bases = bases_for_origin(origin)?;
+    let put_idx = try_bases(&bases, |idx, base| async move {
+        put_license_on_base(fetch, base, account, license, route).await?;
+        Ok(idx)
+    })
+    .await?;
+    Ok(verify_license_meta(fetch, &bases, put_idx, account, route).await)
+}
+
+/// Снимает регистрацию лучшим усилием только для аккаунта с токеном и известным `TokenOrigin`.
 pub async fn retire_account(
     fetch: &FetchClient,
     account: &WarpAccount,
     route: Option<(String, Vec<String>)>,
 ) -> Result<(), CloudflareApiError> {
-    let effective = route.or_else(|| account.api_route.as_ref().map(FetchRoute::to_tuple));
-    let transport = FetchWarpTransport::new(fetch.clone(), effective);
-    retire_account_with(&transport, account).await
-}
-
-fn stamp_account_route(account: &mut WarpAccount, transport: &dyn WarpTransport) {
-    if let Some(route) = transport.stamped_route() {
-        account.api_route = Some(route);
+    if !account.can_retire_remotely() {
+        return Ok(());
     }
+    let bases = bases_for_origin(&account.token_origin)?;
+    let path = format!("/reg/{}", account.id);
+    let _ = try_bases(&bases, |_idx, base| {
+        let route_ref = route.as_ref();
+        let path_ref = path.as_str();
+        async move {
+            api_request_once(
+                fetch,
+                ApiCall {
+                    method: "DELETE",
+                    base,
+                    path: path_ref,
+                    token: &account.token,
+                    body_json: None,
+                    is_license_request: false,
+                    route: route_ref,
+                },
+            )
+            .await
+        }
+    })
+    .await?;
+    Ok(())
 }
 
 /// Регистрация или перевыпуск основного слота WARP (единый асинхронный рабочий путь).
-pub async fn register_account_with(
-    transport: &dyn WarpTransport,
-    data: &ModuleData,
-    tunnels: Option<&(dyn TunnelDirectory + Sync)>,
-    req: &RegisterRequest,
-    new_secret_bytes: [u8; 32],
-    now_unix: i64,
-) -> Result<RegisterPlan, FreeVpnError> {
-    let relay_base = warp::normalize_relay_base_url(&req.relay_url)?;
+///
+/// - При ротации новый ключ записывается на диск **до `PATCH`**; при определённом отказе
+///   восстанавливается прежний ключ, при неопределённом (сеть/таймаут/5xx) новый ключ
+///   остаётся на диске.
+/// - Новая регистрация (`POST /reg`) записывается на диск сразу после ответа Cloudflare.
+/// - По B5 (п. 11) при неудачном переносе платной лицензии новый аккаунт сохраняется,
+///   а прежняя регистрация у Cloudflare не снимается.
+pub async fn register_account(
+    fetch: &FetchClient,
+    store: &StoreHandle<ModuleData>,
+    params: RegisterParams<'_>,
+) -> Result<RegisterOutcome, FreeVpnError> {
+    let relay_base = warp::normalize_relay_base_url(&params.req.relay_url)?;
+    let data = read_store(store);
     let old = data.account.clone();
     if let Some(existing) = &old
-        && !req.force
+        && !params.req.force
     {
-        return Ok(RegisterPlan {
-            account: existing.clone(),
-            public: existing.to_public(),
+        return Ok(RegisterOutcome {
+            account: existing.to_public(),
             retired_account: None,
-            fresh_created: false,
+            abandoned: Vec::new(),
         });
     }
     if let Some(existing) = &old {
-        let Some(tunnels) = tunnels else {
-            return Err(FreeVpnError::TunnelsUnavailable(
-                "туннели ядра недоступны: список ключей не получен".to_owned(),
-            ));
-        };
-        let keys = tunnels.list_keys()?;
-        let owners = warp::key_owners_in_list(&keys, &data.tunnel_accounts, &existing.public_key);
+        let owners =
+            warp::key_owners_in_list(params.tunnels, &data.tunnel_accounts, &existing.public_key);
         if let Some(owner) = owners.first() {
             return Err(FreeVpnError::KeyInUse(format!(
                 "ключ текущего аккаунта используется туннелем {:?}",
@@ -637,91 +651,267 @@ pub async fn register_account_with(
         }
     }
 
-    let (priv_b64, pub_b64) = warp::keypair_from_secret_bytes(new_secret_bytes);
+    let (priv_b64, pub_b64) = warp::keypair_from_secret_bytes(params.secret);
     let use_custom_relay = !relay_base.is_empty();
-    if use_custom_relay && warp::should_carry_license(old.as_ref()) {
-        return Err(FreeVpnError::Conflict(
-            "лицензия WARP+ не переносится через пользовательский relay — прежний аккаунт сохранён"
-                .to_owned(),
-        ));
-    }
+    let custom_ipv4 = old
+        .as_ref()
+        .map(|e| e.address_v4.trim())
+        .filter(|v| !v.is_empty() && *v != DEFAULT_TUNNEL_IPV4)
+        .map(str::to_owned);
+    let bases = bases_for_request_relay(&relay_base);
+    let can_rotate = !use_custom_relay
+        && old.as_ref().is_some_and(|e| {
+            e.token_origin.is_official()
+                && e.has_token
+                && !e.id.is_empty()
+                && !e.token.is_empty()
+        });
 
-    let (mut next, old_not_found, fresh_created) = register_flow_with_fallback(
-        transport,
-        &relay_base,
-        old.as_ref(),
-        &pub_b64,
-        &priv_b64,
-        now_unix,
-    )
-    .await
-    .map_err(|e| e.to_domain_error())?;
+    let mut old_not_found = false;
+    let mut start_base_idx = 0usize;
+    let mut rotated_already_persisted = false;
 
-    if let Some(existing) = &old
-        && existing.id != next.id
-        && warp::should_carry_license(Some(existing))
+    if can_rotate
+        && let Some(existing) = &old
     {
-        let origin = next.token_origin.clone();
-        let outcome = match apply_license_with(transport, &next, &existing.license, &origin).await {
-            Ok(outcome) => outcome,
+        // П. 1: записываем новый ключ на диск ДО PATCH, чтобы не потерять его при обрыве/сбое.
+        let mut pre_rotated = existing.clone();
+        pre_rotated.private_key = priv_b64.clone();
+        pre_rotated.public_key = pub_b64.clone();
+        update_store(store, move |d| {
+            d.account = Some(pre_rotated);
+            Ok(())
+        })
+        .await?;
+        rotated_already_persisted = true;
+
+        let any_ambiguous = AtomicBool::new(false);
+        let last_idx = AtomicUsize::new(0);
+        let path = format!("/reg/{}", existing.id);
+        let body = json!({"key": pub_b64}).to_string();
+        let route_ref = params.route.as_ref();
+        let now_unix = params.now_unix;
+
+        let patch_res = try_bases(&bases, |idx, base| {
+            last_idx.store(idx, Ordering::Relaxed);
+            let path_ref = path.as_str();
+            let body_ref = body.as_str();
+            let any_amb = &any_ambiguous;
+            let priv_ref = priv_b64.as_str();
+            let pub_ref = pub_b64.as_str();
+            async move {
+                let resp = match api_request_once(
+                    fetch,
+                    ApiCall {
+                        method: "PATCH",
+                        base,
+                        path: path_ref,
+                        token: &existing.token,
+                        body_json: Some(body_ref),
+                        is_license_request: false,
+                        route: route_ref,
+                    },
+                )
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        if err.is_ambiguous_mutation() {
+                            any_amb.store(true, Ordering::Relaxed);
+                        }
+                        return Err(err);
+                    }
+                };
+                match warp::parse_rotation_account_response(
+                    resp.as_bytes(),
+                    existing,
+                    priv_ref,
+                    pub_ref,
+                    now_unix,
+                ) {
+                    Ok(acct) => Ok(acct),
+                    Err(e) => {
+                        // HTTP 2xx уже подтвердил смену ключа на сервере — не откатываем.
+                        any_amb.store(true, Ordering::Relaxed);
+                        Err(CloudflareApiError::Parse(e.to_string()))
+                    }
+                }
+            }
+        })
+        .await;
+
+        match patch_res {
+            Ok(mut rotated) => {
+                if let Some(v4) = &custom_ipv4 {
+                    rotated.address_v4 = v4.clone();
+                }
+                let public = rotated.to_public();
+                update_store(store, move |d| {
+                    d.account = Some(rotated);
+                    Ok(())
+                })
+                .await?;
+                return Ok(RegisterOutcome {
+                    account: public,
+                    retired_account: None,
+                    abandoned: Vec::new(),
+                });
+            }
+            Err(err) if err.is_not_found() => {
+                // Регистрация удалена у Cloudflare — переходим к новой регистрации POST /reg.
+                old_not_found = true;
+                start_base_idx = last_idx.load(Ordering::Relaxed);
+            }
             Err(err) => {
-                let _ = delete_registration_with(transport, &next).await;
+                if !any_ambiguous.load(Ordering::Relaxed) {
+                    // Определённый отказ (400/401/403/422/429/TLS/Unavailable):
+                    // сервер точно не принял новый ключ — возвращаем прежний.
+                    let restore = existing.clone();
+                    if let Err(re) = update_store(store, move |d| {
+                        d.account = Some(restore);
+                        Ok(())
+                    })
+                    .await
+                    {
+                        log::warn(format_args!(
+                            "не удалось восстановить прежний ключ WARP после отказа PATCH: {re}"
+                        ));
+                    }
+                } else {
+                    log::warn(
+                        "подтверждение смены ключа WARP не получено; новый ключ оставлен на диске",
+                    );
+                }
                 return Err(err.to_domain_error());
             }
-        };
-        warp::apply_license_meta(
-            &mut next,
-            &existing.license,
-            &outcome.put_meta,
-            outcome.get_meta.as_ref(),
-        );
+        }
     }
 
-    if let Some(existing) = &old
-        && !existing.address_v4.trim().is_empty()
-        && existing.address_v4 != DEFAULT_TUNNEL_IPV4
+    let reg_bases = &bases[start_base_idx..];
+    let (mut fresh, abandoned) = match register_new_persisted(
+        fetch,
+        store,
+        NewRegInput {
+            bases: reg_bases,
+            pub_key: &pub_b64,
+            priv_key: &priv_b64,
+            now_unix: params.now_unix,
+            route: params.route.as_ref(),
+            target: PersistTarget::PrimaryAccount { custom_ipv4 },
+        },
+    )
+    .await
     {
-        next.address_v4 = existing.address_v4.clone();
-    }
-    stamp_account_route(&mut next, transport);
+        Ok(res) => res,
+        Err((err, abandoned, wrote_disk)) => {
+            if wrote_disk || rotated_already_persisted {
+                let restore = old;
+                if let Err(re) = update_store(store, move |d| {
+                    d.account = restore;
+                    Ok(())
+                })
+                .await
+                {
+                    log::warn(format_args!(
+                        "не удалось восстановить прежний аккаунт WARP после сбоя регистрации: {re}"
+                    ));
+                }
+            }
+            // Возвращаем ошибку, не теряя сведения о неснятых временных регистрациях.
+            for acct in &abandoned {
+                let _ = retire_account(fetch, acct, params.route.clone()).await;
+            }
+            return Err(err);
+        }
+    };
 
-    let public = next.to_public();
+    // П. 11 (B5): при неудачном переносе лицензии новый аккаунт СОХРАНЯЕТСЯ,
+    // а прежняя регистрация у Cloudflare не снимается.
+    let mut keep_old = false;
+    if let Some(existing) = &old
+        && existing.id != fresh.id
+        && (existing.warp_plus
+            || existing.license_unverified
+            || warp::should_carry_license(Some(existing)))
+    {
+        if use_custom_relay {
+            log::warn(
+                "лицензия WARP+ не перенесена: записи, созданной через relay, её ключ не передаётся",
+            );
+            keep_old = true;
+        } else if existing.license.trim().is_empty() {
+            log::warn("лицензия WARP+ не перенесена: её ключ неизвестен");
+            keep_old = true;
+        } else {
+            let origin = fresh.token_origin.clone();
+            match apply_license(
+                fetch,
+                &fresh,
+                &existing.license,
+                &origin,
+                params.route.as_ref(),
+            )
+            .await
+            {
+                Ok(get_meta) => {
+                    warp::apply_license_meta(&mut fresh, &existing.license, get_meta.as_ref());
+                    let saved = fresh.clone();
+                    update_store(store, move |d| {
+                        d.account = Some(saved);
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Err(err) => {
+                    log::warn(format_args!(
+                        "лицензия WARP+ к новой регистрации не применена: {}",
+                        err.short_reason()
+                    ));
+                    keep_old = true;
+                }
+            }
+        }
+    }
+
+    let public = fresh.to_public();
     let retired_account = old.filter(|existing| {
-        existing.can_retire_remotely() && existing.id != public.id && !old_not_found
+        if !existing.can_retire_remotely() || existing.id == public.id || old_not_found {
+            return false;
+        }
+        if keep_old {
+            log::warn("прежняя регистрация с лицензией у Cloudflare не снята");
+            return false;
+        }
+        true
     });
-    Ok(RegisterPlan {
-        account: next,
-        public,
+    Ok(RegisterOutcome {
+        account: public,
         retired_account,
-        fresh_created,
+        abandoned,
     })
 }
 
-pub async fn register_account(
+/// Двухфазная привязка лицензии WARP+ (пустой ключ — ошибка 400, как в 2.x, п. 6).
+/// После успешного `PUT /account` ключ сразу записывается на диск (с `licenseUnverified=true`),
+/// затем подтверждается через `GET /account`.
+pub async fn set_license(
     fetch: &FetchClient,
-    data: &ModuleData,
-    tunnels: Option<&(dyn TunnelDirectory + Sync)>,
-    req: &RegisterRequest,
-    new_secret_bytes: [u8; 32],
-    now_unix: i64,
-    route: Option<(String, Vec<String>)>,
-) -> Result<RegisterPlan, FreeVpnError> {
-    let transport = FetchWarpTransport::new(fetch.clone(), route);
-    register_account_with(&transport, data, tunnels, req, new_secret_bytes, now_unix).await
-}
-
-/// Двухфазная привязка или локальный сброс лицензии WARP+ (включая импортированный аккаунт с токеном — п. 7).
-pub async fn prepare_set_license_with(
-    transport: &dyn WarpTransport,
-    data: &ModuleData,
+    store: &StoreHandle<ModuleData>,
     raw_license: &str,
-) -> Result<(WarpAccount, PublicWarpAccount), FreeVpnError> {
+    route: Option<(String, Vec<String>)>,
+) -> Result<PublicWarpAccount, FreeVpnError> {
     let license = raw_license.trim();
+    if license.is_empty() {
+        return Err(FreeVpnError::InvalidInput(
+            "укажите ключ лицензии".to_owned(),
+        ));
+    }
     if warp::has_control_bytes(license) {
         return Err(FreeVpnError::InvalidInput(
             "некорректный ключ лицензии".to_owned(),
         ));
     }
+    let data = read_store(store);
     let mut acct = data
         .account
         .clone()
@@ -731,57 +921,61 @@ pub async fn prepare_set_license_with(
             "импортированный аккаунт без токена не поддерживает управление лицензией".to_owned(),
         ));
     }
-    if license.is_empty() {
-        acct.license.clear();
-        acct.warp_plus = false;
-        acct.license_unverified = false;
-        acct.account_type = "free".to_owned();
-    } else {
-        if !acct.token_origin.allows_remote_call() {
-            return Err(FreeVpnError::Conflict(
-                "происхождение токена WARP не зафиксировано — перевыпустите аккаунт".to_owned(),
-            ));
-        }
-        let origin = acct.token_origin.clone();
-        let outcome = apply_license_with(transport, &acct, license, &origin)
-            .await
-            .map_err(|e| e.to_domain_error())?;
-        warp::apply_license_meta(
-            &mut acct,
-            license,
-            &outcome.put_meta,
-            outcome.get_meta.as_ref(),
-        );
+    if !acct.token_origin.allows_remote_call() {
+        return Err(FreeVpnError::Conflict(
+            "происхождение токена WARP не зафиксировано — перевыпустите аккаунт".to_owned(),
+        ));
     }
-    let public = acct.to_public();
-    Ok((acct, public))
-}
 
-pub async fn prepare_set_license(
-    fetch: &FetchClient,
-    data: &ModuleData,
-    raw_license: &str,
-    route: Option<(String, Vec<String>)>,
-) -> Result<(WarpAccount, PublicWarpAccount), FreeVpnError> {
-    let transport = FetchWarpTransport::new(fetch.clone(), route);
-    prepare_set_license_with(&transport, data, raw_license).await
+    let bases = bases_for_origin(&acct.token_origin).map_err(|e| e.to_domain_error())?;
+    let route_ref = route.as_ref();
+    let put_idx = try_bases(&bases, |idx, base| {
+        let acct_ref = &acct;
+        async move {
+            put_license_on_base(fetch, base, acct_ref, license, route_ref).await?;
+            Ok(idx)
+        }
+    })
+    .await
+    .map_err(|e| e.to_domain_error())?;
+
+    // PUT уже принят Cloudflare: фиксируем ключ на диске сразу, до подтверждения GET.
+    warp::apply_license_meta(&mut acct, license, None);
+    let unverified = acct.clone();
+    update_store(store, move |d| {
+        d.account = Some(unverified);
+        Ok(())
+    })
+    .await?;
+
+    let get_meta = verify_license_meta(fetch, &bases, put_idx, &acct, route_ref).await;
+    if get_meta.is_some() {
+        warp::apply_license_meta(&mut acct, license, get_meta.as_ref());
+        let verified = acct.clone();
+        update_store(store, move |d| {
+            d.account = Some(verified);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(acct.to_public())
 }
 
 /// Подготавливает создание нового WARP-туннеля с отдельной регистрацией (`reuseAccount=false`).
-pub async fn prepare_create_new_account_with(
-    transport: &dyn WarpTransport,
-    data: &ModuleData,
-    tunnels: &(dyn TunnelDirectory + Sync),
-    req: &ApplyRequest,
-    new_secret_bytes: [u8; 32],
-    now_unix: i64,
-) -> Result<WarpCreatePlan, FreeVpnError> {
+/// Регистрация записывается в `pending_create` на диск сразу после ответа Cloudflare `POST /reg`.
+pub async fn prepare_create_new_account(
+    fetch: &FetchClient,
+    store: &StoreHandle<ModuleData>,
+    params: CreateNewParams<'_>,
+) -> Result<(WarpCreatePlan, Vec<WarpAccount>), FreeVpnError> {
+    let req = params.req;
     warp::valid_endpoint(&req.endpoint)?;
     if req.action != "create" {
         return Err(FreeVpnError::InvalidInput(
             "ожидается action=\"create\"".to_owned(),
         ));
     }
+    let data = read_store(store);
     let primary = data
         .account
         .clone()
@@ -793,41 +987,76 @@ pub async fn prepare_create_new_account_with(
         ));
     }
     let awg = warp::resolve_awg_for_conf(&data.config.awg, req.awg.as_ref(), protocol)?;
-    let mut name = if req.name.trim().is_empty() {
-        "WARP".to_owned()
-    } else {
-        req.name.trim().to_owned()
-    };
-    if data.config.auto_rename
-        && !req.colo.trim().is_empty()
-        && let Some(derived) = warp::derive_warp_tunnel_name(&name, &req.colo)
-    {
-        name = derived;
-    }
-    let addr_v4 = if req.address_v4.trim().is_empty() {
-        primary.address_v4.clone()
-    } else {
-        warp::normalize_tunnel_ipv4(&req.address_v4)?
-    };
-    let (stale_tunnel_ids, retired_accounts) = warp::collect_stale_tunnels(data, tunnels, &primary)?;
+    let address_v4 =
+        warp::resolve_create_address_v4(&req.address_v4, &primary.address_v4, params.used_ipv4)?;
+    let name = warp::resolve_create_name(&req.name, &req.colo, data.config.auto_rename);
+    let (stale_tunnel_ids, retired_accounts) =
+        warp::collect_stale_tunnels(&data, params.tunnels, &primary);
 
-    let (priv_b64, pub_b64) = warp::keypair_from_secret_bytes(new_secret_bytes);
-    let mut fresh = register_new_with_fallback(transport, "", &pub_b64, &priv_b64, now_unix)
-        .await
-        .map_err(|e| e.to_domain_error())?;
+    let (priv_b64, pub_b64) = warp::keypair_from_secret_bytes(params.secret);
+    let bases = bases_for_request_relay("");
+    let (mut fresh, abandoned) = match register_new_persisted(
+        fetch,
+        store,
+        NewRegInput {
+            bases: &bases,
+            pub_key: &pub_b64,
+            priv_key: &priv_b64,
+            now_unix: params.now_unix,
+            route: params.route.as_ref(),
+            target: PersistTarget::PendingTunnel { mode: req.mode },
+        },
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err((err, abandoned, wrote_disk)) => {
+            if wrote_disk
+                && let Err(ce) = update_store(store, |d| {
+                    d.pending_create = None;
+                    Ok(())
+                })
+                .await
+            {
+                log::warn(format_args!("не удалось очистить pendingCreate: {ce}"));
+            }
+            for acct in &abandoned {
+                let _ = retire_account(fetch, acct, params.route.clone()).await;
+            }
+            return Err(err);
+        }
+    };
 
     let mut warnings = Vec::new();
     if warp::should_carry_license(Some(&primary)) {
         let fresh_origin = fresh.token_origin.clone();
-        match apply_license_with(transport, &fresh, &primary.license, &fresh_origin).await {
+        match apply_license(
+            fetch,
+            &fresh,
+            &primary.license,
+            &fresh_origin,
+            params.route.as_ref(),
+        )
+        .await
+        {
             Err(err) => warnings.push(err.license_warning()),
-            Ok(outcome) => {
-                warp::apply_license_meta(
-                    &mut fresh,
-                    &primary.license,
-                    &outcome.put_meta,
-                    outcome.get_meta.as_ref(),
-                );
+            Ok(get_meta) => {
+                warp::apply_license_meta(&mut fresh, &primary.license, get_meta.as_ref());
+                let updated = PendingCreate {
+                    tunnel_mode: req.mode,
+                    account: fresh.clone(),
+                    temp_created: true,
+                };
+                if let Err(ue) = update_store(store, move |d| {
+                    d.pending_create = Some(updated);
+                    Ok(())
+                })
+                .await
+                {
+                    log::warn(format_args!(
+                        "не удалось обновить лицензию в pendingCreate: {ue}"
+                    ));
+                }
                 if fresh.license_unverified {
                     warnings.push(LicenseWarning::Unverified);
                 } else if !fresh.warp_plus {
@@ -839,56 +1068,37 @@ pub async fn prepare_create_new_account_with(
         warnings.push(LicenseWarning::NoKey);
     }
 
-    let mut clean_fresh = match warp::validate_account_for_conf(&fresh) {
+    let clean_fresh = match warp::validate_account_for_conf(&fresh) {
         Ok(clean) => clean,
         Err(err) => {
+            let _ = update_store(store, |d| {
+                d.pending_create = None;
+                Ok(())
+            })
+            .await;
             if fresh.can_retire_remotely() {
-                let _ = delete_registration_with(transport, &fresh).await;
+                let _ = retire_account(fetch, &fresh, params.route.clone()).await;
             }
             return Err(err);
         }
     };
-    stamp_account_route(&mut clean_fresh, transport);
-    let mut conf_acct = clean_fresh.clone();
-    conf_acct.address_v4 = addr_v4;
-    let conf = warp::build_conf_with_options(
-        &conf_acct,
-        &awg,
-        protocol,
-        req.endpoint.trim(),
-        ConfOptions {
-            mtu: DEFAULT_MTU,
-            include_awg3: true,
-            include_awg31: true,
-            range_keepalive: req.mode == TargetMode::Kernel,
+    Ok((
+        WarpCreatePlan {
+            mode: req.mode,
+            name,
+            address_v4,
+            protocol,
+            awg,
+            endpoint: req.endpoint.trim().to_owned(),
+            tunnel_account: clean_fresh,
+            account_reused: false,
+            warnings,
+            stale_tunnel_ids,
+            retired_accounts,
+            temp_created: true,
         },
-    );
-    Ok(WarpCreatePlan {
-        mode: req.mode,
-        name,
-        conf,
-        endpoint: req.endpoint.trim().to_owned(),
-        tunnel_account: clean_fresh,
-        account_reused: false,
-        warnings,
-        stale_tunnel_ids,
-        retired_accounts,
-        temp_created: true,
-    })
-}
-
-pub async fn prepare_create_new_account(
-    fetch: &FetchClient,
-    data: &ModuleData,
-    tunnels: &(dyn TunnelDirectory + Sync),
-    req: &ApplyRequest,
-    new_secret_bytes: [u8; 32],
-    now_unix: i64,
-    route: Option<(String, Vec<String>)>,
-) -> Result<WarpCreatePlan, FreeVpnError> {
-    let transport = FetchWarpTransport::new(fetch.clone(), route);
-    prepare_create_new_account_with(&transport, data, tunnels, req, new_secret_bytes, now_unix)
-        .await
+        abandoned,
+    ))
 }
 
 pub async fn rollback_create_plan(
@@ -900,7 +1110,7 @@ pub async fn rollback_create_plan(
         && plan.tunnel_account.can_retire_remotely()
         && let Err(err) = retire_account(fetch, &plan.tunnel_account, route).await
     {
-        crate::log::warn(format_args!(
+        log::warn(format_args!(
             "временная регистрация WARP не снята удалённо: {}",
             err.short_reason()
         ));

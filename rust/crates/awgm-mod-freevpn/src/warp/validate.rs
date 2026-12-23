@@ -65,6 +65,9 @@ pub(crate) fn has_control_bytes(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7f)
 }
 
+/// Запрещённые диапазоны IP-адресов для внешнего пользовательского relay (B7):
+/// unspecified, loopback, private/ULA, CGNAT (`100.64.0.0/10`), link-local, multicast,
+/// broadcast (включая IPv4-mapped IPv6).
 pub fn is_disallowed_relay_ip(addr: IpAddr) -> bool {
     let addr = match addr {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -82,6 +85,7 @@ pub fn is_disallowed_relay_ip(addr: IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_loopback()
                 || v4.is_private()
+                || v4.is_broadcast()
                 || cgnat
         }
         IpAddr::V6(v6) => {
@@ -104,11 +108,8 @@ pub fn is_disallowed_relay_literal_ip(host: &str) -> bool {
         return false;
     }
     let addr_str = if trimmed.contains(':')
-        && let Some((ip_part, zone)) = trimmed.split_once('%')
+        && let Some((ip_part, _zone)) = trimmed.split_once('%')
     {
-        if zone.is_empty() {
-            return false;
-        }
         ip_part
     } else {
         trimmed
@@ -119,13 +120,13 @@ pub fn is_disallowed_relay_literal_ip(host: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Проверяет и нормализует пользовательский URL HTTP-relay; текст ошибки не раскрывает URL.
+/// Проверяет и нормализует пользовательский URL HTTP-relay (B7); текст ошибки не раскрывает URL.
 pub fn normalize_relay_base_url(raw: &str) -> Result<String, FreeVpnError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    if trimmed.bytes().any(|b| b <= b' ' || b == 0x7f) {
+    if trimmed.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'\\') {
         return Err(FreeVpnError::InvalidInput(
             "некорректный URL relay".to_owned(),
         ));
@@ -157,6 +158,11 @@ pub fn normalize_relay_base_url(raw: &str) -> Result<String, FreeVpnError> {
     }
     let (host_only, _port) = split_authority_host_port(authority)
         .ok_or_else(|| FreeVpnError::InvalidInput("некорректный URL relay".to_owned()))?;
+    if host_only.contains('%') {
+        return Err(FreeVpnError::InvalidInput(
+            "некорректный URL relay".to_owned(),
+        ));
+    }
     let host = host_only
         .trim()
         .trim_end_matches('.')
@@ -176,11 +182,12 @@ pub fn normalize_relay_base_url(raw: &str) -> Result<String, FreeVpnError> {
             "указанный IP-адрес relay не допускается".to_owned(),
         ));
     }
+    let authority_lower = authority.to_ascii_lowercase();
     let mut path = path_raw.trim_end_matches('/').to_owned();
     if path.is_empty() || !path.contains("/v0") {
         path.push_str("/v0a4005");
     }
-    Ok(format!("{scheme}://{authority}{path}"))
+    Ok(format!("{scheme}://{authority_lower}{path}"))
 }
 
 pub fn alt_api_base_for(primary_base: &str, relay_url: &str, alt_base: &str) -> Option<String> {
@@ -201,6 +208,9 @@ fn split_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
     if let Some(after_open) = authority.strip_prefix('[') {
         let close = after_open.find(']')?;
         let host = &after_open[..close];
+        if host.contains('%') || host.parse::<Ipv6Addr>().is_err() {
+            return None;
+        }
         let rest = &after_open[close + 1..];
         if rest.is_empty() {
             return Some((host, None));
@@ -374,7 +384,7 @@ struct RegConfig {
     interface: RegIface,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct RegResp {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     id: String,
@@ -489,7 +499,6 @@ fn finalize_registration_response(
         license,
         created_at_unix: now_unix,
         token_origin: TokenOrigin::Official,
-        api_route: None,
     })
 }
 
@@ -517,6 +526,35 @@ pub(crate) fn registration_status(body: &[u8]) -> Result<(String, String, bool),
         ));
     }
     Ok((r.id, r.token, r.warp_enabled))
+}
+
+/// Предварительная запись аккаунта сразу после ответа `POST /reg` (для записи на диск до `PATCH`).
+pub(crate) fn preliminary_registration_account(
+    id: String,
+    token: String,
+    priv_b64: &str,
+    pub_b64: &str,
+    now_unix: i64,
+    token_origin: TokenOrigin,
+) -> WarpAccount {
+    WarpAccount {
+        id,
+        token,
+        private_key: priv_b64.to_owned(),
+        public_key: pub_b64.to_owned(),
+        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
+        address_v4: DEFAULT_TUNNEL_IPV4.to_owned(),
+        address_v6: String::new(),
+        client_id: String::new(),
+        account_type: "free".to_owned(),
+        warp_plus: false,
+        license_unverified: false,
+        has_token: true,
+        imported: false,
+        license: String::new(),
+        created_at_unix: now_unix,
+        token_origin,
+    }
 }
 
 pub(crate) fn parse_registration_response_with_patch(
@@ -570,6 +608,8 @@ pub(crate) fn parse_registration_response_with_patch(
     Ok((acct, needs_warp_enable))
 }
 
+/// Разбирает ответ успешного `PATCH /reg/{id} {"key": ...}`.
+/// Пустое тело (например 204 или 200 `""`) принимается, как в 2.x (п. 8).
 pub(crate) fn parse_rotation_account_response(
     body: &[u8],
     existing: &WarpAccount,
@@ -577,13 +617,17 @@ pub(crate) fn parse_rotation_account_response(
     pub_b64: &str,
     now_unix: i64,
 ) -> Result<WarpAccount, FreeVpnError> {
-    let r: RegResp = serde_json::from_slice(body).map_err(|e| {
-        FreeVpnError::Upstream(format!(
-            "Cloudflare API: разбор ответа: строка {}, колонка {}",
-            e.line(),
-            e.column()
-        ))
-    })?;
+    let r: RegResp = if body.iter().all(u8::is_ascii_whitespace) {
+        RegResp::default()
+    } else {
+        serde_json::from_slice(body).map_err(|e| {
+            FreeVpnError::Upstream(format!(
+                "Cloudflare API: разбор ответа: строка {}, колонка {}",
+                e.line(),
+                e.column()
+            ))
+        })?
+    };
     let raw_type_empty = r.account.account_type.trim().is_empty();
     let raw_no_quota = r.account.quota == 0 && r.account.premium_data == 0;
     let peer_public_key = match r.config.peers.first().map(|p| p.public_key.as_str()) {
@@ -644,7 +688,6 @@ pub(crate) fn parse_rotation_account_response(
         license,
         created_at_unix: now_unix,
         token_origin: existing.token_origin.clone(),
-        api_route: existing.api_route.clone(),
     })
 }
 

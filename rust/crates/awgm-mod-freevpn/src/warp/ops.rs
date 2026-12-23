@@ -1,26 +1,23 @@
-//! Чистые доменные мутации аккаунта/настроек, планирование создания/смены эндпоинта
-//! туннелей WARP и восстановление `pending_ops`.
+//! Чистые доменные мутации аккаунта/настроек и планирование создания/смены эндпоинта
+//! туннелей WARP.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Serialize;
 
-use crate::data::{ModuleData, PendingOpKind, PendingTunnelOp};
+use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::warp_import::parse_account_import;
 
-use super::conf::{
-    ConfOptions, build_conf_with_options, derive_warp_tunnel_name, normalize_config,
-    validate_awg_params,
-};
+use super::conf::{derive_warp_tunnel_name, normalize_config, validate_awg_params};
 use super::validate::{
     bare_ip_host, canonical_base64, normalize_tunnel_ipv4, public_key_of, valid_endpoint,
 };
 use super::{
-    AwgParams, ConfigPatch, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, FreeVpnConfig, LicenseWarning,
-    ObfuscationSource, Protocol, PublicWarpAccount, TargetMode, TargetsSnapshot, TunnelAccount,
-    TunnelKeyRef, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount,
+    AwgParams, ConfigPatch, DEFAULT_TUNNEL_IPV4, FreeVpnConfig, LicenseWarning, ObfuscationSource,
+    Protocol, PublicWarpAccount, TargetMode, TargetsSnapshot, TunnelAccount, TunnelRef,
+    WARP_PEER_PUBLIC_KEY, WarpAccount,
 };
 
 /// Параметры обновления туннеля через `PUT /tunnels/{id}`.
@@ -28,7 +25,6 @@ use super::{
 pub struct SwapOptions {
     pub protocol: Option<Protocol>,
     pub awg: Option<AwgParams>,
-    pub peer_public_key: Option<String>,
 }
 
 /// Доменный запрос `POST /api/m/freevpn/apply` (только WARP).
@@ -59,21 +55,12 @@ pub struct ApplyResult {
     pub warnings: Vec<LicenseWarning>,
 }
 
-/// Только для чтения: снимок туннелей ядра, полученный по `GET /tunnels`.
-pub trait TunnelDirectory {
-    fn list_tunnels(&self) -> Result<Vec<TunnelRef>, FreeVpnError>;
-    fn list_keys(&self) -> Result<Vec<TunnelKeyRef>, FreeVpnError>;
-    fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError>;
-    fn used_ipv4(&self) -> Result<Vec<String>, FreeVpnError>;
-    fn obfuscation_sources(&self) -> Result<Vec<ObfuscationSource>, FreeVpnError>;
-}
-
 /// Все известные модулю туннели, использующие открытый ключ `pub_key`.
 pub fn key_owners_in_list(
-    keys: &[TunnelKeyRef],
+    tunnels: &[TunnelRef],
     tunnel_accounts: &[TunnelAccount],
     pub_key: &str,
-) -> Vec<TunnelKeyRef> {
+) -> Vec<TunnelRef> {
     let pub_key = pub_key.trim();
     if pub_key.is_empty() {
         return Vec::new();
@@ -81,7 +68,7 @@ pub fn key_owners_in_list(
     let mut owners = Vec::new();
     let mut seen = BTreeSet::new();
     let mut by_key = BTreeMap::new();
-    for t in keys {
+    for t in tunnels {
         let k = (t.mode, t.id.clone());
         let mut entry = t.clone();
         if entry.name.trim().is_empty() {
@@ -103,6 +90,23 @@ pub fn key_owners_in_list(
         }
     }
     owners
+}
+
+/// Проверяет, что IPv4-адрес не занят ни одним туннелем ядра (B14, п. 10).
+pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<(), FreeVpnError> {
+    let Some(cand_host) = bare_ip_host(candidate) else {
+        return Ok(());
+    };
+    if used_ipv4
+        .iter()
+        .filter_map(|u| bare_ip_host(u))
+        .any(|h| h == cand_host)
+    {
+        return Err(FreeVpnError::AddressInUse(format!(
+            "IPv4-адрес {cand_host} уже занят другим туннелем"
+        )));
+    }
+    Ok(())
 }
 
 pub fn check_owned_warp_target_exact(
@@ -135,10 +139,12 @@ pub fn check_owned_warp_target_exact(
     Ok(())
 }
 
-pub fn list_targets(tunnels: &dyn TunnelDirectory) -> Result<TargetsSnapshot, FreeVpnError> {
-    let mut targets = tunnels.list_tunnels()?;
+pub fn list_targets(
+    mut targets: Vec<TunnelRef>,
+    mut obfuscation_sources: Vec<ObfuscationSource>,
+    used_ipv4: &[String],
+) -> TargetsSnapshot {
     targets.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.name.cmp(&b.name)));
-    let mut obfuscation_sources = tunnels.obfuscation_sources()?;
     obfuscation_sources.sort_by(|a, b| {
         b.running
             .cmp(&a.running)
@@ -146,16 +152,16 @@ pub fn list_targets(tunnels: &dyn TunnelDirectory) -> Result<TargetsSnapshot, Fr
             .then_with(|| a.name.cmp(&b.name))
     });
     let mut used_set = BTreeSet::new();
-    for ip in tunnels.used_ipv4()? {
-        if let Some(host) = bare_ip_host(&ip) {
+    for ip in used_ipv4 {
+        if let Some(host) = bare_ip_host(ip) {
             used_set.insert(host);
         }
     }
-    Ok(TargetsSnapshot {
+    TargetsSnapshot {
         targets,
         obfuscation_sources,
         used_ipv4: used_set.into_iter().collect(),
-    })
+    }
 }
 
 /// Итог чистой мутации основного аккаунта вместе с выводимой из эксплуатации регистрацией.
@@ -238,13 +244,12 @@ pub(crate) fn resolve_awg_for_conf(
 /// Импорт аккаунта WARP в `ModuleData` с проверкой занятости ключа.
 pub fn import_account(
     data: &mut ModuleData,
-    tunnels: &dyn TunnelDirectory,
+    tunnels: &[TunnelRef],
     raw: &str,
     now_unix: i64,
 ) -> Result<AccountChangeOutcome, FreeVpnError> {
     let mut acct = parse_account_import(raw, now_unix)?;
-    let keys = tunnels.list_keys()?;
-    let owners = key_owners_in_list(&keys, &data.tunnel_accounts, &acct.public_key);
+    let owners = key_owners_in_list(tunnels, &data.tunnel_accounts, &acct.public_key);
     if let Some(owner) = owners.first() {
         return Err(FreeVpnError::KeyInUse(format!(
             "ключ из импортируемых данных уже используется туннелем {:?}",
@@ -254,7 +259,7 @@ pub fn import_account(
 
     let old = data.account.clone();
     let old_in_use = old.as_ref().is_some_and(|o| {
-        !key_owners_in_list(&keys, &data.tunnel_accounts, &o.public_key).is_empty()
+        !key_owners_in_list(tunnels, &data.tunnel_accounts, &o.public_key).is_empty()
     });
     if let Some(prev) = &old
         && same_account_content(prev, &acct)
@@ -280,7 +285,7 @@ pub fn import_account(
 /// Настройка пользовательского IPv4 адреса туннеля (B13–B14).
 pub fn set_address(
     data: &mut ModuleData,
-    tunnels: &dyn TunnelDirectory,
+    used_ipv4: &[String],
     raw_address: &str,
 ) -> Result<PublicWarpAccount, FreeVpnError> {
     let mut acct = data.account.clone().ok_or_else(|| {
@@ -291,17 +296,7 @@ pub fn set_address(
         DEFAULT_TUNNEL_IPV4.to_owned()
     } else {
         let candidate = normalize_tunnel_ipv4(trimmed)?;
-        let cand_host = bare_ip_host(&candidate).unwrap_or_default();
-        let used = tunnels.used_ipv4()?;
-        if used
-            .iter()
-            .filter_map(|u| bare_ip_host(u))
-            .any(|h| h == cand_host)
-        {
-            return Err(FreeVpnError::AddressInUse(format!(
-                "IPv4-адрес {cand_host} уже занят другим туннелем"
-            )));
-        }
+        check_address_available(&candidate, used_ipv4)?;
         candidate
     };
     acct.address_v4 = norm;
@@ -310,15 +305,14 @@ pub fn set_address(
     Ok(public)
 }
 
-/// Локальное удаление аккаунта WARP с проверкой занятости ключа (B15, B18–B19, п. 7).
+/// Локальное удаление аккаунта WARP с проверкой занятости ключа (B15, B18–B19).
 pub fn delete_account(
     data: &mut ModuleData,
-    tunnels: &dyn TunnelDirectory,
+    tunnels: &[TunnelRef],
 ) -> Result<Option<WarpAccount>, FreeVpnError> {
     let old = data.account.clone();
     if let Some(existing) = &old {
-        let keys = tunnels.list_keys()?;
-        let owners = key_owners_in_list(&keys, &data.tunnel_accounts, &existing.public_key);
+        let owners = key_owners_in_list(tunnels, &data.tunnel_accounts, &existing.public_key);
         if let Some(owner) = owners.first() {
             return Err(FreeVpnError::KeyInUse(format!(
                 "ключ аккаунта используется туннелем {:?}",
@@ -330,7 +324,7 @@ pub fn delete_account(
     Ok(old.filter(WarpAccount::can_retire_remotely))
 }
 
-/// Частичное обновление настроек `POST /config` (п. 4, п. 6): не затирает неуказанные поля.
+/// Частичное обновление настроек `POST /config` (B37): не затирает неуказанные поля.
 pub fn apply_config_patch(
     data: &mut ModuleData,
     patch: ConfigPatch,
@@ -394,7 +388,9 @@ pub fn apply_config_patch(
 pub struct WarpCreatePlan {
     pub(crate) mode: TargetMode,
     pub(crate) name: String,
-    pub(crate) conf: String,
+    pub(crate) address_v4: String,
+    pub(crate) protocol: Protocol,
+    pub(crate) awg: AwgParams,
     pub(crate) endpoint: String,
     pub(crate) tunnel_account: WarpAccount,
     pub(crate) account_reused: bool,
@@ -423,14 +419,17 @@ impl WarpCreatePlan {
     pub fn name(&self) -> &str {
         &self.name
     }
-    pub fn conf(&self) -> &str {
-        &self.conf
+    pub fn address_v4(&self) -> &str {
+        &self.address_v4
+    }
+    pub fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+    pub fn awg(&self) -> &AwgParams {
+        &self.awg
     }
     pub fn endpoint(&self) -> &str {
         &self.endpoint
-    }
-    pub fn peer_public_key(&self) -> &str {
-        &self.tunnel_account.peer_public_key
     }
     pub fn tunnel_account(&self) -> &WarpAccount {
         &self.tunnel_account
@@ -497,20 +496,19 @@ impl ExecutedWarpCreate {
 
 pub(crate) fn collect_stale_tunnels(
     data: &ModuleData,
-    tunnels: &dyn TunnelDirectory,
+    tunnels: &[TunnelRef],
     primary: &WarpAccount,
-) -> Result<(BTreeSet<String>, Vec<WarpAccount>), FreeVpnError> {
-    let list = tunnels.list_tunnels()?;
-    let alive: BTreeSet<String> = list.into_iter().map(|t| t.id).collect();
+) -> (BTreeSet<String>, Vec<WarpAccount>) {
+    let alive: BTreeSet<&str> = tunnels.iter().map(|t| t.id.as_str()).collect();
     let mut stale_tunnel_ids = BTreeSet::new();
     let mut retired_accounts = Vec::new();
     for id in &data.owned {
-        if !alive.contains(id) && !data.has_pending_op_by_id(id) {
+        if !alive.contains(id.as_str()) {
             stale_tunnel_ids.insert(id.clone());
         }
     }
     for ta in &data.tunnel_accounts {
-        if !alive.contains(&ta.tunnel_id) && !data.has_pending_op_by_id(&ta.tunnel_id) {
+        if !alive.contains(ta.tunnel_id.as_str()) {
             stale_tunnel_ids.insert(ta.tunnel_id.clone());
             let same_as_primary = (!ta.account.public_key.trim().is_empty()
                 && ta.account.public_key.trim() == primary.public_key.trim())
@@ -521,13 +519,45 @@ pub(crate) fn collect_stale_tunnels(
             }
         }
     }
-    Ok((stale_tunnel_ids, retired_accounts))
+    (stale_tunnel_ids, retired_accounts)
+}
+
+/// Проверяет и вычисляет IPv4-адрес создаваемого туннеля с проверкой занятости (п. 10).
+pub(crate) fn resolve_create_address_v4(
+    raw_override: &str,
+    fallback_addr: &str,
+    used_ipv4: &[String],
+) -> Result<String, FreeVpnError> {
+    let trimmed = raw_override.trim();
+    if trimmed.is_empty() {
+        return Ok(fallback_addr.to_owned());
+    }
+    let candidate = normalize_tunnel_ipv4(trimmed)?;
+    check_address_available(&candidate, used_ipv4)?;
+    Ok(candidate)
+}
+
+/// Вычисляет имя создаваемого туннеля с учётом `autoRename` и `colo`.
+pub(crate) fn resolve_create_name(raw_name: &str, colo: &str, auto_rename: bool) -> String {
+    let mut name = if raw_name.trim().is_empty() {
+        "WARP".to_owned()
+    } else {
+        raw_name.trim().to_owned()
+    };
+    if auto_rename
+        && !colo.trim().is_empty()
+        && let Some(derived) = derive_warp_tunnel_name(&name, colo)
+    {
+        name = derived;
+    }
+    name
 }
 
 /// Подготавливает офлайн-создание туннеля с повторным использованием ключа основного слота (B17).
 pub fn prepare_create_reuse_account(
     data: &ModuleData,
-    tunnels: &dyn TunnelDirectory,
+    tunnels: &[TunnelRef],
+    used_ipv4: &[String],
     req: &ApplyRequest,
 ) -> Result<WarpCreatePlan, FreeVpnError> {
     valid_endpoint(&req.endpoint)?;
@@ -546,50 +576,23 @@ pub fn prepare_create_reuse_account(
         ));
     }
     let awg = resolve_awg_for_conf(&data.config.awg, req.awg.as_ref(), protocol)?;
-    let keys = tunnels.list_keys()?;
-    let owners = key_owners_in_list(&keys, &data.tunnel_accounts, &primary.public_key);
+    let owners = key_owners_in_list(tunnels, &data.tunnel_accounts, &primary.public_key);
     if let Some(owner) = owners.first() {
         return Err(FreeVpnError::KeyInUse(format!(
             "ключ текущего аккаунта уже используется туннелем {:?}",
             owner.name
         )));
     }
-    let (stale_tunnel_ids, retired_accounts) = collect_stale_tunnels(data, tunnels, &primary)?;
     let clean = validate_account_for_conf(&primary)?;
-    let addr_v4 = if req.address_v4.trim().is_empty() {
-        clean.address_v4.clone()
-    } else {
-        normalize_tunnel_ipv4(&req.address_v4)?
-    };
-    let mut name = if req.name.trim().is_empty() {
-        "WARP".to_owned()
-    } else {
-        req.name.trim().to_owned()
-    };
-    if data.config.auto_rename
-        && !req.colo.trim().is_empty()
-        && let Some(derived) = derive_warp_tunnel_name(&name, &req.colo)
-    {
-        name = derived;
-    }
-    let mut conf_acct = clean.clone();
-    conf_acct.address_v4 = addr_v4;
-    let conf = build_conf_with_options(
-        &conf_acct,
-        &awg,
-        protocol,
-        req.endpoint.trim(),
-        ConfOptions {
-            mtu: DEFAULT_MTU,
-            include_awg3: true,
-            include_awg31: true,
-            range_keepalive: req.mode == TargetMode::Kernel,
-        },
-    );
+    let address_v4 = resolve_create_address_v4(&req.address_v4, &clean.address_v4, used_ipv4)?;
+    let (stale_tunnel_ids, retired_accounts) = collect_stale_tunnels(data, tunnels, &primary);
+    let name = resolve_create_name(&req.name, &req.colo, data.config.auto_rename);
     Ok(WarpCreatePlan {
         mode: req.mode,
         name,
-        conf,
+        address_v4,
+        protocol,
+        awg,
         endpoint: req.endpoint.trim().to_owned(),
         tunnel_account: clean,
         account_reused: true,
@@ -600,10 +603,12 @@ pub fn prepare_create_reuse_account(
     })
 }
 
-/// Подготовленная операция смены эндпоинта/маскировки WARP-туннеля (B41–B42).
+/// Подготовленная операция смены эндпоинта/маскировки WARP-туннеля (B41).
 #[derive(Debug, Clone)]
 pub struct PreparedWarpSwap {
-    pub pending: PendingTunnelOp,
+    pub target_mode: TargetMode,
+    pub target_id: String,
+    pub target_endpoint: String,
     pub current_name: String,
     pub new_name: Option<String>,
     pub swap_opts: SwapOptions,
@@ -612,9 +617,8 @@ pub struct PreparedWarpSwap {
 impl PreparedWarpSwap {
     pub fn prepare(
         data: &ModuleData,
-        tunnels: &dyn TunnelDirectory,
+        tun: &TunnelRef,
         req: &ApplyRequest,
-        now_unix: i64,
     ) -> Result<Self, FreeVpnError> {
         valid_endpoint(&req.endpoint)?;
         if req.action != "swap" {
@@ -627,11 +631,6 @@ impl PreparedWarpSwap {
             return Err(FreeVpnError::InvalidInput(
                 "не указан targetId туннеля".to_owned(),
             ));
-        }
-        if data.has_pending_op(req.mode, target_id) {
-            return Err(FreeVpnError::Conflict(format!(
-                "для туннеля {target_id:?} уже выполняется операция обновления"
-            )));
         }
         let protocol = if req.protocol.trim().is_empty() {
             None
@@ -646,126 +645,39 @@ impl PreparedWarpSwap {
         };
         let awg = match (protocol, req.awg.as_ref()) {
             (Some(Protocol::Wg), _) => None,
-            (Some(Protocol::Awg), override_awg) => {
-                Some(resolve_awg_for_conf(&data.config.awg, override_awg, Protocol::Awg)?)
-            }
+            (Some(Protocol::Awg), override_awg) => Some(resolve_awg_for_conf(
+                &data.config.awg,
+                override_awg,
+                Protocol::Awg,
+            )?),
             (None, Some(custom)) => Some(validate_awg_params(custom.clone())?),
             (None, None) => None,
         };
 
-        let tun = tunnels.get_tunnel(req.mode, target_id)?;
-        check_owned_warp_target_exact(&tun, req.mode, target_id, &data.owned)?;
+        check_owned_warp_target_exact(tun, req.mode, target_id, &data.owned)?;
 
         let new_name = if data.config.auto_rename && !req.colo.trim().is_empty() {
             derive_warp_tunnel_name(&tun.name, &req.colo)
         } else {
             None
         };
-        let pending = PendingTunnelOp {
-            kind: PendingOpKind::WarpSwap,
+        Ok(Self {
             target_mode: req.mode,
             target_id: target_id.to_owned(),
-            old_endpoint: tun.endpoint,
             target_endpoint: req.endpoint.trim().to_owned(),
-            target_peer_public_key: String::new(),
-            target_name: new_name.clone().unwrap_or_else(|| tun.name.clone()),
-            started_at_unix: now_unix,
-            tunnel_applied: false,
-        };
-        Ok(Self {
-            pending,
-            current_name: tun.name,
+            current_name: tun.name.clone(),
             new_name,
-            swap_opts: SwapOptions {
-                protocol,
-                awg,
-                peer_public_key: None,
-            },
+            swap_opts: SwapOptions { protocol, awg },
         })
-    }
-
-    pub fn record_pending(&self, data: &mut ModuleData) -> Result<(), FreeVpnError> {
-        data.try_insert_pending_op(self.pending.clone())
-    }
-
-    pub fn abort_pending(&self, data: &mut ModuleData) {
-        data.clear_matching_pending_op(&self.pending);
-    }
-
-    pub fn verify_fresh(
-        &self,
-        data: &ModuleData,
-        tunnels: &dyn TunnelDirectory,
-    ) -> Result<(), FreeVpnError> {
-        let tun = tunnels.get_tunnel(self.pending.target_mode, &self.pending.target_id)?;
-        check_owned_warp_target_exact(
-            &tun,
-            self.pending.target_mode,
-            &self.pending.target_id,
-            &data.owned,
-        )?;
-        if tun.endpoint != self.pending.old_endpoint {
-            return Err(FreeVpnError::Conflict(
-                "endpoint туннеля изменился во время подготовки операции".to_owned(),
-            ));
-        }
-        Ok(())
     }
 
     pub fn finish(&self, final_name: String) -> ApplyResult {
         ApplyResult {
-            tunnel_id: self.pending.target_id.clone(),
+            tunnel_id: self.target_id.clone(),
             name: final_name,
-            endpoint: self.pending.target_endpoint.clone(),
+            endpoint: self.target_endpoint.clone(),
             account_reused: false,
             warnings: Vec::new(),
         }
     }
-}
-
-/// Исход сверки одной `PendingTunnelOp` с реальным состоянием туннеля в ядре.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PendingOpOutcome {
-    Committed,
-    NotApplied,
-    Removed,
-    ChangedExternally { observed_endpoint: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingRecoveryPlan {
-    pub ops_to_clear: Vec<PendingTunnelOp>,
-}
-
-impl PendingRecoveryPlan {
-    pub fn apply_to_data(&self, data: &mut ModuleData) {
-        for op in &self.ops_to_clear {
-            data.clear_matching_pending_op(op);
-        }
-    }
-}
-
-pub fn inspect_pending_op(op: &PendingTunnelOp, tunnels: &dyn TunnelDirectory) -> PendingOpOutcome {
-    let Ok(tun) = tunnels.get_tunnel(op.target_mode, &op.target_id) else {
-        return PendingOpOutcome::Removed;
-    };
-    if tun.endpoint == op.target_endpoint {
-        PendingOpOutcome::Committed
-    } else if tun.endpoint == op.old_endpoint {
-        PendingOpOutcome::NotApplied
-    } else {
-        PendingOpOutcome::ChangedExternally {
-            observed_endpoint: tun.endpoint,
-        }
-    }
-}
-
-/// Восстанавливает незавершённые `swap`-операции только перечитыванием ядра (без повтора `PUT`).
-pub fn recover_pending_ops(data: &ModuleData, tunnels: &dyn TunnelDirectory) -> PendingRecoveryPlan {
-    let mut ops_to_clear = Vec::new();
-    for op in &data.pending_ops {
-        let _outcome = inspect_pending_op(op, tunnels);
-        ops_to_clear.push(op.clone());
-    }
-    PendingRecoveryPlan { ops_to_clear }
 }

@@ -400,18 +400,6 @@ fn parse_colo_and_suffix(rest: &str) -> Option<(Option<&str>, Option<&str>)> {
     Some((Some(first), None))
 }
 
-pub fn sanitize_conf_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .filter(|&c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        .collect();
-    if cleaned.is_empty() {
-        "warp".to_owned()
-    } else {
-        cleaned
-    }
-}
-
 /// Запрос экспорта `.conf` (единственная точка явного раскрытия `PrivateKey`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportRequest {

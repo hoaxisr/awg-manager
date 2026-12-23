@@ -144,6 +144,11 @@ impl FetchError {
         matches!(self, Self::Network(_) | Self::Tls(_))
     }
 
+    /// Мог ли запрос уже дойти до удалённого сервера и примениться до ошибки.
+    pub fn is_ambiguous(&self) -> bool {
+        matches!(self, Self::Network(_) | Self::BadResponse(_) | Self::Cancelled)
+    }
+
     pub fn message(&self) -> &str {
         match self {
             Self::Unavailable(m)

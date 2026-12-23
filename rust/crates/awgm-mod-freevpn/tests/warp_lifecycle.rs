@@ -1,25 +1,26 @@
-//! Тесты рабочего асинхронного пути Cloudflare WARP (`warp_http` + `warp` + `fetch` + `data`).
-//!
-//! Проверяют пункты B1–B19, B26–B27, B37–B45 и обязательные исправления 4–7, 18–21
-//! без дублирующей синхронной реализации.
+//! Тесты рабочего асинхронного пути Cloudflare WARP (`warp_http` + `warp` + `fetch` + `data`)
+//! через настоящий `FetchClient` (без мок-трейтов `WarpTransport` и `TunnelDirectory`).
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use awgm_devkit::TmpDir;
-use awgm_mod_freevpn::data::ModuleData;
-use awgm_mod_freevpn::error::FreeVpnError;
+use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, read_store};
 use awgm_mod_freevpn::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
 use awgm_mod_freevpn::warp::{
     self, API_BASE_ALT, API_BASE_PRIMARY, ApplyRequest, AwgParams, AwgParamsPatch, ConfOptions,
-    ConfigPatch, ExportRequest, LicenseWarning, ObfuscationSource, Protocol, PublicTokenOrigin,
-    RegisterRequest, TargetMode, TokenOrigin, TunnelAccount, TunnelDirectory, TunnelKeyRef,
-    TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount,
+    ConfigPatch, ExportRequest, LicenseWarning, Protocol, PublicTokenOrigin, RegisterRequest,
+    TargetMode, TokenOrigin, TunnelAccount, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount,
 };
-use awgm_mod_freevpn::warp_http::{self, BoxFuture, TransportReply, WarpTransport};
-use serde_json::json;
+use awgm_mod_freevpn::warp_http::{self, CreateNewParams, RegisterParams, WARP_API_TIMEOUT_SEC};
+use awgm_store::StoreHandle;
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone)]
@@ -27,24 +28,149 @@ struct RecordedCall {
     method: String,
     url: String,
     headers: BTreeMap<String, String>,
+    timeout_sec: Option<u64>,
 }
 
-type ResponderFn = dyn Fn(&RecordedCall) -> Result<TransportReply, FetchError> + Send + Sync;
-
-struct FakeWarpTransport {
-    calls: Mutex<Vec<RecordedCall>>,
-    responder: Box<ResponderFn>,
+#[derive(Debug, Clone)]
+enum FakeReply {
+    Http { status: u16, body: String },
+    Exit { code: u8, stderr: String },
 }
 
-impl FakeWarpTransport {
-    fn new<F>(responder: F) -> Self
-    where
-        F: Fn(&RecordedCall) -> Result<TransportReply, FetchError> + Send + Sync + 'static,
-    {
-        Self {
-            calls: Mutex::new(Vec::new()),
-            responder: Box::new(responder),
+impl FakeReply {
+    fn ok(status: u16, body: impl Into<String>) -> Self {
+        Self::Http {
+            status,
+            body: body.into(),
         }
+    }
+
+    fn exit(code: u8, stderr: impl Into<String>) -> Self {
+        Self::Exit {
+            code,
+            stderr: stderr.into(),
+        }
+    }
+}
+
+type ResponderFn = dyn Fn(&RecordedCall) -> FakeReply + Send + Sync;
+
+/// Настоящий `FetchClient`, работающий с фейковым скриптом `awgm-fetch` через пару POSIX FIFO.
+struct FakeFetch {
+    _dir: TmpDir,
+    client: FetchClient,
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+    wake_req: Option<std::fs::File>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakeFetch {
+    fn new<F>(name: &str, responder: F) -> Self
+    where
+        F: Fn(&RecordedCall) -> FakeReply + Send + Sync + 'static,
+    {
+        let dir = TmpDir::new(name);
+        let req_fifo = dir.join("req.fifo");
+        let resp_fifo = dir.join("resp.fifo");
+        for fifo in [&req_fifo, &resp_fifo] {
+            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
+            assert!(status.success(), "mkfifo failed");
+        }
+
+        let req_rw = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&req_fifo)
+            .expect("open req.fifo");
+        let wake_req = req_rw.try_clone().expect("clone req.fifo");
+        let mut resp_rw = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&resp_fifo)
+            .expect("open resp.fifo");
+
+        let script = write_script(
+            &dir,
+            "fake-fetch.sh",
+            &format!(
+                "#!/bin/sh\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' \"$line\" > '{}'\n\
+                 IFS= read -r rdir < '{}'\n\
+                 if [ -s \"$rdir/stderr\" ]; then cat \"$rdir/stderr\" >&2; fi\n\
+                 if [ -s \"$rdir/stdout\" ]; then cat \"$rdir/stdout\"; fi\n\
+                 IFS= read -r code < \"$rdir/code\"\n\
+                 exit \"$code\"\n",
+                req_fifo.display(),
+                resp_fifo.display()
+            ),
+        );
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let calls_in = calls.clone();
+        let reply_root = dir.join("replies");
+        std::fs::create_dir(&reply_root).unwrap();
+        let responder: Box<ResponderFn> = Box::new(responder);
+        let seq = AtomicUsize::new(1);
+
+        let worker = std::thread::spawn(move || {
+            let br = BufReader::new(req_rw);
+            for line in br.lines() {
+                let Ok(line) = line else { break };
+                if line == "__DONE__" {
+                    break;
+                }
+                let val: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
+                let headers = val["headers"]
+                    .as_object()
+                    .map(|obj| {
+                        obj.iter()
+                            .filter_map(|(k, v)| {
+                                v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_owned()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let call = RecordedCall {
+                    method: val["method"].as_str().unwrap_or_default().to_owned(),
+                    url: val["url"].as_str().unwrap_or_default().to_owned(),
+                    headers,
+                    timeout_sec: val["timeoutSec"].as_u64(),
+                };
+                calls_in.lock().unwrap().push(call.clone());
+                let reply = responder(&call);
+
+                let n = seq.fetch_add(1, Ordering::Relaxed);
+                let rdir = reply_root.join(format!("r{n}"));
+                std::fs::create_dir(&rdir).unwrap();
+                match reply {
+                    FakeReply::Http { status, body } => {
+                        let head = json!({"status": status, "headers": {}}).to_string();
+                        std::fs::write(rdir.join("stdout"), format!("{head}\n{body}")).unwrap();
+                        std::fs::write(rdir.join("code"), "0\n").unwrap();
+                    }
+                    FakeReply::Exit { code, stderr } => {
+                        std::fs::write(rdir.join("stderr"), format!("{stderr}\n")).unwrap();
+                        std::fs::write(rdir.join("code"), format!("{code}\n")).unwrap();
+                    }
+                }
+                let _ = writeln!(resp_rw, "{}", rdir.display());
+                let _ = resp_rw.flush();
+            }
+        });
+
+        let client = FetchClient::new(Some(script), None);
+        Self {
+            _dir: dir,
+            client,
+            calls,
+            wake_req: Some(wake_req),
+            worker: Some(worker),
+        }
+    }
+
+    fn client(&self) -> &FetchClient {
+        &self.client
     }
 
     fn calls(&self) -> Vec<RecordedCall> {
@@ -52,74 +178,30 @@ impl FakeWarpTransport {
     }
 }
 
-impl WarpTransport for FakeWarpTransport {
-    fn request<'a>(
-        &'a self,
-        method: &'a str,
-        url: &'a str,
-        headers: &'a [(&'a str, &'a str)],
-        _body: &'a str,
-    ) -> BoxFuture<'a, Result<TransportReply, FetchError>> {
-        let call = RecordedCall {
-            method: method.to_owned(),
-            url: url.to_owned(),
-            headers: headers
-                .iter()
-                .map(|(k, v)| (k.to_ascii_lowercase(), (*v).to_owned()))
-                .collect(),
-        };
-        self.calls.lock().unwrap().push(call.clone());
-        let res = (self.responder)(&call);
-        Box::pin(async move { res })
+impl Drop for FakeFetch {
+    fn drop(&mut self) {
+        if let Some(mut f) = self.wake_req.take() {
+            let _ = f.write_all(b"__DONE__\n");
+            let _ = f.flush();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
-#[derive(Default)]
-struct FakeDir {
-    tunnels: Vec<TunnelRef>,
-    used_ipv4: Vec<String>,
-    fail_list: bool,
+fn open_store(dir: &TmpDir, initial: Option<&ModuleData>) -> (PathBuf, StoreHandle<ModuleData>) {
+    let path = dir.join("freevpn.json");
+    if let Some(data) = initial {
+        std::fs::write(&path, serde_json::to_vec_pretty(data).unwrap()).unwrap();
+    }
+    let store = awgm_store::load::<ModuleData>(path.clone(), DATA_SCHEMA_VERSION, |_| {}).unwrap();
+    (path, store)
 }
 
-impl TunnelDirectory for FakeDir {
-    fn list_tunnels(&self) -> Result<Vec<TunnelRef>, FreeVpnError> {
-        if self.fail_list {
-            return Err(FreeVpnError::TunnelsUnavailable("down".to_owned()));
-        }
-        Ok(self.tunnels.clone())
-    }
-
-    fn list_keys(&self) -> Result<Vec<TunnelKeyRef>, FreeVpnError> {
-        if self.fail_list {
-            return Err(FreeVpnError::TunnelsUnavailable("down".to_owned()));
-        }
-        Ok(self
-            .tunnels
-            .iter()
-            .map(|t| TunnelKeyRef {
-                mode: t.mode,
-                id: t.id.clone(),
-                name: t.name.clone(),
-                local_public_key: t.local_public_key.clone(),
-            })
-            .collect())
-    }
-
-    fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
-        self.tunnels
-            .iter()
-            .find(|t| t.mode == mode && t.id == id)
-            .cloned()
-            .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))
-    }
-
-    fn used_ipv4(&self) -> Result<Vec<String>, FreeVpnError> {
-        Ok(self.used_ipv4.clone())
-    }
-
-    fn obfuscation_sources(&self) -> Result<Vec<ObfuscationSource>, FreeVpnError> {
-        Ok(Vec::new())
-    }
+fn read_disk_data(path: &Path) -> ModuleData {
+    let raw = std::fs::read(path).expect("файл данных должен существовать на диске");
+    serde_json::from_slice(&raw).expect("валидный JSON файла данных")
 }
 
 fn reg_ok_json(id: &str, token: &str, warp_enabled: bool, account_type: &str, license: &str) -> String {
@@ -160,7 +242,6 @@ fn sample_official_account(id: &str, token: &str, seed: [u8; 32]) -> WarpAccount
         license: String::new(),
         created_at_unix: 100,
         token_origin: TokenOrigin::Official,
-        api_route: None,
     }
 }
 
@@ -171,144 +252,165 @@ fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
     path
 }
 
-// B1, B2, B4: двухшаговая регистрация v0a4005 (POST /reg + PATCH warp_enabled),
+// B1, B2, B4, п. 1, п. 5: двухшаговая регистрация v0a4005 (POST /reg + PATCH warp_enabled),
+// запись регистрации на диск сразу после POST /reg (до PATCH), срок запроса 15 с,
 // бесплатная лицензия не сохраняется; некорректный ответ откатывает регистрацию через DELETE.
 #[tokio::test]
 async fn warp_b1_b2_b4_register_flow_and_malformed_rollback() {
-    let transport = FakeWarpTransport::new(|call| match (call.method.as_str(), call.url.as_str()) {
-        ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => Ok((
-            200,
-            BTreeMap::new(),
-            reg_ok_json("dev-1", "tok-1", false, "free", "FREE-AUTO-KEY"),
-        )),
-        ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/dev-1") => {
-            assert_eq!(
-                call.headers.get("authorization").map(String::as_str),
-                Some("Bearer tok-1")
-            );
-            Ok((
+    let store_dir = TmpDir::new("fv-b1-store");
+    let (data_path, store) = open_store(&store_dir, None);
+    let data_path_check = data_path.clone();
+
+    let fetch = FakeFetch::new("fv-b1-fetch", move |call| {
+        assert_eq!(call.timeout_sec, Some(WARP_API_TIMEOUT_SEC));
+        match (call.method.as_str(), call.url.as_str()) {
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => FakeReply::ok(
                 200,
-                BTreeMap::new(),
-                reg_ok_json("dev-1", "tok-1", true, "free", "FREE-AUTO-KEY"),
-            ))
+                reg_ok_json("dev-1", "tok-1", false, "free", "FREE-AUTO-KEY"),
+            ),
+            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/dev-1") => {
+                assert_eq!(
+                    call.headers.get("authorization").map(String::as_str),
+                    Some("Bearer tok-1")
+                );
+                // П. 1: к моменту PATCH регистрация (id + token) уже должна лежать на диске.
+                let on_disk = read_disk_data(&data_path_check);
+                let acct = on_disk.account.expect("регистрация должна быть записана до PATCH");
+                assert_eq!(acct.id, "dev-1");
+                assert_eq!(acct.token, "tok-1");
+                FakeReply::ok(
+                    200,
+                    reg_ok_json("dev-1", "tok-1", true, "free", "FREE-AUTO-KEY"),
+                )
+            }
+            other => panic!("неожиданный вызов: {other:?}"),
         }
-        other => panic!("неожиданный вызов: {other:?}"),
     });
 
-    let plan = warp_http::register_account_with(
-        &transport,
-        &ModuleData::default(),
-        None,
-        &RegisterRequest::default(),
-        [1u8; 32],
-        1000,
+    let outcome = warp_http::register_account(
+        fetch.client(),
+        &store,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest::default(),
+            secret: [1u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
     )
     .await
     .unwrap();
-    assert_eq!(plan.account.id, "dev-1");
-    assert_eq!(plan.account.token_origin, TokenOrigin::Official);
-    assert!(!plan.account.warp_plus);
+    assert_eq!(outcome.account.id, "dev-1");
+    let saved = read_store(&store).account.unwrap();
+    assert_eq!(saved.token_origin, TokenOrigin::Official);
+    assert!(!saved.warp_plus);
     assert!(
-        plan.account.license.is_empty(),
+        saved.license.is_empty(),
         "бесплатная лицензия не должна сохраняться"
     );
-    assert!(plan.fresh_created);
 
-    // Некорректный ключ пира в ответе — откат через DELETE /reg/{id}.
-    let bad_transport = FakeWarpTransport::new(|call| match (call.method.as_str(), call.url.as_str()) {
-        ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => Ok((
-            200,
-            BTreeMap::new(),
-            json!({
-                "id": "dev-bad",
-                "token": "tok-bad",
-                "warp_enabled": true,
-                "config": {
-                    "peers": [{"public_key": "not-valid-base64"}],
-                    "interface": {"addresses": {"v4": "172.16.0.2"}}
-                }
-            })
-            .to_string(),
-        )),
-        ("DELETE", u) if u == format!("{API_BASE_PRIMARY}/reg/dev-bad") => {
-            Ok((204, BTreeMap::new(), String::new()))
+    // Некорректный ключ пира в ответе — откат через DELETE /reg/{id}, файл не содержит аккаунта.
+    let bad_dir = TmpDir::new("fv-b2-store");
+    let (_bad_path, bad_store) = open_store(&bad_dir, None);
+    let bad_fetch = FakeFetch::new("fv-b2-fetch", |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => FakeReply::ok(
+                200,
+                json!({
+                    "id": "dev-bad",
+                    "token": "tok-bad",
+                    "warp_enabled": true,
+                    "config": {
+                        "peers": [{"public_key": "not-valid-base64"}],
+                        "interface": {"addresses": {"v4": "172.16.0.2"}}
+                    }
+                })
+                .to_string(),
+            ),
+            ("DELETE", u) if u == format!("{API_BASE_PRIMARY}/reg/dev-bad") => {
+                FakeReply::ok(204, "")
+            }
+            other => panic!("неожиданный вызов: {other:?}"),
         }
-        other => panic!("неожиданный вызов: {other:?}"),
     });
 
-    let err = warp_http::register_account_with(
-        &bad_transport,
-        &ModuleData::default(),
-        None,
-        &RegisterRequest::default(),
-        [2u8; 32],
-        1000,
+    let err = warp_http::register_account(
+        bad_fetch.client(),
+        &bad_store,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest::default(),
+            secret: [2u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
     )
     .await
     .err()
     .unwrap();
     assert_eq!(err.code(), "freevpn.upstream_error");
-    assert_eq!(bad_transport.calls().len(), 2);
-    assert_eq!(bad_transport.calls()[1].method, "DELETE");
+    assert!(read_store(&bad_store).account.is_none());
+    assert_eq!(bad_fetch.calls().len(), 2);
+    assert_eq!(bad_fetch.calls()[1].method, "DELETE");
 }
 
-// Пункт 5 (новая регистрация и создание туннеля): переход на запасной хост API_BASE_ALT
-// при сетевом отказе, 403, 429 и 5xx; при 400 и пользовательском relay перехода нет.
+// B6: переход на запасной хост API_BASE_ALT при сетевом отказе, TLS, 403, 429 и 5xx;
+// при 400 перехода нет; создание отдельного аккаунта для туннеля также переходит на alt
+// и сразу записывает pendingCreate на диск.
 #[tokio::test]
 async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
-    for (label, primary_err) in [
-        (
-            "network",
-            Err(FetchError::Network("connection reset by peer".to_owned())),
-        ),
-        ("403", Ok((403u16, BTreeMap::new(), "blocked".to_owned()))),
-        ("429", Ok((429u16, BTreeMap::new(), "rate".to_owned()))),
-        ("503", Ok((503u16, BTreeMap::new(), "unavailable".to_owned()))),
+    for (label, primary_reply) in [
+        ("network", FakeReply::exit(10, "connection reset by peer")),
+        ("tls", FakeReply::exit(14, "certificate verify failed")),
+        ("403", FakeReply::ok(403, "blocked")),
+        ("429", FakeReply::ok(429, "rate")),
+        ("503", FakeReply::ok(503, "unavailable")),
     ] {
-        let transport = FakeWarpTransport::new(move |call| {
+        let sdir = TmpDir::new(&format!("fv-alt-{label}-s"));
+        let (_p, store) = open_store(&sdir, None);
+        let fetch = FakeFetch::new(&format!("fv-alt-{label}-f"), move |call| {
             if call.url == format!("{API_BASE_PRIMARY}/reg") {
-                primary_err.clone()
+                primary_reply.clone()
             } else if call.url == format!("{API_BASE_ALT}/reg") {
-                Ok((
-                    200,
-                    BTreeMap::new(),
-                    reg_ok_json("alt-dev", "alt-tok", true, "free", ""),
-                ))
+                FakeReply::ok(200, reg_ok_json("alt-dev", "alt-tok", true, "free", ""))
             } else {
                 panic!("неожиданный URL ({label}): {}", call.url);
             }
         });
 
-        let plan = warp_http::register_account_with(
-            &transport,
-            &ModuleData::default(),
-            None,
-            &RegisterRequest::default(),
-            [3u8; 32],
-            1000,
+        let out = warp_http::register_account(
+            fetch.client(),
+            &store,
+            RegisterParams {
+                tunnels: &[],
+                req: &RegisterRequest::default(),
+                secret: [3u8; 32],
+                now_unix: 1000,
+                route: None,
+            },
         )
         .await
         .unwrap_or_else(|e| panic!("случай {label} обязан перейти на alt: {e}"));
-        assert_eq!(plan.account.id, "alt-dev");
-        assert_eq!(plan.account.token_origin, TokenOrigin::Official);
-        assert_eq!(transport.calls().len(), 2, "случай {label}");
-        assert_eq!(transport.calls()[1].url, format!("{API_BASE_ALT}/reg"));
+        assert_eq!(out.account.id, "alt-dev");
+        assert_eq!(fetch.calls().len(), 2, "случай {label}");
+        assert_eq!(fetch.calls()[1].url, format!("{API_BASE_ALT}/reg"));
     }
 
     // То же при создании отдельного аккаунта для нового туннеля (`apply create`, reuseAccount=false).
-    let data = ModuleData {
+    let cdir = TmpDir::new("fv-alt-create-s");
+    let init = ModuleData {
         account: Some(sample_official_account("main-1", "tok-main", [4u8; 32])),
         ..ModuleData::default()
     };
-    let create_transport = FakeWarpTransport::new(|call| {
+    let (cpath, cstore) = open_store(&cdir, Some(&init));
+    let cfetch = FakeFetch::new("fv-alt-create-f", |call| {
         if call.url == format!("{API_BASE_PRIMARY}/reg") {
-            Err(FetchError::Network("dial tcp: timeout".to_owned()))
+            FakeReply::exit(10, "dial tcp: timeout")
         } else if call.url == format!("{API_BASE_ALT}/reg") {
-            Ok((
+            FakeReply::ok(
                 200,
-                BTreeMap::new(),
                 reg_ok_json("tun-alt", "tok-tun-alt", true, "free", ""),
-            ))
+            )
         } else {
             panic!("неожиданный URL: {}", call.url);
         }
@@ -325,32 +427,48 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
         awg: None,
         reuse_account: false,
     };
-    let plan = warp_http::prepare_create_new_account_with(
-        &create_transport,
-        &data,
-        &FakeDir::default(),
-        &req,
-        [5u8; 32],
-        1000,
+    let (plan, abandoned) = warp_http::prepare_create_new_account(
+        cfetch.client(),
+        &cstore,
+        CreateNewParams {
+            tunnels: &[],
+            used_ipv4: &[],
+            req: &req,
+            secret: [5u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
     )
     .await
     .unwrap();
+    assert!(abandoned.is_empty());
     assert_eq!(plan.tunnel_account().id, "tun-alt");
     assert_eq!(plan.name(), "WARP HEL");
-    assert_eq!(create_transport.calls().len(), 2);
+    assert_eq!(cfetch.calls().len(), 2);
+    let on_disk = read_disk_data(&cpath);
+    assert_eq!(
+        on_disk.pending_create.as_ref().map(|p| p.account.id.as_str()),
+        Some("tun-alt"),
+        "pendingCreate обязан быть записан на диск сразу после POST /reg"
+    );
 
     // Ошибка 400 не уходит на запасной хост.
-    let no_retry = FakeWarpTransport::new(|call| {
+    let nr_dir = TmpDir::new("fv-nr-s");
+    let (_nr_p, nr_store) = open_store(&nr_dir, None);
+    let no_retry = FakeFetch::new("fv-nr-f", |call| {
         assert_eq!(call.url, format!("{API_BASE_PRIMARY}/reg"));
-        Ok((400, BTreeMap::new(), "bad request".to_owned()))
+        FakeReply::ok(400, "bad request")
     });
-    let err = warp_http::register_account_with(
-        &no_retry,
-        &ModuleData::default(),
-        None,
-        &RegisterRequest::default(),
-        [6u8; 32],
-        1000,
+    let err = warp_http::register_account(
+        no_retry.client(),
+        &nr_store,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest::default(),
+            secret: [6u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
     )
     .await
     .err()
@@ -359,192 +477,393 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
     assert_eq!(no_retry.calls().len(), 1);
 }
 
-// Пункт 5 + откат: сбой PATCH warp_enabled на основном хосте откатывает DELETE на основном
+// B6 + откат: сбой PATCH warp_enabled на основном хосте откатывает DELETE на основном
 // и успешно переходит на запасной хост.
 #[tokio::test]
 async fn warp_item5_patch_failure_rolls_back_then_falls_back_to_alt() {
-    let transport = FakeWarpTransport::new(|call| match (call.method.as_str(), call.url.as_str()) {
-        ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => Ok((
-            200,
-            BTreeMap::new(),
-            reg_ok_json("prim-half", "tok-half", false, "free", ""),
-        )),
-        ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/prim-half") => {
-            Ok((503, BTreeMap::new(), "upstream down".to_owned()))
+    let dir = TmpDir::new("fv-pf-s");
+    let (_p, store) = open_store(&dir, None);
+    let fetch = FakeFetch::new("fv-pf-f", |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                FakeReply::ok(200, reg_ok_json("prim-half", "tok-half", false, "free", ""))
+            }
+            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/prim-half") => {
+                FakeReply::ok(503, "upstream down")
+            }
+            ("DELETE", u) if u == format!("{API_BASE_PRIMARY}/reg/prim-half") => {
+                FakeReply::ok(204, "")
+            }
+            ("POST", u) if u == format!("{API_BASE_ALT}/reg") => {
+                FakeReply::ok(200, reg_ok_json("alt-ok", "tok-alt-ok", true, "free", ""))
+            }
+            other => panic!("неожиданный вызов: {other:?}"),
         }
-        ("DELETE", u) if u == format!("{API_BASE_PRIMARY}/reg/prim-half") => {
-            Ok((204, BTreeMap::new(), String::new()))
-        }
-        ("POST", u) if u == format!("{API_BASE_ALT}/reg") => Ok((
-            200,
-            BTreeMap::new(),
-            reg_ok_json("alt-ok", "tok-alt-ok", true, "free", ""),
-        )),
-        other => panic!("неожиданный вызов: {other:?}"),
     });
 
-    let plan = warp_http::register_account_with(
-        &transport,
-        &ModuleData::default(),
-        None,
-        &RegisterRequest::default(),
-        [7u8; 32],
-        1000,
+    let out = warp_http::register_account(
+        fetch.client(),
+        &store,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest::default(),
+            secret: [7u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
     )
     .await
     .unwrap();
-    assert_eq!(plan.account.id, "alt-ok");
-    let calls = transport.calls();
+    assert_eq!(out.account.id, "alt-ok");
+    let calls = fetch.calls();
     assert_eq!(calls.len(), 4);
-    assert_eq!((calls[0].method.as_str(), calls[0].url.as_str()), ("POST", format!("{API_BASE_PRIMARY}/reg").as_str()));
-    assert_eq!((calls[1].method.as_str(), calls[1].url.as_str()), ("PATCH", format!("{API_BASE_PRIMARY}/reg/prim-half").as_str()));
-    assert_eq!((calls[2].method.as_str(), calls[2].url.as_str()), ("DELETE", format!("{API_BASE_PRIMARY}/reg/prim-half").as_str()));
-    assert_eq!((calls[3].method.as_str(), calls[3].url.as_str()), ("POST", format!("{API_BASE_ALT}/reg").as_str()));
+    assert_eq!(
+        (calls[0].method.as_str(), calls[0].url.as_str()),
+        ("POST", format!("{API_BASE_PRIMARY}/reg").as_str())
+    );
+    assert_eq!(
+        (calls[1].method.as_str(), calls[1].url.as_str()),
+        ("PATCH", format!("{API_BASE_PRIMARY}/reg/prim-half").as_str())
+    );
+    assert_eq!(
+        (calls[2].method.as_str(), calls[2].url.as_str()),
+        ("DELETE", format!("{API_BASE_PRIMARY}/reg/prim-half").as_str())
+    );
+    assert_eq!(
+        (calls[3].method.as_str(), calls[3].url.as_str()),
+        ("POST", format!("{API_BASE_ALT}/reg").as_str())
+    );
 }
 
-// B3, B4, B5: перевыпуск с 404 -> новая регистрация + перенос платной лицензии;
-// при отказе переноса лицензии новая регистрация снимается и прежний аккаунт не теряется.
+// B3, B4, B5, п. 1, п. 8, п. 11:
+// - новый ключ пишется на диск ДО PATCH;
+// - успешный PATCH с пустым телом (204 / 200 "") принимается;
+// - при определённом отказе PATCH (403/400/TLS) прежний ключ восстанавливается на диске;
+// - при неопределённом отказе PATCH (503/сеть) новый ключ сохраняется на диске;
+// - B5 (п. 11): при неудачном переносе лицензии (1014) новый аккаунт СОХРАНЯЕТСЯ,
+//   а прежняя регистрация у Cloudflare не снимается.
 #[tokio::test]
-async fn warp_b3_b4_b5_rotation_and_paid_license_carry_or_rollback() {
+async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let mut old = sample_official_account("old-1", "tok-old", [8u8; 32]);
     old.warp_plus = true;
     old.account_type = "unlimited".to_owned();
     old.license = "PAID-LIC-123".to_owned();
     old.address_v4 = "172.16.0.9".to_owned();
+    let old_pub = old.public_key.clone();
 
-    let data = ModuleData {
-        account: Some(old),
-        ..ModuleData::default()
-    };
-
-    let fail_carry = FakeWarpTransport::new(|call| match (call.method.as_str(), call.url.as_str()) {
-        ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
-            Ok((404, BTreeMap::new(), "not found".to_owned()))
-        }
-        ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => Ok((
-            200,
-            BTreeMap::new(),
-            reg_ok_json("new-1", "tok-new-1", true, "free", ""),
-        )),
-        ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-1/account") => Ok((
-            403,
-            BTreeMap::new(),
-            json!({"errors":[{"code":1014,"message":"Too many devices"}]}).to_string(),
-        )),
-        ("DELETE", u) if u == format!("{API_BASE_PRIMARY}/reg/new-1") => {
-            Ok((204, BTreeMap::new(), String::new()))
-        }
-        other => panic!("неожиданный вызов: {other:?}"),
+    // 1. Успешный PATCH с пустым телом (204 "") и проверкой записи нового ключа ДО PATCH.
+    let (_, expected_new_pub) = warp::keypair_from_secret_bytes([90u8; 32]);
+    let s1 = TmpDir::new("fv-rot-empty-s");
+    let (p1, st1) = open_store(
+        &s1,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let p1_check = p1.clone();
+    let expected_pub_in = expected_new_pub.clone();
+    let f_empty = FakeFetch::new("fv-rot-empty-f", move |call| {
+        assert_eq!(call.method, "PATCH");
+        assert_eq!(call.url, format!("{API_BASE_PRIMARY}/reg/old-1"));
+        let disk = read_disk_data(&p1_check);
+        assert_eq!(
+            disk.account.as_ref().map(|a| a.public_key.as_str()),
+            Some(expected_pub_in.as_str()),
+            "новый ключ обязан быть записан на диск ДО завершения PATCH"
+        );
+        FakeReply::ok(204, "")
     });
-    let err = warp_http::register_account_with(
-        &fail_carry,
-        &data,
-        Some(&FakeDir::default()),
-        &RegisterRequest {
-            force: true,
-            relay_url: String::new(),
+    let rot_out = warp_http::register_account(
+        f_empty.client(),
+        &st1,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [90u8; 32],
+            now_unix: 1500,
+            route: None,
         },
-        [9u8; 32],
-        2000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rot_out.account.id, "old-1");
+    assert_eq!(rot_out.account.public_key, expected_new_pub);
+    assert_eq!(rot_out.account.address_v4, "172.16.0.9");
+    assert!(rot_out.account.warp_plus);
+    assert_eq!(read_store(&st1).account.unwrap().license, "PAID-LIC-123");
+
+    // 2. Определённый отказ PATCH (403 на обоих хостах) -> прежний ключ восстановлен на диске.
+    let s2 = TmpDir::new("fv-rot-def-s");
+    let (p2, st2) = open_store(
+        &s2,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let f_def = FakeFetch::new("fv-rot-def-f", |call| {
+        assert_eq!(call.method, "PATCH");
+        FakeReply::ok(403, "forbidden")
+    });
+    let err_def = warp_http::register_account(
+        f_def.client(),
+        &st2,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [91u8; 32],
+            now_unix: 1600,
+            route: None,
+        },
     )
     .await
     .err()
     .unwrap();
-    assert_eq!(err.code(), "freevpn.license_device_limit");
-    assert_eq!(fail_carry.calls().last().unwrap().method, "DELETE");
+    assert_eq!(err_def.code(), "freevpn.upstream_error");
+    assert_eq!(f_def.calls().len(), 2);
+    assert_eq!(
+        read_disk_data(&p2).account.unwrap().public_key,
+        old_pub,
+        "при определённом отказе PATCH прежний ключ должен быть восстановлен"
+    );
 
-    // Успешный перенос лицензии и сохранение custom_ipv4.
-    let ok_carry = FakeWarpTransport::new(|call| match (call.method.as_str(), call.url.as_str()) {
-        ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
-            Ok((404, BTreeMap::new(), "not found".to_owned()))
-        }
-        ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => Ok((
-            200,
-            BTreeMap::new(),
-            reg_ok_json("new-2", "tok-new-2", true, "free", ""),
-        )),
-        ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-2/account") => {
-            Ok((200, BTreeMap::new(), "{}".to_owned()))
-        }
-        ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/new-2/account") => Ok((
-            200,
-            BTreeMap::new(),
-            json!({"account_type":"unlimited","warp_plus":true,"quota":1000}).to_string(),
-        )),
-        other => panic!("неожиданный вызов: {other:?}"),
+    // 3. Неопределённый отказ PATCH (503 на обоих хостах) -> новый ключ остаётся на диске.
+    let (_, ambig_pub) = warp::keypair_from_secret_bytes([92u8; 32]);
+    let s3 = TmpDir::new("fv-rot-amb-s");
+    let (p3, st3) = open_store(
+        &s3,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let f_amb = FakeFetch::new("fv-rot-amb-f", |call| {
+        assert_eq!(call.method, "PATCH");
+        FakeReply::ok(503, "gateway timeout")
     });
-    let plan = warp_http::register_account_with(
-        &ok_carry,
-        &data,
-        Some(&FakeDir::default()),
-        &RegisterRequest {
-            force: true,
-            relay_url: String::new(),
+    let err_amb = warp_http::register_account(
+        f_amb.client(),
+        &st3,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [92u8; 32],
+            now_unix: 1700,
+            route: None,
         },
-        [10u8; 32],
-        2000,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(err_amb.code(), "freevpn.upstream_error");
+    assert_eq!(
+        read_disk_data(&p3).account.unwrap().public_key,
+        ambig_pub,
+        "при неопределённом отказе PATCH новый ключ должен остаться на диске"
+    );
+
+    // 4. B5 (п. 11): PATCH 404 -> POST /reg -> PUT /account 403 (1014 device limit):
+    // новый аккаунт СОХРАНЯЕТСЯ, DELETE не вызывается ни для нового, ни для старого.
+    let s4 = TmpDir::new("fv-b5-keep-s");
+    let (p4, st4) = open_store(
+        &s4,
+        Some(&ModuleData {
+            account: Some(old.clone()),
+            ..ModuleData::default()
+        }),
+    );
+    let fail_carry = FakeFetch::new("fv-b5-keep-f", |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
+                FakeReply::ok(404, "not found")
+            }
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                FakeReply::ok(200, reg_ok_json("new-1", "tok-new-1", true, "free", ""))
+            }
+            ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-1/account") => FakeReply::ok(
+                403,
+                json!({"errors":[{"code":1014,"message":"Too many devices"}]}).to_string(),
+            ),
+            other => panic!("неожиданный вызов (DELETE быть не должно): {other:?}"),
+        }
+    });
+    let kept = warp_http::register_account(
+        fail_carry.client(),
+        &st4,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [9u8; 32],
+            now_unix: 2000,
+            route: None,
+        },
     )
     .await
     .unwrap();
-    assert_eq!(plan.account.id, "new-2");
-    assert_eq!(plan.account.address_v4, "172.16.0.9");
-    assert!(plan.account.warp_plus);
-    assert!(!plan.account.license_unverified);
-    assert!(plan.retired_account.is_none(), "old уже вернул 404");
+    assert_eq!(kept.account.id, "new-1");
+    assert_eq!(kept.account.address_v4, "172.16.0.9");
+    assert!(!kept.account.warp_plus);
+    assert!(kept.retired_account.is_none());
+    assert_eq!(read_disk_data(&p4).account.unwrap().id, "new-1");
+    assert!(
+        fail_carry.calls().iter().all(|c| c.method != "DELETE"),
+        "при неудачном переносе лицензии новый аккаунт не откатывается"
+    );
+
+    // 5. Успешный перенос лицензии и сохранение custom_ipv4.
+    let s5 = TmpDir::new("fv-b5-ok-s");
+    let (_p5, st5) = open_store(
+        &s5,
+        Some(&ModuleData {
+            account: Some(old),
+            ..ModuleData::default()
+        }),
+    );
+    let ok_carry = FakeFetch::new("fv-b5-ok-f", |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
+                FakeReply::ok(404, "not found")
+            }
+            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                FakeReply::ok(200, reg_ok_json("new-2", "tok-new-2", true, "free", ""))
+            }
+            ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-2/account") => {
+                FakeReply::ok(200, "{}")
+            }
+            ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/new-2/account") => FakeReply::ok(
+                200,
+                json!({"account_type":"unlimited","warp_plus":true,"quota":1000}).to_string(),
+            ),
+            other => panic!("неожиданный вызов: {other:?}"),
+        }
+    });
+    let out_ok = warp_http::register_account(
+        ok_carry.client(),
+        &st5,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: String::new(),
+            },
+            secret: [10u8; 32],
+            now_unix: 2000,
+            route: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out_ok.account.id, "new-2");
+    assert_eq!(out_ok.account.address_v4, "172.16.0.9");
+    assert!(out_ok.account.warp_plus);
+    assert!(!out_ok.account.license_unverified);
+    assert!(out_ok.retired_account.is_none(), "old уже вернул 404");
 }
 
-// B6, B7: relay validation скрывает URL, режет локальные/RFC1918/CGNAT IP, не шлёт старый токен на relay.
+// B6, B7 (п. 12): relay validation скрывает URL, режет запрещённые литеральные IP и localhost,
+// не шлёт старый токен на relay; при перевыпуске с relay + платной лицензией новый аккаунт
+// сохраняется (B5), лицензия на relay не идёт, прежний аккаунт не снимается.
 #[tokio::test]
 async fn warp_b6_b7_relay_guard_and_no_token_leak() {
     for bad in [
         "http://relay.example",
         "https://localhost/v0a4005",
+        "https://sub.localhost/v0a4005",
         "https://127.0.0.1/v0a4005",
+        "https://[::1]/v0a4005",
+        "https://0.0.0.0/v0a4005",
+        "https://[::]/v0a4005",
         "https://10.0.0.1/v0a4005",
+        "https://192.168.1.1/v0a4005",
+        "https://[fc00::1]/v0a4005",
         "https://100.64.0.1/v0a4005",
         "https://169.254.169.254/v0a4005",
+        "https://[fe80::1]/v0a4005",
+        "https://[fe80::1%eth0]/v0a4005",
+        "https://[fe80::1%]/v0a4005",
+        "https://224.0.0.1/v0a4005",
+        "https://[ff02::1]/v0a4005",
+        "https://255.255.255.255/v0a4005",
+        "https://[::ffff:127.0.0.1]/v0a4005",
+        "https://[not-ip]/v0a4005",
+        "https://relay.example:0/v0a4005",
+        "https://relay.example\\secret",
         "https://user:secretpass@relay.example",
         "https://relay.example?secret=1",
+        "https://relay.example#secret",
     ] {
         let err = warp::normalize_relay_base_url(bad).unwrap_err();
-        assert_eq!(err.code(), "freevpn.invalid_input");
-        assert!(!err.to_string().contains("secret"), "{err}");
+        assert_eq!(err.code(), "freevpn.invalid_input", "{bad}");
+        assert!(!err.to_string().contains("secret"), "{bad}: {err}");
     }
+    assert_eq!(
+        warp::normalize_relay_base_url("https://RELAY.EXAMPLE").unwrap(),
+        "https://relay.example/v0a4005"
+    );
 
-    let data = ModuleData {
-        account: Some(sample_official_account("orig-1", "SECRET-OFFICIAL-TOK", [11u8; 32])),
-        ..ModuleData::default()
-    };
-    let transport = FakeWarpTransport::new(|call| {
+    let mut existing = sample_official_account("orig-1", "SECRET-OFFICIAL-TOK", [11u8; 32]);
+    existing.warp_plus = true;
+    existing.account_type = "unlimited".to_owned();
+    existing.license = "PAID-DO-NOT-LEAK".to_owned();
+    let dir = TmpDir::new("fv-b7-s");
+    let (_p, store) = open_store(
+        &dir,
+        Some(&ModuleData {
+            account: Some(existing),
+            ..ModuleData::default()
+        }),
+    );
+    let fetch = FakeFetch::new("fv-b7-f", |call| {
         assert_eq!(call.url, "https://relay.example/v0a4005/reg");
         assert!(!call.headers.contains_key("authorization"));
-        Ok((
+        FakeReply::ok(
             200,
-            BTreeMap::new(),
             reg_ok_json("relay-dev", "tok-relay", true, "free", ""),
-        ))
+        )
     });
-    let plan = warp_http::register_account_with(
-        &transport,
-        &data,
-        Some(&FakeDir::default()),
-        &RegisterRequest {
-            force: true,
-            relay_url: "https://relay.example".to_owned(),
+    let out = warp_http::register_account(
+        fetch.client(),
+        &store,
+        RegisterParams {
+            tunnels: &[],
+            req: &RegisterRequest {
+                force: true,
+                relay_url: "https://relay.example".to_owned(),
+            },
+            secret: [12u8; 32],
+            now_unix: 2000,
+            route: None,
         },
-        [12u8; 32],
-        2000,
     )
     .await
     .unwrap();
+    let saved = read_store(&store).account.unwrap();
     assert_eq!(
-        plan.account.token_origin,
+        saved.token_origin,
         TokenOrigin::CustomRelay("https://relay.example/v0a4005".to_owned())
     );
-    assert_eq!(plan.public.token_origin, PublicTokenOrigin::Relay);
+    assert_eq!(out.account.token_origin, PublicTokenOrigin::Relay);
+    assert!(
+        out.retired_account.is_none(),
+        "прежняя регистрация с лицензией не снимается при переходе на relay (B5)"
+    );
+    assert_eq!(fetch.calls().len(), 1, "лицензия не отправляется на relay");
 }
 
-// B8, B9, B10, пункт 7: импорт JSON/TOML/.conf; импортированный аккаунт с токеном
+// B8, B9, B10: импорт JSON/TOML/.conf; импортированный аккаунт с токеном
 // поддерживает привязку лицензии и снятие регистрации у Cloudflare (как в 2.x).
 #[tokio::test]
 async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
@@ -553,62 +872,73 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
         "device_id = 'imp-dev-1'\naccess_token = 'imp-tok-1'\nprivate_key = '{priv_k}'\nlicense_key = 'LIC-IMP'\n"
     );
     let mut data = ModuleData::default();
-    let dir = FakeDir::default();
-    let outcome = warp::import_account(&mut data, &dir, &toml_raw, 500).unwrap();
+    let outcome = warp::import_account(&mut data, &[], &toml_raw, 500).unwrap();
     assert!(outcome.account.has_token);
     assert!(outcome.account.imported);
     assert_eq!(outcome.account.public_key, pub_k);
     assert_eq!(outcome.account.token_origin, PublicTokenOrigin::Official);
 
-    // Пункт 7: привязка лицензии на импортированном аккаунте с токеном идёт в Cloudflare API.
-    let lic_transport = FakeWarpTransport::new(|call| match (call.method.as_str(), call.url.as_str()) {
-        ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/imp-dev-1/account") => {
-            assert_eq!(
-                call.headers.get("authorization").map(String::as_str),
-                Some("Bearer imp-tok-1")
-            );
-            Ok((200, BTreeMap::new(), "{}".to_owned()))
+    // Привязка лицензии на импортированном аккаунте с токеном идёт в Cloudflare API.
+    let dir = TmpDir::new("fv-imp-s");
+    let (_p, store) = open_store(&dir, Some(&data));
+    let lic_fetch = FakeFetch::new("fv-imp-lic-f", |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/imp-dev-1/account") => {
+                assert_eq!(
+                    call.headers.get("authorization").map(String::as_str),
+                    Some("Bearer imp-tok-1")
+                );
+                FakeReply::ok(200, "{}")
+            }
+            ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/imp-dev-1/account") => {
+                FakeReply::ok(
+                    200,
+                    json!({"account_type":"unlimited","warp_plus":true,"quota":500}).to_string(),
+                )
+            }
+            other => panic!("неожиданный вызов: {other:?}"),
         }
-        ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/imp-dev-1/account") => Ok((
-            200,
-            BTreeMap::new(),
-            json!({"account_type":"unlimited","warp_plus":true,"quota":500}).to_string(),
-        )),
-        other => panic!("неожиданный вызов: {other:?}"),
     });
-    let (updated, pub_card) =
-        warp_http::prepare_set_license_with(&lic_transport, &data, "NEW-PAID-KEY")
-            .await
-            .unwrap();
+    let pub_card = warp_http::set_license(lic_fetch.client(), &store, "NEW-PAID-KEY", None)
+        .await
+        .unwrap();
     assert!(pub_card.warp_plus);
     assert!(!pub_card.license_unverified);
-    data.account = Some(updated);
 
-    // Пункт 7: удаление импортированного аккаунта с токеном возвращает его для DELETE /reg/{id}.
-    let retired = warp::delete_account(&mut data, &dir).unwrap().expect("должен вернуться к снятию");
+    // Удаление импортированного аккаунта с токеном возвращает его для DELETE /reg/{id}.
+    let mut after = read_store(&store);
+    let retired = warp::delete_account(&mut after, &[])
+        .unwrap()
+        .expect("должен вернуться к снятию");
     assert_eq!(retired.id, "imp-dev-1");
-    let del_transport = FakeWarpTransport::new(|call| {
+    let del_fetch = FakeFetch::new("fv-imp-del-f", |call| {
         assert_eq!(call.method, "DELETE");
         assert_eq!(call.url, format!("{API_BASE_PRIMARY}/reg/imp-dev-1"));
-        Ok((204, BTreeMap::new(), String::new()))
+        FakeReply::ok(204, "")
     });
-    warp_http::retire_account_with(&del_transport, &retired).await.unwrap();
-    assert_eq!(del_transport.calls().len(), 1);
+    warp_http::retire_account(del_fetch.client(), &retired, None)
+        .await
+        .unwrap();
+    assert_eq!(del_fetch.calls().len(), 1);
 
     // Импорт `.conf` без токена: лицензия отклоняется с `freevpn.token_required`, удаление локальное.
     let conf_raw = format!(
         "[Interface]\nPrivateKey = {priv_k}\nAddress = 172.16.0.4/32\n[Peer]\nPublicKey = {WARP_PEER_PUBLIC_KEY}\n"
     );
-    let conf_out = warp::import_account(&mut data, &dir, &conf_raw, 600).unwrap();
+    let conf_out = warp::import_account(&mut after, &[], &conf_raw, 600).unwrap();
     assert!(!conf_out.account.has_token);
     assert_eq!(conf_out.account.token_origin, PublicTokenOrigin::Unknown);
 
-    let zero_http = FakeWarpTransport::new(|c| panic!("сеть не должна вызываться: {c:?}"));
-    let err = warp_http::prepare_set_license_with(&zero_http, &data, "ANY-KEY")
+    let tdir = TmpDir::new("fv-imp-tokless-s");
+    let (_tp, tstore) = open_store(&tdir, Some(&after));
+    let zero_http = FakeFetch::new("fv-imp-zero-f", |c| {
+        panic!("сеть не должна вызываться: {c:?}")
+    });
+    let err = warp_http::set_license(zero_http.client(), &tstore, "ANY-KEY", None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "freevpn.token_required");
-    assert!(warp::delete_account(&mut data, &dir).unwrap().is_none());
+    assert!(warp::delete_account(&mut after, &[]).unwrap().is_none());
 
     // Несоответствующая пара ключей отклоняется 400.
     let (_, other_pub) = warp::keypair_from_secret_bytes([14u8; 32]);
@@ -619,41 +949,70 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
     );
 }
 
-// B11, B12: двухфазная лицензия (повтор GET на запасном хосте и unverified при сбое),
-// коды ошибок лицензии и локальный сброс.
+// B11, B12, п. 6: пустой ключ лицензии — ошибка 400 без сети; двухфазная лицензия
+// (запись после PUT до GET, повтор GET на запасном хосте, unverified при сбое) и LicenseWarning.
 #[tokio::test]
 async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
-    let mut data = ModuleData {
-        account: Some(sample_official_account("lic-dev", "lic-tok", [15u8; 32])),
+    let mut initial_acct = sample_official_account("lic-dev", "lic-tok", [15u8; 32]);
+    initial_acct.license = "EXISTING-KEY".to_owned();
+    initial_acct.warp_plus = true;
+    initial_acct.account_type = "unlimited".to_owned();
+    let initial = ModuleData {
+        account: Some(initial_acct),
         ..ModuleData::default()
     };
 
-    let transport = FakeWarpTransport::new(|call| match (call.method.as_str(), call.url.as_str()) {
-        ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/lic-dev/account") => {
-            Ok((200, BTreeMap::new(), "{}".to_owned()))
-        }
-        ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/lic-dev/account") => {
-            Ok((503, BTreeMap::new(), "temp".to_owned()))
-        }
-        ("GET", u) if u == format!("{API_BASE_ALT}/reg/lic-dev/account") => Ok((
-            200,
-            BTreeMap::new(),
-            json!({"account_type":"unlimited","warp_plus":true,"quota":999}).to_string(),
-        )),
-        other => panic!("неожиданный вызов: {other:?}"),
+    // П. 6: пустой ключ лицензии -> 400 freevpn.invalid_input, сеть не дёргается, ключ не стёрт.
+    let e_dir = TmpDir::new("fv-lic-empty-s");
+    let (_ep, e_store) = open_store(&e_dir, Some(&initial));
+    let zero_fetch = FakeFetch::new("fv-lic-empty-f", |c| {
+        panic!("сеть не должна вызываться на пустой ключ: {c:?}")
     });
-    let (acct, pub_card) =
-        warp_http::prepare_set_license_with(&transport, &data, "KEY-OK")
+    for empty in ["", "   "] {
+        let err = warp_http::set_license(zero_fetch.client(), &e_store, empty, None)
             .await
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(err.code(), "freevpn.invalid_input");
+    }
+    assert_eq!(read_store(&e_store).account.unwrap().license, "EXISTING-KEY");
+
+    // Двухфазная привязка: PUT 200 -> запись на диск -> GET primary 503 -> GET alt 200.
+    let d1 = TmpDir::new("fv-lic-2p-s");
+    let (p1, st1) = open_store(&d1, Some(&initial));
+    let p1_check = p1.clone();
+    let fetch = FakeFetch::new("fv-lic-2p-f", move |call| {
+        match (call.method.as_str(), call.url.as_str()) {
+            ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/lic-dev/account") => {
+                FakeReply::ok(200, "{}")
+            }
+            ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/lic-dev/account") => {
+                // Ключ уже должен быть записан на диск после PUT до GET.
+                let disk = read_disk_data(&p1_check);
+                let a = disk.account.unwrap();
+                assert_eq!(a.license, "KEY-OK");
+                assert!(a.license_unverified);
+                FakeReply::ok(503, "temp")
+            }
+            ("GET", u) if u == format!("{API_BASE_ALT}/reg/lic-dev/account") => FakeReply::ok(
+                200,
+                json!({"account_type":"unlimited","warp_plus":true,"quota":999}).to_string(),
+            ),
+            other => panic!("неожиданный вызов: {other:?}"),
+        }
+    });
+    let pub_card = warp_http::set_license(fetch.client(), &st1, "KEY-OK", None)
+        .await
+        .unwrap();
     assert!(pub_card.warp_plus);
     assert!(!pub_card.license_unverified);
-    assert_eq!(acct.license, "KEY-OK");
-    let calls = transport.calls();
+    assert_eq!(read_store(&st1).account.unwrap().license, "KEY-OK");
+    let calls = fetch.calls();
     assert_eq!(
         calls
             .iter()
-            .filter(|c| c.method == "GET" && c.url == format!("{API_BASE_PRIMARY}/reg/lic-dev/account"))
+            .filter(|c| {
+                c.method == "GET" && c.url == format!("{API_BASE_PRIMARY}/reg/lic-dev/account")
+            })
             .count(),
         1,
         "GET на упавшем основном хосте не должен повторяться"
@@ -668,33 +1027,31 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
     );
 
     // Сбой GET на всех хостах -> ключ сохранён с license_unverified=true.
-    let unverified_tr = FakeWarpTransport::new(|call| match call.method.as_str() {
-        "PUT" => Ok((200, BTreeMap::new(), "{}".to_owned())),
-        "GET" => Ok((503, BTreeMap::new(), "still down".to_owned())),
+    let d2 = TmpDir::new("fv-lic-unv-s");
+    let (_p2, st2) = open_store(&d2, Some(&initial));
+    let unv_fetch = FakeFetch::new("fv-lic-unv-f", |call| match call.method.as_str() {
+        "PUT" => FakeReply::ok(200, "{}"),
+        "GET" => FakeReply::ok(503, "still down"),
         _ => panic!("неожиданный вызов"),
     });
-    let (acct_u, pub_u) =
-        warp_http::prepare_set_license_with(&unverified_tr, &data, "KEY-UNV")
-            .await
-            .unwrap();
+    let pub_u = warp_http::set_license(unv_fetch.client(), &st2, "KEY-UNV", None)
+        .await
+        .unwrap();
     assert!(pub_u.license_unverified);
     assert!(!pub_u.warp_plus);
-    assert_eq!(acct_u.license, "KEY-UNV");
+    assert_eq!(read_store(&st2).account.unwrap().license, "KEY-UNV");
 
     // Предупреждение LicenseWarning при переносе на туннель с 1046 (invalid key).
-    data.account.as_mut().unwrap().license = "BAD-KEY".to_owned();
-    data.account.as_mut().unwrap().warp_plus = true;
-    let warn_tr = FakeWarpTransport::new(|call| match call.method.as_str() {
-        "POST" => Ok((
-            200,
-            BTreeMap::new(),
-            reg_ok_json("tun-w", "tok-w", true, "free", ""),
-        )),
-        "PUT" => Ok((
+    let d3 = TmpDir::new("fv-lic-warn-s");
+    let mut warn_data = initial;
+    warn_data.account.as_mut().unwrap().license = "BAD-KEY".to_owned();
+    let (_p3, st3) = open_store(&d3, Some(&warn_data));
+    let warn_fetch = FakeFetch::new("fv-lic-warn-f", |call| match call.method.as_str() {
+        "POST" => FakeReply::ok(200, reg_ok_json("tun-w", "tok-w", true, "free", "")),
+        "PUT" => FakeReply::ok(
             400,
-            BTreeMap::new(),
             json!({"errors":[{"code":1046,"message":"Invalid license"}]}).to_string(),
-        )),
+        ),
         _ => panic!("неожиданный вызов: {call:?}"),
     });
     let req = ApplyRequest {
@@ -709,13 +1066,17 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         awg: None,
         reuse_account: false,
     };
-    let plan = warp_http::prepare_create_new_account_with(
-        &warn_tr,
-        &data,
-        &FakeDir::default(),
-        &req,
-        [16u8; 32],
-        1000,
+    let (plan, _) = warp_http::prepare_create_new_account(
+        warn_fetch.client(),
+        &st3,
+        CreateNewParams {
+            tunnels: &[],
+            used_ipv4: &[],
+            req: &req,
+            secret: [16u8; 32],
+            now_unix: 1000,
+            route: None,
+        },
     )
     .await
     .unwrap();
@@ -735,42 +1096,86 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
             protected: false,
             protect_reason: String::new(),
         })
-        .commit_to_data(&mut data);
+        .commit_to_data(&mut warn_data);
     assert_eq!(res.warnings, vec![LicenseWarning::InvalidKey]);
 }
 
-// B13, B14: IPv4 нормализация, сброс, отказ на IPv6 и занятый адрес.
-#[test]
-fn warp_b13_b14_set_address_validation_and_conflict() {
+// B13, B14, п. 10: IPv4 нормализация, сброс, отказ на IPv6 и занятый адрес —
+// как в `/account/address`, так и при создании туннеля (`reuseAccount=true` и `false`).
+#[tokio::test]
+async fn warp_b13_b14_set_address_validation_and_conflict() {
     let mut data = ModuleData {
         account: Some(sample_official_account("a1", "t1", [17u8; 32])),
         ..ModuleData::default()
     };
-    let dir = FakeDir {
-        used_ipv4: vec!["172.16.0.5".to_owned()],
-        ..FakeDir::default()
-    };
+    let used = vec!["172.16.0.5".to_owned()];
 
-    let ok = warp::set_address(&mut data, &dir, "172.16.0.6/32").unwrap();
+    let ok = warp::set_address(&mut data, &used, "172.16.0.6/32").unwrap();
     assert_eq!(ok.address_v4, "172.16.0.6");
 
     assert_eq!(
-        warp::set_address(&mut data, &dir, "172.16.0.5/32")
+        warp::set_address(&mut data, &used, "172.16.0.5/32")
             .unwrap_err()
             .code(),
         "freevpn.address_in_use"
     );
     assert_eq!(
-        warp::set_address(&mut data, &dir, "2001:db8::1")
+        warp::set_address(&mut data, &used, "2001:db8::1")
             .unwrap_err()
             .code(),
         "freevpn.invalid_input"
     );
-    let reset = warp::set_address(&mut data, &dir, "").unwrap();
+    let reset = warp::set_address(&mut data, &used, "").unwrap();
     assert_eq!(reset.address_v4, "172.16.0.2");
+
+    // П. 10: занятый addressV4 отклоняется и при создании туннеля (reuseAccount=true и false).
+    let busy_req = ApplyRequest {
+        action: "create".to_owned(),
+        endpoint: "162.159.192.1:2408".to_owned(),
+        colo: String::new(),
+        mode: TargetMode::Kernel,
+        target_id: String::new(),
+        name: "WARP".to_owned(),
+        address_v4: "172.16.0.5/32".to_owned(),
+        protocol: "awg".to_owned(),
+        awg: None,
+        reuse_account: true,
+    };
+    assert_eq!(
+        warp::prepare_create_reuse_account(&data, &[], &used, &busy_req)
+            .unwrap_err()
+            .code(),
+        "freevpn.address_in_use"
+    );
+
+    let dir = TmpDir::new("fv-addr-create-s");
+    let (_p, store) = open_store(&dir, Some(&data));
+    let zero_fetch = FakeFetch::new("fv-addr-create-f", |c| {
+        panic!("сеть не должна вызываться при занятом addressV4: {c:?}")
+    });
+    let mut busy_new = busy_req;
+    busy_new.reuse_account = false;
+    assert_eq!(
+        warp_http::prepare_create_new_account(
+            zero_fetch.client(),
+            &store,
+            CreateNewParams {
+                tunnels: &[],
+                used_ipv4: &used,
+                req: &busy_new,
+                secret: [18u8; 32],
+                now_unix: 1000,
+                route: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "freevpn.address_in_use"
+    );
 }
 
-// Пункт 6: по умолчанию `signatureProfile = "none"`; допускаются только `none` и `custom`;
+// B26: по умолчанию `signatureProfile = "none"`; допускаются только `none` и `custom`;
 // все прочие профили (`quic_initial`, `stun`, `dns`, `dtls`, `sip`) отклоняются `400`.
 #[test]
 fn warp_item6_signature_none_and_custom_only() {
@@ -784,7 +1189,6 @@ fn warp_item6_signature_none_and_custom_only() {
         assert_eq!(err.code(), "freevpn.invalid_input", "{rejected}");
     }
 
-    // Валидная своя сигнатура принимается.
     let custom = AwgParams {
         signature_profile: "custom".to_owned(),
         i1: "<b 0xdeadbeef><r 8><rc 4><rd 4><t><c>".to_owned(),
@@ -794,7 +1198,6 @@ fn warp_item6_signature_none_and_custom_only() {
     assert_eq!(ok.signature_profile, "custom");
     assert_eq!(ok.i1, "<b 0xdeadbeef><r 8><rc 4><rd 4><t><c>");
 
-    // Отрицательная длина тега и неизвестный тег отклоняются.
     for bad_i1 in ["<r -1>", "<x 4>", "<b 0xzz>", "<r 2000>", "plain text"] {
         let bad = AwgParams {
             signature_profile: "custom".to_owned(),
@@ -809,13 +1212,12 @@ fn warp_item6_signature_none_and_custom_only() {
     }
 }
 
-// Пункт 4: частичное обновление `POST /config` не затирает неуказанные поля.
+// B37: частичное обновление `POST /config` не затирает неуказанные поля.
 #[test]
 fn warp_item4_partial_config_patch() {
     let mut data = ModuleData::default();
     let route = FetchRoute::new("wg0", &["1.1.1.1".to_owned()]).unwrap();
 
-    // 1. Задаём autoRename=false и warpApiRoute.
     let c1 = warp::apply_config_patch(
         &mut data,
         ConfigPatch {
@@ -829,7 +1231,6 @@ fn warp_item4_partial_config_patch() {
     assert_eq!(c1.warp_api_route, Some(route.clone()));
     assert_eq!(c1.awg.jc, 4);
 
-    // 2. Меняем только awg.jc и custom i1 — autoRename и warpApiRoute сохраняются!
     let c2 = warp::apply_config_patch(
         &mut data,
         ConfigPatch {
@@ -850,7 +1251,6 @@ fn warp_item4_partial_config_patch() {
     assert_eq!(c2.awg.jmin, 40);
     assert_eq!(c2.awg.i1, "<b 0x0102>");
 
-    // 3. Явный `warpApiRoute: null` через JSON снимает маршрут, не трогая awg.
     let clear_patch: ConfigPatch = serde_json::from_str(r#"{"warpApiRoute":null}"#).unwrap();
     let c3 = warp::apply_config_patch(&mut data, clear_patch).unwrap();
     assert!(c3.warp_api_route.is_none());
@@ -858,7 +1258,7 @@ fn warp_item4_partial_config_patch() {
     assert_eq!(c3.awg.i1, "<b 0x0102>");
 }
 
-// B27, B39, B45, B66: сборка .conf, DeriveWarpTunnelName и отсутствие секретов в Debug.
+// B27, B39, B45: сборка .conf, derive_warp_tunnel_name и отсутствие секретов в Debug.
 #[test]
 fn warp_b27_b39_b45_conf_export_and_secret_redaction() {
     let acct = sample_official_account("exp-1", "SECRET-TOK-99", [18u8; 32]);
@@ -914,13 +1314,12 @@ fn warp_b27_b39_b45_conf_export_and_secret_redaction() {
     assert!(!format!("{exp:?}").contains(&acct.private_key));
 }
 
-// Пункты 18, 19, 21: `FetchClient` через `tokio::process` + `select!`,
+// B60: `FetchClient` через `tokio::process` + `select!`,
 // нет поиска по PATH, причина сетевого отказа берётся из stderr, отмена снимает процесс сразу.
 #[tokio::test]
 async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     let dir = TmpDir::new("freevpn-fetch");
 
-    // П. 21: без AWGM_FETCH загрузчик недоступен (поиска по PATH нет).
     let none_client = FetchClient::new(None, None);
     assert!(!none_client.is_available());
     assert!(matches!(
@@ -938,7 +1337,6 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
         Err(FetchError::Unavailable(_))
     ));
 
-    // П. 19: код 10 возвращает реальную причину из stderr, а не «network error (code 10)».
     let err10 = write_script(
         &dir,
         "fetch-err10.sh",
@@ -963,8 +1361,8 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
         FetchError::Network("dial tcp: connection refused".to_owned())
     );
     assert!(e.is_retryable());
+    assert!(e.is_ambiguous());
 
-    // Код 14 (TLS) также показывает причину из stderr.
     let err14 = write_script(
         &dir,
         "fetch-err14.sh",
@@ -985,8 +1383,8 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
         .unwrap_err();
     assert!(matches!(e14, FetchError::Tls(ref m) if m.contains("certificate is not yet valid")));
     assert!(e14.is_retryable());
+    assert!(!e14.is_ambiguous());
 
-    // Код 2 (неверный запрос) — не повторяется на запасном хосте.
     let err2 = write_script(
         &dir,
         "fetch-err2.sh",
@@ -1006,8 +1404,8 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
         .await
         .unwrap_err();
     assert!(!e2.is_retryable());
+    assert!(!e2.is_ambiguous());
 
-    // Успешный ответ + проверка JSON-строки в stdin (`interface`, `dns`, `method`, `url`).
     let ok_script = write_script(
         &dir,
         "fetch-ok.sh",
@@ -1029,12 +1427,11 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
         .unwrap();
     assert_eq!(status, 200);
     assert_eq!(hdrs.get("x-test").map(String::as_str), Some("1"));
-    let echoed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let echoed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(echoed["method"], "POST");
     assert_eq!(echoed["interface"], "wg0");
     assert_eq!(echoed["dns"], json!(["1.1.1.1"]));
 
-    // П. 18: отмена через watch::channel мгновенно прерывает дочерний процесс через tokio::select!.
     let slow_script = write_script(
         &dir,
         "fetch-slow.sh",
@@ -1061,7 +1458,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     assert_eq!(res, Err(FetchError::Cancelled));
 }
 
-// Пункт 2: reconcile_owned и remove_deleted_tunnel возвращают выделенные аккаунты
+// B62: reconcile_owned и remove_deleted_tunnel возвращают выделенные аккаунты
 // удалённых туннелей, но НЕ возвращают аккаунт основного слота (reuseAccount=true).
 #[test]
 fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
@@ -1096,12 +1493,10 @@ fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
     assert_eq!(retired1.len(), 1);
     assert_eq!(retired1[0].id, "ded-1");
 
-    // Удаление туннеля с ключом основного слота не снимает регистрацию основного слота.
     let (changed2, retired2) = data.remove_deleted_tunnel("t-aaaaab");
     assert!(changed2);
     assert!(retired2.is_empty());
 
-    // reconcile_owned при исчезновении t-aaaaac возвращает ded-2.
     let alive = std::collections::BTreeSet::new();
     let retired3 = data.reconcile_owned(&alive);
     assert_eq!(retired3.len(), 1);
