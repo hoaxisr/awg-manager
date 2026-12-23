@@ -1823,6 +1823,8 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 			return err
 		}
 
+		before := c.dispatcher.GetConfig().Routes
+
 		// 1. Apply to dispatcher in memory (lock-free snapshot swap)
 		if err := c.dispatcher.ApplyConfig(cfg); err != nil {
 			return fmt.Errorf("apply dispatcher config: %w", err)
@@ -1848,6 +1850,9 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		}
 
 		if c.xraySvc != nil {
+			if xc := c.xraySvc.GetConfig(); !xc.Enabled {
+				xrayDomains = withUnrouted(xrayDomains, xc.PublicDomain, before, func(r cdndispatcher.CDNRouteRule) bool { return r.RouteXray })
+			}
 			if updater, ok := c.xraySvc.(interface{ UpdatePublicDomain(string) error }); ok {
 				_ = updater.UpdatePublicDomain(strings.Join(xrayDomains, ","))
 			}
@@ -1855,6 +1860,9 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 
 		if c.tgSvc != nil {
 			tgCfg := c.tgSvc.GetInternalConfig()
+			if !tgCfg.Enabled {
+				tgDomains = withUnrouted(tgDomains, tgCfg.PublicHostname, before, func(r cdndispatcher.CDNRouteRule) bool { return r.RouteTelegram })
+			}
 			if !sameDomains(tgDomains, strings.Split(tgCfg.PublicHostname, ",")) {
 				tgCfg.PublicHostname = strings.Join(tgDomains, ",")
 				if len(tgCfg.Endpoints) == 0 {
@@ -1870,6 +1878,18 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		return nil
 	})
 	return warning, err
+}
+
+// withUnrouted дополняет domains доменами остановленной службы из saved, у которых
+// маршрута не было и до сохранения карточки: его снял не пользователь, а остановка.
+func withUnrouted(domains []string, saved string, before []cdndispatcher.CDNRouteRule, routed func(cdndispatcher.CDNRouteRule) bool) []string {
+	for _, host := range splitDomains(saved) {
+		if i := routeIndex(before, host); (i < 0 || !routed(before[i])) &&
+			!slices.ContainsFunc(domains, func(d string) bool { return strings.EqualFold(strings.TrimSpace(d), host) }) {
+			domains = append(domains, host)
+		}
+	}
+	return domains
 }
 
 // sameDomains сравнивает наборы доменов без учёта порядка, регистра и пустых.

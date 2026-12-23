@@ -48,12 +48,13 @@ func TestTelegramStart_InvalidStoredPortRefusedBeforeTransaction(t *testing.T) {
 }
 
 // Маршруты сохранены — сбой Telegram не ошибка, а предупреждение; без смены его
-// доменов Telegram не трогаем вовсе.
+// доменов Telegram не трогаем вовсе. Прокси работает: у остановленного карточка
+// список доменов не сужает.
 // Мутации: глотать ошибку UpdateConfig; возвращать её ошибкой; звать UpdateConfig
 // без смены доменов → красный.
 func TestApplyDispatcherConfig_TelegramUpdateIsWarning(t *testing.T) {
 	dir := t.TempDir()
-	tg := &mockTgWebProxy{cfg: tgwebproxy.Config{PublicHostname: "B.example.com, a.example.com"}, updateError: errors.New("boom")}
+	tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: true, PublicHostname: "B.example.com, a.example.com"}, updateError: errors.New("boom")}
 	coord := New(dir, &mockXray{}, &mockDispatcher{}, tg)
 	routes := func(domains ...string) cdndispatcher.Config {
 		var cfg cdndispatcher.Config

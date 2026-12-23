@@ -198,6 +198,41 @@ func TestWizard_VlessOnTelegramPath(t *testing.T) {
 	r.wantRoutes("после мастера", "v.example.com:t")
 }
 
+// Маршруты сняла остановка службы, а не карточка: сохранение карточки без правки
+// маршрутов домены не отнимает. Рядом с работающим VLESS остановка маршруты
+// оставляет — там снял пользователь, и маршрут не возвращается.
+// Правка: собирать списки доменов только из присланных маршрутов; дополнять их,
+// не глядя на прежние маршруты.
+func TestDispatcherCard_WhileServicesStopped(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com")))
+	r.startTg(true)
+	r.startTg(false)
+	r.saveCard(func(cfg *cdndispatcher.Config) { cfg.DefaultAction = "reject" })
+	r.startTg(true)
+	r.wantRoutes("Telegram", "a.example.com:t b.example.com:t")
+	r.startTg(false)
+
+	r = newRealIngress(t)
+	r.saveVless(true, "v.example.com,w.example.com")
+	r.wantRoutes("VLESS работает", "v.example.com:v w.example.com:v")
+	r.must(r.SetXrayEnabled(t.Context(), false))
+	r.saveCard(func(cfg *cdndispatcher.Config) { cfg.DefaultAction = "reject" })
+	r.must(r.SetXrayEnabled(t.Context(), true))
+	r.wantRoutes("VLESS", "v.example.com:v w.example.com:v")
+
+	r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com")))
+	r.startTg(true)
+	r.startTg(false)
+	r.saveCard(func(cfg *cdndispatcher.Config) {
+		i := routeIndex(cfg.Routes, "b.example.com")
+		cfg.Routes[i].RouteTelegram, cfg.Routes[i].Enabled = false, false
+	})
+	r.startTg(true)
+	r.wantRoutes("снят в карточке", "a.example.com:t v.example.com:v w.example.com:v")
+}
+
 // Домен добавляют, пока прокси стоит: чужая цель в выключенной записи — отказ с
 // причиной, а выключенный маршрут VLESS вместе с Telegram не включается.
 // Правка: пропускать выключенные записи в tgRouteConflict; в upsertRoute
