@@ -288,3 +288,32 @@ func TestDomainAddedWhileStopped_DisabledRule(t *testing.T) {
 	r.startTg(true)
 	r.wantRoutes("после запуска", "a.example.com:t s.example.com:t v.example.com:v")
 }
+
+// В диспетчере снят маршрут у всех доменов Telegram-прокси: запуск возвращает
+// его первому, иначе прокси работал бы, но был недоступен. Снятый у части — не
+// возвращается.
+// Правка: не считать запуск Telegram сменой диспетчера в calculateAffected.
+func TestTelegramRoutesRemovedInCard_Restart(t *testing.T) {
+	t.Parallel()
+	for removed, want := range map[string]string{
+		"a.example.com b.example.com": "a.example.com:t v.example.com:v",
+		"b.example.com":               "a.example.com:t v.example.com:v",
+		"a.example.com":               "b.example.com:t v.example.com:v",
+	} {
+		r := newRealIngress(t)
+		r.saveVless(true, "v.example.com")
+		r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com")))
+		r.startTg(true)
+		r.wantRoutes("в начале", "a.example.com:t b.example.com:t v.example.com:v")
+		r.saveCard(func(cfg *cdndispatcher.Config) {
+			for i := range cfg.Routes {
+				if strings.Contains(removed, cfg.Routes[i].Domain) {
+					cfg.Routes[i].RouteTelegram, cfg.Routes[i].Enabled = false, false
+				}
+			}
+		})
+		r.startTg(false)
+		r.startTg(true)
+		r.wantRoutes("снят у "+removed, want)
+	}
+}
