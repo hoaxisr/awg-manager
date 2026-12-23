@@ -80,7 +80,7 @@
         clientRouteToggling = id;
         try {
             await api.toggleClientRoute(id, enabled);
-
+            await clientRoutesStore.refetch();
             notifications.success(enabled ? m.routing_client_vpn_on() : m.routing_client_vpn_off());
         } catch (e) {
             notifyActionFailure(m.routing_error_toggle(), e);

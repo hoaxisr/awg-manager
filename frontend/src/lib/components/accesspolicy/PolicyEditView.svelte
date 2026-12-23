@@ -27,6 +27,7 @@
 	let description = $state('');
 	let localInterfaces = $state<import('$lib/types').AccessPolicyInterface[]>([]);
 	let dragOver = $state(false);
+	let savingStandalone = $state(false);
 	const VALID_PATTERN = /^[a-zA-Z0-9_-]*$/;
 	const MAX_LEN = 256;
 
@@ -61,11 +62,14 @@
 
 	async function toggleStandalone(checked: boolean) {
 		if (isHrPolicy) return;
+		savingStandalone = true;
 		try {
 			await api.setAccessPolicyStandalone(policy.name, checked);
 			await onupdate();
 		} catch (e) {
 			notifyFailure((message) => m.tunnels_error_with_message({ message }), e);
+		} finally {
+			savingStandalone = false;
 		}
 	}
 
@@ -161,6 +165,7 @@
 				checked={policy.standalone}
 				controlled
 				onchange={toggleStandalone}
+				loading={savingStandalone}
 				spinner="after"
 				label="Standalone"
 				hint={standaloneHint}
