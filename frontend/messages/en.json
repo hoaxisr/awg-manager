@@ -8403,6 +8403,7 @@
 	"proton_rekeyed": "ProtonVPN key changed",
 	"proton_cert_expired": "Certificate expired {date}",
 	"proton_expired_hint": "The key has expired and ProtonVPN servers no longer accept it. Press \"Change key\".",
+	"proton_servers_expired": "The key has expired: change it before creating or switching a tunnel.",
 	"proton_renew_failed": "Could not renew the key or refresh the servers: {reason}",
 	"proton_delete_blocked": "The account can be deleted once tunnel \"{name}\" is deleted. You do not need to delete anything to get a new key.",
 	"proton_replace_tunnel": "Tunnel \"{name}\" will switch to the new key automatically.",

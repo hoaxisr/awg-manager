@@ -10,10 +10,12 @@
 		tunnel: WarpTunnelRef | null;
 		targets: WarpTunnelRef[];
 		busy: boolean;
+		/** Срок ключа истёк: ни один сервер его не примет. */
+		expired: boolean;
 		onapply: (req: WarpApplyRequest) => void;
 	}
 
-	let { servers, tunnel, targets, busy, onapply }: Props = $props();
+	let { servers, tunnel, targets, busy, expired, onapply }: Props = $props();
 
 	let mode = $state<WarpTargetMode>('native');
 	let viaKey = $state('');
@@ -56,6 +58,10 @@
 	<div class="field-hint">{m.proton_tunnel_exists({ name: tunnel.name, endpoint: tunnel.endpoint || '—' })}</div>
 {/if}
 
+{#if expired}
+	<div class="blocked-hint">{m.proton_servers_expired()}</div>
+{/if}
+
 <div class="proton-table-wrap">
 	<table>
 		<thead>
@@ -76,7 +82,7 @@
 					<td class="num">{srv.load ? `${srv.load}%` : '—'}</td>
 					<td class="num mono">{srv.pingMs ? `${srv.pingMs} ms` : '—'}</td>
 					<td class="act">
-						<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={busy || current} onclick={() => apply(srv)}>
+						<Button size="sm" variant={current ? 'ghost' : 'secondary'} disabled={busy || expired || current} onclick={() => apply(srv)}>
 							{current ? m.proton_current() : tunnel ? m.proton_switch() : m.proton_create()}
 						</Button>
 					</td>
@@ -92,6 +98,10 @@
 		flex-wrap: wrap;
 		gap: 0.6rem;
 		align-items: flex-end;
+	}
+	.blocked-hint {
+		font-size: 0.8rem;
+		color: var(--color-error);
 	}
 	.proton-table-wrap {
 		width: 100%;

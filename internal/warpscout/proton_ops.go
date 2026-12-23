@@ -327,6 +327,9 @@ func (s *Service) protonSwitch(ctx context.Context, mode TargetMode, id, endpoin
 	if err != nil {
 		return srv, err
 	}
+	if a.expired(s.d.Now()) {
+		return srv, fmt.Errorf("%w: срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и переключите сервер снова", ErrInvalidInput)
+	}
 	if err := s.d.Tunnels.SwapEndpoint(ctx, mode, id, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
 		return srv, err
 	}
