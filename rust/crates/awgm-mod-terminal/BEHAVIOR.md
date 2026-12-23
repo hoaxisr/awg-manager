@@ -1,6 +1,6 @@
 # terminal — описание поведения
 
-Go-источник (справочник): `internal/terminal/`, `internal/api/terminal.go`. Страница —
+Go-источника нет: прежний терминал на `ttyd` удалён (последний раз — в `a49d7d931`). Страница —
 `frontend/src/routes/(m-terminal)/terminal/`, `frontend/src/lib/modules/terminal/`. Статус: принято.
 
 ## Назначение

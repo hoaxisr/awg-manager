@@ -160,8 +160,8 @@ func (a *app) setupTunnels() {
 }
 
 // setupServices constructs the auxiliary services: presets, external
-// tunnels, testing, pingcheck, auth, traffic history, updater, terminal and
-// client routes.
+// tunnels, testing, pingcheck, auth, traffic history, updater and client
+// routes.
 func (a *app) setupServices() {
 	// Unified preset catalog (U0: read-only, no CRUD yet)
 	presetStore := presets.NewStore(a.dataDir)
