@@ -240,7 +240,7 @@ describe('ProtonServersSection', () => {
 		expect(st.protonFailed?.title()).toBe(m.freevpn_fail_proton_switch());
 	});
 
-	it('says nothing twice when the account section already shows why the move is not finished', async () => {
+	it('answers a refused switch without a second banner when the account section already shows the reason', async () => {
 		const reason = 'туннели переведены на новый ключ ProtonVPN, но запись не сохранена';
 		api.warpscoutApply.mockRejectedValue(new Error(reason));
 		const { st } = mount([protonTunnel], servers);
@@ -250,10 +250,9 @@ describe('ProtonServersSection', () => {
 			protonMoveError: reason,
 		});
 		await fireEvent.click(screen.getByRole('button', { name: m.proton_switch() }));
-		await waitFor(() => expect(st.ws?.protonMoveError).toBe(reason));
-		await waitFor(() => expect(st.protonBusy).toBe(false));
+		const message = m.failure_action({ action: m.proton_move_waiting(), reason });
+		await waitFor(() => expect(get(notifications).map((n) => n.message)).toEqual([message]));
 		expect(st.protonFailed).toBeNull();
-		expect(get(notifications)).toEqual([]);
 	});
 
 	it.each([

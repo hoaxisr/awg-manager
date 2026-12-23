@@ -276,7 +276,7 @@ export class FreeVpnState {
 			const error = warpCause(e);
 			if (!shown) this.protonFailed = { title, error };
 			// Плашку не увидеть: страница закрыта или раздел аккаунта далеко над нажатой строкой.
-			if (this.#stopped || (kind === 'server' && !shown)) notifyActionFailure(title(), error);
+			if (this.#stopped || kind === 'server') notifyActionFailure(title(), error);
 			return { ok: false, renewed: newKey };
 		} finally {
 			this.protonBusy = false;
