@@ -1141,13 +1141,13 @@ mod tests {
         // каждый, кому SIGINT важен, запущен здесь.
         unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
         let fx = Fx::new("interrupt");
-        fx.hook("install", "trap 'echo база > \"$D/base\"; exit 130' INT; while :; do sleep 1; done");
+        fx.hook("install", "trap 'echo база > \"$D/base\"; exit 130' INT; for i in 1 2 3 4 5 6 7 8; do sleep 1; done");
         let mut ops = fx.ops();
         ops.opkg_limits.bound = Duration::from_secs(2);
         assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 2 с, снята".into())));
         assert_eq!(fs::read_to_string(fx.d.join("base")).unwrap(), "база\n");
 
-        fx.hook("install", "trap 'echo INT >> \"$D/ints\"' INT; while :; do sleep 1; done");
+        fx.hook("install", "trap 'echo INT >> \"$D/ints\"' INT; for i in 1 2 3 4 5 6 7 8; do sleep 1; done; echo late >> \"$D/ints\"");
         ops.opkg_limits.grace = Some(Duration::from_secs(2));
         assert_eq!(install(&ops), Err(PackageOpError::Install("не закончилась за 2 с, снята".into())));
         assert_eq!(fs::read_to_string(fx.d.join("ints")).unwrap(), "INT\n");
@@ -1158,7 +1158,7 @@ mod tests {
     #[test]
     fn b31_overdue_fetch_is_killed_without_progress_in_text() {
         let fx = Fx::new("slow");
-        fx.hook("fetch", "trap 'echo INT > \"$D/ints\"' INT; echo download 5 9; while :; do sleep 1; done");
+        fx.hook("fetch", "trap 'echo INT > \"$D/ints\"' INT; echo download 5 9; for i in 1 2 3 4 5 6 7 8; do sleep 1; done");
         let mut ops = fx.ops();
         ops.fetch_limits.bound = Duration::from_secs(2);
         assert_eq!(install(&ops), Err(PackageOpError::Fetch("не закончилась за 2 с, снята".into())));
