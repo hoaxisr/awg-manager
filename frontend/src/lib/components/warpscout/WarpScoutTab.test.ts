@@ -167,6 +167,53 @@ describe('WarpScoutTab', () => {
 		expect(api.warpscoutState.mock.calls.length).toBe(calls);
 	});
 
+	it('keeps the event snapshots when an older state response arrives after them', async () => {
+		let answer!: (s: WarpScoutState) => void;
+		api.warpscoutTargets.mockResolvedValue([]);
+		api.warpscoutState.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+		const { container } = render(WarpScoutTab);
+
+		// Поиск закончился, а find-junk применился, пока ответ был в пути.
+		const best = {
+			attempt: 1,
+			awg: { signatureProfile: 'stun', jc: 6, jmin: 30, jmax: 90 },
+			profile: 'stun',
+			working: 14,
+			scanned: 15,
+			total: 15,
+			pct: 93,
+			durationMs: 2200,
+		};
+		const junk = { runId: 1, attempt: 1, maxAttempts: 8, thresholdPct: 95 };
+		warpScanPush.set({ running: false, total: 200, done: 200, hits: [] });
+		warpFindJunkPush.set({ ...junk, running: false, attempts: [best], best, applied: true, appliedAttempt: 1 });
+
+		answer(
+			state(
+				{},
+				{
+					scan: { running: true, owner: 'manual', total: 200, done: 50, hits: [] },
+					findJunk: { ...junk, running: true, attempts: [] },
+				},
+			),
+		);
+		await waitFor(() => expect(container.querySelector('.top-bar')).not.toBeNull());
+
+		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(chip(container, 0).textContent).toContain('stun');
+	});
+
+	it('takes the scan from a state response requested after the event', async () => {
+		const { container } = await mount(state());
+		warpScanPush.set({ running: true, owner: 'manual', total: 200, done: 50, hits: [] });
+		await tick();
+		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+
+		// Событие о конце поиска потерялось — его заменяет новый ответ.
+		document.dispatchEvent(new Event('visibilitychange'));
+		await waitFor(() => expect(container.querySelector('[role="progressbar"]')).toBeNull());
+	});
+
 	it('ignores a scan event that was published before the tab opened', async () => {
 		warpScanPush.set({ running: true, owner: 'manual', total: 10, done: 5, hits: [] });
 		const { container } = await mount(state());
