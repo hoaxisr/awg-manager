@@ -2,6 +2,7 @@ package serveringress
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -1911,42 +1912,111 @@ func TestUpdateTelegramConfig_DispatcherFollowsPort(t *testing.T) {
 	}
 }
 
-// После запуска диспетчер ведёт на порт из настроек Telegram, даже если в его
-// файле остался прежний, — с маршрутами в файле и без доменов вовсе.
-func TestHydrateDispatcherRoutes_TelegramPort(t *testing.T) {
-	for name, routes := range map[string]string{
-		"маршруты в файле": `[{"id":"r","domain":"tg.example.com","route_telegram":true,"enabled":true}]`,
-		"без доменов":      `[]`,
+// Порты VLESS и Telegram хранят они сами. В файле диспетчера и на странице,
+// открытой до смены порта, могли остаться прежние: при запуске и при сохранении
+// маршрутов диспетчер ведёт на действующие.
+func TestDispatcherTargetsFollowServices(t *testing.T) {
+	const stale = `{"xray_target":"http://127.0.0.1:9008","tg_target":"http://127.0.0.1:8085","routes":`
+	const route = `[{"id":"r","domain":"tg.example.com","route_telegram":true,"enabled":true,"telegram_target":"http://127.0.0.1:8085"}]}`
+	fromFile := func(t *testing.T, coord *Coordinator, saved string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(coord.dispatcherConfigPath()), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(coord.dispatcherConfigPath(), []byte(saved), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := coord.HydrateDispatcherRoutes(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		saved, domain string
+		apply         func(*testing.T, *Coordinator, string)
+		onDisk        bool
+	}{
+		"запуск, маршруты в файле": {saved: stale + route, apply: fromFile, onDisk: true},
+		"запуск, маршрутов нет":    {saved: stale + `[]}`, domain: "tg.example.com", apply: fromFile, onDisk: true},
+		"запуск, нет и доменов":    {saved: stale + `[]}`, apply: fromFile},
+		"сохранение из карточки": {saved: stale + route, onDisk: true, apply: func(t *testing.T, coord *Coordinator, saved string) {
+			var cfg cdndispatcher.Config
+			if err := json.Unmarshal([]byte(saved), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := coord.ApplyDispatcherConfig(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			disp := &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085"}}
-			coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 18500}})
-			if err := os.MkdirAll(filepath.Dir(coord.dispatcherConfigPath()), 0700); err != nil {
+			disp := &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009", XrayTarget: "http://127.0.0.1:9008", TgTarget: "http://127.0.0.1:8085"}}
+			coord := New(t.TempDir(),
+				&mockXray{cfg: vlessserver.Config{ListenPort: 19008}}, disp,
+				&mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 18500, PublicHostname: tc.domain}})
+			tc.apply(t, coord, tc.saved)
+
+			check := func(where string, cfg cdndispatcher.Config) {
+				t.Helper()
+				if cfg.XrayTarget != "http://127.0.0.1:19008" || cfg.TgTarget != "http://127.0.0.1:18500" {
+					t.Errorf("%s: VLESS %s, Telegram %s", where, cfg.XrayTarget, cfg.TgTarget)
+				}
+				for _, r := range cfg.Routes {
+					if r.TelegramTarget != "" && r.TelegramTarget != "http://127.0.0.1:18500" {
+						t.Errorf("%s: маршрут ведёт на %s", where, r.TelegramTarget)
+					}
+				}
+			}
+			check("в памяти", disp.GetConfig())
+			if !tc.onDisk {
+				return
+			}
+			data, err := os.ReadFile(coord.dispatcherConfigPath())
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(coord.dispatcherConfigPath(), []byte(`{"tg_target":"http://127.0.0.1:8085","routes":`+routes+`}`), 0600); err != nil {
+			var saved cdndispatcher.Config
+			if err := json.Unmarshal(data, &saved); err != nil {
 				t.Fatal(err)
 			}
-			if err := coord.HydrateDispatcherRoutes(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if got := disp.GetConfig().TgTarget; got != "http://127.0.0.1:18500" {
-				t.Errorf("диспетчер ведёт на %s", got)
-			}
+			check("в файле", saved)
 		})
 	}
 }
 
-// Страница, открытая до смены порта, присылает маршруты с прежним tg_target:
-// диспетчер остаётся на действующем порту.
-func TestApplyDispatcherConfig_KeepsTelegramPort(t *testing.T) {
-	disp := &mockDispatcher{}
-	coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 18500}})
-	if _, err := coord.ApplyDispatcherConfig(t.Context(), cdndispatcher.Config{TgTarget: "http://127.0.0.1:8085"}); err != nil {
+// Со сменой порта переезжают маршруты, у которых своей целью указан именно
+// мультиплексор; прочие цели чужие. Отказ возвращает всё, как было.
+func TestUpdateTelegramConfig_RouteTargets(t *testing.T) {
+	targets := map[string]string{ // прежняя цель маршрута → цель после смены
+		"":                             "",
+		"http://127.0.0.1:8085":        "http://127.0.0.1:18500",
+		"http://localhost:8085/":       "http://127.0.0.1:18500",
+		"http://127.0.0.1:9099":        "http://127.0.0.1:9099",
+		"http://192.168.1.5:8085":      "http://192.168.1.5:8085",
+		"http://127.0.0.1:8085/custom": "http://127.0.0.1:8085/custom",
+	}
+	var routes []cdndispatcher.CDNRouteRule
+	for old := range targets {
+		routes = append(routes, cdndispatcher.CDNRouteRule{ID: old, TelegramTarget: old})
+	}
+	disp := &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085", Routes: routes}}
+	coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 8085}})
+
+	failed := errors.New("отказ")
+	if err := coord.UpdateTelegramConfig(18500, 2222, func() error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("отказ сервиса: %v", err)
+	}
+	for _, r := range disp.GetConfig().Routes {
+		if r.TelegramTarget != r.ID {
+			t.Errorf("после отказа цель %q стала %q", r.ID, r.TelegramTarget)
+		}
+	}
+	if err := coord.UpdateTelegramConfig(18500, 2222, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got := disp.GetConfig().TgTarget; got != "http://127.0.0.1:18500" {
-		t.Errorf("диспетчер ведёт на %s", got)
+	for _, r := range disp.GetConfig().Routes {
+		if r.TelegramTarget != targets[r.ID] {
+			t.Errorf("цель %q стала %q, ждали %q", r.ID, r.TelegramTarget, targets[r.ID])
+		}
 	}
 }
 
@@ -1980,6 +2050,38 @@ func TestApplyXrayConfig_TelegramEndpointPorts(t *testing.T) {
 			err := coord.ApplyXrayConfig(t.Context(), vlessserver.Config{Enabled: true, ListenPort: tc.port})
 			if conflict := err != nil && strings.Contains(err.Error(), "port conflict"); conflict != tc.conflict || (err != nil) != tc.conflict {
 				t.Errorf("порт %d: %v, отказ ожидался: %v", tc.port, err, tc.conflict)
+			}
+		})
+	}
+}
+
+// Мастер и правка топологии меняют порт мультиплексора тем же порядком: цель
+// маршрута, указывавшая на прежний порт, едет следом.
+func TestIngressTransactions_MoveRouteTargets(t *testing.T) {
+	for name, run := range map[string]func(*Coordinator) error{
+		"топология": func(c *Coordinator) error {
+			topo := c.getCurrentTopology()
+			topo.TgWebPort, topo.TgPort = 18500, 18500
+			return c.Apply(context.Background(), topo)
+		},
+		"мастер": func(c *Coordinator) error {
+			return c.ExecuteIngressTransaction(context.Background(), IngressTransactionParams{
+				ServerKind: "tgwebproxy",
+				Telegram:   &IngressTelegramCandidate{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 18500, PublicHostname: "tg.example.com"},
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			disp := &mockDispatcher{running: true, cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:8085", Routes: []cdndispatcher.CDNRouteRule{
+				{ID: "r", Domain: "tg.example.com", RouteTelegram: true, Enabled: true, TelegramTarget: "http://127.0.0.1:8085"},
+			}}}
+			tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Enabled: true, Scenario: tgwebproxy.ScenarioCDNHTTP, ListenPort: 8085, PublicHostname: "tg.example.com"}}
+			if err := run(New(t.TempDir(), &mockXray{}, disp, tg)); err != nil {
+				t.Fatal(err)
+			}
+			got := disp.GetConfig()
+			if got.TgTarget != "http://127.0.0.1:18500" || len(got.Routes) != 1 || got.Routes[0].TelegramTarget != "http://127.0.0.1:18500" {
+				t.Errorf("диспетчер: %s, маршруты %+v", got.TgTarget, got.Routes)
 			}
 		})
 	}
