@@ -13526,6 +13526,10 @@ paths:
           description: Method Not Allowed
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
       summary: Change HTTP listen address (live, confirm-or-revert)
@@ -14392,6 +14396,10 @@ paths:
             $ref: '#/definitions/api.SettingsResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":

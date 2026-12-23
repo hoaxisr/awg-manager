@@ -150,6 +150,9 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 		h.settingsHandler.SetOnApiKeyChanged(s.autolistService.ApiKeyChanged)
 		h.settingsHandler.SetOnListenChanged(s.autolistService.RestartAfterPanelPortChange)
 	}
+	if s.serverIngressCoordinator != nil {
+		h.settingsHandler.SetPortChecker(s.serverIngressCoordinator.ValidatePanelPort)
+	}
 	if s.ndmsQueries != nil {
 		s.exposureGuard = api.NewExposureGuard(s.settings, s.ndmsQueries.StaticNAT, s.ndmsQueries.HTTPProxy, s.ndmsQueries.Interfaces, h.appLog)
 		s.exposureGuard.SetEventBus(s.bus)
@@ -437,6 +440,9 @@ func (s *Server) registerSystemRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// 256-битный токен из /change — cookie сессии привязана к хосту и смену
 	// интерфейса не переживает.
 	serverListenHandler := api.NewServerListenHandler(s, s.settings, h.appLog)
+	if s.serverIngressCoordinator != nil {
+		serverListenHandler.SetPortChecker(s.serverIngressCoordinator.ValidatePanelPort)
+	}
 	mux.HandleFunc("/api/server/listen", h.guarded(serverListenHandler.State))
 	mux.HandleFunc("/api/server/listen/change", h.guarded(serverListenHandler.Change))
 	mux.HandleFunc("/api/server/listen/confirm", serverListenHandler.Confirm)

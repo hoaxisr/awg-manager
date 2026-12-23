@@ -703,6 +703,12 @@ func (c *Coordinator) validateMovedPorts(prev, desired IngressTopology) error {
 	return validateTgBackends(c.activeTgConfig().Endpoints, desired, 0, false)
 }
 
+// ValidatePanelPort не даёт панели занять порт, на который уже ведёт домен
+// Telegram-прокси.
+func (c *Coordinator) ValidatePanelPort(port int) error {
+	return validateTgBackends(c.activeTgConfig().Endpoints, IngressTopology{}, port, false)
+}
+
 // activeTgConfig — действующая настройка Telegram.
 func (c *Coordinator) activeTgConfig() tgwebproxy.Config {
 	if c.tgSvc == nil {

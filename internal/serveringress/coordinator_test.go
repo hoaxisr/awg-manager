@@ -2193,6 +2193,26 @@ func TestSavedBackendOnServicePort(t *testing.T) {
 	}
 }
 
+// Панель не встаёт на порт внешнего бэкенда; выключенный домен не мешает.
+func TestValidatePanelPort(t *testing.T) {
+	tg := &mockTgWebProxy{cfg: tgwebproxy.Config{Endpoints: []tgwebproxy.WebProxyEndpoint{
+		{Hostname: "ext.example.com", ListenPort: 9443, Enabled: true, ExternalBackend: true},
+		{Hostname: "off.example.com", ListenPort: 9444, ExternalBackend: true},
+	}}}
+	coord := New(t.TempDir(), nil, nil, tg)
+	if err := coord.ValidatePanelPort(9443); !errors.Is(err, ErrListenPortTaken) || !strings.Contains(err.Error(), "ext.example.com, и панель") {
+		t.Errorf("порт внешнего бэкенда: %v", err)
+	}
+	for _, port := range []int{9444, 2222, 80} {
+		if err := coord.ValidatePanelPort(port); err != nil {
+			t.Errorf("порт %d: %v", port, err)
+		}
+	}
+	if err := New(t.TempDir(), nil, nil, nil).ValidatePanelPort(9443); err != nil {
+		t.Errorf("без Telegram-прокси: %v", err)
+	}
+}
+
 // Мастер и правка топологии меняют порт мультиплексора тем же порядком: цель
 // маршрута, указывавшая на прежний порт, едет следом.
 func TestIngressTransactions_MoveRouteTargets(t *testing.T) {
