@@ -96,6 +96,9 @@ var upgradeLogPath = "/tmp/awg-manager-upgrade.log"
 // installedBinPath — куда пакет кладёт бинарь; проверяется после opkg install.
 const installedBinPath = "/opt/bin/awg-manager"
 
+// installedInitPath — штатный init-скрипт пакета.
+const installedInitPath = "/opt/etc/init.d/S99awg-manager"
+
 // buildUpgradeScript собирает detached-скрипт установки: opkg + верификация
 // бинаря (не пустой + ELF-магия) + исход в syslog роутера через logger —
 // единственный канал, который виден пользователю и без демона, и без нашего
@@ -108,23 +111,29 @@ const installedBinPath = "/opt/bin/awg-manager"
 // версией (F933). Код update не проверяем — без сети install всё равно
 // попробуем: зависимости могут уже стоять. Провал — ненулевой код выхода и
 // строка «upgrade FAILED» в логе: демон, если ещё жив, покажет причину в UI.
-func buildUpgradeScript(ipkPath, binPath string) string {
-	return fmt.Sprintf(`sleep 2; opkg update; opkg install %[1]s; rc=$?
-if [ "$rc" = "0" ] && [ -s %[2]s ] && dd if=%[2]s bs=4 count=1 2>/dev/null | grep -q ELF; then
+//
+// opkg мог отказать уже после prerm, то есть при остановленной панели. Поэтому
+// при целом бинаре её поднимает init-скрипт; живой демон он не задваивает.
+// Вывод — в /dev/null: демон не должен держать файл журнала установки.
+func buildUpgradeScript(ipkPath, binPath, initPath string) string {
+	return fmt.Sprintf(`bin_ok() { [ -s %[2]s ] && dd if=%[2]s bs=4 count=1 2>/dev/null | grep -q ELF; }
+sleep 2; opkg update; opkg install %[1]s; rc=$?
+if [ "$rc" = "0" ] && bin_ok; then
 	rm -f %[1]s
 	logger -t awg-manager "upgrade: opkg install OK, binary verified"
 else
 	echo "upgrade FAILED: opkg rc=$rc"
 	logger -t awg-manager -p daemon.err "upgrade FAILED: opkg rc=$rc or corrupt binary %[2]s; ipk kept: %[1]s"
+	bin_ok && %[3]s start </dev/null >/dev/null 2>&1
 	exit 1
-fi`, ipkPath, binPath)
+fi`, ipkPath, binPath, initPath)
 }
 
 // startDetachedUpgrade запускает установку отдельным сеансом. done (может
 // быть nil) зовётся с итогом скрипта, если демон его дождался: при успехе
 // prerm пакета останавливает демон раньше, так что done(nil) почти не бывает.
 var startDetachedUpgrade = func(ipkPath string, done func(error)) error {
-	cmd := osexec.Command("sh", "-c", buildUpgradeScript(ipkPath, installedBinPath))
+	cmd := osexec.Command("sh", "-c", buildUpgradeScript(ipkPath, installedBinPath, installedInitPath))
 	if logf, err := os.OpenFile(upgradeLogPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		cmd.Stdout = logf
 		cmd.Stderr = logf

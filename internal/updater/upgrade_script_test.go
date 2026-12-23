@@ -57,7 +57,7 @@ func runUpgradeScriptFull(t *testing.T, opkgExit string, binContent []byte) upgr
 exit `+opkgExit)
 	writeStub("logger", `echo "$@" >> `+logFile)
 
-	script := strings.Replace(buildUpgradeScript(ipkPath, binPath), "sleep 2;", ":;", 1)
+	script := strings.Replace(buildUpgradeScript(ipkPath, binPath, filepath.Join(dir, "no-init")), "sleep 2;", ":;", 1)
 	cmd := exec.Command("sh", "-c", script)
 	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
