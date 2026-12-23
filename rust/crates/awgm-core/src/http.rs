@@ -411,11 +411,8 @@ async fn modules_catalog(State(a): State<App>) -> Response {
         })
     }).collect();
     let v = a.installer.view();
-    let mut out = serde_json::json!({ "modules": modules, "errors": v.errors });
-    if let Some((name, kind)) = v.operation {
-        out["operation"] = serde_json::json!({ "name": name, "kind": kind });
-    }
-    Json(out).into_response()
+    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }));
+    Json(serde_json::json!({ "modules": modules, "operation": operation, "errors": v.errors })).into_response()
 }
 
 /// Тело `POST /api/modules/{name}/uninstall`; `force` — «Удалить всё равно» (Q3).

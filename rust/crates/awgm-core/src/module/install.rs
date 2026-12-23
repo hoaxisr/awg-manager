@@ -1539,7 +1539,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     }
 
     // В1. Мутации: без отбора по `ARCH` → `cc` в ответе; `installed` всегда `true`; `errors` не
-    // отдаётся → красный.
+    // отдаётся; без операции `operation` нет в ответе → красный.
     #[tokio::test]
     async fn catalog_route_shape() {
         let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook("exit 0", "exit 1"), |_| {}))]).await;
@@ -1547,12 +1547,12 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "requires": req, "size": 7, "unpackedSize": 9, "installed": installed})
         };
         let modules = |aa: bool| json!([row("aa", json!([]), aa), row("bb", json!(["aa"]), false)]);
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(true), "errors": {}})));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(true), "operation": null, "errors": {}})));
         let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
-        let want = json!({"modules": modules(true), "errors": {"aa": {"code": "hook_failed", "message": e.message}}});
+        let want = json!({"modules": modules(true), "operation": null, "errors": {"aa": {"code": "hook_failed", "message": e.message}}});
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want));
         assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(false), "errors": {}})));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(false), "operation": null, "errors": {}})));
         x.fin().await;
     }
 
