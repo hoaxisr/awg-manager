@@ -345,8 +345,6 @@ pub(crate) struct TunnelEnv {
     pub modules_dir: PathBuf,
     /// Каталог выпуска (`catalog.json`).
     pub catalog: Catalog,
-    /// `awgm-fetch` — рядом с бинарём ядра (П11).
-    pub fetch: PathBuf,
     pub paths: Paths,
     /// `--sys-root`: под ним чужие замки групп взаимоисключения.
     pub root: PathBuf,
@@ -379,6 +377,11 @@ fn lock_core(root: &Path) -> Result<Arc<SpoolLock>, String> {
 
 fn load_core(data_dir: &Path) -> Result<StoreHandle<CoreData>, String> {
     store::load(data_dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).map_err(|e| e.to_string())
+}
+
+/// `awgm-fetch` — рядом с бинарём ядра (П11).
+fn fetch_bin() -> Result<PathBuf, String> {
+    Ok(std::env::current_exe().map_err(|e| format!("путь бинаря ядра: {e}"))?.with_file_name("awgm-fetch"))
 }
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
@@ -417,7 +420,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let found = found.into_iter().chain(flags.into_iter().map(Found::Ok)).collect();
     let modules = Registry::new(found)?;
     let catalog = disk::load_catalog(&under(root, CATALOG_FILE));
-    let fetch = std::env::current_exe().map_err(|e| format!("путь бинаря ядра: {e}"))?.with_file_name("awgm-fetch");
+    let fetch = fetch_bin()?;
     create_data_dir(&a.data_dir)?;
     let mut rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
     // Номер экземпляра ядра (`connected`): модуль по нему видит рестарт ядра.
@@ -435,8 +438,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         modules_read: unread.is_none(),
         modules_dir: modules_dir.clone(),
         catalog,
-        fetch,
-        paths: Paths { run, data: a.data_dir.join("modules") },
+        paths: Paths { run, data: a.data_dir.join("modules"), fetch },
         root: root.clone(),
     };
     let cfg = ndms_config(root, rci_addr, fw, lock);
@@ -552,7 +554,7 @@ pub(crate) async fn serve_with(
             Err(e)
         }
         Ok(cl) => {
-            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.fetch, space: disk::free_space };
+            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
             let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
             let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
@@ -620,7 +622,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let (ndm, ndmc, fw) = (cfg.ndm_dir.clone(), cfg.rci.ndmc.clone(), cfg.rci.firmware);
     // Без хуков: события здесь никто не ждёт, а отказ spool или скриптов отменил бы удаление.
     let ndms = facade::connect(cfg);
-    let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules") };
+    let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules"), fetch: fetch_bin()? };
     let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
     let listener = coresock::bind(&paths.run);
     let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
@@ -692,8 +694,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         modules_read: true,
         modules_dir: dir.join("modules_dir"),
         catalog: disk::empty_catalog(),
-        fetch: dir.join("awgm-fetch"),
-        paths: Paths { run: dir.join("run"), data: dir.join("modules") },
+        paths: Paths { run: dir.join("run"), data: dir.join("modules"), fetch: dir.join("awgm-fetch") },
         root: dir.join("root"),
     }
 }

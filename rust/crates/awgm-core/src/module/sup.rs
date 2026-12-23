@@ -833,6 +833,7 @@ impl Owner {
             .env(env::DATA_FILE, self.data_file())
             .env(env::MODULE_DIR, dir)
             .env(env::CORE_VERSION, crate::VERSION)
+            .env(env::FETCH, &self.paths.fetch)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(w);
@@ -1347,7 +1348,7 @@ pub(crate) mod tests {
     }
 
     fn paths(d: &Path) -> Paths {
-        Paths { run: d.join("run"), data: d.join("data") }
+        Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") }
     }
 
     struct Mx {
@@ -2494,6 +2495,7 @@ echo secret > "$AWGM_RUN_DIR/conf""#;
             (env::DATA_FILE, s(d.join("data/hello.json"))),
             (env::MODULE_DIR, s(d.join("hello"))),
             (env::CORE_VERSION, crate::VERSION.to_owned()),
+            (env::FETCH, s(d.join("awgm-fetch"))),
             ("PATH", std::env::var("PATH").unwrap()),
         ]
         .into();
@@ -3833,7 +3835,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         assert_eq!(sock.as_os_str().len(), SUN_PATH_MAX);
         assert!(run.join(CORE_SOCK_FILE).as_os_str().len() < SUN_PATH_MAX);
         let mods = vec![module(&d, name, "exit 0")];
-        let p = Paths { run, data: d.join("data") };
+        let p = Paths { run, data: d.join("data"), fetch: d.join("awgm-fetch") };
         let mut x = mx_on(FakeNdms::start(KN1810).await, d, None, p, mods).await;
         x.expect(name, Failed).await;
         let r = x.reason(name);

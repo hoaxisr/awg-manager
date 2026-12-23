@@ -1227,7 +1227,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let tap = w.bus.tap();
         let reg = Registry::new(mods).unwrap();
         let ex = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg.clone());
-        let p = Paths { run: d.join("run"), data: d.join("data") };
+        let p = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
         let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
         let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
         let wan = watch::channel(0).0;

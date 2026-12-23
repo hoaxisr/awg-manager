@@ -184,7 +184,7 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     install(&src, &x.t.join("awgm-fetch"));
 
     x.put("aa", "0.9", "echo aa >> \"$D/hooks\"; echo 'E не снялось' >&2; exit 1", |m| m["exclusive"] = json!({"group": "routing", "locks": []}));
-    x.put("bb", awgm_proto::VERSION, "echo bb >> \"$D/hooks\"", |m| {
+    x.put("bb", awgm_proto::VERSION, "echo bb >> \"$D/hooks\"; echo \"$AWGM_FETCH\" > \"$D/hook-fetch\"", |m| {
         m["exclusive"] = json!({"group": "dns", "locks": []});
         m["requires"]["modules"] = json!(["aa"]);
     });
@@ -203,6 +203,8 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     let (code, log) = x.cleanup().await;
     assert_eq!(code, Some(0), "{log}");
     assert_eq!(x.text("hooks"), "bb\naa\n", "{log}");
+    // Окружение хука — то же, что у модуля.
+    assert_eq!(x.text("hook-fetch").trim_end(), x.t.join("awgm-fetch").to_str().unwrap());
     assert!(log.lines().any(|l| l.starts_with("E модуль aa: ") && l.contains("не снялось")), "{log}");
     assert!(log.lines().any(|l| l.starts_with("E модуль bb: ") && l.contains("Wireguard9: ") && l.contains("занят")), "{log}");
     assert!(!x.mods().exists() && x.has("root/opt/lib/awg-manager/catalog.json"));

@@ -751,7 +751,7 @@ mod tests {
         }
 
         fn registry(&mut self, reg: Registry) -> Modules {
-            let p = Paths { run: self.d.join("run"), data: self.d.join("data") };
+            let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
             self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()) });

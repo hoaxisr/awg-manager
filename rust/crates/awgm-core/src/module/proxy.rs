@@ -192,7 +192,7 @@ mod tests {
             test_module(&d, "bad", "exit 1"),
         ];
         let mut tap = w.bus.tap();
-        let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data") }, w.bus.clone(), Some(t.clone()), Boot::Run);
+        let m = crate::module::spawn(Registry::of(mods), Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") }, w.bus.clone(), Some(t.clone()), Boot::Run);
         m.ready(&"hello".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         while m.state("bad") != Some(ModuleState::Failed) {
             tap.recv().await.unwrap();

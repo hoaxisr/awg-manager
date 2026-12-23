@@ -395,11 +395,22 @@ fn alive(d: &Path) -> Vec<String> {
     out
 }
 
+/// `AWGM_FETCH` процесса `pid`: абсолютный путь к `awgm-fetch` рядом с ядром, и он запускается.
+fn check_fetch(pid: u32) {
+    let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let var = env.split(|b| *b == 0).find_map(|v| v.strip_prefix(b"AWGM_FETCH=")).expect("AWGM_FETCH нет");
+    let bin = Path::new(std::str::from_utf8(var).unwrap());
+    assert!(bin.is_absolute() && bin.canonicalize().unwrap() == bins().canonicalize().unwrap().join("awgm-fetch"), "{}", bin.display());
+    let out = Command::new(bin).arg("file").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(i32::from(awgm_proto::fetch::exit::USAGE)), "{out:?}");
+}
+
 /// Команда devkit до её выхода.
 fn devkit(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_awgm-devkit")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).stdin(Stdio::null()).output().unwrap()
 }
 
+// `AWGM_FETCH` — и у модуля из `--module`. Мутация: не ставить её → красный.
 #[test]
 fn up_hello_end_to_end() {
     check_bins();
@@ -438,6 +449,7 @@ fn up_hello_end_to_end() {
     // 5. Падение модуля после готовности — один перезапуск.
     let core = child_named(up.pid, "awgm-core");
     let module = child_named(core, "awgm-mod-hello");
+    check_fetch(module);
     kill("-KILL", module);
     until_event(&ev, invalidated("modules", "starting"));
     until_event(&ev, invalidated("modules", "running"));
@@ -538,6 +550,7 @@ fn up_release_install_end_to_end() {
     // Переустановка: процесс новый, заметка прежняя.
     let core = child_named(up.pid, "awgm-core");
     let first = child_named(core, "awgm-mod-hello");
+    check_fetch(first);
     run("install", None);
     until_running(&addr, &ev);
     assert_ne!(child_named(core, "awgm-mod-hello"), first);

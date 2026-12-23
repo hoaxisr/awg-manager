@@ -8,6 +8,7 @@ pub const MODULE_DIR: &str = "AWGM_MODULE_DIR";
 pub const DATA_FILE: &str = "AWGM_DATA_FILE";
 pub const RUN_DIR: &str = "AWGM_RUN_DIR";
 pub const CORE_VERSION: &str = "AWGM_CORE_VERSION";
+pub const FETCH: &str = "AWGM_FETCH";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Env {
@@ -17,10 +18,13 @@ pub struct Env {
     pub data_file: PathBuf,
     pub run_dir: PathBuf,
     pub core_version: String,
+    /// Бинарь `awgm-fetch` (MODULES.md §8). Ядро ставит всегда; `None` — модуль запущен не ядром:
+    /// тому, кто в сеть не ходит, это не помеха.
+    pub fetch: Option<PathBuf>,
 }
 
 impl Env {
-    /// Все шесть переменных обязательны; отказ называет отсутствующую.
+    /// Обязательны все, кроме `AWGM_FETCH`; отказ называет отсутствующую.
     pub fn read(get: impl Fn(&str) -> Option<String>) -> Result<Env, String> {
         let var = |k: &str| get(k).ok_or_else(|| format!("нет переменной окружения {k}"));
         Ok(Env {
@@ -30,6 +34,7 @@ impl Env {
             data_file: var(DATA_FILE)?.into(),
             run_dir: var(RUN_DIR)?.into(),
             core_version: var(CORE_VERSION)?,
+            fetch: get(FETCH).map(Into::into),
         })
     }
 }
@@ -49,10 +54,13 @@ mod tests {
     // Мутация: `ok_or` по чужому имени / без имени → красный.
     #[test]
     fn env_read_names_missing_variable() {
-        let all = full();
+        let mut all = full();
         let e = Env::read(|k| all.get(k).cloned()).unwrap();
         assert_eq!(e.data_file, std::path::PathBuf::from("/v/AWGM_DATA_FILE"));
         assert_eq!(e.core_version, "/v/AWGM_CORE_VERSION");
+        assert_eq!(e.fetch, None);
+        all.insert(FETCH, "/v/awgm-fetch".into());
+        assert_eq!(Env::read(|k| all.get(k).cloned()).unwrap().fetch, Some("/v/awgm-fetch".into()));
         let mut part = full();
         part.remove(DATA_FILE);
         let err = Env::read(|k| part.get(k).cloned()).unwrap_err();
