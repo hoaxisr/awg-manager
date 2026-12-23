@@ -1,6 +1,6 @@
 //! Выделенный DNS-резолвер и привязка сокетов к сетевому интерфейсу Linux.
 //!
-//! Когда в `awgm-fetch request` заданы `interface` и `dns`, все пакеты (DNS и TCP)
+//! Когда в запросе `awgm-fetch` заданы `interface` и `dns`, все пакеты (DNS и TCP)
 //! уходят строго через `SO_BINDTODEVICE` на указанный интерфейс, без отката на системный
 //! DNS или прямой маршрут.
 
@@ -8,6 +8,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::path::Path;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
@@ -114,6 +115,25 @@ fn bind_device_fd(fd: RawFd, iface: &str) -> Result<(), NetError> {
     }
 }
 
+/// MSS для MTU интерфейса; `None` — ужимать нечего.
+fn mss_for(mtu: u32, v6: bool) -> Option<u32> {
+    // Заголовки IPv4 + TCP; у IPv6 на 20 байт больше.
+    let headers = if v6 { 60 } else { 40 };
+    (mtu < 1500).then(|| mtu.saturating_sub(headers))
+}
+
+/// Объявить MSS по MTU интерфейса (B12): ядро берёт его по маршруту, а не по привязке, и ответы крупнее
+/// MTU туннеля терялись бы. `sysfs` — `/sys/class/net`.
+fn clamp_mss(fd: RawFd, sysfs: &Path, iface: &str, v6: bool) -> Result<(), NetError> {
+    let mtu = std::fs::read_to_string(sysfs.join(iface).join("mtu")).map_err(|e| NetError::Io(e.kind()))?;
+    let mtu = mtu.trim().parse().map_err(|_| NetError::Io(std::io::ErrorKind::InvalidData))?;
+    let Some(mss) = mss_for(mtu, v6) else { return Ok(()) };
+    let len = size_of_val(&mss) as libc::socklen_t;
+    // SAFETY: fd — открытый дескриптор сокета; mss живёт до конца вызова, len — его размер.
+    let rc = unsafe { libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_MAXSEG, (&raw const mss).cast(), len) };
+    if rc == 0 { Ok(()) } else { Err(NetError::Io(std::io::Error::last_os_error().kind())) }
+}
+
 /// Устанавливает TCP-соединение через указанный интерфейс (при `iface = Some`) без отката.
 pub(crate) async fn connect_tcp_addrs(
     addrs: &[SocketAddr],
@@ -134,6 +154,7 @@ pub(crate) async fn connect_tcp_addrs(
         if let Some(name) = iface {
             // Ошибка привязки немедленно прерывает подключение: отката на прямой путь нет.
             bind_device_fd(sock.as_raw_fd(), name)?;
+            clamp_mss(sock.as_raw_fd(), Path::new("/sys/class/net"), name, addr.is_ipv6())?;
         }
         match timeout(remaining, sock.connect(addr)).await {
             Ok(Ok(stream)) => return Ok(stream),
@@ -482,6 +503,27 @@ pub(crate) mod tests {
             }
         }
         out
+    }
+
+    // B12. Видит узел: он режет ответ по MSS, объявленному клиентом. Мутации: не ставить `TCP_MAXSEG`;
+    // отдавать MTU без вычета → красный.
+    #[tokio::test]
+    async fn mss_clamped_to_interface_mtu() {
+        assert_eq!([(1280, false), (1420, false), (1280, true), (1500, false), (65536, false)].map(|(m, v6)| mss_for(m, v6)), [Some(1240), Some(1380), Some(1220), None, None]);
+        let sysfs = crate::fetch::tests::Tmp::new("mss");
+        std::fs::create_dir_all(sysfs.0.join("wg0")).unwrap();
+        std::fs::write(sysfs.0.join("wg0/mtu"), "1280\n").unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sock = TcpSocket::new_v4().unwrap();
+        clamp_mss(sock.as_raw_fd(), &sysfs.0, "wg0", false).unwrap();
+        let _client = sock.connect(l.local_addr().unwrap()).await.unwrap();
+        let (server, _) = l.accept().await.unwrap();
+        let (mut mss, mut len) = (0u32, size_of::<u32>() as libc::socklen_t);
+        // SAFETY: дескриптор открыт; mss и len живут до конца вызова.
+        let rc = unsafe { libc::getsockopt(server.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_MAXSEG, (&raw mut mss).cast(), &raw mut len) };
+        // Опции TCP вычитаются из того же: на метку времени — 12 байт.
+        assert!(rc == 0 && (1200..=1240).contains(&mss), "{rc} {mss}");
+        assert!(clamp_mss(server.as_raw_fd(), &sysfs.0, "none", false).is_err());
     }
 
     #[test]
