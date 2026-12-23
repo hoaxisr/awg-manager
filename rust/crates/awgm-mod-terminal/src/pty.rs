@@ -18,6 +18,7 @@ use tokio::process::Child;
 /// Сколько ждать выхода лидера после закрытия терминала (B14).
 pub const HUP_BOUND: Duration = Duration::from_secs(3);
 /// Где искать `login`, по порядку (B6).
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 6"))]
 pub const LOGIN: [&str; 3] = ["/opt/bin/login", "/bin/login", "/usr/bin/login"];
 
 const TERM: &str = "xterm-256color";
@@ -29,6 +30,7 @@ pub struct Size {
     pub rows: u16,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 6"))]
 impl Size {
     pub const DEFAULT: Size = Size { cols: 80, rows: 24 };
 
@@ -235,7 +237,7 @@ fn cvt(rc: libc::c_int) -> io::Result<libc::c_int> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
@@ -246,16 +248,16 @@ mod tests {
     use tokio::net::unix::pipe;
 
     /// Граница ожидания события: только чтобы сломанный код дал провал, а не зависание.
-    const BOUND: Duration = Duration::from_secs(30);
+    pub const BOUND: Duration = Duration::from_secs(30);
     /// Процесс жив и держит терминал, пока жив `sleep`; `wait` прерывается ловушками сигналов.
-    const STAY: &str = "sleep 1000 & while kill -0 $! 2>/dev/null; do wait; done";
+    pub const STAY: &str = "sleep 1000 & while kill -0 $! 2>/dev/null; do wait; done";
 
-    async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+    pub async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
         tokio::time::timeout(BOUND, f).await.unwrap_or_else(|_| panic!("не дождались: {what}"))
     }
 
     /// Прямо сейчас не готово.
-    async fn idle(f: impl Future<Output = ()>) -> bool {
+    pub async fn idle(f: impl Future<Output = ()>) -> bool {
         tokio::select! {
             biased;
             () = f => false,
@@ -336,18 +338,18 @@ mod tests {
     }
 
     /// FIFO, который пишет скрипт. Открыт и на запись: между записями нет конца файла.
-    fn from_child(p: &Path) -> BufReader<pipe::Receiver> {
+    pub fn from_child(p: &Path) -> BufReader<pipe::Receiver> {
         mkfifo(p);
         BufReader::new(pipe::OpenOptions::new().read_write(true).open_receiver(p).unwrap())
     }
 
     /// FIFO, который скрипт читает.
-    fn to_child(p: &Path) -> pipe::Sender {
+    pub fn to_child(p: &Path) -> pipe::Sender {
         mkfifo(p);
         pipe::OpenOptions::new().read_write(true).open_sender(p).unwrap()
     }
 
-    async fn line(r: &mut BufReader<pipe::Receiver>) -> String {
+    pub async fn line(r: &mut BufReader<pipe::Receiver>) -> String {
         let mut s = String::new();
         within("строка из FIFO", r.read_line(&mut s)).await.unwrap();
         s.trim_end().to_owned()

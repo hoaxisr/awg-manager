@@ -12,5 +12,5 @@ awgm-proto = { path = "../awgm-proto" }
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
 awgm-devkit = { path = "../awgm-devkit" }
-tokio = { version = "1", features = ["macros", "io-util"] }
+tokio = { version = "1", features = ["macros", "io-util", "test-util"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
