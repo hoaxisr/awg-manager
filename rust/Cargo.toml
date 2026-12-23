@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/awgm-core", "crates/awgm-fetch", "crates/awgm-mod-firc", "crates/awgm-store", "crates/awgm-devkit", "crates/awgm-proto", "crates/awgm-mod-hello", "crates/awgm-mod-terminal", "crates/awgm-mod-freevpn"]
+members = ["crates/awgm-core", "crates/awgm-fetch", "crates/awgm-mod-firc", "crates/awgm-store", "crates/awgm-devkit", "crates/awgm-proto", "crates/awgm-mod-hello", "crates/awgm-mod-terminal", "crates/awgm-mod-mcp", "crates/awgm-mod-freevpn"]
 
 [workspace.package]
 version = "3.0.0"

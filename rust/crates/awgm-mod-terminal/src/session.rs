@@ -70,11 +70,13 @@ pub enum Refuse {
     Stopping,
 }
 
-/// С чего окну начинать: байты в `Link::out` идут с номера `from`; `pre` в счёт не входит.
+/// С чего окну начинать: байты в `Link::out` идут с номера `from`; `pre` в счёт не входит. До `to` —
+/// повтор: вывод, который был в буфере к подключению.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Hello {
     pub sid: String,
     pub from: u64,
+    pub to: u64,
     pub reset: bool,
     pub pre: String,
 }
@@ -451,7 +453,7 @@ impl Session {
         }
         log::info(if foreign { "перехват" } else { "подключение" });
         Ok(Link {
-            hello: Hello { sid: self.sid.clone(), from, reset, pre },
+            hello: Hello { sid: self.sid.clone(), from, to: self.ring.end(), reset, pre },
             out: out_rx,
             gone: gone_rx,
             conn: self.conns,
@@ -834,7 +836,8 @@ pub mod tests {
         let k = a.end() - 1000;
         a.got.truncate(k as usize);
         let mut b = Win::new(&hub, resume("A", &a.sid(), k)).await;
-        assert_eq!(b.link.hello, Hello { sid: a.sid(), from: k, reset: false, pre: String::new() });
+        let to = b.link.hello.to;
+        assert_eq!(b.link.hello, Hello { sid: a.sid(), from: k, to, reset: false, pre: String::new() });
         b.upto(want.len() as u64).await;
         assert!([a.got, b.got].concat() == want);
         // Принято всё, что было: продолжать не с чего, но и начинать заново незачем.
@@ -859,6 +862,34 @@ pub mod tests {
             assert_eq!(h.sid, a.sid());
             b.upto(end).await;
             assert!(b.got[..] == a.got[b.link.hello.from as usize..]);
+        }
+    }
+
+    // Повтор кончается там, где кончался буфер: ни подтверждённое, ни вывод после подключения границу не
+    // двигают. Мутации: `to` — `from`; `to` — длина буфера → красный.
+    #[tokio::test(start_paused = true)]
+    async fn session_hello_names_replay_end() {
+        let mut p = Pair::new();
+        let first = p.hub.attach(by("A")).await.ok().unwrap();
+        assert_eq!((first.hello.from, first.hello.to), (0, 0));
+        drop(first);
+        let mut far = p.far();
+        let mut end = 0;
+        for size in [100, RING] {
+            far.write_all(&vec![b'x'; size]).await.unwrap();
+            sleep(SEC).await;
+            end += size as u64;
+            let sid = p.hub.attach(by("A")).await.ok().unwrap().hello.sid.clone();
+            for a in [by("A"), resume("A", &sid, end - 10), resume("A", &sid, end)] {
+                let mut link = p.hub.attach(a).await.ok().unwrap();
+                assert_eq!(link.hello.to, end);
+                assert_eq!(arrived(&mut link).len() as u64, end - link.hello.from);
+                assert!(link.ack(end));
+                far.write_all(b"after").await.unwrap();
+                sleep(SEC).await;
+                assert_eq!(arrived(&mut link), b"after");
+                end += 5;
+            }
         }
     }
 
