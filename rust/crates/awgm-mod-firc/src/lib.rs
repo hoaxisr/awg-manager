@@ -2,7 +2,8 @@
 //!
 //! Библиотечная часть: определение установленного opkg-пакета, версии, разбор
 //! метаданных, проверка файла и владение дочерним процессом `fircd`. Сокет
-//! ядра, API и исполнение пакетных операций появятся отдельно.
+//! модуля и статус — в бинаре (`main.rs`); исполнение пакетных операций
+//! появится отдельно.
 
 mod ipk;
 mod opkg;
@@ -16,6 +17,6 @@ pub use package::{
     is_supported,
 };
 pub use process::{
-    ExitInfo, FircdProcess, LaunchRefused, LaunchSpec, MINIMUM_EXTERNAL_LIFECYCLE_VERSION,
-    ReadyError, ShutdownError, SpawnError, TerminateError, WaitError,
+    ExitInfo, FircdProcess, LaunchRefused, LaunchSpec, ReadyError, ShutdownError, SpawnError,
+    TerminateError, WaitError,
 };

@@ -17,7 +17,7 @@ awg-manager 3.0 — ядро (`awgm-core`) и модули. Модуль — о�
 | Разрез интерфейса `npm run build:split` (§6) | есть |
 | Архив модуля, установка, обновление и удаление (§3, §4), сторонний модуль по ссылке (§3) | есть; проверено на KN-1810 (mipsel, 2026-12-23), на mips и aarch64 — нет |
 | Загрузчик по HTTPS `awgm-fetch` | есть: `awgm-fetch module` качает и распаковывает архивы для ядра, `awgm-fetch <https-url> <out>` скачивает файл (эта форма будет удалена), `awgm-fetch request` выполняет запрос с заголовками и телом (форма — §9); **нет** `AWGM_FETCH`, без неё модуль пути к бинарю не получит |
-| `crates/awgm-mod-firc` | логика модуля без сокета: пакет, версии, процесс `fircd`; связки с ядром нет |
+| `crates/awgm-mod-firc` | подключён к ядру, отдаёт состояние пакета; процессом `fircd` ещё не управляет |
 | Проверка источника запроса к API ядра (§4) | есть |
 | Вход в панель, пути `public` | **нет**, запланированы; до них API ядра слушает только loopback |
 | Раздача панели и `ui/` модулей ядром, оболочка панели на API ядра 3.0 | **нет**, запланированы (§6); установка и удаление — пока только запросами §4 |
@@ -473,7 +473,7 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 Всё — из корня репозитория. Сначала сборка, затем `up`:
 
 ```
-cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-devkit --features awgm-core/dev
+cargo build --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-devkit --features awgm-core/dev
 rust/target/debug/awgm-devkit up --module hello
 ```
 
