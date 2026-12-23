@@ -1522,7 +1522,7 @@ func TestCoordinator_DispatcherHydrationAndApply(t *testing.T) {
 		Routes:        newRoutes,
 	}
 
-	if _, err := coord.ApplyDispatcherConfig(ctx, newCfg); err != nil {
+	if _, err := coord.ApplyDispatcherConfig(ctx, newCfg, nil); err != nil {
 		t.Fatalf("failed to apply dispatcher config: %v", err)
 	}
 
@@ -1952,7 +1952,7 @@ func TestDispatcherTargetsFollowServices(t *testing.T) {
 			if err := json.Unmarshal([]byte(saved), &cfg); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := coord.ApplyDispatcherConfig(t.Context(), cfg); err != nil {
+			if _, err := coord.ApplyDispatcherConfig(t.Context(), cfg, nil); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -1988,6 +1988,48 @@ func TestDispatcherTargetsFollowServices(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("в файле", saved)
+		})
+	}
+}
+
+// Маршруты сменили, пока карточка была открыта: сохранение отклоняется целиком.
+// Смена порта мультиплексора маршрутов не меняет и сохранению не мешает.
+func TestApplyDispatcherConfig_ExpectedRoutes(t *testing.T) {
+	a := cdndispatcher.CDNRouteRule{ID: "a", Domain: "a.example.com", RouteTelegram: true, TelegramTarget: "http://127.0.0.1:8085", Enabled: true}
+	moved, b := a, a
+	moved.TelegramTarget = "http://127.0.0.1:18500"
+	b.ID, b.Domain = "b", "b.example.com"
+	other := a
+	other.TelegramTarget = "http://127.0.0.1:9099"
+	type rules = []cdndispatcher.CDNRouteRule
+	for name, tc := range map[string]struct {
+		current, expected rules
+		refused           bool
+	}{
+		"совпали, порт сменился":  {current: rules{moved}, expected: rules{a}},
+		"не прислали":             {current: rules{moved, b}},
+		"появился домен":          {current: rules{moved, b}, expected: rules{a}, refused: true},
+		"открывали пустой список": {current: rules{moved}, expected: rules{}, refused: true},
+		"пусто и там, и там":      {expected: rules{}},
+		"сменилась цель маршрута": {current: rules{other}, expected: rules{a}, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			disp := &mockDispatcher{cfg: cdndispatcher.Config{ListenAddr: ":9009", TgTarget: "http://127.0.0.1:18500", Routes: tc.current}}
+			coord := New(t.TempDir(), &mockXray{}, disp, &mockTgWebProxy{cfg: tgwebproxy.Config{ListenPort: 18500}})
+			_, err := coord.ApplyDispatcherConfig(t.Context(), cdndispatcher.Config{TgTarget: "http://127.0.0.1:8085", Routes: rules{a}, DefaultAction: "reject"}, tc.expected)
+			if tc.refused != errors.Is(err, ErrRoutesChanged) || (!tc.refused && err != nil) {
+				t.Fatalf("ошибка %v", err)
+			}
+			want := rules{moved}
+			if tc.refused {
+				want = tc.current
+			}
+			if got := disp.GetConfig(); !slices.Equal(got.Routes, want) || (got.DefaultAction == "reject") == tc.refused {
+				t.Errorf("настройка %+v", got)
+			}
+			if _, err := os.Stat(coord.dispatcherConfigPath()); (err == nil) == tc.refused {
+				t.Errorf("файл диспетчера: %v", err)
+			}
 		})
 	}
 }
@@ -2117,7 +2159,7 @@ func TestMovedServicePort_TelegramBackend(t *testing.T) {
 	}
 	card := func(addr string) func(*Coordinator) error {
 		return func(c *Coordinator) error {
-			_, err := c.ApplyDispatcherConfig(t.Context(), cdndispatcher.Config{ListenAddr: addr})
+			_, err := c.ApplyDispatcherConfig(t.Context(), cdndispatcher.Config{ListenAddr: addr}, nil)
 			return err
 		}
 	}
@@ -2166,7 +2208,7 @@ func TestSavedBackendOnServicePort(t *testing.T) {
 			"остановка Telegram": func(c *Coordinator) error { return c.SetTelegramEnabled(t.Context(), false) },
 			"выключение VLESS":   func(c *Coordinator) error { return c.SetXrayEnabled(t.Context(), false) },
 			"маршруты диспетчера": func(c *Coordinator) error {
-				_, err := c.ApplyDispatcherConfig(t.Context(), c.GetDispatcherConfig())
+				_, err := c.ApplyDispatcherConfig(t.Context(), c.GetDispatcherConfig(), nil)
 				return err
 			},
 			"мастер Telegram": func(c *Coordinator) error {
@@ -2414,7 +2456,7 @@ func TestTelegramDomainList_EndpointsAndRoutes(t *testing.T) {
 			run: func(c *Coordinator) error {
 				cfg := c.GetDispatcherConfig()
 				cfg.Routes = append(slices.Clone(cfg.Routes), rule("b.example.com"))
-				_, err := c.ApplyDispatcherConfig(t.Context(), cfg)
+				_, err := c.ApplyDispatcherConfig(t.Context(), cfg, nil)
 				return err
 			}, want: "a.example.com b.example.com",
 		},

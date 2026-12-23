@@ -1798,8 +1798,10 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 }
 
 // ApplyDispatcherConfig atomically updates dispatcher routing rules and persists them without restarting Xray.
+// expected — маршруты, какими их видел приславший: разошлись с текущими —
+// ErrRoutesChanged, и ничего не меняется; nil — сверки нет.
 // Предупреждение — маршруты сохранены, а домены Telegram обновить не удалось.
-func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatcher.Config) (string, error) {
+func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatcher.Config, expected []cdndispatcher.CDNRouteRule) (string, error) {
 	warning := ""
 	txID := fmt.Sprintf("ing-disp-%d-%d", time.Now().UnixNano(), os.Getpid())
 	err := c.withIngressLock(txID, func() error {
@@ -1808,6 +1810,13 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		}
 		if c.dispatcher == nil {
 			return errors.New("dispatcher service unavailable")
+		}
+		if expected != nil {
+			// Цели — на нынешний порт мультиплексора: его смена маршрутов не меняет.
+			seen := c.withServiceTargets(cdndispatcher.Config{TgTarget: cfg.TgTarget, Routes: expected})
+			if !slices.Equal(seen.Routes, c.withServiceTargets(c.dispatcher.GetConfig()).Routes) {
+				return ErrRoutesChanged
+			}
 		}
 
 		if cfg.ListenAddr == "" {

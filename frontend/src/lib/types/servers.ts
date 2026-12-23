@@ -482,6 +482,8 @@ export interface CDNDispatcherConfig {
 	xray_target: string;
 	tg_target: string;
 	routes: CDNRouteRule[];
+	/** В запросе: маршруты до правки. Разошлись с текущими — 409 ROUTES_CHANGED. */
+	expected_routes?: CDNRouteRule[];
 	default_action?: '404' | 'reject';
 	public_hostname?: string;
 	xray_public_host?: string;

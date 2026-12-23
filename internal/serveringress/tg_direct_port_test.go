@@ -62,10 +62,10 @@ func TestApplyDispatcherConfig_TelegramUpdateIsWarning(t *testing.T) {
 		}
 		return cfg
 	}
-	if w, err := coord.ApplyDispatcherConfig(context.Background(), routes("a.example.com", "b.example.com")); err != nil || w != "" {
+	if w, err := coord.ApplyDispatcherConfig(context.Background(), routes("a.example.com", "b.example.com"), nil); err != nil || w != "" {
 		t.Fatalf("домены прежние: %q, %v", w, err)
 	}
-	w, err := coord.ApplyDispatcherConfig(context.Background(), routes("c.example.com"))
+	w, err := coord.ApplyDispatcherConfig(context.Background(), routes("c.example.com"), nil)
 	if err != nil || !strings.Contains(w, "boom") {
 		t.Fatalf("сбой Telegram: %q, %v", w, err)
 	}
@@ -73,7 +73,7 @@ func TestApplyDispatcherConfig_TelegramUpdateIsWarning(t *testing.T) {
 		t.Fatalf("маршруты не сохранены: %v", err)
 	}
 	tg.updateError = nil
-	if w, err := coord.ApplyDispatcherConfig(context.Background(), routes("c.example.com")); err != nil || w != "" || tg.cfg.PublicHostname != "c.example.com" {
+	if w, err := coord.ApplyDispatcherConfig(context.Background(), routes("c.example.com"), nil); err != nil || w != "" || tg.cfg.PublicHostname != "c.example.com" {
 		t.Fatalf("обновление: %q, %v, %q", w, err, tg.cfg.PublicHostname)
 	}
 }
@@ -91,7 +91,7 @@ func TestWANFirewallSyncErrorDoesNotFailCommittedWork(t *testing.T) {
 	if err := coord.SetTelegramEnabled(ctx, false); err != nil || tg.cfg.Enabled {
 		t.Fatalf("выключение: err=%v enabled=%v", err, tg.cfg.Enabled)
 	}
-	if _, err := coord.ApplyDispatcherConfig(ctx, cdndispatcher.Config{}); err != nil {
+	if _, err := coord.ApplyDispatcherConfig(ctx, cdndispatcher.Config{}, nil); err != nil {
 		t.Fatalf("ApplyDispatcherConfig: %v", err)
 	}
 	tg.prepError = errors.New("подготовка не удалась")

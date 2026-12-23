@@ -3,8 +3,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
@@ -95,5 +97,36 @@ func TestIngressDispatcherHandler_ReportsLiveRunningState(t *testing.T) {
 	}
 	if got := decodeResp(rec); got.Running {
 		t.Fatalf("expected running=false after Stop(), got true")
+	}
+}
+
+// Две вкладки правят маршруты: вторая сохраняет поверх первой — 409 с кодом для
+// панели; без expected_routes тело прежнего клиента принимается.
+func TestIngressDispatcherHandler_StaleRoutes(t *testing.T) {
+	disp := cdndispatcher.New(cdndispatcher.Config{ListenAddr: "127.0.0.1:9009"})
+	h := NewIngressDispatcherHandler(serveringress.New(t.TempDir(), nil, disp, nil), disp, nil)
+	const route = `{"id":"%[1]s","domain":"%[1]s.example.com","description":"","route_xray":true,"route_telegram":false,"enabled":true}`
+	first, second := fmt.Sprintf(route, "a"), fmt.Sprintf(route, "b")
+	for _, step := range []struct {
+		name, body string
+		code       int
+		domain     string
+	}{
+		{"первая вкладка", `{"listen_addr":"127.0.0.1:9009","routes":[` + first + `],"expected_routes":[]}`, http.StatusOK, "a.example.com"},
+		{"вторая вкладка", `{"listen_addr":"127.0.0.1:9009","routes":[` + second + `],"expected_routes":[]}`, http.StatusConflict, "a.example.com"},
+		{"вторая после обновления", `{"listen_addr":"127.0.0.1:9009","routes":[` + second + `],"expected_routes":[` + first + `]}`, http.StatusOK, "b.example.com"},
+		{"прежний клиент", `{"listen_addr":"127.0.0.1:9009","routes":[` + first + `]}`, http.StatusOK, "a.example.com"},
+	} {
+		w := httptest.NewRecorder()
+		h.UpdateDispatcherConfig(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(step.body)))
+		if w.Code != step.code {
+			t.Fatalf("%s: %d %s", step.name, w.Code, w.Body.String())
+		}
+		if step.code == http.StatusConflict && (!strings.Contains(w.Body.String(), `"ROUTES_CHANGED"`) || !strings.Contains(w.Body.String(), "настройки изменились, обновите страницу")) {
+			t.Errorf("%s: %s", step.name, w.Body.String())
+		}
+		if got := disp.GetConfig().Routes; len(got) != 1 || got[0].Domain != step.domain {
+			t.Errorf("%s: маршруты %+v", step.name, got)
+		}
 	}
 }

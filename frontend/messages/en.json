@@ -7691,6 +7691,7 @@
 	"servers_cdn_save_changes": "Save changes",
 	"servers_cdn_saved": "Dispatcher settings saved",
 	"servers_cdn_save_error": "Failed to save the dispatcher",
+	"servers_cdn_routes_changed": "The settings changed while this page was open. Nothing was saved and the routes have been refreshed — make your change again.",
 	"servers_cdn_load_error": "Failed to load dispatcher settings",
 	"servers_cdn_modal_add_title": "Add a dispatcher node",
 	"servers_cdn_modal_edit_title": "Edit node",

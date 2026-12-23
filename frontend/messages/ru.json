@@ -8075,6 +8075,7 @@
 	"servers_cdn_save_changes": "Сохранить изменения",
 	"servers_cdn_saved": "Настройки Диспетчера сохранены",
 	"servers_cdn_save_error": "Ошибка сохранения Диспетчера",
+	"servers_cdn_routes_changed": "Настройки изменились, пока страница была открыта. Ничего не сохранено, маршруты обновлены — внесите правку заново.",
 	"servers_cdn_load_error": "Не удалось загрузить настройки Диспетчера",
 	"servers_cdn_modal_add_title": "Добавить узел в Диспетчер",
 	"servers_cdn_modal_edit_title": "Редактировать узел",

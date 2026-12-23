@@ -10,6 +10,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
@@ -72,16 +73,23 @@ func (h *IngressDispatcherHandler) UpdateDispatcherConfig(w http.ResponseWriter,
 		WriteError(w, http.StatusServiceUnavailable, "ingress coordinator not configured")
 		return
 	}
-	var cfg cdndispatcher.Config
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	var body struct {
+		cdndispatcher.Config
+		ExpectedRoutes []cdndispatcher.CDNRouteRule `json:"expected_routes"` // маршруты до правки; не прислали — без сверки
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
 
-	warning, err := h.coord.ApplyDispatcherConfig(r.Context(), cfg)
+	warning, err := h.coord.ApplyDispatcherConfig(r.Context(), body.Config, body.ExpectedRoutes)
 	if err != nil {
 		if errors.Is(err, serveringress.ErrListenPortTaken) {
 			WriteError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, serveringress.ErrRoutesChanged) {
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "ROUTES_CHANGED")
 			return
 		}
 		WriteError(w, http.StatusInternalServerError, "failed to apply dispatcher config: "+err.Error())
