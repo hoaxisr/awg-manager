@@ -65,6 +65,26 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
     LEFT
 }
 
+/// The recorded routes and those the router has for the interface without a
+/// record, after a reset of the settings for one. A read that fails leaves the
+/// record.
+pub(crate) async fn known_routes(core: &Core, id: &str, recorded: &[String]) -> Vec<String> {
+    // The record keeps its order: a removal that is cut short goes on in it.
+    let mut routes = recorded.to_vec();
+    match tun::routes_of(core, id).await {
+        Ok(found) => {
+            let have: BTreeSet<&str> = recorded.iter().map(String::as_str).collect();
+            let new: Vec<String> = found
+                .into_iter()
+                .filter(|r| !have.contains(r.as_str()))
+                .collect();
+            routes.extend(new);
+        }
+        Err(e) => log::warn(format_args!("the routes of the router were not read: {e}")),
+    }
+    routes
+}
+
 /// Removes recorded routes a batch at a time, taking each batch from the record
 /// as it goes: a removal that was cut short goes on where it stopped.
 pub(crate) async fn remove_routes(
@@ -98,12 +118,22 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
             BTreeSet::new()
         }
     };
-    let routes = match &owned.tun {
-        Some(id) => remove_routes(core, store, id, &owned.routes).await.err(),
-        None => None,
-    };
     let mut ids = found.clone();
     ids.extend(owned.tun.clone());
+    let mut routes = None;
+    for id in &ids {
+        // The record is of the recorded interface.
+        let recorded = match &owned.tun {
+            Some(tun) if tun == id => owned.routes.as_slice(),
+            _ => &[],
+        };
+        let all = known_routes(core, id, recorded).await;
+        if let Err(e) = remove_routes(core, store, id, &all).await
+            && owned.tun.as_ref() == Some(id)
+        {
+            routes = Some(e);
+        }
+    }
     for id in &ids {
         if let Err(e) = tun::delete(core, id).await {
             left.push(format!("the interface {id} stays: {e}"));

@@ -517,6 +517,18 @@ tunnel interfaces that already exist, and never passes through the module itself
   addresses inside rule lists get routes under the same exclusions (B60). Routes
   are added once shoes answers, written to `owned` before they are sent, and
   follow the model.
+  Every route carries the comment `awgm shoes` (2.x comments IPv4 routes only;
+  its stand has NDMS keeping a comment on IPv6). By it the module takes over
+  the routes the data file does not know, after "Reset module settings" for one
+  (`MODULES.md` §4): when the interface is new to a run of the module, and
+  before a disable or an uninstall removes it, it reads `GET /ndms/rci/ip/route`
+  and `ipv6/route` and counts the entries to the interface with that comment as
+  recorded. So they are written again while wanted and removed once not. A route
+  somebody else added to the interface has no such comment and stays. Failure:
+  a read that fails is a warning and the record is all there is. 2.x reads the
+  same entries under `show/rc/ip/route`, which the core refuses to a module;
+  that the two paths without `show` answer on a router, and in this form, is not
+  confirmed.
 
 - **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
   (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
@@ -766,7 +778,7 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 ## What the core has to provide
 
 - `tunnels.read` for tunnels and their kernel names; `ndms.read` to find the
-  module's interface; `ndms.write` to create it, set it up and route to it.
+  module's interface and its routes (`ip/route`, `ipv6/route`); `ndms.write` to create it, set it up and route to it.
 - RCI forms (none confirmed on a router): interface settings and ACL commands of
   B50; `ip route` and `ipv6 route` of B51, removal with `no`, tolerating
   `no such interface`, `no such route` (the message a stand note of 2.x gives

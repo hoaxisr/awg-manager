@@ -1641,6 +1641,50 @@ async fn b61_a_refused_removal_does_not_hold_back_the_additions() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B51: a route of the module that the data file does not know, after a reset of
+// the settings, is taken over: removed when unwanted, and on a disable. One of
+// somebody else stays.
+#[tokio::test]
+async fn b51_routes_without_a_record_are_taken_over() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    h.fake.rule(
+        "GET",
+        "/ndms/interfaces",
+        200,
+        json!([iface("AWG Manager shoes [awgm:shoes/tun]")]),
+    );
+    let entry = |host: &str, comment: &str| json!({"host": host, "interface": "OpkgTun0", "comment": comment});
+    h.fake.rule(
+        "GET",
+        "/ndms/rci/ip/route",
+        200,
+        json!([entry("192.0.2.7", "awgm shoes"), entry("192.0.2.8", "mine")]),
+    );
+    h.fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
+    let m = h.started().await;
+    soon(&mut h, |s| s["ready"] == true && s["pendingRoutes"] == 0).await;
+    let removed: Vec<String> = h
+        .route_changes(0)
+        .into_iter()
+        .filter(|c| c.starts_with('-'))
+        .collect();
+    assert_eq!(removed, ["-192.0.2.7/255.255.255.255"]);
+    let before = h.commands().len();
+    assert_eq!(h.post("disable", Value::Null).await.0, 204);
+    // The fake still has it, as a router would after a refused removal.
+    let removed = h.route_changes(before);
+    assert!(
+        removed.contains(&"-192.0.2.7/255.255.255.255".to_owned()),
+        "{removed:?}"
+    );
+    assert!(
+        !removed.iter().any(|c| c.contains("192.0.2.8")),
+        "{removed:?}"
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B61: a route the router refuses holds no other one back, in its own write or
 // a later one, and is asked for again on the next reason to converge.
 #[tokio::test]

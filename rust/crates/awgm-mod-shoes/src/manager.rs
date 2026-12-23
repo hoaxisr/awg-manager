@@ -31,7 +31,7 @@ use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
 use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervisor};
 use crate::tun::{self, Iface};
-use crate::uninstall::remove_routes;
+use crate::uninstall::{known_routes, remove_routes};
 
 pub const MODEL: &str = "shoes.model";
 pub const STATE: &str = "shoes.state";
@@ -526,8 +526,8 @@ impl Manager {
         }
         if self.configured.as_deref() != Some(&iface.id) {
             self.block(tun::configure(&self.core, &iface.id))?;
+            self.forget_routes(&iface.id)?;
             self.configured = Some(iface.id.clone());
-            self.forget_routes();
         }
         self.iface = Some(iface.clone());
         Ok(iface)
@@ -543,11 +543,18 @@ impl Manager {
             .map_err(|e| CoreError::Transport(format!("the data file was not written: {e:?}")))
     }
 
-    /// The interface is new to this process: what is recorded may be on it.
-    fn forget_routes(&mut self) {
-        let recorded = self.store.get().owned.routes.iter().cloned().collect();
+    /// The interface is new to this process: what is recorded may be on it,
+    /// and so may what the router has for it.
+    fn forget_routes(&mut self, id: &str) -> Result<(), CoreError> {
+        let recorded = self.store.get().owned.routes.clone();
+        let there = self.block(known_routes(&self.core, id, &recorded));
+        if there != recorded {
+            let all = there.clone();
+            self.record(move |o| o.routes = all)?;
+        }
         self.routes.added.clear();
-        self.routes.doubtful = recorded;
+        self.routes.doubtful = there.into_iter().collect();
+        Ok(())
     }
 
     /// Follows the lists while the model routes by them (B59).
@@ -716,13 +723,18 @@ impl Manager {
     fn teardown(&mut self) -> Result<(), CoreError> {
         let found = self.block(tun::find(&self.core))?;
         let owned = self.store.get().owned.clone();
-        if let Some(id) = &owned.tun {
-            let removed = remove_routes(&self.core, Some(&self.store), id, &owned.routes);
-            self.block(removed)?;
-        }
         // The recorded one too: the core's list can lag behind.
         let mut ids: BTreeSet<String> = found.into_iter().map(|i| i.id).collect();
         ids.extend(owned.tun.clone());
+        for id in &ids {
+            let recorded = match &owned.tun {
+                Some(tun) if tun == id => owned.routes.as_slice(),
+                _ => &[],
+            };
+            let all = self.block(known_routes(&self.core, id, recorded));
+            let removed = remove_routes(&self.core, Some(&self.store), id, &all);
+            self.block(removed)?;
+        }
         for id in &ids {
             self.block(tun::delete(&self.core, id))?;
         }

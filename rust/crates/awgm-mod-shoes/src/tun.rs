@@ -116,6 +116,43 @@ pub async fn configure(core: &Core, id: &str) -> Result<(), CoreError> {
     write(core, cmds, &tolerate).await
 }
 
+/// The comment of every route of the module.
+const COMMENT: &str = "awgm shoes";
+
+/// The routes to `id` that the router's configuration has with the module's
+/// comment, whatever the data file says. A route somebody else added to the
+/// interface has no such comment and is left alone.
+pub async fn routes_of(core: &Core, id: &str) -> Result<Vec<String>, CoreError> {
+    let mut found = Vec::new();
+    for tree in ["ip/route", "ipv6/route"] {
+        let answer = core.ndms_rci(tree).await?;
+        // A list, or a single entry as an object.
+        let entries = match answer.as_array() {
+            Some(list) => list.as_slice(),
+            None => std::slice::from_ref(&answer),
+        };
+        let ours = entries
+            .iter()
+            .filter(|e| e["interface"] == id && e["comment"] == COMMENT);
+        found.extend(ours.filter_map(destination).map(|n| n.to_string()));
+    }
+    Ok(found)
+}
+
+/// The destination of a route of the configuration.
+fn destination(entry: &Value) -> Option<Net> {
+    let text = |key: &str| entry[key].as_str();
+    if let Some(prefix) = text("prefix") {
+        return Net::parse(prefix);
+    }
+    if let Some(host) = text("host") {
+        return Net::parse(host);
+    }
+    let mask: Ipv4Addr = text("mask")?.parse().ok()?;
+    let length = u32::from(mask).leading_ones();
+    Net::parse(&format!("{}/{length}", text("network")?))
+}
+
 /// Route commands in one write, as AWG Manager 2.x sends them
 /// (`ndms/command/routes.go`): about 2 s on a router it was measured on.
 pub const ROUTE_BATCH: usize = 100;
@@ -160,10 +197,9 @@ fn route_command(id: &str, net: Net, add: bool) -> Value {
         route["no"] = json!(true);
     } else {
         route["auto"] = json!(true);
-        // 2.x comments IPv4 routes only.
-        if family == "ip" {
-            route["comment"] = json!("awgm shoes");
-        }
+        // By it the module knows its routes again (B51). 2.x comments IPv4
+        // routes only; its stand has NDMS keeping one on IPv6 too.
+        route["comment"] = json!(COMMENT);
     }
     json!({ family: { "route": route } })
 }
@@ -208,6 +244,45 @@ mod tests {
     use crate::testdir::TestDir;
     use awgm_proto::testkit::FakeCore;
 
+    // B51: the routes of the configuration, in the forms of 2.x
+    // (`StaticRouteEntry`): only those to the interface with the comment.
+    #[tokio::test]
+    async fn b51_the_routes_of_the_router_are_read_by_their_comment() {
+        let dir = TestDir::new("tun");
+        let socket = dir.path().join("c.sock");
+        let fake = FakeCore::start(&socket).await;
+        let entry = |more: Value| {
+            let mut e = json!({"interface": "OpkgTun0", "comment": "awgm shoes", "auto": true});
+            e.as_object_mut()
+                .expect("an object")
+                .extend(more.as_object().expect("an object").clone());
+            e
+        };
+        fake.rule(
+            "GET",
+            "/ndms/rci/ip/route",
+            200,
+            json!([
+                entry(json!({"network": "203.0.113.0", "mask": "255.255.255.0"})),
+                entry(json!({"host": "192.0.2.7"})),
+                entry(json!({"host": "192.0.2.8", "comment": "mine"})),
+                entry(json!({"host": "192.0.2.9", "interface": "OpkgTun1"})),
+                entry(json!({"default": true})),
+            ]),
+        );
+        fake.rule(
+            "GET",
+            "/ndms/rci/ipv6/route",
+            200,
+            entry(json!({"prefix": "2001:db8::/32"})),
+        );
+        let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));
+        assert_eq!(
+            routes_of(&core, "OpkgTun0").await.expect("read"),
+            ["203.0.113.0/24", "192.0.2.7/32", "2001:db8::/32"]
+        );
+    }
+
     // B61: what of a removal and of an addition may be refused. Mutations:
     // `file exists` for an addition, or not for a removal: red.
     #[tokio::test]
@@ -249,7 +324,8 @@ mod tests {
         );
         assert_eq!(
             route_command("OpkgTun0", net("fc00::/18"), true),
-            json!({"ipv6": {"route": {"interface": "OpkgTun0", "auto": true, "prefix": "fc00::/18"}}})
+            json!({"ipv6": {"route": {"interface": "OpkgTun0", "auto": true, "prefix": "fc00::/18",
+                                      "comment": "awgm shoes"}}})
         );
         assert_eq!(
             route_command("OpkgTun0", net("fc00::/18"), false),
