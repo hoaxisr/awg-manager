@@ -44,9 +44,9 @@ pub enum Msg {
     /// `fircd --release` ended.
     Released(io::Result<ExitStatus>),
     Disable(oneshot::Sender<Result<(), Fail>>),
-    /// shoes could not download the list with this hash.
+    /// shoes could not download the list of this name.
     ListFailed {
-        hash: String,
+        name: String,
         error: String,
     },
     Settled(u64),
@@ -118,9 +118,9 @@ struct ToManager(Sender<Msg>);
 impl Host for ToManager {
     fn log(&self, line: &str) {
         log::info(line.strip_prefix("I ").unwrap_or(line));
-        if let Some((hash, error)) = rulelist::bootstrap_failure(line) {
-            let (hash, error) = (hash.to_owned(), error.to_owned());
-            let _ = self.0.send(Msg::ListFailed { hash, error });
+        if let Some((name, error)) = rulelist::bootstrap_failure(line) {
+            let (name, error) = (name.to_owned(), error.to_owned());
+            let _ = self.0.send(Msg::ListFailed { name, error });
         }
     }
 
@@ -244,7 +244,7 @@ impl Manager {
                     command = true;
                     reply = Box::new(move || drop(done.send(result)));
                 }
-                Msg::ListFailed { hash, error } => self.list_failed(&hash, &error),
+                Msg::ListFailed { name, error } => self.list_failed(&name, &error),
                 Msg::Settled(run) => self.settled(run),
                 Msg::Exited(run) => self.exited(run),
                 Msg::Shutdown(done) => {
@@ -674,12 +674,10 @@ impl Manager {
         }
     }
 
-    fn list_failed(&mut self, hash: &str, error: &str) {
+    fn list_failed(&mut self, name: &str, error: &str) {
         let model = self.store.get().model.clone();
-        let set = model
-            .rule_sets
-            .iter()
-            .find(|s| rulelist::identity(s) == hash);
+        // The name the module wrote is a tag.
+        let set = model.rule_sets.iter().find(|s| s.tag == name);
         let list = set.map(|s| FailedList {
             tag: s.tag.clone(),
             url: rulelist::shown_url(&s.url),

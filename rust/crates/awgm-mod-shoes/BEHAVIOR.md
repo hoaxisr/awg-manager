@@ -454,13 +454,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   that device. The state lists the tunnels of the model that have no link.
 
 - **B48 - A rule list that cannot be downloaded is named.** Source: decision of
-  2026-12-22 (B35), shoes `src/rule_updater/bootstrap.rs`. shoes prints
-  `rule bootstrap <name>: <error>` on a start or a reload that fails for this
-  reason; `<name>` is the BLAKE3 of the source (`src/rule_set/mod.rs`,
-  `content_identity`). The state then gives the tag, the URL without
-  credentials, query and fragment, the tunnel it was tried through, the error and
-  that a list can be downloaded through a tunnel (Q18). The next start or reload
-  that succeeds clears it.
+  2026-12-22 (B35, Q18), shoes `src/rule_updater/bootstrap.rs` and
+  `src/rule_set/mod.rs` at `0aa3b8a7`. Every list is written with a `name`: its
+  tag, which is a valid name as it is. shoes takes one name for one source, and
+  a source is its URL whatever the format, so lists with one URL share the first
+  of their tags in byte order. A start or a rejected reload that fails for a
+  list prints `rule bootstrap <name>: <error>`. The state then gives the tag,
+  the URL without credentials, query and fragment, the tunnel it was tried
+  through, the error and that a list can be downloaded through a tunnel; for a
+  shared name it is the list of that tag. The next start or reload that succeeds
+  clears it. shoes refuses two lists that have one URL and format and differ in
+  tunnel or interval, so such a model is refused (B42).
 
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
@@ -785,8 +789,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   to shoes' internals. Options: (a) keep, with a test against shoes' output;
   (b) shoes prints the URL, without query, or reports it in `shoesReload`.
   Recommendation: (b). Decision (2026-12-22): shoes names a failed list by a tag
-  from the configuration or by a URL without secrets. No code yet; B48 is as it
-  was until then.
+  from the configuration or by a URL without secrets. Done with shoes
+  `0.3.8-awgm.3`, B48.
 - **Q19 - Which clients use the engine.** As in 2.x Fake DNS mode, a client is
   covered when its DNS server is `172.18.0.2`, and the router's access policy
   lets it reach the interface. Nothing sets this up, and VPN server clients need

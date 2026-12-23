@@ -32,7 +32,7 @@ check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
 *)
   echo $$ >> "$D/starts"
   if [ -f "$D/fail" ]; then cat "$D/fail"; exit 1; fi
-  trap 'echo >> "$D/hups"; echo "Servers ready"' HUP
+  trap 'echo >> "$D/hups"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap '[ -z "$S" ] || kill $S; exit 0' TERM
   echo 'Servers ready'; printf 1 >"/dev/fd/$3"
   while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
@@ -89,6 +89,20 @@ fn controller(run: PathBuf) -> std::sync::mpsc::Receiver<(String, String)> {
             let unread = path == "GET /configs" && std::fs::remove_file(run.join("unread")).is_ok();
             let (status, answer) = if unread {
                 ("503 Service Unavailable", String::new())
+            } else if path == "GET /configs"
+                && run.join("../reject").exists()
+                && run.join("../hups").exists()
+            {
+                // The latest attempt read the live file and failed.
+                let yaml = std::fs::read(run.join("shoes.yaml")).unwrap_or_default();
+                let sha: String = Sha256::digest(yaml)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let error = json!({"stage": "prepare", "kind": "other"});
+                let last = json!({"applied": false, "configSha256": [sha], "error": error});
+                let reload = json!({"generation": 1, "configSha256": ["0"], "attempts": 1, "last": last});
+                ("200 OK", json!({ "shoesReload": reload }).to_string())
             } else if path == "GET /configs" {
                 let yaml = std::fs::read(run.join("shoes.yaml")).unwrap_or_default();
                 let sha: String = Sha256::digest(yaml)
@@ -1135,10 +1149,9 @@ async fn b46_b48_a_failed_list_is_named_and_not_retried() {
     let stored =
         model(json!({"ruleSets": [set], "rules": [{"ruleSets": ["ads"], "target": "block"}]}));
     h.store(&stored);
-    let hash = crate::rulelist::identity(&serde_json::from_value(set).expect("a set"));
     std::fs::write(
         h.path("fail"),
-        format!("shoes: rule bootstrap remote:{hash}.rules: GET {url}: 404; no direct fallback\n"),
+        format!("shoes: rule bootstrap ads: GET {url}: 404; no direct fallback\n"),
     )
     .expect("written");
     let m = h.started().await;
@@ -1163,6 +1176,44 @@ async fn b46_b48_a_failed_list_is_named_and_not_retried() {
     let state = h.serving().await;
     assert_eq!(state["lastError"], Value::Null);
     assert_eq!(h.starts().len(), 3);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B48: a reload that shoes rejects names the list too, and stays said when the
+// refusal of the file is learnt.
+#[tokio::test]
+async fn b48_a_list_that_fails_a_reload_is_named() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    h.serving().await;
+    std::fs::write(
+        h.path("reject"),
+        "Reload rejected; current servers retained: rule bootstrap ads: HTTP 404\n",
+    )
+    .expect("written");
+    let list = |tag: &str| {
+        json!({"tag": tag, "url": "https://lists.example/a.srs?t=secret", "format": "srs",
+               "updateInterval": null, "via": "t-aaaaaa"})
+    };
+    let with = model(json!({"ruleSets": [list("zz"), list("ads")],
+                            "rules": [{"ruleSets": ["zz"], "target": "block"}]}));
+    assert_eq!(h.put_model(&with).await.0, 204);
+    let state = h
+        .state_where(|s| s["lastError"]["code"] == "shoes.rule_list")
+        .await;
+    assert_eq!(
+        state["lastError"]["ruleList"],
+        json!({"tag": "ads", "url": "https://lists.example/a.srs", "via": "t-aaaaaa"})
+    );
+    // The refused file is replaced, and what was said of the list remains.
+    while h.yaml().contains("lists.example") {
+        tokio::task::yield_now().await;
+    }
+    h.events(2).await;
+    let (_, state) = h.get("state").await;
+    assert_eq!(state["lastError"]["code"], "shoes.rule_list", "{state}");
+    assert!(state["lastError"]["ruleList"]["tag"] == "ads");
     assert_eq!(m.stop().await, exit::OK);
 }
 

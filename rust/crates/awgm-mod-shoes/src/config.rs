@@ -202,6 +202,9 @@ pub enum RuleSet {
     },
     /// A list shoes downloads and refreshes itself.
     Remote {
+        /// How shoes reports the list: 1-64 of `A-Z a-z 0-9 . _ -`. One name
+        /// for one URL, whatever the format.
+        name: String,
         /// `http://` or `https://`.
         url: String,
         format: RuleSetFormat,
@@ -677,6 +680,7 @@ fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, C
             name(format)
         )),
         RuleSet::Remote {
+            name: label,
             url,
             format,
             update_interval,
@@ -703,7 +707,8 @@ fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, C
                 .map(|interval| format!("update_interval: {}, ", quoted(interval)))
                 .unwrap_or_default();
             Ok(format!(
-                "{{url: {}, format: {}, {interval}download: {{client_chain: {{{interface}protocol: {{type: direct}}}}, bootstrap_url: system}}}}",
+                "{{name: {}, url: {}, format: {}, {interval}download: {{client_chain: {{{interface}protocol: {{type: direct}}}}, bootstrap_url: system}}}}",
+                quoted(label),
                 quoted(url),
                 name(format)
             ))
@@ -1377,6 +1382,7 @@ pub(crate) mod tests {
 
     fn remote(url: &str, update_interval: Option<&str>, via: Target) -> RuleSet {
         RuleSet::Remote {
+            name: "ads".to_owned(),
             url: url.to_owned(),
             format: RuleSetFormat::Binary,
             update_interval: update_interval.map(str::to_owned),
@@ -1407,7 +1413,7 @@ pub(crate) mod tests {
         let yaml = render(&config).expect("renders");
         assert!(
             yaml.contains(
-                "    - conditions: {url: \"https://lists.example/a.srs?k=1\", format: srs, \
+                "    - conditions: {name: \"ads\", url: \"https://lists.example/a.srs?k=1\", format: srs, \
                  download: {client_chain: {protocol: {type: direct}}, bootstrap_url: system}}\n      \
                  action: block\n      no_resolve: true\n"
             ),

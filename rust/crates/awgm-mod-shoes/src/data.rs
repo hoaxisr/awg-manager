@@ -180,6 +180,18 @@ pub struct RewriteModel {
     pub addresses: Vec<IpAddr>,
 }
 
+/// The name shoes gets for `set`, which is how it reports the list: the first
+/// tag, in byte order, of the lists with this URL, because shoes refuses one
+/// source with two names and a source is its URL whatever the format. A tag is
+/// a valid name as it is.
+fn list_name<'a>(sets: &'a [RuleSetModel], set: &'a RuleSetModel) -> &'a str {
+    sets.iter()
+        .filter(|other| other.url == set.url)
+        .map(|other| other.tag.as_str())
+        .min()
+        .unwrap_or(&set.tag)
+}
+
 /// Why a model cannot be used, and where in it.
 #[derive(Debug, PartialEq)]
 pub struct Invalid {
@@ -269,6 +281,7 @@ impl Model {
                 return Err(Invalid::at(field(), "the URL is not an HTTP(S) URL"));
             }
             let engine = RuleSet::Remote {
+                name: list_name(&self.rule_sets, set).to_owned(),
                 url: set.url.clone(),
                 format: match set.format {
                     ListFormat::Srs => RuleSetFormat::Binary,
@@ -695,6 +708,30 @@ mod tests {
             let error = build(&model(changes.clone()), &[]).expect_err(&changes.to_string());
             assert_eq!(error.field.as_deref(), field, "{changes}: {error}");
         }
+    }
+
+    // B48: every list has its tag for a name; lists with one URL share the
+    // first of their tags, because shoes takes one name for one source.
+    #[test]
+    fn b48_the_name_of_a_list_is_a_tag_and_one_per_url() {
+        let list = |tag: &str, url: &str, format: &str| {
+            json!({"tag": tag, "url": url, "format": format})
+        };
+        let changes = json!({
+            "ruleSets": [list("zeta", "https://e/a", "srs"), list("own", "https://e/b", "srs"),
+                         list("beta", "https://e/a", "srs"), list("Raw", "https://e/c", "json"),
+                         list("bin", "https://e/c", "srs")],
+            "rules": [{"ruleSets": ["zeta", "own", "beta", "Raw", "bin"], "target": "block"}]
+        });
+        let yaml = render(&build(&model(changes), &[]).expect("builds")).expect("renders");
+        // The rules of the inbound, after the group of names for Fake DNS.
+        let (_, rules) = yaml.split_once("- device_name:").expect("the inbound");
+        let named: Vec<&str> = rules
+            .split("{name: \"")
+            .skip(1)
+            .map(|rest| rest.split_once('"').expect("closed").0)
+            .collect();
+        assert_eq!(named, ["beta", "own", "beta", "Raw", "Raw"], "{yaml}");
     }
 
     // B51: what is routed into the TUN, and what never is.
