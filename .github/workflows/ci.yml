@@ -72,6 +72,9 @@ jobs:
         # zstd и jq есть в образе раннера.
         run: bash scripts/pack-modules.test.sh
 
+      - name: panel terminal refusal test
+        run: bash scripts/panel-terminal.test.sh
+
       - name: cargo test (dev, e2e)
         run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 

@@ -34,6 +34,18 @@ get_host() {
     echo "$host"
 }
 
+# До проверки бинаря: без него скрипт выходит с 0. Без -r нельзя: `.` без файла
+# завершает sh.
+case "$1" in
+    stop|restart)
+        L="${AWGM_LIB:-/opt/lib/awg-manager}/panel-terminal.sh"
+        if [ -r "$L" ] && . "$L" && awgm_from_panel_terminal /proc $$; then
+            echo "Команда запущена из терминала панели и оборвёт сама себя. Выполните по SSH." >&2
+            exit 1
+        fi
+        ;;
+esac
+
 # Check if binary exists
 [ -x "$BIN" ] || exit 0
 
