@@ -333,15 +333,13 @@ func ValidatePortsAndUpstreams(cfg Config) error {
 			return err
 		}
 		for i, ep := range cfg.GetEndpoints() {
-			if !ep.Enabled {
+			// Сервер первого домена работает и у выключенного.
+			if !ep.Enabled && (i > 0 || ep.ExternalBackend) {
 				continue
 			}
 			epListen := ep.ListenPort
 			if epListen <= 0 {
 				epListen = 8084
-			}
-			if ep.ExternalBackend && epListen == muxPort {
-				return fmt.Errorf("endpoint %q external backend port :%d self-references Mux listener", ep.Hostname, muxPort)
 			}
 			if !ep.ExternalBackend {
 				if err := reserve(epListen, fmt.Sprintf("tproxy endpoint %d listen", i+1)); err != nil {
@@ -370,6 +368,20 @@ func ValidatePortsAndUpstreams(cfg Config) error {
 				if owner, taken := used[upPort]; taken {
 					return fmt.Errorf("cover upstream %q conflicts with %s on port :%d", upstream, owner, upPort)
 				}
+			}
+		}
+		// Порт внешнего бэкенда — не наш. Сам он в used не попадает: один бэкенд
+		// может обслуживать несколько доменов.
+		for _, ep := range cfg.GetEndpoints() {
+			if !ep.Enabled || !ep.ExternalBackend {
+				continue
+			}
+			port := ep.ListenPort
+			if port <= 0 {
+				port = 8084
+			}
+			if owner, taken := used[port]; taken {
+				return fmt.Errorf("endpoint %q external backend port :%d is used by %s", ep.Hostname, port, owner)
 			}
 		}
 		if cover := strings.TrimSpace(cfg.CoverUpstream); cover != "" && !strings.EqualFold(cover, "none") {
