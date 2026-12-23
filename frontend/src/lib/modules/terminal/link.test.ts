@@ -1,6 +1,6 @@
 import { Terminal } from '@xterm/xterm';
-import { describe, expect, it, vi } from 'vitest';
-import { createLink, type Deps, type Link } from './link';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { browserDeps, createLink, type Deps, type Link } from './link';
 import type { Phase } from './protocol';
 
 // xterm при загрузке пробует холст; у jsdom его нет, о чём тот пишет в журнал прогона.
@@ -34,8 +34,9 @@ class FakeSocket {
 		return Object.fromEntries(new URL(this.url).searchParams);
 	}
 
-	hello(over: { sid?: string; from?: number; reset?: boolean; pre?: string } = {}) {
-		this.onmessage?.({ data: JSON.stringify({ t: 'hello', sid: SID, from: 0, reset: true, ...over }) });
+	hello(over: { sid?: string; from?: number; to?: number; reset?: boolean; pre?: string } = {}) {
+		const from = over.from ?? 0;
+		this.onmessage?.({ data: JSON.stringify({ t: 'hello', sid: SID, from, to: from, reset: true, ...over }) });
 	}
 
 	exit(over: { code?: number; signal?: number }) {
@@ -268,6 +269,8 @@ describe('terminal link: подключение', () => {
 			expect(r.sockets).toHaveLength(1);
 			r.link.connect();
 			expect(r.link.exit).toBeNull();
+			// Кончившийся сеанс не называется: его уже нет.
+			expect(r.last().query()).not.toHaveProperty('sid');
 		}
 	});
 });
@@ -496,6 +499,155 @@ describe('terminal link: возврат после обрыва (B30)', () => {
 	});
 });
 
+describe('terminal link: повтор буфера (B36)', () => {
+	/** Идёт повтор байтов 100…120. */
+	function replaying(): Rig {
+		const r = rig();
+		r.link.connect();
+		r.last().hello({ from: 100, to: 120, pre: 'P' });
+		return r;
+	}
+
+	/** Терминал обработал всё, что ему отдано. */
+	const processed = (r: Rig) => {
+		for (const done of r.dones.splice(0)) done?.();
+	};
+
+	it('link_replay_holds_input_b36', () => {
+		const r = replaying();
+		r.last().bytes(10);
+		r.last().bytes(10);
+		// `pre` и первая порция. Принято всё, но не обработано: ответ терминала ещё впереди.
+		for (const done of r.dones.splice(0, 2)) done?.();
+		expect(r.link.phase).toBe('connecting');
+		expect(r.link.hasSession()).toBe(true);
+		r.link.send('\x1b[?1;2c');
+		expect(r.last().input()).toEqual([]);
+		processed(r);
+		expect(r.link.phase).toBe('connected');
+		// Отброшено, а не отложено.
+		expect(r.last().input()).toEqual([]);
+		r.link.send('x');
+		expect(r.last().input()).toHaveLength(1);
+	});
+
+	it('link_replay_lets_ack_and_resize_through', () => {
+		const r = replaying();
+		r.last().bytes(10);
+		processed(r);
+		r.link.resize(100, 30);
+		expect(r.link.phase).toBe('connecting');
+		expect(r.last().texts()).toEqual(['{"t":"ack","n":110}', '{"t":"resize","cols":100,"rows":30}']);
+	});
+
+	it('link_replay_ends_inside_chunk', () => {
+		const r = replaying();
+		r.last().bytes(19);
+		processed(r);
+		expect(r.link.phase).toBe('connecting');
+		r.last().bytes(50);
+		processed(r);
+		expect(r.link.phase).toBe('connected');
+	});
+
+	it('link_nothing_to_replay_opens_at_once', () => {
+		const fresh = rig();
+		fresh.link.connect();
+		fresh.last().hello({ from: 100, to: 100 });
+		expect(fresh.link.phase).toBe('connected');
+
+		// Продолжение: пропущенное за обрыв — новый вывод, его программа ждёт ответа.
+		const r = connected();
+		r.last().drop(1006);
+		r.last().hello({ from: 0, to: 50, reset: false });
+		expect(r.link.phase).toBe('connected');
+	});
+
+	it('link_break_during_replay_keeps_input_held', () => {
+		const r = replaying();
+		r.last().bytes(10);
+		r.last().drop(1006);
+		expect(r.sockets).toHaveLength(2);
+		expect(r.last().query()).toMatchObject({ sid: SID, have: '110' });
+		r.last().hello({ from: 110, to: 130, reset: false });
+		expect(r.link.phase).toBe('connecting');
+		// Прежняя порция дошла до терминала уже при новом соединении.
+		processed(r);
+		expect(r.link.phase).toBe('connecting');
+		expect(r.sockets.flatMap((s) => s.sent)).toEqual([]);
+		r.last().bytes(10);
+		processed(r);
+		expect(r.link.phase).toBe('connected');
+	});
+
+	it('link_replay_received_before_break_opens_on_processed', () => {
+		const r = replaying();
+		r.last().bytes(20);
+		r.last().drop(1006);
+		processed(r);
+		// Обработано, пока соединения не было.
+		expect(r.link.phase).toBe('connecting');
+		r.last().hello({ from: 120, reset: false });
+		expect(r.link.phase).toBe('connected');
+	});
+
+	it('link_late_processing_does_not_reopen', () => {
+		const ended = replaying();
+		ended.last().bytes(20);
+		ended.last().exit({ code: 0 });
+		processed(ended);
+		expect(ended.link.phase).toBe('ended');
+
+		const lost = replaying();
+		lost.last().bytes(20);
+		lost.last().drop(1001);
+		processed(lost);
+		expect(lost.link.phase).toBe('lost');
+
+		const again = replaying();
+		again.last().bytes(20);
+		again.post.mockImplementationOnce(() => new Promise<void>(() => {}));
+		void again.link.restart();
+		processed(again);
+		expect(again.link.phase).toBe('connecting');
+	});
+
+	it('link_online_during_replay_does_not_take_over', () => {
+		const r = connected();
+		r.last().drop(4001);
+		r.link.connect({ takeover: true });
+		r.last().hello({ to: 20 });
+		r.fire('window:online');
+		expect(r.last().query().takeover).toBe('0');
+	});
+
+	it.each([undefined, 99, 100.5])('link_bad_hello_to: %s', (to) => {
+		const r = rig();
+		r.link.connect();
+		r.last().hello({ from: 100, to });
+		expect(r.link.phase).toBe('lost');
+		expect(r.link.reason).toBe('badMessage');
+		expect(r.last().closed).toBe(true);
+		expect(r.writes).toEqual([]);
+		expect(r.sockets).toHaveLength(1);
+	});
+});
+
+describe('terminal link: Deps страницы', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('browser_post_outlives_page', async () => {
+		const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(new Response('{}', { status: 502 }));
+		vi.stubGlobal('fetch', fetchMock);
+		const deps = browserDeps({ write: () => {}, size: () => ({ cols: 80, rows: 24 }) });
+		await deps.post('/x', 'тело');
+		expect(fetchMock.mock.calls).toEqual([['/x', { method: 'POST', body: 'тело', keepalive: true }]]);
+		await expect(deps.post('/x', '')).rejects.toThrow();
+	});
+});
+
 describe('terminal link: закрытие (B17)', () => {
 	it.each(WITHOUT_SESSION)('link_taken_page_sends_no_close: %s', async (phase, into) => {
 		const r = connected();
@@ -551,6 +703,12 @@ describe('terminal link: закрытие (B17)', () => {
 		r.link.leave();
 		r.fire('window:pagehide');
 		expect(r.beacons).toEqual([]);
+		// Ушедшая страница сеанса не берёт.
+		expect(r.last().closed).toBe(true);
+		r.last().hello({ pre: 'P' });
+		expect(r.link.phase).toBe('closed');
+		expect(r.link.hasSession()).toBe(false);
+		expect(r.writes).toEqual([]);
 	});
 
 	it('link_restart_closes_then_connects', async () => {
@@ -593,7 +751,6 @@ describe('terminal link: закрытие (B17)', () => {
 			r.post.mockImplementationOnce(() => new Promise<void>((done) => (closed = done)));
 			const restarted = r.link.restart();
 			gone(r.link);
-			r.link.destroy();
 			closed();
 			await restarted;
 			expect(r.beacons).toEqual([]);

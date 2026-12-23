@@ -33,7 +33,7 @@ export interface Link {
 	readonly exit: { code?: number; signal?: number } | null;
 	subscribe(fn: () => void): () => void;
 	connect(opts?: { takeover?: boolean }): void;
-	/** Ввод без соединения не копится: повтор после возврата застал бы другую программу. */
+	/** Ввод до `connected` не копится: повтор после возврата застал бы другую программу. */
 	send(data: string): void;
 	resize(cols: number, rows: number): void;
 	/** Уход со страницы: закрыть сеанс, сети не ждать. */
@@ -83,6 +83,8 @@ export function createLink(deps: Deps): Link {
 	/** Номер поколения: события и подтверждения прежних сокетов узнаются по нему. */
 	let gen = 0;
 	let takeover = false;
+	/** `hello` этого соединения пришёл, сеанс не кончился. */
+	let greeted = false;
 	/** Размер, который модулю уже назван. */
 	let told = { cols: 0, rows: 0 };
 
@@ -91,6 +93,11 @@ export function createLink(deps: Deps): Link {
 	let have = 0;
 	/** Чей вывод на экране. */
 	let shown: string | undefined;
+	/**
+	 * Вывод на экране: терминал обработал до `seen`, до `to` — повтор (B36). Переживает замену
+	 * соединения: недоигранный повтор продолжается на новом.
+	 */
+	let view = { seen: 0, to: 0 };
 	/** Подключение заново после непрошеного 4002 — одно на причину. */
 	let reopened = false;
 
@@ -106,6 +113,7 @@ export function createLink(deps: Deps): Link {
 
 	function drop() {
 		gen++;
+		greeted = false;
 		ws?.close();
 		ws = null;
 	}
@@ -138,7 +146,13 @@ export function createLink(deps: Deps): Link {
 
 	function onText(msg: ServerMsg) {
 		if (msg.t === 'hello') {
+			if (!Number.isInteger(msg.to) || msg.to < msg.from) {
+				drop();
+				set('lost', 'badMessage');
+				return;
+			}
 			if (msg.reset) {
+				view = { seen: msg.from, to: msg.to };
 				// `ESC c` курсор у xterm.js не открывает.
 				const clear = shown === undefined ? '' : shown === msg.sid ? '\x1bc\x1b[?25h' : newSessionLine();
 				const text = clear + (msg.pre ?? '');
@@ -146,30 +160,43 @@ export function createLink(deps: Deps): Link {
 			}
 			sid = shown = msg.sid;
 			have = msg.from;
-			set('connected');
+			greeted = true;
+			ready();
 			// Окно могло измениться, пока шло подключение.
 			const now = deps.screen.size();
 			if (now.cols !== told.cols || now.rows !== told.rows) resize(now.cols, now.rows);
 		} else if (msg.t === 'exit') {
 			// Сеанса уже нет: до закрытия сокета новый не создаст ни `online`, ни обрыв (B13).
 			exit = { code: msg.code, signal: msg.signal };
+			sid = undefined;
+			greeted = false;
 			set('ended');
 		}
+	}
+
+	/**
+	 * Ввод открыт, когда терминал обработал повтор: на запросы из него он отвечает так же, как на
+	 * новые, а спрашивавшей программы уже нет (B36).
+	 */
+	function ready() {
+		if (greeted && phase === 'connecting' && view.seen >= view.to) set('connected');
 	}
 
 	function onBytes(s: WebSocket, data: Uint8Array) {
 		have += data.length;
 		const n = have;
 		const mine = gen;
+		const at = view;
 		deps.screen.write(data, () => {
+			at.seen = n;
 			if (mine === gen) s.send(JSON.stringify({ t: 'ack', n }));
+			ready();
 		});
 	}
 
 	function onClose(code: number) {
-		const wasConnected = phase === 'connected';
-		gen++;
-		ws = null;
+		const wasConnected = greeted;
+		drop();
 		const next = phaseForClose(code, exit !== null);
 		if (next === 'closed' && !reopened) {
 			// Свой `close` снял бы поколение: этот — запоздавший, от прежней страницы вкладки (B17).
@@ -184,7 +211,7 @@ export function createLink(deps: Deps): Link {
 	}
 
 	function resize(cols: number, rows: number) {
-		if (phase !== 'connected') return;
+		if (!greeted) return;
 		told = { cols, rows };
 		ws?.send(JSON.stringify({ t: 'resize', cols, rows }));
 	}
@@ -194,8 +221,8 @@ export function createLink(deps: Deps): Link {
 	}
 
 	function leave() {
-		if (!hasSession()) return;
-		deps.beacon(CLOSE_URL, JSON.stringify({ sid, client }));
+		if (!live()) return;
+		if (sid !== undefined) deps.beacon(CLOSE_URL, JSON.stringify({ sid, client }));
 		sid = undefined;
 		drop();
 		set('closed');
@@ -204,7 +231,7 @@ export function createLink(deps: Deps): Link {
 	const off = [
 		// Соединение, пережившее смену сети, может оказаться мёртвым; замена вывода не теряет (B20).
 		deps.on('window', 'online', () => {
-			if (phase === 'lost' || (ws && live())) cause(phase === 'connecting' && takeover);
+			if (phase === 'lost' || (ws && live())) cause(phase === 'connecting' && !greeted && takeover);
 		}),
 		deps.on('document', 'visibilitychange', () => {
 			if (phase === 'lost' && deps.visible()) cause();
@@ -278,7 +305,8 @@ export function browserDeps(screen: Deps['screen']): Deps {
 		socket: (url) => new WebSocket(url),
 		beacon: (url, body) => navigator.sendBeacon(url, body),
 		async post(url, body) {
-			const res = await fetch(url, { method: 'POST', body });
+			// `keepalive`: уход во время «Начать заново» не отменит закрытие.
+			const res = await fetch(url, { method: 'POST', body, keepalive: true });
 			if (!res.ok) throw new Error(res.statusText);
 		},
 		storage: sessionStorage,

@@ -5,7 +5,7 @@ export const CLOSE_URL = '/api/m/terminal/close';
 export type Phase = 'connecting' | 'connected' | 'lost' | 'elsewhere' | 'taken' | 'closed' | 'ended' | 'noLogin';
 
 export type ServerMsg =
-	| { t: 'hello'; sid: string; from: number; reset: boolean; pre?: string }
+	| { t: 'hello'; sid: string; from: number; to: number; reset: boolean; pre?: string }
 	| { t: 'exit'; code?: number; signal?: number };
 
 export function wsUrl(
