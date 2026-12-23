@@ -44,7 +44,7 @@ vi.mock('./settingsActions', async (importOriginal) => {
 });
 
 import { openDrawer } from './drawerStore';
-import { mergeAndSaveSettings } from './settingsActions';
+import { BYPASS_PRESETS, mergeAndSaveSettings } from './settingsActions';
 import StatusDrawer from './StatusDrawer.svelte';
 
 const patchSpy = mergeAndSaveSettings as unknown as ReturnType<typeof vi.fn>;
@@ -375,6 +375,30 @@ describe('Исключения: правки подряд', () => {
 	});
 	afterEach(() => patchSpy.mockReset());
 
+	async function answer(n: number, ok: boolean) {
+		await waitFor(() => expect(answers).toHaveLength(n + 1));
+		answers[n](ok);
+		await new Promise((r) => setTimeout(r));
+	}
+
+	it.each([
+		{ name: 'оба нажатия дошли', ok: true, left: ['l2tp', 'ntp'] },
+		{ name: 'отказ первого убирает только его', ok: false, left: ['ntp'] },
+	])('готовые исключения: $name', async ({ ok, left }) => {
+		render(StatusDrawer);
+		const button = (id: string) =>
+			screen.getByText(BYPASS_PRESETS.find((p) => p.id === id)!.label).closest('button')!;
+		const active = () => ['l2tp', 'ntp'].filter((id) => button(id).classList.contains('active'));
+		await fireEvent.click(button('l2tp'));
+		await fireEvent.click(button('ntp'));
+		expect(active()).toEqual(['l2tp', 'ntp']);
+		await answer(0, ok);
+		expect(active()).toEqual(left);
+		await answer(1, true);
+		expect(active()).toEqual(left);
+		expect(patchSpy).toHaveBeenLastCalledWith({ bypassPresets: left });
+	});
+
 	describe.each([
 		{ id: 'ed-ports-input', key: 'bypassExtraPorts', typed: ['1 TCP', '2 TCP', '3 TCP'], shown: ['1/TCP', '2/TCP', '3/TCP'] },
 		{
@@ -397,12 +421,6 @@ describe('Исключения: правки подряд', () => {
 				await fireEvent.keyDown(input, { key: 'Enter' });
 			}
 			expect(chips()).toEqual(shown);
-		}
-
-		async function answer(n: number, ok: boolean) {
-			await waitFor(() => expect(answers).toHaveLength(n + 1));
-			answers[n](ok);
-			await new Promise((r) => setTimeout(r));
 		}
 
 		it('записанная ранняя правка не прячет более поздние', async () => {

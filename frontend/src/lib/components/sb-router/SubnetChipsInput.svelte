@@ -1,7 +1,7 @@
 <script lang="ts">
   import { m } from '$lib/i18n';
   import { isIPv6Subnet, normalizeSubnet, parseSubnets, serializeSubnets } from '$lib/utils/subnets';
-  import { createChipEdits } from './chipEdits.svelte';
+  import { createChipEdits, setChosen } from './chipEdits.svelte';
 
   interface Props {
     value: string;
@@ -63,7 +63,7 @@
   }
 
   function remove(c: string) {
-    void edits.apply((list) => list.filter((x) => x !== c));
+    void edits.apply(setChosen(c, false));
   }
 </script>
 

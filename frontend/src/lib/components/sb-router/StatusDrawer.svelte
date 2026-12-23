@@ -21,6 +21,7 @@
   import { mode } from './modeStore';
   import DepRow from './DepRow.svelte';
   import IssueRow from './IssueRow.svelte';
+  import { createChipEdits, setChosen } from './chipEdits.svelte';
   import PortChipsInput from './PortChipsInput.svelte';
   import SubnetChipsInput from './SubnetChipsInput.svelte';
   import TrafficSourceSettings from './TrafficSourceSettings.svelte';
@@ -269,10 +270,12 @@
     if (action.patch) void applySelect(el, action.patch, () => cfg?.wanInterface ?? '');
   }
   function toggleSniffer(checked: boolean) { void applyPatch({ snifferEnabled: checked }); }
+  const presetEdits = createChipEdits(
+    () => cfg?.bypassPresets ?? [],
+    (next) => savePatch({ bypassPresets: next }),
+  );
   function togglePreset(id: string) {
-    const current = cfg?.bypassPresets ?? [];
-    const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
-    void applyPatch({ bypassPresets: next });
+    void presetEdits.apply(setChosen(id, !presetEdits.list.includes(id)));
   }
 
   const UDP_TIMEOUT_OPTIONS = $derived([
@@ -581,7 +584,7 @@
         <div class="sec-cap">{m.sb_router_status_sec_bypass()}</div>
         <div class="bypass-presets">
           {#each BYPASS_PRESETS as p (p.id)}
-            {@const active = (cfg.bypassPresets ?? []).includes(p.id)}
+            {@const active = presetEdits.list.includes(p.id)}
             <button type="button" class="bypass-preset" class:active onclick={() => togglePreset(p.id)}>
               <span class="preset-label">{p.label}</span>
               <span class="preset-desc">{p.desc}</span>
@@ -611,7 +614,7 @@
         <!-- Набор AWGM-BYPASS живёт только в TPROXY-перехвате: в policy-tun
              (DSCPOnly) правило обхода не эмитится — обходить нечего. -->
         {#if !policyTunMode}
-          <BypassGeoIPTags {cfg} onPatch={(patch) => applyPatch(patch)} />
+          <BypassGeoIPTags {cfg} onPatch={savePatch} />
         {/if}
       </section>
     {/if}
