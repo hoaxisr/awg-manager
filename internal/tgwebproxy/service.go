@@ -629,16 +629,16 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 	if len(newCfg.Upstreams) > 0 {
 		newCfg.Upstreams = NormalizeUpstreams(newCfg.Upstreams)
 		if err := validateUpstreamsWithEgress(newCfg.Upstreams, checkEgress); err != nil {
-			return err
+			return ConfigError{err}
 		}
 		newCfg.UpstreamDevice = newCfg.PrimaryUpstreamDevice()
 	} else if checkEgress != nil && newCfg.UpstreamDevice != "" {
 		if err := checkEgress(newCfg.UpstreamDevice); err != nil {
-			return fmt.Errorf("egress validation failed: %w", err)
+			return ConfigError{fmt.Errorf("egress validation failed: %w", err)}
 		}
 	}
 	if err := ValidatePortsAndUpstreams(newCfg); err != nil {
-		return err
+		return ConfigError{err}
 	}
 
 	// 2. Generate 5 files payloads

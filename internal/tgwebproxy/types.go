@@ -19,6 +19,11 @@ var (
 	ErrInvalidUpstream = errors.New("invalid upstream configuration")
 )
 
+// ConfigError — отказ до записи и запуска: неверна сама настройка.
+type ConfigError struct{ error }
+
+func (e ConfigError) Unwrap() error { return e.error }
+
 const (
 	CurrentSchemaVersion = 2
 

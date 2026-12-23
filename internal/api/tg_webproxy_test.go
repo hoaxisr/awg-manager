@@ -21,6 +21,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
+	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
 func setupTestTgWebProxyHandler(t *testing.T) (*TgWebProxyHandler, *tgwebproxy.Service, *auth.SessionStore, string, string) {
@@ -917,6 +918,88 @@ func TestTgWebProxy_UpdateConfig_EmptyDirectHostClears(t *testing.T) {
 	put(`{"direct_host":""}`)
 	if got := svc.GetConfig(); got.DirectHost != "" || got.TlsDomain != "www.example.org" {
 		t.Fatalf("адрес не снят: %+v", got)
+	}
+}
+
+// Отказ проверки настроек — 4xx с прежним текстом, настройки не меняются. Порт
+// нашей службы внешнему бэкенду не отдают ни здесь, ни при смене порта службы.
+func TestTgWebProxy_UpdateConfig_BadPorts(t *testing.T) {
+	handler, svc, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	backendPort, muxPort, dispPort, adminPort := testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t)
+	cfg := svc.GetInternalConfig()
+	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
+	cfg.Backend = fmt.Sprintf("127.0.0.1:%d", testutil.FreePort(t))
+	endpoints := func(port int) []tgwebproxy.WebProxyEndpoint {
+		return []tgwebproxy.WebProxyEndpoint{{ID: "ep-1", Hostname: "tg.example.com", ListenPort: port, IsCDN: true, Enabled: true, ExternalBackend: true}}
+	}
+	cfg.Endpoints = endpoints(backendPort)
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ApplyManagedIngress(tgwebproxy.ManagedIngressConfig{Enabled: true, ListenPort: muxPort, PublicHostname: "tg.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	listen := fmt.Sprintf("127.0.0.1:%d", dispPort)
+	disp := cdndispatcher.New(cdndispatcher.Config{ListenAddr: listen})
+	vless := vlessserver.New(tempDir, nil)
+	coord := serveringress.New(tempDir, vless, disp, svc)
+	handler.SetCoordinator(coord)
+	handler.SetAdminPortProvider(func() int { return adminPort })
+
+	for name, tc := range map[string]struct {
+		port     int
+		device   string
+		upstream string
+		code     int
+		text     string
+	}{
+		"порт мультиплексора": {port: muxPort, code: http.StatusBadRequest, text: "failed to update config: endpoint"},
+		"порт mtproto raw":    {port: tgwebproxy.DefaultRawPort, code: http.StatusBadRequest, text: "failed to update config: endpoint"},
+		"нет выхода":          {port: backendPort, device: "awgm-none0", code: http.StatusBadRequest, text: "failed to update config: egress validation failed"},
+		"нет канала выхода":   {port: backendPort, upstream: "awgm-none0", code: http.StatusBadRequest, text: "failed to update config: egress validation failed"},
+		"порт диспетчера":     {port: dispPort, code: http.StatusConflict, text: "диспетчер"},
+		"порт VLESS":          {port: 9008, code: http.StatusConflict, text: "VLESS"},
+		"порт панели":         {port: adminPort, code: http.StatusConflict, text: "панель"},
+	} {
+		body := cfg
+		body.ListenPort, body.Endpoints, body.UpstreamDevice = muxPort, endpoints(tc.port), tc.device
+		if tc.upstream != "" {
+			body.Upstreams = []tgwebproxy.UpstreamSpec{{ID: "u", Type: tgwebproxy.UpstreamTypeDirect, Device: tc.upstream, Weight: 1, Enabled: true}}
+		}
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "http://192.168.10.1:2222/api/servers/tgwebproxy", bytes.NewReader(data))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", getValidCSRFToken(t, handler, sessionToken))
+		w := httptest.NewRecorder()
+		handler.UpdateConfig(w, req)
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) {
+			t.Errorf("%s: ждали %d с %q, получили %d: %s", name, tc.code, tc.text, w.Code, w.Body.String())
+		}
+		if got := svc.GetConfig().Endpoints[0].ListenPort; got != backendPort {
+			t.Fatalf("%s: порт бэкенда стал %d", name, got)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		handle http.HandlerFunc
+		body   string
+	}{
+		"карточка диспетчера": {NewIngressDispatcherHandler(coord, disp, vless).UpdateDispatcherConfig, fmt.Sprintf(`{"listen_addr":"127.0.0.1:%d"}`, backendPort)},
+		"настройки VLESS":     {NewVlessServerHandler(vless, coord).UpdateConfig, fmt.Sprintf(`{"enabled":true,"listen_port":%d}`, backendPort)},
+	} {
+		w := httptest.NewRecorder()
+		tc.handle(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(tc.body)))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "внешний бэкенд домена tg.example.com") {
+			t.Errorf("%s: ждали 409 с доменом, получили %d: %s", name, w.Code, w.Body.String())
+		}
+	}
+	if got := disp.GetConfig().ListenAddr; got != listen {
+		t.Errorf("диспетчер переехал на %s", got)
 	}
 }
 

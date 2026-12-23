@@ -238,7 +238,11 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 			WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		WriteError(w, http.StatusInternalServerError, "failed to update config: "+err.Error())
+		code := http.StatusInternalServerError
+		if errors.As(err, new(tgwebproxy.ConfigError)) {
+			code = http.StatusBadRequest
+		}
+		WriteError(w, code, "failed to update config: "+err.Error())
 		return
 	}
 	h.publishIngress("tg-config-updated")
