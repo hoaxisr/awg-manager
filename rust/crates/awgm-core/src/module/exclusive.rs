@@ -48,8 +48,9 @@ struct Inner {
 
 /// Замки держателя группы.
 enum Locks {
-    Taken { _files: Vec<Flock> },
-    /// Не взяты: чужой замок занят или не открылся.
+    /// С путём файла: у новой версии модуля набор может быть другим.
+    Taken(Vec<(PathBuf, Flock)>),
+    /// Не взят ни один: чужой замок занят или не открылся.
     Failed(Refusal),
 }
 
@@ -178,18 +179,19 @@ impl Inner {
         self.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "exclusive".to_owned() });
     }
 
-    /// Замки держателя, если ещё не взяты. Держатель сверен под тем же `st`: иначе запоздавший
-    /// запрос взял бы замки после `free`.
+    /// Замки держателя — ровно те, что в `d`: взятые остаются, недостающие берутся, лишние
+    /// отпускаются. Держатель сверен под тем же `st`: иначе запоздавший запрос взял бы замки
+    /// после `free`.
     fn confirm(&self, d: &Decl, st: &mut HashMap<String, Locks>) -> Result<(), Refusal> {
-        let was = match st.get(&d.group) {
-            Some(Locks::Taken { .. }) => return Ok(()),
-            Some(Locks::Failed(e)) => Some(e.clone()),
-            None => None,
+        let (was, had) = match st.remove(&d.group) {
+            Some(Locks::Taken(had)) => (None, had),
+            Some(Locks::Failed(e)) => (Some(e), Vec::new()),
+            None => (None, Vec::new()),
         };
-        let r = lock_all(&self.root, &d.locks);
+        let r = lock_all(&self.root, &d.locks, had);
         let now = r.as_ref().err().cloned();
         st.insert(d.group.clone(), match r {
-            Ok(files) => Locks::Taken { _files: files },
+            Ok(files) => Locks::Taken(files),
             Err(e) => Locks::Failed(e),
         });
         if was != now {
@@ -206,10 +208,10 @@ impl Inner {
             Some(h) => return Err(Refusal::Held(h)),
             None => {}
         }
-        let files = lock_all(&self.root, &d.locks)?;
+        let files = lock_all(&self.root, &d.locks, Vec::new())?;
         let group = d.group.clone();
         self.write(move |x| drop(x.insert(group, name))).await?;
-        st.insert(d.group, Locks::Taken { _files: files });
+        st.insert(d.group, Locks::Taken(files));
         self.changed();
         Ok(())
     }
@@ -247,9 +249,17 @@ impl Drop for Flock {
     }
 }
 
-/// Все замки или ни одного.
-fn lock_all(root: &Path, locks: &[LockFile]) -> Result<Vec<Flock>, Refusal> {
-    locks.iter().map(|l| lock(&crate::under(root, &l.path), &l.title)).collect()
+/// Все замки или ни одного. Уже взятые — в `had`: открытый заново файл отказал бы на своём же
+/// `flock`. Оставшиеся в `had` отпускаются после того, как взяты недостающие.
+fn lock_all(root: &Path, locks: &[LockFile], mut had: Vec<(PathBuf, Flock)>) -> Result<Vec<(PathBuf, Flock)>, Refusal> {
+    let one = |l: &LockFile| {
+        let p = crate::under(root, &l.path);
+        match had.iter().position(|(q, _)| *q == p) {
+            Some(i) => Ok(had.swap_remove(i)),
+            None => lock(&p, &l.title).map(|f| (p, f)),
+        }
+    };
+    locks.iter().map(one).collect()
 }
 
 /// Служба ещё не запускалась — каталог и файл создаём мы: замок нужен и до её старта.
@@ -299,7 +309,11 @@ pub(crate) mod tests {
     /// Служба вне AWGM: берёт замок, как `fircd`; `None` — занят. `Flock` — ради явного снятия:
     /// копия дескриптора в `fork` параллельного теста продержала бы замок.
     pub(crate) fn service(root: &Path) -> Option<impl Drop + use<>> {
-        let p = crate::under(root, LOCK);
+        service_at(root, LOCK)
+    }
+
+    pub(crate) fn service_at(root: &Path, path: &str) -> Option<impl Drop + use<>> {
+        let p = crate::under(root, path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let f = OpenOptions::new().write(true).create(true).truncate(false).open(p).unwrap();
         // SAFETY: дескриптор открыт (`f`), указателей нет.

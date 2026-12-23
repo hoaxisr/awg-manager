@@ -281,8 +281,7 @@ pub(super) fn make_home(modules: &Path, home: &Path) -> io::Result<()> {
             }
         }
     }
-    // Ссылка увела бы установку наружу; `find` такой модуль не видит.
-    if std::fs::symlink_metadata(home)?.is_dir() { Ok(()) } else { Err(io::Error::other(format!("{} — не каталог", home.display()))) }
+    Ok(())
 }
 
 fn sync_dir(d: &Path) -> io::Result<()> {
@@ -319,7 +318,8 @@ pub(super) fn strip(dir: &Path) -> io::Result<()> {
 
 /// Проверенный `.new` — на место `<версия>`, затем `current` на неё и прочь прежняя версия (B6,
 /// П9). Процесса модуля в это время нет. Отказ до замены ссылки оставляет её прежней, а каталога
-/// новой версии не оставляет: на него наткнулась бы следующая установка. Блокирующее.
+/// новой версии не оставляет: на него наткнулась бы следующая установка. Та же версия с `rename`
+/// уже установлена: отказ `fsync` — не отказ. Блокирующее.
 pub(super) fn place(modules: &Path, name: &ModuleName, version: &str) -> io::Result<()> {
     let home = modules.join(name.as_str());
     let dir = home.join(version);
@@ -335,10 +335,16 @@ pub(super) fn place(modules: &Path, name: &ModuleName, version: &str) -> io::Res
         remove(&dir);
     }
     std::fs::rename(home.join(NEW), &dir).map_err(|e| at(&dir, e))?;
-    let r = sync_dir(&home).and_then(|()| if same { Ok(()) } else { swap_current(modules, name, version) });
+    if same {
+        if let Err(e) = sync_dir(&home) {
+            log::warn(format_args!("fsync: {e}"));
+        }
+        return Ok(());
+    }
+    let r = sync_dir(&home).and_then(|()| swap_current(modules, name, version));
     if r.is_err() {
         remove(&dir);
-    } else if let Some(old) = old.filter(|_| !same) {
+    } else if let Some(old) = old {
         remove(&old);
     }
     r
@@ -362,8 +368,12 @@ pub fn swap_current(modules: &Path, name: &ModuleName, version: &str) -> io::Res
     Ok(())
 }
 
-/// Остатки незаконченной установки: всё в `<имя>/`, что начинается с точки. Блокирующее.
+/// Остатки незаконченной установки: всё в `<имя>/`, что начинается с точки. `<имя>` — ссылка: за
+/// ней файлы не наши. Блокирующее.
 pub(super) fn discard(home: &Path) {
+    if !std::fs::symlink_metadata(home).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
     entries(home).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))).for_each(|p| remove(&p));
 }
 
@@ -371,9 +381,16 @@ fn at(p: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", p.display()))
 }
 
-/// Настоящий каталог на месте ссылки `current` — не наша раскладка (B2): что в нём, неизвестно, и
-/// удалению он не подлежит. Блокирующее.
-pub(super) fn check_current(home: &Path) -> io::Result<()> {
+/// Раскладка `<имя>/` наша (B2) или его ещё нет — первый шаг и установки, и удаления. `<имя>` —
+/// ссылка: увела бы ядро наружу, а `find` такой модуль не видит. Настоящий каталог на месте ссылки
+/// `current`: что в нём, неизвестно, и удалению он не подлежит. Блокирующее.
+pub(super) fn check_layout(home: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(home) {
+        Ok(m) if !m.is_dir() => return Err(io::Error::other(format!("{} — не каталог", home.display()))),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(at(home, e)),
+        Ok(_) => {}
+    }
     let p = home.join("current");
     match std::fs::symlink_metadata(&p) {
         Ok(m) if m.is_dir() => Err(io::Error::other(format!("{} — каталог, а не ссылка: ядро его не удаляет", p.display()))),
@@ -1033,6 +1050,34 @@ mod tests {
         std::fs::create_dir(t.join("aa/.current")).unwrap();
         assert!(swap_current(&t, &aa, "3.0").unwrap_err().to_string().contains(".current"));
         assert_eq!(std::fs::read_link(t.join("aa/current")).unwrap(), Path::new("2.0"));
+    }
+
+    // Каталог не открыть — до `fsync` дело не дошло. Та же версия уже на месте: `W`, она остаётся.
+    // Другая: ссылка не менялась, новый каталог убран. Мутация: отказ и при той же версии → годный
+    // каталог удалён, красный. Под root прав не отнять: тест пуст.
+    #[test]
+    fn place_sync_failure_keeps_same_version() {
+        let aa: ModuleName = "aa".parse().unwrap();
+        for v in ["1.0", "2.0"] {
+            let t = TmpDir::new("place");
+            put(&t, "aa", "aa", "1.0", false);
+            link(&t, "aa", "1.0");
+            let home = t.join("aa");
+            std::fs::create_dir(home.join(NEW)).unwrap();
+            std::fs::write(home.join(NEW).join("fresh"), "").unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o300)).unwrap();
+            let denied = std::fs::File::open(&home).is_err();
+            crate::log::take_lines();
+            let r = place(&t, &aa, v);
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if denied {
+                assert_eq!((r.is_ok(), home.join(v).join("fresh").exists()), (v == "1.0", v == "1.0"), "{v}: {r:?}");
+                assert_eq!(std::fs::read_link(home.join("current")).unwrap(), Path::new("1.0"));
+                assert_eq!(home.join("1.0/manifest.json").exists(), v == "2.0");
+                let warned = crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("fsync"));
+                assert_eq!(warned, v == "1.0");
+            }
+        }
     }
 
     // Срез обрывается на `bin` (не удалить): остальное цело. Так обрыв питания посреди среза не

@@ -262,8 +262,11 @@ async fn lay(ctx: &Ctx, name: &ModuleName, stop: &mut watch::Receiver<()>, claim
     let home = cfg.modules.join(name.as_str());
     let (space, modules, n, ar, h) = (cfg.space, cfg.modules.clone(), name.clone(), a.clone(), home.clone());
     let fits = files(move || {
-        // `rename` ссылки на настоящий каталог откажет — тогда было бы поздно.
-        disk::check_current(&h)?;
+        // Раньше среза и остановки: `rename` ссылки на настоящий каталог откажет слишком поздно.
+        disk::check_layout(&h)?;
+        // Ядро убито посреди установки, а `sweep` такой `<имя>/` обошёл: помощник на остаток
+        // наткнётся.
+        disk::discard(&h);
         Ok(fit(space, &modules, &n, &ar))
     });
     if fits.await?.map_err(|(need, have)| no_space(need, have))? {
@@ -351,7 +354,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     let home = ctx.cfg.modules.join(name.as_str());
     // Раньше остановки: такой модуль не удалить, и право его стирать незачем.
     let h = home.clone();
-    files(move || disk::check_current(&h)).await?;
+    files(move || disk::check_layout(&h)).await?;
     let claim = ctx.modules.claim(name.as_str()).await.map_err(|e| action_error(name.as_str(), e))?;
     if !force {
         claim.hook().await.map_err(|e| match e {
@@ -551,7 +554,7 @@ mod tests {
     use crate::bus::SubKind;
     use crate::http::{self, App};
     use crate::module::sup::STOP_BOUND;
-    use crate::module::exclusive::Refusal;
+    use crate::module::exclusive::{Refusal, tests::service_at};
     use crate::module::sup::tests::{alive, edit, hold, mkfifo, module, wait_dead, with_hook};
     use crate::module::{Found, Installed, Paths, Registry};
     use crate::ndms::forms;
@@ -1077,8 +1080,23 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         x.fin().await;
     }
 
+    // `<имя>` — ссылка: удаление за неё не ходит и с `force`. Мутация: не смотреть, что это каталог
+    // → процесс снят, `current` за ссылкой удалён, красный.
+    #[tokio::test]
+    async fn uninstall_symlinked_home_untouched() {
+        let mut x = ix(|d| own(d, "aa", RUN)).await;
+        let pid = x.running_holder("aa").await;
+        away(&x);
+        let e = x.uninstall("aa", Settings::Delete, true).await.unwrap();
+        assert!(e.code == Code::Internal && e.message.contains("mods/aa — не каталог"), "{e:?}");
+        assert_eq!((x.m.pid("aa"), alive(pid), x.right().as_deref()), (Some(pid), true, Some("aa")));
+        assert_eq!(x.ls("mods/out"), [".keep", crate::VERSION, "current"]);
+        assert!(x.has("data/aa.json") && x.has(HOOK_FILE));
+        x.fin().await;
+    }
+
     // `current` — настоящий каталог: не наша раскладка. Не тронуто ничего, модуль работает.
-    // Мутация: без `check_current` → процесс снят, право стёрто, красный.
+    // Мутация: без `check_layout` → процесс снят, право стёрто, красный.
     #[tokio::test]
     async fn uninstall_real_directory_current_untouched() {
         let mut x = ix(|d| {
@@ -1363,14 +1381,15 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     // менять ссылку всегда → отказ при той же версии — красный.
     #[tokio::test]
     async fn install_retry_after_swap_failure() {
+        // Помеха — при скачивании: прежние остатки установка убирает сама.
+        let block = format!("mkdir -p \"${{dir%.new}}.current/x\"\n{GOT}");
         for old in [false, true] {
             let mut x = ix(|d| {
                 tree(d, "aa", |_| {});
-                let v = if old { vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| m.version = "0.9".into()))] } else { Vec::new() };
-                std::fs::create_dir_all(d.join("mods/aa/.current/x")).unwrap();
-                v
+                if old { vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| m.version = "0.9".into()))] } else { Vec::new() }
             })
             .await;
+            x.fetch(&block);
             let e = x.install("aa").await.unwrap();
             assert!(e.code == Code::Internal && e.message.contains(".current"), "{e:?}");
             assert!(!x.has(&format!("mods/aa/{}", crate::VERSION)));
@@ -1378,35 +1397,77 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             assert_eq!(x.has("mods/aa/0.9/run.sh"), old);
             // Помеха убрана вместе с остатками.
             assert!(!x.has("mods/aa/.current") && !x.has("mods/aa/.new"));
+            x.fetch(GOT);
             assert_eq!(x.install("aa").await, None);
             x.fresh("aa");
             x.fin().await;
         }
         let mut x = ix(|d| {
             tree(d, "aa", |_| {});
-            std::fs::create_dir_all(d.join("mods/aa/.current/x")).unwrap();
             own(d, "aa", "exit 0")
         })
         .await;
+        x.fetch(&block);
         assert_eq!(x.install("aa").await, None);
         x.fresh("aa");
         x.fin().await;
     }
 
-    // `<имя>` — ссылка: установка ушла бы наружу, а `find` её не увидит. Мутация: не смотреть, что
-    // это каталог → модуль установлен, красный.
+    /// Каталог работающего `aa` унесён в `mods/out`, на его месте — ссылка; рядом с файлами
+    /// версии — чужой файл с точкой.
+    fn away(x: &Ix) {
+        std::fs::rename(x.d.join("mods/aa"), x.d.join("mods/out")).unwrap();
+        std::os::unix::fs::symlink("out", x.d.join("mods/aa")).unwrap();
+        std::fs::write(x.d.join("mods/out/.keep"), "k").unwrap();
+    }
+
+    // `<имя>` — ссылка: ядро по ней не ходит ни ставить, ни убирать, ни срезать; модуль работает.
+    // Мутации: не смотреть, что это каталог → срез: `run.sh` нет, процесс снят; смотреть позже
+    // `claim` и среза → то же; `discard` по ссылке → `.keep` нет — красный.
     #[tokio::test]
     async fn install_symlinked_home_refused() {
+        for short in [false, true] {
+            let mut x = ix(|d| {
+                tree(d, "aa", |_| {});
+                own(d, "aa", RUN)
+            })
+            .await;
+            let pid = x.running_holder("aa").await;
+            away(&x);
+            let ver = format!("mods/out/{}", crate::VERSION);
+            let before = (x.ls("mods/out"), x.ls(&ver));
+            if short {
+                std::fs::write(x.d.join("space"), (15 + disk::SPACE_RESERVE).to_string()).unwrap();
+            }
+            let e = x.install("aa").await.unwrap();
+            assert!(e.code == Code::Internal && e.message.contains("mods/aa — не каталог"), "{e:?}");
+            assert_eq!(((x.ls("mods/out"), x.ls(&ver)), x.reqs().len()), (before, 0), "short: {short}");
+            assert_eq!((x.m.pid("aa"), alive(pid), x.right().as_deref()), (Some(pid), true, Some("aa")));
+            x.fin().await;
+        }
+    }
+
+    // Остаток убитой установки, который старт ядра не убрал (цель `current` — сама
+    // ссылка: `sweep` такой каталог обходит). Мутация: не убирать до скачивания → распаковка
+    // попадает в остаток, `bad_archive`, красный.
+    #[tokio::test]
+    async fn install_clears_leftover_before_fetch() {
         let mut x = ix(|d| {
             tree(d, "aa", |_| {});
-            std::fs::create_dir_all(d.join("mods/out")).unwrap();
-            std::os::unix::fs::symlink("out", d.join("mods/aa")).unwrap();
-            Vec::new()
+            let home = d.join("mods/aa");
+            std::fs::create_dir_all(home.join(".new/half")).unwrap();
+            std::fs::write(home.join(".archive"), "half").unwrap();
+            std::os::unix::fs::symlink("1.0-real", home.join("1.0")).unwrap();
+            std::os::unix::fs::symlink("1.0", home.join("current")).unwrap();
+            disk::sweep(&d.join("mods"));
+            assert!(home.join(".new/half").exists());
+            disk::find(&d.join("mods")).unwrap()
         })
         .await;
-        let e = x.install("aa").await.unwrap();
-        assert!(e.code == Code::Internal && e.message.contains("mods/aa — не каталог"), "{e:?}");
-        assert_eq!((x.ls("mods/out"), x.reqs().len()), (vec![], 0));
+        x.fetch(&format!("ls -A \"${{dir%/.new}}\" >> \"$D/log\"\n{GOT}"));
+        assert_eq!(x.install("aa").await, None);
+        assert_eq!(x.log(), ["1.0", "current"]);
+        assert_eq!((x.link("aa").as_deref(), x.m.manifest("aa").is_some()), (Some(crate::VERSION), true));
         x.fin().await;
     }
 
@@ -1688,7 +1749,7 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     // `current` — настоящий каталог: отказ до скачивания и остановки. Мутация: без
-    // `check_current` → помощник звали, красный.
+    // `check_layout` → помощник звали, красный.
     #[tokio::test]
     async fn install_real_directory_current_untouched() {
         let mut x = ix(|d| {
@@ -1800,6 +1861,44 @@ while :; do sleep 1000 & wait; done"#;
             assert_eq!(x.right(), None, "{group:?}");
             assert_eq!(x.ex.take(&name("bb")).await, Ok(()), "{group:?}");
             x.fresh("aa");
+            x.fin().await;
+        }
+    }
+
+    // Группа та же, замки другие: после `get` новой версии держатель держит ровно новый набор, без
+    // перезапуска ядра. Новый занят чужим — отказ с его названием, право остаётся, не держится
+    // ничего; освободился — следующий `get` берёт все. Мутации: `Taken` не пересматривать → новый
+    // замок свободен; совпавший открыть заново → `Busy` на своём же; лишние не отпускать → прежний
+    // занят — красный.
+    #[tokio::test]
+    async fn reinstall_changed_locks_are_retaken() {
+        for busy in [false, true] {
+            let decl = |f: [&str; 2]| Decl {
+                group: "routing".into(),
+                locks: f.map(|f| awgm_proto::manifest::LockFile { path: format!("/tmp/{f}.lock"), title: f.to_uppercase() }).into(),
+            };
+            let mut x = ix(|d| {
+                tree(d, "aa", |m| m.exclusive = Some(decl(["keep", "new"])));
+                vec![Found::Ok(put_at(d, "aa", crate::VERSION, RUN, |m| m.exclusive = Some(decl(["old", "keep"]))))]
+            })
+            .await;
+            let root = x.d.join("root");
+            // Свободны для службы вне AWGM.
+            let free = || ["old", "keep", "new"].map(|f| service_at(&root, &format!("/tmp/{f}.lock")).is_some());
+            x.running_holder("aa").await;
+            assert_eq!(free(), [false, false, true]);
+            assert_eq!(x.install("aa").await, None);
+            if busy {
+                let foreign = service_at(&root, "/tmp/new.lock").unwrap();
+                for _ in 0..2 {
+                    assert_eq!(x.ex.get(&name("aa")).await, Err(Refusal::Busy("NEW".into())));
+                }
+                assert_eq!((x.right().as_deref(), free()), (Some("aa"), [true, true, false]));
+                assert_eq!(x.ex.view(&name("aa")).await.unwrap().lock.as_deref(), Some("NEW"));
+                drop(foreign);
+            }
+            assert_eq!(x.ex.get(&name("aa")).await.map(|s| s.holder), Ok(Some(name("aa"))), "busy: {busy}");
+            assert_eq!((x.right().as_deref(), free()), (Some("aa"), [true, false, false]));
             x.fin().await;
         }
     }
