@@ -378,3 +378,29 @@ func TestVlessOnTelegramDomains_Restarts(t *testing.T) {
 		}
 	}
 }
+
+// Вход VLESS с несколькими доменами карточка не раскладывает на лишние входы.
+// Правка: сравнивать в UpdatePublicDomain домен со всей строкой входа.
+func TestDispatcherCard_SharedVlessInput(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{true, false} {
+		r := newRealIngress(t)
+		r.saveVless(true, "v.example.com")
+		cfg := r.vless.GetConfig()
+		cfg.Endpoints = []vlessserver.EndpointConfig{{ID: "in", Enabled: true, PublicDomain: "v.example.com, W.example.com", OriginHost: "o.example.com"}}
+		r.must(r.ApplyXrayConfig(t.Context(), cfg))
+		r.must(r.SetXrayEnabled(t.Context(), on))
+		r.saveCard(func(cfg *cdndispatcher.Config) { cfg.DefaultAction = "reject" })
+		if eps := r.vless.GetConfig().Endpoints; len(eps) != 1 {
+			t.Errorf("VLESS включён %v: входы %+v", on, eps)
+		}
+		if on {
+			r.saveCard(func(cfg *cdndispatcher.Config) {
+				cfg.Routes = append(cfg.Routes, cdndispatcher.CDNRouteRule{ID: "n", Domain: "n.example.com", RouteXray: true, Enabled: true})
+			})
+			if eps := r.vless.GetConfig().Endpoints; len(eps) != 2 || eps[1].PublicDomain != "n.example.com" {
+				t.Errorf("новый домен: входы %+v", eps)
+			}
+		}
+	}
+}
