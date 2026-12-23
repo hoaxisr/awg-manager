@@ -12,9 +12,12 @@ checked through the module in the devkit: `shoes check` takes them, a reload
 switches the DNS setting, and `HTTPS` for a name rewritten to `0.0.0.0` then
 answers empty. The library was run against that build on Linux, in
 network namespaces; no router.
+The names of the lists and their ranges are from `0aa3b8a7`, the released
+`0.3.8-awgm.3` (B48, B59), checked through the module in the devkit.
 Status: Q1-Q16, Q18 and Q20 are decided (2026-12-21 and 2026-12-22); Q17, Q19,
-Q21 and Q22 are open.
-B1-B37 cover the library part, B38-B58 the module; both follow the agreed scope.
+Q21, Q22, Q23 and Q24 are open. **The module must not be run on a router until
+Q24 is solved** (B51).
+B1-B37 cover the library part, B38-B62 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
 
@@ -469,8 +472,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
   lock, error), whether shoes runs and has answered, the interface, the DNS
-  address for clients, the tunnels without a link and the last error. A change is
-  published as `shoes.state`, a change of the model as `shoes.model`.
+  address for clients, the tunnels without a link and the last error, the number
+  of routes still to be written (B61), what became of each rule list that sends
+  its addresses somewhere (B60, B62) and why the lists are not followed, if they
+  are not (B59). A change is published as `shoes.state`, a change of the model as `shoes.model`.
 
 - **B50 - The TUN interface is an `OpkgTun`.** Source:
   `singbox/router/fakeip_enable.go`, `fakeip_provision.go`,
@@ -495,9 +500,23 @@ tunnel interfaces that already exist, and never passes through the module itself
   out, because shoes itself would dial them into its own TUN: private ranges
   (B32), `/0`, ranges with an upstream DNS server, ranges that overlap the
   addresses of an earlier direct rule, and everything after a direct rule that
-  has a rule set or no destination, since it may take any address (Q17). Routes are added once shoes answers,
-  written to `owned` before they are sent, and follow the model. The addresses
-  inside rule sets get no route (Q16).
+  has a rule set or no destination, since it may take any address (Q17).
+  **Not covered, and it loops** (measured with shoes `0.3.8-awgm.3`, the
+  module's configuration and network namespaces): shoes dials direct without a
+  bound interface, so what it dials direct to a routed address comes back to it
+  as a new connection. That happens when a rule goes direct by name alone and a
+  routed address carries that name, when a route outlives its rule or list entry
+  and the default is direct, and when shoes dials direct a hostname that
+  resolves to a routed address (a list download, or a synthetic address a client
+  got before the name went direct). One TCP connection or one UDP datagram then
+  makes thousands of sockets within seconds, nothing reaches the server and
+  nothing is logged. Addresses written in rules are routed the same way, so this
+  is in the module without the lists too. 2.x has the same from its code:
+  `desiredTunCIDRs` does not look at direct rules and fakeip-tun binds no
+  interface. The options are in Q24. The
+  addresses inside rule lists get routes under the same exclusions (B60). Routes
+  are added once shoes answers, written to `owned` before they are sent, and
+  follow the model.
 
 - **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
   (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
@@ -569,6 +588,8 @@ tunnel interfaces that already exist, and never passes through the module itself
     `shoes-rules` goes when the module is uninstalled (B57).
   - "Reset module settings" removes the data file only: the lists stay and are
     used again. A backup of the data directory contains them.
+  - A list's `name` (B48) is not part of these file names: giving or changing one
+    fetches nothing.
 
 - **B57 - Uninstall.** Source: `MODULES.md` §9. The core stops the module, so
   shoes is stopped too, and runs `bin uninstall` with the module's environment
@@ -580,6 +601,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   - `shoes-rules` beside the data file, whole;
   - in a directory the model names, the files of the model's lists only: what
     else is there, files of removed lists included, stays.
+
+  Routes are removed in writes of 100, and each write that succeeded leaves
+  `owned` at once; then the interfaces go. The 2000 routes of lists (B62) take
+  about 40 s at the rate 2.x measured, close to the core's 60 s, and written
+  addresses add to it. When the core stops the hook there, the interface, the
+  routes not yet removed, `shoes-rules` and the module's record of them stay, and
+  the module stays installed (`MODULES.md` §9). A repeated uninstall goes on from
+  the record and finishes. The interface is not removed first: that would rest on
+  NDMS dropping its routes (2.x says so in `fakeip_disable.go`, not confirmed on
+  a router), and if it kept them, no write could name them any more. Disable
+  removes the routes the same way, with no such limit.
 
   Exit 0: all of it is gone or there was nothing. Exit 1: something stays, each
   thing in a line of the log, and the rest is removed anyway. Repeating it, and
@@ -604,6 +636,76 @@ tunnel interfaces that already exist, and never passes through the module itself
   not pass it on. Failure: a shoes that neither writes nor closes stays not
   ready until a stop, with no time limit, as before with a line that did not
   come.
+
+- **B59 - The ranges of the lists are followed.** Source: decision of
+  2026-12-22 (Q16), shoes `src/control/rule_sets.rs` and `src/clash_api` at
+  `0aa3b8a7`. While a rule that does not go direct has a rule list, the module
+  holds `GET /shoes/rule-sets/changes` open as a WebSocket, once shoes has
+  answered. A thread of its own reads it, and reads `GET /shoes/rule-sets` when a
+  notice has another revision; the first notice comes at once. Lists are matched
+  by name (B48), so two formats of one URL count as one list. There is no timer,
+  no polling and no pause. The stream is closed on disable, loss of the right,
+  SIGTERM, a restart or end of shoes, and when no rule needs it.
+
+  Until the first answer of a run of the module, no route is added or removed for
+  a model with such lists, so a restart of the module does not take their routes
+  away and put them back. Failure: shoes keeps running, the state says why the
+  lists are not followed, and a connection or a read that fails is not repeated
+  by itself. The ranges last read keep their routes; with none read yet, lists
+  have no routes. The next reason to converge (B45), or the next start or reload
+  of shoes, opens the stream again, and its first notice brings the module back
+  in step. Until then a list that shoes refreshed is routed as it was.
+
+- **B60 - Addresses of lists get routes.** Source: Q16,
+  `fakeip_cidr_remote.go`, `fakeip_cidr_routes.go`. The ranges of a list used by
+  a rule that sends to a tunnel, group or block are routed into the TUN under
+  the exclusions of B51, each range left out whole, as a written one. A list in
+  several rules is judged by the first of them that can have routes; a list only
+  in direct rules gets none. A direct rule with a list still ends the routing of
+  everything after it: knowing what its list holds would allow to route what
+  lies outside it, which is not done yet.
+
+  Ranges of lists are merged where that leaves the same addresses, never into a
+  default route, and a range that a written address or a pool covers adds no
+  route. Written addresses and pools are routed as before, so no change of a list
+  touches their routes. A merged route is less specific than its parts: where the
+  router has a route of its own between the two lengths, that one now wins.
+
+  A refreshed list, a changed model and a removed list write only the difference,
+  removals first. shoes has changed its rules by then: until an obsolete route is
+  removed, a connection to its address enters the TUN, matches no list and goes
+  where the other rules say, which for direct means back into the TUN. Measured
+  as in B51: a connection made then grows by hundreds of connections a second
+  (debug build) until the route is removed; the growth then ends and the client's
+  connection is lost.
+
+  `omitted` counts the entries shoes cannot give as plain ranges: domains, ports,
+  compound and inverted rules. A list of domains is normal and has nothing else,
+  so it is shown per list in the state and raises no warning.
+
+- **B61 - Routes are written a batch at a time.** Source: 2.x
+  `ndms/command/routes.go` (`routeBatchSize`: 100, about 2 s on a KN-1810).
+  Between two writes the module takes the next command or event, so an enable,
+  a disable or a stop waits for one write and not for all of them, and the API
+  answers. Each route is in `owned` before it is sent, and removals and
+  additions go in separate writes, removals first. A write can fail after a part
+  of it was applied, so routes of a failed addition count as there: they are
+  removed once unwanted and added again while wanted. Failure: the state shows
+  the error. A failed addition ends the writing; a failed removal holds back the
+  other removals, not the additions. The next reason to converge goes on with
+  what is left. A removal is taken as done when the router answers `no such
+  interface`, `no such route` or `file exists` (B51). The core logs each write,
+  one line of up to 10 KB.
+
+- **B62 - Lists have at most 2000 routes.** Source: Q23, provisional; 2.x has no
+  limit and only warns (`CHANGELOG.md`, the list `rknasnblock`). One constant,
+  `LIST_ROUTE_LIMIT`, counts the routes of all lists after merging, not those of
+  written addresses or pools. Lists are taken whole, in the order of the rules
+  and of the tags in a rule. One that does not fit gets no route, and a smaller
+  one after it may still fit. A list that outgrows the limit on a refresh loses
+  all its routes. The state names it with the number of routes it needs, the
+  limit and that its addresses go direct unless the connection enters the TUN for
+  another reason; the journal warns.
 
 ## Start, stop, removal
 
@@ -662,7 +764,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   module's interface; `ndms.write` to create it, set it up and route to it.
 - RCI forms (none confirmed on a router): interface settings and ACL commands of
   B50; `ip route` and `ipv6 route` of B51, removal with `no`, tolerating
-  `no such interface` and `file exists`.
+  `no such interface`, `no such route` (the message a stand note of 2.x gives
+  for a route that is not there; whether the router sends it as an error is not
+  known) and `file exists` (2.x `toleratesRouteRemoval`).
 - Files outside the module's directories: none are written. `fircd` of another
   package is run (B55).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
@@ -775,7 +879,7 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   panel; (b) shoes reports the address ranges of its sets through the controller;
   (c) the module downloads the lists too. Recommendation: (b). Decision
   (2026-12-22): (b) - shoes reports the ranges through its controller and the
-  module adds routes. No code yet.
+  module adds routes. Done with shoes `0.3.8-awgm.3`, B59-B62.
 - **Q17 - Traffic of routed addresses while shoes is down.** A static route to a
   missing device is inactive, so tunnel traffic by address goes direct while
   shoes is stopped, failed or restarting. 2.x adds these routes without `reject`
@@ -850,8 +954,12 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   on `tunnel.changed`, and says so in the state; (c) the module leaves the whole
   range out, or refuses it, and the rest of the range goes direct; (d) the core
   puts the host route for `nativewg` too, which also covers routes the user adds.
+  With the ranges of lists routed (B60) this is more likely: the user does not
+  see what a list holds, and a refresh can bring an endpoint in without any
+  change of the model.
   Recommendation: (d) after `ip route get <endpoint>` on a router shows that it
-  is needed, else nothing. Decision: - .
+  is needed; if (d) is not taken then, (b), because lists cannot be checked by
+  hand. Decision: - .
 - **Q22 - The end of a reload is read from the log.** `--ready-fd` of shoes
   tells about the first start only. At a reload the module still takes the lines
   `Servers ready` and `Reload rejected;` as the sign that an attempt ended and
@@ -859,6 +967,69 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   programs that only tests hold. Options: (a) keep it; (b) shoes gives a signal
   for a finished reload too. The maintainer is being asked whether (a) may stay.
   Decision: - .
+
+- **Q23 - How many routes the lists may have.** A list can hold tens of
+  thousands of ranges, each a static route of NDMS that lands in the saved router
+  configuration. 2.x has no limit. Measured in the devkit, with a fake router and
+  25000 ranges that cannot merge: 250 writes, all routes in 8.4 s, the state
+  answering within 4 ms meanwhile, the module's memory from 7 to 15 MB (debug
+  build), that of shoes from 45 to 54 MB, the data file 616 KB, 2.2 MB of
+  journal, disable 11 s. Not measured, estimated from the note of 2.x for a
+  KN-1810, about 50 route commands a second: 25000 routes take about 8 minutes,
+  add about 1.4 MB to the saved configuration, which the core saves again and
+  again meanwhile, and cannot be removed one by one within the 60 s of an
+  uninstall. Options: (a) at most 2000 routes for lists: about 40 s to write,
+  disable and uninstall unchanged. (b) another number. (c) no limit, as 2.x;
+  then disable and uninstall only delete the interface and rest on NDMS dropping
+  its routes, which no router has confirmed. Recommendation: (a). Decision: - ;
+  2000 is a provisional value (B62) that is still to be agreed.
+
+- **Q24 - What shoes dials direct can come back to it.** B51 says when and what
+  was measured; written addresses have the loop as routes of lists do. Measured
+  on Linux arm64 with shoes `0.3.8-awgm.3` in network namespaces (debug build,
+  so the rates are not those of a router): one TCP connection, 2000 sockets and
+  1.1 GB in under 4 s, closing the client does not end it; one UDP datagram,
+  2300 sessions and 240 MB within 1 s, and with a limit of 512 descriptors they
+  hold all of it until the idle timeout of 300 s while other connections are
+  reset. Options:
+
+  - (A) No routes for lists (or any address) after a `direct` rule by name.
+    Module only. With the usual order, direct names first and then a list of
+    addresses to a tunnel, those addresses go direct. Does not cover a route
+    that outlives its entry.
+  - (B) Bind all that shoes dials direct, private ranges excepted, to the WAN
+    interface. Tried by hand in the configuration: every case is closed and the
+    server is reached. The core has to name the interface and report changes,
+    each of which reloads shoes, and direct traffic no longer follows static
+    routes, other VPNs or several WANs.
+  - (C) A rule that refuses what comes from the TUN's own address where it
+    would be dialled direct. Tried the same way: every loop stops, the
+    connections fail. **Not usable**: the router masquerades clients into the
+    TUN, so all of them have that address, unless their segment is on static
+    NAT (2.x `CHANGELOG.md:1050`, `internal/storage/types.go:314`), and all
+    direct traffic would be refused. Not checked on a router. For the same
+    reason a rule by source address does not match a LAN client here.
+  - (D) A change of shoes: it knows its own dial when it comes back, or binds
+    direct dials to the interface of the default route by itself. Needs a new
+    release; the second costs the routing that (B) costs.
+  - (E) A change of shoes: before a direct dial ask the kernel where it would
+    go, and only if into the TUN bind that one dial to the interface of the
+    default route, or refuse it when there is none. All other direct traffic
+    keeps the routing of the router. Needs a new release. Checked by hand with a
+    script, not in shoes. A UDP socket connected to the destination has the
+    TUN's address as its own in every loop case, IPv4 and IPv6, and never for an
+    address that is not routed into the TUN; one lookup takes about 2 µs, with
+    25000 routes too. That test by address misses the loop when the TUN has no
+    usable address of the family (IPv6 then takes the WAN's) or the route names
+    a source of its own; asking for the output interface (`RTM_GETROUTE`) got
+    both right. Neither sees a mark set by netfilter in `OUTPUT`: tried, the
+    lookup says WAN and the packet enters the TUN. Policy rules must be asked
+    with the protocol, port and mark of the dial (a rule by protocol misled the
+    UDP socket for a TCP dial). A route added between lookup and dial is not
+    seen. A synthetic address has no server and is refused, which shoes does
+    already.
+
+  Decision: - (with the user).
 
 ## Go tests
 
@@ -885,7 +1056,9 @@ are not reviewed yet and belong to later parts.
 | `TestFakeIPCacheNeedsReset_*`, `TestResetFakeIPCache_*` | ported: B36 |
 | `TestEnsureFakeIPOverlay_StoreDNSFollowsCachePath` | not needed: shoes keeps no DNS answers on disk |
 | `TestEnsureFakeIPOverlay_*` TUN addresses, `TestDeriveTunDNS_*` | ported: B50, B52, with fixed addresses |
-| `TestFakeIPCIDR*`, `TestDesiredTunCIDRs*` | B51; rule-set contents not (Q16) |
+| `TestFakeIPCIDR*`, `TestDesiredTunCIDRs*` | B51, B60; what 2.x decides by the shape of a rule set, shoes reports as ranges and `omitted` |
+| `TestRemoteTunCIDRs*`, `TestRuleSetCIDRs_InlineLoopSafety`, `TestLoopSafeProxyRule_AllMatchersCovered` | B60; downloading and decompiling are shoes' (B35, B59) |
+| `TestSyncTunCIDRRoutes_*`, `TestReconcileFakeIPTun_*CIDR*`, `TestReconcileFakeIPTun_Prune*`, `TestFakeIPDisable_RemovesAllTunRoutes` | B59-B61 and B57; no reconcile on a timer |
 | `TestBuildSelector`, `_DefaultsToFirstWhenEmpty`, `TestBuildURLTest`, `_AppliesDefaultsForZeroValues`, `TestBuildFallback`, `TestBuildGroupOutbound_DispatchesByMode` | ported: B34 |
 | `TestBuildURLTest_AcceptsZeroToleranceAsMeaningful` | not ported: the tolerance is not configurable yet, B34 |
 | `TestBuildGroupOutbound_CollapsesDuplicateMembers` | B34: refused, not collapsed (B19) |

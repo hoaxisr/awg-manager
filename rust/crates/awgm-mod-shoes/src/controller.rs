@@ -223,6 +223,42 @@ pub struct ReloadError {
     pub kind: String,
 }
 
+/// `GET /shoes/rule-sets`: what the lists of the rules hold, as ranges.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuleSetRanges {
+    pub(crate) revision: String,
+    pub(crate) rule_sets: Vec<RuleSetEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RuleSetEntry {
+    pub(crate) name: String,
+    /// Entries that are not plain ranges: domains, ports, compound rules.
+    pub(crate) omitted: u64,
+    pub(crate) ipv4: Vec<String>,
+    pub(crate) ipv6: Vec<String>,
+}
+
+/// The change notices of the rule sets; after an error the stream is over.
+#[derive(Debug)]
+pub(crate) struct RuleSetChanges {
+    reader: BufReader<UnixStream>,
+}
+
+impl RuleSetChanges {
+    /// Waits for the next notice; the first comes at once.
+    pub(crate) fn next_revision(&mut self) -> Result<String, ControllerError> {
+        #[derive(Deserialize)]
+        struct Notice {
+            revision: String,
+        }
+        let mut message = Message::next(&mut self.reader)?;
+        let notice: Notice = serde_json::from_reader(&mut message)?;
+        Ok(notice.revision)
+    }
+}
+
 /// Client of one controller. Share it: the limit on delay tests is per client.
 #[derive(Debug)]
 pub struct Client {
@@ -346,6 +382,22 @@ impl Client {
             .try_clone()
             .map_err(ControllerError::Lost)?;
         Ok((ConnectionStream { reader }, StreamCloser(closer)))
+    }
+
+    pub(crate) fn rule_sets(&self) -> Result<RuleSetRanges, ControllerError> {
+        self.get("/shoes/rule-sets", PATIENCE)
+    }
+
+    pub(crate) fn rule_set_changes(
+        &self,
+    ) -> Result<(RuleSetChanges, StreamCloser), ControllerError> {
+        let target = "/shoes/rule-sets/changes";
+        let reader = http::websocket(&self.socket, &self.secret, target, PATIENCE)?;
+        let closer = reader
+            .get_ref()
+            .try_clone()
+            .map_err(ControllerError::Lost)?;
+        Ok((RuleSetChanges { reader }, StreamCloser(closer)))
     }
 
     /// Closes one connection; one that is gone already is not an error.

@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::UnixListener as StdListener;
+use std::os::unix::net::{UnixListener as StdListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
@@ -49,6 +50,18 @@ struct H {
     env: HashMap<&'static str, String>,
     published: mpsc::UnboundedReceiver<String>,
     controller: std::sync::mpsc::Receiver<(String, String)>,
+    /// The open change streams of the rule lists.
+    streams: Streams,
+    revision: std::cell::Cell<u64>,
+}
+
+type Streams = Arc<Mutex<Vec<UnixStream>>>;
+
+/// One change notice as a WebSocket message.
+fn notice(mut stream: &UnixStream, revision: u64) {
+    let text = json!({"revision": revision.to_string(), "ruleSets": []}).to_string();
+    let _ = stream.write_all(&[0x81, text.len() as u8]);
+    let _ = stream.write_all(text.as_bytes());
 }
 
 struct Running {
@@ -64,7 +77,7 @@ impl Running {
 }
 
 /// Answers like the controller of shoes: the accepted file is the live one.
-fn controller(run: PathBuf) -> std::sync::mpsc::Receiver<(String, String)> {
+fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Receiver<(String, String)> {
     let listener = StdListener::bind(run.join("clash.sock")).expect("a free socket");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -85,6 +98,21 @@ fn controller(run: PathBuf) -> std::sync::mpsc::Receiver<(String, String)> {
             reader.read_exact(&mut body).expect("a body");
             let path = request.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
             let _ = tx.send((path.clone(), String::from_utf8(body).expect("text")));
+            // A file `sets` holds what `GET /shoes/rule-sets` answers.
+            let sets = std::fs::read_to_string(run.join("../sets")).ok();
+            if path == "GET /shoes/rule-sets/changes"
+                && let Some(sets) = &sets
+            {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 101 Switching Protocols\r\n\
+                      Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+                );
+                let sets: Value = serde_json::from_str(sets).expect("json");
+                let revision = sets["revision"].as_str().expect("text");
+                notice(&stream, revision.parse().expect("a number"));
+                streams.lock().expect("no panic").push(stream);
+                continue;
+            }
             // A file `unread` fails one status read.
             let unread = path == "GET /configs" && std::fs::remove_file(run.join("unread")).is_ok();
             let (status, answer) = if unread {
@@ -101,7 +129,8 @@ fn controller(run: PathBuf) -> std::sync::mpsc::Receiver<(String, String)> {
                     .collect();
                 let error = json!({"stage": "prepare", "kind": "other"});
                 let last = json!({"applied": false, "configSha256": [sha], "error": error});
-                let reload = json!({"generation": 1, "configSha256": ["0"], "attempts": 1, "last": last});
+                let reload =
+                    json!({"generation": 1, "configSha256": ["0"], "attempts": 1, "last": last});
                 ("200 OK", json!({ "shoesReload": reload }).to_string())
             } else if path == "GET /configs" {
                 let yaml = std::fs::read(run.join("shoes.yaml")).unwrap_or_default();
@@ -112,6 +141,11 @@ fn controller(run: PathBuf) -> std::sync::mpsc::Receiver<(String, String)> {
                 let reload =
                     json!({"generation": 1, "configSha256": [sha], "attempts": 0, "last": null});
                 ("200 OK", json!({ "shoesReload": reload }).to_string())
+            } else if path == "GET /shoes/rule-sets" {
+                match sets {
+                    Some(sets) => ("200 OK", sets),
+                    None => ("503 Service Unavailable", String::new()),
+                }
             } else if path == "GET /proxies" {
                 ("200 OK", PROXIES.to_owned())
             } else if path.starts_with("GET /proxies/") {
@@ -220,13 +254,16 @@ impl H {
                 json!([iface("AWG Manager shoes [awgm:shoes/tun]")]),
             );
         });
-        let controller = controller(d.path().join("run"));
+        let streams = Streams::default();
+        let controller = controller(d.path().join("run"), Arc::clone(&streams));
         H {
             d,
             fake,
             env,
             published,
             controller,
+            streams,
+            revision: std::cell::Cell::new(0),
         }
     }
 
@@ -261,6 +298,43 @@ impl H {
 
     fn yaml(&self) -> String {
         std::fs::read_to_string(self.path("run/shoes.yaml")).expect("a configuration")
+    }
+
+    /// What shoes reports of its lists from now on: `(name, ipv4, omitted)`.
+    /// The open streams are told.
+    fn lists(&self, lists: &[(&str, &[String], u64)]) {
+        let revision = self.revision.get() + 1;
+        self.revision.set(revision);
+        let sets: Vec<Value> = lists
+            .iter()
+            .map(|(name, ipv4, omitted)| {
+                json!({"name": name, "revision": "x", "omitted": omitted, "ipv4": ipv4, "ipv6": []})
+            })
+            .collect();
+        let answer = json!({"revision": revision.to_string(), "ruleSets": sets});
+        std::fs::write(self.path("sets"), answer.to_string()).expect("written");
+        for stream in self.streams.lock().expect("no panic").iter() {
+            notice(stream, revision);
+        }
+    }
+
+    /// The route commands since the `from`-th command: `+` adds, `-` removes.
+    fn route_changes(&self, from: usize) -> Vec<String> {
+        self.commands()[from..]
+            .iter()
+            .filter_map(|c| {
+                let route = &c["ip"]["route"];
+                let sign = if route["no"] == true { '-' } else { '+' };
+                let network = route["network"].as_str()?;
+                Some(format!("{sign}{network}/{}", route["mask"].as_str()?))
+            })
+            .collect()
+    }
+
+    /// Waits until `wanted` holds of the state and nothing is left to write.
+    async fn written(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        self.state_where(|s| wanted(s) && s["pendingRoutes"] == 0)
+            .await
     }
 
     fn starts(&self) -> Vec<String> {
@@ -1217,6 +1291,390 @@ async fn b48_a_list_that_fails_a_reload_is_named() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+/// A rule that sends the list `ads` into a tunnel, with a rule by address.
+fn one_list() -> Value {
+    model(json!({
+        "ruleSets": [{"tag": "ads", "url": "https://lists.example/a.srs", "format": "srs",
+                      "updateInterval": null, "via": null}],
+        "rules": [{"ipCidrs": ["203.0.113.0/24"], "ruleSets": ["ads"],
+                   "target": {"tunnel": "t-aaaaaa"}}],
+        "fakeIp": {"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null}
+    }))
+}
+
+fn ranges(list: &[&str]) -> Vec<String> {
+    list.iter().map(|r| (*r).to_owned()).collect()
+}
+
+const C: &str = "255.255.255.0";
+
+// B59, B60: the ranges of a list are routed, a change of the list writes only
+// the difference, and a list the model drops loses its routes.
+#[tokio::test]
+async fn b59_b60_routes_follow_the_lists() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24", "10.1.0.0/16"]), 7)]);
+    let m = h.started().await;
+    let state = h.written(|s| !s["ruleLists"][0].is_null()).await;
+    assert_eq!(
+        state["ruleLists"],
+        json!([{"tag": "ads", "ranges": 2, "unrouted": 1, "omitted": 7, "routes": 1,
+                "overLimit": null}])
+    );
+    assert_eq!(state["ruleListsError"], Value::Null);
+    assert_eq!(state["lastError"], Value::Null);
+    assert_eq!(
+        h.route_changes(0),
+        [format!("+192.0.2.0/{C}"), format!("+203.0.113.0/{C}")]
+    );
+    assert_eq!(
+        h.data()["owned"]["routes"],
+        json!(["192.0.2.0/24", "203.0.113.0/24"])
+    );
+
+    let before = h.commands().len();
+    h.lists(&[("ads", &ranges(&["198.51.100.0/24", "192.0.2.0/24"]), 0)]);
+    h.written(|s| s["ruleLists"][0]["unrouted"] == 0).await;
+    assert_eq!(h.route_changes(before), [format!("+198.51.100.0/{C}")]);
+
+    let before = h.commands().len();
+    h.lists(&[("ads", &ranges(&["198.51.100.0/24"]), 0)]);
+    h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    assert_eq!(h.route_changes(before), [format!("-192.0.2.0/{C}")]);
+
+    let before = h.commands().len();
+    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    h.written(|s| s["ruleLists"] == json!([])).await;
+    let changes = h.route_changes(before);
+    assert!(
+        changes.contains(&format!("-198.51.100.0/{C}")),
+        "{changes:?}"
+    );
+    assert!(
+        !changes.iter().any(|c| c.contains("203.0.113")),
+        "{changes:?}"
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: a module that starts again waits for the lists, and does not take their
+// routes away first.
+#[tokio::test]
+async fn b59_a_restart_keeps_the_routes_of_the_lists() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let m = h.started().await;
+    h.written(|s| !s["ruleLists"][0].is_null()).await;
+    assert_eq!(m.stop().await, exit::OK);
+    let before = h.commands().len();
+    let m = h.started().await;
+    h.written(|s| !s["ruleLists"][0].is_null()).await;
+    let changes = h.route_changes(before);
+    assert!(!changes.iter().any(|c| c.starts_with('-')), "{changes:?}");
+    assert_eq!(
+        h.data()["owned"]["routes"],
+        json!(["192.0.2.0/24", "203.0.113.0/24"])
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: ranges that cannot be read do not stop shoes and are said in the state;
+// the next reason to converge follows the lists again. So does the end of the
+// stream, which leaves the routes as they are.
+#[tokio::test]
+async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    let m = h.started().await;
+    let state = h
+        .written(|s| s["ready"] == true && !s["ruleListsError"].is_null())
+        .await;
+    assert_eq!(state["running"], true);
+    assert_eq!(state["lastError"], Value::Null);
+    assert_eq!(h.route_changes(0), [format!("+203.0.113.0/{C}")]);
+
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    h.events(1).await;
+    h.written(|s| s["ruleListsError"].is_null() && s["ruleLists"][0]["ranges"] == 1)
+        .await;
+
+    let before = h.commands().len();
+    for stream in h.streams.lock().expect("no panic").drain(..) {
+        stream.shutdown(std::net::Shutdown::Both).expect("closed");
+    }
+    let state = h.written(|s| !s["ruleListsError"].is_null()).await;
+    assert_eq!(state["running"], true);
+    assert_eq!(h.route_changes(before), Vec::<String>::new());
+    h.lists(&[("ads", &ranges(&["198.51.100.0/24"]), 0)]);
+    h.events(1).await;
+    h.written(|s| s["ruleListsError"].is_null()).await;
+    assert_eq!(
+        h.route_changes(before),
+        [format!("-192.0.2.0/{C}"), format!("+198.51.100.0/{C}")]
+    );
+    assert_eq!(h.starts().len(), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B62: a list that outgrows the limit on a refresh loses all its routes, and
+// the state says why; written addresses keep theirs.
+#[tokio::test]
+async fn b62_a_list_that_outgrows_the_limit_loses_its_routes() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    let grown = |count: usize| -> Vec<String> {
+        (0..count)
+            .map(|i| format!("100.{}.{}.{}/32", i / 32768, i / 128 % 256, i % 128 * 2))
+            .collect()
+    };
+    h.lists(&[("ads", &grown(2), 0)]);
+    let m = h.started().await;
+    h.written(|s| s["ruleLists"][0]["routes"] == 2).await;
+
+    let before = h.commands().len();
+    h.lists(&[("ads", &grown(crate::data::LIST_ROUTE_LIMIT + 1), 0)]);
+    let state = h
+        .written(|s| !s["ruleLists"][0]["overLimit"].is_null())
+        .await;
+    assert_eq!(
+        state["ruleLists"][0]["routes"],
+        crate::data::LIST_ROUTE_LIMIT + 1
+    );
+    assert_eq!(
+        h.route_changes(before),
+        ["-100.0.0.0/255.255.255.255", "-100.0.0.2/255.255.255.255"]
+    );
+    assert_eq!(h.data()["owned"]["routes"], json!(["203.0.113.0/24"]));
+    assert_eq!(state["running"], true);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+/// A router that keeps its routes. It answers `no such route` for the removal
+/// of one it does not have, or an error of its own if `strange`; and the next
+/// `broken` writes that add stop half way and fail.
+#[derive(Clone, Default)]
+struct Router {
+    table: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    broken: Arc<std::sync::atomic::AtomicUsize>,
+    strange: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Router {
+    fn serve(h: &H) -> Router {
+        let router = Router::default();
+        let (this, fake) = (router.clone(), h.fake.clone());
+        h.fake.on("POST", "/ndms/write", move |r| {
+            let tolerate = r.body["tolerate"].as_array().expect("a list");
+            let ok = this.apply(r.body["cmds"].as_array().expect("commands"), tolerate);
+            let (status, body) = if ok {
+                (200, json!({"replies": []}))
+            } else {
+                (502, json!({"code": "ndms", "message": "refused"}))
+            };
+            fake.rule("POST", "/ndms/write", status, body);
+        });
+        router
+    }
+
+    fn apply(&self, cmds: &[Value], tolerate: &[Value]) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let routes: Vec<&Value> = cmds
+            .iter()
+            .map(|c| &c["ip"]["route"])
+            .filter(|r| r.is_object())
+            .collect();
+        let adds = routes.iter().any(|r| r["no"].is_null());
+        let broken = adds
+            && self
+                .broken
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+        let count = if broken {
+            routes.len().div_ceil(2)
+        } else {
+            routes.len()
+        };
+        let tolerated = !self.strange.load(SeqCst) && tolerate.iter().any(|t| t == "no such route");
+        let mut table = self.table.lock().expect("no panic");
+        let mut ok = !broken;
+        for route in &routes[..count] {
+            let text = |key: &str| route[key].as_str().expect("an address").to_owned();
+            let name = format!("{}/{}", text("network"), text("mask"));
+            if route["no"] == true {
+                ok &= table.remove(&name) || tolerated;
+            } else {
+                table.insert(name);
+            }
+        }
+        ok
+    }
+
+    fn table(&self) -> Vec<String> {
+        let table = self.table.lock().expect("no panic");
+        table.iter().cloned().collect()
+    }
+}
+
+/// The state once `wanted` holds, or a failure instead of an endless wait.
+async fn soon(h: &mut H, wanted: impl Fn(&Value) -> bool) -> Value {
+    let wait = h.state_where(wanted);
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .expect("the state in time")
+}
+
+fn routed(nets: &[&str]) -> Vec<String> {
+    nets.iter().map(|n| format!("{n}/{C}")).collect()
+}
+
+// B61: a write that fails can have been applied in part. Those routes are
+// removed once they are not wanted.
+#[tokio::test]
+async fn b61_what_a_failed_write_may_have_added_is_removed() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[(
+        "ads",
+        &ranges(&["45.0.0.0/24", "45.0.2.0/24", "45.0.4.0/24"]),
+        0,
+    )]);
+    let router = Router::serve(&h);
+    router.broken.store(1, std::sync::atomic::Ordering::SeqCst);
+    let m = h.started().await;
+    soon(&mut h, |s| s["lastError"]["code"] == "shoes.ndms").await;
+    assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.0.0"]));
+
+    let without = model(json!({
+        "rules": [{"ipCidrs": ["203.0.113.0/24"], "target": {"tunnel": "t-aaaaaa"}}],
+        "fakeIp": {"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null}
+    }));
+    assert_eq!(h.put_model(&without).await.0, 204);
+    soon(&mut h, |s| s["pendingRoutes"] == 0).await;
+    assert_eq!(router.table(), routed(&["203.0.113.0"]));
+    assert_eq!(h.data()["owned"]["routes"], json!(["203.0.113.0/24"]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B61: removals that were made are not made again because the additions after
+// them failed.
+#[tokio::test]
+async fn b61_a_failed_addition_does_not_repeat_the_removals() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["45.0.0.0/24"]), 0)]);
+    let router = Router::serve(&h);
+    router
+        .strange
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let m = h.started().await;
+    soon(&mut h, |s| {
+        s["pendingRoutes"] == 0 && s["ruleLists"][0]["ranges"] == 1
+    })
+    .await;
+
+    router.broken.store(1, std::sync::atomic::Ordering::SeqCst);
+    h.lists(&[("ads", &ranges(&["45.0.2.0/24"]), 0)]);
+    soon(&mut h, |s| s["lastError"]["code"] == "shoes.ndms").await;
+    h.events(1).await;
+    soon(&mut h, |s| s["pendingRoutes"] == 0).await;
+    assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.2.0"]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B61: a removal the router refuses does not hold the additions back, and the
+// route stays recorded.
+#[tokio::test]
+async fn b61_a_refused_removal_does_not_hold_back_the_additions() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["45.0.0.0/24"]), 0)]);
+    let router = Router::serve(&h);
+    router
+        .strange
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let m = h.started().await;
+    soon(&mut h, |s| {
+        s["pendingRoutes"] == 0 && s["ruleLists"][0]["ranges"] == 1
+    })
+    .await;
+
+    // Somebody else removed it.
+    router
+        .table
+        .lock()
+        .expect("no panic")
+        .remove(&format!("45.0.0.0/{C}"));
+    h.lists(&[("ads", &ranges(&["45.0.2.0/24"]), 0)]);
+    let state = soon(&mut h, |s| {
+        s["lastError"]["code"] == "shoes.ndms" && s["pendingRoutes"] == 1
+    })
+    .await;
+    assert_eq!(state["running"], true);
+    assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.2.0"]));
+    assert_eq!(
+        h.data()["owned"]["routes"],
+        json!(["203.0.113.0/24", "45.0.0.0/24", "45.0.2.0/24"])
+    );
+    router
+        .table
+        .lock()
+        .expect("no panic")
+        .insert(format!("45.0.0.0/{C}"));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B61: many routes are written a batch at a time, and a disable that comes
+// during the writing is not kept waiting until the end of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn b61_routes_are_written_in_batches_between_commands() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    // Every other /32, so that none merge.
+    let many: Vec<String> = (0..950)
+        .map(|i| format!("192.0.{}.{}/32", i / 128, i % 128 * 2))
+        .collect();
+    h.lists(&[("ads", &many, 0)]);
+    let (first, mut written) = mpsc::unbounded_channel();
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    h.fake.on("POST", "/ndms/write", move |r| {
+        if r.body["cmds"][0]["ip"]["route"].is_object() {
+            let _ = first.send(());
+            // Holds the first batch until the disable is on its way.
+            let _ = gate.lock().expect("no panic").recv();
+        }
+    });
+    let m = h.started().await;
+    written.recv().await.expect("the first batch");
+    let (disabled, _) = tokio::join!(h.post("disable", Value::Null), async {
+        let mut freed = h.hits("GET", "/ndms/interfaces");
+        // The request is in the module before the batch is let go.
+        while h.get("state").await.0 != 200 {}
+        drop(go);
+        freed.recv().await
+    });
+    assert_eq!(disabled.0, 204, "{disabled:?}");
+    let batches: Vec<usize> = h
+        .fake
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/ndms/write")
+        .filter(|r| r.body["cmds"][0]["ip"]["route"]["no"].is_null())
+        .filter(|r| r.body["cmds"][0]["ip"]["route"].is_object())
+        .map(|r| r.body["cmds"].as_array().expect("commands").len())
+        .collect();
+    assert!(batches.iter().all(|n| *n <= 100), "{batches:?}");
+    assert!(
+        batches.iter().sum::<usize>() < 951,
+        "all was written before the disable: {batches:?}"
+    );
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    h.written(|s| s["interface"].is_null()).await;
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B42: what is refused leaves the file as it was.
 #[tokio::test]
 async fn b42_a_bad_model_is_not_written() {
@@ -1508,6 +1966,45 @@ async fn b57_uninstall_removes_what_is_outside_the_module() {
         requests.iter().all(|r| r.contains(" /ndms/")),
         "{requests:?}"
     );
+}
+
+// B57: each batch of removed routes leaves the record at once, so a cleanup
+// that was cut short goes on where it stopped.
+#[tokio::test]
+async fn b57_a_cut_short_uninstall_goes_on_where_it_stopped() {
+    let h = H::holder().await;
+    installed(&h, Value::Null);
+    let routes: Vec<String> = (0..250).map(|i| format!("192.0.2.{i}/32")).collect();
+    let mut data = h.data();
+    data["owned"]["routes"] = json!(routes);
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    let writes = std::sync::atomic::AtomicUsize::new(0);
+    let fake = h.fake.clone();
+    // The second batch fails, and the interface stays.
+    h.fake.on("POST", "/ndms/write", move |_| {
+        if writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            fake.rule(
+                "POST",
+                "/ndms/write",
+                504,
+                json!({"code": "x", "message": "x"}),
+            );
+        }
+    });
+    let busy = json!({"code": "x", "message": "x"});
+    h.fake.rule("DELETE", "/ndms/interfaces", 504, busy);
+    assert_eq!(uninstall(&h).await, 1);
+    assert_eq!(h.data()["owned"]["routes"], json!(routes[100..]));
+
+    h.fake
+        .rule("POST", "/ndms/write", 200, json!({"replies": []}));
+    h.fake.rule("DELETE", "/ndms/interfaces", 204, Value::Null);
+    let before = h.commands().len();
+    assert_eq!(uninstall(&h).await, exit::OK);
+    let left = &h.commands()[before..];
+    assert_eq!(left.len(), 150);
+    assert_eq!(left[0]["ip"]["route"]["network"], "192.0.2.100");
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
 }
 
 // B57: of a directory the user named, only the files of the model's lists go.

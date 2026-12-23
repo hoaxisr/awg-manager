@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use awgm_proto::core::Core;
+use awgm_proto::core::{Core, CoreError};
 use awgm_proto::env::Env;
 use awgm_proto::exit;
+use awgm_store::StoreHandle;
 
 use crate::data::{Data, Model, Owned, RULE_CACHE_DIR, SCHEMA};
 use crate::{log, rulelist, tun};
@@ -37,7 +38,7 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
         .map_or_else(Data::default, |store| Data::clone(&store.get()));
     let core = Core::from_env(&env, "shoes".parse().expect("a valid module name"));
 
-    let mut left = network(&core, &data.owned).await;
+    let mut left = network(&core, &data.owned, store.as_ref()).await;
     let network_done = left.is_empty();
     let data_dir = env.data_file.parent().unwrap_or(Path::new(""));
     left.extend(files(data_dir, &data.model));
@@ -64,8 +65,31 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
     LEFT
 }
 
+/// Removes recorded routes a batch at a time, taking each batch from the record
+/// as it goes: a removal that was cut short goes on where it stopped.
+pub(crate) async fn remove_routes(
+    core: &Core,
+    store: Option<&StoreHandle<Data>>,
+    id: &str,
+    routes: &[String],
+) -> Result<(), CoreError> {
+    for batch in routes.chunks(tun::ROUTE_BATCH) {
+        tun::route(core, id, batch, &[]).await?;
+        let Some(store) = store else { continue };
+        let gone: BTreeSet<String> = batch.iter().cloned().collect();
+        let update = store.update(move |data| {
+            data.owned.routes.retain(|r| !gone.contains(r));
+            Ok::<(), std::convert::Infallible>(())
+        });
+        if let Err(e) = update.await {
+            log::warn(format_args!("the data file was not written: {e:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// The routes and the interface; the answer is what stays.
-async fn network(core: &Core, owned: &Owned) -> Vec<String> {
+async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) -> Vec<String> {
     let mut left = Vec::new();
     let found: BTreeSet<String> = match tun::find(core).await {
         Ok(found) => found.into_iter().map(|i| i.id).collect(),
@@ -75,7 +99,7 @@ async fn network(core: &Core, owned: &Owned) -> Vec<String> {
         }
     };
     let routes = match &owned.tun {
-        Some(id) => tun::route(core, id, &owned.routes, false).await.err(),
+        Some(id) => remove_routes(core, store, id, &owned.routes).await.err(),
         None => None,
     };
     let mut ids = found.clone();

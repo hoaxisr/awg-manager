@@ -12,6 +12,7 @@ use crate::config::{
     Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, PRIVATE_RANGES, Rewrite, Rule,
     RuleSet, RuleSetFormat, Secret, Target, Tun, Tunnel, render, valid_url,
 };
+use crate::lists::Lists;
 
 /// Version of the data file; the `schema` of the manifest.
 pub const SCHEMA: u32 = 1;
@@ -26,6 +27,10 @@ pub const TUN_MTU: u16 = 1500;
 /// Where copies of the rule lists are kept unless the model says otherwise: a
 /// directory of the module beside its data file (B56).
 pub const RULE_CACHE_DIR: &str = "shoes-rules";
+
+/// Routes into the TUN that the rule lists may add, counted after their ranges
+/// are merged (B62). Provisional, Q23: not confirmed by the maintainer.
+pub const LIST_ROUTE_LIMIT: usize = 2000;
 
 fn default_rule_cache_dir() -> Option<String> {
     Some(RULE_CACHE_DIR.to_owned())
@@ -390,9 +395,11 @@ impl Model {
         Ok(config)
     }
 
-    /// The destinations the router has to send into the TUN (B51). The model
-    /// has passed [`Self::engine_config`].
-    pub fn routes(&self) -> BTreeSet<String> {
+    /// The destinations the router has to send into the TUN (B51, B60, B62),
+    /// with what became of each list that was to give some. The model has
+    /// passed [`Self::engine_config`].
+    pub fn routes(&self, lists: &Lists) -> (BTreeSet<String>, Vec<ListState>) {
+        // The pools and the written addresses: no list takes a route from them.
         let mut routes = BTreeSet::new();
         if self.fake_ip.enabled {
             routes.insert(self.fake_ip.ipv4_range.clone());
@@ -412,7 +419,16 @@ impl Model {
                 .or_else(|_| host.trim_matches(['[', ']']).parse::<IpAddr>());
             direct.extend(address.map(Net::host));
         }
+        // The lists of rules that send somewhere, and what of each is routed.
+        let mut used: BTreeMap<&str, BTreeSet<Net>> = BTreeMap::new();
+        // Those that can get routes, in the order of their rules.
+        let mut order: Vec<&str> = Vec::new();
+        let mut open = true;
         for rule in &self.rules {
+            let sets = rule.rule_sets.iter().filter_map(|tag| {
+                let set = self.rule_sets.iter().find(|s| &s.tag == tag)?;
+                Some((tag.as_str(), list_name(&self.rule_sets, set)))
+            });
             if rule.target == TargetModel::Direct {
                 let by_address = rule.ip_cidrs.iter().filter_map(|c| Net::parse(c));
                 direct.extend(by_address);
@@ -421,23 +437,161 @@ impl Model {
                 let any = rule.domains.is_empty()
                     && rule.domain_suffixes.is_empty()
                     && rule.ip_cidrs.is_empty();
-                if any || !rule.rule_sets.is_empty() {
-                    break;
-                }
-            } else if rule.sources.is_empty() && !rule.quic {
-                for net in rule.ip_cidrs.iter().filter_map(|c| Net::parse(c)) {
-                    if net.prefix != 0 && !direct.iter().any(|d| d.overlaps(&net)) {
-                        routes.insert(net.to_string());
+                open &= !any && rule.rule_sets.is_empty();
+                continue;
+            }
+            let routable = open && rule.sources.is_empty() && !rule.quic;
+            let safe = |net: &Net| net.prefix != 0 && !direct.iter().any(|d| d.overlaps(net));
+            if routable {
+                let written = rule.ip_cidrs.iter().filter_map(|c| Net::parse(c));
+                routes.extend(written.filter(safe).map(|n| n.to_string()));
+            }
+            for (tag, name) in sets {
+                let of_list = used.entry(tag).or_default();
+                if let Some(list) = lists.get(name).filter(|_| routable) {
+                    of_list.extend(list.ranges.iter().copied().filter(safe));
+                    if !order.contains(&tag) {
+                        order.push(tag);
                     }
                 }
             }
         }
-        routes
+        let written: Vec<Net> = routes.iter().filter_map(|r| Net::parse(r)).collect();
+        // What the routes do not cover yet.
+        let new = |net: &&Net| {
+            !written
+                .iter()
+                .any(|w| w.prefix <= net.prefix && w.overlaps(net))
+        };
+        let unordered: Vec<&str> = used
+            .keys()
+            .copied()
+            .filter(|t| !order.contains(t))
+            .collect();
+        order.extend(unordered);
+        let mut of_lists: Vec<Net> = Vec::new();
+        let mut report = Vec::new();
+        for tag in order {
+            let of_list = &used[tag];
+            let own = merged(of_list.iter().filter(new).copied().collect());
+            // A list is routed whole or not at all.
+            let with = merged(of_lists.iter().chain(&own).copied().collect());
+            let free = LIST_ROUTE_LIMIT - of_lists.len();
+            let over_limit = (with.len() > LIST_ROUTE_LIMIT).then(|| {
+                format!(
+                    "the list has no routes: it needs {}, and {free} of the {LIST_ROUTE_LIMIT} \
+                     routes for lists are free. Its addresses go direct unless the connection \
+                     enters the TUN for another reason",
+                    own.len()
+                )
+            });
+            if over_limit.is_none() {
+                of_lists = with;
+            }
+            let list = self
+                .rule_sets
+                .iter()
+                .find(|s| s.tag == tag)
+                .and_then(|set| lists.get(list_name(&self.rule_sets, set)));
+            if let Some(list) = list {
+                let all: BTreeSet<&Net> = list.ranges.iter().collect();
+                report.push(ListState {
+                    tag: tag.to_owned(),
+                    ranges: all.len(),
+                    unrouted: all.len() - of_list.len(),
+                    omitted: list.omitted,
+                    routes: own.len(),
+                    over_limit,
+                });
+            }
+        }
+        report.sort_by(|a, b| a.tag.cmp(&b.tag));
+        routes.extend(of_lists.iter().map(Net::to_string));
+        (routes, report)
+    }
+
+    /// Whether some rule sends what a list holds somewhere.
+    pub fn routes_by_lists(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.target != TargetModel::Direct && !r.rule_sets.is_empty())
     }
 }
 
+/// The fewest prefixes that cover exactly what `nets` cover. None is `/0`: the
+/// whole of a family stays two halves, not a default route.
+fn merged(mut nets: Vec<Net>) -> Vec<Net> {
+    nets.sort_unstable();
+    let width = |address: IpAddr| if address.is_ipv4() { 32 } else { 128 };
+    let number = |address: IpAddr| match address {
+        IpAddr::V4(a) => u128::from(u32::from(a)),
+        IpAddr::V6(a) => u128::from(a),
+    };
+    // Spans of addresses, `(first, last)`, one family at a time.
+    let mut spans: Vec<(u32, u128, u128)> = Vec::new();
+    for net in nets {
+        let bits = width(net.address);
+        let first = number(net.address);
+        let host = bits - u32::from(net.prefix);
+        let last = first | u128::MAX.checked_shr(128 - host).unwrap_or(0);
+        match spans.last_mut() {
+            Some((b, _, end)) if *b == bits && first <= end.saturating_add(1) => {
+                *end = last.max(*end);
+            }
+            _ => spans.push((bits, first, last)),
+        }
+    }
+    let mut out = Vec::new();
+    for (bits, mut first, last) in spans {
+        loop {
+            let aligned = first.trailing_zeros().min(bits - 1);
+            let fits = (last - first).checked_add(1).map_or(128, u128::ilog2);
+            let host = aligned.min(fits);
+            let address = match bits {
+                32 => IpAddr::V4((first as u32).into()),
+                _ => IpAddr::V6(first.into()),
+            };
+            out.push(Net {
+                address,
+                prefix: (bits - host) as u8,
+            });
+            let end = first | u128::MAX.checked_shr(128 - host).unwrap_or(0);
+            if end >= last {
+                break;
+            }
+            first = end + 1;
+        }
+    }
+    out
+}
+
+/// What shoes read out of one list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListRanges {
+    pub ranges: Vec<Net>,
+    /// Entries that are not plain ranges and have no route.
+    pub omitted: u64,
+}
+
+/// What became of the addresses of one list.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListState {
+    pub tag: String,
+    /// Ranges the list holds.
+    pub ranges: usize,
+    /// Those of them that get no route because of the exclusions of B51.
+    pub unrouted: usize,
+    pub omitted: u64,
+    /// The routes the list needs: its ranges without those excluded or routed
+    /// for a written address, merged.
+    pub routes: usize,
+    /// Why the list has none of them (B62).
+    pub over_limit: Option<String>,
+}
+
 /// An address range with its host bits cleared.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Net {
     pub address: IpAddr,
     pub prefix: u8,
@@ -714,9 +868,8 @@ mod tests {
     // first of their tags, because shoes takes one name for one source.
     #[test]
     fn b48_the_name_of_a_list_is_a_tag_and_one_per_url() {
-        let list = |tag: &str, url: &str, format: &str| {
-            json!({"tag": tag, "url": url, "format": format})
-        };
+        let list =
+            |tag: &str, url: &str, format: &str| json!({"tag": tag, "url": url, "format": format});
         let changes = json!({
             "ruleSets": [list("zeta", "https://e/a", "srs"), list("own", "https://e/b", "srs"),
                          list("beta", "https://e/a", "srs"), list("Raw", "https://e/c", "json"),
@@ -732,6 +885,182 @@ mod tests {
             .map(|rest| rest.split_once('"').expect("closed").0)
             .collect();
         assert_eq!(named, ["beta", "own", "beta", "Raw", "Raw"], "{yaml}");
+    }
+
+    fn list(ranges: &[&str], omitted: u64) -> ListRanges {
+        ListRanges {
+            ranges: ranges.iter().map(|r| Net::parse(r).expect(r)).collect(),
+            omitted,
+        }
+    }
+
+    // B60: the ranges of a list get routes under the exclusions of B51, and the
+    // state counts those that do not.
+    #[test]
+    fn b60_lists_are_routed_like_written_addresses() {
+        let tunnel = json!({"tunnel": "t-aaaaaa"});
+        let set =
+            |tag: &str| json!({"tag": tag, "url": format!("https://e/{tag}"), "format": "srs"});
+        let changes = json!({
+            "fakeIp": {"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null},
+            "dnsServers": ["udp://9.9.9.9:53"],
+            "ruleSets": [set("a"), set("b"), set("c"), set("d"), set("plain")],
+            "rules": [
+                {"ipCidrs": ["7.0.0.0/8"], "target": "direct"},
+                {"ruleSets": ["a"], "target": tunnel},
+                {"sources": ["192.168.1.2"], "ruleSets": ["b"], "target": tunnel},
+                {"quic": true, "ruleSets": ["b"], "target": "block"},
+                {"ruleSets": ["c"], "target": "block"},
+                // `a` again, and after it nothing is safe.
+                {"ruleSets": ["a", "plain"], "target": "direct"},
+                {"ruleSets": ["d"], "ipCidrs": ["8.8.8.0/24"], "target": tunnel}
+            ]
+        });
+        let lists = Lists::from([
+            (
+                "a".to_owned(),
+                list(
+                    &[
+                        "10.1.0.0/16",
+                        "0.0.0.0/0",
+                        "9.9.9.0/24",
+                        "7.1.0.0/16",
+                        "5.0.0.0/24",
+                        "2001:db9::/32",
+                    ],
+                    2,
+                ),
+            ),
+            ("b".to_owned(), list(&["6.0.0.0/24"], 0)),
+            ("c".to_owned(), list(&["5.0.1.0/24", "5.0.0.7/32"], 0)),
+            ("d".to_owned(), list(&["4.0.0.0/24"], 0)),
+            ("plain".to_owned(), list(&["3.0.0.0/24"], 0)),
+        ]);
+        let (routes, states) = model(changes).routes(&lists);
+        assert_eq!(
+            routes.into_iter().collect::<Vec<_>>(),
+            ["2001:db9::/32", "5.0.0.0/23"]
+        );
+        let state = |tag: &str, ranges, unrouted, omitted, routes| ListState {
+            tag: tag.to_owned(),
+            ranges,
+            unrouted,
+            omitted,
+            routes,
+            over_limit: None,
+        };
+        assert_eq!(
+            states,
+            [
+                state("a", 6, 4, 2, 2),
+                state("b", 1, 1, 0, 0),
+                state("c", 2, 0, 0, 2),
+                state("d", 1, 1, 0, 0),
+            ]
+        );
+    }
+
+    /// `count` single addresses from `first`, no two of which merge.
+    fn scattered(first: u32, count: usize) -> ListRanges {
+        let at = |i| Net::host(IpAddr::V4((first + 2 * i as u32).into()));
+        ListRanges {
+            ranges: (0..count).map(at).collect(),
+            omitted: 0,
+        }
+    }
+
+    // B62: lists are routed whole, in the order of the rules, as long as their
+    // routes fit; a later smaller one may still fit. Pools and written
+    // addresses do not count and keep their routes.
+    #[test]
+    fn b62_lists_beyond_the_limit_get_no_routes() {
+        let set =
+            |tag: &str| json!({"tag": tag, "url": format!("https://e/{tag}"), "format": "srs"});
+        let tunnel = json!({"tunnel": "t-aaaaaa"});
+        let changes = json!({
+            "ruleSets": [set("z-first"), set("big"), set("small"), set("merging")],
+            "rules": [
+                {"ruleSets": ["z-first"], "target": tunnel},
+                {"ruleSets": ["big", "small", "merging"], "ipCidrs": ["8.0.0.0/8"], "target": tunnel}
+            ]
+        });
+        let room = 10;
+        let mut merging = scattered(0x0900_0000, 1);
+        // Halves of one /24 and a written range: one route, and none.
+        merging.ranges = ["9.0.0.0/25", "9.0.0.128/25", "8.1.0.0/16"]
+            .iter()
+            .map(|r| Net::parse(r).expect(r))
+            .collect();
+        let lists = Lists::from([
+            (
+                "z-first".to_owned(),
+                scattered(0x0100_0000, LIST_ROUTE_LIMIT - room),
+            ),
+            ("big".to_owned(), scattered(0x0200_0000, room + 1)),
+            ("small".to_owned(), scattered(0x0300_0000, room - 1)),
+            ("merging".to_owned(), merging),
+        ]);
+        let (routes, states) = model(changes).routes(&lists);
+        // The two pools and the written range, then the lists.
+        assert_eq!(routes.len(), 3 + LIST_ROUTE_LIMIT);
+        for route in [
+            "198.18.0.0/15",
+            "fc00::/18",
+            "8.0.0.0/8",
+            "9.0.0.0/24",
+            "3.0.0.0/32",
+        ] {
+            assert!(routes.contains(route), "{route}");
+        }
+        assert!(!routes.contains("2.0.0.0/32"));
+        let of = |tag: &str| states.iter().find(|s| s.tag == tag).expect(tag);
+        for tag in ["z-first", "small", "merging"] {
+            assert_eq!(of(tag).over_limit, None, "{tag}");
+        }
+        assert_eq!(of("merging").routes, 1);
+        let big = of("big");
+        assert_eq!((big.ranges, big.routes), (room + 1, room + 1));
+        let why = big.over_limit.as_deref().expect("left out");
+        let said = format!(
+            "it needs {}, and {room} of the {LIST_ROUTE_LIMIT}",
+            room + 1
+        );
+        assert!(why.contains(&said) && why.contains("go direct"), "{why}");
+    }
+
+    // B60: ranges are merged where the addresses stay the same, never into a
+    // default route.
+    #[test]
+    fn b60_merged_ranges_cover_the_same_addresses() {
+        let merge = |ranges: &[&str]| -> Vec<String> {
+            merged(list(ranges, 0).ranges)
+                .iter()
+                .map(Net::to_string)
+                .collect()
+        };
+        assert_eq!(
+            merge(&[
+                "1.0.1.0/24",
+                "1.0.0.0/24",
+                "1.0.0.128/25",
+                "1.0.2.0/24",
+                "1.0.0.0/24"
+            ]),
+            ["1.0.0.0/23", "1.0.2.0/24"]
+        );
+        // Neighbours that are not halves of one prefix stay apart.
+        assert_eq!(
+            merge(&["1.0.1.0/24", "1.0.2.0/24"]),
+            ["1.0.1.0/24", "1.0.2.0/24"]
+        );
+        assert_eq!(
+            merge(&["128.0.0.0/1", "0.0.0.0/1", "8000::/1", "::/1"]),
+            ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"]
+        );
+        assert_eq!(
+            merge(&["255.255.255.255", "255.255.255.254"]),
+            ["255.255.255.254/31"]
+        );
     }
 
     // B51: what is routed into the TUN, and what never is.
@@ -754,7 +1083,8 @@ mod tests {
         });
         let routes = |changes: &Value| {
             model(changes.clone())
-                .routes()
+                .routes(&Lists::new())
+                .0
                 .into_iter()
                 .collect::<Vec<_>>()
         };

@@ -115,27 +115,30 @@ pub async fn configure(core: &Core, id: &str) -> Result<(), CoreError> {
     write(core, cmds, &tolerate).await
 }
 
-/// Adds or removes static routes to the interface.
+/// Route commands in one write, as AWG Manager 2.x sends them
+/// (`ndms/command/routes.go`): about 2 s on a router it was measured on.
+pub const ROUTE_BATCH: usize = 100;
+
+/// Removes and adds static routes to the interface, the removals first, in
+/// writes of [`ROUTE_BATCH`] commands.
 pub async fn route(
     core: &Core,
     id: &str,
-    destinations: &[String],
-    add: bool,
+    remove: &[String],
+    add: &[String],
 ) -> Result<(), CoreError> {
-    let cmds: Vec<Value> = destinations
-        .iter()
-        .filter_map(|d| Net::parse(d))
-        .map(|net| route_command(id, net, add))
-        .collect();
-    if cmds.is_empty() {
-        return Ok(());
+    // What means the route is not there: `toleratesRouteRemoval` of 2.x, whose
+    // `file exists` is an answer to a removal that was made, and `no such
+    // route`, which its stand notes for a route that is not on the router.
+    let gone: &[&str] = &["no such interface", "no such route", "file exists"];
+    for (destinations, add, tolerate) in [(remove, false, gone), (add, true, &["file exists"])] {
+        for batch in destinations.chunks(ROUTE_BATCH) {
+            let nets = batch.iter().filter_map(|d| Net::parse(d));
+            let cmds = nets.map(|net| route_command(id, net, add)).collect();
+            write(core, cmds, tolerate).await?;
+        }
     }
-    let tolerate: &[&str] = if add {
-        &["file exists"]
-    } else {
-        &["no such interface"]
-    };
-    write(core, cmds, tolerate).await
+    Ok(())
 }
 
 fn route_command(id: &str, net: Net, add: bool) -> Value {

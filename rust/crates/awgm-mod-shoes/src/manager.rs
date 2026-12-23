@@ -21,15 +21,17 @@ use tokio::sync::oneshot;
 
 use crate::api::Fail;
 use crate::config::{EngineConfig, Secret};
-use crate::controller::Client;
-use crate::data::{Data, Owned, RULE_CACHE_DIR};
+use crate::controller::{Client, ControllerError, StreamCloser};
+use crate::data::{Data, ListState, Owned, RULE_CACHE_DIR};
 use crate::engine::{EngineInfo, MINIMUM_VERSION, detect};
 use crate::firc::Firc;
+use crate::lists::{self, Lists};
 use crate::log;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
 use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervisor};
 use crate::tun::{self, Iface};
+use crate::uninstall::remove_routes;
 
 pub const MODEL: &str = "shoes.model";
 pub const STATE: &str = "shoes.state";
@@ -49,6 +51,14 @@ pub enum Msg {
         name: String,
         error: String,
     },
+    /// What the lists of the shoes followed as `watch` hold now, or why they
+    /// are not followed any more.
+    Lists {
+        watch: u64,
+        told: Result<Lists, ControllerError>,
+    },
+    /// Write the next batch of routes.
+    Routes,
     Settled(u64),
     Exited(u64),
     Shutdown(oneshot::Sender<()>),
@@ -85,6 +95,11 @@ pub struct Snapshot {
     pub client_dns: Option<String>,
     pub unavailable_tunnels: Vec<TunnelId>,
     pub last_error: Option<LastError>,
+    /// Routes that are still to be added or removed.
+    pub pending_routes: usize,
+    pub rule_lists: Vec<ListState>,
+    /// Why the ranges of the lists are not followed.
+    pub rule_lists_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -159,8 +174,14 @@ pub struct Manager {
     answered: bool,
     iface: Option<Iface>,
     configured: Option<String>,
-    /// The routes this process added; `None` while it does not know them.
-    routed: Option<BTreeSet<String>>,
+    routes: Routes,
+    /// The ranges of the lists, once shoes has reported them.
+    lists: Option<Lists>,
+    /// The stream that reports them, with its number.
+    watch: Option<(u64, StreamCloser)>,
+    watches: u64,
+    lists_error: Option<String>,
+    list_states: Vec<ListState>,
     /// A disable was asked for and did not complete, whichever step failed:
     /// while the right is still ours, nothing starts shoes.
     disable_incomplete: bool,
@@ -170,6 +191,38 @@ pub struct Manager {
     releasing: Option<Vec<Done>>,
     unavailable: Vec<TunnelId>,
     last_error: Option<LastError>,
+}
+
+/// The routes into the TUN, written a batch at a time so that commands are
+/// answered between the batches.
+#[derive(Default)]
+struct Routes {
+    wanted: BTreeSet<String>,
+    /// Those this process added to the interface.
+    added: BTreeSet<String>,
+    /// Ones that can be there: recorded and not added by this process, or in a
+    /// write that failed and may have been applied in part.
+    doubtful: BTreeSet<String>,
+    /// A removal failed: the rest of them wait for the next reason to
+    /// converge, the additions do not.
+    refused: bool,
+    /// A [`Msg::Routes`] is on its way.
+    queued: bool,
+}
+
+impl Routes {
+    fn to_remove(&self) -> impl Iterator<Item = &String> {
+        let there = self.added.union(&self.doubtful);
+        there.filter(|r| !self.wanted.contains(*r))
+    }
+
+    fn to_add(&self) -> impl Iterator<Item = &String> {
+        self.wanted.difference(&self.added)
+    }
+
+    fn pending(&self) -> usize {
+        self.to_remove().count() + self.to_add().count()
+    }
 }
 
 pub struct Setup {
@@ -204,7 +257,12 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         answered: false,
         iface: None,
         configured: None,
-        routed: None,
+        routes: Routes::default(),
+        lists: None,
+        watch: None,
+        watches: 0,
+        lists_error: None,
+        list_states: Vec::new(),
         disable_incomplete: false,
         firc: setup.firc,
         releasing: None,
@@ -245,6 +303,11 @@ impl Manager {
                     reply = Box::new(move || drop(done.send(result)));
                 }
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
+                Msg::Lists { watch, told } => self.lists_told(watch, told),
+                Msg::Routes => {
+                    self.routes.queued = false;
+                    self.route_step();
+                }
                 Msg::Settled(run) => self.settled(run),
                 Msg::Exited(run) => self.exited(run),
                 Msg::Shutdown(done) => {
@@ -276,6 +339,9 @@ impl Manager {
             client_dns: self.iface.as_ref().map(|_| tun::CLIENT_DNS.to_owned()),
             unavailable_tunnels: self.unavailable.clone(),
             last_error: self.last_error.clone(),
+            pending_routes: self.routes.pending(),
+            rule_lists: self.list_states.clone(),
+            rule_lists_error: self.lists_error.clone(),
         };
         let changed = {
             let mut shared = lock(&self.shared);
@@ -418,6 +484,7 @@ impl Manager {
                     Applied::Reloaded => self.last_error = None,
                     Applied::Unchanged if self.answered => {
                         self.last_error = None;
+                        self.follow_lists();
                         self.sync_routes();
                     }
                     // Running and settled, but its status was not read: read it
@@ -453,7 +520,7 @@ impl Manager {
         if self.configured.as_deref() != Some(&iface.id) {
             self.block(tun::configure(&self.core, &iface.id))?;
             self.configured = Some(iface.id.clone());
-            self.routed = None;
+            self.forget_routes();
         }
         self.iface = Some(iface.clone());
         Ok(iface)
@@ -469,34 +536,149 @@ impl Manager {
             .map_err(|e| CoreError::Transport(format!("the data file was not written: {e:?}")))
     }
 
-    /// Routes follow the model (B51). Each is recorded before it is asked for.
+    /// The interface is new to this process: what is recorded may be on it.
+    fn forget_routes(&mut self) {
+        let recorded = self.store.get().owned.routes.iter().cloned().collect();
+        self.routes.added.clear();
+        self.routes.doubtful = recorded;
+    }
+
+    /// Follows the lists while the model routes by them (B59).
+    fn follow_lists(&mut self) {
+        if !self.store.get().model.routes_by_lists() {
+            self.unfollow_lists();
+            return;
+        }
+        let Some(config) = &self.wanted else { return };
+        if self.watch.is_some() {
+            return;
+        }
+        self.watches += 1;
+        let watch = self.watches;
+        let tx = self.host.0.clone();
+        let client = Arc::new(Client::new(&config.controller));
+        match lists::watch(client, move |told| {
+            let _ = tx.send(Msg::Lists { watch, told });
+        }) {
+            Ok(closer) => self.watch = Some((watch, closer)),
+            Err(e) => self.lists_lost(e),
+        }
+    }
+
+    fn unfollow_lists(&mut self) {
+        if let Some((_, closer)) = self.watch.take() {
+            closer.close();
+        }
+        self.lists_error = None;
+    }
+
+    fn lists_told(&mut self, watch: u64, told: Result<Lists, ControllerError>) {
+        if self.watch.as_ref().is_none_or(|(w, _)| *w != watch) {
+            return;
+        }
+        match told {
+            Ok(lists) => {
+                self.lists = Some(lists);
+                self.lists_error = None;
+            }
+            // The next reason to converge follows them again.
+            Err(e) => {
+                self.watch = None;
+                self.lists_lost(e);
+            }
+        }
+        self.sync_routes();
+    }
+
+    fn lists_lost(&mut self, error: ControllerError) {
+        let message = format!("the addresses of the rule lists are not followed: {error}");
+        log::warn(&message);
+        self.lists_error = Some(message);
+    }
+
+    /// Routes follow the model and the lists (B51, B60).
     fn sync_routes(&mut self) {
+        if self.iface.is_none() {
+            return;
+        }
+        let model = self.store.get().model.clone();
+        // Without the lists their routes would be taken for unwanted: wait for
+        // the report, unless none is coming.
+        if model.routes_by_lists() && self.lists.is_none() && self.lists_error.is_none() {
+            return;
+        }
+        let none = Lists::new();
+        let (wanted, states) = model.routes(self.lists.as_ref().unwrap_or(&none));
+        for list in &states {
+            if let Some(why) = &list.over_limit
+                && !self.list_states.contains(list)
+            {
+                log::warn(format_args!("the rule list {}: {why}", list.tag));
+            }
+        }
+        self.list_states = states;
+        self.routes.wanted = wanted;
+        self.routes.refused = false;
+        // Each route is recorded before it is asked for.
+        let owned: BTreeSet<String> = self.store.get().owned.routes.iter().cloned().collect();
+        if !self.routes.wanted.is_subset(&owned) {
+            let all: Vec<String> = owned.union(&self.routes.wanted).cloned().collect();
+            if let Err(e) = self.record(move |o| o.routes = all) {
+                return self.problem("shoes.ndms", e);
+            }
+        }
+        self.route_step();
+    }
+
+    /// One write, removals before additions, and a message for the next.
+    fn route_step(&mut self) {
         let Some(iface) = self.iface.clone() else {
             return;
         };
-        let wanted = self.store.get().model.routes();
-        if self.routed.as_ref() == Some(&wanted) {
+        let remove: Vec<String> = if self.routes.refused {
+            Vec::new()
+        } else {
+            let unwanted = self.routes.to_remove().take(tun::ROUTE_BATCH);
+            unwanted.cloned().collect()
+        };
+        if remove.is_empty() {
+            let add = self.routes.to_add().take(tun::ROUTE_BATCH);
+            let add: Vec<String> = add.cloned().collect();
+            // Any of them may be there from here on, whatever the answer.
+            self.routes.doubtful.extend(add.iter().cloned());
+            if let Err(e) = self.block(tun::route(&self.core, &iface.id, &[], &add)) {
+                return self.problem("shoes.ndms", e);
+            }
+            for route in add {
+                self.routes.doubtful.remove(&route);
+                self.routes.added.insert(route);
+            }
+        } else if let Err(e) = self.block(tun::route(&self.core, &iface.id, &remove, &[])) {
+            self.routes.refused = true;
+            self.problem("shoes.ndms", e);
+        } else {
+            for route in &remove {
+                self.routes.added.remove(route);
+                self.routes.doubtful.remove(route);
+            }
+        }
+        let more = self.routes.to_add().next().is_some()
+            || !self.routes.refused && self.routes.to_remove().next().is_some();
+        if more {
+            if !std::mem::replace(&mut self.routes.queued, true) {
+                let _ = self.host.0.send(Msg::Routes);
+            }
             return;
         }
-        if let Err(e) = self.write_routes(&iface.id, &wanted) {
-            return self.problem("shoes.ndms", e);
+        if self.routes.pending() > 0 {
+            return;
         }
-        self.routed = Some(wanted);
-    }
-
-    fn write_routes(&mut self, id: &str, wanted: &BTreeSet<String>) -> Result<(), CoreError> {
-        let owned: BTreeSet<String> = self.store.get().owned.routes.iter().cloned().collect();
-        let all: Vec<String> = owned.union(wanted).cloned().collect();
-        self.record(move |o| o.routes = all)?;
-        let gone: Vec<String> = owned.difference(wanted).cloned().collect();
-        self.block(tun::route(&self.core, id, &gone, false))?;
-        let new: Vec<String> = match &self.routed {
-            Some(routed) => wanted.difference(routed).cloned().collect(),
-            None => wanted.iter().cloned().collect(),
-        };
-        self.block(tun::route(&self.core, id, &new, true))?;
-        let kept: Vec<String> = wanted.iter().cloned().collect();
-        self.record(move |o| o.routes = kept)
+        let kept: Vec<String> = self.routes.wanted.iter().cloned().collect();
+        if self.store.get().owned.routes != kept
+            && let Err(e) = self.record(move |o| o.routes = kept)
+        {
+            self.problem("shoes.ndms", e);
+        }
     }
 
     fn stop_engine(&mut self) {
@@ -509,6 +691,7 @@ impl Manager {
         self.dirty = false;
         self.answered = false;
         self.wanted = None;
+        self.unfollow_lists();
     }
 
     /// Removes the routes and the interface.
@@ -516,7 +699,8 @@ impl Manager {
         let found = self.block(tun::find(&self.core))?;
         let owned = self.store.get().owned.clone();
         if let Some(id) = &owned.tun {
-            self.block(tun::route(&self.core, id, &owned.routes, false))?;
+            let removed = remove_routes(&self.core, Some(&self.store), id, &owned.routes);
+            self.block(removed)?;
         }
         // The recorded one too: the core's list can lag behind.
         let mut ids: BTreeSet<String> = found.into_iter().map(|i| i.id).collect();
@@ -529,7 +713,12 @@ impl Manager {
         }
         self.iface = None;
         self.configured = None;
-        self.routed = None;
+        self.routes = Routes {
+            queued: self.routes.queued,
+            ..Routes::default()
+        };
+        self.lists = None;
+        self.list_states.clear();
         self.unavailable.clear();
         Ok(())
     }
@@ -669,7 +858,10 @@ impl Manager {
             self.stop_engine();
             self.iface = None;
             self.configured = None;
-            self.routed = None;
+            self.routes = Routes {
+                queued: self.routes.queued,
+                ..Routes::default()
+            };
             self.converge();
         }
     }
@@ -716,6 +908,7 @@ impl Manager {
             Ok(Some(Reload::Applied) | None) => {
                 self.answered = true;
                 self.last_error = None;
+                self.follow_lists();
                 self.sync_routes();
                 self.prune_rule_cache();
             }
@@ -746,7 +939,12 @@ impl Manager {
         let Some(supervisor) = &mut self.supervisor else {
             return;
         };
-        match supervisor.on_exited(run) {
+        let ended = supervisor.on_exited(run);
+        let running = supervisor.id().is_some();
+        if !matches!(ended, Ok(Exited::Expected)) {
+            self.unfollow_lists();
+        }
+        match ended {
             Ok(Exited::Expected) => {}
             Ok(Exited::Restarted(status)) => {
                 self.starting = true;
@@ -776,7 +974,7 @@ impl Manager {
                 );
             }
             Err(e) => {
-                self.starting = supervisor.id().is_some();
+                self.starting = running;
                 self.answered = false;
                 self.problem("shoes.exited", e);
             }
