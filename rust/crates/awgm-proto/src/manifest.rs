@@ -128,6 +128,7 @@ pub enum ShellSection {
     Internet,
     Servers,
     Home,
+    Rules,
     System,
 }
 
@@ -410,6 +411,16 @@ mod tests {
         assert_eq!(Capability::NdmsWrite.as_str(), "ndms.write");
         assert_eq!(Capability::TunnelsRead.as_str(), "tunnels.read");
         assert_eq!(Capability::NdmsRead.as_str(), "ndms.read");
+    }
+
+    // П14: разделы оболочки — закрытый список. Мутации: убрать `Rules`; добавить `Manage` → красный.
+    #[test]
+    fn shell_sections_match_panel() {
+        let section = |s: &str| Manifest::parse(&with(|v| v["menu"][0]["section"] = json!(s))).map(|m| m.menu[0].section.clone());
+        for s in ["status", "internet", "servers", "home", "rules", "system"] {
+            assert_eq!(serde_json::to_value(section(s).unwrap()).unwrap(), json!(s));
+        }
+        assert!(matches!(section("manage"), Err(ManifestError::Json(_))));
     }
 
     // Мутация: снять `deny_unknown_fields` у `Manifest` → красный.

@@ -1,0 +1,15 @@
+[package]
+name = "awgm-mod-terminal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "macros"] }
+awgm-proto = { path = "../awgm-proto" }
+
+[dev-dependencies]
+awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
+awgm-devkit = { path = "../awgm-devkit" }
+tokio = { version = "1", features = ["macros", "io-util"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }

@@ -33,6 +33,7 @@ rust/
   crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
   crates/awgm-mod-firc/  FIRC module logic without the socket (package, versions, fircd process);
                          not wired to the core yet
+  crates/awgm-mod-terminal/  router shell on a panel page; so far start and stop only
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
@@ -41,10 +42,9 @@ scripts/split-ui.mjs     splits one frontend build into the shell and module par
 ```
 
 Not in the tree yet (see the status table and §9 in `MODULES.md`): login and origin checks, serving
-the panel from the core, the panel shell on the 3.0 API, router builds of module binaries, the 3.0
-core package. Do not invent stand-ins for them. Module packaging, installation, update and removal
-work, but only through the HTTP API. A module can be written and run against the core on your machine
-today — `MODULES.md` §7.
+the panel from the core, the panel shell on the 3.0 API, the 3.0 core package. Do not invent
+stand-ins for them. Module packaging, installation, update and removal work, but only through the
+HTTP API. A module can be written and run against the core on your machine today — `MODULES.md` §7.
 
 ## Build and checks
 
@@ -62,7 +62,7 @@ also GNU tar and `jq`.
 ```
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
-cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-devkit --features awgm-core/dev
+cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-terminal -p awgm-devkit --features awgm-core/dev
 bash scripts/pack-modules.test.sh
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings
@@ -73,9 +73,9 @@ and `file:///` archive links; it must never reach a release binary (`scripts/rus
 not silence clippy with `#[allow]` unless a comment next to it says why.
 
 Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/rust/<arch>/<bin>`,
-static musl. It ships `awgm-core` and `awgm-fetch` only and selects them with `-p`: without `-p`
-cargo builds the whole workspace and merges the dependency features of modules and devkit into the
-core. Do the same when you measure the size by hand.
+static musl. It builds `awgm-core` and `awgm-fetch`, then the release modules (`MODS`) in a separate
+cargo call, and selects them with `-p`: in one call, or without `-p`, cargo merges the dependency
+features of modules and devkit into the core. Do the same when you measure the size by hand.
 - `aarch64` builds on stable with `rust-lld`.
 - `mipsel` / `mips` are tier 3: a pinned nightly (`nightly-2026-12-10`, `-Z build-std`) with the
   `rust-src` component, plus a musl soft-float cross GCC at
