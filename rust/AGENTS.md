@@ -16,28 +16,33 @@ rust/
     src/bus.rs           event bus: modules, the panel, the module supervisor
     src/coresock.rs      core.sock: the API modules call (caller identity, capabilities)
     src/http.rs          public HTTP API, /api/events
-    src/module/          module supervisor and the /api/m/<name>/* proxy
+    src/module/          module supervisor, installer, files on disk, the /api/m/<name>/* proxy
     src/testutil.rs      core-only test helpers (hook captures, source guards)
     src/ndms/            the single channel to the router (RCI), save coordination, hooks
     src/tunnel/          tunnel lifecycle
     tests/               integration tests against the built binary
-  crates/awgm-fetch/     HTTPS download helper, a separate binary so TLS stays out of the core
-  crates/awgm-proto/     the module contract as types: wire formats, manifest, environment, exit
-                         codes, the `Core` client, module log; feature `testkit` = fake core.sock
+  crates/awgm-fetch/     HTTPS download and module archive unpacking, a separate binary so TLS, zstd
+                         and tar stay out of the core
+  crates/awgm-proto/     the module contract as types: wire formats, manifest, release catalog,
+                         environment, exit codes, the `Core` client, module log; feature
+                         `testkit` = fake core.sock
   crates/awgm-store/     atomic JSON store: owner task, update(|data| …) with a pure mutator
   crates/awgm-devkit/    dev tool and test library: fake RCI, fake /auth, hook spool, temp dir;
-                         `up` / `hook` / `ndms` commands. Not shipped
+                         `up` / `hook` / `ndms` and `stamp` / `catalog` (packaging) commands.
+                         Not shipped
   crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
   crates/awgm-mod-firc/  FIRC module logic without the socket (package, versions, fircd process);
                          not wired to the core yet
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
+scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
 scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `dev` feature
 scripts/split-ui.mjs     splits one frontend build into the shell and module parts
 ```
 
 Not in the tree yet (see the status table and §9 in `MODULES.md`): login and origin checks, serving
-the panel from the core, module packaging / installation / update, the panel shell on the 3.0 API.
+the panel from the core, the panel shell on the 3.0 API, router builds of module binaries, the 3.0
+core package. Module packaging, installation, update and removal work, but only through the HTTP API.
 Do not invent stand-ins for them. A module can be written and run against the core on your machine
 today — `MODULES.md` §7.
 
@@ -50,18 +55,22 @@ cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
 
-CI then repeats both with the `dev` feature of the core and the devkit end-to-end test. That test
-starts ready-made binaries, so build them first:
+CI then repeats both with the `dev` feature of the core, and once more with the devkit end-to-end
+test. That test starts ready-made binaries, so build them first. The tests need `zstd`, and packaging
+also GNU tar and `jq`.
 
 ```
-cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-mod-hello --features awgm-core/dev
+cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev
+cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
+cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-devkit --features awgm-core/dev
+bash scripts/pack-modules.test.sh
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings
 ```
 
-All of them must pass. The `dev` feature only allows running an unsigned module; it must never
-reach a release binary (`scripts/rust-dev-gate.sh`). Do not silence clippy with `#[allow]` unless a
-comment next to it says why.
+All of them must pass. The `dev` feature only allows running a module outside the release catalog
+and `file:///` archive links; it must never reach a release binary (`scripts/rust-dev-gate.sh`). Do
+not silence clippy with `#[allow]` unless a comment next to it says why.
 
 Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/rust/<arch>/<bin>`,
 static musl. It ships `awgm-core` and `awgm-fetch` only and selects them with `-p`: without `-p`
