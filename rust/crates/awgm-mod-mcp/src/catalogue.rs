@@ -5,7 +5,7 @@
 //! Инструментов вызова три, а не один: клиент решает, спрашивать ли пользователя, по
 //! аннотациям того инструмента, который видит.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
@@ -16,6 +16,8 @@ const DESCRIBE: &str = "describe_tool";
 const CALL_READ: &str = "call_read_tool";
 const CALL_CHANGE: &str = "call_change_tool";
 const CALL_SENSITIVE: &str = "call_sensitive_tool";
+/// Начало имени стороннего модуля (`MODULES.md` §0).
+const THIRD_PARTY: &str = "x-";
 /// Больше имён за раз вернули бы в ответе тот самый полный каталог.
 const DESCRIBE_MAX: usize = 8;
 
@@ -52,6 +54,8 @@ impl fmt::Display for Tier {
 
 #[derive(Debug, Clone)]
 pub struct Entry {
+    /// Чей инструмент: `core` или имя модуля.
+    pub owner: String,
     pub tool: Tool,
     /// Ничего не меняет, но отдаёт приватные ключи или пароли.
     pub credentials: bool,
@@ -73,10 +77,6 @@ impl Entry {
         }
     }
 }
-
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("инструмент {0} уже есть в каталоге")]
-pub struct DuplicateTool(pub String);
 
 /// Что делать с `tools/call`.
 #[derive(Debug)]
@@ -125,17 +125,24 @@ fn object(v: Value) -> JsonObject {
 }
 
 impl Catalogue {
-    pub fn new(entries: impl IntoIterator<Item = Entry>) -> Result<Self, DuplicateTool> {
+    /// Второе значение — имена, не принятые в каталог (B35): для строки `W` в журнале.
+    pub fn new(entries: impl IntoIterator<Item = Entry>) -> (Self, Vec<String>) {
         let mut map = BTreeMap::new();
+        let mut refused = BTreeSet::new();
         for e in entries {
+            // B39: аннотациям стороннего модуля верить нельзя, а по ним решается область ключа.
+            if e.owner.starts_with(THIRD_PARTY) {
+                continue;
+            }
             let name = e.tool.name.to_string();
             let meta = [DESCRIBE, CALL_READ, CALL_CHANGE, CALL_SENSITIVE].contains(&name.as_str());
-            if meta || map.contains_key(&name) {
-                return Err(DuplicateTool(name));
+            if meta || refused.contains(&name) || map.remove(&name).is_some() {
+                refused.insert(name);
+            } else {
+                map.insert(name, e);
             }
-            map.insert(name, e);
         }
-        Ok(Self { entries: map })
+        (Self { entries: map }, refused.into_iter().collect())
     }
 
     /// Ответ `tools/list` (B25): `core` в заданном порядке, затем служебные. Имени из `core`
@@ -302,7 +309,7 @@ mod tests {
         let mut tool = Tool::new(name, format!("does {name}"), schema.clone());
         tool.output_schema = Some(schema.into());
         tool.annotations = ann;
-        Entry { tool, credentials }
+        Entry { owner: "core".to_owned(), tool, credentials }
     }
 
     fn read() -> Option<ToolAnnotations> {
@@ -320,7 +327,7 @@ mod tests {
             entry("bare", None, false),
             entry("half", Some(ToolAnnotations::new().read_only(false)), false),
         ])
-        .unwrap()
+        .0
     }
 
     fn args(v: Value) -> JsonObject {
@@ -476,11 +483,32 @@ mod tests {
         }
     }
 
+    // B35. Мутации: отказывать всему каталогу, оставлять первое или последнее из одноимённых,
+    // забыть служебное имя в списке → красный.
     #[test]
-    fn b35_duplicate_and_reserved_names_are_refused() {
-        for (a, b) in [("x", "x"), ("x", CALL_READ), ("x", DESCRIBE)] {
-            let r = Catalogue::new([entry(a, read(), false), entry(b, read(), false)]);
-            assert_eq!(r.err(), Some(DuplicateTool(b.to_owned())));
+    fn b35_clashing_name_is_dropped_alone() {
+        let e = |n| entry(n, read(), false);
+        let (c, refused) = Catalogue::new([e("dup"), e("ok"), e("dup")]);
+        assert_eq!(refused, ["dup"]);
+        assert_eq!(c.entries.keys().collect::<Vec<_>>(), ["ok"]);
+        assert!(c.route("dup", JsonObject::new(), false).is_none());
+        // Третий одноимённый не возвращается в освободившееся место.
+        let (c, refused) = Catalogue::new([e("dup"), e("dup"), e("dup")]);
+        assert_eq!((c.entries.len(), refused), (0, vec!["dup".to_owned()]));
+        for meta in [DESCRIBE, CALL_READ, CALL_CHANGE, CALL_SENSITIVE] {
+            let (c, refused) = Catalogue::new([e(meta), e("ok")]);
+            assert_eq!(refused, [meta]);
+            assert_eq!(c.entries.keys().collect::<Vec<_>>(), ["ok"], "{meta}");
         }
+    }
+
+    // B39. Мутация: не смотреть на владельца или отсеивать после проверки имён → красный.
+    #[test]
+    fn b39_third_party_tools_are_not_taken() {
+        let of = |owner: &str, name| Entry { owner: owner.to_owned(), ..entry(name, read(), false) };
+        let (c, refused) = Catalogue::new([of("core", "get_logs"), of("x-foo", "get_logs"), of("x-foo", "own"), of("firc", "list_firc_tunnels")]);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(c.entries.keys().collect::<Vec<_>>(), ["get_logs", "list_firc_tunnels"]);
+        assert_eq!(c.entries["get_logs"].owner, "core");
     }
 }
