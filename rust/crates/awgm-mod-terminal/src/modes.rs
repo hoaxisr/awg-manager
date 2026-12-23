@@ -18,6 +18,8 @@ enum State {
     Csi,
     /// После `ESC [ ?`: текущее число и режимы, названные до него.
     Private { num: u16, named: u8 },
+    /// После `ESC [ !`.
+    Soft,
 }
 
 pub struct Modes {
@@ -30,8 +32,9 @@ impl Modes {
         Modes { on: INITIAL, state: State::Text }
     }
 
-    /// Всё, кроме `ESC [ ? числа h|l`, — текст. Управляющие байты — как у xterm: `ESC` начинает
-    /// последовательность заново, CAN и SUB её отменяют, остальные внутри неё ничего не меняют.
+    /// Всё, кроме `ESC [ ? числа h|l` и сбросов `ESC c`, `ESC [ ! p`, — текст. Управляющие байты — как
+    /// у xterm: `ESC` начинает последовательность заново, CAN и SUB её отменяют, остальные внутри неё
+    /// ничего не меняют. Сбросы — как у xterm.js: полный не трогает видимость курсора, мягкий — экран и мышь.
     pub fn feed(&mut self, bytes: &[u8]) {
         for &b in bytes {
             self.state = match (self.state, b) {
@@ -39,6 +42,15 @@ impl Modes {
                 (_, 0x18 | 0x1a) => State::Text,
                 (s, 0..=0x1f | 0x7f) => s,
                 (State::Esc, b'[') => State::Csi,
+                (State::Esc, b'c') => {
+                    self.on &= bit(25);
+                    State::Text
+                }
+                (State::Csi, b'!') => State::Soft,
+                (State::Soft, b'p') => {
+                    self.on = self.on & !(bit(1) | bit(2004)) | bit(25);
+                    State::Text
+                }
                 (State::Csi, b'?') => State::Private { num: 0, named: 0 },
                 (State::Private { num, named }, b'0'..=b'9') => {
                     State::Private { num: num.saturating_mul(10).saturating_add((b - b'0').into()), named }
@@ -179,6 +191,25 @@ mod tests {
             assert_eq!(after(&[seq, "\x1b[?1h"]), "\x1b[0m\x1b[?1h", "{seq:?}");
         }
         assert!(size_of::<Modes>() <= 32);
+    }
+
+    // Сброс — как у xterm.js 6.0.0. Мутации: любая из двух не сбрасывает; `ESC c` открывает курсор;
+    // `ESC [ ! p` не открывает его, гасит всё или оставляет 2004; `p` без `!`; `!` пропускается;
+    // сброс `state` в начале `feed` → красный.
+    #[test]
+    fn modes_reset_like_xterm() {
+        for (seq, want) in [
+            ("\x1bc", "\x1b[0m\x1b[?25l"),
+            ("\x1b[!p", "\x1b[0m\x1b[?1049h\x1b[?1000h\x1b[?1006h"),
+            ("\x1b[!p\x1bc", NONE),
+        ] {
+            for i in 0..=seq.len() {
+                assert_eq!(after(&[ALL, &seq[..i], &seq[i..]]), want, "{seq:?} {i}");
+            }
+        }
+        for seq in ["c", "\x1b[c", "\x1b(c", "\x1b[?c", "\x1b[p", "\x1b[!q", "\x1b[!!p", "\x1b[?!p", "\x1b[$p", "\x1b[!\x18p"] {
+            assert_eq!(after(&[ALL, seq]), ALL, "{seq:?}");
+        }
     }
 
     // Как у xterm. Мутации: `ESC` посреди последовательности — просто незнакомый байт; CAN и SUB
