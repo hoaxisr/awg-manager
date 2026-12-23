@@ -180,10 +180,17 @@ impl Manifest {
                 return Err(ManifestError::Invalid(format!("{field}: {why}")));
             }
         }
-        for (field, s) in [("author", self.author.as_ref()), ("title.ru", Some(&self.title.ru)), ("title.en", Some(&self.title.en))] {
-            if let Some(s) = s.filter(|s| !text_ok(s)) {
-                return bad(field.to_owned(), s, "1…64 символа, не одни пробелы, без управляющих и невидимых");
-            }
+        let text = |field: String, s: &str, max: usize| {
+            if text_ok(s, max) { Ok(()) } else { bad(field, s, &format!("длина — 1…{max}, не одни пробелы, без управляющих и невидимых")) }
+        };
+        let label = |field: &str, l: &L10n| text(format!("{field}.ru"), &l.ru, LABEL_MAX).and_then(|()| text(format!("{field}.en"), &l.en, LABEL_MAX));
+        if let Some(a) = &self.author {
+            text("author".to_owned(), a, LABEL_MAX)?;
+        }
+        label("title", &self.title)?;
+        // Описания может и не быть.
+        for (l, s) in [("ru", &self.description.ru), ("en", &self.description.en)].into_iter().filter(|(_, s)| !s.is_empty()) {
+            text(format!("description.{l}"), s, TEXT_MAX)?;
         }
         let key = format!("{}.", self.name);
         for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
@@ -210,6 +217,8 @@ impl Manifest {
             if !p.starts_with(&public) {
                 return bad(format!("public[{i}]"), p, &format!("путь должен начинаться с {public:?}"));
             }
+            // По этому списку решают, ставить ли сторонний модуль (Q13).
+            text(format!("public[{i}]"), p, TEXT_MAX)?;
         }
         for (i, r) in self.ui.routes.iter().enumerate() {
             if !r.starts_with('/') {
@@ -220,11 +229,16 @@ impl Manifest {
             if !m.href.starts_with('/') {
                 return bad(format!("menu[{i}].href"), &m.href, "адрес должен начинаться с /");
             }
+            label(&format!("menu[{i}].label"), &m.label)?;
+            if let Section::New { label: l, .. } = &m.section {
+                label(&format!("menu[{i}].section.label"), l)?;
+            }
         }
         if let Some(x) = &self.exclusive {
             if x.group.is_empty() || !x.group.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
                 return bad("exclusive.group".to_owned(), &x.group, "символы группы — [a-z0-9-]");
             }
+            text("exclusive.group".to_owned(), &x.group, LABEL_MAX)?;
             for (i, l) in x.locks.iter().enumerate() {
                 let p = Path::new(&l.path);
                 if !p.is_absolute() || p.file_name().is_none() || p.components().any(|c| c == Component::ParentDir) {
@@ -233,9 +247,8 @@ impl Manifest {
                 if x.locks[..i].iter().any(|o| Path::new(&o.path) == p) {
                     return bad(format!("exclusive.locks[{i}].path"), &l.path, "замок назван дважды");
                 }
-                if l.title.is_empty() {
-                    return bad(format!("exclusive.locks[{i}].title"), &l.title, "название обязательно");
-                }
+                text(format!("exclusive.locks[{i}].path"), &l.path, TEXT_MAX)?;
+                text(format!("exclusive.locks[{i}].title"), &l.title, LABEL_MAX)?;
             }
         }
         if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {
@@ -245,11 +258,18 @@ impl Manifest {
     }
 }
 
-/// Строка для панели, по которой решают, чей это модуль: видна целиком и не меняет вид соседних
-/// (нулевой ширины и направляющие символы — отказ).
-fn text_ok(s: &str) -> bool {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
-    !s.trim().is_empty() && s.chars().count() <= 64 && !s.chars().any(hidden)
+/// Пределы строк, которые видит человек, в символах: имена и подписи; описание и пути.
+const LABEL_MAX: usize = 64;
+const TEXT_MAX: usize = 256;
+
+/// Строка для панели видна целиком, не рвётся и не меняет вид соседних (мягкий перенос, символы
+/// нулевой ширины, направляющие, разделители строк — отказ).
+fn text_ok(s: &str, max: usize) -> bool {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    };
+    !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden)
 }
 
 /// П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
@@ -453,27 +473,62 @@ mod tests {
     #[test]
     fn manifest_shown_text_visible() {
         type Put = fn(&mut Value, &str);
-        let fields: [(&str, Put); 3] = [
-            ("author", |v, s| v["author"] = json!(s)),
-            ("title.ru", |v, s| v["title"]["ru"] = json!(s)),
-            ("title.en", |v, s| v["title"]["en"] = json!(s)),
+        fn lock(v: &mut Value, path: &str, title: &str) {
+            v["exclusive"] = json!({"group": "g", "locks": [{"path": path, "title": title}]});
+        }
+        fn section(v: &mut Value, ru: &str, en: &str) {
+            v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": ru, "en": en}, "icon": "globe"});
+        }
+        // Поле, предел, обязательное начало, запись.
+        let fields: [(&str, usize, &str, Put); 12] = [
+            ("author", 64, "", |v, s| v["author"] = json!(s)),
+            ("title.ru", 64, "", |v, s| v["title"]["ru"] = json!(s)),
+            ("title.en", 64, "", |v, s| v["title"]["en"] = json!(s)),
+            ("description.ru", 256, "", |v, s| v["description"]["ru"] = json!(s)),
+            ("description.en", 256, "", |v, s| v["description"]["en"] = json!(s)),
+            ("menu[0].label.ru", 64, "", |v, s| v["menu"][0]["label"]["ru"] = json!(s)),
+            ("menu[0].label.en", 64, "", |v, s| v["menu"][0]["label"]["en"] = json!(s)),
+            ("menu[0].section.label.ru", 64, "", |v, s| section(v, s, "a")),
+            ("menu[0].section.label.en", 64, "", |v, s| section(v, "a", s)),
+            ("exclusive.locks[0].title", 64, "", |v, s| lock(v, "/tmp/x", s)),
+            ("exclusive.locks[0].path", 256, "/", |v, s| lock(v, s, "X")),
+            ("public[0]", 256, "/api/m/x-foo/", |v, s| v["public"] = json!([s])),
         ];
-        let long = "a".repeat(65);
-        let mut bad: Vec<String> = ["", " ", "\u{a0}\u{3000} ", "a\nb", long.as_str()].map(str::to_owned).into();
-        for r in ['\u{200B}'..='\u{200F}', '\u{202A}'..='\u{202E}', '\u{2066}'..='\u{2069}', '\u{FEFF}'..='\u{FEFF}'] {
+        let mut bad = vec!["a\nb".to_owned()];
+        for r in [
+            '\u{AD}'..='\u{AD}',
+            '\u{61C}'..='\u{61C}',
+            '\u{200B}'..='\u{200F}',
+            '\u{2028}'..='\u{202E}',
+            '\u{2060}'..='\u{2064}',
+            '\u{2066}'..='\u{2069}',
+            '\u{FEFF}'..='\u{FEFF}',
+        ] {
             bad.extend(r.map(|c| format!("a{c}b")));
         }
-        for (field, put) in fields {
-            for s in &bad {
-                match Manifest::parse(&third(|v| put(v, s))) {
+        for (field, max, head, put) in fields {
+            let mut bad = bad.clone();
+            bad.push("я".repeat(max + 1 - head.len()));
+            if head.is_empty() {
+                bad.extend([" ", "\u{a0}\u{3000} "].map(str::to_owned));
+            }
+            // Описания может и не быть.
+            if head.is_empty() && !field.starts_with("description") {
+                bad.push(String::new());
+            }
+            for s in bad.iter().map(|s| format!("{head}{s}")) {
+                match Manifest::parse(&third(|v| put(v, &s))) {
                     Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{field} {s:?}: {e}"),
                     r => panic!("{field} {s:?}: {r:?}"),
                 }
             }
-            for s in ["я".repeat(64), "Ünï «Ко» — 日本 & Co.".to_owned()] {
-                Manifest::parse(&third(|v| put(v, &s))).unwrap();
+            for s in ["я".repeat(max - head.len()), "Ünï «Ко» — 日本 & Co.".to_owned()] {
+                Manifest::parse(&third(|v| put(v, &format!("{head}{s}")))).unwrap();
             }
         }
+        Manifest::parse(&third(|v| v["description"] = json!({"ru": "", "en": ""}))).unwrap();
+        let group = |n: usize| Manifest::parse(&third(|v| v["exclusive"] = json!({"group": "g".repeat(n)})));
+        assert!(group(64).is_ok() && group(65).is_err());
         // Название модуля каталога — по тому же правилу.
         assert!(Manifest::parse(&with(|v| v["title"]["ru"] = json!("\u{202E}x"))).is_err());
     }
