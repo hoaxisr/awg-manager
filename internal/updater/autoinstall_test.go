@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -384,6 +386,38 @@ func TestRunAutoInstallSlot_ManagerUpdateAvailable_StampsMarkerBeforeApply(t *te
 	}
 }
 
+// logHook вызывает fn на каждую запись журнала.
+type logHook func(message string)
+
+func (h logHook) AppLog(_ logging.Level, _, _, _, _, message string) { h(message) }
+
+// Автоустановка ставит ту версию, которую сама проверила и записала в метку,
+// даже если параллельная проверка из панели успела сменить кэш.
+func TestRunAutoInstallSlot_InstallsVersionItChecked(t *testing.T) {
+	var installed string
+	oldStart := startDetachedUpgrade
+	startDetachedUpgrade = func(ipkPath string, _ func(error)) error { installed = filepath.Base(ipkPath); return nil }
+	t.Cleanup(func() { startDetachedUpgrade = oldStart })
+	dl := managerUpdateDownloader(t, "9.9.9", fakeIPKDownload(t))
+	svc := &Service{
+		version:    "2.12.0",
+		dataDir:    t.TempDir(),
+		downloader: dl,
+		changelog:  newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, dl),
+	}
+	svc.appLog = logging.NewScopedLogger(logHook(func(message string) {
+		if strings.HasPrefix(message, "автообновление: awg-manager") {
+			svc.cached = &UpdateInfo{LatestVersion: "10.0.0", DownloadURL: "http://repo.local/awg-manager_10.0.0.ipk", SHA256: fakeIPKSum}
+		}
+	}), logging.GroupSystem, logging.SubUpdate)
+
+	svc.runAutoInstallSlotForced()
+
+	if !strings.HasPrefix(installed, "awg-manager_9.9.9_") {
+		t.Fatalf("установлен %q, проверялась и записана 9.9.9", installed)
+	}
+}
+
 func TestRunAutoInstallSlot_ManagerBusy_SkipsWithoutStamp(t *testing.T) {
 	dl := managerUpdateDownloader(t, "9.9.9", nil)
 	svc := &Service{
@@ -420,7 +454,7 @@ func TestRunAutoInstallSlot_RestoreRunning_SkipsWithoutStamp(t *testing.T) {
 	if marker := svc.readAutoInstallMarker(); marker != nil {
 		t.Fatalf("expected no marker while a restore runs, got %+v", marker)
 	}
-	if err := svc.ApplyUpgrade(context.Background()); !errors.Is(err, ErrRestoreInProgress) {
+	if err := svc.ApplyUpgrade(context.Background(), ""); !errors.Is(err, ErrRestoreInProgress) {
 		t.Fatalf("ApplyUpgrade during a restore: err = %v, want ErrRestoreInProgress", err)
 	}
 }

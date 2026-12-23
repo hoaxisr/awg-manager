@@ -73,7 +73,7 @@ func TestApplyUpgrade_FailureReachesLastUpgradeFailure(t *testing.T) {
 	s.cached = &UpdateInfo{DownloadURL: "http://repo.example/aarch64-k3.10/awg-manager_2.21.0_aarch64-3.10-kn.ipk", SHA256: fakeIPKSum}
 	s.snapshot = nil
 
-	if err := s.ApplyUpgrade(context.Background()); err != nil {
+	if err := s.ApplyUpgrade(context.Background(), ""); err != nil {
 		t.Fatalf("ApplyUpgrade: %v", err)
 	}
 	f := s.LastUpgradeFailure()
@@ -85,7 +85,7 @@ func TestApplyUpgrade_FailureReachesLastUpgradeFailure(t *testing.T) {
 	}
 
 	startDetachedUpgrade = func(_ string, _ func(error)) error { return nil }
-	if err := s.ApplyUpgrade(context.Background()); err != nil {
+	if err := s.ApplyUpgrade(context.Background(), ""); err != nil {
 		t.Fatalf("second ApplyUpgrade: %v", err)
 	}
 	if f := s.LastUpgradeFailure(); f.Reason != "" {

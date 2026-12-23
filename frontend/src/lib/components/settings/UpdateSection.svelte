@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
+	import { apiErrorCode } from '$lib/api/clientCore';
 	import { notifications } from '$lib/stores/notifications';
 	import { Modal, Button } from '$lib/components/ui';
 	import ChangelogModal from './ChangelogModal.svelte';
@@ -19,6 +20,8 @@
 	// Обновление идёт минуту и дольше — признак переживает уход со вкладки.
 	const op = pageState('update-op', () => ({ checking: false, upgrading: false }));
 	let showConfirm = $state(false);
+	// Версия, показанная в окне подтверждения: ставится ровно она.
+	let confirmVersion = $state('');
 	let showChangelog = $state(false);
 
 	const failureHint = $derived(
@@ -62,11 +65,13 @@
 
 	function confirmUpgrade() {
 		if (op.checking || !updateInfo?.available) return;
+		confirmVersion = updateInfo.latestVersion ?? '';
 		showConfirm = true;
 	}
 
 	async function applyUpgrade() {
 		if (op.checking || !updateInfo?.available) return;
+		const version = confirmVersion;
 		showConfirm = false;
 		op.upgrading = true;
 
@@ -78,8 +83,14 @@
 		} catch { /* proceed anyway */ }
 
 		try {
-			await api.applyUpdate();
+			await api.applyUpdate(version);
 		} catch (e) {
+			if (apiErrorCode(e) === 'UPDATE_VERSION_CHANGED') {
+				updateInfo = await api.checkUpdate(false).catch(() => updateInfo);
+				notifications.error(m.settings_update_version_changed());
+				op.upgrading = false;
+				return;
+			}
 			notifications.error(m.settings_update_start_failed({ error: downloadErrorToText(e) }));
 			op.upgrading = false;
 			return;
@@ -198,7 +209,7 @@
 	onclose={() => showConfirm = false}
 >
 	<p class="modal-text">
-		{m.settings_update_confirm_text({ version: updateInfo?.latestVersion ?? '' })}
+		{m.settings_update_confirm_text({ version: confirmVersion })}
 	</p>
 
 	{#snippet actions()}

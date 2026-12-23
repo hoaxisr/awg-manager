@@ -331,7 +331,7 @@ func TestApplyUpgrade_SnapshotsBeforeInstall(t *testing.T) {
 		return backup.Snapshot{}, errors.New("мало места")
 	}
 	s.cached = &UpdateInfo{DownloadURL: "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk", SHA256: fakeIPKSum}
-	if err := s.ApplyUpgrade(context.Background()); err != nil {
+	if err := s.ApplyUpgrade(context.Background(), ""); err != nil {
 		t.Fatalf("ApplyUpgrade: %v", err)
 	}
 	if strings.Join(calls, ",") != "snapshot,install" {
@@ -379,7 +379,7 @@ func TestApplyUpgrade_SnapshotDisabledInSettings(t *testing.T) {
 		return backup.Snapshot{}, nil
 	}
 	s.cached = &UpdateInfo{DownloadURL: "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk", SHA256: fakeIPKSum}
-	if err := s.ApplyUpgrade(context.Background()); err != nil {
+	if err := s.ApplyUpgrade(context.Background(), ""); err != nil {
 		t.Fatalf("ApplyUpgrade: %v", err)
 	}
 	if strings.Join(calls, ",") != "install" {

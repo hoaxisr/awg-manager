@@ -212,8 +212,9 @@ export class SystemClient extends TunnelsClient {
 		return this.request(`/system/update/check${query}`);
 	}
 
-	async applyUpdate(): Promise<{ status: string }> {
-		return this.request('/system/update/apply', { method: 'POST' });
+	/** version — та, что подтвердил человек; на сервере уже другая → 409 UPDATE_VERSION_CHANGED. */
+	async applyUpdate(version: string): Promise<{ status: string }> {
+		return this.request('/system/update/apply', { method: 'POST', body: JSON.stringify({ version }) });
 	}
 
 	async getUpdateChangelog(from: string, to: string): Promise<{ entries: ChangelogEntry[] }> {

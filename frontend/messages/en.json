@@ -277,6 +277,7 @@
 	"settings_update_check_failed": "Update check: {error}",
 	"settings_update_none_toast": "No updates available",
 	"settings_update_start_failed": "Starting update: {error}",
+	"settings_update_version_changed": "A different version is available now. Check the number and confirm the update again.",
 	"settings_update_no_response": "The server did not respond after the update",
 	"settings_update_failed": "The update was not installed",
 	"settings_update_failed_hint_dns": "The router could not resolve the Entware package server name. Check the router's DNS and try again.",

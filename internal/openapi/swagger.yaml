@@ -7520,6 +7520,16 @@ definitions:
         example: updating
         type: string
     type: object
+  api.UpdateApplyRequest:
+    properties:
+      version:
+        description: |-
+          Version — версия, которую видел и подтвердил человек. Если последняя
+          проверка нашла уже другую, ответ — 409 UPDATE_VERSION_CHANGED. Без
+          поля ставится найденная последней.
+        example: 2.22.2
+        type: string
+    type: object
   api.UpdateApplyResponse:
     properties:
       data:
@@ -21372,6 +21382,14 @@ paths:
       - expert
   /system/update/apply:
     post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Confirmed version
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/api.UpdateApplyRequest'
       produces:
       - application/json
       responses:
@@ -21385,7 +21403,8 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
           description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
-            — a restore is running
+            — a restore is running; UPDATE_VERSION_CHANGED — the latest check found
+            another version, re-read /system/update/check
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
