@@ -51,6 +51,7 @@ type TproxyEngine struct {
 	dir       string
 	lastCfg   Config
 	hasCfg    bool
+	active    bool // движок поднят; без своего первого домена иного признака нет
 	instances map[string]*tproxyInstance
 }
 
@@ -98,12 +99,13 @@ func validateTproxyFiles(cfgPath, profPath string) error {
 func (e *TproxyEngine) desiredSpecsLocked(cfg Config) []tproxySpec {
 	dir := e.getDirLocked()
 	defaultProfiles := filepath.Join(dir, "profiles.json")
-	specs := []tproxySpec{
-		{
+	var specs []tproxySpec
+	if !cfg.primaryIsExternal() {
+		specs = append(specs, tproxySpec{
 			key:          "primary",
 			configPath:   filepath.Join(dir, "config.json"),
 			profilesPath: defaultProfiles,
-		},
+		})
 	}
 	for i, ep := range cfg.GetEndpoints() {
 		if i == 0 || ep.ID == "" || !ep.Enabled || ep.ExternalBackend {
@@ -148,15 +150,24 @@ func (e *TproxyEngine) Stop() {
 	e.stopAllLocked()
 }
 
+// IsPrimaryRunning — работает ли движок. Первый домен с внешним бэкендом
+// слушает не он, но остальные домены по-прежнему его.
 func (e *TproxyEngine) IsPrimaryRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.lastCfg.primaryIsExternal() {
+		return e.active
+	}
 	inst := e.instances["primary"]
 	return inst != nil && inst.app != nil && inst.lis != nil
 }
 
 func (e *TproxyEngine) CheckPrimaryReady(ctx context.Context) error {
 	e.mu.Lock()
+	if e.active && e.lastCfg.primaryIsExternal() {
+		e.mu.Unlock()
+		return nil
+	}
 	inst := e.instances["primary"]
 	if inst == nil || inst.app == nil || inst.lis == nil {
 		e.mu.Unlock()
@@ -215,6 +226,7 @@ func (e *TproxyEngine) applyLocked(cfg Config, forceRestart bool) error {
 			}
 		}
 	}
+	e.active = true
 	return nil
 }
 
@@ -323,6 +335,7 @@ func (e *TproxyEngine) reconcileInstanceLocked(spec tproxySpec) error {
 }
 
 func (e *TproxyEngine) stopAllLocked() {
+	e.active = false
 	for key, inst := range e.instances {
 		stopTproxyInstance(inst)
 		delete(e.instances, key)

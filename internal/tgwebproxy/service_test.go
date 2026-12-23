@@ -2136,8 +2136,6 @@ func TestStatusLinks_SizesMatchEndpointConfig(t *testing.T) {
 		return cmp.Or(c.Limits.Batch, def.CarrierBatchBytes), cmp.Or(c.Limits.Pending, def.MaxPendingPerSession)
 	}
 	batch, pending := sizes(GenerateTproxyConfigJSON(cfg, "p", "k"))
-	// Основной домен всегда обслуживает наш движок, что бы ни стояло в поле.
-	cfg.Endpoints[0].ExternalBackend = true
 	links := buildStatusWebProxyLinks(cfg)
 	if len(links) != 3 {
 		t.Fatalf("доменов %d, ждали 3", len(links))
@@ -2151,6 +2149,10 @@ func TestStatusLinks_SizesMatchEndpointConfig(t *testing.T) {
 	}
 	if links[2].CarrierBatchBytes != 0 || links[2].MaxPendingPerSession != 0 {
 		t.Errorf("внешний бэкенд: показаны наши размеры %+v", links[2])
+	}
+	cfg.Endpoints[0].ExternalBackend = true
+	if link := buildStatusWebProxyLinks(cfg)[0]; link.CarrierBatchBytes != 0 || link.MaxPendingPerSession != 0 {
+		t.Errorf("первый домен с внешним бэкендом: показаны наши размеры %+v", link)
 	}
 }
 

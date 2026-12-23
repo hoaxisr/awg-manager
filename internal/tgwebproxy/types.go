@@ -629,6 +629,34 @@ func (c Config) GetEndpoints() []WebProxyEndpoint {
 	return nil
 }
 
+// primaryIsExternal — первый домен обслуживает внешний бэкенд: встроенный
+// сервер для него не запускается, config.json и profiles.json не пишутся.
+func (c Config) primaryIsExternal() bool {
+	eps := c.GetEndpoints()
+	return len(eps) > 0 && eps[0].ExternalBackend
+}
+
+// normalizeEndpointPorts задаёт порты домена с номером i, если они не указаны
+// или попали в 8080–8999. У внешнего бэкенда порт чужой: заменяется только
+// неуказанный.
+func normalizeEndpointPorts(ep *WebProxyEndpoint, i int) bool {
+	listen, admin := 8084, 8086
+	if i > 0 {
+		listen, admin = 18084+(i-1)*3, 18086+(i-1)*3
+	}
+	bad := func(port int) bool {
+		return port <= 0 || (!ep.ExternalBackend && i > 0 && port >= 8080 && port < 9000)
+	}
+	changed := false
+	if bad(ep.ListenPort) {
+		ep.ListenPort, changed = listen, true
+	}
+	if !ep.ExternalBackend && bad(ep.AdminPort) {
+		ep.AdminPort, changed = admin, true
+	}
+	return changed
+}
+
 func (c Config) IsDirectEnabled() bool {
 	if !c.Enabled {
 		return false

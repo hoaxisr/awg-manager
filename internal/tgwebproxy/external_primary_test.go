@@ -1,0 +1,266 @@
+package tgwebproxy
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/testutil"
+)
+
+const externalPrimarySecret = "0123456789abcdef0123456789abcdef"
+
+// newExternalPrimaryService — сервис с настоящими движком веб-прокси, Mux и
+// проверкой конфигурации; mtg поддельный: он занимает фиксированные порты.
+func newExternalPrimaryService(t *testing.T) (*Service, *TproxyEngine) {
+	t.Helper()
+	svc, _, fakes := setupTestService(t)
+	engine := NewTproxyEngine(svc.tproxyDir())
+	svc.workers = &WorkerSupervisor{mtg: fakeMtg{fakes}, tproxy: engine}
+	svc.tproxyValidator = defaultTproxyValidator
+	svc.mux = NewMux()
+	svc.config.Enabled = true // UpdateConfig не включает прокси
+	t.Cleanup(func() {
+		_ = svc.mux.Stop()
+		engine.Stop()
+	})
+	return svc, engine
+}
+
+// serveExternal поднимает на port чужой бэкенд.
+func serveExternal(t *testing.T, port int) *http.Server {
+	t.Helper()
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("порт внешнего бэкенда занят: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Owner", "external")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv
+}
+
+func externalPrimaryConfig(t *testing.T, external bool) Config {
+	return Config{
+		Enabled:        true,
+		Scenario:       ScenarioCDNHTTP,
+		ListenPort:     testutil.FreePort(t),
+		Secret:         externalPrimarySecret,
+		PublicHostname: "first.example.com",
+		Endpoints: []WebProxyEndpoint{
+			{ID: "first", Hostname: "first.example.com", ListenPort: testutil.FreePort(t), AdminPort: testutil.FreePort(t), Preset: PresetCDNStatic, Enabled: true, ExternalBackend: external},
+			{ID: "second", Hostname: "second.example.com", ListenPort: testutil.FreePort(t), AdminPort: testutil.FreePort(t), Preset: PresetStaticIP, Enabled: true},
+		},
+	}
+}
+
+// checkServedBy — кто отвечает за host через Mux: чужой бэкенд или наш движок.
+func checkServedBy(t *testing.T, step string, svc *Service, host string, external bool) {
+	t.Helper()
+	cfg := svc.GetInternalConfig()
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/?bridge=%s", cfg.ListenPort, DeriveBridgeToken(host, cfg.ActiveSecrets()[0])), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s: %s: %v", step, host, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || (resp.Header.Get("X-Owner") == "external") != external {
+		t.Errorf("%s: %s: код %d, отвечает %q, внешний бэкенд ожидался: %v", step, host, resp.StatusCode, resp.Header.Get("X-Owner"), external)
+	}
+}
+
+func primaryFiles(svc *Service) (n int) {
+	for _, name := range []string{"config.json", "profiles.json"} {
+		if fileExists(filepath.Join(svc.tproxyDir(), name)) {
+			n++
+		}
+	}
+	return n
+}
+
+// Единственный домен с внешним бэкендом: движок ничего не слушает, но прокси
+// считается работающим, и Mux ведёт на указанный порт — и после запуска панели.
+func TestExternalPrimary_OnlyDomain(t *testing.T) {
+	svc, engine := newExternalPrimaryService(t)
+	cfg := externalPrimaryConfig(t, true)
+	cfg.Endpoints = cfg.Endpoints[:1]
+	serveExternal(t, cfg.Endpoints[0].ListenPort)
+
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	check := func(step string) {
+		t.Helper()
+		checkServedBy(t, step, svc, "first.example.com", true)
+		if len(engine.instances) != 0 || primaryFiles(svc) != 0 {
+			t.Errorf("%s: встроенных серверов %d, файлов первого домена %d", step, len(engine.instances), primaryFiles(svc))
+		}
+		if st := svc.workers.GetWorkerState(workerTproxy); !st.Running {
+			t.Errorf("%s: веб-прокси показан остановленным", step)
+		}
+	}
+	check("сохранение")
+
+	if err := svc.ShutdownRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if svc.workers.GetWorkerState(workerTproxy).Running {
+		t.Error("после остановки веб-прокси показан работающим")
+	}
+	if err := svc.StartConfigured(); err != nil {
+		t.Fatalf("StartConfigured: %v", err)
+	}
+	check("запуск")
+	if err := svc.ReconcileRuntime(); err != nil {
+		t.Fatalf("ReconcileRuntime: %v", err)
+	}
+	check("сверка")
+}
+
+// Второй, наш домен работает при внешнем первом и переживает правку
+// пользователей, которая применяется только к работающим движкам.
+func TestExternalPrimary_SecondDomainOurs(t *testing.T) {
+	svc, _ := newExternalPrimaryService(t)
+	cfg := externalPrimaryConfig(t, true)
+	serveExternal(t, cfg.Endpoints[0].ListenPort)
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	checkServedBy(t, "сохранение", svc, "first.example.com", true)
+	checkServedBy(t, "сохранение", svc, "second.example.com", false)
+
+	if err := svc.RotateSecret(); err != nil {
+		t.Fatalf("RotateSecret: %v", err)
+	}
+	checkServedBy(t, "смена секрета", svc, "first.example.com", true)
+	checkServedBy(t, "смена секрета", svc, "second.example.com", false)
+}
+
+// Поле переключают на работающем сервере — сохранением формы и кандидатом
+// мастера. Порт первого домена переходит из рук в руки.
+func TestExternalPrimary_Toggle(t *testing.T) {
+	apply := map[string]func(svc *Service, cfg Config) error{
+		"UpdateConfig": (*Service).UpdateConfig,
+		"кандидат": func(svc *Service, cfg Config) error {
+			txID, err := svc.PrepareCandidate("", cfg)
+			if err != nil {
+				return err
+			}
+			if err := svc.CommitPrepared(txID); err != nil {
+				return err
+			}
+			return svc.FinalizePrepared(txID)
+		},
+	}
+	for name, apply := range apply {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newExternalPrimaryService(t)
+			own := externalPrimaryConfig(t, false)
+			external := own
+			external.Endpoints = append([]WebProxyEndpoint(nil), own.Endpoints...)
+			external.Endpoints[0].ExternalBackend = true
+
+			if err := apply(svc, own); err != nil {
+				t.Fatalf("наш: %v", err)
+			}
+			checkServedBy(t, "наш", svc, "first.example.com", false)
+			if primaryFiles(svc) != 2 {
+				t.Errorf("файлов первого домена %d", primaryFiles(svc))
+			}
+
+			if err := apply(svc, external); err != nil {
+				t.Fatalf("внешний: %v", err)
+			}
+			// Порт уже свободен: чужой бэкенд занимает его сразу.
+			backend := serveExternal(t, own.Endpoints[0].ListenPort)
+			checkServedBy(t, "внешний", svc, "first.example.com", true)
+			checkServedBy(t, "внешний", svc, "second.example.com", false)
+			if primaryFiles(svc) != 0 {
+				t.Errorf("остались файлы первого домена: %d", primaryFiles(svc))
+			}
+
+			// Порт держит чужой бэкенд — отказ, всё остаётся как было.
+			if err := apply(svc, own); err == nil {
+				t.Fatal("занятый порт принят")
+			}
+			if !svc.GetInternalConfig().Endpoints[0].ExternalBackend {
+				t.Error("после отказа сохранено переключение")
+			}
+			checkServedBy(t, "отказ", svc, "first.example.com", true)
+			checkServedBy(t, "отказ", svc, "second.example.com", false)
+
+			_ = backend.Close()
+			if err := apply(svc, own); err != nil {
+				t.Fatalf("снова наш: %v", err)
+			}
+			checkServedBy(t, "снова наш", svc, "first.example.com", false)
+			checkServedBy(t, "снова наш", svc, "second.example.com", false)
+		})
+	}
+}
+
+// Порт внешнего бэкенда — чужой: ни кандидат, ни загрузка его не меняют, даже
+// когда он в диапазоне 8080–8999, откуда свои порты переезжают.
+func TestExternalBackendPortKept(t *testing.T) {
+	svc, _, _ := setupTestService(t)
+	cfg := externalPrimaryConfig(t, true)
+	cfg.Endpoints[0].ListenPort, cfg.Endpoints[0].AdminPort = 8090, 0
+	cfg.Endpoints = append(cfg.Endpoints,
+		WebProxyEndpoint{ID: "third", Hostname: "third.example.com", ListenPort: 8091, Preset: PresetStaticIP, Enabled: true, ExternalBackend: true},
+		WebProxyEndpoint{ID: "fourth", Hostname: "fourth.example.com", ListenPort: 8092, AdminPort: 8093, Preset: PresetStaticIP, Enabled: true},
+	)
+	check := func(step string) {
+		t.Helper()
+		eps := svc.GetInternalConfig().Endpoints
+		if len(eps) != 4 || eps[0].ListenPort != 8090 || eps[2].ListenPort != 8091 {
+			t.Fatalf("%s: порт внешнего бэкенда изменён: %+v", step, eps)
+		}
+		if eps[0].AdminPort != 0 || eps[2].AdminPort != 0 {
+			t.Errorf("%s: внешнему бэкенду назначен admin-порт: %+v", step, eps)
+		}
+		if eps[3].ListenPort != 18090 || eps[3].AdminPort != 18092 {
+			t.Errorf("%s: свой домен остался на %d/%d", step, eps[3].ListenPort, eps[3].AdminPort)
+		}
+	}
+
+	txID, err := svc.PrepareCandidate("", cfg)
+	if err != nil {
+		t.Fatalf("PrepareCandidate: %v", err)
+	}
+	if err := svc.CommitPrepared(txID); err != nil {
+		t.Fatalf("CommitPrepared: %v", err)
+	}
+	check("кандидат")
+	if fileExists(filepath.Join(svc.tproxyDir(), "config_third.json")) {
+		t.Error("внешнему бэкенду записан config_third.json")
+	}
+
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatal(err)
+	}
+	check("загрузка")
+
+	// Прежний формат: свои порты переезжают при загрузке, чужие — нет.
+	raw, err := os.ReadFile(svc.cfgPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.NewReplacer("18090", "8092", "18092", "8093").Replace(string(raw)))
+	if err := os.WriteFile(svc.cfgPath(), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatal(err)
+	}
+	check("загрузка со старыми портами")
+}

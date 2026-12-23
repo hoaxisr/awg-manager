@@ -394,15 +394,8 @@ func (s *Service) loadAndMigrateConfig() error {
 				needsMigration = true
 			}
 		}
-		if i > 0 {
-			if loaded.Endpoints[i].ListenPort <= 0 || (loaded.Endpoints[i].ListenPort >= 8080 && loaded.Endpoints[i].ListenPort < 9000) {
-				loaded.Endpoints[i].ListenPort = 18084 + (i-1)*3
-				needsMigration = true
-			}
-			if loaded.Endpoints[i].AdminPort <= 0 || (loaded.Endpoints[i].AdminPort >= 8080 && loaded.Endpoints[i].AdminPort < 9000) {
-				loaded.Endpoints[i].AdminPort = 18086 + (i-1)*3
-				needsMigration = true
-			}
+		if i > 0 && normalizeEndpointPorts(&loaded.Endpoints[i], i) {
+			needsMigration = true
 		}
 	}
 
@@ -468,18 +461,6 @@ func (s *Service) loadAndMigrateConfig() error {
 			return fmt.Errorf("save migrated settings: %w", err)
 		}
 		return nil
-	}
-
-	// Sanitize any endpoint port collisions (especially legacy 8087 which collides with entware-server)
-	for i := range loaded.Endpoints {
-		if i > 0 {
-			if loaded.Endpoints[i].ListenPort <= 0 || (loaded.Endpoints[i].ListenPort >= 8080 && loaded.Endpoints[i].ListenPort < 9000) {
-				loaded.Endpoints[i].ListenPort = 18084 + (i-1)*3
-			}
-			if loaded.Endpoints[i].AdminPort <= 0 || (loaded.Endpoints[i].AdminPort >= 8080 && loaded.Endpoints[i].AdminPort < 9000) {
-				loaded.Endpoints[i].AdminPort = 18086 + (i-1)*3
-			}
-		}
 	}
 
 	s.config = loaded
@@ -666,22 +647,23 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 		return fmt.Errorf("marshal settings: %w", err)
 	}
 
-	profilesJSON, err := GenerateProfilesJSON(newCfg)
-	if err != nil {
-		return fmt.Errorf("generate profiles: %w", err)
-	}
-
+	files := []FilePayload{{TargetPath: s.cfgPath(), Content: settingsBytes, Mode: 0600}}
 	tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
-	profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
-	configJSON, err := GenerateTproxyConfigJSON(newCfg, profilesPath, tokenKeyPath)
-	if err != nil {
-		return fmt.Errorf("generate config.json: %w", err)
-	}
-
-	files := []FilePayload{
-		{TargetPath: s.cfgPath(), Content: settingsBytes, Mode: 0600},
-		{TargetPath: profilesPath, Content: profilesJSON, Mode: 0600},
-		{TargetPath: filepath.Join(s.tproxyDir(), "config.json"), Content: configJSON, Mode: 0600},
+	primaryExternal := newCfg.primaryIsExternal()
+	if !primaryExternal {
+		profilesJSON, err := GenerateProfilesJSON(newCfg)
+		if err != nil {
+			return fmt.Errorf("generate profiles: %w", err)
+		}
+		profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
+		configJSON, err := GenerateTproxyConfigJSON(newCfg, profilesPath, tokenKeyPath)
+		if err != nil {
+			return fmt.Errorf("generate config.json: %w", err)
+		}
+		files = append(files,
+			FilePayload{TargetPath: profilesPath, Content: profilesJSON, Mode: 0600},
+			FilePayload{TargetPath: filepath.Join(s.tproxyDir(), "config.json"), Content: configJSON, Mode: 0600},
+		)
 	}
 
 	endpoints := newCfg.GetEndpoints()
@@ -718,7 +700,7 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 		return fmt.Errorf("generate txid: %w", err)
 	}
 	var validator TproxyValidator
-	if newCfg.Enabled && newCfg.IsWebEnabled() {
+	if newCfg.Enabled && newCfg.IsWebEnabled() && !primaryExternal {
 		validator = s.tproxyValidator
 	}
 
@@ -744,17 +726,18 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 		return err
 	}
 
-	// Clean up obsolete config_*.json and profiles_*.json
-	activeFiles := make(map[string]bool)
-	activeFiles["config.json"] = true
-	activeFiles["profiles.json"] = true
+	// Clean up obsolete config*.json and profiles*.json
+	activeFiles := map[string]bool{
+		"config.json":   !primaryExternal,
+		"profiles.json": !primaryExternal,
+	}
 	for i, ep := range endpoints {
 		if i > 0 && !ep.ExternalBackend {
 			activeFiles[fmt.Sprintf("config_%s.json", ep.ID)] = true
 			activeFiles[fmt.Sprintf("profiles_%s.json", ep.ID)] = true
 		}
 	}
-	for _, pattern := range []string{"config_*.json", "profiles_*.json"} {
+	for _, pattern := range []string{"config*.json", "profiles*.json"} {
 		if matches, err := filepath.Glob(filepath.Join(s.tproxyDir(), pattern)); err == nil {
 			for _, m := range matches {
 				if !activeFiles[filepath.Base(m)] {
@@ -1061,20 +1044,7 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 					newCfg.Endpoints[i].CarrierMode = spec.CarrierMode
 				}
 			}
-			if newCfg.Endpoints[i].ListenPort <= 0 || (!newCfg.Endpoints[i].ExternalBackend && i > 0 && newCfg.Endpoints[i].ListenPort >= 8080 && newCfg.Endpoints[i].ListenPort < 9000) {
-				if i == 0 {
-					newCfg.Endpoints[i].ListenPort = 8084
-				} else {
-					newCfg.Endpoints[i].ListenPort = 18084 + (i-1)*3
-				}
-			}
-			if !newCfg.Endpoints[i].ExternalBackend && (newCfg.Endpoints[i].AdminPort <= 0 || (i > 0 && newCfg.Endpoints[i].AdminPort >= 8080 && newCfg.Endpoints[i].AdminPort < 9000)) {
-				if i == 0 {
-					newCfg.Endpoints[i].AdminPort = 8086
-				} else {
-					newCfg.Endpoints[i].AdminPort = 18086 + (i-1)*3
-				}
-			}
+			normalizeEndpointPorts(&newCfg.Endpoints[i], i)
 		}
 		if len(newCfg.Endpoints) > 0 && newCfg.Endpoints[0].Hostname != "" {
 			newCfg.PublicHostname = newCfg.Endpoints[0].Hostname
@@ -1749,25 +1719,27 @@ func (s *Service) StartConfigured() error {
 // from cfg when their content differs. It reports whether tproxy files were changed.
 // The caller must hold s.mu and must invoke it before workers read the files.
 func (s *Service) syncProfilesLocked(cfg Config) (bool, error) {
-	profilesJSON, err := GenerateProfilesJSON(cfg)
-	if err != nil {
-		return false, err
-	}
-	profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
 	changed := false
-	if existing, err := os.ReadFile(profilesPath); err != nil || !bytes.Equal(existing, profilesJSON) {
-		if err := atomicWriteMetadata(profilesPath, profilesJSON, 0600); err != nil {
+	tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
+	if !cfg.primaryIsExternal() {
+		profilesJSON, err := GenerateProfilesJSON(cfg)
+		if err != nil {
 			return false, err
 		}
-		changed = true
-	}
-
-	tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
-	if configJSON, err := GenerateTproxyConfigJSON(cfg, profilesPath, tokenKeyPath); err == nil {
-		configPath := filepath.Join(s.tproxyDir(), "config.json")
-		if existing, err := os.ReadFile(configPath); err != nil || !bytes.Equal(existing, configJSON) {
-			_ = atomicWriteMetadata(configPath, configJSON, 0600)
+		profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
+		if existing, err := os.ReadFile(profilesPath); err != nil || !bytes.Equal(existing, profilesJSON) {
+			if err := atomicWriteMetadata(profilesPath, profilesJSON, 0600); err != nil {
+				return false, err
+			}
 			changed = true
+		}
+
+		if configJSON, err := GenerateTproxyConfigJSON(cfg, profilesPath, tokenKeyPath); err == nil {
+			configPath := filepath.Join(s.tproxyDir(), "config.json")
+			if existing, err := os.ReadFile(configPath); err != nil || !bytes.Equal(existing, configJSON) {
+				_ = atomicWriteMetadata(configPath, configJSON, 0600)
+				changed = true
+			}
 		}
 	}
 
@@ -2075,7 +2047,7 @@ func buildStatusWebProxyLinks(cfg Config) []WebProxyStatusLink {
 	}
 	for _, ep := range linkableEndpoints(cfg) {
 		var batch, pending int
-		if !ep.ExternalBackend || ep.ID == primaryID { // чужим бэкендом управляем не мы, а основной домен всегда наш
+		if !ep.ExternalBackend { // чужим бэкендом управляем не мы
 			// Без пресета в настройках config.json пишется без него же, хотя
 			// для показа пресет угадан; основному домену его выводит
 			// GenerateTproxyConfigJSON.
