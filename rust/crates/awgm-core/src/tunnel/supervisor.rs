@@ -629,8 +629,12 @@ struct Boot {
 
 async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices: mpsc::UnboundedReceiver<Notice>) {
     let mut boot = Boot::default();
-    // WAN, поднятый к старту, — не подъём (`Tunnels::wan_ups`).
-    let _ = boot.try_start(&x).await;
+    // WAN, поднятый к старту, — не подъём (`Tunnels::wan_ups`), а поднятый, пока ждали список, —
+    // подъём: до ожидания модель молча строится по карте как есть.
+    if let Ok(map) = x.w.ndms.ifaces().current().await {
+        x.update_wan(&map);
+    }
+    boot.try_start(&x).await;
     loop {
         let at = boot.deadline;
         let stable = async move {
@@ -687,13 +691,12 @@ async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices:
 
 impl Boot {
     /// Первый список. Не прочитан — задачам ничего (состояние `error` считает `observe`,
-    /// Р19); повтор — по следующему хуку любого интерфейса, не по таймеру. Возврат — переходы
-    /// первой модели.
-    async fn try_start(&mut self, x: &Inner) -> Vec<WanChange> {
-        let Ok(map) = x.w.ndms.ifaces().snapshot(Duration::MAX).await else { return Vec::new() };
+    /// Р19); повтор — по следующему хуку любого интерфейса, не по таймеру.
+    async fn try_start(&mut self, x: &Inner) {
+        let Ok(map) = x.w.ndms.ifaces().snapshot(Duration::MAX).await else { return };
         self.started = true;
         // Задачам это не события: они ещё ничего не приняли, `Boot` впереди.
-        let changes = x.update_wan(&map);
+        x.count_ups(&x.update_wan(&map));
         let gateway = x.gateway_up();
         let snap = x.w.store.get();
         for (id, t) in snap.tunnels.iter() {
@@ -709,7 +712,6 @@ impl Boot {
         if !self.waiting.is_empty() {
             self.deadline = Some(Instant::now() + GATEWAY_STABLE);
         }
-        changes
     }
 
     /// Пачка хуков (Q2) в порядке приёмника. Карта — одна на пачку и без списка: её ведут
@@ -720,7 +722,7 @@ impl Boot {
         x.publish_hooks(&batch);
         if !self.started {
             // Список на старте не прочитался: сети тогда могло и не быть.
-            return x.count_ups(&self.try_start(x).await);
+            return self.try_start(x).await;
         }
         let snap = x.w.store.get();
         // Список — только на появление чужой записи: модели WAN нужны её тип и уровень
@@ -830,7 +832,15 @@ mod tests {
 
     /// Мир с WAN `PPPoE0` (устройство `ppp0`), записей нет, супервизор не запущен (`go`).
     async fn sx() -> Sx {
+        sx_of(true).await
+    }
+
+    /// `listed: false` — старт канала списка не прочитал: карта пуста, `FailList` ещё действует.
+    async fn sx_of(listed: bool) -> Sx {
         let f = FakeNdms::start(KN1810).await;
+        if !listed {
+            f.rule("", Reply::FailList);
+        }
         f.rule("\"name\":\"PPPoE0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
         let d = TmpDir::new("sup");
         let (mut w, rec, _dns, wg) = test_world(&f, &d).await;
@@ -1311,10 +1321,8 @@ mod tests {
         assert_eq!(x.ups(), [true]);
     }
 
-    // B18 установщика. Поднятый к старту WAN — не подъём, а найденный первым хуком (список на
-    // старте не прочитался) — подъём: попытка старта могла пройти без сети. Мутации: счёт и в
-    // первой модели старта → 1; счёт любых переходов → больше; первая модель по хуку не
-    // считается → 0 — красный.
+    // B18 установщика. Поднятый к старту WAN — не подъём. Мутации: первую модель не строить молча →
+    // 1; счёт любых переходов → больше — красный.
     #[tokio::test(start_paused = true)]
     async fn wan_ups_counts_only_up() {
         let mut x = sx().await;
@@ -1341,10 +1349,44 @@ mod tests {
             x.sync().await;
         }
         assert_eq!(count(), 2);
+    }
 
+    // Список к старту не прочитан или устарел, а WAN поднимается, пока супервизор его ждёт: это
+    // подъём — попытка старта прошла без сети. То же, когда список прочитан лишь по первому хуку.
+    // Мутации: переходы первого списка не считать → 0; молча строить модель и по хуку → 0 у
+    // третьего случая — красный.
+    #[tokio::test(start_paused = true)]
+    async fn wan_ups_counts_rise_during_first_list() {
+        for listed in [false, true] {
+            let mut x = sx_of(listed).await;
+            x.f.clear_rules();
+            x.f.set_iface("PPPoE0", json!({"summary": {"layer": {"ipv4": "pending"}}}));
+            x.w.ndms.ifaces().apply(layer("PPPoE0", "ppp0", "ipv4", "pending"));
+            x.w.ndms.ifaces().mark_dirty();
+            x.f.list_delay(Duration::from_secs(20));
+            x.f.clear();
+            x.go();
+            let ups = x.t().wan_ups();
+            until(|| x.f.gets("/rci/show/interface") == 1).await;
+            assert_eq!(*ups.borrow(), 0);
+            x.hook(layer("PPPoE0", "ppp0", "ipv4", "running")).await;
+            x.sync().await;
+            assert_eq!((*ups.borrow(), x.f.gets("/rci/show/interface")), (1, 1), "listed: {listed}");
+        }
+        // Список старта не прочитан вовсе; карта знает WAN лежащим, хук поднимает его и даёт список.
         let mut x = sx().await;
-        x.f.rule("", Reply::FailList);
+        x.w.ndms.ifaces().apply(layer("PPPoE0", "ppp0", "ipv4", "pending"));
         x.w.ndms.ifaces().mark_dirty();
+        x.f.rule("", Reply::FailList);
+        x.go();
+        x.sync().await;
+        let ups = x.t().wan_ups();
+        x.f.clear_rules();
+        x.hook(layer("PPPoE0", "ppp0", "ipv4", "running")).await;
+        x.sync().await;
+        assert_eq!(*ups.borrow(), 1);
+        // Карта пуста: WAN узнан только из списка по хуку.
+        let mut x = sx_of(false).await;
         x.go();
         x.sync().await;
         let ups = x.t().wan_ups();
