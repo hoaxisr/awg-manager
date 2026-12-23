@@ -323,6 +323,9 @@ func (s *Service) protonMovePending() bool {
 func (s *Service) protonSwitch(ctx context.Context, mode TargetMode, id, endpoint string) (ProtonServer, error) {
 	s.protonMu.Lock()
 	defer s.protonMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ProtonServer{}, err // пока ждали, туннель удалили: id мог достаться другому
+	}
 	a, srv, err := s.protonServerFor(endpoint)
 	if err != nil {
 		return srv, err

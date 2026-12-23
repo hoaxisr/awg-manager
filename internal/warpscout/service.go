@@ -305,6 +305,8 @@ var (
 	ErrNotWarp      = errors.New("целевой туннель не является туннелем Cloudflare WARP")
 	ErrProtected    = errors.New("этот интерфейс защищён от изменений автопилотом")
 	ErrInvalidInput = errors.New("некорректные параметры")
+	// ErrTunnelGone — туннеля достоверно нет; непрочитанный список ею не считается.
+	ErrTunnelGone = errors.New("туннель не найден")
 )
 
 // Service — сервис модуля.
@@ -318,6 +320,9 @@ type Service struct {
 	acctMu       sync.Mutex
 	findJunkOpMu sync.Mutex // сериализует StartFindJunk и ApplyFindJunk (всегда снаружи mu)
 	protonMu     sync.Mutex // одна операция над записью Proton за раз, вместе с сетевой частью
+	// cfgMu — сохранение настроек вместе с проверкой туннелей против
+	// TunnelRemoved: иначе профиль, проверенный до удаления, записался бы после.
+	cfgMu sync.Mutex
 
 	mu                  sync.Mutex
 	scan                ScanStatus
@@ -382,7 +387,9 @@ func New(d Deps) *Service {
 
 // Start поднимает сторожей включённых профилей.
 func (s *Service) Start() {
+	s.cfgMu.Lock()
 	s.reconcileWatchers(s.d.Store.Config())
+	s.cfgMu.Unlock()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -1937,6 +1944,8 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 	} else {
 		in.AWG.ContentPadding = cp
 	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	cfg := normalizeConfig(cloneConfig(in))
 	seen := map[string]bool{}
 	targets := map[string]string{}
@@ -2038,6 +2047,36 @@ func (s *Service) SaveConfig(ctx context.Context, in Config) (Config, error) {
 		s.d.OnWatchChanged()
 	}
 	return saved, nil
+}
+
+// TunnelRemoved — туннеля id больше нет: его профиль автопилота удаляется, а
+// идущая проверка или подмена обрывается и результат не записывает. id разных
+// видов не пересекаются (awg*, awgm* — свои, Wireguard* — системные). Ошибка
+// записи только журналируется: удаление туннеля она не отменяет.
+func (s *Service) TunnelRemoved(id string) { s.dropTarget(context.Background(), id) }
+
+func (s *Service) dropTarget(ctx context.Context, id string) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if ctx.Err() != nil {
+		return // сторожа сняли, пока ждали: id уже мог достаться другому туннелю
+	}
+	removed, err := s.d.Store.RemoveTarget(id)
+	if len(removed) == 0 {
+		return
+	}
+	s.reconcileWatchers(s.d.Store.Config())
+	for _, p := range removed {
+		if err != nil {
+			s.logWarn("autopilot", p.Name, "Туннель удалён, но удаление его профиля автопилота не записано: "+err.Error())
+		} else {
+			s.logInfo("autopilot", p.Name, "Профиль автопилота удалён вместе с туннелем "+id)
+		}
+		s.publish(TopicWatchdog, WatchStatus{ProfileID: p.ID, State: WatchIdle}) // панель перечитает состояние
+	}
+	if s.d.OnWatchChanged != nil {
+		s.d.OnWatchChanged()
+	}
 }
 
 // WatchedTunnels возвращает карту активных профилей автопилота,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	ndmsevents "github.com/hoaxisr/awg-manager/internal/ndms/events"
 	ndmsquery "github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
+	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
 )
@@ -127,4 +130,51 @@ func TestRegisterRoutes_ProtonEventsWired(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("freed awg12")
+}
+
+// Удаление туннеля доходит до автопилота общими путями: запись туннеля (все
+// способы удаления и создание с тем же id) и хук NDMS о снятом интерфейсе.
+func TestRegisterRoutes_TunnelRemovalDropsAutopilot(t *testing.T) {
+	s, _ := newGuardServer(t)
+	s.tunnels = storage.NewAWGTunnelStoreWithLockDir(t.TempDir(), t.TempDir())
+	s.hookSink = api.NewHookSink(nil, nil)
+	s.registerRoutes(http.NewServeMux())
+	t.Cleanup(s.warpScout.Stop)
+	profiles := func() []string {
+		ids := []string{}
+		for _, p := range s.warpScout.State().Config.Profiles {
+			ids = append(ids, p.TargetID)
+		}
+		return ids
+	}
+	if err := s.tunnels.Create(&storage.AWGTunnel{ID: "awg20", Name: "VPN", Backend: "nativewg"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := warpscout.Config{AWG: warpscout.AWGParams{SignatureProfile: "none"}}
+	for mode, id := range map[warpscout.TargetMode]string{warpscout.TargetNative: "awg20", warpscout.TargetKernel: "awg12", warpscout.TargetSystem: "Wireguard3"} {
+		cfg.Profiles = append(cfg.Profiles, warpscout.Profile{TargetMode: mode, TargetID: id})
+	}
+	if _, err := s.warpScout.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	s.hookSink.Handle(ndmsevents.Event{Type: ndmsevents.EventIfDestroyed, ID: "Wireguard3"})
+	testutil.WaitFor(t, func() bool { return !slices.Contains(profiles(), "Wireguard3") }, "профиль снятого интерфейса остался")
+	// Профиль пережил удаление, о котором не узнали: новому не достаётся.
+	if err := s.tunnels.Create(&storage.AWGTunnel{ID: "awg12", Name: "новый"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := profiles(); !slices.Equal(got, []string{"awg20"}) {
+		t.Fatalf("после создания awg12: %v", got)
+	}
+	// Настройки сканера писать нельзя — туннель всё равно удаляется.
+	if err := backup.WritePostRestoreMarker(s.settings.DataDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.tunnels.Delete("awg20"); err != nil {
+		t.Fatalf("удаление туннеля: %v", err)
+	}
+	if got := profiles(); len(got) != 0 {
+		t.Fatalf("после удаления awg20: %v", got)
+	}
 }
