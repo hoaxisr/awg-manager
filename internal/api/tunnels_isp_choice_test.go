@@ -119,7 +119,7 @@ func TestTunnelView_NativeWGISPChoice(t *testing.T) {
 				applied = next.ISPInterface
 				return nil
 			}
-			echo, _ := json.Marshal(map[string]string{"ispInterface": got.ISPInterface})
+			echo, _ := json.Marshal(map[string]string{"ispInterface": got.ISPInterface, "ispInterfaceLabel": got.ISPInterfaceLabel})
 			rec := httptest.NewRecorder()
 			h.Update(rec, httptest.NewRequest(http.MethodPost, "/tunnels/update?id=awg21", strings.NewReader(string(echo))))
 			if rec.Code != http.StatusOK {
@@ -132,11 +132,49 @@ func TestTunnelView_NativeWGISPChoice(t *testing.T) {
 			if applied != tc.stored || after.ISPInterface != tc.stored {
 				t.Errorf("после возврата %q: сервису %q, в записи %q, want %q", got.ISPInterface, applied, after.ISPInterface, tc.stored)
 			}
-			// Подпись приходит отдельным полем, здесь её не слали.
-			after.ISPInterfaceLabel = before.ISPInterfaceLabel
+			// Подпись цепочки — текущее имя родителя, остальные прежние.
+			before.ISPInterfaceLabel = tc.label
 			if !reflect.DeepEqual(after, before) {
 				t.Errorf("запись изменилась:\n%+v\n%+v", after, before)
 			}
 		})
+	}
+}
+
+// Родителя уже нет: правка отклоняется до записи и до перезапуска туннеля.
+// Привязку, которую не меняли, правка другого поля не проверяет.
+func TestTunnelUpdate_NativeWGChainParentGone(t *testing.T) {
+	update := func(t *testing.T, stored, body string) (*httptest.ResponseRecorder, bool, *storage.AWGTunnel, *storage.AWGTunnel) {
+		h, store := newISPChoiceHarness(t, stored)
+		called := false
+		h.svc.(*ispChoiceSvc).updateFn = func(context.Context, *storage.AWGTunnel, *storage.AWGTunnel) error {
+			called = true
+			return nil
+		}
+		before, err := store.Get("awg21")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		h.Update(rec, httptest.NewRequest(http.MethodPost, "/tunnels/update?id=awg21", strings.NewReader(body)))
+		after, err := store.Get("awg21")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec, called, before, after
+	}
+
+	rec, called, before, after := update(t, "ISP", `{"name":"новое","ispInterface":"tunnel:awg99"}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "TUNNEL_CHAIN_PARENT_NOT_FOUND") ||
+		!strings.Contains(rec.Body.String(), "туннель awg99 не найден") {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body.String())
+	}
+	if called || !reflect.DeepEqual(after, before) {
+		t.Fatalf("отклонённая правка дошла до туннеля (%v) или записи: %+v", called, after)
+	}
+
+	rec, _, _, after = update(t, "tunnel:awg99", `{"name":"новое","ispInterface":"tunnel:awg99"}`)
+	if rec.Code != http.StatusOK || after.Name != "новое" || after.ISPInterface != "tunnel:awg99" {
+		t.Fatalf("правка имени: код %d, %+v", rec.Code, after)
 	}
 }
