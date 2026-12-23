@@ -317,3 +317,64 @@ func TestTelegramRoutesRemovedInCard_Restart(t *testing.T) {
 		r.wantRoutes("снят у "+removed, want)
 	}
 }
+
+// VLESS запускают, когда диспетчер держит Telegram: домен, чей маршрут снял
+// перезапуск Telegram или который сохранили при выключенном VLESS, доступен, и
+// сохранение карточки его не стирает.
+// Правка: не считать запуск VLESS сменой диспетчера в calculateAffected.
+func TestVlessStart_TelegramHoldsDispatcher(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(*realIngress){
+		"маршрут снял перезапуск Telegram": func(r *realIngress) {
+			r.saveVless(true, "v.example.com")
+			r.startTg(true)
+			r.must(r.SetXrayEnabled(t.Context(), false))
+			r.startTg(false)
+			r.startTg(true)
+		},
+		"домен сохранён при выключенном VLESS": func(r *realIngress) {
+			r.startTg(true)
+			r.saveVless(false, "v.example.com")
+		},
+	} {
+		r := newRealIngress(t)
+		r.must(r.saveTg(r.ep("a.example.com")))
+		prepare(r)
+		r.wantRoutes(name+": до запуска", "a.example.com:t")
+		r.must(r.SetXrayEnabled(t.Context(), true))
+		r.wantRoutes(name, "a.example.com:t v.example.com:v")
+		r.saveCard(func(cfg *cdndispatcher.Config) { cfg.DefaultAction = "reject" })
+		if got := r.vless.GetConfig().PublicDomain; got != "v.example.com" {
+			t.Errorf("%s: после карточки домен VLESS %q", name, got)
+		}
+	}
+}
+
+// Домены Telegram, которые 2.22.1 записала в настройки VLESS, остаются его
+// доменами: ссылка VLESS на них работает после любой остановки и карточки.
+// Правка: не ставить маршруты доменам VLESS в mergeTopologyRoutes.
+func TestVlessOnTelegramDomains_Restarts(t *testing.T) {
+	t.Parallel()
+	const want = "a.example.com:vt b.example.com:vt"
+	r := newRealIngress(t)
+	r.saveVless(true, "a.example.com,b.example.com")
+	r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com")))
+	r.startTg(true)
+	r.wantRoutes("в начале", want)
+	vl := func(on bool) { r.must(r.SetXrayEnabled(t.Context(), on)) }
+	for i, steps := range [][]func(){
+		{func() { r.startTg(false) }, func() { r.startTg(true) }},
+		{func() { vl(false) }, func() { vl(true) }},
+		{func() { vl(false) }, func() { r.startTg(false) }, func() { r.startTg(true) }, func() { vl(true) }},
+		{func() { vl(false) }, func() { r.startTg(false) }, func() { vl(true) }, func() { r.startTg(true) }},
+	} {
+		for _, step := range steps {
+			step()
+		}
+		r.wantRoutes(fmt.Sprintf("остановка %d", i), want)
+		r.saveCard(func(cfg *cdndispatcher.Config) {})
+		if got := r.vless.GetConfig().PublicDomain; got != "a.example.com,b.example.com" {
+			t.Errorf("остановка %d: домены VLESS %q", i, got)
+		}
+	}
+}

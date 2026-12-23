@@ -350,7 +350,8 @@ func (c *Coordinator) calculateAffected(prev, desired IngressTopology) []string 
 	}
 
 	dispChanged := prev.DispatcherEnabled != desired.DispatcherEnabled ||
-		(!prev.TgEnabled && desired.TgEnabled) || // запуск Telegram ставит маршруты и при работающем VLESS
+		(!prev.TgEnabled && desired.TgEnabled) || // запуск службы ставит маршруты и при другой работающей
+		(!prev.XrayEnabled && desired.XrayEnabled) ||
 		prev.DispatcherPort != desired.DispatcherPort ||
 		prev.DispatcherAddress != desired.DispatcherAddress ||
 		prev.PublicHostname != desired.PublicHostname ||
