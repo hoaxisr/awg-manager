@@ -399,8 +399,8 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 			case err == nil:
 				req.ISPInterface = tunnelNDMSName(parent)
 			case req.ISPInterface == existing.ISPInterface:
-				// Привязку не меняют: окна панели шлют её обратно вместе с
-				// правкой другого поля, и та не должна застрять.
+				// В записи уже лежит tunnel:<id> без родителя (старая ошибка):
+				// привязку не меняют, правка другого поля не должна застрять.
 			case errors.Is(err, storage.ErrNotFound):
 				return EditedTunnel{}, chainParentNotFound(parentID)
 			default:
