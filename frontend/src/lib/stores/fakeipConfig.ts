@@ -71,8 +71,8 @@ function createFakeipConfigStore() {
 	}
 
 	// Своя правка и подсказка о ней приходят вместе: вторая загрузка не
-	// начинается, пока идёт первая, а повторяет её один раз после — ответы первой
-	// могли уже устареть.
+	// начинается, пока идёт первая, а повторяет её один раз после. Итог первой
+	// тогда не показываем: он уже мог устареть.
 	let inFlight: Promise<void> | null = null;
 	let again = false;
 
@@ -105,6 +105,7 @@ function createFakeipConfigStore() {
 				api.singboxFakeIPListDNSRules(),
 				api.singboxFakeIPGetDNSGlobals(),
 			]);
+			if (again) return;
 			setRulesWithKeys(r);
 			setRuleSetsForUI(rs);
 			outbounds.set(o);
@@ -113,6 +114,7 @@ function createFakeipConfigStore() {
 			dnsGlobals.set(dg);
 			error.set(null);
 		} catch (e) {
+			if (again) return;
 			const message = e instanceof Error ? e.message : String(e);
 			// На экране остаётся прежний список — без сообщения он выглядит свежим.
 			// Одновременные загрузки с одной причиной сообщают о ней один раз.
