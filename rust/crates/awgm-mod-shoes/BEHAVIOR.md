@@ -17,11 +17,17 @@ The names of the lists and their ranges are from `0aa3b8a7`, the released
 `0.3.8-awgm.4` (`8ead05f9`) keeps the dials of shoes out of its own TUN (Q24)
 and makes the TUN before the first downloads (Q25). It is the oldest the module
 runs, and the module was run with it in the devkit and in network namespaces.
-Status: Q1-Q20 and Q22-Q26 are decided (2026-12-21 to 2026-12-23); Q21 is open
-(a router check). **The module may be tried on a test router.** It has not been
-tried on any router, shoes has not been built for MIPS by us, and the wait of up
-to 15 s at a first start (B58) is unmeasured there. **The first thing to check on
-a router is what `reject` does to a route while shoes runs** (Q17).
+`0.3.8-awgm.5` (`1665c5b0`) adds one fix, for big-endian `mips` only: there
+`0.3.8-awgm.4` can take a dead default route as the way around its TUN (Q24). It
+is built for `mipsel`, `mips` and `aarch64`
+(https://github.com/AYastrebov/shoes/releases/tag/awgm-0.3.8-5); each binary
+takes a configuration of the module, starts and carries a connection, the MIPS
+ones under QEMU.
+Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the
+core's and not there yet. **The module may be tried on a test router.** It has
+not been tried on any, and the wait of up to 15 s at a first start (B58) is
+unmeasured there. That `reject` acts only while nothing holds the TUN was checked
+on a KN-1810 without shoes (Q17).
 B1-B37 cover the library part, B38-B65 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
@@ -665,7 +671,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   the record and finishes. The interface is not removed first: that would rest on
   NDMS dropping its routes (2.x says so in `fakeip_disable.go`, not confirmed on
   a router), and if it kept them, no write could name them any more. Disable
-  removes the routes the same way, with no such limit.
+  removes the routes the same way, with no such limit. When the router does not
+  say which routes it has, the interface stays (B64).
 
   Exit 0: all of it is gone or there was nothing. Exit 1: something stays, each
   thing in a line of the log, and the rest is removed anyway. Repeating it, and
@@ -799,7 +806,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   - ranges that get no route (B51, B62) go direct as before;
   - ranges of a list that was never read, so never recorded;
   - what the rejecting routes mean for the router's own programs, tunnel
-    endpoints among them, is part of Q21. Not verified. A destination shoes
+    endpoints among them, is part of Q21. A destination shoes
     dials direct inside a routed range leaves by the default route once the TUN
     exists (Q24, Q25), unless a rejecting route stays beside the route into the
     TUN (Q17).
@@ -814,10 +821,18 @@ tunnel interfaces that already exist, and never passes through the module itself
   the interface: an interface removed under a rejecting route can leave
   `unreachable` in the kernel until a reboot, which NDMS cannot remove (2.x
   commit `2a7c031fe`, F758, seen on a KN-1810 with 5.02.B.1). After a disable
-  the traffic is direct again. When a removal fails, the interface stays: disable
-  answers 502 `shoes.teardown_failed` and keeps the right (B44), uninstall leaves
-  the interface, says so and exits 1 (B57). The routes that stay keep rejecting
-  until a repeated run removes them.
+  the traffic is direct again. When a removal fails, or the routes of the router
+  cannot be read, the interface stays: disable answers 502
+  `shoes.teardown_failed` and keeps the right (B44), uninstall leaves the
+  interface, says so and exits 1 (B57). After a reset of the settings only the
+  router knows the routes, so the record does not stand in for the read. One
+  refusal is not a failure: `ndms_rejected` for `ipv6/route`, the answer to a
+  path that firmware without IPv6 does not have. The routes that stay keep
+  rejecting until a repeated run removes them. An `OpkgTun` that the user removes
+  in the router's own interface goes before its routes: their `unreachable` stays
+  in the kernel until a reboot. While the module holds the right it makes the
+  interface and the routes again (B50); whether that ends the refusal was not
+  checked.
 
 - **B65 - A range without a route is said.** Source: review of 2026-12-23. A
   model is accepted although some of its addresses cannot be routed: with the
@@ -1019,45 +1034,34 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   (2026-12-23): while shoes does not run, that traffic must not go direct; the
   routes get `reject` (B63).
 
-  **To check on a router, before anything else.** `reject` is meant to act only
-  while the interface is unavailable. That is an assumption. Keenetic's help says
-  that an exclusive route blocks when its interface is unavailable, and that
-  "exclusive" there is `reject` is a guess. A comment of 2.x says the opposite,
-  as verified on its stand: `reject` on an `OpkgTun` route is unconditional, the
-  route shows `rejecting: true`, flag `!`, and drops traffic whether the
-  interface is up or down (`internal/singbox/router/fakeip_disable.go` before
-  `2a7c031fe`; 2.x notes a difference on 5.02, F244). Procedure, with the module
-  enabled, one rule that sends a test range such as `203.0.113.0/24` to a
-  working tunnel, and a LAN client that has the rule's address as a
-  destination:
+  **Checked on a KN-1810 with 5.2.2** (maintainer, 2026-12-24), without shoes: a
+  temporary `OpkgTun` and a process that holds the TUN.
 
-  1. While shoes runs: `show ip route` (NDMS CLI) and, on Entware,
-     `ip route show table all | grep 203.0.113`. Send a packet from the client
-     to the range (`curl`, `ping`) and look at whether it enters `opkgtun0`
-     (`tcpdump -ni opkgtun0`).
-     - It enters the TUN: `reject` acts only without the interface, as assumed.
-     - It is refused, the route is `rejecting` or `unreachable`: `reject` acts
-       always. All routed traffic is blocked while shoes runs, and **the module
-       is useless until this is changed** (the fallback below, or `REJECT` off).
-     **Also while shoes runs**, for an address of the rule:
-     `ip route show table all | grep -E 'unreachable|prohibit|blackhole'`. A
-     rejecting route that stays there beside the route into the TUN (a higher
-     metric, say) does harm of its own, even where it takes nothing from the
-     clients: a socket bound to the WAN cannot pass it, so shoes refuses every
-     direct dial to a routed address, and a first start with a list whose server
-     is routed fails after 15 s. Measured in network namespaces with an
-     `unreachable` route of a higher metric standing in: so it is for IPv4; an
-     IPv6 dial and list download passed by such a route. shoes says `Refused a direct TCP connection to
-     <address>: its route leads into shoes' own TUN <name> and no default route
-     avoids it`, or for a list `the route to <address> is refused` or `the route
-     to <address> leads into shoes' own TUN and no default route avoids it`.
-     Whether Keenetic leaves such a route is not known.
-  2. Kill shoes twice, so that it stays stopped, and send the packet again: it
-     must be refused and must not leave by the WAN (`tcpdump` on the WAN
-     interface). The same after `ip link` shows `opkgtun0` gone.
-  3. Disable. The route must be gone from both listings and the client reach the
-     address directly. An `unreachable` left in any table (F758) means that the
-     removal or the order did not take.
+  - The process lives: the route leads into the TUN in every table, packets
+    enter it, and no `unreachable` stands beside it.
+  - The process has ended: `unreachable` everywhere, nothing leaves the router.
+  - The process is back: the route leads into the TUN again by itself.
+  - A route without `reject` disappears with the process, and the traffic goes
+    out by the WAN.
+  - An interface removed before its route leaves `unreachable` in the kernel, and
+    NDMS does not remove it any more (F758, B64).
+
+  So `reject` acts as the decision needs. Not checked: 5.0 and 5.1. A comment of
+  2.x says of its stand that `reject` on an `OpkgTun` route is unconditional
+  (`internal/singbox/router/fakeip_disable.go` before `2a7c031fe`; F244 notes a
+  difference on 5.02). The maintainer saw that on 5.01 in June; the interface may
+  have had no carrier then. Where it holds, all routed traffic is blocked while
+  shoes runs, and `REJECT` in `tun.rs` is what to change.
+
+  A rejecting route beside the one into the TUN, which that router does not have,
+  would do harm of its own: a socket bound to the WAN cannot pass it, so shoes
+  refuses direct dials to routed addresses, and a first start with a list whose
+  server is routed fails after 15 s. Measured in network namespaces with an
+  `unreachable` route of a higher metric: so it is for IPv4; an IPv6 dial and
+  list download passed. shoes says `Refused a direct TCP connection to
+  <address>: its route leads into shoes' own TUN <name> and no default route
+  avoids it`, or for a list `the route to <address> is refused` or `the route to
+  <address> leads into shoes' own TUN and no default route avoids it`.
 
   Fallback, not built: add the routes without `reject` and rewrite them with it
   when shoes dies, without it when shoes answers again. Costs: every change of
@@ -1140,11 +1144,12 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   With the ranges of lists routed (B60) this is more likely: the user does not
   see what a list holds, and a refresh can bring an endpoint in without any
   change of the model.
-  Recommendation: (d) after `ip route get <endpoint>` on a router shows that it
-  is needed; if (d) is not taken then, (b), because lists cannot be checked by
-  hand. Decision: - . It waits
-  for the maintainer's check on a router (2026-12-23); nothing to do in the
-  module until then.
+  Recommendation: (d), or (b) without it, because lists cannot be checked by
+  hand. Decision (2026-12-24, maintainer): (d). The router adds no route to the
+  endpoint of its own, so such a range does take the packets of the tunnel; the
+  core will put the route past the tunnel. Until it does, a rule or a list with
+  the endpoint of a `nativewg` tunnel in it is a loop. Nothing to do in the
+  module.
 - **Q22 - The end of a reload is read from the log.** `--ready-fd` of shoes
   tells about the first start only. At a reload the module still takes the lines
   `Servers ready` and `Reload rejected;` as the sign that an attempt ended and
