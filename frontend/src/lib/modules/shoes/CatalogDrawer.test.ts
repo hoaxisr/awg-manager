@@ -73,6 +73,18 @@ describe('shoes ready sets window', () => {
 		expect(ondone.mock.calls[0][0]).toEqual(['telegram']);
 	});
 
+	it('what is blocked is apart from what is restricted', () => {
+		show();
+		const names = (title: string) =>
+			[...screen.getByRole('group', { name: title }).querySelectorAll('input')].map((x) => x.labels![0].textContent!.trim());
+		expect(names('Реклама')).toEqual([expect.stringMatching(/^Реклама и трекеры/)]);
+		expect(names('Ограничения')).toEqual([
+			'Для взрослых (18+)',
+			expect.stringMatching(/^Заблокировано в России/),
+			'Недоступно из России',
+		]);
+	});
+
 	it('search keeps what is ticked and hides empty headings', async () => {
 		show();
 		await tick('Telegram');
@@ -86,10 +98,15 @@ describe('shoes ready sets window', () => {
 		expect(box('Telegram')).toBeChecked();
 	});
 
-	it('a set whose list is already there says so', () => {
+	it('a set whose list is already there says so and takes no tunnel to download it', async () => {
 		const { url } = CATALOG.find((x) => x.id === 'telegram')!;
 		show({ model: model({ ruleSets: [{ tag: 'x', title: 'Мой', url, format: 'srs', updateInterval: null, via: null }] }) });
-		expect(box('Telegram')).toHaveAccessibleDescription('Такой список уже есть');
+		expect(box('Telegram')).toHaveAccessibleDescription('Такой список уже есть, его настройки не изменятся');
 		expect(box('Telegram')).toBeEnabled();
+		// «Скачивать через» — только для новых.
+		await tick('Telegram');
+		expect([screen.queryByLabelText('Направление') !== null, screen.queryByLabelText('Скачивать через')]).toEqual([true, null]);
+		await tick('YouTube');
+		expect(screen.getByLabelText('Скачивать через')).toBeInTheDocument();
 	});
 });

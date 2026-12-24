@@ -74,7 +74,7 @@
 		</div>
 
 		<h3>{m.m_shoes_rewrites_title()}</h3>
-		<SectionTable columns={[m.m_shoes_col_name(), m.m_shoes_col_address()]} empty={model.rewrites.length === 0}>
+		<SectionTable id="shoes-rewrite" columns={[m.m_shoes_col_name(), m.m_shoes_col_address()]} empty={model.rewrites.length === 0}>
 			{#each model.rewrites as r, i (i)}
 				<tr>
 					<td class="main">
@@ -95,7 +95,7 @@
 			<Input
 				label="IPv4"
 				value={model.fakeIp.ipv4Range}
-				error={model.fakeIp.ipv4Range === '' ? m.m_shoes_field_pool() : errorAt('fakeIp.ipv4Range')}
+				error={model.fakeIp.enabled && model.fakeIp.ipv4Range === '' ? m.m_shoes_field_pool() : errorAt('fakeIp.ipv4Range')}
 				spellcheck={false}
 				oninput={(v) => pool({ ipv4Range: v.trim() })}
 				fullWidth

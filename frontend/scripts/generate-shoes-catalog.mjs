@@ -14,8 +14,11 @@ const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/l
 /** Десятки тысяч подсетей: каждой нужен свой маршрут роутера, а их отведено 2000. */
 const EXCLUDED = ['rknasnblock'];
 
-/** Рубрики каталога 2.x, известные экрану (`catalog.ts`). */
-const CATEGORIES = ['ai', 'block', 'cloud', 'developer', 'gaming', 'media', 'social'];
+/** Рубрики экрана (`catalog.ts`). */
+const CATEGORIES = ['ads', 'ai', 'cloud', 'developer', 'gaming', 'media', 'restricted', 'social'];
+
+/** В 2.x это одна рубрика `block`, хотя блокируют из неё только рекламу. */
+const CATEGORY = { ads: 'ads', porn: 'restricted', rkn: 'restricted', 'unavailable-in-russia': 'restricted' };
 
 /** Название, если в каталоге 2.x оно не имя собственное. */
 const NAMES = {
@@ -74,21 +77,22 @@ const items = presets.map((p) => {
 	if (!/^https:\/\/\S+\.srs$/.test(url)) fail(`${p.id}: не https-ссылка на .srs: ${url}`);
 	if (urls.has(url)) fail(`${p.id}: тот же адрес у ${urls.get(url)}`);
 	urls.set(url, p.id);
-	if (!CATEGORIES.includes(p.category)) fail(`${p.id}: рубрики ${p.category} на экране нет`);
+	const category = CATEGORY[p.id] ?? p.category;
+	if (!CATEGORIES.includes(category)) fail(`${p.id}: рубрики ${category} на экране нет`);
 	if (!NAMES[p.id] && /[^\x20-\x7e]/.test(p.name)) fail(`${p.id}: нет перевода названия «${p.name}»`);
 	if (p.notice && NOTICES[p.id] === undefined) fail(`${p.id}: нет своего пояснения вместо «${p.notice}»`);
 	const covers = (p.covers ?? []).filter((id) => ids.has(id));
 	return {
 		id: p.id,
 		name: NAMES[p.id] ?? { ru: p.name, en: p.name },
-		category: p.category,
+		category,
 		...(NOTICES[p.id] ? { notice: NOTICES[p.id] } : {}),
 		...(covers.length > 0 ? { covers } : {}),
 		url,
 		...(p.engines.singbox.action === 'reject' ? { block: true } : {}),
 	};
 });
-for (const id of [...Object.keys(NAMES), ...Object.keys(NOTICES)]) if (!ids.has(id)) fail(`${id}: такого набора больше нет`);
+for (const id of [NAMES, NOTICES, CATEGORY].flatMap(Object.keys)) if (!ids.has(id)) fail(`${id}: такого набора больше нет`);
 
 const text = (v) => {
 	if (Array.isArray(v)) return `[${v.map(text).join(', ')}]`;

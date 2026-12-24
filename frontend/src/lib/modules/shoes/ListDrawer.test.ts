@@ -65,6 +65,30 @@ describe('shoes list drawer', () => {
 		]);
 	});
 
+	it('a link the component would not take as typed is rewritten, a saved one is not', async () => {
+		const { ondone } = show(null);
+		await type('Название', 'Мой');
+		await type('Ссылка', 'HTTPS://e.example/списки.srs');
+		await fireEvent.blur(field('Ссылка'));
+		expect(field('Ссылка')).not.toHaveAccessibleDescription();
+		await press('Готово');
+		expect(ondone.mock.calls[0][0].url).toBe('https://e.example/%D1%81%D0%BF%D0%B8%D1%81%D0%BA%D0%B8.srs');
+		// Тот же адрес в другой записи — тот же список.
+		await type('Ссылка', 'HTTPS://E.example/tg.srs');
+		expect(field('Ссылка')).toHaveAccessibleDescription(/«Telegram»/);
+		cleanup();
+
+		// Браузер записал бы её иначе, но для модуля она годная.
+		const url = 'https://E.example/a/../tg.srs';
+		const saved = show({ ...L, url });
+		await type('Название', 'Т');
+		await press('Готово');
+		expect(saved.ondone.mock.calls[0][0].url).toBe(url);
+		await type('Ссылка', 'https://E.example/b/../new.srs');
+		await press('Готово');
+		expect(saved.ondone.mock.calls[1][0].url).toBe('https://E.example/b/../new.srs');
+	});
+
 	it('it is downloaded directly or through a tunnel, never through a group', async () => {
 		show();
 		await fireEvent.click(field('Скачивать через'));

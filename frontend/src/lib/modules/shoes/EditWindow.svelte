@@ -17,6 +17,7 @@
 	import ListDrawer from './ListDrawer.svelte';
 	import { putGroup, putRewrite, removeGroup, removeList, removeRewrite, saveList, type Draft } from './model';
 	import RewriteDrawer from './RewriteDrawer.svelte';
+	import { focusRow } from './SectionTable.svelte';
 	import type { ShoesPage } from './state.svelte';
 
 	interface Props {
@@ -37,6 +38,13 @@
 		onclose();
 	}
 
+	/** Ссылки, на которую вернулся бы фокус, больше нет. */
+	function remove(next: Draft | null, index: number) {
+		const table = `shoes-${editing.kind}`;
+		apply(next);
+		if (next) void focusRow(table, index);
+	}
+
 	function applySets(added: ((tags: string[]) => void) | undefined, ids: string[], target: Target, via: string | null) {
 		if (!added) return apply(addFromCatalog(draft, ids, target, via));
 		const { draft: next, tags } = addSets(draft, ids, via);
@@ -52,7 +60,7 @@
 		{group}
 		bind:touched
 		ondone={(g) => apply(putGroup(draft, g))}
-		ondelete={() => apply(group && removeGroup(draft, group.tag))}
+		ondelete={() => group && remove(removeGroup(draft, group.tag), model.groups.indexOf(group))}
 	/>
 {:else if editing.kind === 'sets'}
 	{@const { added } = editing}
@@ -71,7 +79,7 @@
 		{index}
 		bind:touched
 		ondone={(r) => apply(putRewrite(draft, index, r))}
-		ondelete={() => apply(index === null ? null : removeRewrite(draft, index))}
+		ondelete={() => index !== null && remove(removeRewrite(draft, index), index)}
 	/>
 {:else}
 	{@const set = model.ruleSets.find((x) => x.tag === editing.tag) ?? null}
@@ -86,6 +94,6 @@
 			apply(saveList(draft, edited));
 			added?.([edited.tag]);
 		}}
-		ondelete={() => apply(set && removeList(draft, set.tag).draft)}
+		ondelete={() => set && remove(removeList(draft, set.tag).draft, model.ruleSets.indexOf(set))}
 	/>
 {/if}

@@ -49,7 +49,7 @@
 	const refusal = (tag: string) => (chooseError?.group === tag ? errorText(chooseError.error, 'select') : '');
 </script>
 
-<SectionTable columns={[m.m_shoes_col_group(), m.m_shoes_col_kind(), m.m_shoes_col_now()]} empty={model.groups.length === 0}>
+<SectionTable id="shoes-group" columns={[m.m_shoes_col_group(), m.m_shoes_col_kind(), m.m_shoes_col_now()]} empty={model.groups.length === 0}>
 	{#each model.groups as g, i (g.tag)}
 		{@const { now, live } = nowOf(g)}
 		{@const said = now ? note(now.id, live ? now.delayMs : null) : ''}
@@ -69,13 +69,14 @@
 						{/if}
 						<span>{now.name}</span>
 						{#if live && g.kind === 'selector'}
+							<!-- У меняющейся группы кнопка остаётся: с отключённой ушёл бы фокус. Второй выбор до ответа не берётся. -->
 							<Dropdown
 								plain
 								actionLabel={m.m_shoes_change()}
 								ariaLabel={m.m_shoes_change_in({ title: titleOf(g) })}
 								value={now.id}
 								options={choices(g.tag)}
-								disabled={choosing !== null}
+								disabled={choosing !== null && choosing !== g.tag}
 								onchange={(id) => onchoose(g.tag, id)}
 							/>
 						{/if}

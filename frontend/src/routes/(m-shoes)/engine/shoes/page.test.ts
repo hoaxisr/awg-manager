@@ -61,7 +61,23 @@ import type { Writable } from 'svelte/store';
 const HOME = 'http://localhost/engine/shoes';
 /** Адресная строка: переходы по своей странице меняют её, как в браузере. */
 const address = location$ as unknown as Writable<{ url: URL }>;
-const goTo = (to: string | URL) => address.set({ url: new URL(to, HOME) });
+let here = new URL(HOME);
+const goTo = (to: string | URL) => address.set({ url: (here = new URL(to, HOME)) });
+/** Переход, каким его видит страница: остановленный вопросом не случается. Возвращает, остановлен ли. */
+function navigate(to: string | URL, changes: { type?: string; delta?: number } = {}): boolean {
+	const url = new URL(to, HOME);
+	let stopped = false;
+	h.leave?.({
+		willUnload: false,
+		type: 'link',
+		from: { route: { id: here.pathname }, url: here },
+		to: { route: { id: url.pathname }, url },
+		cancel: () => (stopped = true),
+		...changes,
+	});
+	if (!stopped) goTo(url);
+	return stopped;
+}
 
 const OFF = shoesState({ running: false, ready: false, clientDns: null, right: { held: false, holder: null, lock: null, error: null } });
 const A = model({ rules: [rule({ domainSuffixes: ['a.example'] }), rule({ domainSuffixes: ['b.example'] })] });
@@ -91,7 +107,12 @@ beforeEach(() => {
 	h.listTunnels.mockResolvedValue([]);
 	h.putModel.mockResolvedValue(undefined);
 	h.select.mockResolvedValue(undefined);
-	h.goto.mockImplementation(goTo);
+	h.leave = undefined;
+	// Как kit: `beforeNavigate` — не сразу, а когда всё изменённое в обработчике уже дошло до компонентов.
+	h.goto.mockImplementation(async (to: string | URL) => {
+		await tick();
+		navigate(to, { type: 'goto' });
+	});
 	goTo(HOME);
 });
 afterEach(() => {
@@ -336,7 +357,10 @@ describe('shoes page', () => {
 		h.leave!(away);
 		await flush();
 		expect(away.cancel).toHaveBeenCalledTimes(1);
-		h.goto.mockImplementation(() => h.leave!(away));
+		h.goto.mockImplementation(async () => {
+			await tick();
+			h.leave!(away);
+		});
 		await press(m.tunnel_unsaved_confirm());
 		expect(away.cancel).toHaveBeenCalledTimes(1);
 	});
@@ -402,7 +426,16 @@ describe('shoes page', () => {
 		expect(change()).toHaveAccessibleName(/t-1$/);
 		h.getNodes.mockResolvedValue(nodes('t-2'));
 		await fireEvent.click(change());
+		let chosen!: () => void;
+		h.select.mockReturnValue(new Promise<void>((done) => (chosen = done)));
 		await fireEvent.click(screen.getByRole('option', { name: /t-2/ }));
+		await flush();
+		// Ответа ещё нет: у отключённой кнопки браузер отнял бы фокус, поэтому второй выбор просто не берётся.
+		expect(change()).toBeEnabled();
+		expect(change()).toHaveFocus();
+		await fireEvent.click(change());
+		await fireEvent.click(screen.getByRole('option', { name: /t-2/ }));
+		chosen();
 		await flush();
 		expect(h.select.mock.calls).toEqual([['g', 't-2']]);
 		expect(change()).toHaveAccessibleName(/t-2$/);
@@ -503,6 +536,97 @@ describe('shoes page', () => {
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'ruleSets[0].via' }));
 		await press('Сохранить');
 		expect(button('Telegram')!.closest('tr')).toHaveTextContent('Туннеля для скачивания больше нет');
+	});
+
+	const question = () => screen.queryByText(m.m_shoes_leave_typed());
+
+	it('something typed in a rule is asked about on the way back to the list; the draft stays', async () => {
+		const back = [
+			() => navigate('/engine/shoes'),
+			() => navigate('/engine/shoes', { type: 'popstate', delta: -1 }),
+			() => navigate('?rule=0'),
+		];
+		const go = vi.spyOn(history, 'go').mockImplementation((delta) => void navigate('/engine/shoes', { type: 'popstate', delta }));
+		await open();
+		await edit();
+		for (const [i, leave] of back.entries()) {
+			await press('a.example');
+			await type('Сайты', 'half-typed');
+			expect(leave()).toBe(true);
+			await flush();
+			expect(question()).toBeInTheDocument();
+			await fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' }).at(-1)!);
+			await flush();
+			expect([question(), field('Сайты').value]).toEqual([null, 'half-typed']);
+
+			leave();
+			await flush();
+			await press(m.tunnel_unsaved_confirm());
+			expect(go).toHaveBeenCalledTimes(i > 0 ? 1 : 0);
+			if (i === 2) {
+				expect(field('Сайты').value).toBe('b.example');
+				await press('Отмена');
+			}
+			// Недописанного нет, а порядок правил — прежняя правка — на месте.
+			expect(screen.getAllByRole('row').slice(1, 3).map((r) => r.querySelector('.what .kv-link')?.textContent)).toEqual(['b.example', 'a.example']);
+			expect(button('Сохранить')).toBeEnabled();
+		}
+		go.mockRestore();
+	});
+
+	it('nothing typed — nothing asked; the buttons of the rule ask nothing either', async () => {
+		await open();
+		await edit();
+		await press('a.example');
+		expect(navigate('/engine/shoes')).toBe(false);
+		await flush();
+		for (const name of ['Отмена', 'Готово', 'Удалить']) {
+			navigate('?rule=1');
+			await flush();
+			await type('Сайты', name === 'Готово' ? 'a.example\nc.example' : 'half-typed');
+			await press(name);
+			expect([question(), screen.queryByRole('table') !== null]).toEqual([null, true]);
+		}
+		expect(screen.getAllByRole('row')).toHaveLength(3);
+		// К строке правила, а не к началу страницы: прокрутку kit отменяет только это.
+		const closing = h.goto.mock.calls.filter(([to]) => to === '/engine/shoes').map(([, options]) => options);
+		expect(closing).toEqual(Array(3).fill({ replaceState: true, keepFocus: true, noScroll: true }));
+	});
+
+	it('a window opened from a rule does not outlive it', async () => {
+		await open();
+		await press('b.example');
+		await press('Добавить по ссылке');
+		expect(navigate('/engine/shoes')).toBe(false);
+		await flush();
+		expect(screen.queryByRole('dialog')).toBeNull();
+
+		await press('b.example');
+		await press('Добавить по ссылке');
+		await type('Название', 'Недопис');
+		expect(navigate('/engine/shoes')).toBe(true);
+		await flush();
+		expect(question()).toBeInTheDocument();
+		await press(m.tunnel_unsaved_confirm());
+		expect([screen.queryByRole('dialog'), button('b.example') !== null]).toEqual([null, true]);
+	});
+
+	it('after deleting, focus is on the row that took the place, then on the button that adds', async () => {
+		const rewrites = ['a.home', 'b.home'].map((pattern) => ({ pattern, addresses: ['192.0.2.1'] }));
+		await open(OFF, model({ groups: [FAST, { ...FAST, tag: 'h', title: 'Вторые' }], ruleSets: [TG, { ...TG, tag: 'ads', title: 'Реклама', url: 'https://e.example/ads.srs' }], rewrites }));
+		await press('Дополнительные настройки');
+		for (const [first, second, add] of [
+			['Быстрые', 'Вторые', 'Добавить группу'],
+			['Telegram', 'Реклама', 'Добавить из готовых'],
+			['a.home', 'b.home', 'Добавить имя'],
+		]) {
+			await press(first);
+			await press('Удалить');
+			expect(button(second)).toHaveFocus();
+			await press(second);
+			await press('Удалить');
+			expect(button(add)).toHaveFocus();
+		}
 	});
 
 	it('a rule that is not there opens the list', async () => {

@@ -31,7 +31,8 @@
 		developer: m.m_shoes_sets_developer,
 		cloud: m.m_shoes_sets_cloud,
 		gaming: m.m_shoes_sets_gaming,
-		block: m.m_shoes_sets_block,
+		restricted: m.m_shoes_sets_restricted,
+		ads: m.m_shoes_sets_ads,
 	};
 
 	let search = $state('');
@@ -43,6 +44,9 @@
 	const chosen = $derived(ticked.filter((id) => !coveredBy(id, ticked)));
 	// Блокируемому направление не нужно.
 	const directed = $derived(!listsOnly && chosen.some((id) => !isBlocked(id)));
+	const there = (x: CatalogItem) => twinsOf(model, x.url, 'srs').length > 0;
+	// У известного списка туннель свой: этот к нему не относится.
+	const fresh = $derived(CATALOG.some((x) => chosen.includes(x.id) && !there(x)));
 	const missing = $derived(directed && noTarget(target));
 
 	const groups = $derived.by(() => {
@@ -65,7 +69,7 @@
 		if (whole) return m.m_shoes_sets_covered({ title: nameOf(whole) });
 		// В правиле, из которого пришли, направление своё.
 		const notice = listsOnly && x.block ? undefined : x.notice?.[locale.current];
-		return [notice, twinsOf(model, x.url, 'srs').length > 0 ? m.m_shoes_sets_there() : ''].filter(Boolean).join('. ');
+		return [notice, there(x) ? m.m_shoes_sets_there() : ''].filter(Boolean).join('. ');
 	}
 </script>
 
@@ -100,12 +104,14 @@
 </EditDrawer>
 
 {#snippet note()}
-	{#if chosen.length > 0}
+	{#if directed || fresh}
 		<div class="where">
 			{#if directed}
 				<TargetSelect label={m.m_shoes_rule_target()} {target} {model} state={s} {tunnels} onchange={(t) => (target = t)} />
 			{/if}
-			<Dropdown label={m.m_shoes_list_via()} value={via ?? ''} options={vias} onchange={(v) => (via = v || null)} fullWidth />
+			{#if fresh}
+				<Dropdown label={m.m_shoes_list_via()} value={via ?? ''} options={vias} onchange={(v) => (via = v || null)} fullWidth />
+			{/if}
 		</div>
 	{/if}
 {/snippet}

@@ -90,10 +90,13 @@ describe('shoes groups', () => {
 		}
 	});
 
-	it('a refused choice is told in its row; nothing else can be chosen meanwhile', () => {
+	it('a refused choice is told in its row; other groups wait for the answer', async () => {
 		show({ choosing: 'g', chooseError: { group: 'g', error: new ApiError('shoes.not_running', 'm', 409) } });
 		expect(row()).toContainElement(screen.getByRole('alert'));
 		expect(screen.getByRole('alert')).toHaveTextContent('Маршрутизация не работает, выбрать нельзя');
+		expect(change()).toBeEnabled();
+		cleanup();
+		show({ choosing: 'h' });
 		expect(change()).toBeDisabled();
 	});
 

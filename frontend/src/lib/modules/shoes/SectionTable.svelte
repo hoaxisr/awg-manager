@@ -1,8 +1,22 @@
 <!-- Таблица раздела экрана: заголовки столбцов, мелкие строки под значением и кнопка «Добавить …» под ней. -->
+<script lang="ts" module>
+	import { tick } from 'svelte';
+
+	/** Строки `i` больше нет: фокус — на той, что теперь на её месте, а без строк — на «Добавить …». */
+	export async function focusRow(id: string, i: number): Promise<void> {
+		await tick();
+		const root = document.getElementById(id);
+		const links = root?.querySelectorAll<HTMLElement>('td.main .kv-link') ?? [];
+		(links[Math.min(i, links.length - 1)] ?? root?.querySelector<HTMLElement>('.kv-actions button'))?.focus();
+	}
+</script>
+
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
 	interface Props {
+		/** Для `focusRow`. */
+		id?: string;
 		/** На телефоне заголовков нет: подпись ячейки для скринридера — `<span class="phone">`. */
 		columns: string[];
 		/** Строк нет — нет и таблицы. */
@@ -12,22 +26,24 @@
 		actions?: Snippet;
 	}
 
-	let { columns, empty = false, children, actions }: Props = $props();
+	let { id, columns, empty = false, children, actions }: Props = $props();
 </script>
 
-{#if !empty}
-	<table class="kv-table">
-		<thead>
-			<tr>
-				{#each columns as column, i (i)}<th>{column}</th>{/each}
-			</tr>
-		</thead>
-		<tbody>{@render children()}</tbody>
-	</table>
-{/if}
-{#if actions}
-	<div class="kv-actions">{@render actions()}</div>
-{/if}
+<div {id}>
+	{#if !empty}
+		<table class="kv-table">
+			<thead>
+				<tr>
+					{#each columns as column, i (i)}<th>{column}</th>{/each}
+				</tr>
+			</thead>
+			<tbody>{@render children()}</tbody>
+		</table>
+	{/if}
+	{#if actions}
+		<div class="kv-actions">{@render actions()}</div>
+	{/if}
+</div>
 
 <style>
 	.kv-table :global(td) {

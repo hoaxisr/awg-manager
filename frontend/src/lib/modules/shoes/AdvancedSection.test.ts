@@ -63,6 +63,14 @@ describe('shoes advanced settings', () => {
 		expect(last().fakeIp.ipv6Range).toBe('fd00::/108');
 	});
 
+	it('an empty IPv4 pool is an error only while the addresses are given out', async () => {
+		show(model({ fakeIp: { enabled: true, ipv4Range: '', ipv6Range: null } }));
+		expect(field('IPv4')).toHaveAccessibleDescription();
+		cleanup();
+		show(model({ fakeIp: { enabled: false, ipv4Range: '', ipv6Range: null } }));
+		expect(field('IPv4')).not.toHaveAccessibleDescription();
+	});
+
 	it('fakeIp.enabled is not changed by editing the pools', async () => {
 		for (const enabled of [true, false]) {
 			const { last } = show(model({ fakeIp: { enabled, ipv4Range: '198.18.0.0/15', ipv6Range: null } }));

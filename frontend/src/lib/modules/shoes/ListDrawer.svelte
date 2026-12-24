@@ -5,7 +5,7 @@
 	import { m } from '$lib/i18n';
 	import type { CoreTunnel, Model, RuleSet, ShoesState } from './api';
 	import EditDrawer from './EditDrawer.svelte';
-	import { draftOf, formatOf, isListUrl, listUsers, newTag, removeList, tooOften, twinsOf } from './model';
+	import { draftOf, formatOf, listUrl, listUsers, newTag, removeList, tooOften, twinsOf } from './model';
 	import Notice from './Notice.svelte';
 	import { titleOf } from './view';
 	import { INTERVALS, intervalText, rulesText, viaOptions } from './words';
@@ -50,6 +50,8 @@
 	let left = $state({ title: false, url: false });
 	let deleting = $state(false);
 
+	/** Нетронутая ссылка — как пришла. */
+	const link = $derived(url === from?.url ? url : listUrl(url));
 	const seen = $derived(formatOf(url));
 	const format = $derived(seen === null ? picked : url === from?.url ? from.format : seen);
 
@@ -58,11 +60,11 @@
 	const known = $derived(from === null ? twins.at(0) : undefined);
 	const urlError = $derived.by(() => {
 		if (known) return m.m_shoes_list_known({ title: titleOf(known) });
-		return left.url && url !== from?.url && !isListUrl(url) ? m.m_shoes_field_list() : undefined;
+		return left.url && link === null ? m.m_shoes_field_list() : undefined;
 	});
 
 	const named = $derived(title.trim() !== '' || (from !== null && from.title === undefined));
-	const ready = $derived(!busy && named && !known && (url === from?.url || isListUrl(url)) && format !== null);
+	const ready = $derived(!busy && named && !known && link !== null && format !== null);
 	const typed = $derived(
 		title !== (from?.title ?? '') ||
 			url !== (from?.url ?? '') ||
@@ -87,11 +89,11 @@
 	const going = $derived(from ? removeList(draftOf(model), from.tag).removedRules : []);
 
 	function done() {
-		if (!ready || format === null) return;
+		if (!ready || link === null || format === null) return;
 		ondone({
 			...(from ?? { tag: newTag('list', model.ruleSets.map((x) => x.tag)) }),
 			...(title.trim() === '' ? {} : { title: title.trim() }),
-			url: url.trim(),
+			url: link,
 			format,
 			updateInterval: interval,
 			via,

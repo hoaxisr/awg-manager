@@ -45,7 +45,7 @@
 {#if s?.ruleListsError}
 	<Notice tone="warn" details="{s.ruleListsError.code}: {s.ruleListsError.message}">{m.m_shoes_lists_not_followed()}</Notice>
 {/if}
-<SectionTable columns={[m.m_shoes_col_list(), m.m_shoes_col_interval(), m.m_shoes_col_state()]} empty={model.ruleSets.length === 0}>
+<SectionTable id="shoes-list" columns={[m.m_shoes_col_list(), m.m_shoes_col_interval(), m.m_shoes_col_state()]} empty={model.ruleSets.length === 0}>
 	{#each model.ruleSets as set, i (set.tag)}
 		{@const status = listStatus(set, base, draft, s)}
 		<tr>

@@ -90,7 +90,7 @@
 	}
 </script>
 
-<div class="back"><BackLink href="/engine/shoes" label={m.nav_item_engine()} /></div>
+<div class="back" data-sveltekit-noscroll><BackLink href="/engine/shoes" label={m.nav_item_engine()} /></div>
 <PageHeader title={m.m_shoes_rule_title()} description={m.m_shoes_rule_desc()} autofocus />
 
 <section class="kv-section">

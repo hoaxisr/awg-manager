@@ -64,11 +64,25 @@
 		untrack(() => shoes.hold(on));
 	});
 
+	// Окно, открытое из правила, правило не переживает: добавленное отмечать было бы негде.
+	$effect(() => {
+		void opened;
+		untrack(() => (editing = null));
+	});
+
+	/** Поля — по одному: новый объект заставил бы редактор снова записать в него `true`, и о том же спросили бы дважды. */
+	function forget() {
+		typed.rule = false;
+		typed.window = false;
+	}
+
 	/** Обратно к списку; «Назад» браузера закрытое правило не открывает. */
 	function closeRule(next: Draft | null, row: number | 'new' | null) {
 		if (next) shoes.edit(next);
 		last = row;
-		void goto('/engine/shoes', { replaceState: true, keepFocus: true });
+		typed.rule = false;
+		// Без noScroll — в начало страницы, мимо строки, на которой фокус.
+		void goto('/engine/shoes', { replaceState: true, keepFocus: true, noScroll: true });
 	}
 	const rows = $derived(model?.rules.map((r) => ruleRow(r, model, shoes.state, shoes.nodes, shoes.tunnels)) ?? []);
 	/** Номера правил в состоянии — уже по чужой модели: в этом черновике они показали бы не на те строки. */
@@ -245,10 +259,12 @@
 
 <LeaveGuard
 	dirty={shoes.dirty || typed.rule || typed.window}
+	typed={typed.rule || typed.window}
 	ondiscard={() => {
-		typed = { rule: false, window: false };
+		forget();
 		shoes.cancel();
 	}}
+	ondrop={forget}
 />
 
 <style>

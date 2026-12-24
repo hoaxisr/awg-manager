@@ -10,7 +10,7 @@ export interface CatalogItem {
 	/** Он же тег списка. */
 	id: string;
 	name: { ru: string; en: string };
-	category: 'social' | 'media' | 'ai' | 'developer' | 'cloud' | 'gaming' | 'block';
+	category: 'social' | 'media' | 'ai' | 'developer' | 'cloud' | 'gaming' | 'restricted' | 'ads';
 	notice?: { ru: string; en: string };
 	/** Наборы, которые целиком входят в этот. */
 	covers?: string[];

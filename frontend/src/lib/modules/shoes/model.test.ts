@@ -384,6 +384,8 @@ describe('shoes model: hints and places', () => {
 			{ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' },
 			{ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' },
 		]);
+		// Выключенные диапазоны модуль не читает.
+		expect(problems(model({ fakeIp: { enabled: false, ipv4Range: '', ipv6Range: null } }))).toEqual([]);
 	});
 
 	// Перечень — из теста модуля b42_refusals_name_the_field и таблицы B42. Мутация: забыть rewrites → красный.
@@ -441,7 +443,24 @@ describe('shoes model: own DNS answers', () => {
 		expect(patterns(d)).toEqual(['a.home', 'nas.home', '*.lan.home', '*.home', '*.net']);
 		// Адреса правятся на месте, новое имя — на своё место.
 		expect(patterns(putRewrite(d, 3, r('*.home', '::1')))).toEqual(patterns(d));
-		expect(patterns(putRewrite(d, 3, r('b.home', '::1')))).toEqual(['a.home', 'nas.home', 'b.home', '*.lan.home', '*.net']);
+		expect(patterns(putRewrite(d, 3, r('b.home', '::1')))).toEqual(['a.home', 'nas.home', '*.lan.home', '*.net', 'b.home']);
 		expect(patterns(removeRewrite(d, 1))).toEqual(['a.home', '*.lan.home', '*.home', '*.net']);
+	});
+
+	it('a new name does not take the answers of the ones that are there', () => {
+		const put = (there: string[], name: string) =>
+			patterns(putRewrite(draftOf(model({ rewrites: there.map((p) => r(p, '192.0.2.1')) })), null, r(name, '192.0.2.2')));
+		// Короче, но о другом: места не меняет.
+		expect(put(['*.net', '*.lan.home'], '*.home')).toEqual(['*.net', '*.lan.home', '*.home']);
+		expect(put(['*.net', 'nas.home'], 'n*.home')).toEqual(['*.net', 'nas.home', 'n*.home']);
+		expect(put(['a*.home'], 'bx*.home')).toEqual(['a*.home', 'bx*.home']);
+		expect(put(['*b.home'], '*xc.home')).toEqual(['*b.home', '*xc.home']);
+		expect(put(['*.a.home', 'b*.home'], '*.b.home')).toEqual(['*.a.home', '*.b.home', 'b*.home']);
+		expect(put(['a*.home', '*b.home'], 'ax*.home')).toEqual(['ax*.home', 'a*.home', '*b.home']);
+		expect(put(['a*.home', 'a.b.home'], 'a*c.home')).toEqual(['a*c.home', 'a*.home', 'a.b.home']);
+		// Свой адрес `*.x` даёт и самому `x`.
+		expect(put(['*.lan.home'], 'lan.home')).toEqual(['lan.home', '*.lan.home']);
+		// Закрытое новым остаётся перед ним.
+		expect(put(['a*.home', 'cb.home'], '*b.home')).toEqual(['cb.home', '*b.home', 'a*.home']);
 	});
 });

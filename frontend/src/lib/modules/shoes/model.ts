@@ -209,13 +209,42 @@ export function removeGroup(d: Draft, tag: string): Draft | null {
 	return patch(d, { groups: d.model.groups.filter((g) => g.tag !== tag) });
 }
 
-/** Действует первый подходящий, поэтому имя встаёт перед более общим: за ним его ответа не было бы. */
+/**
+ * Действует первый подходящий, поэтому имя встаёт перед более общим: за ним его ответа не было бы. Более точное,
+ * которое закрыло бы оно само, остаётся перед ним. Имена, которым нечего делить, порядка не меняют.
+ */
 export function putRewrite(d: Draft, i: number | null, r: Rewrite): Draft {
 	const { rewrites } = d.model;
 	if (i !== null && rewrites[i].pattern === r.pattern) return patch(d, { rewrites: rewrites.map((x, n) => (n === i ? r : x)) });
 	const others = rewrites.filter((_, n) => n !== i);
-	const at = others.findIndex((x) => moreGeneral(x.pattern, r.pattern));
-	return patch(d, { rewrites: at === -1 ? [...others, r] : others.toSpliced(at, 0, r) });
+	const at = others.findIndex((x) => hides(x.pattern, r.pattern));
+	if (at === -1) return patch(d, { rewrites: [...others, r] });
+	const rest = others.slice(at);
+	const hidden = rest.filter((x) => hides(r.pattern, x.pattern));
+	return patch(d, { rewrites: [...others.slice(0, at), ...hidden, r, ...rest.filter((x) => !hidden.includes(x))] });
+}
+
+/** Впереди `b` имя `a` забрало бы его ответы. */
+const hides = (a: string, b: string) => meet(a, b) && moreGeneral(a, b);
+
+/** Есть имя, которое подходит обоим; `*.x` отвечает и за само `x`. */
+function meet(a: string, b: string): boolean {
+	const [short, long] = [a, b]
+		.map((p) => ({ below: p.startsWith('*.'), labels: p.toLowerCase().replace(/^\*\.|\.$/g, '').split('.').reverse() }))
+		.sort((x, y) => x.labels.length - y.labels.length);
+	return (
+		(short.below || short.labels.length === long.labels.length) && short.labels.every((l, i) => labelsMeet(l, long.labels[i]))
+	);
+}
+
+/** Метки с одной звёздочкой или без неё. */
+function labelsMeet(a: string, b: string): boolean {
+	const [[head, tail], [otherHead, otherTail]] = [a.split('*'), b.split('*')];
+	if (tail === undefined && otherTail === undefined) return a === b;
+	if (tail === undefined) return a.length >= b.length - 1 && a.startsWith(otherHead) && a.endsWith(otherTail);
+	if (otherTail === undefined) return labelsMeet(b, a);
+	const starts = head.startsWith(otherHead) || otherHead.startsWith(head);
+	return starts && (tail.endsWith(otherTail) || otherTail.endsWith(tail));
 }
 
 /** Порядок движка: точное имя, потом самое длинное имя со звёздочкой, потом по алфавиту. */
@@ -240,17 +269,21 @@ export function saveList(d: Draft, edited: RuleSet): Draft {
 
 /** Формат по имени файла в ссылке; `null` — по ней не видно. */
 export function formatOf(url: string): RuleSet['format'] | null {
-	const [, format] = /\.(srs|json)$/i.exec(isListUrl(url) ? new URL(url.trim()).pathname : '') ?? [];
+	const [, format] = /\.(srs|json)$/i.exec(new URL(listUrl(url) ?? 'x:').pathname) ?? [];
 	return (format?.toLowerCase() as RuleSet['format'] | undefined) ?? null;
 }
 
-export function isListUrl(url: string): boolean {
-	return /^https?:\/\/[^\s/]\S*$/i.test(url.trim()) && URL.canParse(url.trim());
+/** Ссылка в том виде, в каком её примет модуль; `null` — не ссылка. Переписывается только то, чего он не принял бы. */
+export function listUrl(text: string): string | null {
+	const url = text.trim();
+	if (!/^https?:\/\/[^\s/]\S*$/i.test(url) || !URL.canParse(url)) return null;
+	return /^https?:\/\/[\x21-\x7e]+$/.test(url) ? url : new URL(url).href;
 }
 
 /** Списки с тем же адресом; формат ещё не известен — с любым. */
 export function twinsOf(m: Model, url: string, format: RuleSet['format'] | null, exceptTag?: string): RuleSet[] {
-	return m.ruleSets.filter((s) => s.url === url.trim() && (format === null || s.format === format) && s.tag !== exceptTag);
+	const own = listUrl(url) ?? url.trim();
+	return m.ruleSets.filter((s) => s.url === own && (format === null || s.format === format) && s.tag !== exceptTag);
 }
 
 /** Хвост случайный: выбор в удалённой группе модуль хранит по тегу, и новая группа с тем же тегом его унаследовала бы. */
@@ -295,7 +328,8 @@ export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 		}
 	});
 	if (m.dnsServers.length === 0) found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' });
-	if (m.fakeIp.ipv4Range === '') found.push({ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
+	// Выключенные диапазоны модуль не читает.
+	if (m.fakeIp.enabled && m.fakeIp.ipv4Range === '') found.push({ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
 	return found;
 }
 
