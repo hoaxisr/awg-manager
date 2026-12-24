@@ -52,22 +52,6 @@ fn is_vpn_or_local_kernel(name: &str) -> bool {
         || name.starts_with("t2s")
 }
 
-/// Строгий белый список WAN-имён на случай, когда `GET /ndms/interfaces` недоступен.
-/// Домашние/гостевые LAN-VLAN без метаданных NDMS сюда не попадают.
-pub(crate) fn is_known_wan_name_fallback(id: &str) -> bool {
-    let lower = id.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    if lower.starts_with("wifimaster") {
-        return lower.contains("/wifistation");
-    }
-    const WAN_PREFIXES: &[&str] = &[
-        "pppoe", "ppp", "isp", "wan", "lte", "usb", "cdc", "ndm", "dhcp", "eth",
-    ];
-    WAN_PREFIXES.iter().any(|p| lower.starts_with(p))
-}
-
 fn is_wan_ndms_iface(
     iface: &IfaceOut,
     kernel: &str,
@@ -164,9 +148,8 @@ impl SnapshotDir {
                         .as_ref()
                         .is_some_and(|a| a.peer_public_key == t.peer.public_key));
             let is_proton = !is_warp
-                && (data.is_proton_tunnel(mode, &id)
-                    || (!local_public_key.is_empty()
-                        && proton_keys.contains(local_public_key.trim())));
+                && !local_public_key.is_empty()
+                && proton_keys.contains(local_public_key.trim());
             let protected = !owned && (is_warp || is_proton);
             // Для маршрутизации awgm-fetch и awgm-warpscout нужно имя интерфейса ядра (link.kernel).
             let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
@@ -363,8 +346,8 @@ impl SnapshotDir {
     }
 
     /// Проверяет, относится ли `iface_id` (NDMS ID или имя ядра) к WAN-интерфейсам.
-    /// При наличии списка NDMS использует его метаданные (LAN-VLAN без IP отсеиваются);
-    /// без списка NDMS допускает только явные ссылки туннелей и строгий белый список WAN-имён.
+    /// Использует явные ссылки туннелей и метаданные NDMS (LAN-VLAN без IP отсеиваются);
+    /// без списка NDMS имена интерфейсов не угадываются.
     pub fn is_wan_iface(&self, iface_id: &str) -> bool {
         let iface = iface_id.trim();
         if iface.is_empty() {
@@ -387,7 +370,7 @@ impl SnapshotDir {
             return self.ndms_to_wan_kernel.contains_key(iface)
                 || self.wan_routes.iter().any(|w| w.name == iface);
         }
-        is_known_wan_name_fallback(iface)
+        false
     }
 
     pub fn tunnels(&self) -> &[TunnelRef] {
@@ -443,9 +426,15 @@ impl SnapshotDir {
             .collect()
     }
 
-    /// Ищет незавершённое создание только по `createdBy == "freevpn"` и отсутствию в `exclude_ids`
-    /// (незавершённое создание всегда одно, туннель могли переименовать или изменить).
-    pub fn find_created_tunnel(&self, exclude_ids: &BTreeSet<String>) -> Option<TunnelRef> {
+    /// Ищет незавершённое создание туннеля WARP по `createdBy == "freevpn"`, отсутствию в
+    /// `exclude_ids` и принадлежности к WARP (`!is_proton`, `is_warp` или совпадение
+    /// `peer.publicKey` с ожидаемым пиром WARP), чтобы не захватить конкурирующий туннель ProtonVPN.
+    pub fn find_created_tunnel(
+        &self,
+        exclude_ids: &BTreeSet<String>,
+        expected_peer_pub: &str,
+    ) -> Option<TunnelRef> {
+        let peer_pub = expected_peer_pub.trim();
         self.raw.iter().find_map(|raw| {
             let id = raw.id.to_string();
             let is_creator = raw
@@ -455,7 +444,13 @@ impl SnapshotDir {
             if !is_creator || exclude_ids.contains(&id) {
                 return None;
             }
-            self.tunnels.iter().find(|t| t.id == id).cloned()
+            let tun = self.tunnels.iter().find(|t| t.id == id)?;
+            if tun.is_proton {
+                return None;
+            }
+            let peer_matches = tun.is_warp
+                || (!peer_pub.is_empty() && raw.peer.public_key.trim() == peer_pub);
+            peer_matches.then(|| tun.clone())
         })
     }
 }

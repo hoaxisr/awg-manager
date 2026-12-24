@@ -2,11 +2,11 @@
 //! `awgm-store` и `awgm_proto::Core`:
 //! - официальный гостевой поток `https://vpn-api.proton.me` (`sessions` → `credentialless` → `certificate` → `logicals`);
 //! - `Mode: "persistent"`, `Duration: "10080 min"`, `Renew: true` для уже зарегистрированного ключа;
-//! - немедленная запись токенов после `/auth/v4/refresh` (с 5 с доведением при остановке и
+//! - немедленная запись токенов после `/auth/v4/refresh` (с 4 с доведением при остановке и
 //!   удержанием новых токенов в памяти при сбое диска) и срока сертификата до списка серверов;
 //! - смена ключа без удаления собственных туннелей (`oldKeys` + `PUT /tunnels/{id}`);
-//! - автопродление по `timerfd` (`CLOCK_REALTIME`, `TFD_TIMER_ABSTIME`) и целевым событиям
-//!   (маршрут / WAN и туннели ProtonVPN) без таймерных повторов и опроса.
+//! - автопродление по `timerfd` (`CLOCK_REALTIME`, `TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET`)
+//!   и целевым событиям (маршрут / WAN и туннели ProtonVPN) без таймерных повторов и опроса.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::api::{Route, St, effective_warp_route};
+use crate::api::{Route, St, effective_warp_route, ensure_not_getting_warp};
 use crate::data::{ModuleData, Place};
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchClient, FetchError, FetchRequest};
@@ -51,8 +51,9 @@ pub const PROTON_CTRL_TIMEOUT_SEC: u64 = 30;
 /// Предел тела и срок для каталога `/vpn/v2/logicals` (8 МиБ для роутеров со 128 МБ ОЗУ).
 pub const PROTON_LOGICALS_MAX_BYTES: u64 = 8 << 20;
 pub const PROTON_LOGICALS_TIMEOUT_SEC: u64 = 60;
-/// Время на завершение уже отправленного `/auth/v4/refresh` при остановке модуля (как в 2.x).
-pub const PROTON_REFRESH_STOP_GRACE: Duration = Duration::from_secs(5);
+/// Время на завершение уже отправленного `/auth/v4/refresh` при остановке модуля
+/// (меньше 5 с таймаута остановки ядра, чтобы успеть записать одноразовый токен на диск).
+pub const PROTON_REFRESH_STOP_GRACE: Duration = Duration::from_secs(4);
 /// Окно подавления собственного эха после неудачного `PUT /tunnels/{id}` (как `protonEcho` в 2.x).
 pub const PROTON_FAILED_PUT_ECHO: Duration = Duration::from_secs(30);
 
@@ -100,6 +101,7 @@ struct ProtonRuntimeInner {
     proton_error: String,
     proton_move_error: String,
     no_auto: bool,
+    servers_refresh_pending: bool,
     tried_renew_key: String,
     tried_move_reason: Option<u64>,
     reason_seq: u64,
@@ -151,6 +153,7 @@ impl ProtonRuntime {
                 proton_error: String::new(),
                 proton_move_error: String::new(),
                 no_auto: false,
+                servers_refresh_pending: false,
                 tried_renew_key: String::new(),
                 tried_move_reason: None,
                 reason_seq: 0,
@@ -187,6 +190,32 @@ impl ProtonRuntime {
     pub(crate) fn errors(&self) -> (String, String) {
         let g = self.lock();
         (g.proton_error.clone(), g.proton_move_error.clone())
+    }
+
+    pub(crate) fn has_proton_error(&self) -> bool {
+        !self.lock().proton_error.is_empty()
+    }
+
+    fn set_servers_refresh_pending(&self, pending: bool) {
+        self.lock().servers_refresh_pending = pending;
+    }
+
+    fn is_servers_refresh_pending(&self) -> bool {
+        self.lock().servers_refresh_pending
+    }
+
+    fn clear_proton_error_only(&self) {
+        self.lock().proton_error.clear();
+    }
+
+    fn clear_clock_hint_if_set(&self) -> bool {
+        let mut g = self.lock();
+        if g.proton_error == PROTON_CLOCK_HINT {
+            g.proton_error.clear();
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn wake(&self) {
@@ -348,6 +377,7 @@ impl ProtonRuntime {
                 && p.need_key.is_empty()
                 && !g.no_auto
                 && (!g.proton_error.is_empty()
+                    || g.servers_refresh_pending
                     || p.needs_cert_refresh(now)
                     || p.needs_initial_servers()))
     }
@@ -424,6 +454,7 @@ impl ProtonRuntime {
         g.proton_error.clear();
         g.proton_move_error.clear();
         g.no_auto = false;
+        g.servers_refresh_pending = false;
         g.tried_renew_key.clear();
         g.tried_move_reason = None;
         g.failed_move_at = None;
@@ -899,7 +930,6 @@ async fn load_and_save_servers(
 
     let used = proton_used_servers(
         snapshot.tunnels(),
-        &fresh_data.proton_tunnels,
         prev_free,
         &parsed.servers,
         &parsed.down_endpoints,
@@ -913,7 +943,9 @@ async fn load_and_save_servers(
         cur.servers_at_unix = now_list;
     })
     .await
-    .map_err(AuthedError::Domain)
+    .map_err(AuthedError::Domain)?;
+    st.proton_rt.set_servers_refresh_pending(false);
+    Ok(())
 }
 
 /// Останавливает автозамену ключа при отказе автоматической регистрации нового аккаунта.
@@ -1041,6 +1073,7 @@ pub(crate) async fn connect_or_rotate(
     st.proton_rt.clear_no_auto();
     st.proton_rt.clear_unsaved_tokens();
     st.proton_rt.clear_renew_error(String::new());
+    st.proton_rt.set_servers_refresh_pending(true);
 
     if let Err(err) = load_and_save_servers(st, &mut active, prev_free.as_ref(), route.as_ref()).await {
         let cancelled = err.is_cancelled();
@@ -1051,6 +1084,7 @@ pub(crate) async fn connect_or_rotate(
             &route_key_from_config(&st.data()),
             &active,
             now_fail,
+            st.proton_rt.is_servers_refresh_pending(),
         );
         // Помечаем текущую причину исчерпанной: фоновая задача проснётся, взведёт срок
         // сертификата и не уйдёт в мгновенный повтор без нового события.
@@ -1062,12 +1096,21 @@ pub(crate) async fn connect_or_rotate(
             && !cancelled
             && !st.fetch.is_stopped()
         {
+            if !by_user && !wait_get_warp_or_stop(st).await {
+                st.publish("proton_connected").await;
+                return Err(dom);
+            }
             let _ = move_proton_tunnels(st, &mut active, Some(st.proton_rt.reason_seq())).await;
         }
         st.publish("proton_connected").await;
         return Err(dom);
     }
 
+    if !by_user && !active.old_keys.is_empty() && !wait_get_warp_or_stop(st).await {
+        st.publish("proton_connected").await;
+        let final_acct = st.data().proton.unwrap_or(active);
+        return Ok(final_acct.to_public(st.proton_rt.now_unix()));
+    }
     let move_res = move_proton_tunnels(st, &mut active, Some(st.proton_rt.reason_seq())).await;
     st.publish("proton_connected").await;
     // Автозамена: аккаунт уже новый, ошибка перевода видна в `protonMoveError`.
@@ -1105,7 +1148,10 @@ pub(crate) async fn refresh_proton(
     let route = effective_warp_route(explicit_route.clone(), &data.config);
     let now = st.proton_rt.now_unix();
     let need_cert = by_user || acct.needs_cert_refresh(now);
-    let need_servers = by_user || need_cert || acct.needs_initial_servers();
+    let need_servers = by_user
+        || need_cert
+        || acct.needs_initial_servers()
+        || st.proton_rt.is_servers_refresh_pending();
 
     if need_cert {
         let cert_pem = proton_cert_public_pem(&acct.secrets.private_key).map_err(|_| {
@@ -1146,6 +1192,7 @@ pub(crate) async fn refresh_proton(
         })
         .await?;
         st.proton_rt.clear_no_auto();
+        st.proton_rt.set_servers_refresh_pending(true);
     }
 
     if need_servers {
@@ -1166,6 +1213,7 @@ pub(crate) async fn refresh_proton(
                     &route_key_from_config(&st.data()),
                     &acct,
                     st.proton_rt.now_unix(),
+                    st.proton_rt.is_servers_refresh_pending(),
                 );
                 st.proton_rt.mark_renew_tried(why_fail);
             }
@@ -1175,6 +1223,8 @@ pub(crate) async fn refresh_proton(
 
     if by_user {
         st.proton_rt.clear_renew_error(String::new());
+    } else if !acct.is_expired(st.proton_rt.now_unix()) {
+        st.proton_rt.clear_proton_error_only();
     }
     let move_res = move_proton_tunnels(st, &mut acct, Some(st.proton_rt.reason_seq())).await;
     st.publish("proton_refreshed").await;
@@ -1228,6 +1278,7 @@ pub(crate) async fn import_proton(
     })
     .await?;
     st.proton_rt.clear_no_auto();
+    st.proton_rt.set_servers_refresh_pending(false);
     st.proton_rt.clear_unsaved_tokens();
     st.proton_rt.clear_renew_error(String::new());
 
@@ -1248,7 +1299,6 @@ pub(crate) async fn delete_proton(st: &St) -> Result<(), FreeVpnError> {
         check_proton_key_free_for_delete(snapshot.tunnels(), &data)?;
         st.update(|d| {
             d.proton = None;
-            d.proton_tunnels.clear();
             Ok(())
         })
         .await?;
@@ -1318,111 +1368,136 @@ pub(crate) async fn move_proton_tunnels(
             return Err(FreeVpnError::TunnelsUnavailable(msg));
         }
 
-        // Туннель уже на новом ключе (например, `PUT` прошёл ранее, но привязка не записалась):
-        // не правим его повторно, только сохраняем привязку и место (убирает цикл перезапусков и эхо).
-        let (moved, srv_name, place) = if tun.local_public_key.trim() == acct.public_key.trim() {
-            let place = acct
-                .find_server(&tun.endpoint)
-                .and_then(|s| Place::for_proton(&s.city, &s.country, &s.endpoint));
-            (true, tun.endpoint.clone(), place)
-        } else {
-            let Some(raw) = snapshot.raw_tunnel(tun.mode, &tun.id) else {
-                failed_msgs.push(format!("туннель {:?} не найден", tun.name));
-                continue;
-            };
-            let target = select_server_for_move(acct, &tun);
-            let tid = match runtime::tunnel_id(&tun.id) {
-                Ok(id) => id,
-                Err(e) => {
-                    failed_msgs.push(format!("туннель {:?}: {e}", tun.name));
+        let was_in_owned = data.is_owned(&tun.id);
+
+        // Туннель уже на новом ключе (например, `PUT` прошёл ранее, но `places` не записалось):
+        // не правим его повторно, только сохраняем место (убирает цикл перезапусков и эхо).
+        let (moved, srv_name, place, _core_guard) =
+            if tun.local_public_key.trim() == acct.public_key.trim() {
+                let place = acct
+                    .find_server(&tun.endpoint)
+                    .and_then(|s| Place::for_proton(&s.city, &s.country, &s.endpoint));
+                (true, tun.endpoint.clone(), place, None)
+            } else {
+                let Some(raw) = snapshot.raw_tunnel(tun.mode, &tun.id) else {
+                    failed_msgs.push(format!("туннель {:?} не найден", tun.name));
                     continue;
-                }
-            };
-            let body = runtime::build_proton_edit_body(
-                &raw,
-                &target.endpoint,
-                &target.peer_public_key,
-                Some(&acct.secrets.private_key),
-            )?;
-            let _core_guard = st.proton_rt.begin_core_write()?;
-            let edit_res = st.core.edit_tunnel(&tid, &body).await;
-            let ok = match edit_res {
-                Ok(()) => true,
-                Err(e) => match runtime::write_error(e) {
-                    CoreWriteError::Definite(err_domain) => {
-                        st.proton_rt.mark_failed_put();
-                        if !tun.running {
-                            st.proton_rt.mark_tunnel_down(&tun.id);
-                        }
-                        failed_msgs.push(format!(
-                            "новый ключ зарегистрирован, но туннель {:?} остался на прежнем: {err_domain}",
-                            tun.name
-                        ));
-                        false
+                };
+                let target = select_server_for_move(acct, &tun);
+                let tid = match runtime::tunnel_id(&tun.id) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        failed_msgs.push(format!("туннель {:?}: {e}", tun.name));
+                        continue;
                     }
-                    CoreWriteError::Ambiguous(err_domain) => {
-                        // Исход PUT неизвестен: перечитываем ядро один раз; если перечитать не
-                        // вышло — туннель мог уже сменить ключ, возвращаем `outcome_unknown`.
-                        match st.snapshot(&st.data()).await {
-                            Ok(fresh) => {
-                                let confirmed = fresh
-                                    .raw_tunnel(tun.mode, &tun.id)
-                                    .is_some_and(|cur| {
-                                        cur.public_key.as_deref().map(str::trim)
-                                            == Some(acct.public_key.trim())
+                };
+                let body = runtime::build_proton_edit_body(
+                    &raw,
+                    &target.endpoint,
+                    &target.peer_public_key,
+                    Some(&acct.secrets.private_key),
+                )?;
+                let core_guard = st.proton_rt.begin_core_write()?;
+                let edit_res = st.core.edit_tunnel(&tid, &body).await;
+                let ok = match edit_res {
+                    Ok(()) => true,
+                    Err(e) => match runtime::write_error(e) {
+                        CoreWriteError::Definite(err_domain) => {
+                            st.proton_rt.mark_failed_put();
+                            if !tun.running {
+                                st.proton_rt.mark_tunnel_down(&tun.id);
+                            }
+                            failed_msgs.push(format!(
+                                "новый ключ зарегистрирован, но туннель {:?} остался на прежнем: {err_domain}",
+                                tun.name
+                            ));
+                            false
+                        }
+                        CoreWriteError::Ambiguous(err_domain) => {
+                            // Исход PUT неизвестен: перечитываем ядро один раз; если перечитать не
+                            // вышло либо ядро не вернуло `publicKey` — туннель мог уже сменить ключ,
+                            // возвращаем `outcome_unknown`.
+                            match st.snapshot(&st.data()).await {
+                                Ok(fresh) => match fresh.raw_tunnel(tun.mode, &tun.id) {
+                                    Some(cur) => {
+                                        let cur_pub = cur
+                                            .public_key
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        if cur_pub == Some(acct.public_key.trim())
                                             && cur.peer.endpoint == target.endpoint
                                             && cur.peer.public_key == target.peer_public_key
-                                    });
-                                if confirmed {
-                                    true
-                                } else {
+                                        {
+                                            true
+                                        } else if cur_pub.is_none() {
+                                            log::warn(format_args!(
+                                                "ProtonVPN: исход смены ключа туннеля {:?} ({}) неизвестен: {err_domain}; ядро не вернуло publicKey",
+                                                tun.name, tun.id
+                                            ));
+                                            st.proton_rt.mark_failed_put();
+                                            if !tun.running {
+                                                st.proton_rt.mark_tunnel_down(&tun.id);
+                                            }
+                                            had_unknown = true;
+                                            false
+                                        } else {
+                                            st.proton_rt.mark_failed_put();
+                                            if !tun.running {
+                                                st.proton_rt.mark_tunnel_down(&tun.id);
+                                            }
+                                            failed_msgs.push(format!(
+                                                "новый ключ зарегистрирован, но туннель {:?} остался на прежнем: {err_domain}",
+                                                tun.name
+                                            ));
+                                            false
+                                        }
+                                    }
+                                    None => {
+                                        st.proton_rt.mark_failed_put();
+                                        failed_msgs.push(format!(
+                                            "новый ключ зарегистрирован, но туннель {:?} остался на прежнем: {err_domain}",
+                                            tun.name
+                                        ));
+                                        false
+                                    }
+                                },
+                                Err(read_err) => {
+                                    log::warn(format_args!(
+                                        "ProtonVPN: исход смены ключа туннеля {:?} ({}) неизвестен: {err_domain}; {read_err}",
+                                        tun.name, tun.id
+                                    ));
                                     st.proton_rt.mark_failed_put();
                                     if !tun.running {
                                         st.proton_rt.mark_tunnel_down(&tun.id);
                                     }
-                                    failed_msgs.push(format!(
-                                        "новый ключ зарегистрирован, но туннель {:?} остался на прежнем: {err_domain}",
-                                        tun.name
-                                    ));
+                                    had_unknown = true;
                                     false
                                 }
                             }
-                            Err(read_err) => {
-                                log::warn(format_args!(
-                                    "ProtonVPN: исход смены ключа туннеля {:?} ({}) неизвестен: {err_domain}; {read_err}",
-                                    tun.name, tun.id
-                                ));
-                                st.proton_rt.mark_failed_put();
-                                if !tun.running {
-                                    st.proton_rt.mark_tunnel_down(&tun.id);
-                                }
-                                had_unknown = true;
-                                false
-                            }
                         }
-                    }
-                },
+                    },
+                };
+                (ok, target.name, target.place, Some(core_guard))
             };
-            drop(_core_guard);
-            (ok, target.name, target.place)
-        };
 
         if moved {
             let _op = st.op_lock.lock().await;
-            let mode = tun.mode;
             let id = tun.id.clone();
-            let pub_k = acct.public_key.clone();
+            let should_mark_owned = !was_in_owned && tun.owned;
             if let Err(e) = st
                 .update(move |d| {
+                    if should_mark_owned && !d.is_owned(&id) {
+                        d.mark_owned(id.clone());
+                    }
                     if d.is_owned(&id) {
                         d.set_place(&id, place);
-                        d.bind_proton_tunnel(mode, id, pub_k);
                     }
                     Ok(())
                 })
                 .await
             {
-                failed_msgs.push(format!("привязка туннеля {:?} не сохранена: {e}", tun.name));
+                failed_msgs.push(format!("данные туннеля {:?} не сохранены: {e}", tun.name));
             } else {
                 log::info(format_args!(
                     "ProtonVPN: туннель {:?} переведён на новый ключ, сервер {srv_name}",
@@ -1430,6 +1505,7 @@ pub(crate) async fn move_proton_tunnels(
                 ));
             }
         }
+        drop(_core_guard);
     }
 
     if had_unknown {
@@ -1559,18 +1635,39 @@ async fn check_proton_swap_applied(
         Ok(fresh) => fresh,
         Err(read_err) => return Err(unknown(&read_err.to_string())),
     };
-    let applied = fresh.raw_tunnel(chk.mode, chk.target_id).is_some_and(|t| {
-        t.peer.endpoint == chk.new_endpoint
-            && t.peer.public_key == chk.new_peer_pub
-            && t.public_key.as_deref().map(str::trim) == Some(chk.new_local_pub.trim())
-    });
-    let unchanged_target = chk.old_endpoint == chk.new_endpoint
-        && chk.old_peer_pub == chk.new_peer_pub
-        && chk.old_local_pub.trim() == chk.new_local_pub.trim();
-    if applied && unchanged_target {
-        return Err(unknown("прежние и новые параметры сервера и ключа совпадают"));
+    let Some(t) = fresh.raw_tunnel(chk.mode, chk.target_id) else {
+        return Err(err);
+    };
+    let server_matches = t.peer.endpoint == chk.new_endpoint && t.peer.public_key == chk.new_peer_pub;
+    if !server_matches {
+        return Err(err);
     }
-    if applied { Ok(()) } else { Err(err) }
+    let cur_pub = t
+        .public_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let server_changed =
+        chk.old_endpoint != chk.new_endpoint || chk.old_peer_pub != chk.new_peer_pub;
+    let unchanged_target =
+        !server_changed && chk.old_local_pub.trim() == chk.new_local_pub.trim();
+    match cur_pub {
+        Some(pk) if pk == chk.new_local_pub.trim() => {
+            if unchanged_target {
+                Err(unknown("прежние и новые параметры сервера и ключа совпадают"))
+            } else {
+                Ok(())
+            }
+        }
+        None => {
+            if server_changed {
+                Ok(())
+            } else {
+                Err(unknown("ядро не вернуло publicKey при неизменном сервере"))
+            }
+        }
+        Some(_) => Err(err),
+    }
 }
 
 fn select_active_proton_server(
@@ -1604,6 +1701,7 @@ pub(crate) async fn proton_create(
 ) -> Result<ApplyResult, FreeVpnError> {
     let (acct, srv, place, name, known_ids, body, core_guard) = {
         let _op = st.op_lock.lock().await;
+        ensure_not_getting_warp(st)?;
         let data = st.data();
         let snapshot = st.snapshot(&data).await?;
         let (acct, srv) = select_active_proton_server(
@@ -1682,13 +1780,10 @@ pub(crate) async fn proton_create(
 
     {
         let _op = st.op_lock.lock().await;
-        let pub_k = acct.public_key.clone();
         let tid_save = tunnel_id.clone();
-        let mode = req.mode;
         st.update(move |d| {
             d.mark_owned(tid_save.clone());
             d.set_place(&tid_save, place);
-            d.bind_proton_tunnel(mode, tid_save, pub_k);
             Ok(())
         })
         .await?;
@@ -1718,6 +1813,7 @@ pub(crate) async fn proton_swap(
 
     let (tun, mut acct_for_move, srv, place, raw_t, tid, body, core_guard) = {
         let _op = st.op_lock.lock().await;
+        ensure_not_getting_warp(st)?;
         let data = st.data();
         let snapshot = st.snapshot(&data).await?;
 
@@ -1766,13 +1862,10 @@ pub(crate) async fn proton_swap(
 
     {
         let _op = st.op_lock.lock().await;
-        let mode = req.mode;
         let id_save = target_id.to_owned();
-        let pub_k = acct_for_move.public_key.clone();
         st.update(move |d| {
             if d.is_owned(&id_save) {
                 d.set_place(&id_save, place);
-                d.bind_proton_tunnel(mode, id_save, pub_k);
             }
             Ok(())
         })
@@ -1872,9 +1965,6 @@ pub(crate) fn is_proton_retry_tunnel(
     if tid.is_empty() {
         return false;
     }
-    if data.proton_tunnels.iter().any(|pt| pt.tunnel_id == tid) {
-        return true;
-    }
     for (tun, raw) in snapshot.tunnels().iter().zip(snapshot.raw_tunnels().iter()) {
         if tun.id == tid && tun.is_proton {
             return true;
@@ -1899,13 +1989,47 @@ pub(crate) fn is_proton_retry_tunnel(
 
 // ── Фоновая задача продления и `timerfd` по `CLOCK_REALTIME` ───────────────
 
+/// Безопасная верхняя граница `tv_sec` для `CLOCK_REALTIME` (ниже `KTIME_MAX ≈ 292 года`).
+#[cfg(target_os = "linux")]
+const KTIME_SAFE_MAX_SECS: i64 = 4_102_444_800; // 2100-01-01T00:00:00Z
+/// Дальний рубеж для отслеживания перевода часов назад (`TFD_TIMER_CANCEL_ON_SET`),
+/// когда `cert_refresh_unix <= now` и будущего дедлайна нет.
+#[cfg(target_os = "linux")]
+const CLOCK_WATCH_HORIZON_SECS: i64 = 365 * 86_400;
+
+#[cfg(target_os = "linux")]
+trait TimespecField: Copy {
+    fn from_i64_clamped(val: i64, max_i64: i64) -> Self;
+}
+
+#[cfg(target_os = "linux")]
+impl TimespecField for i64 {
+    fn from_i64_clamped(val: i64, max_i64: i64) -> Self {
+        val.clamp(0, max_i64)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl TimespecField for i32 {
+    fn from_i64_clamped(val: i64, max_i64: i64) -> Self {
+        val.clamp(0, max_i64.min(i64::from(i32::MAX))) as i32
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_timespec_field<T: TimespecField>(dst: &mut T, val: i64, max_i64: i64) {
+    *dst = T::from_i64_clamped(val, max_i64);
+}
+
 /// Ждёт абсолютного стенного времени `(tv_sec, tv_nsec)` по `CLOCK_REALTIME` через Linux
-/// `timerfd` с `TFD_TIMER_ABSTIME`: срабатывает вовремя, даже если NTP перевёл часы после старта.
+/// `timerfd` с `TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET`: срабатывает вовремя при переводе
+/// часов вперёд и просыпается по `ECANCELED` при переводе часов назад, чтобы пересчитать дедлайн.
 #[cfg(target_os = "linux")]
 pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Result<()> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use tokio::io::{Interest, unix::AsyncFd};
 
+    // SAFETY: стандартный системный вызов Linux с валидными константами `CLOCK_REALTIME` и флагами `TFD_*`.
     let fd = unsafe {
         libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC)
     };
@@ -1917,10 +2041,8 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
 
     // В Linux нулевой `it_value` снимает таймер; минимальное ненулевое время — 1 нс.
     // На 32-битном musl 1.2+ (`mips`/`mipsel`) у `libc::timespec` есть приватное поле `__pad0`,
-    // поэтому структуру обнуляем через `mem::zeroed`, а поля присваиваем напрямую.
-    #[allow(clippy::unnecessary_cast)]
-    let max_sec = libc::time_t::MAX as i64;
-    let sec_clamped = tv_sec.clamp(0, max_sec);
+    // поэтому структуру обнуляем через `mem::zeroed`, а поля присваиваем без `libc::time_t`.
+    let sec_clamped = tv_sec.clamp(0, KTIME_SAFE_MAX_SECS);
     let nsec_clamped = tv_nsec.clamp(0, 999_999_999);
     let (sec, nsec) = if sec_clamped == 0 && nsec_clamped == 0 {
         (0, 1)
@@ -1929,15 +2051,14 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
     };
     // SAFETY: `libc::itimerspec` — C POD-структура, нулевые байты допустимы.
     let mut spec: libc::itimerspec = unsafe { std::mem::zeroed() };
-    #[allow(clippy::unnecessary_cast)]
-    {
-        spec.it_value.tv_sec = sec as libc::time_t;
-        spec.it_value.tv_nsec = nsec as libc::c_long;
-    }
+    set_timespec_field(&mut spec.it_value.tv_sec, sec, KTIME_SAFE_MAX_SECS);
+    set_timespec_field(&mut spec.it_value.tv_nsec, nsec, 999_999_999);
+    // SAFETY: `owned` — валидный открытый fd `timerfd`, `&spec` указывает на инициализированную
+    // `itimerspec`, `old_value == NULL` допустим по контракту `timerfd_settime(2)`.
     let rc = unsafe {
         libc::timerfd_settime(
             owned.as_raw_fd(),
-            libc::TFD_TIMER_ABSTIME,
+            libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET,
             &spec,
             std::ptr::null_mut(),
         )
@@ -1952,6 +2073,7 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
     loop {
         let mut guard = async_fd.readable().await?;
         let mut expirations = 0u64;
+        // SAFETY: fd принадлежит живому `AsyncFd`, `expirations` — валидный 8-байтный буфер.
         let n = unsafe {
             libc::read(
                 async_fd.get_ref().as_raw_fd(),
@@ -1964,6 +2086,10 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
         }
         if n < 0 {
             let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECANCELED) {
+                // Стенные часы перевели: возвращаем `Ok(())`, чтобы задача пересчитала срок.
+                return Ok(());
+            }
             if err.kind() == std::io::ErrorKind::WouldBlock
                 || err.kind() == std::io::ErrorKind::Interrupted
             {
@@ -1976,29 +2102,50 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
     }
 }
 
-async fn wait_refresh_deadline(st: &St, deadline_unix: Option<i64>) {
-    let Some(target) = deadline_unix else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    #[cfg(target_os = "linux")]
-    if !st.proton_rt.uses_custom_clock() {
-        match wait_realtime_timespec(target, 0).await {
-            Ok(()) => return,
-            Err(e) => {
-                log::warn(format_args!(
-                    "ProtonVPN: timerfd CLOCK_REALTIME недоступен ({e}), откат на sleep"
-                ));
+enum RefreshWait {
+    None,
+    At(i64),
+    WatchClockSet,
+}
+
+async fn wait_refresh_deadline(st: &St, wait: RefreshWait) {
+    match wait {
+        RefreshWait::None => std::future::pending::<()>().await,
+        RefreshWait::At(target) => {
+            #[cfg(target_os = "linux")]
+            if !st.proton_rt.uses_custom_clock() {
+                if let Err(e) = wait_realtime_timespec(target, 0).await {
+                    log::warn(format_args!("ProtonVPN: timerfd CLOCK_REALTIME недоступен ({e})"));
+                    std::future::pending::<()>().await;
+                }
+                return;
             }
+            let secs = u64::try_from(target.saturating_sub(st.proton_rt.now_unix())).unwrap_or(0);
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+        }
+        RefreshWait::WatchClockSet => {
+            #[cfg(target_os = "linux")]
+            if !st.proton_rt.uses_custom_clock() {
+                let target = st
+                    .proton_rt
+                    .now_unix()
+                    .saturating_add(CLOCK_WATCH_HORIZON_SECS);
+                if let Err(e) = wait_realtime_timespec(target, 0).await {
+                    log::warn(format_args!("ProtonVPN: timerfd CLOCK_REALTIME недоступен ({e})"));
+                    std::future::pending::<()>().await;
+                }
+                return;
+            }
+            std::future::pending::<()>().await;
         }
     }
-    let secs = u64::try_from(target.saturating_sub(st.proton_rt.now_unix())).unwrap_or(0);
-    tokio::time::sleep(Duration::from_secs(secs)).await;
 }
 
 /// Фоновая задача автопродления сертификата ProtonVPN и доведения перевода туннелей:
 /// - работает строго после `POST /ready`, останавливается немедленно по `stop`;
-/// - при `now < cert_refresh_unix` ждёт абсолютного стенного дедлайна (`timerfd` `CLOCK_REALTIME`);
+/// - держит `timerfd` (`CLOCK_REALTIME`, `TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET`) взведённым
+///   всегда (и при `now < cert_refresh_unix`, и при `now >= cert_refresh_unix` на случай перевода
+///   часов назад);
 /// - после неудачи ждёт только целевого события (маршрут/WAN, туннель ProtonVPN, `connected`,
 ///   смена маршрута или действие пользователя), не повторяя по таймеру.
 pub(crate) async fn run_proton_worker(st: St, mut wake_rx: mpsc::UnboundedReceiver<()>) {
@@ -2012,7 +2159,7 @@ pub(crate) async fn run_proton_worker(st: St, mut wake_rx: mpsc::UnboundedReceiv
         if st.fetch.is_stopped() {
             break;
         }
-        let next_deadline = next_refresh_deadline(&st);
+        let next_wait = next_refresh_wait(&st);
         tokio::select! {
             biased;
             () = st.fetch.stopped() => break,
@@ -2022,23 +2169,30 @@ pub(crate) async fn run_proton_worker(st: St, mut wake_rx: mpsc::UnboundedReceiv
                 }
                 while wake_rx.try_recv().is_ok() {}
             }
-            () = wait_refresh_deadline(&st, next_deadline) => {}
+            () = wait_refresh_deadline(&st, next_wait) => {}
         }
     }
 }
 
-fn next_refresh_deadline(st: &St) -> Option<i64> {
+fn next_refresh_wait(st: &St) -> RefreshWait {
     if st.proton_rt.is_no_auto() {
-        return None;
+        return RefreshWait::None;
     }
     let data = st.data();
-    let acct = data.proton.as_ref()?;
+    let Some(acct) = data.proton.as_ref() else {
+        return RefreshWait::None;
+    };
     if acct.source != ProtonSource::Free || !acct.has_session() || !acct.need_key.is_empty() {
-        return None;
+        return RefreshWait::None;
     }
     let now = st.proton_rt.now_unix();
-    // Срок уже наступил: повтор по таймеру запрещён — ждём только события.
-    (acct.cert_refresh_unix > now).then_some(acct.cert_refresh_unix)
+    if acct.cert_refresh_unix > now {
+        RefreshWait::At(acct.cert_refresh_unix)
+    } else {
+        // Срок уже наступил: повтор по таймеру запрещён, но держим `timerfd` с
+        // `TFD_TIMER_CANCEL_ON_SET`, чтобы перевод часов назад разбудил задачу и взвёл новый срок.
+        RefreshWait::WatchClockSet
+    }
 }
 
 fn route_key_from_config(data: &ModuleData) -> String {
@@ -2049,9 +2203,15 @@ fn route_key_from_config(data: &ModuleData) -> String {
         .unwrap_or_default()
 }
 
-fn renew_why(reason: u64, route_key: &str, acct: &ProtonAccount, now: i64) -> String {
+fn renew_why(
+    reason: u64,
+    route_key: &str,
+    acct: &ProtonAccount,
+    now: i64,
+    servers_refresh_pending: bool,
+) -> String {
     format!(
-        "{reason}|{route_key}|{}|{}|{}|{}|{}",
+        "{reason}|{route_key}|{}|{}|{}|{}|{}|{servers_refresh_pending}",
         acct.public_key,
         acct.cert_refresh_unix,
         acct.needs_cert_refresh(now),
@@ -2071,12 +2231,13 @@ fn pending_auto_renew(st: &St, data: &ModuleData) -> Option<(u64, String, String
         return None;
     }
     let now = st.proton_rt.now_unix();
-    if !acct.needs_cert_refresh(now) && !acct.needs_initial_servers() {
+    let servers_pending = st.proton_rt.is_servers_refresh_pending();
+    if !acct.needs_cert_refresh(now) && !acct.needs_initial_servers() && !servers_pending {
         return None;
     }
     let route_key = route_key_from_config(data);
     let reason = st.proton_rt.reason_seq();
-    let why = renew_why(reason, &route_key, acct, now);
+    let why = renew_why(reason, &route_key, acct, now, servers_pending);
     (!st.proton_rt.should_skip_renew(&why)).then_some((reason, route_key, why))
 }
 
@@ -2088,6 +2249,17 @@ async fn lock_proton_or_stop(st: &St) -> Option<tokio::sync::MutexGuard<'_, ()>>
     }
 }
 
+async fn wait_get_warp_or_stop(st: &St) -> bool {
+    if !st.scanner.is_operation_busy_for_account() {
+        return true;
+    }
+    tokio::select! {
+        biased;
+        () = st.fetch.stopped() => false,
+        () = st.scanner.wait_account_idle() => true,
+    }
+}
+
 fn can_move_old_keys(acct: &ProtonAccount) -> bool {
     if acct.old_keys.is_empty() {
         return false;
@@ -2096,14 +2268,32 @@ fn can_move_old_keys(acct: &ProtonAccount) -> bool {
 }
 
 async fn proton_maintain_once(st: &St) {
+    if let Some(acct) = st.data().proton.as_ref()
+        && !acct.is_expired(st.proton_rt.now_unix())
+        && st.proton_rt.clear_clock_hint_if_set()
+    {
+        st.publish("proton_clock_ok").await;
+    }
+
     // 1. Сначала доводим незавершённый перевод туннелей (`oldKeys`), если уже есть подходящий
     //    список серверов (при переходе с custom на Free без `/logicals` перевод ждёт шага 2).
+    //    Если идёт «Получить WARP» — дожидаемся её окончания, а не падаем с 409.
     if st.data().proton.as_ref().is_some_and(can_move_old_keys) {
-        let reason_pre = st.proton_rt.reason_seq();
-        if !st.proton_rt.should_skip_move(reason_pre) {
+        loop {
+            let reason_pre = st.proton_rt.reason_seq();
+            if st.proton_rt.should_skip_move(reason_pre) {
+                break;
+            }
+            if !wait_get_warp_or_stop(st).await {
+                return;
+            }
             let Some(_guard) = lock_proton_or_stop(st).await else {
                 return;
             };
+            if st.scanner.is_operation_busy_for_account() {
+                drop(_guard);
+                continue;
+            }
             let reason = st.proton_rt.reason_seq();
             if !st.proton_rt.should_skip_move(reason)
                 && let Some(mut acct) = st.data().proton
@@ -2115,10 +2305,12 @@ async fn proton_maintain_once(st: &St) {
                     st.publish("proton_move_failed").await;
                 }
             }
+            break;
         }
     }
 
-    // 2. Автопродление сертификата Free по дедлайну `certRefreshUnix` и целевым событиям.
+    // 2. Автопродление сертификата Free по дедлайну `certRefreshUnix` и целевым событиям
+    //    (включая догрузку списка серверов после частичного продления).
     let data = st.data();
     if pending_auto_renew(st, &data).is_none() {
         return;
@@ -2139,10 +2331,11 @@ async fn proton_maintain_once(st: &St) {
     let res = refresh_proton(st, None, false).await;
     let now_done = st.proton_rt.now_unix();
     let fresh_after = st.data();
+    let servers_pending_after = st.proton_rt.is_servers_refresh_pending();
     let why_after = fresh_after
         .proton
         .as_ref()
-        .map(|a| renew_why(reason, &route_key, a, now_done))
+        .map(|a| renew_why(reason, &route_key, a, now_done, servers_pending_after))
         .unwrap_or(why);
 
     match res {

@@ -182,7 +182,9 @@ pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDi
     for ta in &d.tunnel_accounts {
         known_owned.insert(ta.tunnel_id.clone());
     }
-    if let Some(found) = snapshot.find_created_tunnel(&known_owned) {
+    if let Some(found) =
+        snapshot.find_created_tunnel(&known_owned, &pending.account.peer_public_key)
+    {
         d.mark_owned(found.id.clone());
         let already = d
             .tunnel_accounts
@@ -250,12 +252,14 @@ async fn converge(st: &St) -> Result<(bool, SnapshotDir), FreeVpnError> {
 }
 
 /// Обрабатывает `tunnel.deleted` под `op_lock`; возвращает `true`, если событие касается ProtonVPN
-/// (удалён свой туннель Proton либо открыт перевод `oldKeys`).
+/// (удалён собственный туннель, открыт перевод `oldKeys` либо висит ошибка продления/ключа).
 async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<bool, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
+    let has_proton_err = st.proton_rt.has_proton_error();
     st.update(move |d| {
-        let relevant = d.proton_tunnels.iter().any(|pt| pt.tunnel_id == tunnel_id)
-            || d.proton.as_ref().is_some_and(|p| !p.old_keys.is_empty());
+        let relevant = d.proton.as_ref().is_some_and(|p| {
+            !p.old_keys.is_empty() || has_proton_err || d.is_owned(&tunnel_id)
+        });
         d.remove_deleted_tunnel(&tunnel_id);
         Ok(relevant)
     })
@@ -340,29 +344,16 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                 }
                 EventJob::IfaceChanged(iface_id) => {
                     let data = st.data();
-                    if st.proton_rt.needs_iface_retry_check(&data) {
-                        match st.snapshot_with_routes(&data).await {
-                            Ok(snapshot) => {
-                                if crate::proton_http::is_proton_retry_iface(
-                                    &iface_id,
-                                    &data,
-                                    &snapshot,
-                                    &st.proton_rt,
-                                ) {
-                                    st.proton_rt.note_reason_and_wake();
-                                }
-                            }
-                            Err(_) => {
-                                // Ядро не ответило: сравниваем по настроенному маршруту или строгому списку WAN.
-                                let matched = match &data.config.warp_api_route {
-                                    Some(route) => iface_id == route.ifname,
-                                    None => crate::runtime::is_known_wan_name_fallback(&iface_id),
-                                };
-                                if matched {
-                                    st.proton_rt.note_reason_and_wake();
-                                }
-                            }
-                        }
+                    if st.proton_rt.needs_iface_retry_check(&data)
+                        && let Ok(snapshot) = st.snapshot_with_routes(&data).await
+                        && crate::proton_http::is_proton_retry_iface(
+                            &iface_id,
+                            &data,
+                            &snapshot,
+                            &st.proton_rt,
+                        )
+                    {
+                        st.proton_rt.note_reason_and_wake();
                     }
                     break;
                 }

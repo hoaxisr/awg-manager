@@ -485,7 +485,7 @@ fn salt_now() -> u64 {
     nanos.wrapping_mul(1_000_003).wrapping_add(next_seq())
 }
 
-fn ensure_not_getting_warp(st: &St) -> Result<(), FreeVpnError> {
+pub(crate) fn ensure_not_getting_warp(st: &St) -> Result<(), FreeVpnError> {
     if st.scanner.is_operation_busy_for_account() {
         return Err(FreeVpnError::ScannerBusy(
             "выполняется операция «Получить WARP» или завершается фоновая регистрация — дождитесь завершения или отмените её"
@@ -604,13 +604,26 @@ where
             }
             let guard = tokio::select! {
                 biased;
+                () = st.fetch.stopped() => {
+                    return Err(FreeVpnError::TunnelsUnavailable(
+                        "модуль останавливается".to_owned(),
+                    ));
+                }
                 is_busy = async { cw_rx.wait_for(|busy| *busy).await.is_ok() } => {
                     if is_busy {
                         return Err(FreeVpnError::Conflict(
                             proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
                         ));
                     }
-                    st.proton_lock.lock().await
+                    tokio::select! {
+                        biased;
+                        () = st.fetch.stopped() => {
+                            return Err(FreeVpnError::TunnelsUnavailable(
+                                "модуль останавливается".to_owned(),
+                            ));
+                        }
+                        guard = st.proton_lock.lock() => guard,
+                    }
                 }
                 guard = st.proton_lock.lock() => guard,
             };
@@ -1377,7 +1390,9 @@ pub(crate) async fn warp_create_unified(
                     let data_now = st.data();
                     match st.snapshot(&data_now).await {
                         Ok(fresh) => {
-                            if let Some(found) = fresh.find_created_tunnel(&known_ids) {
+                            if let Some(found) = fresh
+                                .find_created_tunnel(&known_ids, &plan.tunnel_account().peer_public_key)
+                            {
                                 found
                             } else {
                                 abort_pending_create(st, &plan, create_route, move_to_retire).await;

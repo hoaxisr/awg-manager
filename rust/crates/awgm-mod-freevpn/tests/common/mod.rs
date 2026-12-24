@@ -303,8 +303,11 @@ impl SilentCore {
                     let n = c.read(&mut buf).await.unwrap();
                     let prefix = on.lock().unwrap().as_bytes();
                     if buf[..n].starts_with(prefix) {
+                        let notified = release.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
                         let _ = tx.send(());
-                        release.notified().await;
+                        notified.await;
                     }
                     let mut b = tokio::net::UnixStream::connect(&back).await.unwrap();
                     b.write_all(&buf[..n]).await.unwrap();

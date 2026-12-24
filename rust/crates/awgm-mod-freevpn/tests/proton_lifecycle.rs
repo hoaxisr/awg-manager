@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,11 +15,11 @@ use awgm_mod_freevpn::fetch::FetchRoute;
 use awgm_mod_freevpn::module::NAME;
 use awgm_mod_freevpn::proton::{
     PROTON_CERT_DURATION, PROTON_CODE_KEY_CONFLICT, ProtonAccount, ProtonImportRequest,
-    ProtonSecrets, ProtonServer, ProtonSource, ProtonTunnel, apply_cert_times,
+    ProtonSecrets, ProtonServer, ProtonSource, apply_cert_times,
     ed25519_public_key_from_wg_private, generate_proton_keys, parse_proton_conf,
-    proton_cert_public_pem, stream_parse_free_servers,
+    proton_cert_public_pem, proton_used_servers, stream_parse_free_servers,
 };
-use awgm_mod_freevpn::proton_http::PROTON_LOGICALS_MAX_BYTES;
+use awgm_mod_freevpn::proton_http::{PROTON_LOGICALS_MAX_BYTES, PROTON_REFRESH_STOP_GRACE};
 use awgm_mod_freevpn::runtime::SnapshotDir;
 use awgm_mod_freevpn::warp::{
     TargetMode, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount, keypair_from_secret_bytes,
@@ -29,7 +30,10 @@ use awgm_proto::exit;
 use awgm_proto::tunnel::TunnelId;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
+use bytes::Bytes;
 use common::{FetchServer, Gate, H, SilentCore, recv_timeout, wait_event_reason};
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -139,6 +143,65 @@ fn sample_logicals_json(servers: &[SampleLogicalRow<'_>]) -> String {
         )
         .collect();
     json!({"Code": 1000, "LogicalServers": list}).to_string()
+}
+
+fn mock_pppoe0_wan(h: &H) {
+    h.fake.rule(
+        "GET",
+        "/ndms/interfaces",
+        200,
+        json!([
+            {
+                "id": "PPPoE0",
+                "type": "Ppp",
+                "description": "ISP PPPoE",
+                "kernel": "ppp0",
+                "state": "up",
+                "conf": "running",
+                "linkUp": true,
+                "address": "198.51.100.1"
+            },
+            {
+                "id": "Bridge0",
+                "type": "Bridge",
+                "description": "Home LAN",
+                "kernel": "br0",
+                "state": "up",
+                "conf": "running",
+                "linkUp": true,
+                "address": "192.168.1.1"
+            },
+            {
+                "id": "WifiMaster0/AccessPoint0",
+                "type": "AccessPoint",
+                "description": "WiFi AP",
+                "kernel": "ra0",
+                "state": "up",
+                "conf": "running",
+                "linkUp": true,
+                "address": ""
+            }
+        ]),
+    );
+    h.fake.rule(
+        "GET",
+        "/ndms/rci/show/ip/route",
+        200,
+        json!([{"destination": "0.0.0.0/0", "interface": "PPPoE0"}]),
+    );
+}
+
+fn other_running_tunnel_json(id: &str) -> Value {
+    let (_, other_pub) = keypair_from_secret_bytes([221u8; 32]);
+    proton_tunnel_json(
+        id,
+        "ForeignOther",
+        &other_pub,
+        &b64_key(222),
+        "198.51.100.222:51820",
+        false,
+        0,
+    )
 }
 
 fn sample_free_proton(seed_byte: u8, exp: i64, refresh: i64, servers_at: i64) -> ProtonAccount {
@@ -757,16 +820,35 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
         let (_, foreign_key) = keypair_from_secret_bytes([85u8; 32]);
         acct.old_keys = vec![foreign_key.clone()];
         let foreign_ep = "198.51.100.7:51820";
+        // Доменная проверка: туннель на `old_keys` распознаётся как `is_proton`, но его сервер
+        // с чужого/старого ключа не попадает в `proton_used_servers`.
+        let snap_check = SnapshotDir::from_core(
+            serde_json::from_value(json!([proton_tunnel_json(
+                "t-oldkaa",
+                "OldKeyTun",
+                &foreign_key,
+                &b64_key(86),
+                foreign_ep,
+                true,
+                1000
+            )]))
+            .unwrap(),
+            &ModuleData {
+                owned: vec!["t-oldkaa".to_owned()],
+                proton: Some(acct.clone()),
+                ..ModuleData::default()
+            },
+        );
+        assert!(snap_check.tunnels()[0].is_proton);
+        assert!(
+            proton_used_servers(snap_check.tunnels(), Some(&acct), &[], &BTreeSet::new()).is_empty(),
+            "сервер туннеля на старом ключе не должен переноситься в список Free"
+        );
         std::fs::write(
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-oldkaa".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-oldkaa".to_owned(),
-                    public_key: foreign_key.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -808,6 +890,7 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
         });
 
         let m = h.started().await;
+        let _ = h.wait_worker_pass(1).await;
         let (st_ref, v_ref) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
         assert_eq!(st_ref, 200, "refresh failed: {v_ref}");
         let eps: Vec<&str> = v_ref["servers"]
@@ -836,12 +919,10 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
         let (_, old_pub) = keypair_from_secret_bytes([22u8; 32]);
         let cur_pub = acct.public_key.clone();
         acct.old_keys = vec![old_pub.clone()];
-        // Намеренно оставляем `proton_tunnels` пустым!
         std::fs::write(
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
                 proton: Some(acct),
-                proton_tunnels: Vec::new(),
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -1083,29 +1164,28 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-expeaa".to_owned()],
                 proton: Some(expired_acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-expeaa".to_owned(),
-                    public_key: pub_key.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
         )
         .unwrap();
+        mock_pppoe0_wan(&h);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-expeaa",
-                "ProtonExp",
-                &pub_key,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([
+                proton_tunnel_json(
+                    "t-expeaa",
+                    "ProtonExp",
+                    &pub_key,
+                    &b64_key(1),
+                    "203.0.113.10:51820",
+                    true,
+                    1000
+                ),
+                other_running_tunnel_json("t-other7"),
+            ]),
         );
 
         let online = Arc::new(AtomicUsize::new(0));
@@ -1261,7 +1341,13 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             1000,
         );
         warp_tun["link"] = json!({"ndms": "OpkgTun0", "kernel": "opkgtun0"});
-        h.fake.rule("GET", "/tunnels", 200, json!([warp_tun]));
+        mock_pppoe0_wan(&h);
+        h.fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            json!([warp_tun, other_running_tunnel_json("t-other7")]),
+        );
 
         let online = Arc::new(AtomicUsize::new(0));
         let online_in = online.clone();
@@ -1386,11 +1472,6 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-confaa".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-confaa".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -1463,11 +1544,6 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-moveaa".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-moveaa".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -1523,7 +1599,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         assert_eq!(public_key_of(sent_priv).unwrap(), new_pub);
 
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
-        assert_eq!(disk.proton_tunnels[0].public_key, new_pub);
+        assert_eq!(disk.proton.as_ref().unwrap().public_key, new_pub);
         assert!(disk.proton.unwrap().old_keys.is_empty());
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -1539,11 +1615,6 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-partaa".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-partaa".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -1553,15 +1624,18 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-partaa",
-                "ProtonPart",
-                &old_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([
+                proton_tunnel_json(
+                    "t-partaa",
+                    "ProtonPart",
+                    &old_pub,
+                    &b64_key(1),
+                    "203.0.113.10:51820",
+                    true,
+                    1000
+                ),
+                other_running_tunnel_json("t-other2"),
+            ]),
         );
         h.fake.rule(
             "PUT",
@@ -1685,11 +1759,6 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-alrdaa".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-alrdaa".to_owned(),
-                    public_key: old_pub,
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -1724,8 +1793,8 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             "для туннеля, у которого publicKey уже новый, PUT /tunnels не должен отправляться"
         );
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(disk.proton.as_ref().unwrap().public_key, new_pub);
         assert!(disk.proton.unwrap().old_keys.is_empty());
-        assert_eq!(disk.proton_tunnels[0].public_key, new_pub);
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -1741,11 +1810,6 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-ownaaa".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-ownaaa".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -1812,18 +1876,6 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-mvaaaa".to_owned(), "t-mv2222".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![
-                    ProtonTunnel {
-                        tunnel_mode: TargetMode::Kernel,
-                        tunnel_id: "t-mvaaaa".to_owned(),
-                        public_key: old_pub.clone(),
-                    },
-                    ProtonTunnel {
-                        tunnel_mode: TargetMode::Kernel,
-                        tunnel_id: "t-mv2222".to_owned(),
-                        public_key: old_pub.clone(),
-                    },
-                ],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -2010,6 +2062,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
             .unwrap(),
         )
         .unwrap();
+        mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();
@@ -2067,6 +2120,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
             .unwrap(),
         )
         .unwrap();
+        mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();
@@ -2093,20 +2147,20 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         tokio::time::pause();
         let _ = m.stop.send(());
         h.wait_stopping().await;
-        // На 4-й секунде 5-секундный grace ещё не истёк — модуль ещё ждёт `/auth/v4/refresh`.
-        tokio::time::advance(Duration::from_secs(4)).await;
+        // На 3-й секунде 4-секундный grace ещё не истёк — модуль ещё ждёт `/auth/v4/refresh`.
+        tokio::time::advance(Duration::from_secs(3)).await;
         tokio::task::yield_now().await;
         assert!(
             !m.task.is_finished(),
-            "остановка не должна обрывать /auth/v4/refresh раньше 5 с"
+            "остановка не должна обрывать /auth/v4/refresh раньше 4 с"
         );
-        // Пересекаем 5-секундный порог — запрос должен оборваться и модуль выйти сразу.
+        // Пересекаем 4-секундный порог — запрос должен оборваться и модуль выйти сразу.
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::time::resume();
 
         let code = tokio::time::timeout(Duration::from_secs(2), m.task)
             .await
-            .expect("остановка при зависшем /auth/v4/refresh должна уложиться в срок 5 с")
+            .expect("остановка при зависшем /auth/v4/refresh должна уложиться в срок 4 с")
             .unwrap();
         assert_eq!(code, exit::OK);
         gate.release();
@@ -2189,6 +2243,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
             .unwrap(),
         )
         .unwrap();
+        mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();
@@ -2466,7 +2521,6 @@ async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
 
     let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
     assert!(disk.proton.is_none());
-    assert!(disk.proton_tunnels.is_empty());
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2594,11 +2648,6 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-noloop".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-noloop".to_owned(),
-                    public_key: pub_key.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -2685,11 +2734,6 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-noloop".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-noloop".to_owned(),
-                    public_key: pub_key.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -2858,11 +2902,6 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
         serde_json::to_vec_pretty(&ModuleData {
             owned: vec!["t-downaa".to_owned()],
             proton: Some(acct),
-            proton_tunnels: vec![ProtonTunnel {
-                tunnel_mode: TargetMode::Kernel,
-                tunnel_id: "t-downaa".to_owned(),
-                public_key: old_pub.clone(),
-            }],
             ..ModuleData::default()
         })
         .unwrap(),
@@ -2933,7 +2972,6 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
     assert_eq!(st_del, 200);
     let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
     assert!(disk.proton.is_none());
-    assert!(disk.proton_tunnels.is_empty());
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2985,11 +3023,6 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
                 account: Some(w_acct),
                 owned: vec!["t-prtgta".to_owned()],
                 proton: Some(p_acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-prtgta".to_owned(),
-                    public_key: p_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -3380,7 +3413,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
                     timeout_sec: Some(30),
                     max_bytes: Some(1024),
                 },
-                Some(Duration::from_secs(5)),
+                Some(PROTON_REFRESH_STOP_GRACE),
             )
             .await
         });
@@ -3461,16 +3494,12 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
                     refresh_token: String::new(),
                 },
             }),
-            proton_tunnels: vec![ProtonTunnel {
-                tunnel_mode: TargetMode::Kernel,
-                tunnel_id: "t-f2cust".to_owned(),
-                public_key: cust_pub.clone(),
-            }],
             ..ModuleData::default()
         })
         .unwrap(),
     )
     .unwrap();
+    mock_pppoe0_wan(&h);
     h.fake.rule(
         "GET",
         "/tunnels",
@@ -3618,6 +3647,12 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             200,
             json!([{"destination": "0.0.0.0/0", "interface": "GigabitEthernet0/Vlan2"}]),
         );
+        h.fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            json!([other_running_tunnel_json("t-other7")]),
+        );
 
         let online = Arc::new(AtomicUsize::new(0));
         let online_in = online.clone();
@@ -3684,6 +3719,12 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
         .unwrap();
         h.fake.rule("GET", "/ndms/interfaces", 200, ndms_json);
         h.fake.rule("GET", "/ndms/rci/show/ip/route", 200, json!([]));
+        h.fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            json!([other_running_tunnel_json("t-other7")]),
+        );
 
         let online = Arc::new(AtomicUsize::new(0));
         let online_in = online.clone();
@@ -3856,11 +3897,6 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-f6swpa".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-f6swpa".to_owned(),
-                    public_key: new_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -3983,11 +4019,6 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2swpa".to_owned()],
                 proton: Some(old_acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2swpa".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -4076,13 +4107,8 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             "swap обязан очистить oldKeys после перевода последнего туннеля"
         );
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
-        assert!(disk.proton.unwrap().old_keys.is_empty());
-        assert!(
-            disk.proton_tunnels
-                .iter()
-                .any(|pt| pt.tunnel_id == "t-p2swpa" && pt.public_key == new_pub),
-            "привязка protonTunnels должна быть обновлена на новый ключ"
-        );
+        assert!(disk.proton.as_ref().unwrap().old_keys.is_empty());
+        assert_eq!(disk.proton.unwrap().public_key, new_pub);
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -4097,11 +4123,6 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2impa".to_owned()],
                 proton: Some(old_acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2impa".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -4160,11 +4181,6 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2own2".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2own2".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -4219,16 +4235,12 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2ded2".to_owned()],
                 proton: Some(old_acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2ded2".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
         )
         .unwrap();
+        mock_pppoe0_wan(&h);
         let own_json = proton_tunnel_json(
             "t-p2ded2",
             "AutoOwn",
@@ -4319,6 +4331,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             .unwrap(),
         )
         .unwrap();
+        mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();
@@ -4379,16 +4392,12 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2mvd2".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2mvd2".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
         )
         .unwrap();
+        mock_pppoe0_wan(&h);
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -4687,11 +4696,12 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
     const KEY_MOVE_UNKNOWN: &str =
         "неизвестно, применилась ли смена ключа — проверьте туннель, прежде чем повторять";
 
-    // Часть 1: `proton_create` при 502 на `POST /tunnels` — applied / refused / silent.
-    for (case_name, want_status, want_code) in [
-        ("applied", 200u16, Value::Null),
-        ("refused", 502u16, json!("freevpn.tunnels_unavailable")),
-        ("silent", 502u16, json!("freevpn.outcome_unknown")),
+    // Часть 1: `proton_create` при 502 / 400 на `POST /tunnels` — applied / refused / silent / definite.
+    for (case_name, post_status, want_status, want_code) in [
+        ("applied", 502u16, 200u16, Value::Null),
+        ("refused", 502u16, 502u16, json!("freevpn.tunnels_unavailable")),
+        ("silent", 502u16, 502u16, json!("freevpn.outcome_unknown")),
+        ("definite", 400u16, 400u16, json!("freevpn.invalid_input")),
     ] {
         let h = H::with_clock(&format!("fv-p-cr5xx-{case_name}"), 1_700_000_000).await;
         let acct = sample_free_proton(113, 1_700_600_000, 1_700_500_000, 1_700_000_000);
@@ -4709,7 +4719,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         h.fake.rule(
             "POST",
             "/tunnels",
-            502,
+            post_status,
             json!({"code": "internal", "message": "raw core post fail"}),
         );
         let fake = h.fake.clone();
@@ -4738,7 +4748,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                 );
                 fake.rule("GET", "/tunnels", 200, json!([warp_tun, proton_tun]));
             }
-            "refused" => fake.rule("GET", "/tunnels", 200, json!([])),
+            "refused" | "definite" => fake.rule("GET", "/tunnels", 200, json!([])),
             _ => fake.rule(
                 "GET",
                 "/tunnels",
@@ -4747,6 +4757,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
             ),
         });
         let m = h.started().await;
+        let reads_before = req_count(&h, "GET", "/tunnels");
         let (s, v) = h
             .post(
                 "/api/m/freevpn/apply",
@@ -4761,6 +4772,12 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
             .await;
         assert_eq!((s, v["code"].clone()), (want_status, want_code), "{case_name}: {v}");
         assert_eq!(req_count(&h, "POST", "/tunnels"), 1, "{case_name}");
+        let expected_reads = if case_name == "definite" { 1 } else { 2 };
+        assert_eq!(
+            req_count(&h, "GET", "/tunnels") - reads_before,
+            expected_reads,
+            "{case_name}"
+        );
         match case_name {
             "applied" => {
                 assert_eq!(v["tunnelId"], "t-p2cccc");
@@ -4814,11 +4831,6 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2dddd".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2dddd".to_owned(),
-                    public_key: pub_k.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -4901,10 +4913,19 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // Часть 3: `move_proton_tunnels` (смена ключа через `POST /proton/connect`) при 502 на `PUT`:
+    // Часть 3: `move_proton_tunnels` (смена ключа через `POST /proton/connect`) при 502 / 400 на `PUT`:
     // - `applied` (перечитанный туннель уже на новом ключе и сервере) -> 200, очищает `oldKeys` и пишет `places`;
-    // - `silent` (перечитать не вышло) -> 502 `freevpn.outcome_unknown`, безопасная фраза в ответе и `protonMoveError`, `oldKeys` цел.
-    for case_name in ["applied", "silent"] {
+    // - `refused` (502 + перечитанный туннель всё ещё на старом ключе) -> 502 `freevpn.tunnels_unavailable`, `oldKeys` цел;
+    // - `silent` (перечитать не вышло) -> 502 `freevpn.outcome_unknown`, безопасная фраза, `oldKeys` цел;
+    // - `no_pubkey` (502 + перечитанный туннель без `publicKey`) -> 502 `freevpn.outcome_unknown`;
+    // - `definite` (400 -> без повторного `GET /tunnels`) -> 502 `freevpn.tunnels_unavailable`.
+    for (case_name, put_status) in [
+        ("applied", 502u16),
+        ("refused", 502u16),
+        ("silent", 502u16),
+        ("no_pubkey", 502u16),
+        ("definite", 400u16),
+    ] {
         let mut h = H::with_clock(&format!("fv-p-mv5xx-{case_name}"), 1_700_000_000).await;
         let old_acct = sample_free_proton(115, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
@@ -4913,11 +4934,6 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2eeee".to_owned()],
                 proton: Some(old_acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2eeee".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -4936,21 +4952,39 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         h.fake.rule(
             "PUT",
             "/tunnels/",
-            502,
+            put_status,
             json!({"code": "internal", "message": "raw core move fail"}),
         );
-        if case_name == "applied" {
-            apply_proton_puts(&h, json!([tun_old]));
-        } else {
-            let fake = h.fake.clone();
-            h.fake.on("PUT", "/tunnels/", move |_| {
-                fake.rule(
-                    "GET",
-                    "/tunnels",
-                    500,
-                    json!({"code": "internal", "message": "raw core readback fail"}),
+        match case_name {
+            "applied" => apply_proton_puts(&h, json!([tun_old])),
+            "silent" => {
+                let fake = h.fake.clone();
+                h.fake.on("PUT", "/tunnels/", move |_| {
+                    fake.rule(
+                        "GET",
+                        "/tunnels",
+                        500,
+                        json!({"code": "internal", "message": "raw core readback fail"}),
+                    );
+                });
+            }
+            "no_pubkey" => {
+                let fake = h.fake.clone();
+                let mut no_pk = proton_tunnel_json(
+                    "t-p2eeee",
+                    "MoveUnknown",
+                    &old_pub,
+                    &b64_key(2),
+                    "203.0.113.20:51820",
+                    true,
+                    1000,
                 );
-            });
+                no_pk["publicKey"] = Value::Null;
+                h.fake.on("PUT", "/tunnels/", move |_| {
+                    fake.rule("GET", "/tunnels", 200, json!([no_pk.clone()]));
+                });
+            }
+            _ => {}
         }
         let k2 = b64_key(2);
         let _fs = FetchServer::install(&mut h, move |req| {
@@ -4981,21 +5015,42 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         });
 
         let m = h.started().await;
+        let reads_before = req_count(&h, "GET", "/tunnels");
         let (s, v) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
-        if case_name == "applied" {
-            assert_eq!(s, 200, "{v}");
-            assert!(v.get("oldKeys").is_none(), "{v}");
-            assert_eq!(
-                proton_disk_json(&h)["places"]["t-p2eeee"],
-                json!({"colo": "Tokyo", "loc": "JP", "endpoint": "203.0.113.20:51820"})
-            );
-        } else {
-            assert_eq!((s, v["code"].as_str()), (502, Some("freevpn.outcome_unknown")), "{v}");
-            assert_eq!(v["message"], KEY_MOVE_UNKNOWN);
-            assert!(!v["message"].as_str().unwrap().contains("raw core"));
-            let (_, st) = h.get("/api/m/freevpn/state").await;
-            assert_eq!(st["protonMoveError"], KEY_MOVE_UNKNOWN);
-            assert_eq!(st["proton"]["oldKeys"], json!([old_pub]));
+        assert_eq!(req_count(&h, "PUT", "/tunnels"), 1, "{case_name}");
+        // `connect` (1) + `load_and_save_servers` (1) + `move_proton_tunnels` (1) + readback (0 или 1).
+        let expected_reads = if case_name == "definite" { 3 } else { 4 };
+        assert_eq!(
+            req_count(&h, "GET", "/tunnels") - reads_before,
+            expected_reads,
+            "{case_name}"
+        );
+        match case_name {
+            "applied" => {
+                assert_eq!(s, 200, "{v}");
+                assert!(v.get("oldKeys").is_none(), "{v}");
+                assert_eq!(
+                    proton_disk_json(&h)["places"]["t-p2eeee"],
+                    json!({"colo": "Tokyo", "loc": "JP", "endpoint": "203.0.113.20:51820"})
+                );
+            }
+            "silent" | "no_pubkey" => {
+                assert_eq!((s, v["code"].as_str()), (502, Some("freevpn.outcome_unknown")), "{v}");
+                assert_eq!(v["message"], KEY_MOVE_UNKNOWN);
+                assert!(!v["message"].as_str().unwrap().contains("raw core"));
+                let (_, st) = h.get("/api/m/freevpn/state").await;
+                assert_eq!(st["protonMoveError"], KEY_MOVE_UNKNOWN);
+                assert_eq!(st["proton"]["oldKeys"], json!([old_pub]));
+            }
+            _ => {
+                assert_eq!(
+                    (s, v["code"].as_str()),
+                    (502, Some("freevpn.tunnels_unavailable")),
+                    "{case_name}: {v}"
+                );
+                let (_, st) = h.get("/api/m/freevpn/state").await;
+                assert_eq!(st["proton"]["oldKeys"], json!([old_pub]));
+            }
         }
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -5017,11 +5072,6 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2ffff".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2ffff".to_owned(),
-                    public_key: pub_k.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -5072,6 +5122,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
             ),
             ("/api/m/freevpn/proton/connect", json!({})),
             ("/api/m/freevpn/proton/refresh", json!({})),
+            ("/api/m/freevpn/proton/import", json!({"confs": []})),
             ("/api/m/freevpn/proton/delete", json!({})),
         ] {
             let (s, v) = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, h.post(path, &body))
@@ -5094,13 +5145,12 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         });
         wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
 
-        // Отпускаем PUT: для удалённого туннеля не остаётся ни `places`, ни `protonTunnels`.
+        // Отпускаем PUT: для удалённого туннеля не остаётся `places`.
         core.hold("-");
         core.release.notify_waiters();
         wait_event_reason(&mut ev_rx, "apply_swap").await;
         let disk = proton_disk_json(&h);
         assert!(disk.get("places").is_none(), "осиротевший places: {disk}");
-        assert!(disk.get("protonTunnels").is_none(), "осиротевший protonTunnels: {disk}");
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -5115,11 +5165,6 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
             serde_json::to_vec_pretty(&ModuleData {
                 owned: vec!["t-p2gggg".to_owned()],
                 proton: Some(acct),
-                proton_tunnels: vec![ProtonTunnel {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-p2gggg".to_owned(),
-                    public_key: old_pub.clone(),
-                }],
                 ..ModuleData::default()
             })
             .unwrap(),
@@ -5265,5 +5310,735 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
             json!({"colo": "Amsterdam", "loc": "NL", "endpoint": "203.0.113.10:51820"})
         );
         assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+/// Регрессии по замечаниям владельца `8032794573` и аудиту `rev1492d`:
+/// 1) изоляция `get-warp` (ручные `proton_create`/`proton_swap` -> `409 scanner_busy`, фоновый
+///    перевод `oldKeys` ждёт конца `get-warp` без 409; WARP `find_created_tunnel` не крадёт
+///    конкурирующий туннель ProtonVPN);
+/// 2) ручная правка ключа/сервера туннеля пользователем без `protonTunnels`: перевод ключа не
+///    переписывает чужую настройку, `POST /proton/delete` проходит;
+/// 3) частичное автопродление (сертификат обновлён, `/logicals` упал): по следующей причине
+///    догружается только `/logicals`, обновляется список серверов и снимается `protonError`;
+/// 4) `needKey` на диске удерживает запрет автопродления после перезапуска модуля;
+/// 5) при отказе ядра `IfaceChanged` пропускается без угадывания имени WAN;
+/// 6) ожидающий на `proton_lock` ручной запрос немедленно получает 409 при входе в `core_write`.
+#[tokio::test]
+async fn proton_review_8032794573_mandatory_and_audit_regressions() {
+    // 1. Изоляция `get-warp`: `proton_create`/`proton_swap` получают `409 scanner_busy`, а фоновый
+    //    `move_proton_tunnels` дожидается завершения `get-warp` и затем переводит туннель.
+    {
+        let mut h = H::with_clock("fv-p-gw-iso", 1_700_000_000).await;
+        let clean_acct = sample_free_proton(121, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let p_pub = clean_acct.public_key.clone();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(sample_warp_account(120)),
+                owned: vec!["t-p3gwm1".to_owned()],
+                proton: Some(clean_acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let tun_cur = proton_tunnel_json(
+            "t-p3gwm1",
+            "ProtonWaitGw",
+            &p_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([tun_cur]));
+        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p3gww1"}));
+        mock_pppoe0_wan(&h);
+
+        let started_fifo = h.d.join("gw-started.fifo");
+        let release_fifo = h.d.join("gw-release.fifo");
+        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
+        assert!(Command::new("mkfifo").arg(&release_fifo).status().unwrap().success());
+        let _start_rw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&started_fifo)
+            .unwrap();
+        let rel_rw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&release_fifo)
+            .unwrap();
+        h.install_fake_warpscout(&format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nread _line < '{}'\nprintf '{{\"type\":\"done\",\"total\":1,\"scanned\":1,\"hits\":0}}\\n'\n",
+            started_fifo.display(),
+            release_fifo.display(),
+        ));
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let _ = h.wait_worker_pass(1).await;
+
+        let (s_gw, v_gw) = h
+            .post(
+                "/api/m/freevpn/get-warp/start",
+                &json!({"endpoints": ["162.159.192.1:2408"], "reuseAccount": true}),
+            )
+            .await;
+        assert_eq!(s_gw, 200, "{v_gw}");
+        let sf = started_fifo.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            let mut r = std::io::BufReader::new(std::fs::File::open(sf).unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+        })
+        .await
+        .unwrap();
+
+        // Пока идёт `get-warp`, ручные `proton_create` и `proton_swap` получают `409 scanner_busy`.
+        let (s_pc, v_pc) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "create",
+                    "mode": "kernel",
+                    "endpoint": "203.0.113.10:51820",
+                    "name": "BlockedByGw"
+                }),
+            )
+            .await;
+        assert_eq!((s_pc, v_pc["code"].as_str()), (409, Some("freevpn.scanner_busy")), "{v_pc}");
+
+        let (s_ps, v_ps) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p3gwm1",
+                    "endpoint": "203.0.113.20:51820"
+                }),
+            )
+            .await;
+        assert_eq!((s_ps, v_ps["code"].as_str()), (409, Some("freevpn.scanner_busy")), "{v_ps}");
+
+        // Отпускаем `get-warp` (0 hits -> failed) и убеждаемся, что освобождение чистое.
+        std::fs::write(&release_fifo, b"DONE\n").unwrap();
+        drop(rel_rw);
+        wait_event_reason(&mut ev_rx, "get_warp_finished").await;
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 1b. Фоновый перевод `oldKeys` в `proton_worker` ждёт окончания `get-warp`, а не падает с 409.
+    {
+        let mut h = H::with_clock("fv-p-gw-bgwait", 1_700_000_000).await;
+        let mut acct = sample_free_proton(123, 1_700_600_000, 1_700_513_600, 1_700_000_000);
+        let old_pub = acct.public_key.clone();
+        acct.cert_expires_unix = 1_700_600_000;
+        acct.cert_refresh_unix = 1_700_500_000;
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(sample_warp_account(124)),
+                owned: vec!["t-p3bgw1".to_owned()],
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let tun_old = proton_tunnel_json(
+            "t-p3bgw1",
+            "ProtonBgWait",
+            &old_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
+        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+        apply_proton_puts(&h, json!([tun_old]));
+        mock_pppoe0_wan(&h);
+
+        let started_fifo = h.d.join("gw2-started.fifo");
+        let release_fifo = h.d.join("gw2-release.fifo");
+        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
+        assert!(Command::new("mkfifo").arg(&release_fifo).status().unwrap().success());
+        let _start_rw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&started_fifo)
+            .unwrap();
+        let rel_rw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&release_fifo)
+            .unwrap();
+        h.install_fake_warpscout(&format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nread _line < '{}'\nprintf '{{\"type\":\"done\",\"total\":1,\"scanned\":1,\"hits\":0}}\\n'\n",
+            started_fifo.display(),
+            release_fifo.display(),
+        ));
+
+        let k1 = b64_key(1);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            let uid = req["headers"]["x-pm-uid"].as_str().unwrap_or("");
+            if url.ends_with("/vpn/v1/certificate") && uid == "uid-seed" {
+                (401, json!({"Code": 401, "Error": "dead"}).to_string())
+            } else if url.ends_with("/auth/v4/refresh") {
+                (400, json!({"Code": 10013, "Error": "dead"}).to_string())
+            } else if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
+                (200, json!({"Code": 1000, "UID": "uid-bgw", "AccessToken": "at-bgw", "RefreshToken": "rt-bgw"}).to_string())
+            } else if url.ends_with("/vpn/v1/certificate") && uid == "uid-bgw" {
+                (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
+            } else if url.contains("/vpn/v2/logicals") {
+                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let _ = h.wait_worker_pass(1).await;
+
+        let (s_gw, v_gw) = h
+            .post(
+                "/api/m/freevpn/get-warp/start",
+                &json!({"endpoints": ["162.159.192.1:2408"], "reuseAccount": true}),
+            )
+            .await;
+        assert_eq!(s_gw, 200, "{v_gw}");
+        let sf = started_fifo.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            let mut r = std::io::BufReader::new(std::fs::File::open(sf).unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+        })
+        .await
+        .unwrap();
+
+        // Пока идёт `get-warp`, сдвигаем часы и будим воркер: автозамена регистрирует новый ключ,
+        // но ЖДЁТ конца `get-warp` перед `PUT /tunnels/t-p3bgw1` (не падает с 409).
+        h.set_clock(1_700_550_000);
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        let _ = h.wait_worker_busy().await;
+        // До освобождения `get-warp` перевод не падает с 409.
+        let (_, st_mid) = h.get("/api/m/freevpn/state").await;
+        assert!(st_mid.get("protonMoveError").is_none(), "{st_mid}");
+
+        std::fs::write(&release_fifo, b"DONE\n").unwrap();
+        drop(rel_rw);
+        wait_event_reason(&mut ev_rx, "proton_connected").await;
+        let (_, st_done) = h.get("/api/m/freevpn/state").await;
+        assert!(st_done["proton"].get("oldKeys").is_none(), "{st_done}");
+        assert!(st_done.get("protonMoveError").is_none(), "{st_done}");
+        assert_eq!(req_count(&h, "PUT", "/tunnels"), 1);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 1c (Аудит #1 P0): WARP `find_created_tunnel` и `reconcile_pending_create` никогда не
+    // захватывают конкурирующий туннель ProtonVPN с `createdBy: "freevpn"`.
+    {
+        let p_acct = sample_free_proton(125, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let p_pub = p_acct.public_key.clone();
+        let warp_pending = sample_warp_account(126);
+        let mut data = ModuleData {
+            proton: Some(p_acct),
+            pending_create: Some(awgm_mod_freevpn::data::PendingCreate {
+                account: warp_pending.clone(),
+                temp_created: true,
+            }),
+            ..ModuleData::default()
+        };
+        let proton_tun = proton_tunnel_json(
+            "t-p3hij1",
+            "ProtonConcurrent",
+            &p_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        let snap = SnapshotDir::from_core(
+            serde_json::from_value(json!([proton_tun])).unwrap(),
+            &data,
+        );
+        assert!(snap.tunnels()[0].is_proton);
+        assert!(
+            snap.find_created_tunnel(&BTreeSet::new(), &warp_pending.peer_public_key)
+                .is_none(),
+            "WARP find_created_tunnel не имеет права захватывать туннель ProtonVPN"
+        );
+        let queued = awgm_mod_freevpn::module::reconcile_pending_create(&mut data, &snap);
+        assert!(queued, "несозданный временный WARP-аккаунт должен уйти в pendingRetire");
+        assert!(
+            data.tunnel_accounts.is_empty(),
+            "туннель ProtonVPN не должен попадать в WARP tunnelAccounts"
+        );
+    }
+
+    // 2 (Обязательно #2): человек вручную сменил ключ и сервер в туннеле ProtonVPN — без
+    // `protonTunnels` туннель больше не считается ProtonVPN, смена ключа его не переписывает,
+    // а `POST /proton/delete` проходит с 200.
+    {
+        let mut h = H::with_clock("fv-p-manual-edit", 1_700_000_000).await;
+        let acct = sample_free_proton(127, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-p3man1".to_owned()],
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let (_, user_custom_pub) = keypair_from_secret_bytes([128u8; 32]);
+        h.fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            json!([proton_tunnel_json(
+                "t-p3man1",
+                "UserRepurposed",
+                &user_custom_pub,
+                &b64_key(129),
+                "198.51.100.88:51820",
+                true,
+                0
+            )]),
+        );
+        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+        let k1 = b64_key(1);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
+                (200, json!({"Code": 1000, "UID": "u-man", "AccessToken": "a-man", "RefreshToken": "r-man"}).to_string())
+            } else if url.ends_with("/vpn/v1/certificate") {
+                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64}).to_string())
+            } else if url.contains("/vpn/v2/logicals") {
+                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let m = h.started().await;
+        let t = proton_target_of(&h, "t-p3man1").await;
+        assert_eq!(t["isProton"], false, "туннель с чужим ключом не должен быть isProton: {t}");
+
+        let (s_rot, v_rot) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
+        assert_eq!(s_rot, 200, "{v_rot}");
+        assert_eq!(
+            req_count(&h, "PUT", "/tunnels"),
+            0,
+            "смена ключа не должна переписывать туннель, перенастроенный пользователем"
+        );
+
+        let (s_del, v_del) = h.post("/api/m/freevpn/proton/delete", &json!({})).await;
+        assert_eq!(s_del, 200, "удаление аккаунта Proton должно проходить: {v_del}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 3 (Обязательно #4): частичное автопродление — сертификат обновился, но `/vpn/v2/logicals`
+    // упал с 503 при непустом старом списке серверов. По следующей причине воркер догружает ТОЛЬКО
+    // `/logicals` (без повторного `/certificate`), обновляет серверы и снимает `protonError`.
+    {
+        let mut h = H::with_clock("fv-p-part-log", 1_700_600_100).await;
+        let acct = sample_free_proton(130, 1_700_600_000, 1_700_513_600, 1_700_000_000);
+        assert!(!acct.servers.is_empty());
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        mock_pppoe0_wan(&h);
+
+        let cert_calls = Arc::new(AtomicUsize::new(0));
+        let log_calls = Arc::new(AtomicUsize::new(0));
+        let cert_in = cert_calls.clone();
+        let log_in = log_calls.clone();
+        let k9 = b64_key(9);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/vpn/v1/certificate") {
+                cert_in.fetch_add(1, Ordering::SeqCst);
+                (
+                    200,
+                    json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
+                        .to_string(),
+                )
+            } else if url.contains("/vpn/v2/logicals") {
+                let n = log_in.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    (503, json!({"Code": 503, "Error": "logicals down"}).to_string())
+                } else {
+                    (
+                        200,
+                        sample_logicals_json(&[(
+                            "CH-FREE#9",
+                            "CH",
+                            "Zurich",
+                            5,
+                            0,
+                            1,
+                            "203.0.113.99",
+                            &k9,
+                            1,
+                        )]),
+                    )
+                }
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
+        let _ = h.wait_worker_pass(1).await;
+        assert_eq!(cert_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(log_calls.load(Ordering::SeqCst), 1);
+        let (_, st_mid) = h.get("/api/m/freevpn/state").await;
+        assert!(!st_mid["protonError"].as_str().unwrap_or("").is_empty());
+        assert_eq!(st_mid["proton"]["certExpiresUnix"], 1_701_200_000i64);
+
+        // По следующей причине WAN воркер догружает только `/logicals` и снимает `protonError`.
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        let _ = h.wait_worker_idle().await;
+        assert_eq!(
+            cert_calls.load(Ordering::SeqCst),
+            1,
+            "сертификат уже обновлён — повторный /certificate не нужен"
+        );
+        assert_eq!(log_calls.load(Ordering::SeqCst), 2);
+        let (_, st_ok) = h.get("/api/m/freevpn/state").await;
+        assert!(st_ok.get("protonError").is_none(), "ошибка обязана сняться: {st_ok}");
+        assert_eq!(st_ok["proton"]["servers"][0]["endpoint"], "203.0.113.99:51820");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 4 (Тесты #1): `needKey` на диске удерживает запрет автопродления после перезапуска модуля
+    // (когда in-memory `no_auto` сброшен).
+    {
+        let mut h = H::with_clock("fv-p-needkey-rst", 1_700_600_100).await;
+        let mut acct = sample_free_proton(131, 1_700_600_000, 1_700_513_600, 1_700_000_000);
+        acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        mock_pppoe0_wan(&h);
+        let fs = FetchServer::install(&mut h, move |req| {
+            panic!("при needKey на диске после перезапуска запросов быть не должно: {req}");
+        });
+
+        let m = h.started().await;
+        let p1 = h.wait_worker_pass(1).await;
+        let (_, st) = h.get("/api/m/freevpn/state").await;
+        assert_eq!(
+            st["protonError"],
+            "ключ больше не действует — нажмите «Сменить ключ»"
+        );
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        h.fake.emit(CoreEvent::Connected {
+            core_version: awgm_proto::VERSION.to_owned(),
+            instance_id: "fake".to_owned(),
+        });
+        let _ = h.wait_worker_pass(p1 + 1).await;
+        let _ = h.nudge_proton_worker().await;
+        assert_eq!(fs.calls().len(), 0);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 5 (Мелочи #1): если ядро не ответило на `GET /tunnels` при `IfaceChanged`, событие
+    // пропускается без угадывания имени WAN по префиксу.
+    {
+        let mut h = H::with_clock("fv-p-no-wan-guess", 1_700_600_100).await;
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(sample_free_proton(
+                    132,
+                    1_700_600_000,
+                    1_700_513_600,
+                    1_700_000_000,
+                )),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let online = Arc::new(AtomicUsize::new(0));
+        let online_in = online.clone();
+        let fs = FetchServer::install(&mut h, move |_req| {
+            if online_in.load(Ordering::SeqCst) == 0 {
+                (503, json!({"Code": 503, "Error": "offline"}).to_string())
+            } else {
+                panic!("при недоступном ядре IfaceChanged PPPoE0 не должен будить повтор");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
+        let _ = h.wait_worker_pass(1).await;
+        assert_eq!(fs.calls().len(), 1);
+
+        // Ядро отказывает в `/tunnels` — `IfaceChanged PPPoE0` должен быть пропущен.
+        online.store(1, Ordering::SeqCst);
+        h.fake.rule("GET", "/tunnels", 500, json!({"code": "internal", "message": "down"}));
+        let mut tun_hits = h.hits("GET", "/tunnels");
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        recv_timeout(&mut tun_hits, "первый IfaceChanged при 500 /tunnels").await;
+        recv_timeout(&mut tun_hits, "второй IfaceChanged (первый уже обработан)").await;
+        let _ = h.nudge_proton_worker().await;
+        assert_eq!(fs.calls().len(), 1);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 6 (Аудит #11): ручной запрос, УЖЕ ждущий `proton_lock` в `spawn_proton_op`, немедленно
+    // получает `409 freevpn.conflict`, как только активная операция входит в `begin_core_write()`.
+    {
+        let mut h = H::with_clock("fv-p-sel-409", 1_700_000_000).await;
+        let old_acct = sample_free_proton(133, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let old_pub = old_acct.public_key.clone();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-p3sel1".to_owned()],
+                proton: Some(old_acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let tun_old = proton_tunnel_json(
+            "t-p3sel1",
+            "SelectWait",
+            &old_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
+        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+        apply_proton_puts(&h, json!([tun_old]));
+        let mut core = SilentCore::install(&mut h);
+        core.hold("PUT /tunnels/t-p3sel1");
+
+        let (cert_tx, mut cert_rx) = mpsc::unbounded_channel::<()>();
+        let gate = Gate::new();
+        let gate_in = gate.clone();
+        let k1 = b64_key(1);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
+                (200, json!({"Code": 1000, "UID": "u-sel", "AccessToken": "a-sel", "RefreshToken": "r-sel"}).to_string())
+            } else if url.ends_with("/vpn/v1/certificate") {
+                let _ = cert_tx.send(());
+                gate_in.wait();
+                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64}).to_string())
+            } else if url.contains("/vpn/v2/logicals") {
+                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+        let _gate_guard = gate.guard();
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let _first = h.send_and_hold("/api/m/freevpn/proton/connect", &json!({})).await;
+        recv_timeout(&mut cert_rx, "connect занял proton_lock в /certificate").await;
+
+        // Второй запрос встаёт в очередь `spawn_proton_op` (`tokio::select!`) ДО `begin_core_write()`.
+        let sock2 = h.sock();
+        let queued_task = tokio::spawn(async move {
+            let s = tokio::net::UnixStream::connect(sock2).await.unwrap();
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
+                .await
+                .unwrap();
+            tokio::spawn(conn);
+            let req = hyper::Request::builder()
+                .method("POST")
+                .uri("/api/m/freevpn/proton/delete")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header(awgm_proto::HEADER_CORE_VERSION, awgm_proto::VERSION)
+                .body(Full::new(Bytes::from_static(b"{}")))
+                .unwrap();
+            let resp = tx.send_request(req).await.unwrap();
+            let st = resp.status().as_u16();
+            let b = resp.into_body().collect().await.unwrap().to_bytes();
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            (st, v)
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!queued_task.is_finished(), "второй запрос должен ждать proton_lock до core_write");
+
+        // Отпускаем `/certificate` -> `connect` доходит до удержанного `PUT /tunnels/t-p3sel1`:
+        // `begin_core_write()` немедленно будит `select!` и возвращает второму запросу `409`.
+        gate.release();
+        recv_timeout(&mut core.held, "удержание PUT /tunnels/t-p3sel1").await;
+        let (s2, v2) = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, queued_task)
+            .await
+            .expect("ожидающий запрос должен сразу получить 409 при входе в core_write")
+            .unwrap();
+        assert_eq!((s2, v2["code"].as_str()), (409, Some("freevpn.conflict")), "{v2}");
+
+        core.hold("-");
+        core.release.notify_waiters();
+        wait_event_reason(&mut ev_rx, "proton_connected").await;
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+/// Тесты `8032794573` (Тесты #3 и #4):
+/// 1) `proton_worker` с настоящими системными часами (без `H::with_clock`) и `timerfd` со сроком
+///    через 1 с;
+/// 2) `Code: 401` при HTTP 200 не запускает `/auth/v4/refresh`;
+/// 3) один и тот же адрес сервера в двух записях `logicals` (`Status: 0` и `Status: 1`) в обоих
+///    порядках не считается снятым и попадает в список серверов.
+#[tokio::test]
+async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
+    // 1. Настоящие системные часы (`H::new`, `custom_clock = false`): `proton_worker` взводит
+    //    `timerfd` на `real_now + 1` и сам запускает автопродление.
+    {
+        let mut h = H::new("fv-p-real-tfd").await;
+        let now_real = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let acct = sample_free_proton(134, now_real + 3600, now_real + 1, now_real);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let k1 = b64_key(1);
+        let new_exp = now_real + 604_800;
+        let new_ref = now_real + 518_400;
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/vpn/v1/certificate") {
+                (
+                    200,
+                    json!({"Code": 1000, "ExpirationTime": new_exp, "RefreshTime": new_ref})
+                        .to_string(),
+                )
+            } else if url.contains("/vpn/v2/logicals") {
+                (
+                    200,
+                    sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]),
+                )
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        let (_, st) = h.get("/api/m/freevpn/state").await;
+        assert_eq!(st["proton"]["certExpiresUnix"], new_exp);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 2. `HTTP 200` с `Code: 401` НЕ запускает `/auth/v4/refresh` (только HTTP 401 обновляет токен).
+    {
+        let mut h = H::with_clock("fv-p-code401-200", 1_700_000_000).await;
+        let acct = sample_free_proton(135, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/vpn/v1/certificate") {
+                (200, json!({"Code": 401, "Error": "code 401 with http 200"}).to_string())
+            } else {
+                panic!("при HTTP 200 + Code 401 не должен вызываться {url}");
+            }
+        });
+        let m = h.started().await;
+        let (st, v) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
+        assert_eq!(st, 502, "HTTP 200 + Code 401 обязан вернуть ошибку: {v}");
+        assert_eq!(fs.calls().len(), 1);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 3. Один IP-адрес в двух записях `logicals` (`Status: 0` и `Status: 1`) в обоих порядках:
+    //    адрес не попадает в `down_endpoints` и включается в рабочий список серверов.
+    {
+        let k_live = b64_key(136);
+        let watched = BTreeSet::from(["203.0.113.55:51820".to_owned()]);
+        for rows in [
+            [
+                ("NL-FREE#DOWN", "NL", "Amsterdam", 10, 0, 0, "203.0.113.55", k_live.as_str(), 0),
+                ("NL-FREE#UP", "NL", "Amsterdam", 15, 0, 1, "203.0.113.55", k_live.as_str(), 1),
+            ],
+            [
+                ("NL-FREE#UP", "NL", "Amsterdam", 15, 0, 1, "203.0.113.55", k_live.as_str(), 1),
+                ("NL-FREE#DOWN", "NL", "Amsterdam", 10, 0, 0, "203.0.113.55", k_live.as_str(), 0),
+            ],
+        ] {
+            let body = sample_logicals_json(&rows);
+            let parsed = stream_parse_free_servers(200, &body, &watched).unwrap();
+            assert!(
+                !parsed.down_endpoints.contains("203.0.113.55:51820"),
+                "адрес с хотя бы одной рабочей записью не должен считаться снятым: {parsed:?}"
+            );
+            assert_eq!(parsed.servers.len(), 1);
+            assert_eq!(parsed.servers[0].endpoint, "203.0.113.55:51820");
+            assert_eq!(parsed.servers[0].name, "NL-FREE#UP");
+        }
     }
 }

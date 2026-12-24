@@ -232,15 +232,6 @@ pub struct PublicProtonAccount {
     pub need_key: String,
 }
 
-/// Устойчивая связь «собственный туннель ProtonVPN → открытый ключ» в `AWGM_DATA_FILE`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProtonTunnel {
-    pub tunnel_mode: TargetMode,
-    pub tunnel_id: String,
-    pub public_key: String,
-}
-
 /// Ключи WireGuard X25519 и соответствующий им SPKI PEM открытого ключа Ed25519.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProtonDerivedKeys {
@@ -477,7 +468,6 @@ pub fn generate_proton_keys(mut secret_bytes: [u8; 32]) -> ProtonDerivedKeys {
 /// ключе также пропускаются (как `protonUsedServers` в 2.x).
 pub fn proton_used_servers(
     tunnels: &[TunnelRef],
-    proton_tunnels: &[ProtonTunnel],
     prev: Option<&ProtonAccount>,
     fresh: &[ProtonServer],
     down: &BTreeSet<String>,
@@ -497,15 +487,7 @@ pub fn proton_used_servers(
             found.clone()
         } else {
             let local_pub = r.local_public_key.trim();
-            let on_prev_key = if !local_pub.is_empty() {
-                local_pub == prev_pub
-            } else {
-                proton_tunnels.iter().any(|pt| {
-                    pt.tunnel_mode == r.mode
-                        && pt.tunnel_id == r.id
-                        && pt.public_key.trim() == prev_pub
-                })
-            };
+            let on_prev_key = !local_pub.is_empty() && local_pub == prev_pub;
             if !on_prev_key || r.peer_public_key.trim().is_empty() {
                 continue;
             }
@@ -971,7 +953,7 @@ pub fn stream_parse_free_servers(
 // ── Проверки занятости ключей и владения туннелями ProtonVPN ───────────────
 
 /// Все живые туннели ядра (свои и чужие), работающие на любом из ключей `keys`:
-/// по `publicKey` из `GET /tunnels`, по WARP `tunnel_accounts` и по `proton_tunnels`.
+/// по `publicKey` из `GET /tunnels` и по WARP `tunnel_accounts`.
 pub fn proton_key_owners(
     tunnels: &[TunnelRef],
     data: &ModuleData,
@@ -1002,16 +984,6 @@ pub fn proton_key_owners(
     for ta in &data.tunnel_accounts {
         let k = (ta.tunnel_mode, ta.tunnel_id.clone());
         if !key_set.contains(ta.account.public_key.trim()) || seen.contains(&k) {
-            continue;
-        }
-        if let Some(alive) = by_key.get(&k) {
-            seen.insert(k);
-            owners.push(alive.clone());
-        }
-    }
-    for pt in &data.proton_tunnels {
-        let k = (pt.tunnel_mode, pt.tunnel_id.clone());
-        if !key_set.contains(pt.public_key.trim()) || seen.contains(&k) {
             continue;
         }
         if let Some(alive) = by_key.get(&k) {
