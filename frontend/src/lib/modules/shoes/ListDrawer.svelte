@@ -7,8 +7,8 @@
 	import EditDrawer from './EditDrawer.svelte';
 	import { draftOf, formatOf, isListUrl, listUsers, newTag, removeList, tooOften, twinsOf } from './model';
 	import Notice from './Notice.svelte';
-	import { titleOf, tunnelIds } from './view';
-	import { INTERVALS, intervalText, rulesText, tunnelLabel } from './words';
+	import { titleOf } from './view';
+	import { INTERVALS, intervalText, rulesText, viaOptions } from './words';
 
 	interface Props {
 		/** `null` — новый. */
@@ -83,12 +83,6 @@
 		return [...own, ...usual].map((value) => ({ value, label: intervalText(value), disabled: kept && tooOften(value) }));
 	});
 
-	const DIRECT = '';
-	const vias = $derived<DropdownOption[]>([
-		{ value: DIRECT, label: m.m_shoes_target_direct() },
-		...tunnelIds(model, tunnels, via ? [via] : []).map((id) => ({ value: id, label: tunnelLabel(id, s, tunnels), group: m.m_shoes_target_tunnels() })),
-	]);
-
 	const users = $derived(from ? listUsers(model, from.tag) : []);
 	const going = $derived(from ? removeList(draftOf(model), from.tag).removedRules : []);
 
@@ -158,11 +152,11 @@
 	/>
 	<Dropdown
 		label={m.m_shoes_list_via()}
-		value={via ?? DIRECT}
-		options={vias}
+		value={via ?? ''}
+		options={viaOptions(model, s, tunnels, via)}
 		hint={m.m_shoes_list_via_hint()}
 		autofocus={focus === 'via'}
-		onchange={(v) => (via = v === DIRECT ? null : v)}
+		onchange={(v) => (via = v || null)}
 		fullWidth
 	/>
 	{#if from && twins.length > 0}

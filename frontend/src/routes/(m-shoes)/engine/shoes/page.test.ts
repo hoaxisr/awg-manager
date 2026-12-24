@@ -411,7 +411,7 @@ describe('shoes page', () => {
 	it('a list added from a rule is ticked in it and goes to the draft', async () => {
 		await open();
 		await press('b.example');
-		await press('Добавить список');
+		await press('Добавить по ссылке');
 		await type('Название', 'Мой');
 		await type('Ссылка', 'https://e.example/my.srs');
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Готово' }).at(-1)!);
@@ -421,6 +421,33 @@ describe('shoes page', () => {
 		await press('Сохранить');
 		const sent = h.putModel.mock.calls[0][0] as Model;
 		expect(sent.rules[1].ruleSets).toEqual([sent.ruleSets[0].tag]);
+	});
+
+	it('ready sets become lists and rules at the end; from a rule — only lists, ticked in it', async () => {
+		h.listTunnels.mockResolvedValue([{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }]);
+		await open();
+		await press('Добавить из готовых');
+		await fireEvent.click(screen.getByLabelText('Telegram'));
+		await fireEvent.click(screen.getByLabelText('Реклама и трекеры'));
+		await fireEvent.click(screen.getByLabelText('Направление'));
+		await fireEvent.click(screen.getByRole('option', { name: 'Хельсинки' }));
+		await press('Добавить');
+		await press('a.example');
+		await press('Добавить из готовых');
+		await fireEvent.click(screen.getByLabelText('YouTube'));
+		expect(screen.getAllByLabelText('Направление')).toHaveLength(1);
+		await press('Добавить');
+		expect(screen.getByLabelText('YouTube')).toBeChecked();
+		await press('Готово');
+		await press('Сохранить');
+		const sent = h.putModel.mock.calls[0][0] as Model;
+		expect(sent.ruleSets.map((x) => x.tag)).toEqual(['ads', 'telegram', 'youtube']);
+		expect(sent.rules.map((r) => [r.ruleSets, r.target])).toEqual([
+			[['youtube'], 'direct'],
+			[[], 'direct'],
+			[['ads'], 'block'],
+			[['telegram'], { tunnel: 't-1' }],
+		]);
 	});
 
 	it('the plate of a failed download opens that list at «Скачивать через»; a list already removed cannot be opened', async () => {

@@ -42,11 +42,15 @@ describe('shoes advanced settings', () => {
 		expect(field('Серверы DNS').value).toBe('1.1.1.1');
 		await type('Серверы DNS', '1.1.1.1, ');
 		expect(field('Серверы DNS').value).toBe('1.1.1.1, ');
+		// Свою запись поле не переписывает под курсором.
+		await type('Серверы DNS', '1.1.1.1 9.9.9.9');
+		expect(field('Серверы DNS').value).toBe('1.1.1.1 9.9.9.9');
 		await type('Серверы DNS', '1.1.1.1, https://dns.example/dns-query');
 		expect(last().dnsServers).toEqual(['udp://1.1.1.1', 'https://dns.example/dns-query']);
 		await type('Серверы DNS', '');
 		expect(field('Серверы DNS')).toHaveAccessibleDescription('Проверьте адрес сервера DNS');
 		// Отмена: поле показывает то, что в черновике.
+		await type('Серверы DNS', '8.8.8.8');
 		await rerender({ draft: draftOf(model({ dnsServers: ['udp://9.9.9.9'] })) });
 		expect(field('Серверы DNS').value).toBe('9.9.9.9');
 	});

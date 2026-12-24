@@ -3,11 +3,16 @@
 	export type Editing =
 		| { kind: 'group'; tag: string | null }
 		| { kind: 'list'; tag: string | null; focus?: 'via'; added?: (tags: string[]) => void }
-		| { kind: 'rewrite'; index: number | null };
+		| { kind: 'rewrite'; index: number | null }
+		/** Готовые наборы; `added` — из правила: тогда нужны только списки. */
+		| { kind: 'sets'; added?: (tags: string[]) => void };
 </script>
 
 <script lang="ts">
 	// Окна правки экрана: берут из черновика и кладут в него же функциями модели.
+	import type { Target } from './api';
+	import { addFromCatalog, addSets } from './catalog';
+	import CatalogDrawer from './CatalogDrawer.svelte';
 	import GroupDrawer from './GroupDrawer.svelte';
 	import ListDrawer from './ListDrawer.svelte';
 	import { putGroup, putRewrite, removeGroup, removeList, removeRewrite, saveList, type Draft } from './model';
@@ -31,6 +36,13 @@
 		if (next) page.edit(next);
 		onclose();
 	}
+
+	function applySets(added: ((tags: string[]) => void) | undefined, ids: string[], target: Target, via: string | null) {
+		if (!added) return apply(addFromCatalog(draft, ids, target, via));
+		const { draft: next, tags } = addSets(draft, ids, via);
+		apply(next);
+		added([...tags.values()]);
+	}
 </script>
 
 {#if editing.kind === 'group'}
@@ -41,6 +53,14 @@
 		bind:touched
 		ondone={(g) => apply(putGroup(draft, g))}
 		ondelete={() => apply(group && removeGroup(draft, group.tag))}
+	/>
+{:else if editing.kind === 'sets'}
+	{@const { added } = editing}
+	<CatalogDrawer
+		{...common}
+		listsOnly={added !== undefined}
+		bind:touched
+		ondone={(ids, target, via) => applySets(added, ids, target, via)}
 	/>
 {:else if editing.kind === 'rewrite'}
 	{@const { index } = editing}

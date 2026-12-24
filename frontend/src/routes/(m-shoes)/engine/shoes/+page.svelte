@@ -128,7 +128,7 @@
 		ondone={(r) => closeRule(putRule(d, i === 'new' ? null : i, r), i === 'new' ? d.model.rules.length : i)}
 		oncancel={() => closeRule(null, i)}
 		ondelete={i === 'new' ? undefined : () => closeRule(removeRule(d, i), i)}
-		onaddlist={(added) => (editing = { kind: 'list', tag: null, added })}
+		onaddlist={(from, added) => (editing = from === 'sets' ? { kind: 'sets', added } : { kind: 'list', tag: null, added })}
 	/>
 {/snippet}
 
@@ -220,6 +220,7 @@
 							tunnels={shoes.tunnels}
 							error={errorIn('lists')}
 							onopen={(tag) => (editing = { kind: 'list', tag })}
+							onsets={() => (editing = { kind: 'sets' })}
 						/>
 					</section>
 					<AdvancedSection

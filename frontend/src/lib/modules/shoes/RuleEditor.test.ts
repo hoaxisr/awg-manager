@@ -54,9 +54,10 @@ describe('shoes rule editor', () => {
 	it('a list added from here is ticked at once', async () => {
 		const onaddlist = vi.fn();
 		const { ondone, rerender } = show(R, { onaddlist });
-		await fireEvent.click(screen.getByRole('button', { name: 'Добавить список' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Добавить по ссылке' }));
 		await rerender({ model: { ...M, ruleSets: [...M.ruleSets, { ...M.ruleSets[0], tag: 'new', title: 'Новый' }] } });
-		onaddlist.mock.calls[0][0](['new']);
+		expect(onaddlist.mock.calls[0][0]).toBe('list');
+		onaddlist.mock.calls[0][1](['new']);
 		await tick();
 		expect(screen.getByLabelText('Новый')).toBeChecked();
 		await fireEvent.click(done());

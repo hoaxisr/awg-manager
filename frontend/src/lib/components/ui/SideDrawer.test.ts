@@ -66,8 +66,13 @@ describe('SideDrawer', () => {
 		const under = button('Под окном');
 		render(SideDrawer, { props: { open: true, onClose: vi.fn(), children: body('<input />') } });
 		await settle();
-		const option = button('Пункт списка');
-		option.focus();
+		const list = document.createElement('div');
+		document.body.append(list);
+		list.append(button('Первый пункт'), button('Последний пункт'));
+		// Внутри списка Tab ничей, с последнего — обратно в окно.
+		list.querySelector('button')!.focus();
+		expect(await tab()).toBe(true);
+		list.querySelector<HTMLElement>('button:last-child')!.focus();
 		await tab();
 		expect(document.activeElement).toBe(drawer().querySelector('.drawer-header button'));
 		under.focus();

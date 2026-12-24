@@ -25,8 +25,8 @@
 		ondone: (r: Rule) => void;
 		oncancel: () => void;
 		ondelete?: () => void;
-		/** Новые списки сразу отмечаются в правиле. */
-		onaddlist: (added: (tags: string[]) => void) => void;
+		/** Окно нового списка или готовых наборов; добавленное сразу отмечается в правиле. */
+		onaddlist: (from: 'list' | 'sets', added: (tags: string[]) => void) => void;
 	}
 
 	let {
@@ -139,7 +139,8 @@
 		<Checkbox label={titleOf(set)} checked={ruleSets.includes(set.tag)} onchange={(on) => toggleList(set.tag, on)} />
 	{/each}
 	<div class="kv-links">
-		<button type="button" class="kv-link" onclick={() => onaddlist(addLists)}>{m.m_shoes_list_add()}</button>
+		<button type="button" class="kv-link" onclick={() => onaddlist('sets', addLists)}>{m.m_shoes_list_from_sets()}</button>
+		<button type="button" class="kv-link" onclick={() => onaddlist('list', addLists)}>{m.m_shoes_list_from_link()}</button>
 	</div>
 </section>
 

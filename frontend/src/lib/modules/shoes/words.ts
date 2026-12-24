@@ -1,8 +1,9 @@
 // Слова, общие для таблиц и окон экрана маршрутизации.
 import { m } from '$lib/i18n';
 import type { CoreTunnel, Group, Model, ShoesState } from './api';
+import type { DropdownOption } from '$lib/components/ui';
 import type { Parsed, Place, ProblemKind } from './model';
-import { titleOf, tunnelName, tunnelUse } from './view';
+import { titleOf, tunnelIds, tunnelName, tunnelUse } from './view';
 
 /** Туннель в выборе: имя, а у неработающего — и почему. */
 export function tunnelLabel(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): string {
@@ -64,4 +65,16 @@ export function fieldErrors(errors: Parsed['errors'], line: (e: Parsed['errors']
 	if (errors.length === 0) return undefined;
 	const more = errors.length - SHOWN;
 	return errors.slice(0, SHOWN).map((e) => line(e)).join('; ') + (more > 0 ? ` ${m.m_shoes_and_more({ count: more })}` : '');
+}
+
+/** Через что скачивать список: пусто — напрямую. `via` — уже выбранный: остаётся, даже если туннель удалён. */
+export function viaOptions(model: Model, s: ShoesState | null, tunnels: CoreTunnel[] | null, via: string | null): DropdownOption[] {
+	return [
+		{ value: '', label: m.m_shoes_target_direct() },
+		...tunnelIds(model, tunnels, via ? [via] : []).map((id) => ({
+			value: id,
+			label: tunnelLabel(id, s, tunnels),
+			group: m.m_shoes_target_tunnels(),
+		})),
+	];
 }

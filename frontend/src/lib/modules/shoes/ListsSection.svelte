@@ -19,9 +19,11 @@
 		error?: { index: number; text: string } | null;
 		/** `null` — новый. */
 		onopen: (tag: string | null) => void;
+		/** Готовые наборы. */
+		onsets: () => void;
 	}
 
-	let { draft, base, state: s, tunnels, error = null, onopen }: Props = $props();
+	let { draft, base, state: s, tunnels, error = null, onopen, onsets }: Props = $props();
 
 	const model = $derived(draft.model);
 
@@ -75,7 +77,8 @@
 		</tr>
 	{/each}
 	{#snippet actions()}
-		<Button size="md" onclick={() => onopen(null)}>{m.m_shoes_list_add()}</Button>
+		<Button size="md" onclick={onsets}>{m.m_shoes_list_from_sets()}</Button>
+		<Button size="md" onclick={() => onopen(null)}>{m.m_shoes_list_from_link()}</Button>
 	{/snippet}
 </SectionTable>
 

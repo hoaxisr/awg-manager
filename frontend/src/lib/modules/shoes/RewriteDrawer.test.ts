@@ -40,6 +40,9 @@ describe('shoes own DNS answer', () => {
 		expect(button('Готово')).toBeDisabled();
 		await type('Имя', 'TV.home');
 		expect(button('Готово')).toBeEnabled();
+		await type('Адреса', '');
+		expect(button('Готово')).toBeDisabled();
+		await type('Адреса', '192.168.1.30');
 		await fireEvent.click(button('Готово'));
 		expect(ondone.mock.calls).toEqual([[{ pattern: 'tv.home', addresses: ['192.168.1.30'] }]]);
 	});
@@ -51,8 +54,12 @@ describe('shoes own DNS answer', () => {
 		expect(field('Имя')).toHaveAccessibleDescription('Это имя уже есть');
 		expect(button('Готово')).toBeDisabled();
 		cleanup();
-		show(1);
-		expect(button('Готово')).toBeEnabled();
+		// Сам себе не повтор.
+		for (const index of [0, 1]) {
+			show(index);
+			expect(button('Готово')).toBeEnabled();
+			cleanup();
+		}
 	});
 
 	it('it is deleted without a question; nothing is taken while the settings are being saved', async () => {

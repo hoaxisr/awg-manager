@@ -29,8 +29,9 @@ const S = shoesState({
 
 function show(m: Model = M, changes: Record<string, unknown> = {}) {
 	const onopen = vi.fn();
-	const props = { draft: draftOf(m), base: M, state: S, tunnels: TUNNELS, onopen, ...changes };
-	return { onopen, ...render(ListsSection, { props }) };
+	const onsets = vi.fn();
+	const props = { draft: draftOf(m), base: M, state: S, tunnels: TUNNELS, onopen, onsets, ...changes };
+	return { onopen, onsets, ...render(ListsSection, { props }) };
 }
 const rows = () => screen.getAllByRole('row').slice(1).map((r) => r.textContent!.replace(/\s+/g, ' ').trim());
 
@@ -38,7 +39,7 @@ afterEach(cleanup);
 
 describe('shoes lists', () => {
 	it('each list says how it is downloaded, how often and whether it is there', async () => {
-		const { onopen } = show();
+		const { onopen, onsets } = show();
 		expect(rows()).toEqual([
 			'Telegram через «Хельсинки», туннель остановлен Обновление: Раз в сутки Состояние: Скачан · 3 адреса',
 			'Реклама напрямую Обновление: 1h Состояние: Не скачался',
@@ -46,8 +47,10 @@ describe('shoes lists', () => {
 			'Большой напрямую Обновление: Раз в сутки Состояние: Скачан Слишком большой: его адреса идут мимо туннеля',
 		]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Реклама' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Добавить список' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Добавить по ссылке' }));
 		expect(onopen.mock.calls).toEqual([['ads'], [null]]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Добавить из готовых' }));
+		expect(onsets).toHaveBeenCalledTimes(1);
 	});
 
 	it('a list that updates too often is marked only while copies are kept', () => {
