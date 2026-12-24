@@ -35,6 +35,7 @@ vi.mock('$app/stores', () => ({ page: h.readable({ url: new URL('http://router/h
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: () => {} }));
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('fetch', h.core);
+const nativeEventSource = globalThis.EventSource;
 
 import { createRawSnippet, mount, tick, unmount } from 'svelte';
 import { coreFetch } from '$lib/api/core';
@@ -91,6 +92,9 @@ beforeEach(() => {
 	for (const fn of [h.core, h.connect, h.disconnect]) fn.mockReset();
 });
 afterEach(async () => {
+	// Не unstubAllGlobals: снял бы и общие fetch с ResizeObserver.
+	vi.unstubAllEnvs();
+	vi.stubGlobal('EventSource', nativeEventSource);
 	h.core.mockImplementation(async () => new Response(null, { status: 204 }));
 	await coreAuth.logout();
 });
@@ -167,7 +171,7 @@ describe('оболочка и форма входа ядра', () => {
 		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
 		const close = vi.fn();
 		const source = vi.fn(function () {
-			return { addEventListener: () => {}, close };
+			return { addEventListener: () => {}, close, readyState: 1, CLOSED: 2 };
 		});
 		vi.stubGlobal('EventSource', source);
 		const { unmount: leave } = await openWithForm();
@@ -178,6 +182,5 @@ describe('оболочка и форма входа ядра', () => {
 		expect(close).not.toHaveBeenCalled();
 		leave();
 		expect(close).toHaveBeenCalledOnce();
-		vi.unstubAllEnvs();
 	});
 });
