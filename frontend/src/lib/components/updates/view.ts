@@ -198,7 +198,7 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 
 export function thirdFailureTitle(e: ThirdError, locale: Lang): string {
 	const name = e.title?.[locale] ?? e.name;
-	if (e.kind === 'install') return m.components_third_install_failed({ name: name ?? '' });
+	if (e.kind === 'install') return m.components_fail_install({ name: name ?? '' });
 	return name === undefined ? m.components_third_probe_failed() : m.components_third_probe_failed_of({ name });
 }
 

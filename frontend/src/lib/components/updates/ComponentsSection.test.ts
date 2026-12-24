@@ -110,7 +110,7 @@ describe('окно причины', () => {
 		await click('Удалить');
 		await click('Удалить');
 		await settled();
-		expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toContain('Не выполнено: он нужен компонентам: Бот');
+		expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toContain('Не выполнено: этот компонент нужен другим: Бот');
 		// Следующее открытие — без прежнего отказа.
 		await click('Закрыть');
 		expect(screen.queryByRole('alert')).toBeNull();
@@ -222,7 +222,7 @@ describe('сторонний', () => {
 	it('a failure met on arrival is shown with its advice', async () => {
 		await show([], { probeError: { kind: 'probe', code: 'download_failed', message: 'HTTP 404' } });
 		const text = screen.getByRole('alert').textContent;
-		expect(text).toContain('Не удалось проверить архив: не скачался.');
+		expect(text).toContain('Не удалось проверить архив: архив не скачался.');
 		expect(text).toContain('Проверьте интернет на роутере.');
 		expect(text).toContain('HTTP 404');
 	});
@@ -233,7 +233,7 @@ describe('сторонний', () => {
 		api.getCatalog.mockResolvedValue(catalog({ probeError: { kind: 'probe', code: 'download_failed', message: 'HTTP 404' } }));
 		await state.reload();
 		await settled();
-		expect(screen.getByRole('alert').textContent).toContain('Не удалось проверить архив: не скачался.');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось проверить архив: архив не скачался.');
 		expect(screen.getByRole('alert').textContent).not.toContain('Foo');
 	});
 
@@ -405,7 +405,7 @@ describe('отказы', () => {
 
 	it('failure banner offers force only for hook_failed and warns before sending', async () => {
 		await show([terminal()], errors({ code: 'hook_failed', kind: 'uninstall' }));
-		expect(screen.getByRole('alert').textContent).toContain('Терминал не удалён: компонент не убрал свои правила.');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось удалить «Терминал»: компонент не убрал свои правила.');
 		await click('Удалить всё равно');
 		expect(api.uninstallModule).not.toHaveBeenCalled();
 		expect(screen.getByText('Правила компонента могли остаться до перезагрузки роутера.')).toBeTruthy();

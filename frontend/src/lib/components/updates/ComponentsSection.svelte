@@ -248,7 +248,7 @@
 	{#if operation}
 		{#if operation.cancellable || aborting}
 			<div class="kv-actions">
-				<Button variant="outline-primary" size="md" loading={aborting} onclick={() => abort(operation.id)}>
+				<Button variant="secondary" size="md" loading={aborting} onclick={() => abort(operation.id)}>
 					{removing ? m.components_cancel_removal() : m.components_cancel_install()}
 				</Button>
 			</div>
@@ -256,7 +256,7 @@
 		<p class="leave">{removing ? m.components_leave_removal() : m.components_leave_install()}</p>
 	{:else}
 		<div class="kv-actions">
-			<Button variant="outline-primary" size="md" onclick={onpick}>{m.components_change_set()}</Button>
+			<Button variant="secondary" size="md" onclick={onpick}>{m.components_change_set()}</Button>
 		</div>
 	{/if}
 	{#if mine}<SaveError title={m.failure_not_done()} {...refusal(aborts.error, title)} />{/if}

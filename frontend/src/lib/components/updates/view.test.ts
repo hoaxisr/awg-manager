@@ -155,7 +155,7 @@ describe('failures', () => {
 		const e = { code: 'no_space', message: 'не хватает места', details: { need: 9 * MIB, have: 6 * MIB } };
 		expect(one(e)).toEqual({
 			name: 'tg',
-			title: 'Телеграм не установлен',
+			title: 'Не удалось установить «Телеграм»',
 			text: 'мало места',
 			hint: 'Нужно 9 МБ, свободно 6 МБ. Удалите ненужный компонент или перенесите Entware на USB-диск.',
 			technical: 'не хватает места',
@@ -168,7 +168,7 @@ describe('failures', () => {
 	});
 
 	it('download and archive failures have their advice', () => {
-		expect(one({ code: 'download_failed', message: 'x' })).toMatchObject({ text: 'не скачался', hint: 'Проверьте интернет на роутере и повторите.' });
+		expect(one({ code: 'download_failed', message: 'x' })).toMatchObject({ text: 'архив не скачался', hint: 'Проверьте интернет на роутере и повторите.' });
 		for (const [code, text] of [
 			['hash_mismatch', 'архив повреждён'],
 			['bad_archive', 'архив не подходит'],
@@ -183,7 +183,7 @@ describe('failures', () => {
 	it('failures offers force only for hook_failed', () => {
 		const tg = row('tg', { title: both('Телеграм') });
 		expect(one({ code: 'hook_failed', message: 'E x', kind: 'uninstall' }, [tg])).toMatchObject({
-			title: 'Телеграм не удалён',
+			title: 'Не удалось удалить «Телеграм»',
 			text: 'компонент не убрал свои правила',
 			kind: 'uninstall',
 			actions: ['retry', 'force'],
@@ -196,9 +196,9 @@ describe('failures', () => {
 	it('retry repeats what the core says failed', () => {
 		const tg = row('tg', { title: both('Телеграм') });
 		const e = { code: 'internal', message: 'x' };
-		expect(one({ ...e, kind: 'install' })).toMatchObject({ title: 'Телеграм не установлен', kind: 'install', actions: ['retry'] });
-		expect(one({ ...e, kind: 'install' }, [tg])).toMatchObject({ title: 'Телеграм не обновлён', kind: 'install', actions: ['retry'] });
-		expect(one({ ...e, kind: 'uninstall' }, [tg])).toMatchObject({ title: 'Телеграм не удалён', kind: 'uninstall', actions: ['retry'] });
+		expect(one({ ...e, kind: 'install' })).toMatchObject({ title: 'Не удалось установить «Телеграм»', kind: 'install', actions: ['retry'] });
+		expect(one({ ...e, kind: 'install' }, [tg])).toMatchObject({ title: 'Не удалось обновить «Телеграм»', kind: 'install', actions: ['retry'] });
+		expect(one({ ...e, kind: 'uninstall' }, [tg])).toMatchObject({ title: 'Не удалось удалить «Телеграм»', kind: 'uninstall', actions: ['retry'] });
 	});
 
 	it('nothing is offered where a retry is impossible', () => {
@@ -220,8 +220,8 @@ describe('failures', () => {
 		const e = { code: 'no_space', message: 'нужный компонент tg не установлен: мало', details: { dependency: 'tg' }, kind: 'install' as const };
 		const view = { ...cat({ bot: e }), modules: [...cat({}).modules, entry('bot')] };
 		expect(failures([], view, 'ru')[0]).toMatchObject({
-			title: 'bot не установлен',
-			text: 'не установлен нужный ему компонент Телеграм',
+			title: 'Не удалось установить «bot»',
+			text: 'не установился нужный компонент «Телеграм»',
 			hint: '',
 			technical: e.message,
 			actions: ['retry'],
@@ -262,7 +262,7 @@ describe('refusal', () => {
 	it('names dependents by title and keeps the core words as the cause', () => {
 		const e = new ApiError('conflict', 'aa нужен: tg', 409, { dependents: ['tg', 'x-foo'] });
 		const { error, note } = refusal(e, title);
-		expect(failure(error)).toEqual({ reason: 'он нужен компонентам: Телеграм, x-foo', details: 'aa нужен: tg' });
+		expect(failure(error)).toEqual({ reason: 'этот компонент нужен другим: Телеграм, x-foo', details: 'aa нужен: tg' });
 		expect(note).toBeUndefined();
 	});
 

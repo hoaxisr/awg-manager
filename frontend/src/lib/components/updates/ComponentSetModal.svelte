@@ -115,7 +115,7 @@
 			disabled={!changed || (lacking > 0 && !dropping) || Boolean(catalog?.operation)}
 			onclick={() => void send()}>{m.common_apply()}</Button
 		>
-		<Button variant="outline-primary" size="md" disabled={apply.busy} onclick={onclose}>{m.common_cancel()}</Button>
+		<Button variant="secondary" size="md" disabled={apply.busy} onclick={onclose}>{m.common_cancel()}</Button>
 	</div>
 
 	<!-- Ход принятой установки — на странице. Отмеченное, но не применённое закрытие потеряло бы. -->

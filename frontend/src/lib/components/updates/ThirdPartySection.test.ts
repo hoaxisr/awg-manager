@@ -78,7 +78,7 @@ describe('ссылка', () => {
 	it('probe error is shown', async () => {
 		await show({ probeError: { kind: 'probe', code: 'download_failed', message: 'HTTP 404' } });
 		const text = screen.getByRole('alert').textContent;
-		expect(text).toContain('Не удалось проверить архив: не скачался');
+		expect(text).toContain('Не удалось проверить архив: архив не скачался');
 		expect(text).toContain('HTTP 404');
 		expect(text).toContain('Проверьте интернет на роутере.');
 	});
@@ -97,7 +97,7 @@ describe('ссылка', () => {
 		answer({ errors: { 'x-foo': { code: 'internal', message: 'файл занят', kind: 'install' } } }, list);
 		await fireEvent.click(button('Установить'));
 		await settled();
-		expect(screen.getByRole('alert').textContent).toContain('Чужой не обновлён: файл занят');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить «Чужой»: файл занят');
 	});
 
 	it('a later failure of the updated component keeps its own kind', async () => {
@@ -106,7 +106,7 @@ describe('ссылка', () => {
 		answer({ errors: { 'x-foo': { code: 'internal', message: 'файл занят', kind: 'uninstall' } } }, list);
 		await state.reload();
 		await settled();
-		expect(screen.getByRole('alert').textContent).toContain('x-foo не удалён: файл занят');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось удалить «x-foo»: файл занят');
 	});
 
 	it('a failed update of an installed component is shown here too', async () => {
@@ -115,7 +115,7 @@ describe('ссылка', () => {
 		answer({ errors: { 'x-foo': { code: 'download_failed', message: 'HTTP 404', kind: 'install' } } }, list);
 		await state.reload();
 		await settled();
-		expect(screen.getByRole('alert').textContent).toContain('x-foo не обновлён: не скачался');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить «x-foo»: архив не скачался');
 	});
 
 	it('an old failure of a component is not taken for a failed check', async () => {

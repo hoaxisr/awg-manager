@@ -98,7 +98,7 @@
 			<span>{components.progress ? progressText(components.progress) : m.components_third_probing()}</span>
 		</p>
 		<div class="kv-actions">
-			<Button variant="outline-primary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>
+			<Button variant="secondary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>
 				{m.components_third_cancel()}
 			</Button>
 		</div>
@@ -143,7 +143,7 @@
 					onclick={() => void confirm(pending)}>{m.components_third_install()}</Button
 				>
 			{/if}
-			<Button variant="outline-primary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>
+			<Button variant="secondary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>
 				{m.components_third_cancel()}
 			</Button>
 		</div>
@@ -161,7 +161,7 @@
 					bind:value={url}
 				/>
 			</div>
-			<Button type="submit" variant="outline-primary" size="md" loading={request.busy} disabled={!url || operation !== null}>
+			<Button type="submit" variant="secondary" size="md" loading={request.busy} disabled={!url || operation !== null}>
 				{m.common_check()}
 			</Button>
 		</form>
