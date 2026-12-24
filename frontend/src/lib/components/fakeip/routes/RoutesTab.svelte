@@ -1065,4 +1065,22 @@
 		min-width: 12rem;
 		max-width: 100%;
 	}
+
+	/* Телефон: выход — под условием, рядом на него остаётся ~70 px. */
+	@media (max-width: 640px) {
+		.thead,
+		.rrow {
+			grid-template-columns: 18px 1.5rem minmax(0, 1fr) auto;
+		}
+		.th-out {
+			display: none;
+		}
+		.outbound {
+			grid-area: 2 / 3 / auto / -1;
+		}
+		.match :global(.matcher-chip) {
+			white-space: normal;
+			overflow-wrap: anywhere;
+		}
+	}
 </style>
