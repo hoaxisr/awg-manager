@@ -49,6 +49,8 @@ pub struct TunnelView {
 #[serde(rename_all = "camelCase")]
 pub struct KmodStatus {
     pub loaded: bool,
+    /// Загружен или загрузится при старте туннеля kernel (`Kmod::available`).
+    pub available: bool,
     pub loaded_version: Option<String>,
     pub disk_version: Option<String>,
     pub restart_needed: bool,
@@ -348,6 +350,7 @@ impl Tunnels {
         let k = &self.x.w.kmod;
         KmodStatus {
             loaded: k.loaded(),
+            available: k.available(),
             loaded_version: k.loaded_version(),
             disk_version: k.disk_version(),
             restart_needed: k.restart_needed(),
@@ -1964,7 +1967,13 @@ mod tests {
         let s = x.t().kmod();
         assert_eq!(
             s,
-            KmodStatus { loaded: true, loaded_version: Some("1.0.1".into()), disk_version: Some("1.0.2".into()), restart_needed: true }
+            KmodStatus {
+                loaded: true,
+                available: true,
+                loaded_version: Some("1.0.1".into()),
+                disk_version: Some("1.0.2".into()),
+                restart_needed: true,
+            }
         );
     }
 
