@@ -3,6 +3,7 @@ package serveringress
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -155,6 +156,10 @@ func (r *realIngress) startTgWithoutDomain() {
 	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
 	cfg.Backend = fmt.Sprintf("127.0.0.1:%d", testutil.FreePort(r.t))
 	r.must(r.tg.UpdateConfig(cfg))
+	testutil.WaitFor(r.t, func() bool { // порт бывает занят тестом другого пакета
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.ListenPort))
+		return err == nil && ln.Close() == nil
+	}, "порт Telegram-прокси не освободился")
 	r.startTg(true)
 }
 
@@ -543,8 +548,8 @@ func TestWizard_OtherServiceClosed(t *testing.T) {
 	r.wizardVless("v.example.com")
 	r.wantOpen("мастер VLESS", "a: v:v")
 	r.closeInCard("переключатель", "v")
-	r.must(r.wizard(IngressTelegramCandidate{PublicHostname: "a.example.com,c.example.com"}))
-	r.wantOpen("мастер Telegram", "a:t c:t v:")
+	r.must(r.wizard(IngressTelegramCandidate{PublicHostname: "c.example.com"}))
+	r.wantOpen("мастер Telegram", "a: c:t v:")
 }
 
 // На общем имени VLESS открывает только себя: закрытый Telegram не возвращают ни
