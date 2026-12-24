@@ -325,11 +325,17 @@ impl SnapshotDir {
     }
 
     pub fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
-        self.tunnels
+        let tun = self
+            .tunnels
             .iter()
-            .find(|t| t.id == id && t.mode == mode)
-            .cloned()
-            .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))
+            .find(|t| t.id == id)
+            .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
+        if tun.mode != mode {
+            return Err(FreeVpnError::InvalidInput(format!(
+                "mode не совпадает с видом туннеля {id}"
+            )));
+        }
+        Ok(tun.clone())
     }
 
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {

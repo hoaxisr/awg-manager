@@ -6486,6 +6486,23 @@ async fn freevpn_swap_of_missing_tunnel_has_its_own_code() {
     }
 }
 
+// B51: туннель жив, но другого вида (`mode` по умолчанию — `kernel`): негодный запрос, а не «нет».
+#[tokio::test]
+async fn freevpn_apply_swap_wrong_mode_is_not_a_missing_tunnel() {
+    let mut tun = own_warp_tunnel("162.159.192.1:2408");
+    tun["backend"] = json!("nativewg");
+    let h = gw_module("fv-swap-mode", json!([tun])).await;
+    let m = h.started().await;
+    let mut body = json!({"action": "swap", "targetId": SWAP_ID, "endpoint": "162.159.192.3:2408"});
+    let (s, v) = h.post("/api/m/freevpn/apply", &body).await;
+    assert_eq!((s, &v["code"]), (400, &json!("freevpn.invalid_input")), "{v}");
+    assert_eq!(count(&h, "PUT", "/tunnels"), 0);
+    body["mode"] = json!("native");
+    let (s, v) = h.post("/api/m/freevpn/apply", &body).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B47: негодные сохранённые данные до ядра не доходят и отказом роутера не называются.
 #[tokio::test]
 async fn get_warp_bad_saved_masking_is_invalid_input() {
