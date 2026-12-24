@@ -262,7 +262,14 @@ impl FetchClient {
             .map_err(|_| FetchError::InvalidRequest("не удалось сформировать запрос".to_owned()))?;
         payload.push(b'\n');
 
-        let _guard = self.serial.lock().await;
+        let mut stop_rx = self.stop.clone();
+        // Пока запрос ждёт очередь `awgm-fetch`, он ещё не отправлен — остановка отменяет его сразу,
+        // не блокируя выключение сканера/модуля на 5 с grace другого запроса.
+        let _guard = tokio::select! {
+            biased;
+            () = wait_stopped(&mut stop_rx) => return Err(FetchError::Cancelled),
+            g = self.serial.lock() => g,
+        };
         if self.is_stopped() {
             return Err(FetchError::Cancelled);
         }
@@ -290,7 +297,6 @@ impl FetchClient {
         let max_body = usize::try_from(max_limit).unwrap_or(DEFAULT_MAX_RESPONSE as usize);
         let max_stdout = max_body.saturating_add(MAX_HEAD_BYTES).saturating_add(1);
         let bound = Duration::from_secs(req_timeout.saturating_add(PARENT_TIMEOUT_GRACE_SEC));
-        let mut stop_rx = self.stop.clone();
 
         let work = async {
             let feed = async move {

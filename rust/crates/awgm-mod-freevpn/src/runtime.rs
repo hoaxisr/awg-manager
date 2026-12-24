@@ -1,10 +1,11 @@
 //! Адаптер рантайма к ядру (`MODULES.md` §1): чтение/создание/правка туннелей
 //! через `awgm_proto::Core`, сборка тел `POST/PUT /tunnels` и публикация событий.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
+use awgm_proto::ndms::IfaceOut;
 use awgm_proto::tunnel::{
     AwgParams as ProtoAwgParams, Backend, Tunnel, TunnelId, TunnelState,
 };
@@ -13,29 +14,118 @@ use serde_json::Value;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
+use crate::get_warp::GetWarpStatus;
 use crate::log;
+use crate::scanner::{FindJunkStatus, ScanStatus};
 use crate::warp::{
     self, AwgParams as WarpAwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, ObfuscationSource,
-    Protocol, SwapOptions, TargetMode, TargetsSnapshot, TunnelRef, WARP_JITTER_KEEPALIVE,
+    Protocol, RouteRef, SwapOptions, TargetMode, TargetsSnapshot, TunnelRef, WARP_JITTER_KEEPALIVE,
     WARP_KEEPALIVE_TIMEOUT, WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY,
     WARP_REJECT_AFTER_TIME, WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT, WarpCreatePlan,
 };
 
-/// Снимок туннелей ядра, собранный свежим `GET /tunnels` в момент операции.
+/// Снимок туннелей ядра, собранный свежим `GET /tunnels` (и опционально NDMS-маршрутами).
 #[derive(Debug, Clone)]
 pub struct SnapshotDir {
     raw: Vec<Tunnel>,
     tunnels: Vec<TunnelRef>,
     sources: Vec<ObfuscationSource>,
     used_ipv4: Vec<String>,
+    wan_routes: Vec<RouteRef>,
+    default_wan: String,
+}
+
+fn is_vpn_or_local_kernel(name: &str) -> bool {
+    name == "lo"
+        || name.starts_with("br")
+        || name.starts_with("opkgtun")
+        || name.starts_with("awg")
+        || name.starts_with("nwg")
+        || name.starts_with("wg")
+        || name.starts_with("wireguard")
+        || name.starts_with("ipsec")
+        || name.starts_with("sstp")
+        || name.starts_with("openvpn")
+        || name.starts_with("proxy")
+        || name.starts_with("t2s")
+}
+
+fn is_wan_ndms_iface(
+    iface: &IfaceOut,
+    kernel: &str,
+    tunnel_kernels: &BTreeSet<String>,
+    explicit_wan_refs: &BTreeSet<&str>,
+) -> bool {
+    if tunnel_kernels.contains(kernel) || is_vpn_or_local_kernel(kernel) {
+        return false;
+    }
+    if iface.r#type == "Vlan" {
+        // На Keenetic домашние/гостевые LAN-VLAN входят в Bridge0 без собственного IP-адреса.
+        // Пропускаем VLAN как WAN только при наличии IP-адреса или явного упоминания в маршруте/activeWan.
+        return !iface.address.trim().is_empty()
+            || explicit_wan_refs.contains(iface.id.trim())
+            || explicit_wan_refs.contains(kernel);
+    }
+    !matches!(
+        iface.r#type.as_str(),
+        "Wireguard"
+            | "OpkgTun"
+            | "Proxy"
+            | "Bridge"
+            | "Port"
+            | "AccessPoint"
+            | "WifiMaster"
+            | "Loopback"
+            | "Null"
+    )
+}
+
+/// Извлекает имя интерфейса маршрута по умолчанию (`0.0.0.0/0` или `default`) из ответа
+/// `GET /ndms/rci/show/ip/route`.
+pub fn parse_default_route_iface(val: &Value) -> Option<String> {
+    let entries = val
+        .as_array()
+        .or_else(|| val.get("route").and_then(Value::as_array))?;
+    for entry in entries {
+        let dest = entry
+            .get("destination")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if dest != "0.0.0.0/0" && dest != "default" {
+            continue;
+        }
+        if entry.get("reject").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let iface = entry
+            .get("interface")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !iface.is_empty() {
+            return Some(iface.to_owned());
+        }
+    }
+    None
 }
 
 impl SnapshotDir {
     pub fn from_core(raw: Vec<Tunnel>, data: &ModuleData) -> Self {
+        Self::from_core_with_ndms(raw, data, &[], None)
+    }
+
+    pub fn from_core_with_ndms(
+        raw: Vec<Tunnel>,
+        data: &ModuleData,
+        ndms_ifaces: &[IfaceOut],
+        default_route_ndms: Option<&str>,
+    ) -> Self {
         let mut tunnels = Vec::with_capacity(raw.len());
         let mut sources = Vec::with_capacity(raw.len());
         let mut used_ipv4 = Vec::new();
         let proton_keys: BTreeSet<String> = data.proton_keys().into_iter().collect();
+        let mut tunnel_kernels = BTreeSet::new();
         for t in &raw {
             let id = t.id.to_string();
             let mode = mode_of(t.backend);
@@ -60,8 +150,14 @@ impl SnapshotDir {
                     || (!local_public_key.is_empty()
                         && proton_keys.contains(local_public_key.trim())));
             let protected = !owned && (is_warp || is_proton);
-            // Для маршрутизации awgm-fetch нужно имя интерфейса ядра (link.kernel).
+            // Для маршрутизации awgm-fetch и awgm-warpscout нужно имя интерфейса ядра (link.kernel).
             let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
+            if let Some(link) = &t.link {
+                let k = warp::sanitize_iface_name(&link.kernel);
+                if !k.is_empty() {
+                    tunnel_kernels.insert(k);
+                }
+            }
             let address_v4 = t
                 .interface
                 .addresses
@@ -96,6 +192,10 @@ impl SnapshotDir {
                 is_proton,
                 owned,
                 running,
+                state: t.state,
+                reason: t.reason.clone(),
+                stale: t.stale,
+                default_route: t.default_route,
                 protected,
                 protect_reason: if protected {
                     "туннель создан не модулем freevpn".to_owned()
@@ -104,11 +204,112 @@ impl SnapshotDir {
                 },
             });
         }
+
+        let mut explicit_wan_refs = BTreeSet::new();
+        if let Some(route_iface) = default_route_ndms.map(str::trim).filter(|s| !s.is_empty()) {
+            explicit_wan_refs.insert(route_iface);
+        }
+        for t in &raw {
+            if t.state == TunnelState::Running
+                && let Some(wan_id) = t.active_wan.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                explicit_wan_refs.insert(wan_id);
+            }
+        }
+
+        let mut ndms_to_wan_kernel = BTreeMap::new();
+        for i in ndms_ifaces {
+            if let Some(raw_k) = i.kernel.as_deref() {
+                let k = warp::sanitize_iface_name(raw_k);
+                if !k.is_empty()
+                    && !i.id.trim().is_empty()
+                    && is_wan_ndms_iface(i, &k, &tunnel_kernels, &explicit_wan_refs)
+                {
+                    ndms_to_wan_kernel.insert(i.id.trim().to_owned(), k);
+                }
+            }
+        }
+
+        let mut default_wan = String::new();
+        if let Some(route_iface) = default_route_ndms.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(k) = ndms_to_wan_kernel.get(route_iface) {
+                default_wan = k.clone();
+            } else if ndms_ifaces.iter().any(|i| {
+                i.kernel.as_deref() == Some(route_iface)
+                    && is_wan_ndms_iface(i, route_iface, &tunnel_kernels, &explicit_wan_refs)
+            }) {
+                default_wan = warp::sanitize_iface_name(route_iface);
+            }
+        }
+        if default_wan.is_empty() {
+            for t in &raw {
+                if t.state == TunnelState::Running
+                    && let Some(wan_id) = t.active_wan.as_deref()
+                    && let Some(k) = ndms_to_wan_kernel.get(wan_id.trim())
+                {
+                    default_wan = k.clone();
+                    break;
+                }
+            }
+        }
+
+        let mut wan_routes = Vec::new();
+        let mut wan_has_addr = Vec::new();
+        let mut seen_wan = BTreeSet::new();
+        for i in ndms_ifaces {
+            let Some(raw_k) = i.kernel.as_deref() else {
+                continue;
+            };
+            let kernel = warp::sanitize_iface_name(raw_k);
+            if kernel.is_empty()
+                || !is_wan_ndms_iface(i, &kernel, &tunnel_kernels, &explicit_wan_refs)
+            {
+                continue;
+            }
+            if !seen_wan.insert(kernel.clone()) {
+                continue;
+            }
+            let has_addr = !i.address.trim().is_empty();
+            let is_def = !default_wan.is_empty() && kernel == default_wan;
+            let up = i.state == "up" && i.conf != "disabled" && (i.link_up || has_addr || is_def);
+            let label = if !i.description.trim().is_empty() {
+                i.description.trim().to_owned()
+            } else if !i.id.trim().is_empty() {
+                i.id.trim().to_owned()
+            } else {
+                kernel.clone()
+            };
+            wan_has_addr.push(has_addr);
+            wan_routes.push(RouteRef {
+                name: kernel,
+                label,
+                kind: "wan".to_owned(),
+                up,
+                default_route: is_def,
+                tunnel_id: String::new(),
+                tunnel_mode: TargetMode::Kernel,
+            });
+        }
+        if default_wan.is_empty() {
+            let picked = wan_routes
+                .iter()
+                .enumerate()
+                .find(|(idx, w)| w.up && wan_has_addr[*idx])
+                .or_else(|| wan_routes.iter().enumerate().find(|(_, w)| w.up))
+                .map(|(idx, _)| idx);
+            if let Some(idx) = picked {
+                wan_routes[idx].default_route = true;
+                default_wan = wan_routes[idx].name.clone();
+            }
+        }
+
         Self {
             raw,
             tunnels,
             sources,
             used_ipv4,
+            wan_routes,
+            default_wan,
         }
     }
 
@@ -122,6 +323,10 @@ impl SnapshotDir {
 
     pub fn used_ipv4(&self) -> &[String] {
         &self.used_ipv4
+    }
+
+    pub fn default_wan(&self) -> &str {
+        &self.default_wan
     }
 
     pub fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
@@ -140,7 +345,13 @@ impl SnapshotDir {
     }
 
     pub fn into_targets_snapshot(self) -> TargetsSnapshot {
-        warp::list_targets(self.tunnels, self.sources, &self.used_ipv4)
+        warp::list_targets(
+            self.tunnels,
+            self.sources,
+            &self.used_ipv4,
+            self.wan_routes,
+            &self.default_wan,
+        )
     }
 
     pub fn owned_by_core_ids(&self) -> Vec<String> {
@@ -506,7 +717,11 @@ pub fn read_error(e: CoreError) -> FreeVpnError {
 pub fn write_error(e: CoreError) -> CoreWriteError {
     match e {
         CoreError::Api { status, body } if (400..500).contains(&status) => {
-            let msg = format!("{}: {}", body.code, body.message);
+            let msg = if body.message.trim().is_empty() {
+                format!("ядро отклонило запрос (HTTP {status})")
+            } else {
+                body.message
+            };
             let err = match status {
                 403 if body.code == "not_owned" => FreeVpnError::NotOwned(msg),
                 409 => FreeVpnError::Conflict(msg),
@@ -525,6 +740,39 @@ pub async fn snapshot(core: &Core, data: &ModuleData) -> Result<SnapshotDir, Fre
     Ok(SnapshotDir::from_core(raw, data))
 }
 
+/// Свежий снимок туннелей, WAN-интерфейсов (`GET /ndms/interfaces`) и маршрута по умолчанию
+/// (`GET /ndms/rci/show/ip/route`) на момент решения — без кэша и TTL.
+pub async fn snapshot_with_routes(
+    core: &Core,
+    data: &ModuleData,
+) -> Result<SnapshotDir, FreeVpnError> {
+    let raw = core.tunnels().await.map_err(read_error)?;
+    let ndms_ifaces = match core.ndms_interfaces().await {
+        Ok(list) => list,
+        Err(CoreError::Api { status: 404, .. }) => Vec::new(),
+        Err(e) => {
+            log::warn(format_args!("список интерфейсов NDMS недоступен: {e}"));
+            Vec::new()
+        }
+    };
+    let default_route_ndms = match core.ndms_rci("show/ip/route").await {
+        Ok(val) => parse_default_route_iface(&val),
+        Err(CoreError::Api { status: 404, .. }) => None,
+        Err(e) => {
+            log::warn(format_args!(
+                "маршрут по умолчанию NDMS недоступен: {e}"
+            ));
+            None
+        }
+    };
+    Ok(SnapshotDir::from_core_with_ndms(
+        raw,
+        data,
+        &ndms_ifaces,
+        default_route_ndms.as_deref(),
+    ))
+}
+
 pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
     TunnelRef {
         mode,
@@ -539,6 +787,10 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
         is_proton: false,
         owned: true,
         running: false,
+        state: TunnelState::Stopped,
+        reason: None,
+        stale: false,
+        default_route: false,
         protected: false,
         protect_reason: String::new(),
     }
@@ -559,4 +811,181 @@ pub async fn publish_resource(core: &Core, resource: &str, reason: &str) {
             "событие {resource} ({reason}) не опубликовано: {e}"
         ));
     }
+}
+
+/// Потолок тела события `POST /events` в ядре (`MODULES.md` §2).
+pub const MAX_EVENT_BODY_BYTES: usize = 16 * 1024;
+
+fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+fn try_stream_event<T: Serialize>(stream: &str, payload: &T) -> Option<Publish> {
+    let data = serde_json::to_value(payload).ok()?;
+    let p = Publish::Stream {
+        stream: stream.to_owned(),
+        data,
+    };
+    serde_json::to_vec(&p)
+        .ok()
+        .filter(|v| v.len() <= MAX_EVENT_BODY_BYTES)
+        .map(|_| p)
+}
+
+/// Единый построитель событий потоков с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
+///
+/// Если исходный снимок не помещается, двоичным поиском подбирает максимальное число элементов
+/// `0..item_count`, помечает `truncated = true` через `apply_len`, а при переполнении даже с 0
+/// элементов применяет запасное усечение `fallback_shrink` (текст ошибки / `awg`).
+fn bounded_stream_event<T: Serialize + Clone>(
+    stream: &str,
+    status: &T,
+    item_count: usize,
+    apply_len: impl Fn(&T, usize) -> T,
+    fallback_shrink: impl Fn(&mut T) -> bool,
+) -> Option<Publish> {
+    if let Some(p) = try_stream_event(stream, status) {
+        return Some(p);
+    }
+    if item_count > 0 {
+        let mut lo = 0usize;
+        let mut hi = item_count - 1;
+        let mut best: Option<Publish> = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let cand = apply_len(status, mid);
+            if let Some(p) = try_stream_event(stream, &cand) {
+                best = Some(p);
+                lo = mid + 1;
+            } else if mid == 0 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    let mut trimmed = apply_len(status, 0);
+    while fallback_shrink(&mut trimmed) {
+        if let Some(p) = try_stream_event(stream, &trimmed) {
+            return Some(p);
+        }
+    }
+    try_stream_event(stream, &trimmed)
+}
+
+/// Собирает событие потока `freevpn.scan` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
+pub fn bounded_scan_stream_event(status: &ScanStatus) -> Option<Publish> {
+    bounded_stream_event(
+        crate::api::STREAM_SCAN,
+        status,
+        status.hits.len(),
+        |base, keep| {
+            let mut s = base.clone();
+            s.hits.truncate(keep);
+            s.truncated = true;
+            s
+        },
+        |s| {
+            s.truncated = true;
+            if s.error.len() > 256 {
+                truncate_utf8_bytes(&mut s.error, 256);
+                true
+            } else {
+                s.awg.take().is_some()
+            }
+        },
+    )
+}
+
+/// Собирает событие потока `freevpn.find_junk` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
+pub fn bounded_find_junk_stream_event(status: &FindJunkStatus) -> Option<Publish> {
+    bounded_stream_event(
+        crate::api::STREAM_FIND_JUNK,
+        status,
+        status.attempts.len(),
+        |base, keep| {
+            let mut s = base.clone();
+            let drop_prefix = s.attempts.len().saturating_sub(keep);
+            s.attempts.drain(..drop_prefix);
+            s.truncated = true;
+            s
+        },
+        |s| {
+            s.truncated = true;
+            if s.error.len() > 256 {
+                truncate_utf8_bytes(&mut s.error, 256);
+                true
+            } else {
+                false
+            }
+        },
+    )
+}
+
+/// Собирает событие потока `freevpn.get_warp` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
+pub fn bounded_get_warp_stream_event(status: &GetWarpStatus) -> Option<Publish> {
+    bounded_stream_event(
+        crate::api::STREAM_GET_WARP,
+        status,
+        status.hits.len(),
+        |base, keep| {
+            let mut s = base.clone();
+            s.hits.truncate(keep);
+            s.truncated = true;
+            s
+        },
+        |s| {
+            s.truncated = true;
+            if s.error.len() > 256 {
+                truncate_utf8_bytes(&mut s.error, 256);
+                true
+            } else {
+                s.selected_awg.take().is_some()
+            }
+        },
+    )
+}
+
+async fn publish_stream_event(core: &Core, stream: &str, event: Option<Publish>) {
+    let Some(p) = event else {
+        log::warn(format_args!(
+            "событие потока {stream} превышает 16 КиБ и пропущено"
+        ));
+        return;
+    };
+    if let Err(e) = core.publish(&p).await {
+        log::warn(format_args!("поток {stream} не опубликован: {e}"));
+    }
+}
+
+pub async fn publish_scan_stream(core: &Core, status: &ScanStatus) {
+    publish_stream_event(core, crate::api::STREAM_SCAN, bounded_scan_stream_event(status)).await;
+}
+
+pub async fn publish_find_junk_stream(core: &Core, status: &FindJunkStatus) {
+    publish_stream_event(
+        core,
+        crate::api::STREAM_FIND_JUNK,
+        bounded_find_junk_stream_event(status),
+    )
+    .await;
+}
+
+pub async fn publish_get_warp_stream(core: &Core, status: &GetWarpStatus) {
+    publish_stream_event(
+        core,
+        crate::api::STREAM_GET_WARP,
+        bounded_get_warp_stream_event(status),
+    )
+    .await;
 }

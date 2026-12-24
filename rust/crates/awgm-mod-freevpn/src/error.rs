@@ -6,7 +6,7 @@ use thiserror::Error;
 ///
 /// Тексты ошибок никогда не содержат секретов (токенов, приватных ключей,
 /// ключей лицензий и исходного пользовательского `relayUrl`).
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum FreeVpnError {
     #[error("{0}")]
     InvalidInput(String),
@@ -43,6 +43,18 @@ pub enum FreeVpnError {
     Conflict(String),
 
     #[error("{0}")]
+    ScannerBusy(String),
+
+    #[error("{0}")]
+    RunIdMismatch(String),
+
+    #[error("{0}")]
+    NoWorkingAttempt(String),
+
+    #[error("{0}")]
+    ScannerUnavailable(String),
+
+    #[error("{0}")]
     RateLimited(String),
 
     #[error("{0}")]
@@ -75,6 +87,10 @@ impl FreeVpnError {
             Self::TokenRequired(_) => "freevpn.token_required",
             Self::LicenseDeviceLimit(_) => "freevpn.license_device_limit",
             Self::Conflict(_) => "freevpn.conflict",
+            Self::ScannerBusy(_) => "freevpn.scanner_busy",
+            Self::RunIdMismatch(_) => "freevpn.run_id_mismatch",
+            Self::NoWorkingAttempt(_) => "freevpn.no_working_attempt",
+            Self::ScannerUnavailable(_) => "freevpn.scanner_unavailable",
             Self::RateLimited(_) => "freevpn.rate_limited",
             Self::Upstream(_) => "freevpn.upstream_error",
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
@@ -97,11 +113,15 @@ impl FreeVpnError {
             | Self::TokenRequired(_)
             | Self::LicenseDeviceLimit(_)
             | Self::Conflict(_)
+            | Self::ScannerBusy(_)
+            | Self::RunIdMismatch(_)
+            | Self::NoWorkingAttempt(_)
             | Self::ProtonNoSession(_)
             | Self::ProtonKeyExpired(_) => 409,
             Self::RateLimited(_) => 429,
             Self::Storage(_) => 500,
             Self::Upstream(_) | Self::TunnelsUnavailable(_) => 502,
+            Self::ScannerUnavailable(_) => 503,
         }
     }
 }

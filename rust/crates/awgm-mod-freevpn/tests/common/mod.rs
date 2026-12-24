@@ -432,6 +432,22 @@ impl H {
         path
     }
 
+    pub fn install_fake_warpscout(&self, script_body: &str) -> PathBuf {
+        let bin_dir = self.d.join("mod/bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let src = self.d.join("awgm-warpscout.src");
+        let path = bin_dir.join("awgm-warpscout");
+        std::fs::write(&src, script_body).unwrap();
+        let status = Command::new("install")
+            .arg("-m755")
+            .arg(&src)
+            .arg(&path)
+            .status()
+            .expect("install -m755");
+        assert!(status.success(), "install -m755 failed");
+        path
+    }
+
     pub fn spawn(&self) -> Running {
         let env = self.env.clone();
         let (stop, rx) = oneshot::channel::<()>();

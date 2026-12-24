@@ -22,9 +22,10 @@ NIGHTLY="${NIGHTLY:-nightly-2026-12-10}"
 CORE_BUDGET=3145728 # бюджет ядра mipsel, байт (дизайн 2026-12-20)
 # Флаги размера для mips/mipsel (build-std). `panic = "abort"` в профиле: таблицы
 # раскрутки (force-unwind-tables) и backtrace в std нужны лишь символизированному стеку
-# при панике; сообщение паники и место (file:line) остаются.
+# при панике; сообщение паники и место (file:line) остаются. SHA-2 — компактный: развёрнутый
+# больше и на MT7621 втрое медленнее (замер 24.12: 107 против 358 мс на `$6$`).
 MIPS_BUILD_STD=(-Z build-std=std,panic_abort -Z build-std-features=)
-MIPS_SIZE_RUSTFLAGS="-C force-unwind-tables=no"
+MIPS_SIZE_RUSTFLAGS="-C force-unwind-tables=no --cfg sha2_backend_soft=\"compact\""
 
 AWGM_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 [[ -n "$AWGM_VERSION" ]] || { echo "ERROR: VERSION is empty" >&2; exit 1; }

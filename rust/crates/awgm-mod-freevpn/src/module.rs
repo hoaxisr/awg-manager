@@ -22,6 +22,7 @@ use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::log;
 use crate::runtime::SnapshotDir;
+use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{self, TunnelAccount};
 
 pub const NAME: &str = "freevpn";
@@ -65,11 +66,11 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
                 &data.tunnel_accounts,
                 &acct.public_key,
             );
-            if owners.is_empty() {
+            if owners.is_empty() && !st.scanner.is_key_protected(&acct.public_key) {
                 if st.retire_pending_account(&acct, route.clone()).await {
                     st.publish("account_retired").await;
                 }
-            } else {
+            } else if !owners.is_empty() {
                 holders.extend(owners.into_iter().map(|t| t.name));
             }
         }
@@ -120,9 +121,20 @@ pub async fn run_with_hooks(
     };
     let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
     let ready = Arc::new(AtomicBool::new(false));
+    let viewers = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
-    let st = St::with_hooks(store, core.clone(), ready.clone(), fetch, now_fn, worker_tx);
+    let scanner = ScannerRuntime::new(env.module_dir.clone());
+    let st = St::with_runtime_and_hooks(
+        store,
+        core.clone(),
+        ready.clone(),
+        fetch,
+        viewers,
+        scanner,
+        now_fn,
+        worker_tx,
+    );
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
@@ -139,8 +151,10 @@ pub async fn run_with_hooks(
         }
     };
     ready.store(false, Ordering::SeqCst);
+    st.scanner.begin_shutdown();
     let _ = stop_tx.send(true);
     server.close().await;
+    st.scanner.shutdown().await;
     if let Some(worker) = event_worker.take() {
         let _ = worker.await;
     }
@@ -208,9 +222,17 @@ async fn converge(st: &St) -> Result<(bool, SnapshotDir), FreeVpnError> {
     let core_owned = snapshot.owned_by_core_ids();
     let snap_for_converge = snapshot.clone();
 
+    let skip_pending_create = st.scanner.is_create_in_flight();
+    let skip_pending_register = st.scanner.is_reg_in_flight();
     let apply_converge = move |d: &mut ModuleData| -> bool {
-        let mut fresh = reconcile_pending_create(d, &snap_for_converge);
-        fresh |= reconcile_pending_register(d);
+        let mut fresh = if skip_pending_create {
+            false
+        } else {
+            reconcile_pending_create(d, &snap_for_converge)
+        };
+        if !skip_pending_register {
+            fresh |= reconcile_pending_register(d);
+        }
         for id in &core_owned {
             d.mark_owned(id.clone());
         }
@@ -415,6 +437,9 @@ async fn lifecycle(
                 hook: HookName::IfCreated | HookName::IfLayerChanged | HookName::IfIpChanged,
             } => {
                 let _ = ev_tx.send(EventJob::IfaceChanged(id));
+            }
+            CoreEvent::Viewers { present } => {
+                st.set_viewers(present);
             }
             _ => {}
         }

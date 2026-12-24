@@ -1,11 +1,14 @@
-//! HTTP API модуля `freevpn` за прокси ядра (`/api/m/freevpn/*`, только WARP).
+//! HTTP API модуля `freevpn` за прокси ядра (`/api/m/freevpn/*`, WARP + сканер и маскировка).
 //! Ответы — голый JSON (`camelCase`), ошибки — `{"code","message","details"?}` без секретов.
 //! Все мутирующие операции вынесены в `tokio::spawn`, чтобы переживать обрыв запроса клиентом.
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_has_atomic = "64")]
+use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::Core;
@@ -28,6 +31,7 @@ use tokio::sync::{mpsc, watch};
 use crate::data::{ModuleData, PendingCreate, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
+use crate::get_warp::{GetWarpRequest, GetWarpStatus};
 use crate::log;
 use crate::module;
 use crate::proton::{
@@ -35,6 +39,10 @@ use crate::proton::{
 };
 use crate::proton_http::{self, PROTON_CLOCK_HINT, ProtonRuntime, apply_tokens_overlay};
 use crate::runtime::{self, CoreWriteError, SnapshotDir};
+use crate::scanner::{
+    FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
+};
+use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{
     self, ApplyRequest, ApplyResult, AwgParams, ConfigPatch, ExportRequest, ExportResult,
     FreeVpnConfig, PreparedWarpSwap, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
@@ -44,6 +52,9 @@ use crate::warp_http::{self, CreateNewParams, RegisterParams};
 
 pub const NAME: &str = "freevpn";
 pub const RESOURCE_STATE: &str = "freevpn.state";
+pub const STREAM_SCAN: &str = "freevpn.scan";
+pub const STREAM_FIND_JUNK: &str = "freevpn.find_junk";
+pub const STREAM_GET_WARP: &str = "freevpn.get_warp";
 pub const STATUS_PATH: &str = "/api/m/freevpn/status";
 
 /// Маршрут запросов к Cloudflare: интерфейс ядра и DNS; `None` — из `config.warpApiRoute`.
@@ -54,10 +65,12 @@ pub struct St {
     pub(crate) store: StoreHandle<ModuleData>,
     pub(crate) core: Core,
     pub(crate) ready: Arc<AtomicBool>,
+    pub(crate) viewers: Arc<AtomicBool>,
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) proton_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
     pub(crate) proton_rt: Arc<ProtonRuntime>,
+    pub(crate) scanner: ScannerRuntime,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
@@ -83,14 +96,35 @@ impl St {
         ready: Arc<AtomicBool>,
         fetch: FetchClient,
     ) -> Self {
-        Self::with_hooks(store, core, ready, fetch, None, None)
+        Self::with_runtime(
+            store,
+            core,
+            ready,
+            fetch,
+            Arc::new(AtomicBool::new(false)),
+            ScannerRuntime::new(PathBuf::new()),
+        )
     }
 
-    pub fn with_hooks(
+    pub fn with_runtime(
         store: StoreHandle<ModuleData>,
         core: Core,
         ready: Arc<AtomicBool>,
         fetch: FetchClient,
+        viewers: Arc<AtomicBool>,
+        scanner: ScannerRuntime,
+    ) -> Self {
+        Self::with_runtime_and_hooks(store, core, ready, fetch, viewers, scanner, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_runtime_and_hooks(
+        store: StoreHandle<ModuleData>,
+        core: Core,
+        ready: Arc<AtomicBool>,
+        fetch: FetchClient,
+        viewers: Arc<AtomicBool>,
+        scanner: ScannerRuntime,
         now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
         worker_tx: Option<watch::Sender<(u64, bool)>>,
     ) -> Self {
@@ -98,14 +132,28 @@ impl St {
             store,
             core,
             ready,
+            viewers,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             proton_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
             proton_rt: Arc::new(ProtonRuntime::new(now_fn, worker_tx)),
+            scanner,
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
         }
+    }
+
+    pub fn set_viewers(&self, present: bool) {
+        self.viewers.store(present, Ordering::SeqCst);
+    }
+
+    pub fn should_publish_streams(&self) -> bool {
+        self.viewers.load(Ordering::SeqCst)
+    }
+
+    pub fn scanner(&self) -> &ScannerRuntime {
+        &self.scanner
     }
 
     pub fn data(&self) -> ModuleData {
@@ -234,12 +282,50 @@ impl St {
         }
     }
 
+    /// Свежий снимок туннелей, WAN-интерфейсов и маршрута по умолчанию; остановка ответа не ждёт.
+    pub(crate) async fn snapshot_with_routes(
+        &self,
+        data: &ModuleData,
+    ) -> Result<SnapshotDir, FreeVpnError> {
+        tokio::select! {
+            biased;
+            () = self.fetch.stopped() => Err(FreeVpnError::TunnelsUnavailable(
+                "модуль останавливается".to_owned(),
+            )),
+            res = runtime::snapshot_with_routes(&self.core, data) => res,
+        }
+    }
+
     /// Инвалидация `freevpn.state`; остановка модуля ответа ядра не ждёт.
     pub async fn publish(&self, reason: &str) {
         tokio::select! {
             biased;
             () = self.fetch.stopped() => {}
             () = runtime::publish_resource(&self.core, RESOURCE_STATE, reason) => {}
+        }
+    }
+
+    pub(crate) async fn publish_scan_stream(&self, status: &ScanStatus) {
+        tokio::select! {
+            biased;
+            () = self.fetch.stopped() => {}
+            () = runtime::publish_scan_stream(&self.core, status) => {}
+        }
+    }
+
+    pub(crate) async fn publish_find_junk_stream(&self, status: &FindJunkStatus) {
+        tokio::select! {
+            biased;
+            () = self.fetch.stopped() => {}
+            () = runtime::publish_find_junk_stream(&self.core, status) => {}
+        }
+    }
+
+    pub(crate) async fn publish_get_warp_stream(&self, status: &GetWarpStatus) {
+        tokio::select! {
+            biased;
+            () = self.fetch.stopped() => {}
+            () = runtime::publish_get_warp_stream(&self.core, status) => {}
         }
     }
 }
@@ -261,6 +347,13 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/proton/import", post(proton_import))
         .route("/api/m/freevpn/proton/refresh", post(proton_refresh))
         .route("/api/m/freevpn/proton/delete", post(proton_delete))
+        .route("/api/m/freevpn/scan/start", post(scan_start))
+        .route("/api/m/freevpn/scan/stop", post(scan_stop))
+        .route("/api/m/freevpn/find-junk/start", post(find_junk_start))
+        .route("/api/m/freevpn/find-junk/stop", post(find_junk_stop))
+        .route("/api/m/freevpn/find-junk/apply", post(find_junk_apply))
+        .route("/api/m/freevpn/get-warp/start", post(get_warp_start))
+        .route("/api/m/freevpn/get-warp/stop", post(get_warp_stop))
         .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async {
             Fail::common(Code::MethodNotAllowed, "метод не поддерживается")
@@ -362,6 +455,75 @@ fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn next_seq() -> u64 {
+    #[cfg(target_has_atomic = "64")]
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    #[cfg(not(target_has_atomic = "64"))]
+    static SEQ: std::sync::Mutex<u64> = std::sync::Mutex::new(1);
+    #[cfg(target_has_atomic = "64")]
+    {
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    }
+    #[cfg(not(target_has_atomic = "64"))]
+    {
+        let mut next = SEQ
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = *next;
+        *next = current.wrapping_add(1);
+        current
+    }
+}
+
+fn salt_now() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos.wrapping_mul(1_000_003).wrapping_add(next_seq())
+}
+
+fn ensure_not_getting_warp(st: &St) -> Result<(), FreeVpnError> {
+    if st.scanner.is_operation_busy_for_account() {
+        return Err(FreeVpnError::ScannerBusy(
+            "выполняется операция «Получить WARP» или завершается фоновая регистрация — дождитесь завершения или отмените её"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_key_not_scanning(st: &St, pub_key: &str) -> Result<(), FreeVpnError> {
+    ensure_not_getting_warp(st)?;
+    let key = pub_key.trim();
+    if key.is_empty() {
+        return Ok(());
+    }
+    if st.scanner.is_key_protected(key) {
+        return Err(FreeVpnError::KeyInUse {
+            message: "ключ учётной записи WARP занят активным или подготавливаемым сканером — остановите скан"
+                .to_owned(),
+            tunnels: Vec::new(),
+        });
+    }
+    Ok(())
+}
+
+fn ensure_primary_key_not_scanning(st: &St, data: &ModuleData) -> Result<(), FreeVpnError> {
+    ensure_not_getting_warp(st)?;
+    if let Some(acct) = &data.account {
+        ensure_key_not_scanning(st, &acct.public_key)?;
+    }
+    Ok(())
+}
+
+fn ensure_scan_slot_not_scanning(st: &St, data: &ModuleData) -> Result<(), FreeVpnError> {
+    if let Some(acct) = &data.scan_account {
+        ensure_key_not_scanning(st, &acct.public_key)?;
+    }
+    Ok(())
 }
 
 fn parse_optional_route(
@@ -474,24 +636,25 @@ async fn reconcile_pending_register_if_any(
     Ok(())
 }
 
-/// Единый откат неудавшегося создания туннеля под `op_lock`: при временной регистрации сначала
-/// выполняет `DELETE /reg/{id}` и стирает `pending_create` только после подтверждённого снятия;
-/// при сбое `DELETE` оставляет запись на диске для последующего сведения.
-async fn abort_pending_create(st: &St, plan: &WarpCreatePlan, create_route: Route) {
-    let can_clear = if plan.temp_created() && plan.tunnel_account().can_retire_remotely() {
-        warp_http::rollback_create_plan(&st.fetch, plan, create_route).await
-    } else {
-        true
-    };
-    if can_clear
-        && let Err(ce) = st
-            .update(|d| {
-                d.pending_create = None;
-                Ok(())
-            })
-            .await
-    {
-        log::warn(format_args!("маркер pending создания не снят: {ce}"));
+/// Единый откат неудавшегося создания туннеля: делегирует `warp_http::rollback_and_clear_pending_create`
+/// и при переносе в `pendingRetire` будит фоновое снятие.
+async fn abort_pending_create(
+    st: &St,
+    plan: &WarpCreatePlan,
+    create_route: Route,
+    move_to_retire_on_fail: bool,
+) {
+    let queued = warp_http::rollback_and_clear_pending_create(
+        &st.fetch,
+        &st.store,
+        plan.temp_created().then(|| plan.tunnel_account()),
+        create_route.clone(),
+        move_to_retire_on_fail,
+        move_to_retire_on_fail.then_some(&st.op_lock),
+    )
+    .await;
+    if queued {
+        st.wake_retire(create_route);
     }
 }
 
@@ -521,10 +684,16 @@ struct PublicTunnelAccount {
 #[serde(rename_all = "camelCase")]
 struct StateOut {
     account: Option<PublicWarpAccount>,
+    /// Cloudflare не подтвердил смену ключа: на его стороне может стоять уже новый.
+    key_change_unconfirmed: bool,
     tunnel_accounts: Vec<PublicTunnelAccount>,
     config: FreeVpnConfig,
     owned: Vec<String>,
     fetch_available: bool,
+    scanner: ScanStatus,
+    find_junk: FindJunkStatus,
+    get_warp: GetWarpStatus,
+    scanner_available: bool,
     ready: bool,
     proton: Option<PublicProtonAccount>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -553,6 +722,7 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     }
     let out = StateOut {
         account: data.account.as_ref().map(WarpAccount::to_public),
+        key_change_unconfirmed: data.pending_key.is_some(),
         tunnel_accounts: data
             .tunnel_accounts
             .iter()
@@ -565,6 +735,10 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         config: data.config,
         owned: data.owned,
         fetch_available: st.fetch.is_available(),
+        scanner: st.scanner.scan_status(),
+        find_junk: st.scanner.find_junk_status(),
+        get_warp: st.scanner.get_warp_status(),
+        scanner_available: st.scanner.is_available(),
         ready: true,
         proton: data.proton.as_ref().map(|p| p.to_public(now)),
         proton_error,
@@ -576,7 +750,7 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
 async fn targets_get(State(st): State<St>) -> Result<Json<TargetsSnapshot>, Fail> {
     require_ready(&st)?;
     let data = st.data();
-    let snapshot = st.snapshot(&data).await?;
+    let snapshot = st.snapshot_with_routes(&data).await?;
     Ok(Json(snapshot.into_targets_snapshot()))
 }
 
@@ -611,6 +785,7 @@ async fn account_register(
             {
                 return Ok(existing.to_public());
             }
+            ensure_primary_key_not_scanning(&st, &data)?;
             let route = effective_warp_route(explicit_route, &data.config);
             let req = RegisterRequest {
                 force: body.force,
@@ -674,16 +849,26 @@ async fn account_import(
         let result: Result<PublicWarpAccount, FreeVpnError> = async {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
+            ensure_primary_key_not_scanning(&st, &data)?;
             drafted = data.pending_create.is_some() || data.pending_register.is_some();
             let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let raw = body.raw;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
             let retiring_in = st.retiring_ids.clone();
+            let st_chk = st.clone();
             // Маршрут, указанный при импорте, сохраняем в config.warpApiRoute.
             let save_route = explicit_route.map(|(ifname, dns)| FetchRoute { ifname, dns });
             st.update(move |d| {
+                ensure_primary_key_not_scanning(&st_chk, d)?;
                 let parsed = warp::parse_account_import(&raw, now)?;
+                if st_chk.scanner.is_key_protected(&parsed.public_key) {
+                    return Err(FreeVpnError::KeyInUse {
+                        message: "ключ из импортируемых данных занят активным или подготавливаемым сканером — остановите скан"
+                            .to_owned(),
+                        tunnels: Vec::new(),
+                    });
+                }
                 let in_flight = {
                     let retiring = retiring_in.lock().unwrap_or_else(|e| e.into_inner());
                     d.pending_retire.iter().any(|p| {
@@ -741,6 +926,7 @@ async fn account_license(
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
+            ensure_primary_key_not_scanning(&st, &data)?;
             let route = effective_warp_route(explicit_route, &data.config);
             warp_http::set_license(&st.fetch, &st.store, &body.license, route).await?
         };
@@ -767,9 +953,14 @@ async fn account_address(
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
+            ensure_primary_key_not_scanning(&st, &data)?;
             let snapshot = st.snapshot(&data).await?;
-            st.update(move |d| warp::set_address(d, snapshot.used_ipv4(), &body.address))
-                .await?
+            let st_chk = st.clone();
+            st.update(move |d| {
+                ensure_primary_key_not_scanning(&st_chk, d)?;
+                warp::set_address(d, snapshot.used_ipv4(), &body.address)
+            })
+            .await?
         };
         st.publish("account_address").await;
         Ok(public)
@@ -798,10 +989,15 @@ async fn account_delete(
         {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
+            ensure_primary_key_not_scanning(&st, &data)?;
+            ensure_scan_slot_not_scanning(&st, &data)?;
             let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
+            let st_chk = st.clone();
             st.update(move |d| {
+                ensure_primary_key_not_scanning(&st_chk, d)?;
+                ensure_scan_slot_not_scanning(&st_chk, d)?;
                 d.reconcile_owned(&alive);
                 warp::delete_account(d, snapshot.tunnels())
             })
@@ -1000,22 +1196,83 @@ async fn apply_post(
     Ok(Json(result))
 }
 
-async fn warp_create(
+/// Параметры единого пути создания WARP-туннеля для `/apply` (`action="create"`) и стадии `create`
+/// операции «Получить WARP».
+pub(crate) struct WarpCreateOptions {
+    pub req: ApplyRequest,
+    pub explicit_route: Route,
+    pub relay_url: String,
+    pub now: i64,
+    pub reuse_account: Option<bool>,
+    pub hold_op_lock: bool,
+    pub cancel_rx: Option<watch::Receiver<bool>>,
+}
+
+/// Единый путь создания WARP-туннеля (B16, B17, B39, B47):
+/// - записывает `pendingCreate` сразу после `POST /reg` (до `PATCH` и переноса лицензии);
+/// - подбирает свободный IPv4, если явный `addressV4` не задан;
+/// - создаёт туннель в ядре (`"enabled": true`), обрабатывает неопределённый сбой по `createdBy`;
+/// - при отмене или отказе отзывает временную регистрацию (или сохраняет токен на диске).
+pub(crate) async fn warp_create_unified(
     st: &St,
-    req: ApplyRequest,
-    explicit_route: Route,
-    now: i64,
-) -> Result<ApplyResult, FreeVpnError> {
-    let result = {
-        let _lock = st.op_lock.lock().await;
+    opts: WarpCreateOptions,
+) -> Result<Option<ApplyResult>, FreeVpnError> {
+    let move_to_retire = !opts.hold_op_lock;
+    let (result, stale_queued, create_route) = {
+        let _op_lock = if opts.hold_op_lock {
+            Some(st.op_lock.lock().await)
+        } else {
+            None
+        };
+        if opts.hold_op_lock {
+            ensure_not_getting_warp(st)?;
+        }
+        if opts.cancel_rx.as_ref().is_some_and(|c| *c.borrow()) {
+            return Ok(None);
+        }
         let mut data = st.data();
+        if opts.hold_op_lock && opts.reuse_account == Some(true) {
+            ensure_primary_key_not_scanning(st, &data)?;
+        }
         let mut snapshot = st.snapshot(&data).await?;
 
-        // Под op_lock другого активного создания нет — если на диске остался хвост
-        // pending_create от прежнего сбоя, сводим его с ядром вместо ложного 409.
-        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        // Если на диске остался хвост pending_create от прежнего сбоя, сводим его с ядром.
+        if opts.hold_op_lock {
+            reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        } else if data.pending_create.is_some() {
+            let snap_rec = snapshot.clone();
+            let queued = {
+                let _short_lock = st.op_lock.lock().await;
+                st.update(move |d| Ok(module::reconcile_pending_create(d, &snap_rec)))
+                    .await?
+            };
+            if queued {
+                st.wake_retire(opts.explicit_route.clone());
+            }
+            data = st.data();
+            snapshot = st.snapshot(&data).await?;
+        }
 
-        let create_route = effective_warp_route(explicit_route, &data.config);
+        let mut req = opts.req;
+        req.reuse_account = match opts.reuse_account {
+            Some(b) => b,
+            None => {
+                let primary = data.account.as_ref().ok_or_else(|| {
+                    FreeVpnError::NoAccount("учётная запись WARP не зарегистрирована".to_owned())
+                })?;
+                warp::key_owners_in_list(
+                    snapshot.tunnels(),
+                    &data.tunnel_accounts,
+                    &primary.public_key,
+                )
+                .is_empty()
+            }
+        };
+        if opts.cancel_rx.as_ref().is_some_and(|c| *c.borrow()) {
+            return Ok(None);
+        }
+
+        let create_route = effective_warp_route(opts.explicit_route, &data.config);
         let known_ids: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
         let plan = if req.reuse_account {
             let plan = warp::prepare_create_reuse_account(
@@ -1028,32 +1285,55 @@ async fn warp_create(
                 account: plan.tunnel_account().clone(),
                 temp_created: false,
             };
-            st.update(move |d| {
-                d.pending_create = Some(pending);
-                Ok(())
-            })
-            .await?;
+            {
+                let _short_lock = if !opts.hold_op_lock {
+                    Some(st.op_lock.lock().await)
+                } else {
+                    None
+                };
+                st.update(move |d| {
+                    d.pending_create = Some(pending);
+                    Ok(())
+                })
+                .await?;
+            }
             plan
         } else {
             let secret = warp_http::random_secret_bytes()?;
-            warp_http::prepare_create_new_account(
+            let prep_res = warp_http::prepare_create_new_account_with_options(
                 &st.fetch,
                 &st.store,
                 CreateNewParams {
                     used_ipv4: snapshot.used_ipv4(),
                     req: &req,
                     secret,
-                    now_unix: now,
+                    now_unix: opts.now,
                     route: create_route.clone(),
                 },
+                &opts.relay_url,
+                opts.cancel_rx.as_ref(),
+                move_to_retire,
+                move_to_retire.then_some(&st.op_lock),
             )
-            .await?
+            .await;
+            if move_to_retire && !st.data().pending_retire.is_empty() {
+                st.wake_retire(create_route.clone());
+            }
+            match prep_res? {
+                Some(plan) => plan,
+                None => return Ok(None),
+            }
         };
+
+        if opts.cancel_rx.as_ref().is_some_and(|c| *c.borrow()) {
+            abort_pending_create(st, &plan, create_route, move_to_retire).await;
+            return Ok(None);
+        }
 
         let body = match runtime::build_create_body(&plan) {
             Ok(body) => body,
             Err(err) => {
-                abort_pending_create(st, &plan, create_route).await;
+                abort_pending_create(st, &plan, create_route, move_to_retire).await;
                 return Err(err);
             }
         };
@@ -1062,7 +1342,7 @@ async fn warp_create(
             Ok(id) => runtime::created_tunnel_ref(plan.mode(), &id.to_string(), plan.name()),
             Err(e) => match runtime::write_error(e) {
                 CoreWriteError::Definite(err) => {
-                    abort_pending_create(st, &plan, create_route).await;
+                    abort_pending_create(st, &plan, create_route, move_to_retire).await;
                     return Err(err);
                 }
                 CoreWriteError::Ambiguous(err) => {
@@ -1072,7 +1352,7 @@ async fn warp_create(
                             if let Some(found) = fresh.find_created_tunnel(&known_ids) {
                                 found
                             } else {
-                                abort_pending_create(st, &plan, create_route).await;
+                                abort_pending_create(st, &plan, create_route, move_to_retire).await;
                                 return Err(err);
                             }
                         }
@@ -1084,15 +1364,26 @@ async fn warp_create(
 
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
-        match st
-            .update(move |d| {
+        let hold_op_lock = opts.hold_op_lock;
+        let commit_res = {
+            let _short_lock = if !hold_op_lock {
+                Some(st.op_lock.lock().await)
+            } else {
+                None
+            };
+            st.update(move |d| {
                 d.pending_create = None;
-                d.reconcile_owned(&known_ids);
-                Ok::<_, FreeVpnError>(exec_commit.commit_to_data(d))
+                let stale = if hold_op_lock {
+                    d.reconcile_owned(&known_ids)
+                } else {
+                    false
+                };
+                Ok::<_, FreeVpnError>((exec_commit.commit_to_data(d), stale))
             })
             .await
-        {
-            Ok(result) => result,
+        };
+        let (result, stale_queued) = match commit_res {
+            Ok(pair) => pair,
             Err(err) => {
                 log::warn(format_args!(
                     "туннель WARP создан в ядре, но финальная запись данных не удалась (ожидает сверки): {}",
@@ -1100,17 +1391,48 @@ async fn warp_create(
                 ));
                 return Err(err);
             }
-        }
+        };
+        (result, stale_queued, create_route)
     };
 
+    if move_to_retire && stale_queued {
+        st.wake_retire(create_route);
+    }
     st.publish("apply_create").await;
-    Ok(result)
+    Ok(Some(result))
+}
+
+async fn warp_create(
+    st: &St,
+    req: ApplyRequest,
+    explicit_route: Route,
+    now: i64,
+) -> Result<ApplyResult, FreeVpnError> {
+    let reuse = req.reuse_account;
+    warp_create_unified(
+        st,
+        WarpCreateOptions {
+            req,
+            explicit_route,
+            relay_url: String::new(),
+            now,
+            reuse_account: Some(reuse),
+            hold_op_lock: true,
+            cancel_rx: None,
+        },
+    )
+    .await?
+    .ok_or_else(|| FreeVpnError::Upstream("создание туннеля отменено".to_owned()))
 }
 
 async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnError> {
     let result = {
         let _lock = st.op_lock.lock().await;
+        ensure_not_getting_warp(st)?;
         let mut data = st.data();
+        if req.reuse_account {
+            ensure_primary_key_not_scanning(st, &data)?;
+        }
         let mut snapshot = st.snapshot(&data).await?;
         reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
         let target_id = req.target_id.trim();
@@ -1209,6 +1531,109 @@ async fn proton_delete(State(st): State<St>) -> Result<Json<Value>, Fail> {
     })
     .await?;
     Ok(Json(json!({"deleted": true})))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StopRunRequest {
+    #[serde(default)]
+    run_id: Option<u64>,
+}
+
+async fn scan_start(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<ScanStatus>, Fail> {
+    require_ready(&st)?;
+    let req: ScanRequest = parse_optional_body(b)?;
+    let status = st
+        .scanner
+        .start_scan(st.clone(), req, salt_now(), unix_now())
+        .await?;
+    Ok(Json(status))
+}
+
+async fn scan_stop(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    let req: StopRunRequest = parse_optional_body(b)?;
+    let _ = st.scanner.stop_scan_for_run(req.run_id).await;
+    Ok(Json(json!({"stopped": true})))
+}
+
+async fn find_junk_start(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<FindJunkStatus>, Fail> {
+    require_ready(&st)?;
+    let req: FindJunkRequest = parse_optional_body(b)?;
+    let status = st
+        .scanner
+        .start_find_junk(st.clone(), req, salt_now(), unix_now())
+        .await?;
+    Ok(Json(status))
+}
+
+async fn find_junk_stop(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    let req: StopRunRequest = parse_optional_body(b)?;
+    let _ = st.scanner.stop_find_junk_for_run(req.run_id).await;
+    Ok(Json(json!({"stopped": true})))
+}
+
+async fn find_junk_apply(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<AwgParams>, Fail> {
+    require_ready(&st)?;
+    let req: FindJunkApplyRequest = parse_body(b)?;
+    let applied = spawn_op(st, move |st| async move {
+        let (applied, applied_status) = {
+            let _lock = st.op_lock.lock().await;
+            let coord = st.scanner.find_junk_coordinator_snapshot();
+            let run_id = req.run_id;
+            let (awg, applied_attempt) = st.update(move |d| coord.apply(&req, d)).await?;
+            let status = st.scanner.mark_find_junk_applied(run_id, applied_attempt);
+            (awg, status)
+        };
+        st.publish("find_junk_applied").await;
+        if st.should_publish_streams()
+            && let Some(status) = &applied_status
+        {
+            st.publish_find_junk_stream(status).await;
+        }
+        Ok(applied)
+    })
+    .await?;
+    Ok(Json(applied))
+}
+
+async fn get_warp_start(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<GetWarpStatus>, Fail> {
+    require_ready(&st)?;
+    let req: GetWarpRequest = parse_optional_body(b)?;
+    let status = st
+        .scanner
+        .start_get_warp(st.clone(), req, salt_now(), unix_now())
+        .await?;
+    Ok(Json(status))
+}
+
+async fn get_warp_stop(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    let req: StopRunRequest = parse_optional_body(b)?;
+    let _ = st.scanner.stop_get_warp_for_run(req.run_id).await;
+    Ok(Json(json!({"stopped": true})))
 }
 
 #[cfg(test)]
@@ -1526,6 +1951,7 @@ mod tests {
             .public_key
             .clone();
         assert_ne!(pending_pub, old_pub);
+        assert!(super::state_get(State(st.clone())).await.ok().unwrap().0.key_change_unconfirmed);
         caller2.abort();
         assert!(caller2.await.unwrap_err().is_cancelled());
         release_tx.send(()).unwrap();
@@ -1537,6 +1963,7 @@ mod tests {
         let after2 = st.data();
         assert_eq!(after2.account.unwrap().public_key, pending_pub);
         assert!(after2.pending_key.is_none());
+        assert!(!super::state_get(State(st.clone())).await.ok().unwrap().0.key_change_unconfirmed);
 
         // 3. apply_post (create, reuseAccount=false): отменяем обработчик, закрываем op_tx
         //    и проверяем, что канал дренажа остаётся открытым до завершения отцепленной операции.

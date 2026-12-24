@@ -1,15 +1,19 @@
-//! Модуль `freevpn` для AWG Manager 3.0 (Cloudflare WARP и ProtonVPN): учётные записи,
-//! параметры маскировки, туннели ядра, хранилище и HTTP API по контракту MODULES.md.
+//! Модуль `freevpn` для AWG Manager 3.0 (Cloudflare WARP + ProtonVPN): учётные записи,
+//! параметры маскировки, сканер эндпоинтов WARP, `find-junk`, операция «Получить WARP»,
+//! гостевой поток и автопродление ProtonVPN, туннели ядра, хранилище и HTTP API по MODULES.md.
 
 pub mod api;
 pub mod data;
 pub mod error;
 pub mod fetch;
+pub mod get_warp;
 mod log;
 pub mod module;
 pub mod proton;
 pub mod proton_http;
 pub mod runtime;
+pub mod scanner;
+pub mod scanner_exec;
 pub mod warp;
 pub mod warp_http;
 mod warp_import;
