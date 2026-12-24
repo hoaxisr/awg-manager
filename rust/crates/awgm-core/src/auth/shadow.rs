@@ -49,7 +49,12 @@ pub fn check(f: &ShadowFiles, login: &str, password: &[u8]) -> Checked {
     }
     // Замок (`!…`, `*`), `x` и пустое поле — не хэши: схемы у них нет, `crypt` даст `None`.
     let hash = files.iter().find_map(|data| hash_field(data, login)).unwrap_or_default();
-    let Some(got) = crypt(password, hash) else {
+    let Some(got) = crypt(password, hash).map(Zeroizing::new) else {
+        if let Some(scheme) = foreign_scheme(hash) {
+            crate::log::warn(format_args!(
+                "вход: схема хэша пароля Entware не поддерживается: {scheme}; задайте пароль заново командой passwd"
+            ));
+        }
         // black_box: иначе компилятор вправе выбросить счёт, результат которого не нужен.
         black_box(crypt(password, DUMMY));
         return Checked::Rejected;
@@ -78,6 +83,18 @@ fn hash_field<'a>(data: &'a [u8], login: &str) -> Option<&'a str> {
     data.split(|b| *b == b'\n').filter(|line| !line.starts_with(b"#")).find_map(|line| {
         let mut fields = line.split(|b| *b == b':');
         (fields.next() == Some(login.as_bytes())).then(|| fields.next())?.map(|h| str::from_utf8(h).unwrap_or_default())
+    })
+}
+
+/// Название схемы хэша, который `crypt` не взял, — только из этого списка: ничего из самой записи в журнал
+/// не попадёт. Не хэш (замок, `x`, пустое поле) — `None`.
+fn foreign_scheme(hash: &str) -> Option<&'static str> {
+    Some(match hash.strip_prefix('$')?.split_once('$').map(|(id, _)| id) {
+        Some("y") => "$y$ (yescrypt)",
+        Some("7") => "$7$ (scrypt)",
+        Some("2a" | "2b" | "2y") => "bcrypt",
+        Some("1" | "5" | "6") => "запись повреждена",
+        _ => "неизвестная",
     })
 }
 
@@ -471,6 +488,32 @@ mod tests {
         }
         // Пароль, к которому подходит DUMMY, войти не помогает.
         assert_eq!(check(&f, "ghost", b"Hello world!"), Checked::Rejected);
+    }
+
+    // Чужая схема — строка W: владелец видит, что пароль надо задать заново. Хэша, соли и логина в ней
+    // нет; замок и прочие отказы строки не дают. Мутации: строка с хэшем; строка и на замок → красный.
+    #[test]
+    fn shadow_unsupported_scheme_is_logged_without_secrets() {
+        let d = TmpDir::new("shadow-scheme");
+        let locked = format!("!{HORSE_6}");
+        let want = |scheme: &str| vec![format!("W вход: схема хэша пароля Entware не поддерживается: {scheme}; задайте пароль заново командой passwd")];
+        for (hash, lines) in [
+            ("$y$j9T$SALTsalt$HASHhash", want("$y$ (yescrypt)")),
+            ("$7$CU..../....SALTsalt$HASHhash", want("$7$ (scrypt)")),
+            ("$2b$10$SALTsaltHASHhash", want("bcrypt")),
+            ("$SALTsalt$HASHhash", want("неизвестная")),
+            ("$HASHhash", want("неизвестная")),
+            ("$6$SALTsaltHASHhash", want("запись повреждена")),
+            (&locked, vec![]),
+            ("*", vec![]),
+            ("x", vec![]),
+            (HORSE_6, vec![]),
+        ] {
+            let f = files(&d, Some(&format!("somebody:{hash}:1::::::\n")), None);
+            crate::log::take_lines();
+            assert_eq!(check(&f, "somebody", b"wrong"), Checked::Rejected, "{hash}");
+            assert_eq!(crate::log::take_lines(), lines, "{hash}");
+        }
     }
 
     // B4: нет ни одной базы — «недоступно», счёта нет.
