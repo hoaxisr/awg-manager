@@ -459,6 +459,8 @@ struct PublicTunnelAccount {
 #[serde(rename_all = "camelCase")]
 struct StateOut {
     account: Option<PublicWarpAccount>,
+    /// Cloudflare не подтвердил смену ключа: на его стороне может стоять уже новый.
+    key_change_unconfirmed: bool,
     tunnel_accounts: Vec<PublicTunnelAccount>,
     config: FreeVpnConfig,
     owned: Vec<String>,
@@ -471,6 +473,7 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     let data = st.data();
     let out = StateOut {
         account: data.account.as_ref().map(WarpAccount::to_public),
+        key_change_unconfirmed: data.pending_key.is_some(),
         tunnel_accounts: data
             .tunnel_accounts
             .iter()
@@ -1340,6 +1343,7 @@ mod tests {
             .public_key
             .clone();
         assert_ne!(pending_pub, old_pub);
+        assert!(super::state_get(State(st.clone())).await.ok().unwrap().0.key_change_unconfirmed);
         caller2.abort();
         assert!(caller2.await.unwrap_err().is_cancelled());
         release_tx.send(()).unwrap();
@@ -1351,6 +1355,7 @@ mod tests {
         let after2 = st.data();
         assert_eq!(after2.account.unwrap().public_key, pending_pub);
         assert!(after2.pending_key.is_none());
+        assert!(!super::state_get(State(st.clone())).await.ok().unwrap().0.key_change_unconfirmed);
 
         // 3. apply_post (create, reuseAccount=false): отменяем обработчик, закрываем op_tx
         //    и проверяем, что канал дренажа остаётся открытым до завершения отцепленной операции.
