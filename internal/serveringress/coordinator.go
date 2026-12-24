@@ -2144,6 +2144,11 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 		if params.Telegram != nil && !contains(affected, "tgwebproxy") {
 			affected = append(affected, "tgwebproxy")
 		}
+		// Названный в мастере домен мог быть закрыт в карточке: топология та же, а
+		// маршрут нужен.
+		if desiredTopo.DispatcherEnabled && !contains(affected, "dispatcher") {
+			affected = append(affected, "dispatcher")
+		}
 		if params.KeenDNS != nil && strings.TrimSpace(params.KeenDNS.Label) != "" {
 			if c.keendns == nil {
 				return fmt.Errorf("%w: KeenDNS operator is not configured", ErrKeenDNSUnavailable)
