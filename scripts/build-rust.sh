@@ -26,6 +26,8 @@ CORE_BUDGET=5242880 # бюджет ядра mipsel, байт (5 МиБ, влад
 # при панике; сообщение паники и место (file:line) остаются. SHA-2 — компактный: развёрнутый
 # больше и на MT7621 втрое медленнее (замер 24.12: 107 против 358 мс на `$6$`).
 MIPS_BUILD_STD=(-Z build-std=std,panic_abort -Z build-std-features=)
+# В сообщениях паник пути исходников крейтов: без замены в бинарь попал бы домашний каталог сборщика.
+REMAP_RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=crates --remap-path-prefix=$HOME/.rustup/toolchains=rust --remap-path-prefix=$ROOT=awgm"
 MIPS_SIZE_RUSTFLAGS="-C force-unwind-tables=no --cfg sha2_backend_soft=\"compact\""
 
 AWGM_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
@@ -45,6 +47,7 @@ install_bin() { # $1 = built file, $2 = dest, $3 = want byte
     got="$(od -An -tx1 -j5 -N1 "$1" | tr -d ' ')"
     [[ "$got" == "$3" ]] || { echo "ERROR: $1: ELF byte 5 = $got, want $3" >&2; exit 1; }
     "$ROOT/scripts/rust-dev-gate.sh" "$1"
+    ! grep -aqF "$HOME/" "$1" || { echo "ERROR: $1: build host path ($HOME) inside" >&2; exit 1; }
     install -D -m755 "$1" "$2"
 }
 
@@ -69,7 +72,7 @@ build_mips_family() { # $1 = mipsel|mips
     ln -sf "$("$cc" -print-file-name=libgcc_eh.a)" "$shim/libunwind.a"
     var="$(echo "$triple" | tr 'a-z-' 'A-Z_')"
     local build=(env "CARGO_TARGET_${var}_LINKER=$cc"
-        "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim $MIPS_SIZE_RUSTFLAGS"
+        "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim $MIPS_SIZE_RUSTFLAGS $REMAP_RUSTFLAGS"
         cargo "+$NIGHTLY" build -q --locked --manifest-path "$MANIFEST" "${MIPS_BUILD_STD[@]}"
         --release --target "$triple")
     "${build[@]}" "${PKGS[@]}"
@@ -83,7 +86,7 @@ build_mips_family() { # $1 = mipsel|mips
 build_aarch64() {
     local triple=aarch64-unknown-linux-musl bin
     need_toolchain stable "$triple"
-    local build=(env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static"
+    local build=(env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static $REMAP_RUSTFLAGS"
         cargo +stable build -q --locked --manifest-path "$MANIFEST" --release --target "$triple")
     "${build[@]}" "${PKGS[@]}"
     "${build[@]}" "${MOD_PKGS[@]}"
