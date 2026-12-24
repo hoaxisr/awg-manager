@@ -701,13 +701,18 @@ func fircPkgV1SubPath(r *http.Request) (string, bool) {
 }
 
 // fircPkgV1Mutating — запрос /v1, меняющий состояние демона. POST
-// предпросмотра и пробы туннеля только читают.
+// предпросмотра и пробы туннеля, разбора стратегий и запуск их проверки
+// (вместе с DELETE — стоп) настроек firc не трогают.
 func fircPkgV1Mutating(method, sub string) bool {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
-	return sub != "/tunnels/preview" && sub != "/tunnels/probe"
+	switch sub {
+	case "/tunnels/preview", "/tunnels/probe", "/strategies/parse", "/strategy-check":
+		return false
+	}
+	return true
 }
 
 // fircPkgStatusWriter запоминает код ответа. Flush и Unwrap — чтобы
