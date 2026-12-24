@@ -763,12 +763,15 @@ mod tests {
             .trim()
             .parse()
             .expect("число");
-        fs::write(&ready_done, b"x").expect("разблокировка");
+        fs::write(&ready_done, b"x\n").expect("разблокировка");
         let res = runner.join().expect("поток").expect("start fail");
-        assert!(matches!(
-            res,
-            InitOutcome::Failed(ExitInfo { code: Some(255), signal: None })
-        ));
+        assert!(
+            matches!(
+                res,
+                InitOutcome::Failed(ExitInfo { code: Some(255), signal: None })
+            ),
+            "{res:?}"
+        );
         assert!(wait_pid_dead(fail_pid, Duration::from_secs(3)), "сессия должна быть снята");
 
         // 3. Отмена: и скрипт, и фоновый потомок сняты до возврата.

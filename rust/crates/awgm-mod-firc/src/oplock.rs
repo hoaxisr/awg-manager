@@ -38,7 +38,7 @@ impl OpLock {
 
     /// Занять замок; `None` — идёт другая операция, её состояние не меняется.
     pub fn begin(&self, action: Action) -> Option<OpGuard<'_>> {
-        self.try_mark_busy(action).then_some(OpGuard {
+        self.try_mark_busy(action).then(|| OpGuard {
             lock: self,
             error: None,
         })
@@ -46,7 +46,7 @@ impl OpLock {
 
     /// Занять замок со счётчиком ссылок, чтобы передать охрану в фоновую задачу.
     pub fn begin_owned(self: &Arc<Self>, action: Action) -> Option<OwnedOpGuard> {
-        self.try_mark_busy(action).then_some(OwnedOpGuard {
+        self.try_mark_busy(action).then(|| OwnedOpGuard {
             lock: Arc::clone(self),
             error: None,
         })
