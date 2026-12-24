@@ -7,6 +7,8 @@ pub mod link;
 pub mod native;
 pub mod observe;
 pub mod own;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — проверка в задаче туннеля"))]
+pub mod probe;
 pub mod reason;
 pub mod record;
 pub mod route;

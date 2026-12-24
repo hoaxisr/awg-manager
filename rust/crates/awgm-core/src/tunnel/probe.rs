@@ -1,0 +1,457 @@
+//! Одна проба туннеля (pingcheck B1, B7, B7а, B9): запрос по HTTP через интерфейс туннеля, только IPv4.
+//! Счёт и порог — в `check`.
+
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use awgm_proto::check::{CheckCause, CheckMethod, CheckSettings};
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::body::Bytes;
+use hyper::client::conn::http1;
+use hyper::{Request, StatusCode, Uri, header};
+use hyper_util::rt::TokioIo;
+use tokio::time::{Instant, timeout_at};
+
+use super::route::Resolve;
+
+/// Срок пробы целиком и срок соединения внутри него (B7).
+pub const PROBE_BOUND: Duration = Duration::from_secs(7);
+pub const CONNECT_BOUND: Duration = Duration::from_secs(3);
+pub const DEFAULT_URL: &str = "http://cp.cloudflare.com/generate_204";
+/// Страница способа `warp`: город выхода и признак WARP одним ответом.
+pub const TRACE_URL: &str = "http://cp.cloudflare.com/cdn-cgi/trace";
+
+/// Серверы имён способа `warp`: видны изнутри WARP, что бы ни стояло в записи туннеля.
+const WARP_DNS: [IpAddr; 2] = [IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1))];
+/// Пределы ответа: адрес проверки задаёт пользователь, а отвечать может кто угодно на пути.
+const BODY_MAX: usize = 4 << 10;
+const HEAD_MAX: usize = 16 << 10;
+
+const UNRECOGNIZED: &str = "ответ проверки не распознан";
+
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeSpec {
+    /// Имя устройства ядра: к нему привязаны все сокеты пробы.
+    pub iface: String,
+    /// Серверы имён туннеля; пусто — системный резолвер. Способу `warp` не нужны.
+    pub dns: Vec<IpAddr>,
+    pub method: CheckMethod,
+    /// Итог [`effective_url`].
+    pub url: String,
+    pub exclude_colos: Vec<String>,
+}
+
+/// Итог пробы. Адреса выхода из ответа trace здесь нет.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub ok: bool,
+    /// Время TCP-соединения без DNS; `None` — ответа не было.
+    pub latency_ms: Option<u32>,
+    pub colo: String,
+    pub loc: String,
+    pub cause: Option<CheckCause>,
+    pub error: String,
+}
+
+pub trait Probe: Send + Sync {
+    /// Кончается не позже [`PROBE_BOUND`]; брошенная — закрывает соединение.
+    fn run(&self, spec: ProbeSpec) -> BoxFuture<Outcome>;
+}
+
+/// Прод: сеть роутера.
+pub struct NetProbe {
+    /// Для туннеля без своих серверов имён.
+    dns: Arc<dyn Resolve>,
+    dns_port: u16,
+}
+
+impl NetProbe {
+    pub fn new(dns: Arc<dyn Resolve>) -> Self {
+        NetProbe { dns, dns_port: 53 }
+    }
+}
+
+impl Probe for NetProbe {
+    fn run(&self, spec: ProbeSpec) -> BoxFuture<Outcome> {
+        let deadline = Instant::now() + PROBE_BOUND;
+        let (dns, port) = (self.dns.clone(), self.dns_port);
+        Box::pin(async move {
+            let ips = match spec.method {
+                CheckMethod::Http => spec.dns.as_slice(),
+                CheckMethod::Warp => &WARP_DNS,
+            };
+            let servers: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+            match timeout_at(deadline, exchange(&spec, &servers, &*dns, deadline)).await {
+                Ok(Ok(a)) => judge(&spec, a),
+                Ok(Err(e)) => no_link(None, e),
+                Err(_) => no_link(None, "нет ответа за срок".into()),
+            }
+        })
+    }
+}
+
+/// Адрес, по которому проверка идёт на деле (F749). Голый IP — общий адрес: умолчания 2.x разложили по
+/// записям `8.8.8.8`, а веб-сервера там нет.
+pub fn effective_url(s: &CheckSettings) -> String {
+    let target = s.target.trim();
+    match s.method {
+        CheckMethod::Warp => TRACE_URL.into(),
+        CheckMethod::Http if target.is_empty() || target.parse::<IpAddr>().is_ok() => DEFAULT_URL.into(),
+        CheckMethod::Http if target.contains("://") => target.into(),
+        CheckMethod::Http => format!("http://{target}"),
+    }
+}
+
+struct Answer {
+    status: StatusCode,
+    latency_ms: u32,
+    /// Только у `warp`; `None` — длиннее предела или оборвано.
+    body: Option<Bytes>,
+}
+
+/// Запрос по HTTP. Перенаправления не выполняются: 3xx — уже ответ.
+async fn exchange(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, deadline: Instant) -> Result<Answer, String> {
+    let uri: Uri = spec.url.parse().map_err(|_| "негодный адрес проверки")?;
+    let (host, port) = (uri.host().unwrap_or_default(), uri.port_u16().unwrap_or(80));
+    let mut addrs = if servers.is_empty() && host.parse::<IpAddr>().is_err() {
+        dns.resolve(host).await?.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
+    } else {
+        awgm_net::resolve_via_dns(host, port, Some(&spec.iface), servers, deadline).await.map_err(|e| format!("{host}: {e}"))?
+    };
+    addrs.retain(SocketAddr::is_ipv4);
+    if addrs.is_empty() {
+        return Err(format!("{host}: нет адресов IPv4"));
+    }
+    let start = Instant::now();
+    let s = awgm_net::connect_tcp_addrs(&addrs, Some(&spec.iface), deadline.min(start + CONNECT_BOUND)).await;
+    let s = s.map_err(|e| format!("соединение: {e}"))?;
+    let latency_ms = (start.elapsed().as_millis() as u32).max(1);
+
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let host = uri.authority().map_or("", |a| a.as_str());
+    let req = Request::get(path).header(header::HOST, host).header(header::CONNECTION, "close").body(Empty::<Bytes>::new());
+    let req = req.map_err(|_| "негодный адрес проверки")?;
+    let broken = |_| "соединение оборвалось до ответа".to_owned();
+    let (mut tx, conn) = http1::Builder::new().max_buf_size(HEAD_MAX).handshake(TokioIo::new(s)).await.map_err(broken)?;
+    // Соединение hyper закрывает сам, как только брошены `tx` и ответ, — и по сроку, и вместе с пробой.
+    tokio::spawn(conn);
+    let r = tx.send_request(req).await.map_err(broken)?;
+    let status = r.status();
+    let body = match spec.method {
+        CheckMethod::Http => None,
+        CheckMethod::Warp => Limited::new(r.into_body(), BODY_MAX).collect().await.ok().map(|b| b.to_bytes()),
+    };
+    Ok(Answer { status, latency_ms, body })
+}
+
+fn judge(spec: &ProbeSpec, a: Answer) -> Outcome {
+    let latency_ms = Some(a.latency_ms);
+    if spec.method == CheckMethod::Http {
+        return match a.status.as_u16() {
+            200..=399 => Outcome { ok: true, latency_ms, colo: String::new(), loc: String::new(), cause: None, error: String::new() },
+            code => no_link(latency_ms, format!("ответ HTTP {code}")),
+        };
+    }
+    let t = parse_trace(a.body.as_deref().unwrap_or_default());
+    // Так отвечает и страница-заглушка провайдера: код 200, но не Cloudflare.
+    if a.status != StatusCode::OK || t.colo.is_empty() {
+        return no_link(latency_ms, UNRECOGNIZED.into());
+    }
+    let (cause, error) = if !matches!(t.warp.as_str(), "on" | "plus") {
+        (Some(CheckCause::NotWarp), "трафик идёт мимо WARP")
+    } else if spec.exclude_colos.contains(&t.colo) {
+        (Some(CheckCause::SkippedPlace), "выход в пропускаемом городе")
+    } else {
+        (None, "")
+    };
+    Outcome { ok: cause.is_none(), latency_ms, colo: t.colo, loc: t.loc, cause, error: error.into() }
+}
+
+fn no_link(latency_ms: Option<u32>, error: String) -> Outcome {
+    Outcome { ok: false, latency_ms, colo: String::new(), loc: String::new(), cause: Some(CheckCause::NoLink), error }
+}
+
+/// Нужное из `cdn-cgi/trace`; `ip` не берётся намеренно.
+#[derive(Default)]
+struct Trace {
+    colo: String,
+    loc: String,
+    warp: String,
+}
+
+/// Строки `ключ=значение`. Коды — в верхнем регистре; не похожее на код — как не было.
+fn parse_trace(body: &[u8]) -> Trace {
+    let code = |v: &str| match v.len() {
+        1..=7 if v.bytes().all(|c| c.is_ascii_alphanumeric()) => v.to_ascii_uppercase(),
+        _ => String::new(),
+    };
+    let mut t = Trace::default();
+    for (k, v) in String::from_utf8_lossy(body).lines().filter_map(|l| l.trim().split_once('=')) {
+        match k {
+            "colo" => t.colo = code(v),
+            "loc" => t.loc = code(v),
+            "warp" => t.warp = v.to_owned(),
+            _ => {}
+        }
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{read_req, resp};
+    use crate::tunnel::route::FakeResolve;
+    use awgm_net::build_dns_reply;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
+
+    /// Сервер на один запрос; ответ — дословно, соединение держится, пока его не закроет клиент.
+    async fn serve(reply: String) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let (head, _) = read_req(&mut s).await.unwrap();
+            assert!(head.starts_with("get /x http/1.1\r\n"), "{head}");
+            let _ = s.write_all(reply.as_bytes()).await;
+            let _ = read_req(&mut s).await;
+        });
+        url
+    }
+
+    fn spec(method: CheckMethod, url: String) -> ProbeSpec {
+        ProbeSpec { iface: "lo".into(), dns: vec![], method, url, exclude_colos: vec![] }
+    }
+
+    async fn run(s: ProbeSpec) -> Outcome {
+        NetProbe::new(Arc::new(FakeResolve::default())).run(s).await
+    }
+
+    async fn http(reply: String) -> Outcome {
+        run(spec(CheckMethod::Http, serve(reply).await)).await
+    }
+
+    fn trace(colo: &str, warp: &str) -> String {
+        format!("fl=1f1\nh=cp.cloudflare.com\nip=203.0.113.77\nts=1.0\ncolo={colo}\nloc=fi\ntls=off\n{warp}gateway=off\n")
+    }
+
+    async fn warp(body: &str, exclude: &[&str]) -> Outcome {
+        let url = serve(resp("200 OK", "", body)).await;
+        run(ProbeSpec { exclude_colos: exclude.iter().map(|c| (*c).to_owned()).collect(), ..spec(CheckMethod::Warp, url) }).await
+    }
+
+    // B7. 3xx — уже ответ: перенаправление не выполняется.
+    #[tokio::test]
+    async fn http_200_to_399_ok() {
+        for status in ["200 OK", "204 No Content", "302 Found", "399 X"] {
+            let o = http(resp(status, "location: http://192.0.2.1/\r\n", "")).await;
+            let want = Outcome { ok: true, latency_ms: o.latency_ms, colo: String::new(), loc: String::new(), cause: None, error: String::new() };
+            assert_eq!(o, want, "{status}");
+            assert!(o.latency_ms.is_some_and(|ms| ms >= 1), "{status}: {o:?}");
+        }
+    }
+
+    // B7. Мутация: успех до 500 → красный.
+    #[tokio::test]
+    async fn http_400_fails_no_link() {
+        for code in [400, 404, 503] {
+            let o = http(resp(&format!("{code} X"), "", "")).await;
+            assert_eq!((o.ok, o.cause, o.error), (false, Some(CheckCause::NoLink), format!("ответ HTTP {code}")));
+        }
+        let refused = TcpSocket::new_v4().unwrap();
+        refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let o = run(spec(CheckMethod::Http, format!("http://{}/", refused.local_addr().unwrap()))).await;
+        assert_eq!((o.ok, o.cause, o.latency_ms), (false, Some(CheckCause::NoLink), None), "{o:?}");
+    }
+
+    // B1: все сокеты — в интерфейсе туннеля. Мутация: соединение без интерфейса → красный.
+    #[tokio::test]
+    async fn probe_never_leaves_its_interface() {
+        let url = serve(resp("204 No Content", "", "")).await;
+        let o = run(ProbeSpec { iface: "awgm_no_such0".into(), ..spec(CheckMethod::Http, url) }).await;
+        assert_eq!((o.ok, o.cause), (false, Some(CheckCause::NoLink)), "{o:?}");
+    }
+
+    // B7а. Мутация: не заполнять `colo` → красный.
+    #[tokio::test]
+    async fn warp_ok_reports_place() {
+        let o = warp(&trace("HEL", "warp=on\n"), &["DME"]).await;
+        assert_eq!((o.ok, o.colo.as_str(), o.loc.as_str(), o.cause, o.error.as_str()), (true, "HEL", "FI", None, ""));
+        assert!(o.latency_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn warp_plus_is_ok() {
+        assert!(warp(&trace("HEL", "warp=plus\n"), &[]).await.ok);
+    }
+
+    #[tokio::test]
+    async fn warp_off_is_not_warp() {
+        let o = warp(&trace("HEL", "warp=off\n"), &["HEL"]).await;
+        assert_eq!((o.ok, o.cause, o.colo.as_str()), (false, Some(CheckCause::NotWarp), "HEL"));
+        assert!(o.latency_ms.is_some() && !o.error.is_empty(), "{o:?}");
+    }
+
+    // Мутация: пустой `warp` — успех (так в 2.x) → красный.
+    #[tokio::test]
+    async fn missing_warp_is_not_warp() {
+        for w in ["", "warp=\n"] {
+            let o = warp(&trace("HEL", w), &[]).await;
+            assert_eq!((o.ok, o.cause), (false, Some(CheckCause::NotWarp)), "{w:?}");
+        }
+    }
+
+    // Мутация: сравнение с учётом регистра → красный.
+    #[tokio::test]
+    async fn warp_skipped_place_fails_with_place() {
+        let o = warp(&trace("dme", "warp=on\n"), &["ARN", "DME"]).await;
+        assert_eq!((o.ok, o.cause, o.colo.as_str(), o.loc.as_str()), (false, Some(CheckCause::SkippedPlace), "DME", "FI"));
+        assert!(o.latency_ms.is_some() && !o.error.is_empty(), "{o:?}");
+    }
+
+    // Страница-заглушка — не «мимо WARP», а «связи нет». Мутация: `not_warp` → красный.
+    #[tokio::test]
+    async fn warp_garbage_200_is_no_link() {
+        let long = format!("colo={}\nwarp=on\n", "A".repeat(8));
+        for body in ["<html>Доступ ограничен</html>", "", "warp=on\n", "colo=<b>\nwarp=on\n", &long] {
+            let o = warp(body, &[]).await;
+            assert_eq!((o.ok, o.cause, o.error.as_str()), (false, Some(CheckCause::NoLink), UNRECOGNIZED), "{body}");
+        }
+        let url = serve(resp("403 Forbidden", "", &trace("HEL", "warp=on\n"))).await;
+        assert_eq!(run(spec(CheckMethod::Warp, url)).await.cause, Some(CheckCause::NoLink));
+    }
+
+    // Адрес выхода — личные данные. Мутация: тело ответа в тексте ошибки → красный.
+    #[tokio::test]
+    async fn trace_ip_never_leaves() {
+        for (colo, w) in [("HEL", "warp=on\n"), ("DME", "warp=on\n"), ("HEL", "warp=off\n"), ("", "")] {
+            let o = format!("{:?}", warp(&trace(colo, w), &["DME"]).await);
+            assert!(!o.contains("203.0.113"), "{o}");
+        }
+    }
+
+    // Мутация: читать тело до конца → срок пробы вместо отказа, красный.
+    #[tokio::test(start_paused = true)]
+    async fn body_is_capped() {
+        let t = Instant::now();
+        // Без длины: конец — закрытие соединения, а его не будет.
+        let url = serve(format!("HTTP/1.1 200 OK\r\n\r\n{}{}", trace("HEL", "warp=on\n"), "x".repeat(1 << 20))).await;
+        let o = run(spec(CheckMethod::Warp, url)).await;
+        assert_eq!((o.ok, o.cause, o.error.as_str()), (false, Some(CheckCause::NoLink), UNRECOGNIZED));
+        assert!(t.elapsed() < CONNECT_BOUND, "{:?}", t.elapsed());
+    }
+
+    // Мутация: снять `max_buf_size` → красный.
+    #[tokio::test]
+    async fn head_is_capped() {
+        let o = http(resp("200 OK", &format!("x: {}\r\n", "x".repeat(4 * HEAD_MAX)), "")).await;
+        assert_eq!((o.ok, o.cause), (false, Some(CheckCause::NoLink)), "{o:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_server_ends_at_bound() {
+        let url = serve(String::new()).await;
+        let t = Instant::now();
+        let o = run(spec(CheckMethod::Http, url)).await;
+        assert_eq!((t.elapsed(), o.ok, o.cause), (Duration::from_secs(7), false, Some(CheckCause::NoLink)), "{o:?}");
+    }
+
+    // Мутация: срок соединения — срок пробы → красный.
+    #[tokio::test(start_paused = true)]
+    async fn connect_ends_at_its_bound() {
+        // Очередь приёма занята: ядро молча отбрасывает следующий SYN.
+        let l = TcpSocket::new_v4().unwrap();
+        l.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let l = l.listen(0).unwrap();
+        let at = l.local_addr().unwrap();
+        let _held = TcpStream::connect(at).await.unwrap();
+        let t = Instant::now();
+        let o = run(spec(CheckMethod::Http, format!("http://{at}/"))).await;
+        assert_eq!((t.elapsed(), o.cause, o.latency_ms), (Duration::from_secs(3), Some(CheckCause::NoLink), None), "{o:?}");
+    }
+
+    const NAME: &str = "probe.example.test";
+
+    /// `serve` под именем [`NAME`].
+    async fn named() -> String {
+        serve(resp("204 No Content", "", "")).await.replace("127.0.0.1", NAME)
+    }
+
+    /// DNS на loopback: каждый ответ — через `pause`, `rcode` 0 — с адресом 127.0.0.1.
+    async fn dns(pause: Duration, rcode: u16) -> u16 {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = udp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0; 512];
+            loop {
+                let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+                tokio::time::sleep(pause).await;
+                let ips = [Ipv4Addr::LOCALHOST.into()];
+                udp.send_to(&build_dns_reply(&buf[..n], rcode, false, &ips), peer).await.unwrap();
+            }
+        });
+        port
+    }
+
+    // B7. Мутация: счёт от начала пробы → красный.
+    #[tokio::test(start_paused = true)]
+    async fn latency_excludes_dns() {
+        let dns_port = dns(Duration::from_millis(400), 0).await;
+        let p = NetProbe { dns: Arc::new(FakeResolve::default()), dns_port };
+        let t = Instant::now();
+        let o = p.run(ProbeSpec { dns: vec![Ipv4Addr::LOCALHOST.into()], ..spec(CheckMethod::Http, named().await) }).await;
+        assert!(o.ok && t.elapsed() >= Duration::from_millis(400), "{o:?}");
+        assert!(o.latency_ms.is_some_and(|ms| ms < 100), "{o:?}");
+    }
+
+    // B1, B9: имя — у серверов туннеля; их нет — системный резолвер, из ответа только IPv4. Отказ серверов
+    // туннеля к системному не ведёт. Мутации: не звать резолвер; звать его и при отказе; не отсеивать IPv6.
+    #[tokio::test]
+    async fn names_asked_at_tunnel_dns_else_system() {
+        let answers = [(NAME.to_owned(), Ok(vec!["::1".parse().unwrap(), Ipv4Addr::LOCALHOST.into()]))].into();
+        let sys = Arc::new(FakeResolve { answers, ..FakeResolve::default() });
+        let p = NetProbe { dns: sys.clone(), dns_port: dns(Duration::ZERO, 2).await };
+        let o = p.run(spec(CheckMethod::Http, named().await)).await;
+        assert_eq!((o.ok, sys.calls()), (true, 1), "{o:?}");
+        let o = p.run(ProbeSpec { dns: vec![Ipv4Addr::LOCALHOST.into()], ..spec(CheckMethod::Http, named().await) }).await;
+        assert_eq!((o.ok, o.cause, sys.calls()), (false, Some(CheckCause::NoLink), 1), "{o:?}");
+        let answers = [(NAME.to_owned(), Ok(vec!["::1".parse().unwrap()]))].into();
+        let v6 = NetProbe::new(Arc::new(FakeResolve { answers, ..FakeResolve::default() }));
+        let o = v6.run(spec(CheckMethod::Http, named().await)).await;
+        assert_eq!(o.error, format!("{NAME}: нет адресов IPv4"));
+    }
+
+    // B7а: серверы имён туннеля способу `warp` не указ. Мутация: взять их → красный.
+    #[tokio::test(start_paused = true)]
+    async fn warp_asks_its_own_dns() {
+        let p = NetProbe { dns: Arc::new(FakeResolve::default()), dns_port: dns(Duration::ZERO, 0).await };
+        let o = p.run(ProbeSpec { dns: vec![Ipv4Addr::LOCALHOST.into()], ..spec(CheckMethod::Warp, named().await) }).await;
+        // 1.1.1.1 из `lo` не ответит, и страница не запрошена.
+        assert_eq!((o.ok, o.latency_ms), (false, None), "{o:?}");
+        assert_ne!(o.error, UNRECOGNIZED);
+    }
+
+    // F749.
+    #[test]
+    fn effective_url_table() {
+        for (target, want) in [
+            ("", DEFAULT_URL),
+            (" ", DEFAULT_URL),
+            ("8.8.8.8", DEFAULT_URL),
+            ("2001:db8::1", DEFAULT_URL),
+            ("example.com/x", "http://example.com/x"),
+            ("8.8.8.8:80/x", "http://8.8.8.8:80/x"),
+            ("http://a/b", "http://a/b"),
+        ] {
+            let s = CheckSettings { target: target.into(), ..CheckSettings::default() };
+            assert_eq!(effective_url(&s), want, "{target:?}");
+            assert_eq!(effective_url(&CheckSettings { method: CheckMethod::Warp, ..s }), TRACE_URL);
+        }
+    }
+}

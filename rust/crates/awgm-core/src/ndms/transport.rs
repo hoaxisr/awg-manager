@@ -788,12 +788,13 @@ pub(in crate::ndms) mod tests {
     /// `UnixStream::connect` — ещё и у шины (свой сокет событий, не RCI); `TcpStream` и
     /// клиент hyper — ещё и у `awgm-core api` (HTTP ядра) и у входа (`/auth` веб-сервера роутера); `UnixStream` и клиент hyper — у
     /// прокси модулей (сокет модуля). `TcpStream` там — принятое соединение клиента: сам прокси по
-    /// TCP не подключается.
+    /// TCP не подключается. `awgm_net` открывает TCP сам; он, клиент hyper и адреса `http://` — ещё у
+    /// проверки туннеля: её сокеты привязаны к его интерфейсу, а RCI — на loopback.
     #[test]
     fn rci_only_transport_connects_to_79() {
         let (mut found, mut saw_transport, mut saw_scgi) = (Vec::new(), false, false);
         for (rel, code) in crate::testutil::prod_sources() {
-            for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://", "ndm.scgi.socket", "UnixStream::connect"] {
+            for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://", "ndm.scgi.socket", "UnixStream::connect", "awgm_net::"] {
                 if !code.contains(needle) {
                     continue;
                 }
@@ -808,6 +809,8 @@ pub(in crate::ndms) mod tests {
                     // Прокси `/api/m/*` — сокет модуля, не RCI.
                     ("module/proxy.rs", "UnixStream::connect" | "hyper::client") => {}
                     ("module/proxy.rs", "TcpStream") if !code.contains("TcpStream::connect") => {}
+                    // Проба туннеля — всегда из его интерфейса: до RCI на loopback ей не дойти.
+                    ("tunnel/probe.rs", "hyper::client" | "awgm_net::" | "\"http://") => {}
                     _ => found.push((rel.clone(), needle)),
                 }
             }

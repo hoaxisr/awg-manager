@@ -80,6 +80,7 @@ version = "3.0.0"
 dependencies = [
  "argon2",
  "awgm-devkit",
+ "awgm-net",
  "awgm-proto",
  "awgm-store",
  "axum",
