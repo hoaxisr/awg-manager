@@ -735,7 +735,9 @@ async fn uninstall_step(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settin
     if !left.is_empty() {
         return Err(dependents(&format!("компонент {name} нужен"), &left).into());
     }
-    uninstall(ctx, view, name, settings, false).await
+    // Манифест не прочитан: файлы повреждены или чужого контракта. Хук запустить нечем, без `force` — всегда отказ.
+    let force = ctx.modules.list().iter().any(|m| m.name == *name && m.manifest.is_none());
+    uninstall(ctx, view, name, settings, force).await
 }
 
 /// Удаление по просьбе пользователя. Показанный сторонний ждёт дальше, но обновлять ему уже нечего.
@@ -3800,6 +3802,29 @@ while :; do sleep 1000 & wait; done"#;
         assert!(i != j && i.max(j) < 1 << 53, "{i} {j}");
         a.fin().await;
         b.fin().await;
+    }
+
+    // B14: снимаемому без годных файлов хук не запустить — снимается сразу; у годного отказ хука остаётся отказом.
+    // Мутации: `force` — никогда; `force` — всем; только повреждённым, без чужого контракта → красный.
+    #[tokio::test]
+    async fn apply_removes_unreadable_at_once() {
+        let mut x = set(|d| {
+            std::fs::create_dir_all(d.join("mods/aa/1.0")).unwrap();
+            std::os::unix::fs::symlink("1.0", d.join("mods/aa/current")).unwrap();
+            let Found::Ok(i) = third_own(d, "0.4.1", "exit 0", 'a') else { unreachable!() };
+            let p = i.dir.join("manifest.json");
+            let mut m: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+            (m["contract"], m["new"]) = (json!(awgm_proto::CONTRACT + 1), json!(true));
+            std::fs::write(&p, m.to_string()).unwrap();
+            put(d, "cc", &with_hook("exit 0", "exit 1"), |_| {});
+            disk::find(&d.join("mods")).unwrap()
+        })
+        .await;
+        assert_eq!((x.m.state("aa"), x.m.state("x-foo")), (Some(ModuleState::Failed), Some(ModuleState::Outdated)));
+        x.applied(&[], &[("aa", "delete"), ("x-foo", "keep"), ("cc", "keep")]).await;
+        assert_eq!((x.has("mods/aa"), x.has("data/aa.json"), x.has("mods/x-foo"), x.has("mods/cc/current")), (false, false, false, true));
+        assert_eq!(x.kinds().await, json!({"cc": "uninstall"}));
+        x.fin().await;
     }
 
     // B23. Мутация: одно значение на всех → красный.
