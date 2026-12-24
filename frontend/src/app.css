@@ -20,13 +20,14 @@
   src: url('/fonts/roboto-cyrillic-400-normal.woff2') format('woff2');
   unicode-range: U+0400-04FF, U+0500-052F;
 }
+/* Начертаний жирнее 500 нет: диапазон отдаёт им 500, а не подделанный браузером жирный. */
 @font-face {
-  font-family: 'Roboto'; font-weight: 500; font-style: normal; font-display: swap;
+  font-family: 'Roboto'; font-weight: 500 700; font-style: normal; font-display: swap;
   src: url('/fonts/roboto-latin-500-normal.woff2') format('woff2');
   unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
 }
 @font-face {
-  font-family: 'Roboto'; font-weight: 500; font-style: normal; font-display: swap;
+  font-family: 'Roboto'; font-weight: 500 700; font-style: normal; font-display: swap;
   src: url('/fonts/roboto-cyrillic-500-normal.woff2') format('woff2');
   unicode-range: U+0400-04FF, U+0500-052F;
 }
@@ -1891,8 +1892,8 @@ input.api-key-input {
 }
 .kv-title {
 	margin: 0;
-	font-size: 16px;
-	font-weight: 600;
+	font-size: 18px;
+	font-weight: 500;
 	color: var(--color-text-primary);
 }
 .kv-desc {
