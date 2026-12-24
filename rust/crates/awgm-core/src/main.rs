@@ -16,6 +16,9 @@ mod sys;
 mod testutil;
 mod tunnel;
 
+use auth::access::Access;
+use auth::limit::Peer;
+use auth::shadow::ShadowFiles;
 use awgm_store as store;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
@@ -64,6 +67,11 @@ pub(crate) use awgm_proto::VERSION;
 /// Каталог данных по умолчанию — общий с Go 2.x (global-constraints): на стенде — `--data-dir`.
 const DATA_DIR: &str = "/opt/etc/awg-manager";
 const CORE_FILE: &str = "core.json";
+/// Сессии и отказы роутера — в каталоге сокетов, на tmpfs: перезапуск ядра переживают, флеш не трогают.
+const AUTH_FILE: &str = "auth.json";
+/// Базы учёток Entware.
+const SHADOW: &str = "/opt/etc/shadow";
+const PASSWD: &str = "/opt/etc/passwd";
 
 struct ServeArgs<'a> {
     listen: &'a str,
@@ -475,6 +483,15 @@ fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Секунды с загрузки роутера вместе со сном; перевод часов их не двигает.
+fn boot_secs() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `t` — наша живая timespec, больше вызов ничего не пишет.
+    let r = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+    assert_eq!(r, 0, "CLOCK_BOOTTIME есть в каждом Linux с 2.6.39");
+    t.tv_sec as u64
+}
+
 /// HTTP, канал NDMS, туннели, `core.sock` и модули до `stop` или до конца читателя хуков.
 /// Порядок: HTTP сразу (до готовности — только `/api/health`, R001) → старт канала (`stop` во
 /// время старта бросает его: Drop читателя снимает spool) → туннели → `core.sock` → модули →
@@ -494,13 +511,14 @@ pub(crate) async fn serve_with(
     let mut stop = Box::pin(stop);
     let (gated, gate) = http::gated();
     let http = Server::spawn(|rx| async move {
-        axum::serve(l, gated)
+        axum::serve(l, gated.into_make_service_with_connect_info::<Peer>())
             .with_graceful_shutdown(async move {
                 let _ = rx.await;
             })
             .await
     });
     log::info(format_args!("HTTP: {addr}"));
+    let files = ShadowFiles { shadow: under(&env.root, SHADOW), passwd: under(&env.root, PASSWD) };
     // До старта канала (он ждёт NDMS до 75 с): служба вне AWGM стартует вместе с роутером и за
     // это время заняла бы замок.
     let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root, env.modules.clone());
@@ -545,6 +563,7 @@ pub(crate) async fn serve_with(
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     let (ndms, store) = (w.ndms.clone(), w.store.clone());
+    let access = Access::open(env.paths.run.join(AUTH_FILE), files, ndms.clone(), store.clone(), bus.clone(), boot_secs);
     let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
     let cs_path = env.paths.run.join(CORE_SOCK_FILE);
@@ -567,7 +586,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), installer: installer.clone() }));
+            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), installer: installer.clone(), access: access.clone() }));
             log::info("ядро готово");
             tokio::select! {
                 () = &mut stop => {}
@@ -586,6 +605,9 @@ pub(crate) async fn serve_with(
         .shutdown()
         .await
         .map_err(|_| "остановка: конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
+    // Идут сами по себе всё время остановки, поэтому ждать их — последними: начатый до её конца кончится
+    // раньше, чем выйдет срок остановки.
+    access.settle().await;
     let hooks = if died { Err("остановка: читатель spool хуков ndm остановился (причина — выше)".to_owned()) } else { Ok(()) };
     served.and(saved).and(hooks)
 }
@@ -725,7 +747,7 @@ mod tests {
     }
 
     // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4) и у проверки паролей, пределов попыток и сессий (вход). Мутация:
+    // (потребитель — статус сохранения в UI, P4), у допуска запросов и у аренд потоков. Мутация:
     // вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
@@ -734,19 +756,9 @@ mod tests {
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
         let want = [
-            ("auth/kdf.rs", "pub async fn shadow("),
-            ("auth/kdf.rs", "pub fn new("),
-            ("auth/limit.rs", "impl Clients {"),
-            ("auth/limit.rs", "impl RouterFails {"),
-            ("auth/mod.rs", "pub fn new("),
-            ("auth/router.rs", "pub async fn verify("),
             ("auth/session.rs", "impl Lease {"),
-            ("auth/session.rs", "impl Sessions {"),
-            ("auth/shadow.rs", "pub fn available("),
             ("main.rs", "mod guard;"),
             ("module/mod.rs", "pub fn public_paths("),
-            ("ndms/facade.rs", "pub async fn http_config("),
-            ("ndms/facade.rs", "pub async fn lan_address("),
             ("ndms/save.rs", "pub fn status("),
         ];
         assert_eq!(found.len(), want.len(), "{found:?}");
@@ -943,6 +955,58 @@ mod tests {
         assert_eq!(mode(&d), 0o755);
         assert_eq!(mode(&t), 0o751);
         assert_eq!(mode(&t.join("c")), 0o700);
+    }
+
+    // Вход в настоящем сервере: адрес клиента до ручки доходит, а остановка дожидается ответа роутера на уже
+    // отправленный пароль и записывает отказ. Мутации: сервер без `ConnectInfo`; без `settle` → красный.
+    #[tokio::test]
+    async fn serve_stop_waits_for_router_answer() {
+        use crate::auth::access::tests::{refused, slow_router};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (f, t) = (FakeNdms::start(KN1810).await, TmpDir::new("serve-login"));
+        let (router, mut asked) = slow_router().await;
+        f.set_iface("Bridge0", json!({"address": "127.0.0.1"}));
+        f.get_rule("/rci/show/rc/ip/http", Reply::Raw(json!({"port": router}).to_string().leak()));
+        let (root, spool) = (t.join("root"), t.join("spool"));
+        std::fs::create_dir_all(root.join("sys/class/net")).unwrap();
+        let cfg = ndms_config(&root, Some(f.addr()), None, Arc::new(SpoolLock::take(spool.clone()).unwrap()));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let core = tokio::spawn(serve_with(l, cfg, test_env(&t), async move {
+            let _ = stopped.await;
+        }));
+        let send = async |head: &str, body: &str| {
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!("{head} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            s.write_all(req.as_bytes()).await.unwrap();
+            s
+        };
+        loop {
+            let mut out = String::new();
+            send("GET /api/health", "").await.read_to_string(&mut out).await.unwrap();
+            if out.contains("\"ready\":true") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut client = send("POST /api/auth/login", r#"{"login":"admin","password":"x","method":"router"}"#).await;
+        let mut out = String::new();
+        let reply = tokio::select! {
+            r = asked.recv() => r.unwrap(),
+            _ = client.read_to_string(&mut out) => panic!("{out}"),
+        };
+        drop(client);
+        stop.send(()).unwrap();
+        // Всё остальное уже остановлено.
+        while spool.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        reply.send(refused()).unwrap();
+        core.await.unwrap().unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(t.join("run").join(AUTH_FILE)).unwrap()).unwrap();
+        assert_eq!(saved["routerFailures"][0]["proxy"], true, "{saved}");
+        assert!(saved["routerFailures"][0]["at"].as_u64().is_some_and(|at| at.abs_diff(ndms::save::read_uptime().unwrap() as u64) < 60), "{saved}");
     }
 
     // На месте родителя файл — отказ старта с путём, а не паника или молчание.

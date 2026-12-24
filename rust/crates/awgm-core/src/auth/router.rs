@@ -34,17 +34,20 @@ pub enum RouterVerdict {
     Invalid,
     /// Проверить не удалось; причина — в журнал, не клиенту.
     Unavailable(&'static str),
+    /// То же, но доказательство пароля роутеру уже ушло: отказ он мог засчитать.
+    Unsure(&'static str),
 }
 
 /// Проверка пары у роутера `at` — веб-сервера роутера, не RCI.
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
 pub async fn verify(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf: &Kdf) -> RouterVerdict {
-    exchange(at, login, password, kdf).await.unwrap_or_else(RouterVerdict::Unavailable)
+    let mut sent = false;
+    let r = exchange(at, login, password, kdf, &mut sent).await;
+    r.unwrap_or_else(if sent { RouterVerdict::Unsure } else { RouterVerdict::Unavailable })
 }
 
-/// `Err` — причина `Unavailable`.
-async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf: &Kdf) -> Result<RouterVerdict, &'static str> {
-    let hello = request(at, "", None).await?;
+/// `Err` — почему не проверено. `proof_sent` — доказательство пароля ушло роутеру.
+async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf: &Kdf, proof_sent: &mut bool) -> Result<RouterVerdict, &'static str> {
+    let hello = request(at, "", None, &mut false).await?;
     match hello.status() {
         StatusCode::UNAUTHORIZED => {}
         // Впустил без пароля (Q11): таким ответом вход открылся бы любому.
@@ -55,7 +58,7 @@ async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf
     // Сеанс роутера — на этот обмен, не дольше.
     let cookie: Vec<&str> = h.get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()?.split(';').next()).collect();
     let cookie = cookie.join("; ");
-    let post = |body: Value| request(at, &cookie, Some(body));
+    let post = async |body: Value, sent: &mut bool| request(at, &cookie, Some(body), sent).await;
 
     if !h.get_all(header::WWW_AUTHENTICATE).iter().any(|v| offers_ndw4(v.as_bytes())) {
         let (Some(challenge), Some(realm)) = (h.get("x-ndm-challenge"), h.get("x-ndm-realm")) else {
@@ -63,14 +66,14 @@ async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf
         };
         let ha = hex(&*hash::<Md5, 16>(&[login.as_bytes(), b":", realm.as_bytes(), b":", &password]));
         let answer = hex(&*hash::<Sha256, 32>(&[challenge.as_bytes(), ha.as_bytes()]));
-        return verdict(&post(json!({"login": login, "password": *answer})).await?);
+        return verdict(&post(json!({"login": login, "password": *answer}), proof_sent).await?);
     }
 
     // Объявлен x-ndw4 — только он: на 5.2 x-ndw2 с верным паролем отвечает 401.
     let mut cnonce = [0; 16];
     File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut cnonce)).map_err(|_| "/dev/urandom не читается")?;
     let cnonce = Base64::encode_string(&cnonce);
-    let Some(v) = data(&post(json!({"login": login, "nonce": cnonce})).await?)? else {
+    let Some(v) = data(&post(json!({"login": login, "nonce": cnonce}), &mut false).await?)? else {
         // Такого логина у роутера нет.
         return Ok(RouterVerdict::Invalid);
     };
@@ -81,12 +84,13 @@ async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf
     })?;
     let p = proofs(&key, login, &cnonce, &t);
     // Неверный пароль приходит подписью, а не пустым 401: пустой — сбой обмена.
-    let v = data(&post(json!({"login": login, "nonce": t.nonce, "proof": p.proof})).await?)?.ok_or("роутер прервал обмен x-ndw4")?;
+    let v = post(json!({"login": login, "nonce": t.nonce, "proof": p.proof}), proof_sent).await?;
+    let v = data(&v)?.ok_or("роутер прервал обмен x-ndw4")?;
     let signature = v["signature"].as_str().ok_or("в ответе x-ndw4 нет подписи")?;
     if !bool::from(signature.as_bytes().ct_eq(p.signature.as_bytes())) {
         return Ok(RouterVerdict::Invalid);
     }
-    verdict(&post(json!({"login": login, "nonce": t.nonce, "signature-proof": p.signature_proof})).await?)
+    verdict(&post(json!({"login": login, "nonce": t.nonce, "signature-proof": p.signature_proof}), proof_sent).await?)
 }
 
 /// Предлагает ли `WWW-Authenticate` x-ndw4. Предложения и их параметры делит запятая; в кавычках она — часть
@@ -128,7 +132,8 @@ fn data(r: &Response<()>) -> Result<Option<Value>, &'static str> {
 }
 
 /// Запрос на своём соединении: `GET`, с телом — `POST`. Тело ответа не читается: всё нужное в заголовках.
-async fn request(at: SocketAddr, cookie: &str, body: Option<Value>) -> Result<Response<()>, &'static str> {
+/// `sent` — соединение есть, и запрос пошёл: дальше отказ не значит, что роутер его не получил.
+async fn request(at: SocketAddr, cookie: &str, body: Option<Value>, sent: &mut bool) -> Result<Response<()>, &'static str> {
     let mut b = Request::builder().uri("/auth").header(header::HOST, at.to_string()).header(header::USER_AGENT, user_agent());
     if !cookie.is_empty() {
         b = b.header(header::COOKIE, cookie);
@@ -143,6 +148,7 @@ async fn request(at: SocketAddr, cookie: &str, body: Option<Value>) -> Result<Re
         let (mut tx, conn) = http1::handshake(TokioIo::new(s)).await.map_err(|_| BROKEN)?;
         // Соединение hyper закрывает сам, как только брошены `tx` и ответ, — и по сроку, и без вызывающего.
         tokio::spawn(conn);
+        *sent = true;
         tx.send_request(req).await.map(|r| r.map(drop)).map_err(|_| BROKEN)
     };
     tokio::time::timeout(ROUTER_BOUND, exchange).await.unwrap_or(Err("/auth роутера не ответил в срок"))
@@ -376,10 +382,10 @@ mod tests {
 
     // Go: `TestAuthenticate_NDW4Phase2NoDataIsNotCredentials`. Мутация: одна ветка на обе фазы → красный.
     #[tokio::test]
-    async fn router_ndw4_phase2_no_data_is_unavailable() {
+    async fn router_ndw4_phase2_no_data_is_not_a_verdict() {
         let a = fake(NDW4).await;
         a.set_mode(FakeMode::NoDataPhase2);
-        assert!(matches!(check(a.addr(), LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Unavailable(_)));
+        assert!(matches!(check(a.addr(), LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Unsure(_)));
         assert_eq!(a.requests(), 3);
     }
 
@@ -500,7 +506,8 @@ mod tests {
             let (at, seen, mut peer) = router(ndw4_until(phase, Step::Silent), PAUSE).await;
             let t = Instant::now();
             let got = check(at, LOGIN, PASSWORD, &Kdf::new()).await;
-            assert_eq!(got, RouterVerdict::Unavailable("/auth роутера не ответил в срок"), "{phase}");
+            let why = "/auth роутера не ответил в срок";
+            assert_eq!(got, if phase < 2 { RouterVerdict::Unavailable(why) } else { RouterVerdict::Unsure(why) }, "{phase}");
             assert_eq!((t.elapsed(), seen.lock().unwrap().len()), (PAUSE * phase as u32 + ROUTER_BOUND, phase + 1));
             assert_eq!(peer.recv().await, Some(Peer::Asked));
             let closed = tokio::time::timeout(ROUTER_BOUND, peer.recv()).await;
@@ -554,26 +561,37 @@ mod tests {
         assert!(matches!(check(a.addr(), LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Unavailable(_)));
         assert_eq!(a.requests(), 2);
         let ours = |r: &str| vec![denied(OFFER), r.to_owned()];
-        for replies in [
-            vec![resp("503 Service Unavailable", "", "")],
-            vec![resp("302 Found", "Location: https://x/\r\n", "")],
+        for (proof_sent, replies) in [
+            (false, vec![resp("503 Service Unavailable", "", "")]),
+            (false, vec![resp("302 Found", "Location: https://x/\r\n", "")]),
             // Ни одной схемы.
-            vec![denied("")],
-            vec![denied("X-NDM-Realm: r\r\n")],
-            vec!["не HTTP\r\n\r\n".to_owned()],
-            ours(&denied("X-NDM-Data: %%%\r\n")),
-            ours(&resp("403 Forbidden", "", "")),
+            (false, vec![denied("")]),
+            (false, vec![denied("X-NDM-Realm: r\r\n")]),
+            (false, vec!["не HTTP\r\n\r\n".to_owned()]),
+            (false, ours(&denied("X-NDM-Data: %%%\r\n"))),
+            (false, ours(&resp("403 Forbidden", "", ""))),
             // Успех без доказательства — не успех.
-            ours(&resp("200 OK", "", "")),
-            vec![denied("X-NDM-Realm: r\r\nX-NDM-Challenge: c\r\n"), resp("500 Internal Server Error", "", "")],
-            vec![denied(OFFER), data(&terms(1, 8)), resp("200 OK", "", "")],
-            vec![denied(OFFER), data(&terms(1, 8)), data(&json!({}))],
+            (false, ours(&resp("200 OK", "", ""))),
+            (true, vec![denied("X-NDM-Realm: r\r\nX-NDM-Challenge: c\r\n"), resp("500 Internal Server Error", "", "")]),
+            (true, vec![denied(OFFER), data(&terms(1, 8)), resp("200 OK", "", "")]),
+            (true, vec![denied(OFFER), data(&terms(1, 8)), data(&json!({}))]),
         ] {
             let n = replies.len();
             let (at, seen) = scripted(replies.clone()).await;
             let got = check(at, LOGIN, PASSWORD, &Kdf::new()).await;
-            assert!(matches!(got, RouterVerdict::Unavailable(_)), "{replies:?}: {got:?}");
+            assert_eq!((matches!(got, RouterVerdict::Unavailable(_)), matches!(got, RouterVerdict::Unsure(_))), (!proof_sent, proof_sent), "{replies:?}: {got:?}");
             assert_eq!(seen.lock().unwrap().len(), n, "{replies:?}");
+        }
+    }
+
+    // Доказательство посчитано, но соединения для него уже нет: роутер пароля не видел. Мутация: отметка до
+    // соединения → красный.
+    #[tokio::test]
+    async fn router_gone_before_proof_is_unavailable() {
+        for replies in [vec![denied(OFFER), data(&terms(1, 8))], vec![denied("X-NDM-Realm: r\r\nX-NDM-Challenge: c\r\n")]] {
+            let (at, _) = scripted(replies).await;
+            let got = check(at, LOGIN, PASSWORD, &Kdf::new()).await;
+            assert_eq!(got, RouterVerdict::Unavailable("нет соединения с /auth роутера"));
         }
     }
 

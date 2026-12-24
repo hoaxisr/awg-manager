@@ -2,15 +2,17 @@
 //!
 //! Пароль и всё, что его заменяет (хэши от него, ключи, состояния хэшей), после счёта затирается. Затереть
 //! нельзя то, чем распоряжаются компилятор и сами крейты: копии в регистрах и на стеке, оставшиеся от
-//! вычислений и перемещений, и рабочие буферы `sha-crypt`.
+//! вычислений и перемещений, рабочие буферы `sha-crypt` и буферы HTTP и JSON,
+//! через которые пароль пришёл.
 
+pub mod access;
 pub mod kdf;
 pub mod limit;
 pub mod router;
 pub mod session;
 pub mod shadow;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use awgm_proto::error::Code;
@@ -41,7 +43,6 @@ thread_local! {
 }
 
 impl Auth {
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
     pub fn new(sessions: Sessions, store: StoreHandle<CoreData>) -> Auth {
         Auth { sessions, clients: Arc::default(), store }
     }
@@ -50,7 +51,7 @@ impl Auth {
     pub fn key_matches(&self, bearer: &str) -> bool {
         let data = self.store.get();
         let Some(want) = &data.settings.auth.api_key_hash else { return false };
-        let got = router::hex(&*hash::<Sha256, 32>(&[bearer.as_bytes()]));
+        let got = key_hash(bearer);
         !bearer.is_empty() && got.as_bytes().ct_eq(want.as_bytes()).into()
     }
 
@@ -68,14 +69,23 @@ impl Auth {
     /// Неверный ключ — такой же отказ клиента, как неверный пароль (Q6). `Err` — клиент закрыт. Верного ключа
     /// блок не касается: он сверяется раньше.
     pub fn key_refused(&self, peer: &Peer) -> Result<(), ApiError> {
-        let (now, mut clients) = (Instant::now(), self.clients.lock().unwrap_or_else(PoisonError::into_inner));
+        let (now, mut clients) = (Instant::now(), self.clients());
         let a = clients.begin(ClientKey::of(peer), now).map_err(too_many)?;
         clients.failed(a, now);
         Ok(())
     }
+
+    fn clients(&self) -> MutexGuard<'_, Clients> {
+        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-/// 429 с целым числом секунд, не меньшим остатка.
+/// Хэш ключа API, каким он лежит в `core.json`.
+fn key_hash(key: &str) -> Zeroizing<String> {
+    router::hex(&*hash::<Sha256, 32>(&[key.as_bytes()]))
+}
+
+/// 429 с целым числом секунд, не меньшим остатка; его же ответ несёт в `Retry-After`.
 fn too_many(wait: Duration) -> ApiError {
     let secs = wait.as_millis().div_ceil(1000) as u64;
     ApiError::new(Code::TooManyAttempts, format!("слишком много попыток, повторите через {secs} с"))

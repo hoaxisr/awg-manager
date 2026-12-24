@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
@@ -18,19 +18,25 @@ use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requi
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Path, Request, State};
-use axum::http::header::{HOST, HeaderMap, ORIGIN, UPGRADE};
+use axum::extract::connect_info::Connected;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
+use axum::http::header::{HOST, HeaderMap, ORIGIN, RETRY_AFTER, SET_COOKIE, UPGRADE};
 use axum::http::uri::Authority;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete as del, get, post};
+use axum::routing::{any, delete as del, get, post, put};
+use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::auth::access::{Access, AuthEdit, Credentials};
+use crate::auth::limit::Peer;
+use crate::auth::session::COOKIE;
 use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::guard::{self, Entry};
 use crate::module::disk::ARCH;
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Settings};
@@ -46,11 +52,26 @@ pub struct App {
     pub exclusive: Exclusive,
     pub bus: Bus,
     pub installer: Installer,
+    pub access: Access,
 }
 
 impl FromRef<App> for Tunnels {
     fn from_ref(a: &App) -> Tunnels {
         a.tunnels.clone()
+    }
+}
+
+impl FromRef<App> for Access {
+    fn from_ref(a: &App) -> Access {
+        a.access.clone()
+    }
+}
+
+impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for Peer {
+    fn connect_info(s: IncomingStream<'_, tokio::net::TcpListener>) -> Peer {
+        // Свой адрес принятого соединения известен всегда; иначе — не «за прокси»: у прямых правила строже.
+        let local = s.io().local_addr().unwrap_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
+        Peer { remote: *s.remote_addr(), local }
     }
 }
 
@@ -79,6 +100,13 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/{name}/start", post(module_start))
         .route("/api/modules/{name}/stop", post(module_stop))
         .route("/api/modules/{name}/reset", post(module_reset))
+        .route("/api/auth/status", get(auth_status))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/key", post(key_issue).delete(key_revoke))
+        .route("/api/auth/ticket", post(ticket))
+        .route("/api/settings", get(settings))
+        .route("/api/settings/auth", put(settings_auth))
         .route("/api/events", get(events))
         .route("/api/m/{name}", any(module_proxy))
         .route("/api/m/{name}/{*rest}", any(module_proxy))
@@ -185,6 +213,10 @@ impl ApiError {
         ApiError { code, message: message.into(), details: None }
     }
 
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     pub(crate) fn with_details(mut self, details: serde_json::Value) -> ApiError {
         self.details = Some(details);
         self
@@ -195,9 +227,15 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         // Статусы таблицы `Code::status` — все из стандартного диапазона 100..=999.
         let status = StatusCode::from_u16(self.code.status()).expect("status of Code is valid");
+        // Срок повтора — и заголовком: его понимают клиенты, которые тела ошибки не читают.
+        let retry = self.details.as_ref().filter(|_| self.code == Code::TooManyAttempts).and_then(|d| d["retryAfter"].as_u64());
         let mut body = ErrorBody::new(self.code, self.message);
         body.details = self.details;
-        (status, Json(body)).into_response()
+        let mut r = (status, Json(body)).into_response();
+        if let Some(secs) = retry {
+            r.headers_mut().insert(RETRY_AFTER, secs.into());
+        }
+        r
     }
 }
 
@@ -631,6 +669,68 @@ async fn module_reset(State(a): State<App>, Path(name): Path<String>) -> Result<
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Предел тела входа.
+const LOGIN_BODY_MAX: usize = 4 * 1024;
+
+/// Срок cookie — от входа, с запасом на самый долгий срок сессии: кончает сессию ядро, а не браузер.
+const COOKIE_MAX_AGE: u32 = 720 * 3600;
+
+/// Без `Secure`: панель открывают и по HTTP.
+fn session_cookie(token: &str, max_age: u32) -> [(axum::http::HeaderName, String); 1] {
+    [(SET_COOKIE, format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"))]
+}
+
+/// Токены сессии, предъявленные запросом; лишние — от соседних сервисов на том же имени узла.
+fn presented(h: &HeaderMap) -> Vec<&str> {
+    guard::tokens(h).collect()
+}
+
+async fn auth_status(State(x): State<Access>, h: HeaderMap) -> Response {
+    Json(x.status(&presented(&h))).into_response()
+}
+
+async fn login(State(x): State<Access>, ConnectInfo(peer): ConnectInfo<Peer>, h: HeaderMap, b: Result<Raw<LOGIN_BODY_MAX>, ApiError>) -> Result<Response, ApiError> {
+    // Не прочитанное целиком — такое же негодное тело, как пустое: у входа один отказ на все.
+    let c = Credentials::parse(&b.map(|Raw(b)| b).unwrap_or_default())?;
+    let (who, token) = x.login(&peer, c, &presented(&h)).await?;
+    Ok((session_cookie(&token, COOKIE_MAX_AGE), Json(who)).into_response())
+}
+
+async fn logout(State(x): State<Access>, h: HeaderMap) -> Response {
+    x.logout(&presented(&h));
+    (StatusCode::NO_CONTENT, session_cookie("", 0)).into_response()
+}
+
+/// Ключ виден один раз — в этом ответе.
+async fn key_issue(State(x): State<Access>) -> Result<Response, ApiError> {
+    let key = x.issue_key().await?;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "key": key }))).into_response())
+}
+
+async fn key_revoke(State(x): State<Access>) -> Result<StatusCode, ApiError> {
+    x.revoke_key().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Билет на рукопожатие WebSocket. Вошедшему по ключу он не нужен: ключ идёт в самом рукопожатии.
+async fn ticket(State(x): State<Access>, entry: Option<Extension<Entry>>, h: HeaderMap) -> Result<Response, ApiError> {
+    if matches!(entry, Some(Extension(Entry::Key(_)))) {
+        return Err(ApiError::new(Code::InvalidBody, "билет выдаётся только сессии: по ключу подключайтесь с заголовком Authorization"));
+    }
+    let ticket = x.ticket(&presented(&h)).ok_or_else(|| ApiError::new(Code::SessionExpired, "сессия закончилась, войдите снова"))?;
+    Ok(Json(serde_json::json!({ "ticket": ticket })).into_response())
+}
+
+/// Все разделы без секретов.
+async fn settings(State(x): State<Access>) -> Response {
+    Json(serde_json::json!({ "auth": x.settings() })).into_response()
+}
+
+async fn settings_auth(State(x): State<Access>, Raw(b): Raw) -> Result<Response, ApiError> {
+    let e: AuthEdit = body(&b)?;
+    Ok(Json(x.set_ttl(e).await?).into_response())
+}
+
 /// Поток панели (В7): `connected`, затем инвалидации и потоки модулей; из событий ядра —
 /// только туннели и модули, как инвалидация. Конец подписки — конец потока.
 struct PanelEvents {
@@ -698,7 +798,7 @@ mod tests {
 
     use crate::module::{Boot, Broken, Found, Installed, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
-    use crate::testutil::{FakeNdms, TmpDir};
+    use crate::testutil::{FakeNdms, TmpDir, access};
     use crate::tunnel::observe::{Observed, State as St};
     use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
@@ -729,7 +829,7 @@ mod tests {
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()) });
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access(&w, &d) });
         Hx { _f: f, d, w, t, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
     }
 
@@ -777,7 +877,7 @@ mod tests {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()) });
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: access(&self.w, &self.d) });
             m
         }
 

@@ -80,7 +80,6 @@ pub struct Attempt {
     _flight: Slot,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
 impl Clients {
     /// `Err` — сколько ждать. Попытки в полёте считаются отказами: иначе залп прошёл бы предел
     /// раньше, чем записан первый отказ.
@@ -169,7 +168,6 @@ fn wait(mut left: Vec<u64>, in_flight: usize, limit: u32) -> Option<u64> {
     Some(left.into_iter().take(extra).next_back().unwrap_or(1))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
 impl RouterFails {
     pub fn restore(mut stamps: Vec<Stamp>, now: u64) -> RouterFails {
         stamps.retain(|s| now.checked_sub(s.at).is_some_and(|age| age < STAMP_KEEP));

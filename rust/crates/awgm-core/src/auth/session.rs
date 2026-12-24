@@ -34,7 +34,7 @@ pub enum Method {
     Entware,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Who {
     pub login: String,
     pub method: Method,
@@ -119,7 +119,6 @@ struct SavedSession {
     seen: u64,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребители — задачи 7 и 8"))]
 impl Sessions {
     /// Нужен tokio-рантайм: здесь стартует задача истечения. Отметки отказов роутера — ограничителю.
     pub fn load(path: PathBuf, ttl: Duration, boot: fn() -> u64) -> (Sessions, Vec<Stamp>) {
@@ -205,6 +204,11 @@ impl Sessions {
     /// Ключ сменён или отозван; звать после записи нового.
     pub fn rotate_key(&self) {
         self.state().key = watch::Sender::new(());
+    }
+
+    /// 32 случайных байта, hex.
+    pub fn random(&self) -> String {
+        self.state().secret()
     }
 
     /// Пишет файл с новыми отметками отказов роутера. Отказ записи оставляет их в памяти, говорит о
