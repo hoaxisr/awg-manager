@@ -876,7 +876,7 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 	if candidateXray != nil && !contains(affected, "xray") {
 		affected = append(affected, "xray")
 	}
-	if candidateXray != nil && len(candidateXray.Endpoints) > 0 && c.dispatcher != nil && !contains(affected, "dispatcher") {
+	if candidateXray != nil && candidateXray.Endpoints != nil && c.dispatcher != nil && !contains(affected, "dispatcher") {
 		affected = append(affected, "dispatcher")
 	}
 	if candidateTg != nil && !contains(affected, "tgwebproxy") {
@@ -1038,6 +1038,19 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 		var effXray vlessserver.Config
 		if candidateXray != nil {
 			effXray = *candidateXray
+			if effXray.Endpoints != nil && len(effXray.Endpoints) == 0 && c.xraySvc != nil {
+				// Explicit deletion: clear only the former VLESS hosts. Keep shared
+				// Telegram routes and disabled rows (no rules means legacy fallback).
+				removed := collectVlessHosts(c.xraySvc.GetConfig(), nil)
+				existingDisp.Routes = slices.Clone(existingDisp.Routes)
+				for i := range existingDisp.Routes {
+					r := &existingDisp.Routes[i]
+					if r.RouteXray && containsHost(removed, r.Domain) {
+						r.RouteXray = false
+						r.Enabled = r.Enabled && r.RouteTelegram
+					}
+				}
+			}
 		} else if c.xraySvc != nil {
 			effXray = c.xraySvc.GetConfig()
 		}
@@ -1295,6 +1308,9 @@ func (c *Coordinator) topologyForXrayConfig(cfg vlessserver.Config) IngressTopol
 	desired.XrayPublicHostname = cfg.PublicDomain
 	if cfg.PublicDomain != "" {
 		desired.PublicHostname = cfg.PublicDomain
+	} else if cfg.Endpoints != nil {
+		// Editing VLESS endpoints never removes a shared Telegram domain.
+		desired.PublicHostname = recomputePublicHostname(desired)
 	} else if prev.TgPublicHostname == "" || prev.PublicHostname == prev.XrayPublicHostname {
 		desired.PublicHostname = ""
 		// Домен, заданный самому Telegram-прокси, остаётся при нём.
@@ -1385,9 +1401,7 @@ func (c *Coordinator) topologyForTelegramConfig(cfg tgwebproxy.Config) IngressTo
 // ApplyXrayConfig translates a VLESS server configuration into a desired topology and atomically applies it.
 
 func (c *Coordinator) ApplyXrayConfig(ctx context.Context, cfg vlessserver.Config) error {
-	if len(cfg.Endpoints) > 0 {
-		vlessserver.NormalizeEndpoints(&cfg)
-	}
+	vlessserver.NormalizeEndpoints(&cfg)
 	txID := fmt.Sprintf("ing-%d-%d", time.Now().UnixNano(), os.Getpid())
 	return c.withIngressLock(txID, func() error {
 		if c.recoveryFlagged() {
