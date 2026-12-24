@@ -14,8 +14,8 @@ use zeroize::Zeroize;
 use crate::error::FreeVpnError;
 use crate::proton::ProtonAccount;
 use crate::warp::{
-    AwgParams, FreeVpnConfig, TargetMode, TunnelAccount, WarpAccount, normalize_awg_params,
-    normalize_code, normalize_config,
+    AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_code,
+    normalize_config,
 };
 
 /// Поддерживаемая версия схемы `AWGM_DATA_FILE`.

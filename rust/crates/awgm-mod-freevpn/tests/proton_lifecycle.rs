@@ -30,9 +30,9 @@ use awgm_proto::exit;
 use awgm_proto::tunnel::TunnelId;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
-use bytes::Bytes;
 use common::{FetchServer, Gate, H, SilentCore, recv_timeout, wait_event_reason};
 use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -5548,13 +5548,17 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // 1c (Аудит #1 P0): WARP `find_created_tunnel` и `reconcile_pending_create` никогда не
-    // захватывают конкурирующий туннель ProtonVPN с `createdBy: "freevpn"`.
+    // 1c (Аудит #1 P0): WARP `find_created_tunnel` и стартовый `converge` (`reconcile_pending_create`)
+    // никогда не захватывают конкурирующий туннель ProtonVPN с `createdBy: "freevpn"`.
     {
+        let h = H::with_clock("fv-p-no-hijack", 1_700_000_000).await;
         let p_acct = sample_free_proton(125, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let p_pub = p_acct.public_key.clone();
-        let warp_pending = sample_warp_account(126);
-        let mut data = ModuleData {
+        let mut warp_pending = sample_warp_account(126);
+        warp_pending.id = "warp-pending-temp".to_owned();
+        warp_pending.token = "tok-pending-temp".to_owned();
+        warp_pending.token_origin = TokenOrigin::Official;
+        let data = ModuleData {
             proton: Some(p_acct),
             pending_create: Some(awgm_mod_freevpn::data::PendingCreate {
                 account: warp_pending.clone(),
@@ -5572,7 +5576,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             1000,
         );
         let snap = SnapshotDir::from_core(
-            serde_json::from_value(json!([proton_tun])).unwrap(),
+            serde_json::from_value(json!([proton_tun.clone()])).unwrap(),
             &data,
         );
         assert!(snap.tunnels()[0].is_proton);
@@ -5581,12 +5585,24 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                 .is_none(),
             "WARP find_created_tunnel не имеет права захватывать туннель ProtonVPN"
         );
-        let queued = awgm_mod_freevpn::module::reconcile_pending_create(&mut data, &snap);
-        assert!(queued, "несозданный временный WARP-аккаунт должен уйти в pendingRetire");
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([proton_tun]));
+        let m = h.started().await;
+        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk.pending_create.is_none(), "pendingCreate должен быть сведён при старте");
         assert!(
-            data.tunnel_accounts.is_empty(),
-            "туннель ProtonVPN не должен попадать в WARP tunnelAccounts"
+            disk.tunnel_accounts.is_empty(),
+            "туннель ProtonVPN не должен попадать в WARP tunnelAccounts: {:?}",
+            disk.tunnel_accounts
         );
+        assert!(
+            disk.pending_retire.iter().any(|a| a.id == "warp-pending-temp"),
+            "несозданный временный WARP-аккаунт должен уйти в pendingRetire: {:?}",
+            disk.pending_retire
+        );
+        let t = proton_target_of(&h, "t-p3hij1").await;
+        assert_eq!((&t["isProton"], &t["isWarp"]), (&json!(true), &json!(false)));
+        assert_eq!(m.stop().await, exit::OK);
     }
 
     // 2 (Обязательно #2): человек вручную сменил ключ и сервер в туннеле ProtonVPN — без
