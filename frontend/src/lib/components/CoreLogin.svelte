@@ -7,7 +7,7 @@
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
 	import BrandLogoMark from '$lib/components/layout/BrandLogoMark.svelte';
 	import LoadingSpinner from '$lib/components/layout/LoadingSpinner.svelte';
-	import { coreAuth, type AuthMethod } from '$lib/stores/coreAuth';
+	import { coreAuth, coreLoginShown, type AuthMethod } from '$lib/stores/coreAuth';
 	import { createPersistedStore } from '$lib/stores/persisted';
 	import { failure } from '$lib/utils/failure';
 
@@ -32,6 +32,14 @@
 		{ value: 'router', label: m.login_method_router() },
 		{ value: 'entware', label: 'Entware' },
 	]);
+
+	// До ответа ядра меню остаётся: у вошедшего оно мигало бы на каждой странице модуля.
+	const formShown = $derived($coreAuth.checked && !$coreAuth.authenticated);
+	$effect(() => {
+		if (!formShown) return;
+		coreLoginShown.set(true);
+		return () => coreLoginShown.set(false);
+	});
 
 	onMount(() => {
 		coreAuth.check().catch((e: unknown) => (error = errorText(e)));
@@ -64,7 +72,12 @@
 		submitting = false;
 		// Отказ: логин остаётся, курсор — в пустом пароле (поле до tick отключено).
 		await tick();
-		form?.querySelector<HTMLInputElement>('input[type="password"]')?.focus();
+		if (form) focusEmpty(form);
+	}
+
+	/** Курсор — в первое пустое поле: после конца сессии логин уже заполнен. */
+	function focusEmpty(form: HTMLFormElement) {
+		[...form.querySelectorAll('input')].find((input) => !input.value)?.focus();
 	}
 
 	function clearError() {
@@ -76,7 +89,7 @@
 	{@render children()}
 {:else}
 	<div class="core-login">
-		{#if $coreAuth.checked}
+		{#if formShown}
 			<div class="core-login-card">
 				<Card padding="lg">
 					<div class="header">
@@ -85,7 +98,7 @@
 						<p class="subtitle">{isEntware ? m.login_subtitle_entware() : m.login_subtitle_router()}</p>
 					</div>
 
-					<form onsubmit={submit} bind:this={form}>
+					<form onsubmit={submit} bind:this={form} use:focusEmpty>
 						{#if $coreAuth.lost === 'session_expired'}
 							<p class="notice" role="status">{m.api_session_expired()}</p>
 						{/if}
@@ -110,7 +123,6 @@
 							placeholder={isEntware ? m.login_placeholder_login_entware() : m.login_placeholder_login_router()}
 							name="login"
 							autocomplete="username"
-							autofocus
 							disabled={submitting}
 							bind:value={login}
 							oninput={clearError}

@@ -72,3 +72,6 @@ function createCoreAuth() {
 }
 
 export const coreAuth = createCoreAuth();
+
+/** На странице форма входа ядра: оболочка без меню, как до входа. Ставит CoreLogin. */
+export const coreLoginShown = writable(false);

@@ -7,6 +7,7 @@
 	import { locale, m } from '$lib/i18n';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { auth, isAuthenticated, isLoading } from '$lib/stores/auth';
+	import { coreLoginShown } from '$lib/stores/coreAuth';
 	import { notifications } from '$lib/stores/notifications';
 	import { api } from '$lib/api/client';
 	import { connectSSE } from '$lib/api/events';
@@ -49,6 +50,9 @@
 
 	reloadStaleSingboxLists();
 	let booting = $state(false);
+
+	// Только вид оболочки: поток событий и данные 2.x от формы входа ядра не зависят.
+	const shellAuthenticated = $derived($isAuthenticated && !$coreLoginShown);
 
 	let backendOffline = $derived(!$serverOnline);
 
@@ -360,7 +364,7 @@
 	</div>
 {:else}
 	<AppShell
-		authenticated={$isAuthenticated}
+		authenticated={shellAuthenticated}
 		authDisabled={$auth.authDisabled}
 		{currentVersion}
 		{isPreRelease}
@@ -370,7 +374,7 @@
 		{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
 			<LoginForm />
 		{:else}
-			{#if $isAuthenticated}
+			{#if shellAuthenticated}
 				<RoutesMigrationBanner />
 			{/if}
 			<main class="main">
@@ -464,7 +468,7 @@
 		onclose={() => outboundReferenced.close()}
 	/>
 
-	{#if $isAuthenticated && isDevelopChannel}
+	{#if shellAuthenticated && isDevelopChannel}
 		<DevelopFeedbackFab />
 	{/if}
 {/if}

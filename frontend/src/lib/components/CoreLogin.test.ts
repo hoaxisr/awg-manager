@@ -86,7 +86,9 @@ describe('CoreLogin', () => {
 	it('sends the chosen method', async () => {
 		await form(['router', 'entware']);
 		expect(choice()).toBeInTheDocument();
+		expect(login()).toHaveAttribute('placeholder', 'Обычно admin');
 		await fireEvent.click(screen.getByRole('button', { name: 'Entware' }));
+		expect(login()).toHaveAttribute('placeholder', 'Обычно root');
 		answer(401, { code: 'auth_failed', message: 'm' });
 		await enter();
 		expect(sent().method).toBe('entware');
@@ -131,6 +133,9 @@ describe('CoreLogin', () => {
 		expect((await screen.findByRole('status')).textContent).toBe(m.api_session_expired());
 		expect(page()).toBeNull();
 		expect(password()).toHaveValue('');
+		// Логин уже заполнен.
+		expect(login()).toHaveValue('admin');
+		expect(password()).toHaveFocus();
 	});
 
 	it('auth_required: the form without a reason', async () => {
