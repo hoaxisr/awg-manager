@@ -39,10 +39,9 @@ check)
   echo $$ >> "$D/starts"
   if [ -f "$D/run/selections.json" ]; then cp "$D/run/selections.json" "$D/given"; else : > "$D/given"; fi
   if [ -f "$D/fail" ] && [ $(wc -l <"$D/starts") -lt 10 ]; then cat "$D/fail"; exit 1; fi
-  trap 'echo >> "$D/hups"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
+  trap 'echo >> "$D/hups"; [ -f "$D/unsaved" ] && cat "$D/unsaved"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap 'cat "$D/say"' USR1
   trap '[ -z "$S" ] || kill $S; exit 0' TERM
-  [ -f "$D/unsaved" ] && cat "$D/unsaved"
   while [ -f "$D/slow" ]; do sleep 0.02; done
   echo 'Servers ready'; printf 1 >"/dev/fd/$3"
   while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
@@ -1406,7 +1405,9 @@ async fn b56_a_full_disk_runs_without_the_cache() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B56: what shoes says it could not keep is in the state.
+// B56: what shoes says it could not keep is in the state. Said on a reload: the
+// lines of one are read in order, and the readiness of a start comes by another
+// way than its lines (B58).
 #[tokio::test]
 async fn b56_a_list_not_kept_is_said() {
     let mut h = H::holder().await;
@@ -1417,7 +1418,11 @@ async fn b56_a_list_not_kept_is_said() {
     )
     .expect("written");
     let m = h.started().await;
-    let state = h.serving().await;
+    h.serving().await;
+    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    // One read of the start, two of the reload.
+    h.settled(3).await;
+    let state = h.get("state").await.1;
     assert_eq!(
         state["ruleCacheError"],
         json!({"code": "notSaved", "list": "ads",
@@ -3065,7 +3070,8 @@ async fn b66_a_stop_does_not_leave_shoes_until_the_change_is_done() {
     drop(client);
 }
 
-// B66: a stop waits for a change that has begun and takes no new one.
+// B66: a stop waits for a change that has begun, whose client learns that it was
+// made, and takes no new one.
 #[tokio::test]
 async fn b66_a_stop_waits_for_a_change_that_has_begun() {
     let h = H::new().await;
@@ -3090,7 +3096,12 @@ async fn b66_a_stop_waits_for_a_change_that_has_begun() {
     assert_eq!((status, &body["code"]), (503, &json!("unavailable")), "{body}");
     assert_eq!(m.task.await.expect("no panic"), exit::OK);
     assert_eq!(h.data()["model"]["rules"][0]["ipCidrs"], json!(["203.0.113.0/24"]));
-    drop(client);
+    let answer = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).map(|_| line)
+    });
+    let line = answer.await.expect("no panic").expect("an answer");
+    assert_eq!(line, "HTTP/1.1 204 No Content\r\n");
 }
 
 // B53: a group checks its members under their `via.` names, `POST delay` a

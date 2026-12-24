@@ -322,7 +322,8 @@ async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
     match st.store.update(set).await {
         Ok(Changed::Written) => {
             manager::publish_async(&st.core, manager::MODEL).await;
-            st.tx.send(Msg::Converge).map_err(|_| manager::gone())?;
+            // Without a manager the module is stopping: the next start converges.
+            let _ = st.tx.send(Msg::Converge);
         }
         Ok(Changed::Unchanged) => {}
         Err(UpdateError::Rejected(never)) => match never {},

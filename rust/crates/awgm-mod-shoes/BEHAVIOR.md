@@ -929,8 +929,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   written, the resource is published, and shoes gets the new configuration.
   `POST enable` and `POST disable` run in the manager, which does not look at the
   client. A module that stops takes no new `PUT model` or `POST select`
-  (503 `unavailable`), stops shoes and waits for those that have begun; an enable
-  that waits for `fircd --release` is not waited for (B55).
+  (503 `unavailable`), stops shoes and waits for those that have begun, which
+  answer as ever; an enable that waits for `fircd --release` is not waited for
+  (B55).
 
 ## Start, stop, removal
 
