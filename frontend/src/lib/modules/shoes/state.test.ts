@@ -1,0 +1,395 @@
+// Стор экрана маршрутизации: события — настоящим `invalidateResource`, запросы — подменой.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '$lib/api/core';
+import { invalidateResource, LISTENER_COALESCE_MS, type ResourceKey } from '$lib/stores/storeRegistry';
+import type { CoreTunnel, Model, Nodes, ShoesState } from './api';
+import { model, rule, shoesState } from './fixtures.test-helper';
+import { moveRule, putRule } from './model';
+import { ShoesPage } from './state.svelte';
+
+const h = vi.hoisted(() => ({
+	getState: vi.fn(),
+	getModel: vi.fn(),
+	putModel: vi.fn(),
+	getNodes: vi.fn(),
+	listTunnels: vi.fn(),
+	enable: vi.fn(),
+	disable: vi.fn(),
+	select: vi.fn(),
+	testDelay: vi.fn(),
+}));
+vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), ...h }));
+
+interface Deferred<T> {
+	promise: Promise<T>;
+	resolve: (v: T) => void;
+	reject: (e: unknown) => void;
+}
+function deferred<T>(): Deferred<T> {
+	let resolve!: (v: T) => void;
+	let reject!: (e: unknown) => void;
+	const promise = new Promise<T>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
+const OFF = shoesState({ running: false, ready: false, clientDns: null, right: { held: false, holder: null, lock: null, error: null } });
+const ON = shoesState();
+const NODES: Nodes = { tunnels: [], groups: [] };
+const TUNNELS: CoreTunnel[] = [{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }];
+const down = (state: string) => new ApiError('module_unavailable', 'm', 503, { state });
+
+const A = model({ rules: [rule({ domainSuffixes: ['a.example'] }), rule({ domainSuffixes: ['b.example'] })] });
+const B = model({ rules: [rule({ domainSuffixes: ['foreign.example'] })] });
+
+let page: ShoesPage;
+let stop: () => void;
+
+const flush = () => vi.advanceTimersByTimeAsync(0);
+/** Событие ядра; подписчики узнают о нём через паузу склейки. */
+async function event(key: ResourceKey) {
+	invalidateResource(key);
+	await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
+}
+async function open(state: ShoesState = OFF, saved: Model = A) {
+	h.getState.mockResolvedValue(state);
+	h.getModel.mockResolvedValue(saved);
+	stop = page.start();
+	await flush();
+}
+const sites = () => page.draft!.model.rules.map((r) => r.domainSuffixes[0]);
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	for (const fn of Object.values(h)) fn.mockReset();
+	h.getNodes.mockResolvedValue(NODES);
+	h.listTunnels.mockResolvedValue(TUNNELS);
+	h.putModel.mockResolvedValue(undefined);
+	h.testDelay.mockResolvedValue({ outcome: 'ok', delayMs: 1 });
+	page = new ShoesPage();
+	stop = () => {};
+});
+afterEach(() => {
+	stop();
+	vi.useRealTimers();
+});
+
+describe('shoes page: the draft', () => {
+	it('a clean draft follows the server model; a dirty one is kept and raises conflict', async () => {
+		await open();
+		h.getModel.mockResolvedValue(B);
+		await event('shoes.model');
+		expect([sites(), page.dirty, page.conflict]).toEqual([['foreign.example'], false, false]);
+
+		h.getModel.mockResolvedValue(A);
+		await event('shoes.model');
+		page.edit(moveRule(page.draft!, 0, 1));
+		h.getModel.mockResolvedValue(B);
+		await event('shoes.model');
+		expect([sites(), page.dirty, page.conflict]).toEqual([['b.example', 'a.example'], true, true]);
+
+		// Вернули как было — спорить не о чем.
+		h.getModel.mockResolvedValue(A);
+		await event('shoes.model');
+		expect([page.dirty, page.conflict]).toEqual([true, false]);
+
+		h.getModel.mockResolvedValue(B);
+		await event('shoes.model');
+		page.takeRemote();
+		expect([sites(), page.dirty, page.conflict]).toEqual([['foreign.example'], false, false]);
+	});
+
+	it('the same change made elsewhere is not a conflict', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		h.getModel.mockResolvedValue({ ...A, rules: [A.rules[1], A.rules[0]] });
+		await event('shoes.model');
+		expect([page.dirty, page.conflict, page.draft!.ruleKeys]).toEqual([false, false, [0, 1]]);
+	});
+
+	it('cancel drops the edits', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		page.cancel();
+		expect([sites(), page.dirty]).toEqual([['a.example', 'b.example'], false]);
+	});
+});
+
+describe('shoes page: saving', () => {
+	it('save reads the model first and does not PUT over a foreign change', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		const mine = page.draft!.model;
+		h.getModel.mockResolvedValue(B);
+		await page.save();
+		expect(h.putModel).not.toHaveBeenCalled();
+		expect([page.conflict, page.saving, page.saveError, sites()]).toEqual([true, false, null, ['b.example', 'a.example']]);
+
+		h.putModel.mockImplementation(() => {
+			h.getModel.mockResolvedValue(mine);
+			return Promise.resolve();
+		});
+		await page.save(true);
+		expect(h.putModel.mock.calls).toEqual([[mine]]);
+		expect([page.dirty, page.conflict]).toEqual([false, false]);
+	});
+
+	it('the echo of the own save is not a conflict', async () => {
+		const named = { ...A, groups: [{ tag: 'g', title: 'Дом', kind: 'selector' as const, members: ['t-1'] }] };
+		await open();
+		page.edit({ ...page.draft!, model: { ...named, groups: [{ ...named.groups[0], title: ' Дом ' }] } });
+		// Модуль обрезал название: прочитанное не равно отправленному.
+		const reread = deferred<Model>();
+		h.putModel.mockImplementation(() => {
+			h.getModel.mockReturnValue(reread.promise);
+			return Promise.resolve();
+		});
+		const saved = page.save();
+		await event('shoes.model');
+		// Ответа ещё нет: правка сейчас считалась бы от неприбранного.
+		expect(page.saving).toBe(true);
+		reread.resolve(named);
+		await saved;
+		expect([page.dirty, page.conflict, page.saving, page.saveError]).toEqual([false, false, false, null]);
+		expect(page.draft!.model.groups[0].title).toBe('Дом');
+
+		await event('shoes.model');
+		expect([page.dirty, page.conflict]).toEqual([false, false]);
+	});
+
+	it('a failed save keeps the draft', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		const refused = new ApiError('shoes.invalid_model', 'm', 400, { field: 'rules[0]' });
+		h.putModel.mockRejectedValue(refused);
+		await page.save();
+		expect([sites(), page.dirty, page.conflict, page.saving]).toEqual([['b.example', 'a.example'], true, false, false]);
+		expect(page.saveError).toBe(refused);
+
+		// Место в отказе — строка черновика: после правки оно уже не то.
+		page.edit(moveRule(page.draft!, 0, 1));
+		expect(page.saveError).toBeNull();
+	});
+
+	it('a save whose answer was lost is recognised by the model', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		const mine = page.draft!.model;
+		h.putModel.mockImplementation(() => {
+			h.getModel.mockResolvedValue(mine);
+			return Promise.reject(new TypeError('Failed to fetch'));
+		});
+		await page.save();
+		expect([page.dirty, page.saveError, sites()]).toEqual([false, null, ['b.example', 'a.example']]);
+	});
+
+	it('nothing is written when the model cannot be read', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		h.getModel.mockRejectedValue(new TypeError('Failed to fetch'));
+		await page.save();
+		expect(h.putModel).not.toHaveBeenCalled();
+		expect([page.dirty, page.saveError]).toEqual([true, expect.any(TypeError)]);
+	});
+
+	it('an edit during the save is not taken', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		const put = deferred<void>();
+		h.putModel.mockReturnValue(put.promise);
+		const saved = page.save();
+		await flush();
+		page.edit(putRule(page.draft!, null, rule({ quic: true })));
+		expect(page.draft!.model.rules).toHaveLength(2);
+		put.resolve();
+		await saved;
+	});
+});
+
+describe('shoes page: reading', () => {
+	it('a stale state answer is dropped', async () => {
+		const first = deferred<ShoesState>();
+		h.getState.mockReturnValueOnce(first.promise);
+		h.getModel.mockResolvedValue(A);
+		stop = page.start();
+		h.getState.mockResolvedValue(ON);
+		await event('shoes.state');
+		first.resolve(OFF);
+		await flush();
+		expect(page.state).toBe(ON);
+	});
+
+	it('modules invalidation rereads state', async () => {
+		await open();
+		const taken = { ...OFF, right: { ...OFF.right, holder: 'ibbur' } };
+		h.getState.mockResolvedValue(taken);
+		await event('modules');
+		expect(page.state).toBe(taken);
+	});
+
+	it('tunnels are reread by their own event, and a failure keeps the previous answer', async () => {
+		await open();
+		h.listTunnels.mockRejectedValue(new TypeError('x'));
+		await event('tunnels');
+		expect([page.tunnels, page.tunnelsError]).toEqual([TUNNELS, expect.any(TypeError)]);
+		h.listTunnels.mockResolvedValue([]);
+		await event('tunnels');
+		expect([page.tunnels, page.tunnelsError]).toEqual([[], null]);
+	});
+
+	it('nodes are read only from an answering engine and dropped when it refuses', async () => {
+		await open();
+		expect(h.getNodes).not.toHaveBeenCalled();
+		h.getState.mockResolvedValue(ON);
+		await event('shoes.state');
+		expect(page.nodes).toBe(NODES);
+		h.getNodes.mockRejectedValue(new ApiError('shoes.not_running', 'm', 409));
+		await event('shoes.state');
+		expect(page.nodes).toBeNull();
+	});
+
+	it('coming back to the tab rereads everything', async () => {
+		await open(ON);
+		for (const fn of [h.getState, h.getModel, h.listTunnels, h.getNodes]) fn.mockClear();
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flush();
+		expect([h.getState, h.getModel, h.listTunnels, h.getNodes].map((fn) => fn.mock.calls.length)).toEqual([1, 1, 1, 1]);
+	});
+
+	it('a component that comes up later brings its model too', async () => {
+		h.getState.mockRejectedValue(down('starting'));
+		h.getModel.mockRejectedValue(down('starting'));
+		stop = page.start();
+		await flush();
+		expect([page.down, page.state, page.draft]).toEqual(['stopped', null, null]);
+
+		h.getState.mockResolvedValue(OFF);
+		h.getModel.mockResolvedValue(A);
+		await event('modules');
+		expect([page.down, page.modelError, sites()]).toEqual([null, null, ['a.example', 'b.example']]);
+	});
+
+	it('nothing is read after the page is closed', async () => {
+		await open();
+		stop();
+		h.getState.mockClear();
+		await event('shoes.state');
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flush();
+		expect(h.getState).not.toHaveBeenCalled();
+	});
+});
+
+describe('shoes page: delays', () => {
+	const ids = Array.from({ length: 20 }, (_, i) => `t-${i}`);
+	const many = model({ rules: ids.map((tunnel) => rule({ domainSuffixes: ['x.example'], target: { tunnel } })) });
+
+	it('delays are tested once per ready, at most 16 at a time, then nodes are read once', async () => {
+		const answers: Deferred<unknown>[] = [];
+		h.testDelay.mockImplementation(() => {
+			const d = deferred<unknown>();
+			answers.push(d);
+			return d.promise;
+		});
+		await open(ON, many);
+		expect(h.testDelay).toHaveBeenCalledTimes(16);
+		await event('shoes.state');
+		expect(h.testDelay).toHaveBeenCalledTimes(16);
+
+		h.getNodes.mockClear();
+		answers[0].reject(new ApiError('shoes.engine_error', 'm', 502));
+		answers[1].resolve({});
+		await flush();
+		expect(h.testDelay).toHaveBeenCalledTimes(18);
+		for (const d of answers) d.resolve({});
+		await flush();
+		for (const d of answers) d.resolve({});
+		await flush();
+		expect(h.testDelay.mock.calls.map(([t]) => t.tunnel).sort()).toEqual([...ids].sort());
+		expect(h.getNodes).toHaveBeenCalledTimes(1);
+
+		await event('shoes.state');
+		expect(h.testDelay).toHaveBeenCalledTimes(20);
+		// Движок запустился заново — его история пуста.
+		h.getState.mockResolvedValue(OFF);
+		await event('shoes.state');
+		h.getState.mockResolvedValue(ON);
+		await event('shoes.state');
+		expect(h.testDelay).toHaveBeenCalledTimes(36);
+	});
+
+	it('closing the page stops the tests', async () => {
+		const answers: Deferred<unknown>[] = [];
+		h.testDelay.mockImplementation(() => {
+			const d = deferred<unknown>();
+			answers.push(d);
+			return d.promise;
+		});
+		await open(ON, many);
+		stop();
+		h.getNodes.mockClear();
+		for (const d of answers) d.resolve({});
+		await flush();
+		expect([h.testDelay.mock.calls.length, h.getNodes.mock.calls.length]).toEqual([16, 0]);
+	});
+});
+
+describe('shoes page: actions', () => {
+	it('the switch asks the module, rereads state and keeps the refusal until routing is on', async () => {
+		await open();
+		const error = new ApiError('shoes.firc_not_released', 'm', 409);
+		const refused = { on: true, error };
+		h.enable.mockRejectedValue(error);
+		h.getState.mockClear();
+		const done = page.setEnabled(true);
+		expect(page.toggling).toBe(true);
+		void page.setEnabled(false);
+		await done;
+		expect([h.enable.mock.calls.length, h.disable.mock.calls.length, h.getState.mock.calls.length]).toEqual([1, 0, 1]);
+		expect([page.toggling, page.toggleError]).toEqual([false, refused]);
+		// Своё же событие об отказе его не гасит.
+		await event('shoes.state');
+		expect(page.toggleError).toEqual(refused);
+		h.getState.mockResolvedValue(ON);
+		await event('shoes.state');
+		expect(page.toggleError).toBeNull();
+	});
+
+	it('a choice rereads nodes, also when it is applied but not kept', async () => {
+		await open(ON);
+		h.getNodes.mockClear();
+		await page.choose('g', 't-1');
+		expect(h.select.mock.calls).toEqual([['g', 't-1']]);
+		expect([h.getNodes.mock.calls.length, page.chooseError, page.choosing]).toEqual([1, null, null]);
+
+		const error = new ApiError('shoes.choice_not_kept', 'm', 500);
+		h.select.mockRejectedValue(error);
+		h.getModel.mockClear();
+		await page.choose('g', 't-1');
+		expect([h.getNodes.mock.calls.length, page.chooseError, h.getModel.mock.calls.length]).toEqual([2, { group: 'g', error }, 0]);
+	});
+
+	it('a choice in a group that is gone rereads the model', async () => {
+		await open(ON);
+		h.getModel.mockClear();
+		h.select.mockRejectedValue(new ApiError('not_found', 'm', 404));
+		await page.choose('g', 't-1');
+		expect(h.getModel).toHaveBeenCalledTimes(1);
+	});
+});
+
+it('no timers', async () => {
+	const interval = vi.spyOn(globalThis, 'setInterval');
+	const timeout = vi.spyOn(globalThis, 'setTimeout');
+	await open(ON, model({ rules: [rule({ domainSuffixes: ['x.example'], target: { tunnel: 't-1' } })] }));
+	page.edit(putRule(page.draft!, null, rule({ quic: true })));
+	await page.save();
+	await page.setEnabled(false);
+	h.getState.mockRejectedValue(down('failed'));
+	await event('modules');
+	expect(interval).not.toHaveBeenCalled();
+	// Единственный таймер — склейка событий реестра, общая для всех страниц.
+	expect(timeout.mock.calls.map(([, ms]) => ms)).toEqual([LISTENER_COALESCE_MS]);
+});
