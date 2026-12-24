@@ -113,27 +113,29 @@
       </span>
     {/if}
     {#if rows}
-      <!-- svelte-ignore a11y_autofocus -->
-      <textarea
-        id={fieldId}
-        {rows}
-        {placeholder}
-        {disabled}
-        {required}
-        {readonly}
-        aria-label={ariaLabel}
-        aria-describedby={describedByIds}
-        aria-invalid={error ? true : undefined}
-        {name}
-        {spellcheck}
-        {maxlength}
-        {autofocus}
-        {value}
-        oninput={handleInput}
-        onchange={handleChange}
-        {onblur}
-        class="input-control lines"
-      ></textarea>
+      <!-- Рамка — на обёртке: прокрученный текст не доходит до подписи на ней. -->
+      <div class="input-control lines">
+        <!-- svelte-ignore a11y_autofocus -->
+        <textarea
+          id={fieldId}
+          {rows}
+          {placeholder}
+          {disabled}
+          {required}
+          {readonly}
+          aria-label={ariaLabel}
+          aria-describedby={describedByIds}
+          aria-invalid={error ? true : undefined}
+          {name}
+          {spellcheck}
+          {maxlength}
+          {autofocus}
+          {value}
+          oninput={handleInput}
+          onchange={handleChange}
+          {onblur}
+        ></textarea>
+      </div>
     {:else}
       {#if prefix}<span class="affix prefix">{@render prefix()}</span>{/if}
       <!-- svelte-ignore a11y_autofocus -->
@@ -254,26 +256,41 @@
   }
 
   .input-control.lines {
-    display: block;
     height: auto;
-    padding: 10px 12px;
+    padding: 0;
+  }
+
+  .lines textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    /* Отступ сверху — рамкой: поля прокручиваются вместе с текстом. */
+    border: solid transparent;
+    border-width: 10px 0 0;
+    border-radius: 0;
+    padding: 0 12px 10px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    outline: none;
     resize: vertical;
   }
 
-  .input-control::placeholder {
+  .input-control::placeholder, .lines textarea::placeholder {
     color: var(--ndwu-color-gray-40);
   }
 
-  .input-control:hover:not(:disabled):not(:focus) {
+  .field:not(.is-disabled) .input-control:hover:not(:focus-within) {
     border-color: var(--ndwu-color-brand-30);
   }
 
-  .input-control:focus {
+  .input-control:focus-within {
     outline: none;
     border-color: var(--ndwu-color-brand-50);
   }
 
-  .input-control:disabled {
+  .is-disabled .input-control {
     opacity: 0.5;
     cursor: not-allowed;
   }
