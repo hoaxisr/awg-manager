@@ -5666,7 +5666,7 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
 }
 
 // B43: место — свойство сервера. Адрес сменили в карточке туннеля мимо модуля — место прежнего
-// сервера не показывается; запись без адреса сервера местом не считается.
+// сервера не показывается.
 #[tokio::test]
 async fn freevpn_place_hidden_when_server_changed_elsewhere() {
     let h = H::new("fv-place-moved").await;
@@ -5674,26 +5674,20 @@ async fn freevpn_place_hidden_when_server_changed_elsewhere() {
         h.data(),
         json!({
             "schema": 1,
-            "owned": ["t-plcbbb", "t-plcccc"],
+            "owned": ["t-plcbbb"],
             "places": {
                 "t-plcbbb": {"colo": "HEL", "loc": "FI", "endpoint": "162.159.192.1:2408"},
-                "t-plcccc": {"colo": "FRA", "loc": "DE"},
             },
         })
         .to_string(),
     )
     .unwrap();
     let list = |endpoint: &str| {
-        json!([
-            tunnel_json("t-plcbbb", "WARP HEL", endpoint, Some("freevpn")),
-            tunnel_json("t-plcccc", "WARP FRA", "162.159.192.2:2408", Some("freevpn")),
-        ])
+        json!([tunnel_json("t-plcbbb", "WARP HEL", endpoint, Some("freevpn"))])
     };
     h.fake.rule("GET", "/tunnels", 200, list("162.159.192.1:2408"));
     let m = h.started().await;
     assert_eq!(target_of(&h, "t-plcbbb").await["colo"], "HEL");
-    let t = target_of(&h, "t-plcccc").await;
-    assert!(t.get("colo").is_none() && t.get("loc").is_none(), "{t}");
 
     h.fake.rule("GET", "/tunnels", 200, list("162.159.192.7:2408"));
     let t = target_of(&h, "t-plcbbb").await;
@@ -5729,6 +5723,9 @@ async fn freevpn_apply_swap_unknown_put_outcome_is_checked_once() {
             )
             .await;
         assert_eq!((s, v["code"].clone()), want, "{name}: {v}");
+        if want.1 == "freevpn.outcome_unknown" {
+            assert_eq!(v["message"], SWAP_UNKNOWN, "{name}");
+        }
         assert_eq!(count(&h, "PUT", "/tunnels"), 1, "{name}");
         assert_eq!(count(&h, "GET", "/tunnels") - reads, 2, "{name}: снимок до и после PUT");
         let place = disk_json(&h)["places"][SWAP_ID]["colo"].clone();
@@ -5898,6 +5895,11 @@ fn scout_reject(endpoint: &str, reason: &str, ping_ms: i32, colo: &str) -> Value
 }
 
 const SWAP_ID: &str = "t-swpaaa";
+
+/// Тексты неизвестного исхода видит пользователь: ни кодов, ни сообщений ядра.
+const SWAP_UNKNOWN: &str =
+    "неизвестно, применилась ли смена сервера — проверьте туннель, прежде чем повторять";
+const CREATE_UNKNOWN: &str = "неизвестно, создан ли туннель: он мог появиться — проверьте список туннелей, прежде чем создавать снова";
 
 /// Свой туннель WARP на ключе основного аккаунта: `endpoint` и в карточке, и действующий.
 fn own_warp_tunnel(endpoint: &str) -> Value {
@@ -6248,12 +6250,75 @@ async fn get_warp_swap_unknown_put_outcome_is_reported_as_fact() {
             }
             "unknown" => {
                 assert_eq!(gw["errorCode"], "freevpn.outcome_unknown", "{name}");
+                assert_eq!(gw["error"], SWAP_UNKNOWN, "{name}");
                 assert_eq!(gw["failedStage"], "swap", "{name}");
                 assert_eq!(colo, Value::Null, "{name}");
             }
             _ => assert_eq!(gw["failedStage"], "swap", "{name}"),
         }
         assert_eq!(count(&h, "PUT", "/tunnels"), 1, "{name}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+/// Ядро отвечает на `POST /tunnels` 502, а следующий `GET /tunnels` не удаётся.
+fn post_outcome_unknown(h: &H) {
+    let err = json!({"code": "internal", "message": "сбой"});
+    h.fake.rule("POST", "/tunnels", 502, err.clone());
+    let fake = h.fake.clone();
+    h.fake.on("POST", "/tunnels", move |_| fake.rule("GET", "/tunnels", 500, err.clone()));
+}
+
+// B16: туннель мог появиться — ответ об этом и говорит, черновик ждёт сведения с ядром.
+#[tokio::test]
+async fn freevpn_apply_create_unknown_outcome_is_not_a_refusal() {
+    let h = gw_module("fv-create-unknown", json!([])).await;
+    post_outcome_unknown(&h);
+    let m = h.started().await;
+    let (s, v) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({"action": "create", "endpoint": "162.159.192.3:2408", "reuseAccount": true}),
+        )
+        .await;
+    assert_eq!((s, v["code"].as_str()), (502, Some("freevpn.outcome_unknown")), "{v}");
+    assert_eq!(v["message"], CREATE_UNKNOWN);
+    assert_eq!(count(&h, "POST", "/tunnels"), 1);
+    assert!(disk_json(&h)["pendingCreate"].is_object());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B48: то же у «Получить WARP» — итог `unknown`, а не отказ и не отмена.
+#[tokio::test]
+async fn get_warp_create_unknown_outcome_is_not_a_refusal() {
+    for cancel in [false, true] {
+        let mut h = gw_module(&format!("fv-gw-create-unknown-{cancel}"), json!([])).await;
+        post_outcome_unknown(&h);
+        install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
+        let mut core = SilentCore::install(&mut h);
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        core.hold("POST /tunnels");
+        let (s, v) = h.post("/api/m/freevpn/get-warp/start", &json!({})).await;
+        assert_eq!(s, 200, "{v}");
+        recv_timeout(&mut core.held, "POST /tunnels").await;
+        if cancel {
+            let (s, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
+            assert_eq!(s, 200);
+            wait_event_reason(&mut events, "get_warp_finished").await;
+        }
+        core.release.notify_one();
+        wait_event_reason(&mut events, "get_warp_finished").await;
+
+        let gw = get_warp_state(&h).await;
+        assert_eq!(
+            (&gw["stage"], &gw["failedStage"], &gw["errorCode"]),
+            (&json!("unknown"), &json!("create"), &json!("freevpn.outcome_unknown")),
+            "{cancel}: {gw}"
+        );
+        assert_eq!(gw["error"], CREATE_UNKNOWN);
+        assert_eq!((&gw["running"], &gw["aborted"]), (&json!(false), &json!(false)));
+        assert!(disk_json(&h)["pendingCreate"].is_object());
         assert_eq!(m.stop().await, exit::OK);
     }
 }

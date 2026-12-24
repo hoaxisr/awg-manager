@@ -1234,7 +1234,15 @@ pub(crate) async fn warp_create_unified(
                                 return Err(err);
                             }
                         }
-                        Err(_) => return Err(err),
+                        Err(read_err) => {
+                            log::warn(format_args!(
+                                "исход создания туннеля WARP неизвестен: {err}; {read_err}"
+                            ));
+                            return Err(FreeVpnError::OutcomeUnknown(
+                                "неизвестно, создан ли туннель: он мог появиться — проверьте список туннелей, прежде чем создавать снова"
+                                    .to_owned(),
+                            ));
+                        }
                     }
                 }
             },
@@ -1401,9 +1409,14 @@ async fn check_swap_applied(
     err: FreeVpnError,
 ) -> Result<(), FreeVpnError> {
     let unknown = |why: &str| {
-        FreeVpnError::OutcomeUnknown(format!(
-            "неизвестно, сменился ли сервер туннеля, — проверьте его адрес: {err}; {why}"
-        ))
+        log::warn(format_args!(
+            "исход смены сервера туннеля {} неизвестен: {err}; {why}",
+            prepared.target_id
+        ));
+        FreeVpnError::OutcomeUnknown(
+            "неизвестно, применилась ли смена сервера — проверьте туннель, прежде чем повторять"
+                .to_owned(),
+        )
     };
     let fresh = match st.snapshot(&st.data()).await {
         Ok(fresh) => fresh,

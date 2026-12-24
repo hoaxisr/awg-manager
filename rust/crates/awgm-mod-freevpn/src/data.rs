@@ -66,7 +66,6 @@ pub struct Place {
     pub colo: String,
     pub loc: String,
     /// Адрес, к которому место относится: у туннеля с другим сервером оно не показывается.
-    #[serde(default)]
     pub endpoint: String,
 }
 
