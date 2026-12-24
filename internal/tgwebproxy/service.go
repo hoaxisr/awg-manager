@@ -684,7 +684,7 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 			Mode:       0600,
 		})
 
-		epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, epProfilesPath, tokenKeyPath)
+		epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, newCfg.CoverUpstream, epProfilesPath, tokenKeyPath)
 		if err != nil {
 			return fmt.Errorf("generate endpoint config for %s: %w", ep.Hostname, err)
 		}
@@ -1705,7 +1705,7 @@ func (s *Service) StartConfigured() error {
 		epFileName := fmt.Sprintf("config_%s.json", ep.ID)
 		epPath := filepath.Join(s.tproxyDir(), epFileName)
 		if !fileExists(epPath) {
-			if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, epProfilesPath, tokenKeyPath); err == nil {
+			if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, s.config.CoverUpstream, epProfilesPath, tokenKeyPath); err == nil {
 				_ = os.WriteFile(epPath, epConfigJSON, 0600)
 			}
 		}
@@ -1779,7 +1779,7 @@ func (s *Service) syncProfilesLocked(cfg Config) (bool, error) {
 		}
 		epFileName := fmt.Sprintf("config_%s.json", ep.ID)
 		epPath := filepath.Join(s.tproxyDir(), epFileName)
-		if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, epProfilesPath, tokenKeyPath); err == nil {
+		if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, cfg.CoverUpstream, epProfilesPath, tokenKeyPath); err == nil {
 			if existing, err := os.ReadFile(epPath); err != nil || !bytes.Equal(existing, epConfigJSON) {
 				_ = atomicWriteMetadata(epPath, epConfigJSON, 0600)
 				changed = true

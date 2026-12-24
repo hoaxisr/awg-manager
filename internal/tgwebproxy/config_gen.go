@@ -175,7 +175,8 @@ func effectiveCarrierSizes(preset string, totalRAMMB int) (batch, pending int) {
 }
 
 // GenerateEndpointTproxyConfigJSON produces config JSON for an individual tproxy-server endpoint.
-func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKeyPath string) ([]byte, error) {
+// coverUpstream — прикрытие службы (Config.CoverUpstream) для домена без своего.
+func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, coverUpstream, profilesPath, tokenKeyPath string) ([]byte, error) {
 	listenPort := ep.ListenPort
 	if listenPort <= 0 {
 		listenPort = 8084
@@ -216,7 +217,10 @@ func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKe
 		"profiles_file":   profilesPath,
 		"timeouts":        timeouts,
 	}
-	coverUpstream := strings.TrimSpace(ep.PublicUpstream)
+	if own := strings.TrimSpace(ep.PublicUpstream); own != "" {
+		coverUpstream = own
+	}
+	coverUpstream = strings.TrimSpace(coverUpstream)
 	if coverUpstream != "" && !strings.EqualFold(coverUpstream, "none") {
 		configData["public_upstream"] = coverUpstream
 	} else {
@@ -236,10 +240,7 @@ func GenerateTproxyConfigJSON(cfg Config, profilesPath, tokenKeyPath string) ([]
 		if ep0.Preset == "" && cfg.NetworkPreset != "" {
 			ep0.Preset = InferEndpointPreset(ep0, cfg)
 		}
-		if ep0.PublicUpstream == "" && cfg.CoverUpstream != "" {
-			ep0.PublicUpstream = cfg.CoverUpstream
-		}
-		return GenerateEndpointTproxyConfigJSON(ep0, profilesPath, tokenKeyPath)
+		return GenerateEndpointTproxyConfigJSON(ep0, cfg.CoverUpstream, profilesPath, tokenKeyPath)
 	}
 
 	listenPort := cfg.ListenPort
@@ -260,12 +261,11 @@ func GenerateTproxyConfigJSON(cfg Config, profilesPath, tokenKeyPath string) ([]
 	}
 
 	return GenerateEndpointTproxyConfigJSON(WebProxyEndpoint{
-		Hostname:       publicHost,
-		ListenPort:     listenPort,
-		AdminPort:      adminPort,
-		Preset:         cfg.NetworkPreset,
-		PublicUpstream: cfg.CoverUpstream,
-	}, profilesPath, tokenKeyPath)
+		Hostname:   publicHost,
+		ListenPort: listenPort,
+		AdminPort:  adminPort,
+		Preset:     cfg.NetworkPreset,
+	}, cfg.CoverUpstream, profilesPath, tokenKeyPath)
 }
 
 func parseLoopbackHTTPPort(rawURL string) (int, error) {

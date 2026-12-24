@@ -366,11 +366,7 @@ func (s *Service) CommitPrepared(txID string) error {
 			if err := atomicWriteMetadata(epProfPath, epProfJSON, 0600); err != nil {
 				return rollbackAndJoin(fmt.Errorf("write extra endpoint profiles %s: %w", ep.ID, err))
 			}
-			epCfg := ep
-			if epCfg.PublicUpstream == "" {
-				epCfg.PublicUpstream = candidate.CoverUpstream
-			}
-			epConfigJSON, err := GenerateEndpointTproxyConfigJSON(epCfg, epProfPath, tokenKeyPath)
+			epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, candidate.CoverUpstream, epProfPath, tokenKeyPath)
 			if err != nil {
 				return rollbackAndJoin(fmt.Errorf("generate extra endpoint config %s: %w", ep.ID, err))
 			}

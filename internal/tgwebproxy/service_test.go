@@ -1555,6 +1555,49 @@ func TestPresets_FourPresetsAndPerEndpointConfigGen(t *testing.T) {
 	}
 }
 
+// Прикрытие службы достаётся каждому домену без своего — и при сохранении
+// настроек, и при запуске, а не только через мастер.
+func TestCoverUpstreamReachesEveryEndpoint(t *testing.T) {
+	svc, dir, _ := setupTestService(t)
+	const cover, own = "http://127.0.0.1:9008", "http://127.0.0.1:9100"
+	svc.config.CoverUpstream, svc.config.Enabled = cover, true // их ставят диспетчер и запуск, не форма
+	ep := func(id string, port int, upstream string) WebProxyEndpoint {
+		return WebProxyEndpoint{ID: id, Hostname: id + ".example.test", Preset: PresetCDNStatic,
+			ListenPort: port, AdminPort: port + 2, PublicUpstream: upstream, Enabled: true}
+	}
+	if err := svc.UpdateConfig(Config{
+		Scenario: ScenarioDual, NetworkPreset: PresetCDNStatic,
+		Secret:    "0123456789abcdef0123456789abcdef",
+		Endpoints: []WebProxyEndpoint{ep("one", 8084, ""), ep("two", 18084, ""), ep("three", 18094, own)},
+	}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	want := map[string]string{"config.json": cover, "config_two.json": cover, "config_three.json": own}
+	check := func(when string) {
+		t.Helper()
+		for name, upstream := range want {
+			raw, err := os.ReadFile(filepath.Join(dir, "tproxy", name))
+			if err != nil {
+				t.Fatalf("%s: %v", when, err)
+			}
+			var got struct {
+				PublicUpstream string `json:"public_upstream"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || got.PublicUpstream != upstream {
+				t.Errorf("%s: %s: public_upstream = %q (%v), want %q", when, name, got.PublicUpstream, err, upstream)
+			}
+		}
+	}
+	check("сохранение")
+	if err := os.Remove(filepath.Join(dir, "tproxy", "config_two.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartConfigured(); err != nil {
+		t.Fatalf("StartConfigured: %v", err)
+	}
+	check("запуск")
+}
+
 func TestMux_HotRebindListenPortAndBusyPortPreservesOldListener(t *testing.T) {
 	mux := NewMux()
 	defer mux.Stop()
@@ -2148,7 +2191,7 @@ func TestStatusLinks_SizesMatchEndpointConfig(t *testing.T) {
 	if links[0].CarrierBatchBytes != batch || links[0].MaxPendingPerSession != pending {
 		t.Errorf("основной домен: %+v, в config.json %d и %d", links[0], batch, pending)
 	}
-	batch, pending = sizes(GenerateEndpointTproxyConfigJSON(cfg.Endpoints[1], "p", "k"))
+	batch, pending = sizes(GenerateEndpointTproxyConfigJSON(cfg.Endpoints[1], "", "p", "k"))
 	if links[1].CarrierBatchBytes != batch || links[1].MaxPendingPerSession != pending {
 		t.Errorf("второй домен: %+v, в config.json %d и %d", links[1], batch, pending)
 	}
