@@ -207,7 +207,7 @@ pub struct Manager {
     /// The configuration last given to the supervisor.
     wanted: Option<EngineConfig>,
     /// A configuration that failed: events do not send it again (B46).
-    failed: Option<EngineConfig>,
+    failed: Option<Failed>,
     /// A started shoes has not answered yet; a change waits for it.
     starting: bool,
     dirty: bool,
@@ -245,7 +245,13 @@ pub struct Manager {
     /// the list and leaves the command running.
     releasing: Option<Vec<Done>>,
     unavailable: Vec<TunnelId>,
+    /// What went wrong last, unless it is why `failed` did.
     last_error: Option<LastError>,
+}
+
+struct Failed {
+    config: EngineConfig,
+    why: Option<LastError>,
 }
 
 /// The routes into the TUN, written a batch at a time so that commands are
@@ -417,6 +423,14 @@ impl Manager {
     /// Puts the state where the API reads it and tells the panel of a change.
     fn show(&mut self, command: bool) {
         let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
+        // While shoes serves another model, why it does not have this one; while
+        // it does not serve, why that is so.
+        let why = self.failed.as_ref().and_then(|f| f.why.as_ref());
+        let last_error = if self.answered {
+            why.or(self.last_error.as_ref())
+        } else {
+            self.last_error.as_ref().or(why)
+        };
         let snapshot = Snapshot {
             running,
             ready: running && self.answered,
@@ -427,7 +441,7 @@ impl Manager {
             }),
             client_dns: self.iface.as_ref().map(|_| tun::CLIENT_DNS.to_owned()),
             unavailable_tunnels: self.unavailable.clone(),
-            last_error: self.last_error.clone(),
+            last_error: last_error.cloned(),
             pending_routes: self.routes.pending(),
             rule_lists: self.list_states.clone(),
             lists_over_limit: self
@@ -505,6 +519,17 @@ impl Manager {
             .is_none_or(|e| e.code != "shoes.rule_list")
         {
             self.problem(code, message);
+        }
+    }
+
+    /// The configuration last sent failed for the last error. A later one that
+    /// did not come that far has its own reason, and stays unsent.
+    fn wanted_failed(&mut self) {
+        if self.failed.is_none()
+            && let Some(config) = self.wanted.clone()
+        {
+            let why = self.last_error.clone();
+            self.failed = Some(Failed { config, why });
         }
     }
 
@@ -592,14 +617,22 @@ impl Manager {
             Err(e) => return self.problem("shoes.config", e),
         };
         let config = self.fit_cache(config);
-        if self.failed.as_ref() == Some(&config) {
-            if self.unread && !self.starting {
-                self.read_again();
-            }
+        let failed = self.failed.as_ref().is_some_and(|f| f.config == config);
+        if self.starting {
+            self.dirty |= !failed;
             return;
         }
-        if self.starting {
-            self.dirty = true;
+        if failed {
+            if self.unread {
+                self.read_again();
+            } else {
+                self.last_error = None;
+                // The model that runs is served as ever.
+                if self.answered {
+                    self.follow_lists();
+                    self.sync_routes();
+                }
+            }
             return;
         }
         if self.supervisor.is_none() {
@@ -652,10 +685,10 @@ impl Manager {
             }
             Err(e) => {
                 // A signal that was not delivered is sent again by the next try.
-                if !matches!(e, ApplyError::Signal(_)) {
-                    self.failed = Some(config);
-                }
+                let again = matches!(e, ApplyError::Signal(_));
                 self.problem("shoes.config", e);
+                let why = self.last_error.clone();
+                self.failed = (!again).then_some(Failed { config, why });
             }
         }
     }
@@ -925,6 +958,7 @@ impl Manager {
         self.starting = false;
         self.dirty = false;
         self.answered = false;
+        self.unread = false;
         self.wanted = None;
         self.unfollow_lists();
     }
@@ -1170,7 +1204,6 @@ impl Manager {
             return;
         }
         self.starting = false;
-        let routed = supervisor.accepted().filter(|_| self.answered).cloned();
         let ended = supervisor.on_settled(run);
         let waits = supervisor.waits();
         let runs = supervisor.accepted().cloned();
@@ -1181,43 +1214,33 @@ impl Manager {
             self.applied += 1;
         }
         self.unread = matches!(ended, Err(SettleError::Controller(_)));
-        if !self.unread {
-            self.answered = true;
-            if !waits {
-                self.sent.retain(|(sent, _)| Some(sent) == runs.as_ref());
-            }
-            // Not so after a line for an older file, or for a reload shoes made
-            // of itself while the model is a refused one.
-            let taken = !waits
-                && self.failed.is_none()
-                && matches!(ended, Ok(Some(Reload::Applied) | None));
-            if taken {
-                self.last_error = None;
-            }
-            if taken || routed != runs {
-                self.follow_lists();
-                self.sync_routes();
-            }
-            if taken {
-                self.tidy_rule_cache();
-            }
-        }
         match ended {
             Ok(Some(Reload::Applied) | None) => {}
             Ok(Some(Reload::Refused(e))) => {
-                self.failed = self.wanted.clone();
                 self.engine_problem(
                     "shoes.refused",
                     format_args!("shoes refused the configuration ({}, {})", e.stage, e.kind),
                 );
+                self.wanted_failed();
             }
             Err(e @ SettleError::Restore { .. }) => {
-                self.failed = self.wanted.clone();
                 self.problem("shoes.refused", e);
+                self.wanted_failed();
             }
-            // Why the model is not the one that runs says more.
-            Err(e) if self.failed.is_some() => log::warn(e),
-            Err(e) => self.problem("shoes.controller", e),
+            Err(e @ SettleError::Controller(_)) => self.engine_problem("shoes.controller", e),
+        }
+        if !self.unread {
+            self.answered = true;
+            if !waits {
+                self.sent.retain(|(sent, _)| Some(sent) == runs.as_ref());
+                // Why the model failed, if it did, is with `failed`.
+                self.last_error = None;
+            }
+            self.follow_lists();
+            self.sync_routes();
+            if !waits && self.failed.is_none() {
+                self.tidy_rule_cache();
+            }
         }
         if std::mem::take(&mut self.dirty) {
             self.converge();
@@ -1253,10 +1276,11 @@ impl Manager {
         let ended = supervisor.on_exited(run);
         let running = supervisor.id().is_some();
         if !matches!(ended, Ok(Exited::Expected)) {
+            self.unread = false;
             self.unfollow_lists();
         }
         match ended {
-            Ok(Exited::Expected) => {}
+            Ok(Exited::Expected) => return,
             Ok(Exited::Restarted(status)) => {
                 self.starting = true;
                 self.answered = false;
@@ -1266,16 +1290,15 @@ impl Manager {
                 );
             }
             Ok(Exited::ReloadGivenUp(status)) => {
-                self.failed = self.wanted.clone();
                 self.starting = true;
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
                     format_args!("shoes exited ({status}) during a reload and runs the previous configuration"),
                 );
+                self.wanted_failed();
             }
             Ok(Exited::Failed(status)) => {
-                self.failed = self.wanted.clone();
                 self.starting = false;
                 self.dirty = false;
                 self.answered = false;
@@ -1283,12 +1306,17 @@ impl Manager {
                     "shoes.exited",
                     format_args!("shoes exited again ({status}) and stays stopped"),
                 );
+                self.wanted_failed();
             }
             Err(e) => {
                 self.starting = running;
                 self.answered = false;
                 self.problem("shoes.exited", e);
             }
+        }
+        // That nothing runs says more than why another model does not.
+        if !running && let Some(failed) = &mut self.failed {
+            failed.why = self.last_error.clone();
         }
     }
 }

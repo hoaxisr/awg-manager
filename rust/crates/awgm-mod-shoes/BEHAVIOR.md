@@ -497,17 +497,28 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   A model counts as taken when the status that says so was read, not when the
   signal was sent. Until then, and after a refusal or a given-up reload (B37),
-  routes and lists (B51, B59) follow the model of the configuration shoes runs,
-  and the last error stays: neither an event nor a line that shoes prints for
-  another attempt clears it. Without a shoes that answers the routes follow the
-  wanted model, for then they only reject (B63).
+  routes and lists (B51, B59) follow the last model known to be taken, at each of
+  these reasons and each status that is read. Without a shoes that answers the
+  routes follow the wanted model, for then they only reject (B63). Failure: when
+  shoes took a file and its status could not be read, shoes runs the new model
+  and the routes are those of the one before until the status is read: addresses
+  only the new model has go direct, and those only the old one had are routed by
+  the new rules.
+
+  The state tells why the wanted model failed for as long as it is wanted and
+  shoes serves another one. Neither an event, a line that shoes prints for
+  another attempt nor a crash that shoes comes back from takes that away, and an
+  error of the routes, the core or the controller meanwhile is in the journal
+  only; `pendingRoutes` tells of routes that are missing. While shoes does not
+  serve, the state tells why that is so.
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
   B37. After a refused check or reload, a given-up reload, or shoes stopped by a
   second exit, events do not start or reload with the same configuration: a
   tunnel reports changes for as long as it lives, and each would be another
   attempt. A change of the model, a tunnel change that alters the configuration,
-  or enable sends it.
+  or enable sends it. A configuration that did not pass the check stays the
+  failed one when shoes then refuses an older one that waited.
 
 - **B47 - A tunnel that cannot be used never means direct.** Source: task, core
   `link` (`MODULES.md` §1). The kernel name of a tunnel is `link.kernel`. A
