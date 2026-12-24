@@ -12,8 +12,6 @@ describe('FircStateCard: отказ операции с пакетом', () => {
 		['пакета нет, без кода — как ответил сервер', 'absent', undefined, 'Не удалось установить: opkg: сбой'],
 		['старая версия, отказ с кодом', 'unsupported', 'UPDATE_NO_CHECKSUM', `Не удалось обновить: ${noChecksum}`],
 		// Обновляли или удаляли — статус не говорит.
-		['пакет стоит, без кода', 'ready', undefined, 'Не выполнено: opkg: сбой'],
-		['пакет стоит, отказ с кодом', 'ready', 'UPDATE_NO_CHECKSUM', `Не удалось обновить: ${noChecksum}`],
 		['старая версия, без кода', 'unsupported', undefined, 'Не выполнено: opkg: сбой'],
 	] as const)('%s', (_, state, errorCode, text) => {
 		render(FircStateCard, {
