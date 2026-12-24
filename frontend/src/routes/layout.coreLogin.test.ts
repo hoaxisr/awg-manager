@@ -128,6 +128,14 @@ describe('оболочка и форма входа ядра', () => {
 		expect(document.querySelectorAll('header button')).toHaveLength(0);
 	});
 
+	it('панель 2.x без ядра: у вошедшего страница и меню на месте', async () => {
+		h.core.mockImplementation(async () => json({ authenticated: true, login: 'admin', expiresIn: 3600 }));
+		render(Layout, { props: { children: modulePage() } });
+		await waitFor(() => expect(screen.getByText('модуль')).toBeInTheDocument());
+		await tick();
+		expectMenu();
+	});
+
 	it('вход возвращает меню, потеря сессии убирает его вместе со страницей', async () => {
 		await openWithForm();
 		h.core.mockResolvedValueOnce(json({ login: 'admin', method: 'router' }));

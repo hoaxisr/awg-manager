@@ -44,9 +44,9 @@ function createCoreAuth() {
 		async check(): Promise<boolean> {
 			const askedIn = authGeneration();
 			try {
-				const r = await coreFetch<{ authenticated: boolean; who?: Who; methods: AuthMethod[] }>('/api/auth/status');
-				// Без способов отвечает не ядро, а панель 2.x.
-				if (!Array.isArray(r?.methods)) throw new ApiError('bad_response', m.api_server_error({ status: 200 }), 200);
+				const r = await coreFetch<{ authenticated: boolean; who?: Who; methods?: AuthMethod[] }>('/api/auth/status');
+				// Без способов отвечает панель 2.x: войти через неё нельзя, но вошедшему страница открыта.
+				if (!r?.authenticated && !Array.isArray(r?.methods)) throw new ApiError('bad_response', m.api_server_error({ status: 200 }), 200);
 				// Пока ждали, пользователь вошёл: ответ — о прежней сессии.
 				if (askedIn !== authGeneration()) return true;
 				update((s) => ({
@@ -54,7 +54,7 @@ function createCoreAuth() {
 					authenticated: r.authenticated,
 					login: r.who?.login ?? null,
 					method: r.who?.method ?? null,
-					methods: r.methods,
+					methods: r.methods ?? s.methods,
 					lost: r.authenticated ? null : s.authenticated ? 'session_expired' : s.lost,
 				}));
 				return r.authenticated;

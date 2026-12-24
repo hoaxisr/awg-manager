@@ -127,6 +127,19 @@ describe('coreAuth', () => {
 		expect(get(coreAuth)).toMatchObject({ checked: true, authenticated: false, methods: [] });
 	});
 
+	it('signed in to 2.x: no methods, the known ones stay', async () => {
+		// Тело Go 2.x для вошедшего (internal/api/auth.go).
+		const go = { authenticated: true, login: 'admin', expiresIn: 3600 };
+		answer(200, go);
+		expect(await coreAuth.check()).toBe(true);
+		expect(get(coreAuth)).toMatchObject({ checked: true, authenticated: true, methods: [] });
+
+		await signedIn();
+		answer(200, go);
+		await coreAuth.check();
+		expect(get(coreAuth).methods).toEqual(['router', 'entware']);
+	});
+
 	it('session found dead by status is an expired one', async () => {
 		await signedIn();
 		answer(200, OUT);
