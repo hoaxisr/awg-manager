@@ -23,7 +23,7 @@ use axum::extract::connect_info::Connected;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
 use axum::http::StatusCode;
-use axum::http::header::{HeaderMap, RETRY_AFTER, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, HeaderMap, RETRY_AFTER, SET_COOKIE};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete as del, get, post, put};
@@ -150,8 +150,8 @@ pub fn gated() -> (Router, Gate) {
 
 /// Правило `Host` → 503 «ядро запускается» до `open` → допуск → полный API.
 async fn pass(State(g): State<Gate>, ConnectInfo(peer): ConnectInfo<Peer>, mut req: Request) -> Result<Response, ApiError> {
-    guard::host(&req, &peer)?;
     let Some(full) = g.0.get() else {
+        guard::host(&req, &peer)?;
         return Err(ApiError::new(Code::Unavailable, "ядро запускается"));
     };
     guard::admit(&full.auth, &full.modules.public_paths(), &peer, &mut req)?;
@@ -714,7 +714,7 @@ async fn logout(State(x): State<Access>, h: HeaderMap) -> Response {
 /// Ключ виден один раз — в этом ответе.
 async fn key_issue(State(x): State<Access>) -> Result<Response, ApiError> {
     let key = x.issue_key().await?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "key": key }))).into_response())
+    Ok((StatusCode::CREATED, [(CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "key": key }))).into_response())
 }
 
 async fn key_revoke(State(x): State<Access>) -> Result<StatusCode, ApiError> {

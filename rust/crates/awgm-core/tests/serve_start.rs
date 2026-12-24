@@ -747,6 +747,26 @@ fn api_cli_key_not_in_argv() {
     assert!(untouched(&l));
 }
 
+fn chmod(f: impl AsRef<Path>, mode: u32) {
+    std::fs::set_permissions(f, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+// Мутации: без проверки прав; смотреть только запись; только группу → красный.
+#[test]
+fn api_cli_key_file_open_to_others_fails_before_connect() {
+    let (t, l) = (tmp("openkey"), TcpListener::bind("127.0.0.1:0").unwrap());
+    let f = t.join("key");
+    let f = f.to_str().unwrap();
+    std::fs::write(f, "awgk_secret").unwrap();
+    for mode in [0o644, 0o640, 0o604, 0o602, 0o700] {
+        chmod(f, mode);
+        let (ok, out, err) = cli(&["--listen", &l.local_addr().unwrap().to_string(), "--key-file", f, "GET", "/api/health"]);
+        let want = format!("--key-file {f}: права {mode:o} шире 600, а ключ заменяет пароль панели: выполните chmod 600 {f}\n");
+        assert_eq!((ok, out.as_str(), err), (false, "", want));
+    }
+    assert!(untouched(&l));
+}
+
 #[test]
 fn api_cli_missing_key_file_fails_before_connect() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -763,6 +783,7 @@ fn api_cli_empty_key_file_fails_before_connect() {
     let f = f.to_str().unwrap();
     for text in ["", " \t\n"] {
         std::fs::write(f, text).unwrap();
+        chmod(f, 0o600);
         let (ok, out, err) = cli(&["--listen", &l.local_addr().unwrap().to_string(), "--key-file", f, "GET", "/api/health"]);
         assert_eq!((ok, out.as_str(), err), (false, "", format!("--key-file {f}: файл пуст\n")), "{text:?}");
     }

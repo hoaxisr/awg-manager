@@ -1,7 +1,9 @@
 //! `awgm-core api` — запрос к HTTP API работающего `serve` через loopback. Ключ API — из файла:
 //! аргументы видны в списке процессов. Единственный HTTP-клиент ядра, кроме транспорта RCI.
 
+use std::io::Read;
 use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -50,9 +52,17 @@ pub(crate) fn run(args: &[&str]) -> Result<(), String> {
     if status.as_u16() >= 400 { Err(format!("api: {status}")) } else { Ok(()) }
 }
 
-/// Пустой ключ ядро сочло бы неверным: такие отказы закрывают вход.
+/// Пустой ключ ядро сочло бы неверным: такие отказы закрывают вход. Доступный другим файл — отказ: ключ заменяет
+/// пароль панели.
 fn key(file: &str) -> Result<String, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| format!("--key-file {file}: {e}"))?;
+    let fail = |e: std::io::Error| format!("--key-file {file}: {e}");
+    let mut f = std::fs::File::open(file).map_err(fail)?;
+    let mode = f.metadata().map_err(fail)?.permissions().mode() & 0o777;
+    if mode & 0o177 != 0 {
+        return Err(format!("--key-file {file}: права {mode:o} шире 600, а ключ заменяет пароль панели: выполните chmod 600 {file}"));
+    }
+    let mut text = String::new();
+    f.read_to_string(&mut text).map_err(fail)?;
     match text.trim() {
         "" => Err(format!("--key-file {file}: файл пуст")),
         key => Ok(key.to_owned()),

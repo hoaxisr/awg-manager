@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::ops::Deref;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -70,6 +71,8 @@ pub fn seed_key(data: &Path) -> PathBuf {
     std::fs::write(&core, v.to_string()).unwrap();
     let file = data.join("api.key");
     std::fs::write(&file, format!("{KEY}\n")).unwrap();
+    // Права шире `awgm-core api` не примет.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     file
 }
 
