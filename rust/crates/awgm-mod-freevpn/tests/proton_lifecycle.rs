@@ -1364,6 +1364,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         });
         h.fake.emit(CoreEvent::Connected {
             core_version: awgm_proto::VERSION.to_owned(),
+            instance_id: "fake".to_owned(),
         });
         h.wait_worker_pass(pass_after_stop + 1).await;
         assert_eq!(
@@ -2530,6 +2531,7 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
     });
     h.fake.emit(CoreEvent::Connected {
         core_version: awgm_proto::VERSION.to_owned(),
+        instance_id: "fake".to_owned(),
     });
     h.wait_worker_pass(p1 + 1).await;
     let (_, st_before) = h.get("/api/m/freevpn/state").await;
@@ -3820,6 +3822,7 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
         assert!(disk.proton.unwrap().need_key.is_empty());
         h.fake.emit(CoreEvent::Connected {
             core_version: awgm_proto::VERSION.to_owned(),
+            instance_id: "fake".to_owned(),
         });
         h.wait_worker_pass(p1 + 1).await;
         assert_eq!(
