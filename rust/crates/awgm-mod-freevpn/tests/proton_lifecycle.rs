@@ -3490,9 +3490,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
     let free_peer_in = free_peer.clone();
     let _fs = FetchServer::install(&mut h, move |req| {
         let url = req["url"].as_str().unwrap_or("");
-        if url.ends_with("/auth/v4/sessions") {
-            (200, json!({"Code": 1000, "UID": "u-f1", "AccessToken": "at-f1", "RefreshToken": "rt-f1"}).to_string())
-        } else if url.ends_with("/auth/v4/credentialless") {
+        if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
             (200, json!({"Code": 1000, "UID": "u-f1", "AccessToken": "at-f1", "RefreshToken": "rt-f1"}).to_string())
         } else if url.ends_with("/vpn/v1/certificate") {
             (200, json!({"Code": 1000, "ExpirationTime": 1_700_600_000i64, "RefreshTime": 1_700_500_000i64}).to_string())
