@@ -465,11 +465,11 @@ fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
     assert!(!snap_ndms.is_wan_iface("Bridge0"));
     assert!(!snap_ndms.is_wan_iface("WifiMaster0/AccessPoint0"));
     assert!(!snap_ndms.is_wan_iface("Wireguard2"));
-    // Без списка NDMS действует строгий белый список WAN (LAN-VLAN и неизвестные имена отсеиваются).
+    // Без списка NDMS имена интерфейсов не угадываются (префиксного fallback нет).
     let snap_empty = SnapshotDir::from_core(Vec::new(), &ModuleData::default());
-    assert!(snap_empty.is_wan_iface("PPPoE0"));
-    assert!(snap_empty.is_wan_iface("ISP"));
-    assert!(snap_empty.is_wan_iface("WifiMaster0/WifiStation0"));
+    assert!(!snap_empty.is_wan_iface("PPPoE0"));
+    assert!(!snap_empty.is_wan_iface("ISP"));
+    assert!(!snap_empty.is_wan_iface("WifiMaster0/WifiStation0"));
     assert!(!snap_empty.is_wan_iface("GigabitEthernet0/Vlan1"));
     assert!(!snap_empty.is_wan_iface("Bridge0"));
     assert!(!snap_empty.is_wan_iface("WifiMaster0/AccessPoint0"));
@@ -5336,7 +5336,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
                 account: Some(sample_warp_account(120)),
-                owned: vec!["t-p3gwm1".to_owned()],
+                owned: vec!["t-p3gwma".to_owned()],
                 proton: Some(clean_acct),
                 ..ModuleData::default()
             })
@@ -5344,7 +5344,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         )
         .unwrap();
         let tun_cur = proton_tunnel_json(
-            "t-p3gwm1",
+            "t-p3gwma",
             "ProtonWaitGw",
             &p_pub,
             &b64_key(1),
@@ -5354,7 +5354,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         );
         h.fake.rule("GET", "/tunnels", 200, json!([tun_cur]));
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
-        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p3gww1"}));
+        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p3gwwa"}));
         mock_pppoe0_wan(&h);
 
         let started_fifo = h.d.join("gw-started.fifo");
@@ -5420,7 +5420,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                     "provider": "proton",
                     "action": "swap",
                     "mode": "kernel",
-                    "targetId": "t-p3gwm1",
+                    "targetId": "t-p3gwma",
                     "endpoint": "203.0.113.20:51820"
                 }),
             )
@@ -5445,7 +5445,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
                 account: Some(sample_warp_account(124)),
-                owned: vec!["t-p3bgw1".to_owned()],
+                owned: vec!["t-p3bgwa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
             })
@@ -5453,7 +5453,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         )
         .unwrap();
         let tun_old = proton_tunnel_json(
-            "t-p3bgw1",
+            "t-p3bgwa",
             "ProtonBgWait",
             &old_pub,
             &b64_key(1),
@@ -5527,7 +5527,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         .unwrap();
 
         // Пока идёт `get-warp`, сдвигаем часы и будим воркер: автозамена регистрирует новый ключ,
-        // но ЖДЁТ конца `get-warp` перед `PUT /tunnels/t-p3bgw1` (не падает с 409).
+        // но ЖДЁТ конца `get-warp` перед `PUT /tunnels/t-p3bgwa` (не падает с 409).
         h.set_clock(1_700_550_000);
         h.fake.emit(CoreEvent::IfaceChanged {
             id: "PPPoE0".to_owned(),
@@ -5567,7 +5567,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             ..ModuleData::default()
         };
         let proton_tun = proton_tunnel_json(
-            "t-p3hij1",
+            "t-p3hija",
             "ProtonConcurrent",
             &p_pub,
             &b64_key(1),
@@ -5600,7 +5600,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             "несозданный временный WARP-аккаунт должен уйти в pendingRetire: {:?}",
             disk.pending_retire
         );
-        let t = proton_target_of(&h, "t-p3hij1").await;
+        let t = proton_target_of(&h, "t-p3hija").await;
         assert_eq!((&t["isProton"], &t["isWarp"]), (&json!(true), &json!(false)));
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -5614,7 +5614,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         std::fs::write(
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
-                owned: vec!["t-p3man1".to_owned()],
+                owned: vec!["t-p3mana".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
             })
@@ -5627,7 +5627,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             "/tunnels",
             200,
             json!([proton_tunnel_json(
-                "t-p3man1",
+                "t-p3mana",
                 "UserRepurposed",
                 &user_custom_pub,
                 &b64_key(129),
@@ -5652,7 +5652,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         });
 
         let m = h.started().await;
-        let t = proton_target_of(&h, "t-p3man1").await;
+        let t = proton_target_of(&h, "t-p3mana").await;
         assert_eq!(t["isProton"], false, "туннель с чужим ключом не должен быть isProton: {t}");
 
         let (s_rot, v_rot) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
@@ -5857,7 +5857,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         std::fs::write(
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
-                owned: vec!["t-p3sel1".to_owned()],
+                owned: vec!["t-p3sela".to_owned()],
                 proton: Some(old_acct),
                 ..ModuleData::default()
             })
@@ -5865,7 +5865,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         )
         .unwrap();
         let tun_old = proton_tunnel_json(
-            "t-p3sel1",
+            "t-p3sela",
             "SelectWait",
             &old_pub,
             &b64_key(1),
@@ -5877,7 +5877,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
         apply_proton_puts(&h, json!([tun_old]));
         let mut core = SilentCore::install(&mut h);
-        core.hold("PUT /tunnels/t-p3sel1");
+        core.hold("PUT /tunnels/t-p3sela");
 
         let (cert_tx, mut cert_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();
@@ -5931,10 +5931,10 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         }
         assert!(!queued_task.is_finished(), "второй запрос должен ждать proton_lock до core_write");
 
-        // Отпускаем `/certificate` -> `connect` доходит до удержанного `PUT /tunnels/t-p3sel1`:
+        // Отпускаем `/certificate` -> `connect` доходит до удержанного `PUT /tunnels/t-p3sela`:
         // `begin_core_write()` немедленно будит `select!` и возвращает второму запросу `409`.
         gate.release();
-        recv_timeout(&mut core.held, "удержание PUT /tunnels/t-p3sel1").await;
+        recv_timeout(&mut core.held, "удержание PUT /tunnels/t-p3sela").await;
         let (s2, v2) = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, queued_task)
             .await
             .expect("ожидающий запрос должен сразу получить 409 при входе в core_write")
