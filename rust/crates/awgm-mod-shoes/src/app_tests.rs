@@ -43,6 +43,7 @@ check)
   trap 'echo >> "$D/hups"; [ -f "$D/unsaved" ] && cat "$D/unsaved"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap 'cat "$D/say"' USR1
   trap '[ -z "$S" ] || kill $S; exit 0' TERM
+  if [ -f "$D/slow" ]; then : > "$D/slowed"; fi
   while [ -f "$D/slow" ]; do sleep 0.02; done
   echo 'Servers ready'; printf 1 >"/dev/fd/$3"
   while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
@@ -2622,6 +2623,57 @@ async fn b61_a_refused_route_holds_no_other_back() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B61: a write that fails as a whole while the next step is on its way already is
+// made good by that step, and the error goes with it.
+#[tokio::test]
+async fn b61_a_step_that_was_on_its_way_ends_the_error() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let mut h = H::holder().await;
+    let mut model = no_list();
+    // Two writes.
+    let many: Vec<String> = (0..150)
+        .map(|i| format!("45.0.{}.{}/32", i / 100, i % 100 * 2))
+        .collect();
+    model["rules"][0]["ipCidrs"] = json!(many);
+    h.store(&model);
+    // Of the writes of routes those before the readiness fail, and then the
+    // second one.
+    let writes = Arc::new(AtomicUsize::new(0));
+    let slow = h.path("slow");
+    let (fake, count, held) = (h.fake.clone(), Arc::clone(&writes), slow.clone());
+    h.fake.on("POST", "/ndms/write", move |r| {
+        let cmds = r.body["cmds"].as_array().expect("commands");
+        let routes = cmds.iter().any(|c| c["ip"]["route"].is_object());
+        if routes && (held.exists() || count.fetch_add(1, SeqCst) == 1) {
+            let no = json!({"code": "ndms_timeout", "message": "late"});
+            fake.rule("POST", "/ndms/write", 504, no);
+        } else {
+            fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        }
+    });
+    std::fs::write(&slow, "").expect("written");
+    let m = h.started().await;
+    within("a start", async {
+        while !h.path("slowed").exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // The readiness finds a reason to converge waiting for it: the routes are
+    // begun twice in one go.
+    h.events(1).await;
+    // The second time for what the last event left to do.
+    h.heard().await;
+    h.heard().await;
+    let state = h.get("state").await.1;
+    assert_eq!(state["routesError"]["code"], "notAdded");
+    std::fs::remove_file(&slow).expect("removed");
+    let state = h.written(|s| s["ready"] == true).await;
+    assert_eq!(state["routesError"], Value::Null);
+    assert_eq!(writes.load(SeqCst), 3);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B61: many routes are written a batch at a time, and a disable that comes
 // during the writing is not kept waiting until the end of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2923,9 +2975,8 @@ async fn b2_the_version_is_asked_once_per_binary() {
     };
     assert_eq!(asked(), 1);
     // As an update does: another file under the same name.
-    let binary = h.path("mod/bin/shoes");
-    std::fs::copy(&binary, h.path("mod/bin/next")).expect("copied");
-    std::fs::rename(h.path("mod/bin/next"), &binary).expect("replaced");
+    let next = h.d.script("next", SHOES);
+    std::fs::rename(next, h.path("mod/bin/shoes")).expect("replaced");
     assert_eq!(h.get("state").await.0, 200);
     assert_eq!(asked(), 2);
     assert_eq!(m.stop().await, exit::OK);

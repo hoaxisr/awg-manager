@@ -970,6 +970,8 @@ impl Manager {
         if self.routes.pending() > 0 {
             return;
         }
+        // A step that was on its way can write what failed in the meantime.
+        self.routes.error = None;
         let kept: Vec<String> = self.routes.wanted.iter().cloned().collect();
         if self.store.get().owned.routes != kept
             && let Err(e) = self.record(move |o| o.routes = kept)
