@@ -201,8 +201,9 @@ impl Side for unix::ReadHalf<'_> {
 
 /// `head` и всё из `r` — в `w`, до конца `r`. Конец виден и пока `w` не принимает: дальше `r`
 /// отдаётся, только пока `w` принимает сразу. Отказ записи — конец другой стороны, о нём скажет её
-/// `pump`, отдав остаток. `seen` — на каждые прочитанные байты.
-async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin), mut seen: impl FnMut()) {
+/// `pump`, отдав остаток. `seen` видит все байты по порядку.
+async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin), mut seen: impl FnMut(&[u8])) {
+    seen(&head);
     let mut buf = vec![0; 8 * 1024];
     let mut chunk = &head[..];
     loop {
@@ -218,8 +219,8 @@ async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin),
         }
         match r.read(&mut buf).await {
             Ok(n) if n > 0 => {
-                seen();
                 chunk = &buf[..n];
+                seen(chunk);
             }
             _ => return,
         }
@@ -229,13 +230,62 @@ async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin),
 /// Сокет и байты, прочитанные из него вместе с рукопожатием.
 type Conn<S> = (S, Bytes);
 
+/// Заголовки кадров WebSocket (RFC 6455 §5.2) в потоке клиента: pong браузер шлёт сам, данные — страница.
+#[derive(Default)]
+struct Frames {
+    /// Начало заголовка, пришедшего не целиком, и сколько его есть.
+    head: [u8; 14],
+    have: usize,
+    /// Сколько байт тела впереди.
+    left: u64,
+}
+
+impl Frames {
+    /// Начался ли в `b` кадр данных. Негодный кадр — дело модуля; здесь после него данных уже не видно.
+    fn data(&mut self, mut b: &[u8]) -> bool {
+        let mut data = false;
+        loop {
+            let body = usize::try_from(self.left).unwrap_or(usize::MAX).min(b.len());
+            self.left -= body as u64;
+            let Some((&byte, rest)) = b[body..].split_first() else { return data };
+            b = rest;
+            self.head[self.have] = byte;
+            self.have += 1;
+            if self.have < 2 {
+                continue;
+            }
+            let (opcode, masked, len) = (self.head[0] & 0x0f, self.head[1] & 0x80 != 0, self.head[1] & 0x7f);
+            if !masked || !matches!(opcode, 0..=2 | 8..=10) {
+                self.left = u64::MAX;
+                continue;
+            }
+            let long = match len {
+                126 => 2,
+                127 => 8,
+                _ => 0,
+            };
+            // За длиной — маска, 4 байта.
+            if self.have < 2 + long + 4 {
+                continue;
+            }
+            self.left = match long {
+                0 => len.into(),
+                _ => self.head[2..2 + long].iter().fold(0, |n, b| n << 8 | u64::from(*b)),
+            };
+            self.have = 0;
+            data |= opcode <= 2;
+        }
+    }
+}
+
 /// Байты в обе стороны до конца любой из них или входа `entry`: выход, обе закрыты. Кадра Close при этом нет —
-/// страница видит обрыв (1006). Ввод клиента продлевает сессию, вывод модуля — нет.
+/// страница видит обрыв (1006). Данные клиента продлевают сессию, вывод модуля — нет.
 async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStream>, entry: &Entry) {
     let ((mut cr, mut cw), (mut mr, mut mw)) = (c.split(), m.split());
     let mut touched = Instant::now();
-    let touch = || {
-        if touched.elapsed() >= TOUCH_EVERY && let Some(l) = entry.lease() {
+    let mut frames = Frames::default();
+    let touch = |b: &[u8]| {
+        if frames.data(b) && touched.elapsed() >= TOUCH_EVERY && let Some(l) = entry.lease() {
             l.touch();
             touched = Instant::now();
         }
@@ -243,7 +293,7 @@ async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStre
     tokio::select! {
         () = entry.ended() => {}
         () = pump(c_head, &mut cr, &mut mw, touch) => {}
-        () = pump(m_head, &mut mr, &mut cw, || ()) => {}
+        () = pump(m_head, &mut mr, &mut cw, |_| ()) => {}
     }
 }
 
@@ -630,14 +680,14 @@ mod tests {
     }
 
     /// Рукопожатие вошедшей страницы с источника `origin` и сразу за ним — `early`.
-    async fn shake(x: &Px, addr: SocketAddr, path: &str, origin: &str, early: &str) -> TcpStream {
+    async fn shake(x: &Px, addr: SocketAddr, path: &str, origin: &str, early: &[u8]) -> TcpStream {
         let mut c = TcpStream::connect(addr).await.unwrap();
         let token = &x.token;
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nCookie: {COOKIE}={token}\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\
-             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n\r\n{early}"
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n\r\n"
         );
-        c.write_all(req.as_bytes()).await.unwrap();
+        c.write_all(&[req.as_bytes(), early].concat()).await.unwrap();
         c
     }
 
@@ -650,10 +700,30 @@ mod tests {
         String::from_utf8(b).unwrap().split("\r\n").map(str::to_owned).collect()
     }
 
-    async fn reads(s: &mut (impl AsyncRead + Unpin), want: &str) {
+    async fn reads(s: &mut (impl AsyncRead + Unpin), want: impl AsRef<[u8]>) {
+        let want = want.as_ref();
         let mut b = vec![0; want.len()];
         soon(s.read_exact(&mut b)).await.unwrap();
-        assert_eq!(String::from_utf8(b).unwrap(), want);
+        assert_eq!(b, want, "{}", String::from_utf8_lossy(&b));
+    }
+
+    /// Кадр клиента с телом в `len` байт. Тело похоже на заголовки: сбившийся разбор примет его за кадры.
+    fn frame_of(opcode: u8, len: usize) -> Vec<u8> {
+        let mut f = vec![0x80 | opcode];
+        match len {
+            0..126 => f.push(0x80 | len as u8),
+            126..65536 => {
+                f.push(0x80 | 126);
+                f.extend((len as u16).to_be_bytes());
+            }
+            _ => {
+                f.push(0x80 | 127);
+                f.extend((len as u64).to_be_bytes());
+            }
+        }
+        f.extend([0x82; 4]);
+        f.extend(std::iter::repeat_n(0x82, len));
+        f
     }
 
     async fn ends(s: &mut (impl AsyncRead + Unpin)) {
@@ -665,7 +735,7 @@ mod tests {
         let sock = x.m.sock("hello").unwrap();
         std::fs::remove_file(&sock).unwrap();
         let l = UnixListener::bind(&sock).unwrap();
-        let mut c = shake(x, addr, path, &format!("http://{addr}"), "ввод").await;
+        let mut c = shake(x, addr, path, &format!("http://{addr}"), &frame_of(2, 4)).await;
         let (mut m, _) = soon(l.accept()).await.unwrap();
         let req = head(&mut m).await;
         let resp = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
@@ -673,7 +743,7 @@ mod tests {
         m.write_all(resp.as_bytes()).await.unwrap();
         let resp = head(&mut c).await;
         // Байты, пришедшие одним куском с рукопожатием, не теряются.
-        reads(&mut m, "ввод").await;
+        reads(&mut m, frame_of(2, 4)).await;
         reads(&mut c, "вывод").await;
         (c, m, req, resp)
     }
@@ -773,7 +843,7 @@ mod tests {
     async fn proxy_upgrade_refusal_passes_status() {
         let x = px().await;
         let (addr, _stop, _served) = listen(&x).await;
-        let mut c = shake(&x, addr, "/api/m/hello/err409", &format!("http://{addr}"), "").await;
+        let mut c = shake(&x, addr, "/api/m/hello/err409", &format!("http://{addr}"), b"").await;
         let h = head(&mut c).await;
         assert_eq!(h[0], "HTTP/1.1 409 Conflict");
         assert!(has(&h, "x-content-type-options: nosniff"), "{h:?}");
@@ -799,7 +869,7 @@ mod tests {
     async fn proxy_upgrade_foreign_origin_never_reaches_module() {
         let x = px().await;
         let (addr, _stop, _served) = listen(&x).await;
-        let mut c = shake(&x, addr, "/api/m/hello/ws", "http://127.0.0.1:1", "").await;
+        let mut c = shake(&x, addr, "/api/m/hello/ws", "http://127.0.0.1:1", b"").await;
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 403 Forbidden");
         assert!(x.seen.lock().unwrap().is_empty());
         x.fin().await;
@@ -865,7 +935,7 @@ mod tests {
         x.fin().await;
     }
 
-    // Мутации: продлевать и на выводе; не продлевать вовсе → красный.
+    // Решение 6 плана входа. Мутации: продлевать и на выводе; и на pong; не продлевать вовсе → красный.
     #[tokio::test]
     async fn proxy_client_input_slides_session() {
         let x = px().await;
@@ -874,11 +944,14 @@ mod tests {
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
         for _ in 0..12 {
             pass(10 * MIN).await;
-            c.write_all(b"i").await.unwrap();
-            reads(&mut m, "i").await;
+            c.write_all(&frame_of(2, 1)).await.unwrap();
+            reads(&mut m, frame_of(2, 1)).await;
         }
         for minutes in [10, 10, 10, 10, 10, 9] {
             pass(minutes * MIN).await;
+            // Pong браузер шлёт и без человека.
+            c.write_all(&frame_of(10, 0)).await.unwrap();
+            reads(&mut m, frame_of(10, 0)).await;
             m.write_all(b"o").await.unwrap();
             reads(&mut c, "o").await;
         }
@@ -888,7 +961,7 @@ mod tests {
         x.fin().await;
     }
 
-    // Мутация: продлевать на каждый байт → красный.
+    // Мутация: продлевать на каждый кадр → красный.
     #[tokio::test]
     async fn proxy_client_input_slides_at_most_once_a_minute() {
         let x = px().await;
@@ -896,11 +969,75 @@ mod tests {
         let (addr, _stop, _served) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
         pass(MIN / 2).await;
-        c.write_all(b"i").await.unwrap();
-        reads(&mut m, "i").await;
+        c.write_all(&frame_of(2, 1)).await.unwrap();
+        reads(&mut m, frame_of(2, 1)).await;
         pass(60 * MIN - MIN / 2).await;
         ends(&mut c).await;
         x.fin().await;
+    }
+
+    // Начало кадра пришло вместе с рукопожатием. Мутация: не разбирать его → кадр не узнан, красный.
+    #[tokio::test]
+    async fn proxy_client_frame_split_by_handshake_slides_session() {
+        let d = TmpDir::new("proxy");
+        let (sessions, _) = session::Sessions::load(d.join("auth.json"), 60 * MIN, || 1);
+        let token = sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
+        let Lookup::Live(lease) = sessions.lookup(&token) else { panic!("сессии нет") };
+        let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+        // Без первого байта такой кадр сошёл бы за служебный.
+        let f = frame_of(2, 8);
+        let head = Bytes::copy_from_slice(&f[..1]);
+        let t = tokio::spawn(async move { tunnel((c, head), (m, Bytes::new()), &Entry::Session(lease)).await });
+        reads(&mut m_far, &f[..1]).await;
+        pass(30 * MIN).await;
+        c_far.write_all(&f[1..]).await.unwrap();
+        reads(&mut m_far, &f[1..]).await;
+        pass(59 * MIN).await;
+        assert!(sessions.peek(&token).is_some());
+        pass(MIN).await;
+        soon(t).await.unwrap();
+    }
+
+    // Мутации: служебные — тоже данные; данные — только двоичные → красный.
+    #[test]
+    fn frames_only_data_opcodes_count() {
+        for (opcode, data) in [(0, true), (1, true), (2, true), (8, false), (9, false), (10, false)] {
+            assert_eq!(Frames::default().data(&frame_of(opcode, 3)), data, "{opcode}");
+        }
+    }
+
+    // Кадр узнан на последнем байте заголовка, как бы ни пришли байты, и следующий — на своём месте. Мутации:
+    // начало заголовка забывается между чтениями; длина 126 и 127 — сама по себе; порядок её байт; тело не
+    // пропускается → красный.
+    #[test]
+    fn frames_header_split_by_byte_and_long_lengths() {
+        for (len, header) in [(0, 6), (125, 6), (126, 8), (300, 8), (65_535, 8), (65_536, 14), (70_000, 14)] {
+            for opcode in [2, 10] {
+                let stream = [frame_of(opcode, len), frame_of(1, 0)].concat();
+                let want = if opcode == 2 { vec![header, header + len + 6] } else { vec![header + len + 6] };
+                let mut f = Frames::default();
+                let at: Vec<usize> = (1..=stream.len()).filter(|n| f.data(&stream[n - 1..*n])).collect();
+                assert_eq!(at, want, "{opcode} {len}");
+            }
+        }
+    }
+
+    // Мутация: смотреть только первый кадр чтения → красный.
+    #[test]
+    fn frames_two_in_one_read() {
+        let (pong, data) = (frame_of(10, 2), frame_of(2, 2));
+        for (read, want) in [([&pong[..], &data].concat(), true), ([&data[..], &pong].concat(), true), ([&pong[..], &pong].concat(), false)] {
+            assert_eq!(Frames::default().data(&read), want);
+        }
+    }
+
+    // Мутации: кадр без маски; неизвестный код — годные → красный.
+    #[test]
+    fn frames_after_a_bad_one_do_not_count() {
+        for bad in [&[0x82, 0][..], &[0x83, 0x80, 0, 0, 0, 0], &[0x8b, 0x80, 0, 0, 0, 0]] {
+            let mut f = Frames::default();
+            assert!(!f.data(bad) && !f.data(&frame_of(2, 1)), "{bad:?}");
+        }
     }
 
     // Мутация: аренда и у публичных путей → красный.
@@ -1021,7 +1158,7 @@ mod tests {
             let (mut far, mut near) = tokio::io::duplex(sent.len() * 2);
             let (mut mr, _mw) = m.split();
             {
-                let mut p = std::pin::pin!(pump(Bytes::new(), &mut mr, &mut near, || ()));
+                let mut p = std::pin::pin!(pump(Bytes::new(), &mut mr, &mut near, |_| ()));
                 let starved = std::future::poll_fn(|cx| {
                     for _ in 0..burn {
                         if let Poll::Ready(unit) = coop::poll_proceed(cx) {
