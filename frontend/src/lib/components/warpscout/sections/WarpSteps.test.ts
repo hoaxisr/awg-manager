@@ -898,6 +898,7 @@ describe('WarpSteps', () => {
 					),
 				).toBe(true),
 			);
+			expect(get(notifications).some((n) => n.type === 'success')).toBe(false);
 		});
 
 		it('creates without watching when the switch is off and treats that as an edit', async () => {

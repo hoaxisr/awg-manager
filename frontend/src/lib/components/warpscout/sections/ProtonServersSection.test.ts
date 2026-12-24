@@ -141,6 +141,7 @@ describe('ProtonServersSection', () => {
 				),
 			).toBe(true),
 		);
+		expect(get(notifications).some((n) => n.type === 'success')).toBe(false);
 	});
 
 	it('explains what watching the connection changes and keeps the tunnel kind under «Дополнительно»', () => {
