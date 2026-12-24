@@ -8,7 +8,7 @@
 	import { formatBytes } from '$lib/utils/format';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
-	import { failures, progressText, refusal, rightText, thirdFailureTitle, titleOf } from './view';
+	import { engineText, failures, progressText, refusal, rightText, thirdFailureTitle, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -24,7 +24,8 @@
 	const probing = $derived(operation?.kind === 'probe');
 	const pending = $derived(catalog?.pending ?? null);
 
-	const title = (name: string) => (catalog ? titleOf(name, components.list ?? [], catalog, locale.current, components.third) : name);
+	const title = (name: string) => (catalog ? titleOf(name, components.list ?? [], catalog, locale.current) : name);
+	const engine = $derived(catalog && pending ? engineText(pending, components.list ?? [], catalog, locale.current) : null);
 	const names = (all: string[]) => all.map(title).join(', ');
 	const size = (bytes: number) => formatBytes(bytes, 1);
 
@@ -103,7 +104,14 @@
 			</Button>
 		</div>
 	{:else if pending}
-		{@render row(m.components_third_name(), pending.title[locale.current])}
+		<div class="kv-row">
+			<span class="kv-label">{m.components_third_name()}</span>
+			<span class="kv-value">
+				<span>{pending.title[locale.current]}</span>
+				<!-- Название выбирает автор, а установленное заменит именно имя. -->
+				{#if pending.name !== pending.title[locale.current]}<span class="kv-muted">{pending.name}</span>{/if}
+			</span>
+		</div>
 		{#if pending.author}{@render row(m.components_third_author(), pending.author)}{/if}
 		<div class="kv-row">
 			<span class="kv-label">{m.components_third_version()}</span>
@@ -120,6 +128,7 @@
 		{@render row(m.components_third_rights(), pending.capabilities.map(rightText).join(', ') || m.components_third_rights_none())}
 		{#if pending.public.length}{@render row(m.components_third_public(), pending.public.join(', '), true)}{/if}
 		{#if pending.requires.modules.length}{@render row(m.components_third_requires(), names(pending.requires.modules))}{/if}
+		{#if engine}{@render row(m.components_third_engine(), engine)}{/if}
 		{@render row(
 			m.components_third_size(),
 			m.components_third_size_value({ size: size(pending.size), unpacked: size(pending.unpackedSize) }),

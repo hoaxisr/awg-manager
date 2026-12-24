@@ -95,12 +95,33 @@ describe('окно причины', () => {
 	});
 
 	it('uninstall asks and sends the chosen settings', async () => {
-		await show([failed({ actions: ['uninstall'] })]);
+		await show([failed({ actions: ['reset', 'uninstall'] })]);
 		await click('Терминал: причина');
 		await click('Удалить');
 		await fireEvent.click(screen.getByRole('checkbox'));
 		await click('Удалить');
-		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'delete');
+		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'delete', false);
+	});
+
+	it('a damaged component is removed at once: it has nothing to clean up with', async () => {
+		await show([failed({ actions: ['install', 'uninstall'] })]);
+		await click('Терминал: причина');
+		await click('Удалить');
+		await click('Удалить');
+		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'keep', true);
+	});
+
+	it('is locked while an operation from another window runs, but not while a third-party one downloads', async () => {
+		const { state } = await show([failed()]);
+		await click('Терминал: причина');
+		const start = async (operation: CatalogView['operation']) => {
+			api.getCatalog.mockResolvedValue(catalog({ operation }));
+			await state.reload();
+			await settled();
+			return button('Запустить').disabled;
+		};
+		expect(await start(applying([{ name: 'tg', kind: 'install', state: 'running' }, { name: 'terminal', kind: 'uninstall', state: 'pending' }]))).toBe(true);
+		expect(await start(single(null, 'probe'))).toBe(false);
 	});
 
 	it('a refusal stays in the modal with components named by title', async () => {
@@ -208,15 +229,13 @@ describe('сторонний', () => {
 	});
 
 	it('a failure of a new one stays on the page', async () => {
-		const { state } = await show([], { pending: pending() });
-		api.getCatalog.mockResolvedValue(catalog({ operation: single('x-foo', 'install') }));
-		await state.reload();
-		await settled();
+		const { state } = await show([], { operation: { ...single('x-foo', 'install'), title: both('Foo') } });
 		expect(screen.getByRole('cell', { name: 'Foo Сторонний' })).toBeTruthy();
 		api.getCatalog.mockResolvedValue(catalog({ probeError: { kind: 'install', name: 'x-foo', title: both('Foo'), code: 'internal', message: 'E current: занято' } }));
 		await state.reload();
 		await settled();
-		expect(screen.getByRole('alert').querySelector('p')?.textContent).toBe('Не удалось установить «Foo»: E current: занято.');
+		expect(screen.getByRole('alert').querySelector('p')?.textContent).toBe('Не удалось установить «Foo»: внутренняя ошибка AWG Manager.');
+		expect(screen.getByRole('alert').querySelector('details')?.textContent).toContain('E current: занято');
 	});
 
 	it('a failure met on arrival is shown with its advice', async () => {
@@ -372,18 +391,16 @@ describe('ход', () => {
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
-	// Номера после перезапуска ядра идут заново.
-	it('an operation with the number of a cancelled one can be cancelled', async () => {
+	// Ядро перезапустилось и начало своё раньше, чем страница увидела конец прерванной.
+	it('the next operation can be cancelled even if the end of the cancelled one was missed', async () => {
 		const { state } = await show([], { operation: applying(steps('install'), { id: 1 }) });
 		await click('Отменить установку');
 		await settled();
-		for (const operation of [null, applying(steps('install'), { id: 1 })]) {
-			api.getCatalog.mockResolvedValue(catalog({ operation }));
-			await state.reload();
-			await settled();
-		}
+		api.getCatalog.mockResolvedValue(catalog({ operation: applying(steps('install'), { id: 2 }) }));
+		await state.reload();
+		await settled();
 		await click('Отменить установку');
-		expect(api.abortOperation).toHaveBeenCalledTimes(2);
+		expect(api.abortOperation).toHaveBeenLastCalledWith(2);
 	});
 
 	it('a refused cancel can be sent again', async () => {
@@ -400,21 +417,33 @@ describe('ход', () => {
 describe('отказы', () => {
 	const errors = (e: Partial<ModuleError>) => ({
 		modules: [entry('terminal')],
-		errors: { terminal: { code: 'internal', message: 'E x', kind: 'install' as const, ...e } },
+		errors: { terminal: { code: 'internal', message: 'E x', force: false, settings: 'keep', kind: 'install', ...e } as ModuleError },
 	});
 
-	it('failure banner offers force only for hook_failed and warns before sending', async () => {
-		await show([terminal()], errors({ code: 'hook_failed', kind: 'uninstall' }));
+	it('failure banner offers force where it helps and warns before sending', async () => {
+		await show([terminal()], errors({ code: 'hook_failed', kind: 'uninstall', force: true }));
 		expect(screen.getByRole('alert').textContent).toContain('Не удалось удалить «Терминал»: компонент не убрал свои правила.');
 		await click('Удалить всё равно');
 		expect(api.uninstallModule).not.toHaveBeenCalled();
 		expect(screen.getByText('Правила компонента могли остаться до перезагрузки роутера.')).toBeTruthy();
+		expect(screen.getByText('Настройки компонента сохранятся.')).toBeTruthy();
 		await click('Удалить всё равно');
 		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'keep', true);
 	});
 
-	it('other failures have no force', async () => {
-		await show([terminal()], errors({ code: 'download_failed' }));
+	it('the choice about the settings survives the failure', async () => {
+		await show([terminal()], errors({ code: 'ndms_rejected', kind: 'uninstall', force: true, settings: 'delete' }));
+		await click('Повторить');
+		expect(api.uninstallModule).toHaveBeenLastCalledWith('terminal', 'delete', undefined);
+		await settled();
+		await click('Удалить всё равно');
+		expect(screen.getByText('Настройки компонента будут удалены.')).toBeTruthy();
+		await click('Удалить всё равно');
+		expect(api.uninstallModule).toHaveBeenLastCalledWith('terminal', 'delete', true);
+	});
+
+	it('a failure force does not get past has no such button', async () => {
+		await show([terminal()], errors({ code: 'hook_failed', kind: 'uninstall', force: false }));
 		expect(screen.queryByRole('button', { name: 'Удалить всё равно' })).toBeNull();
 	});
 
@@ -437,7 +466,7 @@ describe('отказы', () => {
 	});
 
 	it('nothing can be repeated while an operation runs', async () => {
-		await show([terminal()], { ...errors({ code: 'hook_failed', kind: 'uninstall' }), operation: single('tg', 'install') });
+		await show([terminal()], { ...errors({ code: 'hook_failed', kind: 'uninstall', force: true }), operation: single('tg', 'install') });
 		expect(button('Повторить').disabled).toBe(true);
 		expect(button('Удалить всё равно').disabled).toBe(true);
 	});

@@ -49,7 +49,7 @@
 	});
 	const apply = new Request();
 
-	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current, components.third) : name);
+	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current) : name);
 	const size = (bytes: number) => formatBytes(bytes, 1);
 
 	function pick(name: string, on: boolean): void {
@@ -74,6 +74,7 @@
 	hasUnsavedChanges={() => changed}
 	{onclose}
 >
+	{#if catalog && !catalog.modules.length}<p class="unread">{m.components_catalog_unread()}</p>{/if}
 	{#each groups as group (group.id)}
 		<h3 class="group">{group.label}</h3>
 		{#each group.items as item (item.name)}
@@ -128,6 +129,11 @@
 </Modal>
 
 <style>
+	.unread {
+		margin: 0 0 14px;
+		font-size: 14px;
+	}
+
 	.group {
 		margin: 0;
 		padding: 10px 12px;

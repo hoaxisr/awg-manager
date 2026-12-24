@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleRow, Progress } from '$lib/api/coreModules';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { ComponentsState } from './componentsState.svelte';
-import { catalog, pending, row, single } from './fixtures.test-helper';
+import { catalog, row, single } from './fixtures.test-helper';
 
 const { listModules, getCatalog, streams } = vi.hoisted(() => ({
 	listModules: vi.fn<() => Promise<ModuleRow[]>>(),
@@ -165,17 +165,6 @@ describe('ComponentsState', () => {
 		expect(state.progress).toEqual(progress);
 		await state.reload();
 		expect(state.progress).toBeNull();
-	});
-
-	it('remembers the title of a downloaded third-party component while it is installed', async () => {
-		const see = async (over: Parameters<typeof catalog>[0]) => {
-			getCatalog.mockResolvedValue(catalog(over));
-			await state.reload();
-			return state.third?.title.ru;
-		};
-		expect(await see({})).toBeUndefined();
-		expect(await see({ pending: pending() })).toBe('Foo');
-		expect(await see({ operation: single('x-foo', 'install') })).toBe('Foo');
 	});
 
 	it('stop drops every subscription', async () => {

@@ -20,6 +20,8 @@ export interface ModuleRow {
 	state: ModuleState;
 	reason?: string;
 	waitingFor?: { kind: string; id: string };
+	/** У движка: группа и компонент, который в ней сейчас включён. */
+	exclusive?: { group: string; holder?: string };
 	stderrTail?: string[];
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
@@ -46,9 +48,12 @@ export interface OpError {
 }
 
 /** Отказ операции над компонентом; `kind` — что не вышло. */
-export interface ModuleError extends OpError {
-	kind: 'install' | 'uninstall';
-}
+export type ModuleError = OpError &
+	(
+		| { kind: 'install' }
+		/** `force` — «Удалить всё равно» обойдёт этот отказ; `settings` — что просили, повтор шлёт то же. */
+		| { kind: 'uninstall'; force: boolean; settings: KeepSettings }
+	);
 
 /** Отказ загрузки по ссылке или установки нового стороннего; имя и название — если их успели прочитать. */
 export interface ThirdError extends OpError {
@@ -67,6 +72,8 @@ export interface Operation {
 	id: number;
 	/** `null` — загрузка стороннего, имя ещё не известно. */
 	name: string | null;
+	/** Только у ставимого стороннего: ни в каталоге, ни в списке его ещё нет. */
+	title?: L10n;
 	kind: 'install' | 'uninstall' | 'probe';
 	/** Только у набора, пока его не прервали. */
 	cancellable: boolean;
@@ -83,6 +90,8 @@ export interface Pending {
 	sha256: string;
 	capabilities: string[];
 	public: string[];
+	/** Движок: включён может быть только один из группы; `locks` — службы вне AWG Manager, которым он мешает. */
+	exclusive?: { group: string; locks: { title: string }[] };
 	requires: { modules: string[]; kmod: boolean };
 	missing: string[];
 	size: number;

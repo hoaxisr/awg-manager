@@ -77,6 +77,15 @@ describe('строки', () => {
 	});
 });
 
+it('an unread catalog is told about', async () => {
+	await show();
+	expect(screen.queryByText(/не прочитан/)).toBeNull();
+	cleanup();
+	await show({ modules: [] });
+	expect(screen.getByText('Список компонентов этого выпуска не прочитан. Новые сейчас не поставить, установленные можно удалить.')).toBeTruthy();
+	expect(mark('FIRC')).toBe('Установлен');
+});
+
 describe('применить', () => {
 	it('sends both lists and closes on 202', async () => {
 		const { onclose } = await show();

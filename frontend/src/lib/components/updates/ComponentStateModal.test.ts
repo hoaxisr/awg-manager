@@ -54,6 +54,22 @@ describe('ComponentStateModal', () => {
 		expect(onaction).toHaveBeenCalledExactlyOnceWith('uninstall', 'keep');
 	});
 
+	it('says what becomes of the settings', async () => {
+		open({ actions: ['start', 'reset', 'uninstall'] });
+		await click('Удалить');
+		expect(screen.getByText('Настройки компонента сохранятся.')).toBeTruthy();
+		expect(screen.queryByText(/повреждены/)).toBeNull();
+		await fireEvent.click(screen.getByRole('checkbox'));
+		expect(screen.getByText('Настройки компонента будут удалены.')).toBeTruthy();
+		expect(screen.queryByText('Настройки компонента сохранятся.')).toBeNull();
+	});
+
+	it('warns that a damaged one leaves its rules', async () => {
+		open({ actions: ['install', 'uninstall'] });
+		await click('Удалить');
+		expect(screen.getByText(/^Файлы компонента повреждены.*правила могли остаться до перезагрузки роутера\.$/)).toBeTruthy();
+	});
+
 	it('is locked while a request is in flight and shows a refusal', () => {
 		open({ actions: ['start', 'install'] }, { busy: true, error: new Error('идёт другая операция') });
 		for (const name of ['Запустить', 'Переустановить']) expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true);

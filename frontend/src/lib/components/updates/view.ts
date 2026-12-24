@@ -1,5 +1,5 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogEntry, CatalogView, L10n, ModuleError, ModuleRow, OpError, Pending, Progress, Step, ThirdError } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Pending, Progress, Step, ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 
@@ -21,12 +21,10 @@ type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
 
 const entryOf = (cat: CatalogView, name: string) => cat.modules.find((e) => e.name === name);
 
-/** Последний скачанный сторонний: пока он ставится, ядро называет только внутреннее имя. */
-export type Third = Pick<Pending, 'name' | 'title'> | undefined;
-
-export function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang, third?: Third): string {
-	const known = list.find((r) => r.name === name) ?? entryOf(cat, name) ?? (third?.name === name ? third : undefined);
-	return known?.title[locale] ?? name;
+export function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang): string {
+	const op = cat.operation;
+	const known = list.find((r) => r.name === name) ?? entryOf(cat, name) ?? (op?.name === name ? op : undefined);
+	return known?.title?.[locale] ?? name;
 }
 
 /** Шаги, которые идут или ещё начнутся. */
@@ -46,6 +44,8 @@ export function progressText(p: Progress): string {
 	switch (p.step) {
 		case 'download': {
 			const mib = (bytes: number) => (bytes / MIB).toLocaleString(currentLocale.current, { maximumFractionDigits: 1 });
+			// Размер стороннего знает только сервер, и говорит его не каждый.
+			if (p.total === 0) return m.components_progress_downloaded({ done: mib(p.done) });
 			return m.components_progress_download({ done: mib(p.done), total: mib(p.total) });
 		}
 		case 'verify':
@@ -68,7 +68,7 @@ function stepStatus(step: Step, progress: Progress | null): Status {
  * Файлы негодны. `version` не признак: ядро называет её и у повреждённого, если манифест прочитан. Признак —
  * действия: `reset` у остановившегося ядро не даёт только без годных файлов (пустой список — идёт операция).
  */
-const isBroken = (row: ModuleRow) => row.state === 'failed' && row.actions.length > 0 && !row.actions.includes('reset');
+export const isBroken = (row: ModuleRow) => row.state === 'failed' && row.actions.length > 0 && !row.actions.includes('reset');
 
 function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
 	switch (row.state) {
@@ -94,9 +94,9 @@ function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
 }
 
 /** `locale` — язык названий и описаний из ядра. */
-export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progress | null, locale: Lang, third?: Third): TableRow[] {
+export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progress | null, locale: Lang): TableRow[] {
 	const steps = activeSteps(cat);
-	const title = (name: string) => titleOf(name, list, cat, locale, third);
+	const title = (name: string) => titleOf(name, list, cat, locale);
 	const rows = list.map((row): TableRow => {
 		const step = steps.find((s) => s.name === row.name);
 		const thirdParty = row.source === 'thirdParty';
@@ -132,10 +132,23 @@ export interface Failure {
 	hint: string;
 	/** Причина словами ядра — под раскрытием. */
 	technical: string;
-	/** Что не вышло и что повторяет `retry`. */
-	kind: ModuleError['kind'];
+	/** Не вышло удаление — что просили сделать с настройками: `retry` и `force` шлют то же. `null` — не вышла установка. */
+	settings: KeepSettings | null;
 	actions: ('retry' | 'force')[];
 }
+
+/** Коды, к которым совета нет; что именно случилось, говорит ядро под раскрытием. */
+const CAUSES: Record<string, () => string> = {
+	not_found: m.components_fail_not_found,
+	// Кроме ссылки на архив, вводить на странице нечего.
+	invalid_body: m.components_fail_link,
+	conflict: m.components_fail_conflict,
+	unavailable: m.components_fail_unavailable,
+	version_mismatch: m.components_fail_version,
+	internal: m.components_fail_internal,
+	ndms_rejected: m.components_fail_ndms_rejected,
+	ndms_timeout: m.components_fail_ndms_timeout,
+};
 
 /** О чём отказ: о наборе целиком, о стороннем — у него свой автор и повтора рядом нет — или об одном своём. */
 type About = 'set' | 'third' | 'own';
@@ -167,12 +180,12 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 		case 'hook_failed':
 			return { text: m.components_fail_hook(), hint: '' };
 		default:
-			return { text: e.message, hint: '' };
+			return { text: CAUSES[e.code]?.() ?? e.message, hint: '' };
 	}
 }
 
-function failureTitle(name: string, kind: Failure['kind'], absent: boolean): string {
-	if (kind === 'uninstall') return m.components_fail_uninstall({ name });
+function failureTitle(name: string, removal: boolean, absent: boolean): string {
+	if (removal) return m.components_fail_uninstall({ name });
 	return absent ? m.components_fail_install({ name }) : m.components_fail_update({ name });
 }
 
@@ -184,13 +197,16 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 		const actions: Failure['actions'] = [];
 		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
 		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : !absent) actions.push('retry');
-		if (e.code === 'hook_failed') actions.push('force');
+		if (e.kind === 'uninstall' && e.force) actions.push('force');
+		// Уборку повреждённого и запустить нечем: «не убрал свои правила» было бы не о том.
+		const damaged = e.code === 'hook_failed' && row !== undefined && isBroken(row);
 		return {
 			name,
-			title: failureTitle(title(name), e.kind, absent),
+			title: failureTitle(title(name), e.kind === 'uninstall', absent),
 			...explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own'),
+			...(damaged ? { text: m.components_fail_broken() } : {}),
 			technical: e.message,
-			kind: e.kind,
+			settings: e.kind === 'uninstall' ? e.settings : null,
 			actions,
 		};
 	});
@@ -217,6 +233,17 @@ const RIGHTS: Record<string, () => string> = {
 
 /** Право словами; незнакомое (панель старше ядра) — как есть: скрыть его нельзя. */
 export const rightText = (right: string): string => RIGHTS[right]?.() ?? right;
+
+/** Чему мешает скачанный движок. Установка включённый не меняет: право переходит, только когда прежний выключат. */
+export function engineText(p: Pending, list: ModuleRow[], cat: CatalogView, locale: Lang): string | null {
+	if (!p.exclusive) return null;
+	const { group, locks } = p.exclusive;
+	const rivals = list.filter((r) => r.name !== p.name && r.exclusive?.group === group);
+	const names = [...new Set([...rivals.map((r) => r.title[locale]), ...locks.map((l) => l.title)])].join(', ');
+	const on = rivals[0]?.exclusive?.holder;
+	const text = names ? m.components_third_engine_with({ names }) : m.components_third_engine_alone();
+	return on && on !== p.name ? `${text} ${m.components_third_engine_on({ name: titleOf(on, list, cat, locale) })}` : text;
+}
 
 /** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */
 export function refusal(e: unknown, title: (name: string) => string, about: About = 'own'): { error: unknown; note?: string } {

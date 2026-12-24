@@ -8,7 +8,7 @@
 	import ComponentStateModal from './ComponentStateModal.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
-	import { failures, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
+	import { failures, isBroken, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -23,9 +23,9 @@
 
 	const list = $derived(components.list ?? []);
 	const catalog = $derived(components.catalog);
-	const rows = $derived(catalog ? tableRows(list, catalog, components.progress, locale.current, components.third) : []);
+	const rows = $derived(catalog ? tableRows(list, catalog, components.progress, locale.current) : []);
 	const failed = $derived(catalog ? failures(list, catalog, locale.current) : []);
-	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current, components.third) : name);
+	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current) : name);
 	const thirdFailed = $derived(catalog && thirdFailure(catalog, title, locale.current));
 
 	/** «Скрыть» у отказа стороннего: до перечитывания он ещё на странице. */
@@ -54,15 +54,14 @@
 		operation !== null && (operation.steps.length > 0 ? operation.steps : [operation]).every((s) => s.kind === 'uninstall'),
 	);
 
-	/** Операция, которую отменяли: кнопка занята, пока та не закончится или ядро не откажет. */
+	/**
+	 * Операция, которую отменяли: кнопка занята, пока та не закончится или ядро не откажет. Сбрасывать номер незачем:
+	 * другой операции он не достанется и после перезапуска ядра.
+	 */
 	let abortedId = $state<number | null>(null);
 	const aborts = new Request();
 	const mine = $derived(operation !== null && operation.id === abortedId);
 	const aborting = $derived(mine && !aborts.error);
-	// После перезапуска ядра номера идут заново: без сброса новая операция показалась бы отменяемой.
-	$effect(() => {
-		if (!operation) abortedId = null;
-	});
 
 	function abort(id: number): void {
 		if (aborting || aborts.busy) return;
@@ -104,7 +103,8 @@
 		actedName = name;
 		const done = await acts.run(async () => {
 			if (action === 'install') await installModule(name);
-			else if (action === 'uninstall') await uninstallModule(name, settings);
+			// Уборку повреждённого ядро выполнить не может и без `force` откажет: спрашивать дважды не о чем.
+			else if (action === 'uninstall') await uninstallModule(name, settings, list.some((r) => r.name === name && isBroken(r)));
 			else await moduleAction(name, action as 'start' | 'stop' | 'reset');
 		});
 		const here = done && openName === name;
@@ -120,17 +120,17 @@
 	let retried = $state<string | null>(null);
 	let forcing = $state<Failure | null>(null);
 
-	async function again({ name, kind }: Pick<Failure, 'name' | 'kind'>, force?: boolean): Promise<void> {
+	async function again({ name, settings }: Failure, force?: boolean): Promise<void> {
 		retried = name;
 		await retries.run(async () => {
-			await (kind === 'uninstall' ? uninstallModule(name, 'keep', force) : installModule(name));
+			await (settings === null ? installModule(name) : uninstallModule(name, settings, force));
 			await components.reload();
 		});
 	}
 
 	function force(): void {
 		if (!forcing) return;
-		void again({ name: forcing.name, kind: 'uninstall' }, true);
+		void again(forcing, true);
 		forcing = null;
 	}
 </script>
@@ -266,7 +266,7 @@
 	<ComponentStateModal
 		row={openRow}
 		shown={openShown}
-		busy={acts.busy}
+		busy={acts.busy || operation !== null}
 		{...refusal(actedHere ? acts.error : null, title)}
 		onaction={(action, settings) => void act(openRow.name, action, settings)}
 		onclose={close}
@@ -277,6 +277,7 @@
 	open={forcing !== null}
 	title={m.components_uninstall_title({ name: forcing ? title(forcing.name) : '' })}
 	message={m.components_force_message()}
+	secondary={forcing?.settings === 'delete' ? m.components_own_settings_deleted() : m.components_own_settings_kept()}
 	confirmLabel={m.components_force()}
 	onConfirm={force}
 	onClose={() => (forcing = null)}

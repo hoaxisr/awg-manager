@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CatalogEntry, CatalogView, ModuleError, ModuleRow, Progress, ThirdError } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, KeepSettings, ModuleError, ModuleRow, OpError, Progress, ThirdError } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
-import { applying, both, catalog, entry, row, single, takes } from './fixtures.test-helper';
-import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, thirdFailure, toggle } from './view';
+import { applying, both, catalog, entry, pending, row, single, takes } from './fixtures.test-helper';
+import { actionLabel, carryChecked, engineText, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, thirdFailure, toggle } from './view';
 
 const MIB = 1024 * 1024;
 
@@ -121,12 +121,10 @@ describe('tableRows', () => {
 	});
 
 	it('a third-party component being installed is called by its title', () => {
-		const cat = catalog({ modules: [entry('tg')], operation: single('x-foo', 'install') });
-		const third = { name: 'x-foo', title: both('Чужой') };
-		const [coming] = tableRows([], cat, null, 'ru', third);
+		const cat = catalog({ modules: [entry('tg')], operation: { ...single('x-foo', 'install'), title: both('Чужой') } });
+		const [coming] = tableRows([], cat, null, 'ru');
 		expect([coming.title, coming.thirdParty]).toEqual(['Чужой', true]);
-		expect(tableRows([], cat, null, 'ru', { ...third, name: 'x-bar' })[0].title).toBe('x-foo');
-		expect(tableRows([], { ...cat, operation: single('tg', 'install') }, null, 'ru', third)[0].thirdParty).toBe(false);
+		expect(tableRows([], { ...cat, operation: single('tg', 'install') }, null, 'ru')[0].thirdParty).toBe(false);
 	});
 
 	it('tableRows links only components with a menu', () => {
@@ -148,8 +146,9 @@ describe('tableRows', () => {
 
 describe('failures', () => {
 	const cat = (errors: Record<string, ModuleError>) => catalog({ modules: [entry('tg', { title: both('Телеграм') })], errors });
-	const one = (e: Omit<ModuleError, 'kind'> & Partial<ModuleError>, list: ModuleRow[] = []) =>
-		failures(list, cat({ tg: { kind: 'install', ...e } }), 'ru')[0];
+	const one = (e: OpError, list: ModuleRow[] = []) => failures(list, cat({ tg: { kind: 'install', ...e } }), 'ru')[0];
+	const removal = (e: OpError & { force?: boolean; settings?: KeepSettings }, list: ModuleRow[] = []) =>
+		failures(list, cat({ tg: { kind: 'uninstall', force: false, settings: 'keep', ...e } }), 'ru')[0];
 
 	it('failures explains no_space with numbers and advice', () => {
 		const e = { code: 'no_space', message: 'не хватает места', details: { need: 9 * MIB, have: 6 * MIB } };
@@ -159,7 +158,7 @@ describe('failures', () => {
 			text: 'мало места',
 			hint: 'Нужно 9 МБ, свободно 6 МБ. Удалите ненужный компонент или перенесите Entware на USB-диск.',
 			technical: 'не хватает места',
-			kind: 'install',
+			settings: null,
 			actions: ['retry'],
 		});
 		expect(one({ code: 'no_space', message: 'закончилось место' }).hint).toBe(
@@ -180,30 +179,42 @@ describe('failures', () => {
 		}
 	});
 
-	it('failures offers force only for hook_failed', () => {
+	it('force is offered when the core says it helps, whatever the code', () => {
 		const tg = row('tg', { title: both('Телеграм') });
-		expect(one({ code: 'hook_failed', message: 'E x', kind: 'uninstall' }, [tg])).toMatchObject({
+		expect(removal({ code: 'hook_failed', message: 'E x', force: true }, [tg])).toMatchObject({
 			title: 'Не удалось удалить «Телеграм»',
 			text: 'компонент не убрал свои правила',
-			kind: 'uninstall',
 			actions: ['retry', 'force'],
 		});
-		for (const code of ['no_space', 'download_failed', 'hash_mismatch', 'bad_archive', 'internal', 'conflict']) {
-			expect(one({ code, message: 'x' }, [tg]).actions).not.toContain('force');
+		for (const code of ['hook_failed', 'ndms_rejected', 'internal', 'conflict']) {
+			expect(removal({ code, message: 'x', force: true }, [tg]).actions).toEqual(['retry', 'force']);
+			expect(removal({ code, message: 'x', force: false }, [tg]).actions).toEqual(['retry']);
 		}
+	});
+
+	it('a removal carries what was asked about the settings', () => {
+		const tg = row('tg');
+		for (const settings of ['keep', 'delete'] as const) expect(removal({ code: 'internal', message: 'x', settings }, [tg]).settings).toBe(settings);
+		expect(one({ code: 'internal', message: 'x' }, [tg]).settings).toBeNull();
+	});
+
+	it('damaged files are named as the cause, not the rules left behind', () => {
+		const e = { code: 'hook_failed', message: 'файлы компонента повреждены', force: true };
+		expect(removal(e, [row('tg', { state: 'failed', actions: ['install', 'uninstall'] })]).text).toBe('файлы компонента повреждены');
+		expect(removal(e, [row('tg', { state: 'failed', actions: ['start', 'reset', 'install', 'uninstall'] })]).text).toBe('компонент не убрал свои правила');
 	});
 
 	it('retry repeats what the core says failed', () => {
 		const tg = row('tg', { title: both('Телеграм') });
 		const e = { code: 'internal', message: 'x' };
-		expect(one({ ...e, kind: 'install' })).toMatchObject({ title: 'Не удалось установить «Телеграм»', kind: 'install', actions: ['retry'] });
-		expect(one({ ...e, kind: 'install' }, [tg])).toMatchObject({ title: 'Не удалось обновить «Телеграм»', kind: 'install', actions: ['retry'] });
-		expect(one({ ...e, kind: 'uninstall' }, [tg])).toMatchObject({ title: 'Не удалось удалить «Телеграм»', kind: 'uninstall', actions: ['retry'] });
+		expect(one(e)).toMatchObject({ title: 'Не удалось установить «Телеграм»', settings: null, actions: ['retry'] });
+		expect(one(e, [tg])).toMatchObject({ title: 'Не удалось обновить «Телеграм»', settings: null, actions: ['retry'] });
+		expect(removal(e, [tg])).toMatchObject({ title: 'Не удалось удалить «Телеграм»', settings: 'keep', actions: ['retry'] });
 	});
 
 	it('nothing is offered where a retry is impossible', () => {
 		// Удалился, но не до конца: второй раз не удалить, а ставить заново никто не просил.
-		expect(one({ code: 'internal', message: 'x', kind: 'uninstall' }).actions).toEqual([]);
+		expect(removal({ code: 'internal', message: 'x' }).actions).toEqual([]);
 		// Сторонний: повтор взял бы прежнюю ссылку.
 		const errors = { 'x-foo': { code: 'download_failed', message: 'x', kind: 'install' as const } };
 		expect(failures([row('x-foo', { source: 'thirdParty' })], cat(errors), 'ru')[0].actions).toEqual([]);
@@ -226,6 +237,21 @@ describe('failures', () => {
 			technical: e.message,
 			actions: ['retry'],
 		});
+	});
+
+	it.each([
+		['conflict', 'сейчас это сделать нельзя', 'this cannot be done right now'],
+		['unavailable', 'AWG Manager перезапускается или роутер не отвечает', 'AWG Manager is restarting or the router is not responding'],
+		['version_mismatch', 'компонент собран для другой версии AWG Manager', 'the component was built for another version of AWG Manager'],
+		['internal', 'внутренняя ошибка AWG Manager', 'an internal error of AWG Manager'],
+		['ndms_rejected', 'роутер отказал', 'the router refused'],
+		['ndms_timeout', 'роутер не ответил вовремя', 'the router did not answer in time'],
+		['not_found', 'этого уже нет: список компонентов изменился', 'it is gone: the list of components has changed'],
+		['invalid_body', 'ссылка не подходит, нужен адрес https://', 'the link is not suitable, an https:// address is needed'],
+	])('%s is told in the language of the panel, the core words stay under it', (code, ru, en) => {
+		expect(one({ code, message: 'слова ядра' })).toMatchObject({ text: ru, technical: 'слова ядра' });
+		locale.set('en');
+		expect(one({ code, message: 'слова ядра' })).toMatchObject({ text: en, technical: 'слова ядра' });
 	});
 
 	it('unknown code falls back to core message', () => {
@@ -256,6 +282,34 @@ describe('thirdFailure', () => {
 	});
 });
 
+describe('engineText', () => {
+	const engine = (name: string, holder?: string, over: Partial<ModuleRow> = {}) =>
+		row(name, { title: both(`Движок ${name}`), exclusive: { group: 'routing', holder }, ...over });
+	const text = (list: ModuleRow[], locks: string[] = [], over = {}) =>
+		engineText(pending({ exclusive: { group: 'routing', locks: locks.map((title) => ({ title })) }, ...over }), list, catalog(), 'ru');
+
+	it('is silent about a component that is not an engine', () => {
+		expect(engineText(pending(), [engine('a', 'a')], catalog(), 'ru')).toBeNull();
+	});
+
+	it('names what it does not work with and what is turned on', () => {
+		expect(text([row('tg')])).toBe('Включить можно только один движок: другие при нём не работают.');
+		const other = row('dns', { title: both('DNS'), exclusive: { group: 'dns' } });
+		expect(text([engine('a'), engine('b'), other], ['FIRC', 'Движок a'])).toBe(
+			'Включить можно только один движок. Вместе с этим не работают: Движок a, Движок b, FIRC.',
+		);
+		expect(text([engine('a', 'b'), engine('b', 'b')])).toBe(
+			'Включить можно только один движок. Вместе с этим не работают: Движок a, Движок b. ' +
+				'Сейчас включён «Движок b»: установка его не выключит. Чтобы включить этот, сначала выключите тот.',
+		);
+	});
+
+	it('an update does not call its own old version a rival', () => {
+		expect(text([engine('x-foo', 'x-foo')])).toBe('Включить можно только один движок: другие при нём не работают.');
+		expect(text([engine('x-foo', 'x-foo'), engine('a', 'x-foo')])).toBe('Включить можно только один движок. Вместе с этим не работают: Движок a.');
+	});
+});
+
 describe('refusal', () => {
 	const title = (name: string) => (name === 'tg' ? 'Телеграм' : name);
 
@@ -278,7 +332,7 @@ describe('refusal', () => {
 	});
 
 	it('passes the rest as is', () => {
-		expect(failure(refusal({ code: 'conflict', message: 'идёт другая' }, title).error)).toEqual({ reason: 'идёт другая' });
+		expect(failure(refusal({ code: 'frobnicated', message: 'идёт другая' }, title).error)).toEqual({ reason: 'идёт другая' });
 		const lost = new TypeError('Failed to fetch');
 		expect(refusal(lost, title)).toEqual({ error: lost });
 		expect(refusal(null, title)).toEqual({ error: null });

@@ -4,7 +4,7 @@
 	import { m } from '$lib/i18n';
 	import { SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal, Modal } from '$lib/components/ui';
-	import { actionLabel, type TableRow } from './view';
+	import { actionLabel, isBroken, type TableRow } from './view';
 
 	interface Props {
 		row: ModuleRow;
@@ -74,7 +74,7 @@
 <ConfirmModal
 	open={asking === 'uninstall'}
 	title={m.components_uninstall_title({ name: shown.title })}
-	message=""
+	message={isBroken(row) ? m.components_uninstall_broken() : ''}
 	onConfirm={confirmed}
 	onClose={() => (asking = null)}
 >
@@ -82,6 +82,7 @@
 		<input type="checkbox" bind:checked={withSettings} />
 		<span>{m.components_with_settings()}</span>
 	</label>
+	<p class="kept">{withSettings ? m.components_own_settings_deleted() : m.components_own_settings_kept()}</p>
 </ConfirmModal>
 
 <style>
@@ -126,5 +127,11 @@
 		align-items: center;
 		gap: 8px;
 		margin: 0;
+	}
+
+	.kept {
+		margin: 6px 0 0;
+		font-size: 13px;
+		color: var(--color-text-muted);
 	}
 </style>

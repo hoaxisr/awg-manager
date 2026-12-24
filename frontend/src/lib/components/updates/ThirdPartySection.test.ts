@@ -66,7 +66,7 @@ describe('ссылка', () => {
 		api.probeThirdParty.mockRejectedValue(new ApiError('invalid_body', 'нужен адрес https://', 400));
 		await check('http://example.org/a');
 		expect(field().value).toBe('http://example.org/a');
-		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: нужен адрес https://');
+		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: ссылка не подходит, нужен адрес https://');
 	});
 
 	it('is locked while another operation runs', async () => {
@@ -88,7 +88,7 @@ describe('ссылка', () => {
 		await show({}, list);
 		answer({ probeError: { kind: 'probe', name: 'x-foo', title: both('Чужой'), code: 'version_mismatch', message: 'другой контракт' } }, list);
 		await check();
-		expect(screen.getByRole('alert').textContent).toContain('Не удалось проверить архив «Чужой»: другой контракт');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось проверить архив «Чужой»: компонент собран для другой версии AWG Manager');
 	});
 
 	it('a failed replacement of an installed component is shown here', async () => {
@@ -97,16 +97,16 @@ describe('ссылка', () => {
 		answer({ errors: { 'x-foo': { code: 'internal', message: 'файл занят', kind: 'install' } } }, list);
 		await fireEvent.click(button('Установить'));
 		await settled();
-		expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить «Чужой»: файл занят');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить «Чужой»: внутренняя ошибка AWG Manager');
 	});
 
 	it('a later failure of the updated component keeps its own kind', async () => {
 		const list = [row('x-foo', { source: 'thirdParty' })];
 		const { state } = await show({ operation: single('x-foo', 'probe') }, list);
-		answer({ errors: { 'x-foo': { code: 'internal', message: 'файл занят', kind: 'uninstall' } } }, list);
+		answer({ errors: { 'x-foo': { code: 'internal', message: 'файл занят', kind: 'uninstall', force: false, settings: 'keep' } } }, list);
 		await state.reload();
 		await settled();
-		expect(screen.getByRole('alert').textContent).toContain('Не удалось удалить «x-foo»: файл занят');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось удалить «x-foo»: внутренняя ошибка AWG Manager');
 	});
 
 	it('a failed update of an installed component is shown here too', async () => {
@@ -131,6 +131,10 @@ describe('загрузка', () => {
 		state.progress = { name: null, step: 'download', done: MIB, total: 2 * MIB };
 		await settled();
 		expect(screen.getByText('Скачивается, 1 из 2 МБ')).toBeTruthy();
+		// Сервер размера не назвал.
+		state.progress = { name: null, step: 'download', done: 1.5 * MIB, total: 0 };
+		await settled();
+		expect(screen.getByText('Скачивается, 1,5 МБ')).toBeTruthy();
 		answer({});
 		await fireEvent.click(button('Отменить'));
 		await settled();
@@ -169,7 +173,8 @@ describe('скачанное', () => {
 				installedSource: 'https://other.example/foo.tar.zst',
 			}),
 		});
-		expect(value('Название')).toBe('Foo');
+		expect(value('Название')).toBe('Foo x-foo');
+		expect(value('Движок')).toBeUndefined();
 		expect(value('Автор')).toBe('Ivan');
 		expect(value('Версия')).toBe('0.5 установлена 0.4');
 		expect(value('Сейчас установлен из')).toBe('https://other.example/foo.tar.zst');
@@ -180,6 +185,14 @@ describe('скачанное', () => {
 		expect(value('Размер')).toBe('2 МБ, распакованный — 5 МБ');
 		expect(screen.getByText('Не хватает: Телеграм. Без этого компонент не запустится.')).toBeTruthy();
 		expect(screen.getByText('Компонент получит полный доступ к роутеру.')).toBeTruthy();
+	});
+
+	it('an engine says what it does not work with', async () => {
+		const shoes = row('shoes', { title: both('Движок прокси'), exclusive: { group: 'routing', holder: 'shoes' } });
+		await show({ pending: pending({ title: both('x-foo'), exclusive: { group: 'routing', locks: [] } }) }, [shoes]);
+		expect(value('Движок')).toContain('Вместе с этим не работают: Движок прокси. Сейчас включён «Движок прокси»');
+		// Название и есть имя: второй раз не нужно.
+		expect(value('Название')).toBe('x-foo');
 	});
 
 	it('confirm sends the shown sha256', async () => {
