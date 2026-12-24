@@ -164,6 +164,10 @@ type GroupRule struct {
 	Proto   string `json:"proto"`
 	Ports   string `json:"ports"`
 	Comment string `json:"comment"`
+	// Answer — свой ответ на домен, Strategy — закреплённая стратегия desync
+	// (firc 0.10.0). NewRule их не несёт: такое правило заново не добавить.
+	Answer   string          `json:"answer"`
+	Strategy json.RawMessage `json:"strategy"`
 }
 
 // GroupList — подписанный список правил группы. Его правила демон в группе
@@ -196,8 +200,8 @@ type GroupDetail struct {
 	Lists   []GroupList `json:"lists"`
 	Resolve struct {
 		Tunnel *bool `json:"tunnel"`
-		// Server — от одного до четырёх серверов через запятую: адреса и
-		// https://…/dns-query вперемешку.
+		// Server — от одного до четырёх серверов через запятую: адреса,
+		// https://…/dns-query и tls://хост[:порт][#sni] вперемешку.
 		Server string `json:"server"`
 	} `json:"resolve"`
 }

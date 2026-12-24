@@ -15,7 +15,7 @@ type FIRCStatus struct {
 	GroupsComplete      bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
 	Groups              []FIRCGroupStatus `json:"groups"`
 	Package             *FIRCPackage      `json:"package,omitempty" jsonschema:"the firc package behind AWGM Route: what is installed, whether its daemon runs, and the migration from the old runtime. Omitted when it could not be read"`
-	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, block and blackhole — unless outboundsIncomplete is set"`
+	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, hosts, block and blackhole — unless outboundsIncomplete is set"`
 	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read, or there are more interfaces than fit: an interface missing from outbounds may still be a tunnel"`
 }
 
@@ -96,7 +96,7 @@ type FIRCGroupStatus struct {
 	ID                  string   `json:"id"`
 	Name                string   `json:"name" jsonschema:"user supplied group label"`
 	Enabled             bool     `json:"enabled" jsonschema:"enabled in the reported configuration"`
-	ConfiguredOutbounds []string `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions"`
+	ConfiguredOutbounds []string `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, hosts, block and blackhole are special actions"`
 	Live                *bool    `json:"live,omitempty" jsonschema:"fircd's observed group health; omitted when unknown"`
 	ActiveOutbound      string   `json:"activeOutbound,omitempty" jsonschema:"egress reported by fircd for an enabled live routing group; omitted when unconfirmed or when the group only resolves DNS or drops traffic"`
 }
@@ -1305,7 +1305,7 @@ type FIRCGroupDetail struct {
 	ID                  string            `json:"id"`
 	Name                string            `json:"name" jsonschema:"user supplied group label"`
 	Enabled             bool              `json:"enabled"`
-	ConfiguredOutbounds []string          `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions. The egress in use now is in get_firc_status"`
+	ConfiguredOutbounds []string          `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, hosts, block and blackhole are special actions. The egress in use now is in get_firc_status"`
 	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface in configuredOutbounds is; an interface missing here is not a tunnel this router manages, unless outboundsIncomplete is set"`
 	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read: an interface missing from outbounds may still be a tunnel"`
 	DevicePolicies      []FIRCPolicyRef   `json:"devicePolicies,omitempty" jsonschema:"names of the access policies the device filter refers to"`

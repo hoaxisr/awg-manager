@@ -327,7 +327,7 @@ func registerFIRCRuleTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "remove_firc_rule",
 		Description: "Remove one of an AWGM Route group's own rules; what it matched is no longer routed through the group, at once. DESTRUCTIVE: confirm with the user first. " +
-			"The answer carries the removed rule, and add_firc_rule with its fields puts it back (under a new id). Rules of subscribed lists cannot be removed here, and neither can a regex rule, which could not be put back: both are edited in the web interface. " +
+			"The answer carries the removed rule, and add_firc_rule with its fields puts it back (under a new id). Rules of subscribed lists cannot be removed here, and neither can a regex rule or a rule with its own answer or a pinned desync strategy, which could not be put back: all are edited in the web interface. " +
 			"Fails when AWGM Route is not the selected engine.",
 		Annotations: destructiveWrite("Remove AWGM Route rule", false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircRemoveRuleIn) (*mcp.CallToolResult, FIRCRuleChange, error) {

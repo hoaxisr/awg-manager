@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -350,6 +351,9 @@ func (l *Local) FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (mcp
 	if !mcpsrv.FIRCRuleAddable(removed.Type) {
 		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q is a %s rule, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID, token(removed.Type))
 	}
+	if removed.Answer != "" || len(removed.Strategy) > 0 {
+		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q has an answer of its own or a pinned desync strategy, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID)
+	}
 	if err := w.DeleteGroupRule(ctx, groupID, ruleID); err != nil {
 		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "remove the rule")
 	}
@@ -421,7 +425,7 @@ func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []strin
 	var order []string
 	for _, iface := range ifaces {
 		switch iface {
-		case "", "dns", "block", "blackhole":
+		case "", "dns", "hosts", "block", "blackhole":
 			continue
 		}
 		if !want[iface] {
@@ -556,8 +560,9 @@ func fircGroupStatus(g fircpkg.GroupBrief) mcpsrv.FIRCGroupStatus {
 	}
 	row.Live = &g.Live
 	// fircd can echo interface[0] as active on a non-live group. The dns,
-	// block and blackhole targets are actions and have no egress interface.
-	if g.Enable && g.Live && g.Active != "block" && g.Active != "blackhole" && g.Active != "dns" {
+	// hosts, block and blackhole targets are actions and have no egress
+	// interface.
+	if g.Enable && g.Live && !slices.Contains([]string{"dns", "hosts", "block", "blackhole"}, g.Active) {
 		row.ActiveOutbound = sanitizeLabel(g.Active)
 	}
 	return row
@@ -708,9 +713,10 @@ func fircDevices(in []string) []string {
 }
 
 // fircDNSServers names a group's resolvers. The daemon keeps one to four
-// of them in one comma-separated field, plain addresses and
-// https://…/dns-query mixed (firc-ui resolve-choice.ts): an address
-// passes as it is, a DoH address by its host only.
+// of them in one comma-separated field, plain addresses,
+// https://…/dns-query and tls://host[:port][#sni] mixed (firc-ui
+// resolve-choice.ts): an address passes as it is, a DoH or DoT address
+// by its host only.
 func fircDNSServers(s string) []string {
 	out := []string{}
 	for _, entry := range strings.Split(s, ",") {
@@ -720,6 +726,9 @@ func fircDNSServers(s string) []string {
 		entry = strings.TrimSpace(entry)
 		host := hostOf(entry)
 		if host == "" {
+			if len(entry) > 6 && strings.EqualFold(entry[:6], "tls://") {
+				entry, _, _ = strings.Cut(entry[6:], "#")
+			}
 			host = hostShaped(entry)
 		}
 		if host != "" {

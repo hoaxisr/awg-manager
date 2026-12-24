@@ -2,6 +2,7 @@ package localdeps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -117,6 +118,7 @@ func TestFIRCStatusLivePage(t *testing.T) {
 		{ID: "block", Enable: true, Live: true, Active: "block", Interface: []string{"block"}},
 		{ID: "no-active", Enable: true, Live: true, Interface: []string{"tun0"}},
 		{ID: "blackhole", Enable: true, Live: true, Active: "blackhole", Interface: []string{"blackhole"}},
+		{ID: "hosts", Enable: true, Live: true, Active: "hosts", Interface: []string{"hosts"}},
 	}
 	for len(groups) <= maxFIRCGroups {
 		groups = append(groups, fircpkg.GroupBrief{ID: fmt.Sprint(len(groups))})
@@ -132,7 +134,7 @@ func TestFIRCStatusLivePage(t *testing.T) {
 	for i, want := range []struct {
 		live   *bool
 		active string
-	}{{ptr(true), "tun1"}, {ptr(false), ""}, {nil, ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}} {
+	}{{ptr(true), "tun1"}, {ptr(false), ""}, {nil, ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}} {
 		got := out.Groups[i]
 		if !reflect.DeepEqual(got.Live, want.live) || got.ActiveOutbound != want.active || !reflect.DeepEqual(got.ConfiguredOutbounds, []string(groups[i].Interface)) {
 			t.Errorf("group %+v", got)
@@ -241,9 +243,10 @@ func TestFIRCDNSServers(t *testing.T) {
 		"1.1.1.1":                               {"1.1.1.1"},
 		"1.1.1.1, 8.8.8.8":                      {"1.1.1.1", "8.8.8.8"},
 		"9.9.9.9,https://dns.example/dns-query": {"9.9.9.9", "dns.example"},
-		"https://dns.example/dns-query?k=SECRET, 9.9.9.9": {"dns.example", "9.9.9.9"},
-		"1.1.1.1, not a server, 8.8.8.8":                  {"1.1.1.1", "8.8.8.8"},
-		"1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5":         {"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"},
+		"tls://dns.example:853, TLS://1.1.1.1#sni.example": {"dns.example:853", "1.1.1.1"},
+		"https://dns.example/dns-query?k=SECRET, 9.9.9.9":  {"dns.example", "9.9.9.9"},
+		"1.1.1.1, not a server, 8.8.8.8":                   {"1.1.1.1", "8.8.8.8"},
+		"1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5":          {"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"},
 	} {
 		if got := fircDNSServers(in); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q -> %q, want %q", in, got, want)
@@ -1046,5 +1049,26 @@ func TestFIRCRemoveRuleRefusesARegexRule(t *testing.T) {
 	_, err := fircWriteLocal(d, nil, nil).FIRCRemoveRule(t.Context(), "a0000001", "d00000ff")
 	if err == nil || !strings.Contains(err.Error(), "could not put back") || len(d.writes) != 0 {
 		t.Fatalf("a regex rule: %v, writes %v", err, d.writes)
+	}
+}
+
+// Since firc 0.10.0 a rule may carry its own answer or a pinned desync
+// strategy. add_firc_rule sends neither, so removing one is refused.
+func TestFIRCRemoveRuleRefusesWhatAddCannotRestore(t *testing.T) {
+	for name, extra := range map[string]string{
+		"answer":   `"answer":"192.168.1.50"`,
+		"strategy": `"strategy":{"tcp":"user:mine"}`,
+	} {
+		var rule fircpkg.GroupRule
+		if err := json.Unmarshal([]byte(`{"id":"d00000ff","type":"domain","rule":"nas.example.com","enable":true,`+extra+`}`), &rule); err != nil {
+			t.Fatal(err)
+		}
+		d := newFIRCDaemon()
+		g := d.group()
+		g.Rules = append(g.Rules, rule)
+		_, err := fircWriteLocal(d, nil, nil).FIRCRemoveRule(t.Context(), "a0000001", "d00000ff")
+		if err == nil || !strings.Contains(err.Error(), "could not put back") || len(d.writes) != 0 {
+			t.Errorf("%s: %v, writes %v", name, err, d.writes)
+		}
 	}
 }
