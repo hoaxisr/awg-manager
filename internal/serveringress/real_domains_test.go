@@ -3,6 +3,8 @@ package serveringress
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +21,7 @@ import (
 type realIngress struct {
 	*Coordinator
 	t     *testing.T
+	dir   string
 	tg    *tgwebproxy.Service
 	vless *vlessserver.Service
 	disp  *cdndispatcher.Dispatcher
@@ -26,8 +29,12 @@ type realIngress struct {
 
 func newRealIngress(t *testing.T) *realIngress {
 	t.Helper()
-	dir := t.TempDir()
-	r := &realIngress{t: t, tg: tgwebproxy.New(dir, nil), vless: vlessserver.New(dir, nil)}
+	return openRealIngress(t, t.TempDir())
+}
+
+func openRealIngress(t *testing.T, dir string) *realIngress {
+	t.Helper()
+	r := &realIngress{t: t, dir: dir, tg: tgwebproxy.New(dir, nil), vless: vlessserver.New(dir, nil)}
 	r.tg.SetRuntimeDCProbeForTest(func(string) bool { return true })
 	r.vless.SetTestRuntimeHook(func(xhttpserver.Config) error { return nil })
 	r.disp = cdndispatcher.NewWithDataDir(dir, cdndispatcher.Config{ListenAddr: fmt.Sprintf(":%d", testutil.FreePort(t))})
@@ -37,6 +44,95 @@ func newRealIngress(t *testing.T) *realIngress {
 		_ = r.tg.Close()
 	})
 	return r
+}
+
+// restartDaemon поднимает службы заново на том же каталоге, как запуск панели.
+func (r *realIngress) restartDaemon() {
+	r.t.Helper()
+	r.must(r.disp.Stop())
+	r.must(r.tg.Close())
+	*r = *openRealIngress(r.t, r.dir)
+	r.must(r.HydrateDispatcherRoutes(r.t.Context()))
+	_, err := StartIngressIfSafe(r.t.Context(), false, "", false, "", false, "",
+		r.vless.GetConfig().Enabled, r.vless, r.tg.GetConfig().Enabled, r.tg, r.disp)
+	r.must(err)
+}
+
+// wantOpen сверяет, что отвечает снаружи: "a:t v:" — у a.example.com открыт
+// Telegram, v.example.com закрыт.
+func (r *realIngress) wantOpen(step, want string) {
+	r.t.Helper()
+	var got []string
+	for _, f := range strings.Fields(want) {
+		host, _, _ := strings.Cut(f, ":")
+		open := host + ":"
+		for _, probe := range [][2]string{{"/cdn-bridge/x", "v"}, {"/api/x", "t"}} {
+			rec := httptest.NewRecorder()
+			r.disp.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://"+host+".example.com"+probe[0], nil))
+			if r.disp.IsRunning() && rec.Header().Get("X-CDN-Route") != "" {
+				open += probe[1]
+			}
+		}
+		got = append(got, open)
+	}
+	if s := strings.Join(got, " "); s != want {
+		r.t.Errorf("%s: открыто %q, ждали %q", step, s, want)
+	}
+}
+
+// wantRecords сверяет, что показывает карточка: + запись включена, - выключена.
+func (r *realIngress) wantRecords(step, want string) {
+	r.t.Helper()
+	var got []string
+	for _, rule := range r.disp.GetConfig().Routes {
+		mark := "-"
+		if rule.Enabled {
+			mark = "+"
+		}
+		got = append(got, strings.TrimSuffix(rule.Domain, ".example.com")+mark)
+	}
+	slices.Sort(got)
+	if s := strings.Join(got, " "); s != want {
+		r.t.Errorf("%s: в карточке %q, ждали %q", step, s, want)
+	}
+}
+
+// closeInCard закрывает домен в карточке: снимает отметки, удаляет запись или
+// выключает её переключателем.
+func (r *realIngress) closeInCard(how string, hosts ...string) {
+	r.t.Helper()
+	r.saveCard(func(cfg *cdndispatcher.Config) {
+		for _, host := range hosts {
+			i := routeIndex(cfg.Routes, host+".example.com")
+			switch how {
+			case "отметка":
+				cfg.Routes[i].RouteXray, cfg.Routes[i].RouteTelegram = false, false
+			case "удаление":
+				cfg.Routes = slices.Delete(cfg.Routes, i, i+1)
+			case "переключатель":
+				cfg.Routes[i].Enabled = false
+			}
+		}
+	})
+}
+
+func (r *realIngress) startVless(on bool) {
+	r.t.Helper()
+	r.must(r.SetXrayEnabled(r.t.Context(), on))
+}
+
+// vlessInputs задаёт входы VLESS, как их пишет форма.
+func (r *realIngress) vlessInputs(eps ...vlessserver.EndpointConfig) {
+	r.t.Helper()
+	cfg := r.vless.GetConfig()
+	cfg.Endpoints = eps
+	r.must(r.ApplyXrayConfig(r.t.Context(), cfg))
+}
+
+func (r *realIngress) wizardVless(domain string) {
+	r.t.Helper()
+	r.must(r.ExecuteIngressTransaction(r.t.Context(), IngressTransactionParams{ServerKind: "xray",
+		Xray: &IngressXrayCandidate{Enabled: true, PublicDomain: domain, PreserveTransport: true}}))
 }
 
 func (r *realIngress) must(err error) {
@@ -49,6 +145,17 @@ func (r *realIngress) must(err error) {
 func (r *realIngress) startTg(on bool) {
 	r.t.Helper()
 	r.must(r.SetTelegramEnabled(r.t.Context(), on))
+}
+
+// startTgWithoutDomain: порт у такого прокси стандартный, с другим он не
+// запускается, поэтому тест с ним не должен идти параллельно.
+func (r *realIngress) startTgWithoutDomain() {
+	r.t.Helper()
+	cfg := r.tg.GetInternalConfig()
+	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
+	cfg.Backend = fmt.Sprintf("127.0.0.1:%d", testutil.FreePort(r.t))
+	r.must(r.tg.UpdateConfig(cfg))
+	r.startTg(true)
 }
 
 // saveTg сохраняет домены, как форма: public_hostname — только первый.
@@ -319,13 +426,9 @@ func TestTelegramRoutesRemovedInCard_Restart(t *testing.T) {
 // свои настройки.
 // Правка: брать для Telegram общий PublicHostname в mergeTopologyRoutes; в applyLocked.
 func TestTelegramWithoutDomain_VlessDomain(t *testing.T) {
-	t.Parallel()
 	r := newRealIngress(t)
 	r.saveVless(true, "v.example.com")
-	cfg := r.tg.GetInternalConfig()
-	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
-	r.must(r.tg.UpdateConfig(cfg))
-	r.startTg(true)
+	r.startTgWithoutDomain()
 	r.wantRoutes("запуск Telegram", "v.example.com:v")
 	r.must(r.SetXrayEnabled(t.Context(), false))
 	r.must(r.SetXrayEnabled(t.Context(), true))
@@ -388,6 +491,135 @@ func TestTelegramRoutesRemovedInCard_VlessRestart(t *testing.T) {
 	r.must(r.SetXrayEnabled(t.Context(), false))
 	r.must(r.SetXrayEnabled(t.Context(), true))
 	r.wantRoutes("перезапуск VLESS", "v.example.com:v")
+}
+
+// Домен, закрытый в карточке любым способом, не открывают ни остановка, ни запуск,
+// ни мастер другой службы, ни перезапуск демона — и когда он у службы единственный.
+// Правка: удалять в mergeTopologyRoutes записи без служб; считать в мастере, что
+// меняются обе службы.
+func TestClosedDomain_OtherService(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"отметка", "удаление", "переключатель"} {
+		for _, host := range []string{"v", "a"} {
+			t.Run(how+" "+host, func(t *testing.T) {
+				t.Parallel()
+				r := newRealIngress(t)
+				r.saveVless(true, "v.example.com")
+				r.vlessInputs(vlessserver.EndpointConfig{ID: "v", Enabled: true, PublicDomain: "v.example.com"})
+				r.must(r.saveTg(r.ep("a.example.com")))
+				r.startTg(true)
+				r.wantOpen("в начале", "a:t v:v")
+				r.closeInCard(how, host)
+				other, want := r.startVless, "a: v:v"
+				wizard := func() { r.wizardVless("v.example.com") }
+				if host == "v" {
+					other, want = r.startTg, "a:t v:"
+					wizard = func() { r.must(r.wizard(IngressTelegramCandidate{PublicHostname: "a.example.com"})) }
+				}
+				r.wantOpen("карточка", want)
+				other(false)
+				r.wantOpen("остановка другой службы", "a: v:")
+				other(true)
+				r.wantOpen("запуск другой службы", want)
+				wizard()
+				r.wantOpen("мастер другой службы", want)
+				r.restartDaemon()
+				r.wantOpen("перезапуск демона", want)
+			})
+		}
+	}
+}
+
+// Мастер одной службы открывает её домен, а закрытый домен другой — нет, даже если
+// закрыты все.
+// Правка: передавать в mergeServiceRoutes candXray и candTg вместо присланного.
+func TestWizard_OtherServiceClosed(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	r.must(r.saveTg(r.ep("a.example.com")))
+	r.startTg(true)
+	r.closeInCard("переключатель", "a", "v")
+	r.wizardVless("v.example.com")
+	r.wantOpen("мастер VLESS", "a: v:v")
+	r.closeInCard("переключатель", "v")
+	r.must(r.wizard(IngressTelegramCandidate{PublicHostname: "a.example.com,c.example.com"}))
+	r.wantOpen("мастер Telegram", "a:t c:t v:")
+}
+
+// На общем имени VLESS открывает только себя: закрытый Telegram не возвращают ни
+// запуск VLESS, ни сохранение его настроек, ни вход с именем tg.….
+// Правка: не снимать в mergeServiceRoutes маршрут Telegram у записи, которая была
+// выключена; у записи без отметки; у новой записи.
+func TestSharedDomain_VlessOpensOnlyItself(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		how, host string
+		eps       []vlessserver.EndpointConfig
+		want      string
+	}{
+		"со входами":           {"переключатель", "a", []vlessserver.EndpointConfig{{ID: "a", Enabled: true, PublicDomain: "a.example.com"}}, "a:v"},
+		"без входов":           {"переключатель", "a", nil, "a:v"},
+		"исходный tg., снят":   {"отметка", "tg", []vlessserver.EndpointConfig{{ID: "v", Enabled: true, PublicDomain: "v.example.com", OriginHost: "tg.example.com"}}, "tg:v v:v"},
+		"исходный tg., удалён": {"удаление", "tg", []vlessserver.EndpointConfig{{ID: "v", Enabled: true, PublicDomain: "v.example.com", OriginHost: "tg.example.com"}}, "tg:v v:v"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRealIngress(t)
+			r.saveVless(true, "a.example.com")
+			if tc.eps != nil {
+				r.vlessInputs(tc.eps...)
+			}
+			r.must(r.saveTg(r.ep(tc.host + ".example.com")))
+			r.startTg(true)
+			r.wantOpen("в начале", strings.Replace(tc.want, tc.host+":v", tc.host+":vt", 1))
+			r.closeInCard(tc.how, tc.host)
+			r.wantOpen("карточка", strings.Replace(tc.want, tc.host+":v", tc.host+":", 1))
+			if tc.eps == nil {
+				r.saveVless(true, "a.example.com")
+			}
+			r.startVless(false)
+			r.startVless(true)
+			r.wantOpen("перезапуск VLESS", tc.want)
+		})
+	}
+}
+
+// Маршруты остановленной службы остаются в карточке выключенными, а запуск
+// открывает ровно то, что было открыто: снятое, удалённое и выключенное — нет.
+// Правка: удалять записи без служб; не дополнять домены остановленной службы.
+func TestStopStart_SameRoutes(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com,w.example.com")
+	r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com"), r.ep("c.example.com"), r.ep("d.example.com")))
+	r.startTg(true)
+	r.closeInCard("отметка", "b")
+	r.closeInCard("удаление", "c")
+	r.closeInCard("переключатель", "d", "w")
+	const open = "a:t b: c: d: v:v w:"
+	r.wantOpen("в начале", open)
+	r.startTg(false)
+	r.startTg(true)
+	r.wantOpen("перезапуск Telegram", open)
+	r.startVless(false)
+	r.startVless(true)
+	r.wantOpen("перезапуск VLESS", open)
+
+	r.startTg(false)
+	r.startVless(false)
+	r.wantRecords("остановка обеих", "a- b- d- v- w-")
+	r.startVless(true)
+	r.wantOpen("запуск VLESS", "a: b: c: d: v:v w:")
+	r.startTg(true)
+	r.wantOpen("запуск Telegram", open)
+
+	r.startVless(false)
+	r.startTg(false)
+	r.startTg(true)
+	r.wantOpen("запуск Telegram первым", "a:t b: c: d: w:")
+	r.startVless(true)
+	r.wantOpen("запуск VLESS вторым", open)
 }
 
 // VLESS запускают, когда диспетчер держит Telegram: домен,

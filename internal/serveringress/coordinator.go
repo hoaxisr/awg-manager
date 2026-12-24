@@ -1048,7 +1048,7 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 				ListenAddr:             fmt.Sprintf(":%d", dispPort),
 				XrayTarget:             fmt.Sprintf("http://%s:%d", xrayAddr, xrayPort),
 				TgTarget:               fmt.Sprintf("http://%s:%d", tgAddr, tgPort),
-				Routes:                 mergeServiceRoutes(existingDisp.Routes, desired, effXray.Endpoints, candidateXray, candidateTg),
+				Routes:                 mergeServiceRoutes(existingDisp.Routes, desired, effXray.Endpoints, candidateXray != nil, candidateTg != nil),
 				DefaultAction:          dispDefaultAction,
 				PublicHostname:         desired.PublicHostname,
 				XrayPublicHost:         desired.XrayPublicHostname,
@@ -2251,7 +2251,7 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 					ListenAddr:             fmt.Sprintf(":%d", dispPort),
 					XrayTarget:             fmt.Sprintf("http://%s:%d", xrayAddr, xrayPort),
 					TgTarget:               fmt.Sprintf("http://%s:%d", tgAddr, tgPort),
-					Routes:                 mergeServiceRoutes(withoutTgRoutes(existingDisp.Routes, tgRemoved), desiredTopo, effXray.Endpoints, candXray, candTg),
+					Routes:                 mergeServiceRoutes(withoutTgRoutes(existingDisp.Routes, tgRemoved), desiredTopo, effXray.Endpoints, params.Xray != nil, params.Telegram != nil),
 					DefaultAction:          dispDefaultAction,
 					PublicHostname:         desiredTopo.PublicHostname,
 					XrayPublicHost:         desiredTopo.XrayPublicHostname,
@@ -2602,14 +2602,23 @@ func mergeTopologyRoutesWithEndpoints(existing []cdndispatcher.CDNRouteRule, top
 // не добавляются и не снимаются; один VLESS — маршруты Telegram не добавляются.
 // Без единой записи ставятся маршруты обеих служб: первая же запись закроет
 // остальные имена.
-func mergeServiceRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology, endpoints []vlessserver.EndpointConfig, xray *vlessserver.Config, tg *tgwebproxy.Config) []cdndispatcher.CDNRouteRule {
-	if len(existing) > 0 && xray == nil && tg != nil {
-		topo.XrayEnabled, topo.XrayPublicHostname, topo.PublicHostname, endpoints = true, "", "", nil
+func mergeServiceRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology, endpoints []vlessserver.EndpointConfig, xray, tg bool) []cdndispatcher.CDNRouteRule {
+	if len(existing) == 0 || xray == tg {
+		return mergeTopologyRoutesWithEndpoints(existing, topo, endpoints)
 	}
-	if len(existing) > 0 && tg == nil && xray != nil {
-		topo.TgPublicHostname = ""
+	if tg {
+		topo.XrayEnabled, topo.XrayPublicHostname, topo.PublicHostname = true, "", ""
+		return mergeTopologyRoutesWithEndpoints(existing, topo, nil)
 	}
-	return mergeTopologyRoutesWithEndpoints(existing, topo, endpoints)
+	topo.TgPublicHostname = ""
+	routes := mergeTopologyRoutesWithEndpoints(existing, topo, endpoints)
+	for i := range routes {
+		j := routeIndex(existing, strings.TrimSpace(routes[i].Domain))
+		if routes[i].Enabled && (j < 0 || !existing[j].Enabled || !existing[j].RouteTelegram) {
+			routes[i].RouteTelegram = false
+		}
+	}
+	return routes
 }
 
 func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology) []cdndispatcher.CDNRouteRule {
@@ -2622,9 +2631,7 @@ func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopo
 			r.RouteTelegram = false
 		}
 		if !r.RouteXray && !r.RouteTelegram {
-			if strings.HasPrefix(r.ID, "wizard-") {
-				continue
-			}
+			// Запись не удаляется: без единой записи диспетчер пропускает прежние имена.
 			r.Enabled = false
 		}
 		routes = append(routes, r)
