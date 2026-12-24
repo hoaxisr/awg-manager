@@ -162,4 +162,22 @@ describe('оболочка и форма входа ядра', () => {
 		await rerender({ children: modulePage() });
 		expectBareHeader();
 	});
+
+	it('поток событий ядра: с флагом — после входа, закрывается вместе с оболочкой', async () => {
+		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
+		const close = vi.fn();
+		const source = vi.fn(function () {
+			return { addEventListener: () => {}, close };
+		});
+		vi.stubGlobal('EventSource', source);
+		const { unmount: leave } = await openWithForm();
+		expect(source).not.toHaveBeenCalled();
+		h.core.mockResolvedValueOnce(json({ login: 'admin', method: 'router' }));
+		await coreAuth.login('admin', 'pw', 'router');
+		expect(source.mock.calls).toEqual([['/_core/api/events']]);
+		expect(close).not.toHaveBeenCalled();
+		leave();
+		expect(close).toHaveBeenCalledOnce();
+		vi.unstubAllEnvs();
+	});
 });
