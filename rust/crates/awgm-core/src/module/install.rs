@@ -14,7 +14,7 @@ use std::time::Duration;
 use awgm_proto::catalog::{Archive, Catalog};
 use awgm_proto::error::Code;
 use awgm_proto::fetch::{self, Progress};
-use awgm_proto::manifest::Manifest;
+use awgm_proto::manifest::{L10n, Manifest};
 use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -162,6 +162,19 @@ pub struct Failure {
     pub error: OpError,
 }
 
+/// Отказ `probe` или `confirm` стороннего: `kind` — `probe` или `install`; имя и название — если манифест
+/// прочитан.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ThirdFailure {
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<ModuleName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<L10n>,
+    #[serde(flatten)]
+    pub error: OpError,
+}
+
 /// Скачанный и разобранный, но не подтверждённый сторонний модуль (Q13); файлы — в `.staging`.
 /// `Debug` нет намеренно, как и у `Origin`.
 #[derive(Clone)]
@@ -219,9 +232,9 @@ pub struct View {
     /// набором — у всех.
     pub errors: BTreeMap<ModuleName, Failure>,
     pub pending: Option<Pending>,
-    /// Отказ `probe` или `confirm`, который не отнести к установленному модулю; стирается следующим
-    /// `probe`. Без `kind`: повторяют его только новой загрузкой по ссылке.
-    pub probe_error: Option<OpError>,
+    /// Отказ загрузки по ссылке или установки нового стороннего; стирается следующим `probe`, `cancel` и
+    /// `dismiss`. Вместе с `pending` или идущим `probe` не бывает.
+    pub probe_error: Option<ThirdFailure>,
 }
 
 impl View {
@@ -526,7 +539,7 @@ async fn finish(ctx: &Ctx, name: &ModuleName, res: Result<(), OpError>, claim: O
 /// Места заранее не считает — размер неизвестен; `ENOSPC` работающего не касается (В3), а запас (B9)
 /// сверяется после загрузки. Отказ называет имя из манифеста, если оно прочитано, и `.staging` не
 /// оставляет. `stop` закрыт — ядро останавливается или загрузку отменили.
-async fn probe(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, (Option<ModuleName>, OpError)> {
+async fn probe(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, ThirdFailure> {
     let res = stage(ctx, url, name, stop).await;
     if res.is_err() {
         unstage(ctx).await;
@@ -534,8 +547,9 @@ async fn probe(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut wat
     res
 }
 
-async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, (Option<ModuleName>, OpError)> {
-    let anon = |e| (None, e);
+async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, ThirdFailure> {
+    let read = |name, title, error| ThirdFailure { kind: "probe", name, title, error };
+    let anon = |e| read(None, None, e);
     let (modules, staging) = (ctx.cfg.modules.clone(), ctx.cfg.modules.join(disk::STAGING));
     let req = fetch::Request {
         source: source(&url),
@@ -553,14 +567,14 @@ async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut wat
     };
     let m = files(move || Ok(disk::accept(&req.dir, None, disk::ARCH))).await.map_err(anon)?;
     // В причине — текст из манифеста: длина ограничена, как у строк помощника.
-    let manifest = m.map_err(|u| (u.name, OpError::new(u.code, sup::text(u.why.into_bytes()))))?;
+    let manifest = m.map_err(|u| read(u.name, u.title, OpError::new(u.code, sup::text(u.why.into_bytes()))))?;
     let (space, modules) = (ctx.cfg.space, ctx.cfg.modules.clone());
     if let Some((free, ubifs)) = files(move || Ok(space(&modules))).await.map_err(anon)?
         && free < disk::SPACE_RESERVE
     {
         let need = disk::need(archive, unpacked, ubifs);
         // Распакованное освободится вместе с отказом; архив `awgm-fetch` уже удалил, его место — в `free`.
-        return Err((Some(manifest.name), no_space(need, need - archive - (disk::SPACE_RESERVE - free)).into()));
+        return Err(read(Some(manifest.name), Some(manifest.title), no_space(need, need - archive - (disk::SPACE_RESERVE - free)).into()));
     }
     let now = ctx.modules.list().into_iter().find(|m| m.name == manifest.name);
     let from = match &now {
@@ -717,15 +731,10 @@ fn fail(view: &Mutex<View>, kind: &'static str, what: &str, name: ModuleName, er
     lock(view).errors.insert(name, Failure { kind, error });
 }
 
-/// То же о стороннем модуле: которого нет среди установленных — в `probe_error`.
-fn fail_third(ctx: &Ctx, view: &Mutex<View>, what: &str, name: Option<ModuleName>, e: OpError) {
-    match name.filter(|n| ctx.modules.state(n.as_str()).is_some()) {
-        Some(n) => fail(view, "install", what, n, e),
-        None => {
-            log::error(format_args!("сторонний модуль: {}", escape(&e.message)));
-            lock(view).probe_error = Some(e);
-        }
-    }
+/// То же о стороннем, который к списку модулей не отнести: загрузка по ссылке или установка нового.
+fn fail_third(view: &Mutex<View>, f: ThirdFailure) {
+    log::error(format_args!("сторонний модуль: {}", escape(&f.error.message)));
+    lock(view).probe_error = Some(f);
 }
 
 /// Операцию прервала остановка ядра: не отказ. `Unavailable` без неё — NDMS недоступна.
@@ -971,16 +980,26 @@ async fn run(
                     }
                     // Не отказ: отменили или ядро останавливается.
                     Err(_) if stop.has_changed().is_err() => {}
-                    Err((found, e)) => fail_third(&ctx, &view, "загрузка", name.or(found), e),
+                    // «Обновить» у установленного — отказ его самого; загрузка по ссылке — нет, чьё бы имя
+                    // в архиве ни оказалось: окно ссылки ждёт её итог в `probe_error`.
+                    Err(f) => match name {
+                        Some(n) => fail(&view, "install", "загрузка", n, f.error),
+                        None => fail_third(&view, f),
+                    },
                 }
             }
             Op::Confirm(p) => {
                 ctx.bus.publish(changed("install"));
-                let name = p.manifest.name.clone();
-                if let Err(e) = confirm(&ctx, p).await
-                    && !cut(&e, &stop)
+                let m = p.manifest.clone();
+                if let Err(error) = confirm(&ctx, p).await
+                    && !cut(&error, &stop)
                 {
-                    fail_third(&ctx, &view, "установка", Some(name), e);
+                    let name = m.name.clone();
+                    if ctx.modules.state(name.as_str()).is_some() {
+                        fail(&view, "install", "установка", name, error);
+                    } else {
+                        fail_third(&view, ThirdFailure { kind: "install", name: Some(name), title: Some(m.title.clone()), error });
+                    }
                 }
             }
             Op::Cancel(done) => {
@@ -1126,10 +1145,19 @@ impl Installer {
         })
     }
 
-    /// Отказаться от показанного или от идущей загрузки; отказываться не от чего — успех. Загрузку
+    /// Стереть только отказ загрузки или установки стороннего («Скрыть»). Скачанное и идущую загрузку не
+    /// трогает: их могли начать с другого устройства, пока плашка отказа ещё на экране.
+    pub fn dismiss(&self) {
+        if lock(&self.0.view).probe_error.take().is_some() {
+            self.0.bus.publish(changed("dismissed"));
+        }
+    }
+
+    /// Отказаться от показанного, от идущей загрузки и от их отказа; отказываться не от чего — успех. Загрузку
     /// снимает и ждёт её конца: чужой сервер держал бы операцию до `FETCH_BOUND`. Файлы стирает
     /// задача после идущей операции.
     pub async fn cancel(&self) {
+        self.dismiss();
         let x = &self.0;
         let (tx, done) = oneshot::channel();
         let probing = {
@@ -2192,7 +2220,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let both = || json!({"aa": disk("aa/0.9"), "x-foo": disk("x-foo/0.4.1")});
         let before = both();
         assert_ne!(before["aa"], before["x-foo"]);
-        let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "installed": disk});
+        let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "reserveBytes": 4 << 20, "installed": disk});
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({}), before)));
         let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"kind": "uninstall", "code": "hook_failed", "message": e.message}}), both())));
@@ -2202,16 +2230,19 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     }
 
     // П8. Место неизвестно — это не «места нет», и накопитель считается не ubifs. Мутации: 0 вместо `null`;
-    // неизвестное — ubifs; ubifs не делится у каталога или у установленного → красный.
+    // неизвестное — ubifs; ubifs не делится у каталога, у установленного или у ждущего → красный.
     #[tokio::test]
     async fn catalog_free_unknown_is_null() {
-        let x = ix(|d| vec![asleep(d, "aa", "exit 0")]).await;
+        let mut x = ix(|d| vec![asleep(d, "aa", "exit 0")]).await;
+        x.fetch(&third_archive(&x.d, "x-foo", "0.4.1", 'a'));
+        assert_eq!(x.probe(URL).await, None);
         let all = bytes(x.d.join("mods/aa/0.9"));
-        let seen = |v: Value| (v["freeBytes"].clone(), v["modules"][0]["diskBytes"].clone(), v["installed"]["aa"]["diskBytes"].clone());
+        let seen = |v: Value| (v["freeBytes"].clone(), v["modules"][0]["diskBytes"].clone(), v["installed"]["aa"]["diskBytes"].clone(), v["pending"]["diskBytes"].clone());
         File::create(x.d.join("ubifs")).unwrap();
-        assert_eq!(seen(x.catalog().await), (Value::Null, json!(9), json!(all)));
-        std::fs::write(x.d.join("space"), "5000").unwrap();
-        assert_eq!(seen(x.catalog().await), (json!(5000), json!(4), json!(all / 2)));
+        assert_eq!(seen(x.catalog().await), (Value::Null, json!(9), json!(all), json!(900)));
+        // Место, пока скачанное ждёт.
+        std::fs::write(x.d.join("space.staged"), "5000").unwrap();
+        assert_eq!(seen(x.catalog().await), (json!(5000), json!(4), json!(all / 2), json!(450)));
         x.fin().await;
     }
 
@@ -3917,7 +3948,7 @@ while :; do sleep 1000 & wait; done"#;
             self.inst.probe(url).await.unwrap();
             self.finished().await;
             assert!(self.inst.view().operation.is_none());
-            self.inst.view().probe_error
+            self.inst.view().probe_error.map(|f| f.error)
         }
 
         async fn confirm(&mut self, n: &str, c: char) -> Option<OpError> {
@@ -3967,7 +3998,7 @@ while :; do sleep 1000 & wait; done"#;
         let c = x.catalog().await;
         let want = json!({"name": "x-foo", "author": "Автор", "version": "0.4.1", "title": {"ru": "П", "en": "H"}, "source": "https://h/p/a.tar.zst",
             "sha256": sha('a'), "capabilities": ["ndms.write"], "public": ["/api/m/x-foo/sub"], "exclusive": {"group": "routing", "locks": []},
-            "requires": {"modules": [], "kmod": false}, "missing": [], "size": 70, "unpackedSize": 900, "same": false});
+            "requires": {"modules": [], "kmod": false}, "missing": [], "size": 70, "unpackedSize": 900, "diskBytes": 900, "same": false});
         assert_eq!((&c["pending"], &c["probeError"], &c["operation"]), (&want, &Value::Null, &Value::Null));
         assert_eq!((x.ls("mods"), x.ls("mods/.staging")), (vec![".staging".to_owned()], vec!["tree".to_owned()]));
         assert_eq!(x.call("GET", "/api/modules", "").await.1, json!([]));
@@ -4063,32 +4094,35 @@ while :; do sleep 1000 & wait; done"#;
     async fn probe_refuses_catalog_name_bad_contract_own_origin() {
         let mut x = ix(|_| Vec::new()).await;
         const WRONG: &str = "нужна версия компонента для контракта 1";
-        type Case = (Code, &'static str, fn(&Path));
+        // Что из манифеста прочитано: имя и название, одно имя или ничего.
+        let both = |n: &str| json!({"name": n, "title": {"ru": "П", "en": "H"}});
+        let (foo, nameless) = (both("x-foo"), json!({}));
+        type Case<'a> = (Code, &'static str, &'a Value, fn(&Path));
         let cases: [Case; 9] = [
-            (Code::BadArchive, "компоненту нужен модуль ядра роутера: это не поддерживается", |d| tree(d, "x-foo", |m| {
+            (Code::BadArchive, "компоненту нужен модуль ядра роутера: это не поддерживается", &foo, |d| tree(d, "x-foo", |m| {
                 third(m, "0.4.1");
                 m.requires.kmod = true;
             })),
-            (Code::BadArchive, "bin = ", |d| tree(d, "x-foo", |m| {
+            (Code::BadArchive, "bin = ", &nameless, |d| tree(d, "x-foo", |m| {
                 third(m, "0.4.1");
                 m.bin = "a\nE \u{202e}".into();
             })),
-            (Code::BadArchive, "имя aa", |d| tree(d, "x-foo", |m| m.name = name("aa"))),
-            (Code::VersionMismatch, WRONG, |d| tree(d, "x-foo", |m| {
+            (Code::BadArchive, "имя aa", &both("aa"), |d| tree(d, "x-foo", |m| m.name = name("aa"))),
+            (Code::VersionMismatch, WRONG, &foo, |d| tree(d, "x-foo", |m| {
                 third(m, "0.4.1");
                 (m.contract, m.bin) = (Some(2), "нет".into());
             })),
             // Форма чужого контракта неизвестна.
-            (Code::VersionMismatch, WRONG, |d| std::fs::write(d.join("tree/x-foo/manifest.json"), r#"{"name": "x-foo", "contract": 2, "colour": "red"}"#).unwrap()),
-            (Code::BadArchive, "origin.json", |d| std::fs::write(d.join("tree/x-foo/origin.json"), "{}").unwrap()),
-            (Code::BadArchive, "\\nE \\u{202e}", |d| std::fs::write(d.join("tree/x-foo/manifest.json"), "{\"name\": \"x-foo\", \"\\nE \u{202e}\": 1}").unwrap()),
+            (Code::VersionMismatch, WRONG, &json!({"name": "x-foo"}), |d| std::fs::write(d.join("tree/x-foo/manifest.json"), r#"{"name": "x-foo", "contract": 2, "colour": "red"}"#).unwrap()),
+            (Code::BadArchive, "origin.json", &foo, |d| std::fs::write(d.join("tree/x-foo/origin.json"), "{}").unwrap()),
+            (Code::BadArchive, "\\nE \\u{202e}", &nameless, |d| std::fs::write(d.join("tree/x-foo/manifest.json"), "{\"name\": \"x-foo\", \"\\nE \u{202e}\": 1}").unwrap()),
             // Текст из манифеста длины отказа не задаёт.
-            (Code::BadArchive, "unknown field", |d| std::fs::write(d.join("tree/x-foo/manifest.json"), format!("{{\"name\": \"x-foo\", \"{}\": 1}}", "a".repeat(60_000))).unwrap()),
-            (Code::BadArchive, "больше 65536 байт", |d| std::fs::write(d.join("tree/x-foo/manifest.json"), " ".repeat(70_000)).unwrap()),
+            (Code::BadArchive, "unknown field", &nameless, |d| std::fs::write(d.join("tree/x-foo/manifest.json"), format!("{{\"name\": \"x-foo\", \"{}\": 1}}", "a".repeat(60_000))).unwrap()),
+            (Code::BadArchive, "больше 65536 байт", &nameless, |d| std::fs::write(d.join("tree/x-foo/manifest.json"), " ".repeat(70_000)).unwrap()),
         ];
         let good = third_archive(&x.d, "x-foo", "0.4.1", 'a');
         x.fetch(&good);
-        for (i, (code, why, spoil)) in cases.into_iter().enumerate() {
+        for (i, (code, why, who, spoil)) in cases.into_iter().enumerate() {
             spoil(&x.d);
             let e = x.probe(URL).await.unwrap();
             std::fs::remove_dir_all(x.d.join("tree")).unwrap();
@@ -4096,7 +4130,9 @@ while :; do sleep 1000 & wait; done"#;
             assert!(e.code == code && e.message.contains(why) && e.message.len() <= STDERR_LINE_MAX, "{i}: {e:?}");
             assert!(!e.message.contains(['\n', '\u{202e}']), "{i}: {e:?}");
             assert_eq!((x.pending(), x.ls("mods"), x.inst.view().errors.len()), (None, vec![], 0), "{i}");
-            assert_eq!(x.catalog().await["probeError"], json!({"code": code, "message": e.message}));
+            let mut want = json!({"kind": "probe", "code": code, "message": e.message});
+            want.as_object_mut().unwrap().extend(who.as_object().unwrap().clone());
+            assert_eq!(x.catalog().await["probeError"], want, "{i}");
             assert!(matches!(&crate::log::take_lines()[..], [l] if l.starts_with("E сторонний модуль: ")), "{i}");
         }
         // Следующий `probe` прежний отказ стирает; строки `done` нет — отказ.
@@ -4251,8 +4287,8 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
-    // В3. Мутации: отказ — в `probe_error`; модуль занят до скачивания → pid другой — красный.
-    // И по своей ссылке, и по новой, когда имя назвал сам архив.
+    // В3. По своей ссылке отказ — у модуля, по новой — в `probe_error`, даже если имя в архиве то же. Мутации:
+    // наоборот; модуль занят до скачивания → pid другой — красный.
     #[tokio::test]
     async fn probe_enospc_keeps_running_version_v3() {
         let mut x = ix(|d| vec![third_own(d, "0.4.1", RUN, 'a')]).await;
@@ -4263,16 +4299,18 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!(x.kinds().await, json!({"x-foo": "install"}));
         let intact = |x: &Ix| {
             assert_eq!((x.m.pid("x-foo"), alive(pid.unwrap()), x.ls("mods/x-foo/0.4.1"), x.ls("mods")), (pid, true, files.clone(), vec!["x-foo".to_owned()]));
-            assert!(x.inst.view().probe_error.is_none() && x.pending().is_none());
+            assert!(x.pending().is_none());
         };
         intact(&x);
+        assert_eq!(x.inst.view().probe_error, None);
         x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
         tree(&x.d, "x-foo", |m| {
             third(m, "0.5");
             m.contract = Some(2);
         });
-        assert_eq!(x.probe("https://new/a").await, None);
-        assert_eq!(x.code("x-foo"), Some(Code::VersionMismatch));
+        assert_eq!(x.probe("https://new/a").await.map(|e| e.code), Some(Code::VersionMismatch));
+        assert_eq!(x.kinds().await, json!({"x-foo": "install"}), "прежний отказ — на месте");
+        assert_eq!(x.code("x-foo"), Some(Code::NoSpace));
         intact(&x);
         // Удача прежний отказ стирает.
         third_archive(&x.d, "x-foo", "0.5", 'b');
@@ -4430,7 +4468,8 @@ while :; do sleep 1000 & wait; done"#;
         std::fs::write(x.d.join("mods/x-foo/0.5"), "").unwrap();
         assert_eq!(x.confirm("x-foo", 'b').await, None);
         let c = x.catalog().await;
-        assert_eq!((&c["errors"], &c["probeError"]["code"]), (&json!({}), &json!("internal")), "{c}");
+        let e = &c["probeError"];
+        assert_eq!((&c["errors"], &e["code"], &e["kind"], &e["name"], &e["title"]["ru"]), (&json!({}), &json!("internal"), &json!("install"), &json!("x-foo"), &json!("П")), "{c}");
         assert!(matches!(&crate::log::take_lines()[..], [l] if l.starts_with("E сторонний модуль: ") && l.contains("x-foo/0.5")));
         assert!(x.row("x-foo").await.is_none());
         x.fin().await;
@@ -4530,6 +4569,37 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
+    // «Скрыть» стирает только отказ, `DELETE pending` — и его; панели узнают об этом, а пустой запрос молчит.
+    // Мутации: `dismiss` стирает `pending` или снимает загрузку; `cancel` без `dismiss`; без инвалидации;
+    // инвалидация всегда → красный.
+    #[tokio::test]
+    async fn dismiss_forgets_only_the_failure() {
+        let mut x = ix(|_| Vec::new()).await;
+        let (bad, good) = ("echo 'нет ответа' >&2; exit 10", third_archive(&x.d, "x-foo", "0.4.1", 'a'));
+        const HIDE: &str = "/api/modules/probe-error";
+        for path in [HIDE, "/api/modules/pending"] {
+            x.fetch(bad);
+            assert!(x.probe(URL).await.is_some());
+            while x.tap.try_recv().is_ok() {}
+            for told in [1, 0] {
+                assert_eq!(x.call("DELETE", path, "").await, (204, Value::Null));
+                assert_eq!((x.catalog().await["probeError"].clone(), std::iter::from_fn(|| x.tap.try_recv().ok()).count()), (Value::Null, told), "{path}");
+            }
+        }
+        // Плашка нажата, когда с другого устройства уже качают или скачали другое.
+        x.fetch(&format!("echo x > \"$D/at\"; read g < \"$D/gate\"\n{good}"));
+        x.inst.probe(URL).await.unwrap();
+        x.line("at").await;
+        assert_eq!(x.call("DELETE", HIDE, "").await.0, 204);
+        assert_eq!(x.inst.view().operation, Some((None, "probe")));
+        x.gate();
+        x.finished().await;
+        assert_eq!(x.call("DELETE", HIDE, "").await.0, 204);
+        assert!(x.pending().is_some() && x.has("mods/.staging/tree/manifest.json"));
+        assert_eq!(x.confirm("x-foo", 'a').await, None);
+        x.fin().await;
+    }
+
     // B9 и у стороннего: размер известен только после загрузки. Мутации: без проверки → `pending`;
     // сравнить строго или без запаса → красный.
     #[tokio::test]
@@ -4539,8 +4609,9 @@ while :; do sleep 1000 & wait; done"#;
         let left = |x: &Ix, n: u64| std::fs::write(x.d.join("space.staged"), n.to_string()).unwrap();
         left(&x, disk::SPACE_RESERVE - 1);
         let need = 970 + disk::SPACE_RESERVE;
-        x.inst.probe(URL).await.unwrap();
-        let e = x.done("x-foo").await.unwrap();
+        let e = x.probe(URL).await.unwrap();
+        let f = x.inst.view().probe_error.unwrap();
+        assert_eq!((f.kind, f.name, f.title.map(|t| t.ru)), ("probe", Some(name("x-foo")), Some("П".into())));
         assert_eq!((e.code, e.details), (Code::NoSpace, Some(json!({"need": need, "have": 900 + disk::SPACE_RESERVE - 1}))));
         assert_eq!((x.pending(), x.has("mods/.staging"), x.link("x-foo").as_deref()), (None, false, Some("0.4.1")));
         left(&x, disk::SPACE_RESERVE);

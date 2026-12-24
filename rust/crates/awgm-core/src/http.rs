@@ -97,6 +97,7 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/probe", post(module_probe))
         .route("/api/modules/confirm", post(module_confirm))
         .route("/api/modules/pending", del(module_cancel))
+        .route("/api/modules/probe-error", del(module_dismiss))
         .route("/api/modules/operation/{id}", del(modules_abort))
         .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
@@ -479,6 +480,8 @@ struct PendingOut<'a> {
     missing: Vec<&'a ModuleName>,
     size: u64,
     unpacked_size: u64,
+    /// Сколько занимает на этом накопителе, пока ждёт.
+    disk_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     installed: Option<&'a str>,
     /// Откуда взят установленный — тоже без строки запроса.
@@ -487,7 +490,7 @@ struct PendingOut<'a> {
     same: bool,
 }
 
-fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
+fn pending_out<'a>(p: &'a Pending, mods: &Modules, ubifs: bool) -> PendingOut<'a> {
     let m = &*p.manifest;
     PendingOut {
         name: &m.name,
@@ -503,6 +506,7 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
         missing: m.requires.modules.iter().filter(|n| mods.state(n.as_str()).is_none()).collect(),
         size: p.size,
         unpacked_size: p.unpacked_size,
+        disk_bytes: disk::packed(p.unpacked_size, ubifs),
         installed: p.installed.as_deref(),
         installed_source: p.from.as_deref().map(install::shown),
         same: p.same,
@@ -528,11 +532,11 @@ async fn modules_catalog(State(a): State<App>) -> Response {
     }).collect();
     let v = a.installer.view();
     let operation = v.operation.map(|(name, kind)| serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps }));
-    let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
+    let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules, usage.ubifs));
     let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, b)| (n.to_string(), serde_json::json!({ "diskBytes": b }))).collect();
     Json(serde_json::json!({
         "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
-        "freeBytes": usage.free, "installed": installed,
+        "freeBytes": usage.free, "reserveBytes": disk::SPACE_RESERVE, "installed": installed,
     })).into_response()
 }
 
@@ -623,6 +627,11 @@ async fn module_confirm(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode,
 
 async fn module_cancel(State(a): State<App>) -> StatusCode {
     a.installer.cancel().await;
+    StatusCode::NO_CONTENT
+}
+
+async fn module_dismiss(State(a): State<App>) -> StatusCode {
+    a.installer.dismiss();
     StatusCode::NO_CONTENT
 }
 

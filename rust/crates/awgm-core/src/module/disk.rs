@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use awgm_proto::catalog::{Catalog, FILE_URL_DEV_ONLY};
 use awgm_proto::error::Code;
-use awgm_proto::manifest::{Foreign, Manifest, ManifestError};
+use awgm_proto::manifest::{Foreign, L10n, Manifest, ManifestError};
 use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 
@@ -295,38 +295,42 @@ fn statfs(p: &Path) -> io::Result<libc::statfs> {
 pub struct Unfit {
     pub code: Code,
     pub why: String,
-    /// Имя из манифеста, если прочитано.
+    /// Имя и название из манифеста, если прочитаны.
     pub name: Option<ModuleName>,
+    pub title: Option<L10n>,
 }
 
 /// Распакованный каталог годен (B8). `name` — какой модуль каталога ждали; `None` — сторонний: имя
 /// `x-…` и контракт этого ядра (Q11, Q14). Блокирующее.
 pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manifest, Unfit> {
     let mf = dir.join("manifest.json");
-    let bad = |e: &dyn std::fmt::Display| Unfit { code: Code::BadArchive, why: format!("{}: {e}", mf.display()), name: None };
-    let foreign = |name: ModuleName| Unfit { code: Code::VersionMismatch, why: wrong_contract(), name: Some(name) };
+    let bad = |e: &dyn std::fmt::Display| Unfit { code: Code::BadArchive, why: format!("{}: {e}", mf.display()), name: None, title: None };
+    let read = |code, why, m: Manifest| Unfit { code, why, name: Some(m.name), title: Some(m.title) };
     let mut b = Vec::new();
     std::fs::File::open(&mf).and_then(|f| f.take(MANIFEST_MAX + 1).read_to_end(&mut b)).map_err(|e| bad(&e))?;
     if b.len() as u64 > MANIFEST_MAX {
         return Err(bad(&format_args!("больше {MANIFEST_MAX} байт")));
     }
     let m = Manifest::parse(&b).map_err(|e| match (Foreign::read(&b).filter(|_| name.is_none()), &e) {
-        (Some(f), _) => foreign(f.name),
+        (Some(f), _) => Unfit { code: Code::VersionMismatch, why: wrong_contract(), name: Some(f.name), title: None },
         // В тексте serde — имена полей из архива как есть.
         (None, ManifestError::Json(s)) => bad(&s.escape_debug()),
         (None, e) => bad(e),
     })?;
     match name {
         Some(n) if *n != m.name => return Err(bad(&format_args!("имя {}", m.name))),
-        None if !m.name.is_third_party() => return Err(bad(&format_args!("имя {}, а у стороннего компонента — x-…", m.name))),
-        None if !m.compatible(crate::VERSION) => return Err(foreign(m.name)),
+        None if !m.name.is_third_party() => {
+            let why = bad(&format_args!("имя {}, а у стороннего компонента — x-…", m.name)).why;
+            return Err(read(Code::BadArchive, why, m));
+        }
+        None if !m.compatible(crate::VERSION) => return Err(read(Code::VersionMismatch, wrong_contract(), m)),
         // Подтверждать нечего: такой модуль не запустится.
-        None if m.requires.kmod => return Err(Unfit { code: Code::BadArchive, why: NO_KMOD.to_owned(), name: Some(m.name) }),
+        None if m.requires.kmod => return Err(read(Code::BadArchive, NO_KMOD.to_owned(), m)),
         _ => {}
     }
     match check_files(dir, &m, arch) {
         Ok(()) => Ok(m),
-        Err(why) => Err(Unfit { code: Code::BadArchive, why, name: Some(m.name) }),
+        Err(why) => Err(read(Code::BadArchive, why, m)),
     }
 }
 
