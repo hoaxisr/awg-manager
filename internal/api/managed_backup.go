@@ -304,13 +304,13 @@ func (h *ManagedServerBackupHandler) Export(w http.ResponseWriter, r *http.Reque
 		} else if len(s.ASC) == 0 { // иначе в файл идут параметры из записи
 			warnings = append(warnings, BackupWarningDTO{
 				InterfaceName: s.InterfaceName,
-				Message:       "ASC params could not be exported",
+				Message:       "параметры обфускации не вошли в копию, сервер восстановится без них",
 			})
 		}
 		if s.PrivateKey == "" {
 			warnings = append(warnings, BackupWarningDTO{
 				InterfaceName: s.InterfaceName,
-				Message:       "server private key is missing; restore is impossible",
+				Message:       "нет приватного ключа, из этой копии сервер не восстановить",
 			})
 		}
 	}

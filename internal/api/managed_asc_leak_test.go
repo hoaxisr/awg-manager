@@ -51,9 +51,22 @@ func TestManagedServerASC_NotInResponses(t *testing.T) {
 	}
 
 	// Интерфейса нет, живой ASC не прочитать — в файл идут параметры из записи,
-	// и предупреждать о потере нечего.
-	if body := get(b.Export); !strings.Contains(body, secret) || strings.Contains(body, "ASC params could not be exported") {
+	// и предупреждать о потере нечего: предупреждение одно — о ключе.
+	const noKey = `"warnings":[{"interfaceName":"Wireguard7","message":"нет приватного ключа, из этой копии сервер не восстановить"}]`
+	if body := get(b.Export); !strings.Contains(body, secret) || !strings.Contains(body, noKey) {
 		t.Errorf("бэкап без сохранённого ASC: %s", body)
+	}
+
+	// Нет параметров и в записи — они потеряны, о чём и сказано.
+	if err := store.UpdateManagedServer("Wireguard7", func(s *storage.ManagedServer) error {
+		s.ASC, s.PrivateKey = nil, "K"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const noASC = `"warnings":[{"interfaceName":"Wireguard7","message":"параметры обфускации не вошли в копию, сервер восстановится без них"}]`
+	if body := get(b.Export); !strings.Contains(body, noASC) {
+		t.Errorf("бэкап без параметров обфускации: %s", body)
 	}
 }
 
