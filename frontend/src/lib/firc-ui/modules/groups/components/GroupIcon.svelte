@@ -34,7 +34,8 @@
     height: var(--group-icon-size);
   }
 
-  .monochrome {
+  /* awgm: чёрные значки выворачиваем только на тёмной теме — на светлой они бы пропали */
+  :global([data-theme="dark"]) .monochrome {
     filter: invert(1);
   }
 

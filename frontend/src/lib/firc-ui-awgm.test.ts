@@ -171,6 +171,12 @@ describe('firc-ui: правки панели', () => {
 		expect(css).toMatch(/\.firc-ui-layer\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-modal\)[^}]*pointer-events:\s*none/);
 	});
 
+	it('светлая тема: чёрные значки не выворачиваются в белые, жёлтый текст — цвет панели', () => {
+		const icon = readFileSync(join(COPY, 'modules/groups/components/GroupIcon.svelte'), 'utf8');
+		expect(icon).toMatch(/:global\(\[data-theme="dark"\]\) \.monochrome\s*\{\s*filter: invert\(1\)/);
+		expect(copyCss()['awgm-tokens.css']).toContain('--yellow-bright: var(--color-warning);');
+	});
+
 	it('настройки открываются без самообновления mt-c (обновляет установщик панели)', async () => {
 		render(FircUiRoot, { props: { tab: 'settings', tabs: ['logs', 'settings'] } });
 		await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith('/api/firc/v1/system/settings'))).toBe(true));

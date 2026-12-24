@@ -30,6 +30,8 @@
 - `lib/dnd/draggable.ts` — плашка перетаскивания в `.firc-ui-layer`, а не в body.
 - `components/ui/GenericDialog.svelte`, `components/ui/DropdownMenu.svelte` — обёрнуты
   в `Portal` (в mt-c рисуются на месте).
+- `modules/groups/components/GroupIcon.svelte` — чёрные значки реестра выворачиваются в
+  белые только на тёмной теме: у mt-c светлой нет.
 - `utils/fetcher.ts` — база `/api/firc/v1`, без `X-Firc-Token`, 401 → `api.notifyUnauthorized()`.
 - `modules/groups/lists.svelte.ts` — поток синхронизации без токена, 401 → сессия панели.
 - `data/locale.svelte.ts` — язык из настройки панели.
