@@ -318,7 +318,7 @@
   .stat-tooltip li + li {
     margin-top: 0.2rem;
   }
-  @media (max-width: 1023px) {
+  @media (max-width: 1439px) {
     .cell-shell {
       border-top: 0;
       border-right: 1px solid var(--border);
@@ -365,7 +365,7 @@
       gap: 0.3rem;
     }
   }
-  @media (max-width: 1023px) and (min-width: 769px) {
+  @media (max-width: 1439px) and (min-width: 769px) {
     .strip {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }

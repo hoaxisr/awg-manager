@@ -172,6 +172,10 @@
 		min-width: 0;
 		flex-wrap: wrap;
 	}
+	/* Длинная метка на телефоне переносится, а не режется краем панели. */
+	.row-sub :global(.badge) {
+		white-space: normal;
+	}
 	.owner {
 		font-size: 12px;
 		color: var(--text-muted);
