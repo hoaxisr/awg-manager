@@ -1,5 +1,5 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogView, L10n, ModuleRow, OpError, Progress, Step } from '$lib/api/coreModules';
+import type { CatalogView, L10n, ModuleError, ModuleRow, OpError, Progress, Step } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 
@@ -38,7 +38,7 @@ function activeSteps({ operation: op }: CatalogView): Step[] {
 
 const MIB = 1024 * 1024;
 
-function progressText(p: Progress): string {
+export function progressText(p: Progress): string {
 	switch (p.step) {
 		case 'download': {
 			const mib = (bytes: number) => (bytes / MIB).toLocaleString(currentLocale.current, { maximumFractionDigits: 1 });
@@ -127,12 +127,10 @@ export interface Failure {
 	hint: string;
 	/** Причина словами ядра — под раскрытием. */
 	technical: string;
-	/** Что повторяет `retry`; `null` — неизвестно, и `retry` нет. */
-	kind: 'install' | 'uninstall' | null;
+	/** Что не вышло и что повторяет `retry`. */
+	kind: ModuleError['kind'];
 	actions: ('retry' | 'force')[];
 }
-
-const INSTALL_ONLY = ['no_space', 'download_failed', 'hash_mismatch', 'bad_archive', 'version_mismatch'];
 
 function explain(e: OpError, title: (name: string) => string): Pick<Failure, 'text' | 'hint'> {
 	const d = e.details ?? {};
@@ -164,7 +162,6 @@ function explain(e: OpError, title: (name: string) => string): Pick<Failure, 'te
 
 function failureTitle(name: string, kind: Failure['kind'], absent: boolean): string {
 	if (kind === 'uninstall') return m.components_fail_uninstall({ name });
-	if (kind === null) return name;
 	return absent ? m.components_fail_install({ name }) : m.components_fail_update({ name });
 }
 
@@ -172,19 +169,16 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 	const title = (name: string) => titleOf(name, list, cat, locale);
 	return Object.entries(cat.errors).map(([name, e]) => {
 		const absent = !list.some((r) => r.name === name);
-		// Без `kind` у общего кода не узнать, что не вышло: повтор мог бы сделать обратное.
-		const install = absent || e.details?.dependency !== undefined || INSTALL_ONLY.includes(e.code);
-		const kind = e.kind ?? (e.code === 'hook_failed' ? 'uninstall' : install ? 'install' : null);
 		const actions: Failure['actions'] = [];
-		// Удалять отсутствующее нечего.
-		if (kind === 'install' || (kind === 'uninstall' && !absent)) actions.push('retry');
+		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
+		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : !absent) actions.push('retry');
 		if (e.code === 'hook_failed') actions.push('force');
 		return {
 			name,
-			title: failureTitle(title(name), kind, absent),
+			title: failureTitle(title(name), e.kind, absent),
 			...explain(e, title),
 			technical: e.message,
-			kind,
+			kind: e.kind,
 			actions,
 		};
 	});
@@ -222,11 +216,14 @@ export interface PickItem {
 	name: string;
 	title: string;
 	description: string;
-	diskBytes: number;
+	/** `null` — неизвестно. */
+	diskBytes: number | null;
 	installed: boolean;
 	checked: boolean;
 	mark: 'installed' | 'absent' | 'willInstall' | 'willRemove';
 }
+
+const LAST_GROUP = 'system';
 
 /** Разделы меню в его порядке; `system` у ядра — «Управление» меню. */
 const GROUPS: { id: string; label: () => string }[] = [
@@ -235,10 +232,10 @@ const GROUPS: { id: string; label: () => string }[] = [
 	{ id: 'servers', label: m.nav_section_servers },
 	{ id: 'home', label: m.nav_section_home },
 	{ id: 'rules', label: m.nav_section_rules },
-	{ id: 'system', label: m.nav_section_manage },
+	{ id: LAST_GROUP, label: m.nav_section_manage },
 ];
 
-export function initialChecked(list: ModuleRow[], _cat: CatalogView): Set<string> {
+export function initialChecked(list: ModuleRow[]): Set<string> {
 	return new Set(list.map((r) => r.name));
 }
 
@@ -253,7 +250,10 @@ export function carryChecked(prev: ModuleRow[], list: ModuleRow[], checked: Set<
 	return next;
 }
 
-/** Установленного, которого нет ни в выпуске, ни среди сторонних, здесь нет: раздел его неизвестен, снимают из таблицы. */
+/**
+ * Установленный, которого нет в этом выпуске, — в последнем разделе: своего ядро не называет, а снять его больше
+ * негде, у работающего ссылки в таблице нет.
+ */
 export function pickGroups(
 	list: ModuleRow[],
 	cat: CatalogView,
@@ -261,7 +261,7 @@ export function pickGroups(
 	locale: Lang,
 ): { id: string; label: string; items: PickItem[] }[] {
 	const collator = new Intl.Collator(locale);
-	const item = (src: { name: string; title: L10n; description: L10n }, diskBytes: number): PickItem => {
+	const item = (src: { name: string; title: L10n; description: L10n }, diskBytes: number | null): PickItem => {
 		const installed = list.some((r) => r.name === src.name);
 		const on = checked.has(src.name);
 		return {
@@ -276,15 +276,19 @@ export function pickGroups(
 	};
 	const sorted = (items: PickItem[]) => items.sort((a, b) => collator.compare(a.title, b.title));
 	const entries = cat.modules.filter((e) => list.find((r) => r.name === e.name)?.source !== 'flag');
+	const gone = list.filter((r) => r.source === 'catalog' && !entryOf(cat, r.name));
 	const groups = GROUPS.map(({ id, label }) => ({
 		id,
 		label: label(),
-		items: sorted(entries.filter((e) => e.group === id).map((e) => item(e, e.diskBytes))),
+		items: sorted([
+			...entries.filter((e) => e.group === id).map((e) => item(e, e.diskBytes)),
+			...(id === LAST_GROUP ? gone.map((r) => item(r, null)) : []),
+		]),
 	}));
 	groups.push({
 		id: 'thirdParty',
 		label: m.components_group_third_party(),
-		items: sorted(list.filter((r) => r.source === 'thirdParty').map((r) => item(r, 0))),
+		items: sorted(list.filter((r) => r.source === 'thirdParty').map((r) => item(r, null))),
 	});
 	return groups.filter((g) => g.items.length > 0);
 }

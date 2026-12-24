@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CatalogView, ModuleRow, OpError } from '$lib/api/coreModules';
+import type { CatalogView, ModuleError, ModuleRow } from '$lib/api/coreModules';
 import { applying, both, catalog, entry, row, single } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({
@@ -118,6 +118,7 @@ describe('окно причины', () => {
 	it('updating a third-party component leads to the window with its download', async () => {
 		const { onpick } = await show([failed({ name: 'x-foo', source: 'thirdParty', actions: ['install'] }), failed({ actions: ['install'] })]);
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Терминал: причина' })[0]);
+		api.getCatalog.mockResolvedValue(catalog({ operation: single('x-foo', 'probe') }));
 		await click('Обновить');
 		await settled();
 		expect(api.installModule).toHaveBeenLastCalledWith('x-foo');
@@ -187,10 +188,13 @@ describe('ход', () => {
 });
 
 describe('отказы', () => {
-	const errors = (e: Partial<OpError>) => ({ errors: { terminal: { code: 'internal', message: 'E x', ...e } } });
+	const errors = (e: Partial<ModuleError>) => ({
+		modules: [entry('terminal')],
+		errors: { terminal: { code: 'internal', message: 'E x', kind: 'install' as const, ...e } },
+	});
 
 	it('failure banner offers force only for hook_failed and warns before sending', async () => {
-		await show([terminal()], errors({ code: 'hook_failed' }));
+		await show([terminal()], errors({ code: 'hook_failed', kind: 'uninstall' }));
 		expect(screen.getByRole('alert').textContent).toContain('Терминал не удалён: компонент не убрал свои правила.');
 		await click('Удалить всё равно');
 		expect(api.uninstallModule).not.toHaveBeenCalled();
@@ -206,7 +210,7 @@ describe('отказы', () => {
 
 	it.each([
 		['install', 'installModule', ['terminal']],
-		['uninstall', 'uninstallModule', ['terminal', 'keep']],
+		['uninstall', 'uninstallModule', ['terminal', 'keep', undefined]],
 	] as const)('retry repeats a failed %s', async (kind, fn, args) => {
 		await show([terminal()], errors({ kind }));
 		await click('Повторить');
@@ -223,7 +227,7 @@ describe('отказы', () => {
 	});
 
 	it('nothing can be repeated while an operation runs', async () => {
-		await show([terminal()], { ...errors({ code: 'hook_failed' }), operation: single('tg', 'install') });
+		await show([terminal()], { ...errors({ code: 'hook_failed', kind: 'uninstall' }), operation: single('tg', 'install') });
 		expect(button('Повторить').disabled).toBe(true);
 		expect(button('Удалить всё равно').disabled).toBe(true);
 	});

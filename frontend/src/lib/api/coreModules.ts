@@ -42,9 +42,12 @@ export interface CatalogEntry {
 export interface OpError {
 	code: string;
 	message: string;
-	/** Что не вышло; нет — ядро не сказало. */
-	kind?: 'install' | 'uninstall';
 	details?: Record<string, unknown>;
+}
+
+/** Отказ операции над компонентом; `kind` — что не вышло. */
+export interface ModuleError extends OpError {
+	kind: 'install' | 'uninstall';
 }
 
 export interface Step {
@@ -85,7 +88,7 @@ export interface Pending {
 export interface CatalogView {
 	modules: CatalogEntry[];
 	operation: Operation | null;
-	errors: Record<string, OpError>;
+	errors: Record<string, ModuleError>;
 	pending: Pending | null;
 	probeError: OpError | null;
 	/** `null` — неизвестно. */

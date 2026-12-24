@@ -51,20 +51,17 @@
 	const openShown = $derived(rows.find((r) => r.name === openName));
 	const acts = new Request();
 
-	/** Поставить заново или обновить. Сторонний сначала скачивается: показать и подтвердить — в окне набора. */
-	async function install(name: string): Promise<void> {
-		await installModule(name);
-		if (list.some((r) => r.name === name && r.source === 'thirdParty')) onpick();
-	}
-
 	async function act(name: string, action: string, settings: KeepSettings): Promise<void> {
 		const done = await acts.run(async () => {
-			if (action === 'install') await install(name);
+			if (action === 'install') await installModule(name);
 			else if (action === 'uninstall') await uninstallModule(name, settings);
 			else await moduleAction(name, action as 'start' | 'stop' | 'reset');
 		});
 		if (done) openName = null;
 		await components.reload();
+		// Обновление стороннего сначала скачивается: ход, итог и подтверждение — в окне набора.
+		const third = done && action === 'install' && list.some((r) => r.name === name && r.source === 'thirdParty');
+		if (third && (catalog?.pending || catalog?.operation?.kind === 'probe')) onpick();
 	}
 
 	/** Повтор и «Удалить всё равно» — у плашки отказа. */
@@ -72,19 +69,18 @@
 	let retried = $state<string | null>(null);
 	let forcing = $state<Failure | null>(null);
 
-	async function retry(name: string, send: () => Promise<unknown>): Promise<void> {
+	async function again({ name, kind }: Pick<Failure, 'name' | 'kind'>, force?: boolean): Promise<void> {
 		retried = name;
 		await retries.run(async () => {
-			await send();
+			await (kind === 'uninstall' ? uninstallModule(name, 'keep', force) : installModule(name));
 			await components.reload();
 		});
 	}
 
 	function force(): void {
 		if (!forcing) return;
-		const { name } = forcing;
+		void again({ name: forcing.name, kind: 'uninstall' }, true);
 		forcing = null;
-		void retry(name, () => uninstallModule(name, 'keep', true));
 	}
 </script>
 
@@ -110,8 +106,7 @@
 							type="button"
 							class="kv-link"
 							disabled={retries.busy || Boolean(catalog?.operation)}
-							onclick={() => void retry(f.name, () => (f.kind === 'uninstall' ? uninstallModule(f.name, 'keep') : install(f.name)))}
-							>{m.common_retry()}</button
+							onclick={() => void again(f)}>{m.common_retry()}</button
 						>
 					{/if}
 					{#if f.actions.includes('force')}
@@ -149,8 +144,11 @@
 						</td>
 						<td>
 							<span class="status">
-								{#if row.tone === 'busy'}<LoadingSpinner size="sm" />{:else}<StatusDot variant={DOT[row.tone]} />{/if}
-								<span>{row.status}</span>
+								<!-- Точка с подписью не расстаются: на узком экране вниз уходит только ссылка. -->
+								<span class="what">
+									{#if row.tone === 'busy'}<LoadingSpinner size="sm" />{:else}<StatusDot variant={DOT[row.tone]} />{/if}
+									<span>{row.status}</span>
+								</span>
 								{#if row.more}
 									<button
 										type="button"
@@ -216,9 +214,9 @@
 	.failure {
 		margin-top: 14px;
 		padding: 12px 14px;
-		border: 1px solid var(--color-error-border);
+		border: 1px solid var(--ndwu-color-red-15);
 		border-radius: var(--radius-sm);
-		background: var(--color-error-tint);
+		background: var(--ndwu-color-red-10);
 		font-size: 14px;
 		overflow-wrap: anywhere;
 	}
@@ -249,6 +247,10 @@
 
 	.components td {
 		vertical-align: top;
+	}
+
+	/* Только название с описанием: столбцу состояния перенос внутри слова отдал бы меньше слова. */
+	.components td:first-child {
 		overflow-wrap: anywhere;
 	}
 
@@ -266,6 +268,12 @@
 		gap: 4px 8px;
 	}
 
+	.what {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+	}
+
 	.kv-actions {
 		margin-top: 20px;
 	}
@@ -274,5 +282,11 @@
 		margin: 14px 0 0;
 		font-size: 13px;
 		color: var(--color-text-muted);
+	}
+
+	@media (max-width: 640px) {
+		.kv-actions > :global(.btn) {
+			flex: 1 1 auto;
+		}
 	}
 </style>

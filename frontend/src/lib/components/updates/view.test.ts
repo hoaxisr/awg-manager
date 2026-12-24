@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ModuleRow, OpError, Progress } from '$lib/api/coreModules';
+import type { ModuleError, ModuleRow, Progress } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
@@ -130,8 +130,9 @@ describe('tableRows', () => {
 });
 
 describe('failures', () => {
-	const cat = (errors: Record<string, OpError>) => catalog({ modules: [entry('tg', { title: both('Телеграм') })], errors });
-	const one = (e: OpError, list: ModuleRow[] = []) => failures(list, cat({ tg: e }), 'ru')[0];
+	const cat = (errors: Record<string, ModuleError>) => catalog({ modules: [entry('tg', { title: both('Телеграм') })], errors });
+	const one = (e: Omit<ModuleError, 'kind'> & Partial<ModuleError>, list: ModuleRow[] = []) =>
+		failures(list, cat({ tg: { kind: 'install', ...e } }), 'ru')[0];
 
 	it('failures explains no_space with numbers and advice', () => {
 		const e = { code: 'no_space', message: 'не хватает места', details: { need: 9 * MIB, have: 6 * MIB } };
@@ -161,7 +162,7 @@ describe('failures', () => {
 
 	it('failures offers force only for hook_failed', () => {
 		const tg = row('tg', { title: both('Телеграм') });
-		expect(one({ code: 'hook_failed', message: 'E x' }, [tg])).toMatchObject({
+		expect(one({ code: 'hook_failed', message: 'E x', kind: 'uninstall' }, [tg])).toMatchObject({
 			title: 'Телеграм не удалён',
 			text: 'компонент не убрал свои правила',
 			kind: 'uninstall',
@@ -172,25 +173,26 @@ describe('failures', () => {
 		}
 	});
 
-	it('retry is offered only when it is known what failed', () => {
-		const e = { code: 'internal', message: 'x' };
-		expect(one(e).actions).toEqual(['retry']);
-		// Установлен, а код общий: могло не выйти удаление.
-		expect(one(e, [row('tg', { title: both('Телеграм') })])).toMatchObject({ title: 'Телеграм', kind: null, actions: [] });
-	});
-
 	it('retry repeats what the core says failed', () => {
 		const tg = row('tg', { title: both('Телеграм') });
-		const general = { code: 'internal', message: 'x' };
-		expect(one({ ...general, kind: 'install' }, [tg])).toMatchObject({ title: 'Телеграм не обновлён', kind: 'install', actions: ['retry'] });
-		expect(one({ ...general, kind: 'uninstall' }, [tg])).toMatchObject({ title: 'Телеграм не удалён', kind: 'uninstall', actions: ['retry'] });
-		// Удалился, но не до конца: ставить его заново никто не просил.
-		expect(one({ code: 'internal', message: 'x', kind: 'uninstall' })).toMatchObject({ title: 'Телеграм не удалён', actions: [] });
+		const e = { code: 'internal', message: 'x' };
+		expect(one({ ...e, kind: 'install' })).toMatchObject({ title: 'Телеграм не установлен', kind: 'install', actions: ['retry'] });
+		expect(one({ ...e, kind: 'install' }, [tg])).toMatchObject({ title: 'Телеграм не обновлён', kind: 'install', actions: ['retry'] });
+		expect(one({ ...e, kind: 'uninstall' }, [tg])).toMatchObject({ title: 'Телеграм не удалён', kind: 'uninstall', actions: ['retry'] });
+	});
+
+	it('nothing is offered where a retry is impossible', () => {
+		// Удалился, но не до конца: второй раз не удалить, а ставить заново никто не просил.
+		expect(one({ code: 'internal', message: 'x', kind: 'uninstall' }).actions).toEqual([]);
+		// Сторонний: повтор взял бы прежнюю ссылку.
+		const errors = { 'x-foo': { code: 'download_failed', message: 'x', kind: 'install' as const } };
+		expect(failures([row('x-foo', { source: 'thirdParty' })], cat(errors), 'ru')[0].actions).toEqual([]);
 	});
 
 	it('a missing dependency is named by title', () => {
-		const e = { code: 'no_space', message: 'нужный компонент tg не установлен: мало', details: { dependency: 'tg' } };
-		expect(failures([], cat({ bot: e }), 'ru')[0]).toMatchObject({
+		const e = { code: 'no_space', message: 'нужный компонент tg не установлен: мало', details: { dependency: 'tg' }, kind: 'install' as const };
+		const view = { ...cat({ bot: e }), modules: [...cat({}).modules, entry('bot')] };
+		expect(failures([], view, 'ru')[0]).toMatchObject({
 			title: 'bot не установлен',
 			text: 'не установлен нужный ему компонент Телеграм',
 			hint: '',
@@ -279,6 +281,18 @@ describe('набор', () => {
 		]);
 	});
 
+	it('an installed component gone from the release can be removed and put back', () => {
+		const list = [row('old', { title: both('Прежний'), state: 'outdated' }), row('dev', { source: 'flag' })];
+		const cat = catalog({ modules: [entry('terminal', { group: 'system', title: both('Терминал') })], installed: { old: { diskBytes: 500 } } });
+		const groups = (checked: Set<string>) => pickGroups(list, cat, checked, 'ru').map((g) => [g.id, g.items.map((i) => [i.name, i.mark])]);
+		const start = initialChecked(list);
+		expect(groups(start)).toEqual([['system', [['old', 'installed'], ['terminal', 'absent']]]]);
+		const off = toggle(cat, start, 'old', false);
+		expect(groups(off)).toEqual([['system', [['old', 'willRemove'], ['terminal', 'absent']]]]);
+		expect(pickSummary(list, cat, off)).toEqual({ install: [], uninstall: ['old'], freeBefore: 10_000, freeAfter: 10_500 });
+		expect(pickSummary(list, cat, toggle(cat, off, 'old', true))).toMatchObject({ install: [], uninstall: [] });
+	});
+
 	it('toggle on pulls requirements, off drops dependents', () => {
 		const cat = catalog({ modules: [entry('a'), entry('b', { requires: ['a'] }), entry('c', { requires: ['b'] }), entry('d')] });
 		const start = new Set(['d']);
@@ -311,7 +325,7 @@ describe('набор', () => {
 	});
 
 	it('pickSummary counts free space after', () => {
-		const same = initialChecked(list, cat);
+		const same = initialChecked(list);
 		expect(pickSummary(list, cat, same)).toEqual({ install: [], uninstall: [], freeBefore: 10_000, freeAfter: 10_000 });
 		const checked = toggle(cat, toggle(cat, same, 'bot', true), 'terminal', false);
 		expect(pickSummary(list, cat, checked)).toEqual({
