@@ -6,7 +6,7 @@ use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN, labeled, owner_o
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -525,16 +525,26 @@ impl Ndms {
     }
 
     /// Адрес `Bridge0` из карты как есть: её ведут хуки, а список на каждую попытку входа держал бы очередь RCI и
-    /// ждал бы `ListHold`. Годного адреса в карте нет (первый список не прочитан, запись снята) — свежий список:
-    /// записи или адреса нет и в нём — `None`, не разобран — ошибка.
+    /// ждал бы `ListHold`. Годного адреса в карте нет (первый список не прочитан, запись снята, адрес уже не наш) —
+    /// свежий список: записи или адреса нет и в нём — `None`, не разобран или не на этом роутере — ошибка.
     pub async fn lan_address(&self) -> Result<Option<Ipv4Addr>, RciError> {
-        if let Some(ip) = self.ifaces.current().await?.get("Bridge0").and_then(|i| i.address.parse().ok()) {
+        let known = self.ifaces.current().await?.get("Bridge0").and_then(|i| i.address.parse().ok());
+        if let Some(ip) = known.filter(|ip| own_address(*ip).is_ok()) {
             return Ok(Some(ip));
         }
         let Some(i) = self.ifaces.confirm("Bridge0").await?.filter(|i| !i.address.is_empty()) else { return Ok(None) };
-        let bad = |_| RciError::Body { op: "адрес Bridge0".into(), msg: format!("не IPv4: {:?}", i.address) };
-        i.address.parse().map(Some).map_err(bad)
+        let bad = |msg| RciError::Body { op: "адрес Bridge0".into(), msg };
+        let ip = i.address.parse().map_err(|_| bad(format!("не IPv4: {:?}", i.address)))?;
+        own_address(ip).map_err(|e| bad(format!("{ip} не на этом роутере: {e}")))?;
+        Ok(Some(ip))
     }
+}
+
+/// Адрес — этого роутера: чужой ядро ОС привязать не даёт (`EADDRNOTAVAIL`), пакетов нет. Годится, пока
+/// `net.ipv4.ip_nonlocal_bind` = 0, как на Keenetic. Адрес из карты бывает прежним, а пароль проверяет только сам
+/// роутер.
+fn own_address(ip: Ipv4Addr) -> io::Result<()> {
+    UdpSocket::bind((ip, 0)).map(drop)
 }
 
 /// Числа приходят и числом, и строкой — зависит от прошивки. Порта нет — 80; политики нет — пороги
@@ -2445,9 +2455,9 @@ mod tests {
         assert_eq!(addr().await.unwrap(), None);
         c.f.set_iface("Bridge0", json!({"address": "10.0.0.1/24"}));
         assert!(matches!(addr().await, Err(RciError::Body { msg, .. }) if msg.contains("10.0.0.1/24")));
-        c.f.set_iface("Bridge0", json!({"address": "192.168.0.1"}));
-        c.f.set_iface("Bridge1", json!({"address": "192.168.1.1"}));
-        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(192, 168, 0, 1)));
+        c.f.set_iface("Bridge0", json!({"address": "127.0.0.2"}));
+        c.f.set_iface("Bridge1", json!({"address": "127.0.0.3"}));
+        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(127, 0, 0, 2)));
     }
 
     // Адрес есть в карте — списка нет, даже под `ListHold` и при «грязной» карте; смену адреса несёт хук.
@@ -2455,13 +2465,13 @@ mod tests {
     #[tokio::test]
     async fn lan_address_follows_hooks_without_lists() {
         let c = chan().await;
-        c.f.set_iface("Bridge0", json!({"address": "192.168.0.1"}));
+        c.f.set_iface("Bridge0", json!({"address": "127.0.0.2"}));
         let ifaces = c.r.ndms.ifaces();
         ifaces.confirm("Bridge0").await.unwrap();
         ifaces.mark_dirty();
         let _hold = ifaces.hold_lists().await;
         c.f.clear();
-        for ip in [[192, 168, 0, 1], [10, 0, 0, 1]].map(Ipv4Addr::from) {
+        for ip in [[127, 0, 0, 2], [127, 0, 0, 3]].map(Ipv4Addr::from) {
             let hook = |address: String| Hook { kind: HookKind::IfIpChanged, id: "Bridge0".into(), system_name: "br0".into(), layer: String::new(), level: String::new(), address };
             ifaces.apply(hook(ip.to_string()));
             // Без адреса — прежний: мост его потерял или ещё не получил.

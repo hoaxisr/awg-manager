@@ -871,6 +871,32 @@ pub(crate) mod tests {
         assert_eq!(x.login(LAN, PASSWORD).await.status, 200);
     }
 
+    // Адрес из карты уже не роутера — новый берётся из списка один раз; чужой и там — не спрашиваем никого. Мутации:
+    // без сверки; сверять только адрес из карты → красный.
+    #[tokio::test(start_paused = true)]
+    async fn login_router_asks_only_an_own_address() {
+        let x = hx().await;
+        let moved = || {
+            let (id, system_name, address) = ("Bridge0".into(), "br0".into(), "192.0.2.1".into());
+            x.w.ndms.ifaces().apply(Hook { kind: HookKind::IfIpChanged, id, system_name, layer: String::new(), level: String::new(), address });
+        };
+        let lists = || x.f.gets("/rci/show/interface");
+        moved();
+        for _ in 0..2 {
+            assert_eq!(x.login(LAN, PASSWORD).await.status, 200);
+            assert_eq!(lists(), 1);
+        }
+        moved();
+        x.f.set_iface("Bridge0", json!({"address": "192.0.2.1"}));
+        crate::log::take_lines();
+        let (asked, t) = (x.a.requests(), Instant::now());
+        assert_eq!(x.login(LAN, PASSWORD).await.brief(), no(503, "router_unavailable"));
+        let log = crate::log::take_lines();
+        assert!(log.len() == 1 && log[0].contains("адрес Bridge0: 192.0.2.1 не на этом роутере"), "{log:?}");
+        // К чужому узлу не ходили: соединение с ним заняло бы срок запроса.
+        assert_eq!((x.a.requests(), t.elapsed(), x.stamps(), x.left(LAN)), (asked, Duration::ZERO, vec![], 5));
+    }
+
     // Отказ «доля закрыта» клиенту не считается, поэтому и роутеру дорогим не бывает: одно чтение `ip http` и ни одного
     // списка. Мутация: адрес — свежим списком → красный.
     #[tokio::test(start_paused = true)]
