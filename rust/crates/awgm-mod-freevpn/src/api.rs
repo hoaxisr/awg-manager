@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
-use awgm_proto::{HEADER_CORE_VERSION, VERSION, log};
+use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::StoreHandle;
 use axum::Router;
 use axum::body::Bytes;
@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 use crate::data::{ModuleData, PendingCreate, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
+use crate::log;
 use crate::module;
 use crate::runtime::{self, CoreWriteError};
 use crate::warp::{

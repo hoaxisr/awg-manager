@@ -12,7 +12,6 @@ use std::io::Read;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use awgm_proto::log;
 use awgm_store::StoreHandle;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -20,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::data::{ModuleData, PendingCreate, PendingKey, read_store, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchClient, FetchError, FetchRequest};
+use crate::log;
 use crate::warp::{
     self, API_BASE_ALT, API_BASE_PRIMARY, AccountMeta, ApplyRequest, CloudflareApiError,
     DEFAULT_TUNNEL_IPV4, LicenseWarning, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,

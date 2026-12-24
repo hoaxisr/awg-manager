@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
+use awgm_proto::exit;
 use awgm_proto::start::{self, bind, fail, serve};
-use awgm_proto::{exit, log};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -20,6 +20,7 @@ use crate::api::{self, Route, St};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
+use crate::log;
 use crate::runtime::{self, SnapshotDir};
 use crate::warp::TunnelAccount;
 

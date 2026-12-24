@@ -5,6 +5,7 @@ pub mod api;
 pub mod data;
 pub mod error;
 pub mod fetch;
+mod log;
 pub mod module;
 pub mod runtime;
 pub mod warp;
