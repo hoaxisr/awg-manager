@@ -292,21 +292,24 @@ describe('engineText', () => {
 		expect(engineText(pending(), [engine('a', 'a')], catalog(), 'ru')).toBeNull();
 	});
 
-	it('names what it does not work with and what is turned on', () => {
-		expect(text([row('tg')])).toBe('Включить можно только один движок: другие при нём не работают.');
+	it('names the engines it is chosen against', () => {
+		expect(text([row('tg')])).toBe('Одновременно работает только один движок.');
 		const other = row('dns', { title: both('DNS'), exclusive: { group: 'dns' } });
 		expect(text([engine('a'), engine('b'), other], ['FIRC', 'Движок a'])).toBe(
-			'Включить можно только один движок. Вместе с этим не работают: Движок a, Движок b, FIRC.',
+			'Одновременно работает только один движок: этот или «Движок a», «Движок b», «FIRC».',
 		);
-		expect(text([engine('a', 'b'), engine('b', 'b')])).toBe(
-			'Включить можно только один движок. Вместе с этим не работают: Движок a, Движок b. ' +
-				'Сейчас включён «Движок b»: установка его не выключит. Чтобы включить этот, сначала выключите тот.',
+	});
+
+	it('says how to switch when one is turned on', () => {
+		expect(text([engine('a', 'b'), engine('b', 'b')], ['FIRC'])).toBe(
+			'Одновременно работает только один движок. Сейчас включён «Движок b», установка его не выключит. ' +
+				'Чтобы перейти на новый, сначала выключите «Движок b».',
 		);
 	});
 
 	it('an update does not call its own old version a rival', () => {
-		expect(text([engine('x-foo', 'x-foo')])).toBe('Включить можно только один движок: другие при нём не работают.');
-		expect(text([engine('x-foo', 'x-foo'), engine('a', 'x-foo')])).toBe('Включить можно только один движок. Вместе с этим не работают: Движок a.');
+		expect(text([engine('x-foo', 'x-foo')])).toBe('Одновременно работает только один движок.');
+		expect(text([engine('x-foo', 'x-foo'), engine('a', 'x-foo')])).toBe('Одновременно работает только один движок: этот или «Движок a».');
 	});
 });
 

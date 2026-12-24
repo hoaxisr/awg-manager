@@ -234,15 +234,16 @@ const RIGHTS: Record<string, () => string> = {
 /** Право словами; незнакомое (панель старше ядра) — как есть: скрыть его нельзя. */
 export const rightText = (right: string): string => RIGHTS[right]?.() ?? right;
 
-/** Чему мешает скачанный движок. Установка включённый не меняет: право переходит, только когда прежний выключат. */
+/** С чем не уживается скачанный движок. Установка включённый не меняет: право переходит, только когда прежний выключат. */
 export function engineText(p: Pending, list: ModuleRow[], cat: CatalogView, locale: Lang): string | null {
 	if (!p.exclusive) return null;
 	const { group, locks } = p.exclusive;
 	const rivals = list.filter((r) => r.name !== p.name && r.exclusive?.group === group);
-	const names = [...new Set([...rivals.map((r) => r.title[locale]), ...locks.map((l) => l.title)])].join(', ');
 	const on = rivals[0]?.exclusive?.holder;
-	const text = names ? m.components_third_engine_with({ names }) : m.components_third_engine_alone();
-	return on && on !== p.name ? `${text} ${m.components_third_engine_on({ name: titleOf(on, list, cat, locale) })}` : text;
+	if (on && on !== p.name) return m.components_third_engine_on({ name: titleOf(on, list, cat, locale) });
+	const names = new Set([...rivals.map((r) => r.title[locale]), ...locks.map((l) => l.title)]);
+	if (names.size === 0) return m.components_third_engine_alone();
+	return m.components_third_engine_with({ names: [...names].map((name) => m.components_quoted({ name })).join(', ') });
 }
 
 /** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */

@@ -190,7 +190,7 @@ describe('скачанное', () => {
 	it('an engine says what it does not work with', async () => {
 		const shoes = row('shoes', { title: both('Движок прокси'), exclusive: { group: 'routing', holder: 'shoes' } });
 		await show({ pending: pending({ title: both('x-foo'), exclusive: { group: 'routing', locks: [] } }) }, [shoes]);
-		expect(value('Движок')).toContain('Вместе с этим не работают: Движок прокси. Сейчас включён «Движок прокси»');
+		expect(value('Движок')).toContain('Сейчас включён «Движок прокси», установка его не выключит.');
 		// Название и есть имя: второй раз не нужно.
 		expect(value('Название')).toBe('x-foo');
 	});
