@@ -62,6 +62,9 @@ manifest bar '[]' '[]'
 elf mipsel "$BINS/awgm-mod-foo" 300000
 elf mipsel "$BINS/awgm-mod-bar" 5000
 elf mipsel "$BINS/bin/foo-exec" 70000
+mkdir -p "$BINS/licenses/foo/deps"
+echo MIT >"$BINS/licenses/foo/LICENSE"
+echo MPL >"$BINS/licenses/foo/deps/MPL.txt"
 UI="$R/frontend/build-modules/foo/ui"
 mkdir -p "$UI/_app/many"
 echo 'export {}' >"$UI/_app/a.js"
@@ -104,10 +107,13 @@ eq "порядок записей" "$(cat "$T/list")" "$(sort "$T/list")"
 mkdir "$T/x"
 tar --zstd -xf "$T/out1/foo-mipsel.tar.zst" -C "$T/x"
 eq "файлы foo" "$(cd "$T/x" && find . -type f ! -path '*/many/*' | sort | tr '\n' ' ')" \
-    "./awgm-mod-foo ./bin/foo-exec ./manifest.json ./ui/_app/a.js ./ui/_app/hard.js ./ui/_app/sym.js "
+    "./awgm-mod-foo ./bin/foo-exec ./licenses/LICENSE ./licenses/deps/MPL.txt ./manifest.json ./ui/_app/a.js ./ui/_app/hard.js ./ui/_app/sym.js "
 cmp "$T/x/awgm-mod-foo" "$BINS/awgm-mod-foo" || fail "bin foo"
 cmp "$T/x/bin/foo-exec" "$BINS/bin/foo-exec" || fail "исполнитель foo"
 diff -r "$T/x/ui" "$UI" || fail "ui foo"
+diff -r "$T/x/licenses" "$BINS/licenses/foo" || fail "лицензии foo"
+# Лицензии — только своему модулю. Мутация: копировать `licenses` целиком → красный.
+eq "файлы bar" "$(tar --zstd -tf "$T/out1/bar-mipsel.tar.zst" | tr '\n' ' ')" "./ ./awgm-mod-bar ./manifest.json "
 cmp "$T/x/manifest.json" "$T/out1/foo.manifest.json" || fail "манифест рядом не тот, что в архиве"
 eq "версия" "$(jq -r .version "$T/x/manifest.json")" 9.8.7
 
@@ -137,7 +143,7 @@ refused "нет страниц" 'baz has ui.routes' "$T/out3" baz
 mkdir -p "$R/frontend/build-modules/baz/ui/_app"
 refused "пустой каталог страниц" 'baz has ui.routes' "$T/out3" baz
 pack --no-ui --out "$T/noui" foo baz || fail "--no-ui"
-eq "--no-ui" "$(tar --zstd -tf "$T/noui/foo-mipsel.tar.zst" | tr '\n' ' ')" "./ ./awgm-mod-foo ./bin/ ./bin/foo-exec ./manifest.json "
+eq "--no-ui" "$(tar --zstd -tf "$T/noui/foo-mipsel.tar.zst" | tr '\n' ' ')" "./ ./awgm-mod-foo ./bin/ ./bin/foo-exec ./licenses/ ./licenses/LICENSE ./licenses/deps/ ./licenses/deps/MPL.txt ./manifest.json "
 
 # Чужой или пустой ELF и отсутствующий исполнитель — отказ у bin и у исполнителя.
 for bad in mips aarch64 x86_64 class64 big-endian no-magic empty short missing; do
