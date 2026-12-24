@@ -1,0 +1,44 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { m } from '$lib/i18n';
+import WarpEmpty from './WarpEmpty.svelte';
+
+const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Получить WARP' });
+
+/** Как в браузере: недоступная кнопка нажатие не получает (`fireEvent` доставил бы). */
+async function press(b: HTMLButtonElement) {
+	b.click();
+	await tick();
+}
+
+afterEach(cleanup);
+
+describe('WarpEmpty', () => {
+	it('get button is disabled while the request is in flight', async () => {
+		const onget = vi.fn(() => void rerender({ busy: true }));
+		const { rerender } = render(WarpEmpty, { props: { skip: '', blocked: '', busy: false, onget } });
+		await press(button());
+		await press(button());
+		expect(onget).toHaveBeenCalledTimes(1);
+		await rerender({ busy: false });
+		await press(button());
+		expect(onget).toHaveBeenCalledTimes(2);
+	});
+
+	it('empty state names the skipped cities and the blocker', async () => {
+		const onget = vi.fn();
+		const { container, rerender } = render(WarpEmpty, {
+			props: { skip: 'Москва (DME), Петербург (LED)', blocked: '', busy: false, onget },
+		});
+		expect(container.textContent).toContain('кроме этих: Москва (DME), Петербург (LED).');
+		expect(container.textContent).toContain(m.m_freevpn_get_hint());
+
+		await rerender({ skip: '', blocked: 'Поиск серверов сейчас недоступен.' });
+		expect(container.textContent).toContain('через ближайший доступный сервер.');
+		expect(container.textContent).not.toContain('кроме');
+		expect(container.textContent).toContain('Поиск серверов сейчас недоступен.');
+		await press(button());
+		expect(onget).not.toHaveBeenCalled();
+	});
+});

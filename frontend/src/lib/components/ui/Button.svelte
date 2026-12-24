@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import type { Snippet } from 'svelte';
   export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'outline-danger' | 'outline-primary';
-  export type ButtonSize = 'sm' | 'md';
+  export type ButtonSize = 'sm' | 'md' | 'lg';
 </script>
 
 <script lang="ts">
@@ -58,6 +58,7 @@
     class:variant-outline-primary={variant === 'outline-primary'}
     class:size-sm={size === 'sm'}
     class:size-md={size === 'md'}
+    class:size-lg={size === 'lg'}
     class:full-width={fullWidth}
     class:is-disabled={isDisabled}
     {href}
@@ -94,6 +95,7 @@
     class:variant-outline-primary={variant === 'outline-primary'}
     class:size-sm={size === 'sm'}
     class:size-md={size === 'md'}
+    class:size-lg={size === 'lg'}
     class:full-width={fullWidth}
     {type}
     disabled={isDisabled}
@@ -193,6 +195,15 @@
     padding-block: 0;
     padding-inline: 12px;
     font-size: 12px;
+  }
+  /* Единственная кнопка пустого раздела — по макетам 3.0. */
+  .size-lg {
+    height: 44px;
+    min-height: 44px;
+    max-height: 44px;
+    padding-block: 0;
+    padding-inline: 28px;
+    font-size: 16px;
   }
 
   /* ndw: button/button/ndwu-button.tokens.scss — primary/secondary/ghost */

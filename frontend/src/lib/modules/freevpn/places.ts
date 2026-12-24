@@ -78,6 +78,12 @@ export function cityName(colo: string, locale: string): string {
 	return locale === 'ru' ? city.ru : city.en;
 }
 
+/** Город после «через»: «Москву». Склоняются города на «-а» и «-я», прочие в таблице не меняются. */
+export function cityVia(colo: string, locale: string): string {
+	const city = cityName(colo, locale);
+	return locale === 'ru' ? city.replace(/а$/, 'у').replace(/я$/, 'ю') : city;
+}
+
 function countryName(loc: string, locale: string): string {
 	// На не-код `of` бросает RangeError, на незнакомый (у Cloudflare бывают XX и T1) с `none` — undefined.
 	if (!/^[A-Z]{2}$/.test(loc)) return '';

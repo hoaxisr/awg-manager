@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CITIES, cityName, placeLabel, skipLabel } from './places';
+import { CITIES, cityName, cityVia, placeLabel, skipLabel } from './places';
 
 describe('freevpn places', () => {
 	it('placeLabel', () => {
@@ -32,6 +32,32 @@ describe('freevpn places', () => {
 			'Екатеринбург',
 		]);
 		expect(cityName('XXX', 'ru')).toBe('');
+	});
+
+	it('cityVia puts the city after "через"', () => {
+		const changed = Object.keys(CITIES)
+			.map((c) => [cityName(c, 'ru'), cityVia(c, 'ru')])
+			.filter(([city, via]) => city !== via)
+			.map(([, via]) => via);
+		expect(changed.sort()).toEqual([
+			'Астану',
+			'Барселону',
+			'Братиславу',
+			'Варшаву',
+			'Вену',
+			'Доху',
+			'Женеву',
+			'Любляну',
+			'Манаму',
+			'Москву',
+			'Никосию',
+			'Прагу',
+			'Ригу',
+			'Софию',
+			'Тирану',
+		]);
+		expect(cityVia('DME', 'en')).toBe('Moscow');
+		expect(cityVia('XXX', 'ru')).toBe('');
 	});
 
 	it('skipLabel', () => {
