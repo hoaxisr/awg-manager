@@ -563,7 +563,7 @@ async fn modules_catalog(State(a): State<App>) -> Response {
         })
     }).collect();
     let v = a.installer.view();
-    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps }));
+    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps }));
     let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
     let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, b)| (n.to_string(), serde_json::json!({ "diskBytes": b }))).collect();
     Json(serde_json::json!({
@@ -595,19 +595,27 @@ struct Apply {
     uninstall: Vec<Removal>,
 }
 
-/// «Применить» набор компонентов (П2).
-async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+/// «Применить» набор компонентов (П2); ответ — номер операции, по нему её прерывают.
+async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<Response, ApiError> {
     let s: Apply = body(&b)?;
-    a.installer.apply(&s.install, &s.uninstall).await.map_err(|e| match e {
+    let id = a.installer.apply(&s.install, &s.uninstall).await.map_err(|e| match e {
         Refused::Dependents(v) => dependents("снимаемое нужно", &v),
         e => refused("", e),
     })?;
-    Ok(StatusCode::ACCEPTED)
+    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))).into_response())
+}
+
+/// Тело `DELETE /api/modules/operation`: какую операцию прервать.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Abort {
+    id: u64,
 }
 
 /// Прервать набор (П6).
-async fn modules_abort(State(a): State<App>) -> Result<StatusCode, ApiError> {
-    a.installer.abort().map_err(|e| match e {
+async fn modules_abort(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    let b: Abort = body(&b)?;
+    a.installer.abort(b.id).map_err(|e| match e {
         Refused::NotFound => ApiError::new(Code::NotFound, "операции над модулями сейчас нет"),
         e => refused("", e),
     })?;
@@ -672,8 +680,6 @@ fn refused(name: &str, e: Refused) -> ApiError {
         Refused::Installed(n) => ApiError::new(Code::Conflict, format!("модуль {n} уже установлен")).with_details(serde_json::json!({ "name": n })),
         Refused::Needed { name: n, by } => ApiError::new(Code::Conflict, format!("модуль {n} нужен модулю {by}: снять его нельзя")).with_details(serde_json::json!({ "name": n })),
         Refused::Dependents(v) => dependents(&format!("модуль {name} нужен"), &v),
-        #[cfg(feature = "dev")]
-        Refused::Flag => ApiError::new(Code::Conflict, format!("модуль {name} задан флагом --module")),
         Refused::NoSpace { need, have } => no_space(need, have),
         Refused::Closed => action_error(name, ActionError::Closed),
     }
