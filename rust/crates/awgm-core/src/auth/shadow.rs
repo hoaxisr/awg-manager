@@ -2,7 +2,8 @@
 //! счёт занимает поток на сотни миллисекунд, на рантайме его не звать.
 
 use std::hint::black_box;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use md5::{Digest, Md5};
 use sha_crypt::{Params, sha256_crypt, sha512_crypt};
@@ -22,7 +23,7 @@ pub enum Checked {
     Rejected,
     /// Пароль верен, но это заводской пароль Entware.
     Weak,
-    /// Не читается ни один файл: проверять не по чему.
+    /// Проверять не по чему: нет ни одной базы или `shadow` есть, но не читается.
     Unavailable,
 }
 
@@ -32,22 +33,22 @@ const DUMMY: &str = "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBn
 /// Пароль, с которым Entware ставится: с ним в панель не пускаем.
 const WEAK: &[u8] = b"keenetic";
 
-/// Читается хоть один файл.
+/// Есть по чему проверять: иначе `check` ответит `Unavailable`.
 #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
 pub fn available(f: &ShadowFiles) -> bool {
-    [&f.shadow, &f.passwd].into_iter().any(|p| read(p).is_some())
+    !read(f).is_empty()
 }
 
 /// Порядок — как у libc: запись в `shadow` есть — решает она, даже замок; нет записи или файла —
 /// `passwd`. Любой отказ стоит одного счёта: быстрый ответ выдал бы, какие логины есть.
 #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 4"))]
 pub fn check(f: &ShadowFiles, login: &str, password: &[u8]) -> Checked {
-    let files = [read(&f.shadow), read(&f.passwd)];
-    if files.iter().all(Option::is_none) {
+    let files = read(f);
+    if files.is_empty() {
         return Checked::Unavailable;
     }
     // Замок (`!…`, `*`), `x` и пустое поле — не хэши: схемы у них нет, `crypt` даст `None`.
-    let hash = files.iter().flatten().find_map(|data| hash_field(data, login)).unwrap_or_default();
+    let hash = files.iter().find_map(|data| hash_field(data, login)).unwrap_or_default();
     let Some(got) = crypt(password, hash) else {
         // black_box: иначе компилятор вправе выбросить счёт, результат которого не нужен.
         black_box(crypt(password, DUMMY));
@@ -56,12 +57,20 @@ pub fn check(f: &ShadowFiles, login: &str, password: &[u8]) -> Checked {
     if !bool::from(got.as_bytes().ct_eq(hash.as_bytes())) {
         return Checked::Rejected;
     }
-    // После сверки: неверному паролю слабость не раскрывается.
-    if password.ct_eq(WEAK).into() { Checked::Weak } else { Checked::Ok }
+    // После сверки: неверному паролю слабость не раскрывается. Хэш DES (единственный без `$`) от
+    // заводского пароля подходит и паролям длиннее: сравнивается то, что видит DES.
+    let weak = if hash.starts_with('$') { password.ct_eq(WEAK) } else { des_key(password).ct_eq(&des_key(WEAK)) };
+    if weak.into() { Checked::Weak } else { Checked::Ok }
 }
 
-fn read(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
-    std::fs::read(path).ok().map(Zeroizing::new)
+/// Базы в порядке опроса. `shadow` есть, но не читается — пусто: по одному `passwd` не видно, заперта
+/// ли учётка.
+fn read(f: &ShadowFiles) -> Vec<Zeroizing<Vec<u8>>> {
+    let shadow = match std::fs::read(&f.shadow) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Vec::new(),
+        r => r.ok(),
+    };
+    shadow.into_iter().chain(std::fs::read(&f.passwd).ok()).map(Zeroizing::new).collect()
 }
 
 /// Второе поле записи `login`; не UTF-8 — пустое: запись есть, но войти по ней нельзя.
@@ -251,8 +260,13 @@ fn permute(src: u64, table: &[u8], width: u8) -> u64 {
     table.iter().fold(0, |out, b| (out << 1) | ((src >> (width - b)) & 1))
 }
 
+/// Ключ DES: младшие 7 бит первых 8 байт пароля.
+fn des_key(password: &[u8]) -> u64 {
+    (0..8).fold(0, |k, i| (k << 8) | u64::from(password.get(i).map_or(0, |b| b << 1)))
+}
+
 /// DES-crypt(3): 13 знаков, два первых — соль; она переставляет входы таблицы расширения,
-/// поэтому готовый DES не годится. Значимы первые 8 байт пароля.
+/// поэтому готовый DES не годится.
 fn des_crypt(password: &[u8], hash: &str) -> Option<String> {
     let bits = |c: &u8| ITOA64.iter().position(|x| x == c);
     let h = hash.as_bytes();
@@ -265,8 +279,7 @@ fn des_crypt(password: &[u8], hash: &str) -> Option<String> {
     for i in (0..12).filter(|i| (salt >> i) & 1 != 0) {
         e.swap(i, i + 24);
     }
-    let key = (0..8).fold(0, |k, i| (k << 8) | u64::from(password.get(i).map_or(0, |b| b << 1)));
-    let cd = permute(key, &DES_PC1, 64);
+    let cd = permute(des_key(password), &DES_PC1, 64);
     let (mut c, mut d) = (cd >> 28, cd & 0xfff_ffff);
     let keys: [u64; 16] = std::array::from_fn(|i| {
         let s = if matches!(i, 0 | 1 | 8 | 15) { 1 } else { 2 };
@@ -471,14 +484,45 @@ mod tests {
         assert!(available(&files(&d, None, Some(""))));
     }
 
-    // B3. Мутация: слабость проверяется до сверки → красный.
+    // `shadow` есть, но не читается: замок в нём не виден, `passwd` не спрашивается. Мутация: любая
+    // ошибка чтения — как отсутствие файла → красный.
+    #[test]
+    fn shadow_unreadable_is_unavailable() {
+        let d = TmpDir::new("shadow-unreadable");
+        let f = files(&d, None, Some(&format!("root:{HORSE_5}:0:0::/:/bin/sh\n")));
+        std::fs::create_dir(&f.shadow).unwrap();
+        assert_eq!(counted(|| check(&f, "root", HORSE)), (Checked::Unavailable, vec![]));
+        assert!(!available(&f));
+        // Не читается passwd: shadow отвечает и без него.
+        let d = TmpDir::new("passwd-unreadable");
+        let f = files(&d, Some(&format!("root:{HORSE_5}:1::::::\n")), None);
+        std::fs::create_dir(&f.passwd).unwrap();
+        assert_eq!(check(&f, "root", HORSE), Checked::Ok);
+        assert_eq!(counted(|| check(&f, "ghost", HORSE)), (Checked::Rejected, vec![DUMMY.to_owned()]));
+        assert!(available(&f));
+        // Ни одной базы не прочесть.
+        std::fs::remove_file(&f.shadow).unwrap();
+        assert_eq!(counted(|| check(&f, "root", HORSE)), (Checked::Unavailable, vec![]));
+        assert!(!available(&f));
+    }
+
+    // B3. Мутации: слабость проверяется до сверки; для DES — точное равенство; первые 8 байт — для
+    // любой схемы → красный.
     #[test]
     fn shadow_weak_only_after_match() {
         let d = TmpDir::new("shadow-weak");
         let sha = "$6$saltstring$d7cb/zdQLfbyOOFTlkEXCHtGvb5P/tdWDbTvlZTkKNjpAg2P54ECKdLlTHj70A8z.tHAiEGZvtGsmvE3wBxwP0";
-        let f = files(&d, Some(&format!("root:{KEENETIC_DES}:1::::::\nsix:{sha}:1::::::\nadmin:{HORSE_6}:1::::::\n")), None);
+        let longer = "$5$saltstring$UXkXco5SMvOrSVccpi4sLahmgCEI1aylgCJNGlfieJ1";
+        let f = files(&d, Some(&format!("root:{KEENETIC_DES}:1::::::\nsix:{sha}:1::::::\nfive:{longer}:1::::::\nadmin:{HORSE_6}:1::::::\n")), None);
         assert_eq!(check(&f, "root", WEAK), Checked::Weak);
         assert_eq!(check(&f, "six", WEAK), Checked::Weak);
+        // DES видит 7 бит первых 8 байт: к его хэшу заводского пароля подходят и эти.
+        for same in ["keenetic1", "keeneticEXTRA", "keeneti㐀"] {
+            assert_eq!(check(&f, "root", same.as_bytes()), Checked::Weak, "{same}");
+        }
+        assert_eq!(check(&f, "six", b"keenetic1"), Checked::Rejected);
+        // Прочие схемы берут пароль целиком: `keenetic1` — другой пароль.
+        assert_eq!(check(&f, "five", b"keenetic1"), Checked::Ok);
         assert_eq!(check(&f, "admin", WEAK), Checked::Rejected);
         assert_eq!(check(&f, "ghost", WEAK), Checked::Rejected);
     }
