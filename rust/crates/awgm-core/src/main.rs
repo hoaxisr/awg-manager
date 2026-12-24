@@ -723,7 +723,7 @@ mod tests {
     }
 
     // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4) и у проверки паролей (вход). Мутация: вернуть
+    // (потребитель — статус сохранения в UI, P4) и у проверки паролей и пределов попыток (вход). Мутация: вернуть
     // метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
@@ -734,6 +734,9 @@ mod tests {
         let want = [
             ("auth/kdf.rs", "pub async fn shadow("),
             ("auth/kdf.rs", "pub fn new("),
+            ("auth/limit.rs", "impl ClientKey {"),
+            ("auth/limit.rs", "impl Clients {"),
+            ("auth/limit.rs", "impl RouterFails {"),
             ("auth/router.rs", "pub async fn verify("),
             ("auth/shadow.rs", "pub fn available("),
             ("ndms/facade.rs", "pub async fn http_config("),
