@@ -292,10 +292,18 @@ async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStre
             touched = Instant::now();
         }
     };
+    // Половины — в случайном порядке: первая всегда съедала бы бюджет задачи.
+    let pumps = async {
+        tokio::select! {
+            () = pump(c_head, &mut cr, &mut mw, touch) => {}
+            () = pump(m_head, &mut mr, &mut cw, |_| ()) => {}
+        }
+    };
     tokio::select! {
+        // Конец входа — первым: пришедшее вместе с ним дальше не идёт.
+        biased;
         () = entry.ended() => {}
-        () = pump(c_head, &mut cr, &mut mw, touch) => {}
-        () = pump(m_head, &mut mr, &mut cw, |_| ()) => {}
+        () = pumps => {}
     }
 }
 
@@ -981,18 +989,24 @@ mod tests {
         x.fin().await;
     }
 
+    /// Сессия без ядра: она, её токен и вошедший по ней.
+    fn entered(d: &TmpDir) -> (session::Sessions, String, Entry) {
+        let (sessions, _) = session::Sessions::load(d.join("auth.json"), 60 * MIN, || 1);
+        let token = sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
+        let Lookup::Live(lease) = sessions.lookup(&token) else { panic!("сессии нет") };
+        (sessions, token, Entry::Session(lease))
+    }
+
     // Начало кадра пришло вместе с рукопожатием. Мутация: не разбирать его → кадр не узнан, красный.
     #[tokio::test]
     async fn proxy_client_frame_split_by_handshake_slides_session() {
         let d = TmpDir::new("proxy");
-        let (sessions, _) = session::Sessions::load(d.join("auth.json"), 60 * MIN, || 1);
-        let token = sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
-        let Lookup::Live(lease) = sessions.lookup(&token) else { panic!("сессии нет") };
+        let (sessions, token, entry) = entered(&d);
         let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
         // Без первого байта такой кадр сошёл бы за служебный.
         let f = frame_of(2, 8);
         let head = Bytes::copy_from_slice(&f[..1]);
-        let t = tokio::spawn(async move { tunnel((c, head), (m, Bytes::new()), &Entry::Session(lease)).await });
+        let t = tokio::spawn(async move { tunnel((c, head), (m, Bytes::new()), &entry).await });
         reads(&mut m_far, &f[..1]).await;
         pass(30 * MIN).await;
         c_far.write_all(&f[1..]).await.unwrap();
@@ -1146,6 +1160,40 @@ mod tests {
         let mut got = Vec::new();
         soon(m_far.read_to_end(&mut got)).await.unwrap();
         assert_eq!(got[..before.len()], before);
+    }
+
+    // Вход кончился раньше, чем туннель открылся: ввод модулю не идёт. Порядок ветвей `select!` случаен —
+    // отсюда повторы. Мутация: внешний `select!` без `biased` → красный.
+    #[tokio::test]
+    async fn tunnel_gives_nothing_after_the_entry_ended() {
+        let d = TmpDir::new("proxy");
+        for _ in 0..64 {
+            let (sessions, token, entry) = entered(&d);
+            sessions.end(&token);
+            let ((_c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+            soon(tunnel((c, Bytes::from(frame_of(2, 1))), (m, Bytes::new()), &entry)).await;
+            ends(&mut m_far).await;
+        }
+    }
+
+    // Никто не читает, обе записи встали — а вход кончился. Мутация: следить за входом только на чтении →
+    // туннель остаётся, красный.
+    #[tokio::test]
+    async fn tunnel_ends_with_the_entry_while_nobody_reads() {
+        let d = TmpDir::new("proxy");
+        let (sessions, token, entry) = entered(&d);
+        let ((c_far, c), (m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+        for w in [c.writable().await, m.writable().await, c_far.writable().await, m_far.writable().await] {
+            w.unwrap();
+        }
+        fill(|b| c.try_write(b));
+        fill(|b| m.try_write(b));
+        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new()), &entry));
+        fill(|b| c_far.try_write(b));
+        fill(|b| m_far.try_write(b));
+        stuck(&mut t).await;
+        sessions.end(&token);
+        soon(t).await;
     }
 
     // Модуль записал полный буфер и закрылся, а запись клиенту не встаёт (места у него больше):
