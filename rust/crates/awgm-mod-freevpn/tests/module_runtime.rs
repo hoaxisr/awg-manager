@@ -5395,30 +5395,35 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
     drop(fs);
 }
 
-// Регрессия F1: восстановленная защита `is_key_protected` в `run_retire_worker` не отправляет
-// `DELETE` для записи в `pendingRetire`, пока её ключ защищён активным сканом; после остановки
-// скана повторное пробуждение снимает запись.
+// Регрессия F1/R3: восстановленная защита `is_key_protected` в `run_retire_worker` не отправляет
+// `DELETE` для записи в `pendingRetire`, пока её ключ защищён активным сканом (проверяется
+// детерминированно по проходу мимо `prot-retire-1` к следующей записи `prot-sentinel-2`, без sleep);
+// после остановки скана (`exec sleep 30`) повторное пробуждение снимает запись.
 #[tokio::test]
 async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     let mut h = H::new("fv-retire-protected-key").await;
     let (boot_del_tx, boot_del_rx) = std::sync::mpsc::channel::<()>();
     let boot_del_tx = Arc::new(std::sync::Mutex::new(Some(boot_del_tx)));
+    let sentinel_boot_dels = Arc::new(AtomicUsize::new(0));
+    let sentinel_boot_c = sentinel_boot_dels.clone();
     let allow_retire = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let allow_retire_c = allow_retire.clone();
-    let del_count = Arc::new(AtomicUsize::new(0));
-    let del_c = del_count.clone();
+    let deleted_urls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let deleted_urls_c = deleted_urls.clone();
     let fs = FetchServer::install(&mut h, move |req| {
         if req["method"] == "DELETE" {
-            let n = del_c.fetch_add(1, Ordering::SeqCst) + 1;
+            let url = req["url"].as_str().unwrap_or("").to_owned();
             if !allow_retire_c.load(Ordering::SeqCst) {
-                // Стартовый проход делает 2 попытки (основной + запасной хост Cloudflare).
-                if n >= 2
+                // Стартовый проход проходит `prot-retire-1`, затем `prot-sentinel-2` (по 2 хоста Cloudflare).
+                if url.ends_with("/reg/prot-sentinel-2")
+                    && sentinel_boot_c.fetch_add(1, Ordering::SeqCst) + 1 >= 2
                     && let Some(tx) = boot_del_tx.lock().unwrap().take()
                 {
                     let _ = tx.send(());
                 }
                 (503, String::new())
             } else {
+                deleted_urls_c.lock().unwrap().push(url);
                 (204, String::new())
             }
         } else {
@@ -5440,19 +5445,21 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         .open(&started_fifo)
         .unwrap();
     h.install_fake_warpscout(&format!(
-        "#!/bin/sh\ncat >/dev/null\nprintf 'STARTED\\n' > '{}'\nsleep 30\n",
+        "#!/bin/sh\ncat >/dev/null\nprintf 'STARTED\\n' > '{}'\nexec sleep 30\n",
         started_fifo.display()
     ));
 
     let primary = sample_acct("prot-prim", "tok-prot-prim", [87u8; 32]);
-    // Запись в pendingRetire с тем же публичным ключом, но другим id (проверяет защиту is_key_protected).
+    // Запись в pendingRetire с тем же публичным ключом, но другим id (проверяет защиту is_key_protected),
+    // и независимая запись-маркер после неё, подтверждающая завершение прохода retire_worker.
     let mut pending_same_key = primary.clone();
     pending_same_key.id = "prot-retire-1".to_owned();
     pending_same_key.token = "tok-prot-retire-1".to_owned();
+    let sentinel = sample_acct("prot-sentinel-2", "tok-prot-sentinel-2", [88u8; 32]);
     let init = ModuleData {
         schema: DATA_SCHEMA_VERSION,
         account: Some(primary),
-        pending_retire: vec![pending_same_key],
+        pending_retire: vec![pending_same_key, sentinel],
         ..ModuleData::default()
     };
     std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
@@ -5460,7 +5467,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
 
     let m = h.started().await;
     let mut events_rx = h.hits("POST", "/events");
-    // Дожидаемся завершения стартового прохода retire_worker (оба хоста вернули 503).
+    // Дожидаемся завершения всего стартового прохода retire_worker (обе записи получили 503).
     tokio::time::timeout(
         Duration::from_secs(5),
         tokio::task::spawn_blocking(move || boot_del_rx.recv().unwrap()),
@@ -5468,8 +5475,6 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     .await
     .expect("таймаут стартового прохода retire_worker")
     .unwrap();
-    let before_scan_dels = del_count.load(Ordering::SeqCst);
-    assert!(before_scan_dels >= 2);
     allow_retire.store(true, Ordering::SeqCst);
 
     let (s_sc, _) = h
@@ -5494,20 +5499,32 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         "STARTED"
     );
 
-    // Будим `retire_worker` событием `TunnelDeleted`, пока скан активен на этом ключе.
+    // Будим `retire_worker` событием `TunnelDeleted`, пока скан активен на ключе `prot-retire-1`.
+    // Снятие следующей записи `prot-sentinel-2` детерминированно доказывает, что `retire_worker`
+    // прошёл мимо `prot-retire-1`, не отправив для него `DELETE`.
     h.fake.emit(CoreEvent::TunnelDeleted {
         id: "t-anybbb".parse().unwrap(),
     });
-    wait_event_reason(&mut events_rx, "tunnel_deleted").await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(
-        del_count.load(Ordering::SeqCst),
-        before_scan_dels,
-        "run_retire_worker не имеет права отправлять DELETE для защищённого активным сканом ключа"
-    );
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    {
+        let urls = deleted_urls.lock().unwrap();
+        assert!(
+            urls.iter().any(|u| u.ends_with("/reg/prot-sentinel-2")),
+            "ожидалось снятие маркерной записи prot-sentinel-2: {urls:?}"
+        );
+        assert!(
+            !urls.iter().any(|u| u.ends_with("/reg/prot-retire-1")),
+            "run_retire_worker не имеет права отправлять DELETE для защищённого активным сканом ключа: {urls:?}"
+        );
+    }
 
-    // После остановки скана следующее пробуждение снимает запись.
-    let (s_stop, _) = h.post("/api/m/freevpn/scan/stop", &json!({})).await;
+    // Остановка скана (`exec sleep 30`) завершается быстро, после чего следующее пробуждение снимает запись.
+    let (s_stop, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.post("/api/m/freevpn/scan/stop", &json!({})),
+    )
+    .await
+    .expect("POST /scan/stop обязан завершиться быстро без зависания на sleep");
     assert_eq!(s_stop, 200);
     wait_event_reason(&mut events_rx, "scan_finished").await;
 
@@ -5515,7 +5532,14 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         id: "t-anybbc".parse().unwrap(),
     });
     wait_event_reason(&mut events_rx, "account_retired").await;
-    assert_eq!(del_count.load(Ordering::SeqCst), before_scan_dels + 1);
+    assert!(
+        deleted_urls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.ends_with("/reg/prot-retire-1")),
+        "после остановки скана запись prot-retire-1 обязана сняться"
+    );
 
     assert_eq!(m.stop().await, exit::OK);
     drop(fs);

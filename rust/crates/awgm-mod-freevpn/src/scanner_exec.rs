@@ -520,7 +520,11 @@ struct StartingGuard {
 
 impl Drop for StartingGuard {
     fn drop(&mut self) {
-        let dropped_active = {
+        enum DroppedStatus {
+            Scan(Box<ScanStatus>),
+            FindJunk(Box<FindJunkStatus>),
+        }
+        let dropped_snap = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.starting.as_ref().is_some_and(|s| s.seq == self.seq) {
                 g.starting = None;
@@ -528,42 +532,33 @@ impl Drop for StartingGuard {
                 match self.kind {
                     StartingKind::Scan => {
                         g.scan.finish(self.run_id, None, None, true, now);
+                        Some(DroppedStatus::Scan(Box::new(g.scan.status().clone())))
                     }
                     StartingKind::FindJunk => {
                         g.find_junk.finish(self.run_id, None, None, true, now);
+                        Some(DroppedStatus::FindJunk(Box::new(
+                            g.find_junk.status().clone(),
+                        )))
                     }
                 }
-                true
             } else {
-                false
+                None
             }
         };
         let _ = self.done_tx.send(true);
-        if dropped_active && let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Some(snap) = dropped_snap
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
             let st = self.st.clone();
-            let inner = self.inner.clone();
-            let kind = self.kind;
             handle.spawn(async move {
-                match kind {
-                    StartingKind::Scan => {
-                        let snap = inner
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .scan
-                            .status()
-                            .clone();
+                match snap {
+                    DroppedStatus::Scan(snap) => {
                         st.publish("scan_finished").await;
                         if st.should_publish_streams() {
                             st.publish_scan_stream(&snap).await;
                         }
                     }
-                    StartingKind::FindJunk => {
-                        let snap = inner
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .find_junk
-                            .status()
-                            .clone();
+                    DroppedStatus::FindJunk(snap) => {
                         st.publish("find_junk_finished").await;
                         if st.should_publish_streams() {
                             st.publish_find_junk_stream(&snap).await;
@@ -1348,12 +1343,14 @@ impl ScannerRuntime {
             match ready {
                 Ready::Closing(err) => {
                     drop(task_slot);
+                    drop(_op_lock);
                     self.finish_manual_preparing(st, kind, start_seq, run_id, Some(&err))
                         .await;
                     return Err(err);
                 }
                 Ready::Cancelled => {
                     drop(task_slot);
+                    drop(_op_lock);
                     self.finish_manual_preparing(st, kind, start_seq, run_id, None)
                         .await;
                     return Ok(None);
