@@ -155,9 +155,11 @@ async fn bound(core: &Core, id: &str, acl: &str) -> (bool, bool) {
 
 /// Whether routes are added as rejecting ones, the `reject` of 2.x
 /// (`routes.go`, `addRoutePayload`), so that while shoes does not take the
-/// traffic it does not go past it either (Q17). That `reject` acts only while
-/// the interface is unavailable is an assumption, and 2.x notes the opposite of
-/// its stand; if it acts always, this is what to change.
+/// traffic it does not go past it either (Q17). On a KN-1810 with 5.2.2
+/// `reject` acts only while no process holds the TUN: the route is
+/// `unreachable` then and leads into the TUN again when one does. 5.0 and 5.1
+/// were not checked; 2.x noted on 5.01 that it acted always. Where it does,
+/// this is what to change.
 const REJECT: bool = true;
 
 /// The comment of every route of the module.
@@ -165,11 +167,19 @@ const COMMENT: &str = "awgm shoes";
 
 /// The routes to `id` that the router's configuration has with the module's
 /// comment, whatever the data file says. A route somebody else added to the
-/// interface has no such comment and is left alone.
+/// interface has no such comment and is left alone. Firmware without IPv6 has no
+/// `ipv6/route`, which the core reports as `ndms_rejected`: no routes there.
 pub async fn routes_of(core: &Core, id: &str) -> Result<Vec<String>, CoreError> {
     let mut found = Vec::new();
     for tree in ["ip/route", "ipv6/route"] {
-        let answer = core.ndms_rci(tree).await?;
+        let answer = match core.ndms_rci(tree).await {
+            Err(CoreError::Api { body, .. })
+                if tree == "ipv6/route" && body.code == "ndms_rejected" =>
+            {
+                continue;
+            }
+            answer => answer?,
+        };
         // A list, or a single entry as an object.
         let entries = match answer.as_array() {
             Some(list) => list.as_slice(),

@@ -240,6 +240,8 @@ impl H {
             tunnels(&[("t-aaaaaa", Some("nwg0"))]),
         );
         fake.rule("GET", "/ndms/interfaces", 200, json!([]));
+        fake.rule("GET", "/ndms/rci/ip/route", 200, json!([]));
+        fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
         fake.rule(
             "POST",
             "/ndms/interfaces",
@@ -2047,6 +2049,65 @@ async fn b64_routes_go_before_the_interface() {
         .expect("the interface is removed");
     assert!(removal < delete);
     assert_eq!(m.stop().await, exit::OK);
+}
+
+// B64: a disable that could not remove the routes, or not read which there are,
+// leaves the interface and the right; repeated, it finishes. Mutations: an error
+// of either one is dropped in `teardown`: red.
+#[tokio::test]
+async fn b64_disable_keeps_the_interface_and_the_right_of_a_route_that_stays() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    soon(&mut h, |s| s["ready"] == true && s["pendingRoutes"] == 0).await;
+    let no = json!({"code": "ndms_rejected", "message": "no"});
+    let late = json!({"code": "ndms_timeout", "message": "late"});
+    let empty = || json!([]);
+    let done = json!({"replies": []});
+    for (method, path, status, refusal, works) in [
+        ("POST", "/ndms/write", 502, &no, done),
+        ("GET", "/ndms/rci/ip/route", 502, &no, empty()),
+        ("GET", "/ndms/rci/ip/route", 504, &late, empty()),
+        ("GET", "/ndms/rci/ipv6/route", 504, &late, empty()),
+    ] {
+        h.fake.rule(method, path, status, refusal.clone());
+        let (status, body) = h.post("disable", json!({})).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (502, &json!("shoes.teardown_failed")),
+            "{path}"
+        );
+        assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 0, "{path}");
+        assert_eq!(h.count("DELETE /exclusive"), 0, "{path}");
+        assert_eq!(h.data()["owned"]["tun"], "OpkgTun0", "{path}");
+        h.fake.rule(method, path, 200, works);
+    }
+    // Firmware without IPv6.
+    h.fake.rule("GET", "/ndms/rci/ipv6/route", 502, no);
+    assert_eq!(h.post("disable", json!({})).await.0, 204);
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
+    assert_eq!(h.count("DELETE /exclusive"), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B64: after a reset of the settings only the router knows the routes. While it
+// does not say, the interface stays. Mutation: the error of the read is dropped
+// in `network`: red.
+#[tokio::test]
+async fn b64_uninstall_keeps_the_interface_when_the_routes_are_not_read() {
+    let h = H::holder().await;
+    installed(&h, Value::Null);
+    std::fs::remove_file(h.path("data/shoes.json")).expect("removed");
+    let late = json!({"code": "ndms_timeout", "message": "late"});
+    h.fake.rule("GET", "/ndms/rci/ip/route", 504, late);
+    assert_eq!(uninstall(&h).await, 1);
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 0);
+
+    let route = json!([{"host": "192.0.2.7", "interface": "OpkgTun0", "comment": "awgm shoes"}]);
+    h.fake.rule("GET", "/ndms/rci/ip/route", 200, route);
+    assert_eq!(uninstall(&h).await, exit::OK);
+    assert_eq!(h.route_changes(0), ["-192.0.2.7/255.255.255.255"]);
+    assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
 }
 
 // B64: an interface whose routes were not removed stays (F758).

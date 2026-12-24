@@ -668,7 +668,14 @@ impl Manager {
     /// and so may what the router has for it.
     fn forget_routes(&mut self, id: &str) -> Result<(), CoreError> {
         let recorded = self.store.get().owned.routes.clone();
-        let there = self.block(known_routes(&self.core, id, &recorded));
+        let there = match self.block(known_routes(&self.core, id, &recorded)) {
+            Ok(there) => there,
+            // Nothing is removed here: the next start or a disable reads again.
+            Err(e) => {
+                log::warn(format_args!("the routes of the router were not read: {e}"));
+                recorded.clone()
+            }
+        };
         if there != recorded {
             let all = there.clone();
             self.record(move |o| o.routes = all)?;
@@ -864,7 +871,7 @@ impl Manager {
                 Some(tun) if tun == id => owned.routes.as_slice(),
                 _ => &[],
             };
-            let all = self.block(known_routes(&self.core, id, recorded));
+            let all = self.block(known_routes(&self.core, id, recorded))?;
             let removed = remove_routes(&self.core, Some(&self.store), id, &all);
             self.block(removed)?;
         }

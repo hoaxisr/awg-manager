@@ -65,23 +65,18 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
 }
 
 /// The recorded routes and those the router has for the interface without a
-/// record, after a reset of the settings for one. A read that fails leaves the
-/// record.
-pub(crate) async fn known_routes(core: &Core, id: &str, recorded: &[String]) -> Vec<String> {
+/// record, after a reset of the settings for one. Without the answer of the
+/// router the record may lack some, and the interface must not be removed (B64).
+pub(crate) async fn known_routes(
+    core: &Core,
+    id: &str,
+    recorded: &[String],
+) -> Result<Vec<String>, CoreError> {
+    let found = tun::routes_of(core, id).await?;
+    let have: BTreeSet<&str> = recorded.iter().map(String::as_str).collect();
+    let new = found.into_iter().filter(|r| !have.contains(r.as_str()));
     // The record keeps its order: a removal that is cut short goes on in it.
-    let mut routes = recorded.to_vec();
-    match tun::routes_of(core, id).await {
-        Ok(found) => {
-            let have: BTreeSet<&str> = recorded.iter().map(String::as_str).collect();
-            let new: Vec<String> = found
-                .into_iter()
-                .filter(|r| !have.contains(r.as_str()))
-                .collect();
-            routes.extend(new);
-        }
-        Err(e) => log::warn(format_args!("the routes of the router were not read: {e}")),
-    }
-    routes
+    Ok(recorded.iter().cloned().chain(new).collect())
 }
 
 /// Removes recorded routes a batch at a time, taking each batch from the record
@@ -126,10 +121,13 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
             Some(tun) if tun == id => owned.routes.as_slice(),
             _ => &[],
         };
-        let all = known_routes(core, id, recorded).await;
-        // An interface removed under a rejecting route can leave the refusal
-        // in the kernel until a reboot (F758): it stays, with its routes.
-        if let Err(e) = remove_routes(core, store, id, &all).await {
+        let removed = match known_routes(core, id, recorded).await {
+            Ok(all) => remove_routes(core, store, id, &all).await,
+            Err(e) => Err(e),
+        };
+        // An interface removed under a rejecting route leaves the refusal in
+        // the kernel until a reboot (F758): it stays, with its routes.
+        if let Err(e) = removed {
             kept.insert(id.clone());
             left.push(if found.contains(id) {
                 format!("the interface {id} stays, its routes were not removed: {e}")

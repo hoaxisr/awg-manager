@@ -18,6 +18,8 @@ async fn shoes_uninstall_real_binary() {
     let iface = json!({"id": "OpkgTun0", "type": "OpkgTun", "description": label, "state": "up",
                        "linkUp": true, "conf": "running", "address": "172.18.0.1", "kernel": "opkgtun0"});
     fake.rule("GET", "/ndms/interfaces", 200, json!([iface]));
+    fake.rule("GET", "/ndms/rci/ip/route", 200, json!([]));
+    fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
     fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
     fake.rule("DELETE", "/ndms/interfaces", 204, Value::Null);
     let model = json!({"rules": [], "groups": [], "ruleSets": [], "rewrites": [],
@@ -55,6 +57,7 @@ async fn shoes_uninstall_real_binary() {
         [
             "GET /ndms/interfaces",
             "GET /ndms/rci/ip/route",
+            "GET /ndms/rci/ipv6/route",
             "POST /ndms/write",
             "DELETE /ndms/interfaces/OpkgTun0",
         ]
