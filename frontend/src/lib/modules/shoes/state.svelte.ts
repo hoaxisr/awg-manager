@@ -82,6 +82,8 @@ export class ShoesPage {
 	chooseError = $state.raw<{ group: string; error: unknown } | null>(null);
 
 	#live = false;
+	/** Открыто окно или правило. */
+	#held = false;
 	/** Туннели, которые ещё предстоит проверить. */
 	#queue: string[] = [];
 	#testers = 0;
@@ -143,7 +145,7 @@ export class ShoesPage {
 	}
 
 	#gotModel(model: Model): void {
-		const follow = !this.dirty || (this.draft !== null && sameModel(this.draft.model, model));
+		const follow = (!this.dirty && !this.#held) || (this.draft !== null && sameModel(this.draft.model, model));
 		this.remote = model;
 		this.modelError = null;
 		if (follow) this.#accept(model);
@@ -197,7 +199,16 @@ export class ShoesPage {
 		this.draft = next;
 		this.saveError = null;
 		// Своих правок не осталось — и на экране то, что на сервере, даже если это уже чужое.
-		if (!this.dirty) this.cancel();
+		if (!this.dirty && !this.#held) this.cancel();
+	}
+
+	/**
+	 * Открыто окно или правило: недописанное в нём — уже правка, и чужая модель под ним не подменяется —
+	 * о ней скажут после «Готово».
+	 */
+	hold(on: boolean): void {
+		this.#held = on;
+		if (!on && !this.dirty) this.cancel();
 	}
 
 	/** Отбросить правки; если на сервере уже другое — показать его. */

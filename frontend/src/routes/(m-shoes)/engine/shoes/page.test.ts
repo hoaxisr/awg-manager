@@ -39,8 +39,8 @@ vi.mock('$lib/modules/shoes/api', async (orig) => ({
 }));
 vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: (fn: (nav: unknown) => void) => (h.leave = fn) }));
 vi.mock('$app/stores', async () => {
-	const { readable } = await import('svelte/store');
-	return { page: readable({ url: new URL('http://localhost/engine/shoes') }) };
+	const { writable } = await import('svelte/store');
+	return { page: writable({ url: new URL('http://localhost/engine/shoes') }) };
 });
 vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 vi.stubGlobal(
@@ -53,6 +53,13 @@ vi.stubGlobal(
 );
 
 import Page from './+page.svelte';
+import { page as location$ } from '$app/stores';
+import type { Writable } from 'svelte/store';
+
+const HOME = 'http://localhost/engine/shoes';
+/** Адресная строка: переходы по своей странице меняют её, как в браузере. */
+const address = location$ as unknown as Writable<{ url: URL }>;
+const goTo = (to: string | URL) => address.set({ url: new URL(to, HOME) });
 
 const OFF = shoesState({ running: false, ready: false, clientDns: null, right: { held: false, holder: null, lock: null, error: null } });
 const A = model({ rules: [rule({ domainSuffixes: ['a.example'] }), rule({ domainSuffixes: ['b.example'] })] });
@@ -81,6 +88,8 @@ beforeEach(() => {
 	h.getNodes.mockResolvedValue({ tunnels: [], groups: [] });
 	h.listTunnels.mockResolvedValue([]);
 	h.putModel.mockResolvedValue(undefined);
+	h.goto.mockImplementation(goTo);
+	goTo(HOME);
 });
 afterEach(() => {
 	cleanup();
@@ -247,6 +256,96 @@ describe('shoes page', () => {
 		await open();
 		expect(button('Сохранить')).toBeEnabled();
 		expect(screen.getAllByRole('row')[1]).toHaveTextContent('b.example');
+	});
+
+	const field = (name: string) => screen.getByLabelText<HTMLTextAreaElement>(name);
+	const type = (name: string, value: string) => fireEvent.input(field(name), { target: { value } });
+	const heading = () => screen.getByRole('heading', { level: 1 });
+
+	it('a rule opens as its own view, «Готово» puts it into the draft and focus is back at its row', async () => {
+		await open();
+		await press('b.example');
+		expect(h.goto.mock.calls.map(([to]) => to)).toEqual(['?rule=1']);
+		expect(heading()).toHaveTextContent('Правило');
+		expect(document.activeElement).toBe(heading());
+		expect(screen.queryByRole('table')).toBeNull();
+
+		await type('Сайты', 'c.example');
+		await press('Готово');
+		expect(screen.getAllByRole('row')[2]).toHaveTextContent('c.example');
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'c.example' }));
+		expect(h.putModel).not.toHaveBeenCalled();
+		await press('Сохранить');
+		expect(h.putModel.mock.calls[0][0].rules).toEqual([A.rules[0], { ...A.rules[1], domainSuffixes: ['c.example'] }]);
+	});
+
+	it('a new rule goes to the end; cancelled, it leaves nothing', async () => {
+		await open();
+		await press('Добавить правило');
+		await press('Отмена');
+		expect([button('Сохранить'), document.activeElement]).toEqual([null, button('Добавить правило')]);
+
+		await press('Добавить правило');
+		await type('Сайты', 'new.example');
+		await fireEvent.click(screen.getByLabelText('Направление'));
+		await fireEvent.click(screen.getByRole('option', { name: 'Напрямую' }));
+		await press('Готово');
+		expect(screen.getAllByRole('row').map((r) => r.textContent!.trim()).filter((t) => t.includes('example'))).toHaveLength(3);
+		expect(document.activeElement).toBe(button('new.example'));
+	});
+
+	it('delete asks nothing and returns to the list', async () => {
+		await open();
+		await press('b.example');
+		await press('Удалить');
+		expect([screen.queryByRole('dialog'), button('b.example')]).toEqual([null, null]);
+		expect(document.activeElement).toBe(button('a.example'));
+		await press('Отмена');
+		expect(button('b.example')).toBeInTheDocument();
+	});
+
+	it('what is typed in a rule outlives events, a missing component and a foreign change', async () => {
+		await open();
+		await press('b.example');
+		await type('Сайты', 'half-typed');
+		h.getModel.mockResolvedValue(B);
+		h.getState.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flush();
+		expect(field('Сайты').value).toBe('half-typed');
+
+		h.getState.mockResolvedValue(OFF);
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flush();
+		await press('Готово');
+		// Правка легла в свою строку, а не в чужую модель; что делать с чужой — решает пользователь.
+		expect(screen.getAllByRole('row').slice(1, 3).map((r) => r.querySelector('.what .kv-link')?.textContent)).toEqual(['a.example', 'half-typed']);
+		expect(screen.getByText(m.m_shoes_conflict())).toBeInTheDocument();
+	});
+
+	it('leaving with something typed in a rule asks too, once', async () => {
+		await open();
+		await press('b.example');
+		const away: Nav = { willUnload: false, type: 'link', from: { route: { id: '/engine' } }, to: { route: { id: '/tunnels' }, url: new URL('http://localhost/tunnels') }, cancel: vi.fn() };
+		h.leave!(away);
+		expect(away.cancel).not.toHaveBeenCalled();
+		await type('Сайты', 'half-typed');
+		h.leave!(away);
+		await flush();
+		expect(away.cancel).toHaveBeenCalledTimes(1);
+		h.goto.mockImplementation(() => h.leave!(away));
+		await press(m.tunnel_unsaved_confirm());
+		expect(away.cancel).toHaveBeenCalledTimes(1);
+	});
+
+	it('a rule that is not there opens the list', async () => {
+		goTo('?rule=7');
+		await open();
+		expect(screen.getByRole('table')).toBeInTheDocument();
+		cleanup();
+		goTo('?rule=0');
+		await open();
+		expect(field('Сайты').value).toBe('a.example');
 	});
 
 	it('with a foreign change the marks of the running rules are not shown at the rows of the draft', async () => {

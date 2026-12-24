@@ -61,6 +61,11 @@ export function putRule(d: Draft, i: number | null, rule: Rule): Draft {
 	return patch(d, { rules: d.model.rules.map((r, n) => (n === i ? rule : r)) });
 }
 
+/** Правило до первого поля: направление страница не подставляет. */
+export function newRule(): Rule {
+	return { sources: [], domains: [], domainSuffixes: [], ipCidrs: [], ruleSets: [], quic: false, target: { tunnel: '' } };
+}
+
 export function removeRule(d: Draft, i: number): Draft {
 	return keepRules(d, (_, n) => n !== i);
 }
@@ -94,6 +99,11 @@ function parse(text: string, read: (token: string) => string | null): Parsed {
 
 export function parseSites(text: string): Parsed {
 	return parse(text, site);
+}
+
+/** Текст поля → значения. Нетронутое — как пришло: страница такого могла и не принять бы. */
+export function edited(text: string, before: string[], read: (text: string) => Parsed): Parsed {
+	return text === before.join('\n') ? { values: before, errors: [] } : read(text);
 }
 
 function site(token: string): string | null {

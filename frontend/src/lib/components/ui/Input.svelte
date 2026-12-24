@@ -36,6 +36,8 @@
     /** Проверка орфографии браузером (проксируется в input); для адресов и доменов — false. */
     spellcheck?: boolean;
     maxlength?: number;
+    /** Несколько строк: столько видно сразу, поле можно растянуть. `type`, `prefix` и `suffix` тогда не действуют. */
+    rows?: number;
     /** Фокус сюда при открытии окна Modal. */
     autofocus?: boolean;
     prefix?: Snippet;
@@ -67,6 +69,7 @@
     step,
     spellcheck,
     maxlength,
+    rows,
     autofocus = false,
     prefix,
     suffix,
@@ -78,13 +81,14 @@
 
   const fallbackId = `input-${Math.random().toString(36).slice(2, 8)}`;
   const fieldId = $derived(id ?? fallbackId);
+  const describedByIds = $derived([describedBy, (error || hint) && `${fieldId}-hint`].filter(Boolean).join(' ') || undefined);
 
   // Значение переносится из DOM руками, а не `bind:value`: при type="number"
   // Svelte коэрцил бы его в число и отдавал число переменной, объявленной
   // строкой (`.trim()` на такой переменной падает). Наружу поле отдаёт СТРОКУ
   // при любом типе.
   function handleInput(e: Event) {
-    const el = e.currentTarget as HTMLInputElement;
+    const el = e.currentTarget as HTMLInputElement | HTMLTextAreaElement;
     value = el.value;
     oninput?.(value);
     // Только при bind:value: родитель мог поправить привязанное значение в
@@ -95,7 +99,7 @@
   }
 
   function handleChange(e: Event) {
-    value = (e.currentTarget as HTMLInputElement).value;
+    value = (e.currentTarget as HTMLInputElement | HTMLTextAreaElement).value;
     onchange?.(value);
   }
 </script>
@@ -108,39 +112,64 @@
         {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
       </span>
     {/if}
-    {#if prefix}<span class="affix prefix">{@render prefix()}</span>{/if}
-    <!-- svelte-ignore a11y_autofocus -->
-    <input
-      id={fieldId}
-      {type}
-      {placeholder}
-      {disabled}
-      {required}
-      {readonly}
-      {autocomplete}
-      aria-label={ariaLabel}
-      aria-describedby={describedBy}
-      {name}
-      {min}
-      {max}
-      {step}
-      {spellcheck}
-      {maxlength}
-      {autofocus}
-      {value}
-      oninput={handleInput}
-      onchange={handleChange}
-      {onblur}
-      class="input-control"
-      class:has-prefix={!!prefix}
-      class:has-suffix={!!suffix}
-    />
-    {#if suffix}<span class="affix suffix">{@render suffix()}</span>{/if}
+    {#if rows}
+      <!-- svelte-ignore a11y_autofocus -->
+      <textarea
+        id={fieldId}
+        {rows}
+        {placeholder}
+        {disabled}
+        {required}
+        {readonly}
+        aria-label={ariaLabel}
+        aria-describedby={describedByIds}
+        aria-invalid={error ? true : undefined}
+        {name}
+        {spellcheck}
+        {maxlength}
+        {autofocus}
+        {value}
+        oninput={handleInput}
+        onchange={handleChange}
+        {onblur}
+        class="input-control lines"
+      ></textarea>
+    {:else}
+      {#if prefix}<span class="affix prefix">{@render prefix()}</span>{/if}
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        id={fieldId}
+        {type}
+        {placeholder}
+        {disabled}
+        {required}
+        {readonly}
+        {autocomplete}
+        aria-label={ariaLabel}
+        aria-describedby={describedByIds}
+        aria-invalid={error ? true : undefined}
+        {name}
+        {min}
+        {max}
+        {step}
+        {spellcheck}
+        {maxlength}
+        {autofocus}
+        {value}
+        oninput={handleInput}
+        onchange={handleChange}
+        {onblur}
+        class="input-control"
+        class:has-prefix={!!prefix}
+        class:has-suffix={!!suffix}
+      />
+      {#if suffix}<span class="affix suffix">{@render suffix()}</span>{/if}
+    {/if}
   </div>
   {#if error}
-    <span class="hint hint-error">{error}</span>
+    <span class="hint hint-error" id="{fieldId}-hint">{error}</span>
   {:else if hint}
-    <span class="hint">{hint}</span>
+    <span class="hint" id="{fieldId}-hint">{hint}</span>
   {/if}
 </div>
 
@@ -222,6 +251,13 @@
     padding: 0 12px;
     line-height: 20px;
     transition: border-color var(--t-fast) ease;
+  }
+
+  .input-control.lines {
+    display: block;
+    height: auto;
+    padding: 10px 12px;
+    resize: vertical;
   }
 
   .input-control::placeholder {

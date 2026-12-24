@@ -296,6 +296,7 @@
       aria-haspopup="listbox"
       aria-expanded={open}
       aria-controls="{fieldId}-listbox"
+      aria-describedby={error || hint ? `${fieldId}-hint` : undefined}
       {disabled}
       onclick={toggle}
       onkeydown={handleTriggerKey}
@@ -375,9 +376,9 @@
     {/if}
   </div>
   {#if error}
-    <span class="hint hint-error">{error}</span>
+    <span class="hint hint-error" id="{fieldId}-hint">{error}</span>
   {:else if hint}
-    <span class="hint">{hint}</span>
+    <span class="hint" id="{fieldId}-hint">{hint}</span>
   {/if}
 </div>
 

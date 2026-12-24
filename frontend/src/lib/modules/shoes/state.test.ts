@@ -128,6 +128,29 @@ describe('shoes page: the draft', () => {
 		expect([sites(), page.dirty, page.conflict]).toEqual([['foreign.example'], false, false]);
 	});
 
+	it('while a window is open a foreign model does not replace the one it edits', async () => {
+		await open();
+		page.hold(true);
+		h.getModel.mockResolvedValue(B);
+		await event('shoes.model');
+		expect([sites(), page.conflict]).toEqual([['a.example', 'b.example'], false]);
+		// Окно закрыли без правок — на экране то, что на сервере.
+		page.hold(false);
+		expect(sites()).toEqual(['foreign.example']);
+
+		h.getModel.mockResolvedValue(A);
+		await event('shoes.model');
+		page.hold(true);
+		h.getModel.mockResolvedValue(B);
+		await event('shoes.model');
+		// Правка, ничего не менявшая, модель под окном тоже не подменяет.
+		page.edit({ ...page.draft! });
+		expect(sites()).toEqual(['a.example', 'b.example']);
+		page.edit(putRule(page.draft!, 1, rule({ domainSuffixes: ['mine.example'] })));
+		page.hold(false);
+		expect([sites(), page.conflict]).toEqual([['a.example', 'mine.example'], true]);
+	});
+
 	it('the same model read again keeps its objects, so the rows are not made anew', async () => {
 		await open();
 		const [first] = page.draft!.model.rules;
