@@ -15,9 +15,16 @@ pub const IP_BLOCK: Duration = Duration::from_secs(30);
 pub const WINDOW_SLACK: Duration = Duration::from_secs(5);
 /// Отказ клиента старше этого забыт.
 const CLIENT_KEEP: Duration = Duration::from_secs(10 * 60);
+/// Больше клиентов не помним: домашняя сеть /24 и прокси входят целиком, а адреса IPv6 без предела
+/// заняли бы всю память.
+const CLIENTS_MAX: usize = 256;
 /// Отметки держим не меньше этого, даже если окно роутера короче (обычно 3 минуты): его могут
 /// увеличить.
 const STAMP_KEEP: u64 = 10 * 60 + WINDOW_SLACK.as_secs();
+/// Больше отметок не храним: без политики их число не ограничено, а в файл они пишутся целиком на
+/// каждый отказ. Счёт это не портит: порог выше `STAMPS_MAX + 1` считается им самим, поэтому полный
+/// набор свежих отметок уже закрывает вход, а если часть его вышла из окна, вытесненные вышли раньше.
+const STAMPS_MAX: usize = 64;
 
 /// Концы соединения.
 pub struct Peer {
@@ -80,6 +87,11 @@ impl Clients {
     pub fn begin(&mut self, k: ClientKey, now: Instant) -> Result<Attempt, Duration> {
         // Заблокированные сюда не попадают: блок короче `CLIENT_KEEP` и начат последним отказом.
         self.0.retain(|_, c| in_flight(&c.flight) > 0 || c.last_fail.is_some_and(|t| now - t <= CLIENT_KEEP));
+        if self.0.len() >= CLIENTS_MAX && !self.0.contains_key(&k) {
+            let oldest = self.0.iter().filter(|(_, c)| in_flight(&c.flight) == 0).min_by_key(|(_, c)| c.last_fail).map(|(k, _)| *k);
+            // Все заняты попытками в полёте — отказ, как при своих пяти.
+            self.0.remove(&oldest.ok_or(IP_BLOCK)?);
+        }
         let c = self.0.entry(k).or_default();
         if let Some(until) = c.blocked_until {
             if now < until {
@@ -146,6 +158,17 @@ pub fn shares(threshold: u32) -> (u32, u32) {
     (budget - budget / 2, budget / 2)
 }
 
+/// Через сколько секунд освободится место: `left` — остатки отметок в окне. `None` — место есть.
+fn wait(mut left: Vec<u64>, in_flight: usize, limit: u32) -> Option<u64> {
+    let extra = (left.len() + in_flight + 1).saturating_sub(limit as usize);
+    if extra == 0 {
+        return None;
+    }
+    left.sort_unstable();
+    // Отметок нет — место держат попытки в полёте, они кончатся сами.
+    Some(left.into_iter().take(extra).next_back().unwrap_or(1))
+}
+
 #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
 impl RouterFails {
     pub fn restore(mut stamps: Vec<Stamp>, now: u64) -> RouterFails {
@@ -155,24 +178,31 @@ impl RouterFails {
 
     pub fn begin(&mut self, k: ClientKey, policy: &Lockout, now: u64) -> Result<RouterAttempt, RouterDenied> {
         let proxy = k == ClientKey::Proxy;
-        let (lan_share, proxy_share) = shares(policy.threshold);
+        let threshold = if policy.threshold == u32::MAX { u32::MAX } else { policy.threshold.min(STAMPS_MAX as u32 + 1) };
+        let (lan_share, proxy_share) = shares(threshold);
         let (share, flight) = if proxy { (proxy_share, &self.proxy) } else { (lan_share, &self.lan) };
         if share == 0 {
             return Err(RouterDenied::NoBudget);
         }
         let window = policy.window.saturating_add(WINDOW_SLACK).as_secs();
         self.stamps.retain(|s| now.saturating_sub(s.at) < window.max(STAMP_KEEP));
-        // Сколько каждой своей отметке осталось в окне.
-        let left = || self.stamps.iter().filter(|s| s.proxy == proxy).filter_map(|s| window.checked_sub(now.saturating_sub(s.at))).filter(|left| *left > 0);
-        if left().count() + in_flight(flight) >= share as usize {
-            // Отметок нет — долю держат попытки в полёте, они кончатся сами.
-            return Err(RouterDenied::Wait(Duration::from_secs(left().min().unwrap_or(1))));
+        // Сколько каждой отметке осталось в окне.
+        let left = |s: &Stamp| window.checked_sub(now.saturating_sub(s.at)).filter(|left| *left > 0);
+        let own = wait(self.stamps.iter().filter(|s| s.proxy == proxy).filter_map(left).collect(), in_flight(flight), share);
+        // Пока политика та же, доли сами держат сумму. После снижения порога или роста окна в чужой
+        // доле отметок бывает больше, чем ей положено, — а роутер считает все вместе.
+        let all = wait(self.stamps.iter().filter_map(left).collect(), in_flight(&self.lan) + in_flight(&self.proxy), lan_share + proxy_share);
+        if let Some(secs) = own.max(all) {
+            return Err(RouterDenied::Wait(Duration::from_secs(secs)));
         }
         Ok(RouterAttempt { proxy, _flight: flight.clone() })
     }
 
+    /// `now` — когда пришёл отказ, а не когда начата попытка: роутер засчитал его не позже, и отметка
+    /// не выйдет из счёта раньше, чем у него.
     pub fn failed(&mut self, a: RouterAttempt, now: u64) {
         self.stamps.push(Stamp { at: now, proxy: a.proxy });
+        self.stamps.drain(..self.stamps.len().saturating_sub(STAMPS_MAX));
     }
 
     /// Роутер отказа не засчитал: успех или до проверки не дошло.
@@ -287,16 +317,49 @@ mod tests {
     fn clients_stale_entries_dropped_on_touch() {
         let t = Instant::now();
         let mut c = Clients::default();
-        for i in 0..1000u32 {
+        for i in 0..200u32 {
             let k = ClientKey::Ip(IpAddr::V4((0x0a00_0000 + i).into()));
             let a = c.begin(k, t).unwrap();
             c.failed(a, t);
         }
         let _a = c.begin(LAN, t + secs(9 * 60)).unwrap();
-        assert_eq!(c.0.len(), 1001);
+        assert_eq!(c.0.len(), 201);
         // Последней — попытка в полёте: её запись отказов не несёт, но остаётся.
         let _b = c.begin(LAN, t + secs(11 * 60)).unwrap();
         assert_eq!(c.0.keys().collect::<Vec<_>>(), [&LAN]);
+    }
+
+    #[test]
+    fn clients_map_is_bounded() {
+        let ip = |i: u32| ClientKey::Ip(IpAddr::V4((0x0a00_0000 + i).into()));
+        let t = Instant::now();
+        let mut c = Clients::default();
+        // Старейшая — у `ip(0)`, но её попытка в полёте; следующая по возрасту — `ip(1)`.
+        for i in 0..CLIENTS_MAX as u32 {
+            let a = c.begin(ip(i), t).unwrap();
+            c.failed(a, t + Duration::from_millis(i.into()));
+        }
+        let t = t + secs(1);
+        let _a = c.begin(ip(0), t).unwrap();
+        // Знакомому клиенту вытеснять некого.
+        drop(c.begin(ip(2), t).unwrap());
+        assert!(c.0.contains_key(&ip(1)));
+        for i in 0..1000 {
+            let a = c.begin(ip(5000 + i), t).unwrap();
+            c.failed(a, t);
+            assert_eq!(c.0.len(), CLIENTS_MAX);
+            assert!(c.0.contains_key(&ip(0)));
+            assert!(!c.0.contains_key(&ip(1)));
+            assert_eq!(c.0.contains_key(&ip(2)), i == 0);
+        }
+
+        // Все в полёте: новому отказ, начатые целы.
+        let mut c = Clients::default();
+        let all: Vec<_> = (0..CLIENTS_MAX as u32).map(|i| c.begin(ip(i), t).unwrap()).collect();
+        assert_eq!(c.begin(ip(5000), t).unwrap_err(), IP_BLOCK);
+        assert!(c.begin(ip(0), t).is_ok());
+        drop(all);
+        assert!(c.begin(ip(5000), t).is_ok());
     }
 
     /// Политика стенда: порог за три минуты.
@@ -357,6 +420,76 @@ mod tests {
         }
     }
 
+    // Порог роутера снижен: локальная сеть уже набрала больше новой доли — сумма всё равно ниже порога.
+    #[test]
+    fn router_fails_total_holds_after_threshold_lowered() {
+        let mut r = fails();
+        for now in [1000, 1010, 1020, 1030] {
+            fail(&mut r, LAN, &policy(10), now);
+        }
+        let p = policy(5);
+        assert_eq!(r.begin(ClientKey::Proxy, &p, 1040).unwrap_err(), RouterDenied::Wait(secs(145)));
+        // Своей доле ждать дольше: из неё должны выйти три.
+        assert_eq!(r.begin(LAN, &p, 1040).unwrap_err(), RouterDenied::Wait(secs(165)));
+        let _a = r.begin(ClientKey::Proxy, &p, 1185).unwrap();
+        assert_eq!(r.begin(ClientKey::Proxy, &p, 1185).unwrap_err(), RouterDenied::Wait(secs(10)));
+        assert_eq!(r.begin(LAN, &p, 1204).unwrap_err(), RouterDenied::Wait(secs(1)));
+        drop(r.begin(LAN, &p, 1205).unwrap());
+
+        // То же с попытками в полёте.
+        let mut r = fails();
+        let _lan: Vec<_> = (0..4).map(|_| r.begin(LAN, &policy(10), 1000).unwrap()).collect();
+        assert_eq!(r.begin(ClientKey::Proxy, &p, 1000).unwrap_err(), RouterDenied::Wait(secs(1)));
+    }
+
+    #[test]
+    fn router_fails_total_holds_after_window_grown() {
+        let (mut r, p) = (fails(), policy(5));
+        for now in [1000, 1010, 1200, 1210] {
+            fail(&mut r, LAN, &p, now);
+        }
+        let wide = Lockout { threshold: 5, window: secs(600) };
+        assert_eq!(r.begin(ClientKey::Proxy, &wide, 1220).unwrap_err(), RouterDenied::Wait(secs(385)));
+        assert!(r.begin(ClientKey::Proxy, &p, 1220).is_ok());
+    }
+
+    // Политика та же — общий предел не срабатывает раньше долей: каждая набирается целиком при полной чужой.
+    #[test]
+    fn router_fails_total_never_cuts_shares() {
+        for threshold in 2..=100 {
+            let p = policy(threshold);
+            let (lan, proxy) = shares(threshold.min(STAMPS_MAX as u32 + 1));
+            for order in [[(LAN, lan), (ClientKey::Proxy, proxy)], [(ClientKey::Proxy, proxy), (LAN, lan)]] {
+                let (mut marks, mut flying, mut held) = (fails(), fails(), vec![]);
+                for (k, share) in order {
+                    for _ in 0..share {
+                        fail(&mut marks, k, &p, 1000);
+                        held.push(flying.begin(k, &p, 1000).unwrap());
+                    }
+                }
+                for k in [LAN, ClientKey::Proxy] {
+                    assert!(marks.begin(k, &p, 1000).is_err() && flying.begin(k, &p, 1000).is_err(), "{threshold}");
+                }
+            }
+        }
+    }
+
+    // Без политики отметок не больше предела; включили — сохранённых хватает закрыть вход при любом пороге.
+    #[test]
+    fn router_fails_stamps_are_bounded() {
+        let mut r = fails();
+        fail(&mut r, LAN, &policy(u32::MAX), 1000);
+        for now in 1001..1201 {
+            fail(&mut r, ClientKey::Proxy, &policy(u32::MAX), now);
+        }
+        assert_eq!(r.stamps().len(), STAMPS_MAX);
+        assert_eq!(r.stamps().last(), Some(&Stamp { at: 1200, proxy: true }));
+        for threshold in [3, 5, 20, 65, 66, 1000, u32::MAX - 1] {
+            assert!(matches!(r.begin(LAN, &policy(threshold), 1200), Err(RouterDenied::Wait(_))), "{threshold}");
+        }
+        assert!(r.begin(LAN, &policy(u32::MAX), 1200).is_ok());
+    }
+
     #[test]
     fn router_fails_zero_share_is_no_budget() {
         let (mut r, p) = (fails(), policy(2));
@@ -380,6 +513,17 @@ mod tests {
         assert_eq!(r.begin(LAN, &wide, 1185).unwrap_err(), RouterDenied::Wait(secs(420)));
         assert!(r.begin(LAN, &wide, 1605).is_ok());
         assert!(r.stamps().is_empty());
+
+        // Окно роутера длиннее `STAMP_KEEP`.
+        let (mut r, long) = (fails(), Lockout { threshold: 3, window: secs(900) });
+        fail(&mut r, LAN, &long, 1000);
+        assert_eq!(r.begin(LAN, &long, 1700).unwrap_err(), RouterDenied::Wait(secs(205)));
+
+        // Ответ шёл 8 с: окно — от ответа.
+        let mut r = fails();
+        let a = r.begin(LAN, &p, 1000).unwrap();
+        r.failed(a, 1008);
+        assert_eq!(r.begin(LAN, &p, 1185).unwrap_err(), RouterDenied::Wait(secs(8)));
     }
 
     #[test]
