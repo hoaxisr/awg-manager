@@ -444,6 +444,28 @@ describe('shoes page', () => {
 		expect(button('Сохранить')).toBeEnabled();
 	});
 
+	it('the advanced settings go to the draft; a refusal opens them at the field', async () => {
+		await open(OFF, C);
+		const toggle = () => screen.getByRole('button', { name: /^Дополнительные настройки/ });
+		await fireEvent.click(toggle());
+		await type('Серверы DNS', '1.1.1.1, 9.9.9.9');
+		await press('Добавить имя');
+		await type('Имя', 'nas.home');
+		await type('Адреса', '192.168.1.20\nfd00::20');
+		await press('Готово');
+		await fireEvent.click(toggle());
+		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'dnsServers' }));
+		await press('Сохранить');
+		expect(h.putModel.mock.calls).toEqual([
+			[{ ...C, dnsServers: ['udp://1.1.1.1', 'udp://9.9.9.9'], rewrites: [{ pattern: 'nas.home', addresses: ['192.168.1.20', 'fd00::20'] }] }],
+		]);
+		expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+		expect(field('Серверы DNS')).toHaveAccessibleDescription('Проверьте адрес сервера DNS');
+		await press('nas.home');
+		await press('Удалить');
+		expect(button('nas.home')).toBeNull();
+	});
+
 	it('a refusal about a group or a list is told in its row', async () => {
 		await open(OFF, C);
 		await edit();

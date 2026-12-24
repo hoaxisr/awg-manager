@@ -1,7 +1,7 @@
 // Черновик модели маршрутизации: правки меняют только свои ключи, остальное уходит обратно как пришло.
 import { isIPv4 } from '$lib/utils/cidr';
 import { isIPv6Entry } from '$lib/utils/ipFamily';
-import type { Group, Model, Rule, RuleSet, Target } from './api';
+import type { Group, Model, Rewrite, Rule, RuleSet, Target } from './api';
 
 export interface Draft {
 	model: Model;
@@ -11,7 +11,7 @@ export interface Draft {
 
 export type Place = { section: 'rules' | 'groups' | 'lists' | 'advanced' | 'model'; index?: number; field?: string };
 
-export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns';
+export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns' | 'noPool';
 
 export interface Parsed {
 	values: string[];
@@ -119,6 +119,10 @@ function site(token: string): string | null {
 		.replace(/:\d+$/, '')
 		.replace(/^(\*?\.)/, '')
 		.replace(/\.$/, '');
+	return hostName(host);
+}
+
+function hostName(host: string): string | null {
 	const name = ascii(host)?.toLowerCase();
 	if (!name || name.length > 253) return null;
 	const labels = name.split('.');
@@ -140,6 +144,23 @@ function ascii(host: string): string | null {
 
 export function parseNets(text: string): Parsed {
 	return parse(text, (token) => (isNet(token) ? token : null));
+}
+
+export function parseAddresses(text: string): Parsed {
+	return parse(text, (token) => (!token.includes('/') && isNet(token) ? token : null));
+}
+
+/** Имя своего ответа DNS: `имя`, `*.имя` или звёздочка внутри метки, кроме последней; `null` — не имя. */
+export function parsePattern(text: string): string | null {
+	const [, subtree = '', name] = /^(\*\.)?(.*)$/.exec(text.trim()) ?? [];
+	if (name === undefined) return null;
+	if (!name.includes('*')) {
+		const host = hostName(name.replace(/\.$/, ''));
+		return host && subtree + host;
+	}
+	if (subtree !== '' || !/^[^*]*\*[^*]*\.[^*]+$/.test(name) || ascii(name) !== name) return null;
+	const pattern = name.toLowerCase().replace(/\.$/, '');
+	return hostName(pattern.replace('*', 'a')) && pattern;
 }
 
 function isNet(token: string): boolean {
@@ -186,6 +207,25 @@ export function removeGroup(d: Draft, tag: string): Draft | null {
 	const users = groupUsers(d.model, tag);
 	if (users.rules.length > 0 || users.fallback) return null;
 	return patch(d, { groups: d.model.groups.filter((g) => g.tag !== tag) });
+}
+
+/** Действует первый подходящий, поэтому имя встаёт перед более общим: за ним его ответа не было бы. */
+export function putRewrite(d: Draft, i: number | null, r: Rewrite): Draft {
+	const { rewrites } = d.model;
+	if (i !== null && rewrites[i].pattern === r.pattern) return patch(d, { rewrites: rewrites.map((x, n) => (n === i ? r : x)) });
+	const others = rewrites.filter((_, n) => n !== i);
+	const at = others.findIndex((x) => moreGeneral(x.pattern, r.pattern));
+	return patch(d, { rewrites: at === -1 ? [...others, r] : others.toSpliced(at, 0, r) });
+}
+
+/** Порядок движка: точное имя, потом самое длинное имя со звёздочкой, потом по алфавиту. */
+function moreGeneral(a: string, b: string): boolean {
+	if (!a.includes('*')) return false;
+	return !b.includes('*') || a.length < b.length || (a.length === b.length && a > b);
+}
+
+export function removeRewrite(d: Draft, i: number): Draft {
+	return patch(d, { rewrites: d.model.rewrites.filter((_, n) => n !== i) });
 }
 
 /** Списки с одним адресом и форматом скачиваются один раз: интервал и туннель у них общие, иначе модуль откажет. */
@@ -255,6 +295,7 @@ export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 		}
 	});
 	if (m.dnsServers.length === 0) found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' });
+	if (m.fakeIp.ipv4Range === '') found.push({ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
 	return found;
 }
 

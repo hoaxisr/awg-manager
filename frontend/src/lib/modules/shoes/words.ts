@@ -1,7 +1,7 @@
 // Слова, общие для таблиц и окон экрана маршрутизации.
 import { m } from '$lib/i18n';
 import type { CoreTunnel, Group, Model, ShoesState } from './api';
-import type { Place, ProblemKind } from './model';
+import type { Parsed, Place, ProblemKind } from './model';
 import { titleOf, tunnelName, tunnelUse } from './view';
 
 /** Туннель в выборе: имя, а у неработающего — и почему. */
@@ -54,4 +54,14 @@ export const PROBLEMS: Record<ProblemKind, () => string> = {
 	noUrl: m.m_shoes_field_list,
 	shortInterval: m.m_shoes_field_interval,
 	noDns: m.m_shoes_field_dns,
+	noPool: m.m_shoes_field_pool,
 };
+
+/** Столько ошибок поля называем сами, остальные — числом. */
+const SHOWN = 3;
+
+export function fieldErrors(errors: Parsed['errors'], line: (e: Parsed['errors'][number]) => string): string | undefined {
+	if (errors.length === 0) return undefined;
+	const more = errors.length - SHOWN;
+	return errors.slice(0, SHOWN).map((e) => line(e)).join('; ') + (more > 0 ? ` ${m.m_shoes_and_more({ count: more })}` : '');
+}

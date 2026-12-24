@@ -6,10 +6,11 @@
 	import { BackLink, Button, Checkbox, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import type { CoreTunnel, Model, Rule, ShoesState } from './api';
-	import { edited, emptyRule, newRule, noTarget, parseNets, parseSites, type Parsed } from './model';
+	import { edited, emptyRule, newRule, noTarget, parseNets, parseSites } from './model';
 	import Notice from './Notice.svelte';
 	import TargetSelect from './TargetSelect.svelte';
 	import { titleOf } from './view';
+	import { fieldErrors } from './words';
 
 	interface Props {
 		/** `null` — новое. */
@@ -40,9 +41,6 @@
 		ondelete,
 		onaddlist,
 	}: Props = $props();
-
-	/** Столько ошибок поля называем сами, остальные — числом. */
-	const SHOWN = 3;
 
 	const from = untrack(() => rule ?? newRule());
 	let sites = $state(from.domainSuffixes.join('\n'));
@@ -85,14 +83,6 @@
 		touched = typed;
 	});
 
-	function errorOf(p: Parsed, show: boolean, line: (e: Parsed['errors'][number]) => string): string | undefined {
-		if (!show || p.errors.length === 0) return undefined;
-		const more = p.errors.length - SHOWN;
-		return p.errors.slice(0, SHOWN).map(line).join('; ') + (more > 0 ? ` ${m.m_shoes_and_more({ count: more })}` : '');
-	}
-	const siteError = (e: Parsed['errors'][number]) => m.m_shoes_line_not_site(e);
-	const netError = (e: Parsed['errors'][number]) => m.m_shoes_line_not_net(e);
-
 	const addLists = (tags: string[]) => (ruleSets = [...new Set([...ruleSets, ...tags])]);
 
 	function toggleList(tag: string, on: boolean) {
@@ -110,7 +100,7 @@
 			rows={4}
 			label={m.m_shoes_rule_sites()}
 			hint={m.m_shoes_rule_sites_hint()}
-			error={errorOf(parsed.sites, left.sites, siteError)}
+			error={left.sites ? fieldErrors(parsed.sites.errors, m.m_shoes_line_not_site) : undefined}
 			spellcheck={false}
 			value={sites}
 			oninput={(v) => (sites = v)}
@@ -121,7 +111,7 @@
 			<Input
 				rows={2}
 				label={m.m_shoes_rule_exact()}
-				error={errorOf(parsed.exact, left.exact, siteError)}
+				error={left.exact ? fieldErrors(parsed.exact.errors, m.m_shoes_line_not_site) : undefined}
 				spellcheck={false}
 				value={exact}
 				oninput={(v) => (exact = v)}
@@ -133,7 +123,7 @@
 			rows={2}
 			label={m.m_shoes_rule_nets()}
 			placeholder="203.0.113.0/24"
-			error={errorOf(parsed.nets, left.nets, netError)}
+			error={left.nets ? fieldErrors(parsed.nets.errors, m.m_shoes_line_not_net) : undefined}
 			spellcheck={false}
 			value={nets}
 			oninput={(v) => (nets = v)}

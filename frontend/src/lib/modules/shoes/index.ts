@@ -6,6 +6,7 @@ export * from './words';
 export { SHOES_RESOURCES } from './resources';
 export type { ShoesResource } from './resources';
 export { ShoesPage } from './state.svelte';
+export { default as AdvancedSection } from './AdvancedSection.svelte';
 export { default as EditWindow, type Editing } from './EditWindow.svelte';
 export { default as GroupsSection } from './GroupsSection.svelte';
 export { default as LeaveGuard } from './LeaveGuard.svelte';

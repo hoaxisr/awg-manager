@@ -36,11 +36,17 @@ export interface RuleSet {
 	via: string | null;
 }
 
+/** Свой ответ DNS: `*.имя` — и само имя, и поддомены; действует первый подходящий. */
+export interface Rewrite {
+	pattern: string;
+	addresses: string[];
+}
+
 export interface Model {
 	rules: Rule[];
 	groups: Group[];
 	ruleSets: RuleSet[];
-	rewrites: { pattern: string; addresses: string[] }[];
+	rewrites: Rewrite[];
 	dnsServers: string[];
 	fakeIp: { enabled: boolean; ipv4Range: string; ipv6Range: string | null };
 	suppressHttps: boolean;

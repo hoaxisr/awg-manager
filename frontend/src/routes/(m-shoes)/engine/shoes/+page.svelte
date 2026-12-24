@@ -8,6 +8,7 @@
 	import { LoadError, LoadingSpinner, ModuleDown, PageContainer, PageHeader } from '$lib/components/layout';
 	import { m } from '$lib/i18n';
 	import {
+		AdvancedSection,
 		EditWindow,
 		errorText,
 		fieldPlace,
@@ -221,6 +222,15 @@
 							onopen={(tag) => (editing = { kind: 'list', tag })}
 						/>
 					</section>
+					<AdvancedSection
+						draft={shoes.draft}
+						base={shoes.base ?? model}
+						state={shoes.state}
+						{listTitle}
+						error={refused?.section === 'advanced' ? { place: refused, text: errorText(shoes.saveError, 'save') } : null}
+						onedit={(d) => shoes.edit(d)}
+						onopen={(index) => (editing = { kind: 'rewrite', index })}
+					/>
 				{/if}
 			</div>
 			<SavePanel page={shoes} {place} {problem} />

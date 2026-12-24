@@ -4,6 +4,10 @@ import type { Model, Rule } from './api';
 import { model, rule } from './fixtures.test-helper';
 import {
 	dnsFromText,
+	parseAddresses,
+	parsePattern,
+	putRewrite,
+	removeRewrite,
 	dnsToText,
 	draftOf,
 	emptyRule,
@@ -369,6 +373,7 @@ describe('shoes model: hints and places', () => {
 			ruleSets: [set('a', { url: ' ' })],
 			fallback: { group: '' },
 			dnsServers: [],
+			fakeIp: { enabled: true, ipv4Range: '', ipv6Range: null },
 		});
 		expect(problems(m)).toEqual([
 			{ place: { section: 'rules', index: 1 }, kind: 'emptyRule' },
@@ -377,6 +382,7 @@ describe('shoes model: hints and places', () => {
 			{ place: { section: 'groups', index: 0, field: 'members' }, kind: 'noMembers' },
 			{ place: { section: 'lists', index: 0, field: 'url' }, kind: 'noUrl' },
 			{ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' },
+			{ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' },
 		]);
 	});
 
@@ -407,5 +413,35 @@ describe('shoes model: hints and places', () => {
 		};
 		for (const [field, place] of Object.entries(places)) expect(fieldPlace(field), field).toEqual(place);
 		for (const field of [undefined, '', 'later', 'later[1].x', 'fakeIp']) expect(fieldPlace(field)).toEqual({ section: 'model' });
+	});
+});
+
+describe('shoes model: own DNS answers', () => {
+	const r = (pattern: string, ...addresses: string[]) => ({ pattern, addresses });
+	const patterns = (d: Draft) => d.model.rewrites.map((x) => x.pattern);
+
+	it('a name is what the component accepts', () => {
+		const ok = { ' Nas.Home. ': 'nas.home', nas: 'nas', '*.Home': '*.home', 'node*.lan.home': 'node*.lan.home', 'дом.рф': 'xn--d1aqf.xn--p1ai' };
+		for (const [text, pattern] of Object.entries(ok)) expect([text, parsePattern(text)]).toEqual([text, pattern]);
+		for (const text of ['', '*', '*.', 'a b', '192.168.1.1', '*.*.home', 'a*b*.home', 'nas.ho*e', 'nas*', 'https://nas.home', 'до*м.рф']) {
+			expect([text, parsePattern(text)]).toEqual([text, null]);
+		}
+	});
+
+	it('addresses are addresses, not networks', () => {
+		expect(parseAddresses('192.168.1.20\nfd00::1')).toEqual({ values: ['192.168.1.20', 'fd00::1'], errors: [] });
+		expect(parseAddresses('192.168.1.0/24\nnas').errors.map((e) => e.line)).toEqual([1, 2]);
+	});
+
+	it('a name goes before a more general one, or its answer would never be given', () => {
+		let d = draftOf(model({ rewrites: [r('a.home', '192.0.2.1'), r('*.home', '192.0.2.2')] }));
+		d = putRewrite(d, null, r('nas.home', '192.0.2.3'));
+		d = putRewrite(d, null, r('*.lan.home', '192.0.2.4'));
+		d = putRewrite(d, null, r('*.net', '192.0.2.5'));
+		expect(patterns(d)).toEqual(['a.home', 'nas.home', '*.lan.home', '*.home', '*.net']);
+		// Адреса правятся на месте, новое имя — на своё место.
+		expect(patterns(putRewrite(d, 3, r('*.home', '::1')))).toEqual(patterns(d));
+		expect(patterns(putRewrite(d, 3, r('b.home', '::1')))).toEqual(['a.home', 'nas.home', 'b.home', '*.lan.home', '*.net']);
+		expect(patterns(removeRewrite(d, 1))).toEqual(['a.home', '*.lan.home', '*.home', '*.net']);
 	});
 });
