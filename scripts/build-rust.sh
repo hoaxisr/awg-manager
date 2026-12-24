@@ -9,7 +9,7 @@ MANIFEST="$ROOT/rust/Cargo.toml"
 TARGET_DIR="$ROOT/rust/target"
 OUT="$ROOT/build/rust"
 BINS=(awgm-core awgm-fetch)
-MODS=(awgm-mod-firc awgm-mod-terminal)
+MODS=(awgm-mod-firc awgm-mod-shoes awgm-mod-terminal)
 # Пакеты, а не `--bin`: с одними `--bin` выбраны все члены workspace, и features их
 # зависимостей (axum и др. у модулей и devkit) объединяются с ядром. Имя пакета = имя бинаря.
 # `--features` не передаётся: dev-сборка отсюда не выходит.
