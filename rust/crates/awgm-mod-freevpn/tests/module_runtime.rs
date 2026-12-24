@@ -25,13 +25,12 @@ use awgm_proto::events::CoreEvent;
 use awgm_proto::manifest::{Capability, Executor, Manifest, stamp};
 use awgm_proto::testkit::Recorded;
 use awgm_proto::tunnel::TunnelId;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev, exit};
-use common::{FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout};
-use http_body_util::Full;
+use awgm_proto::{HEADER_CORE_VERSION, VERSION, exit};
+use common::{FetchServer, FifoTap, H, Running, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout};
+use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 fn tunnel_json(id: &str, name: &str, endpoint: &str, created_by: Option<&str>) -> Value {

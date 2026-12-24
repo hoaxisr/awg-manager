@@ -114,7 +114,7 @@ impl Drop for GateGuard {
 
 /// Канал уведомлений от фейкового `awgm-fetch` через POSIX FIFO (без sleep/polling).
 pub struct FifoTap {
-    rx: mpsc::UnboundedReceiver<String>,
+    pub rx: mpsc::UnboundedReceiver<String>,
     wake_eof: Option<std::fs::File>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
