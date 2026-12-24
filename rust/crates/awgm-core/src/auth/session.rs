@@ -17,7 +17,6 @@ use tokio::time::Instant;
 use super::limit::Stamp;
 use crate::log;
 
-#[expect(dead_code, reason = "потребитель — задача 7")]
 pub const COOKIE: &str = "awgm_session";
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
@@ -37,7 +36,6 @@ pub struct Who {
     pub method: Method,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
 pub enum Lookup {
     Live(Who, Lease),
     Gone,

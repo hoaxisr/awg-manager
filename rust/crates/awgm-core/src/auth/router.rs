@@ -204,7 +204,7 @@ fn hmac_sha3(key: &[u8; 64], msg: &str) -> Zeroizing<[u8; 64]> {
     hash::<Sha3_512, 64>(&[&*pad(0x5c), &*inner])
 }
 
-fn hex(b: &[u8]) -> Zeroizing<String> {
+pub(super) fn hex(b: &[u8]) -> Zeroizing<String> {
     // Место — сразу целиком: рост строки оставлял бы копии.
     let mut s = Zeroizing::new(String::with_capacity(2 * b.len()));
     for n in b.iter().flat_map(|b| [b >> 4, b & 15]) {

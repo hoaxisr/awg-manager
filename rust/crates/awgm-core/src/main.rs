@@ -5,6 +5,8 @@ mod cli;
 mod coresock;
 mod data;
 mod grant;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 9"))]
+mod guard;
 mod http;
 mod log;
 mod module;
@@ -734,15 +736,15 @@ mod tests {
         let want = [
             ("auth/kdf.rs", "pub async fn shadow("),
             ("auth/kdf.rs", "pub fn new("),
-            ("auth/limit.rs", "impl ClientKey {"),
             ("auth/limit.rs", "impl Clients {"),
             ("auth/limit.rs", "impl RouterFails {"),
+            ("auth/mod.rs", "pub fn new("),
             ("auth/router.rs", "pub async fn verify("),
             ("auth/session.rs", "impl Lease {"),
             ("auth/session.rs", "impl Sessions {"),
-            ("auth/session.rs", "pub const COOKIE"),
-            ("auth/session.rs", "pub enum Lookup {"),
             ("auth/shadow.rs", "pub fn available("),
+            ("main.rs", "mod guard;"),
+            ("module/mod.rs", "pub fn public_paths("),
             ("ndms/facade.rs", "pub async fn http_config("),
             ("ndms/facade.rs", "pub async fn lan_address("),
             ("ndms/save.rs", "pub fn status("),

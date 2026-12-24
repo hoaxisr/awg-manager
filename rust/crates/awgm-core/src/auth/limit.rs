@@ -27,6 +27,7 @@ const STAMP_KEEP: u64 = 10 * 60 + WINDOW_SLACK.as_secs();
 const STAMPS_MAX: usize = 64;
 
 /// Концы соединения.
+#[derive(Debug, Clone, Copy)]
 pub struct Peer {
     pub remote: SocketAddr,
     pub local: SocketAddr,
@@ -48,7 +49,6 @@ pub enum ClientKey {
     Ip(IpAddr),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 7"))]
 impl ClientKey {
     pub fn of(peer: &Peer) -> ClientKey {
         if peer.proxied() { ClientKey::Proxy } else { ClientKey::Ip(peer.remote.ip().to_canonical()) }

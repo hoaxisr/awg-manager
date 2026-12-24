@@ -10,8 +10,77 @@ pub mod router;
 pub mod session;
 pub mod shadow;
 
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use awgm_proto::error::Code;
+use awgm_store::StoreHandle;
 use md5::digest::{Digest, FixedOutputReset, Output};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+use tokio::time::Instant;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
+
+use crate::data::CoreData;
+use crate::http::ApiError;
+use limit::{ClientKey, Clients, Peer};
+use session::{Lease, Sessions};
+
+/// Вход в панель: сессии, ключ API и пределы попыток.
+#[derive(Clone)]
+pub struct Auth {
+    pub sessions: Sessions,
+    clients: Arc<Mutex<Clients>>,
+    store: StoreHandle<CoreData>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Один раз — сразу после сверки ключа: то, что успело случиться до ответа на неё.
+    pub static AFTER_KEY_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Auth {
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
+    pub fn new(sessions: Sessions, store: StoreHandle<CoreData>) -> Auth {
+        Auth { sessions, clients: Arc::default(), store }
+    }
+
+    /// Тот ли это ключ, что выпущен. Не выпущен — не подходит никакой, пустой — никогда.
+    pub fn key_matches(&self, bearer: &str) -> bool {
+        let data = self.store.get();
+        let Some(want) = &data.settings.auth.api_key_hash else { return false };
+        let got = router::hex(&*hash::<Sha256, 32>(&[bearer.as_bytes()]));
+        !bearer.is_empty() && got.as_bytes().ct_eq(want.as_bytes()).into()
+    }
+
+    /// Вход по ключу. Аренда берётся до сверки: взятая после неё пережила бы отзыв, случившийся между ними.
+    pub fn enter_by_key(&self, bearer: &str) -> Option<Lease> {
+        let lease = self.sessions.key_lease();
+        let ok = self.key_matches(bearer);
+        #[cfg(test)]
+        if let Some(f) = AFTER_KEY_CHECK.take() {
+            f();
+        }
+        ok.then_some(lease)
+    }
+
+    /// Неверный ключ — такой же отказ клиента, как неверный пароль (Q6). `Err` — клиент закрыт. Верного ключа
+    /// блок не касается: он сверяется раньше.
+    pub fn key_refused(&self, peer: &Peer) -> Result<(), ApiError> {
+        let (now, mut clients) = (Instant::now(), self.clients.lock().unwrap_or_else(PoisonError::into_inner));
+        let a = clients.begin(ClientKey::of(peer), now).map_err(too_many)?;
+        clients.failed(a, now);
+        Ok(())
+    }
+}
+
+/// 429 с целым числом секунд, не меньшим остатка.
+fn too_many(wait: Duration) -> ApiError {
+    let secs = wait.as_millis().div_ceil(1000) as u64;
+    ApiError::new(Code::TooManyAttempts, format!("слишком много попыток, повторите через {secs} с"))
+        .with_details(serde_json::json!({ "retryAfter": secs }))
+}
 
 /// Хэш частей подряд. Состояние хэша затирает его `Drop` — отсюда `ZeroizeOnDrop`; `finalize` и
 /// `chain_update` перемещали бы его, оставляя копии, — поэтому `_reset` и `update`.
