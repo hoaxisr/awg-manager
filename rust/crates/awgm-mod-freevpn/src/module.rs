@@ -126,8 +126,6 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     }
     st.set_op_tx(None);
     let _ = ops_rx.recv().await;
-    let _drain_op = st.op_lock.lock().await;
-    drop(_drain_op);
     st.set_retire_tx(None);
     if let Some(worker) = retire_worker.take() {
         let _ = worker.await;
@@ -153,7 +151,6 @@ pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDi
             .iter()
             .any(|ta| ta.tunnel_mode == found.mode && ta.tunnel_id == found.id);
         if !already {
-            d.remove_pending_retire(&pending.account);
             d.tunnel_accounts.push(TunnelAccount {
                 tunnel_mode: found.mode,
                 tunnel_id: found.id,

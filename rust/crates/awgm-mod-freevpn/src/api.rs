@@ -130,7 +130,8 @@ impl St {
 
     /// Снимает одну регистрацию вне `op_lock`: атомарно проверяет в задаче хранилища, что запись не
     /// стала рабочим аккаунтом или аккаунтом живого туннеля и всё ещё находится в `pending_retire`,
-    /// помечает ID как снимаемый на время сетевого `DELETE`, и убирает из `pending_retire` только после подтверждённого 2xx / 404.
+    /// помечает ID как снимаемый на время сетевого `DELETE`, и убирает из `pending_retire` только после
+    /// подтверждённого 2xx / 404.
     pub(crate) async fn retire_pending_account(
         &self,
         account: &WarpAccount,
@@ -143,10 +144,7 @@ impl St {
         let retiring = self.retiring_ids.clone();
         let claim = self
             .update(move |d| {
-                if d.is_primary_account(&check) || d.uses_tunnel_account(&check) {
-                    d.remove_pending_retire(&check);
-                    return Ok(None);
-                }
+                // Ставшую рабочей запись `update` на входе уже убрал (`normalize_in_place`).
                 if !d.has_pending_retire(&check) {
                     return Ok(None);
                 }
@@ -908,7 +906,6 @@ async fn warp_create(
                 &st.fetch,
                 &st.store,
                 CreateNewParams {
-                    tunnels: snapshot.tunnels(),
                     used_ipv4: snapshot.used_ipv4(),
                     req: &req,
                     secret,

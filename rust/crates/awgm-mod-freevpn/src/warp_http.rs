@@ -43,7 +43,6 @@ pub struct RegisterParams<'a> {
 
 /// Входные параметры создания нового туннеля с выделенной регистрацией (`reuseAccount=false`).
 pub struct CreateNewParams<'a> {
-    pub tunnels: &'a [TunnelRef],
     pub used_ipv4: &'a [String],
     pub req: &'a ApplyRequest,
     pub secret: [u8; 32],
@@ -797,7 +796,6 @@ async fn promote_primary_account(
         if let Some(alive) = alive_tunnels {
             d.reconcile_owned(&alive);
         }
-        d.remove_pending_retire(&next);
         d.account = Some(next);
         d.pending_register = None;
         d.pending_key = None;

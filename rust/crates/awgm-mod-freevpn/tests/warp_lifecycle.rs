@@ -469,7 +469,6 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
         cfetch.client(),
         &cstore,
         CreateNewParams {
-            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [5u8; 32],
@@ -637,7 +636,6 @@ async fn warp_retired_draft_is_not_queued_again() {
         f2.client(),
         &st2,
         CreateNewParams {
-            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [73u8; 32],
@@ -1501,7 +1499,6 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         warn_fetch.client(),
         &st3,
         CreateNewParams {
-            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [16u8; 32],
@@ -1591,7 +1588,6 @@ async fn warp_b13_b14_set_address_validation_and_conflict() {
             zero_fetch.client(),
             &store,
             CreateNewParams {
-                tunnels: &[],
                 used_ipv4: &used,
                 req: &busy_new,
                 secret: [18u8; 32],
@@ -2214,7 +2210,6 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
         f3.client(),
         &st3,
         CreateNewParams {
-            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [26u8; 32],
@@ -2257,7 +2252,6 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
         f4.client(),
         &st4,
         CreateNewParams {
-            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [27u8; 32],
@@ -2410,7 +2404,6 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
         f2.client(),
         &st2,
         CreateNewParams {
-            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [31u8; 32],
@@ -2764,7 +2757,6 @@ async fn warp_b3_storage_error_with_failed_delete_keeps_pending_token() {
             fetch.client(),
             &store,
             CreateNewParams {
-                tunnels: &[],
                 used_ipv4: &[],
                 req: &req,
                 secret: [46u8; 32],
@@ -2924,7 +2916,6 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
             fetch.client(),
             &store,
             CreateNewParams {
-                tunnels: &[],
                 used_ipv4: &[],
                 req: &req,
                 secret: [51u8; 32],
@@ -2977,7 +2968,6 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
             fetch.client(),
             &store,
             CreateNewParams {
-                tunnels: &[],
                 used_ipv4: &[],
                 req: &req,
                 secret: [52u8; 32],

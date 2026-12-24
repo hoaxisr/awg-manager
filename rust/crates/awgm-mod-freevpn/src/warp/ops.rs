@@ -290,7 +290,6 @@ pub fn import_account(
     }
 
     let public = acct.to_public();
-    data.remove_pending_retire(&acct);
     data.account = Some(acct);
     data.pending_key = None;
 
@@ -496,7 +495,6 @@ impl ExecutedWarpCreate {
             tunnel_id: self.tunnel_id.clone(),
             account: self.tunnel_account.clone(),
         });
-        data.remove_pending_retire(&self.tunnel_account);
         self.result.clone()
     }
 }
