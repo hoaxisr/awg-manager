@@ -5,7 +5,7 @@
 //! скачивает и показывает, `confirm` ставит показанное.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -68,7 +68,7 @@ pub struct Ctx {
 }
 
 /// Что делать с настройками удаляемого модуля (B23).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Settings {
     Keep,
@@ -146,18 +146,26 @@ pub struct OpError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// Отказал шаг удаления, который `force` пропускает; наружу — только у удаления (`Failure`).
+    #[serde(skip)]
+    pub forcible: bool,
 }
 
 impl OpError {
     fn new(code: Code, message: String) -> OpError {
-        OpError { code, message, details: None }
+        OpError { code, message, details: None, forcible: false }
     }
 }
 
 /// Отказ операции над модулем: `kind` — вид этой операции, `install` или `uninstall`, чтобы панель повторила её же.
+/// У удаления ещё `force` — «Удалить всё равно» обойдёт этот отказ — и `settings`, выбор пользователя для повтора.
 #[derive(Clone, Serialize)]
 pub struct Failure {
     pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
     #[serde(flatten)]
     pub error: OpError,
 }
@@ -222,7 +230,10 @@ pub struct View {
     /// Модуль и вид операции: `install`, `uninstall` или `probe` — у него до разбора архива имени
     /// нет. Установка с зависимостями называет тот, который ставится сейчас.
     pub operation: Option<(Option<ModuleName>, &'static str)>,
-    /// Номер идущей операции; конец операции его увеличивает. Живёт до перезапуска ядра.
+    /// Название ставимого стороннего: ни в каталоге, ни в списке модулей его ещё нет.
+    pub title: Option<L10n>,
+    /// Номер идущей операции; конец операции его увеличивает. Первый у каждого запуска ядра свой
+    /// (`first_id`).
     pub id: u64,
     /// Шаги идущего набора; у прочих операций пусто.
     pub steps: Vec<Step>,
@@ -242,6 +253,14 @@ impl View {
         self.errors.remove(name);
         self.operation = Some((Some(name.clone()), kind));
     }
+}
+
+/// Случайный: с нуля номер операции прежнего запуска ядра повторился бы, и панель приняла бы новую операцию
+/// за ту. 32 бита: в JS целые точны до 2^53.
+fn first_id() -> u64 {
+    let mut b = [0; 4];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom есть всегда: его читает и старт ядра");
+    u32::from_ne_bytes(b).into()
 }
 
 /// Блокирующий файловый шаг — вне потока рантайма.
@@ -656,7 +675,7 @@ async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleName>, stop: 
             // `Closed`: другого источника у этого кода здесь нет.
             Err(e) if e.code == Code::Unavailable => return,
             Err(e) => {
-                fail(view, "install", "обновление", name.clone(), e);
+                fail(view, None, "обновление", name.clone(), e);
                 failed.push(name);
             }
         }
@@ -675,7 +694,7 @@ async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut wat
         let set = |s: StepState| lock(view).steps[i].state = s;
         if gone.is_none() && let Some(e) = lacking(&ctx.cfg.catalog, view, &name) {
             set(StepState::Skipped);
-            fail(view, kind(gone), "установка", name, e);
+            fail(view, gone, "установка", name, e);
             continue;
         }
         lock(view).begin(&name, kind(gone));
@@ -690,7 +709,7 @@ async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut wat
             Err(e) if cut(&e, stop) => return,
             Err(e) => {
                 set(StepState::Failed);
-                fail(view, kind(gone), what, name, e);
+                fail(view, gone, what, name, e);
             }
         }
     }
@@ -704,6 +723,7 @@ fn lacking(c: &Catalog, view: &Mutex<View>, name: &ModuleName) -> Option<OpError
         code: e.code,
         message: format!("нужный компонент {n} не установлен: {}", e.message),
         details: Some(serde_json::json!({ "dependency": n })),
+        forcible: false,
     })
 }
 
@@ -727,10 +747,11 @@ async fn uninstall(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: S
     Ok(())
 }
 
-/// Отказ операции над модулем: в журнал (`what`) и в `View` (`kind`).
-fn fail(view: &Mutex<View>, kind: &'static str, what: &str, name: ModuleName, error: OpError) {
+/// Отказ операции над модулем: в журнал (`what`) и в `View`; `gone` — как у `Todo`.
+fn fail(view: &Mutex<View>, gone: Option<Settings>, what: &str, name: ModuleName, error: OpError) {
     log_failure(what, &name, &error);
-    lock(view).errors.insert(name, Failure { kind, error });
+    let f = Failure { kind: kind(gone), force: gone.map(|_| error.forcible), settings: gone, error };
+    lock(view).errors.insert(name, f);
 }
 
 /// То же о стороннем, который к списку модулей не отнести: загрузка по ссылке или установка нового.
@@ -767,7 +788,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     let claim = ctx.modules.claim(name.as_str()).await.map_err(|e| action_error(name.as_str(), e))?;
     if !force {
         claim.hook().await.map_err(|e| match e {
-            HookError::Failed(why) => OpError::new(Code::HookFailed, why),
+            HookError::Failed(why) => OpError { forcible: true, ..OpError::new(Code::HookFailed, why) },
             HookError::Closed => action_error(name.as_str(), ActionError::Closed).into(),
         })?;
     }
@@ -803,7 +824,7 @@ async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError
             log::warn(format_args!("модуль {name}: удаление продолжено: {}", escape(&e.message)));
             Ok(())
         }
-        r => r,
+        r => r.map_err(|e| OpError { forcible: true, ..e }),
     };
     unless_forced(ctx.ndms.remove_labeled(Some(name)).await.map(drop).map_err(unremoved))?;
     let (ndm, n) = (ctx.cfg.ndm.clone(), name.clone());
@@ -924,7 +945,7 @@ pub fn spawn(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
 }
 
 fn launch(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
-    let view = Arc::<Mutex<View>>::default();
+    let view = Arc::new(Mutex::new(View { id: first_id(), ..View::default() }));
     let (tx, rx) = mpsc::unbounded_channel();
     let (_stop, stop) = watch::channel(());
     let (want, wanted) = watch::channel(());
@@ -958,14 +979,14 @@ async fn run(
                 if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await
                     && !cut(&e, &stop)
                 {
-                    fail(&view, "install", "установка", name, e);
+                    fail(&view, None, "установка", name, e);
                 }
             }
             Op::Uninstall { name, settings, force } => {
                 if let Err(e) = uninstall(&ctx, &view, &name, settings, force).await
                     && !cut(&e, &stop)
                 {
-                    fail(&view, "uninstall", "удаление", name, e);
+                    fail(&view, Some(settings), "удаление", name, e);
                 }
             }
             Op::Apply { todo, stop: mut own } => apply_all(&ctx, &view, todo, &mut own, &stop).await,
@@ -985,7 +1006,7 @@ async fn run(
                     // «Обновить» у установленного — отказ его самого; загрузка по ссылке — нет, чьё бы имя
                     // в архиве ни оказалось: окно ссылки ждёт её итог в `probe_error`.
                     Err(f) => match name {
-                        Some(n) => fail(&view, "install", "загрузка", n, f.error),
+                        Some(n) => fail(&view, None, "загрузка", n, f.error),
                         None => fail_third(&view, f),
                     },
                 }
@@ -998,7 +1019,7 @@ async fn run(
                 {
                     let name = m.name.clone();
                     if ctx.modules.state(name.as_str()).is_some() {
-                        fail(&view, "install", "установка", name, error);
+                        fail(&view, None, "установка", name, error);
                     } else {
                         fail_third(&view, ThirdFailure { kind: "install", name: Some(name), title: Some(m.title.clone()), error });
                     }
@@ -1029,7 +1050,7 @@ async fn run(
         }
         {
             let mut v = lock(&view);
-            v.operation = None;
+            (v.operation, v.title) = (None, None);
             v.id += 1;
             v.steps.clear();
             v.cancellable = false;
@@ -1143,6 +1164,7 @@ impl Installer {
             let p = p.clone();
             v.pending = None;
             v.begin(&p.manifest.name, "install");
+            v.title = Some(p.manifest.title.clone());
             Ok(Op::Confirm(p))
         })
     }
@@ -1926,7 +1948,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
         }
         let (_, v) = x.call("GET", "/api/modules/catalog", "").await;
-        assert_eq!(v["operation"], json!({"id": 0, "name": "aa", "kind": "uninstall", "cancellable": false, "steps": []}));
+        assert_eq!(v["operation"], json!({"id": x.inst.view().id, "name": "aa", "kind": "uninstall", "cancellable": false, "steps": []}));
         x.gate();
         assert_eq!(x.done("aa").await, None);
         x.gone().await;
@@ -2227,7 +2249,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "reserveBytes": 4 << 20, "installed": disk});
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({}), before)));
         let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"kind": "uninstall", "code": "hook_failed", "message": e.message}}), both())));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"kind": "uninstall", "force": true, "settings": "keep", "code": "hook_failed", "message": e.message}}), both())));
         assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(false, json!({}), json!({"x-foo": disk("x-foo/0.4.1")}))));
         x.fin().await;
@@ -2986,7 +3008,7 @@ while :; do sleep 1000 & wait; done"#;
             assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
         }
         let (_, v) = x.call("GET", "/api/modules/catalog", "").await;
-        assert_eq!(v["operation"], json!({"id": 0, "name": "aa", "kind": "install", "cancellable": false, "steps": []}));
+        assert_eq!(v["operation"], json!({"id": x.inst.view().id, "name": "aa", "kind": "install", "cancellable": false, "steps": []}));
         assert!(!v.to_string().contains("SECRET"));
         x.gate();
         assert_eq!(x.done("aa").await, None);
@@ -3734,12 +3756,50 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!(x.catalog().await["errors"], json!({
             "aa": {"kind": "install", "code": "download_failed", "message": "E сеть"},
             "bb": {"kind": "install", "code": "download_failed", "message": "нужный компонент aa не установлен: E сеть", "details": {"dependency": "aa"}},
-            "cc": {"kind": "uninstall", "code": "hook_failed", "message": "код 1"},
+            "cc": {"kind": "uninstall", "force": true, "settings": "keep", "code": "hook_failed", "message": "код 1"},
         }));
         // Одиночные: последняя операция над тем же компонентом и задаёт `kind`.
         assert!(x.install("cc").await.is_none() && x.install("aa").await.is_some());
         assert_eq!(x.kinds().await, json!({"aa": "install", "bb": "install"}));
         x.fin().await;
+    }
+
+    // B22, B23: `force` — только у отказа, который «Удалить всё равно» обойдёт, а не по коду: `internal` бывает и
+    // таким, и нет; `settings` — выбор пользователя. Мутации: `force` — по коду `hook_failed`; снятие по меткам
+    // не отмечено; `settings` — всегда `keep` → красный.
+    #[tokio::test]
+    async fn uninstall_failure_tells_force_and_settings() {
+        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, "[ -e \"$D/ok\" ] || exit 1"), |_| {}))]).await;
+        let told = async |x: &mut Ix, settings, force| {
+            x.uninstall("aa", settings, force).await;
+            let e = x.catalog().await["errors"]["aa"].clone();
+            (e["code"].as_str().unwrap_or_default().to_owned(), e["force"].clone(), e["settings"].clone())
+        };
+        assert_eq!(told(&mut x, Settings::Delete, false).await, ("hook_failed".into(), json!(true), json!("delete")));
+        File::create(x.d.join("ok")).unwrap();
+        // Файлы хуков не прочитать: `internal`.
+        std::os::unix::fs::symlink("x.d", x.d.join("ndm/x.d")).unwrap();
+        assert_eq!(told(&mut x, Settings::Keep, false).await, ("internal".into(), json!(true), json!("keep")));
+        // Настройки не удалить: тоже `internal`, но `force` не поможет.
+        std::fs::remove_file(x.d.join("data/aa.json")).unwrap();
+        std::fs::create_dir(x.d.join("data/aa.json")).unwrap();
+        for force in [true, false] {
+            assert_eq!(told(&mut x, Settings::Delete, force).await, ("internal".into(), json!(!force), json!("delete")));
+        }
+        std::fs::remove_file(x.d.join("ndm/x.d")).unwrap();
+        assert_eq!(told(&mut x, Settings::Delete, false).await, ("internal".into(), json!(false), json!("delete")));
+        x.fin().await;
+    }
+
+    // Номер прежнего запуска не повторяется, иначе опоздавшая отмена пришлась бы на чужую операцию. Мутация: с
+    // нуля → красный.
+    #[tokio::test]
+    async fn operation_id_differs_between_starts() {
+        let (a, b) = (set(|_| Vec::new()).await, set(|_| Vec::new()).await);
+        let (i, j) = (a.inst.view().id, b.inst.view().id);
+        assert!(i != j && i.max(j) < 1 << 53, "{i} {j}");
+        a.fin().await;
+        b.fin().await;
     }
 
     // B23. Мутация: одно значение на всех → красный.
@@ -4028,7 +4088,7 @@ while :; do sleep 1000 & wait; done"#;
         });
         let panel = x.w.bus.subscribe(SubKind::Panel);
         assert_eq!(x.call("POST", "/api/modules/probe", &json!({"url": URL}).to_string()).await, (202, Value::Null));
-        assert_eq!(x.catalog().await["operation"], json!({"id": 0, "name": null, "kind": "probe", "cancellable": false, "steps": []}));
+        assert_eq!(x.catalog().await["operation"], json!({"id": x.inst.view().id, "name": null, "kind": "probe", "cancellable": false, "steps": []}));
         let mut steps = Vec::new();
         loop {
             match &*x.tap.recv().await.unwrap() {
@@ -4499,6 +4559,25 @@ while :; do sleep 1000 & wait; done"#;
         let log = crate::log::take_lines();
         assert!(!log.iter().any(|l| l.starts_with("E ")), "{log:?}");
         drop(h);
+    }
+
+    // Имя стороннего панели ничего не говорит, а его названия, пока он ставится, больше нигде нет. Мутации: `title`
+    // не запомнен; не отдан; остался после операции → красный.
+    #[tokio::test]
+    async fn confirm_operation_is_titled() {
+        let slow = "trap 'echo TERM > \"$D/at\"; read x < \"$D/gate\"; kill $!; exit 0' TERM; echo up > \"$AWGM_MODULE_DIR/up\"; while :; do sleep 1000 & wait; done";
+        let mut x = ix(|d| vec![third_own(d, "0.4.1", slow, 'a')]).await;
+        x.line("mods/x-foo/current/up").await;
+        x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
+        assert_eq!(x.probe(URL).await, None);
+        x.inst.confirm(&sha('b')).await.unwrap();
+        assert_eq!(x.line("at").await, "TERM");
+        let op = x.catalog().await["operation"].clone();
+        assert_eq!((&op["name"], &op["kind"], &op["title"]), (&json!("x-foo"), &json!("install"), &json!({"ru": "П", "en": "H"})));
+        x.gate();
+        assert_eq!(x.done("x-foo").await, None);
+        assert_eq!(x.inst.view().title, None);
+        x.fin().await;
     }
 
     // Новый модуль не встал: в списке его нет, и отказ — в `probeError`. Мутация: под именем модуля →
