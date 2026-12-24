@@ -35,7 +35,6 @@ import type {
 	SpeedTestInfo,
 	SpeedTestResult,
 	SystemInfo,
-	TerminalStatus,
 	UpdateInfo,
 	UpdateSnapshotsData,
 	WANInterface,
@@ -418,29 +417,6 @@ export class SystemClient extends TunnelsClient {
 
 	async getLogsSubgroups(group: string): Promise<{ group: string; subgroups: string[] }> {
 		return this.request(`/logs/subgroups?group=${encodeURIComponent(group)}`);
-	}
-
-	// #endregion
-
-
-	// ─────────────────────────────────────────────
-	// #region Terminal
-	// ─────────────────────────────────────────────
-
-	async terminalStatus(): Promise<TerminalStatus> {
-		return this.request('/terminal/status');
-	}
-
-	async terminalInstall(): Promise<void> {
-		return this.request('/terminal/install', { method: 'POST' });
-	}
-
-	async terminalStart(): Promise<{ port: number }> {
-		return this.request('/terminal/start', { method: 'POST' });
-	}
-
-	async terminalStop(): Promise<void> {
-		return this.request('/terminal/stop', { method: 'POST' });
 	}
 
 	// #endregion

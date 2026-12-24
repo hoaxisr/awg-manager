@@ -34,6 +34,8 @@
     /** Проверка орфографии браузером (проксируется в input); для адресов и доменов — false. */
     spellcheck?: boolean;
     maxlength?: number;
+    /** Фокус сюда при открытии окна Modal. */
+    autofocus?: boolean;
     prefix?: Snippet;
     suffix?: Snippet;
     fullWidth?: boolean;
@@ -62,6 +64,7 @@
     step,
     spellcheck,
     maxlength,
+    autofocus = false,
     prefix,
     suffix,
     fullWidth = false,
@@ -103,6 +106,7 @@
       </span>
     {/if}
     {#if prefix}<span class="affix prefix">{@render prefix()}</span>{/if}
+    <!-- svelte-ignore a11y_autofocus -->
     <input
       id={fieldId}
       {type}
@@ -118,6 +122,7 @@
       {step}
       {spellcheck}
       {maxlength}
+      {autofocus}
       {value}
       oninput={handleInput}
       onchange={handleChange}

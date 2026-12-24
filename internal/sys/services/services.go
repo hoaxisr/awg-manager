@@ -120,8 +120,6 @@ func managedService(script string) (string, bool) {
 	switch name {
 	case "awg-manager":
 		return "Управляется AWG Manager; удаление/остановка прерывает веб-интерфейс", true
-	case "ttyd":
-		return "Встроенный web-терминал вкладки «Система»; удаление отключит его", true
 	case "sing-box":
 		return "Основной прокси-движок awg-manager; удаление отключит VPN/прокси", true
 	case "dropbear":

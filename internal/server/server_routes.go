@@ -76,7 +76,6 @@ type routeHandlers struct {
 	connectionsService       *connections.Service
 	connectionsHandler       *api.ConnectionsHandler
 	signatureHandler         *api.SignatureHandler
-	terminalHandler          *api.TerminalHandler
 	eventsHandler            *api.EventsHandler
 	hookHandler              *api.HookHandler
 	systemTunnelHandler      *api.SystemTunnelsHandler
@@ -221,7 +220,6 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.connectionsHandler = api.NewConnectionsHandler(h.connectionsService)
 
 	h.signatureHandler = api.NewSignatureHandler()
-	h.terminalHandler = api.NewTerminalHandler(s.terminalManager, s.loggingService)
 	h.systemToolsHandler = api.NewSystemToolsHandler(h.appLog)
 	h.systemToolsHandler.SetEventBus(s.bus)
 
@@ -616,7 +614,7 @@ func (s *Server) registerLogsImportRoutes(mux *http.ServeMux, h *routeHandlers) 
 
 }
 
-// registerServerRoutes — VPN servers, managed WG servers, signature capture, terminal.
+// registerServerRoutes — VPN servers, managed WG servers, signature capture.
 func (s *Server) registerServerRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// VPN Servers (protected + boot guarded)
 	h.serverHandler = api.NewServersHandler(s.ndmsQueries, s.settings, s.tunnels, h.appLog)
@@ -672,13 +670,6 @@ func (s *Server) registerServerRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// Signature capture (protected + boot guarded)
 	mux.HandleFunc("/api/signature/capture", h.guarded(h.signatureHandler.Capture))
 	mux.HandleFunc("/api/signature/generate", h.guarded(h.signatureHandler.Generate))
-
-	// Terminal
-	mux.HandleFunc("/api/terminal/status", h.guarded(h.terminalHandler.Status))
-	mux.HandleFunc("/api/terminal/install", h.guarded(h.terminalHandler.Install))
-	mux.HandleFunc("/api/terminal/start", h.guarded(h.terminalHandler.Start))
-	mux.HandleFunc("/api/terminal/stop", h.guarded(h.terminalHandler.Stop))
-	mux.HandleFunc("/api/terminal/ws", h.guarded(h.terminalHandler.WebSocket))
 
 	// VLESS XHTTP / FiniteProto Server (C backend: awgm-xhttpd)
 	// Primary routes: /api/servers/vless/*

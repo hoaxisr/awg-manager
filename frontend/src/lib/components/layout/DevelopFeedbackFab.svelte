@@ -86,7 +86,8 @@
 	.fab {
 		position: fixed;
 		right: 1.25rem;
-		bottom: 1.25rem;
+		/* Страница с рядом кнопок внизу поднимает «!» над ним. */
+		bottom: calc(1.25rem + var(--fab-lift, 0px));
 		z-index: var(--z-fab);
 		width: 3rem;
 		height: 3rem;

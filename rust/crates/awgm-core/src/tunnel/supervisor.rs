@@ -150,7 +150,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Tunnels {
-    /// Запись (выключенная) и задача; `Created` — nativewg сразу делает запись NDMS (Р13).
+    /// Запись и задача; `Created` — nativewg сразу делает запись NDMS (Р13), `Enable` — запуск
+    /// (R038): отказ запуска создание не отменяет.
     pub async fn create(&self, c: TunnelCreate) -> Result<TunnelId, TunnelError> {
         let me = self.clone();
         self.x.detached(async move { me.create_body(c, None).await }).await
@@ -174,6 +175,7 @@ impl Tunnels {
                 .map_err(|e| TunnelError::Failed(Reason::Kernel(format!("случайный id: {e}"))))?
         };
         let (rid, release, now) = (id.clone(), self.x.w.release.clone(), (self.x.now)());
+        let event = if c.enabled { Event::Enable } else { Event::Created };
         // `conf::check` — в мутаторе: проверяется ровно та запись, что ляжет на диск
         // (функция чистая, версия прошивки взята заранее).
         self.x
@@ -185,7 +187,7 @@ impl Tunnels {
             })
             .await?;
         self.x.add_task(&id)?;
-        self.x.send(&id, Event::Created)?;
+        self.x.send(&id, event)?;
         Ok(id)
     }
 
@@ -1095,6 +1097,51 @@ mod tests {
         bad.peer.persistent_keepalive = Some("x".into());
         assert!(matches!(x.t().create(bad).await, Err(TunnelError::Record(RecordError::Invalid(_)))));
         assert_eq!(x.w.store.get().tunnels.len(), 1);
+    }
+
+    /// NDMS ответил на импорт: запись `Wireguard2` с хуком создания.
+    async fn native_imported(x: &Sx) {
+        until(|| x.posts().iter().any(|p| p.to_string().contains("\"import\""))).await;
+        x.ndm(Hook { kind: HookKind::IfCreated, ..layer("Wireguard2", "nwg2", "", "") }).await;
+    }
+
+    async fn sx_native() -> Sx {
+        let mut x = sx().await;
+        x.f.rule("\"import\"", Reply::Imported { created: "Wireguard2", intersects: "" });
+        x.f.rule("\"name\":\"Wireguard2\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg2"}}}"#));
+        std::fs::create_dir_all(x.w.sysfs.join("nwg2")).unwrap();
+        x.go();
+        x.sync().await;
+        x
+    }
+
+    // Мутация: слать `Created` и включённому → запись NDMS есть, `up` не ушёл, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r038_create_enabled_starts() {
+        let x = sx_native().await;
+        let c = TunnelCreate { enabled: true, backend: Backend::NativeWg, ..sample("new") };
+        let id = x.t().create(c).await.unwrap().to_string();
+        assert!(x.rec_of(&id).unwrap().enabled());
+        native_imported(&x).await;
+        until(|| x.ups().contains(&true)).await;
+    }
+
+    // Запустить нельзя (WAN нет) — создание не отменено: туннель включён, причина видна, с
+    // появлением WAN запускается.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r038_create_enabled_without_wan_stays_with_reason() {
+        let x = sx_native().await;
+        x.wan(false).await;
+        x.sync().await;
+        let c = TunnelCreate { enabled: true, backend: Backend::NativeWg, ..sample("new") };
+        let id = x.t().create(c).await.unwrap().to_string();
+        x.sync().await;
+        assert_eq!(x.state(&id).await, State::Error(Reason::WanDown));
+        assert!(x.rec_of(&id).unwrap().enabled());
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        x.wan(true).await;
+        native_imported(&x).await;
+        until(|| x.ups().contains(&true)).await;
     }
 
     #[tokio::test(start_paused = true)]

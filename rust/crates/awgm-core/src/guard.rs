@@ -1,0 +1,775 @@
+//! Допуск запроса к API панели (B7, П1): правило `Host`, источник запроса, класс пути, кто вошёл. Стоит до
+//! маршрутизации: без входа несуществующий путь неотличим от существующего.
+
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use awgm_proto::error::Code;
+use axum::extract::Request;
+use axum::http::header::{AUTHORIZATION, COOKIE, HOST, HeaderMap, UPGRADE};
+use axum::http::uri::Authority;
+use axum::http::{Method, Uri};
+
+use crate::auth::Auth;
+use crate::auth::limit::Peer;
+use crate::auth::session::{self, Lease, Lookup, Who};
+use crate::http::ApiError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Вход ещё не нужен.
+    Open,
+    /// Путь модуля, доступный без сессии (ADR-0024 п.4).
+    Public,
+    Guarded,
+}
+
+/// `public` — префиксы манифестов: путь равен префиксу или продолжает его через `/`. Путь с `%`, `\`,
+/// `;`, `//` или `..` не публичный: модуль получит его как есть, а как разберёт — ядру неизвестно.
+pub fn class(method: &Method, path: &str, public: &[String]) -> Class {
+    if matches!((method.as_str(), path), ("GET", "/api/auth/status") | ("POST", "/api/auth/login" | "/api/auth/logout")) {
+        return Class::Open;
+    }
+    let plain = !path.contains(['%', '\\', ';']) && !path.contains("//") && !path.contains("..");
+    let covers = |p: &String| path.strip_prefix(p.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    if plain && public.iter().any(covers) { Class::Public } else { Class::Guarded }
+}
+
+/// С чьей страницы запрос.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Own,
+    Foreign,
+    /// Свидетельств нет: не браузер или KeenDNS, который стирает `Origin` и `Referer`.
+    Absent,
+}
+
+/// Чужое свидетельство перевешивает свои. Пустой заголовок — стёртый; повторённый браузер не шлёт.
+pub fn source(h: &HeaderMap, host: &Authority) -> Source {
+    let own = |name: &str, v: &str| {
+        if name == "sec-fetch-site" {
+            return v == "same-origin";
+        }
+        let Some((scheme, at)) = v.split_once("://") else { return false };
+        // Узел `Referer` — до пути: дальше чужая страница пишет что угодно.
+        let at = if name == "referer" { at.split(['/', '?', '#']).next().unwrap_or_default() } else { at };
+        same(scheme, at, host)
+    };
+    let mut found = Source::Absent;
+    for name in ["origin", "sec-fetch-site", "referer"] {
+        let mut all = h.get_all(name).iter();
+        let Some(v) = all.next() else { continue };
+        if all.next().is_some() {
+            return Source::Foreign;
+        }
+        if v.is_empty() {
+            continue;
+        }
+        if !v.to_str().is_ok_and(|v| own(name, v)) {
+            return Source::Foreign;
+        }
+        found = Source::Own;
+    }
+    found
+}
+
+/// `at` — узел и порт `host`. Порт не назван — по схеме страницы у обоих: за прокси с TLS схему запроса
+/// видно только по ней.
+fn same(scheme: &str, at: &str, host: &Authority) -> bool {
+    let default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    let Ok(at) = Authority::try_from(at) else { return false };
+    // `None` — после узла не порт, перед узлом — имя пользователя. `parse` берёт и `+80`.
+    let port = |a: &Authority| match a.as_str().strip_prefix(a.host())? {
+        "" => Some(default),
+        p => p.strip_prefix(':').filter(|p| p.bytes().all(|b| b.is_ascii_digit()))?.parse::<u16>().ok(),
+    };
+    at.host().eq_ignore_ascii_case(host.host()) && port(&at).is_some_and(|p| port(host) == Some(p))
+}
+
+/// Имя узла без порта (Р3 (б)). Через прокси роутера — любое; напрямую — IP-адрес, `localhost` и
+/// `my.keenetic.net`.
+pub fn host_allowed(h: &str, peer: &Peer) -> bool {
+    let ip = match h.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
+        None => h.parse::<Ipv4Addr>().is_ok(),
+    };
+    ip || peer.proxied() || ["localhost", "my.keenetic.net"].iter().any(|n| h.eq_ignore_ascii_case(n))
+}
+
+/// Правило `Host`: заголовок один, разборчив, узел допустим, а узел в строке запроса, если назван, — тот же.
+/// `admit` зовёт его сам; отдельно — для ответов до допуска.
+pub fn host(req: &Request, peer: &Peer) -> Result<Authority, ApiError> {
+    let mut all = req.headers().get_all(HOST).iter();
+    let one = match (all.next(), all.next()) {
+        (Some(h), None) => Authority::try_from(h.as_bytes()).ok(),
+        _ => None,
+    };
+    one.filter(|h| req.uri().authority().is_none_or(|a| a == h) && host_allowed(h.host(), peer))
+        .ok_or_else(|| ApiError::new(Code::Forbidden, "откройте панель по адресу роутера"))
+}
+
+/// Кем допущен запрос; лежит в его extensions.
+#[derive(Clone)]
+pub enum Entry {
+    Session(Who, Lease),
+    Key(Lease),
+    Public,
+    Open,
+}
+
+/// Допускает запрос: кладёт в него `Entry`, вынимает билет, у публичных путей снимает `Cookie`.
+pub fn admit(auth: &Auth, public: &[String], peer: &Peer, req: &mut Request) -> Result<(), ApiError> {
+    let host = host(req, peer)?;
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    // Чтение чужая страница начать может, но ответа не увидит; рукопожатие WebSocket — тоже GET, а ответ виден.
+    let source = if read && !req.headers().contains_key(UPGRADE) { Source::Own } else { source(req.headers(), &host) };
+    // До счётчиков: чужая страница не займёт попытки своего посетителя.
+    if source == Source::Foreign {
+        return Err(ApiError::new(Code::Forbidden, "запрос с чужой страницы"));
+    }
+    let entry = match class(req.method(), req.uri().path(), public) {
+        Class::Open => {
+            known(source)?;
+            Entry::Open
+        }
+        Class::Public => {
+            req.headers_mut().remove(COOKIE);
+            Entry::Public
+        }
+        Class::Guarded => identify(auth, peer, source, req)?,
+    };
+    req.extensions_mut().insert(entry);
+    Ok(())
+}
+
+/// Р4 (а): без свидетельств — только по ключу или билету.
+fn known(s: Source) -> Result<(), ApiError> {
+    if s == Source::Absent {
+        return Err(ApiError::new(Code::Forbidden, "неизвестно, с какой страницы запрос: нужен заголовок Origin с адресом панели или ключ API"));
+    }
+    Ok(())
+}
+
+/// Кто вошёл (П4). Билет в рукопожатии решает один: его просят на каждое соединение заново.
+fn identify(auth: &Auth, peer: &Peer, source: Source, req: &mut Request) -> Result<Entry, ApiError> {
+    if req.headers().contains_key(UPGRADE)
+        && let Some(ticket) = take_ticket(req.uri_mut())
+    {
+        return match auth.sessions.redeem(&ticket) {
+            Lookup::Live(who, lease) => Ok(Entry::Session(who, lease)),
+            Lookup::Gone => Err(ApiError::new(Code::AuthRequired, "билет использован или просрочен")),
+        };
+    }
+    if let Some(key) = bearer(req.headers()) {
+        if let Some(lease) = auth.enter_by_key(key) {
+            return Ok(Entry::Key(lease));
+        }
+        auth.key_refused(peer)?;
+    }
+    let token = token(req.headers()).ok_or_else(|| ApiError::new(Code::AuthRequired, "нужен вход в панель"))?;
+    known(source)?;
+    match auth.sessions.lookup(token) {
+        Lookup::Live(who, lease) => Ok(Entry::Session(who, lease)),
+        Lookup::Gone => Err(ApiError::new(Code::SessionExpired, "сессия закончилась, войдите снова")),
+    }
+}
+
+/// Ключ из `Authorization: Bearer`; пустой — тоже предъявлен. Прочие схемы и стёртый заголовок — не ключ.
+fn bearer(h: &HeaderMap) -> Option<&str> {
+    let v = h.get(AUTHORIZATION)?.as_bytes();
+    let (scheme, key) = v.split_at(v.iter().position(|b| *b == b' ').unwrap_or(v.len()));
+    scheme.eq_ignore_ascii_case(b"bearer").then(|| str::from_utf8(key.trim_ascii()).unwrap_or_default())
+}
+
+/// Токен сессии из `Cookie`. По байтам: соседние cookie бывают и не ASCII.
+pub fn token(h: &HeaderMap) -> Option<&str> {
+    h.get_all(COOKIE).iter().flat_map(|v| v.as_bytes().split(|b| *b == b';')).find_map(|c| {
+        let v = c.trim_ascii().strip_prefix(session::COOKIE.as_bytes())?.strip_prefix(b"=")?;
+        str::from_utf8(v).ok()
+    })
+}
+
+/// Вынимает `ticket=` из строки запроса (П16): дальше — в журналы и к модулю — билет не идёт.
+fn take_ticket(uri: &mut Uri) -> Option<String> {
+    let mut ticket = None;
+    let rest: Vec<&str> = uri.query()?.split('&').filter(|p| match p.strip_prefix("ticket=") {
+        Some(t) => {
+            ticket.get_or_insert_with(|| t.to_owned());
+            false
+        }
+        None => true,
+    }).collect();
+    let ticket = ticket?;
+    let sep = if rest.is_empty() { "" } else { "?" };
+    let left = format!("{}{sep}{}", uri.path(), rest.join("&"));
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(left.try_into().expect("часть годной строки запроса годна"));
+    *uri = Uri::from_parts(parts).expect("узел и схема прежние");
+    Some(ticket)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::HeaderValue;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{any, get, post};
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use tokio::time::{advance, timeout};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::auth::{self, session::Sessions};
+    use crate::data::{CORE_SCHEMA, CoreData};
+    use crate::module::{Modules, test_module};
+    use crate::testutil::{TmpDir, guarded};
+
+    const HOUR: Duration = Duration::from_secs(3600);
+    const ADDR: &str = "192.168.1.1:2222";
+    const OWN: (&str, &str) = ("origin", "http://192.168.1.1:2222");
+    const FOREIGN: (&str, &str) = ("origin", "http://evil.example");
+    const KEY: &str = "Bearer abc";
+    /// sha256 от «abc» (FIPS 180-4).
+    const KEY_HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn peer(remote: &str, local: &str) -> Peer {
+        Peer { remote: format!("{remote}:40000").parse().unwrap(), local: format!("{local}:2222").parse().unwrap() }
+    }
+
+    fn lan() -> Peer {
+        peer("192.168.1.5", "192.168.1.1")
+    }
+
+    struct Hx {
+        _d: TmpDir,
+        store: awgm_store::StoreHandle<CoreData>,
+        auth: Auth,
+    }
+
+    async fn hx() -> Hx {
+        let d = TmpDir::new("guard");
+        let store = awgm_store::load::<CoreData>(d.join("core.json"), CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
+        let (sessions, _) = Sessions::load(d.join("run/auth.json"), HOUR, || 1_000);
+        Hx { auth: Auth::new(sessions, store.clone()), store, _d: d }
+    }
+
+    impl Hx {
+        async fn issue_key(&self) {
+            self.store.update(|c| {
+                c.settings.auth.api_key_hash = Some(KEY_HASH.into());
+                Ok::<(), ()>(())
+            }).await.unwrap();
+        }
+
+        /// Живая сессия: токен и её `Cookie`.
+        fn login(&self) -> (String, String) {
+            let t = self.auth.sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
+            let c = format!("lang=ru; awgm_session={t}");
+            (t, c)
+        }
+
+        async fn admit(&self, public: &[&str], req: &mut Request) -> Result<Entry, (u16, String, Value)> {
+            self.admit_from(&lan(), public, req).await
+        }
+
+        async fn admit_from(&self, peer: &Peer, public: &[&str], req: &mut Request) -> Result<Entry, (u16, String, Value)> {
+            let public: Vec<String> = public.iter().map(|p| (*p).to_owned()).collect();
+            match admit(&self.auth, &public, peer, req) {
+                Ok(()) => Ok(req.extensions().get::<Entry>().expect("допущенный несёт Entry").clone()),
+                Err(e) => {
+                    assert!(req.extensions().get::<Entry>().is_none());
+                    Err(answer(e.into_response()).await)
+                }
+            }
+        }
+    }
+
+    /// Статус, код и подробности отказа.
+    async fn answer(r: Response) -> (u16, String, Value) {
+        let status = r.status().as_u16();
+        let b = r.into_body().collect().await.unwrap().to_bytes();
+        let v: Value = serde_json::from_slice(&b).unwrap_or_default();
+        (status, v["code"].as_str().unwrap_or_default().to_owned(), v["details"].clone())
+    }
+
+    fn req(method: &str, uri: &str, headers: &[(&str, &str)]) -> Request {
+        let mut r = Request::builder().method(method).uri(uri).header("host", ADDR);
+        for (k, v) in headers {
+            r = r.header(*k, *v);
+        }
+        r.body(Body::empty()).unwrap()
+    }
+
+    fn name(e: &Entry) -> &'static str {
+        match e {
+            Entry::Session(..) => "session",
+            Entry::Key(_) => "key",
+            Entry::Public => "public",
+            Entry::Open => "open",
+        }
+    }
+
+    /// Исход коротко: кем допущен или код отказа.
+    fn brief(r: &Result<Entry, (u16, String, Value)>) -> (u16, &str) {
+        match r {
+            Ok(e) => (200, name(e)),
+            Err((s, code, _)) => (*s, code),
+        }
+    }
+
+    const FORBIDDEN: (u16, &str) = (403, "forbidden");
+    const AUTH_REQUIRED: (u16, &str) = (401, "auth_required");
+    const SESSION_EXPIRED: (u16, &str) = (401, "session_expired");
+
+    async fn ended(l: &Lease) -> bool {
+        timeout(Duration::from_millis(1), l.ended()).await.is_ok()
+    }
+
+    #[test]
+    fn source_evidence_table() {
+        const O: &str = "origin";
+        const S: &str = "sec-fetch-site";
+        const R: &str = "referer";
+        const H: &str = "127.0.0.1:8090";
+        use Source::{Absent, Foreign, Own};
+        /// `Host`, заголовки, исход.
+        type Case = (&'static str, &'static [(&'static str, &'static str)], Source);
+        let table: &[Case] = &[
+            (H, &[(O, "http://127.0.0.1:8090")], Own),
+            (H, &[(O, "http://evil.example")], Foreign),
+            (H, &[(O, "http://evil.example:8090")], Foreign),
+            (H, &[(O, "http://127.0.0.1")], Foreign),
+            (H, &[(O, "http://127.0.0.1:80")], Foreign),
+            (H, &[(O, "http://192.168.1.1:8090")], Foreign),
+            (H, &[(O, "null")], Foreign),
+            (H, &[(O, "127.0.0.1:8090")], Foreign),
+            (H, &[(O, "ftp://127.0.0.1:8090")], Foreign),
+            (H, &[(O, "http://127.0.0.1:8090/")], Foreign),
+            (H, &[(O, "http://x@127.0.0.1:8090")], Foreign),
+            (H, &[(O, "http://127.0.0.1:")], Foreign),
+            (H, &[(O, "http://127.0.0.1:+8090")], Foreign),
+            ("127.0.0.1:", &[(O, "http://127.0.0.1:")], Foreign),
+            ("127.0.0.1:+8090", &[(O, "http://127.0.0.1:8090")], Foreign),
+            // Повтор — отказ, даже если оба свои.
+            (H, &[(O, "http://127.0.0.1:8090"), (O, "http://127.0.0.1:8090")], Foreign),
+            (H, &[(O, "http://127.0.0.1:8090"), (O, "http://evil.example")], Foreign),
+            (H, &[(O, ""), (O, "http://127.0.0.1:8090")], Foreign),
+            // KeenDNS стирает `Origin` и `Referer`.
+            (H, &[(O, ""), (S, "same-origin"), (R, "")], Own),
+            (H, &[(S, "same-origin")], Own),
+            (H, &[(O, ""), (S, ""), (R, "")], Absent),
+            (H, &[], Absent),
+            (H, &[(S, "same-site")], Foreign),
+            (H, &[(S, "cross-site")], Foreign),
+            (H, &[(S, "none")], Foreign),
+            (H, &[(S, "x")], Foreign),
+            (H, &[(S, "same-origin"), (S, "same-origin")], Foreign),
+            (H, &[(R, "http://127.0.0.1:8090/tunnels?x=1#y")], Own),
+            (H, &[(R, "http://127.0.0.1:8090")], Own),
+            (H, &[(R, "http://127.0.0.1:8090?x=/")], Own),
+            (H, &[(R, "http://evil.example/http://127.0.0.1:8090/")], Foreign),
+            (H, &[(R, "http://evil.example?http://127.0.0.1:8090")], Foreign),
+            (H, &[(R, "http://evil.example#@127.0.0.1:8090/")], Foreign),
+            (H, &[(R, "http://127.0.0.1:8090@evil.example/")], Foreign),
+            (H, &[(R, "about:blank")], Foreign),
+            // Одно чужое перевешивает свои.
+            (H, &[(O, "http://127.0.0.1:8090"), (S, "cross-site")], Foreign),
+            (H, &[(O, "http://127.0.0.1:8090"), (S, "same-origin"), (R, "http://evil.example/")], Foreign),
+            (H, &[(O, "http://evil.example"), (S, "same-origin")], Foreign),
+            // Порт по умолчанию — по схеме страницы.
+            ("h:80", &[(O, "http://h")], Own),
+            ("h", &[(O, "http://h:80")], Own),
+            ("h", &[(O, "http://h")], Own),
+            ("h:443", &[(O, "https://h")], Own),
+            ("h", &[(O, "https://h")], Own),
+            ("h:443", &[(O, "http://h")], Foreign),
+            ("h:80", &[(O, "https://h")], Foreign),
+            ("[::1]:8090", &[(O, "http://[::1]:8090")], Own),
+            ("[::1]:8090", &[(O, "http://[::2]:8090")], Foreign),
+            ("LocalHost:8090", &[(O, "http://localhost:8090")], Own),
+        ];
+        for (host, headers, want) in table {
+            let mut h = HeaderMap::new();
+            for (k, v) in *headers {
+                h.append(*k, HeaderValue::from_static(v));
+            }
+            assert_eq!(source(&h, &host.parse().unwrap()), *want, "{host} {headers:?}");
+        }
+    }
+
+    // Узел запроса один и назван. Мутации: не требовать `Host`; брать первый из двух; не сверять строку запроса.
+    #[test]
+    fn host_header_single_and_matches_request_line() {
+        let ask = |uri: &str, hosts: &[&str]| {
+            let mut r = Request::builder().uri(uri);
+            for h in hosts {
+                r = r.header("host", *h);
+            }
+            host(&r.body(Body::empty()).unwrap(), &lan()).ok().map(|a| a.to_string())
+        };
+        assert_eq!(ask("/x", &[ADDR]).as_deref(), Some(ADDR));
+        assert_eq!(ask("/x", &[]), None);
+        assert_eq!(ask("/x", &[""]), None);
+        assert_eq!(ask("/x", &[ADDR, ADDR]), None);
+        assert_eq!(ask("http://192.168.1.1:2222/x", &[ADDR]).as_deref(), Some(ADDR));
+        assert_eq!(ask("http://192.168.1.2:2222/x", &[ADDR]), None);
+        assert_eq!(ask("http://192.168.1.1/x", &[ADDR]), None);
+        assert_eq!(ask("http://192.168.1.1:2222/x", &[]), None);
+    }
+
+    #[test]
+    fn host_rule_by_peer() {
+        let ok = |h: &str, p: &Peer| host(&Request::builder().uri("/x").header("host", h).body(Body::empty()).unwrap(), p).is_ok();
+        for h in ["192.168.1.1:2222", "192.168.1.1", "[fe80::1]:2222", "[::1]", "localhost", "LocalHost:2222", "my.keenetic.net", "My.Keenetic.Net:2222"] {
+            assert!(ok(h, &lan()), "{h}");
+        }
+        let names = ["name.keenetic.pro", "evil.example", "my.keenetic.net.evil.example", "xmy.keenetic.net", "127.0.0.1.evil.example", "localhost.evil.example:2222", "[evil]"];
+        for h in names {
+            assert!(!ok(h, &lan()), "{h}");
+        }
+        // Прокси роутера: с loopback и с адреса самого роутера.
+        for p in [peer("127.0.0.1", "127.0.0.1"), peer("192.168.1.1", "192.168.1.1")] {
+            for h in ["name.keenetic.pro", "192.168.1.1:2222", "evil.example"] {
+                assert!(ok(h, &p), "{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn guard_open_list_is_exact() {
+        let class = |m: &str, p: &str| class(&m.parse().unwrap(), p, &[]);
+        for (m, p) in [("GET", "/api/auth/status"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")] {
+            assert_eq!(class(m, p), Class::Open, "{m} {p}");
+        }
+        for (m, p) in [
+            ("GET", "/api/auth/login"),
+            ("POST", "/api/auth/status"),
+            ("HEAD", "/api/auth/status"),
+            ("GET", "/api/auth/logout"),
+            ("POST", "/api/auth/key"),
+            ("POST", "/api/auth/ticket"),
+            ("POST", "/api/auth/login/x"),
+            ("GET", "/api/auth/status/"),
+            ("GET", "/api/auth//status"),
+            ("GET", "/api/auth/%73tatus"),
+            ("GET", "/"),
+        ] {
+            assert_eq!(class(m, p), Class::Guarded, "{m} {p}");
+        }
+    }
+
+    #[test]
+    fn guard_public_prefix_boundaries() {
+        let public = ["/api/m/mcp/rpc".to_owned()];
+        for p in ["/api/m/mcp/rpc", "/api/m/mcp/rpc/", "/api/m/mcp/rpc/a", "/api/m/mcp/rpc/a/b"] {
+            for m in [Method::GET, Method::POST, Method::DELETE] {
+                assert_eq!(class(&m, p, &public), Class::Public, "{p}");
+            }
+        }
+        for p in [
+            "/api/m/mcp/rpcx",
+            "/api/m/mcp/rp",
+            "/api/m/mcp",
+            "/api/m/mcp/state",
+            "/x/api/m/mcp/rpc",
+            "/api/m/mcp/rpc/../state",
+            "/api/m/mcp//rpc",
+            "/api/m/mcp/rpc//a",
+            "/api/m/mcp/rpc/%2e%2e/state",
+            "/api/m/mcp/rpc/%2Fx",
+            "/api/m/mcp/rpc;a",
+            "/api/m/mcp/rpc/;a",
+            "/api/m/mcp/rpc\\x",
+            "/api/m/mcp/rpc/\\x",
+        ] {
+            assert_eq!(class(&Method::GET, p, &public), Class::Guarded, "{p}");
+        }
+        assert_eq!(class(&Method::GET, "/api/m/mcp/rpc", &[]), Class::Guarded);
+    }
+
+    /// Полный маршрутизатор в миниатюре: отвечает, кем допущен запрос и что в нём осталось.
+    fn full() -> Router {
+        async fn seen(r: Request) -> axum::Json<Value> {
+            let h = |n: &str| r.headers().get(n).map(|v| v.to_str().unwrap().to_owned());
+            axum::Json(json!([name(r.extensions().get::<Entry>().unwrap()), h("cookie"), h("authorization")]))
+        }
+        Router::new()
+            .route("/api/tunnels", get(seen))
+            .route("/api/modules", post(seen))
+            .route("/api/m/{name}/{*rest}", any(seen))
+            .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
+    }
+
+    async fn through(stack: &Router, mut r: Request) -> Response {
+        r.extensions_mut().insert(ConnectInfo(lan()));
+        stack.clone().oneshot(r).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_everything_guarded_by_default() {
+        let x = hx().await;
+        let stack = guarded(full(), x.auth.clone(), Modules::fixed(Vec::new()));
+        let (_, cookie) = x.login();
+        let all = [("GET", "/api/tunnels", 200), ("POST", "/api/modules", 200), ("GET", "/api/m/hello/state", 200), ("GET", "/api/nope", 404), ("GET", "/x", 404)];
+        for (m, p, there) in all {
+            let (s, code, _) = answer(through(&stack, req(m, p, &[])).await).await;
+            assert_eq!((s, code.as_str()), AUTH_REQUIRED, "{m} {p}");
+            let r = through(&stack, req(m, p, &[OWN, ("cookie", &cookie)])).await;
+            assert_eq!(r.status().as_u16(), there, "{m} {p}");
+        }
+    }
+
+    // Пути — из манифестов модулей. Мутация: `public_paths` пуст.
+    #[tokio::test(start_paused = true)]
+    async fn guard_public_paths_come_from_manifests() {
+        let x = hx().await;
+        let d = TmpDir::new("guard-mods");
+        let with = |n: &str| {
+            let mut i = test_module(&d, n, "exit 0");
+            std::sync::Arc::make_mut(&mut i.manifest).public = vec![format!("/api/m/{n}/rpc")];
+            i
+        };
+        let (aa, bb) = (with("aa"), with("bb"));
+        let modules = Modules::fixed(vec![(aa, None), (bb, None)]);
+        assert_eq!(modules.public_paths(), ["/api/m/aa/rpc", "/api/m/bb/rpc"]);
+
+        let stack = guarded(full(), x.auth.clone(), modules);
+        let (_, cookie) = x.login();
+        let r = through(&stack, req("POST", "/api/m/aa/rpc/x", &[("cookie", &cookie), ("authorization", "Bearer module")])).await;
+        assert_eq!(r.status().as_u16(), 200);
+        let b = r.into_body().collect().await.unwrap().to_bytes();
+        // `Cookie` модулю не идёт, `Authorization` — его.
+        assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!(["public", null, "Bearer module"]));
+        assert_eq!(through(&stack, req("POST", "/api/m/aa/state", &[])).await.status().as_u16(), 401);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_public_passes_without_any_source_header() {
+        let x = hx().await;
+        let public = ["/api/m/mcp/rpc"];
+        assert_eq!(brief(&x.admit(&public, &mut req("POST", "/api/m/mcp/rpc", &[])).await), (200, "public"));
+        assert_eq!(brief(&x.admit(&public, &mut req("POST", "/api/m/mcp/rpc", &[FOREIGN])).await), FORBIDDEN);
+        // Ключ модуля — не ключ панели: сколько бы раз ни не подошёл, попыток не тратит (ADR-0024 п.4).
+        for _ in 0..10 {
+            let mut r = req("POST", "/api/m/mcp/rpc", &[("authorization", "Bearer module")]);
+            assert_eq!(brief(&x.admit(&public, &mut r).await), (200, "public"));
+        }
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", "Bearer no")])).await), AUTH_REQUIRED);
+        // `ticket` здесь — параметр модуля.
+        let mut r = req("GET", "/api/m/mcp/rpc?ticket=1", &[("upgrade", "websocket")]);
+        assert_eq!(brief(&x.admit(&public, &mut r).await), (200, "public"));
+        assert_eq!(r.uri(), "/api/m/mcp/rpc?ticket=1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_cookie_post_needs_own_source() {
+        let x = hx().await;
+        let (_, cookie) = x.login();
+        let c = ("cookie", cookie.as_str());
+        for m in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
+            assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[c, OWN])).await), (200, "session"), "{m}");
+            assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[c, FOREIGN])).await), FORBIDDEN, "{m}");
+            assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[c])).await), FORBIDDEN, "{m}");
+        }
+        for m in ["GET", "HEAD"] {
+            assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[c])).await), (200, "session"), "{m}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_upgrade_needs_own_source() {
+        let x = hx().await;
+        let (_, cookie) = x.login();
+        let (c, up) = (("cookie", cookie.as_str()), ("upgrade", "websocket"));
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/m/terminal/ws", &[c, up, FOREIGN])).await), FORBIDDEN);
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/m/terminal/ws", &[c, up])).await), FORBIDDEN);
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/m/terminal/ws", &[c, up, OWN])).await), (200, "session"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_upgrade_with_ticket() {
+        let x = hx().await;
+        let (token, cookie) = x.login();
+        let up = ("upgrade", "websocket");
+        let ticket = x.auth.sessions.ticket(&token).unwrap();
+        let uri = format!("/api/m/terminal/ws?cols=80&ticket={ticket}&rows=24");
+        // Чужая страница и запрос без `Upgrade` билета не гасят.
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up, FOREIGN])).await), FORBIDDEN);
+        let mut r = req("GET", &uri, &[]);
+        assert_eq!(brief(&x.admit(&[], &mut r).await), AUTH_REQUIRED);
+
+        let mut r = req("GET", &uri, &[up]);
+        let Ok(Entry::Session(who, lease)) = x.admit(&[], &mut r).await else { panic!("билет не принят") };
+        assert_eq!(who.login, "admin");
+        assert_eq!(r.uri(), "/api/m/terminal/ws?cols=80&rows=24");
+        // Второй раз — отказ, даже с живой cookie.
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up])).await), AUTH_REQUIRED);
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up, OWN, ("cookie", &cookie)])).await), AUTH_REQUIRED);
+        // Соединение живёт, пока жива сессия билета.
+        assert!(!ended(&lease).await);
+        x.auth.sessions.end(&token);
+        assert!(ended(&lease).await);
+    }
+
+    #[test]
+    fn guard_ticket_is_cut_from_the_query() {
+        let take = |s: &str| {
+            let mut u: Uri = s.parse().unwrap();
+            let t = take_ticket(&mut u);
+            (t, u.to_string())
+        };
+        let some = |t: &str, u: &str| (Some(t.to_owned()), u.to_owned());
+        assert_eq!(take("/ws?ticket=ab"), some("ab", "/ws"));
+        assert_eq!(take("/ws?a=1&ticket=ab"), some("ab", "/ws?a=1"));
+        assert_eq!(take("/ws?ticket=ab&a=%20&b"), some("ab", "/ws?a=%20&b"));
+        // Повторы — тоже билеты: модулю не идёт ни один.
+        assert_eq!(take("/ws?ticket=ab&x=1&ticket=cd"), some("ab", "/ws?x=1"));
+        assert_eq!(take("http://h:1/ws?ticket=ab"), some("ab", "http://h:1/ws"));
+        assert_eq!(take("http://h:1?ticket=ab"), some("ab", "http://h:1/"));
+        assert_eq!(take("/ws?ticket=ab&имя=ё&%&"), some("ab", "/ws?имя=ё&%&"));
+        for same in ["*", "h:1", "/ws", "/ws?", "/ws?a=1", "/ws?xticket=ab&tickets=1"] {
+            assert_eq!(take(same), (None, same.to_owned()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_key_passes_without_source() {
+        let x = hx().await;
+        x.issue_key().await;
+        for (m, scheme) in [("POST", "Bearer abc"), ("GET", "bearer abc"), ("DELETE", "BEARER  abc ")] {
+            assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[("authorization", scheme)])).await), (200, "key"), "{m} {scheme}");
+        }
+        assert_eq!(brief(&x.admit(&[], &mut req("POST", "/api/tunnels", &[("authorization", KEY), FOREIGN])).await), FORBIDDEN);
+        let Ok(Entry::Key(lease)) = x.admit(&[], &mut req("GET", "/api/events", &[("authorization", KEY)])).await else { panic!("ключ не принят") };
+        assert!(!ended(&lease).await);
+        x.auth.sessions.rotate_key();
+        assert!(ended(&lease).await);
+    }
+
+    // Ключ отозван, пока его сверяли: аренда кончается вместе с ним. Мутация: аренда после сверки.
+    #[tokio::test(start_paused = true)]
+    async fn guard_key_revoked_during_check_ends_the_lease() {
+        let x = hx().await;
+        x.issue_key().await;
+        let s = x.auth.sessions.clone();
+        auth::AFTER_KEY_CHECK.set(Some(Box::new(move || s.rotate_key())));
+        let Ok(Entry::Key(lease)) = x.admit(&[], &mut req("GET", "/api/events", &[("authorization", KEY)])).await else { panic!("ключ не принят") };
+        assert!(auth::AFTER_KEY_CHECK.take().is_none(), "отзыва не было");
+        assert!(ended(&lease).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_wrong_key_counts_and_falls_to_cookie() {
+        let x = hx().await;
+        x.issue_key().await;
+        let (_, cookie) = x.login();
+        let (c, wrong) = (("cookie", cookie.as_str()), ("authorization", "Bearer abd"));
+        // Чужая страница попыток не тратит.
+        for _ in 0..10 {
+            assert_eq!(brief(&x.admit(&[], &mut req("POST", "/api/tunnels", &[wrong, FOREIGN])).await), FORBIDDEN);
+        }
+        // Верный ключ между отказами их не прощает.
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[wrong, c])).await), (200, "session"));
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", KEY)])).await), (200, "key"));
+        for _ in 0..4 {
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[wrong])).await), AUTH_REQUIRED);
+        }
+        advance(Duration::from_millis(500)).await;
+        for headers in [&[wrong][..], &[wrong, c]] {
+            let Err((s, code, details)) = x.admit(&[], &mut req("GET", "/api/tunnels", headers)).await else { panic!("допущен") };
+            assert_eq!((s, code.as_str(), details), (429, "too_many_attempts", json!({"retryAfter": 30})));
+        }
+        // Блок — этому клиенту и только за неверный ключ.
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", KEY)])).await), (200, "key"));
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[c])).await), (200, "session"));
+        let other = peer("192.168.1.6", "192.168.1.1");
+        assert_eq!(brief(&x.admit_from(&other, &[], &mut req("GET", "/api/tunnels", &[wrong])).await), AUTH_REQUIRED);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_bearer_without_issued_key_rejected() {
+        let x = hx().await;
+        for v in ["Bearer x", "Bearer ", "Bearer"] {
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", v)])).await), AUTH_REQUIRED, "{v:?}");
+        }
+        assert!(!x.auth.key_matches("x") && !x.auth.key_matches(""));
+        // Пустой ключ — тоже предъявленный: три прежних и эти два закрывают клиента.
+        x.issue_key().await;
+        for v in ["Bearer ", "Bearer"] {
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", v)])).await), AUTH_REQUIRED, "{v:?}");
+        }
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", "Bearer ")])).await).0, 429);
+        // Не ключ: другая схема и заголовок, стёртый прокси.
+        for v in ["", "Basic YTpi", "BearerX abc"] {
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", v)])).await), AUTH_REQUIRED, "{v:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_expired_cookie_is_session_expired() {
+        let x = hx().await;
+        let (token, _) = x.login();
+        for c in ["awgm_session=nope", "awgm_session="] {
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", c)])).await), SESSION_EXPIRED, "{c}");
+        }
+        // Соседняя панель 2.x и похожие имена — не наша cookie.
+        for c in [format!("awg_session={token}"), format!("xawgm_session={token}"), format!("awgm_sessionx={token}"), String::new()] {
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &c)])).await), AUTH_REQUIRED, "{c}");
+        }
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[])).await), AUTH_REQUIRED);
+        // Cookie соседей по адресу бывают не ASCII, заголовков бывает два.
+        let mut r = req("GET", "/api/tunnels", &[("cookie", "a=1")]);
+        r.headers_mut().append("cookie", HeaderValue::from_bytes(format!("имя=ё;awgm_session={token}").as_bytes()).unwrap());
+        assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_guarded_request_slides_session() {
+        let x = hx().await;
+        let (token, cookie) = x.login();
+        for _ in 0..3 {
+            advance(HOUR - Duration::from_secs(1)).await;
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &cookie)])).await), (200, "session"));
+        }
+        // Отклонённый запрос обращением не считается.
+        advance(HOUR - Duration::from_secs(1)).await;
+        assert_eq!(brief(&x.admit(&[], &mut req("POST", "/api/tunnels", &[("cookie", &cookie)])).await), FORBIDDEN);
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(x.auth.sessions.peek(&token), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_public_does_not_slide() {
+        let x = hx().await;
+        let (token, cookie) = x.login();
+        advance(HOUR - Duration::from_secs(1)).await;
+        let c = ("cookie", cookie.as_str());
+        assert_eq!(brief(&x.admit(&["/api/m/mcp/rpc"], &mut req("GET", "/api/m/mcp/rpc", &[c])).await), (200, "public"));
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/auth/status", &[c])).await), (200, "open"));
+        assert!(x.auth.sessions.peek(&token).is_some());
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(x.auth.sessions.peek(&token), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guard_login_and_logout_need_own_source() {
+        let x = hx().await;
+        for p in ["/api/auth/login", "/api/auth/logout"] {
+            assert_eq!(brief(&x.admit(&[], &mut req("POST", p, &[OWN])).await), (200, "open"), "{p}");
+            assert_eq!(brief(&x.admit(&[], &mut req("POST", p, &[FOREIGN])).await), FORBIDDEN, "{p}");
+            assert_eq!(brief(&x.admit(&[], &mut req("POST", p, &[])).await), FORBIDDEN, "{p}");
+        }
+        // `Cookie` доходит: по ней выход и статус узнают сессию.
+        let mut r = req("GET", "/api/auth/status", &[("cookie", "awgm_session=x")]);
+        assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "open"));
+        assert_eq!(token(r.headers()), Some("x"));
+    }
+}

@@ -36,7 +36,7 @@ use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
-use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit, TunnelId};
+use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
 #[derive(Clone)]
@@ -268,6 +268,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         backend: t.backend(),
         default_route: t.default_route(),
         wan: t.wan().clone(),
+        public_key: record::public_key(i),
         interface: proto::TunnelInterface {
             addresses: i.addresses.clone(),
             mtu: i.mtu,

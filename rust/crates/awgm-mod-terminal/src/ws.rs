@@ -1,6 +1,7 @@
 //! API модуля за прокси ядра: соединение окна с сеансом — WebSocket `GET /api/m/terminal/ws` — и
 //! `POST /api/m/terminal/close` (B17, B24–B29, B31).
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +29,7 @@ use crate::session::{Attach, Gone, Hello, Hub, Link, Out, Refuse, until};
 
 /// Шаг пинга (B27).
 pub const PING_EVERY: Duration = Duration::from_secs(25);
-/// Сколько ждать любого кадра после того, как пинг пора слать; столько же — на свой Close вместе с
-/// ответным.
+/// Сколько ждать любого кадра после того, как пинг пора слать; столько же — ответа на свой Close (B25).
 pub const PONG_BOUND: Duration = Duration::from_secs(10);
 /// Предел входящего кадра и сообщения (B24).
 pub const FRAME_MAX: usize = 1 << 20;
@@ -160,9 +160,11 @@ type Rx = SplitStream<WebSocket>;
 /// Соединение от рукопожатия до закрытия сокета.
 async fn serve(hub: Hub, net: Net, a: Attach, socket: WebSocket) {
     let (mut tx, mut rx) = socket.split();
+    // До какого байта вывод отправлен этому соединению.
+    let mut sent = 0;
     let code = match hub.attach(a).await {
         // `Link` снят до закрытия: сеанс ответа клиента на Close не ждёт.
-        Ok(link) => talk(link, net, &mut tx, &mut rx).await,
+        Ok(link) => talk(link, net, &mut tx, &mut rx, &mut sent).await,
         Err(Refuse::NoLogin) => Some(NO_LOGIN),
         Err(Refuse::Busy) => Some(BUSY),
         Err(Refuse::Stopping) => Some(STOPPING),
@@ -171,14 +173,35 @@ async fn serve(hub: Hub, net: Net, a: Attach, socket: WebSocket) {
     let Some(code) = code else { return };
     // Сокет — только после ответного Close: раньше хвост вывода мог бы не дойти (MODULES.md §4). Чтение
     // идёт и пока Close не ушёл: клиент может не читать, не дописав своё.
-    let bye = tx.send(Message::Close(Some(CloseFrame { code, reason: "".into() })));
-    let answer = async { while let Some(Ok(_)) = rx.next().await {} };
-    let _ = timeout(net.pong, async { tokio::join!(bye, answer) }).await;
+    let mut bye = pin!(tx.send(Message::Close(Some(CloseFrame { code, reason: "".into() }))));
+    let (mut said, mut open) = (false, true);
+    // Пока окно дочитывает хвост, срок сдвигает каждое новое подтверждение; отправленное конечно, поэтому
+    // конечно и ожидание.
+    let (mut acked, mut end) = (0, Instant::now() + net.pong);
+    while !said || open {
+        tokio::select! {
+            // Срок — первым: поток кадров его не задерживает.
+            biased;
+            () = sleep_until(end) => return,
+            _ = &mut bye, if !said => said = true,
+            m = rx.next(), if open => match m {
+                Some(Ok(Message::Text(t))) => {
+                    if let Ok(In::Ack { n }) = serde_json::from_str(&t) && acked < n && n <= sent {
+                        acked = n;
+                        end = Instant::now() + net.pong;
+                    }
+                }
+                Some(Ok(_)) => {}
+                _ => open = false,
+            },
+        }
+    }
 }
 
 /// Обмен до конца соединения; результат — код закрытия, `None` — закрывать нечего: клиент пропал.
 /// Запись кадра, чтение, конец сеанса и сроки ждут независимо: вставшая запись остальных не держит.
-async fn talk(mut link: Link, net: Net, tx: &mut Tx, rx: &mut Rx) -> Option<u16> {
+async fn talk(mut link: Link, net: Net, tx: &mut Tx, rx: &mut Rx, sent: &mut u64) -> Option<u16> {
+    *sent = link.hello.from;
     let mut ping_at = Instant::now() + net.ping;
     // Когда считать клиента пропавшим; срок снимает любой кадр (B27).
     let mut pong_at = None;
@@ -219,13 +242,16 @@ async fn talk(mut link: Link, net: Net, tx: &mut Tx, rx: &mut Rx) -> Option<u16>
                 pong_at = pong_at.or(Some(ping_at + net.pong));
                 ping_at += net.ping;
             }
-            sent = tx.flush(), if writing => {
-                sent.ok()?;
+            done = tx.flush(), if writing => {
+                done.ok()?;
                 writing = false;
             }
             out = link.out.recv(), if more && !writing => {
                 let frame = match out {
-                    Some(Out::Bytes(b)) => Message::Binary(b),
+                    Some(Out::Bytes(b)) => {
+                        *sent += b.len() as u64;
+                        Message::Binary(b)
+                    }
                     Some(Out::Exit(e)) => {
                         exited = true;
                         exit(e)
@@ -244,15 +270,17 @@ async fn talk(mut link: Link, net: Net, tx: &mut Tx, rx: &mut Rx) -> Option<u16>
     }
 }
 
+/// Текстовый кадр страницы (B24).
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+enum In {
+    /// Страница без размера шлёт `null`: негодный размер — не негодное сообщение (B11).
+    Resize { cols: Value, rows: Value },
+    Ack { n: u64 },
+}
+
 /// Кадр страницы (B24); `Err` — конец соединения, как у `talk`.
 fn incoming(link: &Link, m: Option<Result<Message, axum::Error>>) -> Result<(), Option<u16>> {
-    #[derive(Deserialize)]
-    #[serde(tag = "t", rename_all = "lowercase")]
-    enum In {
-        /// Страница без размера шлёт `null`: негодный размер — не негодное сообщение (B11).
-        Resize { cols: Value, rows: Value },
-        Ack { n: u64 },
-    }
     match m {
         Some(Ok(Message::Binary(b))) => link.input(b).then_some(()).ok_or(Some(TOO_BIG)),
         Some(Ok(Message::Text(t))) => match serde_json::from_str(&t) {
@@ -604,6 +632,14 @@ pub mod tests {
         assert!(!dead(pids.only()));
     }
 
+    /// Начало двоичного кадра с маской и длиной 1 МиБ + 1; тела нет.
+    fn too_big() -> Vec<u8> {
+        let mut head = vec![0x82, 0xff];
+        head.extend((FRAME_MAX as u64 + 1).to_be_bytes());
+        head.extend([0; 4]);
+        head
+    }
+
     // Предел — до приёма целого: память роутера не занята тем, что будет отвергнуто. Кадр известен по
     // заголовку, сообщение из частей — по уже пришедшим. Мутации: без `max_frame_size`; без
     // `max_message_size` → красный.
@@ -614,11 +650,7 @@ pub mod tests {
         let (hub, _p, _k) = sh(EVAL);
         let s = Srv::new(&hub);
         let mut a = s.open(A).await;
-        // Двоичный кадр с маской и длиной 1 МиБ + 1; тела нет.
-        let mut head = vec![0x82, 0xff];
-        head.extend((FRAME_MAX as u64 + 1).to_be_bytes());
-        head.extend([0; 4]);
-        a.ws.get_mut().write_all(&head).await.unwrap();
+        a.ws.get_mut().write_all(&too_big()).await.unwrap();
         assert_eq!(a.code().await, TOO_BIG);
 
         let mut b = s.open(A).await;
@@ -804,6 +836,76 @@ pub mod tests {
             let want = if answers { Duration::ZERO..SEC } else { PONG_BOUND..PONG_BOUND + SEC };
             assert!(want.contains(&took), "{answers} {took:?}");
         }
+    }
+
+    // Окно дочитывает хвост: срок ответа сдвигает только новое подтверждение отправленного. Мутации: срок
+    // не сдвигается; сдвигает любой кадр; `acked` не помнится; `sent` не сверяется; без `from` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn ws_peer_close_wait_follows_acks_b25() {
+        const FROM: u64 = 5000;
+        let ack = |n: u64| Msg::text(format!(r#"{{"t":"ack","n":{n}}}"#));
+        type Frame<'a> = &'a dyn Fn(u64) -> Msg;
+        let frames: [(&str, Frame, u64); 5] = [
+            // Последнее подтверждение — на 40-й секунде.
+            ("новые", &|i| ack(FROM + 100 * i), 50),
+            ("одно и то же", &|_| ack(FROM + 100), 18),
+            ("не отправленное", &|i| ack(FROM + 1000 + i), 10),
+            ("размер", &|_| Msg::text(r#"{"t":"resize","cols":80,"rows":24}"#), 10),
+            ("ввод", &|_| Msg::binary("x"), 10),
+        ];
+        for (what, frame, want) in frames {
+            for answers in [false, true] {
+                let mut p = Pair::new();
+                let s = Srv::new(&p.hub);
+                let mut first = s.open(A).await;
+                let mut far = p.far();
+                far.write_all(&bytes(FROM as usize)).await.unwrap();
+                while first.got.len() < FROM as usize {
+                    first.next().await.unwrap();
+                }
+                let sid = first.sid();
+                let mut a = s.open(&format!("{A}&sid={sid}&have={FROM}")).await;
+                assert_eq!(a.hello()["from"], FROM);
+                far.write_all(&bytes(1000)).await.unwrap();
+                while a.got.len() < 1000 {
+                    a.next().await.unwrap();
+                }
+                let t = Instant::now();
+                a.text("{").await;
+                let gone = async {
+                    s.conns.drained(HOUR).await;
+                    t.elapsed().as_secs()
+                };
+                let window = async {
+                    for i in 1..=5 {
+                        sleep(8 * SEC).await;
+                        // Соединения может уже не быть.
+                        let _ = a.ws.send(frame(i)).await;
+                    }
+                    // Close ждал в канале: окно, дочитав хвост, отвечает.
+                    if answers {
+                        assert_eq!(a.code().await, BAD_MESSAGE);
+                    }
+                };
+                let (took, ()) = tokio::join!(gone, window);
+                assert_eq!(took, if answers { want.min(40) } else { want }, "{what}, {answers}");
+            }
+        }
+    }
+
+    // Читать соединение после ошибки нечего, а Close ещё не ушёл: окно не дочитало вывод. Мутация: конец
+    // чтения — конец ожидания → красный.
+    #[tokio::test(start_paused = true)]
+    async fn ws_close_written_after_read_failed() {
+        let mut p = Pair::new();
+        let mut a = Win::new(Srv::new(&p.hub).dial(1024), A).await;
+        let mut far = p.far();
+        far.write_all(&bytes(4000)).await.unwrap();
+        sleep(SEC).await;
+        a.ws.get_mut().write_all(&too_big()).await.unwrap();
+        sleep(SEC).await;
+        assert_eq!(a.code().await, TOO_BIG);
+        assert_eq!(a.got, bytes(4000));
     }
 
     // Ответа на Close ещё нет, а сеанс уже свободен. Мутация: `Link` держится до ответного Close → красный.

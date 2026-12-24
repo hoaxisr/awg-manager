@@ -1,5 +1,15 @@
 export { browserDeps, createLink } from './link';
-export type { Deps, Link } from './link';
+export type { Link } from './link';
 export type { Phase } from './protocol';
 export { keyBytes, withCtrl } from './keys';
 export { loadFontSize, saveFontSize, secret, hasSecrets, forgetSecrets } from './prefs';
+export type { SecretKind } from './prefs';
+export { watchKeyboard } from './viewport';
+export type { Keyboard } from './viewport';
+export { default as TerminalScreen } from './TerminalScreen.svelte';
+export { default as TerminalBar } from './TerminalBar.svelte';
+export { default as TerminalKeys } from './TerminalKeys.svelte';
+export { default as TerminalNotice } from './TerminalNotice.svelte';
+export { default as LeavePrompt } from './LeavePrompt.svelte';
+export { default as PastePrompt } from './PastePrompt.svelte';
+export { default as SecretPrompt } from './SecretPrompt.svelte';

@@ -8,35 +8,21 @@ import (
 	"testing"
 )
 
-// Провал update установку не отменяет; при провале install в ошибке видны обе причины.
-func TestInstallFresh(t *testing.T) {
-	dir := t.TempDir()
-	log := filepath.Join(dir, "log")
-	fake := func(updateRC, installRC string) string {
-		p := filepath.Join(dir, "opkg"+updateRC+installRC)
-		script := "#!/bin/sh\necho \"$*\" >> " + log +
-			"\nif [ \"$1\" = update ]; then echo update-out >&2; exit " + updateRC + "; fi\necho install-out\nexit " + installRC + "\n"
-		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return p
+// Причина провала update — в ошибке; вывод install — только в первом значении,
+// иначе вызывающий печатает его дважды.
+func TestUpdateAndInstall(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "opkg")
+	script := "#!/bin/sh\nif [ \"$1\" = update ]; then echo update-out >&2; exit 1; fi\necho \"out $*\"\n[ \"$2\" = bad ] && exit 2\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	out, err := InstallFresh(context.Background(), fake("1", "0"), "--force-downgrade", "x.ipk")
-	if err != nil || out != "install-out" {
-		t.Fatalf("out=%q err=%v", out, err)
-	}
-	if b, _ := os.ReadFile(log); string(b) != "update\ninstall --force-downgrade x.ipk\n" {
-		t.Fatalf("calls=%q", b)
-	}
-
-	_, err = InstallFresh(context.Background(), fake("1", "2"), "ttyd")
-	if err == nil || !strings.Contains(err.Error(), "opkg update") || !strings.Contains(err.Error(), "update-out") {
+	if err := Update(context.Background(), bin); err == nil || !strings.Contains(err.Error(), "opkg update") || !strings.Contains(err.Error(), "update-out") {
 		t.Fatalf("err=%v", err)
 	}
-	// Вывод install — только в out, иначе вызывающий печатает его дважды.
-	out, err = InstallFresh(context.Background(), fake("0", "2"), "ttyd")
-	if err == nil || out != "install-out" || strings.Contains(err.Error(), "opkg update") || strings.Contains(err.Error(), "install-out") {
+	if out, err := Install(context.Background(), bin, "--force-downgrade", "x.ipk"); err != nil || out != "out install --force-downgrade x.ipk" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	if out, err := Install(context.Background(), bin, "bad"); err == nil || out != "out install bad" || strings.Contains(err.Error(), "out install") {
 		t.Fatalf("out=%q err=%v", out, err)
 	}
 }

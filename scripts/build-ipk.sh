@@ -215,7 +215,10 @@ build_ipk_one() {
     bundle_kmods awg_proxy kmod/awg-proxy/out "$MODULES_DIR"
     bundle_kmods awgm_relay kmod/awgm-relay/out "$MODULES_DIR"
 
+    # Новый файл пакета — и в перечень entware/control/prerm (удаление без списка opkg).
     cp entware/files/etc/init.d/* "$IPK_ROOT/opt/etc/init.d/"
+    mkdir -p "$IPK_ROOT/opt/lib/awg-manager"
+    cp entware/files/lib/awg-manager/panel-terminal.sh "$IPK_ROOT/opt/lib/awg-manager/"
 
     # The firc package is installed and removed by opkg on its own.
     verify_elf_arch() {

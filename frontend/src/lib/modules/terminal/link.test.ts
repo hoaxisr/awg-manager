@@ -357,6 +357,111 @@ describe('terminal link: вывод и ввод', () => {
 	});
 });
 
+describe('terminal link: подтверждения скрытой вкладки (B26)', () => {
+	const LIMIT = 8 * 1024 * 1024;
+	const acks = (s: FakeSocket) => s.texts().map((t) => JSON.parse(t).n as number);
+
+	function hidden(): Rig {
+		const r = connected();
+		r.page.visible = false;
+		return r;
+	}
+
+	it('link_hidden_acks_received_once', () => {
+		const r = hidden();
+		r.last().bytes(10);
+		r.last().bytes(10);
+		expect(acks(r.last())).toEqual([10, 20]);
+		processed(r);
+		expect(acks(r.last())).toEqual([10, 20]);
+		r.page.visible = true;
+		r.last().bytes(10);
+		expect(acks(r.last())).toEqual([10, 20]);
+		processed(r);
+		expect(acks(r.last())).toEqual([10, 20, 30]);
+	});
+
+	it('link_hidden_acks_up_to_8mib_unprocessed', () => {
+		const r = hidden();
+		r.last().bytes(1);
+		r.last().bytes(LIMIT - 32);
+		r.last().bytes(33);
+		expect(acks(r.last())).toEqual([1, LIMIT - 31]);
+		// Разобрана первая порция: очередь — всё ещё больше предела.
+		r.dones.shift()?.();
+		expect(acks(r.last())).toEqual([1, LIMIT - 31]);
+		r.dones.shift()?.();
+		expect(acks(r.last())).toEqual([1, LIMIT - 31, LIMIT + 2]);
+	});
+
+	it('link_hidden_small_chunk_counts_as_32_bytes', () => {
+		const r = hidden();
+		r.last().bytes(1);
+		r.last().bytes(LIMIT - 32);
+		r.last().bytes(1);
+		expect(acks(r.last())).toEqual([1, LIMIT - 31]);
+		r.dones.shift()?.();
+		expect(acks(r.last())).toEqual([1, LIMIT - 31, LIMIT - 30]);
+	});
+
+	it('link_hidden_over_limit_acks_processed', () => {
+		const r = connected();
+		r.last().bytes(1);
+		r.last().bytes(LIMIT + 1);
+		r.page.visible = false;
+		r.fire('document:visibilitychange');
+		expect(acks(r.last())).toEqual([]);
+		r.dones.shift()?.();
+		expect(acks(r.last())).toEqual([1]);
+	});
+
+	it('link_hiding_acks_received', () => {
+		const r = connected();
+		r.last().bytes(10);
+		r.fire('document:visibilitychange');
+		expect(acks(r.last())).toEqual([]);
+		r.page.visible = false;
+		r.fire('document:visibilitychange');
+		expect(acks(r.last())).toEqual([10]);
+	});
+
+	it('link_hidden_queue_outlives_connection', () => {
+		const r = connected();
+		r.last().bytes(LIMIT);
+		r.last().drop(1006);
+		r.page.visible = false;
+		// До `hello` подтверждать нечего.
+		r.fire('document:visibilitychange');
+		r.last().hello({ from: LIMIT, reset: false });
+		r.last().bytes(5);
+		expect(r.sockets.flatMap((s) => s.sent)).toEqual([]);
+		// Прежний вывод разобран — место есть.
+		r.dones.shift()?.();
+		expect(acks(r.last())).toEqual([LIMIT + 5]);
+	});
+
+	it('link_hidden_acks_start_over_with_new_session', () => {
+		const r = hidden();
+		r.last().bytes(100);
+		r.last().drop(1006);
+		r.last().hello({ sid: SID2 });
+		r.last().bytes(10);
+		expect(r.sockets.map(acks)).toEqual([[100], [10]]);
+	});
+
+	it('link_hidden_replay_still_holds_input_b36', () => {
+		const r = rig();
+		r.page.visible = false;
+		r.link.connect();
+		r.last().hello({ from: 100, to: 120 });
+		r.last().bytes(20);
+		expect(acks(r.last())).toEqual([120]);
+		expect(r.link.phase).toBe('connecting');
+		processed(r);
+		expect(r.link.phase).toBe('connected');
+	});
+});
+
 describe('terminal link: возврат после обрыва (B30)', () => {
 	it('link_reconnects_once_then_waits_b30', () => {
 		const r = connected();

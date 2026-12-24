@@ -13,6 +13,8 @@ pub mod log;
 pub mod manifest;
 pub mod name;
 pub mod ndms;
+#[cfg(feature = "start")]
+pub mod start;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod tunnel;

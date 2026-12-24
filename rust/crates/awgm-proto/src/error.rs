@@ -27,6 +27,14 @@ pub enum Code {
     HashMismatch,
     BadArchive,
     HookFailed,
+    AuthRequired,
+    SessionExpired,
+    AuthFailed,
+    WeakPassword,
+    /// `details.retryAfter` — через сколько секунд повторить.
+    TooManyAttempts,
+    RouterUnavailable,
+    EntwareUnavailable,
 }
 
 impl Code {
@@ -52,21 +60,30 @@ impl Code {
             Code::HashMismatch => "hash_mismatch",
             Code::BadArchive => "bad_archive",
             Code::HookFailed => "hook_failed",
+            Code::AuthRequired => "auth_required",
+            Code::SessionExpired => "session_expired",
+            Code::AuthFailed => "auth_failed",
+            Code::WeakPassword => "weak_password",
+            Code::TooManyAttempts => "too_many_attempts",
+            Code::RouterUnavailable => "router_unavailable",
+            Code::EntwareUnavailable => "entware_unavailable",
         }
     }
 
     pub fn status(self) -> u16 {
         match self {
+            Code::AuthRequired | Code::SessionExpired | Code::AuthFailed => 401,
             Code::NotFound => 404,
             Code::InvalidBody | Code::UnknownResource => 400,
             Code::BodyTooLarge => 413,
             Code::Conflict | Code::VersionMismatch | Code::NoSpace => 409,
-            Code::Unavailable | Code::ModuleUnavailable => 503,
-            Code::Forbidden | Code::CapabilityMissing | Code::NotOwned => 403,
+            Code::Unavailable | Code::ModuleUnavailable | Code::RouterUnavailable | Code::EntwareUnavailable => 503,
+            Code::Forbidden | Code::CapabilityMissing | Code::NotOwned | Code::WeakPassword => 403,
             Code::Internal | Code::HookFailed => 500,
             Code::MethodNotAllowed => 405,
             Code::NdmsRejected | Code::DownloadFailed | Code::HashMismatch | Code::BadArchive => 502,
             Code::NdmsTimeout => 504,
+            Code::TooManyAttempts => 429,
         }
     }
 }
@@ -121,6 +138,24 @@ mod tests {
             (Code::HashMismatch, 502, "hash_mismatch"),
             (Code::BadArchive, 502, "bad_archive"),
             (Code::HookFailed, 500, "hook_failed"),
+        ];
+        for (code, status, s) in table {
+            assert_eq!((code.status(), code.as_str()), (status, s), "{code:?}");
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(s));
+        }
+    }
+
+    // Мутация: `AuthFailed` → 403 → красный.
+    #[test]
+    fn auth_codes_wire_names_and_statuses() {
+        let table = [
+            (Code::AuthRequired, 401, "auth_required"),
+            (Code::SessionExpired, 401, "session_expired"),
+            (Code::AuthFailed, 401, "auth_failed"),
+            (Code::WeakPassword, 403, "weak_password"),
+            (Code::TooManyAttempts, 429, "too_many_attempts"),
+            (Code::RouterUnavailable, 503, "router_unavailable"),
+            (Code::EntwareUnavailable, 503, "entware_unavailable"),
         ];
         for (code, status, s) in table {
             assert_eq!((code.status(), code.as_str()), (status, s), "{code:?}");

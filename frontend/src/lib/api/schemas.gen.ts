@@ -2408,25 +2408,6 @@ const api_SystemUploadResponse: v.GenericSchema = v.looseObject({
 	success: v.optional(v.nullable(v.boolean())),
 });
 
-const api_TerminalInstallData: v.GenericSchema = v.looseObject({
-	installed: v.optional(v.nullable(v.boolean())),
-});
-
-const api_TerminalStartData: v.GenericSchema = v.looseObject({
-	port: v.optional(v.nullable(v.number())),
-});
-
-const api_TerminalStartResponse: v.GenericSchema = v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_TerminalStartData))),
-	success: v.optional(v.nullable(v.boolean())),
-});
-
-const api_TerminalStatusResponse: v.GenericSchema = v.looseObject({
-	installed: v.optional(v.nullable(v.boolean())),
-	running: v.optional(v.nullable(v.boolean())),
-	sessionActive: v.optional(v.nullable(v.boolean())),
-});
-
 const api_TrafficMonitorBucket: v.GenericSchema = v.looseObject({
 	rx: v.optional(v.nullable(v.number())),
 	t: v.optional(v.nullable(v.number())),
@@ -3380,9 +3361,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"GET /system/update/changelog": v.lazy(() => api_ChangelogResponse),
 	"GET /system/update/check": v.lazy(() => api_UpdateCheckResponse),
 	"GET /system/wan-interfaces": v.lazy(() => api_WANInterfacesResponse),
-	"GET /terminal/status": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_TerminalStatusResponse))),
-})]),
 	"GET /test/connectivity": v.lazy(() => api_ConnectivityResultResponse),
 	"GET /test/ip": v.lazy(() => api_IPResultResponse),
 	"GET /test/ip/services": v.lazy(() => api_IPServicesResponse),
@@ -3627,11 +3605,6 @@ export const RESPONSE_SCHEMAS: Record<string, v.GenericSchema> = {
 	"POST /system/services/save": v.lazy(() => api_SystemServiceSavedResponse),
 	"POST /system/services/toggle-enable": v.lazy(() => api_SystemServiceToggleEnableResponse),
 	"POST /system/update/apply": v.lazy(() => api_UpdateApplyResponse),
-	"POST /terminal/install": v.intersect([v.lazy(() => api_APIEnvelope), v.looseObject({
-	data: v.optional(v.nullable(v.lazy(() => api_TerminalInstallData))),
-})]),
-	"POST /terminal/start": v.lazy(() => api_TerminalStartResponse),
-	"POST /terminal/stop": v.lazy(() => api_APIEnvelope),
 	"POST /tunnels/delete": v.lazy(() => api_TunnelDeleteResponse),
 	"POST /tunnels/lock": v.lazy(() => api_TunnelLockResponse),
 	"POST /tunnels/orphans/delete": v.lazy(() => api_OkResponse),

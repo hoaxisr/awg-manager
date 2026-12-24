@@ -15,7 +15,7 @@
 
 <script lang="ts">
     import { m } from '$lib/i18n';
-    import type { Snippet } from 'svelte';
+    import { tick, type Snippet } from 'svelte';
     import ConfirmModal from './ConfirmModal.svelte';
 
     interface Props {
@@ -140,6 +140,34 @@
         };
     });
 
+    // Кто был в фокусе до открытия. Запоминается до отрисовки окна: поле внутри
+    // может забрать фокус сразу.
+    let opener: Element | null = null;
+    $effect.pre(() => {
+        if (open) opener = document.activeElement;
+    });
+
+    // Фокус — в окно: иначе клавиши уходят в то, что под ним. Сначала `autofocus`:
+    // сам Svelte ставит по нему фокус, только если он ни на чём не стоял. Без него —
+    // карточка, а не подложка: та по Enter и пробелу закрывает окно.
+    function holdFocus(card: HTMLElement) {
+        const back = opener;
+        void tick().then(() => {
+            if (card.contains(document.activeElement)) return;
+            (card.querySelector<HTMLElement>('[autofocus]') ?? card).focus({ preventScroll: true });
+        });
+        return {
+            destroy() {
+                // После всех окон, закрытых разом: верхнее ещё держит фокус. Уже уведённый не отбираем
+                // и под окно, которое ещё открыто, не уводим.
+                void tick().then(() => {
+                    if (document.activeElement !== document.body || !(back instanceof HTMLElement)) return;
+                    if (openStack.length === 0 || back.closest('.modal-card')) back.focus({ preventScroll: true });
+                });
+            },
+        };
+    }
+
     function handleBackdropPointerDown(e: PointerEvent) {
         pointerDownOnBackdrop = e.target === backdropEl;
     }
@@ -199,6 +227,8 @@
             class:modal-editor={variant === 'editor'}
             style:max-width={width ? `min(${width}, calc(100vw - 2rem))` : undefined}
             role="document"
+            tabindex="-1"
+            use:holdFocus
         >
             <header class="modal-header">
                 <div class="modal-heading">
@@ -233,18 +263,21 @@
             {/if}
         </div>
     </div>
-    {#if hasUnsavedChanges}
-        <ConfirmModal
-            open={confirmOpen}
-            title={m.ui_modal_discard_title()}
-            message={m.ui_modal_discard_message()}
-            confirmLabel={m.common_close()}
-            cancelLabel={m.routing_page_stay()}
-            variant="danger"
-            onConfirm={() => { confirmOpen = false; onclose(); }}
-            onClose={() => { confirmOpen = false; }}
-        />
-    {/if}
+{/if}
+
+<!-- Вне блока окна: подложку portal уносит в body, а Svelte, закрывая блок из нескольких узлов,
+     удаляет всё от первого до последнего — и вместе с подложкой то, что стоит в body после неё. -->
+{#if hasUnsavedChanges}
+    <ConfirmModal
+        open={confirmOpen}
+        title={m.ui_modal_discard_title()}
+        message={m.ui_modal_discard_message()}
+        confirmLabel={m.common_close()}
+        cancelLabel={m.routing_page_stay()}
+        variant="danger"
+        onConfirm={() => { confirmOpen = false; onclose(); }}
+        onClose={() => { confirmOpen = false; }}
+    />
 {/if}
 
 <style>
@@ -280,6 +313,8 @@
         max-height: calc(100dvh - 2rem);
         display: flex;
         flex-direction: column;
+        /* В фокусе бывает только программно, при открытии. */
+        outline: none;
     }
 
     /* Each size class caps at its target width but never exceeds the

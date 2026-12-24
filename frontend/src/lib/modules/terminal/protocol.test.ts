@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { phaseForClose, retriesAtOnce, wsUrl, type Phase } from './protocol';
+import { phaseForClose, retriesAtOnce, windowSize, wsUrl, type Phase } from './protocol';
 
 describe('terminal protocol', () => {
 	it('wsUrl: первое подключение — без sid и have', () => {
@@ -38,6 +38,13 @@ describe('terminal protocol', () => {
 		[4004, false, 'noLogin'],
 	])('phaseForClose(%i, %s) — %s', (code, sawExit, want) => {
 		expect(phaseForClose(code, sawExit)).toBe(want);
+	});
+
+	it('windowSize: не больше, чем принимает модуль; неизмеренный экран — null', () => {
+		expect(windowSize({ cols: 80, rows: 24 })).toEqual({ cols: 80, rows: 24 });
+		expect(windowSize({ cols: 640, rows: 24 })).toEqual({ cols: 500, rows: 24 });
+		expect(windowSize({ cols: 80, rows: 270 })).toEqual({ cols: 80, rows: 200 });
+		expect([undefined, { cols: NaN, rows: 24 }, { cols: 80, rows: NaN }].map(windowSize)).toEqual([null, null, null]);
 	});
 
 	it('retriesAtOnce: только обрыв без кода', () => {

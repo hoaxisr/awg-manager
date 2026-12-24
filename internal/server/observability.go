@@ -44,7 +44,6 @@ func skipSlowRequestLog(path string) bool {
 	case "/api/events",
 		"/api/diagnostics/stream",
 		"/api/singbox/subscriptions/get-stream",
-		"/api/terminal/ws",
 		"/api/test/speed/stream",
 		"/api/system-tunnels/test-speed",
 		"/api/singbox/tunnels/test/speed/stream":

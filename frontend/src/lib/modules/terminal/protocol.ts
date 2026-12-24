@@ -21,6 +21,11 @@ export function wsUrl(
 	return `${loc.protocol === 'https:' ? 'wss:' : 'ws:'}//${loc.host}/api/m/terminal/ws?${p}`;
 }
 
+/** Размер окна, который примет модуль: до 500×200 (B11). `null` — экран ещё не измерен. */
+export function windowSize(d: { cols: number; rows: number } | undefined): { cols: number; rows: number } | null {
+	return d?.cols && d.rows ? { cols: Math.min(d.cols, 500), rows: Math.min(d.rows, 200) } : null;
+}
+
 /** Экран по коду закрытия (B25). После `exit` сеанса нет, чем бы соединение ни закрылось (B13). */
 export function phaseForClose(code: number, sawExit: boolean): Phase {
 	if (sawExit) return 'ended';

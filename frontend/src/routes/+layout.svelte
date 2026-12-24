@@ -363,7 +363,6 @@
 		{currentVersion}
 		{isPreRelease}
 		updateAvailable={hasUpdate}
-		onLogout={() => auth.logout()}
 		onOpenDonate={openDonateModal}
 	>
 		{#if !$isAuthenticated && $page.url.pathname !== '/terms'}

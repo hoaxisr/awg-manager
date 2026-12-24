@@ -8,16 +8,13 @@ mod ring;
 mod session;
 mod ws;
 
-use std::fmt::Display;
 use std::future::Future;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use awgm_proto::core::{Core, CoreError};
+use awgm_proto::core::Core;
 use awgm_proto::env::Env;
-use awgm_proto::events::CoreEvent;
 use awgm_proto::exit;
-use tokio::net::UnixListener;
+use awgm_proto::start::{self, bind, fail, hold, serve};
 use tokio::time::{Instant, timeout_at};
 
 use crate::pty::HUP_BOUND;
@@ -31,17 +28,8 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("uninstall") {
         return;
     }
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("рантайм tokio");
-    let code = rt.block_on(async {
-        // Обработчик — до старта: SIGTERM во время старта идёт в `stop`, а не убивает процесс.
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("обработчик SIGTERM");
-        let stop = async move {
-            term.recv().await;
-        };
-        let net = Net { ping: ws::PING_EVERY, pong: ws::PONG_BOUND };
-        run(|k| std::env::var(k).ok(), stop, Cfg::login(&pty::LOGIN.map(Path::new)), net).await
-    });
-    std::process::exit(code.into());
+    let net = Net { ping: ws::PING_EVERY, pong: ws::PONG_BOUND };
+    start::main(|stop| run(|k| std::env::var(k).ok(), stop, Cfg::login(&pty::LOGIN.map(Path::new)), net))
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4). Файла данных у
@@ -58,79 +46,22 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
     let hub = Hub::spawn(cfg);
     let (app, conns) = ws::router(hub.clone(), net);
-    let (down, down_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(async move {
-        let shutdown = async {
-            let _ = down_rx.await;
-        };
-        if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
-            log::error(format_args!("сокет модуля: {e}"));
-        }
-    });
+    let server = serve(listener, app);
     let code = tokio::select! {
         () = stop => exit::OK,
-        c = lifecycle(&core) => c,
+        c = hold(&core) => c,
     };
     // B18: сеанс закрыт, окна получили 1001, запросы в полёте доработаны — всё одним сроком: через 5 с
     // ядро пришлёт SIGKILL. Файл сокета снимает ядро.
     let bound = Instant::now() + HUP_BOUND;
     // Первым — приём: соединение, принятое позже остальных, тоже дождутся.
-    let _ = down.send(());
+    let closed = server.close();
     let drain = async {
-        // Ошибка — срок или паника задачи сервера; её текст уже в stderr.
-        let _ = timeout_at(bound, server).await;
+        let _ = timeout_at(bound, closed).await;
         conns.drained(bound.saturating_duration_since(Instant::now())).await;
     };
     tokio::join!(hub.shutdown(), drain);
     code
-}
-
-fn fail(code: u8, e: impl Display) -> u8 {
-    log::error(e);
-    code
-}
-
-/// Шаги §4 после сокета; возвращается только с кодом отказа. Приводить в системе нечего (B3), сами
-/// события модулю не нужны: поток открыт, чтобы узнать о конце ядра.
-async fn lifecycle(core: &Core) -> u8 {
-    let mut events = match core.events().await {
-        Ok(ev) => ev,
-        Err(gone) => return fail(exit::CORE_GONE, gone),
-    };
-    loop {
-        match events.next().await {
-            Ok(CoreEvent::Connected { .. }) => break,
-            Ok(_) => {}
-            Err(gone) => return fail(exit::CORE_GONE, gone),
-        }
-    }
-    if let Err(e) = core.ready().await {
-        // 409 — версия не та (78); прочее к модулю не относится (75).
-        let code = match e {
-            CoreError::Api { status: 409, .. } => exit::CONFIG,
-            _ => exit::CORE_GONE,
-        };
-        return fail(code, format_args!("ready: {e}"));
-    }
-    log::info("готов");
-    loop {
-        if let Err(gone) = events.next().await {
-            return fail(exit::CORE_GONE, gone);
-        }
-    }
-}
-
-/// Старый файл сокета снимается, новый — 0600. При выходе файл не снимается: по пути может лежать
-/// уже сокет следующего экземпляра.
-fn bind(path: &Path) -> Result<UnixListener, String> {
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
-        _ => {}
-    }
-    let l = UnixListener::bind(path).map_err(err)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
-    Ok(l)
 }
 
 #[cfg(test)]
@@ -142,7 +73,7 @@ mod tests {
     use awgm_proto::{VERSION, env as ev};
     use serde_json::{Value, json};
     use std::collections::HashMap;
-    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::path::PathBuf;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -366,8 +297,8 @@ mod tests {
         within("конец приёма", closed).await;
         assert!(!dead(pids.only()));
         assert_eq!(within("остановка", task).await.unwrap(), exit::OK);
-        // Часы настоящие: программу ждёт ядро ОС. Предел — меньше 5 с, после которых ядро шлёт SIGKILL.
-        assert!(t.elapsed() < HUP_BOUND + Duration::from_millis(1500), "{:?}", t.elapsed());
+        // Часы настоящие: программу ждёт ядро ОС. Через 5 с ядро панели шлёт SIGKILL.
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(dead(pids.only()));
     }
 

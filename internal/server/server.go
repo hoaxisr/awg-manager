@@ -50,7 +50,6 @@ import (
 	ndmstransport "github.com/hoaxisr/awg-manager/internal/ndms/transport"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/kmod"
-	"github.com/hoaxisr/awg-manager/internal/terminal"
 	"github.com/hoaxisr/awg-manager/internal/testing"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
@@ -102,7 +101,6 @@ type Server struct {
 	managedService             managed.ManagedServerService
 	managedServiceImpl         *managed.Service
 	nwgOp                      *nwg.OperatorNativeWG
-	terminalManager            terminal.Manager
 	accessPolicyService        accesspolicy.Service
 	clientRouteService         clientroute.Service
 	catalog                    routing.Catalog
@@ -217,7 +215,6 @@ type Deps struct {
 	ManagedService      managed.ManagedServerService
 	ManagedServiceImpl  *managed.Service
 	NwgOp               *nwg.OperatorNativeWG
-	TerminalManager     terminal.Manager
 	AccessPolicySvc     accesspolicy.Service
 	ClientRouteSvc      clientroute.Service
 	Catalog             routing.Catalog
@@ -310,7 +307,6 @@ func New(cfg Config, deps Deps) *Server {
 		managedService:             deps.ManagedService,
 		managedServiceImpl:         deps.ManagedServiceImpl,
 		nwgOp:                      deps.NwgOp,
-		terminalManager:            deps.TerminalManager,
 		accessPolicyService:        deps.AccessPolicySvc,
 		clientRouteService:         deps.ClientRouteSvc,
 		catalog:                    deps.Catalog,

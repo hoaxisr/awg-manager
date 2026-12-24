@@ -1,9 +1,12 @@
 mod apiclient;
+mod auth;
 mod bus;
 mod cli;
 mod coresock;
 mod data;
 mod grant;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 9"))]
+mod guard;
 mod http;
 mod log;
 mod module;
@@ -721,15 +724,33 @@ mod tests {
         out
     }
 
-    // Всё P3, надзор модулей и установщик подключены к `serve`: метка — только у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4). Мутация: вернуть метку на `coresock::bind` → красный.
+    // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
+    // (потребитель — статус сохранения в UI, P4) и у проверки паролей, пределов попыток и сессий (вход). Мутация:
+    // вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
-        let found = dead_code_markers(&crate::testutil::prod_sources());
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].0 == "ndms/save.rs" && found[0].1.starts_with("pub fn status("), "{found:?}");
+        let mut found = dead_code_markers(&crate::testutil::prod_sources());
+        found.sort();
+        let want = [
+            ("auth/kdf.rs", "pub async fn shadow("),
+            ("auth/kdf.rs", "pub fn new("),
+            ("auth/limit.rs", "impl Clients {"),
+            ("auth/limit.rs", "impl RouterFails {"),
+            ("auth/mod.rs", "pub fn new("),
+            ("auth/router.rs", "pub async fn verify("),
+            ("auth/session.rs", "impl Lease {"),
+            ("auth/session.rs", "impl Sessions {"),
+            ("auth/shadow.rs", "pub fn available("),
+            ("main.rs", "mod guard;"),
+            ("module/mod.rs", "pub fn public_paths("),
+            ("ndms/facade.rs", "pub async fn http_config("),
+            ("ndms/facade.rs", "pub async fn lan_address("),
+            ("ndms/save.rs", "pub fn status("),
+        ];
+        assert_eq!(found.len(), want.len(), "{found:?}");
+        assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }
 
     // Без feature `dev` маркер dev-сборки живёт только в элементах под

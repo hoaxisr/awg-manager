@@ -147,6 +147,10 @@ pub struct Tunnel {
     pub backend: Backend,
     pub default_route: bool,
     pub wan: WanRef,
+    /// Открытый ключ, вычисленный ядром из `privateKey`; `None` — ключ в `core.json` негоден.
+    /// Не в `interface`: его возвращают в `PUT` как есть.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
     pub interface: TunnelInterface,
     pub peer: TunnelPeer,
     /// `null`, пока объекта в системе нет.
@@ -236,6 +240,7 @@ mod tests {
             backend: Backend::NativeWg,
             default_route: true,
             wan: WanRef::Auto,
+            public_key: None,
             interface: TunnelInterface { addresses: vec![], mtu: 1420, dns: vec![], awg: AwgParams::default() },
             peer: TunnelPeer { public_key: "k".into(), endpoint: "e:1".into(), allowed_ips: vec![], persistent_keepalive: None },
             link: None,

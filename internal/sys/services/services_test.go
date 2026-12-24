@@ -78,7 +78,7 @@ func TestScanner_ToggleEnable_ProtectsManagedServices(t *testing.T) {
 	tempDir := t.TempDir()
 	scanner := &Scanner{InitDir: tempDir}
 
-	for _, name := range []string{"awg-manager", "ttyd", "sing-box", "dropbear"} {
+	for _, name := range []string{"awg-manager", "sing-box", "dropbear"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(tempDir, "S99"+name)
 			if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0755); err != nil {

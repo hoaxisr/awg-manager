@@ -47,16 +47,6 @@ func Install(ctx context.Context, bin string, args ...string) (string, error) {
 	return runOut(ctx, bin, "", append([]string{"install"}, args...)...)
 }
 
-// InstallFresh — Update и Install одним вызовом.
-func InstallFresh(ctx context.Context, bin string, args ...string) (string, error) {
-	updErr := Update(ctx, bin)
-	out, err := Install(ctx, bin, args...)
-	if err != nil {
-		err = errors.Join(err, updErr)
-	}
-	return out, err
-}
-
 // Remove — `opkg remove <name>`. Вывод — как у Install.
 func Remove(ctx context.Context, bin, name string) (string, error) {
 	return runOut(ctx, bin, "", "remove", name)

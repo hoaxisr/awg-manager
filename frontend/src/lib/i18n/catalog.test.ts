@@ -35,6 +35,7 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/utils/resolve-icon-slug.ts': { lines: 14, reason: 'поисковые синонимы иконок для ввода пользователя' },
 	'/src/lib/utils/service-icons.ts': { lines: 5, reason: 'поисковые синонимы иконок для ввода пользователя' },
 	'/src/lib/utils/policy-icon.ts': { lines: 1, reason: 'ключевое слово для подбора иконки' },
+	'/src/lib/modules/terminal/keys.ts': { lines: 1, reason: 'раскладка ЙЦУКЕН: Ctrl+с — это Ctrl+C' },
 	'/src/lib/utils/about-device.ts': { lines: 2, reason: 'регулярки по русскому тексту от бэкенда' },
 	'/src/lib/components/singbox-routing/RouteInspector.svelte': { lines: 3, reason: 'регулярки по русскому тексту от бэкенда' },
 	'/src/lib/components/settings/SettingsFooter.svelte': { lines: 8, reason: 'ники в благодарностях' },

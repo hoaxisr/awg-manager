@@ -10,9 +10,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use awgm_proto::name::ModuleName;
 pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
 use serde::{Deserialize, Serialize};
+use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::link::Link;
 use crate::data::CoreData;
+use crate::ndms::forms;
 
 /// Длиннее NDMS не примет описание (tunnels B2).
 const NAME_MAX: usize = 256;
@@ -189,6 +191,9 @@ impl Records {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TunnelCreate {
     pub name: String,
+    /// Сразу включить (R038); нет поля — выключен.
+    #[serde(default)]
+    pub enabled: bool,
     pub backend: Backend,
     pub default_route: bool,
     pub wan: WanRef,
@@ -260,11 +265,11 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
     if d.tunnels.0.contains_key(&id) {
         return Err(RecordError::Exists(id));
     }
-    let TunnelCreate { name, backend, default_route, wan, interface, mut peer } = c;
+    let TunnelCreate { name, enabled, backend, default_route, wan, interface, mut peer } = c;
     peer.allowed_ips = networks(&peer.allowed_ips);
     let t = Tunnel {
         name: name.trim().to_owned(),
-        enabled: false,
+        enabled,
         backend,
         default_route,
         wan,
@@ -516,6 +521,10 @@ fn check_parent_owner(r: &Records, wan: &WanRef, by: Option<&ModuleName>) -> Res
 /// Ключ WireGuard: каноничный base64 от 32 байт (43 символа и `=`; в последнем символе
 /// данных младшие 2 бита — заполнение, нули).
 pub(in crate::tunnel) fn is_key(s: &str) -> bool {
+    key_bytes(s).is_some()
+}
+
+fn key_bytes(s: &str) -> Option<[u8; 32]> {
     let val = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),
@@ -524,8 +533,26 @@ pub(in crate::tunnel) fn is_key(s: &str) -> bool {
         b'/' => Some(63),
         _ => None,
     };
-    let b = s.as_bytes();
-    b.len() == 44 && b[43] == b'=' && b[..43].iter().all(|&c| val(c).is_some()) && val(b[42]).is_some_and(|v| v & 3 == 0)
+    let b: &[u8; 44] = s.as_bytes().try_into().ok()?;
+    let (mut key, mut n, mut acc, mut bits) = ([0; 32], 0, 0u32, 0);
+    for &c in &b[..43] {
+        acc = acc << 6 | u32::from(val(c)?);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            key[n] = (acc >> bits) as u8;
+            n += 1;
+        }
+    }
+    // 43 знака — 258 бит: последние два — нули.
+    (b[43] == b'=' && acc & 3 == 0).then_some(key)
+}
+
+/// Открытый ключ интерфейса (R036). Запись проверена (`check`): `None` — только у правленной
+/// руками.
+pub fn public_key(i: &AwgInterface) -> Option<String> {
+    let secret = StaticSecret::from(key_bytes(&i.private_key)?);
+    Some(forms::base64(PublicKey::from(&secret).as_bytes()))
 }
 
 /// Десятичное число без ведущих нулей ("0" — можно).
@@ -602,6 +629,7 @@ pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
     let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     TunnelCreate {
         name: name.into(),
+        enabled: false,
         backend: Backend::Kernel,
         default_route: false,
         wan: WanRef::Auto,
@@ -640,6 +668,7 @@ mod tests {
     fn new(name: &str) -> TunnelCreate {
         TunnelCreate {
             name: name.into(),
+            enabled: false,
             backend: Backend::Kernel,
             default_route: false,
             wan: WanRef::Auto,
@@ -908,6 +937,15 @@ mod tests {
         assert_eq!(d.tunnels.get(&i).unwrap().name(), "y");
     }
 
+    // Ожидаемые ключи посчитаны openssl.
+    #[test]
+    fn tunnels_r036_public_key_of_interface() {
+        let of = |k: &str| public_key(&AwgInterface { private_key: k.into(), ..new("x").interface });
+        assert_eq!(of("dwdtCnMYpX08FsFyUbJmRd9ML5LrwJkqwXf7pR25LCo=").as_deref(), Some("+KlTWi0v9gXo4UTVT071xiMTogVduyH93T/ZwpnrAV0="));
+        assert_eq!(of("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=").as_deref(), Some("fE/wdxzl0klVp/IR8UcaoGUMjqaWi3jAd7KzHKFS6Ds="));
+        assert_eq!(of("x"), None);
+    }
+
     #[test]
     fn tunnels_record_values_checked() {
         type Spoil = fn(&mut TunnelCreate);
@@ -915,6 +953,7 @@ mod tests {
             ("mtu 575", |c| c.interface.mtu = 575),
             ("mtu 1501", |c| c.interface.mtu = 1501),
             ("ключ короче", |c| c.interface.private_key = KEY_A[1..].into()),
+            ("ключ без =", |c| c.interface.private_key = "A".repeat(44)),
             ("ключ не каноничен", |c| c.peer.public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB=".into()),
             ("psk мусор", |c| c.peer.preshared_key = Some("x".into())),
             ("адрес без префикса", |c| c.interface.addresses = vec!["10.0.0.2".into()]),

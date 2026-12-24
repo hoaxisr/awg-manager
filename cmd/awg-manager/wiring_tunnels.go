@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/auth"
@@ -21,7 +20,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/env"
 	"github.com/hoaxisr/awg-manager/internal/sys/ndmsinfo"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
-	"github.com/hoaxisr/awg-manager/internal/terminal"
 	"github.com/hoaxisr/awg-manager/internal/testing"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/backend"
@@ -162,8 +160,8 @@ func (a *app) setupTunnels() {
 }
 
 // setupServices constructs the auxiliary services: presets, external
-// tunnels, testing, pingcheck, auth, traffic history, updater, terminal and
-// client routes.
+// tunnels, testing, pingcheck, auth, traffic history, updater and client
+// routes.
 func (a *app) setupServices() {
 	// Unified preset catalog (U0: read-only, no CRUD yet)
 	presetStore := presets.NewStore(a.dataDir)
@@ -224,18 +222,6 @@ func (a *app) setupServices() {
 	// the sing-box auto-install path, which is only wired at that point).
 
 	// Managed WireGuard server service — constructed after ndmsCommands is built.
-
-	// Terminal manager (ttyd lifecycle)
-	a.terminalManager = terminal.New(a.loggingService)
-
-	// Autostart ttyd if already installed — silent, non-blocking.
-	if a.terminalManager.IsInstalled(context.Background()) {
-		if port, err := a.terminalManager.Start(context.Background()); err != nil {
-			a.bootLog.Warn("ttyd-autostart", "", err.Error())
-		} else {
-			a.bootLog.Info("ttyd-autostart", "", fmt.Sprintf("started on port %d", port))
-		}
-	}
 
 	// Client route service (per-device VPN routing)
 	a.clientRouteStore = storage.NewClientRouteStore(a.dataDir)

@@ -8,7 +8,12 @@ export function keyBytes(k: 'Esc' | 'Tab' | '/' | 'Left' | 'Down' | 'Up' | 'Righ
 	return k in FIXED ? FIXED[k as keyof typeof FIXED] : (appCursor ? '\x1bO' : '\x1b[') + ARROWS[k as keyof typeof ARROWS];
 }
 
-/** Ctrl+знак; `null` — такого сочетания у терминала нет. */
+/** Клавиши с кодами Ctrl в раскладке ЙЦУКЕН и те же клавиши в латинской. */
+const CYRILLIC = 'йцукенгшщзхъфывапролдячсмить';
+const LATIN = 'qwertyuiop[]asdfghjklzxcvbnm';
+
+/** Ctrl+знак, раскладка не важна; `null` — такого сочетания у терминала нет. */
 export function withCtrl(ch: string): string | null {
-	return /^[a-z@[\\\]^_]$/i.test(ch) ? String.fromCharCode(ch.charCodeAt(0) & 0x1f) : null;
+	const key = (ch.length === 1 && LATIN[CYRILLIC.indexOf(ch.toLowerCase())]) || ch;
+	return /^[a-z@[\\\]^_]$/i.test(key) ? String.fromCharCode(key.charCodeAt(0) & 0x1f) : null;
 }

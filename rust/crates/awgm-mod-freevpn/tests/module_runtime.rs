@@ -1,0 +1,3803 @@
+//! Интеграционные тесты запускаемого модуля `freevpn` с реальным `FakeCore`,
+//! Unix-сокетом и фейковым `awgm-fetch` (MODULES.md §0–§5, все требования PR #1487).
+
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use awgm_devkit::TmpDir;
+use awgm_mod_freevpn::api::RESOURCE_STATE;
+use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate};
+use awgm_mod_freevpn::fetch::FetchRoute;
+use awgm_mod_freevpn::module::{NAME, run};
+use awgm_mod_freevpn::warp::{
+    API_BASE_ALT, API_BASE_PRIMARY, TargetMode, TokenOrigin, TunnelAccount, WARP_PEER_PUBLIC_KEY,
+    WarpAccount,
+};
+use awgm_mod_freevpn::warp_http::WARP_API_TIMEOUT_SEC;
+use awgm_proto::events::CoreEvent;
+use awgm_proto::manifest::{Capability, Manifest, stamp};
+use awgm_proto::testkit::{FakeCore, Recorded};
+use awgm_proto::tunnel::TunnelId;
+use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev, exit};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+struct H {
+    d: TmpDir,
+    fake: FakeCore,
+    env: HashMap<&'static str, String>,
+}
+
+struct Running {
+    task: JoinHandle<u8>,
+    stop: oneshot::Sender<()>,
+}
+
+const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
+    tokio::time::timeout(TEST_WAIT_TIMEOUT, rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("таймаут ожидания: {what}"))
+        .unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
+}
+
+impl Running {
+    async fn stop(self) -> u8 {
+        let _ = self.stop.send(());
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, self.task)
+            .await
+            .expect("таймаут остановки модуля")
+            .unwrap()
+    }
+}
+
+/// Канал уведомлений от фейкового `awgm-fetch` через POSIX FIFO (без sleep/polling).
+struct FifoTap {
+    rx: mpsc::UnboundedReceiver<String>,
+    wake_eof: Option<std::fs::File>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FifoTap {
+    fn new(fifo_path: &Path) -> Self {
+        let status = Command::new("mkfifo")
+            .arg(fifo_path)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success(), "mkfifo failed");
+        let rw = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fifo_path)
+            .expect("open fifo O_RDWR");
+        let wake_eof = rw.try_clone().expect("clone fifo fd");
+        let (tx, rx) = mpsc::unbounded_channel();
+        let reader = std::thread::spawn(move || {
+            let br = BufReader::new(rw);
+            for line in br.lines() {
+                match line {
+                    Ok(l) if l == "__DONE__" => break,
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            rx,
+            wake_eof: Some(wake_eof),
+            reader: Some(reader),
+        }
+    }
+
+    async fn next_request(&mut self) -> Value {
+        let line = recv_timeout(&mut self.rx, "запрос к фейковому awgm-fetch").await;
+        serde_json::from_str(&line).expect("JSON-строка запроса awgm-fetch")
+    }
+}
+
+impl Drop for FifoTap {
+    fn drop(&mut self) {
+        if let Some(mut f) = self.wake_eof.take() {
+            let _ = f.write_all(b"__DONE__\n");
+            let _ = f.flush();
+        }
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Управляемый фейковый `awgm-fetch` с двусторонним FIFO для HTTP-тестов (в т.ч. паузы и обрыва).
+struct FetchServer {
+    calls: Arc<Mutex<Vec<Value>>>,
+    wake_req: Option<std::fs::File>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FetchServer {
+    fn install<F>(h: &mut H, responder: F) -> Self
+    where
+        F: Fn(&Value) -> (u16, String) + Send + Sync + 'static,
+    {
+        static NEXT_FS_ID: AtomicUsize = AtomicUsize::new(1);
+        let id = NEXT_FS_ID.fetch_add(1, Ordering::Relaxed);
+        let base_dir = h.d.join(format!("fs-{id}"));
+        std::fs::create_dir(&base_dir).unwrap();
+        let req_fifo = base_dir.join("req.fifo");
+        let resp_fifo = base_dir.join("resp.fifo");
+        for fifo in [&req_fifo, &resp_fifo] {
+            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
+            assert!(status.success(), "mkfifo failed");
+        }
+        let req_rw = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&req_fifo)
+            .expect("open req.fifo");
+        let wake_req = req_rw.try_clone().expect("clone req.fifo");
+        let mut resp_rw = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&resp_fifo)
+            .expect("open resp.fifo");
+
+        h.install_fake_fetch_named(
+            &format!("fake-fetch-{id}.sh"),
+            &format!(
+                "#!/bin/sh\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' \"$line\" > '{}'\n\
+                 IFS= read -r rfile < '{}'\n\
+                 cat \"$rfile\"\n",
+                req_fifo.display(),
+                resp_fifo.display()
+            ),
+        );
+
+        let reply_dir = base_dir.join("replies");
+        std::fs::create_dir(&reply_dir).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let calls_in = calls.clone();
+        let seq = AtomicUsize::new(1);
+
+        let worker = std::thread::spawn(move || {
+            let br = BufReader::new(req_rw);
+            for line in br.lines() {
+                let Ok(line) = line else { break };
+                if line == "__DONE__" {
+                    break;
+                }
+                let req: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
+                calls_in.lock().unwrap().push(req.clone());
+                let (status, body) = responder(&req);
+                let n = seq.fetch_add(1, Ordering::Relaxed);
+                let rfile = reply_dir.join(format!("r{n}.out"));
+                let head = json!({"status": status, "headers": {}}).to_string();
+                std::fs::write(&rfile, format!("{head}\n{body}")).unwrap();
+                let _ = writeln!(resp_rw, "{}", rfile.display());
+                let _ = resp_rw.flush();
+            }
+        });
+
+        Self {
+            calls,
+            wake_req: Some(wake_req),
+            worker: Some(worker),
+        }
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FetchServer {
+    fn drop(&mut self) {
+        if let Some(mut f) = self.wake_req.take() {
+            let _ = f.write_all(b"__DONE__\n");
+            let _ = f.flush();
+        }
+        if let Some(handle) = self.worker.take() {
+            let res = handle.join();
+            if !std::thread::panicking() {
+                res.expect("поток FetchServer завершился с паникой");
+            }
+        }
+    }
+}
+
+/// Прокси перед `FakeCore`: ядро, молчащее на запросы, чья первая строка начинается с `on`.
+struct SilentCore {
+    on: Arc<Mutex<&'static str>>,
+    held: mpsc::UnboundedReceiver<()>,
+    release: Arc<Notify>,
+}
+
+impl SilentCore {
+    fn install(h: &mut H) -> Self {
+        let back = h.env[ev::CORE_SOCK].clone();
+        let front = h.d.join("front.sock");
+        let l = tokio::net::UnixListener::bind(&front).unwrap();
+        h.env.insert(ev::CORE_SOCK, front.to_string_lossy().into_owned());
+        // До `hold` не совпадает ни с одним запросом.
+        let on = Arc::new(Mutex::new("-"));
+        let release = Arc::new(Notify::new());
+        let (tx, held) = mpsc::unbounded_channel();
+        let (on_in, release_in) = (on.clone(), release.clone());
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let (on, release, tx) = (on_in.clone(), release_in.clone(), tx.clone());
+                let back = back.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let n = c.read(&mut buf).await.unwrap();
+                    let prefix = on.lock().unwrap().as_bytes();
+                    if buf[..n].starts_with(prefix) {
+                        let _ = tx.send(());
+                        release.notified().await;
+                    }
+                    let mut b = tokio::net::UnixStream::connect(&back).await.unwrap();
+                    b.write_all(&buf[..n]).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut c, &mut b).await;
+                });
+            }
+        });
+        Self { on, held, release }
+    }
+
+    fn hold(&self, prefix: &'static str) {
+        *self.on.lock().unwrap() = prefix;
+    }
+}
+
+impl H {
+    async fn new(name: &str) -> H {
+        let d = TmpDir::new(name);
+        std::fs::create_dir(d.join("data")).unwrap();
+        let fake = FakeCore::start(&d.join("c.sock")).await;
+        let p = |s: &str| d.join(s).to_string_lossy().into_owned();
+        let env = HashMap::from([
+            (ev::CORE_SOCK, p("c.sock")),
+            (ev::MODULE_SOCK, p("m.sock")),
+            (ev::MODULE_DIR, p("mod")),
+            (ev::DATA_FILE, p("data/freevpn.json")),
+            (ev::RUN_DIR, p("run")),
+            (ev::CORE_VERSION, VERSION.to_owned()),
+        ]);
+        H { d, fake, env }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.d.join("data/freevpn.json")
+    }
+
+    fn sock(&self) -> PathBuf {
+        self.d.join("m.sock")
+    }
+
+    /// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
+    /// параллельного теста и дал бы ETXTBSY при запуске.
+    fn install_fake_fetch(&mut self, script_body: &str) -> PathBuf {
+        self.install_fake_fetch_named("fake-fetch.sh", script_body)
+    }
+
+    fn install_fake_fetch_named(&mut self, file_name: &str, script_body: &str) -> PathBuf {
+        let src = self.d.join(format!("{file_name}.src"));
+        let path = self.d.join(file_name);
+        std::fs::write(&src, script_body).unwrap();
+        let status = Command::new("install")
+            .arg("-m755")
+            .arg(&src)
+            .arg(&path)
+            .status()
+            .expect("install -m755");
+        assert!(status.success(), "install -m755 failed");
+        self.env
+            .insert(ev::FETCH, path.to_string_lossy().into_owned());
+        path
+    }
+
+    fn spawn(&self) -> Running {
+        let env = self.env.clone();
+        let (stop, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(run(move |k| env.get(k).cloned(), async move {
+            let _ = rx.await;
+        }));
+        Running { task, stop }
+    }
+
+    async fn started(&self) -> Running {
+        let mut ready = self.hits("POST", "/ready");
+        let mut m = self.spawn();
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
+            tokio::select! {
+                _ = ready.recv() => {}
+                c = &mut m.task => panic!("модуль вышел до ready: {c:?}"),
+            }
+        })
+        .await
+        .expect("таймаут запуска модуля до POST /ready");
+        m
+    }
+
+    fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.fake.on(method, path, move |r| {
+            let _ = tx.send(r.clone());
+        });
+        rx
+    }
+
+    async fn call(&self, method: &str, path: &str, version: Option<&str>, body: &str) -> (u16, Value) {
+        let s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "localhost")
+            .header("content-type", "application/json");
+        if let Some(v) = version {
+            req = req.header(HEADER_CORE_VERSION, v);
+        }
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let b = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            if b.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&b).unwrap()
+            },
+        )
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        self.call("GET", path, Some(VERSION), "").await
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        self.call("POST", path, Some(VERSION), &body.to_string())
+            .await
+    }
+
+    /// Отправляет сырой HTTP/1.1 POST-запрос и возвращает сокет, чтобы тест мог оборвать его.
+    async fn send_and_hold(&self, path: &str, body: &Value) -> tokio::net::UnixStream {
+        let mut s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
+        let payload = body.to_string();
+        let raw = format!(
+            "POST {path} HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             Content-Type: application/json\r\n\
+             {HEADER_CORE_VERSION}: {VERSION}\r\n\
+             Content-Length: {}\r\n\
+             \r\n\
+             {payload}",
+            payload.len()
+        );
+        s.write_all(raw.as_bytes()).await.unwrap();
+        s.flush().await.unwrap();
+        s
+    }
+}
+
+fn tunnel_json(id: &str, name: &str, endpoint: &str, created_by: Option<&str>) -> Value {
+    let _ = id
+        .parse::<TunnelId>()
+        .unwrap_or_else(|e| panic!("невалидный TunnelId в фикстуре: {e}"));
+    let mut t: Value =
+        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    t["id"] = json!(id);
+    t["name"] = json!(name);
+    t["backend"] = json!("kernel");
+    t["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+    t["peer"]["endpoint"] = json!(endpoint);
+    t["interface"]["addresses"] = json!(["172.16.0.2/32"]);
+    if let Some(by) = created_by {
+        t["createdBy"] = json!(by);
+    } else if let Some(obj) = t.as_object_mut() {
+        obj.remove("createdBy");
+    }
+    t
+}
+
+fn reg_ok_json(id: &str, token: &str) -> String {
+    json!({
+        "id": id,
+        "token": token,
+        "warp_enabled": true,
+        "account": {"account_type": "free", "warp_plus": false, "license": ""},
+        "config": {
+            "client_id": "AQID",
+            "peers": [{"public_key": WARP_PEER_PUBLIC_KEY}],
+            "interface": {"addresses": {"v4": "172.16.0.2", "v6": "2606:4700:110::2"}}
+        }
+    })
+    .to_string()
+}
+
+fn reg_disabled_json(id: &str, token: &str) -> String {
+    json!({
+        "id": id,
+        "token": token,
+        "warp_enabled": false,
+        "account": {"account_type": "free", "warp_plus": false, "license": ""},
+        "config": {
+            "client_id": "AQID",
+            "peers": [{"public_key": WARP_PEER_PUBLIC_KEY}],
+            "interface": {"addresses": {"v4": "172.16.0.2", "v6": "2606:4700:110::2"}}
+        }
+    })
+    .to_string()
+}
+
+fn sample_acct(id: &str, token: &str, seed: [u8; 32]) -> WarpAccount {
+    let (priv_k, pub_k) = awgm_mod_freevpn::warp::keypair_from_secret_bytes(seed);
+    WarpAccount {
+        id: id.to_owned(),
+        token: token.to_owned(),
+        private_key: priv_k,
+        public_key: pub_k,
+        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
+        address_v4: "172.16.0.2".to_owned(),
+        address_v6: String::new(),
+        client_id: "AQID".to_owned(),
+        account_type: "free".to_owned(),
+        warp_plus: false,
+        license_unverified: false,
+        has_token: true,
+        imported: false,
+        license: String::new(),
+        created_at_unix: 100,
+        token_origin: TokenOrigin::Official,
+    }
+}
+
+fn has_error(lines: &[String], parts: &[&str]) -> bool {
+    lines
+        .iter()
+        .any(|l| l.starts_with("E ") && parts.iter().all(|p| l.contains(p)))
+}
+
+async fn wait_event_reason(events_rx: &mut mpsc::UnboundedReceiver<Recorded>, reason: &str) {
+    tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
+        loop {
+            let ev = events_rx.recv().await.expect("событие POST /events");
+            if ev.body["reason"] == reason {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("таймаут ожидания события POST /events reason={reason}"));
+}
+
+// Старт (старый сокет снят, 0600, /events -> /tunnels -> /ready),
+// файл данных не создаётся до первой записи, SIGTERM выходит с 0 и оставляет сокет.
+#[tokio::test]
+async fn freevpn_b1_b7_start_order_and_sigterm() {
+    let h = H::new("fv-b1").await;
+    std::fs::write(h.sock(), b"old").unwrap();
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    let sock = h.sock();
+    h.fake.on("POST", "/ready", move |_| {
+        let m = std::fs::metadata(&sock)
+            .ok()
+            .map(|m| (m.file_type().is_socket(), m.permissions().mode() & 0o777));
+        let _ = tx.send(m);
+    });
+    let m = h.started().await;
+    assert_eq!(
+        recv_timeout(&mut seen, "POST /ready metadata").await,
+        Some((true, 0o600))
+    );
+    let got: Vec<(String, String)> = h
+        .fake
+        .requests()
+        .into_iter()
+        .take(3)
+        .map(|r| (r.method, r.path))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("GET".into(), "/events".into()),
+            ("GET".into(), "/tunnels".into()),
+            ("POST".into(), "/ready".into()),
+        ]
+    );
+    assert!(!h.data().exists());
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(h.sock().exists());
+}
+
+// Битый или более новый файл данных -> выход 78, файл не тронут, к ядру не подключается.
+#[tokio::test]
+async fn freevpn_b8_corrupt_or_newer_data_exits_78_untouched() {
+    let h = H::new("fv-b8").await;
+    let path = h.data().to_string_lossy().into_owned();
+    for (bytes, parts) in [
+        (&br#"{"schema":1,"owned":"#[..], vec![path.as_str(), "строка 1"]),
+        (br#"{"schema":2}"#, vec![path.as_str(), "schema 2"]),
+    ] {
+        std::fs::write(h.data(), bytes).unwrap();
+        awgm_proto::log::take_lines();
+        let get = |k: &str| h.env.get(k).cloned();
+        assert_eq!(
+            tokio::time::timeout(TEST_WAIT_TIMEOUT, run(get, std::future::pending()))
+                .await
+                .expect("таймаут выхода exit::CONFIG"),
+            exit::CONFIG
+        );
+        let lines = awgm_proto::log::take_lines();
+        assert!(has_error(&lines, &parts), "{lines:?}");
+        assert_eq!(std::fs::read(h.data()).unwrap(), bytes);
+        assert!(!h.sock().exists());
+    }
+    assert!(h.fake.requests().is_empty());
+}
+
+// Неверная версия ядра -> 409; ready 409 -> 78; ready 500 -> 75; CoreGone -> 75; отказ сведения.
+#[tokio::test]
+async fn freevpn_b6_b9_b10_version_ready_and_core_gone() {
+    let h = H::new("fv-b9").await;
+    let m = h.started().await;
+    let (s, v) = h.call("GET", "/api/m/freevpn/status", Some("0.0.0"), "").await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("version_mismatch")));
+    let (s2, v2) = h.call("GET", "/api/m/freevpn/status", None, "").await;
+    assert_eq!((s2, v2["code"].as_str()), (409, Some("version_mismatch")));
+    h.fake.refuse_events(true);
+    h.fake.drop_events();
+    assert_eq!(
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, m.task)
+            .await
+            .expect("таймаут выхода после drop_events")
+            .unwrap(),
+        exit::CORE_GONE
+    );
+
+    let h409 = H::new("fv-b10a").await;
+    h409.fake.rule(
+        "POST",
+        "/ready",
+        409,
+        json!({"code":"version_mismatch","message":"версия"}),
+    );
+    let m409 = h409.spawn();
+    assert_eq!(
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, m409.task)
+            .await
+            .expect("таймаут выхода на ready 409")
+            .unwrap(),
+        exit::CONFIG
+    );
+
+    let h500 = H::new("fv-b10b").await;
+    h500.fake.rule(
+        "POST",
+        "/ready",
+        500,
+        json!({"code":"internal","message":"сбой"}),
+    );
+    let m500 = h500.spawn();
+    assert_eq!(
+        tokio::time::timeout(TEST_WAIT_TIMEOUT, m500.task)
+            .await
+            .expect("таймаут выхода на ready 500")
+            .unwrap(),
+        exit::CORE_GONE
+    );
+
+    // Сведение на старте: ядро не отдало туннели -> 75; данные не записались -> 78.
+    let init = ModuleData {
+        owned: vec!["t-gone22".into()],
+        ..ModuleData::default()
+    };
+    for (name, status, mode, code) in [
+        ("fv-b10c", 500, 0o700, exit::CORE_GONE),
+        ("fv-b10d", 200, 0o500, exit::CONFIG),
+    ] {
+        let h = H::new(name).await;
+        h.fake.rule("GET", "/tunnels", status, json!([]));
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let dir = h.d.join("data");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let got = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.spawn().task).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(got.expect("таймаут выхода на сведении").unwrap(), code, "{name}");
+    }
+}
+
+// B62: стартовое сведение снимает устаревшие регистрации строго ПОСЛЕ POST /ready
+// с использованием актуального `config.warpApiRoute`, событие tunnel.deleted снимает
+// регистрацию выделенного туннеля и НЕ трогает основной слот.
+#[tokio::test]
+async fn freevpn_items_1_2_retire_after_ready_and_on_tunnel_deleted() {
+    let mut h = H::new("fv-retire").await;
+    let fifo_path = h.d.join("fetch.fifo");
+    let mut tap = FifoTap::new(&fifo_path);
+    let ready_seen = Arc::new(AtomicBool::new(false));
+    let ready_flag = ready_seen.clone();
+    h.fake.on("POST", "/ready", move |_| {
+        ready_flag.store(true, Ordering::SeqCst);
+    });
+
+    h.install_fake_fetch(&format!(
+        "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" > '{}'\nprintf '{{\"status\":204,\"headers\":{{}}}}\\n'\n",
+        fifo_path.display()
+    ));
+
+    let primary = sample_acct("primary-keep", "tok-keep", [31u8; 32]);
+    let stale = sample_acct("stale-gone", "tok-stale", [32u8; 32]);
+    let dedicated = sample_acct("ded-del", "tok-ded", [33u8; 32]);
+
+    let mut initial = ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(primary.clone()),
+        tunnel_accounts: vec![
+            TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-stalea".into(),
+                account: stale,
+            },
+            TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-aaaaaa".into(),
+                account: dedicated,
+            },
+            TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-aaaaab".into(),
+                account: primary,
+            },
+        ],
+        owned: vec!["t-stalea".into(), "t-aaaaaa".into(), "t-aaaaab".into()],
+        ..ModuleData::default()
+    };
+    initial.config.warp_api_route =
+        Some(FetchRoute::new("opkgtun3", &["1.1.1.1".to_owned()]).unwrap());
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&initial).unwrap()).unwrap();
+
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([
+            tunnel_json("t-aaaaaa", "WARP 1", "162.159.192.1:2408", Some("freevpn")),
+            tunnel_json("t-aaaaab", "WARP 2", "162.159.192.2:2408", Some("freevpn")),
+        ]),
+    );
+
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+
+    let req1 = tap.next_request().await;
+    assert!(
+        ready_seen.load(Ordering::SeqCst),
+        "запрос к Cloudflare не должен уходить до POST /ready"
+    );
+    assert_eq!(req1["method"], "DELETE");
+    assert_eq!(
+        req1["url"],
+        "https://api.devices.cloudflare.com/v0a4005/reg/stale-gone"
+    );
+    assert_eq!(
+        req1["interface"], "opkgtun3",
+        "фоновая очередь снятия обязана использовать config.warpApiRoute"
+    );
+    assert_eq!(req1["dns"], json!(["1.1.1.1"]));
+    assert_eq!(WARP_API_TIMEOUT_SEC, 15);
+    assert_eq!(req1["timeoutSec"], 15);
+    wait_event_reason(&mut events_rx, "account_retired").await;
+
+    // Меняем config.warpApiRoute на лету: следующее снятие в очереди обязано взять новый маршрут.
+    let (s_cfg, _) = h
+        .post(
+            "/api/m/freevpn/config",
+            &json!({"warpApiRoute": {"ifname": "wg9", "dns": ["9.9.9.9"]}}),
+        )
+        .await;
+    assert_eq!(s_cfg, 200);
+
+    h.fake.emit(CoreEvent::TunnelDeleted {
+        id: "t-aaaaaa".parse::<TunnelId>().unwrap(),
+    });
+    let req2 = tap.next_request().await;
+    assert_eq!(req2["method"], "DELETE");
+    assert_eq!(
+        req2["url"],
+        "https://api.devices.cloudflare.com/v0a4005/reg/ded-del"
+    );
+    assert_eq!(
+        req2["interface"], "wg9",
+        "фоновая очередь снятия обязана брать обновлённый config.warpApiRoute"
+    );
+    assert_eq!(req2["dns"], json!(["9.9.9.9"]));
+    wait_event_reason(&mut events_rx, "account_retired").await;
+
+    h.fake.emit(CoreEvent::TunnelDeleted {
+        id: "t-aaaaab".parse::<TunnelId>().unwrap(),
+    });
+    loop {
+        wait_event_reason(&mut events_rx, "tunnel_deleted").await;
+        let (_s, st) = h.get("/api/m/freevpn/state").await;
+        if st["owned"].as_array().unwrap().is_empty() {
+            break;
+        }
+    }
+
+    let (status, state) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(status, 200);
+    assert_eq!(state["account"]["id"], "primary-keep");
+    assert_eq!(state["owned"], json!([]));
+    assert_eq!(state["tunnelAccounts"], json!([]));
+    let disk_done: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert!(
+        disk_done.pending_retire.is_empty(),
+        "после подтверждённого DELETE очередь pendingRetire на диске должна быть пуста"
+    );
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(
+        tap.rx.try_recv().is_err(),
+        "основной слот не должен сниматься"
+    );
+}
+
+// B18: туннель создан не модулем, но работает на ключе аккаунта — перевыпуск, удаление, повторное
+// использование и импорт того же ключа отвечают 409 с именами туннелей, Cloudflare не тронут.
+#[tokio::test]
+async fn freevpn_b18_key_used_by_foreign_tunnels() {
+    let mut h = H::new("fv-foreign-key").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "PATCH");
+        (204, String::new())
+    });
+    let acct = sample_acct("prim-fk", "tok-fk", [63u8; 32]);
+    let init = ModuleData {
+        account: Some(acct.clone()),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let foreign = |id, name, by| {
+        let mut t = tunnel_json(id, name, "198.51.100.1:51820", by);
+        t["publicKey"] = json!(acct.public_key);
+        t
+    };
+    // Ключ третьего туннеля другой: в отказе его быть не должно.
+    let other = tunnel_json("t-other2", "Other", "198.51.100.2:51820", None);
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([
+            foreign("t-manua2", "Manual", None),
+            foreign("t-hello2", "Hello", Some("hello")),
+            other.clone(),
+        ]),
+    );
+    let m = h.started().await;
+
+    let raw = json!({"id": "imp", "token": "tok-imp", "privateKey": acct.private_key}).to_string();
+    for (path, body) in [
+        ("account/register", json!({"force": true})),
+        ("account/delete", json!({})),
+        ("account/import", json!({"raw": raw})),
+        (
+            "apply",
+            json!({"action": "create", "endpoint": "162.159.192.1:2408", "reuseAccount": true}),
+        ),
+    ] {
+        let (status, v) = h.post(&format!("/api/m/freevpn/{path}"), &body).await;
+        assert_eq!((status, v["code"].as_str()), (409, Some("freevpn.key_in_use")), "{path}: {v}");
+        assert_eq!(v["details"], json!({"tunnels": ["Manual", "Hello"]}), "{path}");
+    }
+    assert!(fs.calls().is_empty());
+
+    // Мешающих туннелей не стало — перевыпуск проходит.
+    h.fake.rule("GET", "/tunnels", 200, json!([other]));
+    let (status, v) = h
+        .post("/api/m/freevpn/account/register", &json!({"force": true}))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_ne!(v["publicKey"], json!(acct.public_key));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B62: `tunnel.changed` приходит на каждый хук интерфейса — неудавшийся `DELETE` он не повторяет.
+#[tokio::test]
+async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {
+    let mut h = H::new("fv-no-repeat").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "DELETE");
+        if req["url"].as_str().unwrap().ends_with("/reg/stuck") {
+            (503, "cf down".to_owned())
+        } else {
+            (204, String::new())
+        }
+    });
+    let init = ModuleData {
+        pending_retire: vec![
+            sample_acct("stuck", "tok-stuck", [61u8; 32]),
+            sample_acct("last", "tok-last", [60u8; 32]),
+        ],
+        owned: vec!["t-fresh2".into()],
+        tunnel_accounts: vec![TunnelAccount {
+            tunnel_mode: TargetMode::Kernel,
+            tunnel_id: "t-fresh2".into(),
+            account: sample_acct("fresh", "tok-fresh", [62u8; 32]),
+        }],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([tunnel_json("t-fresh2", "WARP", "162.159.192.1:2408", Some("freevpn"))]),
+    );
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    // Стартовый проход закончен: снят последний аккаунт списка.
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    let id = "t-fresh2".parse::<TunnelId>().unwrap();
+    for _ in 0..5 {
+        h.fake.emit(CoreEvent::TunnelChanged { id: id.clone() });
+        wait_event_reason(&mut events_rx, "tunnel_changed").await;
+    }
+
+    // Новое снятие: проход идёт по порядку, `fresh` — после `stuck`.
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.emit(CoreEvent::TunnelDeleted { id });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    let stuck = fs
+        .calls()
+        .iter()
+        .filter(|c| c["url"].as_str().unwrap().ends_with("/reg/stuck"))
+        .count();
+    // Старт модуля и удалённый туннель — по запросу на основной и запасной хосты.
+    assert_eq!(stuck, 4);
+    assert_eq!(m.stop().await, exit::OK);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(disk.pending_retire.len(), 1);
+    assert_eq!(disk.pending_retire[0].id, "stuck");
+}
+
+// B8, B62: импорт и создание сами замечают исчезнувший туннель и снимают его регистрацию, не
+// дожидаясь `tunnel.deleted`; импорт снимает и прежний аккаунт.
+#[tokio::test]
+async fn freevpn_import_and_create_retire_stale_registrations() {
+    let (new_priv, _) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([57u8; 32]);
+    let raw = json!({"id": "imp-new", "token": "tok-imp", "privateKey": new_priv}).to_string();
+    let create =
+        json!({"action": "create", "endpoint": "162.159.192.1:2408", "reuseAccount": true});
+    for (n, path, body, gone) in [
+        (0, "account/import", json!({"raw": raw}), vec!["ded", "prim"]),
+        (1, "apply", create, vec!["ded"]),
+    ] {
+        let mut h = H::new(&format!("fv-stale-{n}")).await;
+        let fs = FetchServer::install(&mut h, |req| {
+            assert_eq!(req["method"], "DELETE");
+            (204, String::new())
+        });
+        let init = ModuleData {
+            account: Some(sample_acct("prim", "tok-prim", [58u8; 32])),
+            owned: vec!["t-stale2".into()],
+            tunnel_accounts: vec![TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-stale2".into(),
+                account: sample_acct("ded", "tok-ded", [59u8; 32]),
+            }],
+            ..ModuleData::default()
+        };
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let live = tunnel_json("t-stale2", "WARP", "162.159.192.1:2408", Some("freevpn"));
+        h.fake.rule("GET", "/tunnels", 200, json!([live]));
+        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaa2"}));
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        let (status, v) = h.post(&format!("/api/m/freevpn/{path}"), &body).await;
+        assert_eq!(status, 200, "{path}: {v}");
+        for _ in &gone {
+            wait_event_reason(&mut events_rx, "account_retired").await;
+        }
+        assert_eq!(m.stop().await, exit::OK);
+        let deleted: Vec<String> = fs
+            .calls()
+            .iter()
+            .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(deleted, gone, "{path}");
+    }
+}
+
+// B60: остановка отменяет запрос к Cloudflare раньше, чем ждёт закрытия сокета, — операция, которая
+// его начала, модуль не держит.
+#[tokio::test]
+async fn freevpn_stop_cancels_cloudflare_request_of_open_operation() {
+    let mut h = H::new("fv-stop-cancel").await;
+    let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let _fs = FetchServer::install(&mut h, move |_| {
+        entered_tx.send(()).unwrap();
+        // Дольше срока остановки в тесте: ответ модулю помочь не должен.
+        let _ = gate.lock().unwrap().recv_timeout(3 * TEST_WAIT_TIMEOUT);
+        (503, String::new())
+    });
+    let m = h.started().await;
+    let client = h
+        .send_and_hold("/api/m/freevpn/account/register", &json!({}))
+        .await;
+    recv_timeout(&mut entered, "POST /reg").await;
+    assert_eq!(m.stop().await, exit::OK);
+    drop(client);
+    release.send(()).unwrap();
+}
+
+// B63: `tunnel.deleted`, пришедший следом за `tunnel.changed`, не теряется при склейке событий.
+#[tokio::test]
+async fn freevpn_deleted_right_after_changed_is_not_lost() {
+    let mut h = H::new("fv-changed-deleted").await;
+    let fs = FetchServer::install(&mut h, |_| (204, String::new()));
+    let held = sample_acct("held", "tok-h", [90u8; 32]);
+    let init = ModuleData {
+        pending_retire: vec![held.clone()],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let mut manual = tunnel_json("t-manua2", "Manual", "198.51.100.1:51820", None);
+    manual["publicKey"] = json!(held.public_key);
+    h.fake.rule("GET", "/tunnels", 200, json!([manual]));
+    let mut reads = h.hits("GET", "/tunnels");
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    // Сведение на старте и первый проход: запись удержана.
+    for _ in 0..2 {
+        recv_timeout(&mut reads, "GET /tunnels на старте").await;
+    }
+    wait_event_reason(&mut events_rx, "ready").await;
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    let id: TunnelId = "t-manua2".parse().unwrap();
+    h.fake.emit(CoreEvent::TunnelChanged { id: id.clone() });
+    h.fake.emit(CoreEvent::TunnelChanged { id: id.clone() });
+    h.fake.emit(CoreEvent::TunnelDeleted { id });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    assert_eq!(fs.calls().len(), 1);
+}
+
+// B62: создание и правка туннеля будят снятие своим маршрутом.
+#[tokio::test]
+async fn freevpn_apply_retires_via_request_route() {
+    for action in ["create", "swap"] {
+        apply_retires_via_request_route(action).await;
+    }
+}
+
+async fn apply_retires_via_request_route(action: &str) {
+    let mut h = H::new(&format!("fv-{action}-route")).await;
+    // Cloudflare доступен только через wg0.
+    let fs = FetchServer::install(&mut h, |req| {
+        if req["interface"] == "wg0" {
+            (204, String::new())
+        } else {
+            (503, String::new())
+        }
+    });
+    let init = ModuleData {
+        account: Some(sample_acct("prim", "tok-prim", [91u8; 32])),
+        pending_retire: vec![sample_acct("stuck", "tok-s", [92u8; 32])],
+        owned: vec!["t-ownaa2".into()],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let own = tunnel_json("t-ownaa2", "WARP", "162.159.192.9:2408", Some("freevpn"));
+    h.fake.rule("GET", "/tunnels", 200, json!([own]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaa2"}));
+    h.fake.rule("PUT", "/tunnels/t-ownaa2", 204, Value::Null);
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    let body = json!({
+        "action": action, "endpoint": "162.159.192.1:2408", "reuseAccount": true,
+        "targetId": "t-ownaa2", "ifname": "wg0", "dns": ["1.1.1.1"],
+    });
+    let (status, v) = h.post("/api/m/freevpn/apply", &body).await;
+    assert_eq!(status, 200, "{action}: {v}");
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(fs.calls().last().unwrap()["url"].as_str().unwrap().ends_with("/reg/stuck"));
+}
+
+// B62: снятие идёт маршрутом запроса, даже если запрос пришёл между готовностью модуля и ответом
+// ядра на `/ready` — раньше запуска снятия.
+#[tokio::test]
+async fn freevpn_request_route_survives_ready_window() {
+    let mut h = H::new("fv-ready-route").await;
+    let fs = FetchServer::install(&mut h, |_| (204, String::new()));
+    let mut core = SilentCore::install(&mut h);
+    core.hold("POST /ready");
+    let init = ModuleData {
+        account: Some(sample_acct("prim", "tok-prim", [84u8; 32])),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.spawn();
+    recv_timeout(&mut core.held, "POST /ready").await;
+
+    let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
+    let (status, v) = h.post("/api/m/freevpn/account/delete", &route).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(fs.calls().is_empty(), "снятие раньше ответа на /ready");
+    core.release.notify_one();
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    let calls = fs.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0]["interface"], "wg0");
+}
+
+// B62: остаток неудачной регистрации снимается маршрутом той операции, что его нашла; отклонённый
+// импорт снятие ждущих не будит, но найденный им остаток — будит.
+#[tokio::test]
+async fn freevpn_leftover_registration_retired_via_request_route() {
+    let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
+    for (n, (path, body, want, iface)) in [
+        ("register", route.clone(), 200, json!("wg0")),
+        ("delete", route, 200, json!("wg0")),
+        ("import", json!({"raw": "мусор"}), 400, Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut h = H::new(&format!("fv-leftover-{n}")).await;
+        let broken = Arc::new(AtomicBool::new(true));
+        let broken_in = broken.clone();
+        let fs = FetchServer::install(&mut h, move |req| {
+            let broken = broken_in.load(Ordering::SeqCst);
+            match (req["method"].as_str().unwrap(), broken) {
+                ("POST", true) => (200, reg_disabled_json("left", "tok-left")),
+                ("POST", false) => (200, reg_ok_json("good", "tok-good")),
+                ("PATCH", _) => (400, String::new()),
+                (_, true) => (503, String::new()),
+                (_, false) => (204, String::new()),
+            }
+        });
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let (status, _) = h.post("/api/m/freevpn/account/register", &json!({})).await;
+        assert_ne!(status, 200);
+        let disk: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(disk.pending_register.as_ref().unwrap().id, "left");
+
+        broken.store(false, Ordering::SeqCst);
+        let before = fs.calls().len();
+        let (status, v) = h.post(&format!("/api/m/freevpn/account/{path}"), &body).await;
+        assert_eq!(status, want, "{path}: {v}");
+        wait_event_reason(&mut events_rx, "account_retired").await;
+        assert_eq!(m.stop().await, exit::OK);
+        let deletes: Vec<Value> = fs.calls()[before..]
+            .iter()
+            .filter(|c| c["method"] == "DELETE")
+            .map(|c| c["interface"].clone())
+            .collect();
+        assert_eq!(deletes, [iface], "{path}");
+    }
+}
+
+// Остановка не ждёт ответа ядра: оно молчит на запрос снятия, сведения, HTTP-операции или события.
+#[tokio::test]
+async fn freevpn_stop_does_not_wait_for_silent_core() {
+    for (n, (request, trigger)) in [
+        ("GET /tunnels", "tunnel.deleted"),
+        ("GET /tunnels", "tunnel.changed"),
+        ("GET /tunnels", "account/delete"),
+        ("POST /events", "tunnel.deleted"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut h = H::new(&format!("fv-silent-{n}")).await;
+        let _fs = FetchServer::install(&mut h, |req| panic!("запрос к Cloudflare: {req}"));
+        let mut core = SilentCore::install(&mut h);
+        let id: TunnelId = "t-silent".parse().unwrap();
+        let init = ModuleData {
+            owned: vec![id.to_string()],
+            tunnel_accounts: vec![TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: id.to_string(),
+                account: sample_acct("ded", "tok-ded", [85u8; 32]),
+            }],
+            ..ModuleData::default()
+        };
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let live = tunnel_json("t-silent", "WARP", "162.159.192.1:2408", Some("freevpn"));
+        h.fake.rule("GET", "/tunnels", 200, json!([live]));
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut events_rx, "ready").await;
+
+        core.hold(request);
+        let mut client = None;
+        match trigger {
+            "tunnel.deleted" => h.fake.emit(CoreEvent::TunnelDeleted { id }),
+            "tunnel.changed" => h.fake.emit(CoreEvent::TunnelChanged { id }),
+            path => {
+                let path = format!("/api/m/freevpn/{path}");
+                client = Some(h.send_and_hold(&path, &json!({})).await);
+            }
+        }
+        recv_timeout(&mut core.held, request).await;
+        assert_eq!(m.stop().await, exit::OK, "{request} по {trigger}");
+        drop(client);
+        // Неснятая регистрация — на диске: снимет следующий запуск.
+        let disk = std::fs::read_to_string(h.data()).unwrap();
+        assert!(disk.contains("tok-ded"), "{request} по {trigger}");
+    }
+}
+
+// B62: пачка `tunnel.deleted` при недоступном Cloudflare — не больше двух проходов снятия, а не
+// по проходу на событие.
+#[tokio::test]
+async fn freevpn_burst_of_deleted_does_not_multiply_deletes() {
+    let mut h = H::new("fv-burst").await;
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(Some(gate));
+    let fs = FetchServer::install(&mut h, move |req| {
+        // Первый `DELETE` держит проход, пока модуль не обработает все события.
+        if let Some(gate) = gate.lock().unwrap().take() {
+            let _ = gate.recv_timeout(TEST_WAIT_TIMEOUT);
+        }
+        // Удаётся только `last` и только последним сигналом — запросом с маршрутом.
+        if req["url"].as_str().unwrap().ends_with("/reg/last") && req["interface"] == "wg0" {
+            (204, String::new())
+        } else {
+            (503, "cf down".to_owned())
+        }
+    });
+    let own = [("t-burst2", "r0"), ("t-burst3", "r1"), ("t-burst4", "r2"), ("t-burst5", "last")];
+    let init = ModuleData {
+        owned: own.iter().map(|(t, _)| (*t).into()).collect(),
+        tunnel_accounts: (0u8..)
+            .zip(own)
+            .map(|(i, (t, reg))| TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: t.into(),
+                account: sample_acct(reg, "tok-burst", [80 + i; 32]),
+            })
+            .collect(),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let live = own.map(|(t, _)| tunnel_json(t, t, "162.159.192.1:2408", Some("freevpn")));
+    h.fake.rule("GET", "/tunnels", 200, json!(live));
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    for (t, _) in own {
+        h.fake.emit(CoreEvent::TunnelDeleted { id: t.parse().unwrap() });
+    }
+    for _ in own {
+        wait_event_reason(&mut events_rx, "tunnel_deleted").await;
+    }
+    let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
+    let (status, v) = h.post("/api/m/freevpn/account/delete", &route).await;
+    assert_eq!(status, 200, "{v}");
+    release.send(()).unwrap();
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    let calls = fs.calls();
+    for reg in ["r0", "r1", "r2"] {
+        let n = calls
+            .iter()
+            .filter(|c| c["url"].as_str().unwrap().ends_with(&format!("/reg/{reg}")))
+            .count();
+        // Проход — запрос на основной и запасной хосты.
+        assert!((1..=4).contains(&n), "{reg}: {n}");
+    }
+}
+
+// B63: регистрация ждёт в `pendingRetire`, пока её ключом пользуется туннель ядра, и снимается,
+// когда его удалили: по `tunnel.deleted` чужого туннеля и по `connected` после обрыва событий.
+#[tokio::test]
+async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
+    let mut h = H::new("fv-held").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "DELETE");
+        (204, String::new())
+    });
+    let deleted = || -> Vec<String> {
+        fs.calls()
+            .iter()
+            .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap().to_owned())
+            .collect()
+    };
+    let pending = |h: &H| -> Vec<String> {
+        let d: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        d.pending_retire.iter().map(|a| a.id.clone()).collect()
+    };
+    let by_office = sample_acct("by-office", "tok-b", [71u8; 32]);
+    let by_manual = sample_acct("by-manual", "tok-m", [72u8; 32]);
+    let old = sample_acct("old", "tok-old", [73u8; 32]);
+    let gone = |id: &str, account: &WarpAccount| TunnelAccount {
+        tunnel_mode: TargetMode::Kernel,
+        tunnel_id: id.into(),
+        account: account.clone(),
+    };
+    // Свои туннели t-gone22 и t-gone33 удалены, пока модуль не работал; ключ первого живёт в чужом.
+    let init = ModuleData {
+        account: Some(old.clone()),
+        pending_retire: vec![by_office.clone()],
+        owned: vec!["t-gone22".into(), "t-gone33".into()],
+        tunnel_accounts: vec![
+            gone("t-gone22", &by_manual),
+            gone("t-gone33", &sample_acct("free", "tok-f", [74u8; 32])),
+        ],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let foreign = |id, name, by, key: &str| {
+        let mut t = tunnel_json(id, name, "198.51.100.1:51820", by);
+        t["publicKey"] = json!(key);
+        t
+    };
+    let office = foreign("t-office", "Office", Some("hello"), &by_office.public_key);
+    let spare = foreign("t-spare2", "Spare", None, &old.public_key);
+    let manual = foreign("t-manua2", "Manual", None, &by_manual.public_key);
+    h.fake.rule("GET", "/tunnels", 200, json!([office, spare, manual]));
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+
+    // `free` — последний в списке: до него проход пропустил удержанные.
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(deleted(), ["free"]);
+    assert_eq!(pending(&h), ["by-office", "by-manual"]);
+
+    // Импорт на место аккаунта, чей ключ занят: прежняя регистрация тоже ждёт.
+    let (new_priv, _) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([75u8; 32]);
+    let raw = json!({"id": "imp", "token": "tok-imp", "privateKey": new_priv}).to_string();
+    let mut reads = h.hits("GET", "/tunnels");
+    let (status, v) = h
+        .post("/api/m/freevpn/account/import", &json!({"raw": raw}))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(pending(&h), ["by-office", "by-manual", "old"]);
+    // Ответы ядра меняем между проходами: чтение самого импорта и по одному на запись.
+    for _ in 0..4 {
+        recv_timeout(&mut reads, "GET /tunnels после импорта").await;
+    }
+
+    h.fake.rule("GET", "/tunnels", 200, json!([office, spare]));
+    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-manua2".parse().unwrap() });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(deleted(), ["free", "by-manual"]);
+    for _ in 0..3 {
+        recv_timeout(&mut reads, "GET /tunnels после tunnel.deleted").await;
+    }
+
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.drop_events();
+    for _ in 0..2 {
+        wait_event_reason(&mut events_rx, "account_retired").await;
+    }
+    assert_eq!(deleted(), ["free", "by-manual", "by-office", "old"]);
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(pending(&h).is_empty());
+}
+
+// B10: `.conf` с ключом регистрации, ждущей снятия, возвращает её в работу вместе с токеном и
+// лицензией; пока её `DELETE` выполняется — 409.
+#[tokio::test]
+async fn freevpn_conf_import_revives_registration_waiting_for_retire() {
+    let mut h = H::new("fv-revive").await;
+    let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(Some(gate));
+    let fs = FetchServer::install(&mut h, move |req| {
+        assert_eq!(req["method"], "DELETE");
+        if req["url"].as_str().unwrap().ends_with("/reg/last") {
+            return (204, String::new());
+        }
+        if let Some(gate) = gate.lock().unwrap().take() {
+            entered_tx.send(()).unwrap();
+            let _ = gate.recv_timeout(TEST_WAIT_TIMEOUT);
+        }
+        (503, "cf down".to_owned())
+    });
+    let mut waiting = sample_acct("waiting", "tok-w", [95u8; 32]);
+    waiting.license = "LIC-W".into();
+    waiting.account_type = "unlimited".into();
+    waiting.warp_plus = true;
+    let init = ModuleData {
+        pending_retire: vec![waiting.clone(), sample_acct("last", "tok-l", [96u8; 32])],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    recv_timeout(&mut entered, "DELETE /reg/waiting").await;
+
+    let conf = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = 172.16.0.7/32\n[Peer]\nPublicKey = {WARP_PEER_PUBLIC_KEY}\n",
+        waiting.private_key
+    );
+    let body = json!({"raw": conf});
+    let (status, v) = h.post("/api/m/freevpn/account/import", &body).await;
+    assert_eq!(status, 409, "{v}");
+    release.send(()).unwrap();
+    // `last` снимается после `waiting`: его `DELETE` уже закончился отказом.
+    wait_event_reason(&mut events_rx, "account_retired").await;
+
+    let (status, v) = h.post("/api/m/freevpn/account/import", &body).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(m.stop().await, exit::OK);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let got = disk.account.as_ref().unwrap();
+    assert_eq!((got.id.as_str(), got.token.as_str()), ("waiting", "tok-w"));
+    assert_eq!((got.license.as_str(), got.account_type.as_str()), ("LIC-W", "unlimited"));
+    assert!(got.warp_plus && got.has_token);
+    assert_eq!(got.token_origin, TokenOrigin::Official);
+    assert_eq!(got.address_v4, "172.16.0.7");
+    assert!(disk.pending_retire.is_empty());
+    // Два хоста на `waiting` и один `last`: ставшую рабочей регистрацию больше не снимают.
+    assert_eq!(fs.calls().len(), 3);
+}
+
+// B63: занятость ключа читается перед каждым `DELETE` — чужой туннель появился, пока снималась
+// предыдущая запись. О пропущенном — одна строка журнала на проход, с именами всех туннелей.
+#[tokio::test]
+async fn freevpn_key_is_checked_before_each_delete() {
+    let mut h = H::new("fv-key-each").await;
+    let by_office = sample_acct("by-office", "tok-o", [86u8; 32]);
+    let second = sample_acct("second", "tok-2", [87u8; 32]);
+    let foreign = |id, name, acct: &WarpAccount| {
+        let mut t = tunnel_json(id, name, "198.51.100.1:51820", None);
+        t["publicKey"] = json!(acct.public_key);
+        t
+    };
+    let office = foreign("t-office", "Office", &by_office);
+    let manual = foreign("t-manua2", "Manual", &second);
+    h.fake.rule("GET", "/tunnels", 200, json!([office]));
+    let fake = h.fake.clone();
+    let fs = FetchServer::install(&mut h, move |req| {
+        if req["url"].as_str().unwrap().ends_with("/reg/first") {
+            fake.rule("GET", "/tunnels", 200, json!([office, manual]));
+        }
+        (204, String::new())
+    });
+    let init = ModuleData {
+        pending_retire: vec![
+            by_office,
+            sample_acct("first", "tok-1", [88u8; 32]),
+            second,
+            sample_acct("last", "tok-l", [89u8; 32]),
+        ],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    awgm_proto::log::take_lines();
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    for _ in 0..2 {
+        wait_event_reason(&mut events_rx, "account_retired").await;
+    }
+    assert_eq!(m.stop().await, exit::OK);
+
+    let calls = fs.calls();
+    let deleted: Vec<&str> = calls
+        .iter()
+        .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap())
+        .collect();
+    assert_eq!(deleted, ["first", "last"]);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let left: Vec<&str> = disk.pending_retire.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(left, ["by-office", "second"]);
+    let lines = awgm_proto::log::take_lines();
+    let held: Vec<&String> = lines.iter().filter(|l| l.contains("ключами")).collect();
+    assert_eq!(
+        held,
+        ["I регистрации WARP не сняты: их ключами пользуются туннели: Manual, Office"]
+    );
+}
+
+// B63: ядро не ответило на `GET /tunnels` — проход пропущен, запись цела и снова сверяется с
+// туннелями на следующем проходе.
+#[tokio::test]
+async fn freevpn_core_failure_skips_retire_and_keeps_records() {
+    let mut h = H::new("fv-core-fail").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "DELETE");
+        (204, String::new())
+    });
+    let first = sample_acct("first", "tok-1", [76u8; 32]);
+    let own = |id: &str, account: &WarpAccount| TunnelAccount {
+        tunnel_mode: TargetMode::Kernel,
+        tunnel_id: id.into(),
+        account: account.clone(),
+    };
+    let init = ModuleData {
+        owned: vec!["t-first2".into(), "t-second".into()],
+        tunnel_accounts: vec![
+            own("t-first2", &first),
+            own("t-second", &sample_acct("second", "tok-2", [77u8; 32])),
+        ],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let live = |id| tunnel_json(id, "WARP", "162.159.192.1:2408", Some("freevpn"));
+    h.fake.rule("GET", "/tunnels", 200, json!([live("t-first2"), live("t-second")]));
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+
+    let mut reads = h.hits("GET", "/tunnels");
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        500,
+        json!({"code": "internal", "message": "core busy"}),
+    );
+    awgm_proto::log::take_lines();
+    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-first2".parse().unwrap() });
+    recv_timeout(&mut reads, "GET /tunnels перед снятием").await;
+
+    // Ядро отвечает снова: ключ `first` теперь у чужого туннеля, снимается только `second`.
+    let mut manual = tunnel_json("t-manua2", "Manual", "198.51.100.1:51820", None);
+    manual["publicKey"] = json!(first.public_key);
+    h.fake.rule("GET", "/tunnels", 200, json!([manual]));
+    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-second".parse().unwrap() });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    let urls: Vec<Value> = fs.calls().iter().map(|c| c["url"].clone()).collect();
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    assert!(urls[0].as_str().unwrap().ends_with("/reg/second"), "{urls:?}");
+    let lines = awgm_proto::log::take_lines();
+    assert!(
+        lines.iter().any(|l| l.starts_with("W ") && l.contains("core busy")),
+        "{lines:?}"
+    );
+    assert_eq!(m.stop().await, exit::OK);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(disk.pending_retire.len(), 1);
+    assert_eq!(disk.pending_retire[0].id, "first");
+}
+
+// Сквозной HTTP API WARP: state, targets (link.kernel), частичный config, импорт с маршрутом
+// в warpApiRoute, лицензия + пустая лицензия 400, addressV4 при создании, reuse + 409,
+// swap с сохранением qlen и persistentKeepalive, один PUT при переименовании + чужой 403,
+// export, local_public_key после сброса, delete с проверкой снятия warpApiRoute.
+#[tokio::test]
+async fn freevpn_http_api_end_to_end_warp() {
+    let mut h = H::new("fv-e2e").await;
+    let fs = FetchServer::install(&mut h, |req| match req["method"].as_str().unwrap_or("") {
+        "PUT" => (200, "{}".to_owned()),
+        "GET" => (
+            200,
+            json!({"account_type":"unlimited","warp_plus":true,"quota":100}).to_string(),
+        ),
+        "DELETE" => (204, String::new()),
+        _ => (200, "{}".to_owned()),
+    });
+
+    let foreign = tunnel_json("t-forgn2", "Foreign WARP", "162.159.192.9:2408", None);
+    let mut orphan_own = tunnel_json("t-orphna", "Old After Reset", "162.159.192.8:2408", Some("freevpn"));
+    orphan_own["interface"]["addresses"] = json!(["172.16.0.55/32"]);
+    h.fake
+        .rule("GET", "/tunnels", 200, json!([foreign.clone(), orphan_own.clone()]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-ownaaa"}));
+    h.fake.rule("PUT", "/tunnels/t-ownaaa", 204, Value::Null);
+
+    let m = h.started().await;
+
+    let (s, st) = h.get("/api/m/freevpn/status").await;
+    assert_eq!(
+        (s, st["module"].as_str(), st["ready"].as_bool()),
+        (200, Some("freevpn"), Some(true))
+    );
+
+    // Частичный POST /config и отказ на неподдерживаемый профиль сигнатуры.
+    let (s_bad, v_bad) = h
+        .post(
+            "/api/m/freevpn/config",
+            &json!({"awg": {"signatureProfile": "quic_initial"}}),
+        )
+        .await;
+    assert_eq!((s_bad, v_bad["code"].as_str()), (400, Some("freevpn.invalid_input")));
+
+    let (s_c1, c1) = h
+        .post("/api/m/freevpn/config", &json!({"autoRename": false}))
+        .await;
+    assert_eq!(s_c1, 200);
+    assert_eq!(c1["autoRename"], false);
+    assert_eq!(c1["awg"]["signatureProfile"], "none");
+
+    let (s_c2, c2) = h
+        .post("/api/m/freevpn/config", &json!({"awg": {"jc": 6}}))
+        .await;
+    assert_eq!(s_c2, 200);
+    assert_eq!(c2["autoRename"], false, "второе сохранение не затёрло autoRename");
+    assert_eq!(c2["awg"]["jc"], 6);
+
+    // Импорт с маршрутом (ifname, dns) сохраняет маршрут в config.warpApiRoute.
+    let (priv_k, _pub_k) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([41u8; 32]);
+    let import_json = json!({
+        "id": "imp-e2e",
+        "token": "tok-e2e",
+        "privateKey": priv_k
+    })
+    .to_string();
+    let (s_imp, imp) = h
+        .post(
+            "/api/m/freevpn/account/import",
+            &json!({"raw": import_json, "ifname": "opkgtun3", "dns": ["1.1.1.1"]}),
+        )
+        .await;
+    assert_eq!(s_imp, 200);
+    assert_eq!(imp["hasToken"], true);
+    assert_eq!(imp["tokenOrigin"], "official");
+    let (_s_st, st_after_imp) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(
+        st_after_imp["config"]["warpApiRoute"],
+        json!({"ifname": "opkgtun3", "dns": ["1.1.1.1"]}),
+        "маршрут при импорте должен сохраниться в warpApiRoute"
+    );
+
+    // Пустая лицензия -> 400.
+    let (s_empty_lic, v_empty_lic) = h
+        .post("/api/m/freevpn/account/license", &json!({"license": "   "}))
+        .await;
+    assert_eq!(
+        (s_empty_lic, v_empty_lic["code"].as_str()),
+        (400, Some("freevpn.invalid_input"))
+    );
+
+    // Лицензия берёт сохранённый warpApiRoute.
+    let (s_lic, lic) = h
+        .post("/api/m/freevpn/account/license", &json!({"license": "WARP-PLUS-KEY"}))
+        .await;
+    assert_eq!(s_lic, 200);
+    assert_eq!(lic["warpPlus"], true);
+    let lic_calls = fs.calls();
+    assert_eq!(lic_calls[0]["interface"], "opkgtun3");
+    assert_eq!(lic_calls[0]["dns"], json!(["1.1.1.1"]));
+    assert_eq!(WARP_API_TIMEOUT_SEC, 15);
+    assert_eq!(lic_calls[0]["timeoutSec"], 15);
+
+    // Занятый addressV4 (172.16.0.55) при создании отклоняется 409 freevpn.address_in_use.
+    let (s_addr_busy, v_addr_busy) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.1:2408",
+                "mode": "kernel",
+                "addressV4": "172.16.0.55",
+                "reuseAccount": true
+            }),
+        )
+        .await;
+    assert_eq!(
+        (s_addr_busy, v_addr_busy["code"].as_str()),
+        (409, Some("freevpn.address_in_use"))
+    );
+
+    // orphan_own (createdBy=freevpn, но нет в tunnelAccounts) НЕ блокирует reuseAccount=true.
+    let (s_cr, cr) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.1:2408",
+                "mode": "kernel",
+                "name": "WARP",
+                "protocol": "awg",
+                "reuseAccount": true
+            }),
+        )
+        .await;
+    assert_eq!(s_cr, 200);
+    assert_eq!(cr["tunnelId"], "t-ownaaa");
+    assert_eq!(cr["accountReused"], true);
+
+    // Обновляем список туннелей в фейке: теперь t-ownaaa жив с qlen=1000 и persistentKeepalive="25-35".
+    let mut own = tunnel_json("t-ownaaa", "WARP", "162.159.192.1:2408", Some("freevpn"));
+    own["interface"]["awg"]["qlen"] = json!(1000);
+    own["peer"]["persistentKeepalive"] = json!("25-35");
+    h.fake.rule("GET", "/tunnels", 200, json!([foreign, orphan_own.clone(), own.clone()]));
+
+    // Второй reuseAccount=true на том же ключе -> 409 freevpn.key_in_use.
+    let (s_dup, dup) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.2:2408",
+                "mode": "kernel",
+                "reuseAccount": true
+            }),
+        )
+        .await;
+    assert_eq!((s_dup, dup["code"].as_str()), (409, Some("freevpn.key_in_use")));
+
+    // Swap на чужой туннель -> 403 freevpn.not_owned.
+    let (s_for, v_for) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "swap",
+                "mode": "kernel",
+                "targetId": "t-forgn2",
+                "endpoint": "162.159.192.3:2408"
+            }),
+        )
+        .await;
+    assert_eq!((s_for, v_for["code"].as_str()), (403, Some("freevpn.not_owned")));
+
+    // Swap на собственный туннель с protocol=awg сохраняет qlen=1000, persistentKeepalive="25-35"
+    // и применяет global AWG.
+    let mut put_hits = h.hits("PUT", "/tunnels/t-ownaaa");
+    let (s_sw, sw) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "swap",
+                "mode": "kernel",
+                "targetId": "t-ownaaa",
+                "endpoint": "162.159.192.4:2408",
+                "protocol": "awg"
+            }),
+        )
+        .await;
+    assert_eq!(s_sw, 200);
+    assert_eq!(sw["endpoint"], "162.159.192.4:2408");
+    let put = recv_timeout(&mut put_hits, "PUT /tunnels/t-ownaaa").await;
+    assert_eq!(put.body["interface"]["awg"]["qlen"], 1000, "swap awg обязан сохранить qlen");
+    assert_eq!(put.body["interface"]["awg"]["jc"], 6);
+    assert_eq!(put.body["interface"]["awg"]["jmin"], 40);
+    assert_eq!(put.body["interface"]["awg"]["h1"], "1");
+    assert_eq!(put.body["peer"]["endpoint"], "162.159.192.4:2408");
+    assert_eq!(
+        put.body["peer"]["persistentKeepalive"], "25-35",
+        "swap awg обязан сохранить persistentKeepalive"
+    );
+    assert!(put.body.get("name").is_none());
+
+    // Swap с protocol=wg также сохраняет qlen=1000 и persistentKeepalive="25-35".
+    let (s_wg, _) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "swap",
+                "mode": "kernel",
+                "targetId": "t-ownaaa",
+                "endpoint": "162.159.192.5:2408",
+                "protocol": "wg"
+            }),
+        )
+        .await;
+    assert_eq!(s_wg, 200);
+    let put_wg = recv_timeout(&mut put_hits, "PUT /tunnels/t-ownaaa wg").await;
+    assert_eq!(put_wg.body["interface"]["awg"]["qlen"], 1000, "swap wg обязан сохранить qlen");
+    assert_eq!(put_wg.body["interface"]["awg"]["jc"], 0);
+    assert_eq!(
+        put_wg.body["peer"]["persistentKeepalive"], "25-35",
+        "swap wg обязан сохранить persistentKeepalive"
+    );
+
+    // Swap с autoRename=true и новым colo отправляет ОДИН PUT с `name` и `peer` в том же теле.
+    let (s_ar, _) = h
+        .post("/api/m/freevpn/config", &json!({"autoRename": true}))
+        .await;
+    assert_eq!(s_ar, 200);
+    let puts_before_rename = h
+        .fake
+        .requests()
+        .iter()
+        .filter(|r| r.method == "PUT" && r.path == "/tunnels/t-ownaaa")
+        .count();
+    let (s_ren, sw_ren) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "swap",
+                "mode": "kernel",
+                "targetId": "t-ownaaa",
+                "endpoint": "162.159.192.6:2408",
+                "colo": "FRA"
+            }),
+        )
+        .await;
+    assert_eq!(s_ren, 200);
+    assert_eq!(sw_ren["name"], "WARP FRA");
+    assert_eq!(sw_ren["endpoint"], "162.159.192.6:2408");
+    let put_ren = recv_timeout(&mut put_hits, "единый PUT /tunnels/t-ownaaa с name").await;
+    assert_eq!(put_ren.body["name"], "WARP FRA");
+    assert_eq!(put_ren.body["peer"]["endpoint"], "162.159.192.6:2408");
+    assert_eq!(put_ren.body["peer"]["persistentKeepalive"], "25-35");
+    let puts_after_rename = h
+        .fake
+        .requests()
+        .iter()
+        .filter(|r| r.method == "PUT" && r.path == "/tunnels/t-ownaaa")
+        .count();
+    assert_eq!(
+        puts_after_rename - puts_before_rename,
+        1,
+        "смена сервера с новым именем обязана делать ровно один PUT"
+    );
+
+    // GET /targets отдаёт link.kernel ("opkgtun3"), а не link.ndms ("OpkgTun3").
+    let (s_t, targets) = h.get("/api/m/freevpn/targets").await;
+    assert_eq!(s_t, 200);
+    assert!(targets["usedIpv4"].as_array().unwrap().contains(&json!("172.16.0.2")));
+    let target_items = targets["targets"].as_array().unwrap();
+    assert!(
+        !target_items.is_empty(),
+        "список targets не должен быть пустым"
+    );
+    for item in target_items {
+        assert_eq!(item["iface"], "opkgtun3", "iface должен быть link.kernel");
+    }
+    let source_items = targets["obfuscationSources"].as_array().unwrap();
+    assert!(
+        !source_items.is_empty(),
+        "список obfuscationSources не должен быть пустым"
+    );
+    for src in source_items {
+        assert_eq!(src["iface"], "opkgtun3", "obfuscationSource.iface должен быть link.kernel");
+    }
+
+    // Export .conf возвращает конфиг.
+    let (s_exp, exp) = h
+        .post(
+            "/api/m/freevpn/export",
+            &json!({"endpoint": "162.159.192.4:2408", "colo": "FRA"}),
+        )
+        .await;
+    assert_eq!(s_exp, 200);
+    assert_eq!(exp["filename"], "warp-fra.conf");
+
+    // Удаление аккаунта пока ключ занят -> 409 freevpn.key_in_use.
+    let (s_del_busy, del_busy) = h.post("/api/m/freevpn/account/delete", &json!({})).await;
+    assert_eq!((s_del_busy, del_busy["code"].as_str()), (409, Some("freevpn.key_in_use")));
+
+    // Сброс warpApiRoute в настройках немедленно снимает маршрут для последующего DELETE.
+    let (s_clr, _) = h
+        .post("/api/m/freevpn/config", &json!({"warpApiRoute": null}))
+        .await;
+    assert_eq!(s_clr, 200);
+
+    // В ядре остался orphan_own (без записи в tunnelAccounts), но t-ownaaa удалён -> delete 200.
+    h.fake.rule("GET", "/tunnels", 200, json!([orphan_own]));
+    let mut events_rx = h.hits("POST", "/events");
+    let (s_del, del) = h.post("/api/m/freevpn/account/delete", &json!({})).await;
+    assert_eq!((s_del, del["deleted"].as_bool()), (200, Some(true)));
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    let del_call = fs.calls().into_iter().last().unwrap();
+    assert_eq!(del_call["method"], "DELETE");
+    assert!(
+        del_call.get("interface").is_none() || del_call["interface"].is_null(),
+        "после сброса warpApiRoute запрос DELETE не должен привязываться к старому маршруту: {del_call}"
+    );
+    let disk_after_del: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert!(
+        disk_after_del.pending_retire.is_empty(),
+        "после успешного DELETE удалённый аккаунт убирается из pendingRetire"
+    );
+
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// Тесты выделенного аккаунта при создании: reuseAccount=false через HTTP, отказ ядра с откатом,
+// неопределённый отказ (оба исхода, игнорирование чужих туннелей без `createdBy == "freevpn"`,
+// хвост pendingCreate без ложного 409) и восстановление после падения (включая переименованный туннель).
+#[tokio::test]
+async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() {
+    let mut h = H::new("fv-ded-http").await;
+    let reg_seq = Arc::new(AtomicUsize::new(0));
+    let reg_seq_in = reg_seq.clone();
+    let fs = FetchServer::install(&mut h, move |req| {
+        let m = req["method"].as_str().unwrap_or("");
+        let url = req["url"].as_str().unwrap_or("");
+        match m {
+            "POST" if url.ends_with("/reg") => {
+                let n = reg_seq_in.fetch_add(1, Ordering::Relaxed) + 1;
+                (200, reg_ok_json(&format!("ded-{n}"), &format!("tok-{n}")))
+            }
+            "PUT" => (200, "{}".to_owned()),
+            "GET" => (
+                200,
+                json!({"account_type": "unlimited", "warp_plus": true, "quota": 500}).to_string(),
+            ),
+            "DELETE" => (204, String::new()),
+            _ => (200, "{}".to_owned()),
+        }
+    });
+
+    let mut primary = sample_acct("prim-1", "tok-p1", [61u8; 32]);
+    primary.warp_plus = true;
+    primary.account_type = "unlimited".to_owned();
+    primary.license = "PAID-KEY-1".to_owned();
+    let init = ModuleData {
+        account: Some(primary.clone()),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+    // 1. Успешный reuseAccount=false через HTTP (с переносом лицензии и сборкой CreateBody напрямую).
+    let mut post_hits = h.hits("POST", "/tunnels");
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-dedaaa"}));
+
+    let m = h.started().await;
+    let (s1, v1) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.1:2408",
+                "colo": "HEL",
+                "mode": "kernel",
+                "protocol": "awg",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(s1, 200);
+    assert_eq!(v1["tunnelId"], "t-dedaaa");
+    assert_eq!(v1["name"], "WARP HEL");
+    assert_eq!(v1["accountReused"], false);
+    assert!(v1.get("warnings").is_none());
+    let create_req = recv_timeout(&mut post_hits, "POST /tunnels").await;
+    assert_ne!(
+        create_req.body["interface"]["privateKey"],
+        primary.private_key,
+        "при reuseAccount=false туннель получает отдельный ключ"
+    );
+    assert_eq!(create_req.body["backend"], "kernel");
+    assert_eq!(create_req.body["enabled"], true, "созданный по кнопке туннель сразу включён");
+    let (_st_s, st1) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(st1["tunnelAccounts"][0]["tunnelId"], "t-dedaaa");
+    assert_eq!(st1["tunnelAccounts"][0]["account"]["id"], "ded-1");
+    assert_eq!(st1["tunnelAccounts"][0]["account"]["warpPlus"], true);
+
+    // 2. Определённый отказ ядра (400) -> откат временной регистрации через DELETE /reg/ded-2.
+    let tun1 = tunnel_json("t-dedaaa", "WARP HEL", "162.159.192.1:2408", Some("freevpn"));
+    h.fake.rule("GET", "/tunnels", 200, json!([tun1.clone()]));
+    h.fake.rule(
+        "POST",
+        "/tunnels",
+        400,
+        json!({"code": "invalid_body", "message": "bad tunnel"}),
+    );
+    let (s2, v2) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.2:2408",
+                "mode": "kernel",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!((s2, v2["code"].as_str()), (400, Some("freevpn.invalid_input")));
+    assert!(
+        fs.calls()
+            .iter()
+            .any(|c| c["method"] == "DELETE" && c["url"].as_str().unwrap().ends_with("/reg/ded-2")),
+        "при определённом отказе ядра временная регистрация должна быть снята"
+    );
+    let disk_after_400: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert!(
+        disk_after_400.pending_create.is_none(),
+        "при определённом отказе ядра pendingCreate должен быть снят с диска"
+    );
+
+    // 3. Неопределённый отказ ядра (500), но туннель появился в ядре (переименованный пользователем),
+    //    причём в списке ядра ПЕРЕД ним стоят чужие туннели (без createdBy и от другого модуля).
+    let fake_amb = h.fake.clone();
+    let tun1_amb = tun1.clone();
+    h.fake.on("POST", "/tunnels", move |_| {
+        let foreign_manual =
+            tunnel_json("t-forgnx", "Manual New", "198.51.100.11:51820", None);
+        let foreign_other_mod =
+            tunnel_json("t-hellox", "Other Module", "198.51.100.12:51820", Some("hello"));
+        let created_renamed =
+            tunnel_json("t-ambiga", "Renamed Immediately", "1.2.3.4:51820", Some("freevpn"));
+        fake_amb.rule(
+            "GET",
+            "/tunnels",
+            200,
+            json!([tun1_amb.clone(), foreign_manual, foreign_other_mod, created_renamed]),
+        );
+    });
+    h.fake.rule(
+        "POST",
+        "/tunnels",
+        500,
+        json!({"code": "internal", "message": "timeout"}),
+    );
+    let post_count_before = h
+        .fake
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/tunnels")
+        .count();
+    let (s3, v3) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.3:2408",
+                "mode": "kernel",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(s3, 200);
+    assert_eq!(v3["tunnelId"], "t-ambiga");
+    let post_count_after = h
+        .fake
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/tunnels")
+        .count();
+    assert_eq!(
+        post_count_after - post_count_before,
+        1,
+        "при неопределённом сбое повторного POST /tunnels быть не должно"
+    );
+    assert!(
+        !fs.calls()
+            .iter()
+            .any(|c| c["method"] == "DELETE" && c["url"].as_str().unwrap().ends_with("/reg/ded-3")),
+        "созданный туннель найден — его регистрацию снимать нельзя"
+    );
+    assert_eq!(m.stop().await, exit::OK);
+
+    // 4. Неопределённый отказ ядра (500), наш туннель НЕ появился, но в ядре есть чужие туннели
+    //    (createdBy=None и createdBy="hello") -> чужие не захватываются, откат DELETE;
+    //    а затем 500 на POST и 500 на GET -> хвост pendingCreate сводится следующим POST /apply без 409.
+    let mut h2 = H::new("fv-amb-none").await;
+    let reg_seq2 = Arc::new(AtomicUsize::new(0));
+    let reg_seq2_in = reg_seq2.clone();
+    let (del_amb2_tx, mut del_amb2_rx) = mpsc::unbounded_channel::<()>();
+    let fs2 = FetchServer::install(&mut h2, move |req| match req["method"].as_str().unwrap_or("") {
+        "POST" => {
+            let n = reg_seq2_in.fetch_add(1, Ordering::Relaxed) + 1;
+            (200, reg_ok_json(&format!("amb-{n}"), &format!("tok-a{n}")))
+        }
+        "DELETE" => {
+            if req["url"].as_str().is_some_and(|u| u.ends_with("/reg/amb-2")) {
+                let _ = del_amb2_tx.send(());
+            }
+            (204, String::new())
+        }
+        _ => (200, "{}".to_owned()),
+    });
+    std::fs::write(
+        h2.data(),
+        serde_json::to_vec_pretty(&ModuleData {
+            account: Some(sample_acct("p2", "tp2", [62u8; 32])),
+            ..ModuleData::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let foreign_tunnels = json!([
+        tunnel_json("t-forgn6", "User Created", "198.51.100.1:51820", None),
+        tunnel_json("t-other6", "Other Mod", "198.51.100.2:51820", Some("hello")),
+    ]);
+    // В начальном GET /tunnels чужих ещё нет — они появляются во время POST /tunnels,
+    // поэтому не попадают в known_ids и по-настоящему проверяют фильтр `createdBy == "freevpn"`.
+    h2.fake.rule("GET", "/tunnels", 200, json!([]));
+    h2.fake.rule(
+        "POST",
+        "/tunnels",
+        500,
+        json!({"code": "internal", "message": "boom"}),
+    );
+    let post_step2 = Arc::new(AtomicUsize::new(0));
+    let fake_h2 = h2.fake.clone();
+    let foreign_on_post = foreign_tunnels.clone();
+    h2.fake.on("POST", "/tunnels", move |_| {
+        let step = post_step2.fetch_add(1, Ordering::SeqCst);
+        if step == 0 {
+            fake_h2.rule("GET", "/tunnels", 200, foreign_on_post.clone());
+        } else if step == 1 {
+            fake_h2.rule(
+                "GET",
+                "/tunnels",
+                500,
+                json!({"code": "internal", "message": "still down"}),
+            );
+        }
+    });
+    let m2 = h2.started().await;
+    let (s4, v4) = h2
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.4:2408",
+                "mode": "kernel",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(
+        (s4, v4["code"].as_str()),
+        (502, Some("freevpn.tunnels_unavailable"))
+    );
+    assert!(
+        fs2.calls()
+            .iter()
+            .any(|c| c["method"] == "DELETE" && c["url"].as_str().unwrap().ends_with("/reg/amb-1")),
+        "туннель не появился при перечитывании — временная регистрация должна откатиться"
+    );
+    let disk_after_amb1: ModuleData =
+        serde_json::from_slice(&std::fs::read(h2.data()).unwrap()).unwrap();
+    assert!(
+        disk_after_amb1.owned.is_empty() && disk_after_amb1.tunnel_accounts.is_empty(),
+        "чужие туннели без createdBy=freevpn не должны захватываться при поиске создания"
+    );
+
+    // Отказ POST 500 + GET 500 -> pendingCreate остаётся, но следующий /apply сводит его без 409.
+    let (s5, _) = h2
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.5:2408",
+                "mode": "kernel",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(s5, 502);
+    let disk_mid: ModuleData =
+        serde_json::from_slice(&std::fs::read(h2.data()).unwrap()).unwrap();
+    assert_eq!(
+        disk_mid.pending_create.as_ref().map(|p| p.account.id.as_str()),
+        Some("amb-2")
+    );
+
+    // Ядро ожило (туннель так и не создался, чужие остались): следующее /apply сводит хвост amb-2 без 409.
+    h2.fake.rule("GET", "/tunnels", 200, foreign_tunnels);
+    h2.fake.rule("POST", "/tunnels", 201, json!({"id": "t-recaac"}));
+    let (s6, v6) = h2
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.6:2408",
+                "mode": "kernel",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(s6, 200, "хвост pendingCreate не должен давать вечный 409: {v6}");
+    assert_eq!(v6["tunnelId"], "t-recaac");
+    recv_timeout(&mut del_amb2_rx, "DELETE /reg/amb-2 при сведении хвоста").await;
+    assert_eq!(m2.stop().await, exit::OK);
+    assert!(
+        fs2.calls()
+            .iter()
+            .any(|c| c["method"] == "DELETE" && c["url"].as_str().unwrap().ends_with("/reg/amb-2")),
+        "брошенный хвост amb-2 должен сняться при сведении"
+    );
+
+    // 5. Восстановление после падения (старт модуля с pendingCreate на диске):
+    //    Подслучай A: туннель был создан до падения и переименован пользователем; перед ним в списке
+    //    ядра стоит чужой туннель без createdBy, который обязан быть проигнорирован.
+    let mut h3 = H::new("fv-crash-rec").await;
+    let fifo_c = h3.d.join("crash.fifo");
+    let mut tap_c = FifoTap::new(&fifo_c);
+    h3.install_fake_fetch(&format!(
+        "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" > '{}'\nprintf '{{\"status\":204,\"headers\":{{}}}}\\n'\n",
+        fifo_c.display()
+    ));
+    let crashed_acct = sample_acct("crash-ok", "tok-crash-ok", [63u8; 32]);
+    std::fs::write(
+        h3.data(),
+        serde_json::to_vec_pretty(&ModuleData {
+            account: Some(sample_acct("prim-c", "tok-pc", [64u8; 32])),
+            owned: vec!["t-oldaaa".into()],
+            pending_create: Some(PendingCreate {
+                account: crashed_acct,
+                temp_created: true,
+            }),
+            ..ModuleData::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let mut renamed =
+        tunnel_json("t-renamd", "User Renamed It", "198.51.100.9:51820", Some("freevpn"));
+    renamed["enabled"] = json!(false);
+    h3.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([
+            tunnel_json("t-oldaaa", "Old", "162.159.192.1:2408", Some("freevpn")),
+            tunnel_json("t-forgn5", "Foreign First", "198.51.100.8:51820", None),
+            renamed,
+        ]),
+    );
+    let m3 = h3.started().await;
+    let (_s, st3) = h3.get("/api/m/freevpn/state").await;
+    assert!(st3["owned"].as_array().unwrap().contains(&json!("t-renamd")));
+    assert!(!st3["owned"].as_array().unwrap().contains(&json!("t-forgn5")));
+    assert_eq!(st3["tunnelAccounts"][0]["tunnelId"], "t-renamd");
+    assert_eq!(st3["tunnelAccounts"][0]["account"]["id"], "crash-ok");
+    assert_eq!(m3.stop().await, exit::OK);
+    assert!(
+        tap_c.rx.try_recv().is_err(),
+        "переименованный созданный туннель не должен считаться брошенным"
+    );
+    assert!(
+        h3.fake
+            .requests()
+            .iter()
+            .all(|r| r.method == "GET" || !r.path.starts_with("/tunnels")),
+        "найденный по createdBy туннель пользователь успел выключить — модуль его не трогает"
+    );
+
+    //    Подслучай B: нашего туннеля в ядре нет (есть только чужие) -> чужой не захватывается,
+    //    брошенная регистрация снимается после POST /ready.
+    let mut h4 = H::new("fv-crash-aban").await;
+    let fifo_a = h4.d.join("aban.fifo");
+    let mut tap_a = FifoTap::new(&fifo_a);
+    h4.install_fake_fetch(&format!(
+        "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" > '{}'\nprintf '{{\"status\":204,\"headers\":{{}}}}\\n'\n",
+        fifo_a.display()
+    ));
+    std::fs::write(
+        h4.data(),
+        serde_json::to_vec_pretty(&ModuleData {
+            pending_create: Some(PendingCreate {
+                account: sample_acct("crash-lost", "tok-lost", [65u8; 32]),
+                temp_created: true,
+            }),
+            ..ModuleData::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    h4.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([
+            tunnel_json("t-forgn7", "Foreign Only", "198.51.100.7:51820", None),
+            tunnel_json("t-other7", "Other Mod", "198.51.100.17:51820", Some("hello")),
+        ]),
+    );
+    let m4 = h4.started().await;
+    let del_req = tap_a.next_request().await;
+    assert_eq!(del_req["method"], "DELETE");
+    assert!(del_req["url"].as_str().unwrap().ends_with("/reg/crash-lost"));
+    let (_s4, st4) = h4.get("/api/m/freevpn/state").await;
+    assert_eq!(st4["owned"], json!([]));
+    assert_eq!(st4["tunnelAccounts"], json!([]));
+    assert_eq!(m4.stop().await, exit::OK);
+}
+
+// Обрыв HTTP-соединения клиентом во время запроса к Cloudflare НЕ прерывает
+// регистрацию, перевыпуск ключа (PATCH) и создание туннеля — задачи в tokio::spawn
+// доводят запись до конца (ожидание строго по событиям, без `sleep`).
+#[tokio::test]
+async fn freevpn_client_disconnect_completes_mutations() {
+    let mut h = H::new("fv-disconn").await;
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<(String, String)>();
+    let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let reg_n = Arc::new(AtomicUsize::new(0));
+    let reg_n_in = reg_n.clone();
+
+    let fs = FetchServer::install(&mut h, move |req| {
+        let method = req["method"].as_str().unwrap_or("").to_owned();
+        let url = req["url"].as_str().unwrap_or("").to_owned();
+        if method == "DELETE" {
+            return (204, String::new());
+        }
+        let _ = entered_tx.send((method.clone(), url));
+        let _ = release_rx.lock().unwrap().recv();
+        if method == "PATCH" {
+            (204, String::new())
+        } else {
+            let n = reg_n_in.fetch_add(1, Ordering::Relaxed) + 1;
+            (200, reg_ok_json(&format!("surv-{n}"), &format!("tok-s{n}")))
+        }
+    });
+    // `release_tx` объявлен после `fs`, чтобы при любой панике канал закрывался раньше `FetchServer::drop`.
+    let release_tx = release_tx_init;
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-survva"}));
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    wait_event_reason(&mut events_rx, "ready").await;
+
+    // 1. Обрыв POST /account/register на пустом слоте: клиент закрывает сокет до ответа Cloudflare.
+    let sock1 = h.send_and_hold("/api/m/freevpn/account/register", &json!({})).await;
+    let (m1, u1) = recv_timeout(&mut entered_rx, "POST /reg").await;
+    assert_eq!(m1, "POST");
+    assert!(u1.ends_with("/reg"));
+    drop(sock1);
+    let (s_ping1, _) = h.get("/api/m/freevpn/status").await;
+    assert_eq!(s_ping1, 200);
+    release_tx.send(()).unwrap();
+    wait_event_reason(&mut events_rx, "account_registered").await;
+
+    let (s_st, st) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(s_st, 200);
+    assert_eq!(st["account"]["id"], "surv-1");
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let old_acct = disk.account.unwrap();
+    assert_eq!(old_acct.token, "tok-s1");
+    let old_pub = old_acct.public_key.clone();
+
+    // 2. Обрыв POST /account/register {force:true} во время PATCH /reg/{id} (ротация через pendingKey).
+    let sock_rot = h
+        .send_and_hold("/api/m/freevpn/account/register", &json!({"force": true}))
+        .await;
+    let (m_rot, u_rot) = recv_timeout(&mut entered_rx, "PATCH /reg/surv-1").await;
+    assert_eq!(m_rot, "PATCH");
+    assert!(u_rot.ends_with("/reg/surv-1"));
+    let disk_pre_patch: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        disk_pre_patch.account.unwrap().public_key,
+        old_pub,
+        "рабочий аккаунт не должен перезаписываться до подтверждения PATCH"
+    );
+    let pk_mid = disk_pre_patch
+        .pending_key
+        .expect("новый ключ обязан быть записан в pendingKey до PATCH");
+    assert_ne!(pk_mid.public_key, old_pub);
+    drop(sock_rot);
+    let (s_ping_rot, _) = h.get("/api/m/freevpn/status").await;
+    assert_eq!(s_ping_rot, 200);
+    release_tx.send(()).unwrap();
+    wait_event_reason(&mut events_rx, "account_registered").await;
+
+    let patch_call = fs
+        .calls()
+        .into_iter()
+        .find(|c| c["method"] == "PATCH")
+        .expect("запрос PATCH /reg/surv-1");
+    let patch_body: Value = serde_json::from_str(patch_call["body"].as_str().unwrap()).unwrap();
+    let expected_rot_pub = patch_body["key"].as_str().unwrap().to_owned();
+    let disk_after_rot: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let rot_acct = disk_after_rot.account.unwrap();
+    assert_eq!(rot_acct.id, "surv-1");
+    assert_eq!(rot_acct.public_key, expected_rot_pub);
+    assert_ne!(rot_acct.public_key, old_pub);
+    assert!(disk_after_rot.pending_key.is_none());
+
+    // 3. Обрыв POST /apply (create, reuseAccount=false): клиент закрывает сокет во время POST /reg.
+    let sock2 = h
+        .send_and_hold(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.1:2408",
+                "mode": "kernel",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    let (m2, u2) = recv_timeout(&mut entered_rx, "POST /reg create").await;
+    assert_eq!(m2, "POST");
+    assert!(u2.ends_with("/reg"));
+    drop(sock2);
+    let (s_ping2, _) = h.get("/api/m/freevpn/status").await;
+    assert_eq!(s_ping2, 200);
+    release_tx.send(()).unwrap();
+    wait_event_reason(&mut events_rx, "apply_create").await;
+
+    let (_, st2) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(st2["owned"], json!(["t-survva"]));
+    assert_eq!(st2["tunnelAccounts"][0]["account"]["id"], "surv-2");
+
+    // Следующий POST /apply работает штатно и НЕ отвечает 409.
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([tunnel_json("t-survva", "WARP", "162.159.192.1:2408", Some("freevpn"))]),
+    );
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-survv2"}));
+    release_tx.send(()).unwrap();
+    let (s_next, v_next) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "endpoint": "162.159.192.2:2408",
+                "mode": "kernel",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(s_next, 200);
+    assert_eq!(v_next["tunnelId"], "t-survv2");
+
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// Реальный рабочий путь сериализации `op_lock` и цикла `/events`:
+// - во время реального POST /apply (reuseAccount=false), остановленного на PATCH warp_enabled
+//   уже ПОСЛЕ записи pendingCreate на диск и держащего op_lock:
+//   * POST /export отвечает 200 немедленно (не ждёт op_lock);
+//   * цикл /events не блокируется ни на converge, ни на tunnel.deleted — доказано повторным
+//     GET /events после drop_events() пока op_lock всё ещё захвачен;
+//   * converge и tunnel.deleted реально ждут op_lock (нет GET /tunnels, нет событий,
+//     pendingCreate и t-olddel не тронуты до освобождения op_lock), а после освобождения
+//     корректно отрабатывают без ложного снятия живых регистраций.
+#[tokio::test]
+async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
+    let mut h = H::new("fv-real-oplock").await;
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
+    let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let reg_seq = Arc::new(AtomicUsize::new(0));
+    let reg_seq_in = reg_seq.clone();
+    let (del_old_tx, mut del_old_rx) = mpsc::unbounded_channel::<()>();
+
+    let fs = FetchServer::install(&mut h, move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        match method {
+            "POST" => {
+                let n = reg_seq_in.fetch_add(1, Ordering::Relaxed) + 1;
+                (
+                    200,
+                    reg_disabled_json(&format!("in-flight-{n}"), &format!("tok-flight-{n}")),
+                )
+            }
+            "PATCH" => {
+                let _ = entered_tx.send("PATCH".to_owned());
+                let _ = release_rx.lock().unwrap().recv();
+                (204, String::new())
+            }
+            "DELETE" => {
+                if req["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with("/reg/old-del-acc"))
+                {
+                    let _ = del_old_tx.send(());
+                }
+                (204, String::new())
+            }
+            _ => (204, String::new()),
+        }
+    });
+    // `release_tx` объявлен после `fs`, чтобы при панике канал закрывался раньше `FetchServer::drop`.
+    let release_tx = release_tx_init;
+
+    let tun_olddel = tunnel_json("t-olddel", "Old Del", "162.159.192.9:2408", Some("freevpn"));
+    let tun_newaaa = tunnel_json("t-newaaa", "WARP 1", "162.159.192.1:2408", Some("freevpn"));
+    let tun_newaab = tunnel_json("t-newaab", "WARP 2", "162.159.192.2:2408", Some("freevpn"));
+
+    std::fs::write(
+        h.data(),
+        serde_json::to_vec_pretty(&ModuleData {
+            account: Some(sample_acct("prim-op", "tok-op", [71u8; 32])),
+            owned: vec!["t-olddel".into()],
+            tunnel_accounts: vec![TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-olddel".into(),
+                account: sample_acct("old-del-acc", "tok-old-del", [72u8; 32]),
+            }],
+            ..ModuleData::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    h.fake.rule("GET", "/tunnels", 200, json!([tun_olddel.clone()]));
+
+    let post_step = Arc::new(AtomicUsize::new(0));
+    let fake_after_create = h.fake.clone();
+    let tun_old_hook = tun_olddel.clone();
+    let tun_1_hook = tun_newaaa.clone();
+    let tun_2_hook = tun_newaab.clone();
+    h.fake.on("POST", "/tunnels", move |_| {
+        let step = post_step.fetch_add(1, Ordering::SeqCst);
+        if step == 0 {
+            fake_after_create.rule(
+                "GET",
+                "/tunnels",
+                200,
+                json!([tun_old_hook.clone(), tun_1_hook.clone()]),
+            );
+        } else {
+            fake_after_create.rule(
+                "GET",
+                "/tunnels",
+                200,
+                json!([tun_1_hook.clone(), tun_2_hook.clone()]),
+            );
+        }
+    });
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaaa"}));
+
+    let mut get_events_hits = h.hits("GET", "/events");
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    recv_timeout(&mut get_events_hits, "начальный GET /events").await;
+    wait_event_reason(&mut events_rx, "ready").await;
+
+    let spawn_apply_create = |sock_path: PathBuf, endpoint: &'static str| {
+        tokio::spawn(async move {
+            let s = tokio::net::UnixStream::connect(sock_path).await.unwrap();
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
+                .await
+                .unwrap();
+            tokio::spawn(conn);
+            let body = json!({
+                "action": "create",
+                "endpoint": endpoint,
+                "mode": "kernel",
+                "reuseAccount": false
+            })
+            .to_string();
+            let req = hyper::Request::builder()
+                .method("POST")
+                .uri("/api/m/freevpn/apply")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header(HEADER_CORE_VERSION, VERSION)
+                .body(Full::new(Bytes::from(body)))
+                .unwrap();
+            let resp = tx.send_request(req).await.unwrap();
+            let status = resp.status().as_u16();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        })
+    };
+
+    // Фаза 1: пауза на PATCH warp_enabled (pendingCreate уже на диске, op_lock занят).
+    let create_task_1 = spawn_apply_create(h.sock(), "162.159.192.1:2408");
+    assert_eq!(recv_timeout(&mut entered_rx, "PATCH фаза 1").await, "PATCH");
+
+    let disk_mid1: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        disk_mid1.pending_create.as_ref().map(|p| p.account.id.as_str()),
+        Some("in-flight-1"),
+        "pendingCreate обязан быть записан на диск до паузы на PATCH"
+    );
+
+    // Пока op_lock занят, /export обязан ответить немедленно без ожидания op_lock.
+    let (s_exp, exp) = h
+        .post(
+            "/api/m/freevpn/export",
+            &json!({"endpoint": "162.159.192.1:2408", "colo": "HEL"}),
+        )
+        .await;
+    assert_eq!(s_exp, 200);
+    assert_eq!(exp["filename"], "warp-hel.conf");
+
+    let tunnels_before = h
+        .fake
+        .requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == "/tunnels")
+        .count();
+
+    // Шлём TunnelChanged и рвём поток событий: цикл /events обязан переподключиться
+    // новым GET /events пока op_lock всё ещё захвачен, а converge обязан ждать op_lock.
+    h.fake.emit(CoreEvent::TunnelChanged {
+        id: "t-newaaa".parse::<TunnelId>().unwrap(),
+    });
+    h.fake.drop_events();
+    recv_timeout(
+        &mut get_events_hits,
+        "повторный GET /events при занятом op_lock (converge)",
+    )
+    .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    assert!(
+        events_rx.try_recv().is_err(),
+        "converge не должен завершаться и публиковать события, пока op_lock занят"
+    );
+    let tunnels_during = h
+        .fake
+        .requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == "/tunnels")
+        .count();
+    assert_eq!(
+        tunnels_during, tunnels_before,
+        "converge не должен вызывать GET /tunnels, пока op_lock занят"
+    );
+    let disk_still1: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        disk_still1.pending_create.as_ref().map(|p| p.account.id.as_str()),
+        Some("in-flight-1"),
+        "converge не должен трогать pendingCreate активного создания"
+    );
+
+    release_tx.send(()).unwrap();
+    let (s_cr1, v_cr1) = tokio::time::timeout(TEST_WAIT_TIMEOUT, create_task_1)
+        .await
+        .expect("таймаут create_task_1")
+        .unwrap();
+    assert_eq!(s_cr1, 200);
+    assert_eq!(v_cr1["tunnelId"], "t-newaaa");
+    wait_event_reason(&mut events_rx, "connected").await;
+    // Дренируем возможное событие apply_create, пришедшее после connected, до фазы 2.
+    while events_rx.try_recv().is_ok() {}
+
+    // Фаза 2: пауза на втором PATCH -> проверяем, что tunnel.deleted тоже ждёт op_lock
+    // и не блокирует цикл /events.
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaab"}));
+    let create_task_2 = spawn_apply_create(h.sock(), "162.159.192.2:2408");
+    assert_eq!(recv_timeout(&mut entered_rx, "PATCH фаза 2").await, "PATCH");
+
+    h.fake.emit(CoreEvent::TunnelDeleted {
+        id: "t-olddel".parse::<TunnelId>().unwrap(),
+    });
+    h.fake.drop_events();
+    recv_timeout(
+        &mut get_events_hits,
+        "третий GET /events при занятом op_lock (tunnel.deleted)",
+    )
+    .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    assert!(
+        events_rx.try_recv().is_err(),
+        "tunnel.deleted не должен публиковать событие, пока op_lock занят"
+    );
+    let disk_still2: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert!(
+        disk_still2.owned.iter().any(|id| id == "t-olddel"),
+        "tunnel.deleted не должен менять данные, пока op_lock занят"
+    );
+
+    release_tx.send(()).unwrap();
+    let (s_cr2, v_cr2) = tokio::time::timeout(TEST_WAIT_TIMEOUT, create_task_2)
+        .await
+        .expect("таймаут create_task_2")
+        .unwrap();
+    assert_eq!(s_cr2, 200);
+    assert_eq!(v_cr2["tunnelId"], "t-newaab");
+
+    wait_event_reason(&mut events_rx, "tunnel_deleted").await;
+    wait_event_reason(&mut events_rx, "connected").await;
+
+    let (_s, st) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(st["owned"], json!(["t-newaaa", "t-newaab"]));
+    assert_eq!(st["tunnelAccounts"].as_array().unwrap().len(), 2);
+
+    recv_timeout(&mut del_old_rx, "DELETE /reg/old-del-acc").await;
+    assert_eq!(m.stop().await, exit::OK);
+
+    let calls = fs.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["method"] == "DELETE" && c["url"].as_str().unwrap().ends_with("/reg/old-del-acc")),
+        "регистрация удалённого туннеля t-olddel должна быть снята"
+    );
+    assert!(
+        !calls.iter().any(|c| {
+            c["method"] == "DELETE"
+                && (c["url"].as_str().unwrap().ends_with("/reg/in-flight-1")
+                    || c["url"].as_str().unwrap().ends_with("/reg/in-flight-2"))
+        }),
+        "живые созданные регистрации не должны сниматься"
+    );
+}
+
+// Если после неопределённого сбоя POST /tunnels на диске остался хвост `pending_create`
+// (reuseAccount=true) и туннель уже жив в ядре, `account/delete`, `account/register {force:true}`,
+// `account/import` и `apply swap` обязаны свести `pending_create` под `op_lock` до проверок
+// занятости ключа и владения, не уничтожая регистрацию живого туннеля.
+#[tokio::test]
+async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
+    async fn setup_pending_live(name: &str, seed: [u8; 32]) -> (H, FetchServer, Running) {
+        let mut h = H::new(name).await;
+        let fs = FetchServer::install(&mut h, |req| match req["method"].as_str().unwrap_or("") {
+            "DELETE" | "PATCH" => (204, String::new()),
+            "POST" => (200, reg_ok_json("unexpected-reg", "tok-unexp")),
+            _ => (200, "{}".to_owned()),
+        });
+        let primary = sample_acct("prim-bl1", "tok-bl1", seed);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(primary),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        h.fake.rule(
+            "POST",
+            "/tunnels",
+            500,
+            json!({"code": "internal", "message": "ambiguous"}),
+        );
+        let fake_down = h.fake.clone();
+        let break_once = Arc::new(AtomicBool::new(true));
+        h.fake.on("POST", "/tunnels", move |_| {
+            if break_once.swap(false, Ordering::SeqCst) {
+                fake_down.rule(
+                    "GET",
+                    "/tunnels",
+                    500,
+                    json!({"code": "internal", "message": "core unreachable"}),
+                );
+            }
+        });
+
+        let m = h.started().await;
+        let (s_fail, _) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "action": "create",
+                    "endpoint": "162.159.192.1:2408",
+                    "mode": "kernel",
+                    "reuseAccount": true
+                }),
+            )
+            .await;
+        assert_eq!(s_fail, 502);
+        let disk_mid: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk_mid.pending_create.is_some());
+        assert!(disk_mid.owned.is_empty());
+        assert!(disk_mid.tunnel_accounts.is_empty());
+
+        // Ядро ожило с уже созданным туннелем t-liveaa, но событие TunnelChanged ещё не дошло.
+        h.fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            json!([tunnel_json(
+                "t-liveaa",
+                "WARP",
+                "162.159.192.1:2408",
+                Some("freevpn")
+            )]),
+        );
+        (h, fs, m)
+    }
+
+    // 1. account/delete обязан вернуть 409 key_in_use и не слать DELETE /reg/prim-bl1.
+    {
+        let (h, fs, m) = setup_pending_live("fv-bl1-del", [73u8; 32]).await;
+        let (s, v) = h.post("/api/m/freevpn/account/delete", &json!({})).await;
+        assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.key_in_use")));
+        assert!(
+            fs.calls().is_empty(),
+            "регистрация живого туннеля не должна удаляться: {:?}",
+            fs.calls()
+        );
+        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk.pending_create.is_none());
+        assert_eq!(disk.owned, vec!["t-liveaa"]);
+        assert_eq!(disk.tunnel_accounts.len(), 1);
+        assert_eq!(disk.tunnel_accounts[0].tunnel_id, "t-liveaa");
+        assert!(disk.account.is_some());
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 2. account/register {force:true} обязан вернуть 409 key_in_use и не слать PATCH /reg/prim-bl1.
+    {
+        let (h, fs, m) = setup_pending_live("fv-bl1-reg", [74u8; 32]).await;
+        let (s, v) = h
+            .post("/api/m/freevpn/account/register", &json!({"force": true}))
+            .await;
+        assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.key_in_use")));
+        assert!(
+            fs.calls().is_empty(),
+            "ключ живого туннеля не должен перевыпускаться: {:?}",
+            fs.calls()
+        );
+        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk.pending_create.is_none());
+        assert_eq!(disk.owned, vec!["t-liveaa"]);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 3. account/import нового аккаунта не должен снимать регистрацию старого, занятого t-liveaa.
+    {
+        let (h, fs, m) = setup_pending_live("fv-bl1-imp", [75u8; 32]).await;
+        let (new_priv, _) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([76u8; 32]);
+        let import_raw = json!({
+            "id": "imp-bl1-new",
+            "token": "tok-imp-new",
+            "privateKey": new_priv
+        })
+        .to_string();
+        let (s, v) = h
+            .post("/api/m/freevpn/account/import", &json!({"raw": import_raw}))
+            .await;
+        assert_eq!(s, 200);
+        assert_eq!(v["id"], "imp-bl1-new");
+        assert!(
+            fs.calls().is_empty(),
+            "прежняя регистрация занята живым t-liveaa и не должна сниматься: {:?}",
+            fs.calls()
+        );
+        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk.pending_create.is_none());
+        assert_eq!(disk.account.unwrap().id, "imp-bl1-new");
+        assert_eq!(disk.tunnel_accounts.len(), 1);
+        assert_eq!(disk.tunnel_accounts[0].account.id, "prim-bl1");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 4. apply swap на t-liveaa до converge обязан свести pending_create и вернуть 200 (не 403).
+    {
+        let (h, _fs, m) = setup_pending_live("fv-bl1-swap", [77u8; 32]).await;
+        h.fake.rule("PUT", "/tunnels/t-liveaa", 204, Value::Null);
+        let (s, v) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-liveaa",
+                    "endpoint": "162.159.192.9:2408"
+                }),
+            )
+            .await;
+        assert_eq!(s, 200, "swap не должен давать ложный 403 not_owned: {v}");
+        assert_eq!(v["endpoint"], "162.159.192.9:2408");
+        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk.pending_create.is_none());
+        assert_eq!(disk.owned, vec!["t-liveaa"]);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// Остановка модуля (`SIGTERM`) во время `force`-регистрации:
+// 1. Реально дренирует отцепленный `spawn_op` до выхода `run()`: после отката `DELETE 204` на
+//    первом хосте и паузы на втором хосте `pendingRegister` ещё лежит на диске до `SIGTERM`, а
+//    после `m.stop()` обязан быть уже очищен на диске (без изменения `old-keep`).
+// 2. При остановке до успешного `DELETE` (пауза на `PATCH`) рабочий аккаунт сохраняется, а
+//    неснятый черновик `pendingRegister` с токеном остаётся на диске и снимается после перезапуска.
+#[tokio::test]
+async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
+    use tokio::io::AsyncWriteExt;
+
+    // 1. Проверка реального дренажа диска при SIGTERM: до m.stop() на диске лежит pendingRegister,
+    //    после m.stop() отцепленный spawn_op обязан успеть очистить его до возврата run().
+    {
+        let mut h = H::new("fv-sigterm-drain").await;
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
+        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+
+        let fs = FetchServer::install(&mut h, move |req| {
+            let m = req["method"].as_str().unwrap_or("");
+            let url = req["url"].as_str().unwrap_or("");
+            match (m, url) {
+                ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                    (200, reg_disabled_json("half-prim", "tok-half-prim"))
+                }
+                ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/half-prim") => {
+                    (503, "primary patch fail".to_owned())
+                }
+                ("DELETE", u) if u == format!("{API_BASE_PRIMARY}/reg/half-prim") => {
+                    (204, String::new())
+                }
+                ("POST", u) if u == format!("{API_BASE_ALT}/reg") => {
+                    let _ = entered_tx.send("POST_ALT".to_owned());
+                    let _ = release_rx.lock().unwrap().recv();
+                    (200, reg_ok_json("alt-never", "tok-alt-never"))
+                }
+                _ => panic!("неожиданный запрос: {req}"),
+            }
+        });
+        let release_tx = release_tx_init;
+
+        let mut old = sample_acct("old-keep", "", [80u8; 32]);
+        old.has_token = false;
+        old.imported = true;
+        old.token_origin = TokenOrigin::Unknown;
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(old),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+
+        let m = h.started().await;
+        let mut sock = h
+            .send_and_hold("/api/m/freevpn/account/register", &json!({"force": true}))
+            .await;
+        assert_eq!(
+            recv_timeout(&mut entered_rx, "POST alt /reg").await,
+            "POST_ALT"
+        );
+
+        let disk_mid: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(
+            disk_mid.pending_register.as_ref().map(|a| a.id.as_str()),
+            Some("half-prim"),
+            "до SIGTERM черновик half-prim всё ещё должен лежать на диске"
+        );
+
+        let _ = sock.shutdown().await;
+        drop(sock);
+        assert_eq!(m.stop().await, exit::OK);
+
+        // К моменту возврата `run()` отцепленный `spawn_op` обязан довести `cleanup_failed_new_registration`
+        // и очистить уже подтверждённо удалённый черновик `pending_register`.
+        let disk_after: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(
+            disk_after.account.as_ref().map(|a| a.id.as_str()),
+            Some("old-keep"),
+            "рабочий аккаунт обязан сохраниться"
+        );
+        assert!(
+            disk_after.pending_register.is_none(),
+            "run() обязан дождаться дренажа spawn_op и очистки pendingRegister до выхода"
+        );
+        drop(release_tx);
+        drop(fs);
+    }
+
+    // 2. Остановка до успешного DELETE (пауза на PATCH): рабочий слот не затёрт, неснятый черновик
+    //    остаётся на диске с токеном, а после перезапуска снимается через run_retire_worker.
+    let mut h = H::new("fv-sigterm-unretired").await;
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
+    let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+
+    let fs = FetchServer::install(&mut h, move |req| {
+        match req["method"].as_str().unwrap_or("") {
+            "POST" => (200, reg_disabled_json("half-new", "tok-half")),
+            "PATCH" => {
+                let _ = entered_tx.send("PATCH".to_owned());
+                let _ = release_rx.lock().unwrap().recv();
+                (204, String::new())
+            }
+            _ => (204, String::new()),
+        }
+    });
+    // `release_tx` объявлен после `fs`, чтобы при выходе/панике закрывался раньше `FetchServer::drop`.
+    let release_tx = release_tx_init;
+
+    let mut old = sample_acct("old-keep", "", [81u8; 32]);
+    old.has_token = false;
+    old.imported = true;
+    old.token_origin = TokenOrigin::Unknown;
+    let old_pub = old.public_key.clone();
+    std::fs::write(
+        h.data(),
+        serde_json::to_vec_pretty(&ModuleData {
+            account: Some(old),
+            ..ModuleData::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+
+    let m = h.started().await;
+    let mut sock = h
+        .send_and_hold("/api/m/freevpn/account/register", &json!({"force": true}))
+        .await;
+    assert_eq!(
+        recv_timeout(&mut entered_rx, "PATCH warp_enabled").await,
+        "PATCH"
+    );
+
+    let disk_mid: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        disk_mid.account.as_ref().map(|a| a.id.as_str()),
+        Some("old-keep"),
+        "рабочий аккаунт не должен затираться во время force-регистрации"
+    );
+    assert_eq!(
+        disk_mid.pending_register.as_ref().map(|a| a.id.as_str()),
+        Some("half-new"),
+        "черновик half-new обязан лежать в pendingRegister до PATCH"
+    );
+
+    let _ = sock.shutdown().await;
+    drop(sock);
+    assert_eq!(m.stop().await, exit::OK);
+
+    let disk_after: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let kept = disk_after
+        .account
+        .expect("прежний рабочий аккаунт обязан сохраниться на диске");
+    assert_eq!(kept.id, "old-keep");
+    assert_eq!(kept.public_key, old_pub);
+    let draft_after = disk_after
+        .pending_register
+        .expect("черновик half-new обязан остаться на диске до подтверждённого DELETE");
+    assert_eq!(draft_after.id, "half-new");
+    assert_eq!(draft_after.token, "tok-half");
+    drop(release_tx);
+    drop(fs);
+
+    // После перезапуска модуль переносит черновик `half-new` в `pendingRetire`, снимает его
+    // через `DELETE /reg/half-new` после `/ready` и очищает диск, не трогая `old-keep`.
+    let (del_tx, mut del_rx) = mpsc::unbounded_channel::<String>();
+    let fs2 = FetchServer::install(&mut h, move |req| {
+        if req["method"] == "DELETE" {
+            let _ = del_tx.send(req["url"].as_str().unwrap_or("").to_owned());
+            (204, String::new())
+        } else {
+            panic!("неожиданный запрос после перезапуска: {req}");
+        }
+    });
+    let mut events_rx2 = h.hits("POST", "/events");
+    let m2 = h.started().await;
+    let del_url = recv_timeout(&mut del_rx, "DELETE /reg/half-new после перезапуска").await;
+    assert!(del_url.ends_with("/reg/half-new"), "{del_url}");
+    wait_event_reason(&mut events_rx2, "account_retired").await;
+    assert_eq!(m2.stop().await, exit::OK);
+
+    let disk_final: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(disk_final.account.unwrap().id, "old-keep");
+    assert!(disk_final.pending_register.is_none());
+    assert!(disk_final.pending_retire.is_empty());
+    assert_eq!(fs2.calls().len(), 1);
+}
+
+// Сквозная проверка надёжности:
+// 1. Неудачный `DELETE` при откате `warp_create` оставляет `pendingCreate` с токеном на диске,
+//    а последующее сведение снимает регистрацию через `run_retire_worker` с `config.warpApiRoute`.
+// 2. Брошенные `abandoned`-регистрации после отката+fallback на запасной хост ставятся в `run_retire_worker`
+//    и снимаются с `config.warpApiRoute` (для `/account/register` и для `/apply create`).
+// 3. `converge` до `/ready` сохраняет токены в `pendingRetire` на диске при отказе `/ready` и при
+//    неудачном `DELETE` в `run_retire_worker`, убирая запись только после подтверждённого `DELETE`.
+// 4. Остановка модуля во время `PATCH` ротации сохраняет рабочий аккаунт и `pendingKey`, а после
+//    перезапуска рабочий ключ доступен и следующий `force: true` переиспользует тот же `pendingKey`.
+#[tokio::test]
+async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
+    // 1. Неудачный DELETE при откате warp_create (POST /tunnels 400 + DELETE 503) оставляет
+    //    pendingCreate на диске до успешного DELETE через reconcile_pending_create + run_retire_worker.
+    {
+        let mut h = H::new("fv-faildel-http").await;
+        let allow_delete = Arc::new(AtomicBool::new(false));
+        let allow_delete_in = allow_delete.clone();
+        let (del_ok_tx, mut del_ok_rx) = mpsc::unbounded_channel::<Value>();
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let m = req["method"].as_str().unwrap_or("");
+            let url = req["url"].as_str().unwrap_or("");
+            match m {
+                "POST" if url.ends_with("/reg") => {
+                    (200, reg_ok_json("faildel-1", "tok-faildel-1"))
+                }
+                "DELETE" if url.ends_with("/reg/faildel-1") => {
+                    if allow_delete_in.load(Ordering::SeqCst) {
+                        let _ = del_ok_tx.send(req.clone());
+                        (204, String::new())
+                    } else {
+                        (503, "delete unavailable".to_owned())
+                    }
+                }
+                _ => (200, "{}".to_owned()),
+            }
+        });
+        let mut init = ModuleData {
+            account: Some(sample_acct("prim-fd", "tok-pfd", [82u8; 32])),
+            ..ModuleData::default()
+        };
+        init.config.warp_api_route =
+            Some(FetchRoute::new("opkgtun3", &["1.1.1.1".to_owned()]).unwrap());
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        h.fake.rule(
+            "POST",
+            "/tunnels",
+            400,
+            json!({"code": "invalid_body", "message": "bad"}),
+        );
+
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut events_rx, "ready").await;
+
+        let (s_err, v_err) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "action": "create",
+                    "endpoint": "162.159.192.1:2408",
+                    "mode": "kernel",
+                    "reuseAccount": false
+                }),
+            )
+            .await;
+        assert_eq!((s_err, v_err["code"].as_str()), (400, Some("freevpn.invalid_input")));
+
+        let disk_after_fail: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let kept = disk_after_fail
+            .pending_create
+            .expect("при неудачном DELETE запись pendingCreate с токеном обязана остаться на диске");
+        assert_eq!(kept.account.id, "faildel-1");
+        assert_eq!(kept.account.token, "tok-faildel-1");
+
+        // Сеть восстановилась: событие TunnelChanged запускает converge -> reconcile_pending_create -> run_retire_worker.
+        allow_delete.store(true, Ordering::SeqCst);
+        h.fake.emit(CoreEvent::TunnelChanged {
+            id: "t-aaaaaa".parse::<TunnelId>().unwrap(),
+        });
+        let del_req = recv_timeout(&mut del_ok_rx, "повторный DELETE /reg/faildel-1").await;
+        assert_eq!(del_req["interface"], "opkgtun3");
+        assert_eq!(del_req["dns"], json!(["1.1.1.1"]));
+        wait_event_reason(&mut events_rx, "account_retired").await;
+
+        let disk_clean: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk_clean.pending_create.is_none());
+        assert!(disk_clean.pending_retire.is_empty());
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 2. `abandoned` после сбоя PATCH + DELETE на основном хосте и успеха на запасном хосте
+    //    ставится в run_retire_worker и снимается с `config.warpApiRoute` (для register и для apply create).
+    {
+        let mut h = H::new("fv-abandoned-q").await;
+        let reg_n = AtomicUsize::new(0);
+        let (abn_del_tx, mut abn_del_rx) = mpsc::unbounded_channel::<Value>();
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let m = req["method"].as_str().unwrap_or("");
+            let url = req["url"].as_str().unwrap_or("");
+            match (m, url) {
+                ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
+                    let n = reg_n.fetch_add(1, Ordering::Relaxed) + 1;
+                    (
+                        200,
+                        reg_disabled_json(&format!("abn-{n}"), &format!("tok-abn-{n}")),
+                    )
+                }
+                ("PATCH", u) if u.starts_with(API_BASE_PRIMARY) => {
+                    (503, "primary patch down".to_owned())
+                }
+                ("DELETE", u) if u.starts_with(API_BASE_PRIMARY) => {
+                    (503, "primary delete down".to_owned())
+                }
+                ("POST", u) if u == format!("{API_BASE_ALT}/reg") => {
+                    let n = reg_n.load(Ordering::Relaxed);
+                    (
+                        200,
+                        reg_ok_json(&format!("alt-ok-{n}"), &format!("tok-alt-{n}")),
+                    )
+                }
+                ("DELETE", u) if u.starts_with(API_BASE_ALT) => {
+                    let _ = abn_del_tx.send(req.clone());
+                    (204, String::new())
+                }
+                _ => panic!("неожиданный вызов: {req}"),
+            }
+        });
+        let mut init = ModuleData::default();
+        init.config.warp_api_route =
+            Some(FetchRoute::new("opkgtun3", &["1.1.1.1".to_owned()]).unwrap());
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-abnaaa"}));
+
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut events_rx, "ready").await;
+
+        // 2a. POST /account/register -> primary PATCH/DELETE 503 -> alt OK -> abn-1 уходит в run_retire_worker.
+        let (s_reg, v_reg) = h.post("/api/m/freevpn/account/register", &json!({})).await;
+        assert_eq!(s_reg, 200);
+        assert_eq!(v_reg["id"], "alt-ok-1");
+        let del_abn1 = recv_timeout(&mut abn_del_rx, "DELETE /reg/abn-1 из run_retire_worker").await;
+        assert_eq!(del_abn1["url"], format!("{API_BASE_ALT}/reg/abn-1"));
+        assert_eq!(del_abn1["interface"], "opkgtun3");
+        assert_eq!(del_abn1["dns"], json!(["1.1.1.1"]));
+        wait_event_reason(&mut events_rx, "account_retired").await;
+
+        // 2b. POST /apply create (reuseAccount=false) -> primary PATCH/DELETE 503 -> alt OK -> abn-2 в run_retire_worker.
+        let (s_cr, v_cr) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "action": "create",
+                    "endpoint": "162.159.192.1:2408",
+                    "mode": "kernel",
+                    "reuseAccount": false
+                }),
+            )
+            .await;
+        assert_eq!(s_cr, 200);
+        assert_eq!(v_cr["tunnelId"], "t-abnaaa");
+        let del_abn2 = recv_timeout(&mut abn_del_rx, "DELETE /reg/abn-2 из run_retire_worker").await;
+        assert_eq!(del_abn2["url"], format!("{API_BASE_ALT}/reg/abn-2"));
+        assert_eq!(del_abn2["interface"], "opkgtun3");
+        assert_eq!(del_abn2["dns"], json!(["1.1.1.1"]));
+        wait_event_reason(&mut events_rx, "account_retired").await;
+
+        let disk_done: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk_done.pending_retire.is_empty());
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 3. `converge` до `/ready` сохраняет устаревшие аккаунты в `pendingRetire` на диске:
+    //    при отказе `/ready` (500) и при отказе `DELETE` (503) токен не теряется,
+    //    а снимается и стирается только после подтверждённого `DELETE` (204).
+    {
+        let mut h = H::new("fv-preready-retire").await;
+        let stale = sample_acct("pre-ready-stale", "tok-pre-ready", [83u8; 32]);
+        let sentinel = sample_acct("pre-ready-sentinel", "tok-pre-sent", [85u8; 32]);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-dead22".into(), "t-sent22".into()],
+                tunnel_accounts: vec![
+                    TunnelAccount {
+                        tunnel_mode: TargetMode::Kernel,
+                        tunnel_id: "t-dead22".into(),
+                        account: stale,
+                    },
+                    TunnelAccount {
+                        tunnel_mode: TargetMode::Kernel,
+                        tunnel_id: "t-sent22".into(),
+                        account: sentinel,
+                    },
+                ],
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        h.fake.rule(
+            "POST",
+            "/ready",
+            500,
+            json!({"code": "internal", "message": "ready failed"}),
+        );
+
+        let fs_none = FetchServer::install(&mut h, |req| {
+            panic!("до /ready запросов к Cloudflare быть не должно: {req}")
+        });
+        let m1 = h.spawn();
+        assert_eq!(
+            tokio::time::timeout(TEST_WAIT_TIMEOUT, m1.task)
+                .await
+                .expect("таймаут выхода при ready 500")
+                .unwrap(),
+            exit::CORE_GONE
+        );
+        assert!(fs_none.calls().is_empty());
+        drop(fs_none);
+
+        let disk_after_500: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk_after_500.tunnel_accounts.is_empty());
+        assert_eq!(disk_after_500.pending_retire.len(), 2);
+        assert_eq!(disk_after_500.pending_retire[0].id, "pre-ready-stale");
+        assert_eq!(disk_after_500.pending_retire[0].token, "tok-pre-ready");
+
+        // Второй запуск: /ready = 204, DELETE для pre-ready-stale возвращает 503 на обоих хостах,
+        // а следующий за ним в FIFO-очереди sentinel получает 204 и публикует `account_retired`,
+        // гарантируя завершение обоих HTTP 503 до `m2.stop()`.
+        h.fake.rule("POST", "/ready", 204, Value::Null);
+        let (tried_tx, mut tried_rx) = mpsc::unbounded_channel::<String>();
+        let fs_503 = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if req["method"] == "DELETE" && url.ends_with("/reg/pre-ready-stale") {
+                let _ = tried_tx.send(url.to_owned());
+                (503, "cf down".to_owned())
+            } else if req["method"] == "DELETE" && url.ends_with("/reg/pre-ready-sentinel") {
+                (204, String::new())
+            } else {
+                panic!("неожиданный вызов: {req}");
+            }
+        });
+        let mut events_rx2 = h.hits("POST", "/events");
+        let m2 = h.started().await;
+        let u1 = recv_timeout(&mut tried_rx, "попытка DELETE 1 (primary)").await;
+        let u2 = recv_timeout(&mut tried_rx, "попытка DELETE 2 (alt)").await;
+        assert_eq!(u1, format!("{API_BASE_PRIMARY}/reg/pre-ready-stale"));
+        assert_eq!(u2, format!("{API_BASE_ALT}/reg/pre-ready-stale"));
+        wait_event_reason(&mut events_rx2, "account_retired").await;
+        assert_eq!(m2.stop().await, exit::OK);
+        drop(fs_503);
+
+        let disk_after_del_503: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(disk_after_del_503.pending_retire.len(), 1);
+        assert_eq!(disk_after_del_503.pending_retire[0].id, "pre-ready-stale");
+
+        // Третий запуск: DELETE возвращает 204 -> запись убирается с диска.
+        let (ok_tx, mut ok_rx) = mpsc::unbounded_channel::<String>();
+        let _fs_204 = FetchServer::install(&mut h, move |req| {
+            if req["method"] == "DELETE" {
+                let _ = ok_tx.send(req["url"].as_str().unwrap_or("").to_owned());
+                (204, String::new())
+            } else {
+                panic!("неожиданный вызов: {req}");
+            }
+        });
+        let mut events_rx = h.hits("POST", "/events");
+        let m3 = h.started().await;
+        let u_ok = recv_timeout(&mut ok_rx, "успешный DELETE /reg/pre-ready-stale").await;
+        assert!(u_ok.ends_with("/reg/pre-ready-stale"));
+        wait_event_reason(&mut events_rx, "account_retired").await;
+        assert_eq!(m3.stop().await, exit::OK);
+
+        let disk_clean: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk_clean.pending_retire.is_empty());
+    }
+
+    // 4. Остановка модуля во время PATCH ротации: рабочий ключ не потерян, pendingKey сохранён,
+    //    после перезапуска экспорт использует рабочий ключ, а повторный force=true шлёт тот же pendingKey.
+    {
+        let mut h = H::new("fv-stop-patch-pk").await;
+        let old = sample_acct("rot-stop-1", "tok-rot-stop", [84u8; 32]);
+        let old_priv = old.private_key.clone();
+        let old_pub = old.public_key.clone();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(old),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
+        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let fs1 = FetchServer::install(&mut h, move |req| {
+            assert_eq!(req["method"], "PATCH");
+            let body: Value = serde_json::from_str(req["body"].as_str().unwrap()).unwrap();
+            let _ = entered_tx.send(body["key"].as_str().unwrap().to_owned());
+            let _ = release_rx.lock().unwrap().recv();
+            (204, String::new())
+        });
+        let release_tx = release_tx_init;
+
+        let m1 = h.started().await;
+        let sock = h
+            .send_and_hold("/api/m/freevpn/account/register", &json!({"force": true}))
+            .await;
+        let key1 = recv_timeout(&mut entered_rx, "PATCH key1").await;
+        assert_ne!(key1, old_pub);
+        drop(sock);
+        assert_eq!(m1.stop().await, exit::OK);
+        drop(release_tx);
+        drop(fs1);
+
+        let disk_mid: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(
+            disk_mid.account.as_ref().unwrap().public_key,
+            old_pub,
+            "после остановки на PATCH основной слот обязан сохранить рабочий ключ"
+        );
+        assert_eq!(
+            disk_mid.pending_key.as_ref().map(|pk| pk.public_key.as_str()),
+            Some(key1.as_str()),
+            "после остановки на PATCH новый ключ обязан остаться в pendingKey"
+        );
+
+        // Перезапуск: экспорт всё ещё отдаёт рабочий старый ключ, а повторный force=true шлёт key1.
+        let key1_in = key1.clone();
+        let fs2 = FetchServer::install(&mut h, move |req| {
+            assert_eq!(req["method"], "PATCH");
+            let body: Value = serde_json::from_str(req["body"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                body["key"], key1_in,
+                "повторный перевыпуск после остановки обязан отправить прежний pendingKey"
+            );
+            (204, String::new())
+        });
+        let m2 = h.started().await;
+        let (s_exp, exp) = h
+            .post(
+                "/api/m/freevpn/export",
+                &json!({"endpoint": "162.159.192.1:2408"}),
+            )
+            .await;
+        assert_eq!(s_exp, 200);
+        assert!(
+            exp["content"].as_str().unwrap().contains(&old_priv),
+            "до подтверждения PATCH рабочий ключ остаётся действующим"
+        );
+
+        let (s_rot, rot) = h
+            .post("/api/m/freevpn/account/register", &json!({"force": true}))
+            .await;
+        assert_eq!(s_rot, 200);
+        assert_eq!(rot["publicKey"], key1);
+        assert_eq!(fs2.calls().len(), 1);
+        let disk_done: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(disk_done.account.unwrap().public_key, key1);
+        assert!(disk_done.pending_key.is_none());
+        assert_eq!(m2.stop().await, exit::OK);
+    }
+}
+
+// Сквозные регрессии B4 и B5:
+// 1. Повторный импорт того же аккаунта во время уже летящего `DELETE /reg/{id}` отклоняется `409`,
+//    не позволяя импортировать уничтожаемую на сервере регистрацию.
+// 2. Повторный импорт аккаунта из `pendingRetire` до начала его `DELETE` в `run_retire_worker`
+//    полностью отменяет снятие (запрос `DELETE` для повторно импортированного аккаунта не уходит).
+// 3. Остановка модуля (`SIGTERM`) во время `PUT /account` при `POST /apply create` с платной
+//    лицензией не создаёт бесплатный туннель в ядре (`0` вызовов `POST /tunnels`), сохраняет
+//    `pendingCreate` на диске, а после перезапуска снимает неиспользованную регистрацию.
+#[tokio::test]
+async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
+    // 1. Повторный импорт во время летящего DELETE -> 409 freevpn.conflict.
+    {
+        let mut h = H::new("fv-b4-inflight").await;
+        let acct = sample_acct("race-1", "tok-race-1", [86u8; 32]);
+        let reimport_raw = json!({
+            "id": acct.id,
+            "token": acct.token,
+            "privateKey": acct.private_key,
+        })
+        .to_string();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+
+        let (del_entered_tx, mut del_entered_rx) = mpsc::unbounded_channel::<()>();
+        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let _fs = FetchServer::install(&mut h, move |req| {
+            assert_eq!(req["method"], "DELETE");
+            assert!(req["url"].as_str().unwrap().ends_with("/reg/race-1"));
+            // Маршрут запроса на удаление действует и на снятие регистрации.
+            assert_eq!((&req["interface"], &req["dns"]), (&json!("wg7"), &json!(["9.9.9.9"])));
+            let _ = del_entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+            (204, String::new())
+        });
+        let release_tx = release_tx_init;
+
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let sock_path = h.sock();
+        let del_task = tokio::spawn(async move {
+            let s = tokio::net::UnixStream::connect(sock_path).await.unwrap();
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
+                .await
+                .unwrap();
+            tokio::spawn(conn);
+            let req = hyper::Request::builder()
+                .method("POST")
+                .uri("/api/m/freevpn/account/delete")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header(HEADER_CORE_VERSION, VERSION)
+                .body(Full::new(Bytes::from(r#"{"ifname":"wg7","dns":["9.9.9.9"]}"#)))
+                .unwrap();
+            let resp = tx.send_request(req).await.unwrap();
+            resp.status().as_u16()
+        });
+
+        recv_timeout(&mut del_entered_rx, "вход DELETE /reg/race-1").await;
+        let (s_imp, v_imp) = h
+            .post("/api/m/freevpn/account/import", &json!({"raw": reimport_raw}))
+            .await;
+        assert_eq!(
+            (s_imp, v_imp["code"].as_str()),
+            (409, Some("freevpn.conflict")),
+            "повторный импорт аккаунта во время летящего DELETE обязан вернуть 409: {v_imp}"
+        );
+        let (_s_st, st_mid) = h.get("/api/m/freevpn/state").await;
+        assert!(st_mid["account"].is_null());
+
+        release_tx.send(()).unwrap();
+        let del_status = tokio::time::timeout(TEST_WAIT_TIMEOUT, del_task)
+            .await
+            .expect("таймаут account/delete")
+            .unwrap();
+        assert_eq!(del_status, 200);
+        wait_event_reason(&mut events_rx, "account_retired").await;
+        assert_eq!(m.stop().await, exit::OK);
+        let disk_done: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk_done.account.is_none());
+        assert!(disk_done.pending_retire.is_empty());
+    }
+
+    // 2. Повторный импорт ДО запуска DELETE в run_retire_worker отменяет DELETE полностью.
+    //    Третий сторожевой элемент `tail-1` в FIFO-очереди гарантирует, что run_retire_worker
+    //    детерминированно прошёл мимо `reimp-1` до вызова `m.stop()`.
+    {
+        let mut h = H::new("fv-b4-reimport-skip").await;
+        let blk = sample_acct("blk-1", "tok-blk-1", [87u8; 32]);
+        let reimp = sample_acct("reimp-1", "tok-reimp-1", [88u8; 32]);
+        let tail = sample_acct("tail-1", "tok-tail-1", [90u8; 32]);
+        let reimport_raw = json!({
+            "id": reimp.id,
+            "token": reimp.token,
+            "privateKey": reimp.private_key,
+        })
+        .to_string();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-blka22".into(), "t-reim22".into(), "t-tail22".into()],
+                tunnel_accounts: vec![
+                    TunnelAccount {
+                        tunnel_mode: TargetMode::Kernel,
+                        tunnel_id: "t-blka22".into(),
+                        account: blk,
+                    },
+                    TunnelAccount {
+                        tunnel_mode: TargetMode::Kernel,
+                        tunnel_id: "t-reim22".into(),
+                        account: reimp,
+                    },
+                    TunnelAccount {
+                        tunnel_mode: TargetMode::Kernel,
+                        tunnel_id: "t-tail22".into(),
+                        account: tail,
+                    },
+                ],
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+
+        let (blk_entered_tx, mut blk_entered_rx) = mpsc::unbounded_channel::<()>();
+        let (tail_del_tx, mut tail_del_rx) = mpsc::unbounded_channel::<()>();
+        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if req["method"] == "DELETE" && url.ends_with("/reg/blk-1") {
+                let _ = blk_entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                (204, String::new())
+            } else if req["method"] == "DELETE" && url.ends_with("/reg/tail-1") {
+                let _ = tail_del_tx.send(());
+                (204, String::new())
+            } else {
+                panic!("DELETE для повторно импортированного reimp-1 не должен отправляться: {req}");
+            }
+        });
+        let release_tx = release_tx_init;
+
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        recv_timeout(&mut blk_entered_rx, "пауза run_retire_worker на DELETE /reg/blk-1").await;
+
+        let (s_imp, v_imp) = h
+            .post("/api/m/freevpn/account/import", &json!({"raw": reimport_raw}))
+            .await;
+        assert_eq!(s_imp, 200, "повторный импорт ожидающего в очереди аккаунта: {v_imp}");
+        assert_eq!(v_imp["id"], "reimp-1");
+
+        release_tx.send(()).unwrap();
+        wait_event_reason(&mut events_rx, "account_retired").await;
+        recv_timeout(&mut tail_del_rx, "сторожевой DELETE /reg/tail-1 после пропуска reimp-1").await;
+        wait_event_reason(&mut events_rx, "account_retired").await;
+        assert_eq!(m.stop().await, exit::OK);
+
+        let calls = fs.calls();
+        assert_eq!(
+            calls.len(),
+            2,
+            "должны уйти только DELETE /reg/blk-1 и сторожевой /reg/tail-1 без reimp-1: {calls:?}"
+        );
+        assert!(calls[0]["url"].as_str().unwrap().ends_with("/reg/blk-1"));
+        assert!(calls[1]["url"].as_str().unwrap().ends_with("/reg/tail-1"));
+        let disk_done: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(disk_done.account.unwrap().id, "reimp-1");
+        assert!(disk_done.pending_retire.is_empty());
+    }
+
+    // 3. B5: SIGTERM во время PUT /account в POST /apply create не создаёт бесплатный туннель.
+    {
+        let mut h = H::new("fv-b5-cancel-create").await;
+        let mut paid = sample_acct("paid-b5-http", "tok-pb5-http", [89u8; 32]);
+        paid.warp_plus = true;
+        paid.account_type = "unlimited".to_owned();
+        paid.license = "PAID-B5-HTTP".to_owned();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(paid),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-bfiv22"}));
+
+        let (put_entered_tx, mut put_entered_rx) = mpsc::unbounded_channel::<()>();
+        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let fs1 = FetchServer::install(&mut h, move |req| {
+            let m = req["method"].as_str().unwrap_or("");
+            let url = req["url"].as_str().unwrap_or("");
+            match m {
+                "POST" if url.ends_with("/reg") => (200, reg_ok_json("b5-tun", "tok-b5-tun")),
+                "PUT" if url.ends_with("/reg/b5-tun/account") => {
+                    let _ = put_entered_tx.send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                    (200, "{}".to_owned())
+                }
+                _ => panic!("неожиданный вызов: {req}"),
+            }
+        });
+        let release_tx = release_tx_init;
+
+        let m1 = h.started().await;
+        let sock = h
+            .send_and_hold(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "action": "create",
+                    "endpoint": "162.159.192.1:2408",
+                    "mode": "kernel",
+                    "reuseAccount": false
+                }),
+            )
+            .await;
+        recv_timeout(&mut put_entered_rx, "PUT /reg/b5-tun/account").await;
+        drop(sock);
+        assert_eq!(m1.stop().await, exit::OK);
+        drop(release_tx);
+        drop(fs1);
+
+        let created_posts = h
+            .fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == "/tunnels")
+            .count();
+        assert_eq!(
+            created_posts, 0,
+            "при остановке во время переноса лицензии туннель в ядре не должен создаваться"
+        );
+        let disk_mid: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let kept = disk_mid
+            .pending_create
+            .expect("pendingCreate обязан остаться на диске для снятия при перезапуске");
+        assert_eq!(kept.account.id, "b5-tun");
+        assert_eq!(kept.account.token, "tok-b5-tun");
+
+        // После перезапуска неиспользованная регистрация b5-tun снимается через run_retire_worker.
+        let (del_tx, mut del_rx) = mpsc::unbounded_channel::<String>();
+        let _fs2 = FetchServer::install(&mut h, move |req| {
+            if req["method"] == "DELETE" {
+                let _ = del_tx.send(req["url"].as_str().unwrap_or("").to_owned());
+                (204, String::new())
+            } else {
+                panic!("неожиданный вызов после перезапуска: {req}");
+            }
+        });
+        let mut events_rx2 = h.hits("POST", "/events");
+        let m2 = h.started().await;
+        let del_url = recv_timeout(&mut del_rx, "DELETE /reg/b5-tun после перезапуска").await;
+        assert!(del_url.ends_with("/reg/b5-tun"), "{del_url}");
+        wait_event_reason(&mut events_rx2, "account_retired").await;
+        assert_eq!(m2.stop().await, exit::OK);
+
+        let disk_clean: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk_clean.pending_create.is_none());
+        assert!(disk_clean.pending_retire.is_empty());
+    }
+}
+
+// Сквозная регрессия C1 / B5: `POST /account/register` с `force: true` и `relayUrl` при
+// устаревшем туннеле `reuseAccount = true` в `tunnel_accounts` не отправляет `DELETE`
+// для сохранённой платной регистрации WARP+, тогда как сторонний устаревший выделенный
+// аккаунт штатно снимается через `run_retire_worker`.
+#[tokio::test]
+async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
+    let mut h = H::new("fv-c1-b5-stale").await;
+    let mut old_paid = sample_acct("old-paid", "tok-old-paid", [91u8; 32]);
+    old_paid.warp_plus = true;
+    old_paid.account_type = "unlimited".to_owned();
+    old_paid.license = "LIC-C1-HTTP".to_owned();
+    let ded_stale = sample_acct("ded-stale", "tok-ded-stale", [92u8; 32]);
+
+    std::fs::write(
+        h.data(),
+        serde_json::to_vec_pretty(&ModuleData {
+            account: Some(old_paid.clone()),
+            owned: vec!["t-dead22".into(), "t-ded222".into()],
+            tunnel_accounts: vec![
+                TunnelAccount {
+                    tunnel_mode: TargetMode::Kernel,
+                    tunnel_id: "t-dead22".into(),
+                    account: old_paid,
+                },
+                TunnelAccount {
+                    tunnel_mode: TargetMode::Kernel,
+                    tunnel_id: "t-ded222".into(),
+                    account: ded_stale,
+                },
+            ],
+            ..ModuleData::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    // На старте оба туннеля ещё живы, поэтому `converge` сохраняет обе записи в `tunnel_accounts`.
+    let t_reuse = tunnel_json("t-dead22", "WARP Reuse", "162.159.192.1:2408", Some("freevpn"));
+    let t_ded = tunnel_json("t-ded222", "WARP Ded", "162.159.192.2:2408", Some("freevpn"));
+    h.fake.rule("GET", "/tunnels", 200, json!([t_reuse, t_ded]));
+
+    let (ded_del_tx, mut ded_del_rx) = mpsc::unbounded_channel::<()>();
+    let fs = FetchServer::install(&mut h, move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        let url = req["url"].as_str().unwrap_or("");
+        match method {
+            "POST" if url == "https://relay.example/v0a4005/reg" => {
+                (200, reg_ok_json("fresh-c1", "tok-fresh-c1"))
+            }
+            "DELETE" if url.ends_with("/reg/ded-stale") => {
+                let _ = ded_del_tx.send(());
+                (204, String::new())
+            }
+            _ => panic!("DELETE для платной old-paid (или лишний запрос) запрещён: {req}"),
+        }
+    });
+
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    // Дожидаемся публикации `ready`, чтобы `run_retire_worker` гарантированно уже стартовала.
+    wait_event_reason(&mut events_rx, "ready").await;
+
+    // Оба туннеля удалены в ядре, но `tunnel.deleted` / `converge` ещё не очистили `tunnel_accounts`.
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+
+    let (s_reg, v_reg) = h
+        .post(
+            "/api/m/freevpn/account/register",
+            &json!({"force": true, "relayUrl": "https://relay.example"}),
+        )
+        .await;
+    assert_eq!(s_reg, 200, "перевыпуск через relay обязан завершиться 200: {v_reg}");
+    assert_eq!(v_reg["id"], "fresh-c1");
+
+    recv_timeout(&mut ded_del_rx, "сторожевой DELETE /reg/ded-stale из run_retire_worker").await;
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+
+    let calls = fs.calls();
+    assert_eq!(
+        calls.len(),
+        2,
+        "должны уйти только POST /reg на relay и DELETE /reg/ded-stale без DELETE /reg/old-paid: {calls:?}"
+    );
+    assert_eq!(calls[0]["method"], "POST");
+    assert_eq!(calls[0]["url"], "https://relay.example/v0a4005/reg");
+    assert_eq!(calls[1]["method"], "DELETE");
+    assert!(calls[1]["url"].as_str().unwrap().ends_with("/reg/ded-stale"));
+
+    let disk_done: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(disk_done.account.unwrap().id, "fresh-c1");
+    assert!(disk_done.owned.is_empty());
+    assert!(disk_done.tunnel_accounts.is_empty());
+    assert!(disk_done.pending_retire.is_empty());
+}
+
+// Хук удаления `awgm-mod-freevpn uninstall` завершается с кодом 0 (MODULES.md §4).
+#[test]
+fn freevpn_uninstall_hook_exits_zero() {
+    let status = Command::new(env!("CARGO_BIN_EXE_awgm-mod-freevpn"))
+        .arg("uninstall")
+        .status()
+        .expect("запуск awgm-mod-freevpn uninstall");
+    assert!(status.success(), "uninstall вернул {status}");
+}
+
+// Манифест валиден и совпадает с кодом (без UI-маршрутов и меню); прямых println!/eprintln!/dbg! нет.
+#[test]
+fn freevpn_manifest_matches_code_and_logs_only_via_log() {
+    let raw = include_bytes!("../manifest.json");
+    let m = Manifest::parse(&stamp(raw, VERSION).unwrap()).unwrap();
+    assert_eq!(m.name.as_str(), NAME);
+    assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
+    assert!(m.executors.is_empty());
+    assert_eq!(m.resources, [RESOURCE_STATE]);
+    assert!(m.streams.is_empty());
+    assert!(m.menu.is_empty());
+    assert!(m.ui.routes.is_empty());
+    assert_eq!(
+        m.capabilities,
+        [Capability::TunnelsRead, Capability::TunnelsWrite]
+    );
+    assert_eq!(m.schema, DATA_SCHEMA_VERSION);
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let forbidden = ["println", "eprintln", "print", "eprint", "dbg"];
+    let mut files = 0usize;
+    let mut dirs = vec![src];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                let code = std::fs::read_to_string(&p).unwrap();
+                for mac in forbidden {
+                    assert!(
+                        !code.contains(&format!("{mac}!(")),
+                        "запрещённый макрос {mac}! в {}",
+                        p.display()
+                    );
+                }
+                files += 1;
+            }
+        }
+    }
+    assert!(files >= 11);
+}

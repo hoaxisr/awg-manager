@@ -268,7 +268,10 @@ fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
 pub fn free_space(dir: &Path) -> Option<(u64, bool)> {
     const UBIFS: u32 = 0x2405_1905;
     let s = dir.ancestors().map(statfs).find(|r| !r.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound))?.ok()?;
-    Some((s.f_bavail.saturating_mul(u64::try_from(s.f_bsize).ok()?), s.f_type as u32 == UBIFS))
+    // На aarch64 musl `f_bsize` уже `u64`, на остальных — знаковое.
+    #[allow(clippy::useless_conversion)]
+    let block = u64::try_from(s.f_bsize).ok()?;
+    Some((s.f_bavail.saturating_mul(block), s.f_type as u32 == UBIFS))
 }
 
 fn statfs(p: &Path) -> io::Result<libc::statfs> {

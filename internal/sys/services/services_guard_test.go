@@ -20,9 +20,6 @@ func TestSaveScript_RefusesManagedService(t *testing.T) {
 	if _, err := sc.SaveScript("S99awg-manager", "#!/bin/sh\nexit 0\n"); err == nil {
 		t.Fatal("перезапись S99awg-manager разрешена")
 	}
-	if _, err := sc.SaveScript("S80ttyd", "#!/bin/sh\nexit 0\n"); err == nil {
-		t.Fatal("перезапись S80ttyd разрешена")
-	}
 	if _, err := sc.SaveScript("S90myservice", "#!/bin/sh\nexit 0\n"); err != nil {
 		t.Fatalf("обычная служба должна сохраняться: %v", err)
 	}
@@ -44,7 +41,7 @@ func TestRunAction_RefusesStoppingSelf(t *testing.T) {
 
 func TestDeleteScript_RefusesManagedService(t *testing.T) {
 	sc := newTestScanner(t)
-	for _, name := range []string{"S99awg-manager", "S80ttyd", "S99sing-box"} {
+	for _, name := range []string{"S99awg-manager", "S99sing-box"} {
 		script := filepath.Join(sc.InitDir, name)
 		if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)

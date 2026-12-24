@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 import Modal from './Modal.svelte';
 import modalSource from './Modal.svelte?raw';
 import { phoneBlock, ruleFor } from '$lib/test-utils/cssRules';
@@ -69,6 +69,136 @@ describe('Modal: Esc', () => {
 		await fireEvent.keyDown(window, { key: 'Escape' });
 
 		expect(closeLower).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('Modal: два открытых окна', () => {
+	const titles = () => [...document.querySelectorAll('.modal-card h3')].map((h) => h.textContent);
+
+	it('закрытие нижнего не убирает верхнее', async () => {
+		const lower = render(Modal, { props: { open: true, title: 'Нижнее', onclose: vi.fn() } });
+		render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn() } });
+		await tick();
+		expect(titles()).toEqual(['Нижнее', 'Верхнее']);
+		await lower.rerender({ open: false });
+		expect(titles()).toEqual(['Верхнее']);
+	});
+});
+
+describe('Modal: фокус', () => {
+	const body = (html: string) => createRawSnippet(() => ({ render: () => html }));
+	async function settle() {
+		for (let i = 0; i < 4; i++) await tick();
+	}
+	function openerButton() {
+		const opener = document.createElement('button');
+		document.body.append(opener);
+		opener.focus();
+		return opener;
+	}
+
+	it('открытие уводит фокус в окно, закрытие возвращает его', async () => {
+		const opener = openerButton();
+		const { rerender } = render(Modal, { props: { open: false, title: 'Окно', onclose: vi.fn() } });
+		await settle();
+		expect(document.activeElement).toBe(opener);
+
+		await rerender({ open: true });
+		await settle();
+		// Карточка, а не подложка: на подложке Enter закрыл бы окно.
+		expect(document.activeElement).toBe(document.querySelector('.modal-card'));
+
+		await rerender({ open: false });
+		await settle();
+		expect(document.activeElement).toBe(opener);
+		opener.remove();
+	});
+
+	it('снятое вместе с родителем окно тоже возвращает фокус', async () => {
+		const opener = openerButton();
+		const { unmount } = render(Modal, { props: { open: true, title: 'Окно', onclose: vi.fn() } });
+		await settle();
+		expect(document.activeElement).not.toBe(opener);
+		unmount();
+		await settle();
+		expect(document.activeElement).toBe(opener);
+		opener.remove();
+	});
+
+	it('поле с autofocus получает фокус, хотя тот стоял на кнопке', async () => {
+		const opener = openerButton();
+		render(Modal, { props: { open: true, title: 'Окно', onclose: vi.fn(), children: body('<input autofocus />') } });
+		await settle();
+		expect(document.activeElement?.tagName).toBe('INPUT');
+		opener.remove();
+	});
+
+	it('занятый внутри фокус окно не отбирает', async () => {
+		render(Modal, { props: { open: true, title: 'Окно', onclose: vi.fn(), children: body('<input />') } });
+		const input = document.querySelector<HTMLInputElement>('.modal-card input')!;
+		input.focus();
+		await settle();
+		expect(document.activeElement).toBe(input);
+	});
+
+	it('нижнее из двух открытых разом окон фокус не забирает', async () => {
+		render(Modal, { props: { open: true, title: 'Нижнее', onclose: vi.fn(), children: body('<input autofocus />') } });
+		render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn() } });
+		await settle();
+		expect(document.activeElement).toBe(document.querySelectorAll('.modal-card')[1]);
+	});
+
+	it('закрытие с отказом от правок возвращает фокус из обоих окон', async () => {
+		const opener = openerButton();
+		const props = { open: true, title: 'Окно', hasUnsavedChanges: () => true, onclose: () => void view.rerender({ open: false }) };
+		const view = render(Modal, { props });
+		await settle();
+		await fireEvent.click(document.querySelector('.modal-close')!);
+		await settle();
+		expect(document.querySelectorAll('.modal-card')).toHaveLength(2);
+		const discard = [...document.querySelectorAll<HTMLElement>('.modal-footer button')].at(-1)!;
+		discard.focus();
+		await fireEvent.click(discard);
+		await settle();
+		expect(document.querySelector('.modal-card')).toBeNull();
+		expect(document.activeElement).toBe(opener);
+		opener.remove();
+	});
+
+	// Мутации: не смотреть на открытые окна → фокус под верхним; смотреть только на них → фокус не вернётся в нижнее.
+	it('закрытие не уводит фокус под окно, которое ещё открыто', async () => {
+		const opener = openerButton();
+		const lower = render(Modal, { props: { open: true, title: 'Нижнее', onclose: vi.fn(), children: body('<input />') } });
+		await settle();
+		const input = document.querySelector<HTMLInputElement>('.modal-card input')!;
+		input.focus();
+		const upper = render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn() } });
+		await settle();
+		await upper.rerender({ open: false });
+		await settle();
+		expect(document.activeElement).toBe(input);
+
+		await upper.rerender({ open: true });
+		await settle();
+		(document.activeElement as HTMLElement).blur();
+		await lower.rerender({ open: false });
+		await settle();
+		expect(document.activeElement).toBe(document.body);
+		opener.remove();
+	});
+
+	it('закрытие не отбирает фокус у того, кому его уже отдали', async () => {
+		const opener = openerButton();
+		const other = document.createElement('input');
+		document.body.append(other);
+		const { rerender } = render(Modal, { props: { open: true, title: 'Окно', onclose: vi.fn() } });
+		await settle();
+		other.focus();
+		await rerender({ open: false });
+		await settle();
+		expect(document.activeElement).toBe(other);
+		opener.remove();
+		other.remove();
 	});
 });
 

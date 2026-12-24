@@ -2,6 +2,13 @@
 
 ACTION="$1"
 
+# До первой команды обеих веток. Без -r нельзя: `.` без файла завершает sh.
+L="${AWGM_LIB:-/opt/lib/awg-manager}/panel-terminal.sh"
+if [ -r "$L" ] && . "$L" && awgm_from_panel_terminal /proc $$; then
+    echo "Команда запущена из терминала панели и оборвёт сама себя. Выполните по SSH." >&2
+    exit 1
+fi
+
 # On upgrade: only stop awg-manager daemon, keep tunnels running
 if [ "$ACTION" = "upgrade" ]; then
     echo "Upgrading awg-manager..."
@@ -91,6 +98,22 @@ rm -rf /opt/etc/awg-manager/update-snapshots
 rm -rf /opt/var/lock/awg-manager /opt/var/run/awg-manager
 rm -f /opt/tmp/awg-manager-upgrade.log /opt/tmp/awg-manager-stderr.log /opt/tmp/awg-manager_*.ipk
 rm -f /tmp/awg-manager-router-login.json
+
+# После отказа в начале этого скрипта opkg помнит обновляемый пакет без файлов, а
+# распакованный не до конца — с обрывком списка: opkg remove выходит с 0, оставив
+# файлы, и после перезагрузки «удалённая» панель запустилась бы снова. Поэтому без
+# бинаря и S99 в списке убираем файлы пакета (scripts/build-ipk.sh) сами.
+if [ "$(grep -cxF -e /opt/bin/awg-manager -e /opt/etc/init.d/S99awg-manager /opt/lib/opkg/info/awg-manager.list 2>/dev/null)" != 2 ]; then
+    rm -f /opt/bin/awg-manager /opt/bin/awgm-xhttpd /opt/bin/awgm-fpc \
+        /opt/sbin/awg /opt/sbin/awgm-xhttpd /opt/sbin/awgm-fpc /opt/sbin/awgm-warpscout \
+        /opt/etc/init.d/S99awg-manager /opt/lib/awg-manager/panel-terminal.sh \
+        /opt/etc/awg-manager/modules/awg_proxy.ko /opt/etc/awg-manager/modules/awg_proxy-*.ko \
+        /opt/etc/awg-manager/modules/awgm_relay.ko /opt/etc/awg-manager/modules/awgm_relay-*.ko
+    for hook in iflayerchanged ifcreated ifdestroyed ifipchanged; do
+        rm -f "/opt/etc/ndm/${hook}.d/50-awg-manager.sh"
+    done
+    rm -rf /opt/etc/awg-manager/modules/bundled
+fi
 
 echo ""
 echo "=============================================="
