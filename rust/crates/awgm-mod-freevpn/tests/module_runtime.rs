@@ -1099,7 +1099,7 @@ async fn freevpn_burst_of_deleted_does_not_multiply_deletes() {
     }
 }
 
-// B62: регистрация ждёт в `pendingRetire`, пока её ключом пользуется туннель ядра, и снимается,
+// B63: регистрация ждёт в `pendingRetire`, пока её ключом пользуется туннель ядра, и снимается,
 // когда его удалили: по `tunnel.deleted` чужого туннеля и по `connected` после обрыва событий.
 #[tokio::test]
 async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
@@ -1147,7 +1147,6 @@ async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
     let spare = foreign("t-spare2", "Spare", None, &old.public_key);
     let manual = foreign("t-manua2", "Manual", None, &by_manual.public_key);
     h.fake.rule("GET", "/tunnels", 200, json!([office, spare, manual]));
-    awgm_proto::log::take_lines();
     let mut events_rx = h.hits("POST", "/events");
     let m = h.started().await;
 
@@ -1155,26 +1154,29 @@ async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
     wait_event_reason(&mut events_rx, "account_retired").await;
     assert_eq!(deleted(), ["free"]);
     assert_eq!(pending(&h), ["by-office", "by-manual"]);
-    let lines = awgm_proto::log::take_lines();
-    let held: Vec<&String> = lines.iter().filter(|l| l.contains("ключами")).collect();
-    assert_eq!(
-        held,
-        ["I регистрации WARP не сняты: их ключами пользуются туннели: Manual, Office"]
-    );
 
     // Импорт на место аккаунта, чей ключ занят: прежняя регистрация тоже ждёт.
     let (new_priv, _) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([75u8; 32]);
     let raw = json!({"id": "imp", "token": "tok-imp", "privateKey": new_priv}).to_string();
+    let mut reads = h.hits("GET", "/tunnels");
     let (status, v) = h
         .post("/api/m/freevpn/account/import", &json!({"raw": raw}))
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(pending(&h), ["by-office", "by-manual", "old"]);
+    // Ответы ядра меняем между проходами: чтение самого импорта и по одному на запись.
+    for _ in 0..4 {
+        recv_timeout(&mut reads, "GET /tunnels после импорта").await;
+    }
 
     h.fake.rule("GET", "/tunnels", 200, json!([office, spare]));
     h.fake.emit(CoreEvent::TunnelDeleted { id: "t-manua2".parse().unwrap() });
     wait_event_reason(&mut events_rx, "account_retired").await;
     assert_eq!(deleted(), ["free", "by-manual"]);
+    for _ in 0..3 {
+        recv_timeout(&mut reads, "GET /tunnels после tunnel.deleted").await;
+    }
+
 
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     h.fake.drop_events();
@@ -1186,7 +1188,64 @@ async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
     assert!(pending(&h).is_empty());
 }
 
-// B62: ядро не ответило на `GET /tunnels` — проход пропущен, запись цела и снова сверяется с
+// B63: занятость ключа читается перед каждым `DELETE` — чужой туннель появился, пока снималась
+// предыдущая запись. О пропущенном — одна строка журнала на проход, с именами всех туннелей.
+#[tokio::test]
+async fn freevpn_key_is_checked_before_each_delete() {
+    let mut h = H::new("fv-key-each").await;
+    let by_office = sample_acct("by-office", "tok-o", [86u8; 32]);
+    let second = sample_acct("second", "tok-2", [87u8; 32]);
+    let foreign = |id, name, acct: &WarpAccount| {
+        let mut t = tunnel_json(id, name, "198.51.100.1:51820", None);
+        t["publicKey"] = json!(acct.public_key);
+        t
+    };
+    let office = foreign("t-office", "Office", &by_office);
+    let manual = foreign("t-manua2", "Manual", &second);
+    h.fake.rule("GET", "/tunnels", 200, json!([office]));
+    let fake = h.fake.clone();
+    let fs = FetchServer::install(&mut h, move |req| {
+        if req["url"].as_str().unwrap().ends_with("/reg/first") {
+            fake.rule("GET", "/tunnels", 200, json!([office, manual]));
+        }
+        (204, String::new())
+    });
+    let init = ModuleData {
+        pending_retire: vec![
+            by_office,
+            sample_acct("first", "tok-1", [88u8; 32]),
+            second,
+            sample_acct("last", "tok-l", [89u8; 32]),
+        ],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    awgm_proto::log::take_lines();
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    for _ in 0..2 {
+        wait_event_reason(&mut events_rx, "account_retired").await;
+    }
+    assert_eq!(m.stop().await, exit::OK);
+
+    let calls = fs.calls();
+    let deleted: Vec<&str> = calls
+        .iter()
+        .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap())
+        .collect();
+    assert_eq!(deleted, ["first", "last"]);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let left: Vec<&str> = disk.pending_retire.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(left, ["by-office", "second"]);
+    let lines = awgm_proto::log::take_lines();
+    let held: Vec<&String> = lines.iter().filter(|l| l.contains("ключами")).collect();
+    assert_eq!(
+        held,
+        ["I регистрации WARP не сняты: их ключами пользуются туннели: Manual, Office"]
+    );
+}
+
+// B63: ядро не ответило на `GET /tunnels` — проход пропущен, запись цела и снова сверяется с
 // туннелями на следующем проходе.
 #[tokio::test]
 async fn freevpn_core_failure_skips_retire_and_keeps_records() {

@@ -31,7 +31,8 @@ pub const NAME: &str = "freevpn";
 /// берётся `config.warpApiRoute`.
 ///
 /// Регистрация, чьим ключом пользуется живой туннель ядра — свой или чужой, — остаётся в
-/// `pending_retire`: её снятие оборвало бы этот туннель. Туннель удалят — разбудит `tunnel.deleted`.
+/// `pending_retire`: её снятие оборвало бы этот туннель. Проход идёт долго, поэтому туннели
+/// читаются перед каждым `DELETE`. Туннель удалят — разбудит `tunnel.deleted`.
 async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
     while let Some(mut route) = wake.recv().await {
         // Накопившиеся сигналы — один проход: он всё равно идёт по всему `pending_retire`, и пачка
@@ -39,29 +40,33 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
         while let Ok(more) = wake.try_recv() {
             route = more.or(route);
         }
-        let data = st.data();
-        if data.pending_retire.is_empty() || st.fetch.is_stopped() {
-            continue;
-        }
-        let snapshot = match st.snapshot(&data).await {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn(format_args!("регистрации WARP не сняты, остаются в pendingRetire: {e}"));
-                continue;
-            }
-        };
         let mut holders = BTreeSet::new();
-        let mut free = Vec::new();
-        for acct in data.pending_retire.iter().cloned() {
+        for acct in st.data().pending_retire {
+            if st.fetch.is_stopped() {
+                break;
+            }
+            let data = st.data();
+            let snapshot = match st.snapshot(&data).await {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn(format_args!(
+                        "регистрации WARP не сняты, остаются в pendingRetire: {e}"
+                    ));
+                    break;
+                }
+            };
             let owners = warp::key_owners_in_list(
                 snapshot.tunnels(),
                 &data.tunnel_accounts,
                 &acct.public_key,
             );
             if owners.is_empty() {
-                free.push(acct);
+                if st.retire_pending_account(&acct, route.clone()).await {
+                    st.publish("account_retired").await;
+                }
+            } else {
+                holders.extend(owners.into_iter().map(|t| t.name));
             }
-            holders.extend(owners.into_iter().map(|t| t.name));
         }
         if !holders.is_empty() {
             let names: Vec<String> = holders.into_iter().collect();
@@ -69,11 +74,6 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
                 "регистрации WARP не сняты: их ключами пользуются туннели: {}",
                 names.join(", ")
             ));
-        }
-        for acct in free {
-            if st.retire_pending_account(&acct, route.clone()).await {
-                st.publish("account_retired").await;
-            }
         }
     }
 }
