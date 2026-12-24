@@ -1,5 +1,5 @@
 import { m } from '$lib/i18n';
-import { WarpScoutClient } from './clientWarpScout';
+import { SubscriptionsClient } from './clientSubscriptions';
 import type {
 	FircControlAction,
 	FircGroup,
@@ -9,7 +9,7 @@ import type {
 	FircStatus,
 } from '$lib/types/firc';
 
-export class FircClient extends WarpScoutClient {
+export class FircClient extends SubscriptionsClient {
 	protected async requestV1<T>(subPath: string, options: RequestInit = {}): Promise<T> {
 		const url = `${this.baseUrl}/firc/v1${subPath}`;
 		let response: Response;

@@ -10,7 +10,7 @@ import {
 	parseState,
 	parseTargets,
 } from './fixtures.test-helper';
-import { failure, fallbackStart, pageView, pickMode, runKey, steps, tunnelStatus, warpRows } from './view';
+import { blockedReason, failure, fallbackStart, pageView, pickMode, runKey, steps, tunnelStatus, warpRows } from './view';
 
 const state = parseState(STATE_DONE);
 const {
@@ -242,4 +242,13 @@ describe('fallbackStart', () => {
 
 it('pickMode', () => {
 	expect([true, false, null].map(pickMode)).toEqual(['kernel', 'native', undefined]);
+});
+
+it('blockedReason', () => {
+	const bare = { ...state, account: null };
+	expect(blockedReason({ ...bare, scannerAvailable: false })).toBe(m.m_freevpn_err_scanner_unavailable());
+	expect(blockedReason({ ...bare, fetchAvailable: false })).toBe(m.m_freevpn_no_registration());
+	expect(blockedReason(bare)).toBe('');
+	// Аккаунт уже есть: регистрировать нечего.
+	expect(blockedReason({ ...state, fetchAvailable: false })).toBe('');
 });

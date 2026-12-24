@@ -1,0 +1,414 @@
+// Страница целиком: настоящие стор, запросы и компоненты, подменён только `fetch` — телами,
+// записанными тестами модуля.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+
+const nav = await vi.hoisted(async () => {
+	const { writable } = await import('svelte/store');
+	const page = writable({ url: new URL('http://router/free-vpn') });
+	return { page, goto: vi.fn(async (href: string) => page.set({ url: new URL(href, 'http://router') })) };
+});
+vi.mock('$app/stores', () => ({ page: nav.page }));
+vi.mock('$app/navigation', () => ({ goto: nav.goto }));
+
+import en from '../../../../messages/en.json';
+import ru from '../../../../messages/ru.json';
+import { m } from '$lib/i18n';
+import type { FreevpnState, FreevpnTargets, GetWarpStatus, TunnelTarget } from '$lib/modules/freevpn/api';
+import {
+	STATE_DONE,
+	STATE_FAILED,
+	STATE_UNKNOWN_CREATE,
+	TARGETS,
+	parseState,
+	parseTargets,
+} from '$lib/modules/freevpn/fixtures.test-helper';
+import { notifications } from '$lib/stores/notifications';
+import { LISTENER_COALESCE_MS, invalidateResource, type ResourceKey } from '$lib/stores/storeRegistry';
+import Page from './+page.svelte';
+
+const done = parseState(STATE_DONE);
+const failed = parseState(STATE_FAILED);
+const recorded = parseTargets(TARGETS);
+const [warp] = recorded.targets;
+const second: TunnelTarget = { ...warp, id: 't-2', name: 'WARP 2', colo: 'FRA', loc: 'DE' };
+
+let nextRun = 1000;
+/** Операция с новым временем начала: каждый запуск свой. */
+const run = (over: Partial<GetWarpStatus>): GetWarpStatus => ({
+	runId: 1,
+	startedAtUnix: nextRun++,
+	running: true,
+	stage: 'account',
+	maskTotal: 0,
+	accountCreated: false,
+	aborted: false,
+	...over,
+});
+const idle = run({ running: false, stage: 'idle', runId: 0 });
+
+/** Что отвечает роутер; тест меняет и шлёт событие. */
+let server: { state: FreevpnState; targets: TunnelTarget[]; kmod: boolean; masking: FreevpnTargets['obfuscationSources'] };
+/** Изменяющие запросы: путь и тело. */
+let sent: [string, unknown][];
+const answers = new Map<string, () => Response>();
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+async function fetchMock(url: string, init: RequestInit = {}): Promise<Response> {
+	const path = url.replace('/api/m/freevpn', '');
+	if (init.method !== 'GET') sent.push([path, init.body ? JSON.parse(String(init.body)) : undefined]);
+	const custom = answers.get(path);
+	if (custom) return custom();
+	switch (path) {
+		case '/state':
+			return json(server.state);
+		case '/targets':
+			return json({ targets: server.targets, obfuscationSources: server.masking });
+		case '/api/tunnels':
+			return json(server.targets.map((t) => ({ id: t.id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false })));
+		case '/api/kmod':
+			return json({ loaded: false, available: server.kmod });
+		case '/get-warp/start': {
+			const { targetId } = JSON.parse(String(init.body));
+			server.state = { ...server.state, getWarp: run({ runId: server.state.getWarp.runId + 1, targetId }) };
+			return json(server.state.getWarp);
+		}
+		case '/get-warp/stop':
+			return json({ stopped: true });
+		case '/config':
+			server.state = { ...server.state, config: { ...server.state.config, ...JSON.parse(String(init.body)) } };
+			return json(server.state.config);
+		default:
+			return new Response(null, { status: 204 });
+	}
+}
+
+const settle = () => vi.advanceTimersByTimeAsync(0);
+async function event(key: ResourceKey) {
+	invalidateResource(key);
+	await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
+}
+/** Модуль перешёл в новое состояние и сообщил об этом. */
+async function becomes(getWarp: Partial<GetWarpStatus>, over: Partial<FreevpnState> = {}) {
+	server.state = { ...server.state, getWarp: { ...server.state.getWarp, ...getWarp }, ...over };
+	await event('freevpn.state');
+}
+async function open() {
+	const r = render(Page);
+	await settle();
+	return r.container;
+}
+async function press(name: string | RegExp) {
+	screen.getByRole<HTMLButtonElement>('button', { name }).click();
+	await settle();
+}
+const button = (name: string) => screen.queryByRole('button', { name });
+const text = () => document.body.textContent ?? '';
+const current = () => document.querySelector('[aria-current="step"]')?.textContent;
+const warnings = () => get(notifications).filter((n) => n.type === 'warning');
+
+const GET = 'Получить WARP';
+const SWITCH = 'Сменить сервер';
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	vi.stubGlobal('fetch', vi.fn(fetchMock));
+	server = {
+		state: { ...done, account: null, tunnelAccounts: [], owned: [], getWarp: idle },
+		targets: [],
+		masking: [],
+		kmod: true,
+	};
+	sent = [];
+	answers.clear();
+	nav.page.set({ url: new URL('http://router/free-vpn') });
+	nav.goto.mockClear();
+	for (const n of get(notifications)) notifications.remove(n.id);
+});
+
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+describe('/free-vpn', () => {
+	it('shows the empty state and starts the operation with the picked mode', async () => {
+		server.kmod = false;
+		await open();
+		expect(text()).toContain('кроме этих: Москва (DME), Петербург (LED).');
+		await press(GET);
+		expect(sent).toEqual([['/get-warp/start', { mode: 'native' }]]);
+		expect(current()).toBe('Регистрируем аккаунт');
+		expect(button(GET)).toBeNull();
+		cleanup();
+
+		server.kmod = true;
+		server.state = { ...server.state, getWarp: idle };
+		await open();
+		await press(GET);
+		expect(sent[1]).toEqual(['/get-warp/start', { mode: 'kernel' }]);
+	});
+
+	it('says why getting is unavailable', async () => {
+		server.state = { ...server.state, scannerAvailable: false };
+		await open();
+		expect(text()).toContain(m.m_freevpn_err_scanner_unavailable());
+		expect(button(GET)).toHaveProperty('disabled', true);
+	});
+
+	it('moves through steps on invalidation without timers', async () => {
+		await open();
+		await press(GET);
+		await becomes({ stage: 'search' });
+		expect(current()).toBe('Ищем быстрый сервер');
+		// Нового события нет — и чтений нет, сколько ни жди.
+		const reads = vi.mocked(fetch).mock.calls.length;
+		server.state = { ...server.state, getWarp: { ...server.state.getWarp, stage: 'create' } };
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(vi.mocked(fetch).mock.calls.length).toBe(reads);
+		expect(current()).toBe('Ищем быстрый сервер');
+		await event('freevpn.state');
+		expect(current()).toBe('Создаём подключение');
+	});
+
+	it('shows the connection after done and the failure after failed', async () => {
+		await open();
+		await press(GET);
+		server.targets = [warp];
+		await becomes({ running: false, stage: 'done' }, { account: done.account });
+		expect(text()).toContain('WARP HEL');
+		expect(text()).toContain('Хельсинки, Финляндия');
+		expect(current()).toBeUndefined();
+		cleanup();
+
+		server.targets = [];
+		server.state = { ...failed, getWarp: run({ runId: 5 }) };
+		await open();
+		await becomes(failed.getWarp);
+		expect(text()).toContain('Подходящий сервер не нашёлся');
+		expect(text()).toContain('Аккаунт и маскировка сохранены.');
+		expect(button(GET)).toBeNull();
+		expect(button(m.common_close())).toBeNull();
+	});
+
+	it('an unknown outcome leaves the button under it', async () => {
+		server.state = parseState(STATE_UNKNOWN_CREATE);
+		await open();
+		expect(text()).toContain('Результат неизвестен');
+		expect(button(GET)).toHaveProperty('disabled', false);
+		await press(m.common_close());
+		expect(text()).not.toContain('Результат неизвестен');
+	});
+
+	it('switch server starts the operation with targetId and shows progress above the connection', async () => {
+		server.targets = [warp];
+		await open();
+		await press(SWITCH);
+		expect(sent).toEqual([['/get-warp/start', { targetId: 't-plcaaa' }]]);
+		expect(text()).toContain('Меняем сервер у подключения «WARP HEL»');
+		const step = document.querySelector('[aria-current="step"]')!;
+		const server_ = screen.getByText('Хельсинки, Финляндия');
+		expect(step.compareDocumentPosition(server_) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(button(SWITCH)).toHaveProperty('disabled', true);
+	});
+
+	it('asks before the switch replaces the masking of the connection', async () => {
+		server.targets = [warp];
+		server.masking = recorded.obfuscationSources;
+		await open();
+		await press(SWITCH);
+		expect(sent).toEqual([]);
+		expect(screen.getByRole('dialog').textContent).toContain('«WARP HEL»');
+		await press(m.common_cancel());
+		expect(sent).toEqual([]);
+		await press(SWITCH);
+		const [confirm] = [...screen.getByRole('dialog').querySelectorAll('button')].filter((b) => b.textContent?.trim() === SWITCH);
+		confirm.click();
+		await settle();
+		expect(sent).toEqual([['/get-warp/start', { targetId: 't-plcaaa' }]]);
+	});
+
+	it('fallback link starts with the fallback server and no exclusions', async () => {
+		server.state = failed;
+		await open();
+		await press('Подключиться через Москву, 12 мс');
+		const server_ = { endpoints: ['162.159.192.12:2408'], excludeColos: [] };
+		expect(sent).toEqual([['/get-warp/start', { ...server_, mode: 'kernel' }]]);
+		cleanup();
+
+		server.targets = [warp];
+		server.state = { ...failed, getWarp: { ...failed.getWarp, targetId: warp.id } };
+		await open();
+		expect(text()).toContain('Подключение «WARP HEL» осталось на прежнем.');
+		await press('Подключиться через Москву, 12 мс');
+		expect(sent[1]).toEqual(['/get-warp/start', { ...server_, targetId: warp.id }]);
+	});
+
+	it('retry repeats the failed kind of run', async () => {
+		server.targets = [warp];
+		server.state = { ...failed, getWarp: { ...failed.getWarp, targetId: warp.id } };
+		await open();
+		await press('Повторить поиск');
+		expect(sent).toEqual([['/get-warp/start', { targetId: warp.id }]]);
+		cleanup();
+
+		server.targets = [];
+		server.state = failed;
+		await open();
+		await press('Повторить поиск');
+		expect(sent[1]).toEqual(['/get-warp/start', { mode: 'kernel' }]);
+	});
+
+	it('second run keeps the table and shows progress above it', async () => {
+		server.targets = [warp, second];
+		await open();
+		await press('+ Добавить WARP');
+		expect(sent).toEqual([['/get-warp/start', { mode: 'kernel' }]]);
+		expect(text()).toContain(m.m_freevpn_progress_leave());
+		const table = screen.getByRole('table');
+		expect(table.textContent).toContain('WARP 2');
+		expect(document.querySelector('[aria-current="step"]')!.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it('the name in the table opens the same view with a way back', async () => {
+		server.targets = [warp, second];
+		await open();
+		await press('WARP 2');
+		expect(nav.goto).toHaveBeenCalledWith('/free-vpn?t=t-2');
+		expect(screen.queryByRole('table')).toBeNull();
+		expect(text()).toContain('Франкфурт, Германия');
+		expect(screen.getByRole('link', { name: m.common_back() }).getAttribute('href')).toBe('/free-vpn');
+		await press(m.m_freevpn_more());
+		expect(button('Добавить второй WARP')).toBeNull();
+	});
+
+	it('cancels the run on the screen and keeps the button busy until it ends', async () => {
+		server.state = { ...server.state, getWarp: run({ runId: 7 }) };
+		await open();
+		await press('Отменить');
+		expect(sent).toEqual([['/get-warp/stop', { runId: 7 }]]);
+		expect(button('Отменить')).toHaveProperty('disabled', true);
+		await becomes({ running: false, stage: 'cancelled' });
+		expect(button(GET)).toHaveProperty('disabled', false);
+	});
+
+	it('dismissed failure stays hidden until the next run', async () => {
+		server.targets = [warp];
+		server.state = failed;
+		await open();
+		const title = 'Подходящий сервер не нашёлся';
+		expect(text()).toContain(title);
+		await press(m.common_close());
+		await event('freevpn.state');
+		expect(text()).not.toContain(title);
+		// Модуль перезапустился: номер тот же, запуск другой.
+		await becomes({ startedAtUnix: failed.getWarp.startedAtUnix + 60 });
+		expect(text()).toContain(title);
+	});
+
+	it('license warnings are announced once per run', async () => {
+		server.targets = [warp];
+		const result = { tunnelId: warp.id, name: warp.name, endpoint: '', accountReused: false };
+		server.state = { ...done, getWarp: run({ running: false, stage: 'done', result: { ...result, warnings: ['device_limit'] } }) };
+		await open();
+		expect(warnings().map((n) => n.message)).toEqual([m.m_freevpn_warn_device_limit()]);
+		await event('freevpn.state');
+		cleanup();
+		await open();
+		expect(warnings()).toHaveLength(1);
+		await becomes(run({ running: false, stage: 'done', result: { ...result, warnings: ['unverified'] } }));
+		expect(warnings().map((n) => n.message)).toEqual([m.m_freevpn_warn_device_limit(), m.m_freevpn_warn_unverified()]);
+	});
+
+	it('saving skipped servers updates the row from the response', async () => {
+		server.targets = [warp];
+		await open();
+		await press(m.m_freevpn_more());
+		expect(text()).toContain('Москва (DME), Петербург (LED)');
+		await press(m.common_edit());
+		await press('Больше не пропускать: Москва (DME)');
+		// Ответ записи — раньше перечитывания.
+		answers.set('/state', () => json({ code: 'unavailable', message: '' }, 503));
+		await press(m.common_save());
+		expect(sent).toEqual([['/config', { excludeColos: ['LED'] }]]);
+		expect(screen.queryByRole('dialog')).toBeNull();
+		const row = screen.getByText('Пропускать серверы').nextElementSibling;
+		expect(row?.textContent).toMatch(/^\s*Петербург \(LED\)\s+Изменить/);
+	});
+
+	it('a refused save keeps the editor and says why', async () => {
+		server.targets = [warp];
+		await open();
+		await press(m.m_freevpn_more());
+		await press(m.common_edit());
+		answers.set('/config', () => json({ code: 'freevpn.storage_error', message: 'x' }, 500));
+		await press('Больше не пропускать: Москва (DME)');
+		await press(m.common_save());
+		expect(get(notifications).at(-1)?.message).toBe(m.m_freevpn_err_storage_error());
+		expect(screen.getByRole('dialog').textContent).toContain('Петербург (LED)');
+	});
+
+	it('the switch sends start or stop and re-reads the list', async () => {
+		server.targets = [warp];
+		await open();
+		vi.mocked(fetch).mockClear();
+		screen.getByRole<HTMLInputElement>('checkbox').click();
+		await settle();
+		expect(sent).toEqual([['/api/tunnels/t-plcaaa/stop', undefined]]);
+		expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toContain('/api/m/freevpn/targets');
+	});
+
+	it('a refused start is announced and the button is live again', async () => {
+		await open();
+		answers.set('/get-warp/start', () => json({ code: 'freevpn.scanner_busy', message: 'x' }, 409));
+		await press(GET);
+		expect(get(notifications).at(-1)?.message).toBe(m.m_freevpn_err_scanner_busy());
+		expect(button(GET)).toHaveProperty('disabled', false);
+	});
+
+	it('module absent replaces the content and offers no install', async () => {
+		const gone = () => json({ code: 'not_found', message: '' }, 404);
+		answers.set('/state', gone).set('/targets', gone);
+		await open();
+		expect(text()).toContain(m.module_down_absent({ title: 'Бесплатные VPN' }));
+		expect(text()).not.toContain('Cloudflare WARP');
+		expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([m.module_down_retry()]);
+		cleanup();
+
+		answers.set('/state', () => json({ code: 'module_unavailable', message: '', details: { state: 'failed' } }, 503));
+		await open();
+		expect(text()).toContain(m.module_down_failed({ title: 'Бесплатные VPN' }));
+		answers.clear();
+		await event('modules');
+		expect(button(GET)).not.toBeNull();
+	});
+
+	it('a failed list is not "no connections"', async () => {
+		answers.set('/targets', () => json({ code: 'freevpn.tunnels_unavailable', message: 'targets: x' }, 502));
+		await open();
+		expect(screen.getByRole('alert').textContent).toContain(m.m_freevpn_err_tunnels_unavailable());
+		expect(button(GET)).toBeNull();
+		expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+		answers.clear();
+		await press(m.common_retry());
+		expect(button(GET)).not.toBeNull();
+	});
+
+	it('has no ProtonVPN section', async () => {
+		server.targets = [warp];
+		await open();
+		expect(text()).not.toMatch(/Proton|скоро/i);
+		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Cloudflare WARP']);
+	});
+
+	it('messages carry no internal names', () => {
+		const texts = [ru, en].flatMap((dict) => Object.entries(dict).filter(([key]) => key.startsWith('m_freevpn_')));
+		expect(texts.length).toBeGreaterThan(100);
+		for (const [key, value] of texts) {
+			expect(value, key).not.toMatch(/warpscout|endpoint|run_?id|ndms|colo|модул|манифест|сканер|узел|узл/i);
+		}
+	});
+});

@@ -2,6 +2,7 @@
 // с именами полей.
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
+import type { LicenseWarning } from './api';
 
 const TEXTS: Record<string, () => string> = {
 	'freevpn.invalid_input': m.m_freevpn_err_invalid_input,
@@ -41,6 +42,20 @@ export function apiErrorMessage(e: unknown): string {
 	// fetch без ответа.
 	if (e instanceof TypeError) return m.m_freevpn_err_network();
 	return m.m_freevpn_err_unknown();
+}
+
+const WARNINGS: Record<LicenseWarning, () => string> = {
+	device_limit: m.m_freevpn_warn_device_limit,
+	invalid_key: m.m_freevpn_warn_invalid_key,
+	not_applied: m.m_freevpn_warn_not_applied,
+	unverified: m.m_freevpn_warn_unverified,
+	free_tier: m.m_freevpn_warn_free_tier,
+	no_key: m.m_freevpn_warn_no_key,
+};
+
+/** Подключение получено, но не с тем тарифом. */
+export function warningText(code: LicenseWarning): string {
+	return (WARNINGS[code] ?? m.m_freevpn_warn_not_applied)();
 }
 
 /** Отказ `GET /state`: модуля нет или он не работает. Остальное — обычная ошибка загрузки. */

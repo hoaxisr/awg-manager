@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { locale, m } from '$lib/i18n';
-import { apiErrorMessage, errorText, moduleDown } from './errors';
+import { apiErrorMessage, errorText, moduleDown, warningText } from './errors';
 
 const moduleCodes = [
 	...readFileSync(new URL('../../../../../rust/crates/awgm-mod-freevpn/src/error.rs', import.meta.url), 'utf-8').matchAll(
@@ -44,5 +44,10 @@ describe('freevpn errors', () => {
 		expect(apiErrorMessage(new ApiError('bad_response', m.api_server_error({ status: 502 }), 502))).toBe(
 			m.api_server_error({ status: 502 }),
 		);
+	});
+
+	it('every license warning has its own text', () => {
+		const codes = ['device_limit', 'invalid_key', 'not_applied', 'unverified', 'free_tier', 'no_key'] as const;
+		expect(new Set(codes.map(warningText)).size).toBe(codes.length);
 	});
 });

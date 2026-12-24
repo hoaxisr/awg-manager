@@ -189,6 +189,12 @@ export function fallbackStart(f: Failure, mode: TargetMode | undefined): GetWarp
 	return f.targetId ? { ...server, targetId: f.targetId } : { ...server, mode };
 }
 
+/** Почему получить WARP сейчас нечем; пусто — можно. */
+export function blockedReason(state: FreevpnState): string {
+	if (!state.scannerAvailable) return m.m_freevpn_err_scanner_unavailable();
+	return state.account || state.fetchAvailable ? '' : m.m_freevpn_no_registration();
+}
+
 /** Без ответа ядра вид выбирает модуль. */
 export function pickMode(kmodAvailable: boolean | null): TargetMode | undefined {
 	if (kmodAvailable === null) return undefined;
