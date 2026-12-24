@@ -33,7 +33,7 @@ pub use ops::{
 };
 pub(crate) use ops::{
     check_key_free, key_owners_in_list, resolve_awg_for_conf, resolve_create_address_v4,
-    resolve_create_name, validate_account_for_conf,
+    resolve_create_name, validate_account_for_conf, validate_exclude_colos,
 };
 pub(crate) use validate::{
     has_control_bytes, hex_encode, normalize_imported_ipv6, parse_registration_response_with_patch,

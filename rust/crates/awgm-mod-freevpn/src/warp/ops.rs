@@ -450,8 +450,8 @@ pub fn delete_account(
     Ok(())
 }
 
-/// Проверяет список пропускаемых площадок и убирает повторы (B37).
-fn validate_exclude_colos(raw: Vec<String>) -> Result<Vec<String>, FreeVpnError> {
+/// Проверяет список пропускаемых площадок и убирает повторы (B37, B46).
+pub(crate) fn validate_exclude_colos(raw: Vec<String>) -> Result<Vec<String>, FreeVpnError> {
     let mut out: Vec<String> = Vec::new();
     for code in raw {
         if !is_valid_colo_code(&code) {

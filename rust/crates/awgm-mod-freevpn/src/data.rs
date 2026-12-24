@@ -59,20 +59,24 @@ pub struct PendingCreate {
     pub temp_created: bool,
 }
 
-/// Место сервера: код площадки Cloudflare и код страны; пустая строка — неизвестно.
+/// Место сервера `endpoint`: код площадки Cloudflare и код страны; пустая строка — неизвестно.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Place {
     pub colo: String,
     pub loc: String,
+    /// Адрес, к которому место относится: у туннеля с другим сервером оно не показывается.
+    #[serde(default)]
+    pub endpoint: String,
 }
 
 impl Place {
     /// `None` — о месте не известно ничего.
-    pub fn new(colo: &str, loc: &str) -> Option<Self> {
+    pub fn new(colo: &str, loc: &str, endpoint: &str) -> Option<Self> {
         let place = Self {
             colo: normalize_code(colo).unwrap_or_default(),
             loc: normalize_code(loc).unwrap_or_default(),
+            endpoint: endpoint.trim().to_owned(),
         };
         (!place.colo.is_empty() || !place.loc.is_empty()).then_some(place)
     }
@@ -209,12 +213,21 @@ impl ModuleData {
         }
     }
 
-    /// Запоминает место сервера туннеля; `None` убирает место прежнего сервера.
+    /// Запоминает место сервера своего туннеля. `None` — неизвестно: прежняя запись остаётся,
+    /// к другому адресу она не относится.
     pub fn set_place(&mut self, tunnel_id: &str, place: Option<Place>) {
-        match place {
-            Some(place) => self.places.insert(tunnel_id.to_owned(), place),
-            None => self.places.remove(tunnel_id),
-        };
+        if let Some(place) = place
+            && self.is_owned(tunnel_id)
+        {
+            self.places.insert(tunnel_id.to_owned(), place);
+        }
+    }
+
+    /// Место сервера `endpoint` туннеля, если оно известно.
+    pub fn place_of(&self, tunnel_id: &str, endpoint: &str) -> Option<&Place> {
+        self.places
+            .get(tunnel_id)
+            .filter(|p| p.endpoint == endpoint)
     }
 
     /// Проверяет, совпадает ли аккаунт с текущим основным слотом (защищает от снятия регистрации

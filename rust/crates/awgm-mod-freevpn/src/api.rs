@@ -1240,7 +1240,7 @@ pub(crate) async fn warp_create_unified(
             },
         };
 
-        let place = Place::new(&req.colo, &req.loc);
+        let place = Place::new(&req.colo, &req.loc, &req.endpoint);
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
         let hold_op_lock = opts.hold_op_lock;
@@ -1309,14 +1309,16 @@ async fn warp_create(
 /// Единый путь смены сервера для `/apply` (`action="swap"`) и стадии `swap` операции «Получить
 /// WARP» (`get_warp_cancel` — её отмена), B41, B47. Операция сама и есть то, чем занят поиск,
 /// поэтому занятость она не проверяет и черновики регистраций не сводит: незавершённая регистрация
-/// может ещё идти. `None` — операция отменена до отправки `PUT`, туннель не тронут.
+/// может ещё идти. От чужих правок на время `PUT` её защищает `mark_create_in_flight`, поэтому
+/// `op_lock` она отпускает: остальные получают отказ сразу, а не ждут ядро (B48).
+/// `None` — операция отменена до отправки `PUT`, туннель не тронут.
 pub(crate) async fn warp_swap_unified(
     st: &St,
     req: ApplyRequest,
     get_warp_cancel: Option<watch::Receiver<bool>>,
 ) -> Result<Option<ApplyResult>, FreeVpnError> {
     let result = {
-        let _lock = st.op_lock.lock().await;
+        let lock = st.op_lock.lock().await;
         if get_warp_cancel.is_none() {
             ensure_not_getting_warp(st)?;
         }
@@ -1347,17 +1349,25 @@ pub(crate) async fn warp_swap_unified(
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
 
-        if get_warp_cancel.is_some_and(|c| *c.borrow()) {
+        if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow()) {
             return Ok(None);
         }
+        let lock = get_warp_cancel.is_none().then_some(lock);
         if let Err(e) = st.core.edit_tunnel(&tunnel_id, &body).await {
-            return match runtime::write_error(e) {
-                CoreWriteError::Definite(err) | CoreWriteError::Ambiguous(err) => Err(err),
-            };
+            match runtime::write_error(e) {
+                CoreWriteError::Definite(err) => return Err(err),
+                CoreWriteError::Ambiguous(err) => {
+                    check_swap_applied(st, &prepared, &raw_t.peer.endpoint, err).await?;
+                }
+            }
         }
 
         // Сервер уже сменён: отказ записи места не делает смену неудачной.
-        let place = Place::new(&req.colo, &req.loc);
+        let _lock = match lock {
+            Some(lock) => lock,
+            None => st.op_lock.lock().await,
+        };
+        let place = Place::new(&req.colo, &req.loc, &prepared.target_endpoint);
         let id = prepared.target_id.clone();
         if let Err(e) = st
             .update(move |d| {
@@ -1381,6 +1391,31 @@ pub(crate) async fn warp_swap_unified(
 
     st.publish("apply_swap").await;
     Ok(Some(result))
+}
+
+/// Исход `PUT` неизвестен (обрыв, 5xx): один раз перечитывает туннель. `Ok` — сервер сменён.
+async fn check_swap_applied(
+    st: &St,
+    prepared: &PreparedWarpSwap,
+    old_endpoint: &str,
+    err: FreeVpnError,
+) -> Result<(), FreeVpnError> {
+    let unknown = |why: &str| {
+        FreeVpnError::OutcomeUnknown(format!(
+            "неизвестно, сменился ли сервер туннеля, — проверьте его адрес: {err}; {why}"
+        ))
+    };
+    let fresh = match st.snapshot(&st.data()).await {
+        Ok(fresh) => fresh,
+        Err(read_err) => return Err(unknown(&read_err.to_string())),
+    };
+    let applied = fresh
+        .raw_tunnel(prepared.target_mode, &prepared.target_id)
+        .is_some_and(|t| t.peer.endpoint == prepared.target_endpoint);
+    if applied && old_endpoint == prepared.target_endpoint {
+        return Err(unknown("прежний и новый адрес совпадают"));
+    }
+    if applied { Ok(()) } else { Err(err) }
 }
 
 #[derive(Default, Deserialize)]

@@ -163,8 +163,7 @@ impl SnapshotDir {
                 used_ipv4.push(address_v4.clone());
             }
             let (colo, loc) = data
-                .places
-                .get(&id)
+                .place_of(&id, &t.peer.endpoint)
                 .map(|p| (p.colo.clone(), p.loc.clone()))
                 .unwrap_or_default();
             let running = t.state == TunnelState::Running;
