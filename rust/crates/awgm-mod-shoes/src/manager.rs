@@ -27,7 +27,7 @@ use crate::api::Fail;
 use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{
-    Data, LIST_ROUTE_LIMIT, ListState, OverLimit, Owned, RULE_CACHE_DIR, Unrouted,
+    Data, LIST_ROUTE_LIMIT, ListState, Model, OverLimit, Owned, RULE_CACHE_DIR, Unrouted,
 };
 use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
@@ -106,8 +106,8 @@ pub struct Shared {
 pub struct Snapshot {
     pub running: bool,
     pub ready: bool,
-    /// Another one after each start that answered and each reload shoes took:
-    /// both empty its delay history (B23).
+    /// Another one for each configuration shoes put to work, which begins
+    /// without a delay history (B23), once the module has read of it.
     pub applied: u64,
     pub interface: Option<InterfaceState>,
     pub client_dns: Option<String>,
@@ -212,7 +212,15 @@ pub struct Manager {
     starting: bool,
     dirty: bool,
     answered: bool,
+    /// The last read of the status failed: the next reason to converge reads
+    /// it again (B45).
+    unread: bool,
+    /// The run and the generation that `applied` stands for.
+    generation: Option<(u64, u64)>,
     applied: u64,
+    /// The configuration shoes runs and those sent after it, each with the
+    /// model it was made of.
+    sent: Vec<(EngineConfig, Model)>,
     iface: Option<Iface>,
     configured: Option<String>,
     routes: Routes,
@@ -315,7 +323,10 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         starting: false,
         dirty: false,
         answered: false,
+        unread: false,
+        generation: None,
         applied,
+        sent: Vec::new(),
         iface: None,
         configured: None,
         routes: Routes::default(),
@@ -582,6 +593,9 @@ impl Manager {
         };
         let config = self.fit_cache(config);
         if self.failed.as_ref() == Some(&config) {
+            if self.unread && !self.starting {
+                self.read_again();
+            }
             return;
         }
         if self.starting {
@@ -607,6 +621,10 @@ impl Manager {
         }
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
+                let waits = supervisor.waits();
+                // The same configuration can be made of another model.
+                self.sent.retain(|(sent, _)| *sent != config);
+                self.sent.push((config.clone(), model));
                 // What was said about another configuration is past.
                 self.wanted = Some(config);
                 self.failed = None;
@@ -620,17 +638,15 @@ impl Manager {
                         self.last_error = None;
                     }
                     Applied::Reloaded => self.last_error = None,
-                    Applied::Unchanged if self.answered => {
+                    // Running and settled, but its status was not read: read it
+                    // once more, on the reason that brought us here.
+                    Applied::Unchanged if !self.answered || self.unread => self.read_again(),
+                    // The line that ends the attempt is still to come.
+                    Applied::Unchanged if waits => {}
+                    Applied::Unchanged => {
                         self.last_error = None;
                         self.follow_lists();
                         self.sync_routes();
-                    }
-                    // Running and settled, but its status was not read: read it
-                    // once more, on the reason that brought us here.
-                    Applied::Unchanged => {
-                        if let Some(run) = self.supervisor.as_ref().and_then(Supervisor::run) {
-                            self.settled(run);
-                        }
                     }
                 }
             }
@@ -720,9 +736,21 @@ impl Manager {
         Ok(())
     }
 
+    /// The model that routes and lists follow: with a shoes that serves, the one
+    /// of the configuration it runs. The wanted one is that only when shoes is
+    /// known to have taken it (B45).
+    fn model(&self) -> Model {
+        let runs = self.supervisor.as_ref().and_then(Supervisor::accepted);
+        let runs = runs.filter(|_| self.answered);
+        match runs.and_then(|runs| self.sent.iter().find(|(sent, _)| sent == runs)) {
+            Some((_, model)) => model.clone(),
+            None => self.store.get().model.clone(),
+        }
+    }
+
     /// Follows the lists while the model routes by them (B59).
     fn follow_lists(&mut self) {
-        if !self.store.get().model.routes_by_lists() {
+        if !self.model().routes_by_lists() {
             self.unfollow_lists();
             return;
         }
@@ -782,7 +810,7 @@ impl Manager {
         if self.iface.is_none() {
             return;
         }
-        let model = self.store.get().model.clone();
+        let model = self.model();
         // Without the lists their routes would be taken for unwanted, and what
         // they reject would go direct: until the lists are read, what is
         // recorded stays.
@@ -1128,6 +1156,12 @@ impl Manager {
         }
     }
 
+    fn read_again(&mut self) {
+        if let Some(run) = self.supervisor.as_ref().and_then(Supervisor::run) {
+            self.settled(run);
+        }
+    }
+
     fn settled(&mut self, run: u64) {
         let Some(supervisor) = &mut self.supervisor else {
             return;
@@ -1136,7 +1170,40 @@ impl Manager {
             return;
         }
         self.starting = false;
-        match supervisor.on_settled(run) {
+        let routed = supervisor.accepted().filter(|_| self.answered).cloned();
+        let ended = supervisor.on_settled(run);
+        let waits = supervisor.waits();
+        let runs = supervisor.accepted().cloned();
+        let generation = supervisor.generation();
+        // The delay history went with the generation before (B23).
+        if generation.is_some() && generation != self.generation {
+            self.generation = generation;
+            self.applied += 1;
+        }
+        self.unread = matches!(ended, Err(SettleError::Controller(_)));
+        if !self.unread {
+            self.answered = true;
+            if !waits {
+                self.sent.retain(|(sent, _)| Some(sent) == runs.as_ref());
+            }
+            // Not so after a line for an older file, or for a reload shoes made
+            // of itself while the model is a refused one.
+            let taken = !waits
+                && self.failed.is_none()
+                && matches!(ended, Ok(Some(Reload::Applied) | None));
+            if taken {
+                self.last_error = None;
+            }
+            if taken || routed != runs {
+                self.follow_lists();
+                self.sync_routes();
+            }
+            if taken {
+                self.tidy_rule_cache();
+            }
+        }
+        match ended {
+            Ok(Some(Reload::Applied) | None) => {}
             Ok(Some(Reload::Refused(e))) => {
                 self.failed = self.wanted.clone();
                 self.engine_problem(
@@ -1144,18 +1211,12 @@ impl Manager {
                     format_args!("shoes refused the configuration ({}, {})", e.stage, e.kind),
                 );
             }
-            Ok(Some(Reload::Applied) | None) => {
-                self.applied += 1;
-                self.answered = true;
-                self.last_error = None;
-                self.follow_lists();
-                self.sync_routes();
-                self.tidy_rule_cache();
-            }
             Err(e @ SettleError::Restore { .. }) => {
                 self.failed = self.wanted.clone();
                 self.problem("shoes.refused", e);
             }
+            // Why the model is not the one that runs says more.
+            Err(e) if self.failed.is_some() => log::warn(e),
             Err(e) => self.problem("shoes.controller", e),
         }
         if std::mem::take(&mut self.dirty) {
@@ -1167,16 +1228,16 @@ impl Manager {
     /// other lists go, and all that shoes put there when the model keeps no
     /// lists in it (B56).
     fn tidy_rule_cache(&self) {
-        let data = self.store.get();
+        let model = self.model();
         let own = self.data_dir.join(RULE_CACHE_DIR);
-        let used = data.model.cache_dir(&self.data_dir).ok().flatten();
+        let used = model.cache_dir(&self.data_dir).ok().flatten();
         // A link to the module's directory is that directory.
         let real = |dir: &PathBuf| fs::canonicalize(dir).ok();
         let kept_here = used
             .as_ref()
             .is_some_and(|u| *u == own || real(u).is_some() && real(u) == real(&own));
         let done = if kept_here {
-            rulelist::prune(&own, &data.model.rule_sets)
+            rulelist::prune(&own, &model.rule_sets)
         } else {
             rulelist::clear(&own)
         };

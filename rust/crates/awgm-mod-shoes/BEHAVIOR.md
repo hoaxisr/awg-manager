@@ -368,7 +368,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   shoes defers prints neither line until it is over; it defers only while it
   watches the underlay, which takes `auto_route`, so not with this module's
   configuration (`src/desktop/linux/spec.rs`). Failure: a status that
-  cannot be read leaves the outcome unknown until the next such line.
+  cannot be read leaves the outcome unknown until the next such line or the next
+  reason to converge, which reads it again (B45).
 
   A refused file does not stay live. The module keeps the last configuration
   shoes accepted (the started one, then each applied one, an older one too when
@@ -489,10 +490,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, and after a
   change of the model the module asks for the right, reads the tunnels and brings
   interface, configuration and routes to what they give. shoes is touched only
-  when the rendered configuration differs (B10). When shoes runs but the read of
-  its status failed, so it is not known to be ready, the next of these reasons
-  that finds the configuration unchanged reads it once more. There is no timer
-  and no polling.
+  when the rendered configuration differs (B10). When the read of the status
+  failed, after a start or after a reload, the next of these reasons that finds
+  the configuration unchanged reads it once more. There is no timer and no
+  polling.
+
+  A model counts as taken when the status that says so was read, not when the
+  signal was sent. Until then, and after a refusal or a given-up reload (B37),
+  routes and lists (B51, B59) follow the model of the configuration shoes runs,
+  and the last error stays: neither an event nor a line that shoes prints for
+  another attempt clears it. Without a shoes that answers the routes follow the
+  wanted model, for then they only reject (B63).
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
   B37. After a refused check or reload, a given-up reload, or shoes stopped by a
@@ -555,12 +563,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   stopping is no event: the state is read anew by each `GET`. What could not be
   read is `right.error`.
 
-  `applied` is another number after each start that answered and after each
-  reload shoes took, refused ones not counted. Both empty the delay history
+  `applied` is another number when a status that was read shows another run of
+  shoes or another `generation` (`shoesReload`, shoes `src/control/reload.rs`)
+  than the one before. shoes makes a generation at a start and at each reload it
+  takes, an older file while a newer one waits and a reload of its own included;
+  a refused reload makes none. The delay history belongs to the generation
   (B23), and a reload may change nothing else of the state: the new number is
-  what publishes it and tells the page to test the tunnels again. Numbers are
-  compared for equality only; they begin at the time of the module's start, so
-  that one started again does not repeat them.
+  what publishes it and tells the page to test the tunnels again. Failure: when
+  the status could not be read, the number follows with the read that succeeds
+  (B45); until then the page may find no delays. Numbers are compared for
+  equality only; they begin at the time of the module's start, so that one
+  started again does not repeat them.
 
   `choices` gives, for each selector of the model, the member it uses (B34): the
   user's choice while the group has it, else the first. It comes from the data
