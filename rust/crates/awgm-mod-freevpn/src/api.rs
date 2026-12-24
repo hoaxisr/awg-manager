@@ -345,6 +345,25 @@ where
     .map_err(Fail::from)
 }
 
+/// [`spawn_op`] для операций, после которых в `pending_retire` могут остаться регистрации: при любом
+/// исходе будит их снятие маршрутом запроса.
+async fn spawn_account_op<T, F, Fut>(st: St, route: Route, f: F) -> Result<T, Fail>
+where
+    T: Send + 'static,
+    F: FnOnce(St) -> Fut,
+    Fut: Future<Output = Result<T, FreeVpnError>> + Send + 'static,
+{
+    spawn_op(st, |st| {
+        let op = f(st.clone());
+        async move {
+            let result = op.await;
+            st.wake_retire(route);
+            result
+        }
+    })
+    .await
+}
+
 /// Под `op_lock` сводит незавершённые `pending_create` и `pending_register` со снимком ядра
 /// до проверок занятости ключа и владения, затем перечитывает состояние и снимок.
 async fn reconcile_pending_if_any(
@@ -354,15 +373,12 @@ async fn reconcile_pending_if_any(
 ) -> Result<(), FreeVpnError> {
     if data.pending_create.is_some() || data.pending_register.is_some() {
         let snap_rec = snapshot.clone();
-        let fresh = st
-            .update(move |d| {
-                let fresh = module::reconcile_pending_create(d, &snap_rec);
-                Ok(fresh | module::reconcile_pending_register(d))
-            })
-            .await?;
-        if fresh {
-            st.wake_retire(None);
-        }
+        st.update(move |d| {
+            module::reconcile_pending_create(d, &snap_rec);
+            module::reconcile_pending_register(d);
+            Ok(())
+        })
+        .await?;
         *data = st.data();
         *snapshot = runtime::snapshot(&st.core, data).await?;
     }
@@ -375,12 +391,8 @@ async fn reconcile_pending_register_if_any(
     data: &mut ModuleData,
 ) -> Result<(), FreeVpnError> {
     if data.pending_register.is_some() {
-        if st
-            .update(|d| Ok(module::reconcile_pending_register(d)))
-            .await?
-        {
-            st.wake_retire(None);
-        }
+        st.update(|d| Ok(module::reconcile_pending_register(d)))
+            .await?;
         *data = st.data();
     }
     Ok(())
@@ -491,7 +503,7 @@ async fn account_register(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     warp::normalize_relay_base_url(&body.relay_url)?;
 
-    let public = spawn_op(st, move |st| async move {
+    let public = spawn_account_op(st, explicit_route.clone(), move |st| async move {
         let public = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -500,7 +512,7 @@ async fn account_register(
             {
                 return Ok(existing.to_public());
             }
-            let route = effective_warp_route(explicit_route.clone(), &data.config);
+            let route = effective_warp_route(explicit_route, &data.config);
             let req = RegisterRequest {
                 force: body.force,
                 relay_url: body.relay_url,
@@ -533,7 +545,6 @@ async fn account_register(
             .await?
         };
 
-        st.wake_retire(explicit_route);
         st.publish("account_registered").await;
         Ok(public)
     })
@@ -559,7 +570,7 @@ async fn account_import(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     let now = unix_now();
 
-    let account = spawn_op(st, move |st| async move {
+    let account = spawn_account_op(st, explicit_route.clone(), move |st| async move {
         let account = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -569,10 +580,7 @@ async fn account_import(
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
             let retiring_in = st.retiring_ids.clone();
             // Маршрут, указанный при импорте, сохраняем в config.warpApiRoute.
-            let save_route = explicit_route.as_ref().map(|(ifname, dns)| FetchRoute {
-                ifname: ifname.clone(),
-                dns: dns.clone(),
-            });
+            let save_route = explicit_route.map(|(ifname, dns)| FetchRoute { ifname, dns });
             st.update(move |d| {
                 let parsed = warp::parse_account_import(&raw, now)?;
                 let in_flight = {
@@ -596,7 +604,6 @@ async fn account_import(
             .await?
         };
 
-        st.wake_retire(explicit_route);
         st.publish("account_imported").await;
         Ok(account)
     })
@@ -678,7 +685,7 @@ async fn account_delete(
     let body: Body = parse_optional_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
-    spawn_op(st, move |st| async move {
+    spawn_account_op(st, explicit_route, move |st| async move {
         {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -692,7 +699,6 @@ async fn account_delete(
             .await?;
         }
 
-        st.wake_retire(explicit_route);
         st.publish("account_deleted").await;
         Ok(())
     })
@@ -824,16 +830,17 @@ async fn apply_post(
                 )
                 .into());
             }
-            spawn_op(st, move |st| async move {
-                let result = warp_create(&st, req, explicit_route.clone(), now).await;
-                st.wake_retire(explicit_route);
-                result
+            spawn_account_op(st, explicit_route.clone(), move |st| async move {
+                warp_create(&st, req, explicit_route, now).await
             })
             .await?
         }
         "swap" => {
             warp::valid_endpoint(&req.endpoint)?;
-            spawn_op(st, move |st| async move { warp_swap(&st, req).await }).await?
+            spawn_account_op(st, explicit_route, move |st| async move {
+                warp_swap(&st, req).await
+            })
+            .await?
         }
         _ => {
             return Err(FreeVpnError::InvalidInput(

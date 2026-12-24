@@ -30,7 +30,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 struct H {
@@ -222,6 +223,50 @@ impl Drop for FetchServer {
     }
 }
 
+/// Прокси перед `FakeCore`: ядро, молчащее на запросы, чья первая строка начинается с `on`.
+struct SilentCore {
+    on: Arc<Mutex<&'static str>>,
+    held: mpsc::UnboundedReceiver<()>,
+    release: Arc<Notify>,
+}
+
+impl SilentCore {
+    fn install(h: &mut H) -> Self {
+        let back = h.env[ev::CORE_SOCK].clone();
+        let front = h.d.join("front.sock");
+        let l = tokio::net::UnixListener::bind(&front).unwrap();
+        h.env.insert(ev::CORE_SOCK, front.to_string_lossy().into_owned());
+        // До `hold` не совпадает ни с одним запросом.
+        let on = Arc::new(Mutex::new("-"));
+        let release = Arc::new(Notify::new());
+        let (tx, held) = mpsc::unbounded_channel();
+        let (on_in, release_in) = (on.clone(), release.clone());
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let (on, release, tx) = (on_in.clone(), release_in.clone(), tx.clone());
+                let back = back.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let n = c.read(&mut buf).await.unwrap();
+                    let prefix = on.lock().unwrap().as_bytes();
+                    if buf[..n].starts_with(prefix) {
+                        let _ = tx.send(());
+                        release.notified().await;
+                    }
+                    let mut b = tokio::net::UnixStream::connect(&back).await.unwrap();
+                    b.write_all(&buf[..n]).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut c, &mut b).await;
+                });
+            }
+        });
+        Self { on, held, release }
+    }
+
+    fn hold(&self, prefix: &'static str) {
+        *self.on.lock().unwrap() = prefix;
+    }
+}
+
 impl H {
     async fn new(name: &str) -> H {
         let d = TmpDir::new(name);
@@ -341,7 +386,6 @@ impl H {
 
     /// Отправляет сырой HTTP/1.1 POST-запрос и возвращает сокет, чтобы тест мог оборвать его.
     async fn send_and_hold(&self, path: &str, body: &Value) -> tokio::net::UnixStream {
-        use tokio::io::AsyncWriteExt;
         let mut s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
         let payload = body.to_string();
         let raw = format!(
@@ -869,6 +913,76 @@ async fn freevpn_import_and_create_retire_stale_registrations() {
             .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap().to_owned())
             .collect();
         assert_eq!(deleted, gone, "{path}");
+    }
+}
+
+// B62: снятие идёт маршрутом запроса, даже если запрос пришёл между готовностью модуля и ответом
+// ядра на `/ready` — раньше запуска снятия.
+#[tokio::test]
+async fn freevpn_request_route_survives_ready_window() {
+    let mut h = H::new("fv-ready-route").await;
+    let fs = FetchServer::install(&mut h, |_| (204, String::new()));
+    let mut core = SilentCore::install(&mut h);
+    core.hold("POST /ready");
+    let init = ModuleData {
+        account: Some(sample_acct("prim", "tok-prim", [84u8; 32])),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.spawn();
+    recv_timeout(&mut core.held, "POST /ready").await;
+
+    let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
+    let (status, v) = h.post("/api/m/freevpn/account/delete", &route).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(fs.calls().is_empty(), "снятие раньше ответа на /ready");
+    core.release.notify_one();
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    let calls = fs.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0]["interface"], "wg0");
+}
+
+// B62: остаток неудачной регистрации снимается маршрутом той операции, что его нашла.
+#[tokio::test]
+async fn freevpn_leftover_registration_retired_via_request_route() {
+    for (n, path) in ["register", "delete"].into_iter().enumerate() {
+        let mut h = H::new(&format!("fv-leftover-{n}")).await;
+        let broken = Arc::new(AtomicBool::new(true));
+        let broken_in = broken.clone();
+        let fs = FetchServer::install(&mut h, move |req| {
+            let broken = broken_in.load(Ordering::SeqCst);
+            match (req["method"].as_str().unwrap(), broken) {
+                ("POST", true) => (200, reg_disabled_json("left", "tok-left")),
+                ("POST", false) => (200, reg_ok_json("good", "tok-good")),
+                ("PATCH", _) => (400, String::new()),
+                (_, true) => (503, String::new()),
+                (_, false) => (204, String::new()),
+            }
+        });
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let (status, _) = h.post("/api/m/freevpn/account/register", &json!({})).await;
+        assert_ne!(status, 200);
+        let disk: ModuleData =
+            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert_eq!(disk.pending_register.as_ref().unwrap().id, "left");
+
+        broken.store(false, Ordering::SeqCst);
+        let before = fs.calls().len();
+        let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
+        let (status, v) = h.post(&format!("/api/m/freevpn/account/{path}"), &route).await;
+        assert_eq!(status, 200, "{path}: {v}");
+        wait_event_reason(&mut events_rx, "account_retired").await;
+        assert_eq!(m.stop().await, exit::OK);
+        let deletes: Vec<Value> = fs.calls()[before..]
+            .iter()
+            .filter(|c| c["method"] == "DELETE")
+            .map(|c| c["interface"].clone())
+            .collect();
+        assert_eq!(deletes, [json!("wg0")], "{path}");
     }
 }
 

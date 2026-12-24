@@ -277,14 +277,16 @@ async fn lifecycle(
         fail(code, format_args!("сведение с ядром не удалось: {e}"))
     })?;
 
+    // Канал — до готовности: сигнал и маршрут запроса, пришедшего раньше ответа на `/ready`, ждут
+    // в нём снятия.
+    let (wake_tx, wake_rx) = mpsc::unbounded_channel();
+    st.set_retire_tx(Some(wake_tx));
     // До `POST /ready`: сразу после его ответа ядро уже проксирует запросы. При отказе снимет `run`.
     st.ready.store(true, Ordering::SeqCst);
     start::ready(core).await?;
 
     // Фоновое снятие регистраций запускается строго после `POST /ready`; первый сигнал — всему,
     // что осталось на диске.
-    let (wake_tx, wake_rx) = mpsc::unbounded_channel();
-    st.set_retire_tx(Some(wake_tx));
     *retire_worker = Some(tokio::spawn(run_retire_worker(st.clone(), wake_rx)));
     st.wake_retire(None);
     st.publish("ready").await;
