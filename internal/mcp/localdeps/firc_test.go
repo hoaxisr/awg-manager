@@ -2,6 +2,7 @@ package localdeps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -117,6 +118,7 @@ func TestFIRCStatusLivePage(t *testing.T) {
 		{ID: "block", Enable: true, Live: true, Active: "block", Interface: []string{"block"}},
 		{ID: "no-active", Enable: true, Live: true, Interface: []string{"tun0"}},
 		{ID: "blackhole", Enable: true, Live: true, Active: "blackhole", Interface: []string{"blackhole"}},
+		{ID: "hosts", Enable: true, Live: true, Active: "hosts", Interface: []string{"hosts"}},
 	}
 	for len(groups) <= maxFIRCGroups {
 		groups = append(groups, fircpkg.GroupBrief{ID: fmt.Sprint(len(groups))})
@@ -132,7 +134,7 @@ func TestFIRCStatusLivePage(t *testing.T) {
 	for i, want := range []struct {
 		live   *bool
 		active string
-	}{{ptr(true), "tun1"}, {ptr(false), ""}, {nil, ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}} {
+	}{{ptr(true), "tun1"}, {ptr(false), ""}, {nil, ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}, {ptr(true), ""}} {
 		got := out.Groups[i]
 		if !reflect.DeepEqual(got.Live, want.live) || got.ActiveOutbound != want.active || !reflect.DeepEqual(got.ConfiguredOutbounds, []string(groups[i].Interface)) {
 			t.Errorf("group %+v", got)
@@ -241,9 +243,10 @@ func TestFIRCDNSServers(t *testing.T) {
 		"1.1.1.1":                               {"1.1.1.1"},
 		"1.1.1.1, 8.8.8.8":                      {"1.1.1.1", "8.8.8.8"},
 		"9.9.9.9,https://dns.example/dns-query": {"9.9.9.9", "dns.example"},
-		"https://dns.example/dns-query?k=SECRET, 9.9.9.9": {"dns.example", "9.9.9.9"},
-		"1.1.1.1, not a server, 8.8.8.8":                  {"1.1.1.1", "8.8.8.8"},
-		"1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5":         {"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"},
+		"tls://dns.example:853, TLS://1.1.1.1#sni.example": {"dns.example:853", "1.1.1.1"},
+		"https://dns.example/dns-query?k=SECRET, 9.9.9.9":  {"dns.example", "9.9.9.9"},
+		"1.1.1.1, not a server, 8.8.8.8":                   {"1.1.1.1", "8.8.8.8"},
+		"1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5":          {"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"},
 	} {
 		if got := fircDNSServers(in); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q -> %q, want %q", in, got, want)
@@ -1046,5 +1049,83 @@ func TestFIRCRemoveRuleRefusesARegexRule(t *testing.T) {
 	_, err := fircWriteLocal(d, nil, nil).FIRCRemoveRule(t.Context(), "a0000001", "d00000ff")
 	if err == nil || !strings.Contains(err.Error(), "could not put back") || len(d.writes) != 0 {
 		t.Fatalf("a regex rule: %v, writes %v", err, d.writes)
+	}
+}
+
+// Since firc 0.10.0 a rule may carry its own answer or a pinned desync
+// strategy. add_firc_rule sends neither, so removing one is refused.
+func TestFIRCRemoveRuleRefusesWhatAddCannotRestore(t *testing.T) {
+	for name, extra := range map[string]string{
+		"answer":   `"answer":"192.168.1.50"`,
+		"strategy": `"strategy":{"tcp":"user:mine"}`,
+	} {
+		var rule fircpkg.GroupRule
+		if err := json.Unmarshal([]byte(`{"id":"d00000ff","type":"domain","rule":"nas.example.com","enable":true,`+extra+`}`), &rule); err != nil {
+			t.Fatal(err)
+		}
+		d := newFIRCDaemon()
+		g := d.group()
+		g.Rules = append(g.Rules, rule)
+		_, err := fircWriteLocal(d, nil, nil).FIRCRemoveRule(t.Context(), "a0000001", "d00000ff")
+		if err == nil || !strings.Contains(err.Error(), "could not put back") || len(d.writes) != 0 {
+			t.Errorf("%s: %v, writes %v", name, err, d.writes)
+		}
+	}
+}
+
+// A rule of a hosts group needs an answer add_firc_rule cannot send, so the
+// daemon is not asked at all.
+func TestFIRCAddRuleRefusesAHostsGroup(t *testing.T) {
+	d := newFIRCDaemon()
+	d.group().Interface = []string{"hosts"}
+	_, err := fircWriteLocal(d, nil, nil).FIRCAddRule(t.Context(), "a0000001", mcpsrv.FIRCNewRule{Type: "domain", Rule: "nas.lan"})
+	if err == nil || !strings.Contains(err.Error(), "its own answer") || !strings.Contains(err.Error(), "Nothing was changed") || len(d.writes) != 0 {
+		t.Fatalf("a hosts group: %v, writes %v", err, d.writes)
+	}
+}
+
+// The daemon's reason reaches the answer, cleaned: one line, bounded, and an
+// address without its path.
+func TestFIRCWriteRefusalCarriesTheReason(t *testing.T) {
+	d := newFIRCDaemon()
+	d.writeErr = &fircpkg.StatusError{Path: "/api/v1/groups/a0000001/rules", Code: 422,
+		Reason: "a rule of a hosts group\nneeds an answer: https://lists.example.net/SECRET/video.lst " + strings.Repeat("x", 9000)}
+	_, err := fircWriteLocal(d, nil, nil).FIRCAddRule(t.Context(), "a0000001", mcpsrv.FIRCNewRule{Type: "namespace", Rule: "example.com"})
+	if err == nil {
+		t.Fatal("a refused add reported as done")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "a rule of a hosts group needs an answer: https://lists.example.net") || !strings.Contains(msg, "Nothing was changed") ||
+		strings.Contains(msg, "SECRET") || strings.Contains(msg, "\n") || len(msg) > 2*maxMessageRunes {
+		t.Fatalf("refusal: %s", msg)
+	}
+}
+
+// Both readers of rules show what firc 0.10.0 added to them.
+func TestFIRCRuleShowsAnswerAndStrategy(t *testing.T) {
+	var rules []fircpkg.GroupRule
+	if err := json.Unmarshal([]byte(`[
+		{"id":"d00000aa","type":"domain","rule":"nas.example.com","enable":true,"answer":"192.168.1.50"},
+		{"id":"d00000bb","type":"domain","rule":"video.example.com","enable":true,"strategy":{"tcp":"golden:3","quic":"none"}},
+		{"id":"d00000cc","type":"domain","rule":"plain.example.com","enable":true}]`), &rules); err != nil {
+		t.Fatal(err)
+	}
+	d := newFIRCDaemon()
+	d.group().Rules = rules
+	out, err := fircWriteLocal(d, nil, nil).FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil || len(out.Rules) != 3 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	for i, got := range out.Rules {
+		for from, r := range map[string]mcpsrv.FIRCRule{"group": got, "write": fircRuleOf(rules[i])} {
+			var strategy mcpsrv.FIRCRuleStrategy
+			if r.Strategy != nil {
+				strategy = *r.Strategy
+			}
+			if r.Answer != []string{"192.168.1.50", "", ""}[i] || (r.Strategy != nil) != (i == 1) ||
+				i == 1 && strategy != (mcpsrv.FIRCRuleStrategy{TCP: "golden:3", QUIC: "none"}) {
+				t.Errorf("%s: rule %d: %+v, strategy %+v", from, i, r, strategy)
+			}
+		}
 	}
 }

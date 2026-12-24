@@ -339,18 +339,21 @@ func TestSupported(t *testing.T) {
 	}
 }
 
-// Минимальная версия — 0.9.1: вендорная копия UI (firc-ui) — с этого выпуска
-// (desync-туннель на opkgtun демон 0.9.0 отвергает); сборки main до него (~git)
+// Минимальная версия — 0.10.0: вендорная копия UI (firc-ui) — с этого выпуска.
+// Демон 0.9.x отвергает её PUT /tunnels целиком («unknown key»: select,
+// interrupt, checkUrls…), а PUT /groups принимает и молча сбрасывает «скачивать
+// через группу» у всех списков (viaGroup → fetchVia); сборки main до него (~git)
 // младше выпуска и не проходят.
 func TestMinVersion_Pinned(t *testing.T) {
-	if MinVersion != "0.9.1" {
-		t.Fatalf("MinVersion = %q, want 0.9.1", MinVersion)
+	if MinVersion != "0.10.0" {
+		t.Fatalf("MinVersion = %q, want 0.10.0", MinVersion)
 	}
 	for v, want := range map[string]bool{
-		"0.9.0-1":                            false,
-		"0.9.1~git20261210140241.4eefeb08-1": false,
-		"0.9.1-1":                            true,
-		"0.9.2-1":                            true,
+		"0.9.1-1":                             false,
+		"0.9.2-1":                             false,
+		"0.10.0~git20261220140241.4eefeb08-1": false,
+		"0.10.0-1":                            true,
+		"0.10.1-1":                            true,
 	} {
 		if got := Supported(v, MinVersion); got != want {
 			t.Errorf("Supported(%q) = %v, want %v", v, got, want)

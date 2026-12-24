@@ -77,6 +77,20 @@
     rest.onkeydowncapture?.(e);
   }
 
+  let content = $state<HTMLElement | null>(null);
+  $effect(() => {
+    const list = content;
+    if (!list) return;
+    const frame = requestAnimationFrame(() => {
+      const chosen = list.querySelector("[data-select-item][data-selected]");
+      if (!chosen) return;
+      const [view, box] = [list.getBoundingClientRect(), chosen.getBoundingClientRect()];
+      if (box.bottom <= view.bottom) return;
+      list.scrollTop += box.top - view.top - (view.height - box.height) / 2;
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
   const shown_value = $derived(shown ?? selected);
   const selected_option = $derived(options.find((o) => o.value === shown_value));
   const selected_label = $derived(selected_option?.label ?? shown_value ?? "");
@@ -176,7 +190,7 @@
     </Select.Trigger>
 
     <Select.Portal>
-      <Select.Content align="start" {sideOffset} collisionPadding={8}>
+      <Select.Content bind:ref={content} align="start" {sideOffset} collisionPadding={8}>
         {#each options as option}
           {#if !option.hidden}
             <Select.Item

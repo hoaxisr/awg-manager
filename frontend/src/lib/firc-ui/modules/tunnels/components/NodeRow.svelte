@@ -3,7 +3,7 @@
   import Switch from "../../../components/ui/Switch.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
-  import { busyText, mbpsText } from "../speedtest.svelte";
+  import { busyText } from "../speedtest.svelte";
 
   import { Activity, Gauge, Grip, LoaderCircle, X } from "../../../components/ui/icons";
   import { draggable, droppable } from "../../../lib/dnd";
@@ -12,6 +12,8 @@
     agoText,
     checkView,
     latencyOf,
+    mbpsText,
+    nodeSpeedView,
     probeWins,
     reasonText,
     type NodeDnD,
@@ -27,6 +29,10 @@
     now: number;
     stateAge: number;
     ports: number[];
+    autoSpeed: boolean;
+    stacked: boolean;
+    up: boolean;
+    minimum: number;
     checking: boolean;
     canCheck: boolean;
     onCheck: () => void;
@@ -47,6 +53,10 @@
     now,
     stateAge,
     ports,
+    autoSpeed,
+    stacked,
+    up,
+    minimum,
     checking,
     canCheck,
     onCheck,
@@ -66,6 +76,8 @@
     useProbe && probe && !probe.ok ? reasonText(probe.code, probe.arg, probe.why, t) : "",
   );
   const probeTip = $derived(probe?.why && probe.why !== probeReason ? probe.why : probeReason);
+  const waits = $derived(up && !excluded && !row.skipReason && !row.overCap);
+  const auto = $derived(nodeSpeedView(live?.speed, stateAge, { waits, minimum }, t));
   const speed = $derived(row.speed);
   const speedFailed = $derived(Boolean(speed && speed.down === null && speed.up === null));
   const busyAll = $derived(speed?.downWhy === "busy" && speed.upWhy === "busy");
@@ -121,6 +133,8 @@
 <div
   class="node"
   class:ex={excluded}
+  class:bw={autoSpeed}
+  class:stacked
   data-key={row.key}
   role="listitem"
   use:draggable={{
@@ -194,7 +208,18 @@
       </Tooltip>
     {/if}
   </div>
-  <div class="speed">
+  {#if autoSpeed}
+    <div class="aspeed" data-testid="auto-speed" data-label={t("Auto-measured")}>
+      <Tooltip value={auto.tip}><span class="av {auto.tone}">{auto.main}</span></Tooltip>
+      {#if auto.reason}
+        <Tooltip value={auto.tip}
+          ><span class="hs why" class:soft={auto.tone !== "fail"}>{auto.reason}</span></Tooltip
+        >
+      {/if}
+      {#if auto.sub}<span class="hs ago">{auto.sub}</span>{/if}
+    </div>
+  {/if}
+  <div class="speed" data-testid="hand-speed" data-label={autoSpeed ? t("By hand ↓/↑") : undefined}>
     {#if measuring}
       <Tooltip value={phaseText}>
         <span class="phase" role="status" aria-label={phaseText}>
@@ -265,6 +290,11 @@
   .node:nth-child(odd of .node) {
     background: var(--bg-light);
   }
+  .node.bw {
+    grid-template-columns:
+      1.5rem minmax(0, 3fr) minmax(0, 1.1fr) minmax(0, 1.3fr) 14.5rem 9rem
+      7rem 4rem;
+  }
   .grip {
     display: flex;
     align-items: center;
@@ -298,6 +328,7 @@
   .ex .state,
   .ex .lat,
   .ex .speed,
+  .ex .av,
   .ex .fb {
     color: var(--text-2);
   }
@@ -360,6 +391,29 @@
     gap: 0.4rem;
     min-width: 0;
   }
+  .aspeed {
+    font-family: Monaco, monospace;
+    font-size: 0.8rem;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-width: 0;
+    color: var(--text-2);
+  }
+  .av {
+    color: var(--text);
+  }
+  .av.none {
+    color: var(--text-2);
+    font-family: var(--font);
+  }
+  .av.low {
+    color: var(--orange);
+  }
+  .av.fail {
+    color: var(--red);
+    font-family: var(--font);
+  }
   .sv.none {
     color: var(--text-2);
   }
@@ -403,10 +457,10 @@
   }
   .hs.why {
     display: block;
-    color: color-mix(in oklab, var(--red) 75%, var(--text-2));
+    color: color-mix(in oklab, var(--tone, var(--red)) 75%, var(--text-2));
+    white-space: pre-line;
     font-family: var(--font);
     max-width: 16rem;
-    white-space: normal;
     overflow-wrap: anywhere;
     text-align: right;
   }
@@ -434,45 +488,79 @@
     background: color-mix(in oklab, var(--accent) 22%, transparent);
     color: var(--accent);
   }
-  @media (max-width: 700px) {
-    .node {
-      grid-template-columns: 1.2rem minmax(0, 1fr) auto auto;
-      grid-template-areas:
-        "grip nm lat on"
-        "grip src state state"
-        "grip speed speed speed";
-    }
-    .speed {
-      grid-area: speed;
-    }
-    .grip {
-      grid-area: grip;
-    }
-    .nm {
-      grid-area: nm;
-    }
-    .src {
-      grid-area: src;
-    }
-    .state {
-      grid-area: state;
-    }
-    .lat {
-      grid-area: lat;
-    }
-    .hs {
-      white-space: normal;
-      max-width: 6.5rem;
-    }
-    .hs.ago {
-      white-space: nowrap;
-      max-width: none;
-    }
-    .hs.why {
-      max-width: 9rem;
-    }
-    .on {
-      grid-area: on;
-    }
+  .hs.why.soft {
+    --tone: var(--orange);
+  }
+  .stacked {
+    grid-template-columns: 1.2rem minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "grip nm lat on"
+      "grip src state state"
+      "grip speed speed speed";
+  }
+  .stacked.bw {
+    grid-template-columns: 1.2rem minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "grip nm lat on"
+      "grip src state state"
+      "grip aspeed speed speed";
+  }
+  .stacked .aspeed {
+    grid-area: aspeed;
+    align-self: start;
+    align-items: flex-start;
+  }
+  .stacked .speed {
+    grid-area: speed;
+  }
+  .stacked.bw .speed {
+    align-self: start;
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .stacked [data-label]::before {
+    content: attr(data-label);
+    width: 100%;
+    color: var(--text-2);
+    font-family: var(--font);
+    font-size: 0.7rem;
+  }
+  .stacked .speed[data-label]::before {
+    text-align: right;
+  }
+  .stacked .aspeed .hs.why {
+    text-align: left;
+  }
+  .stacked .aspeed .hs.ago {
+    white-space: nowrap;
+  }
+  .stacked .grip {
+    grid-area: grip;
+  }
+  .stacked .nm {
+    grid-area: nm;
+  }
+  .stacked .src {
+    grid-area: src;
+  }
+  .stacked .state {
+    grid-area: state;
+  }
+  .stacked .lat {
+    grid-area: lat;
+  }
+  .stacked .lat .hs {
+    white-space: normal;
+    max-width: 6.5rem;
+  }
+  .stacked .lat .hs.ago {
+    white-space: nowrap;
+    max-width: none;
+  }
+  .stacked .lat .hs.why {
+    max-width: 9rem;
+  }
+  .stacked .on {
+    grid-area: on;
   }
 </style>

@@ -15,7 +15,7 @@ type FIRCStatus struct {
 	GroupsComplete      bool              `json:"groupsComplete" jsonschema:"this response includes every group from groupsSource"`
 	Groups              []FIRCGroupStatus `json:"groups"`
 	Package             *FIRCPackage      `json:"package,omitempty" jsonschema:"the firc package behind AWGM Route: what is installed, whether its daemon runs, and the migration from the old runtime. Omitted when it could not be read"`
-	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, block and blackhole — unless outboundsIncomplete is set"`
+	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface named in the groups' outbounds is. An interface missing here is not a tunnel this router manages: a connection made in the router itself, or one of the actions dns, hosts, block and blackhole — unless outboundsIncomplete is set"`
 	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read, or there are more interfaces than fit: an interface missing from outbounds may still be a tunnel"`
 }
 
@@ -96,7 +96,7 @@ type FIRCGroupStatus struct {
 	ID                  string   `json:"id"`
 	Name                string   `json:"name" jsonschema:"user supplied group label"`
 	Enabled             bool     `json:"enabled" jsonschema:"enabled in the reported configuration"`
-	ConfiguredOutbounds []string `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions"`
+	ConfiguredOutbounds []string `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, hosts, block and blackhole are special actions"`
 	Live                *bool    `json:"live,omitempty" jsonschema:"fircd's observed group health; omitted when unknown"`
 	ActiveOutbound      string   `json:"activeOutbound,omitempty" jsonschema:"egress reported by fircd for an enabled live routing group; omitted when unconfirmed or when the group only resolves DNS or drops traffic"`
 }
@@ -1287,6 +1287,15 @@ type FIRCRule struct {
 	Proto   string `json:"proto,omitempty" jsonschema:"tcp or udp when a subnet rule is limited to one"`
 	Ports   string `json:"ports,omitempty" jsonschema:"ports a subnet rule is limited to"`
 	Comment string `json:"comment,omitempty" jsonschema:"user supplied note"`
+	Answer  string `json:"answer,omitempty" jsonschema:"what the daemon answers DNS questions for the rule's names with, instead of asking a server: an address or another name. Every rule of a hosts group has one; a rule of a routing group may"`
+
+	Strategy *FIRCRuleStrategy `json:"strategy,omitempty" jsonschema:"desync strategies pinned to the rule; omitted when the tunnel picks them itself"`
+}
+
+// FIRCRuleStrategy is the desync strategy pinned to a rule, by protocol.
+type FIRCRuleStrategy struct {
+	TCP  string `json:"tcp,omitempty" jsonschema:"golden:N, silver:N, user:NAME, or none for no desync"`
+	QUIC string `json:"quic,omitempty" jsonschema:"quic:N, user:NAME, or none for no desync"`
 }
 
 // FIRCRuleList is a rule list a group subscribes to. Its rules are not
@@ -1305,7 +1314,7 @@ type FIRCGroupDetail struct {
 	ID                  string            `json:"id"`
 	Name                string            `json:"name" jsonschema:"user supplied group label"`
 	Enabled             bool              `json:"enabled"`
-	ConfiguredOutbounds []string          `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, block and blackhole are special actions. The egress in use now is in get_firc_status"`
+	ConfiguredOutbounds []string          `json:"configuredOutbounds" jsonschema:"configured interface preference order; dns, hosts, block and blackhole are special actions. The egress in use now is in get_firc_status"`
 	Outbounds           []FIRCOutboundRef `json:"outbounds" jsonschema:"which tunnel each interface in configuredOutbounds is; an interface missing here is not a tunnel this router manages, unless outboundsIncomplete is set"`
 	OutboundsIncomplete bool              `json:"outboundsIncomplete,omitempty" jsonschema:"the tunnel lists could not all be read: an interface missing from outbounds may still be a tunnel"`
 	DevicePolicies      []FIRCPolicyRef   `json:"devicePolicies,omitempty" jsonschema:"names of the access policies the device filter refers to"`
@@ -1314,7 +1323,7 @@ type FIRCGroupDetail struct {
 	DenyDevices         []string          `json:"denyDevices" jsonschema:"devices the group never applies to, at most 100 of denyDevicesTotal"`
 	DenyDevicesTotal    int               `json:"denyDevicesTotal" jsonschema:"devices the group never applies to, before the output cap"`
 	ResolveViaTunnel    bool              `json:"resolveViaTunnel" jsonschema:"names of this group are resolved through its tunnel"`
-	DNSServers          []string          `json:"dnsServers" jsonschema:"the group's own DNS servers, up to four: an address, or the host of a DNS-over-HTTPS server; empty when it has none"`
+	DNSServers          []string          `json:"dnsServers" jsonschema:"the group's own DNS servers, up to four: an address, the host of a DNS-over-HTTPS server, or the host of a DNS-over-TLS server, with its port when one is set (dns.example:853); empty when it has none"`
 
 	RulesSource    string     `json:"rulesSource" jsonschema:"where the group's rules come from: own (typed into the group, returned in rules), lists (only from subscribed lists: rules is empty and that is NOT an empty group), both, or none"`
 	RulesTotal     int        `json:"rulesTotal" jsonschema:"the group's own rules, before the filter and the output cap"`
@@ -1390,7 +1399,7 @@ type FIRCEvent struct {
 	GroupID   string `json:"groupId,omitempty" jsonschema:"the group the daemon attributed this to; absent when none"`
 	GroupName string `json:"groupName,omitempty"`
 
-	Decision string   `json:"decision,omitempty" jsonschema:"dns only. issued: a group took the name and the client got an address routed through it. no-match: no group has a rule for the name, answered as is. not-covered: a group matches but this client is not in its devices. pool-refused: a group matches but no address could be issued. passed: answered without an address to route. blocked: the group blocks the name. dns-only: the group only resolves the name, traffic is not redirected"`
+	Decision string   `json:"decision,omitempty" jsonschema:"dns only. issued: a group took the name and the client got an address routed through it. no-match: no group has a rule for the name, answered as is. not-covered: a group matches but this client is not in its devices. pool-refused: a group matches but no address could be issued. passed: answered without an address to route. blocked: the group blocks the name. dns-only: the group only resolves the name, traffic is not redirected. hosts: the group answered with the rule's own answer. https-cut: an HTTPS record question of a name no group takes got an empty answer, because the daemon is set to drop those records"`
 	QType    string   `json:"qtype,omitempty"`
 	RCode    string   `json:"rcode,omitempty"`
 	Resolver string   `json:"resolver,omitempty" jsonschema:"dns only: where the answer came from (upstream, group, cache, local, or a fallback_* reason)"`

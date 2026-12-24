@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,5 +150,34 @@ func TestGetSessionTTL(t *testing.T) {
 	}
 	if got := store.GetSessionTTL(); got != 24*time.Hour {
 		t.Errorf("GetSessionTTL() with zero value = %v, want 24h fallback", got)
+	}
+}
+
+// Сборка 3.0 сохраняет файл текущей схемы без usageLevel: загрузка возвращает
+// уровень и пишет его на диск; заданный — не трогает.
+func TestSettings_EmptyUsageLevelHealed(t *testing.T) {
+	for _, tc := range []struct{ field, want string }{
+		{``, UsageLevelAdvanced},
+		{`,"usageLevel":"basic"`, UsageLevelBasic},
+	} {
+		dir := t.TempDir()
+		raw := fmt.Sprintf(`{"schemaVersion":%d,"sessionTtlHours":24%s}`, CurrentSchemaVersion, tc.field)
+		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewSettingsStore(dir).Load(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Settings
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.UsageLevel != tc.want {
+			t.Errorf("field %q: usageLevel on disk = %q, want %q", tc.field, saved.UsageLevel, tc.want)
+		}
 	}
 }

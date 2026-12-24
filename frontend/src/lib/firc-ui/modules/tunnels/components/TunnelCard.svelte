@@ -113,6 +113,7 @@
           ]
         : []),
       ...(tunnel.filter ? [t("filter «{f}»").replace("{f}", () => tunnel.filter)] : []),
+      ...(tunnel.filterNot ? [t("without «{f}»").replace("{f}", () => tunnel.filterNot)] : []),
       ...(live
         ? [counted(usable, locale.current, t("{n} node"), t("{n} nodes (2-4)"), t("{n} nodes"))]
         : []),

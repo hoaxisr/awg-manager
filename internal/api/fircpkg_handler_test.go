@@ -618,6 +618,39 @@ func TestV1Proxy_PassesBodyAndStatusUntouched(t *testing.T) {
 	}
 }
 
+// Ручки стратегий desync firc 0.10.0: метод, путь, запрос, тело и ответ без
+// тела доходят как есть; файл стратегии едет в JSON (base64) одним запросом.
+func TestV1Proxy_StrategyEndpoints(t *testing.T) {
+	var got string
+	var size int
+	d := startFakeFircd(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got, size = r.Method+" "+r.URL.RequestURI(), len(body)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	f := newPkgFixture(t, fircpkg.StateReady, d.sock)
+	file := `{"data":"` + strings.Repeat("A", 900<<10) + `"}`
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodGet, "/strategies", ""},
+		{http.MethodPost, "/strategies", "{}"},
+		{http.MethodPost, "/strategies/parse", "{}"},
+		{http.MethodDelete, "/strategies/my-one_2", ""},
+		{http.MethodGet, "/strategy-files", ""},
+		{http.MethodPut, "/strategy-files/tls_clienthello.v2.bin", file},
+		{http.MethodDelete, "/strategy-files/tls_clienthello.v2.bin", ""},
+		{http.MethodPost, "/strategy-check", "{}"},
+		{http.MethodGet, "/strategy-check", ""},
+		{http.MethodDelete, "/strategy-check?id=7", ""},
+		{http.MethodGet, "/strategy-finds", ""},
+		{http.MethodGet, "/groups/list/preview?url=https%3A%2F%2Fexample.com%2Fl.txt&via=iface%3Anwg0", ""},
+	} {
+		rec := f.serve(tc.method, "/api/firc/v1"+tc.path, tc.body)
+		if want := tc.method + " /api/v1" + tc.path; rec.Code != http.StatusNoContent || got != want || size != len(tc.body) {
+			t.Errorf("%s %s: код %d, демон получил %q (%d байт)", tc.method, tc.path, rec.Code, got, size)
+		}
+	}
+}
+
 func TestV1Proxy_StripsPanelCookie(t *testing.T) {
 	var cookie, authz, other string
 	d := startFakeFircd(t, func(w http.ResponseWriter, r *http.Request) {
@@ -683,6 +716,9 @@ func TestV1Proxy_MutationPublishesInvalidation(t *testing.T) {
 
 	f.serve(http.MethodGet, "/api/firc/v1/groups", "")
 	f.serve(http.MethodPost, "/api/firc/v1/tunnels/preview", "{}")
+	f.serve(http.MethodPost, "/api/firc/v1/strategies/parse", "{}")
+	f.serve(http.MethodPost, "/api/firc/v1/strategy-check", "{}")
+	f.serve(http.MethodDelete, "/api/firc/v1/strategy-check?id=1", "")
 	if evs := f.drain(); len(evs) != 0 {
 		t.Fatalf("reads published %v", evs)
 	}

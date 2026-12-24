@@ -26,7 +26,7 @@ const IN_APP_CSS = new Set([...RESERVED].filter((n) => new RegExp(`\\.${n}(?![\\
 const srcDir = resolve(process.cwd(), 'src');
 const allSvelte = (readdirSync(srcDir, { recursive: true }) as string[]).filter((f) => f.endsWith('.svelte'));
 // Вендор-копия mt-c классы не переименовывает: совпадения гасит сброс в её
-// awgm-tokens.css — отдельная проверка ниже держит список сброса полным.
+// awgm-tokens.css — отдельная проверка ниже держит его полным.
 const FIRC_UI = 'lib/firc-ui/';
 const files = allSvelte.filter((f) => !f.startsWith(FIRC_UI));
 
@@ -92,44 +92,78 @@ describe('scoped-стили не определяют классы с имена
 		expect(offenders).toEqual([]);
 	});
 
-	it('копия mt-c: каждое совпадение с утилитой Skeleton снято сбросом', () => {
-		const reset = readFileSync(join(srcDir, FIRC_UI, 'awgm-tokens.css'), 'utf8').match(/:is\(([^)]*)\):not\(html\)/)?.[1] ?? '';
-		const covered = new Set(reset.split(',').map((c) => c.trim().replace(/^\./, '')));
-		const names = allSvelte
-			.filter((f) => f.startsWith(FIRC_UI))
-			.flatMap((f) => {
-				const src = readFileSync(join(srcDir, f), 'utf8');
-				return [...ownRuleSelectors(src).map((sel) => sel.slice(sel.indexOf('.') + 1)), ...reservedInMarkup(src)];
-			});
-		expect(names.length).toBeGreaterThan(0);
-		expect([...new Set(names)].filter((n) => !covered.has(n))).toEqual([]);
-	});
+	// Глобальный CSS панели собирает сам Tailwind: app.css со всеми импортами плюс
+	// утилиты под каждое имя класса копии, как если бы кто-то в панели упомянул его
+	// (Tailwind сканирует и слова в коде: `ring`, `outline`). Любое правило, которое
+	// может лечь на элемент копии, — класс, его состояние, псевдоэлемент, потомок —
+	// обязано быть снято сбросом awgm-tokens.css или значиться в HARMLESS.
+	it('копия mt-c: каждое совпадение с Tailwind, Skeleton и классами панели снято сбросом', async () => {
+		const HARMLESS = [
+			// Копия задаёт display сама; .group-list видима и без утилиты.
+			'.block',
+			'.grid',
+			'.visible',
+			// Select задаёт .disabled свои opacity и pointer-events.
+			'.disabled',
+			'.disabled > *',
+			// Вращение то же, что в mt-c: сброс его остановил бы.
+			'.spin',
+			// margin обнулён правилом `*` в app.css.
+			'.label > * + *',
+			// .table копии — div-список: табличных потомков нет.
+			...['thead', 'th', 'td', 'tfoot', 'caption', 'tbody', 'tbody > :not(:last-child)'].map((d) => `.table ${d}`),
+			// Меняет только gap ряда кнопок Placeholder; копия в него кнопок не кладёт.
+			'.card .actions',
+		];
+		// @tailwindcss/node — та сборка, что и у @tailwindcss/vite; пакет tailwindcss в
+		// корне node_modules старше и `@source not` не знает.
+		const { compile } = await import('@tailwindcss/node');
+		const { default: postcss } = await import('postcss');
+		const compiler = await compile(readFileSync(join(srcDir, 'app.css'), 'utf8'), { base: srcDir, onDependency: () => {} });
 
-	// Общие классы панели (app.css и lib/styles) — глобальные правила без области:
-	// .bulk-bar ставит панель массовых действий копии столбцом, .card даёт отступ
-	// таблицам журнала. spin — то же вращение, что и в mt-c: сброс его остановил бы.
-	it('копия mt-c: каждое совпадение с общим классом панели снято сбросом', () => {
-		const SAME_MEANING = new Set(['spin']);
-		const reset = readFileSync(join(srcDir, FIRC_UI, 'awgm-tokens.css'), 'utf8').match(/:is\(([^)]*)\):not\(html\)/)?.[1] ?? '';
-		const covered = new Set(reset.split(',').map((c) => c.trim().replace(/^\./, '')));
-		const panelCss = ['app.css', ...readdirSync(join(srcDir, 'lib/styles')).filter((f) => f.endsWith('.css')).map((f) => `lib/styles/${f}`)]
-			.map((f) => readFileSync(join(srcDir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''))
-			.join('\n');
-		const panelClasses = new Set(
-			[...panelCss.matchAll(/(?:^|[{},])\s*\.([a-zA-Z][\w-]*)/g)].map((m) => m[1]),
-		);
-		const used = new Set(
-			allSvelte
-				.filter((f) => f.startsWith(FIRC_UI))
-				.flatMap((f) => {
-					const markup = readFileSync(join(srcDir, f), 'utf8').replace(/<style[^>]*>[\s\S]*?<\/style>/g, '');
-					return [
-						...[...markup.matchAll(/\bclass="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/)),
-						...[...markup.matchAll(/\bclass:([\w-]+)/g)].map((m) => m[1]),
-					];
-				}),
-		);
-		expect(panelClasses.has('card')).toBe(true);
-		expect([...used].filter((c) => panelClasses.has(c) && !covered.has(c) && !SAME_MEANING.has(c)).sort()).toEqual([]);
+		const used = new Set<string>();
+		for (const f of allSvelte.filter((name) => name.startsWith(FIRC_UI))) {
+			const markup = readFileSync(join(srcDir, f), 'utf8').replace(/<style[^>]*>[\s\S]*?<\/style>/g, '');
+			for (const m of markup.matchAll(/\bclass(?:="([^"]*)"|=\{([^}]*)\}|:([\w-]+))/g))
+				for (const name of (m[1] ?? m[2] ?? m[3]).match(/[a-zA-Z][\w-]*/g) ?? []) used.add(name);
+		}
+		const other = (readdirSync(srcDir, { recursive: true }) as string[])
+			.filter((f) => f.endsWith('.css') && f !== 'app.css' && !f.startsWith(FIRC_UI))
+			.map((f) => readFileSync(join(srcDir, f), 'utf8'));
+		const css = postcss.parse([compiler.build([...used]), ...other].join('\n'));
+
+		const tokens = readFileSync(join(srcDir, FIRC_UI, 'awgm-tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+		const [, list, body] = tokens.match(/:is\(([^)]*)\):not\(html\)\s*\{((?:[^{}]|\{[^}]*\})*)\}/) ?? [];
+		const covered = new Set(list.split(',').map((c) => c.trim()));
+		const pseudos = new Set([...body.matchAll(/&(::[\w-]+)?(?=[\s,{])/g)].map((m) => m[1] ?? ''));
+		expect(body).toContain('all: revert');
+		if (/\.outline:not\(html\)\s*\{\s*outline: revert/.test(tokens)) covered.add('.outline');
+
+		type Parent = { type: string; name?: string; params?: string; selectors?: string[]; parent?: unknown };
+		const chain = (node: Parent): Parent[] => (node.parent ? [node, ...chain(node.parent as Parent)] : [node]);
+		const seen = new Set<string>();
+		const leaks = new Set<string>();
+		css.walkRules((rule) => {
+			const parents = chain(rule).slice(1);
+			if (parents.some((p) => p.name?.endsWith('keyframes'))) return;
+			const layered = parents.some((p) => p.type === 'atrule' && p.name === 'layer');
+			// Вложенность: `&` — селектор родителя, без `&` — потомок.
+			let selectors = rule.selectors;
+			for (const p of parents.filter((x) => x.type === 'rule'))
+				selectors = selectors.flatMap((s) => p.selectors!.map((up) => (s.includes('&') ? s.replaceAll('&', up) : `${up} ${s}`)));
+			for (const sel of selectors) {
+				if (sel.includes(':not(:where(.firc-ui *))')) continue; // сама исключает копию
+				const classes = [...sel.matchAll(/\.([a-zA-Z][\w-]*)/g)].map((m) => m[1]);
+				if (classes.length === 0 || !classes.every((c) => used.has(c))) continue;
+				seen.add(sel);
+				const m = sel.match(/^(\.[a-zA-Z][\w-]*)((?::(?!:)[\w-]+(?:\([^)]*\))?)*)(::[\w-]+)?$/);
+				// Состояние вне слоя (0,2,0) сильнее сброса, в слое — слабее любого правила вне слоёв.
+				const off = m && covered.has(m[1]) && pseudos.has(m[3] ?? '') && (layered || !m[2]);
+				if (!off) leaks.add(sel);
+			}
+		});
+		// Сборка настоящая: видны ядро Tailwind, Skeleton с псевдоэлементами и состояния.
+		for (const sel of ['.ring', '.outline', '.del::before', '.card', '.checkbox:checked', '.bulk-bar']) expect([...seen]).toContain(sel);
+		expect([...leaks].sort()).toEqual([...HARMLESS].sort());
 	});
 });

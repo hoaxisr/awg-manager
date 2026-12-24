@@ -16,6 +16,50 @@ function dohKey(text: string): { key: string } | { problem: "url" } {
   return { key: text };
 }
 
+function dotKey(text: string): { key: string } | { problem: "url" } {
+  const enc = new TextEncoder();
+  if (!/^tls:\/\//i.test(text) || enc.encode(text).length > MAX_URL_BYTES)
+    return { problem: "url" };
+  for (let i = 6; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f || text[i] === "/" || text[i] === "?" || text[i] === "@")
+      return { problem: "url" };
+  }
+  const rest = text.slice(6);
+  const hash = rest.indexOf("#");
+  const auth = hash >= 0 ? rest.slice(0, hash) : rest;
+  const sni = hash >= 0 ? rest.slice(hash + 1) : "";
+  if (hash >= 0) {
+    if (sni === "" || enc.encode(sni).length > 253 || /[#[\]:]/.test(sni) || parseV4(sni) !== null)
+      return { problem: "url" };
+  }
+  let canonHost = "";
+  let portPart = "";
+  if (auth.startsWith("[")) {
+    const close = auth.indexOf("]");
+    if (close <= 1) return { problem: "url" };
+    const v6 = parseV6(auth.slice(1, close));
+    if (v6 === null) return { problem: "url" };
+    canonHost = `v6:${v6.join(".")}`;
+    portPart = auth.slice(close + 1);
+  } else {
+    const colon = auth.indexOf(":");
+    const host = colon >= 0 ? auth.slice(0, colon) : auth;
+    if (host === "" || enc.encode(host).length > 253 || /[#[\]:]/.test(host))
+      return { problem: "url" };
+    const v4 = parseV4(host);
+    canonHost = v4 !== null ? `v4:${v4.join(".")}` : host.toLowerCase();
+    portPart = colon >= 0 ? auth.slice(colon) : "";
+  }
+  let port = 853;
+  if (portPart !== "") {
+    if (!/^:[0-9]{1,5}$/.test(portPart)) return { problem: "url" };
+    port = Number(portPart.slice(1));
+    if (port < 1 || port > 65535) return { problem: "url" };
+  }
+  return { key: `tls:${canonHost}:${port}#${sni.toLowerCase()}` };
+}
+
 function parseResolver(text: string): { key: string } | { problem: ResolverAddrProblem } {
   if (text === "") return { problem: "syntax" };
   let host: string;
@@ -72,7 +116,11 @@ export function resolverListProblem(
   for (const [i, entry] of entries.entries()) {
     if (entry === "") return { problem: "empty", entry: "" };
     if (i === MAX_RESOLVERS) return { problem: "too-many", entry: "" };
-    const r = entry.includes("://") ? dohKey(entry) : parseResolver(entry);
+    const r = entry.includes("://")
+      ? /^tls:\/\//i.test(entry)
+        ? dotKey(entry)
+        : dohKey(entry)
+      : parseResolver(entry);
     if ("problem" in r) return { problem: r.problem, entry };
     if (seen.includes(r.key)) return { problem: "duplicate", entry };
     seen.push(r.key);

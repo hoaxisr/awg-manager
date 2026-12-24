@@ -7,6 +7,7 @@
   import Tooltip from "../../components/ui/Tooltip.svelte";
   import { fetchInterfaces, interfaces } from "../../data/interfaces.svelte";
   import { t } from "../../data/locale.svelte";
+  import StrategiesSection from "./components/StrategiesSection.svelte";
   import TunnelCard from "./components/TunnelCard.svelte";
   import { speedtest } from "./speedtest.svelte";
   import { TunnelsStore } from "./tunnels.svelte";
@@ -120,6 +121,10 @@
         onOpenChange={(next) => (open[tunnel.id] = next)}
       />
     {/each}
+
+    {#if store.data.some((tunnel) => tunnel.desync)}
+      <StrategiesSection {active} />
+    {/if}
   {/if}
 </div>
 

@@ -40,6 +40,12 @@ export function configFrom(value: unknown): Config {
   return parse(ConfigSchema, value);
 }
 
+export const RuleStrategySchema = object({
+  tcp: optional(string()),
+  quic: optional(string()),
+});
+export type RuleStrategy = InferOutput<typeof RuleStrategySchema>;
+
 export const RuleSchema = object({
   enable: fallback(boolean(), true),
   /* A function, not a value: a value would give every record the same id. */
@@ -48,11 +54,110 @@ export const RuleSchema = object({
   type: fallback(string(), "namespace"),
   proto: fallback(optional(picklist(["tcp", "udp"])), undefined),
   ports: fallback(optional(string()), undefined),
+  answer: fallback(optional(string()), undefined),
   comment: fallback(optional(string()), undefined),
   autolist: fallback(optional(string()), undefined),
   autolistByDomain: fallback(optional(boolean()), undefined),
+  strategy: fallback(optional(RuleStrategySchema), undefined),
+  strategyError: fallback(optional(string()), undefined),
 });
 export type Rule = InferOutput<typeof RuleSchema>;
+
+export type StrategyPart = { kind: string; arg: string };
+
+export type StrategyNote = { code: string; arg: string };
+
+export type StrategyStats = { tried: number; won: number; names: string[] };
+
+export type StrategyProto = "tcp" | "quic";
+
+export type StrategyRow = {
+  id: string;
+  kind: "none" | "golden" | "silver" | "user" | "quic";
+  proto?: StrategyProto;
+  name: string;
+  text: string;
+  notes?: StrategyNote[];
+  error?: string;
+  code?: string;
+  arg?: string;
+  parts?: StrategyPart[];
+  groups?: string[];
+  stats?: StrategyStats;
+};
+
+export type StrategiesRes = { strategies: StrategyRow[]; running: boolean };
+
+export type StrategyFile = { name: string; size: number; at: number; usedBy: string[] };
+
+export type StrategyFilesRes = { files: StrategyFile[] };
+
+export type StrategyFound = {
+  n: number;
+  state: "ok" | "file" | "refused" | "known";
+  proto: StrategyProto;
+  name: string;
+  text: string;
+  parts: StrategyPart[];
+  notes?: StrategyNote[];
+  code?: string;
+  arg?: string;
+  error?: string;
+  same?: string;
+  file?: { name: string; at: number };
+};
+
+export type StrategyParseRes = { found: StrategyFound[]; free: number; freeQuic: number };
+
+export type StrategyCheckBase = {
+  state: "wait" | "closed" | "open" | "silent" | "unsent" | "no_address" | "no_dns";
+  opened: number;
+  tried: number;
+};
+
+export type StrategyCheckSite = { host: string } & Partial<
+  Record<StrategyProto, StrategyCheckBase>
+>;
+
+export type StrategyCheckCell = {
+  state: "wait" | "run" | "end" | "unsent" | "noconn";
+  opened: number;
+  tried: number;
+};
+
+export type StrategyCheckRes = {
+  id: number;
+  state: "idle" | "running" | "done" | "stopped" | "timeout" | "failed" | "uplink_changed";
+  mode: "check" | "find";
+  end?: "none" | "enough" | "turned" | "silent" | "unsent";
+  found?: number;
+  done: number;
+  total: number;
+  leftS: number;
+  sites: StrategyCheckSite[];
+  pick: number[];
+  rows: { n: number; proto: StrategyProto; cells: StrategyCheckCell[] }[];
+};
+
+export type StrategySet = "quick" | "full";
+
+export type StrategyFind = {
+  text: string;
+  parts: StrategyPart[];
+  name: string;
+  family: number;
+  opened: number;
+  tried: number;
+  ms: number;
+  same?: string;
+};
+
+export type StrategyFindsRes = {
+  id: number;
+  site: string;
+  set: StrategySet | "";
+  found: StrategyFind[];
+};
 
 export function ruleTakesPorts(type: string): boolean {
   return type === "subnet" || type === "subnet6";
@@ -71,6 +176,7 @@ export const ListRuleSchema = object({
   type: fallback(string(), "namespace"),
   proto: fallback(optional(string()), undefined),
   ports: fallback(optional(string()), undefined),
+  answer: fallback(optional(string()), undefined),
 });
 export type ListRule = InferOutput<typeof ListRuleSchema>;
 
@@ -89,9 +195,10 @@ export const GroupListSchema = object({
   url: fallback(string(), ""),
   savedUrl: optional(string()),
   interval: fallback(optional(number()), 86400),
-  viaGroup: optional(boolean()),
+  fetchVia: fallback(string(), "wan"),
   lastUpdate: fallback(optional(number()), 0),
   rulesTotal: fallback(number(), 0),
+  unanswered: fallback(optional(number()), undefined),
   sync: fallback(SyncStateSchema, syncIdle),
 });
 export type GroupList = InferOutput<typeof GroupListSchema>;
@@ -151,6 +258,7 @@ export const GroupSchema = object({
   resolve: fallback(GroupResolveSchema, DEFAULT_RESOLVE),
   resolver: optional(GroupResolverSchema),
   cloudflare: fallback(boolean(), false),
+  check: optional(string()),
   block: optional(fallback(picklist(BLOCK_ANSWERS), "null")),
   icon: fallback(optional(pipe(string(), regex(/^[A-Za-z0-9._+&!-]{1,64}$/))), undefined),
 });
@@ -191,6 +299,7 @@ export type TunnelSource = {
   url?: string;
   interval?: number;
   headers?: Record<string, string>;
+  fetchVia?: string;
 };
 
 export type TunnelHeader = { name: string; value: string };
@@ -221,6 +330,20 @@ export type TunnelInboundState = {
   txBps: number;
 };
 
+export type TunnelBandwidth = {
+  url: string;
+  strategy: "throughput" | "qualify";
+  minMbps?: number;
+  speedTolerance: number;
+  interval: number;
+  timeout: number;
+  sampleMiB: number;
+  confirmations: number;
+  budgetMiB: number;
+  adaptive: boolean;
+  selectedInterval?: number;
+};
+
 export type Tunnel = {
   id: string;
   device: string;
@@ -232,9 +355,18 @@ export type Tunnel = {
   interval: number;
   silence: number;
   failback: boolean;
+  select?: "order" | "latency";
+  interrupt?: "off" | "dead" | "degraded" | "all";
+  bandwidth?: TunnelBandwidth;
+  checkUrls?: string[];
+  checkStatus?: string;
+  selectedCheckInterval?: number;
+  tolerance?: number;
+  idleTimeout?: number;
   desync: boolean;
   desyncFallback?: string;
   filter: string;
+  filterNot: string;
   order: string[];
   exclude: string[];
   sources: TunnelSource[];
@@ -247,7 +379,7 @@ export type DesyncGroup = { id: string; name: string; keys: string[] };
 
 export type DesyncKey = {
   key: string;
-  id: number;
+  strategy: string;
   wins: number;
   losses: number;
   at: number;
@@ -324,6 +456,12 @@ export type NodeFailCode =
   | "venc"
   | "quic"
   | "local"
+  | "bw_status"
+  | "bw_limited"
+  | "bw_no_answer"
+  | "bw_incomplete"
+  | "bw_failed"
+  | "bw_tls"
   | "other";
 
 export type TunnelNodeCheck = {
@@ -337,6 +475,23 @@ export type TunnelNodeCheck = {
   arg?: string;
 };
 
+export type TunnelNodeSpeed = {
+  mbps: number;
+  admitted: boolean;
+  measuredAt: number;
+  ageS: number;
+  why?: string;
+  code?: NodeFailCode | string;
+  arg?: string;
+};
+
+export type TunnelBandwidthState = {
+  running: boolean;
+  mode: string;
+  spentMiB: number;
+  budgetMiB: number;
+};
+
 export type TunnelNodeState = {
   key: string;
   name: string;
@@ -346,6 +501,7 @@ export type TunnelNodeState = {
   skipReason?: string;
   check?: TunnelNodeCheck | null;
   v6?: boolean;
+  speed?: TunnelNodeSpeed;
 };
 
 export type TunnelSubUsage = {
@@ -379,6 +535,7 @@ export type TunnelState = {
   active: string[];
   groups: string[];
   nodes: TunnelNodeState[];
+  bandwidth?: TunnelBandwidthState;
   subscriptions: TunnelSubState[];
   rxBps: number;
   txBps: number;

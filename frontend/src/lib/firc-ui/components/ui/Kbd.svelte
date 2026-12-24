@@ -22,8 +22,9 @@
     font: 600 11px/1.2 var(--font);
     text-align: center;
     color: var(--text);
-    background: #23253a;
-    border: 1px solid #3a3d55;
+    /* awgm: токены вместо тёмных #23253a и #3a3d55 — на светлой теме буквы сливались с фоном */
+    background: var(--bg-light-extra);
+    border: 1px solid var(--border-light);
     border-bottom-width: 2px;
     border-radius: 4px;
   }

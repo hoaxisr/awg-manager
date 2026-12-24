@@ -164,6 +164,17 @@ type GroupRule struct {
 	Proto   string `json:"proto"`
 	Ports   string `json:"ports"`
 	Comment string `json:"comment"`
+	// Answer — свой ответ на домен, Strategy — закреплённая стратегия desync
+	// (firc 0.10.0). NewRule их не несёт: такое правило заново не добавить.
+	Answer   string        `json:"answer"`
+	Strategy *RuleStrategy `json:"strategy"`
+}
+
+// RuleStrategy — закреплённые за правилом стратегии desync; пусто — выбирает
+// туннель.
+type RuleStrategy struct {
+	TCP  string `json:"tcp"`
+	QUIC string `json:"quic"`
 }
 
 // GroupList — подписанный список правил группы. Его правила демон в группе
@@ -196,8 +207,8 @@ type GroupDetail struct {
 	Lists   []GroupList `json:"lists"`
 	Resolve struct {
 		Tunnel *bool `json:"tunnel"`
-		// Server — от одного до четырёх серверов через запятую: адреса и
-		// https://…/dns-query вперемешку.
+		// Server — от одного до четырёх серверов через запятую: адреса,
+		// https://…/dns-query и tls://хост[:порт][#sni] вперемешку.
 		Server string `json:"server"`
 	} `json:"resolve"`
 }
@@ -280,11 +291,13 @@ const maxResponseBytes = 8 << 20
 // ErrResponseTooLarge — ответ демона длиннее maxResponseBytes.
 var ErrResponseTooLarge = errors.New("response is larger than 8 MiB")
 
-// StatusError — демон ответил не 2xx. Тело в ошибку не попадает: его текст
-// пишет демон, и он может повторять запрос.
+// StatusError — демон ответил не 2xx. Reason — поле error его ответа (пусто,
+// если ответ не JSON); в текст ошибки не попадает: он может повторять запрос, и
+// показывать ли его, решает вызывающий.
 type StatusError struct {
-	Path string
-	Code int
+	Path   string
+	Code   int
+	Reason string
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("firc %s: HTTP %d", e.Path, e.Code) }
@@ -360,10 +373,18 @@ func (c *Client) send(ctx context.Context, method, path string, body any) error 
 		return fmt.Errorf("firc %s: %w", path, err)
 	}
 	defer resp.Body.Close()
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	failed := resp.StatusCode < 200 || resp.StatusCode >= 300
+	if failed {
+		// Не разобрался — причина останется пустой.
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&refusal)
+	}
 	// Дочитать, чтобы соединение вернулось в пул; больше лимита не читаем.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &StatusError{Path: path, Code: resp.StatusCode}
+	if failed {
+		return &StatusError{Path: path, Code: resp.StatusCode, Reason: refusal.Error}
 	}
 	return nil
 }
