@@ -725,6 +725,29 @@ mod tests {
         assert_eq!(next(&mut ev).await, ro);
     }
 
+    // pingcheck B17. Мутация: без ветви `Notice::Check` в супервизоре — в `failed_event_after_repair`; здесь —
+    // байты кадра: другое имя или поле → красный.
+    #[tokio::test]
+    async fn module_gets_tunnel_check() {
+        let c = cx().await;
+        let s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s)).await.unwrap();
+        tokio::spawn(conn);
+        let req = hyper::Request::builder().uri("/events").header("host", "localhost").header(HEADER_MODULE, "ro");
+        let mut body = tx.send_request(req.body(Full::new(Bytes::new())).unwrap()).await.unwrap().into_body();
+        let mut text = String::new();
+        let e = Event::Core(CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: awgm_proto::check::CheckEvent::Failed });
+        while !text.contains("tunnel.check") {
+            let f = within(body.frame()).await.expect("поток оборвался").unwrap();
+            text.push_str(std::str::from_utf8(&f.into_data().unwrap()).unwrap());
+            // Подписка есть — первый кадр уже пришёл.
+            c.w.bus.publish(e.clone());
+        }
+        let at = text.find("event: tunnel.check").unwrap();
+        let want = "event: tunnel.check\ndata: {\"id\":\"t-abcdef\",\"state\":\"failed\"}\n\n";
+        assert!(text[at..].starts_with(want), "{text:?}");
+    }
+
     // Мутация: подписчик без закрытия при переполнении (отбрасывать событие) → после 64
     // событий поток ждёт, а не переподключается: срок, красный.
     #[tokio::test(start_paused = true)]

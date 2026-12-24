@@ -93,6 +93,13 @@ pub async fn retarget(
     op.report(r)
 }
 
+/// Новый исходный порт (pingcheck B11): провайдер режет по кортежу адресов и портов. Интерфейс не опускается.
+pub async fn renew_port(w: &World, id: &TunnelId) -> Report<()> {
+    let op = Op::new(w, id);
+    let r = renew_port_steps(&op).await;
+    op.report(r)
+}
+
 /// Шаг с учётом ушедшего: все команды NDMS и ядра — через него (и nativewg-бэкенда).
 pub(super) struct Op<'a> {
     pub(super) w: &'a World,
@@ -776,6 +783,22 @@ async fn del_leftover(op: &Op<'_>, k: &str) -> Result<(), Reason> {
     }
 }
 
+/// Имя своего устройства amneziawg; другому (`tun` прошивки) и пропавшему команд `awg` не шлём.
+fn running_dev<'t>(op: &Op<'_>, t: &'t Tunnel) -> Result<&'t str, Reason> {
+    let k = t.link().ok_or_else(|| Reason::Kernel("туннель не запущен".into()))?.kernel();
+    if op.kind(k) != DevKind::Amneziawg {
+        return Err(Reason::Kernel(format!("{k}: устройство не amneziawg")));
+    }
+    Ok(k)
+}
+
+async fn renew_port_steps(op: &Op<'_>) -> Result<(), Reason> {
+    let snap = op.w.store.get();
+    let k = running_dev(op, tunnel(&snap, op.id)?)?;
+    let cmd = Cmd { program: AWG, args: ["set", k, "listen-port", "0"].map(str::to_owned).to_vec(), stdin: None };
+    op.run(&cmd).await.map(drop).map_err(kernel)
+}
+
 async fn retarget_steps(
     op: &mut Op<'_>,
     endpoint: SocketAddr,
@@ -787,11 +810,7 @@ async fn retarget_steps(
     }
     let snap = op.w.store.get();
     let t = tunnel(&snap, op.id)?;
-    let l = t.link().ok_or_else(|| Reason::Kernel("туннель не запущен".into()))?;
-    let k = l.kernel();
-    if op.kind(k) != DevKind::Amneziawg {
-        return Err(Reason::Kernel(format!("{k}: устройство не amneziawg")));
-    }
+    let k = running_dev(op, t)?;
     let cmd = Cmd {
         program: AWG,
         args: ["set", k, "peer", &t.peer().public_key, "endpoint", &endpoint.to_string()].map(str::to_owned).to_vec(),
@@ -1927,5 +1946,20 @@ mod tests {
         assert_eq!(r.result, Err(Reason::Rejected("нет свободного номера".into())));
         assert_eq!(created(&x).len(), 1);
         assert_eq!(x.t().creating(), None);
+    }
+
+    // pingcheck B11. Мутация: без проверки вида устройства → `awg set` чужому или пропавшему, красный.
+    #[tokio::test]
+    async fn pingcheck_renew_port_only_for_own_device() {
+        let x = linked(tun_with(|_| {}), LABEL, "running", Some("amneziawg")).await;
+        let r = renew_port(&x.w, &x.id).await;
+        assert_eq!((r.result, x.lines()), (Ok(()), vec![awg("set opkgtun3 listen-port 0")]));
+        assert!(r.sent.any && r.sent.updown.is_none());
+        for dev in [None, Some("tun")] {
+            let x = linked(tun_with(|_| {}), LABEL, "running", dev).await;
+            let r = renew_port(&x.w, &x.id).await;
+            assert!(matches!(r.result, Err(Reason::Kernel(_))), "{dev:?}: {:?}", r.result);
+            assert_eq!((r.sent, x.lines()), (Sent::default(), vec![]), "{dev:?}");
+        }
     }
 }

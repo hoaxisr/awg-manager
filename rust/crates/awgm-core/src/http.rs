@@ -1257,6 +1257,7 @@ mod tests {
         let id: TunnelId = "t-abcdef".parse().unwrap();
         x.w.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: awgm_proto::events::HookName::IfCreated }));
         x.w.bus.publish(Event::Core(CoreEvent::Viewers { present: true }));
+        x.w.bus.publish(Event::Core(CoreEvent::TunnelCheck { id: id.clone(), state: awgm_proto::check::CheckEvent::Failed }));
         x.w.bus.publish(Event::Core(CoreEvent::TunnelDeleted { id: id.clone() }));
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "deleted"})));
         // После удаления и о неизвестном id — та же инвалидация.

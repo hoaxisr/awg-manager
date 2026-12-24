@@ -618,6 +618,7 @@ impl Inner {
                 }
             }
             Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
+            Notice::Check(id, state) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state })),
         }
     }
 }
@@ -2300,8 +2301,12 @@ mod tests {
 
     /// Поднятый туннель `A`, его проба висит.
     async fn sx_probed() -> (Sx, Arc<FakeProbe>) {
+        sx_probed_on(Backend::NativeWg, None).await
+    }
+
+    async fn sx_probed_on(be: Backend, dev: Option<&str>) -> (Sx, Arc<FakeProbe>) {
         let mut x = sx().await;
-        x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        x.add(A, be, 2, "running", dev, |_| {}).await;
         let p = Arc::new(FakeProbe::default());
         x.w.probe = p.clone();
         x.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
@@ -2346,5 +2351,42 @@ mod tests {
         x.owned(A, move |d, id| record::edit(d, id, e, None)).await;
         let c = x.t().view(&id(A)).await.unwrap().check;
         assert_eq!((c.settings.interval_sec, c.state), (60, CheckState::Paused));
+    }
+
+    // B17: модуль, получивший `failed`, застаёт сделанное ядром и новое состояние: сначала команды, потом
+    // `tunnel.changed`, потом `tunnel.check`. Мутация: событие до лечения → красный.
+    #[tokio::test(start_paused = true)]
+    async fn failed_event_after_repair() {
+        let (x, p) = sx_probed_on(Backend::Kernel, Some("amneziawg")).await;
+        p.answer(Duration::from_secs(1), Some(awgm_proto::check::CheckCause::NoLink));
+        // Висящая проба — по прежнему ответу; новая — с правкой периода.
+        let e = TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() };
+        x.t().edit(&id(A), e).await.unwrap();
+        let mut tap = x.w.bus.tap();
+        let (w, before) = (x.w.clone(), Arc::new(std::sync::Mutex::new(None)));
+        let mut early = x.w.bus.tap();
+        let seen = before.clone();
+        x.rec.rule(
+            "listen-port 0",
+            Run::Call(Box::new(move || {
+                let state = w.checks.view(&id(A)).unwrap().state;
+                let sent = drained(&mut early).iter().any(|e| matches!(e, BusEvent::Core(CoreEvent::TunnelCheck { .. })));
+                *seen.lock().unwrap() = Some((state, sent));
+            })),
+        );
+        let (mut changed, t0) = (false, Instant::now());
+        loop {
+            assert!(t0.elapsed() < Duration::from_secs(600), "`tunnel.check` нет");
+            match next(&mut tap).await {
+                BusEvent::Core(CoreEvent::TunnelChanged { .. }) => changed = x.w.checks.view(&id(A)).unwrap().state == CheckState::Down,
+                BusEvent::Core(CoreEvent::TunnelCheck { id: i, state }) => {
+                    assert_eq!((i, state), (id(A), awgm_proto::check::CheckEvent::Failed));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(changed, "`tunnel.changed` с новым состоянием — раньше");
+        assert_eq!(*before.lock().unwrap(), Some((CheckState::Waiting, false)));
     }
 }
