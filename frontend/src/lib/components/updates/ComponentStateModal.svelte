@@ -115,8 +115,10 @@
 		margin-top: 12px;
 	}
 
+	/* Снизу вместе с отступом окна — как по бокам: футера у окна нет. */
 	.kv-actions {
 		margin-top: 16px;
+		padding-bottom: 8px;
 	}
 
 	.with-settings {

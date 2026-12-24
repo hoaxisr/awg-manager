@@ -378,7 +378,7 @@
 	"components_third_open": "Открыть",
 	"components_third_warning": "Компонент получит полный доступ к роутеру.",
 	"components_third_same": "Обновлений нет: этот архив уже установлен.",
-	"components_third_missing": "Не хватает: {names}. Без них компонент не запустится.",
+	"components_third_missing": "Не хватает: {names}. Без этого компонент не запустится.",
 	"components_third_install": "Установить",
 	"components_third_name": "Название",
 	"components_third_author": "Автор",

@@ -175,8 +175,10 @@
 </section>
 
 <style>
+	/* Снизу вместе с отступом окна — как по бокам: футера у окна нет. */
 	.third {
 		margin-top: 32px;
+		padding-bottom: 16px;
 	}
 
 	.loading {
@@ -234,6 +236,14 @@
 	}
 
 	@media (max-width: 640px) {
+		/* Подпись над значением: в колонке рядом адреса и хеш рвутся на четыре строки. */
+		.kv-row {
+			grid-template-columns: 1fr;
+			gap: 2px;
+			min-height: 0;
+			padding: 6px 0;
+		}
+
 		.field {
 			max-width: none;
 		}

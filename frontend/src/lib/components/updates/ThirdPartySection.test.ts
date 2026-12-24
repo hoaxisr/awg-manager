@@ -178,7 +178,7 @@ describe('скачанное', () => {
 		expect(value('Открыто без входа')).toBe('/api/m/x-foo/hook');
 		expect(value('Нужны компоненты')).toBe('FIRC, Телеграм');
 		expect(value('Размер')).toBe('2 МБ, распакованный — 5 МБ');
-		expect(screen.getByText('Не хватает: Телеграм. Без них компонент не запустится.')).toBeTruthy();
+		expect(screen.getByText('Не хватает: Телеграм. Без этого компонент не запустится.')).toBeTruthy();
 		expect(screen.getByText('Компонент получит полный доступ к роутеру.')).toBeTruthy();
 	});
 

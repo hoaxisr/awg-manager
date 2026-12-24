@@ -372,7 +372,7 @@
 	"components_third_open": "Open",
 	"components_third_warning": "The component will get full access to the router.",
 	"components_third_same": "No updates: this archive is already installed.",
-	"components_third_missing": "Missing: {names}. The component will not start without them.",
+	"components_third_missing": "Missing: {names}. The component will not start without this.",
 	"components_third_install": "Install",
 	"components_third_name": "Name",
 	"components_third_author": "Author",
