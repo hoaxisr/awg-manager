@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
-use crate::warp::{FreeVpnConfig, TunnelAccount, WarpAccount, normalize_config};
+use crate::proton::{ProtonAccount, ProtonTunnel};
+use crate::warp::{FreeVpnConfig, TargetMode, TunnelAccount, WarpAccount, normalize_config};
 
 /// Поддерживаемая версия схемы `AWGM_DATA_FILE`.
 pub const DATA_SCHEMA_VERSION: u32 = 1;
@@ -78,6 +79,12 @@ pub struct ModuleData {
     pub pending_create: Option<PendingCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_retire: Vec<WarpAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proton: Option<ProtonAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_proton: Option<ProtonAccount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proton_tunnels: Vec<ProtonTunnel>,
 }
 
 impl Default for ModuleData {
@@ -92,6 +99,9 @@ impl Default for ModuleData {
             owned: Vec::new(),
             pending_create: None,
             pending_retire: Vec::new(),
+            proton: None,
+            pending_proton: None,
+            proton_tunnels: Vec::new(),
         }
     }
 }
@@ -165,6 +175,20 @@ impl ModuleData {
         for acct in pending_retire {
             self.push_pending_retire(acct);
         }
+
+        let mut seen_pt = BTreeSet::new();
+        let mut clean_pt = Vec::with_capacity(self.proton_tunnels.len());
+        for mut pt in std::mem::take(&mut self.proton_tunnels) {
+            pt.tunnel_id = pt.tunnel_id.trim().to_owned();
+            pt.public_key = pt.public_key.trim().to_owned();
+            if !pt.tunnel_id.is_empty()
+                && !pt.public_key.is_empty()
+                && seen_pt.insert((pt.tunnel_mode, pt.tunnel_id.clone()))
+            {
+                clean_pt.push(pt);
+            }
+        }
+        self.proton_tunnels = clean_pt;
     }
 
     pub fn is_owned(&self, tunnel_id: &str) -> bool {
@@ -238,6 +262,7 @@ impl ModuleData {
 
     fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {
         self.owned.retain(|id| !gone(id));
+        self.proton_tunnels.retain(|pt| !gone(&pt.tunnel_id));
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));
@@ -247,6 +272,40 @@ impl ModuleData {
             added |= self.push_pending_retire(ta.account);
         }
         added
+    }
+
+    /// Все открытые ключи текущей учётной записи ProtonVPN (действующий + непереведённые прежние).
+    pub fn proton_keys(&self) -> Vec<String> {
+        self.proton
+            .as_ref()
+            .map(ProtonAccount::all_keys)
+            .unwrap_or_default()
+    }
+
+    /// Проверяет, привязан ли туннель к ProtonVPN по сохранённой карте `proton_tunnels`.
+    pub fn is_proton_tunnel(&self, mode: TargetMode, tunnel_id: &str) -> bool {
+        let id = tunnel_id.trim();
+        !id.is_empty()
+            && self
+                .proton_tunnels
+                .iter()
+                .any(|pt| pt.tunnel_mode == mode && pt.tunnel_id == id)
+    }
+
+    /// Сохраняет или обновляет устойчивую связь «туннель ProtonVPN → открытый ключ».
+    pub fn bind_proton_tunnel(&mut self, mode: TargetMode, tunnel_id: String, public_key: String) {
+        let id = tunnel_id.trim().to_owned();
+        let key = public_key.trim().to_owned();
+        if id.is_empty() || key.is_empty() {
+            return;
+        }
+        self.proton_tunnels
+            .retain(|pt| !(pt.tunnel_mode == mode && pt.tunnel_id == id));
+        self.proton_tunnels.push(ProtonTunnel {
+            tunnel_mode: mode,
+            tunnel_id: id,
+            public_key: key,
+        });
     }
 }
 

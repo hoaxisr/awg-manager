@@ -30,6 +30,10 @@ use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::log;
 use crate::module;
+use crate::proton::{
+    ProtonApplyRequest, ProtonImportRequest, ProviderKind, PublicProtonAccount,
+};
+use crate::proton_http::{self, ProtonRuntime};
 use crate::runtime::{self, CoreWriteError, SnapshotDir};
 use crate::warp::{
     self, ApplyRequest, ApplyResult, AwgParams, ConfigPatch, ExportRequest, ExportResult,
@@ -51,7 +55,9 @@ pub struct St {
     pub(crate) core: Core,
     pub(crate) ready: Arc<AtomicBool>,
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) proton_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
+    pub(crate) proton_rt: Arc<ProtonRuntime>,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
@@ -77,12 +83,24 @@ impl St {
         ready: Arc<AtomicBool>,
         fetch: FetchClient,
     ) -> Self {
+        Self::with_clock(store, core, ready, fetch, None)
+    }
+
+    pub fn with_clock(
+        store: StoreHandle<ModuleData>,
+        core: Core,
+        ready: Arc<AtomicBool>,
+        fetch: FetchClient,
+        now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+    ) -> Self {
         Self {
             store,
             core,
             ready,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            proton_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
+            proton_rt: Arc::new(ProtonRuntime::new(now_fn)),
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
@@ -220,6 +238,10 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/apply", post(apply_post))
         .route("/api/m/freevpn/export", post(export_post))
         .route("/api/m/freevpn/config", post(config_post))
+        .route("/api/m/freevpn/proton/connect", post(proton_connect))
+        .route("/api/m/freevpn/proton/import", post(proton_import))
+        .route("/api/m/freevpn/proton/refresh", post(proton_refresh))
+        .route("/api/m/freevpn/proton/delete", post(proton_delete))
         .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async {
             Fail::common(Code::MethodNotAllowed, "метод не поддерживается")
@@ -332,7 +354,7 @@ fn parse_optional_route(
 }
 
 /// Маршрут берётся только из текущего запроса или из настроек `config.warpApiRoute`.
-fn effective_warp_route(
+pub(crate) fn effective_warp_route(
     explicit: Option<(String, Vec<String>)>,
     config: &FreeVpnConfig,
 ) -> Option<(String, Vec<String>)> {
@@ -380,7 +402,7 @@ where
 
 /// Под `op_lock` сводит незавершённые `pending_create` и `pending_register` со снимком ядра
 /// до проверок занятости ключа и владения, затем перечитывает состояние и снимок.
-async fn reconcile_pending_if_any(
+pub(crate) async fn reconcile_pending_if_any(
     st: &St,
     data: &mut ModuleData,
     snapshot: &mut SnapshotDir,
@@ -464,11 +486,29 @@ struct StateOut {
     owned: Vec<String>,
     fetch_available: bool,
     ready: bool,
+    proton: Option<PublicProtonAccount>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_move_error: String,
 }
 
 async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     require_ready(&st)?;
     let data = st.data();
+    let now = st.proton_rt.now_unix();
+    let (mut proton_error, mut proton_move_error) = st.proton_rt.errors();
+    if let Some(p) = &data.proton {
+        if !p.need_key.is_empty() {
+            proton_error = p.need_key.clone();
+        }
+        if p.old_keys.is_empty() {
+            proton_move_error.clear();
+        }
+    } else {
+        proton_error.clear();
+        proton_move_error.clear();
+    }
     let out = StateOut {
         account: data.account.as_ref().map(WarpAccount::to_public),
         tunnel_accounts: data
@@ -484,6 +524,9 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         owned: data.owned,
         fetch_available: st.fetch.is_available(),
         ready: true,
+        proton: data.proton.as_ref().map(|p| p.to_public(now)),
+        proton_error,
+        proton_move_error,
     };
     Ok(Json(out))
 }
@@ -736,11 +779,15 @@ async fn config_post(
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
     let patch: ConfigPatch = parse_body(b)?;
+    let route_changed = patch.warp_api_route.is_some();
     let saved = spawn_op(st, move |st| async move {
         let saved = {
             let _lock = st.op_lock.lock().await;
             st.update(move |d| warp::apply_config_patch(d, patch)).await?
         };
+        if route_changed {
+            st.proton_rt.note_reason_and_wake();
+        }
         st.publish("config_saved").await;
         Ok(saved)
     })
@@ -818,6 +865,8 @@ struct ApplyApiRequest {
     ifname: String,
     #[serde(default)]
     dns: Vec<String>,
+    #[serde(default)]
+    provider: ProviderKind,
 }
 
 fn default_mode() -> TargetMode {
@@ -831,6 +880,49 @@ async fn apply_post(
     require_ready(&st)?;
     let body: ApplyApiRequest = parse_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+    if body.provider == ProviderKind::Proton {
+        let preq = ProtonApplyRequest {
+            action: body.action,
+            mode: body.mode,
+            target_id: body.target_id,
+            name: body.name,
+            endpoint: body.endpoint,
+            protocol: body.protocol,
+            awg: body.awg,
+        };
+        let result = match preq.action.as_str() {
+            "create" => {
+                warp::valid_endpoint(preq.endpoint.trim())?;
+                let protocol = Protocol::parse(&preq.protocol)?;
+                if preq.mode == TargetMode::Native && protocol == Protocol::Wg {
+                    return Err(FreeVpnError::IncompatibleProtocol(
+                        "тип Native WG требует протокол AmneziaWG".to_owned(),
+                    )
+                    .into());
+                }
+                spawn_op(st, move |st| async move {
+                    let _plock = st.proton_lock.lock().await;
+                    proton_http::proton_create(&st, preq).await
+                })
+                .await?
+            }
+            "swap" => {
+                warp::valid_endpoint(preq.endpoint.trim())?;
+                spawn_op(st, move |st| async move {
+                    let _plock = st.proton_lock.lock().await;
+                    proton_http::proton_swap(&st, preq).await
+                })
+                .await?
+            }
+            _ => {
+                return Err(FreeVpnError::InvalidInput(
+                    "action должен быть create или swap".to_owned(),
+                )
+                .into());
+            }
+        };
+        return Ok(Json(result));
+    }
     let req = ApplyRequest {
         action: body.action,
         endpoint: body.endpoint,
@@ -1023,6 +1115,72 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
 
     st.publish("apply_swap").await;
     Ok(result)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProtonRouteBody {
+    #[serde(default, alias = "interface")]
+    ifname: String,
+    #[serde(default)]
+    dns: Vec<String>,
+}
+
+async fn proton_connect(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonRouteBody = parse_optional_body(b)?;
+    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+
+    let public = spawn_op(st, move |st| async move {
+        let _plock = st.proton_lock.lock().await;
+        proton_http::connect_or_rotate(&st, explicit_route, true).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_import(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonImportRequest = parse_body(b)?;
+
+    let public = spawn_op(st, move |st| async move {
+        let _plock = st.proton_lock.lock().await;
+        proton_http::import_proton(&st, body).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_refresh(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonRouteBody = parse_optional_body(b)?;
+    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+
+    let public = spawn_op(st, move |st| async move {
+        let _plock = st.proton_lock.lock().await;
+        proton_http::refresh_proton(&st, explicit_route, true).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_delete(State(st): State<St>) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    spawn_op(st, move |st| async move {
+        let _plock = st.proton_lock.lock().await;
+        proton_http::delete_proton(&st).await
+    })
+    .await?;
+    Ok(Json(json!({"deleted": true})))
 }
 
 #[cfg(test)]

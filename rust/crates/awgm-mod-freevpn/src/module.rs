@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
-use awgm_proto::events::CoreEvent;
+use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
 use awgm_proto::start::{self, bind, fail, serve};
 use tokio::sync::{mpsc, watch};
@@ -90,6 +90,15 @@ enum EventJob {
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+    run_with_clock(get, stop, None).await
+}
+
+/// Вариант [`run`] с подменяемыми часами (для офлайн-тестов автопродления без `sleep`).
+pub async fn run_with_clock(
+    get: impl Fn(&str) -> Option<String>,
+    stop: impl Future<Output = ()>,
+    now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
         Err(e) => return fail(exit::CONFIG, e),
@@ -108,17 +117,18 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let ready = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
-    let st = St::new(store, core.clone(), ready.clone(), fetch);
+    let st = St::with_clock(store, core.clone(), ready.clone(), fetch, now_fn);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
     let server = serve(listener, api::router(st.clone()));
 
     let mut retire_worker: Option<JoinHandle<()>> = None;
+    let mut proton_worker: Option<JoinHandle<()>> = None;
     let mut event_worker: Option<JoinHandle<()>> = None;
     let code = tokio::select! {
         () = stop => exit::OK,
-        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker) => {
+        r = lifecycle(&core, &st, &mut retire_worker, &mut proton_worker, &mut event_worker) => {
             let Err(code) = r;
             code
         }
@@ -133,6 +143,10 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let _ = ops_rx.recv().await;
     st.set_retire_tx(None);
     if let Some(worker) = retire_worker.take() {
+        let _ = worker.await;
+    }
+    st.proton_rt.set_wake_tx(None);
+    if let Some(worker) = proton_worker.take() {
         let _ = worker.await;
     }
     code
@@ -247,8 +261,9 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                 EventJob::TunnelDeleted(id) => {
                     match handle_tunnel_deleted(&st, id.clone()).await {
                         Ok(()) => {
-                            // И для чужого туннеля: его ключ мог удерживать запись.
+                            // И для чужого туннеля: его ключ мог удерживать запись или перевод Proton.
                             st.wake_retire(None);
+                            st.proton_rt.note_reason_and_wake();
                             st.publish("tunnel_deleted").await;
                         }
                         Err(e) => {
@@ -267,6 +282,7 @@ async fn lifecycle(
     core: &Core,
     st: &St,
     retire_worker: &mut Option<JoinHandle<()>>,
+    proton_worker: &mut Option<JoinHandle<()>>,
     event_worker: &mut Option<JoinHandle<()>>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
@@ -283,14 +299,19 @@ async fn lifecycle(
     // в нём снятия.
     let (wake_tx, wake_rx) = mpsc::unbounded_channel();
     st.set_retire_tx(Some(wake_tx));
+    let (proton_tx, proton_rx) = mpsc::unbounded_channel();
+    st.proton_rt.set_wake_tx(Some(proton_tx));
     // До `POST /ready`: сразу после его ответа ядро уже проксирует запросы. При отказе снимет `run`.
     st.ready.store(true, Ordering::SeqCst);
     start::ready(core).await?;
 
-    // Фоновое снятие регистраций запускается строго после `POST /ready`; первый сигнал — всему,
-    // что осталось на диске.
+    // Фоновое снятие регистраций и автопродление ProtonVPN запускаются строго после `POST /ready`.
     *retire_worker = Some(tokio::spawn(run_retire_worker(st.clone(), wake_rx)));
     st.wake_retire(None);
+    *proton_worker = Some(tokio::spawn(crate::proton_http::run_proton_worker(
+        st.clone(),
+        proton_rx,
+    )));
     st.publish("ready").await;
 
     // Обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
@@ -302,13 +323,21 @@ async fn lifecycle(
             CoreEvent::Connected { .. } => {
                 // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
                 st.wake_retire(None);
+                st.proton_rt.note_reason_and_wake();
                 let _ = ev_tx.send(EventJob::Converge("connected"));
             }
-            CoreEvent::TunnelChanged { .. } => {
+            CoreEvent::TunnelChanged { id } => {
+                st.proton_rt.note_tunnel_changed_and_wake(&id.to_string());
                 let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
             }
             CoreEvent::TunnelDeleted { id } => {
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
+            }
+            CoreEvent::IfaceChanged {
+                hook: HookName::IfCreated | HookName::IfLayerChanged | HookName::IfIpChanged,
+                ..
+            } => {
+                st.proton_rt.note_reason_and_wake();
             }
             _ => {}
         }

@@ -532,6 +532,7 @@ pub struct TunnelRef {
     #[serde(skip_serializing)]
     pub peer_public_key: String,
     pub is_warp: bool,
+    pub is_proton: bool,
     pub owned: bool,
     pub running: bool,
     pub protected: bool,

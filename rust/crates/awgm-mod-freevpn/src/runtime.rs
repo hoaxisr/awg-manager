@@ -35,6 +35,7 @@ impl SnapshotDir {
         let mut tunnels = Vec::with_capacity(raw.len());
         let mut sources = Vec::with_capacity(raw.len());
         let mut used_ipv4 = Vec::new();
+        let proton_keys: BTreeSet<String> = data.proton_keys().into_iter().collect();
         for t in &raw {
             let id = t.id.to_string();
             let mode = mode_of(t.backend);
@@ -46,6 +47,7 @@ impl SnapshotDir {
                 || t.created_by
                     .as_ref()
                     .is_some_and(|m| m.as_str() == crate::api::NAME);
+            let local_public_key = t.public_key.clone().unwrap_or_default();
             let is_warp = account.is_some()
                 || t.peer.public_key == WARP_PEER_PUBLIC_KEY
                 || (owned
@@ -53,7 +55,11 @@ impl SnapshotDir {
                         .account
                         .as_ref()
                         .is_some_and(|a| a.peer_public_key == t.peer.public_key));
-            let protected = !owned && is_warp;
+            let is_proton = !is_warp
+                && (data.is_proton_tunnel(mode, &id)
+                    || (!local_public_key.is_empty()
+                        && proton_keys.contains(local_public_key.trim())));
+            let protected = !owned && (is_warp || is_proton);
             // Для маршрутизации awgm-fetch нужно имя интерфейса ядра (link.kernel).
             let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
             let address_v4 = t
@@ -84,9 +90,10 @@ impl SnapshotDir {
                 iface,
                 endpoint: t.peer.endpoint.clone(),
                 address_v4,
-                local_public_key: t.public_key.clone().unwrap_or_default(),
+                local_public_key,
                 peer_public_key: t.peer.public_key.clone(),
                 is_warp,
+                is_proton,
                 owned,
                 running,
                 protected,
@@ -467,6 +474,7 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
         local_public_key: String::new(),
         peer_public_key: String::new(),
         is_warp: true,
+        is_proton: false,
         owned: true,
         running: false,
         protected: false,
@@ -489,4 +497,105 @@ pub async fn publish_resource(core: &Core, resource: &str, reason: &str) {
             "событие {resource} ({reason}) не опубликовано: {e}"
         ));
     }
+}
+
+/// Параметры сборки тела `POST /tunnels` для нового туннеля ProtonVPN.
+pub struct ProtonCreateSpec<'a> {
+    pub mode: TargetMode,
+    pub name: &'a str,
+    pub private_key: &'a str,
+    pub address_v4: &'a str,
+    pub peer_public_key: &'a str,
+    pub endpoint: &'a str,
+    pub protocol: Protocol,
+    pub awg: &'a WarpAwgParams,
+}
+
+/// Собирает тело `POST /tunnels` напрямую для ProtonVPN (без промежуточного `.conf`),
+/// сразу включая туннель (`"enabled": true`), как при создании по кнопке пользователя.
+pub fn build_proton_create_body(spec: &ProtonCreateSpec<'_>) -> Result<Value, FreeVpnError> {
+    let mut addr = spec.address_v4.trim().to_owned();
+    if !addr.contains('/') {
+        addr.push_str("/32");
+    }
+    let persistent_keepalive = Some(
+        if spec.protocol != Protocol::Wg
+            && spec.mode == TargetMode::Kernel
+            && spec.awg.timing_jitter
+        {
+            WARP_JITTER_KEEPALIVE.to_owned()
+        } else {
+            "25".to_owned()
+        },
+    );
+    let body = CreateBody {
+        name: spec.name.trim().to_owned(),
+        enabled: true,
+        backend: backend_of(spec.mode),
+        default_route: false,
+        wan: "auto",
+        interface: CreateInterface {
+            private_key: spec.private_key.to_owned(),
+            addresses: vec![addr],
+            mtu: DEFAULT_MTU,
+            dns: vec!["1.1.1.1".to_owned(), "1.0.0.1".to_owned()],
+            awg: proto_awg_from_warp(spec.awg, Some(spec.protocol)),
+        },
+        peer: CreatePeer {
+            public_key: spec.peer_public_key.to_owned(),
+            endpoint: spec.endpoint.to_owned(),
+            allowed_ips: vec!["0.0.0.0/0".to_owned()],
+            persistent_keepalive,
+        },
+    };
+    serde_json::to_value(&body)
+        .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtonEditInterface {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
+    addresses: Vec<String>,
+    mtu: u16,
+    dns: Vec<String>,
+    awg: ProtoAwgParams,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtonEditBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<ProtonEditInterface>,
+    peer: EditPeer,
+}
+
+/// Собирает тело `PUT /tunnels/{id}` для смены сервера и/или ключа ProtonVPN, сохраняя
+/// все посторонние поля туннеля (`addresses`, `mtu`, `dns`, `awg` с `qlen`, `allowedIps`,
+/// `persistentKeepalive`).
+pub fn build_proton_edit_body(
+    t: &Tunnel,
+    endpoint: &str,
+    peer_public_key: &str,
+    private_key: Option<&str>,
+) -> Result<Value, FreeVpnError> {
+    let interface = private_key.map(|pk| ProtonEditInterface {
+        private_key: Some(pk.to_owned()),
+        addresses: t.interface.addresses.clone(),
+        mtu: t.interface.mtu,
+        dns: t.interface.dns.iter().map(ToString::to_string).collect(),
+        awg: t.interface.awg.clone(),
+    });
+    let body = ProtonEditBody {
+        interface,
+        peer: EditPeer {
+            public_key: peer_public_key.to_owned(),
+            endpoint: endpoint.to_owned(),
+            allowed_ips: t.peer.allowed_ips.clone(),
+            persistent_keepalive: t.peer.persistent_keepalive.clone(),
+        },
+    };
+    serde_json::to_value(&body)
+        .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT туннеля ProtonVPN: {e}")))
 }

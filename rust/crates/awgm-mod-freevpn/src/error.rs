@@ -53,6 +53,12 @@ pub enum FreeVpnError {
 
     #[error("{0}")]
     Storage(String),
+
+    #[error("{0}")]
+    ProtonNoSession(String),
+
+    #[error("{0}")]
+    ProtonKeyExpired(String),
 }
 
 impl FreeVpnError {
@@ -73,6 +79,8 @@ impl FreeVpnError {
             Self::Upstream(_) => "freevpn.upstream_error",
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
             Self::Storage(_) => "freevpn.storage_error",
+            Self::ProtonNoSession(_) => "freevpn.proton_no_session",
+            Self::ProtonKeyExpired(_) => "freevpn.proton_key_expired",
         }
     }
 
@@ -88,7 +96,9 @@ impl FreeVpnError {
             | Self::AddressInUse(_)
             | Self::TokenRequired(_)
             | Self::LicenseDeviceLimit(_)
-            | Self::Conflict(_) => 409,
+            | Self::Conflict(_)
+            | Self::ProtonNoSession(_)
+            | Self::ProtonKeyExpired(_) => 409,
             Self::RateLimited(_) => 429,
             Self::Storage(_) => 500,
             Self::Upstream(_) | Self::TunnelsUnavailable(_) => 502,
