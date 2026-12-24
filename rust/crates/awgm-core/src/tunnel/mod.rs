@@ -1,5 +1,9 @@
 //! Туннели (P3): запись в core.json, связь с системой (`link`), метка владения (ADR-0010).
 
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — проверка в задаче туннеля"))]
+pub mod check;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — проверка в задаче туннеля"))]
+pub mod checks;
 pub mod conf;
 pub mod events;
 pub mod kernel;

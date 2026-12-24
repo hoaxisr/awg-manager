@@ -42,6 +42,7 @@ use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
+use crate::tunnel::check::Checker;
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
@@ -294,6 +295,8 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         rx: o.rx,
         tx: o.tx,
         stale: o.stale,
+        // Проверку пока никто не ведёт: настройки записи и состояние «не идёт».
+        check: Checker::new(v.id.clone()).view(t.check()),
         created_by: t.created_by().cloned(),
     }
 }
@@ -1392,6 +1395,31 @@ mod tests {
         assert_eq!(s, StatusCode::NOT_FOUND);
         assert_eq!(v["code"], "not_found");
         assert!(v["message"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
+    }
+
+    // pingcheck B6, B19: блок задаётся при создании, правится по полям, виден в ответе. Мутация: в ответе —
+    // умолчания вместо записи → красный.
+    #[tokio::test]
+    async fn http_tunnel_check_settings_roundtrip() {
+        let x = hx().await;
+        let mut c = create_body("tun", json!("auto"));
+        c["check"] = json!({"method": "warp", "excludeColos": ["DME"]});
+        let (s, v) = x.call("POST", "/api/tunnels", Some(c)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let path = format!("/api/tunnels/{}", v["id"].as_str().unwrap());
+        let (s, v) = x.call("PUT", &path, Some(json!({"check": {"intervalSec": 30}}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        let want = json!({
+            "settings": {"enabled": true, "method": "warp", "target": "", "intervalSec": 30, "failThreshold": 3, "excludeColos": ["DME"]},
+            "state": "paused",
+            "fails": 0,
+            "target": "http://cp.cloudflare.com/cdn-cgi/trace",
+        });
+        assert_eq!(x.call("GET", &path, None).await.1["check"], want);
+        let (s, v) = x.call("PUT", &path, Some(json!({"check": {"target": "https://example.com/"}}))).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")), "{v}");
+        x.call("PUT", &path, Some(json!({"check": {"enabled": false}}))).await;
+        assert_eq!(x.call("GET", &path, None).await.1["check"]["state"], "off");
     }
 
     // Р2. Мутация: поле `privateKey` в `proto::TunnelInterface` (или `presharedKey` в `TunnelPeer`) →

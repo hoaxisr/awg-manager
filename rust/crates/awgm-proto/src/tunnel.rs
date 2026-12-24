@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::check::TunnelCheck;
 use crate::name::ModuleName;
 
 const ID_PREFIX: &str = "t-";
@@ -170,6 +171,8 @@ pub struct Tunnel {
     pub tx: u64,
     /// Правка не применена.
     pub stale: bool,
+    /// Проверка туннеля (§2, `tunnel.check`).
+    pub check: TunnelCheck,
     /// Модуль-создатель (право `tunnels.write`); нет ключа — туннель создан пользователем.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<ModuleName>,
@@ -217,6 +220,7 @@ pub enum TunnelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::{CheckSettings, CheckState};
     use serde_json::Value;
 
     const EXAMPLE: &str = include_str!("../testdata/tunnel.json");
@@ -252,6 +256,7 @@ mod tests {
             rx: 1,
             tx: 2,
             stale: true,
+            check: TunnelCheck { settings: CheckSettings::default(), state: CheckState::Paused, fails: 0, failing_since: None, target: "t".into(), last: None },
             created_by: None,
         };
         let want = concat!(
@@ -259,7 +264,8 @@ mod tests {
             r#""interface":{"addresses":[],"mtu":1420,"dns":[],"awg":{"qlen":0,"jc":0,"jmin":0,"jmax":0,"#,
             r#""s1":0,"s2":0,"s3":0,"s4":0,"h1":"","h2":"","h3":"","h4":""}},"#,
             r#""peer":{"publicKey":"k","endpoint":"e:1","allowedIps":[]},"link":null,"state":"stopped","#,
-            r#""rx":1,"tx":2,"stale":true}"#
+            r#""rx":1,"tx":2,"stale":true,"check":{"settings":{"enabled":true,"method":"http","target":"","intervalSec":45,"#,
+            r#""failThreshold":3,"excludeColos":[]},"state":"paused","fails":0,"target":"t"}}"#
         );
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<Tunnel>(want).unwrap(), t);

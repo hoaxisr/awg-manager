@@ -1,0 +1,355 @@
+//! Счёт проверок туннеля (pingcheck B6, B10–B13): автомат без ввода-вывода. Ведёт его задача туннеля,
+//! итоги пробы приносит ей `probe`.
+
+use awgm_proto::check::{CheckEvent, CheckProbe, CheckSettings, CheckState, TunnelCheck};
+
+use super::checks::{LogEntry, Transition};
+use super::probe::{Outcome, effective_url};
+use super::record::TunnelId;
+
+/// Успехов подряд, чтобы выйти из `down` (B12).
+const RECOVER: u32 = 2;
+
+pub struct Checker {
+    id: TunnelId,
+    /// Номер поколения: итог пробы, начатой до смены сервера, настроек или паузы, не засчитывается (П2).
+    generation: u64,
+    state: CheckState,
+    /// Провалов и успехов подряд.
+    fails: u32,
+    oks: u32,
+    /// Последним модулям ушло `failed`. Сброс этого не касается: новый сервер отвечает — `recovered`.
+    announced: bool,
+    /// Сервер сменён, а засчитанной пробы ещё не было.
+    changed: bool,
+    /// В журнале «пауза», а «возобновлена» ещё нет.
+    paused: bool,
+    failing_since: Option<u64>,
+    last: Option<CheckProbe>,
+}
+
+/// Итог засчитанной пробы: запись журнала и что из неё следует.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub entry: LogEntry,
+    /// Действия порога и событие модулям.
+    pub action: Option<CheckEvent>,
+    pub state_changed: bool,
+}
+
+impl Checker {
+    /// До первого `reset` проверка не идёт — это та же пауза, но без записи о ней.
+    pub fn new(id: TunnelId) -> Self {
+        Checker {
+            id,
+            generation: 0,
+            state: CheckState::Paused,
+            fails: 0,
+            oks: 0,
+            announced: false,
+            changed: false,
+            paused: false,
+            failing_since: None,
+            last: None,
+        }
+    }
+
+    /// Проверка начинается заново: старт, возобновление, смена сервера или настроек. Ответ — поколение
+    /// новых проб.
+    pub fn reset(&mut self, server_changed: bool) -> u64 {
+        self.changed |= server_changed;
+        self.last = None;
+        self.clear(CheckState::Waiting);
+        self.generation
+    }
+
+    /// Проверка остановлена; `None` — уже на паузе. Номер и время записи ставит `Checks::push`.
+    pub fn pause(&mut self) -> Option<LogEntry> {
+        let was = self.state;
+        self.clear(CheckState::Paused);
+        if was == CheckState::Paused {
+            return None;
+        }
+        self.paused = true;
+        Some(LogEntry {
+            n: 0,
+            id: self.id.clone(),
+            at: 0,
+            ok: false,
+            latency_ms: None,
+            colo: String::new(),
+            loc: String::new(),
+            cause: None,
+            error: String::new(),
+            fails: 0,
+            threshold: 0,
+            transition: Some(Transition::Paused),
+            server_changed: false,
+        })
+    }
+
+    /// Новое поколение, счёт — с нуля.
+    fn clear(&mut self, state: CheckState) {
+        self.generation += 1;
+        self.state = state;
+        (self.fails, self.oks, self.failing_since) = (0, 0, None);
+    }
+
+    /// Итог пробы поколения `generation`. `path_ok` — путь до сервера здоров (WAN есть, родитель отвечает): иначе
+    /// провал не засчитывается (П4). `None` — чужое поколение либо пауза уже записана.
+    pub fn result(&mut self, generation: u64, o: Outcome, path_ok: bool, at: u64, threshold: u32) -> Option<Step> {
+        if generation != self.generation {
+            return None;
+        }
+        let was = self.state;
+        let mut action = None;
+        let transition = if !o.ok && !path_ok {
+            if was == CheckState::Paused {
+                return None;
+            }
+            // Пробы идут дальше: поколение прежнее, конец паузы покажет следующая.
+            (self.state, self.fails, self.oks, self.failing_since) = (CheckState::Paused, 0, 0, None);
+            self.paused = true;
+            Some(Transition::Paused)
+        } else {
+            action = if o.ok { self.succeeded() } else { self.failed(at, threshold) };
+            let resumed = std::mem::take(&mut self.paused);
+            match action {
+                Some(CheckEvent::Failed) => Some(Transition::Failed),
+                Some(CheckEvent::Recovered) => Some(Transition::Recovered),
+                None => resumed.then_some(Transition::Resumed),
+            }
+        };
+        let Outcome { ok, latency_ms, colo, loc, cause, error } = o;
+        let last = CheckProbe { at, ok, latency_ms, colo: colo.clone(), loc: loc.clone(), cause, error: error.clone() };
+        self.last = Some(last);
+        let server_changed = transition != Some(Transition::Paused) && std::mem::take(&mut self.changed);
+        let (n, id, fails) = (0, self.id.clone(), self.fails);
+        let entry = LogEntry { n, id, at, ok, latency_ms, colo, loc, cause, error, fails, threshold, transition, server_changed };
+        Some(Step { entry, action, state_changed: self.state != was })
+    }
+
+    fn succeeded(&mut self) -> Option<CheckEvent> {
+        (self.fails, self.failing_since) = (0, None);
+        self.oks = self.oks.saturating_add(1);
+        if self.state == CheckState::Down && self.oks < RECOVER {
+            return None;
+        }
+        self.state = CheckState::Ok;
+        std::mem::take(&mut self.announced).then_some(CheckEvent::Recovered)
+    }
+
+    fn failed(&mut self, at: u64, threshold: u32) -> Option<CheckEvent> {
+        self.oks = 0;
+        self.fails = self.fails.saturating_add(1);
+        self.failing_since.get_or_insert(at);
+        // Каждые `threshold` провалов — снова: лечение повторяет новая серия, а не таймер (B13).
+        if self.fails.is_multiple_of(threshold) {
+            self.state = CheckState::Down;
+            self.announced = true;
+            return Some(CheckEvent::Failed);
+        }
+        self.state = match self.state {
+            CheckState::Down => CheckState::Down,
+            CheckState::Ok | CheckState::Failing => CheckState::Failing,
+            // Успеха ещё не было: `failing` значило бы «работал и сломался».
+            _ => CheckState::Waiting,
+        };
+        None
+    }
+
+    /// Блок `check` ответа туннеля.
+    pub fn view(&self, s: &CheckSettings) -> TunnelCheck {
+        TunnelCheck {
+            settings: s.clone(),
+            state: if s.enabled { self.state } else { CheckState::Off },
+            fails: self.fails,
+            failing_since: self.failing_since,
+            target: effective_url(s),
+            last: self.last.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use awgm_proto::check::{CheckCause, CheckMethod};
+
+    const T: u32 = 3;
+
+    fn checker() -> Checker {
+        Checker::new(TunnelId::from_u30(0))
+    }
+
+    /// Проверка начата: первое поколение.
+    fn started() -> (Checker, u64) {
+        let mut c = checker();
+        let g = c.reset(false);
+        (c, g)
+    }
+
+    fn outcome(ok: bool) -> Outcome {
+        let cause = (!ok).then_some(CheckCause::NoLink);
+        Outcome { ok, latency_ms: ok.then_some(40), colo: "HEL".into(), loc: "FI".into(), cause, error: String::new() }
+    }
+
+    /// Итоги подряд (`+` успех, `-` провал) → действия каждого шага (`F`, `R`, `.`).
+    fn feed(c: &mut Checker, g: u64, s: &str) -> String {
+        s.chars()
+            .map(|r| match c.result(g, outcome(r == '+'), true, 100, T).unwrap().action {
+                Some(CheckEvent::Failed) => 'F',
+                Some(CheckEvent::Recovered) => 'R',
+                None => '.',
+            })
+            .collect()
+    }
+
+    // B13. Мутация: `>=` порога вместо кратности → красный.
+    #[test]
+    fn threshold_fires_once_per_series() {
+        let (mut c, g) = started();
+        assert_eq!(feed(&mut c, g, "+-------"), "...F..F.");
+        assert_eq!((c.state, c.fails), (CheckState::Down, 7));
+    }
+
+    // B10. Мутация: успех не обнуляет провалы → красный.
+    #[test]
+    fn success_resets_fails() {
+        let (mut c, g) = started();
+        assert_eq!(feed(&mut c, g, "+--"), "...");
+        assert_eq!((c.state, c.fails), (CheckState::Failing, 2));
+        assert_eq!(feed(&mut c, g, "+--"), "...");
+        assert_eq!((c.state, c.fails), (CheckState::Failing, 2));
+    }
+
+    // B12. Мутация: хватает одного успеха → красный.
+    #[test]
+    fn down_needs_two_successes() {
+        let (mut c, g) = started();
+        assert_eq!(feed(&mut c, g, "---+-+"), "..F...");
+        assert_eq!(c.state, CheckState::Down);
+        assert_eq!(feed(&mut c, g, "+"), "R");
+        assert_eq!(c.state, CheckState::Ok);
+        assert_eq!(feed(&mut c, g, "+"), ".");
+    }
+
+    // П8. Мутация: `announced` стирается в `reset` → красный.
+    #[test]
+    fn new_server_recovers_on_first_success() {
+        let (mut c, g) = started();
+        feed(&mut c, g, "---");
+        let g = c.reset(true);
+        let s = c.result(g, outcome(true), true, 100, T).unwrap();
+        assert_eq!((s.action, s.entry.transition, s.entry.server_changed), (Some(CheckEvent::Recovered), Some(Transition::Recovered), true));
+        // Признак — у одной записи.
+        assert!(!c.result(g, outcome(true), true, 100, T).unwrap().entry.server_changed);
+    }
+
+    // П3. Мутация: счётчик не сброшен → красный.
+    #[test]
+    fn new_server_fails_after_full_series() {
+        let (mut c, g) = started();
+        // Не кратно порогу: иначе несброшенный счётчик дал бы `failed` там же.
+        feed(&mut c, g, "----");
+        let g = c.reset(true);
+        assert_eq!(c.state, CheckState::Waiting);
+        assert_eq!(feed(&mut c, g, "---"), "..F");
+    }
+
+    // П2. Мутация: сравнение поколений снято → красный.
+    #[test]
+    fn check_stale_generation_ignored() {
+        let (mut c, old) = started();
+        feed(&mut c, old, "+--");
+        let g = c.reset(true);
+        assert_eq!(c.result(old, outcome(false), true, 100, T), None);
+        assert_eq!(c.result(old, outcome(true), true, 100, T), None);
+        assert_eq!((c.state, c.fails, c.oks, c.last.is_none()), (CheckState::Waiting, 0, 0, true));
+        // Пауза отбрасывает летящую пробу — и повторная, после паузы по пути.
+        c.result(g, outcome(false), false, 100, T).unwrap();
+        assert_eq!(c.pause(), None);
+        assert_eq!(c.result(g, outcome(true), true, 100, T), None);
+    }
+
+    // B10. Мутация: до первого успеха — `failing` → красный.
+    #[test]
+    fn waiting_until_first_success() {
+        let (mut c, g) = started();
+        feed(&mut c, g, "--");
+        assert_eq!((c.state, c.fails), (CheckState::Waiting, 2));
+        assert_eq!(feed(&mut c, g, "-"), "F");
+        assert_eq!(c.state, CheckState::Down);
+    }
+
+    // П4, B3. Мутация: считать провал и при нездоровом пути → красный.
+    #[test]
+    fn unhealthy_path_pauses_once() {
+        let (mut c, g) = started();
+        feed(&mut c, g, "+-");
+        let bad = |c: &mut Checker| c.result(g, outcome(false), false, 100, T);
+        let s = bad(&mut c).unwrap();
+        assert_eq!((s.action, s.entry.transition, s.entry.fails, s.state_changed), (None, Some(Transition::Paused), 0, true));
+        assert_eq!((bad(&mut c), bad(&mut c)), (None, None));
+        assert_eq!((c.state, c.fails, c.failing_since), (CheckState::Paused, 0, None));
+        // Путь здоров: счёт с нуля, запись «возобновлена» — одна.
+        let s = c.result(g, outcome(false), true, 100, T).unwrap();
+        assert_eq!((s.entry.transition, s.entry.fails, c.state), (Some(Transition::Resumed), 1, CheckState::Waiting));
+        assert_eq!(c.result(g, outcome(false), true, 100, T).unwrap().entry.transition, None);
+        // Успех путь не спрашивает.
+        assert!(c.result(g, outcome(true), false, 100, T).unwrap().entry.ok);
+        assert_eq!(c.state, CheckState::Ok);
+    }
+
+    // Мутация: время каждого провала → красный.
+    #[test]
+    fn failing_since_is_first_fail() {
+        let (mut c, g) = started();
+        for at in [10, 20, 30, 40] {
+            c.result(g, outcome(false), true, at, T).unwrap();
+            assert_eq!(c.failing_since, Some(10), "{at}");
+        }
+        c.result(g, outcome(true), true, 50, T).unwrap();
+        assert_eq!(c.failing_since, None);
+    }
+
+    // Мутация: `recovered` на каждом переходе в `ok` → красный.
+    #[test]
+    fn no_recovered_without_failed() {
+        let (mut c, g) = started();
+        let s = c.result(g, outcome(true), true, 100, T).unwrap();
+        assert_eq!((s.action, s.entry.transition, s.state_changed), (None, None, true));
+        assert_eq!(feed(&mut c, g, "--+"), "...");
+    }
+
+    // B4. Мутации: пауза без записи о ней; запись и до первого старта → красный.
+    #[test]
+    fn pause_logged_once_and_resumed() {
+        let mut c = checker();
+        assert_eq!(c.pause(), None);
+        let g = c.reset(false);
+        feed(&mut c, g, "+-");
+        let e = c.pause().unwrap();
+        assert_eq!((e.transition, e.fails, e.ok), (Some(Transition::Paused), 0, false));
+        assert_eq!((c.pause(), c.state, c.fails), (None, CheckState::Paused, 0));
+        let g = c.reset(false);
+        let s = c.result(g, outcome(true), true, 100, T).unwrap();
+        assert_eq!((s.entry.transition, s.entry.server_changed), (Some(Transition::Resumed), false));
+    }
+
+    // B19. Мутация: состояние `off` не выводится из настроек → красный.
+    #[test]
+    fn view_shows_state_probe_and_target() {
+        let s = CheckSettings { target: "8.8.8.8".into(), ..CheckSettings::default() };
+        let (mut c, g) = started();
+        assert_eq!((c.view(&s).state, c.view(&s).last), (CheckState::Waiting, None));
+        c.result(g, outcome(false), true, 7, T).unwrap();
+        let v = c.view(&s);
+        assert_eq!((v.settings, v.state, v.fails, v.failing_since), (s.clone(), CheckState::Waiting, 1, Some(7)));
+        assert_eq!(v.target, crate::tunnel::probe::DEFAULT_URL);
+        let p = v.last.unwrap();
+        assert_eq!((p.at, p.ok, p.latency_ms, p.colo.as_str(), p.loc.as_str(), p.cause), (7, false, None, "HEL", "FI", Some(CheckCause::NoLink)));
+        let s = CheckSettings { enabled: false, method: CheckMethod::Warp, target: String::new(), ..s };
+        assert_eq!((c.view(&s).state, c.view(&s).target.as_str()), (CheckState::Off, crate::tunnel::probe::TRACE_URL));
+    }
+}
