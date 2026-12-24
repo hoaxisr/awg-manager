@@ -172,3 +172,28 @@ it('стрелка вверх дважды подряд — правило по�
 	expect(rules).toEqual([rule('c.example'), rule('a.example'), rule('b.example')]);
 	expect(error).not.toHaveBeenCalled();
 });
+
+// Мутация: выкладывать на экран чтение, закончившееся под ждущей правкой.
+it('стрелка дважды, пока идёт чужое чтение, — строка не возвращается, обе правки проходят', async () => {
+	h.api.singboxRouterMoveRule = vi.fn(async (from: number, to: number) => void rules.splice(to, 0, ...rules.splice(from, 1)));
+	const answer = h.api.singboxRouterListRules;
+	let release = () => {};
+	h.api.singboxRouterListRules = vi.fn(() => new Promise((r) => (release = () => r(answer()))));
+	void singboxRouter.loadAll();
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 2 })));
+	let applied = () => {};
+	h.api.singboxRouterMoveRule.mockImplementationOnce(async (from: number, to: number) => {
+		await new Promise<void>((r) => (applied = r));
+		rules.splice(to, 0, ...rules.splice(from, 1));
+	});
+	h.api.singboxRouterListRules = answer;
+	release();
+	await waitFor(() => expect(h.api.singboxRouterMoveRule).toHaveBeenCalledOnce());
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 1 })));
+	applied();
+	await waitFor(() => expect(h.api.singboxRouterMoveRule).toHaveBeenCalledTimes(2));
+	expect(h.api.singboxRouterMoveRule.mock.calls).toEqual([[2, 1, rule('c.example')], [1, 0, rule('c.example')]]);
+	await settled();
+	expect(rules).toEqual([rule('c.example'), rule('a.example'), rule('b.example')]);
+	expect(error).not.toHaveBeenCalled();
+});

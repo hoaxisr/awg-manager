@@ -76,7 +76,7 @@ describe.each([
 		await waitFor(() => expect(shown()).toBe('a'));
 	});
 
-	// Мутации: читать номера выделенного внутри editRows; сбрасывать выделение при bulkBusy.
+	// Мутации: читать номера выделенного внутри editRows; выкладывать чтение, пока правка ждёт.
 	it('массовая правка во время чтения уходит после него с выбранными номерами', async () => {
 		const info = vi.spyOn(notifications, 'info');
 		let release = () => {};

@@ -48,6 +48,40 @@ describe('createListFreshness', () => {
 		await done;
 	});
 
+	// Мутации: выкладывать ответ под ждущей правкой; не выкладывать и первое чтение.
+	it('ответ, пришедший под ждущей правкой, на экран не попадает; после правки — попадает', async () => {
+		const { list, pending, shown } = manual();
+		const first = list.loadAll();
+		const early = list.editRows(async () => {});
+		pending[0].ok(['a', 'b']);
+		await first;
+		expect(shown()).toEqual(['a', 'b']);
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		pending[1].ok(['a', 'b']);
+		await early;
+
+		void list.loadAll();
+		const change = vi.fn(async () => {});
+		const done = list.editRows(change);
+		pending[2].ok(['до правки']);
+		await vi.waitFor(() => expect(change).toHaveBeenCalledOnce());
+		expect(shown()).toEqual(['a', 'b']);
+		pending[3].ok(['b', 'a']);
+		await done;
+		expect(shown()).toEqual(['b', 'a']);
+	});
+
+	// Мутация: после отказа считать правку всё ещё ждущей.
+	it('правке отказано — перечитанный список на экране', async () => {
+		const { list, pending, shown } = manual();
+		const first = list.loadAll();
+		pending[0].ok(['a']);
+		await first;
+		await expect(list.editRows(() => Promise.reject(new Error('Конфиг занят')))).rejects.toThrow('Конфиг занят');
+		pending[1].ok(['b']);
+		await vi.waitFor(() => expect(shown()).toEqual(['b']));
+	});
+
 	// Мутация: отказ предыдущей правки передавать следующей.
 	it('первой правке отказано — вторая уходит после перечитывания', async () => {
 		const { list, pending } = manual();

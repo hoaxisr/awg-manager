@@ -24,13 +24,17 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 	let seq = 0;
 	/** Последняя правка; отказ в ней следующей не мешает. */
 	let edits: Promise<unknown> = Promise.resolve();
+	/** Правки, которые ждут очереди или выполняются. */
+	let pending = 0;
 
 	async function run(mine: number, quiet: boolean): Promise<void> {
 		try {
 			const apply = await read();
 			// Начато более позднее чтение: этот ответ мог быть снят до правки.
 			if (mine !== seq) return latest;
-			apply();
+			// Правка впереди: ответ снят до неё и вернул бы переставленную строку на прежнее
+			// место. После правки, удачной или нет, список перечитывается.
+			if (pending === 0 || !get(loaded)) apply();
 			error.set(null);
 			loaded.set(true);
 		} catch (e) {
@@ -56,26 +60,27 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 	 * change может начаться не сразу: номер и запись вызывающий запоминает до editRows.
 	 */
 	function editRows<T>(change: () => Promise<T>): Promise<T> {
+		pending++;
 		const run = edits.then(() => editNow(change));
 		edits = run.catch(() => {});
 		return run;
 	}
 
 	async function editNow<T>(change: () => Promise<T>): Promise<T> {
-		while (get(loading)) await latest;
-		if (get(error) !== null) {
-			void reload(true);
-			throw new Error(m.singbox_list_outdated());
-		}
+		let result: T;
 		try {
-			const result = await change();
-			await loadAll();
-			return result;
+			while (get(loading)) await latest;
+			if (get(error) !== null) throw new Error(m.singbox_list_outdated());
+			result = await change();
 		} catch (e) {
 			// Отказ не значит, что ничего не изменилось: номера снова под вопросом.
+			pending--;
 			void reload(true);
 			throw e;
 		}
+		pending--;
+		await loadAll();
+		return result;
 	}
 
 	return {

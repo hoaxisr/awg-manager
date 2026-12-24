@@ -182,11 +182,11 @@
 	// Список правил мог перезагрузиться из другого источника, пока шло
 	// выделение (SSE-инвалидация, чужое действие) — индексы больше не
 	// гарантированно соответствуют выбранным чекбоксам. Сбрасываем выделение;
-	// bulkBusy гейтит собственный bulk-apply: он помнит номера сам и мог
-	// начаться с ожидания идущего чтения.
+	// при собственном bulk-apply selectMode уже false к моменту прихода
+	// нового $storeRules, поэтому условие там не сработает.
 	$effect(() => {
 		const current = $storeRules;
-		if (selectMode && !bulkBusy && prevRulesRef !== undefined && current !== prevRulesRef) {
+		if (selectMode && prevRulesRef !== undefined && current !== prevRulesRef) {
 			selectMode = false;
 			selected = new Set();
 			notifications.info(m.sb_router_rules_selection_reset());
