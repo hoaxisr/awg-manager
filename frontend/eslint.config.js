@@ -90,4 +90,23 @@ export default tseslint.config(
 			],
 		},
 	})),
+	{
+		// Свой запрос прошёл бы мимо обработки 401 и билета на соединение (MODULES.md §6).
+		files: ['src/lib/modules/**', ...moduleNames.map((x) => `src/routes/(m-${x})/**`)],
+		rules: {
+			'no-restricted-syntax': [
+				'error',
+				...['CallExpression[callee.name="fetch"]', 'CallExpression[callee.property.name="fetch"]'].map((selector) => ({
+					selector,
+					message: 'запросы модуля — только через apiFor из $lib/api/core (MODULES.md §6)',
+				})),
+				...['WebSocket', 'EventSource'].flatMap((name) =>
+					[`NewExpression[callee.name="${name}"]`, `NewExpression[callee.property.name="${name}"]`].map((selector) => ({
+						selector,
+						message: `${name} модуль сам не создаёт (MODULES.md §6)`,
+					})),
+				),
+			],
+		},
+	},
 );

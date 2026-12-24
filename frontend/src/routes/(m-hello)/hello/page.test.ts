@@ -63,7 +63,7 @@ vi.mock('$app/stores', async () => {
 	return { page: readable({ url: new URL('http://localhost/hello') }) };
 });
 
-import { HelloApiError } from '$lib/modules/hello';
+import { ApiError } from '$lib/api/core';
 
 type Note = { note: string; tunnelsRunning: number };
 
@@ -172,7 +172,7 @@ describe('hello page', () => {
 
 	it('save error is cleared when the field is edited', async () => {
 		await mountLoaded('a', 1);
-		h.putNote.mockRejectedValueOnce(new HelloApiError('hello.note_too_long', 'm', 400));
+		h.putNote.mockRejectedValueOnce(new ApiError('hello.note_too_long', 'm', 400));
 		await fireEvent.click(saveBtn());
 		await flush();
 		expect(screen.getByText(m.m_hello_note_too_long())).toBeInTheDocument();

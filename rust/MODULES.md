@@ -460,12 +460,13 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 - остальное — `frontend/src/lib/modules/<имя>/` (компоненты, `api.ts`, сторы, `resources.ts`).
 
 Правила для кода модуля:
-- импорт — из `$lib/components/ui`, `$lib/components/layout`, `$lib/i18n` (тексты страниц), `$lib/stores/storeRegistry` (подписка на инвалидацию `onResourceInvalidated`), `$lib/stores/notifications`, `$lib/api/clientCore`, `$lib/utils` и своего каталога; из каталога другого модуля — нельзя. Импорт `$lib/modules/<другой>` ловит lint, относительный путь туда же он не видит;
-- `$lib/api/clientCore` пока разбирает ответы API 2.x (конверт `success`/`data`), а модуль отвечает голым телом: `api.ts` модуля делает `fetch` сам, как в `lib/modules/hello/api.ts`;
+- импорт — из `$lib/components/ui`, `$lib/components/layout`, `$lib/i18n` (тексты страниц), `$lib/stores/storeRegistry` (подписка на инвалидацию `onResourceInvalidated`), `$lib/stores/notifications`, `$lib/api/core`, `$lib/utils` и своего каталога; из каталога другого модуля — нельзя. Импорт `$lib/modules/<другой>` ловит lint, относительный путь туда же он не видит;
+- `api.ts` модуля — только через `apiFor('<имя>')` из `$lib/api/core`, как в `lib/modules/hello/api.ts`: успех — голое тело, отказ — `ApiError` с `code`, `message`, `status`, `details`. 401 обрабатывает оболочка: вместо страницы встаёт форма входа. Свой `fetch`, `WebSocket` и `EventSource` в `lib/modules/**` и `routes/(m-*)/**` запрещает lint;
+- у группы страниц есть `+layout.svelte` с `CoreLogin` (`$lib/components/CoreLogin.svelte`), как у `(m-hello)`: страница видна только вошедшему;
 - запросы — только к `/api/m/<имя>/…` через свой `api.ts` и к публичному API ядра (`/api/tunnels` и т.п.);
 - ключи событий — union в `resources.ts`, он же добавляется в `ModuleResourceKey` (`lib/modules/resources.ts`); тест сверяет его с `resources`/`streams` манифеста в обе стороны;
 - несохранённый ввод перечитывание не затирает, поздний ответ прежнего запроса отбрасывается — образец в странице `hello`;
-- `WebSocket` и `navigator.sendBeacon` — только у терминала и только в `lib/modules/terminal/link.ts`;
+- соединение WebSocket (`apiFor(…).ws`), `navigator.sendBeacon` и вопрос «вошёл ли» (`$lib/stores/coreAuth`) — только у терминала и только в `lib/modules/terminal/link.ts`;
 - опроса по таймеру нет: стор перечитывается по инвалидации и на (пере)подключении SSE;
 - тексты страниц — в i18n сборки (`messages/*.json`, ключи с префиксом `m_<имя>_`); пункты меню — в манифесте.
 
@@ -560,6 +561,7 @@ crates/awgm-mod-hello/
   src/api.rs      GET/PUT /api/m/hello/note (PUT: update → POST /events hello.note)
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String }
   tests/          SIGTERM и `uninstall` настоящему бинарю
+frontend/src/routes/(m-hello)/+layout.svelte   вход ядра вокруг страниц
 frontend/src/routes/(m-hello)/hello/+page.svelte
 frontend/src/lib/modules/hello/{api.ts,resources.ts,index.ts}
 ```

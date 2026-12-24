@@ -1,7 +1,9 @@
 // Связь страницы терминала с модулем: одно соединение с сеансом, возврат после обрыва и закрытие
 // (B17, B20, B25, B26, B28–B30). О странице и xterm знает только через Deps.
+import { apiFor } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { CLOSE_URL, phaseForClose, retriesAtOnce, wsUrl, type Phase, type ServerMsg } from './protocol';
+import { coreAuth } from '$lib/stores/coreAuth';
+import { CLOSE_PATH, CLOSE_URL, phaseForClose, retriesAtOnce, wsPath, type Phase, type ServerMsg } from './protocol';
 
 const CLIENT_KEY = 'awgm.terminal.client';
 /** Кадр ввода, байт: большую вставку модуль засчитывает как знак жизни по частям (B27). */
@@ -12,10 +14,13 @@ const HIDDEN_QUEUE = 8 * 1024 * 1024;
 const CHUNK_COST = 32;
 
 export interface Deps {
-	socket(url: string): WebSocket;
+	/** Отказ — ядро не дало билета на соединение: нет связи или входа. */
+	socket(path: string): Promise<WebSocket>;
+	/** Вошёл ли в панель. Без ответа — `true`: это обрыв, а не конец сессии. */
+	signedIn(): Promise<boolean>;
 	beacon(url: string, body: string): boolean;
 	/** Отказ — и когда ответа нет, и когда он не 2xx. */
-	post(url: string, body: string): Promise<void>;
+	post(path: string, body: unknown): Promise<void>;
 	/** `sessionStorage`: `client` у каждой вкладки свой (B28). */
 	storage: Pick<Storage, 'getItem' | 'setItem'>;
 	random(): string;
@@ -84,6 +89,8 @@ export function createLink(deps: Deps): Link {
 	let exit: Link['exit'] = null;
 
 	let ws: WebSocket | null = null;
+	/** Сокета ещё нет, но он на подходе: идёт запрос билета или вопрос, вошёл ли пользователь. */
+	let opening = false;
 	/** Номер поколения: события и подтверждения прежних сокетов узнаются по нему. */
 	let gen = 0;
 	let takeover = false;
@@ -121,6 +128,7 @@ export function createLink(deps: Deps): Link {
 
 	function drop() {
 		gen++;
+		opening = false;
 		greeted = false;
 		ws?.close();
 		ws = null;
@@ -132,18 +140,49 @@ export function createLink(deps: Deps): Link {
 		takeover = take;
 		told = deps.screen.size();
 		exit = null;
-		const s = deps.socket(wsUrl(location, { client, sid, have: sid === undefined ? undefined : have, ...told, takeover }));
-		ws = s;
-		s.binaryType = 'arraybuffer';
-		s.onmessage = (ev: MessageEvent<string | ArrayBuffer>) => {
-			if (mine !== gen) return;
-			if (typeof ev.data === 'string') onText(JSON.parse(ev.data));
-			else onBytes(new Uint8Array(ev.data));
-		};
-		s.onclose = (ev) => {
-			if (mine === gen) onClose(ev.code);
-		};
+		opening = true;
 		set('connecting');
+		deps.socket(wsPath({ client, sid, have: sid === undefined ? undefined : have, ...told, takeover })).then(
+			(s) => {
+				// Пока ждали билет, страница ушла или подключилась заново.
+				if (mine !== gen) return s.close();
+				opening = false;
+				ws = s;
+				s.binaryType = 'arraybuffer';
+				s.onmessage = (ev: MessageEvent<string | ArrayBuffer>) => {
+					if (mine !== gen) return;
+					if (typeof ev.data === 'string') onText(JSON.parse(ev.data));
+					else onBytes(new Uint8Array(ev.data));
+				};
+				s.onclose = (ev) => {
+					if (mine === gen) onClose(ev.code);
+				};
+			},
+			() => {
+				if (mine !== gen) return;
+				opening = false;
+				set('lost', 'noAnswer');
+			},
+		);
+	}
+
+	/**
+	 * Обрыв без кода. Так же браузер видит и конец сессии панели: ядро рвёт соединение, а
+	 * рукопожатие отклоняет. Вошёл — подключение повторяется один раз (B30); не вошёл — вместо
+	 * страницы уже форма входа (`coreAuth`), подключаться нечем.
+	 */
+	async function onBreak(retry: boolean) {
+		const mine = gen;
+		opening = retry;
+		takeover = false;
+		set(retry ? 'connecting' : 'lost', retry ? '' : 'noAnswer');
+		const signedIn = await deps.signedIn();
+		if (mine !== gen || !retry) return;
+		if (signedIn) open(false);
+		else {
+			opening = false;
+			set('lost', 'noAnswer');
+		}
 	}
 
 	/** Подключение по причине: `connect()`, `online`, возврат вкладки (B30). */
@@ -237,8 +276,8 @@ export function createLink(deps: Deps): Link {
 			reopened = true;
 			sid = undefined;
 			open(false);
-		} else if (next === 'lost' && wasConnected && retriesAtOnce(code)) {
-			open(false);
+		} else if (next === 'lost' && retriesAtOnce(code)) {
+			void onBreak(wasConnected);
 		} else {
 			set(next, next === 'lost' ? lostReason(code) : '');
 		}
@@ -265,7 +304,7 @@ export function createLink(deps: Deps): Link {
 	const off = [
 		// Соединение, пережившее смену сети, может оказаться мёртвым; замена вывода не теряет (B20).
 		deps.on('window', 'online', () => {
-			if (phase === 'lost' || (ws && live())) cause(phase === 'connecting' && !greeted && takeover);
+			if (phase === 'lost' || ((ws || opening) && live())) cause(phase === 'connecting' && !greeted && takeover);
 		}),
 		deps.on('document', 'visibilitychange', () => {
 			if (phase === 'lost' && deps.visible()) cause();
@@ -311,7 +350,7 @@ export function createLink(deps: Deps): Link {
 				drop();
 				const mine = gen;
 				set('connecting');
-				const closed = await deps.post(CLOSE_URL, JSON.stringify({ sid: old, client })).then(
+				const closed = await deps.post(CLOSE_PATH, { sid: old, client }).then(
 					() => true,
 					() => false,
 				);
@@ -334,16 +373,15 @@ export function createLink(deps: Deps): Link {
 	};
 }
 
-/** Deps страницы: `WebSocket` и `sendBeacon` зовутся только здесь. */
+/** Deps страницы: соединение и `sendBeacon` зовутся только здесь. */
 export function browserDeps(screen: Deps['screen']): Deps {
+	const api = apiFor('terminal');
 	return {
-		socket: (url) => new WebSocket(url),
+		socket: (path) => api.ws(path),
+		signedIn: () => coreAuth.check().catch(() => true),
 		beacon: (url, body) => navigator.sendBeacon(url, body),
-		async post(url, body) {
-			// `keepalive`: уход во время «Начать заново» не отменит закрытие.
-			const res = await fetch(url, { method: 'POST', body, keepalive: true });
-			if (!res.ok) throw new Error(res.statusText);
-		},
+		// `keepalive`: уход во время «Начать заново» не отменит закрытие.
+		post: (path, body) => api.post(path, body, { keepalive: true }),
 		storage: sessionStorage,
 		// `crypto.randomUUID` по plain HTTP нет.
 		random: () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''),

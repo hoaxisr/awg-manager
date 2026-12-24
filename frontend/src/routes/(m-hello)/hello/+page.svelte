@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { ApiError } from '$lib/api/core';
 	import { m } from '$lib/i18n';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import { Button, Card, Input } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-	import { getNote, putNote, HelloApiError } from '$lib/modules/hello';
+	import { getNote, putNote } from '$lib/modules/hello';
 
 	let note = $state('');
 	// Последнее значение заметки, известное с сервера: поле, которое пользователь
@@ -51,7 +52,7 @@
 			void load();
 			notifications.success(m.m_hello_saved());
 		} catch (e) {
-			saveError = e instanceof HelloApiError && e.code === 'hello.note_too_long'
+			saveError = e instanceof ApiError && e.code === 'hello.note_too_long'
 				? m.m_hello_note_too_long()
 				: errorText(e);
 		} finally {
