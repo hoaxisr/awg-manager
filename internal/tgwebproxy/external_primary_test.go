@@ -498,7 +498,9 @@ func TestUpdateConfig_BadHostname(t *testing.T) {
 		t.Errorf("включение неверного имени: %v", err)
 	}
 	old := with(1, "bad host", true)
+	svc.mu.Lock() // проверка бэкендов идёт в фоне
 	svc.config.Endpoints = slices.Clone(old.Endpoints)
+	svc.mu.Unlock()
 	old.Endpoints[1].Description = "прежний"
 	if err := svc.UpdateConfig(old); err != nil || svc.GetInternalConfig().Endpoints[1].Description != "прежний" {
 		t.Errorf("правка рядом с сохранённым именем: %v", err)
