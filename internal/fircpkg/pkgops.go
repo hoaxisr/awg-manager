@@ -221,7 +221,14 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 	return nil
 }
 
-// install: метка — до opkg, чтобы postinst не поднял демон вопреки панели.
+// repoTooOld — отказ до opkg: в репозитории пакет ниже минимального. Поставить
+// его — остановить работающий демон и остаться с версией, которой панель не
+// управляет: ни «Запустить», ни «Перезапустить» в unsupported нет.
+func repoTooOld(version string) error {
+	return fmt.Errorf("в репозитории firc %s, панели нужен %s или новее: ничего не изменено, повторите, когда он появится", version, MinVersion)
+}
+
+// install: метка — до opkg install, чтобы postinst не поднял демон вопреки панели.
 // Без firc.conf пакет ставится с меткой, веб-интерфейс выключается в файле
 // пакета и только потом, если AWGM Route включён, демон запускается: интерфейс
 // не слушает ни секунды (п. 6.3 спеки).
@@ -241,13 +248,17 @@ func (m *Manager) install(ctx context.Context) error {
 	if err != nil && !fresh {
 		return err
 	}
+	m.setProgress(.1)
+	// Провал не отменяет установку: зависимости могут уже стоять (F933).
+	updErr := m.o.Update(ctx)
+	// Версию не узнать — ставим: старую поймает checkInstalled.
+	if v, err := m.o.Available(ctx, PackageName); err == nil && !Supported(v, MinVersion) {
+		return errors.Join(repoTooOld(v), updErr)
+	}
 	selected := m.e.Selected(ctx)
 	if err := m.d.SetAutostart(selected && !fresh); err != nil {
 		return err
 	}
-	m.setProgress(.1)
-	// Провал не отменяет установку: зависимости могут уже стоять (F933).
-	updErr := m.o.Update(ctx)
 	m.setProgress(.5)
 	if err := m.o.Install(ctx, PackageName); err != nil {
 		return errors.Join(err, updErr)
@@ -282,8 +293,9 @@ func (m *Manager) webUIOff() error {
 // upgrade: prerm пакета останавливает демон, postinst запускает, если нет метки.
 // Работавший в unsupported при выбранном sing-box firc (принятие чужого firc
 // на старте идёт только в ready) после обновления проходит развилку Startup (п. 6.5), а
-// не остаётся выключенным. Версия не сменилась (новее в репозитории нет) —
-// opkg ничего не делал: демон и метка остаются как были.
+// не остаётся выключенным. Скачанный пакет ниже минимального — отказ до метки и
+// opkg. Версия после opkg прежняя (он ничего не сделал) — демон и метка остаются
+// как были.
 func (m *Manager) upgrade(ctx context.Context) error {
 	before, err := m.det.Detect()
 	if err != nil {
@@ -291,10 +303,6 @@ func (m *Manager) upgrade(ctx context.Context) error {
 	}
 	selected := m.e.Selected(ctx)
 	adopt := before.State == StateUnsupported && !selected && m.d.Running(ctx)
-	autostart := m.d.Autostart()
-	if err := m.d.SetAutostart(selected); err != nil {
-		return err
-	}
 	m.setProgress(.1)
 	// Ставим тот файл, версию которого показала проверка (канал панели), а не
 	// opkg upgrade по фидам: их содержимое может разойтись с проверкой.
@@ -303,20 +311,24 @@ func (m *Manager) upgrade(ctx context.Context) error {
 		return err
 	}
 	defer os.Remove(path)
+	version, err := IPKVersion(path)
+	if err != nil {
+		return err
+	}
+	if !Supported(version, MinVersion) {
+		return repoTooOld(version)
+	}
+	autostart := m.d.Autostart()
+	if err := m.d.SetAutostart(selected); err != nil {
+		return err
+	}
 	m.setProgress(.5)
 	if err := m.o.Install(ctx, path); err != nil {
 		return err
 	}
 	m.setProgress(.85)
-	if after, err := m.det.Detect(); err == nil && after.State != StateReady {
-		if after.Version == before.Version {
-			return errors.Join(ErrNotReady{Info: after}, m.d.SetAutostart(autostart))
-		}
-		if adopt {
-			// Новее, но всё ещё ниже минимальной: демон работал мимо AWGM Route
-			// (unsupported это позволяет) — поднимается обратно, как был.
-			return errors.Join(ErrNotReady{Info: after}, m.d.Start(ctx))
-		}
+	if after, err := m.det.Detect(); err == nil && after.State != StateReady && after.Version == before.Version {
+		return errors.Join(ErrNotReady{Info: after}, m.d.SetAutostart(autostart))
 	}
 	if err := m.checkInstalled(ctx); err != nil {
 		return err
