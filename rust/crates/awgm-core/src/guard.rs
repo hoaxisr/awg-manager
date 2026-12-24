@@ -199,8 +199,9 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case(b"bearer").then(|| str::from_utf8(key.trim_ascii()).unwrap_or_default())
 }
 
-/// Сколько значений с нашим именем смотреть: своё у браузера одно, остальные — соседних сервисов.
-const COOKIES_MAX: usize = 8;
+/// Сколько значений с нашим именем смотреть: своё у браузера одно, остальные — соседних сервисов. Те ставят их на
+/// каждый уровень пути, а браузер шлёт cookie длинных путей первыми.
+const COOKIES_MAX: usize = 32;
 
 /// Токены сессии из `Cookie`, первые `COOKIES_MAX`: значение с нашим именем может поставить и соседний сервис того
 /// же имени узла. По байтам: чужие cookie бывают и не ASCII.
@@ -763,7 +764,7 @@ mod tests {
     async fn guard_cookies_beyond_the_limit_are_not_looked_at() {
         let x = hx().await;
         let (token, _) = x.login();
-        for (before, want) in [(7, (200, "session")), (8, SESSION_EXPIRED)] {
+        for (before, want) in [(31, (200, "session")), (32, SESSION_EXPIRED)] {
             let c = format!("{}awgm_session={token}", "awgm_session=bad; ".repeat(before));
             assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &c)])).await), want, "{before}");
             // Считаются по запросу, а не по заголовку; чужие cookie — не в счёт.
