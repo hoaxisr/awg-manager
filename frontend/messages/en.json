@@ -374,6 +374,7 @@
 	"components_free_dropping": "To free up space, the downloaded archive of the third-party component will be deleted first.",
 	"components_settings_kept": "The settings of the removed components will be kept.",
 	"components_settings_deleted": "The settings of the removed components will be erased.",
+	"components_set_messy": "Cannot clean up after themselves: {names}. Their rules may stay in the router until it restarts.",
 	"components_quoted": "“{name}”",
 	"components_apply_later": "An installation or removal is running. You can apply when it finishes.",
 	"components_third_title": "Third-party component",

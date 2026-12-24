@@ -4,13 +4,15 @@
 	import { m } from '$lib/i18n';
 	import { SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal, Modal } from '$lib/components/ui';
-	import { actionLabel, isBroken, type TableRow } from './view';
+	import { actionLabel, isBroken, isUnreadable, type TableRow } from './view';
 
 	interface Props {
 		row: ModuleRow;
 		/** Та же строка таблицы: название и состояние на языке панели. */
 		shown: TableRow;
 		busy: boolean;
+		/** Идёт операция: ставить и удалять ядро откажется — операция у него одна на всех. Остальное — по `row.actions`. */
+		operating: boolean;
 		/** Отказ последнего действия. */
 		error: unknown;
 		/** Совет к отказу. */
@@ -19,7 +21,7 @@
 		onclose: () => void;
 	}
 
-	let { row, shown, busy, error, note, onaction, onclose }: Props = $props();
+	let { row, shown, busy, operating, error, note, onaction, onclose }: Props = $props();
 
 	/** Необратимое действие ждёт подтверждения. */
 	let asking = $state<'reset' | 'uninstall' | null>(null);
@@ -48,7 +50,12 @@
 
 <Modal open title={shown.title} size="lg" {onclose}>
 	<p class="status">{shown.status}</p>
-	{#if row.reason && row.reason !== shown.status}<p class="reason">{row.reason}</p>{/if}
+	{#if row.reason && isBroken(row)}
+		<!-- Ядро начинает причину теми же словами. -->
+		<details class="reason"><summary>{m.failure_details()}</summary>{row.reason}</details>
+	{:else if row.reason && row.reason !== shown.status}
+		<p class="reason">{row.reason}</p>
+	{/if}
 	{#if row.stderrTail?.length}
 		<p class="kv-muted">{m.components_output_tail()}</p>
 		<pre class="tail">{row.stderrTail.join('\n')}</pre>
@@ -57,7 +64,7 @@
 	{#if actions.length}
 		<div class="kv-actions">
 			{#each actions as { id, label } (id)}
-				<Button variant={id === 'uninstall' ? 'outline-danger' : 'secondary'} size="md" disabled={busy} onclick={() => act(id)}>{label}</Button>
+				<Button variant={id === 'uninstall' ? 'outline-danger' : 'secondary'} size="md" disabled={busy || (operating && (id === 'install' || id === 'uninstall'))} onclick={() => act(id)}>{label}</Button>
 			{/each}
 		</div>
 	{/if}
@@ -74,7 +81,7 @@
 <ConfirmModal
 	open={asking === 'uninstall'}
 	title={m.components_uninstall_title({ name: shown.title })}
-	message={isBroken(row) ? m.components_uninstall_broken() : ''}
+	message={isBroken(row) ? m.components_uninstall_broken() : isUnreadable(row) ? m.components_force_message() : ''}
 	onConfirm={confirmed}
 	onClose={() => (asking = null)}
 >
@@ -94,6 +101,10 @@
 		margin: 8px 0 0;
 		color: var(--color-text-secondary);
 		overflow-wrap: anywhere;
+	}
+
+	.reason summary {
+		cursor: pointer;
 	}
 
 	.kv-muted {

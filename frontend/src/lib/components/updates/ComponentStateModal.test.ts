@@ -9,7 +9,7 @@ function open(over: Partial<ModuleRow>, props = {}) {
 	const r = row('terminal', { title: both('Терминал'), state: 'failed', ...over });
 	const onaction = vi.fn();
 	render(ComponentStateModal, {
-		props: { row: r, shown: tableRows([r], catalog(), null, 'ru')[0], busy: false, error: null, onaction, onclose: vi.fn(), ...props },
+		props: { row: r, shown: tableRows([r], catalog(), null, 'ru')[0], busy: false, operating: false, error: null, onaction, onclose: vi.fn(), ...props },
 	});
 	return onaction;
 }
@@ -62,6 +62,21 @@ describe('ComponentStateModal', () => {
 		await fireEvent.click(screen.getByRole('checkbox'));
 		expect(screen.getByText('Настройки компонента будут удалены.')).toBeTruthy();
 		expect(screen.queryByText('Настройки компонента сохранятся.')).toBeNull();
+	});
+
+	it('says once that the files are damaged, the core words are under the details', () => {
+		const reason = 'файлы компонента повреждены: manifest.json: нет файла';
+		open({ actions: ['install', 'uninstall'], reason });
+		expect(screen.getByText('Файлы повреждены')).toBeTruthy();
+		const details = screen.getByText('Подробности').closest('details')!;
+		expect([details.open, details.textContent]).toEqual([false, `Подробности${reason}`]);
+		expect(screen.queryByText(reason, { selector: 'p' })).toBeNull();
+	});
+
+	it('warns that one of another version leaves its rules', async () => {
+		open({ state: 'outdated', actions: ['uninstall'] });
+		await click('Удалить');
+		expect(screen.getByText('Правила компонента могли остаться до перезагрузки роутера.')).toBeTruthy();
 	});
 
 	it('warns that a damaged one leaves its rules', async () => {

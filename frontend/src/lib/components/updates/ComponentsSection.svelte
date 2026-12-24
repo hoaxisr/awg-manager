@@ -8,7 +8,7 @@
 	import ComponentStateModal from './ComponentStateModal.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
-	import { failures, isBroken, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
+	import { failures, isUnreadable, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -99,12 +99,15 @@
 		openName = null;
 	}
 
+	/** Нечитаемый без `force` не удалить: о его правилах уже предупредило подтверждение. */
+	const remove = (name: string, settings: KeepSettings, force = list.some((r) => r.name === name && isUnreadable(r))) =>
+		uninstallModule(name, settings, force);
+
 	async function act(name: string, action: string, settings: KeepSettings): Promise<void> {
 		actedName = name;
 		const done = await acts.run(async () => {
 			if (action === 'install') await installModule(name);
-			// Уборку повреждённого ядро выполнить не может и без `force` откажет: спрашивать дважды не о чем.
-			else if (action === 'uninstall') await uninstallModule(name, settings, list.some((r) => r.name === name && isBroken(r)));
+			else if (action === 'uninstall') await remove(name, settings);
 			else await moduleAction(name, action as 'start' | 'stop' | 'reset');
 		});
 		const here = done && openName === name;
@@ -123,7 +126,7 @@
 	async function again({ name, settings }: Failure, force?: boolean): Promise<void> {
 		retried = name;
 		await retries.run(async () => {
-			await (settings === null ? installModule(name) : uninstallModule(name, settings, force));
+			await (settings === null ? installModule(name) : remove(name, settings, force));
 			await components.reload();
 		});
 	}
@@ -266,7 +269,8 @@
 	<ComponentStateModal
 		row={openRow}
 		shown={openShown}
-		busy={acts.busy || operation !== null}
+		busy={acts.busy}
+		operating={Boolean(catalog?.operation)}
 		{...refusal(actedHere ? acts.error : null, title)}
 		onaction={(action, settings) => void act(openRow.name, action, settings)}
 		onclose={close}

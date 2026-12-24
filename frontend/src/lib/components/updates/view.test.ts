@@ -198,6 +198,17 @@ describe('failures', () => {
 		expect(one({ code: 'internal', message: 'x' }, [tg]).settings).toBeNull();
 	});
 
+	it('a retry that is bound to fail is not offered', () => {
+		for (const state of ['failed', 'outdated'] as const) {
+			const at = (force: boolean, actions: string[]) =>
+				removal({ code: 'hook_failed', message: 'x', force }, [row('tg', { state, actions })]).actions;
+			expect(at(true, ['uninstall'])).toEqual(['force']);
+			// Отказал не хук: повтор пройдёт мимо него и может удаться.
+			expect(at(false, ['uninstall'])).toEqual(['retry']);
+			expect(at(true, ['reset', 'uninstall'])).toEqual(['retry', 'force']);
+		}
+	});
+
 	it('damaged files are named as the cause, not the rules left behind', () => {
 		const e = { code: 'hook_failed', message: 'файлы компонента повреждены', force: true };
 		expect(removal(e, [row('tg', { state: 'failed', actions: ['install', 'uninstall'] })]).text).toBe('файлы компонента повреждены');

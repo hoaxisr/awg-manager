@@ -10,7 +10,7 @@
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
 	import ThirdPartySection from './ThirdPartySection.svelte';
-	import { carryChecked, initialChecked, pickGroups, pickSummary, refusal, titleOf, toggle } from './view';
+	import { carryChecked, initialChecked, isUnreadable, pickGroups, pickSummary, refusal, titleOf, toggle } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -35,6 +35,8 @@
 	const groups = $derived(catalog ? pickGroups(list, catalog, checked, locale.current) : []);
 	const summary = $derived(catalog ? pickSummary(list, catalog, checked) : null);
 	const changed = $derived(summary !== null && summary.install.length + summary.uninstall.length > 0);
+	/** Снимаемые, которые за собой не уберут. */
+	const messy = $derived(list.filter((r) => summary?.uninstall.includes(r.name) && isUnreadable(r)).map((r) => r.title[locale.current]));
 	const lacking = $derived(summary?.lacking ?? 0);
 	/** Не хватает — ядро сотрёт скачанный сторонний, если он ждёт; мало и с ним — откажет всему набору. */
 	const dropping = $derived(Boolean(catalog?.pending && summary?.tight && lacking <= catalog.pending.diskBytes));
@@ -96,6 +98,7 @@
 	{/if}
 
 	{#if summary?.uninstall.length}
+		{#if messy.length}<p class="field-callout-warn">{m.components_set_messy({ names: messy.join(', ') })}</p>{/if}
 		<label class="settings">
 			<input type="checkbox" bind:checked={withSettings} />
 			<span>{m.components_with_settings()}</span>
@@ -147,6 +150,11 @@
 		margin: 14px 0 0;
 		font-size: 13px;
 		color: var(--color-text-muted);
+	}
+
+	.field-callout-warn {
+		margin-top: 14px;
+		font-size: 13px;
 	}
 
 	.lacking {

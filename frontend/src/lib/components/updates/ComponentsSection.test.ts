@@ -111,17 +111,26 @@ describe('окно причины', () => {
 		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'keep', true);
 	});
 
-	it('is locked while an operation from another window runs, but not while a third-party one downloads', async () => {
-		const { state } = await show([failed()]);
+	it('a retry of an unreadable one goes past its clean-up', async () => {
+		await show([failed({ actions: ['uninstall'] })], {
+			errors: { terminal: { code: 'internal', message: 'x', kind: 'uninstall', force: false, settings: 'delete' } },
+		});
+		await click('Повторить');
+		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'delete', true);
+	});
+
+	it.each([
+		['an installation', single('tg', 'install')],
+		['a third-party download', single(null, 'probe')],
+	])('during %s only what the core would refuse is off', async (_, operation) => {
+		const { state } = await show([failed({ actions: ['start', 'reset', 'install', 'uninstall'] })]);
 		await click('Терминал: причина');
-		const start = async (operation: CatalogView['operation']) => {
-			api.getCatalog.mockResolvedValue(catalog({ operation }));
-			await state.reload();
-			await settled();
-			return button('Запустить').disabled;
-		};
-		expect(await start(applying([{ name: 'tg', kind: 'install', state: 'running' }, { name: 'terminal', kind: 'uninstall', state: 'pending' }]))).toBe(true);
-		expect(await start(single(null, 'probe'))).toBe(false);
+		const off = () => within(screen.getByRole('dialog')).getAllByRole<HTMLButtonElement>('button').filter((b) => b.disabled).map((b) => b.textContent?.trim());
+		expect(off()).toEqual([]);
+		api.getCatalog.mockResolvedValue(catalog({ operation }));
+		await state.reload();
+		await settled();
+		expect(off()).toEqual(['Переустановить', 'Удалить']);
 	});
 
 	it('a refusal stays in the modal with components named by title', async () => {
@@ -434,7 +443,7 @@ describe('отказы', () => {
 	it('the choice about the settings survives the failure', async () => {
 		await show([terminal()], errors({ code: 'ndms_rejected', kind: 'uninstall', force: true, settings: 'delete' }));
 		await click('Повторить');
-		expect(api.uninstallModule).toHaveBeenLastCalledWith('terminal', 'delete', undefined);
+		expect(api.uninstallModule).toHaveBeenLastCalledWith('terminal', 'delete', false);
 		await settled();
 		await click('Удалить всё равно');
 		expect(screen.getByText('Настройки компонента будут удалены.')).toBeTruthy();
@@ -449,7 +458,7 @@ describe('отказы', () => {
 
 	it.each([
 		['install', 'installModule', ['terminal']],
-		['uninstall', 'uninstallModule', ['terminal', 'keep', undefined]],
+		['uninstall', 'uninstallModule', ['terminal', 'keep', false]],
 	] as const)('retry repeats a failed %s', async (kind, fn, args) => {
 		await show([terminal()], errors({ kind }));
 		await click('Повторить');

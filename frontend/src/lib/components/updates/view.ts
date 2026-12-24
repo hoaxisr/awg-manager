@@ -65,10 +65,14 @@ function stepStatus(step: Step, progress: Progress | null): Status {
 }
 
 /**
- * Файлы негодны. `version` не признак: ядро называет её и у повреждённого, если манифест прочитан. Признак —
+ * Файлы не прочитаны — повреждены или от другой версии: уборку при удалении ядру запустить нечем, и без `force` оно
+ * откажет. `version` не признак: ядро называет её и у повреждённого, если манифест прочитан. Признак —
  * действия: `reset` у остановившегося ядро не даёт только без годных файлов (пустой список — идёт операция).
  */
-export const isBroken = (row: ModuleRow) => row.state === 'failed' && row.actions.length > 0 && !row.actions.includes('reset');
+export const isUnreadable = (row: ModuleRow) =>
+	(row.state === 'failed' || row.state === 'outdated') && row.actions.length > 0 && !row.actions.includes('reset');
+
+export const isBroken = (row: ModuleRow) => row.state === 'failed' && isUnreadable(row);
 
 function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
 	switch (row.state) {
@@ -195,9 +199,11 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 		const row = list.find((r) => r.name === name);
 		const absent = row === undefined;
 		const actions: Failure['actions'] = [];
-		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
-		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : !absent) actions.push('retry');
-		if (e.kind === 'uninstall' && e.force) actions.push('force');
+		const force = e.kind === 'uninstall' && e.force;
+		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить, а
+		// уборку нечитаемого повторять незачем: откажет снова.
+		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row && !(force && isUnreadable(row))) actions.push('retry');
+		if (force) actions.push('force');
 		// Уборку повреждённого и запустить нечем: «не убрал свои правила» было бы не о том.
 		const damaged = e.code === 'hook_failed' && row !== undefined && isBroken(row);
 		return {
