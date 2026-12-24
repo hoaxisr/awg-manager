@@ -586,7 +586,7 @@ func (h *ServersHandler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == nil {
-		response.Error(w, "server not found", "NOT_FOUND")
+		response.Error(w, "сервер "+name+" не найден", "NOT_FOUND")
 		return
 	}
 
@@ -652,7 +652,7 @@ func (h *ServersHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == nil {
-		response.Error(w, "server not found", "NOT_FOUND")
+		response.Error(w, "сервер "+name+" не найден", "NOT_FOUND")
 		return
 	}
 

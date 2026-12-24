@@ -155,7 +155,7 @@ func (h *ServersHandler) requireListedServer(ctx context.Context, w http.Respons
 		return nil, false
 	}
 	if server == nil {
-		response.Error(w, "server not found", "NOT_FOUND")
+		response.Error(w, "сервер "+name+" не найден", "NOT_FOUND")
 		return nil, false
 	}
 	return server, true
@@ -241,7 +241,7 @@ func (h *ServersHandler) AddServerPeer(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 	if !isValidWGKey(pubKey) {
-		response.Error(w, "generated public key is malformed", "KEYGEN_FAILED")
+		response.Error(w, "созданный публичный ключ клиента неверный", "KEYGEN_FAILED")
 		return
 	}
 	psk, err := genPSK(r.Context())
@@ -311,7 +311,7 @@ func (h *ServersHandler) AddServerPeer(w http.ResponseWriter, r *http.Request, n
 	}
 	if err := h.commands.Wireguard.AddPeer(r.Context(), iface, pubKey, psk, strings.TrimSpace(req.Description), ip.String(), true); err != nil {
 		if derr := h.settings.DeleteServerPeerSecret(name, pubKey); derr != nil {
-			h.log.Warn("add-peer", name, "rollback of stranded secret failed: "+derr.Error())
+			h.log.Warn("add-peer", name, "ключи недобавленного клиента не удалены: "+derr.Error())
 		}
 		response.Error(w, err.Error(), "ADD_PEER_FAILED")
 		return
@@ -363,7 +363,7 @@ func (h *ServersHandler) UpdateServerPeer(w http.ResponseWriter, r *http.Request
 	}
 	peer := findServerPeer(server, pubkey)
 	if peer == nil {
-		response.Error(w, "peer not found", "NOT_FOUND")
+		response.Error(w, "клиент не найден", "NOT_FOUND")
 		return
 	}
 	// Одно подтверждение на весь хендлер, включая сверку и откаты (F546).
@@ -523,20 +523,20 @@ func (h *ServersHandler) UpdateServerPeer(w http.ResponseWriter, r *http.Request
 		// СОЗДАЁТ пира (стенд 5.02.A.11, 28.09): пира, удалённого посреди
 		// правки, откат адреса воскресил бы. Поэтому наличие — до первого поста.
 		if present, err := h.peerOnRouter(rbCtx, iface, pubkey); err != nil {
-			h.log.Warn("update-peer", name, "tunnel IP не возвращён: наличие пира не прочитано: "+err.Error())
+			h.log.Warn("update-peer", name, "адрес клиента не возвращён: наличие пира не прочитано: "+err.Error())
 			return
 		} else if !present {
 			h.log.Info("update-peer", name, "пир удалён, откат адреса не нужен")
 			return
 		}
 		if err := h.commands.Wireguard.RemovePeerAllowIP(rbCtx, iface, pubkey, newIP, "255.255.255.255"); err != nil {
-			h.log.Warn("update-peer", name, "новый tunnel IP не снят после отказа: "+err.Error())
+			h.log.Warn("update-peer", name, "новый адрес клиента не снят после отказа: "+err.Error())
 		}
 		if oldIP == "" {
 			return
 		}
 		if err := h.commands.Wireguard.AddPeerAllowIP(rbCtx, iface, pubkey, oldIP, "255.255.255.255"); err != nil {
-			h.log.Warn("update-peer", name, "tunnel IP не возвращён после отказа: "+err.Error())
+			h.log.Warn("update-peer", name, "адрес клиента не возвращён после отказа: "+err.Error())
 		}
 	}
 	if wantIPChange {
@@ -547,7 +547,7 @@ func (h *ServersHandler) UpdateServerPeer(w http.ResponseWriter, r *http.Request
 			response.Error(w, err.Error(), "UPDATE_PEER_FAILED")
 			return
 		} else if !present {
-			response.Error(w, "peer not found on router", "NOT_FOUND")
+			response.Error(w, "клиента нет на роутере", "NOT_FOUND")
 			return
 		}
 		if err := h.commands.Wireguard.UpdatePeerAllowIPs(r.Context(), iface, pubkey, oldIP, newIP); err != nil {
@@ -561,7 +561,7 @@ func (h *ServersHandler) UpdateServerPeer(w http.ResponseWriter, r *http.Request
 		if err := h.commands.Wireguard.SetPeerComment(r.Context(), iface, pubkey, strings.TrimSpace(req.Description)); err != nil {
 			revertIP()
 			if errors.Is(err, peersubnet.ErrPeerNotFound) {
-				response.Error(w, "peer not found on router", "NOT_FOUND")
+				response.Error(w, "клиента нет на роутере", "NOT_FOUND")
 				return
 			}
 			response.Error(w, err.Error(), "UPDATE_PEER_FAILED")
@@ -576,7 +576,7 @@ func (h *ServersHandler) UpdateServerPeer(w http.ResponseWriter, r *http.Request
 			revertIP()
 			if errors.Is(err, peersubnet.ErrPeerNotFound) {
 				// Пир снят мимо панели — тот же ответ, что у смены адреса выше.
-				response.Error(w, "peer not found on router", "NOT_FOUND")
+				response.Error(w, "клиента нет на роутере", "NOT_FOUND")
 				return
 			}
 			response.Error(w, err.Error(), "UPDATE_PEER_FAILED")
@@ -667,7 +667,7 @@ func (h *ServersHandler) DeleteServerPeer(w http.ResponseWriter, r *http.Request
 	// Пира нет в списке, но есть секрет — пир снят мимо панели: удаление
 	// обязано пройти, иначе секрет с сетями за клиентом навсегда занимает их.
 	if _, hasSecret := h.settings.GetServerPeerSecret(name, pubkey); findServerPeer(server, pubkey) == nil && !hasSecret {
-		response.Error(w, "peer not found", "NOT_FOUND")
+		response.Error(w, "клиент не найден", "NOT_FOUND")
 		return
 	}
 	// I1: снятие маршрутов → пира → секрета под той же блокировкой, что правка
@@ -701,7 +701,7 @@ func (h *ServersHandler) DeleteServerPeer(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if err := h.settings.DeleteServerPeerSecret(name, pubkey); err != nil {
-		h.log.Warn("delete-peer", name, "peer removed from router but its secret stayed in store: "+err.Error())
+		h.log.Warn("delete-peer", name, "клиент снят с роутера, но его ключи не удалены: "+err.Error())
 	}
 	// Секреты остальных пиров, снятых мимо панели (F528). Интерфейса нет —
 	// не трогаем: исчезновение сервера уборкой секретов не считаем.
@@ -745,7 +745,7 @@ func (h *ServersHandler) ToggleServerPeer(w http.ResponseWriter, r *http.Request
 	}
 	peer := findServerPeer(server, pubkey)
 	if peer == nil {
-		response.Error(w, "peer not found", "NOT_FOUND")
+		response.Error(w, "клиент не найден", "NOT_FOUND")
 		return
 	}
 	iface, ok := h.requireServerIface(r.Context(), w, name)
@@ -761,7 +761,7 @@ func (h *ServersHandler) ToggleServerPeer(w http.ResponseWriter, r *http.Request
 	defer unlock()
 	if err := h.commands.Wireguard.SetPeerConnect(r.Context(), iface, pubkey, req.Enabled, peer.Description); err != nil {
 		if errors.Is(err, peersubnet.ErrPeerNotFound) {
-			response.Error(w, "peer not found on router", "NOT_FOUND")
+			response.Error(w, "клиента нет на роутере", "NOT_FOUND")
 			return
 		}
 		response.Error(w, err.Error(), "TOGGLE_FAILED")
@@ -801,7 +801,7 @@ func (h *ServersHandler) ServerPeerConf(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if findServerPeer(server, pubkey) == nil {
-		response.Error(w, "peer not found", "NOT_FOUND")
+		response.Error(w, "клиент не найден", "NOT_FOUND")
 		return
 	}
 	sec, ok := h.settings.GetServerPeerSecret(name, pubkey)
@@ -848,7 +848,7 @@ func (h *ServersHandler) generateServerPeerConf(ctx context.Context, server *ndm
 		}
 	}
 	if tunnelIP == "" {
-		return "", fmt.Errorf("peer tunnel IP unknown")
+		return "", fmt.Errorf("адрес клиента неизвестен")
 	}
 	mtu := server.MTU
 	if mtu == 0 {
@@ -1009,7 +1009,7 @@ func (h *ServersHandler) pruneOrphanPeerSecrets(serverID string, peers []ndms.Wi
 			continue
 		}
 		if err := h.settings.DeleteServerPeerSecret(serverID, pubkey); err != nil {
-			h.log.Warn("prune-peer-secret", serverID, "secret of a peer removed outside the panel stayed: "+err.Error())
+			h.log.Warn("prune-peer-secret", serverID, "ключи клиента, снятого мимо панели, не удалены: "+err.Error())
 			continue
 		}
 		h.log.Info("prune-peer-secret", serverID, "removed the secret of a peer no longer on the router: "+pubkey)
@@ -1142,7 +1142,7 @@ func (h *ServersHandler) ServerPeerPresets(w http.ResponseWriter, r *http.Reques
 	}
 	serverNet := serverSubnetOf(server)
 	if serverNet == nil {
-		response.Error(w, "server subnet unknown", "PRESETS_FAILED")
+		response.Error(w, "подсеть сервера неизвестна", "PRESETS_FAILED")
 		return
 	}
 	p, err := h.managedSvc.PresetsFor(r.Context(), serverNet, nil, dns)
@@ -1256,7 +1256,7 @@ func (h *ServersHandler) rollbackAddedServerPeer(ctx context.Context, iface quer
 		return
 	}
 	if err := h.settings.DeleteServerPeerSecret(name, pubKey); err != nil {
-		h.log.Warn("add-peer", name, "rollback of stranded secret failed: "+err.Error())
+		h.log.Warn("add-peer", name, "ключи недобавленного клиента не удалены: "+err.Error())
 	}
 }
 

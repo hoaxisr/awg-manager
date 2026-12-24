@@ -327,7 +327,7 @@ func TestServersHandler_AddServerPeer_RollbackFailureIsLogged(t *testing.T) {
 	if rr.Code != http.StatusBadRequest || decodeJSONBody(t, rr)["code"] != "ADD_PEER_FAILED" {
 		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
 	}
-	want := "warn|add-peer|rollback of stranded secret failed: "
+	want := "warn|add-peer|ключи недобавленного клиента не удалены: "
 	if len(spy.entries) != 1 || !strings.HasPrefix(spy.entries[0], want) {
 		t.Fatalf("журнал = %v, ждали префикс %q", spy.entries, want)
 	}
@@ -350,7 +350,7 @@ func TestServersHandler_DeleteServerPeer_SecretDeleteFailureIsLogged(t *testing.
 	if rr.Code != http.StatusOK {
 		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
 	}
-	want := "warn|delete-peer|peer removed from router but its secret stayed in store: "
+	want := "warn|delete-peer|клиент снят с роутера, но его ключи не удалены: "
 	if len(spy.entries) != 1 || !strings.HasPrefix(spy.entries[0], want) {
 		t.Fatalf("журнал = %v, ждали префикс %q", spy.entries, want)
 	}
