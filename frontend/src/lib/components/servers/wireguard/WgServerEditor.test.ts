@@ -325,6 +325,15 @@ describe('WgServerEditor: managed', () => {
 		expect(field.placeholder).toBe('me.keenetic.pro');
 	});
 
+	// Мутация: подсказывать WAN IP, не зная имени KeenDNS.
+	it('первый сервер, поле адреса очистили — подсказки нет: имя KeenDNS ещё неизвестно', async () => {
+		setStore(snapshot({}));
+		mount({ serverId: null });
+		const field = screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
+		await fireEvent.input(field, { target: { value: '' } });
+		expect(field.placeholder).toBe('');
+	});
+
 	it.each([
 		['пустое', ''],
 		['меньше 1280', '1000'],
