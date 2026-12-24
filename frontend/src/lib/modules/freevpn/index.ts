@@ -33,3 +33,7 @@ export type { Failure, PageView, StepId, TunnelStatus, WarpRow } from './view';
 export { default as WarpEmpty } from './WarpEmpty.svelte';
 export { default as WarpProgress } from './WarpProgress.svelte';
 export { default as WarpFailure } from './WarpFailure.svelte';
+export { default as WarpDetail } from './WarpDetail.svelte';
+export { default as WarpAdvanced } from './WarpAdvanced.svelte';
+export { default as WarpTable } from './WarpTable.svelte';
+export { default as SkipServersEditor } from './SkipServersEditor.svelte';

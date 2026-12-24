@@ -1,0 +1,55 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { row } from './rows.test-helper';
+import WarpTable from './WarpTable.svelte';
+
+const rows = [
+	row(),
+	row({ id: 't-2', name: 'WARP 2', colo: 'FRA', loc: 'DE', status: 'error', reason: 'нет выхода в интернет', handshake: null }),
+	row({ id: 't-3', name: 'WARP 3', colo: '', loc: '', status: 'off', enabled: false }),
+];
+
+function show(over = {}) {
+	const on = { ontoggle: vi.fn(), onopen: vi.fn(), onadd: vi.fn() };
+	return { ...on, ...render(WarpTable, { props: { rows, locale: 'ru', toggling: null, busy: false, ...on, ...over } }) };
+}
+const cells = (i: number) =>
+	[...document.querySelectorAll('tbody tr')[i].querySelectorAll('td')].map((td) => td.textContent?.replace(/\s+/g, ' ').trim());
+const toggles = () => screen.getAllByRole<HTMLInputElement>('checkbox');
+
+afterEach(cleanup);
+
+describe('WarpTable', () => {
+	it('table opens the detail by name and adds by button', async () => {
+		const { onopen, onadd, rerender } = show();
+		await fireEvent.click(screen.getByRole('button', { name: 'WARP 2' }));
+		expect(onopen.mock.calls).toEqual([['t-2']]);
+		const add = screen.getByRole<HTMLButtonElement>('button', { name: '+ Добавить WARP' });
+		await fireEvent.click(add);
+		expect(onadd).toHaveBeenCalledTimes(1);
+		await rerender({ busy: true });
+		expect(add.disabled).toBe(true);
+	});
+
+	it('table has no checks column', () => {
+		show();
+		expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Подключение', 'Состояние', 'Сервер', 'Последняя связь']);
+	});
+
+	it('row shows state, city and last contact', () => {
+		show();
+		expect(cells(0).slice(0, 3)).toEqual(['WARP HEL', 'Работает', 'Хельсинки']);
+		expect(cells(1)).toEqual(['WARP 2', 'Ошибка', 'Франкфурт', 'Последняя связь: ещё не было']);
+		expect(screen.getByText('Ошибка').closest('td')?.title).toBe('нет выхода в интернет');
+		expect(cells(2).slice(1, 3)).toEqual(['Выключен', '162.159.192.1:2408']);
+	});
+
+	it('toggle names its connection and only one request runs at a time', async () => {
+		const { ontoggle, rerender } = show();
+		await fireEvent.click(toggles()[2]);
+		expect(ontoggle.mock.calls).toEqual([['t-3', true]]);
+		expect(toggles()[2].checked).toBe(false);
+		await rerender({ toggling: 't-3' });
+		expect(toggles().map((t) => t.disabled)).toEqual([true, true, true]);
+	});
+});

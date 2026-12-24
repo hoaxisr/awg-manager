@@ -1,0 +1,130 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { createRawSnippet } from 'svelte';
+import { m } from '$lib/i18n';
+import { formatDate } from '$lib/utils/format';
+import { row } from './rows.test-helper';
+
+const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true) }));
+vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard }));
+
+import WarpDetail from './WarpDetail.svelte';
+
+const children = createRawSnippet(() => ({ render: () => '<p>дополнительно</p>' }));
+
+function show(over = {}) {
+	const on = { ontoggle: vi.fn(), onswitch: vi.fn() };
+	const props = { row: row(), locale: 'ru', toggling: false, busy: false, children, ...on, ...over };
+	return { ...on, props, ...render(WarpDetail, { props }) };
+}
+const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Включить «WARP HEL»' });
+const switchButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Сменить сервер' });
+const value = (label: string) => screen.getByText(label).nextElementSibling?.textContent?.replace(/\s+/g, ' ').trim();
+
+afterEach(() => {
+	cleanup();
+	copyToClipboard.mockClear();
+});
+
+describe('WarpDetail', () => {
+	it('detail renders no checks, latency or autoswitch rows', () => {
+		const { container } = show();
+		expect([...container.querySelectorAll('.kv-label')].map((l) => l.textContent)).toEqual([
+			'Сервер',
+			'Последняя связь',
+			'Получено / отправлено',
+			'Тариф',
+		]);
+		expect(container.textContent).not.toMatch(/Последние проверки|Задержка|Если связь пропала/);
+	});
+
+	it('detail shows the plate for each status', async () => {
+		const { rerender, container } = show();
+		const plate = () => container.querySelector('.badge')?.textContent?.trim();
+		expect(plate()).toBe('Работает');
+		await rerender({ row: row({ status: 'connecting' }) });
+		expect(plate()).toBe('Подключается');
+		await rerender({ row: row({ status: 'off', enabled: false }) });
+		expect(plate()).toBe('Выключен');
+		expect(screen.queryByRole('alert')).toBeNull();
+		await rerender({ row: row({ status: 'error', reason: 'нет выхода в интернет' }) });
+		expect(plate()).toBe('Ошибка');
+		expect(screen.getByRole('alert').textContent).toContain('нет выхода в интернет');
+	});
+
+	it('says that a change has not been applied yet', async () => {
+		const { rerender, container } = show();
+		expect(container.textContent).not.toContain(m.m_freevpn_stale());
+		await rerender({ row: row({ stale: true }) });
+		expect(container.textContent).toContain(m.m_freevpn_stale());
+	});
+
+	it('toggle asks the core and stays disabled until the answer', async () => {
+		const { ontoggle, rerender } = show();
+		expect(toggle().checked).toBe(true);
+		await fireEvent.click(toggle());
+		expect(ontoggle.mock.calls).toEqual([[false]]);
+		// Ответа ещё нет: положение прежнее, второе нажатие не проходит.
+		expect(toggle().checked).toBe(true);
+		await rerender({ toggling: true });
+		await fireEvent.click(toggle());
+		expect(ontoggle).toHaveBeenCalledTimes(1);
+		await rerender({ toggling: false, row: row({ enabled: false, status: 'off' }) });
+		expect(toggle().checked).toBe(false);
+	});
+
+	it('switch button calls back once and is disabled while a run is active', async () => {
+		const { onswitch, rerender } = show();
+		await fireEvent.click(switchButton());
+		expect(onswitch).toHaveBeenCalledTimes(1);
+		await rerender({ busy: true });
+		expect(switchButton().disabled).toBe(true);
+		await rerender({ busy: false, row: row({ enabled: false, status: 'off' }) });
+		expect(switchButton().disabled).toBe(true);
+	});
+
+	it('server row shows city and country, and copies the address', async () => {
+		show();
+		expect(value('Сервер')).toBe('Хельсинки, Финляндия 162.159.192.1:2408');
+		await fireEvent.click(screen.getByRole('button', { name: 'Копировать адрес сервера' }));
+		expect(copyToClipboard.mock.calls).toEqual([['162.159.192.1:2408']]);
+	});
+
+	it('server row falls back to the address without place', () => {
+		show({ row: row({ colo: '', loc: '' }) });
+		expect(value('Сервер')).toBe('162.159.192.1:2408');
+	});
+
+	it('last contact is absolute time, not relative', () => {
+		const { container } = show();
+		expect(value('Последняя связь')).toBe(formatDate(new Date(1798124135000).toISOString()));
+		expect(container.textContent).not.toMatch(/назад|только что/);
+		cleanup();
+		show({ row: row({ handshake: null }) });
+		expect(value('Последняя связь')).toBe('ещё не было');
+	});
+
+	it('shows received before sent', () => {
+		show();
+		expect(value('Получено / отправлено')).toBe('1,57 ГБ / 65,04 МБ');
+	});
+
+	it('plan follows the account of the connection', async () => {
+		const free = row().account!;
+		const { rerender, container } = show();
+		expect(value('Тариф')).toBe('Бесплатный');
+		await rerender({ row: row({ account: { ...free, warpPlus: true } }) });
+		expect(value('Тариф')).toBe('WARP+');
+		await rerender({ row: row({ account: { ...free, licenseUnverified: true } }) });
+		expect(value('Тариф')).toContain('Не подтверждён');
+		await rerender({ row: row({ account: null }) });
+		expect(container.textContent).not.toContain('Тариф');
+	});
+
+	it('advanced settings are folded until asked for', async () => {
+		const { container } = show();
+		expect(container.textContent).not.toContain('дополнительно');
+		await fireEvent.click(screen.getByRole('button', { name: 'Показать дополнительные настройки' }));
+		expect(container.textContent).toContain('дополнительно');
+	});
+});
