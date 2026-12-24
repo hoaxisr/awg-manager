@@ -112,7 +112,12 @@ pub fn host(req: &Request, peer: &Peer) -> Result<Authority, ApiError> {
     };
     one.filter(|h| port(h, 80).is_some())
         .filter(|h| req.uri().authority().is_none_or(|a| a == h) && host_allowed(h.host(), peer))
-        .ok_or_else(|| ApiError::new(Code::Forbidden, "откройте панель по адресу роутера"))
+        .ok_or_else(|| forbidden("host", "откройте панель по адресу роутера"))
+}
+
+/// Панель различает отказы по `reason`: что сделать пользователю, у них разное.
+fn forbidden(reason: &str, message: &str) -> ApiError {
+    ApiError::new(Code::Forbidden, message).with_details(serde_json::json!({ "reason": reason }))
 }
 
 /// Кем допущен запрос; лежит в его extensions.
@@ -134,7 +139,7 @@ pub fn admit(auth: &Auth, public: &[String], peer: &Peer, req: &mut Request) -> 
     let source = if read && !req.headers().contains_key(UPGRADE) { Source::Own } else { source(req.headers(), &host) };
     // До счётчиков: чужая страница не займёт попытки своего посетителя.
     if source == Source::Foreign {
-        return Err(ApiError::new(Code::Forbidden, "запрос с чужой страницы"));
+        return Err(forbidden("cross_site", "запрос с чужой страницы"));
     }
     let entry = match class(req.method(), req.uri().path(), public) {
         Class::Open => {
@@ -154,7 +159,7 @@ pub fn admit(auth: &Auth, public: &[String], peer: &Peer, req: &mut Request) -> 
 /// Р4 (а): без свидетельств — только по ключу или билету.
 fn known(s: Source) -> Result<(), ApiError> {
     if s == Source::Absent {
-        return Err(ApiError::new(Code::Forbidden, "неизвестно, с какой страницы запрос: нужен заголовок Origin с адресом панели или ключ API"));
+        return Err(forbidden("no_origin", "неизвестно, с какой страницы запрос: нужен заголовок Origin с адресом панели или ключ API"));
     }
     Ok(())
 }
@@ -502,6 +507,25 @@ mod tests {
             for (uri, hosts) in [("/api/tunnels", &[ADDR, ADDR][..]), ("/api/tunnels", &[]), ("http://192.168.1.2:2222/api/tunnels", &[ADDR])] {
                 assert_eq!(brief(&x.admit(&[], &mut ask("GET", uri, hosts, headers)).await), FORBIDDEN, "{uri} {hosts:?}");
             }
+        }
+    }
+
+    // Мутации: отказ без `reason`; причины переставлены.
+    #[tokio::test(start_paused = true)]
+    async fn guard_forbidden_names_the_reason() {
+        let x = hx().await;
+        let (_, cookie) = x.login();
+        let c = ("cookie", cookie.as_str());
+        let mut evil = req("POST", "/api/tunnels", &[c, OWN]);
+        evil.headers_mut().insert("host", HeaderValue::from_static("evil.example"));
+        for (mut r, reason) in [
+            (evil, "host"),
+            (req("POST", "/api/tunnels", &[c, FOREIGN]), "cross_site"),
+            (req("POST", "/api/tunnels", &[c]), "no_origin"),
+            (req("POST", "/api/auth/login", &[]), "no_origin"),
+        ] {
+            let Err((s, code, details)) = x.admit(&[], &mut r).await else { panic!("допущен: {reason}") };
+            assert_eq!(((s, code.as_str()), details), (FORBIDDEN, json!({"reason": reason})));
         }
     }
 

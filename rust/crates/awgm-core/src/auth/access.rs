@@ -213,7 +213,9 @@ impl Access {
             router_closed(&mut r.fails, key, from, policy, now);
             Refusal::Unchecked(match e {
                 RouterDenied::Wait(d) => too_many(d),
-                RouterDenied::NoBudget => ApiError::new(Code::RouterUnavailable, "политика блокировки роутера не оставляет попыток"),
+                // `reason` — для панели: повтор здесь не поможет, пока не сменят политику.
+                RouterDenied::NoBudget => ApiError::new(Code::RouterUnavailable, "политика блокировки роутера не оставляет попыток")
+                    .with_details(serde_json::json!({ "reason": "lockout_policy" })),
             })
         })?;
         Ok((attempt, busy))
@@ -812,6 +814,7 @@ pub(crate) mod tests {
             crate::log::take_lines();
             let r = x.login(LAN, PASSWORD).await;
             assert_eq!(r.brief(), no(503, "router_unavailable"), "{why}");
+            assert!(r.json().get("details").is_none(), "{why}: {r:?}");
             assert!(!r.text.contains(why), "{r:?}");
             let log = crate::log::take_lines();
             assert!(log.iter().any(|l| l.starts_with("E вход: способ router, клиент 192.168.1.5: пароль не проверен: ") && l.contains(why)), "{log:?}");
@@ -1009,13 +1012,14 @@ pub(crate) mod tests {
         assert_eq!(x.login(LAN, PASSWORD).await.status, 200);
     }
 
-    // Мутация: `NoBudget` как `Wait` → 429, красный.
+    // Мутации: `NoBudget` как `Wait` → 429; без `reason` → красный.
     #[tokio::test(start_paused = true)]
     async fn login_router_no_budget_503() {
         let x = hx().await;
         x.threshold(Some(1));
         let r = x.login(LAN, PASSWORD).await;
         assert_eq!((r.brief(), &r.json()["message"]), (no(503, "router_unavailable"), &json!("политика блокировки роутера не оставляет попыток")));
+        assert_eq!(r.json()["details"], json!({"reason": "lockout_policy"}));
         assert_eq!(x.login(LAN2, PASSWORD).await.status, 503);
         assert_eq!((x.a.requests(), x.left(LAN)), (0, 5));
         assert_eq!(crate::log::take_lines(), ["E вход: способ router, клиент 192.168.1.5: пароль не проверен: политика блокировки роутера не оставляет попыток для локальной сети"]);
