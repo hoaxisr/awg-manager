@@ -1711,18 +1711,15 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 		}
 	}
 
-	if len(xrayDomains) == 0 && len(tgDomains) == 0 && dispCfg.PublicHostname != "" {
-		for _, d := range strings.Split(dispCfg.PublicHostname, ",") {
-			d = strings.ToLower(strings.TrimSpace(d))
-			if d != "" {
-				xrayDomains = append(xrayDomains, d)
-				tgDomains = append(tgDomains, d)
+	// Имён у служб нет — записи удалили в карточке. Диспетчер остаётся каким был:
+	// включённый пропускает прежние имена, в остановленном они закрыты.
+	if len(xrayDomains) == 0 && len(tgDomains) == 0 {
+		if !dispCfg.Enabled {
+			for _, d := range splitDomains(dispCfg.PublicHostname) {
+				dispCfg.Routes = append(dispCfg.Routes, cdndispatcher.CDNRouteRule{ID: "route-" + d, Domain: d, Description: d})
 			}
 		}
-	}
-
-	if len(xrayDomains) == 0 && len(tgDomains) == 0 {
-		_ = c.dispatcher.ApplyConfig(c.withServiceTargets(c.dispatcher.GetConfig()))
+		_ = c.dispatcher.ApplyConfig(c.withServiceTargets(dispCfg))
 		return nil
 	}
 
