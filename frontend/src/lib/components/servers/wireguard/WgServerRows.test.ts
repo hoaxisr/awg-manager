@@ -43,7 +43,7 @@ function system(over: Partial<WireguardServer> = {}): WireguardServer {
 	};
 }
 
-const common = { clientHost: '203.0.113.7', wanFailed: false, lanSegmentOptions: [], ascRev: 0 };
+const common = { clientHost: '203.0.113.7', wanFailed: false, keenDns: '', lanSegmentOptions: [], ascRev: 0 };
 const value = (label: string) => screen.getByText(label).closest('.kv-row')!.querySelector('.kv-value')!.textContent?.trim();
 
 beforeEach(() => {
@@ -85,7 +85,7 @@ describe('WgServerRows: системный', () => {
 
 	it('адрес для клиентов — KeenDNS: ссылка на домен', () => {
 		render(WgServerRows, {
-			props: { kind: 'system', server: system({ keenDnsDomain: 'me.keenetic.pro' }), ...common, clientHost: 'me.keenetic.pro' },
+			props: { kind: 'system', server: system(), ...common, keenDns: 'me.keenetic.pro', clientHost: 'me.keenetic.pro' },
 		});
 		const a = screen.getByRole<HTMLAnchorElement>('link', { name: 'me.keenetic.pro:41495' });
 		expect(a.href).toBe('https://me.keenetic.pro/');

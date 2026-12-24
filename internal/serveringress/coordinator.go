@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
+	ndmscommand "github.com/hoaxisr/awg-manager/internal/ndms/command"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
@@ -349,6 +350,8 @@ func (c *Coordinator) calculateAffected(prev, desired IngressTopology) []string 
 	}
 
 	dispChanged := prev.DispatcherEnabled != desired.DispatcherEnabled ||
+		(!prev.TgEnabled && desired.TgEnabled) || // запуск службы ставит маршруты и при другой работающей
+		(!prev.XrayEnabled && desired.XrayEnabled) ||
 		prev.DispatcherPort != desired.DispatcherPort ||
 		prev.DispatcherAddress != desired.DispatcherAddress ||
 		prev.PublicHostname != desired.PublicHostname ||
@@ -537,7 +540,9 @@ func (c *Coordinator) Apply(ctx context.Context, desired IngressTopology) error 
 	})
 }
 
-func validateTopologyAndChains(desired IngressTopology, candXray *vlessserver.Config, candTg *tgwebproxy.Config) error {
+// validateTopologyAndChains: candTg — новая настройка Telegram, nil — остаётся
+// activeTg.
+func validateTopologyAndChains(desired IngressTopology, candTg *tgwebproxy.Config, activeTg tgwebproxy.Config) error {
 	used := make(map[int]string)
 	reserve := func(port int, owner string) error {
 		if port <= 0 {
@@ -593,41 +598,253 @@ func validateTopologyAndChains(desired IngressTopology, candXray *vlessserver.Co
 			if err := reserve(webPort, "Telegram Web Proxy Mux"); err != nil {
 				return err
 			}
+			if err := reserve(tgwebproxy.DefaultRawPort, "Telegram MTProto raw"); err != nil {
+				return err
+			}
+			tg := activeTg
 			if candTg != nil {
 				if err := tgwebproxy.ValidatePortsAndUpstreams(*candTg); err != nil {
 					return err
 				}
-				for i, ep := range candTg.GetEndpoints() {
-					if !ep.Enabled || ep.ExternalBackend {
-						continue
-					}
-					epListen := ep.ListenPort
-					if epListen <= 0 {
-						epListen = 8084
-					}
-					if prev, exists := used[epListen]; exists {
-						return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d", epListen, prev, i+1)
-					}
-					epAdmin := ep.AdminPort
-					if epAdmin <= 0 {
-						epAdmin = 8086
-					}
-					if prev, exists := used[epAdmin]; exists {
-						return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d admin", epAdmin, prev, i+1)
-					}
+				tg = *candTg
+			}
+			eps := tg.GetEndpoints()
+			if len(eps) == 0 { // без доменов встроенный сервер слушает порты по умолчанию
+				eps = []tgwebproxy.WebProxyEndpoint{{}}
+			}
+			for i, ep := range eps {
+				// Порт внешнего бэкенда — чужой, его сверяет validateTgBackends.
+				// Сервер первого домена работает и у выключенного.
+				if ep.ExternalBackend || (!ep.Enabled && i > 0) {
+					continue
 				}
-			} else {
-				for port, label := range map[int]string{
-					tgwebproxy.DefaultRawPort:   "Telegram MTProto raw",
-					8084:                        "Telegram tproxy endpoint",
-					tgwebproxy.DefaultAdminPort: "Telegram tproxy admin",
-				} {
-					if err := reserve(port, label); err != nil {
-						return err
-					}
+				epListen := ep.ListenPort
+				if epListen <= 0 {
+					epListen = 8084
+				}
+				if prev, exists := used[epListen]; exists {
+					return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d", epListen, prev, i+1)
+				}
+				epAdmin := ep.AdminPort
+				if epAdmin <= 0 {
+					epAdmin = 8086
+				}
+				if prev, exists := used[epAdmin]; exists {
+					return fmt.Errorf("topology port conflict on :%d between %s and tproxy endpoint %d admin", epAdmin, prev, i+1)
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// portOwner — какая наша служба занимает port; пусто — никакая.
+func portOwner(topo IngressTopology, adminPort, port int) string {
+	if port <= 0 {
+		return ""
+	}
+	switch port {
+	case topo.DispatcherPort:
+		return "диспетчер входящих соединений"
+	case topo.XrayPort:
+		return "сервер VLESS"
+	case adminPort:
+		return "панель"
+	}
+	return ""
+}
+
+// validateTgBackends отказывает, если домен Telegram-прокси ведёт на порт нашей
+// службы, а с routerPorts — и на порт роутера. VLESS в public_upstream законен:
+// его мастер и ставит сайтом прикрытия.
+func validateTgBackends(endpoints []tgwebproxy.WebProxyEndpoint, topo IngressTopology, adminPort int, routerPorts bool) error {
+	owner := func(port int, topo IngressTopology) string {
+		if name := portOwner(topo, adminPort, port); name != "" || !routerPorts || !ndmscommand.IsForbiddenPublicationPort(port) {
+			return name
+		}
+		return "служебный порт роутера или панели"
+	}
+	noVless := topo
+	noVless.XrayPort = 0
+	for i, ep := range endpoints {
+		if ep.ExternalBackend {
+			if name := owner(ep.ListenPort, topo); ep.Enabled && name != "" {
+				return fmt.Errorf("%w: %d — это и внешний бэкенд домена %s, и %s", ErrListenPortTaken, ep.ListenPort, ep.Hostname, name)
+			}
+			continue
+		}
+		if !ep.Enabled && i > 0 {
+			continue
+		}
+		port, _ := cdndispatcher.LoopbackTargetPort(ep.PublicUpstream)
+		if name := owner(port, noVless); name != "" {
+			return fmt.Errorf("%w: %d — это и сайт прикрытия домена %s, и %s", ErrListenPortTaken, port, ep.Hostname, name)
+		}
+	}
+	return nil
+}
+
+// validateMovedPorts не даёт диспетчеру и VLESS занять порт, на который уже ведёт
+// домен Telegram-прокси. Служба, оставшаяся на своём порту, не проверяется:
+// прежняя настройка с таким портом не мешает запускать остальные домены.
+func (c *Coordinator) validateMovedPorts(prev, desired IngressTopology) error {
+	if desired.DispatcherPort == prev.DispatcherPort {
+		desired.DispatcherPort = 0
+	}
+	if desired.XrayPort == prev.XrayPort && (prev.XrayEnabled || !desired.XrayEnabled) {
+		desired.XrayPort = 0
+	}
+	return validateTgBackends(c.activeTgConfig().Endpoints, desired, 0, false)
+}
+
+// ValidatePanelPort не даёт панели занять порт, на который уже ведёт домен
+// Telegram-прокси.
+func (c *Coordinator) ValidatePanelPort(port int) error {
+	return validateTgBackends(c.activeTgConfig().Endpoints, IngressTopology{}, port, false)
+}
+
+// activeTgConfig — действующая настройка Telegram. PublicHostname в ней — домены с
+// маршрутом Telegram: по нему запуск возвращает маршруты после остановки, а
+// записанное поле форма и API сводили к первому домену.
+func (c *Coordinator) activeTgConfig() tgwebproxy.Config {
+	if c.tgSvc == nil {
+		return tgwebproxy.Config{}
+	}
+	cfg := c.tgSvc.GetInternalConfig()
+	if !cfg.Enabled || !tgScenarioNeedsWebIngress(cfg.Scenario) || len(cfg.Endpoints) == 0 || c.dispatcher == nil {
+		return cfg
+	}
+	saved := splitDomains(cfg.PublicHostname)
+	routes := c.dispatcher.GetConfig().Routes
+	var routed []string
+	for _, host := range append(tgDomains(cfg), saved...) {
+		if i := routeIndex(routes, host); i >= 0 && routes[i].Enabled && routes[i].RouteTelegram && !slices.Contains(routed, host) {
+			routed = append(routed, host)
+		}
+	}
+	if len(routed) > 0 && !sameDomains(routed, saved) {
+		cfg.PublicHostname = strings.Join(routed, ",")
+	}
+	return cfg
+}
+
+// tgDomains — включённые домены Telegram-прокси, к которым нужен веб-вход.
+func tgDomains(cfg tgwebproxy.Config) []string {
+	if !tgScenarioNeedsWebIngress(cfg.Scenario) {
+		return nil
+	}
+	var out []string
+	for _, ep := range cfg.GetEndpoints() {
+		if ep.Enabled {
+			out = append(out, splitDomains(ep.Hostname)...)
+		}
+	}
+	return out
+}
+
+func splitDomains(raw string) []string {
+	return appendSplitHosts(nil, strings.ToLower(raw))
+}
+
+func routeIndex(routes []cdndispatcher.CDNRouteRule, host string) int {
+	return slices.IndexFunc(routes, func(r cdndispatcher.CDNRouteRule) bool {
+		return strings.EqualFold(strings.TrimSpace(r.Domain), host)
+	})
+}
+
+// withoutTgRoutes снимает маршруты Telegram с доменов hosts; маршрут VLESS на том же
+// имени остаётся. Сама запись не удаляется: без единой записи диспетчер
+// пропускает любое имя.
+func withoutTgRoutes(routes []cdndispatcher.CDNRouteRule, hosts []string) []cdndispatcher.CDNRouteRule {
+	routes = slices.Clone(routes)
+	for _, host := range hosts {
+		if i := routeIndex(routes, host); i >= 0 && routes[i].RouteTelegram {
+			routes[i].RouteTelegram, routes[i].TelegramTarget = false, ""
+			routes[i].Enabled = routes[i].Enabled && routes[i].RouteXray
+		}
+	}
+	return routes
+}
+
+// withTgDomains переносит правку доменов Telegram на маршруты: новый или
+// включённый домен получает маршрут, удалённый и выключенный — теряет. Домен,
+// который был включён и без маршрута, остаётся без него. PublicHostname в cfg
+// становится списком доменов с маршрутом.
+func (c *Coordinator) withTgDomains(disp cdndispatcher.Config, topo IngressTopology, cfg *tgwebproxy.Config) (cdndispatcher.Config, error) {
+	active := c.activeTgConfig()
+	next := active
+	if cfg.Scenario != "" {
+		next.Scenario = cfg.Scenario
+	}
+	if cfg.Endpoints != nil {
+		next.Endpoints = cfg.Endpoints
+	}
+	if cfg.PublicHostname != "" {
+		next.PublicHostname = cfg.PublicHostname
+	}
+	was, now, routed := tgDomains(active), tgDomains(next), splitDomains(active.PublicHostname)
+
+	var added, removed, public []string
+	for _, host := range now {
+		if !slices.Contains(was, host) && !slices.Contains(added, host) {
+			added = append(added, host)
+		}
+		if (slices.Contains(routed, host) || slices.Contains(added, host)) && !slices.Contains(public, host) {
+			public = append(public, host)
+		}
+	}
+	for _, host := range was {
+		if !slices.Contains(now, host) {
+			removed = append(removed, host)
+		}
+	}
+	for _, host := range routed {
+		if !slices.Contains(removed, host) && !slices.Contains(public, host) {
+			public = append(public, host)
+		}
+	}
+
+	for _, host := range added {
+		if err := tgRouteConflict(disp, host, topo.TgWebPort); err != nil {
+			return disp, err
+		}
+	}
+	if len(next.Endpoints) > 0 && len(public) > 0 {
+		cfg.PublicHostname = strings.Join(public, ",")
+	}
+
+	disp.Routes = withoutTgRoutes(disp.Routes, removed)
+	if !active.Enabled || len(added) == 0 {
+		return disp, nil
+	}
+	if len(disp.Routes) == 0 {
+		topo.TgScenario, topo.TgPublicHostname = next.Scenario, strings.Join(public, ",")
+		var xray vlessserver.Config
+		if c.xraySvc != nil {
+			xray = c.xraySvc.GetConfig()
+		}
+		disp.Routes = mergeTopologyRoutesWithEndpoints(nil, topo, xray.Endpoints)
+		return disp, nil
+	}
+	for _, host := range added {
+		disp.Routes = upsertRoute(disp.Routes, host, false, true, "Telegram")
+	}
+	return disp, nil
+}
+
+// tgRouteConflict отказывает, если пути Telegram на домене host уже отданы другому.
+// Чужая цель мешает и в выключенной записи: включение вернёт и её.
+func tgRouteConflict(disp cdndispatcher.Config, host string, muxPort int) error {
+	i := routeIndex(disp.Routes, host)
+	if i < 0 {
+		return nil
+	}
+	r := disp.Routes[i]
+	if port, _ := cdndispatcher.LoopbackTargetPort(r.TelegramTarget); r.TelegramTarget != "" && port != muxPort {
+		return fmt.Errorf("%w: маршрут Telegram домена %s ведёт на %s", ErrDomainTaken, host, r.TelegramTarget)
+	}
+	if prefix := disp.XrayTelegramPath(); r.Enabled && r.RouteXray && prefix != "" {
+		return fmt.Errorf("%w: на домене %s путь %s отдан VLESS, а он нужен Telegram-прокси", ErrDomainTaken, host, prefix)
 	}
 	return nil
 }
@@ -646,7 +863,10 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 	if candidateXray != nil {
 		desired.XrayOutboundMode = vlessserver.NormalizeOutboundMode(candidateXray.OutboundMode)
 	}
-	if err := validateTopologyAndChains(desired, candidateXray, candidateTg); err != nil {
+	if err := validateTopologyAndChains(desired, candidateTg, c.activeTgConfig()); err != nil {
+		return err
+	}
+	if err := c.validateMovedPorts(prev, desired); err != nil {
 		return err
 	}
 	if err := c.validateTgDirectPort(candidateTg); err != nil {
@@ -771,9 +991,6 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 				candidate.PublicHostname = ""
 			} else {
 				candidate.PublicHostname = desired.TgPublicHostname
-				if candidate.PublicHostname == "" && desired.PublicHostname != "" {
-					candidate.PublicHostname = desired.PublicHostname
-				}
 			}
 		}
 
@@ -813,7 +1030,7 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 			tgPort = 8085
 		}
 
-		existingDisp := c.dispatcher.GetConfig()
+		existingDisp := withTgMuxPort(c.dispatcher.GetConfig(), tgPort)
 		dispDefaultAction := strings.TrimSpace(existingDisp.DefaultAction)
 		if dispDefaultAction == "" {
 			dispDefaultAction = "404"
@@ -831,7 +1048,7 @@ func (c *Coordinator) applyLocked(ctx context.Context, txID string, desired Ingr
 				ListenAddr:             fmt.Sprintf(":%d", dispPort),
 				XrayTarget:             fmt.Sprintf("http://%s:%d", xrayAddr, xrayPort),
 				TgTarget:               fmt.Sprintf("http://%s:%d", tgAddr, tgPort),
-				Routes:                 mergeTopologyRoutesWithEndpoints(existingDisp.Routes, desired, effXray.Endpoints),
+				Routes:                 mergeServiceRoutes(existingDisp.Routes, desired, effXray.Endpoints, candidateXray != nil, candidateTg != nil),
 				DefaultAction:          dispDefaultAction,
 				PublicHostname:         desired.PublicHostname,
 				XrayPublicHost:         desired.XrayPublicHostname,
@@ -1080,7 +1297,10 @@ func (c *Coordinator) topologyForXrayConfig(cfg vlessserver.Config) IngressTopol
 		desired.PublicHostname = cfg.PublicDomain
 	} else if prev.TgPublicHostname == "" || prev.PublicHostname == prev.XrayPublicHostname {
 		desired.PublicHostname = ""
-		desired.TgPublicHostname = ""
+		// Домен, заданный самому Telegram-прокси, остаётся при нём.
+		if prev.TgPublicHostname == prev.XrayPublicHostname && len(c.activeTgConfig().Endpoints) == 0 {
+			desired.TgPublicHostname = ""
+		}
 	}
 	if cfg.PublicPort > 0 {
 		desired.XrayPublicPort = cfg.PublicPort
@@ -1197,6 +1417,83 @@ func (c *Coordinator) ApplyTelegramConfig(ctx context.Context, cfg tgwebproxy.Co
 	})
 }
 
+// UpdateTelegramConfig выполняет update — правку настроек Telegram-прокси — и
+// меняет диспетчер под неё: порт мультиплексора и маршруты доменов. cfg —
+// присланная правка; PublicHostname в ней до вызова update заменяется списком
+// доменов с маршрутом. adminPort — порт панели. При отказе настройка диспетчера
+// возвращается в памяти и на диске; update откатывает себя сам.
+func (c *Coordinator) UpdateTelegramConfig(cfg *tgwebproxy.Config, adminPort int, update func() error) error {
+	txID := fmt.Sprintf("ing-tg-update-config-%d-%d", time.Now().UnixNano(), os.Getpid())
+	return c.withIngressLock(txID, func() error {
+		topo := c.getCurrentTopology()
+		if err := validateTgBackends(cfg.Endpoints, topo, adminPort, true); err != nil {
+			return err
+		}
+		if c.dispatcher == nil {
+			return update()
+		}
+		prev := c.dispatcher.GetConfig()
+		next, err := c.withTgDomains(prev, topo, cfg)
+		if err != nil {
+			return err
+		}
+		newPort := cfg.ListenPort > 0 && cfg.ListenPort != topo.TgWebPort
+		if !newPort && slices.Equal(next.Routes, prev.Routes) {
+			return update()
+		}
+		if c.recoveryFlagged() {
+			return ErrRecoveryRequired
+		}
+		if newPort {
+			if owner := portOwner(topo, adminPort, cfg.ListenPort); owner != "" {
+				return fmt.Errorf("%w: %d использует %s", ErrListenPortTaken, cfg.ListenPort, owner)
+			}
+			next = withTgMuxPort(next, cfg.ListenPort)
+		}
+		if err := c.dispatcher.ApplyConfig(next); err != nil {
+			return fmt.Errorf("apply dispatcher config: %w", err)
+		}
+		err = c.saveDispatcherConfigLocked(next)
+		if err != nil {
+			err = fmt.Errorf("save dispatcher config: %w", err)
+		} else if err = update(); err == nil {
+			return nil
+		}
+		return errors.Join(err, c.dispatcher.ApplyConfig(prev), c.saveDispatcherConfigLocked(prev))
+	})
+}
+
+// withTgMuxPort ведёт диспетчер на порт мультиплексора port — вместе с
+// маршрутами, у которых своей целью указан прежний порт мультиплексора.
+func withTgMuxPort(cfg cdndispatcher.Config, port int) cdndispatcher.Config {
+	oldPort, known := cdndispatcher.LoopbackTargetPort(cfg.TgTarget)
+	cfg.TgTarget = fmt.Sprintf("http://127.0.0.1:%d", port)
+	if !known || oldPort == port {
+		return cfg
+	}
+	cfg.Routes = slices.Clone(cfg.Routes)
+	for i := range cfg.Routes {
+		if p, ok := cdndispatcher.LoopbackTargetPort(cfg.Routes[i].TelegramTarget); ok && p == oldPort {
+			cfg.Routes[i].TelegramTarget = cfg.TgTarget
+		}
+	}
+	return cfg
+}
+
+// withServiceTargets ставит цели диспетчера по настройкам VLESS и Telegram:
+// порты хранят они, а в файле диспетчера и на открытой странице могли остаться
+// прежние.
+func (c *Coordinator) withServiceTargets(cfg cdndispatcher.Config) cdndispatcher.Config {
+	topo := c.getCurrentTopology()
+	if c.xraySvc != nil {
+		cfg.XrayTarget = fmt.Sprintf("http://%s:%d", topo.XrayAddress, topo.XrayPort)
+	}
+	if c.tgSvc != nil {
+		cfg = withTgMuxPort(cfg, topo.TgWebPort)
+	}
+	return cfg
+}
+
 // SetXrayEnabled toggles Xray enabled status and coordinates Dispatcher state.
 func (c *Coordinator) SetXrayEnabled(ctx context.Context, enabled bool) error {
 	txID := fmt.Sprintf("ing-xray-enable-%d-%d", time.Now().UnixNano(), os.Getpid())
@@ -1227,8 +1524,11 @@ func (c *Coordinator) SetTelegramEnabled(ctx context.Context, enabled bool) erro
 		if c.tgSvc == nil {
 			return errors.New("tgwebproxy service unavailable")
 		}
-		cfg := c.tgSvc.GetInternalConfig()
+		cfg := c.activeTgConfig()
 		cfg.Enabled = enabled
+		if len(cfg.Endpoints) == 0 {
+			cfg = cfg.WithHostEndpoints()
+		}
 		desired := c.topologyForTelegramConfig(cfg)
 		return c.applyLocked(ctx, txID, desired, nil, &cfg)
 	})
@@ -1365,7 +1665,8 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 		}
 		if len(persisted.Routes) > 0 {
 			dispCfg.Routes = persisted.Routes
-			changed := false
+			dispCfg = c.withServiceTargets(dispCfg)
+			changed := dispCfg.TgTarget != persisted.TgTarget || dispCfg.XrayTarget != persisted.XrayTarget
 			if dispCfg.DefaultAction == "" {
 				dispCfg.DefaultAction = "404"
 				changed = true
@@ -1413,17 +1714,15 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 		}
 	}
 
-	if len(xrayDomains) == 0 && len(tgDomains) == 0 && dispCfg.PublicHostname != "" {
-		for _, d := range strings.Split(dispCfg.PublicHostname, ",") {
-			d = strings.ToLower(strings.TrimSpace(d))
-			if d != "" {
-				xrayDomains = append(xrayDomains, d)
-				tgDomains = append(tgDomains, d)
+	// Имён у служб нет — записи удалили в карточке. Диспетчер остаётся каким был:
+	// включённый пропускает прежние имена, в остановленном они закрыты.
+	if len(xrayDomains) == 0 && len(tgDomains) == 0 {
+		if !dispCfg.Enabled {
+			for _, d := range splitDomains(dispCfg.PublicHostname) {
+				dispCfg.Routes = append(dispCfg.Routes, cdndispatcher.CDNRouteRule{ID: "route-" + d, Domain: d, Description: d})
 			}
 		}
-	}
-
-	if len(xrayDomains) == 0 && len(tgDomains) == 0 {
+		_ = c.dispatcher.ApplyConfig(c.withServiceTargets(dispCfg))
 		return nil
 	}
 
@@ -1470,6 +1769,7 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 	}
 
 	dispCfg.Routes = routes
+	dispCfg = c.withServiceTargets(dispCfg)
 	dispCfg.Enabled = true
 	if dispCfg.ListenAddr == "" {
 		dispCfg.ListenAddr = ":9009"
@@ -1489,8 +1789,10 @@ func (c *Coordinator) HydrateDispatcherRoutes(ctx context.Context) error {
 }
 
 // ApplyDispatcherConfig atomically updates dispatcher routing rules and persists them without restarting Xray.
+// expected — маршруты, какими их видел приславший: разошлись с текущими —
+// ErrRoutesChanged, и ничего не меняется; nil — сверки нет.
 // Предупреждение — маршруты сохранены, а домены Telegram обновить не удалось.
-func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatcher.Config) (string, error) {
+func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatcher.Config, expected []cdndispatcher.CDNRouteRule) (string, error) {
 	warning := ""
 	txID := fmt.Sprintf("ing-disp-%d-%d", time.Now().UnixNano(), os.Getpid())
 	err := c.withIngressLock(txID, func() error {
@@ -1500,6 +1802,13 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		if c.dispatcher == nil {
 			return errors.New("dispatcher service unavailable")
 		}
+		if expected != nil {
+			// Цели — на нынешний порт мультиплексора: его смена маршрутов не меняет.
+			seen := c.withServiceTargets(cdndispatcher.Config{TgTarget: cfg.TgTarget, Routes: expected})
+			if !slices.Equal(seen.Routes, c.withServiceTargets(c.dispatcher.GetConfig()).Routes) {
+				return ErrRoutesChanged
+			}
+		}
 
 		if cfg.ListenAddr == "" {
 			cfg.ListenAddr = ":9009"
@@ -1507,6 +1816,15 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		if cfg.DefaultAction == "" {
 			cfg.DefaultAction = "404"
 		}
+		cfg = c.withServiceTargets(cfg)
+		topo := c.getCurrentTopology()
+		moved := topo
+		moved.DispatcherPort = extractDispatcherPort(cfg)
+		if err := c.validateMovedPorts(topo, moved); err != nil {
+			return err
+		}
+
+		before := c.dispatcher.GetConfig().Routes
 
 		// 1. Apply to dispatcher in memory (lock-free snapshot swap)
 		if err := c.dispatcher.ApplyConfig(cfg); err != nil {
@@ -1533,6 +1851,9 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		}
 
 		if c.xraySvc != nil {
+			if xc := c.xraySvc.GetConfig(); !xc.Enabled {
+				xrayDomains = withUnrouted(xrayDomains, xc.PublicDomain, before, func(r cdndispatcher.CDNRouteRule) bool { return r.RouteXray })
+			}
 			if updater, ok := c.xraySvc.(interface{ UpdatePublicDomain(string) error }); ok {
 				_ = updater.UpdatePublicDomain(strings.Join(xrayDomains, ","))
 			}
@@ -1540,8 +1861,14 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 
 		if c.tgSvc != nil {
 			tgCfg := c.tgSvc.GetInternalConfig()
+			if !tgCfg.Enabled {
+				tgDomains = withUnrouted(tgDomains, tgCfg.PublicHostname, before, func(r cdndispatcher.CDNRouteRule) bool { return r.RouteTelegram })
+			}
 			if !sameDomains(tgDomains, strings.Split(tgCfg.PublicHostname, ",")) {
 				tgCfg.PublicHostname = strings.Join(tgDomains, ",")
+				if len(tgCfg.Endpoints) == 0 {
+					tgCfg = tgCfg.WithHostEndpoints()
+				}
 				if err := c.tgSvc.UpdateConfig(tgCfg); err != nil {
 					warning = "маршруты сохранены, домены Telegram не обновлены: " + err.Error()
 				}
@@ -1552,6 +1879,18 @@ func (c *Coordinator) ApplyDispatcherConfig(ctx context.Context, cfg cdndispatch
 		return nil
 	})
 	return warning, err
+}
+
+// withUnrouted дополняет domains доменами остановленной службы из saved, у которых
+// маршрута не было и до сохранения карточки: его снял не пользователь, а остановка.
+func withUnrouted(domains []string, saved string, before []cdndispatcher.CDNRouteRule, routed func(cdndispatcher.CDNRouteRule) bool) []string {
+	for _, host := range splitDomains(saved) {
+		if i := routeIndex(before, host); (i < 0 || !routed(before[i])) &&
+			!slices.ContainsFunc(domains, func(d string) bool { return strings.EqualFold(strings.TrimSpace(d), host) }) {
+			domains = append(domains, host)
+		}
+	}
+	return domains
 }
 
 // sameDomains сравнивает наборы доменов без учёта порядка, регистра и пустых.
@@ -1616,8 +1955,11 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 		}
 
 		var candTg *tgwebproxy.Config
+		var tgRemoved []string // домены, которые мастер снял или переименовал
 		if params.Telegram != nil && c.tgSvc != nil {
-			cfg := c.tgSvc.GetInternalConfig()
+			active := c.activeTgConfig()
+			cfg := active
+			cfg.Endpoints = slices.Clone(cfg.Endpoints)
 			cfg.Enabled = params.Telegram.Enabled
 			if params.Telegram.Scenario != "" {
 				cfg.Scenario = params.Telegram.Scenario
@@ -1656,25 +1998,65 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 					IsCDN:    *params.Telegram.IsCDN,
 				}, cfg)
 			}
-			if len(cfg.Endpoints) > 0 {
-				if cfg.PublicHostname != "" {
-					cfg.Endpoints[0].Hostname = cfg.PublicHostname
-				}
-				if params.Telegram.CarrierMode != "" {
-					cfg.Endpoints[0].CarrierMode = params.Telegram.CarrierMode
-				}
-				if cfg.NetworkPreset != "" {
-					cfg.Endpoints[0].Preset = cfg.NetworkPreset
-				}
-				if params.Telegram.IsCDN != nil {
-					cfg.Endpoints[0].IsCDN = *params.Telegram.IsCDN
-				}
-			}
 			if params.Telegram.UpstreamDevice != "" {
 				cfg.UpstreamDevice = params.Telegram.UpstreamDevice
 			}
 			if params.Telegram.Secret != "" {
 				cfg.Secret = params.Telegram.Secret
+			}
+			cfg = cfg.WithHostEndpoints()
+			var named []string
+			if tgScenarioNeedsWebIngress(cfg.Scenario) {
+				named = splitDomains(params.Telegram.PublicHostname)
+			}
+			if c.dispatcher != nil {
+				disp := c.dispatcher.GetConfig()
+				if candXray != nil { // путь VLESS меняет эта же транзакция
+					disp.XrayPathPrefix, disp.XrayAdditionalPrefixes = "", nil
+					if candXray.Enabled {
+						disp.XrayPathPrefix, disp.XrayAdditionalPrefixes = desiredTopo.XrayPathPrefix, xrayAdditionalPrefixes(*candXray, desiredTopo.XrayPathPrefix)
+					}
+				}
+				for _, host := range named {
+					if slices.Contains(tgDomains(active), host) {
+						continue
+					}
+					if err := tgRouteConflict(disp, host, prevTopo.TgWebPort); err != nil {
+						return err
+					}
+				}
+			}
+			for i := range cfg.Endpoints {
+				ep := &cfg.Endpoints[i]
+				if !slices.Contains(named, strings.ToLower(ep.Hostname)) {
+					continue
+				}
+				ep.Enabled = true
+				if params.Telegram.CarrierMode != "" {
+					ep.CarrierMode = params.Telegram.CarrierMode
+				}
+				if params.Telegram.NetworkPreset != "" || params.Telegram.IsCDN != nil {
+					ep.Preset = cfg.NetworkPreset
+				}
+				if params.Telegram.IsCDN != nil {
+					ep.IsCDN = *params.Telegram.IsCDN
+				}
+			}
+			// Общие поля повторяют режим первого домена.
+			if len(cfg.Endpoints) > 0 && !slices.Contains(named, strings.ToLower(cfg.Endpoints[0].Hostname)) {
+				cfg.CarrierMode, cfg.NetworkPreset = active.CarrierMode, active.NetworkPreset
+			}
+			// Мастер называет только свои домены: остальные включённые сохраняют маршрут.
+			now := tgDomains(cfg)
+			for _, host := range splitDomains(active.PublicHostname) {
+				if slices.Contains(now, host) && !slices.Contains(splitDomains(cfg.PublicHostname), host) {
+					cfg.PublicHostname += "," + host
+				}
+			}
+			for _, host := range tgDomains(active) {
+				if !slices.Contains(now, host) {
+					tgRemoved = append(tgRemoved, host)
+				}
 			}
 			candTg = &cfg
 
@@ -1748,7 +2130,10 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			candTg = &cfg
 		}
 
-		if err := validateTopologyAndChains(desiredTopo, candXray, candTg); err != nil {
+		if err := validateTopologyAndChains(desiredTopo, candTg, c.activeTgConfig()); err != nil {
+			return err
+		}
+		if err := c.validateMovedPorts(prevTopo, desiredTopo); err != nil {
 			return err
 		}
 		if err := c.validateTgDirectPort(candTg); err != nil {
@@ -1761,6 +2146,11 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 		}
 		if params.Telegram != nil && !contains(affected, "tgwebproxy") {
 			affected = append(affected, "tgwebproxy")
+		}
+		// Названный в мастере домен мог быть закрыт в карточке: топология та же, а
+		// маршрут нужен.
+		if desiredTopo.DispatcherEnabled && !contains(affected, "dispatcher") {
+			affected = append(affected, "dispatcher")
 		}
 		if params.KeenDNS != nil && strings.TrimSpace(params.KeenDNS.Label) != "" {
 			if c.keendns == nil {
@@ -1848,7 +2238,7 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 				tgPort = 8085
 			}
 
-			existingDisp := c.dispatcher.GetConfig()
+			existingDisp := withTgMuxPort(c.dispatcher.GetConfig(), tgPort)
 			dispDefaultAction := strings.TrimSpace(existingDisp.DefaultAction)
 			if dispDefaultAction == "" {
 				dispDefaultAction = "404"
@@ -1866,7 +2256,7 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 					ListenAddr:             fmt.Sprintf(":%d", dispPort),
 					XrayTarget:             fmt.Sprintf("http://%s:%d", xrayAddr, xrayPort),
 					TgTarget:               fmt.Sprintf("http://%s:%d", tgAddr, tgPort),
-					Routes:                 mergeTopologyRoutesWithEndpoints(existingDisp.Routes, desiredTopo, effXray.Endpoints),
+					Routes:                 mergeServiceRoutes(withoutTgRoutes(existingDisp.Routes, tgRemoved), desiredTopo, effXray.Endpoints, params.Xray != nil, params.Telegram != nil),
 					DefaultAction:          dispDefaultAction,
 					PublicHostname:         desiredTopo.PublicHostname,
 					XrayPublicHost:         desiredTopo.XrayPublicHostname,
@@ -2065,6 +2455,12 @@ func (c *Coordinator) ExecuteIngressTransaction(ctx context.Context, params Ingr
 			return fmt.Errorf("%w: archive journal: %v", ErrRecoveryRequired, err)
 		}
 
+		// Сменилась только публикация: если менялся и диспетчер, он проверил её сам
+		// при завершении своей части.
+		if checker, ok := c.dispatcher.(PublicationChecker); ok && contains(affected, "keendns") && !contains(affected, "dispatcher") {
+			checker.CheckPublications()
+		}
+
 		c.syncWANIngressFirewall()
 		return nil
 	})
@@ -2207,6 +2603,29 @@ func mergeTopologyRoutesWithEndpoints(existing []cdndispatcher.CDNRouteRule, top
 	return mergeTopologyRoutes(routes, topo)
 }
 
+// mergeServiceRoutes ставит маршруты служб. Меняется один Telegram — маршруты VLESS
+// не добавляются и не снимаются; один VLESS — маршруты Telegram не добавляются.
+// Без единой записи ставятся маршруты обеих служб: первая же запись закроет
+// остальные имена.
+func mergeServiceRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology, endpoints []vlessserver.EndpointConfig, xray, tg bool) []cdndispatcher.CDNRouteRule {
+	if len(existing) == 0 || xray == tg {
+		return mergeTopologyRoutesWithEndpoints(existing, topo, endpoints)
+	}
+	if tg {
+		topo.XrayEnabled, topo.XrayPublicHostname, topo.PublicHostname = true, "", ""
+		return mergeTopologyRoutesWithEndpoints(existing, topo, nil)
+	}
+	topo.TgPublicHostname = ""
+	routes := mergeTopologyRoutesWithEndpoints(existing, topo, endpoints)
+	for i := range routes {
+		j := routeIndex(existing, strings.TrimSpace(routes[i].Domain))
+		if routes[i].Enabled && (j < 0 || !existing[j].Enabled || !existing[j].RouteTelegram) {
+			routes[i].RouteTelegram = false
+		}
+	}
+	return routes
+}
+
 func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopology) []cdndispatcher.CDNRouteRule {
 	routes := make([]cdndispatcher.CDNRouteRule, 0, len(existing)+2)
 	for _, r := range existing {
@@ -2217,9 +2636,7 @@ func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopo
 			r.RouteTelegram = false
 		}
 		if !r.RouteXray && !r.RouteTelegram {
-			if strings.HasPrefix(r.ID, "wizard-") {
-				continue
-			}
+			// Запись не удаляется: без единой записи диспетчер пропускает прежние имена.
 			r.Enabled = false
 		}
 		routes = append(routes, r)
@@ -2228,48 +2645,15 @@ func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopo
 	var xrayHost string
 	if topo.XrayEnabled {
 		xrayHost = strings.ToLower(strings.TrimSpace(topo.XrayPublicHostname))
-		if xrayHost == "" {
-			xrayHost = strings.ToLower(strings.TrimSpace(topo.PublicHostname))
-		}
 	}
 	var tgHost string
 	if topo.TgEnabled && topo.TgScenario != "direct_fake_tls" {
 		tgHost = strings.ToLower(strings.TrimSpace(topo.TgPublicHostname))
-		if tgHost == "" {
-			tgHost = strings.ToLower(strings.TrimSpace(topo.PublicHostname))
-		}
-	}
-
-	upsertSingleHost := func(domain string, wantXray, wantTg bool, defaultDesc string) {
-		domain = strings.ToLower(strings.TrimSpace(domain))
-		if domain == "" {
-			return
-		}
-		for i := range routes {
-			if strings.EqualFold(strings.TrimSpace(routes[i].Domain), domain) {
-				routes[i].Enabled = true
-				if wantXray {
-					routes[i].RouteXray = true
-				}
-				if wantTg {
-					routes[i].RouteTelegram = true
-				}
-				return
-			}
-		}
-		routes = append(routes, cdndispatcher.CDNRouteRule{
-			ID:            "wizard-" + domain,
-			Domain:        domain,
-			Description:   defaultDesc,
-			RouteXray:     wantXray,
-			RouteTelegram: wantTg,
-			Enabled:       true,
-		})
 	}
 
 	upsertHost := func(domainsCSV string, wantXray, wantTg bool, defaultDesc string) {
 		for _, single := range strings.Split(domainsCSV, ",") {
-			upsertSingleHost(single, wantXray, wantTg, defaultDesc)
+			routes = upsertRoute(routes, single, wantXray, wantTg, defaultDesc)
 		}
 	}
 
@@ -2284,6 +2668,28 @@ func mergeTopologyRoutes(existing []cdndispatcher.CDNRouteRule, topo IngressTopo
 		}
 	}
 	return routes
+}
+
+func upsertRoute(routes []cdndispatcher.CDNRouteRule, domain string, wantXray, wantTg bool, defaultDesc string) []cdndispatcher.CDNRouteRule {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain == "" {
+		return routes
+	}
+	if i := routeIndex(routes, domain); i >= 0 {
+		// Маршрут VLESS в выключенной записи выключен пользователем.
+		routes[i].RouteXray = routes[i].Enabled && routes[i].RouteXray || wantXray
+		routes[i].Enabled = true
+		routes[i].RouteTelegram = routes[i].RouteTelegram || wantTg
+		return routes
+	}
+	return append(routes, cdndispatcher.CDNRouteRule{
+		ID:            "wizard-" + domain,
+		Domain:        domain,
+		Description:   defaultDesc,
+		RouteXray:     wantXray,
+		RouteTelegram: wantTg,
+		Enabled:       true,
+	})
 }
 
 // BuildEffectiveXrayCandidate constructs the exact effective vlessserver.Config from a base
@@ -2593,6 +2999,36 @@ func hasVlessCDNDomains(cfg vlessserver.Config) bool {
 	return false
 }
 
+func containsHost(hosts []string, host string) bool {
+	return slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(h, strings.TrimSpace(host)) })
+}
+
+// routesAfterReset снимает маршруты сброшенной службы (drop); её домены уходят, если
+// они не в hosts — среди доменов оставшейся. Закрытый домен оставшейся службы
+// остаётся выключенной записью: без записей диспетчер пропустил бы его по имени.
+func routesAfterReset(routes []cdndispatcher.CDNRouteRule, hosts []string, drop func(*cdndispatcher.CDNRouteRule)) []cdndispatcher.CDNRouteRule {
+	kept := make([]cdndispatcher.CDNRouteRule, 0, len(routes))
+	for _, r := range routes {
+		drop(&r)
+		if !r.RouteXray && !r.RouteTelegram {
+			if !containsHost(hosts, r.Domain) {
+				continue
+			}
+			r.Enabled = false
+		}
+		kept = append(kept, r)
+	}
+	if len(routes) == 0 || len(kept) > 0 {
+		return kept
+	}
+	for _, h := range hosts { // записи удалили в карточке
+		if h = strings.ToLower(h); routeIndex(kept, h) < 0 {
+			kept = append(kept, cdndispatcher.CDNRouteRule{ID: "route-" + h, Domain: h, Description: h})
+		}
+	}
+	return kept
+}
+
 func (c *Coordinator) resetDispatcherLocked() {
 	if c.dispatcher == nil {
 		return
@@ -2670,6 +3106,25 @@ func (c *Coordinator) cleanupKeenDNSForResetLocked(
 	return deleted, skipped, warnings
 }
 
+// dropTgCoverLocked возвращает доменам работающего Telegram-прокси встроенную
+// страницу: прикрытием служил VLESS, которого больше нет.
+func (c *Coordinator) dropTgCoverLocked(txID string, cfg tgwebproxy.Config) error {
+	cfg.CoverUpstream = ""
+	id, err := c.tgSvc.PrepareCandidate(txID, cfg)
+	if err == nil {
+		if err = c.tgSvc.CommitPrepared(id); err != nil {
+			err = errors.Join(err, c.tgSvc.RollbackPrepared(id))
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("домены Telegram-прокси ещё ведут посетителей на сброшенный VLESS (%w) — остановите и запустите Telegram-прокси", err)
+	}
+	if err := c.tgSvc.FinalizePrepared(id); err != nil {
+		return fmt.Errorf("временные файлы Telegram-прокси не удалены: %w", err)
+	}
+	return nil
+}
+
 // ResetVless resets only the VLESS server (and REALITY + VLESS routes in Dispatcher)
 // back to factory defaults while keeping any active Telegram server running.
 // If Telegram is inactive, CDN Dispatcher and its Keenetic hooks are fully reset as well.
@@ -2711,14 +3166,9 @@ func (c *Coordinator) ResetVless(ctx context.Context, opts ResetOptions) (ResetR
 				nextDisp.XrayAdditionalPrefixes = nil
 				nextDisp.PublicHostname = tgCfg.PublicHostname
 
-				filtered := make([]cdndispatcher.CDNRouteRule, 0, len(prevDisp.Routes))
-				for _, r := range prevDisp.Routes {
+				nextDisp.Routes = routesAfterReset(prevDisp.Routes, collectTelegramHosts(tgCfg, nil), func(r *cdndispatcher.CDNRouteRule) {
 					r.RouteXray = false
-					if r.RouteTelegram {
-						filtered = append(filtered, r)
-					}
-				}
-				nextDisp.Routes = filtered
+				})
 				if nextDisp.ListenAddr == "" {
 					nextDisp.ListenAddr = ":9009"
 				}
@@ -2742,6 +3192,12 @@ func (c *Coordinator) ResetVless(ctx context.Context, opts ResetOptions) (ResetR
 			}
 		} else {
 			res.DispatcherReset = true
+		}
+		// И в прямом режиме: адрес остаётся в настройке до перехода на домены.
+		if tgCfg.Enabled && tgCfg.CoverUpstream != "" {
+			if err := c.dropTgCoverLocked(txID, tgCfg); err != nil {
+				res.Warnings = append(res.Warnings, err.Error())
+			}
 		}
 
 		if opts.DeleteKeenDNS {
@@ -2799,7 +3255,18 @@ func (c *Coordinator) ResetTelegram(ctx context.Context, opts ResetOptions) (Res
 			return err
 		}
 
-		xrayNeedsDisp := c.xraySvc != nil && xrayCfg.Enabled && hasVlessCDNDomains(xrayCfg)
+		xrayHosts, hasDomains := collectVlessHosts(xrayCfg, nil), hasVlessCDNDomains(xrayCfg)
+		if !hasDomains {
+			// Закрытый домен карточка стирает из настроек VLESS без списка входов:
+			// остаётся только запись, которая не принадлежит Telegram.
+			tgHosts := collectTelegramHosts(prevTg, prevDisp.Routes)
+			for _, r := range prevDisp.Routes {
+				if !containsHost(tgHosts, r.Domain) {
+					xrayHosts, hasDomains = append(xrayHosts, r.Domain), true
+				}
+			}
+		}
+		xrayNeedsDisp := c.xraySvc != nil && xrayCfg.Enabled && hasDomains
 		if c.dispatcher != nil {
 			if xrayNeedsDisp {
 				nextDisp := prevDisp
@@ -2807,15 +3274,10 @@ func (c *Coordinator) ResetTelegram(ctx context.Context, opts ResetOptions) (Res
 				nextDisp.TgPublicHost = ""
 				nextDisp.PublicHostname = xrayCfg.PublicDomain
 
-				filtered := make([]cdndispatcher.CDNRouteRule, 0, len(prevDisp.Routes))
-				for _, r := range prevDisp.Routes {
+				nextDisp.Routes = routesAfterReset(prevDisp.Routes, xrayHosts, func(r *cdndispatcher.CDNRouteRule) {
 					r.RouteTelegram = false
 					r.TelegramTarget = ""
-					if r.RouteXray {
-						filtered = append(filtered, r)
-					}
-				}
-				nextDisp.Routes = filtered
+				})
 				if nextDisp.ListenAddr == "" {
 					nextDisp.ListenAddr = ":9009"
 				}

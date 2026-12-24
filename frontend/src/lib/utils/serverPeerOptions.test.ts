@@ -105,9 +105,17 @@ describe('buildServerPeerDropdownOptions', () => {
 });
 
 describe('suggestNextPeerIP', () => {
-  it('отдаёт следующий свободный /32 в /24 сервера', () => {
-    expect(suggestNextPeerIP('10.7.0.1', ['10.7.0.2'])).toBe('10.7.0.3/32');
-    expect(suggestNextPeerIP('fd00::1', [])).toBe('');
+  it('отдаёт следующий свободный /32 в подсети сервера', () => {
+    expect(suggestNextPeerIP('10.7.0.1', '255.255.255.0', ['10.7.0.2'])).toBe('10.7.0.3/32');
+    expect(suggestNextPeerIP('10.7.0.17', '255.255.255.240', [])).toBe('10.7.0.18/32');
+    expect(suggestNextPeerIP('10.7.0.17', '30', ['10.7.0.18'])).toBe('');
+    expect(suggestNextPeerIP('10.7.0.2', '30', [])).toBe('10.7.0.1/32');
+    expect(suggestNextPeerIP('fd00::1', '255.255.255.0', [])).toBe('');
+  });
+
+  it('у /16 идёт дальше последнего октета', () => {
+    const used = Array.from({ length: 254 }, (_, i) => `10.7.0.${i + 2}`);
+    expect(suggestNextPeerIP('10.7.0.1', '255.255.0.0', used)).toBe('10.7.1.0/32');
   });
 });
 

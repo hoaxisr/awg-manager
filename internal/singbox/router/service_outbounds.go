@@ -54,7 +54,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 	activePath := filepath.Join(configDir, "20-router.json")
 	disabledPath := filepath.Join(configDir, "disabled", "20-router.json")
 	pendingPath := filepath.Join(configDir, "pending", "20-router.json")
-	changed := false
+	changed, fakeipChanged := false, false
 
 	if data, ok, err := rewriteRouterConfigOutboundRefs(activePath, oldTag, newTag); err != nil {
 		return err
@@ -95,7 +95,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		if err := s.deps.Orch.Save(orchestrator.SlotFakeIP, data); err != nil {
 			return err
 		}
-		changed = true
+		fakeipChanged = true
 	}
 	if data, ok, err := rewriteRouterConfigOutboundRefs(fakeipDisabled, oldTag, newTag); err != nil {
 		return err
@@ -103,7 +103,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		if err := storage.AtomicWrite(fakeipDisabled, data); err != nil {
 			return err
 		}
-		changed = true
+		fakeipChanged = true
 	}
 	if data, ok, err := rewriteRouterConfigOutboundRefs(fakeipPending, oldTag, newTag); err != nil {
 		return err
@@ -111,7 +111,10 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		if err := storage.AtomicWrite(fakeipPending, data); err != nil {
 			return err
 		}
-		changed = true
+		fakeipChanged = true
+	}
+	if fakeipChanged {
+		s.emitFakeIPEvent("outbounds")
 	}
 	if changed {
 		if cfg, err := s.loadRouterConfig(); err == nil {
@@ -149,6 +152,12 @@ func (s *ServiceImpl) ListCompositeOutbounds(ctx context.Context) ([]CompositeOu
 	if err != nil {
 		return nil, err
 	}
+	return s.compositeOutboundViews(cfg), nil
+}
+
+// compositeOutboundViews — группы конфига и группы подписок: этот вид отдаёт
+// запрос списка и несёт событие singbox-router:outbounds.
+func (s *ServiceImpl) compositeOutboundViews(cfg *RouterConfig) []CompositeOutboundView {
 	own := cfg.CompositeOutbounds()
 	out := make([]CompositeOutboundView, 0, len(own))
 	for _, o := range own {
@@ -159,7 +168,7 @@ func (s *ServiceImpl) ListCompositeOutbounds(ctx context.Context) ([]CompositeOu
 			out = append(out, CompositeOutboundView{Outbound: o, Source: "subscription"})
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (s *ServiceImpl) AddCompositeOutbound(ctx context.Context, o Outbound) error {

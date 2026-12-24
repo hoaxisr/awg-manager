@@ -886,6 +886,20 @@ describe('WarpSteps', () => {
 			expect(get(notifications).some((n) => n.type === 'warning')).toBe(false);
 		});
 
+		it('names the reason when the created tunnel did not start', async () => {
+			const reason = 'адрес 172.16.0.2/32 пересекается с включённым интерфейсом «WARP FRA» (Wireguard2)';
+			api.warpscoutApply.mockResolvedValue({ tunnel: { ...KERNEL_TARGET, startError: reason }, profileId: 'p1' });
+			await openCreate();
+			await fireEvent.click(submit());
+			await waitFor(() =>
+				expect(
+					get(notifications).some(
+						(n) => n.type === 'warning' && n.message === m.warpscout_created_not_started({ name: 'WARP HEL', reason }),
+					),
+				).toBe(true),
+			);
+		});
+
 		it('creates without watching when the switch is off and treats that as an edit', async () => {
 			api.warpscoutApply.mockResolvedValue({ tunnel: KERNEL_TARGET });
 			await openCreate();

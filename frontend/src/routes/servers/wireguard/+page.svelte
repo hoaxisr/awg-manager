@@ -15,6 +15,7 @@
 	import WgServerSection from '$lib/components/servers/wireguard/WgServerSection.svelte';
 	import WgServerEditor from '$lib/components/servers/wireguard/WgServerEditor.svelte';
 	import { IngressData } from '$lib/components/servers/ingressData.svelte';
+	import { withSettingsLock } from '$lib/components/sb-router/settingsActions';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { dedupBy } from '$lib/utils/dedupBy';
 	import { serversSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
@@ -31,6 +32,12 @@
 			.getWANIP()
 			.then((ip) => (wanIP = ip))
 			.catch(() => (wanFailed = true));
+		// Имя KeenDNS попадает в .conf только при прямом доступе. Не прочитали —
+		// показываем WAN IP: сам .conf собирает бэкенд, он спросит роутер заново.
+		void api
+			.getWizardKeenDNS('xray')
+			.then((d) => (keenDns = d.mode === 'direct' ? d.domain : ''))
+			.catch(() => {});
 		return () => {
 			unsubServers();
 			unsubIngress();
@@ -50,6 +57,7 @@
 
 	let wanIP = $state('');
 	let wanFailed = $state(false);
+	let keenDns = $state('');
 	// Открытое окно сервера; id null — создание.
 	let editing = $state<{ kind: 'managed' | 'system'; id: string | null } | null>(null);
 
@@ -67,7 +75,7 @@
 	});
 
 	async function setIngress(ref: string, enabled: boolean) {
-		await data.ingressLock(async () => {
+		await withSettingsLock(async () => {
 			const s = await api.singboxRouterGetSettings();
 			const set = new Set(s.ingressInterfaces ?? []);
 			if (enabled) set.add(ref);
@@ -124,6 +132,7 @@
 				stats={managedStatsMap[server.interfaceName] ?? null}
 				{wanIP}
 				{wanFailed}
+				{keenDns}
 				{routerIP}
 				lanSegmentOptions={data.lanSegments}
 				onconfigure={() => (editing = { kind: 'managed', id: server.interfaceName })}
@@ -135,6 +144,7 @@
 				{server}
 				{wanIP}
 				{wanFailed}
+				{keenDns}
 				{routerIP}
 				lanSegmentOptions={data.lanSegments}
 				onconfigure={() => (editing = { kind: 'system', id: server.id })}
@@ -153,6 +163,7 @@
 			lanSegmentOptions={data.lanSegments}
 			{wanIP}
 			{wanFailed}
+			{keenDns}
 			{routerIP}
 			existingListenPorts={occupiedListenPorts}
 			supportsAwg31={!!$systemInfo.data?.supportsWireguardASC3}

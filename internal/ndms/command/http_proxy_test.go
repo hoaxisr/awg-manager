@@ -151,3 +151,50 @@ func TestHTTPProxyCommands_UpsertPreservesUnknownFieldsAndDelete(t *testing.T) {
 		t.Errorf("unexpected delete payload: %s", string(delRaw))
 	}
 }
+
+// Меняется один признак чужой записи: остальных её полей в команде нет.
+func TestHTTPProxyCommands_EnablePreserveHost(t *testing.T) {
+	cmds, poster := newTestHTTPProxyCommands(t)
+	ctx := context.Background()
+	before, _ := cmds.save.Epoch()
+	if err := cmds.EnablePreserveHost(ctx, "My_app"); err != nil {
+		t.Fatalf("EnablePreserveHost: %v", err)
+	}
+	payloads := poster.Payloads()
+	if len(payloads) != 1 {
+		t.Fatalf("команд %d, ждали 1", len(payloads))
+	}
+	requireJSONEqual(t, payloads[0], `{"parse": "ip http proxy My_app preserve-host"}`)
+	if after, _ := cmds.save.Epoch(); after != before+1 {
+		t.Errorf("сохранение не заказано: %d → %d", before, after)
+	}
+
+	for _, name := range []string{"", "a b", "a\nb"} {
+		if err := cmds.EnablePreserveHost(ctx, name); err == nil {
+			t.Errorf("имя %q принято", name)
+		}
+	}
+	if n := len(poster.Payloads()); n != 1 {
+		t.Errorf("команд после негодных имён %d, ждали 1", n)
+	}
+
+	poster.SetResponse(`{"parse":{"status":[{"status":"error","message":"no such command"}]}}`)
+	if err := cmds.EnablePreserveHost(ctx, "tg"); err == nil {
+		t.Error("отказ роутера принят за успех")
+	}
+	if after, _ := cmds.save.Epoch(); after != before+1 {
+		t.Error("отказ заказал сохранение")
+	}
+}
+
+// Мутация: убрать любой порт из IsForbiddenPublicationPort → красный.
+func TestIsForbiddenPublicationPort(t *testing.T) {
+	for port, want := range map[int]bool{
+		22: true, 79: true, 80: true, 443: true, 1099: true, 2222: true, 2398: true, 8086: true,
+		0: false, 8080: false, 9009: false,
+	} {
+		if got := IsForbiddenPublicationPort(port); got != want {
+			t.Errorf("порт %d: %v, ждали %v", port, got, want)
+		}
+	}
+}

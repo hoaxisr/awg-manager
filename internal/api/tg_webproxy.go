@@ -26,6 +26,7 @@ import (
 type TgWebProxyHandler struct {
 	svc          *tgwebproxy.Service
 	coord        *serveringress.Coordinator
+	adminPort    func() int
 	sessions     *auth.SessionStore
 	authChecker  auth.AuthChecker
 	revealMu     sync.Mutex
@@ -65,6 +66,11 @@ func (h *TgWebProxyHandler) authDisabled() bool {
 // serialize with other ingress transactions.
 func (h *TgWebProxyHandler) SetCoordinator(coord *serveringress.Coordinator) {
 	h.coord = coord
+}
+
+// SetAdminPortProvider даёт порт панели: мультиплексор на него не ставится.
+func (h *TgWebProxyHandler) SetAdminPortProvider(fn func() int) {
+	h.adminPort = fn
 }
 
 func (h *TgWebProxyHandler) withIngressLock(op string, fn func() error) error {
@@ -214,9 +220,13 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 		body.Config.DirectHost = *body.DirectHost
 		update = h.svc.UpdateConfigWithDirectHost
 	}
-	if err := h.withIngressLock("update-config", func() error {
+	if err := h.updateConfig(&body.Config, func() error {
 		return update(body.Config)
 	}); err != nil {
+		if errors.Is(err, serveringress.ErrListenPortTaken) || errors.Is(err, serveringress.ErrDomainTaken) {
+			WriteError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if isTgRecovery(err) {
 			h.writeTgRecovery(w, err)
 			return
@@ -229,11 +239,28 @@ func (h *TgWebProxyHandler) UpdateConfig(w http.ResponseWriter, r *http.Request)
 			WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		WriteError(w, http.StatusInternalServerError, "failed to update config: "+err.Error())
+		code := http.StatusInternalServerError
+		if errors.As(err, new(tgwebproxy.ConfigError)) {
+			code = http.StatusBadRequest
+		}
+		WriteError(w, code, "failed to update config: "+err.Error())
 		return
 	}
 	h.publishIngress("tg-config-updated")
 	WriteJSON(w, http.StatusOK, h.svc.GetConfig())
+}
+
+// updateConfig выполняет update под общим замком входа; новый порт
+// мультиплексора и домены координатор передаёт диспетчеру.
+func (h *TgWebProxyHandler) updateConfig(cfg *tgwebproxy.Config, update func() error) error {
+	if h.coord == nil {
+		return update()
+	}
+	adminPort := 0
+	if h.adminPort != nil {
+		adminPort = h.adminPort()
+	}
+	return h.coord.UpdateTelegramConfig(cfg, adminPort, update)
 }
 
 func (h *TgWebProxyHandler) GetStatus(w http.ResponseWriter, r *http.Request) {

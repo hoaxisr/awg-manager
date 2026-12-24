@@ -38,8 +38,16 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	default:
 		return nil, fmt.Errorf("неизвестный режим сервера %q", req.Mode)
 	}
+	endpoint, err := NormalizeEndpointHost(req.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	dns, err := normalizeServerDNS(req.DNS)
+	if err != nil {
+		return nil, err
+	}
 	// Validate; подсеть занята за этим созданием до выхода (F554).
-	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, "")
+	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, "", anyNeighbour)
 	if err != nil {
 		return nil, err
 	}
@@ -104,18 +112,20 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	// сохраняется, но Create отвечает ErrASCUnverified ВМЕСТЕ с сервером:
 	// успехом это не является, handler говорит об этом пользователю (L4).
 	var unverified error
+	storedASC := ascDisabled
 	if req.ShouldGenerateASC() {
 		asc, err := s.generateDefaultASCParams(req.Mode)
 		if err != nil {
 			s.cleanupInterface(ctx, iface)
 			return nil, fmt.Errorf("generate ASC params: %w", err)
 		}
-		if err := s.applyASCParams(ctx, iface, asc); err != nil {
+		if storedASC, err = s.applyASCParams(ctx, iface, asc); err != nil {
 			if !s.ascUnverified("create", ifaceName, err) {
 				s.cleanupInterface(ctx, iface)
 				return nil, fmt.Errorf("apply ASC params: %w", err)
 			}
 			unverified = fmt.Errorf("сервер %s создан, но ASC не сверен: %w", ifaceName, err)
+			storedASC = nil // что встало на роутере, неизвестно — дочитает MigrateServerASC
 		}
 	}
 
@@ -126,13 +136,14 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 		Address:       req.Address,
 		Mask:          mask,
 		ListenPort:    req.ListenPort,
-		Endpoint:      req.Endpoint,
-		DNS:           req.DNS,
+		Endpoint:      endpoint,
+		DNS:           dns,
 		MTU:           req.MTU,
 		NATEnabled:    true,
 		NATMode:       "full",
 		PrivateKey:    privateKey,
 		Peers:         []storage.ManagedPeer{},
+		ASC:           storedASC,
 	}
 	if err := s.settings.AddManagedServer(server); err != nil {
 		s.cleanupInterface(ctx, iface)
@@ -152,14 +163,46 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 		return fmt.Errorf("managed server not found: %s", id)
 	}
 
+	// Проверяем только изменённое: негодное значение из прежних версий не
+	// должно мешать правке остальных полей (F1036).
+	if req.Endpoint != nil && *req.Endpoint != server.Endpoint {
+		endpoint, err := NormalizeEndpointHost(*req.Endpoint)
+		if err != nil {
+			return err
+		}
+		req.Endpoint = &endpoint
+	}
+	if req.DNS != nil && *req.DNS != server.DNS {
+		dns, err := normalizeServerDNS(*req.DNS)
+		if err != nil {
+			return err
+		}
+		req.DNS = &dns
+	}
+
 	// Новые подсеть и порт — за этой правкой до выхода, как у Create (F554).
-	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, server.InterfaceName)
+	scope := anyNeighbour
+	if req.Address == server.Address && s.resolveMask(req.Mask) == s.resolveMask(server.Mask) {
+		scope = sameSubnet
+	}
+	release, err := s.reserveServerSubnet(ctx, req.Address, req.Mask, req.ListenPort, server.InterfaceName, scope)
 	if err != nil {
 		return err
 	}
 	defer release()
 
 	mask := s.resolveMask(req.Mask)
+	if req.Address != server.Address || mask != server.Mask {
+		// Подсеть и адреса пиров — под блокировкой правок пиров до выхода:
+		// добавленный параллельно пир остался бы в прежней подсети (F1037).
+		defer s.LockPeerSubnets()()
+		if server, ok = s.settings.GetManagedServerByID(id); !ok {
+			return fmt.Errorf("managed server not found: %s", id)
+		}
+		if err := peersFitSubnet(server.Peers, req.Address, mask); err != nil {
+			return err
+		}
+	}
 
 	// Build the set of NDMS-side mutations and send them in a single atomic
 	// RCI POST. Either every change applies or the whole payload is rejected,
@@ -223,19 +266,13 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 	// applyLANSegmentsRaw гарантирует, что невалидный запрос (неизвестный
 	// сегмент, недоступный каталог) не начнёт разрушать рабочий ACL.
 	if changes.addressChanged && len(server.LANSegments) > 0 {
-		// Сети пиров — свежие и под блокировкой их правок (см. SetLANSegments).
-		unlock := s.LockPeerSubnets()
-		var peerNets []string
-		if fresh, ok := s.settings.GetManagedServerByID(id); ok {
-			peerNets = serverPeerSubnets(fresh.Peers)
-		}
+		// Сети пиров прочитаны под блокировкой их правок (выше; см. SetLANSegments).
 		// Строки прежней подсети — наши: без этого они остались бы в списке.
 		var former []string
 		if old, err := parseManagedSubnet(changes.oldAddress, changes.oldMask); err == nil {
 			former = []string{old.String()}
 		}
-		err := s.applyLANSegmentsRaw(ctx, iface, req.Address, mask, server.LANSegments, peerNets, former)
-		unlock()
+		err := s.applyLANSegmentsRaw(ctx, iface, req.Address, mask, server.LANSegments, serverPeerSubnets(server.Peers), former)
 		if err != nil {
 			// Роутер уже сменил подсеть (rciUpdateServer выше), но storage ещё
 			// хранит старую — рассинхрон до следующего успешного Update. Это
@@ -418,6 +455,7 @@ func (s *Service) applyNATModeRaw(ctx context.Context, iface query.Confirmed, mo
 
 // SetNATMode sets the NAT mode (full/internet-only/none) on the managed server.
 func (s *Service) SetNATMode(ctx context.Context, id, mode string) error {
+	defer s.LockNATMode()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
 		return fmt.Errorf("managed server not found: %s", id)
@@ -512,7 +550,7 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 	s.observeLive(ctx, server)
 	if enabled {
 		if err := s.rciInterfaceUp(ctx, iface); err != nil {
-			return fmt.Errorf("interface up: %w", err)
+			return err
 		}
 	} else {
 		if err := s.rciInterfaceDown(ctx, iface); err != nil {
@@ -551,7 +589,7 @@ func (s *Service) RestartOrStart(ctx context.Context, id string) error {
 	}
 
 	if err := s.rciInterfaceUp(ctx, iface); err != nil {
-		return fmt.Errorf("interface up: %w", err)
+		return err
 	}
 
 	s.log.Info("managed server restart-or-start", "interface", server.InterfaceName, "wasUp", wasUp)
@@ -574,6 +612,7 @@ func (s *Service) RestartOrStart(ctx context.Context, id string) error {
 // NAT снимаются best-effort (errors logged via appLog, visible in /logs),
 // затем `no interface`; `down` не шлём — интерфейс уходит целиком.
 func (s *Service) Delete(ctx context.Context, id string) error {
+	defer s.LockNATMode()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
 		return fmt.Errorf("managed server not found: %s", id)
@@ -719,7 +758,7 @@ func (s *Service) GetStats(ctx context.Context, id string) (*ManagedServerStats,
 // резервации серверов в создании или правке (F554), снятые ДО чтения списка:
 // операция, снявшая резервацию после этого, уже поставила адрес на роутере
 // (Invalidate) и запись в хранилище, и список и хранилище её видят.
-func (s *Service) validateServerParams(ctx context.Context, address, mask string, port int, excludeIface string, inflight []usedSubnet, inflightPorts []usedPort) error {
+func (s *Service) validateServerParams(ctx context.Context, address, mask string, port int, excludeIface string, scope neighbourScope, inflight []usedSubnet, inflightPorts []usedPort) error {
 	if net.ParseIP(address) == nil {
 		return fmt.Errorf("invalid IP address: %s", address)
 	}
@@ -746,14 +785,25 @@ func (s *Service) validateServerParams(ctx context.Context, address, mask string
 		return err
 	}
 
-	if portConflict := findPortConflict(port, append(s.listUsedListenPorts(excludeIface), inflightPorts...)); portConflict != nil {
-		return fmt.Errorf("listen-port %d уже используется managed-сервером %q", port, portConflict.iface)
+	usedPorts, err := s.listUsedListenPorts(ctx, excludeIface)
+	if err != nil {
+		// Занятость не проверить — отказ, а не пропуск (как подсеть, F573).
+		return fmt.Errorf("проверка занятости порта: %w", err)
+	}
+	if portConflict := findPortConflict(port, append(usedPorts, inflightPorts...)); portConflict != nil {
+		return fmt.Errorf("listen-port %d уже используется: %s", port, portConflict.owner)
 	}
 
+	if scope == sameSubnet {
+		return nil
+	}
 	used, err := s.listUsedSubnets(ctx, excludeIface)
 	if err != nil {
 		// Пересечение не проверить — отказ, а не пропуск (F573, решение 4).
 		return fmt.Errorf("проверка пересечения подсети: список интерфейсов: %w", err)
+	}
+	if scope == workingNeighbour {
+		used = slices.DeleteFunc(used, func(u usedSubnet) bool { return u.off })
 	}
 	used = append(used, inflight...)
 	if conflict := findConflict(cidr, used); conflict != nil {
@@ -941,7 +991,7 @@ func (s *Service) applyLANSegmentsRaw(ctx context.Context, iface query.Confirmed
 	if s.queries.Interfaces == nil {
 		return fmt.Errorf("interface store not wired")
 	}
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return fmt.Errorf("list LAN bridges: %w", err)
 	}
@@ -1066,7 +1116,7 @@ func (s *Service) ListLANSegments(ctx context.Context) ([]LANSegmentDTO, error) 
 	if s.queries == nil || s.queries.Interfaces == nil {
 		return nil, fmt.Errorf("interface store not wired")
 	}
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return nil, err
 	}

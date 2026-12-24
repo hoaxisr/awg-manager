@@ -16,8 +16,8 @@
 	import { notifyActionFailure, notifyDeleteFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { servers } from '$lib/stores/servers';
 	import { Badge, ConfirmModal, Toggle } from '$lib/components/ui';
-	import { resolveClientEndpointHost } from '$lib/utils/endpoint';
-	import { patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
+	import { bracketIPv6Host, resolveClientEndpointHost } from '$lib/utils/endpoint';
+	import { patchManagedServerEnabledInSnapshot, patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
 	import ConfGeneratorModal from '../ConfGeneratorModal.svelte';
 	import PeerConfModal from '../PeerConfModal.svelte';
 	import { isMarkedSystemServer } from '../systemServers';
@@ -31,6 +31,8 @@
 		wanIP: string;
 		/** Запрос WAN IP не удался. */
 		wanFailed: boolean;
+		/** Имя KeenDNS при прямом доступе: сервер без своего адреса отдаёт клиентам его. */
+		keenDns: string;
 		/** Сегменты LAN: имя → подпись. */
 		lanSegmentOptions: { value: string; label: string }[];
 		routerIP: string;
@@ -65,11 +67,8 @@
 				: { state: 'off', text: m.servers_wg_state_off() },
 	);
 
-	const keenDns = $derived(system?.keenDnsDomain ?? '');
 	const clientHost = $derived(
-		managed
-			? (managed.endpoint || props.wanIP).trim()
-			: resolveClientEndpointHost(system?.endpoint ?? '', keenDns, props.wanIP),
+		bracketIPv6Host(resolveClientEndpointHost(props.server.endpoint ?? '', props.keenDns, props.wanIP)),
 	);
 
 	// Окно обфускации записало параметры — сводку строк перечитать.
@@ -84,7 +83,9 @@
 		toggling = true;
 		try {
 			if (managed) {
-				servers.applyMutationResponse(await api.setManagedServerEnabled(managed.interfaceName, enabled));
+				const id = managed.interfaceName;
+				const fresh = await api.setManagedServerEnabled(id, enabled);
+				servers.applyMutationResponse(patchManagedServerEnabledInSnapshot(fresh, id, enabled));
 			} else if (system) {
 				const fresh = await api.setWireguardServerEnabled(system.id, enabled);
 				servers.applyMutationResponse(patchSystemServerEnabledInSnapshot(fresh, system.id, enabled));
@@ -198,9 +199,9 @@
 	</h2>
 
 	{#if managed}
-		<WgServerRows kind="managed" server={managed} {clientHost} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
+		<WgServerRows kind="managed" server={managed} {clientHost} keenDns={props.keenDns} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
 	{:else if system}
-		<WgServerRows kind="system" server={system} {clientHost} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
+		<WgServerRows kind="system" server={system} {clientHost} keenDns={props.keenDns} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
 	{/if}
 
 	<div class="kv-links">

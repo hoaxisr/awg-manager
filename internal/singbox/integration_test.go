@@ -391,7 +391,7 @@ func TestStaging_ValidationFailRetains(t *testing.T) {
 		Action:       "route",
 		Outbound:     "direct",
 		DomainSuffix: []string{"example.com"},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("UpdateRule (fix): %v", err)
 	}
 

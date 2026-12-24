@@ -138,6 +138,45 @@ describe('DispatcherSection: окно доменов', () => {
 		expect(notifications.success).toHaveBeenCalledWith(m.servers_cdn_saved());
 	});
 
+	// Мутации: слать правленые маршруты; брать tg_target из свежего чтения.
+	it('правка маршрутов уходит с маршрутами и адресом Telegram, какими их открыли', async () => {
+		api.getDispatcherConfig.mockResolvedValue(cfg({ tg_target: 'http://127.0.0.1:18500', routes: [] }));
+		api.updateDispatcherConfig.mockImplementation(async (c) => c);
+		mount();
+		await openEditor();
+		await fireEvent.click(within(dialog()).getByRole('checkbox', { name: 'cdn.example.com' }));
+		await fireEvent.click(within(dialog()).getByRole('button', { name: m.common_save() }));
+		await waitFor(() => expect(api.updateDispatcherConfig).toHaveBeenCalled());
+		const sent = api.updateDispatcherConfig.mock.calls[0][0];
+		expect(sent.expected_routes).toEqual(cfg().routes);
+		expect(sent.tg_target).toBe('http://127.0.0.1:8085');
+	});
+
+	// Мутации: не перечитывать после 409; слать в expected_routes прежние маршруты.
+	it('маршруты сменили без нас — окно открыто, маршруты свежие, вторая запись сверяется с ними', async () => {
+		const fresh = [{ ...cfg().routes[0], domain: 'new.example.com' }];
+		api.getDispatcherConfig.mockResolvedValue(cfg({ routes: fresh }));
+		api.updateDispatcherConfig
+			.mockRejectedValueOnce(Object.assign(new Error('raw'), { status: 409, body: { code: 'ROUTES_CHANGED' } }))
+			.mockImplementation(async (c) => c);
+		const props = mount();
+		await openEditor();
+		const save = () => fireEvent.click(within(dialog()).getByRole('button', { name: m.common_save() }));
+		await fireEvent.click(within(dialog()).getByRole('checkbox', { name: 'cdn.example.com' }));
+		await save();
+		expect(await within(dialog()).findByRole('alert')).toHaveTextContent(m.servers_cdn_routes_changed());
+		expect(within(dialog()).queryByText('cdn.example.com')).toBeNull();
+		expect(props.onsaved).toHaveBeenCalled();
+
+		await fireEvent.click(within(dialog()).getByRole('checkbox', { name: 'new.example.com' }));
+		await save();
+		await waitFor(() => expect(api.updateDispatcherConfig).toHaveBeenCalledTimes(2));
+		expect(api.updateDispatcherConfig.mock.calls[1][0]).toMatchObject({
+			routes: [{ ...fresh[0], enabled: false }],
+			expected_routes: fresh,
+		});
+	});
+
 	it('сбой записи — окно открыто, причина видна', async () => {
 		api.getDispatcherConfig.mockResolvedValue(cfg());
 		api.updateDispatcherConfig.mockRejectedValue(new Error('порт занят'));

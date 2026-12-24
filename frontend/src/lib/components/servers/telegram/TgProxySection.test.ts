@@ -206,6 +206,17 @@ describe('TgProxySection: раздел «Прокси»', () => {
 		expect(api.tgWebProxyAction).toHaveBeenCalledWith('restart');
 	});
 
+	// Один домен не поднялся: сервер снимает running, но прокси отвечает.
+	it('один из доменов не запустился — «Частично работает» с причиной, доступно «Остановить»', async () => {
+		api.tgWebProxyAction.mockResolvedValue(tgStatus({ running: false }));
+		mount(tgStatus({ running: false }));
+		const h2 = await heading();
+		expect(within(h2).getByText(EXTERNAL_ACCESS_LABELS.statusPartial)).toBeTruthy();
+		expect(screen.getByText(m.servers_tg_partial_one_down())).toBeTruthy();
+		await fireEvent.click(link(m.common_stop()));
+		expect(api.tgWebProxyAction).toHaveBeenCalledWith('stop');
+	});
+
 	it('несколько вышестоящих — «+1 резерв» в строке; «Выход» открывает окно с каналами', async () => {
 		const upstreams = [
 			{ id: 'up-1', type: 'direct' as const, device: 'direct', weight: 10, enabled: true },

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/ndms/command"
@@ -106,6 +107,14 @@ type Service struct {
 	keyGen keyGenerator
 	// peerSubnetsMu — см. LockPeerSubnets.
 	peerSubnetsMu sync.Mutex
+	// natMu — см. LockNATMode.
+	natMu sync.Mutex
+	// natWaiting — пересчёт static NAT уже ждёт natMu; natSkipped — сервер →
+	// причина последнего отказа, под natMu (см. ReconcileStaticNAT).
+	natWaiting atomic.Bool
+	// ascWaiting — сверка ASC уже ждёт peerSubnetsMu (см. SyncServerASC).
+	ascWaiting atomic.Bool
+	natSkipped map[string]string
 	// serverSubnetMu — см. reserveServerSubnet; inflight/inflightPorts —
 	// подсети и порты серверов в создании или правке (до записи в
 	// хранилище), под serverSubnetMu (F554).

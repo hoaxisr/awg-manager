@@ -323,9 +323,15 @@ func (s *Service) protonMovePending() bool {
 func (s *Service) protonSwitch(ctx context.Context, mode TargetMode, id, endpoint string) (ProtonServer, error) {
 	s.protonMu.Lock()
 	defer s.protonMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ProtonServer{}, err // пока ждали, туннель удалили: id мог достаться другому
+	}
 	a, srv, err := s.protonServerFor(endpoint)
 	if err != nil {
 		return srv, err
+	}
+	if a.expired(s.d.Now()) {
+		return srv, fmt.Errorf("%w: срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и переключите сервер снова", ErrInvalidInput)
 	}
 	if err := s.d.Tunnels.SwapEndpoint(ctx, mode, id, srv.Endpoint, SwapOptions{PeerPublicKey: srv.PublicKey, PrivateKey: a.sec.PrivateKey}); err != nil {
 		return srv, err

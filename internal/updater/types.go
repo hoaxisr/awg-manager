@@ -34,3 +34,10 @@ var ErrUpgradeInProgress = errors.New("upgrade already in progress")
 
 // ErrRestoreInProgress — идёт восстановление из резервной копии или снимка.
 var ErrRestoreInProgress = errors.New("идёт восстановление из резервной копии — обновление отложено")
+
+// ErrVersionChanged — подтверждена не та версия, что нашла последняя проверка.
+var ErrVersionChanged = errors.New("доступна уже другая версия — проверьте её и подтвердите обновление ещё раз")
+
+// ErrCheckRequired — ставить нечего: проверка обновлений упала, ещё не шла или
+// пакета не нашла.
+var ErrCheckRequired = errors.New("версия для установки ещё не найдена — сначала проверьте обновления")

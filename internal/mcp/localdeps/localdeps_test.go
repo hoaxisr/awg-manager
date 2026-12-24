@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"strconv"
 	"strings"
@@ -608,6 +609,7 @@ type lifecycleTunnels struct {
 	state       tunnel.State
 	stopErr     error
 	startErr    error
+	restartErr  error
 	replaceErr  error
 	conflicts   []string
 	imported    *service.TunnelWithStatus
@@ -627,7 +629,7 @@ func (f *lifecycleTunnels) Start(context.Context, string) error {
 }
 func (f *lifecycleTunnels) Restart(context.Context, string) error {
 	f.calls = append(f.calls, "restart")
-	return nil
+	return f.restartErr
 }
 func (f *lifecycleTunnels) ReplaceConfig(_ context.Context, _, cfg, _ string) error {
 	f.calls = append(f.calls, "replace")
@@ -675,6 +677,25 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 			t.Fatalf("warnings = %v, want the address conflicts %v", warnings, ft.conflicts)
 		}
 	})
+
+	// NativeWG без рукопожатия поднят в NDMS: замена его и чинит (#702).
+	for backend, want := range map[string][]string{
+		"nativewg": {"stop", "replace", "start"},
+		"kernel":   {"replace"},
+	} {
+		t.Run("a stalled "+backend+" tunnel", func(t *testing.T) {
+			l, ft, store := newLifecycle(t, tunnel.StateBroken)
+			if err := store.Update("tn-1", func(st *storage.AWGTunnel) error { st.Backend = backend; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", ""); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(ft.calls, want) {
+				t.Fatalf("calls = %v, want %v", ft.calls, want)
+			}
+		})
+	}
 
 	t.Run("stopped tunnel is not started", func(t *testing.T) {
 		l, ft, _ := newLifecycle(t, tunnel.StateStopped)
@@ -733,6 +754,31 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 		}
 		if want := []string{"stop", "restart"}; !reflect.DeepEqual(ft.calls, want) {
 			t.Fatalf("calls = %v, want %v", ft.calls, want)
+		}
+	})
+
+	// Не запустился после нашего Stop — автозапуск возвращается; выключенный
+	// пользователем и удачный запуск не трогаем. Мутации: без keepEnabled в
+	// любой из трёх веток, без проверки st.Enabled — красный.
+	t.Run("a failed start keeps autostart", func(t *testing.T) {
+		boom := fmt.Errorf("boom")
+		for name, fail := range map[string]func(*lifecycleTunnels){
+			"start":   func(f *lifecycleTunnels) { f.startErr = boom },
+			"replace": func(f *lifecycleTunnels) { f.startErr, f.replaceErr = boom, boom },
+			"stop":    func(f *lifecycleTunnels) { f.stopErr, f.restartErr = boom, boom },
+			"none":    func(*lifecycleTunnels) {},
+		} {
+			for _, enabled := range []bool{true, false} {
+				l, ft, store := newLifecycle(t, tunnel.StateRunning)
+				if err := store.Update("tn-1", func(st *storage.AWGTunnel) error { st.Enabled = enabled; return nil }); err != nil && !errors.Is(err, storage.ErrNoChange) {
+					t.Fatal(err)
+				}
+				fail(ft)
+				_, _ = l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", "")
+				if got, want := ft.enabled["tn-1"], enabled && name != "none"; got != want {
+					t.Errorf("%s, enabled=%v: autostart restored = %v, want %v", name, enabled, got, want)
+				}
+			}
 		}
 	})
 
@@ -1459,7 +1505,8 @@ func (f *fakeManaged) AddPeer(_ context.Context, id string, req managed.AddPeerR
 			for _, p := range f.servers[i].Peers {
 				used = append(used, p.TunnelIP)
 			}
-			tunnelIP = peerip.NextFree(f.servers[i].Address, used)
+			mask := net.IPMask(net.ParseIP(f.servers[i].Mask).To4())
+			tunnelIP = peerip.NextFree(net.ParseIP(f.servers[i].Address), &net.IPNet{IP: net.ParseIP(f.servers[i].Address), Mask: mask}, used)
 		}
 		if tunnelIP == "" {
 			return nil, peerip.ErrNoFree

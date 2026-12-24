@@ -7,7 +7,6 @@ import { api } from '$lib/api/client';
 import { notifications } from '$lib/stores/notifications';
 import { notifyActionFailure } from '$lib/utils/failure';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-import { createIngressMutationLock } from '$lib/utils/ingressMutation';
 import type { XrayStatus, TgWebProxyStatus, CDNDispatcherConfig } from '$lib/types';
 
 type StatusKey = 'xray' | 'tg' | 'dispatcher';
@@ -22,9 +21,6 @@ export class IngressData {
 	ingressLoaded = $state(false);
 	lanSegments = $state<{ value: string; label: string }[]>([]);
 	loadError = $state.raw<Record<StatusKey, unknown>>({ xray: null, tg: null, dispatcher: null });
-
-	/** Последовательная запись ingressInterfaces (чтение-правка-запись без потерь). */
-	readonly ingressLock = createIngressMutationLock();
 
 	// Что страница уже запросила — только это перечитывает SSE.
 	#loaded = new Set<StatusKey | 'ingress'>();

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,10 +16,13 @@ import (
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/auth"
+	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/events"
+	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 	"github.com/hoaxisr/awg-manager/internal/serveringress"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/tgwebproxy"
+	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
 func setupTestTgWebProxyHandler(t *testing.T) (*TgWebProxyHandler, *tgwebproxy.Service, *auth.SessionStore, string, string) {
@@ -1096,4 +1100,241 @@ func TestTgWebProxy_RetryRecovery(t *testing.T) {
 	if data, _ := ev.Data.(events.ResourceInvalidatedEvent); data.Resource != events.ResourceServersIngress {
 		t.Fatalf("event = %+v", ev)
 	}
+}
+
+// Отказ проверки настроек — 4xx с прежним текстом, настройки не меняются. Порт
+// нашей службы внешнему бэкенду не отдают ни здесь, ни при смене порта службы.
+func TestTgWebProxy_UpdateConfig_BadPorts(t *testing.T) {
+	handler, svc, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	backendPort, muxPort, dispPort, adminPort := testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t)
+	cfg := svc.GetInternalConfig()
+	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
+	cfg.Backend = fmt.Sprintf("127.0.0.1:%d", testutil.FreePort(t))
+	endpoints := func(port int) []tgwebproxy.WebProxyEndpoint {
+		return []tgwebproxy.WebProxyEndpoint{{ID: "ep-1", Hostname: "tg.example.com", ListenPort: port, IsCDN: true, Enabled: true, ExternalBackend: true}}
+	}
+	cfg.Endpoints = endpoints(backendPort)
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ApplyManagedIngress(tgwebproxy.ManagedIngressConfig{Enabled: true, ListenPort: muxPort, PublicHostname: "tg.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	listen := fmt.Sprintf("127.0.0.1:%d", dispPort)
+	disp := cdndispatcher.New(cdndispatcher.Config{ListenAddr: listen})
+	vless := vlessserver.New(tempDir, nil)
+	coord := serveringress.New(tempDir, vless, disp, svc)
+	handler.SetCoordinator(coord)
+	handler.SetAdminPortProvider(func() int { return adminPort })
+
+	for name, tc := range map[string]struct {
+		port     int
+		device   string
+		upstream string
+		code     int
+		text     string
+	}{
+		"порт мультиплексора": {port: muxPort, code: http.StatusBadRequest, text: "failed to update config: endpoint"},
+		"порт роутера":        {port: 79, code: http.StatusConflict, text: "служебный порт роутера"},
+		"нет выхода":          {port: backendPort, device: "awgm-none0", code: http.StatusBadRequest, text: "failed to update config: egress validation failed"},
+		"нет канала выхода":   {port: backendPort, upstream: "awgm-none0", code: http.StatusBadRequest, text: "failed to update config: egress validation failed"},
+		"порт диспетчера":     {port: dispPort, code: http.StatusConflict, text: "диспетчер"},
+		"порт VLESS":          {port: 9008, code: http.StatusConflict, text: "VLESS"},
+		"порт панели":         {port: adminPort, code: http.StatusConflict, text: "панель"},
+	} {
+		body := cfg
+		body.ListenPort, body.Endpoints, body.UpstreamDevice = muxPort, endpoints(tc.port), tc.device
+		if tc.upstream != "" {
+			body.Upstreams = []tgwebproxy.UpstreamSpec{{ID: "u", Type: tgwebproxy.UpstreamTypeDirect, Device: tc.upstream, Weight: 1, Enabled: true}}
+		}
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "http://192.168.10.1:2222/api/servers/tgwebproxy", bytes.NewReader(data))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", getValidCSRFToken(t, handler, sessionToken))
+		w := httptest.NewRecorder()
+		handler.UpdateConfig(w, req)
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) {
+			t.Errorf("%s: ждали %d с %q, получили %d: %s", name, tc.code, tc.text, w.Code, w.Body.String())
+		}
+		if got := svc.GetConfig().Endpoints[0].ListenPort; got != backendPort {
+			t.Fatalf("%s: порт бэкенда стал %d", name, got)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		handle http.HandlerFunc
+		body   string
+	}{
+		"карточка диспетчера": {NewIngressDispatcherHandler(coord, disp, vless).UpdateDispatcherConfig, fmt.Sprintf(`{"listen_addr":"127.0.0.1:%d"}`, backendPort)},
+		"настройки VLESS":     {NewVlessServerHandler(vless, coord).UpdateConfig, fmt.Sprintf(`{"enabled":true,"listen_port":%d}`, backendPort)},
+	} {
+		w := httptest.NewRecorder()
+		tc.handle(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(tc.body)))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "внешний бэкенд домена tg.example.com") {
+			t.Errorf("%s: ждали 409 с доменом, получили %d: %s", name, w.Code, w.Body.String())
+		}
+	}
+	if got := disp.GetConfig().ListenAddr; got != listen {
+		t.Errorf("диспетчер переехал на %s", got)
+	}
+}
+
+// Сохранение доменов через API: public_hostname прежней формы — первый домен, а в
+// настройке остаются все домены с маршрутом. Имя, чей маршрут Telegram ведёт на
+// другой адрес, — 409, и настройки не меняются.
+func TestTgWebProxy_UpdateConfig_Domains(t *testing.T) {
+	handler, svc, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	disp := cdndispatcher.New(cdndispatcher.Config{ListenAddr: "127.0.0.1:9009", Routes: []cdndispatcher.CDNRouteRule{
+		{Domain: "busy.example.com", RouteTelegram: true, TelegramTarget: "http://127.0.0.1:9099", Enabled: true},
+	}})
+	handler.SetCoordinator(serveringress.New(tempDir, nil, disp, svc))
+	for _, tc := range []struct {
+		second string
+		code   int
+	}{{"two.example.com", http.StatusOK}, {"busy.example.com", http.StatusConflict}, {"bad host", http.StatusBadRequest}} {
+		body := fmt.Sprintf(`{"scenario":"cdn_http","public_hostname":"one.example.com","endpoints":[{"id":"a","hostname":"one.example.com","listen_port":8084,"enabled":true},{"id":"b","hostname":%q,"listen_port":18084,"enabled":true}]}`, tc.second)
+		req := httptest.NewRequest(http.MethodPut, "http://192.168.10.1:2222/api/servers/tgwebproxy", strings.NewReader(body))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", getValidCSRFToken(t, handler, sessionToken))
+		w := httptest.NewRecorder()
+		handler.UpdateConfig(w, req)
+		if w.Code != tc.code || (tc.code != http.StatusOK && !strings.Contains(w.Body.String(), tc.second)) {
+			t.Errorf("%s: %d %s", tc.second, w.Code, w.Body.String())
+		}
+		if got := svc.GetConfig(); got.PublicHostname != "one.example.com,two.example.com" || len(got.Endpoints) != 2 || got.Endpoints[1].Hostname != "two.example.com" {
+			t.Fatalf("%s: сохранено %q %+v", tc.second, got.PublicHostname, got.Endpoints)
+		}
+		if got := disp.GetConfig().Routes; tc.code != http.StatusOK && len(got) != 1 {
+			t.Errorf("%s: после отказа маршруты %+v", tc.second, got)
+		}
+	}
+}
+
+// Новый порт мультиплексора доходит до диспетчера и переживает перезапуск, а
+// отказ оставляет обоих на прежнем: запрос через диспетчер отвечает всегда.
+func TestTgWebProxy_UpdateConfig_ListenPortReachesDispatcher(t *testing.T) {
+	handler, svc, _, sessionToken, tempDir := setupTestTgWebProxyHandler(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Owner", "backend")
+	}))
+	defer backend.Close()
+
+	oldPort, newPort, dispPort, adminPort := testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t), testutil.FreePort(t)
+	target := func(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
+	cfg := svc.GetInternalConfig()
+	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
+	cfg.Backend = fmt.Sprintf("127.0.0.1:%d", testutil.FreePort(t))
+	cfg.Endpoints = []tgwebproxy.WebProxyEndpoint{{
+		ID: "ep-1", Hostname: "tg.example.com", ListenPort: backend.Listener.Addr().(*net.TCPAddr).Port,
+		IsCDN: true, Enabled: true, ExternalBackend: true,
+	}}
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	if err := svc.ApplyManagedIngress(tgwebproxy.ManagedIngressConfig{Enabled: true, ListenPort: oldPort, PublicHostname: "tg.example.com"}); err != nil {
+		t.Fatalf("ApplyManagedIngress: %v", err)
+	}
+
+	startDispatcher := func(cfg cdndispatcher.Config) *cdndispatcher.Dispatcher {
+		t.Helper()
+		disp := cdndispatcher.NewWithDataDir(tempDir, cfg)
+		if err := disp.Start(); err != nil {
+			t.Fatalf("диспетчер: %v", err)
+		}
+		t.Cleanup(func() { _ = disp.Stop() })
+		return disp
+	}
+	disp := startDispatcher(cdndispatcher.Config{
+		Enabled:       true,
+		ListenAddr:    fmt.Sprintf("127.0.0.1:%d", dispPort),
+		TgTarget:      target(oldPort),
+		DefaultAction: "404",
+		Routes:        []cdndispatcher.CDNRouteRule{{ID: "r", Domain: "tg.example.com", RouteTelegram: true, Enabled: true}},
+	})
+	handler.SetCoordinator(serveringress.New(tempDir, nil, disp, svc))
+	handler.SetAdminPortProvider(func() int { return adminPort })
+
+	check := func(step string, disp *cdndispatcher.Dispatcher, port int) {
+		t.Helper()
+		if got := svc.GetConfig().ListenPort; got != port {
+			t.Errorf("%s: порт мультиплексора %d, ждали %d", step, got, port)
+		}
+		if got := disp.GetConfig().TgTarget; got != target(port) {
+			t.Errorf("%s: диспетчер ведёт на %s, ждали %s", step, got, target(port))
+		}
+		req, err := http.NewRequest(http.MethodGet, target(dispPort)+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "tg.example.com"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Owner") != "backend" {
+			t.Errorf("%s: через диспетчер ответ %d", step, resp.StatusCode)
+		}
+	}
+	put := func(port int) *httptest.ResponseRecorder {
+		t.Helper()
+		body := cfg
+		body.ListenPort = port
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPut, "http://192.168.10.1:2222/api/servers/tgwebproxy", bytes.NewReader(data))
+		req.Host = "192.168.10.1:2222"
+		req.Header.Set("Origin", "http://192.168.10.1:2222")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: sessionToken})
+		req.Header.Set("X-CSRF-Token", getValidCSRFToken(t, handler, sessionToken))
+		w := httptest.NewRecorder()
+		handler.UpdateConfig(w, req)
+		return w
+	}
+	check("начало", disp, oldPort)
+
+	for name, port := range map[string]int{"порт диспетчера": dispPort, "порт панели": adminPort} {
+		if w := put(port); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "порт занят") {
+			t.Errorf("%s: ждали 409 с пояснением, получили %d: %s", name, w.Code, w.Body.String())
+		}
+		check(name, disp, oldPort)
+	}
+
+	busy, err := proxyutil.Listen(fmt.Sprintf("127.0.0.1:%d", newPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := put(newPort); w.Code != http.StatusInternalServerError {
+		t.Errorf("чужой слушатель на порту: %d: %s", w.Code, w.Body.String())
+	}
+	check("отказ сервиса", disp, oldPort)
+	_ = busy.Close()
+
+	if w := put(newPort); w.Code != http.StatusOK {
+		t.Fatalf("смена порта: %d: %s", w.Code, w.Body.String())
+	}
+	check("смена порта", disp, newPort)
+	if w := put(0); w.Code != http.StatusOK {
+		t.Fatalf("порт не прислан: %d: %s", w.Code, w.Body.String())
+	}
+	check("порт не прислан", disp, newPort)
+
+	// Перезапуск панели: настройка диспетчера собирается из его файла.
+	if err := disp.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := cdndispatcher.NewWithDataDir(tempDir, cdndispatcher.Config{ListenAddr: ":9009", TgTarget: target(8085)})
+	if err := serveringress.New(tempDir, nil, restarted, nil).HydrateDispatcherRoutes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check("перезапуск", startDispatcher(restarted.GetConfig()), newPort)
 }

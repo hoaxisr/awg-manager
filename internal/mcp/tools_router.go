@@ -180,7 +180,7 @@ func registerRouterTools(s *mcp.Server, d Deps) {
 			"Subscriptions appear here as groups (subscriptionId set); so do groups that gather several subscriptions (aggregateOf set). " +
 			"runtimeKnown=false means sing-box gave no answer for that group: it exists, and nothing is known about what it is doing. " +
 			"outOfSync=true means sing-box answered and is not running the group as listed — because of a draft not applied yet (hasDraft says whether there is one), the sing-box router being switched off, or a reload in progress. " +
-			"For the members of one group, call get_singbox_outbound. A rule may also target a single proxy from list_singbox_tunnels, or the built-in direct and block.",
+			"For the members of one group, call get_singbox_outbound. A rule may also target a single proxy from list_singbox_tunnels, or the built-in direct; to block traffic, give the rule action reject instead of an outbound.",
 		Annotations: readOnly("List sing-box outbounds"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, outboundsOut, error) {
 		list, hasDraft, err := d.ListSingboxOutbounds(ctx)

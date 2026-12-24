@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,6 +25,9 @@ const (
 	// maxUpdateErr — сколько stderr от update (по строке на фид) уходит в ошибку.
 	maxUpdateErr = 512
 )
+
+// ErrNoChecksum — в списке пакетов репозитория нет контрольной суммы.
+var ErrNoChecksum = errors.New("в списке пакетов репозитория нет контрольной суммы — пакет не скачан и не установлен")
 
 // Update — `opkg update`.
 func Update(ctx context.Context, bin string) error {
@@ -97,5 +101,25 @@ func runOut(ctx context.Context, bin, dir string, args ...string) (string, error
 	if res != nil {
 		out = strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + res.Stderr)
 	}
+	if err == nil {
+		err = keptOldVersion(args[0], out)
+	}
 	return out, err
+}
+
+var missingDependency = regexp.MustCompile(`cannot find dependency (\S+) for (\S+)`)
+
+// keptOldVersion — opkg не нашёл зависимость новой версии, оставил прежнюю
+// («Package X (версия) installed in root is up to date») и вышел с 0. cmd —
+// команда opkg: кроме install и upgrade, судить не о чем.
+func keptOldVersion(cmd, out string) error {
+	if cmd != "install" && cmd != "upgrade" {
+		return nil
+	}
+	for _, m := range missingDependency.FindAllStringSubmatch(out, -1) {
+		if strings.Contains(out, "Package "+m[2]+" (") {
+			return fmt.Errorf("пакет %s остался прежней версии: в репозиториях нет зависимости %s", m[2], m[1])
+		}
+	}
+	return nil
 }

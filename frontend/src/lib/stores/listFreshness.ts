@@ -1,4 +1,5 @@
 import { get, writable } from 'svelte/store';
+import { isAbortError } from '$lib/api/clientCore';
 import { m } from '$lib/i18n';
 import { notifyActionFailure } from '$lib/utils/failure';
 
@@ -31,8 +32,9 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 		} catch (e) {
 			if (mine !== seq) return latest;
 			error.set(e);
-			// Плашка с «Повторить» может быть выше экрана. После отказа правки о сбое уже сказано.
-			if (get(loaded) && !quiet) notifyActionFailure(m.singbox_list_stale(), e);
+			// Плашка с «Повторить» может быть выше экрана. После отказа правки о сбое уже сказано,
+			// а отменённое чтение — это выход из панели, не сбой.
+			if (get(loaded) && !quiet && !isAbortError(e)) notifyActionFailure(m.singbox_list_stale(), e);
 		}
 		loading.set(false);
 		settled?.();

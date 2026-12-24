@@ -23,8 +23,10 @@
 	}
 	let { rewrites, editRows, reload, showHeader = true, hideColumnHeader = false, addMode = $bindable(false) }: Props = $props();
 
-	let editIndex = $state<number | null>(null);
-	let deleteIndex = $state<number | null>(null);
+	// Вместе с номером запоминается сама запись: список под окном может
+	// перечитаться, а сервер сверяет ту, которую человек видел.
+	let edit = $state.raw<{ index: number; rewrite: SingboxRouterDNSRewrite } | null>(null);
+	let del = $state.raw<{ index: number; rewrite: SingboxRouterDNSRewrite } | null>(null);
 	let deleteBusy = $state(false);
 
 	function requestEdit(i: number): void {
@@ -32,7 +34,7 @@
 			notifications.info(m.routing_singbox_rewrite_managed_notice());
 			return;
 		}
-		editIndex = i;
+		edit = { index: i, rewrite: rewrites[i] };
 	}
 
 	function requestDelete(i: number): void {
@@ -40,22 +42,21 @@
 			notifications.info(m.routing_singbox_rewrite_managed_notice());
 			return;
 		}
-		deleteIndex = i;
+		del = { index: i, rewrite: rewrites[i] };
 	}
 
 	async function confirmDelete(): Promise<void> {
-		if (deleteIndex === null) return;
-		const pattern = rewrites[deleteIndex]?.pattern ?? '';
+		if (del === null) return;
+		const { index, rewrite } = del;
 		deleteBusy = true;
 		try {
-			const idx = deleteIndex;
-			await editRows(() => api.singboxRouterDeleteDNSRewrite(idx));
-			notifications.success(m.routing_singbox_rewrite_deleted({ pattern }));
+			await editRows(() => api.singboxRouterDeleteDNSRewrite(index, rewrite));
+			notifications.success(m.routing_singbox_rewrite_deleted({ pattern: rewrite.pattern }));
 		} catch (e) {
-			notifyDeleteFailure(pattern, e);
+			notifyDeleteFailure(rewrite.pattern, e);
 		} finally {
 			deleteBusy = false;
-			deleteIndex = null;
+			del = null;
 		}
 	}
 </script>
@@ -155,26 +156,26 @@
 	/>
 {/if}
 
-{#if editIndex !== null}
-	{@const idx = editIndex}
+{#if edit !== null}
+	{@const { index, rewrite } = edit}
 	<DNSRewriteEditModal
-		rewrite={rewrites[idx]}
-		onClose={() => (editIndex = null)}
+		{rewrite}
+		onClose={() => (edit = null)}
 		onSave={(rw) =>
 			editRows(async () => {
-				await api.singboxRouterUpdateDNSRewrite(idx, rw);
-				editIndex = null;
+				await api.singboxRouterUpdateDNSRewrite(index, rw, rewrite);
+				edit = null;
 			})}
 	/>
 {/if}
 
 <ConfirmModal
-	open={deleteIndex !== null}
+	open={del !== null}
 	title={m.routing_singbox_rewrite_delete_title()}
-	message={deleteIndex !== null ? m.routing_singbox_rewrite_delete_message({ pattern: rewrites[deleteIndex]?.pattern ?? '' }) : ''}
+	message={del !== null ? m.routing_singbox_rewrite_delete_message({ pattern: del.rewrite.pattern }) : ''}
 	busy={deleteBusy}
 	onConfirm={confirmDelete}
-	onClose={() => { if (!deleteBusy) deleteIndex = null; }}
+	onClose={() => { if (!deleteBusy) del = null; }}
 />
 
 <style>

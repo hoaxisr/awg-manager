@@ -1,16 +1,16 @@
 import { m } from '$lib/i18n';
-import { isIPv4 } from '$lib/utils/cidr';
+import { isIPv4, isIPv6 } from '$lib/utils/cidr';
 
-/** Whether a server connect host is empty (WAN fallback) or a valid IPv4/domain. */
+/** Whether a server connect host is empty (WAN fallback) or a valid IP/domain. */
 export function isValidEndpointHost(val: string): boolean {
 	const trimmed = val.trim();
 	if (!trimmed) return true;
-	if (isIPv4(trimmed)) return true;
-	if (/^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(trimmed)) return true;
+	if (isIPv4(trimmed) || isIPv6(trimmed.replace(/^\[(.*)\]$/, '$1'))) return true;
+	if (/^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/i.test(trimmed)) return true;
 	return false;
 }
 
-/** Mirrors backend resolveWireguardClientEndpointHost + WAN fallback for UI preview. */
+/** Mirrors backend managed.ClientEndpointHost + WAN fallback for UI preview. */
 export function resolveClientEndpointHost(
 	storedEndpoint: string,
 	keenDnsDomain: string,
@@ -39,6 +39,11 @@ export function emptyEndpointPlaceholder(
 	const keen = keenDnsDomain.trim();
 	if (keen) return keen;
 	return wanIP.trim() || 'WAN IP';
+}
+
+/** IPv6 в Endpoint .conf — в скобках, иначе host:port не разобрать. */
+export function bracketIPv6Host(host: string): string {
+	return isIPv6(host) ? `[${host}]` : host;
 }
 
 /**

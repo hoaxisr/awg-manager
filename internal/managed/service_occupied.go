@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
@@ -102,6 +103,8 @@ type occupiedEntry struct {
 	// orphanComment — метка нашего маршрута пира без записи (F529): сеть
 	// занята, а снять маршрут вправе операция на том же интерфейсе.
 	orphanComment string
+	// off — подсеть выключенного интерфейса (usedSubnet.off).
+	off bool
 }
 
 // occupiedSnap — все занятые сети роутера и записей; исключение правимого
@@ -109,18 +112,34 @@ type occupiedEntry struct {
 // одного потока (восстановление сервера).
 type occupiedSnap []occupiedEntry
 
+// working — без подсетей выключенных интерфейсов: восстановлению они не помеха
+// (см. workingNeighbour).
+func (sn occupiedSnap) working() occupiedSnap {
+	return slices.DeleteFunc(slices.Clone(sn), func(e occupiedEntry) bool { return e.off })
+}
+
 // without — занятые сети без собственных сетей пира ex. Статические маршруты
 // через интерфейс правимого пира не в счёт — чужую запись (N, I) на нём сверка
 // и так не перекрывает и своей не считает. Маршрут «без записи пира» с меткой
 // самого ex — его собственный (восстановление сервера: пира ещё нет на
-// роутере, а его маршрут пережил), сверка его переиспользует (F529).
+// роутере, а его маршрут пережил), сверка его переиспользует (F529). Подсеть
+// выключенного интерфейса, с которой сети ex уже пересекаются, — тоже: иначе
+// из-за неё не прошла бы ни одна правка пира (форма шлёт сети всегда).
 func (sn occupiedSnap) without(ex PeerRef) []peersubnet.Occupied {
 	var out []peersubnet.Occupied
 	own := ""
 	if ex.PubKey != "" {
 		own = peersubnet.RouteComment(ex.PubKey)
 	}
+	held := func(e occupiedEntry) bool {
+		return slices.ContainsFunc(sn, func(o occupiedEntry) bool {
+			return ex.PubKey != "" && o.iface == ex.Iface && o.pubkey == ex.PubKey && peersubnet.Overlaps(o.Net, e.Net)
+		})
+	}
 	for _, e := range sn {
+		if e.off && held(e) {
+			continue
+		}
 		if e.route && e.iface == ex.Iface || !e.route && e.pubkey != "" && e.iface == ex.Iface && e.pubkey == ex.PubKey ||
 			e.orphanComment != "" && e.orphanComment == own && e.iface == ex.Iface {
 			continue
@@ -173,11 +192,6 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 		return nil, query.Confirmed{}, false, fmt.Errorf("list interfaces: %w", err)
 	}
 	var out occupiedSnap
-	subnetByID := map[string]*net.IPNet{}
-	for _, u := range usedSubnetsOf(ifaces, "") {
-		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: "интерфейс " + u.label}})
-		subnetByID[u.id] = u.cidr
-	}
 	for _, u := range inflight {
 		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: u.label}})
 	}
@@ -208,6 +222,16 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 	peersByID, err := s.queries.WGServers.PeersRCEach(ctx, read)
 	if err != nil {
 		return nil, query.Confirmed{}, false, err
+	}
+	// После чтения пиров: адреса выключенных берутся из того же дерева rc.
+	used, err := s.usedSubnetsOf(ctx, ifaces, "")
+	if err != nil {
+		return nil, query.Confirmed{}, false, err
+	}
+	subnetByID := map[string]*net.IPNet{}
+	for _, u := range used {
+		out = append(out, occupiedEntry{Occupied: peersubnet.Occupied{Net: u.cidr, Label: "интерфейс " + u.label}, off: u.off})
+		subnetByID[u.id] = u.cidr
 	}
 	onRouter := map[string]map[string]bool{}
 	for id, peers := range peersByID {
@@ -319,7 +343,7 @@ func (s *Service) PresetsFor(ctx context.Context, serverNet *net.IPNet, segments
 	if s.queries == nil || s.queries.Interfaces == nil {
 		return peersubnet.Presets{}, fmt.Errorf("interface store not wired")
 	}
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return peersubnet.Presets{}, fmt.Errorf("list LAN bridges: %w", err)
 	}
@@ -374,7 +398,9 @@ func (s *Service) PeerPresets(ctx context.Context, id, dns string) (peersubnet.P
 // (системный сервер берёт её через managedSvc). Иначе два параллельных
 // сохранения собирают занятые сети до записи друг друга и оба проходят с
 // пересекающимися сетями. Держится на всё «занятые → валидация → сверка с
-// роутером → запись»; правки без сетей её не берут. Возвращает unlock.
+// роутером → запись»; под ней же добавление пира, смена его адреса и подсети
+// сервера (F1037). Правки пира, не меняющие ни имени, ни адреса, ни сетей, её
+// не берут. Возвращает unlock.
 func (s *Service) LockPeerSubnets() (unlock func()) {
 	s.peerSubnetsMu.Lock()
 	return s.peerSubnetsMu.Unlock

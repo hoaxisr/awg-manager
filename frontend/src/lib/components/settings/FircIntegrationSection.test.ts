@@ -77,6 +77,11 @@ describe('карточка пакета firc в «Компонентах»', () 
 		for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled();
 	});
 
+	it('отказ с кодом — текстом из словаря', () => {
+		setStatus(st({ op: { busy: false, busyAction: '', progress: 0, error: 'сырой текст', errorCode: 'UPDATE_NO_CHECKSUM' } }));
+		render(FircIntegrationSection);
+		expect(screen.getByRole('alert')).toHaveTextContent(m.settings_update_no_checksum());
+	});
 	it('ход операции — по op.progress', () => {
 		setStatus(st({ op: { busy: true, busyAction: 'install', progress: 0.5 } }));
 		const { container } = render(FircIntegrationSection);

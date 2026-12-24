@@ -30,6 +30,7 @@ export type ResourceKey =
 	| 'deviceproxy.runtime'         // ResourceDeviceProxyRuntime
 	| 'singbox.router.staging'      // emitted by emitStagingEvent — triggers loadStaging()
 	| 'singbox.router.rules'        // emitted by emitRulesEvent — triggers singboxRouter.loadAll()
+	| 'singbox.fakeip'              // ResourceSingboxFakeIP — конфиг FakeIP; перечитывает FakeIPPageShell
 	| 'mcpKeys'                     // ResourceMcpKeys — ключи MCP-сервера
 	| 'updateSnapshots'             // ResourceUpdateSnapshots — снимки настроек перед обновлением
 	| 'bypass-set'                  // публикуется после наполнения AWGM-BYPASS (storeBypassSetOutcome)

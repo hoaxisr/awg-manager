@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
+	import { packageErrorText } from '$lib/utils/packageError';
 	import { m } from '$lib/i18n';
 	import { failureText } from '$lib/utils/failure';
 	import { Button, ConfirmModal, StatusDot } from '$lib/components/ui';
@@ -97,7 +98,7 @@
 			<div class="setting-row"><progress class="op-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
 		{/if}
 		{#if actionError || st?.op.error}
-			<div class="setting-row text-danger" role="alert">{actionError || st?.op.error}</div>
+			<div class="setting-row text-danger" role="alert">{actionError || (packageErrorText(st?.op.errorCode) ?? st?.op.error)}</div>
 		{/if}
 		{#if st?.state === 'ready' && st.selected}
 			<div class="setting-row text-secondary">{m.firc_runtime_dependency_warning()}</div>

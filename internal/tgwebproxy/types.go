@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,11 @@ var (
 	ErrDuplicateSecret = errors.New("duplicate MTProto secret")
 	ErrInvalidUpstream = errors.New("invalid upstream configuration")
 )
+
+// ConfigError — отказ до записи и запуска: неверна сама настройка.
+type ConfigError struct{ error }
+
+func (e ConfigError) Unwrap() error { return e.error }
 
 const (
 	CurrentSchemaVersion = 2
@@ -33,17 +39,14 @@ const (
 	DefaultTlsDomain      = ""
 	DefaultLegacyGraceTTL = 7 * 24 * time.Hour
 
-	CarrierModeFileHTTPS = "file-https-v1"
-
 	ScenarioDirectFakeTLS = "direct_fake_tls"
 	ScenarioCDNHTTP       = "cdn_http"
 	ScenarioDual          = "dual"
 
-	PresetCDNKeenDNS   = "cdn_keendns"
-	PresetCDNStatic    = "cdn_static"
-	PresetCDNFileHTTPS = "cdn_file_https"
-	PresetKeenDNS      = "keendns"
-	PresetStaticIP     = "static_ip"
+	PresetCDNKeenDNS = "cdn_keendns"
+	PresetCDNStatic  = "cdn_static"
+	PresetKeenDNS    = "keendns"
+	PresetStaticIP   = "static_ip"
 
 	UpstreamTypeDirect = "direct"
 	UpstreamTypeSocks5 = "socks5"
@@ -101,21 +104,6 @@ func ResolvePresetSpec(preset string) (PresetSpec, bool) {
 			ReconnectGrace:       "120s",
 			LongPollTimeout:      "20s",
 		}, true
-	case PresetCDNFileHTTPS:
-		return PresetSpec{
-			ID:                   PresetCDNFileHTTPS,
-			Title:                "CDN + File HTTPS",
-			Badge:                "CDN File HTTPS",
-			Description:          "CDN через безопасные GET-запросы с расширениями (.bin/.html) для жестких фильтров",
-			IsCDN:                true,
-			CarrierMode:          CarrierModeFileHTTPS,
-			CarrierBatchBytes:    2048,
-			MaxPendingPerSession: 16 * 1024 * 1024,
-			MaxStreamsPerSession: 128,
-			IdleTimeout:          "300s",
-			ReconnectGrace:       "120s",
-			LongPollTimeout:      "20s",
-		}, true
 	case PresetKeenDNS:
 		return PresetSpec{
 			ID:                   PresetKeenDNS,
@@ -123,8 +111,8 @@ func ResolvePresetSpec(preset string) (PresetSpec, bool) {
 			Badge:                "KeenDNS",
 			Description:          "Прямой облачный домен KeenDNS без промежуточного CDN",
 			IsCDN:                false,
-			CarrierMode:          "websocket",
-			CarrierBatchBytes:    1024 * 1024,      // 1 MiB
+			CarrierMode:          "websocket-lanes",
+			CarrierBatchBytes:    256 * 1024,       // 256 KiB (prevents HoL stalls & loopback bloat over KeenDNS Cloud)
 			MaxPendingPerSession: 32 * 1024 * 1024, // 32 MiB
 			MaxStreamsPerSession: 128,
 			IdleTimeout:          "180s",
@@ -151,12 +139,26 @@ func ResolvePresetSpec(preset string) (PresetSpec, bool) {
 	}
 }
 
+// keenDNSCloudName — имя KeenDNS или его аналога Netcraze/CrazeDNS: узел в зоне
+// keenetic, netcraze или crazedns любого домена верхнего уровня (новые зоны
+// появляются, перечня у них нет). Прямой адрес в настройках принимается без
+// проверки, поэтому узнаём и сохранённое «https://имя:порт/». Та же запись —
+// KEEN_CLOUD_NAME во фронтенде.
+var keenDNSCloudName = regexp.MustCompile(`^(?:[a-z]+://)?(?:[^\s.:/?#@\[\]]+\.)+(?:keenetic|netcraze|crazedns)\.[a-z]+\.?(?::\d+)?(?:[/?#].*)?$`)
+
+// isKeenDNSCloudHostname — есть ли в списке через запятую имя KeenDNS.
 func isKeenDNSCloudHostname(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	return strings.Contains(h, ".netcraze.club") ||
-		strings.Contains(h, ".keenetic.pro") ||
-		strings.Contains(h, ".keenetic.link") ||
-		strings.Contains(h, ".keenetic.name")
+	for _, part := range strings.Split(host, ",") {
+		if keenDNSCloudName.MatchString(strings.ToLower(strings.TrimSpace(part))) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWebSocketCarrier(mode string) bool {
+	m := strings.TrimSpace(mode)
+	return strings.EqualFold(m, "websocket") || strings.EqualFold(m, "websocket-lanes")
 }
 
 func InferEndpointPreset(ep WebProxyEndpoint, cfg Config) string {
@@ -591,7 +593,11 @@ type WebProxyStatusLink struct {
 	Description string `json:"description,omitempty"`
 	Preset      string `json:"preset,omitempty"`
 	CarrierMode string `json:"carrier_mode,omitempty"`
-	IsCDN       bool   `json:"is_cdn"`
+	// Действующие размеры: пресет плюс ограничение по ОЗУ роутера. Нет у
+	// домена с внешним бэкендом.
+	CarrierBatchBytes    int  `json:"carrier_batch_bytes,omitempty"`
+	MaxPendingPerSession int  `json:"max_pending_per_session,omitempty"`
+	IsCDN                bool `json:"is_cdn"`
 }
 
 func (c Config) GetEndpoints() []WebProxyEndpoint {
@@ -609,7 +615,7 @@ func (c Config) GetEndpoints() []WebProxyEndpoint {
 			strings.Contains(hostLower, "selcdn")
 		isExplicitDirect := strings.EqualFold(c.NetworkPreset, PresetKeenDNS) ||
 			strings.EqualFold(c.NetworkPreset, PresetStaticIP) ||
-			(c.NetworkPreset == "" && strings.EqualFold(c.CarrierMode, "websocket") && !isCDNHint)
+			(c.NetworkPreset == "" && isWebSocketCarrier(c.CarrierMode) && !isCDNHint)
 		isCDN := isCDNHint || (!isExplicitDirect && (c.Scenario == ScenarioCDNHTTP || c.Scenario == ScenarioDual))
 		return []WebProxyEndpoint{
 			{
@@ -626,6 +632,74 @@ func (c Config) GetEndpoints() []WebProxyEndpoint {
 		}
 	}
 	return nil
+}
+
+// WithHostEndpoints даёт каждому домену из PublicHostname свою запись: сервер домена
+// запускается по записи, а имени через запятую у него быть не может. Первая запись
+// переименовывается, если её домена в списке нет; новые повторяют её режим.
+func (c Config) WithHostEndpoints() Config {
+	var hosts []string
+	for _, h := range strings.Split(strings.ToLower(c.PublicHostname), ",") {
+		if h = strings.TrimSpace(h); h != "" && !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	if len(hosts) == 0 || (len(c.Endpoints) == 0 && len(hosts) == 1) {
+		return c
+	}
+	c.Endpoints = c.GetEndpoints()
+
+	var missing []string
+	for _, h := range hosts {
+		if !slices.ContainsFunc(c.Endpoints, func(ep WebProxyEndpoint) bool { return strings.EqualFold(ep.Hostname, h) }) {
+			missing = append(missing, h)
+		}
+	}
+	if len(missing) > 0 && !slices.Contains(hosts, strings.ToLower(c.Endpoints[0].Hostname)) {
+		c.Endpoints[0].Hostname, missing = missing[0], missing[1:]
+	}
+	for _, h := range missing {
+		first := c.Endpoints[0]
+		for i := len(c.Endpoints); ; i++ {
+			ep := WebProxyEndpoint{ID: fmt.Sprintf("ep-%d", i+1), Hostname: h, Preset: first.Preset, CarrierMode: first.CarrierMode, IsCDN: first.IsCDN, Enabled: true}
+			normalizeEndpointPorts(&ep, i)
+			if !slices.ContainsFunc(c.Endpoints, func(o WebProxyEndpoint) bool {
+				return o.ID == ep.ID || o.ListenPort == ep.ListenPort || o.AdminPort == ep.AdminPort || o.ListenPort == ep.AdminPort || o.AdminPort == ep.ListenPort
+			}) {
+				c.Endpoints = append(c.Endpoints, ep)
+				break
+			}
+		}
+	}
+	return c
+}
+
+// primaryIsExternal — первый домен обслуживает внешний бэкенд: встроенный
+// сервер для него не запускается, config.json и profiles.json не пишутся.
+func (c Config) primaryIsExternal() bool {
+	eps := c.GetEndpoints()
+	return len(eps) > 0 && eps[0].ExternalBackend
+}
+
+// normalizeEndpointPorts задаёт порты домена с номером i, если они не указаны
+// или попали в 8080–8999. У внешнего бэкенда порт чужой: заменяется только
+// неуказанный.
+func normalizeEndpointPorts(ep *WebProxyEndpoint, i int) bool {
+	listen, admin := 8084, 8086
+	if i > 0 {
+		listen, admin = 18084+(i-1)*3, 18086+(i-1)*3
+	}
+	bad := func(port int) bool {
+		return port <= 0 || (!ep.ExternalBackend && i > 0 && port >= 8080 && port < 9000)
+	}
+	changed := false
+	if bad(ep.ListenPort) {
+		ep.ListenPort, changed = listen, true
+	}
+	if !ep.ExternalBackend && bad(ep.AdminPort) {
+		ep.AdminPort, changed = admin, true
+	}
+	return changed
 }
 
 func (c Config) IsDirectEnabled() bool {

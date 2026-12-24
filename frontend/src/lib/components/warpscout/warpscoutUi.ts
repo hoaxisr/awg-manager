@@ -2,6 +2,8 @@
 // состояний автопилота, разбор ошибок API и форматирование времени.
 import type { BadgeVariant } from '$lib/components/ui';
 import { locale, m } from '$lib/i18n';
+import { apiErrorCode } from '$lib/api/clientCore';
+import { ispCause } from '$lib/utils/ispChoice';
 import type {
 	ProtonAccount,
 	WarpAccount,
@@ -265,12 +267,11 @@ function errorLabelByCode(code: string): string | undefined {
 /**
  * Ошибка для notifyActionFailure, SaveError и LoadError: код сканера — словами
  * панели, остальное — как есть. Ответ сервера — в `cause`, показ уберёт его под
- * «Подробности». Код клиент API кладёт в тело ответа (`body`).
+ * «Подробности».
  */
 export function warpCause(e: unknown): unknown {
-	const err = e as { message?: string; body?: { code?: string } } | null;
-	const label = errorLabelByCode(err?.body?.code ?? '');
-	if (!label) return e;
+	const label = errorLabelByCode(apiErrorCode(e) ?? '');
+	if (!label) return ispCause(e);
 	return new Error(label.charAt(0).toLowerCase() + label.slice(1), { cause: e });
 }
 

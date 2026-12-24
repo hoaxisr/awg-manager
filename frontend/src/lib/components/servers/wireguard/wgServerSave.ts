@@ -58,7 +58,7 @@ export interface WgSaveDeps {
 	>;
 	/** Снимок из ответа мутации — в стор servers. */
 	apply: (s: ServersSnapshot) => void;
-	/** «Обрабатывать правилами sing-box» — под ingressLock. */
+	/** «Обрабатывать правилами sing-box» — под замком настроек sing-box. */
 	setIngress: (id: string, enabled: boolean) => Promise<void>;
 	/**
 	 * Текущее сохранённое (стор): нетронутые поля группы basic уходят с ним,

@@ -179,6 +179,11 @@ func (g *ExposureGuard) detect(ctx context.Context, port string) (string, error)
 			return fmt.Sprintf("ip http proxy %q publishes port %s without auth", p.Name, port), nil
 		}
 	}
+	for _, p := range proxies {
+		if p.Incomplete {
+			return "", fmt.Errorf("read ip http: unexpected form of proxy %q", p.Name)
+		}
+	}
 	return "", nil
 }
 

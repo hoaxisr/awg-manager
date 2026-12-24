@@ -510,8 +510,11 @@ func (o *WarpTunnelOps) Get(ctx context.Context, mode warpscout.TargetMode, id s
 			return nil, errors.New("хранилище туннелей недоступно")
 		}
 		t, err := o.Store.Get(id)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %s", warpscout.ErrTunnelGone, id)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("туннель %s не найден", id)
+			return nil, fmt.Errorf("туннель %s не прочитан: %w", id, err)
 		}
 		ref, ok := o.managedRef(ctx, t)
 		if !ok || ref.Mode != mode {
@@ -534,6 +537,13 @@ func (o *WarpTunnelOps) Get(ctx context.Context, mode warpscout.TargetMode, id s
 		t, err := o.System.Get(ctx, id)
 		if err != nil || t == nil {
 			return nil, fmt.Errorf("системный туннель %s не найден", id)
+		}
+		// Об отсутствующем интерфейсе System.Get говорит пустой карточкой без
+		// ошибки; что его нет, решает свежий список NDMS, а не кэш.
+		if t.PublicKey == "" && o.Queries != nil && o.Queries.Interfaces != nil {
+			if _, _, present, cerr := o.Queries.Interfaces.Confirm(ctx, id); cerr == nil && !present {
+				return nil, fmt.Errorf("%w: %s", warpscout.ErrTunnelGone, id)
+			}
 		}
 		slice := []warpscout.TunnelRef{o.systemRef(t)}
 		var seedVia map[string]string
@@ -608,6 +618,11 @@ func (o *WarpTunnelOps) bindManagedVia(ctx context.Context, id, outerNDMS, outer
 	if o.Store == nil || o.Commands == nil || o.Commands.Wireguard == nil || o.Queries == nil || o.Queries.Interfaces == nil {
 		return errors.New("NDMS недоступен")
 	}
+	// Новый интерфейс мог занять номер удалённого, на который внешний туннель
+	// всё ещё ссылается, — привязка замкнула бы круг.
+	if err := validateTunnelChain(o.Store, id, outerNDMS); err != nil {
+		return err
+	}
 	if err := o.Store.Update(id, func(t *storage.AWGTunnel) error {
 		t.ISPInterface = outerNDMS
 		t.ISPInterfaceLabel = "Через " + outerLabel
@@ -669,14 +684,20 @@ func (o *WarpTunnelOps) Create(ctx context.Context, mode warpscout.TargetMode, n
 				return nil, fmt.Errorf("настроить маршрут через %s: %w", outerNDMS, err)
 			}
 		}
+		startErr := ""
 		if err := o.Svc.Start(ctx, tw.ID); err != nil {
 			// Туннель заведён — отказ старта не отменяет импорт.
-			o.warn(name, "Туннель создан, но не запущен: "+err.Error())
+			startErr = err.Error()
+			o.warn(name, "Туннель создан, но не запущен: "+startErr)
 		}
 		if o.Tunnels != nil {
 			o.Tunnels.publishTunnelList(ctx)
 		}
-		return o.Get(ctx, mode, tw.ID)
+		ref, err := o.Get(ctx, mode, tw.ID)
+		if ref != nil {
+			ref.StartError = startErr
+		}
+		return ref, err
 	case warpscout.TargetSystem:
 		if o.Commands == nil || o.Commands.Wireguard == nil {
 			return nil, errors.New("NDMS недоступен")
@@ -703,14 +724,20 @@ func (o *WarpTunnelOps) Create(ctx context.Context, mode warpscout.TargetMode, n
 				return nil, fmt.Errorf("настроить маршрут через %s: %w", outerNDMS, err)
 			}
 		}
+		startErr := ""
 		if o.Commands.Interfaces != nil {
 			if err := o.Commands.Interfaces.InterfaceUp(ctx, res.Created); err != nil {
-				o.warn(name, "Туннель создан, но не включён: "+err.Error())
+				startErr = err.Error()
+				o.warn(name, "Туннель создан, но не включён: "+startErr)
 			}
 		}
 		// Даём NDMS поднять интерфейс, чтобы ответ уже нёс его состояние.
 		time.Sleep(500 * time.Millisecond)
-		return o.Get(ctx, mode, res.Created.Name())
+		ref, err := o.Get(ctx, mode, res.Created.Name())
+		if ref != nil {
+			ref.StartError = startErr
+		}
+		return ref, err
 	}
 	return nil, fmt.Errorf("неизвестный тип туннеля %q", mode)
 }
@@ -1051,7 +1078,7 @@ func encodeASCJSON(v any) (json.RawMessage, error) {
 //     фильтр на маршруте заблокировал поток по `(src_ip, sport)`, все новые
 //     endpoint'ы будут терять пакеты, пока не сменится исходный порт (`listen-port 0`).
 //  2. Kernel-туннель без линка (`StateStarting` / `StateBroken`) правка в
-//     живой интерфейс не синхронизирует (`shouldSyncRuntime`: только Running),
+//     живой интерфейс не синхронизирует (`ShouldSyncRuntime`: только Running),
 //     поэтому такой включённый туннель перезапускается. NativeWG при смене
 //     только endpoint синхронизируется самой правкой — перезапуск ему не нужен.
 //  3. При изменении параметров обфускации AWG (или переходе на штатный WG)

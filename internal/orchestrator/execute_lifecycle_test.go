@@ -177,9 +177,8 @@ func TestExecuteDeleteKernel_KeepsRecordWhenKernelDeleteFails(t *testing.T) {
 	}
 }
 
-// LoadState: Running берётся у источника состояния СВОЕГО бэкенда, Monitoring
-// включается только у работающего с включённым pingcheck.
-func TestLoadState_RunningFromBackendAndMonitoringGate(t *testing.T) {
+// LoadState: Running берётся у источника состояния СВОЕГО бэкенда.
+func TestLoadState_RunningFromBackend(t *testing.T) {
 	store := lifecycleStore(t,
 		&storage.AWGTunnel{ID: "awg10", Name: "k-run", Enabled: true, PingCheck: &storage.TunnelPingCheck{Enabled: true}},
 		&storage.AWGTunnel{ID: "awg11", Name: "k-stop", Enabled: true, PingCheck: &storage.TunnelPingCheck{Enabled: true}},
@@ -193,17 +192,10 @@ func TestLoadState_RunningFromBackendAndMonitoringGate(t *testing.T) {
 
 	o.LoadState(context.Background())
 
-	if !o.state.tunnels["awg10"].Running || !o.state.tunnels["awg10"].Monitoring {
-		t.Errorf("awg10: Running=%v Monitoring=%v, ждали true/true",
-			o.state.tunnels["awg10"].Running, o.state.tunnels["awg10"].Monitoring)
-	}
-	if o.state.tunnels["awg11"].Running || o.state.tunnels["awg11"].Monitoring {
-		t.Errorf("awg11: Running=%v Monitoring=%v, ждали false/false",
-			o.state.tunnels["awg11"].Running, o.state.tunnels["awg11"].Monitoring)
-	}
-	if !o.state.tunnels["awg0"].Running || o.state.tunnels["awg0"].Monitoring {
-		t.Errorf("awg0: Running=%v Monitoring=%v, ждали true/false",
-			o.state.tunnels["awg0"].Running, o.state.tunnels["awg0"].Monitoring)
+	for id, want := range map[string]bool{"awg10": true, "awg11": false, "awg0": true} {
+		if got := o.state.tunnels[id].Running; got != want {
+			t.Errorf("%s: Running=%v, ждали %v", id, got, want)
+		}
 	}
 }
 

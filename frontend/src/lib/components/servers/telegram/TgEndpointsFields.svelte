@@ -3,21 +3,24 @@
 	// описание и включение каждого домена. Правит черновик владельца.
 	import { m } from '$lib/i18n';
 	import { Dropdown, Input, Toggle, type DropdownOption } from '$lib/components/ui';
-	import type { TgNetworkPreset, TgWebProxyConfig, WebProxyEndpoint } from '$lib/types';
-	import { WEBPROXY_PRESETS, getPresetMeta, newEndpoint } from '../telegram-proxy/tgProxyModel';
+	import type { TgNetworkPreset, TgWebProxyConfig, WebProxyEndpoint, WebProxyStatusLink } from '$lib/types';
+	import { DIRECT_CARRIERS, WEBPROXY_PRESETS, endpointSpecs, getPresetMeta, newEndpoint } from '../telegram-proxy/tgProxyModel';
 
 	interface Props {
 		endpoints: WebProxyEndpoint[];
 		/** Сохранённый конфиг: сценарий и пресет для нового домена. */
 		config: TgWebProxyConfig;
+		/** Действующие на роутере размеры доменов. */
+		webProxies?: WebProxyStatusLink[];
 		disabled?: boolean;
 	}
 
-	let { endpoints = $bindable([]), config, disabled = false }: Props = $props();
+	let { endpoints = $bindable([]), config, webProxies, disabled = false }: Props = $props();
 
 	const presetOptions = $derived<DropdownOption<TgNetworkPreset>[]>(
-		WEBPROXY_PRESETS.map((p) => ({ value: p.id, label: p.label(), description: `${p.subtitle()} — ${p.specs()}` })),
+		WEBPROXY_PRESETS.map((p) => ({ value: p.id, label: p.label(), description: p.subtitle() })),
 	);
+	const carrierOptions = $derived(DIRECT_CARRIERS.map((c) => ({ value: c.mode, label: c.label() })));
 
 	function setPreset(ep: WebProxyEndpoint, id: TgNetworkPreset): void {
 		const meta = getPresetMeta(id);
@@ -34,6 +37,7 @@
 <h3 class="editor-group-title">{m.servers_tg_domains_title()}</h3>
 <p class="kv-desc">{m.servers_tg_domains_desc()}</p>
 {#each endpoints as ep, idx (ep.id || idx)}
+	{@const meta = getPresetMeta(ep.preset)}
 	<div class="tg-endpoint">
 		<div class="tg-endpoint-head">
 			<b>
@@ -50,12 +54,24 @@
 		<Toggle label={m.servers_tg_domain_enabled()} checked={ep.enabled} {disabled} onchange={(v) => (ep.enabled = v)} />
 		<Dropdown
 			label={m.servers_tg_domain_scheme()}
-			value={getPresetMeta(ep.preset).id}
+			value={meta.id}
 			options={presetOptions}
+			hint={endpointSpecs(ep, meta, webProxies)}
 			{disabled}
 			fullWidth
 			onchange={(v) => setPreset(ep, v)}
 		/>
+		{#if !meta.is_cdn}
+			<Dropdown
+				label={m.servers_tg_carrier_label()}
+				help={m.servers_tg_carrier_hint()}
+				value={ep.carrier_mode || meta.carrier_mode}
+				options={carrierOptions}
+				{disabled}
+				fullWidth
+				onchange={(v) => (ep.carrier_mode = v)}
+			/>
+		{/if}
 		<div class="tg-endpoint-grid">
 			<Input
 				label={m.servers_tg_domain_label()}

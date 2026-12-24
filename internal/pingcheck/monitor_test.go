@@ -126,7 +126,7 @@ func TestSensorTick_KernelRepairsExactlyAtThreshold(t *testing.T) {
 		t.Fatalf("лечение обязано повториться на 6-м провале — счётчик обнулён ПОЛНОСТЬЮ: %d", n)
 	}
 	if len(rec.calls) != 0 {
-		t.Fatalf("endpoint — IP, команд быть не должно, тем более ip link: %v", rec.calls)
+		t.Fatalf("устройства нет, команд быть не должно, тем более ip link: %v", rec.calls)
 	}
 }
 
@@ -184,10 +184,32 @@ func TestSensorTick_ReappliesEndpointWithoutLinkToggle(t *testing.T) {
 	s.sensorTick(m, config)
 
 	want := [][]string{
-		{"/opt/sbin/awg", "set", "opkgtun7", "peer", "pk-awg7", "endpoint", "203.0.113.9:51820"},
+		{"/opt/sbin/awg", "set", "opkgtun7", "listen-port", "0", "peer", "pk-awg7", "endpoint", "203.0.113.9:51820"},
 	}
 	if !reflect.DeepEqual(rec.calls, want) {
 		t.Fatalf("лечение с переехавшим endpoint:\n got %v\nwant %v", rec.calls, want)
+	}
+}
+
+// Endpoint — IP: переприменять нечего, но исходный порт меняется всё равно —
+// иначе у туннеля вне политик на пороге не происходило ничего (#1474).
+func TestSensorTick_RenewsSourcePortWithIPEndpoint(t *testing.T) {
+	orig := httpprobe.Client
+	t.Cleanup(func() { httpprobe.Client = orig })
+	httpprobe.Client = alwaysFailDoer{}
+	s, m, config, rec := newKernelSensorService(t)
+	stubDeviceExists(t, true)
+
+	s.sensorTick(m, config)
+	s.sensorTick(m, config)
+	if len(rec.calls) != 0 {
+		t.Fatalf("до порога команд быть не должно: %v", rec.calls)
+	}
+	s.sensorTick(m, config)
+
+	want := [][]string{{"/opt/sbin/awg", "set", "opkgtun7", "listen-port", "0"}}
+	if !reflect.DeepEqual(rec.calls, want) {
+		t.Fatalf("лечение с IP-endpoint:\n got %v\nwant %v", rec.calls, want)
 	}
 }
 

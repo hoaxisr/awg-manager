@@ -53,3 +53,14 @@ it('два клиента подряд: ответ по одному не сни
 	answers.get('b')!();
 	await waitFor(() => expect(busy()).toEqual([false, false]));
 });
+
+it('роутер отказал — переключатель показывает сохранённое', async () => {
+	const route = { id: 'r1', clientIp: '192.168.1.5', clientHostname: 'nas', tunnelId: 't1', fallback: 'drop', enabled: true } as ClientRoute;
+	h.api.listClientRoutes.mockResolvedValue([route]);
+	h.api.toggleClientRoute.mockRejectedValue(new Error('занято'));
+	const { container } = render(ClientRoutesTab, { props: { clientRoutes: [route], policyDevices: [], routingTunnels: [] } });
+	await fireEvent.click(screen.getByRole<HTMLInputElement>('checkbox'));
+	expect(h.api.toggleClientRoute).toHaveBeenCalledExactlyOnceWith('r1', false);
+	await waitFor(() => expect(container.querySelector('.toggle-container.loading')).toBeNull());
+	expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+});

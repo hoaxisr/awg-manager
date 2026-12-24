@@ -74,7 +74,7 @@
 				? kind === 'managed'
 					? (peer as ManagedPeer).tunnelIP
 					: systemPeerTunnelIP(peer)
-				: suggestNextPeerIP(server.address, usedIPs),
+				: suggestNextPeerIP(server.address, server.mask, usedIPs),
 			dns,
 			useRouterDNS: !!peer && !!props.routerIP && dns === props.routerIP,
 			clientAllowedIPs: formatClientAllowedIPs(peer?.clientAllowedIPs ?? ''),

@@ -89,7 +89,7 @@ describe('ExpertPanel: правка прошла, список не перечи
 		await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 2 })));
 		await waitFor(() => expect(said(error)).toContain(outdated));
 		await settled();
-		expect(h.api.singboxRouterDeleteRule).toHaveBeenCalledExactlyOnceWith(1);
+		expect(h.api.singboxRouterDeleteRule).toHaveBeenCalledExactlyOnceWith(1, rule('b.example'));
 		expect(h.api.singboxRouterMoveRule).not.toHaveBeenCalled();
 
 		down = null;
@@ -140,7 +140,7 @@ describe('ExpertPanel: правка прошла, список не перечи
 
 		await fireEvent.click(within(dialog).getByRole('button', { name: m.common_save() }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-		expect(h.api.singboxRouterUpdateDNSRewrite).toHaveBeenCalledExactlyOnceWith(1, { pattern: 'tv.lan', ips: ['10.0.0.9'] });
+		expect(h.api.singboxRouterUpdateDNSRewrite).toHaveBeenCalledExactlyOnceWith(1, { pattern: 'tv.lan', ips: ['10.0.0.9'] }, rewrite('tv.lan'));
 	});
 });
 

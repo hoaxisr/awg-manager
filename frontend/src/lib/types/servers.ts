@@ -18,6 +18,8 @@ export interface WireguardServer {
 	natMode?: 'full' | 'internet-only' | 'none';
 	policy?: string;
 	keenDnsDomain?: string;
+	/** Имя KeenDNS ведёт на сам роутер: только тогда оно попадает в .conf. */
+	keenDnsDirect?: boolean;
 	/** User-configured connect host for client .conf; empty = WAN IP at generation. */
 	endpoint?: string;
 	builtIn?: boolean;
@@ -203,6 +205,9 @@ export interface ManagedServerExport {
 	dns?: string;
 	mtu?: number;
 	natEnabled?: boolean;
+	natMode?: 'full' | 'internet-only' | 'none';
+	natStaticWans?: string[];
+	lanSegments?: string[];
 	policy?: string;
 	privateKey?: string;
 	i1?: string;
@@ -235,6 +240,8 @@ export interface RestoreOutcome {
 	addedPeers?: number;
 	conflicts?: string[];
 	error?: string;
+	/** Сервер восстановлен, но не полностью (не сохранились параметры обфускации). */
+	warning?: string;
 }
 
 export interface ManagedServerRestoreResponse {
@@ -242,7 +249,7 @@ export interface ManagedServerRestoreResponse {
 }
 
 export interface ManagedServerDriftResponse {
-	drift: ManagedServerExport[];
+	drift: { interfaceName: string }[];
 }
 
 // #endregion
@@ -314,7 +321,7 @@ export interface XrayShareLinks {
 	uuid: string;
 }
 
-export type TgNetworkPreset = 'cdn_keendns' | 'cdn_static' | 'cdn_file_https' | 'keendns' | 'static_ip';
+export type TgNetworkPreset = 'cdn_keendns' | 'cdn_static' | 'keendns' | 'static_ip';
 
 export interface WebProxyEndpoint {
 	id: string;
@@ -335,6 +342,9 @@ export interface WebProxyStatusLink {
 	description?: string;
 	preset?: TgNetworkPreset | string;
 	carrier_mode?: string;
+	/** Действующие размеры с учётом ОЗУ роутера; есть только в status, у домена с внешним бэкендом их нет. */
+	carrier_batch_bytes?: number;
+	max_pending_per_session?: number;
 	is_cdn: boolean;
 }
 
@@ -476,6 +486,8 @@ export interface CDNDispatcherConfig {
 	xray_target: string;
 	tg_target: string;
 	routes: CDNRouteRule[];
+	/** В запросе: маршруты до правки. Разошлись с текущими — 409 ROUTES_CHANGED. */
+	expected_routes?: CDNRouteRule[];
 	default_action?: '404' | 'reject';
 	public_hostname?: string;
 	xray_public_host?: string;

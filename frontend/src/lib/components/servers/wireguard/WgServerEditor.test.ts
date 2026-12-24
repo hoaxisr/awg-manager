@@ -97,6 +97,7 @@ function mount(over: Record<string, unknown> = {}) {
 		lanSegmentOptions: [{ value: 'Home', label: 'Home' }],
 		wanIP: '203.0.113.7',
 		wanFailed: false,
+		keenDns: '',
 		routerIP: '192.168.1.1',
 		existingListenPorts: [51820],
 		supportsAwg31: false,
@@ -289,6 +290,23 @@ describe('WgServerEditor: managed', () => {
 		await save();
 		expect(screen.getByText(m.servers_edit_endpoint_invalid())).toBeTruthy();
 		expect(api.updateManagedServer).not.toHaveBeenCalled();
+	});
+
+	it('негодный адрес прежних версий не мешает править остальное', async () => {
+		setStore(snapshot({ managed: [managed({ endpoint: 'not a host!' })] }));
+		api.updateManagedServer.mockResolvedValue(snapshot({ managed: [managed()] }));
+		mount();
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>('MTU'), { target: { value: '1300' } });
+		await save();
+		await waitFor(() => expect(api.updateManagedServer).toHaveBeenCalled());
+	});
+
+	it('без адреса в поле — имя KeenDNS при прямом доступе, иначе WAN IP', async () => {
+		const { rerender } = mount();
+		const field = () => screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
+		expect(field().placeholder).toBe('203.0.113.7');
+		await rerender({ keenDns: 'me.keenetic.pro' });
+		expect(field().placeholder).toBe('me.keenetic.pro');
 	});
 
 	it.each([

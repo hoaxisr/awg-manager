@@ -138,6 +138,10 @@ describe('warpscoutUi', () => {
 			reason: 'модуль сканера awgm-warpscout не установлен',
 			details: 'модуль сканера awgm-warpscout не найден',
 		});
+		// Цепочка туннелей — словами панели; ответ сервера повторил бы то же самое.
+		expect(failure(warpCause(await refused('TUNNEL_CHAIN_CYCLE', 'ответ сервера')))).toEqual({
+			reason: m.tunnel_detail_isp_cycle(),
+		});
 	});
 
 	it('formatUptime counts by the clock of the router, not of the browser', () => {

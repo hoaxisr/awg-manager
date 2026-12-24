@@ -31,6 +31,7 @@ vi.mock('$lib/stores/servers', async () => {
 	};
 });
 
+import { servers } from '$lib/stores/servers';
 import WgServerSection from './WgServerSection.svelte';
 
 function managed(over: Partial<ManagedServer> = {}): ManagedServer {
@@ -75,6 +76,7 @@ const down: ManagedServerStats = { status: 'down', peers: [] };
 const common = {
 	wanIP: '203.0.113.7',
 	wanFailed: false,
+	keenDns: '',
 	routerIP: '192.168.1.1',
 	lanSegmentOptions: [{ value: 'Home', label: 'Домашняя сеть' }],
 };
@@ -141,6 +143,24 @@ describe('WgServerSection: managed', () => {
 	it('адрес для клиентов без endpoint — WAN IP страницы', () => {
 		mountManaged(up, managed({ endpoint: '' }));
 		expect(screen.getByText('203.0.113.7:51820')).toBeTruthy();
+	});
+
+	it('без endpoint, KeenDNS с прямым доступом — его имя, как в .conf', () => {
+		mountManaged(up, managed({ endpoint: '' }), { keenDns: 'me.keenetic.pro' });
+		expect(screen.getByRole('link', { name: 'me.keenetic.pro:51820' })).toBeTruthy();
+	});
+
+	it('IPv6 в адресе для клиентов — в скобках', () => {
+		mountManaged(up, managed({ endpoint: '2001:db8::1' }));
+		expect(screen.getByText('[2001:db8::1]:51820')).toBeTruthy();
+	});
+
+	it('роутер ещё не показал новое состояние — переключатель уже в выбранном положении', async () => {
+		api.setManagedServerEnabled.mockResolvedValue({ servers: [], managed: [managed()], managedStats: { Wireguard5: up } });
+		mountManaged(up);
+		await fireEvent.click(within(heading()).getByRole('checkbox'));
+		await waitFor(() => expect(servers.applyMutationResponse).toHaveBeenCalled());
+		expect(vi.mocked(servers.applyMutationResponse).mock.calls[0][0].managedStats.Wireguard5.status).toBe('down');
 	});
 
 	it('WAN IP не определился и endpoint пуст — «—» и пояснение, без «:порт»', () => {

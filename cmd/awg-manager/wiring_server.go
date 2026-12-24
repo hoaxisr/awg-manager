@@ -40,6 +40,28 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/vlessserver"
 )
 
+func (a *app) newCDNDispatcher() *cdndispatcher.Dispatcher {
+	d := cdndispatcher.New(cdndispatcher.Config{
+		ListenAddr:     ":9009",
+		XrayTarget:     "http://127.0.0.1:9008",
+		TgTarget:       "http://127.0.0.1:8085",
+		PublicHostname: "",
+		XrayPathPrefix: "/cdn-bridge",
+	})
+	d.SetAppLogger(a.loggingService)
+	d.SetHTTPProxies(a.ndmsQueries.HTTPProxy, a.ndmsCommands.HTTPProxy)
+	return d
+}
+
+// newTgWebProxy собирает Telegram-прокси и отдаёт диспетчеру его мультиплексор:
+// запросы к нему идут в процессе, без второго соединения через loopback.
+func (a *app) newTgWebProxy(onReload func()) *tgwebproxy.Service {
+	s := tgwebproxy.New(a.dataDir, onReload)
+	s.SetAppLogger(a.loggingService)
+	a.cdnDispatcher.SetInProcessTgMux(s.MuxHandler())
+	return s
+}
+
 // setupServer registers routing snapshot providers and constructs the HTTP
 // server with its dependency set.
 func (a *app) setupServer() {
@@ -70,17 +92,7 @@ func (a *app) setupServer() {
 	}
 
 	// Initialize CDN Dispatcher, Xray Server and TG Web Proxy
-	cdnDisp := cdndispatcher.New(cdndispatcher.Config{
-		ListenAddr:     ":9009",
-		XrayTarget:     "http://127.0.0.1:9008",
-		TgTarget:       "http://127.0.0.1:8085",
-		PublicHostname: "",
-		XrayPathPrefix: "/cdn-bridge",
-	})
-	if a.ndmsTransportClient != nil {
-		cdnDisp.SetRCI(a.ndmsTransportClient)
-	}
-	a.cdnDispatcher = cdnDisp
+	a.cdnDispatcher = a.newCDNDispatcher()
 
 	onReload := func() {
 		a.bootLog.Info("ingress", "on_reload", "service state changed")
@@ -93,8 +105,7 @@ func (a *app) setupServer() {
 	if a.sbOrch != nil {
 		a.vlessServerService.SetOrchestrator(a.sbOrch)
 	}
-	a.tgWebProxyService = tgwebproxy.New(a.dataDir, onReload)
-	a.tgWebProxyService.SetAppLogger(a.loggingService)
+	a.tgWebProxyService = a.newTgWebProxy(onReload)
 
 	// Cross-Component Ingress Coordinator and Crash Recovery
 	a.ingressCoordinator = serveringress.New(a.dataDir, a.vlessServerService, a.cdnDispatcher, a.tgWebProxyService)

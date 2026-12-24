@@ -139,9 +139,10 @@ func TestApplyDiffNWG_WritesThenKmodSlot_TwoLists(t *testing.T) {
 	}
 }
 
-// F557: замена конфига работающего nativewg (RequireIface, Stop, синхронизация,
-// Start) — один список (было 3).
-func TestReplaceConfigNWG_Running_OneList(t *testing.T) {
+// F557: замена конфига nativewg (RequireIface и синхронизация) — один список.
+// Остановку и запуск ведёт вызывающий через оркестратор: свой Start в замене
+// прятал бы отказ от него и от пользователя (F1046).
+func TestReplaceConfigNWG_OneList_NoLifecycle(t *testing.T) {
 	op, f, bodies := nwgOnOracle(t)
 	s, _ := serviceWithStore(t)
 	s.nwgOperator = op
@@ -155,9 +156,8 @@ func TestReplaceConfigNWG_Running_OneList(t *testing.T) {
 	if err := s.ReplaceConfig(context.Background(), "awg20", sampleConf, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Stop работающего туннеля — `interface Wireguard0 up:false` батчем.
-	if !anyContains(bodies(), `"up":false`) {
-		t.Fatalf("Stop не прошёл (туннель не признан работающим): %v", bodies())
+	if anyContains(bodies(), `"up"`) {
+		t.Fatalf("замена сама трогает up: %v", bodies())
 	}
 	if got := f.ListCalls() - lists; got != 1 {
 		t.Fatalf("ReplaceConfig работающего: %d списков, want 1", got)

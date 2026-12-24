@@ -6,6 +6,7 @@
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
+	import { apiErrorCode } from '$lib/api/clientCore';
 	import { notifications } from '$lib/stores/notifications';
 	import { SaveError } from '$lib/components/layout';
 	import { Button, Dropdown, EditorShell, RowMenuItem } from '$lib/components/ui';
@@ -24,14 +25,17 @@
 
 	let { config, onclose, onsaved }: Props = $props();
 
-	const opened = untrack(() => ({
-		routes: (config.routes ?? []).map((r) => ({ ...r })),
+	const snapshot = (cfg: CDNDispatcherConfig) => ({
+		routes: (cfg.routes ?? []).map((r) => ({ ...r })),
+		// Той же давности, что и маршруты: по нему сервер переводит их цели на новый порт.
+		tgTarget: cfg.tg_target,
 		// Пустое на роутере значит 404 (так и показывает раздел).
-		defaultAction: config.default_action === 'reject' ? ('reject' as const) : ('404' as const),
-		xrayPathPrefix: config.xray_path_prefix || '/cdn-bridge',
-	}));
-	let routes = $state<CDNRouteRule[]>(opened.routes.map((r) => ({ ...r })));
-	let defaultAction = $state(opened.defaultAction);
+		defaultAction: cfg.default_action === 'reject' ? ('reject' as const) : ('404' as const),
+		xrayPathPrefix: cfg.xray_path_prefix || '/cdn-bridge',
+	});
+	let opened = $state.raw(untrack(() => snapshot(config)));
+	let routes = $state<CDNRouteRule[]>(untrack(() => opened.routes.map((r) => ({ ...r }))));
+	let defaultAction = $state(untrack(() => opened.defaultAction));
 
 	const routesChanged = $derived(JSON.stringify(routes) !== JSON.stringify(opened.routes));
 	const actionChanged = $derived(defaultAction !== opened.defaultAction);
@@ -72,6 +76,19 @@
 		routeTarget = null;
 	}
 
+	/** Маршруты сменили без нас: показать свежие вместо черновика, вернуть текст отказа. */
+	async function reload(): Promise<unknown> {
+		try {
+			opened = snapshot(await api.getDispatcherConfig());
+		} catch (e) {
+			return e;
+		}
+		routes = opened.routes.map((r) => ({ ...r }));
+		defaultAction = opened.defaultAction;
+		onsaved();
+		return new Error(m.servers_cdn_routes_changed());
+	}
+
 	async function save(): Promise<void> {
 		if (busy) return;
 		if (!dirty) {
@@ -84,7 +101,8 @@
 			const fresh = await api.getDispatcherConfig();
 			const updated = await api.updateDispatcherConfig({
 				...fresh,
-				...(routesChanged ? { routes } : {}),
+				// По маршрутам до правки сервер узнаёт, что их сменили без нас.
+				...(routesChanged ? { routes, tg_target: opened.tgTarget, expected_routes: opened.routes } : {}),
 				...(actionChanged ? { default_action: defaultAction } : {}),
 			});
 			if (updated.warning) notifications.warning(updated.warning);
@@ -92,7 +110,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
-			saveError = e;
+			saveError = apiErrorCode(e) === 'ROUTES_CHANGED' ? await reload() : e;
 		} finally {
 			busy = false;
 		}

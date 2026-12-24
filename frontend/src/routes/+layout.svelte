@@ -27,6 +27,7 @@
 	import { applySystemStats } from '$lib/stores/systemStats';
 	import { updateAvailable } from '$lib/stores/updateAvailable';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
+	import { reloadStaleSingboxLists } from '$lib/stores/singboxStaleList';
 	import { fakeipTransition } from '$lib/stores/fakeipTransition';
 	import { invalidateResource, invalidateAll } from '$lib/stores/storeRegistry';
 	import { setDeviceProxyMissingTarget, clearDeviceProxyMissingTarget } from '$lib/stores/deviceproxy';
@@ -46,6 +47,7 @@
 
 	let { children }: { children: Snippet } = $props();
 
+	reloadStaleSingboxLists();
 	let booting = $state(false);
 
 	let backendOffline = $derived(!$serverOnline);

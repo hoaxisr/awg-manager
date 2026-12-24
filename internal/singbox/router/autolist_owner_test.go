@@ -80,7 +80,7 @@ func TestAutolistOwnerMoveProtectionAndWriterRepair(t *testing.T) {
 		t.Fatalf("owner rule missing: %+v", before)
 	}
 	for _, move := range [][2]int{{0, 1}, {1, 0}} {
-		if err := svc.MoveRule(ctx, move[0], move[1]); !errors.Is(err, ErrRuleProtected) {
+		if err := svc.MoveRule(ctx, move[0], move[1], nil); !errors.Is(err, ErrRuleProtected) {
 			t.Fatalf("MoveRule(%d,%d)=%v", move[0], move[1], err)
 		}
 	}
@@ -91,7 +91,7 @@ func TestAutolistOwnerMoveProtectionAndWriterRepair(t *testing.T) {
 
 	repaired := owner
 	repaired.Outbound = "direct"
-	if err := svc.UpdateRule(ctx, ownerIndex, repaired); err != nil {
+	if err := svc.UpdateRule(ctx, ownerIndex, repaired, nil); err != nil {
 		t.Fatalf("writer owner repair was rejected: %v", err)
 	}
 }
@@ -110,7 +110,7 @@ func TestAutolistOwnerCannotBeCrossedByWideMove(t *testing.T) {
 		}
 	}
 	for _, move := range [][2]int{{0, 2}, {2, 0}} {
-		if err := svc.MoveRule(ctx, move[0], move[1]); !errors.Is(err, ErrRuleProtected) {
+		if err := svc.MoveRule(ctx, move[0], move[1], nil); !errors.Is(err, ErrRuleProtected) {
 			t.Fatalf("MoveRule(%d,%d)=%v", move[0], move[1], err)
 		}
 		if err := svc.MoveUserRule(ctx, move[0], move[1], nil); !errors.Is(err, ErrRuleProtected) {

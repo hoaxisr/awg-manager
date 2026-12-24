@@ -326,7 +326,7 @@
 		{/if}
 
 		{#if config}
-			<TgEndpointsFields bind:endpoints={draft.endpoints} {config} disabled={busy} />
+			<TgEndpointsFields bind:endpoints={draft.endpoints} {config} webProxies={status.web_proxies} disabled={busy} />
 		{/if}
 
 		<h3 class="editor-group-title">{m.servers_tg_group_upstreams()}</h3>

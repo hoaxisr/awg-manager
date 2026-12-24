@@ -54,12 +54,14 @@
 		wanIP: string;
 		/** Запрос WAN IP страницы не удался. */
 		wanFailed: boolean;
+		/** Имя KeenDNS при прямом доступе: сервер без своего адреса отдаёт клиентам его. */
+		keenDns: string;
 		/** LAN-адрес роутера — в пояснении к режимам NAT. */
 		routerIP: string;
 		/** Порты всех серверов — для подсказки свободного при создании. */
 		existingListenPorts: number[];
 		supportsAwg31: boolean;
-		/** Запись ingressInterfaces под ingressLock. */
+		/** Запись ingressInterfaces под замком настроек sing-box. */
 		setIngress: (ref: string, enabled: boolean) => Promise<void>;
 		onclose: () => void;
 	}
@@ -73,6 +75,7 @@
 		lanSegmentOptions,
 		wanIP,
 		wanFailed,
+		keenDns,
 		routerIP,
 		existingListenPorts,
 		supportsAwg31,
@@ -232,7 +235,6 @@
 					name: managedLive?.description || systemLive?.description || id || '',
 				}),
 	);
-	const keenDns = $derived(systemLive?.keenDnsDomain ?? '');
 	const natOn = $derived(draft.natMode !== 'none');
 
 	// Имя интерфейса ядра системного сервера — с момента открытия. id (имя NDMS)
@@ -270,7 +272,11 @@
 
 	async function save(): Promise<void> {
 		saveError = null;
-		endpointError = isValidEndpointHost(draft.endpoint) ? '' : () => m.servers_edit_endpoint_invalid();
+		// Негодное значение прежних версий не мешает править остальное.
+		endpointError =
+			draft.endpoint === baseline?.endpoint || isValidEndpointHost(draft.endpoint)
+				? ''
+				: () => m.servers_edit_endpoint_invalid();
 		// Негодный порт — поле уже показывает ошибку, запроса нет.
 		if (endpointError || mtuError || busy || !isValidPort(draft.listenPort)) return;
 		busy = true;
@@ -358,7 +364,7 @@
 		label={m.servers_wg_row_endpoint()}
 		id="wg-srv-endpoint"
 		help={kind === 'managed' ? m.servers_edit_endpoint_hint() : emptyEndpointDescription(keenDns)}
-		placeholder={kind === 'managed' ? wanIP || 'WAN IP' : emptyEndpointPlaceholder(keenDns, wanIP)}
+		placeholder={emptyEndpointPlaceholder(keenDns, wanIP)}
 		spellcheck={false}
 		autocomplete="off"
 		error={uiText(endpointError)}

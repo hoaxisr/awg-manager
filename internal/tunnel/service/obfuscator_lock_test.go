@@ -132,11 +132,9 @@ func (f *fakeRelay) Stop(id string) error  { delete(f.alive, id); return nil }
 func (f *fakeRelay) Alive(id string) bool  { return f.alive[id] }
 func (f *fakeRelay) Backend(string) string { return "" }
 
-// Замена конфигурации у работающего обфусцированного туннеля обязана оставить
-// в записи адрес target'а: по нему после рестарта демона снимается host-route.
-// Раньше адрес возвращал второй проход SyncObfuscator — теперь он берётся у
-// оператора, и без этой проверки правку можно было бы молча выбросить.
-func TestReplaceConfig_PersistsObfuscatorTargetIP(t *testing.T) {
+// Замена конфигурации обфусцированного туннеля обязана оставить в записи адрес
+// target'а: по нему снимается прежний host-route.
+func TestReplaceConfig_KeepsObfuscatorTargetIP(t *testing.T) {
 	op := nwgOperatorOnStub(t)
 	op.SetObfuscator(&fakeRelay{})
 	dir := t.TempDir()
@@ -145,8 +143,9 @@ func TestReplaceConfig_PersistsObfuscatorTargetIP(t *testing.T) {
 
 	if err := store.Create(&storage.AWGTunnel{
 		ID: "awg20", Name: "obf", Backend: "nativewg", Enabled: true, NWGIndex: 0,
-		Interface: storage.AWGInterface{Address: "10.9.0.2/32", MTU: 1420, PrivateKey: "k"},
-		Peer:      storage.AWGPeer{PublicKey: "PUB", Endpoint: "127.0.0.1:39000"},
+		Interface:          storage.AWGInterface{Address: "10.9.0.2/32", MTU: 1420, PrivateKey: "k"},
+		Peer:               storage.AWGPeer{PublicKey: "PUB", Endpoint: "127.0.0.1:39000"},
+		ResolvedEndpointIP: "203.0.113.9",
 		Obfuscator: &storage.Obfuscator{
 			Flavor: storage.ObfuscatorFlavorPhobos, Target: "203.0.113.9:51820",
 			Key: "k", Masking: "STUN", MaxDummy: 4, LocalPort: 39000,
@@ -261,10 +260,7 @@ obfuscate-bytes = 16
 	if saved.Peer.PublicKey != "hOPHc7ZBk0dGrLLDFrCG7WHYzZ8SS5xBWMzOJ9CkNFo=" {
 		t.Fatalf("пир не из нового .conf: %q", saved.Peer.PublicKey)
 	}
-	if relay.last != want || relay.lastIP != "203.0.113.10" {
-		t.Fatalf("релей перезапущен с %+v / %q", relay.last, relay.lastIP)
-	}
-	if saved.ResolvedEndpointIP != "203.0.113.10" {
-		t.Fatalf("адрес нового target'а не сохранён: %q", saved.ResolvedEndpointIP)
+	if relay.lastIP != "" {
+		t.Fatalf("замена сама запустила релей: %+v", relay.last)
 	}
 }

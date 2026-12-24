@@ -86,6 +86,8 @@ type ServerListenHandler struct {
 	// onListenChanged — порт подтверждён и сохранён: сателлиты с фиксированным
 	// -router должны перезапуститься на новом адресе.
 	onListenChanged func() error
+	// checkPort — отказ занять порт, на который уже ведёт другая настройка.
+	checkPort func(port int) error
 }
 
 // NewServerListenHandler constructs the handler.
@@ -101,6 +103,11 @@ func NewServerListenHandler(ctrl ServerListenController, settings *storage.Setti
 // фиксированным -router ходят по старому адресу, пока их не перезапустить.
 func (h *ServerListenHandler) SetOnListenChanged(fn func() error) {
 	h.onListenChanged = fn
+}
+
+// SetPortChecker задаёт проверку нового порта до его применения.
+func (h *ServerListenHandler) SetPortChecker(fn func(port int) error) {
+	h.checkPort = fn
 }
 
 // notifyListenChanged зовёт хук в горутине: перезапуск сателлита не должен
@@ -160,6 +167,7 @@ func (h *ServerListenHandler) State(w http.ResponseWriter, r *http.Request) {
 //	@Success		200		{object}	ServerListenChangeResponse
 //	@Failure		400		{object}	APIErrorEnvelope
 //	@Failure		405		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Router			/server/listen/change [post]
 func (h *ServerListenHandler) Change(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -178,6 +186,12 @@ func (h *ServerListenHandler) Change(w http.ResponseWriter, r *http.Request) {
 	for _, iface := range req.Interfaces {
 		if iface == "" {
 			response.Error(w, "пустое имя интерфейса", "INVALID_INTERFACE")
+			return
+		}
+	}
+	if current, _, _, _, _ := h.ctrl.ListenState(); h.checkPort != nil && req.Port != current {
+		if err := h.checkPort(req.Port); err != nil {
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "PORT_TAKEN")
 			return
 		}
 	}

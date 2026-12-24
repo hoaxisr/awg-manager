@@ -1,4 +1,4 @@
-import type { TgNetworkPreset, XHTTPPreset, XrayConfig } from '$lib/types';
+import type { XHTTPPreset, XrayConfig } from '$lib/types';
 import type { EgressOption } from '$lib/types/serverWizard';
 import { m } from '$lib/i18n';
 
@@ -119,110 +119,10 @@ export function getVlessPresetLabel(preset?: XHTTPPreset | string | null): strin
 	return VLESS_PRESET_LABELS[preset as XHTTPPreset]?.title ?? VLESS_PRESET_LABELS.custom.title;
 }
 
-export interface TgWebPresetMeta {
-	id: TgNetworkPreset;
-	label: string;
-	badge: string;
-	badgeClass: string;
-	is_cdn: boolean;
-	carrier_mode: string;
-	subtitle: string;
-	specs: string;
-}
-
-export const TELEGRAM_WEB_PRESETS: TgWebPresetMeta[] = [
-	{
-		id: 'cdn_keendns',
-		get label() {
-			return m.servers_ext_tgp_cdn_keendns_label();
-		},
-		badge: 'CDN + KeenDNS',
-		badgeClass: 'badge-success',
-		is_cdn: true,
-		carrier_mode: 'https-lanes',
-		get subtitle() {
-			return m.servers_ext_tgp_cdn_keendns_sub();
-		},
-		get specs() {
-			return m.servers_ext_tgp_spec_2mb_32mb({ mode: 'https-lanes' });
-		},
-	},
-	{
-		id: 'cdn_static',
-		get label() {
-			return m.servers_ext_tgp_cdn_static_label();
-		},
-		get badge() {
-			return m.servers_ext_tgp_cdn_static_badge();
-		},
-		badgeClass: 'badge-info',
-		is_cdn: true,
-		carrier_mode: 'https-lanes',
-		get subtitle() {
-			return m.servers_ext_tgp_cdn_static_sub();
-		},
-		get specs() {
-			return m.servers_ext_tgp_spec_512kb_64mb({ mode: 'https-lanes' });
-		},
-	},
-	{
-		id: 'cdn_file_https',
-		get label() {
-			return m.servers_ext_tgp_cdn_file_label();
-		},
-		badge: 'CDN File HTTPS',
-		badgeClass: 'badge-warning',
-		is_cdn: true,
-		carrier_mode: 'file-https-v1',
-		get subtitle() {
-			return m.servers_ext_tgp_cdn_file_sub();
-		},
-		get specs() {
-			return m.servers_ext_tgp_spec_2kb_16mb({ mode: 'file-https-v1' });
-		},
-	},
-	{
-		id: 'keendns',
-		get label() {
-			return m.servers_ext_tgp_keendns_label();
-		},
-		badge: 'KeenDNS',
-		badgeClass: 'badge-purple',
-		is_cdn: false,
-		carrier_mode: 'websocket',
-		get subtitle() {
-			return m.servers_ext_tgp_keendns_sub();
-		},
-		get specs() {
-			return m.servers_ext_tgp_spec_1mb_32mb({ mode: 'websocket' });
-		},
-	},
-	{
-		id: 'static_ip',
-		get label() {
-			return m.servers_ext_tgp_static_label();
-		},
-		get badge() {
-			return m.servers_ext_tgp_static_badge();
-		},
-		badgeClass: 'badge-neutral',
-		is_cdn: false,
-		carrier_mode: 'websocket-lanes',
-		get subtitle() {
-			return m.servers_ext_tgp_static_sub();
-		},
-		get specs() {
-			return m.servers_ext_tgp_spec_2mb_64mb({ mode: 'websocket-lanes' });
-		},
-	},
-];
-
 export function formatTelegramCarrierLabel(carrierMode?: string | null): string {
 	switch ((carrierMode || '').trim().toLowerCase()) {
 		case 'https-lanes':
 			return m.servers_ext_carrier_https_lanes();
-		case 'file-https-v1':
-			return m.servers_ext_carrier_file_https();
 		case 'websocket':
 			return 'WebSocket';
 		case 'websocket-lanes':

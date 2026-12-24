@@ -426,14 +426,105 @@ func TestDownlinkDataLimitDoesNotCloseSession(t *testing.T) {
 		t.Fatal("could not fill the data portion of the queue")
 	}
 	value.mu.Unlock()
-	if value.backendData(20, []byte{1}) {
-		t.Fatal("backend DATA bypassed the data queue limit")
+	// Места не осталось, хотя чтение уже разрешили: ждём, а не рвём поток.
+	// Мутация: вернуть false вместо ожидания → красный.
+	data := bytes.Repeat([]byte("0123456789"), 150)
+	queued := make(chan bool, 1)
+	go func() { queued <- value.backendData(20, data, backend.ctx.Done()) }()
+	select {
+	case <-queued:
+		t.Fatal("backend DATA did not wait for the data queue limit")
+	case <-time.After(20 * time.Millisecond):
 	}
+	for range 2 { // по частям: сразу всё не влезает
+		value.mu.Lock()
+		closed := value.closed
+		value.releasePendingLocked(1024, 2)
+		value.mu.Unlock()
+		if closed {
+			t.Fatal("one backpressured backend stream closed the session")
+		}
+	}
+	select {
+	case ok := <-queued:
+		if !ok {
+			t.Fatal("backend DATA was dropped after queue capacity returned")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("backend DATA did not resume after queue capacity returned")
+	}
+	if got := queuedData(value, 20); !bytes.Equal(got, data) {
+		t.Fatalf("queued %d bytes, want %d in order", len(got), len(data))
+	}
+}
+
+func queuedData(value *Session, id uint32) []byte {
 	value.mu.Lock()
-	closed := value.closed
-	value.mu.Unlock()
-	if closed {
-		t.Fatal("one backpressured backend stream closed the session")
+	defer value.mu.Unlock()
+	var out []byte
+	for _, item := range value.pendingFrames {
+		if item.typeCode == frame.Data && item.streamID == id {
+			out = append(out, item.encoded[frame.HeaderSize:]...)
+		}
+	}
+	return out
+}
+
+// Общий бюджет занят другим сеансом: поток ждёт его, а не рвётся.
+// Мутация: не слушать globalNotify либо не закрывать budgetWait → красный.
+func TestDownlinkWaitsForGlobalBudget(t *testing.T) {
+	configuration := testConfig("127.0.0.1:1")
+	manager := NewManager(configuration, [32]byte{1})
+	defer manager.Shutdown()
+	value := newSession(sessionOptions{
+		profile:     &configuration.Profiles[0],
+		limits:      configuration.Limits,
+		timeouts:    configuration.Timeouts,
+		budget:      manager.changePendingBudget,
+		budgetFreed: manager.pendingBudgetFreed,
+	})
+	defer value.Close()
+	backend := newBackendStream(value, 20, configuration.Profiles[0].Backend)
+	value.streams[20] = &streamState{
+		backend:      backend,
+		sendCredit:   frame.InitialStreamWindow,
+		creditNotify: make(chan struct{}, 1),
+		writeNotify:  make(chan struct{}, 1),
+	}
+	taken := configuration.Limits.MaxPendingGlobal
+	if !manager.changePendingBudget(taken, 1, pendingControl) {
+		t.Fatal("could not fill the global budget")
+	}
+	data := []byte("data")
+	queued := make(chan bool, 1)
+	go func() { queued <- value.backendData(20, data, backend.ctx.Done()) }()
+	select {
+	case <-queued:
+		t.Fatal("backend DATA did not wait for the global budget")
+	case <-time.After(20 * time.Millisecond):
+	}
+	manager.changePendingBudget(-taken, -1, pendingControl)
+	select {
+	case ok := <-queued:
+		if !ok || !bytes.Equal(queuedData(value, 20), data) {
+			t.Fatal("backend DATA was dropped after the global budget returned")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("backend DATA did not resume after the global budget returned")
+	}
+}
+
+// Загрузки заняли всё, что им можно, — отправке место остаётся.
+// Мутация: без доли отправки → красный.
+func TestDownlinkLeavesGlobalBudgetForUplink(t *testing.T) {
+	configuration := testConfig("127.0.0.1:1")
+	manager := NewManager(configuration, [32]byte{1})
+	defer manager.Shutdown()
+	const cost = 4096
+	for manager.changePendingBudget(cost, 1, pendingDownlink) {
+	}
+	if !manager.changePendingBudget(cost, 1, pendingUplink) {
+		t.Fatal("downlink took the whole global budget")
 	}
 }
 

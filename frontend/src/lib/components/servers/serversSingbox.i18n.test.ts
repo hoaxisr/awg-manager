@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import WireguardPage from '../../../routes/servers/wireguard/+page.svelte';
+import ManagedServerDriftBanner from './ManagedServerDriftBanner.svelte';
 import { routerDnsHint } from './routerDnsHint';
 import { locale, m } from '$lib/i18n';
 
@@ -64,6 +65,27 @@ describe('servers i18n', () => {
 			'Detected 3 servers in the configuration that are missing in NDMS.',
 		);
 		expect(screen.getByText('Restore')).toBeTruthy();
+	});
+
+	it('ManagedServerDriftBanner: у невосстановленного сервера видна причина', async () => {
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: [{ interfaceName: 'Wireguard1' }] });
+		vi.mocked(api.managedServerRestoreDrift).mockResolvedValue({
+			outcomes: [
+				{ name: 'Wireguard1', action: 'conflict', conflicts: ['порт 51820 занят', 'подсеть занята'] },
+				{ name: 'Wireguard2', action: 'failed', error: 'роутер не ответил' },
+				{ name: 'Wireguard3', newName: 'Wireguard9', action: 'renamed', warning: 'обфускации нет' },
+			],
+		});
+		const { container } = render(ManagedServerDriftBanner);
+		await waitFor(() => expect(container.querySelector('button')).toBeTruthy());
+		container.querySelector('button')?.click();
+		await waitFor(() => expect(container.querySelector('.drift-result')).toBeTruthy());
+		expect([...container.querySelectorAll('.drift-warning')].map((el) => el.textContent)).toEqual([
+			'Wireguard1: порт 51820 занят',
+			'Wireguard1: подсеть занята',
+			'Wireguard2: роутер не ответил',
+			'Wireguard9: обфускации нет',
+		]);
 	});
 
 	it('routerDnsHint: функция возвращает текст в текущей локали', () => {

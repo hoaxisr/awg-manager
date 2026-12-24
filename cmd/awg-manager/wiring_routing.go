@@ -73,6 +73,9 @@ func (a *app) setupOrchestrator() {
 		slog.Default().With("component", "managed"),
 		a.loggingService,
 	)
+	// ASC сервера, изменённый в веб-морде или CLI, — в запись сразу, а не на
+	// следующем старте демона.
+	a.ndmsSaveCoord.SetForeignSaved(func() { a.managedService.SyncServerASC(context.Background()) })
 
 	// Access policy service (NDMS ip policy management) — wired to CQRS layer.
 	a.accessPolicySvc = accesspolicy.New(a.ndmsCommands.Policies, a.ndmsCommands.Interfaces, a.ndmsQueries, a.settingsStore, a.loggingService, ndmsquery.NewPolicyMarkStore(a.ndmsTransportClient, nil))

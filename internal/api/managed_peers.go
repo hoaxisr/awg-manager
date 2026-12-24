@@ -313,7 +313,11 @@ func (h *ManagedServerHandler) PeerConf(w http.ResponseWriter, r *http.Request, 
 		response.MethodNotAllowed(w)
 		return
 	}
-	conf, err := h.svc.GenerateConf(r.Context(), id, pubkey, r.URL.Query().Get("endpoint"))
+	endpoint, ok := queryEndpointHost(w, r)
+	if !ok {
+		return
+	}
+	conf, err := h.svc.GenerateConf(r.Context(), id, pubkey, endpoint)
 	if err != nil {
 		response.Error(w, err.Error(), "CONF_FAILED")
 		return

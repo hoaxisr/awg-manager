@@ -37,12 +37,22 @@ func (s *ServiceImpl) AddRule(ctx context.Context, r Rule) error {
 	})
 }
 
-func (s *ServiceImpl) UpdateRule(ctx context.Context, index int, r Rule) error {
-	return s.withConfig(ctx, "rules", func(c *RouterConfig) error { return c.UpdateRule(index, r) })
+func (s *ServiceImpl) UpdateRule(ctx context.Context, index int, r Rule, expected *Rule) error {
+	return s.withConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedAt(expected, c.Route.Rules, index); err != nil {
+			return err
+		}
+		return c.UpdateRule(index, r)
+	})
 }
 
-func (s *ServiceImpl) DeleteRule(ctx context.Context, index int) error {
-	return s.withConfig(ctx, "rules", func(c *RouterConfig) error { return c.DeleteRule(index) })
+func (s *ServiceImpl) DeleteRule(ctx context.Context, index int, expected *Rule) error {
+	return s.withConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedAt(expected, c.Route.Rules, index); err != nil {
+			return err
+		}
+		return c.DeleteRule(index)
+	})
 }
 
 // BulkSetRuleOutbound sets Outbound on every rule at the given indices in a
@@ -50,14 +60,20 @@ func (s *ServiceImpl) DeleteRule(ctx context.Context, index int) error {
 // index list, an out-of-range index, a non-route rule (!ActionIsRoute), or
 // an unknown outbound tag — validating the whole batch before mutating
 // anything, so a single invalid element leaves the config untouched.
-func (s *ServiceImpl) BulkSetRuleOutbound(ctx context.Context, indices []int, outbound string) error {
+func (s *ServiceImpl) BulkSetRuleOutbound(ctx context.Context, indices []int, outbound string, expected []Rule) error {
 	return s.withConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedRules(expected, c.Route.Rules, indices); err != nil {
+			return err
+		}
 		return bulkSetRuleOutbound(c, indices, outbound, func(t string) bool { return s.isKnownOutboundTag(ctx, t, c) })
 	})
 }
 
-func (s *ServiceImpl) MoveRule(ctx context.Context, from, to int) error {
+func (s *ServiceImpl) MoveRule(ctx context.Context, from, to int, expected *Rule) error {
 	return s.withConfig(ctx, "rules", func(c *RouterConfig) error {
+		if err := checkExpectedMove(expected, c.Route.Rules, from, to); err != nil {
+			return err
+		}
 		n := len(c.Route.Rules)
 		if from < 0 || from >= n || to < 0 || to >= n {
 			return ErrRuleIndexOutOfRange
@@ -80,11 +96,12 @@ func (s *ServiceImpl) SetRouteFinal(ctx context.Context, tag string) error {
 	})
 }
 
-// isKnownOutboundTag returns true if tag is a sing-box built-in or matches
-// an outbound from any known catalog (router composites, subscription
-// composites, AWG, sing-box tunnels).
+// isKnownOutboundTag returns true if tag is the sing-box built-in "direct" or
+// matches an outbound from any known catalog (router composites, subscription
+// composites, AWG, sing-box tunnels). "block" и "dns" sing-box 1.13+ неявно
+// не объявляет: правило на них проходило бы здесь, но роняло старт движка.
 func (s *ServiceImpl) isKnownOutboundTag(ctx context.Context, tag string, cfg *RouterConfig) bool {
-	if tag == "direct" || tag == "block" || tag == "dns" {
+	if tag == "direct" {
 		return true
 	}
 	// Router-managed composites
@@ -126,7 +143,7 @@ func (s *ServiceImpl) isKnownOutboundTag(ctx context.Context, tag string, cfg *R
 
 // bulkSetRuleOutbound validates the whole (indices, outbound) batch before
 // mutating c — see BulkSetRuleOutbound. known reports whether outbound is a
-// recognized tag ("direct"/"block"/"dns" or a catalog outbound).
+// recognized tag ("direct" or a catalog outbound).
 func bulkSetRuleOutbound(c *RouterConfig, indices []int, outbound string, known func(string) bool) error {
 	if len(indices) == 0 {
 		return ErrBulkEmptyIndices

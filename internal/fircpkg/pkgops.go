@@ -43,6 +43,8 @@ type OpStatus struct {
 	Action   string  `json:"busyAction"`
 	Progress float64 `json:"progress"`
 	Error    string  `json:"error,omitempty"`
+	// ErrorCode — код отказа, у которого есть перевод; пусто — показать Error.
+	ErrorCode string `json:"errorCode,omitempty" example:"UPDATE_NO_CHECKSUM"`
 }
 
 // Manager ставит, обновляет и удаляет пакет firc. Операции асинхронные и идут
@@ -195,6 +197,9 @@ func (m *Manager) start(action string, check, run func(context.Context) error) e
 		m.st.Busy, m.st.Action = false, ""
 		if err != nil {
 			m.st.Error = err.Error()
+			if errors.Is(err, opkg.ErrNoChecksum) {
+				m.st.ErrorCode = "UPDATE_NO_CHECKSUM"
+			}
 		} else {
 			m.st.Progress = 1
 		}

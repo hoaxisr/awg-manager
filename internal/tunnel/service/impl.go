@@ -371,9 +371,7 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		}
 	}
 
-	// Состояние — до любой записи в NDMS: отказ смены пути (F658) обязан
-	// случиться раньше переименования ниже, иначе описание в NDMS уехало бы
-	// на новое имя, а запись осталась бы прежней.
+	// Состояние — до любой записи в NDMS: отказ смены пути (F658) ничего не шлёт.
 	var stateInfo tunnel.StateInfo
 	if s.isNativeWG(newStored) && s.nwgOperator != nil {
 		stateInfo = s.nwgOperator.GetState(ctx, newStored)
@@ -385,13 +383,16 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		return tunnel.ErrPathSwitchNotRunning
 	}
 
-	// Description rename — cheap, dispatch on change.
-	if oldStored.Name != newStored.Name {
-		s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
+	// Описание — последним: отказ правки (занятый адрес, ключ, пир) оставляет
+	// запись прежней, и переименованное раньше описание с ней разошлось бы.
+	rename := func() {
+		if oldStored.Name != newStored.Name {
+			s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
+		}
 	}
 
 	// Below this point we only act on the running interface. Skip if not.
-	if !shouldSyncRuntime(newStored, stateInfo) {
+	if !ShouldSyncRuntime(newStored, stateInfo) {
 		// Ключ и пир NativeWG живут в конфигурации интерфейса NDMS, а Start
 		// их не шлёт (только адрес, DNS, ASC, endpoint) — правка на
 		// остановленном туннеле иначе осталась бы только в записи (F650).
@@ -402,6 +403,7 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 				return err
 			}
 		}
+		rename()
 		s.logInfo("update", tunnelID, "Tunnel updated (not running, runtime sync skipped)")
 		return nil
 	}
@@ -422,20 +424,21 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		}
 	}
 
+	rename()
 	s.logInfo("update", tunnelID, "Tunnel updated")
 	s.invalidateState(newStored.ID)
 	return nil
 }
 
-// shouldSyncRuntime — пускать ли правку в живой интерфейс. Kernel-туннель
+// ShouldSyncRuntime — пускать ли правку в живой интерфейс. Kernel-туннель
 // синхронизируется только запущенным. У NativeWG Starting и Broken — это
 // conf=running без рукопожатия: интерфейс NDMS поднят, и правка обязана
 // доехать целиком — частый случай как раз починка неверного ключа у туннеля,
 // который не может сделать рукопожатие (решение владельца 14.10, F658). Для
 // обфусцированного это же нужно релею: без ASC он висит в Starting, с ASC и
 // при упавшем релее — Broken, и «Сохранить» с новым ключом обязано его
-// перезапустить (Q21). Набор состояний — как у ReplaceConfig.
-func shouldSyncRuntime(stored *storage.AWGTunnel, stateInfo tunnel.StateInfo) bool {
+// перезапустить (Q21). По тому же набору замена .conf перезапускает туннель.
+func ShouldSyncRuntime(stored *storage.AWGTunnel, stateInfo tunnel.StateInfo) bool {
 	if stateInfo.State == tunnel.StateRunning {
 		return true
 	}
@@ -608,19 +611,25 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		// proxy → ASC настоящий endpoint встал бы на ещё живой proxy-путь, и
 		// рукопожатия ушли бы без обфускации. Отказ (резолв при смене ключа
 		// пира — до любой отправки, см. syncKeyAndPeer) возвращает туннель на
-		// прежнюю запись: handler fail-closed её и не сменит.
-		if err := s.syncKeyAndPeer(ctx, oldStored, newStored); err != nil {
-			if sErr := s.nwgOperator.Start(ctx, oldStored); sErr != nil {
-				s.logWarn("update", tunnelID, "Failed to restore tunnel after key/peer sync failure: "+sErr.Error())
-				return errors.Join(err, fmt.Errorf("restore after failed sync: %w", sErr))
+		// прежнюю запись: handler fail-closed её и не сменит. Так же и отказ
+		// запуска, например занятый адрес (F1046): ключ и пир возвращаются.
+		err := s.syncKeyAndPeer(ctx, oldStored, newStored)
+		if err == nil {
+			if err = s.nwgOperator.Start(ctx, newStored); err == nil {
+				return nil
 			}
-			return err
-		}
-		if err := s.nwgOperator.Start(ctx, newStored); err != nil {
 			s.logWarn("update", tunnelID, "Failed to start on path switch: "+err.Error())
-			return fmt.Errorf("start on path switch: %w", err)
+			err = fmt.Errorf("start on path switch: %w", err)
+			_ = s.syncKeyAndPeer(ctx, newStored, oldStored) // отказ уже в журнале
 		}
-		return nil
+		if sErr := s.nwgOperator.Start(ctx, oldStored); sErr != nil {
+			s.logWarn("update", tunnelID, "Failed to restore tunnel on path switch: "+sErr.Error())
+			if s.orch != nil {
+				s.orch.NoteStopped(tunnelID)
+			}
+			return errors.Join(err, fmt.Errorf("restore on path switch: %w", sErr))
+		}
+		return err
 	}
 
 	// Интерфейс подтверждается один раз на правку и только если в NDMS есть
@@ -643,17 +652,25 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		}
 	}
 
+	// Адрес первым: занятый (F1046) — отказ всей правки, пока ничего другого не
+	// отправлено. Сам адрес роутер при этом уже принял — возвращаем прежний.
+	if addrChanged {
+		if err := s.nwgOperator.SyncAddressMTU(ctx, iface, newStored); err != nil {
+			s.logWarn("update", tunnelID, "Failed to sync NWG address/MTU: "+err.Error())
+			if errors.Is(err, tunnel.ErrAddressInUse) {
+				if rErr := s.nwgOperator.SyncAddressMTU(context.WithoutCancel(ctx), iface, oldStored); rErr != nil {
+					s.logWarn("update", tunnelID, "Failed to restore NWG address/MTU: "+rErr.Error())
+				}
+				return err
+			}
+			errs = append(errs, fmt.Errorf("sync address/MTU: %w", err))
+		}
+	}
+
 	if keyChanged {
 		if err := s.nwgOperator.SyncPrivateKey(ctx, iface, newStored); err != nil {
 			s.logWarn("update", tunnelID, "Failed to sync NWG private-key: "+err.Error())
 			errs = append(errs, fmt.Errorf("sync private-key: %w", err))
-		}
-	}
-
-	if addrChanged {
-		if err := s.nwgOperator.SyncAddressMTU(ctx, iface, newStored); err != nil {
-			s.logWarn("update", tunnelID, "Failed to sync NWG address/MTU: "+err.Error())
-			errs = append(errs, fmt.Errorf("sync address/MTU: %w", err))
 		}
 	}
 
@@ -1166,7 +1183,7 @@ func (s *ServiceImpl) importNativeWGLocked(ctx context.Context, parsed *storage.
 func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, newName string) error {
 	s.lockTunnel(tunnelID)
 	defer s.unlockTunnel(tunnelID)
-	ctx = query.WithActionList(ctx) // один список на замену: RequireIface, Stop, Start (F557)
+	ctx = query.WithActionList(ctx) // один список на замену (F557)
 
 	stored, err := s.store.Get(tunnelID)
 	if err != nil {
@@ -1219,17 +1236,8 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 		parsed.Obfuscator = &o
 	}
 
-	wasNativeRunning := false
 	wasKernelRunning := false
-	switch {
-	case s.nwgOperator != nil && s.isNativeWG(stored):
-		stateInfo := s.nwgOperator.GetState(ctx, stored)
-		wasNativeRunning = stateInfo.State == tunnel.StateRunning ||
-			stateInfo.State == tunnel.StateStarting ||
-			// A stalled ASC tunnel is Broken now (#702), and replacing the
-			// .conf is exactly how it gets fixed — restart it too.
-			stateInfo.State == tunnel.StateBroken
-	case s.legacyOperator != nil:
+	if s.legacyOperator != nil && !s.isNativeWG(stored) {
 		stateInfo := s.state.GetState(ctx, tunnelID)
 		wasKernelRunning = stateInfo.State == tunnel.StateRunning || stateInfo.State == tunnel.StateStarting
 	}
@@ -1240,9 +1248,8 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 	// ends up with both old and new peers (NDMS indexes by key).
 	oldPublicKey := stored.Peer.PublicKey
 
-	// Capture old DNS for the non-running sync branch below — handler skips
-	// Stop+Start when the tunnel isn't running, leaving NDMS DNS entries
-	// orphaned (pointing to the previous conf's servers).
+	// Capture old DNS for the sync below: without it NDMS would keep DNS
+	// entries of the previous conf's servers.
 	oldDNS := stored.Interface.DNS
 
 	// Replace Interface + Peer entirely
@@ -1258,7 +1265,7 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 	// Clear runtime state (will be re-populated on next start). У
 	// обфусцированного туннеля ResolvedEndpointIP — адрес target'а релея, а не
 	// пира (пир на loopback): обнулить его здесь значит потерять адрес, по
-	// которому снимается прежний host-route. Его переставит SyncObfuscator ниже.
+	// которому снимается прежний host-route. Его переставит следующий Start.
 	if stored.Obfuscator == nil {
 		stored.ResolvedEndpointIP = ""
 	}
@@ -1313,25 +1320,16 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 		}
 	}
 
-	// NativeWG: sync peer + address/MTU to NDMS.
-	// If the tunnel was running, perform a soft restart so runtime/kmod state
-	// is rebuilt from the new peer config.
+	// NativeWG: sync peer + address/MTU to NDMS. Останавливает работавший
+	// туннель до замены и поднимает после неё вызывающий (ShouldSyncRuntime):
+	// через оркестратор, иначе тот не узнал бы об отказе запуска.
 	if s.nwgOperator != nil && s.isNativeWG(stored) {
-		if wasNativeRunning {
-			if err := s.nwgOperator.Stop(ctx, stored); err != nil {
-				s.logWarn("replace-config", tunnelID, "Stop before peer sync failed: "+err.Error())
-			}
-		}
 		// Один список на все синхронизации ниже (взят до сохранения). Интерфейс
 		// снят — в NDMS не шлём ничего (F546); запись уже сохранена.
 		if nwgIfaceErr != nil {
 			s.logWarn("replace-config", tunnelID, "NDMS sync skipped: "+nwgIfaceErr.Error())
 		} else {
-			if !wasNativeRunning && oldDNS != stored.Interface.DNS {
-				// Tunnel was not running — handler skipped Stop (which would
-				// clear OLD DNS) and will skip Start (which would set NEW DNS).
-				// Sync DNS here so NDMS doesn't keep orphan entries from the
-				// previous conf.
+			if oldDNS != stored.Interface.DNS {
 				oldList := tunnel.ParseDNSList(oldDNS)
 				newList := tunnel.ParseDNSList(stored.Interface.DNS)
 				if err := s.nwgOperator.SyncDNS(ctx, iface, oldList, newList); err != nil {
@@ -1353,19 +1351,6 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 					s.logWarn("replace-config", tunnelID, "UpdateDescription failed: "+err.Error())
 				}
 			}
-		}
-		if wasNativeRunning {
-			if err := s.nwgOperator.Start(ctx, stored); err != nil {
-				s.logWarn("replace-config", tunnelID, "Start after peer sync failed: "+err.Error())
-			}
-		}
-		// Адрес target'а: без записи в стор после рестарта демона снимать
-		// прежний host-route будет не по чему. Берём тот, что оператор
-		// зарезолвил в Start выше — второй проход (SyncObfuscator) делал бы
-		// ту же работу заново: снял бы только что поставленный маршрут и
-		// поставил его снова, в одном запросе add → remove → add.
-		if stored.Obfuscator != nil && wasNativeRunning {
-			s.persistObfuscatorTargetIP(tunnelID, s.nwgOperator.GetTrackedEndpointIP(tunnelID))
 		}
 	}
 

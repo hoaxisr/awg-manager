@@ -57,7 +57,7 @@ function managedPeer(over: Partial<ManagedPeer> = {}): ManagedPeer {
 	};
 }
 
-const systemServer = { id: 'Wireguard0', address: '10.9.0.1', peers: [] } as unknown as WireguardServer;
+const systemServer = { id: 'Wireguard0', address: '10.9.0.1', mask: '255.255.255.0', peers: [] } as unknown as WireguardServer;
 
 function systemPeer(over: Partial<WireguardServerPeer> = {}): WireguardServerPeer {
 	return {

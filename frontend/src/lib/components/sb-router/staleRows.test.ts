@@ -57,7 +57,7 @@ describe.each([
 
 		down = false;
 		await removeSecond();
-		expect(h.api[del]).toHaveBeenCalledExactlyOnceWith(1);
+		expect(h.api[del]).toHaveBeenCalledExactlyOnceWith(1, rule('b.example'));
 		await waitFor(() => expect(shown()).toBe('ac'));
 
 		await removeSecond();
