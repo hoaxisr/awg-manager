@@ -107,8 +107,14 @@ pub fn ndm_bus(path: &Path, f: Arc<FakeNdms>) {
     });
 }
 
-/// Один запрос: голова в нижнем регистре и тело по Content-Length. `None` — клиент закрыл.
+/// Как `read_req_raw`, голова — в нижнем регистре.
 pub async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    read_req_raw(s).await.map(|(head, body)| (head.to_lowercase(), body))
+}
+
+/// Один запрос: голова как есть (в строке запроса — метод и путь) и тело по Content-Length. `None` —
+/// клиент закрыл либо прислал не HTTP: соединение остаётся закрыть.
+pub async fn read_req_raw(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -121,11 +127,11 @@ pub async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
         }
         buf.extend_from_slice(&chunk[..n]);
     };
-    let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
-    let len: usize = head
-        .lines()
-        .find_map(|l| l.strip_prefix("content-length:"))
-        .map_or(0, |v| v.trim().parse().unwrap());
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    if head.lines().next()?.split_whitespace().count() < 2 {
+        return None;
+    }
+    let len: usize = header(&head, "content-length").map_or(Ok(0), str::parse).ok()?;
     let mut body = buf[end..].to_vec();
     while body.len() < len {
         let n = s.read(&mut chunk).await.ok()?;
@@ -135,6 +141,11 @@ pub async fn read_req(s: &mut TcpStream) -> Option<(String, Vec<u8>)> {
         body.extend_from_slice(&chunk[..n]);
     }
     Some((head, body))
+}
+
+/// Значение первого заголовка `name` (без учёта регистра имени).
+pub fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
 }
 
 pub fn resp(status: &str, headers: &str, body: &str) -> String {
@@ -568,6 +579,29 @@ mod tests {
         let (_, b) = call(f.addr(), "GET", "/rci/show/interface/", "").await;
         let Value::Object(m) = serde_json::from_str(&b).unwrap() else { panic!("список — не объект: {b}") };
         m.into_values().map(|e| (e["id"].as_str().unwrap().to_owned(), e)).collect()
+    }
+
+    // Мутации: строку запроса не проверять; длину — `unwrap` → паника вместо закрытия, красный.
+    #[tokio::test]
+    async fn read_req_drops_non_http() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (raw, ok) in [
+            ("\r\n\r\n", false),
+            ("GET\r\n\r\n", false),
+            ("POST /x HTTP/1.1\r\ncontent-length: abc\r\n\r\n", false),
+            ("POST /x HTTP/1.1\r\ncontent-length: -1\r\n\r\n", false),
+            ("POST /X HTTP/1.1\r\nContent-Length: 2\r\n\r\nab", true),
+        ] {
+            let mut c = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
+            let (mut s, _) = l.accept().await.unwrap();
+            c.write_all(raw.as_bytes()).await.unwrap();
+            let got = read_req_raw(&mut s).await;
+            assert_eq!(got.is_some(), ok, "{raw:?}: {got:?}");
+            if let Some((head, body)) = got {
+                assert!(head.starts_with("POST /X "), "{head}");
+                assert_eq!(body, b"ab");
+            }
+        }
     }
 
     // Мутация: без `notify_waiters` при записи запроса → ожидание не просыпается, срок, красный.

@@ -391,6 +391,12 @@ impl Modules {
         self.x.reg.manifest(name)
     }
 
+    /// Пути, доступные без входа (ADR-0024 п.4), — из манифестов модулей с годными файлами.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 9"))]
+    pub fn public_paths(&self) -> Vec<String> {
+        self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
+    }
+
     /// pid процесса модуля, запущенного ядром; `None` — не запущен. Владелец снимает pid под
     /// тем же замком, что и подбирает процесс: повторно выданный номер опознание не пройдёт.
     pub fn pid(&self, name: &str) -> Option<i32> {

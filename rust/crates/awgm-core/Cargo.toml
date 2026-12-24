@@ -26,6 +26,13 @@ x25519-dalek = { version = "3", default-features = false, features = ["static_se
 md-5 = { version = "0.11", default-features = false, features = ["zeroize"] }
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 sha-crypt = { version = "0.6", default-features = false }
+# Вход паролем роутера: x-ndw4 (Argon2id; HMAC-SHA3-512 — свой, `hmac` ключ не затирает).
+argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
+# Нужен `argon2`, здесь — ради его features: `size_opt` — −20 КиБ на mipsel, а Argon2id зовёт Blake2b лишь на
+# краях счёта; `zeroize` сам `argon2` ему не передаёт.
+blake2 = { version = "0.11", default-features = false, features = ["size_opt", "zeroize"] }
+sha3 = { version = "0.12", default-features = false, features = ["zeroize"] }
+base64ct = { version = "1", default-features = false, features = ["alloc"] }
 subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 awgm-store = { path = "../awgm-store" }

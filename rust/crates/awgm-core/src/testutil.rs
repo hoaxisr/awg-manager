@@ -7,6 +7,15 @@ use std::time::Duration;
 
 pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp};
 
+use axum::Router;
+use axum::extract::{ConnectInfo, Request};
+use axum::response::IntoResponse;
+use tower::ServiceExt;
+
+use crate::auth::Auth;
+use crate::auth::limit::Peer;
+use crate::guard;
+use crate::module::Modules;
 use crate::ndms::hooks::{Hook, HookKind};
 
 /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
@@ -100,6 +109,16 @@ impl Spool {
     pub(crate) fn push_all(&self, hs: &[Hook]) {
         hs.iter().for_each(|h| self.push(h));
     }
+}
+
+/// Допуск перед маршрутизатором — тем же порядком, что в `http::pass`. Концы соединения — `ConnectInfo<Peer>`.
+pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
+    Router::new().fallback(move |ConnectInfo(peer): ConnectInfo<Peer>, mut req: Request| async move {
+        match guard::admit(&auth, &modules.public_paths(), &peer, &mut req) {
+            Ok(()) => full.oneshot(req).await.into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
 }
 
 const HOOKCAP: &str = include_str!("tunnel/testdata/hookcap-2026-12-20.log");

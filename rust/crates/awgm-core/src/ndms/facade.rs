@@ -6,6 +6,7 @@ use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN, labeled, owner_o
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -497,6 +498,60 @@ impl Ndms {
         self.own_only(module, &ids).await?;
         self.rci.get(path).await.map_err(guest_rci)
     }
+}
+
+/// Веб-сервер роутера: где спрашивать `/auth` и сколько отказов он терпит.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HttpConfig {
+    pub port: u16,
+    pub lockout: Lockout,
+}
+
+/// `ip http lockout-policy`: `threshold` отказов за скользящее `window` — бан адреса.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Lockout {
+    /// `u32::MAX` — политика выключена.
+    pub threshold: u32,
+    pub window: Duration,
+}
+
+/// Чтения для входа паролем роутера (П6): на каждую попытку, без кэша.
+impl Ndms {
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
+    pub async fn http_config(&self) -> Result<HttpConfig, RciError> {
+        const PATH: &str = "show/rc/ip/http";
+        let v = self.rci.get(PATH).await?;
+        http_config(&v).ok_or_else(|| RciError::Body { op: format!("GET /rci/{PATH}"), msg: "порт или lockout-policy не разобраны".into() })
+    }
+
+    /// Адрес `Bridge0` из свежего списка; записи или адреса нет — `None`, не разобран — ошибка.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
+    pub async fn lan_address(&self) -> Result<Option<Ipv4Addr>, RciError> {
+        let Some(i) = self.ifaces.confirm("Bridge0").await?.filter(|i| !i.address.is_empty()) else { return Ok(None) };
+        let bad = |_| RciError::Body { op: "адрес Bridge0".into(), msg: format!("не IPv4: {:?}", i.address) };
+        i.address.parse().map(Some).map_err(bad)
+    }
+}
+
+/// Числа приходят и числом, и строкой — зависит от прошивки. Порта нет — 80; политики нет — пороги
+/// прошивки, 5 за 3 минуты. Есть, но не разобрано — `None`, а не догадка: порог, угаданный выше
+/// настоящего, — бан. Ноль смысла не имеет нигде: ни порта, ни порога, ни окна такого нет.
+fn http_config(v: &Value) -> Option<HttpConfig> {
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).filter(|n| *n != 0);
+    let http = v.as_object()?;
+    let port = http.get("port").map_or(Some(80), |p| number(p)?.try_into().ok())?;
+    let mut lockout = Lockout { threshold: 5, window: Duration::from_secs(3 * 60) };
+    match http.get("lockout-policy") {
+        None => {}
+        Some(p) if p["enable"] == false => lockout.threshold = u32::MAX,
+        Some(p) => {
+            lockout = Lockout {
+                threshold: number(&p["threshold"])?.try_into().ok()?,
+                window: Duration::from_secs(number(&p["observation-window"])?.checked_mul(60)?),
+            };
+        }
+    }
+    Some(HttpConfig { port, lockout })
 }
 
 /// Интерфейс, который не снят; `id` нет — не прочитан сам список.
@@ -2326,5 +2381,68 @@ mod tests {
         let save = reqs.iter().find(|r| r.body == save_body()).expect("сохранения нет").at;
         assert!(save >= slow + DELAY, "сохранение до ответа на запись");
         assert!(!reqs.iter().any(|r| r.body.to_string().contains("late")));
+    }
+
+    // П6. Формы ответа: числа — KN-1810, 5.2 (24.12.2026); строки — живой роутер 20.08.2026
+    // (`internal/ndms/query/http_proxy_test.go`). Мутации: порт по умолчанию вместо присланного;
+    // выключенная политика как пороги прошивки; окно в секундах; ноль — годное число → красный.
+    #[tokio::test]
+    async fn http_config_parses_router_forms() {
+        let c = chan().await;
+        let cfg = |port, threshold, minutes: u64| HttpConfig { port, lockout: Lockout { threshold, window: Duration::from_secs(minutes * 60) } };
+        const POLICY: &str = r#"{"security-level":{"public":true},"lockout-policy":{"enable":true,"threshold":5,"duration":15,"observation-window":3},"ssl":{"enable":false,"port":"443"},"proxy":{"awgm":{"upstream":{"port":"2222"}}}}"#;
+        for (body, want) in [
+            (POLICY, cfg(80, 5, 3)),
+            (r#"{"port":"81","lockout-policy":{"threshold":"4","duration":"15","observation-window":"10"}}"#, cfg(81, 4, 10)),
+            (r#"{"port":8080,"security-level":{"public":true}}"#, cfg(8080, 5, 3)),
+            (r#"{"lockout-policy":{"enable":false,"threshold":7,"duration":15,"observation-window":9}}"#, cfg(80, u32::MAX, 3)),
+            (r#"{"lockout-policy":{"enable":false}}"#, cfg(80, u32::MAX, 3)),
+        ] {
+            c.f.clear_rules();
+            c.f.get_rule("/rci/show/rc/ip/http", Reply::Raw(body));
+            assert_eq!(c.r.ndms.http_config().await.unwrap(), want, "{body}");
+        }
+        c.f.clear();
+        c.r.ndms.http_config().await.unwrap();
+        c.r.ndms.http_config().await.unwrap();
+        assert_eq!(c.f.gets("/rci/show/rc/ip/http"), 2, "кэша нет");
+        // Порог, который не разобрать, угадывать нельзя: ошибка вверх — бан всего веб-сервера роутера.
+        for body in [
+            "[]",
+            r#"{"port":"много"}"#,
+            r#"{"port":0}"#,
+            r#"{"port":65536}"#,
+            r#"{"lockout-policy":{"enable":true}}"#,
+            r#"{"lockout-policy":{"enable":true,"threshold":"x","observation-window":3}}"#,
+            r#"{"lockout-policy":{"enable":true,"threshold":5}}"#,
+            r#"{"lockout-policy":{"enable":true,"threshold":0,"observation-window":3}}"#,
+            r#"{"lockout-policy":{"threshold":"5","observation-window":"0"}}"#,
+        ] {
+            c.f.clear_rules();
+            c.f.get_rule("/rci/show/rc/ip/http", Reply::Raw(body));
+            assert!(matches!(c.r.ndms.http_config().await, Err(RciError::Body { .. })), "{body}");
+        }
+        c.f.clear_rules();
+        c.f.get_rule("/rci/show/rc/ip/http", Reply::Transport);
+        assert!(matches!(c.r.ndms.http_config().await, Err(RciError::Lost { .. })));
+    }
+
+    // П6. Мутации: карта как есть вместо списка → прежний адрес; неразобранный адрес — `None` → красный.
+    #[tokio::test]
+    async fn lan_address_is_bridge0() {
+        let c = chan().await;
+        let addr = async || c.r.ndms.lan_address().await;
+        assert_eq!(addr().await.unwrap(), None, "адреса в фикстуре нет");
+        c.f.set_iface("Bridge0", json!({"address": "192.168.0.1"}));
+        c.f.set_iface("Bridge1", json!({"address": "192.168.1.1"}));
+        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(192, 168, 0, 1)));
+        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1"}));
+        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(10, 0, 0, 1)), "свежее чтение");
+        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1/24"}));
+        assert!(matches!(addr().await, Err(RciError::Body { msg, .. }) if msg.contains("10.0.0.1/24")));
+        c.f.drop_iface("Bridge0");
+        assert_eq!(addr().await.unwrap(), None);
+        c.f.rule("", Reply::FailList);
+        assert!(addr().await.is_err());
     }
 }

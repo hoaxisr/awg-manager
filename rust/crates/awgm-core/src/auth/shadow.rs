@@ -5,10 +5,12 @@ use std::hint::black_box;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use md5::{Digest, Md5};
+use md5::Md5;
 use sha_crypt::{Params, sha256_crypt, sha512_crypt};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
+
+use super::hash;
 
 /// Базы учёток. На роутере — `/opt/etc/shadow` и `/opt/etc/passwd`.
 pub struct ShadowFiles {
@@ -41,7 +43,6 @@ pub fn available(f: &ShadowFiles) -> bool {
 
 /// Порядок — как у libc: запись в `shadow` есть — решает она, даже замок; нет записи или файла —
 /// `passwd`. Любой отказ стоит одного счёта: быстрый ответ выдал бы, какие логины есть.
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 4"))]
 pub fn check(f: &ShadowFiles, login: &str, password: &[u8]) -> Checked {
     let files = read(f);
     if files.is_empty() {
@@ -64,7 +65,7 @@ pub fn check(f: &ShadowFiles, login: &str, password: &[u8]) -> Checked {
     }
     // После сверки: неверному паролю слабость не раскрывается. Хэш DES (единственный без `$`) от
     // заводского пароля подходит и паролям длиннее: сравнивается то, что видит DES.
-    let weak = if hash.starts_with('$') { password.ct_eq(WEAK) } else { des_key(password).ct_eq(&des_key(WEAK)) };
+    let weak = if hash.starts_with('$') { password.ct_eq(WEAK) } else { des_key(password).ct_eq(&*des_key(WEAK)) };
     if weak.into() { Checked::Weak } else { Checked::Ok }
 }
 
@@ -134,12 +135,12 @@ fn sha_crypt(password: &[u8], id: &str, rest: &str) -> Option<String> {
     let salt = salt(rest, 16)?;
     let mut out = format!("{id}{shown}{salt}$");
     if id == "$5$" {
-        let d = sha256_crypt(password, salt.as_bytes(), params);
-        put_sha(&mut out, &d, 10, 2);
+        let d = Zeroizing::new(sha256_crypt(password, salt.as_bytes(), params));
+        put_sha(&mut out, &*d, 10, 2);
         put(&mut out, [0, d[31], d[30]], 3);
     } else {
-        let d = sha512_crypt(password, salt.as_bytes(), params);
-        put_sha(&mut out, &d, 21, 1);
+        let d = Zeroizing::new(sha512_crypt(password, salt.as_bytes(), params));
+        put_sha(&mut out, &*d, 21, 1);
         put(&mut out, [0, 0, d[63]], 2);
     }
     Some(out)
@@ -168,28 +169,20 @@ const MD5_ORDER: [[usize; 3]; 5] = [[0, 6, 12], [1, 7, 13], [2, 8, 14], [3, 9, 1
 /// MD5-crypt Поула-Хеннинга Кампа.
 fn md5_crypt(password: &[u8], salt: &str) -> String {
     let s = salt.as_bytes();
-    let alt = Md5::new().chain_update(password).chain_update(s).chain_update(password).finalize();
-    let mut ctx = Md5::new().chain_update(password).chain_update(b"$1$").chain_update(s);
-    for part in password.chunks(16) {
-        ctx.update(&alt[..part.len()]);
-    }
+    let alt = hash::<Md5, 16>(&[password, s, password]);
+    let mut parts = vec![password, b"$1$", s];
+    parts.extend(password.chunks(16).map(|part| &alt[..part.len()]));
     let mut n = password.len();
     while n > 0 {
-        ctx.update(if n & 1 != 0 { &[0] } else { &password[..1] });
+        parts.push(if n & 1 != 0 { &[0] } else { &password[..1] });
         n >>= 1;
     }
-    let mut d = ctx.finalize();
+    let mut d = hash::<Md5, 16>(&parts);
     for i in 0..1000 {
-        let mut c = Md5::new();
-        c.update(if i & 1 != 0 { password } else { &d });
-        if i % 3 != 0 {
-            c.update(s);
-        }
-        if i % 7 != 0 {
-            c.update(password);
-        }
-        c.update(if i & 1 != 0 { &d } else { password });
-        d = c.finalize();
+        let (first, last) = if i & 1 != 0 { (password, &d[..]) } else { (&d[..], password) };
+        let salt = if i % 3 != 0 { s } else { &[] };
+        let middle = if i % 7 != 0 { password } else { &[] };
+        d = hash::<Md5, 16>(&[first, salt, middle, last]);
     }
     let mut out = format!("$1${salt}$");
     for t in MD5_ORDER {
@@ -278,8 +271,8 @@ fn permute(src: u64, table: &[u8], width: u8) -> u64 {
 }
 
 /// Ключ DES: младшие 7 бит первых 8 байт пароля.
-fn des_key(password: &[u8]) -> u64 {
-    (0..8).fold(0, |k, i| (k << 8) | u64::from(password.get(i).map_or(0, |b| b << 1)))
+fn des_key(password: &[u8]) -> Zeroizing<u64> {
+    Zeroizing::new((0..8).fold(0, |k, i| (k << 8) | u64::from(password.get(i).map_or(0, |b| b << 1))))
 }
 
 /// DES-crypt(3): 13 знаков, два первых — соль; она переставляет входы таблицы расширения,
@@ -296,19 +289,18 @@ fn des_crypt(password: &[u8], hash: &str) -> Option<String> {
     for i in (0..12).filter(|i| (salt >> i) & 1 != 0) {
         e.swap(i, i + 24);
     }
-    let cd = permute(des_key(password), &DES_PC1, 64);
-    let (mut c, mut d) = (cd >> 28, cd & 0xfff_ffff);
-    let keys: [u64; 16] = std::array::from_fn(|i| {
+    let cd = permute(*des_key(password), &DES_PC1, 64);
+    let mut cd = Zeroizing::new([cd >> 28, cd & 0xfff_ffff]);
+    let keys = Zeroizing::new(std::array::from_fn::<u64, 16, _>(|i| {
         let s = if matches!(i, 0 | 1 | 8 | 15) { 1 } else { 2 };
-        let turn = |x: u64| ((x << s) | (x >> (28 - s))) & 0xfff_ffff;
-        (c, d) = (turn(c), turn(d));
-        permute((c << 28) | d, &DES_PC2, 56)
-    });
+        *cd = cd.map(|x| ((x << s) | (x >> (28 - s))) & 0xfff_ffff);
+        permute((cd[0] << 28) | cd[1], &DES_PC2, 56)
+    }));
     // 25 шифрований нулевого блока. Начальная перестановка нуля — ноль, а между шифрованиями
     // она и конечная взаимно обратны: остаётся одна конечная после последнего.
     let (mut l, mut r) = (0, 0);
     for _ in 0..25 {
-        for k in &keys {
+        for k in keys.iter() {
             let x = permute(r, &e, 32) ^ k;
             let f = DES_SBOX.iter().enumerate().fold(0, |f, (n, table)| {
                 let six = (x >> (42 - 6 * n)) & 0x3f;
@@ -332,6 +324,7 @@ fn des_crypt(password: &[u8], hash: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::wiped;
     use awgm_devkit::TmpDir;
     use std::cell::RefCell;
 
@@ -363,6 +356,15 @@ mod tests {
     const HORSE_1: &str = "$1$saltstr$xCG7.tBSa9CJbD9lBlLuj.";
     const KEENETIC_DES: &str = "Nrzc8yOSz4klA";
     const DES_12345: &str = "n3ir9fmvQaZ9k";
+
+    // Мутации: снять feature `zeroize` у `sha2` — её состояния держат пароль внутри `sha-crypt`; ключ DES без
+    // `Zeroizing` → не собирается.
+    #[test]
+    fn shadow_secrets_are_wiped() {
+        wiped(&<sha2::Sha512 as sha2::Digest>::new());
+        wiped(&<sha2::Sha256 as sha2::Digest>::new());
+        wiped(&des_key(HORSE));
+    }
 
     // B1. `openssl passwd`; длинные пароли, `rounds=1400` и пустой — векторы Go-версии (спецификация
     // SHA-crypt и glibc); DES — glibc. Мутации: переставить два индекса в `MD5_ORDER`; не менять

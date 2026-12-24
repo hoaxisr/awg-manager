@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
-use crate::warp::{FreeVpnConfig, TunnelAccount, WarpAccount, normalize_config};
+use crate::warp::{
+    AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_config,
+};
 
 /// Поддерживаемая версия схемы `AWGM_DATA_FILE`.
 pub const DATA_SCHEMA_VERSION: u32 = 1;
@@ -64,6 +66,9 @@ pub struct ModuleData {
     pub schema: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<WarpAccount>,
+    /// Дополнительная учётная запись WARP для сканера, чтобы не прерывать связь туннелей.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_account: Option<WarpAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_key: Option<PendingKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,6 +90,7 @@ impl Default for ModuleData {
         Self {
             schema: DATA_SCHEMA_VERSION,
             account: None,
+            scan_account: None,
             pending_key: None,
             pending_register: None,
             tunnel_accounts: Vec::new(),
@@ -188,6 +194,23 @@ impl ModuleData {
         same_account_identity(primary, acct)
     }
 
+    /// Проверяет, принадлежит ли аккаунт основному или выделенному слоту сканера.
+    pub fn is_stored_slot_account(&self, acct: &WarpAccount) -> bool {
+        if self.is_primary_account(acct) {
+            return true;
+        }
+        self.scan_account
+            .as_ref()
+            .is_some_and(|scan| same_account_identity(scan, acct))
+    }
+
+    /// Сохраняет нормализованные параметры маскировки AWG в конфигурации.
+    pub fn set_awg(&mut self, awg: AwgParams) -> AwgParams {
+        let norm = normalize_awg_params(awg);
+        self.config.awg = norm.clone();
+        norm
+    }
+
     /// Проверяет, закреплён ли аккаунт за каким-либо известным живым туннелем.
     pub fn uses_tunnel_account(&self, acct: &WarpAccount) -> bool {
         self.tunnel_accounts
@@ -196,10 +219,10 @@ impl ModuleData {
     }
 
     /// Ставит аккаунт в долговечную очередь снятия на диске, если его можно снять удалённо,
-    /// он не относится к рабочему основному слоту или живому туннелю и ещё не в очереди.
+    /// он не относится к рабочему основному слоту, слоту сканера или живому туннелю и ещё не в очереди.
     pub fn push_pending_retire(&mut self, acct: WarpAccount) -> bool {
         if !acct.can_retire_remotely()
-            || self.is_primary_account(&acct)
+            || self.is_stored_slot_account(&acct)
             || self.uses_tunnel_account(&acct)
             || self.has_pending_retire(&acct)
         {
