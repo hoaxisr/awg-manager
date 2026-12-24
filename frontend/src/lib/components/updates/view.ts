@@ -356,6 +356,8 @@ export interface PickSummary {
 	freeAfter: number | null;
 	/** Сколько не хватает вместе с самым большим архивом и запасом — как считает ядро (`short`); 0 — хватает. */
 	lacking: number;
+	/** Не хватает, пока прежние версии на месте: раньше них ядро сотрёт ждущий сторонний (`lay`). */
+	tight: boolean;
 }
 
 export function pickSummary(list: ModuleRow[], cat: CatalogView, checked: Set<string>): PickSummary {
@@ -365,12 +367,14 @@ export function pickSummary(list: ModuleRow[], cat: CatalogView, checked: Set<st
 	const sum = (sizes: number[]) => sizes.reduce((a, b) => a + b, 0);
 	const taken = sum(lay.map((e) => e.diskBytes));
 	// Уходит и прежняя версия того, что ставится заново.
-	const freed = sum([...uninstall.map((n) => cat.installed[n]?.diskBytes ?? 0), ...lay.map((e) => cat.installed[e.name]?.replacedBytes ?? 0)]);
+	const replaced = sum(lay.map((e) => cat.installed[e.name]?.replacedBytes ?? 0));
+	const freed = sum(uninstall.map((n) => cat.installed[n]?.diskBytes ?? 0)) + replaced;
 	const freeBefore = cat.freeBytes;
-	if (freeBefore === null) return { install, uninstall, freeBefore, freeAfter: null, lacking: 0 };
+	if (freeBefore === null) return { install, uninstall, freeBefore, freeAfter: null, lacking: 0, tight: false };
 	const freeAfter = freeBefore - taken + freed;
 	// Архив стирается сразу после распаковки: разом лежит один. Ставить нечего — ядро место не сверяет, а наибольшее
 	// из ничего — минус бесконечность.
 	const spare = Math.max(...lay.map((e) => e.size)) + cat.reserveBytes;
-	return { install, uninstall, freeBefore, freeAfter, lacking: Math.max(0, spare - freeAfter) };
+	const lacking = spare - freeAfter;
+	return { install, uninstall, freeBefore, freeAfter, lacking: Math.max(0, lacking), tight: lacking + replaced > 0 };
 }

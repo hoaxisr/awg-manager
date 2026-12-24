@@ -37,7 +37,7 @@
 	const changed = $derived(summary !== null && summary.install.length + summary.uninstall.length > 0);
 	const lacking = $derived(summary?.lacking ?? 0);
 	/** Не хватает — ядро сотрёт скачанный сторонний, если он ждёт; мало и с ним — откажет всему набору. */
-	const dropping = $derived(lacking > 0 && lacking <= (catalog?.pending?.diskBytes ?? 0));
+	const dropping = $derived(Boolean(catalog?.pending && summary?.tight && lacking <= catalog.pending.diskBytes));
 
 	/** Загрузка стороннего видна в его разделе. */
 	const installing = $derived(Boolean(catalog?.operation && catalog.operation.kind !== 'probe'));

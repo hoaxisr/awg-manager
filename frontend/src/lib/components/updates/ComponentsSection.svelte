@@ -30,7 +30,16 @@
 
 	/** «Скрыть» у отказа стороннего: до перечитывания он ещё на странице. */
 	const hides = new Request();
-	const hide = () => hides.run(() => hideThirdError().then(() => components.reload()));
+	const thirdError = $derived(JSON.stringify(catalog?.probeError ?? null));
+	/** Что скрывали: сменилось или исчезло — отказ «Скрыть» к новой плашке не относится. */
+	let hidden = $state<string | null>(null);
+	$effect(() => {
+		if (hidden !== thirdError) hidden = null;
+	});
+	function hide(): void {
+		hidden = thirdError;
+		void hides.run(() => hideThirdError().then(() => components.reload()));
+	}
 
 	/** Сторонний, которым занимаются в окне набора: качается или ждёт решения. */
 	const waiting = $derived.by(() => {
@@ -174,9 +183,9 @@
 		<div class="failure" role="alert">
 			{@render why(thirdFailed)}
 			<div class="kv-links">
-				<button type="button" class="kv-link" disabled={hides.busy} onclick={() => void hide()}>{m.common_hide()}</button>
+				<button type="button" class="kv-link" disabled={hides.busy} onclick={hide}>{m.common_hide()}</button>
 			</div>
-			<SaveError title={m.failure_not_done()} error={hides.error} />
+			{#if hidden !== null}<SaveError title={m.failure_not_done()} error={hides.error} />{/if}
 		</div>
 	{/if}
 	{#if acts.error && actedName !== null && !actedHere}

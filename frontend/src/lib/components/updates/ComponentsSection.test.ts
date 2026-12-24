@@ -255,6 +255,47 @@ describe('сторонний', () => {
 		expect(button('Скрыть').disabled).toBe(false);
 	});
 
+	const probeError = (message: string) => ({ probeError: { kind: 'probe' as const, code: 'internal', message } });
+	const reloaded = async (state: ComponentsState, over: Partial<CatalogView>) => {
+		api.getCatalog.mockResolvedValue(catalog(over));
+		await state.reload();
+		await settled();
+	};
+
+	it('a refusal to hide stays with the failure it was about', async () => {
+		const { state } = await show([], probeError('первый'));
+		api.hideThirdError.mockRejectedValueOnce(new Error('обрыв'));
+		await click('Скрыть');
+		await reloaded(state, probeError('первый'));
+		expect(document.body.textContent).toContain('Не выполнено: обрыв');
+		await reloaded(state, probeError('второй'));
+		expect(document.body.textContent).toContain('второй');
+		expect(document.body.textContent).not.toContain('обрыв');
+	});
+
+	it('the same failure of the next download does not bring the old refusal', async () => {
+		const { state } = await show([], probeError('первый'));
+		api.hideThirdError.mockRejectedValueOnce(new Error('обрыв'));
+		await click('Скрыть');
+		await settled();
+		await reloaded(state, { operation: single(null, 'probe') });
+		await reloaded(state, probeError('первый'));
+		expect(document.body.textContent).toContain('первый');
+		expect(document.body.textContent).not.toContain('обрыв');
+	});
+
+	it('a late refusal is not shown at another failure', async () => {
+		const { state } = await show([], probeError('первый'));
+		let refuse = (_: Error) => {};
+		api.hideThirdError.mockReturnValueOnce(new Promise((_, no) => (refuse = no)));
+		await click('Скрыть');
+		await reloaded(state, probeError('второй'));
+		refuse(new Error('обрыв'));
+		await settled();
+		expect(document.body.textContent).toContain('второй');
+		expect(document.body.textContent).not.toContain('обрыв');
+	});
+
 	it.each([
 		['a downloaded archive', { pending: pending() }, '«Foo» скачан и ждёт подтверждения.'],
 		['an archive with nothing new', { pending: pending({ same: true }) }, 'Обновлений нет: этот архив уже установлен.'],

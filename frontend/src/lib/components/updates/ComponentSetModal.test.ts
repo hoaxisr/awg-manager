@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
@@ -225,6 +225,27 @@ describe('место', () => {
 		await show({ freeBytes: 6 * MIB, pending: pending({ diskBytes: 3 * MIB + 99, unpackedSize: 9 * MIB }) });
 		await tick('Телеграм');
 		expect(button('Применить').disabled).toBe(true);
+		expect(screen.queryByText(/сотрётся/)).toBeNull();
+	});
+
+	it('a downloaded archive goes before the version being replaced', async () => {
+		const list = [row('tg', { title: both('Телеграм'), state: 'outdated' })];
+		// «Телеграм» — 9 МБ, «Бот» — 1 МБ, архив — 100 байт: с местом прежней версии хватает, без него нет.
+		const over = { installed: { tg: takes(8 * MIB) }, freeBytes: 10 * MIB + 99 };
+		await show({ ...over, pending: pending() }, list);
+		expect(screen.queryByText(/сотрётся/)).toBeNull();
+		await tick('Бот');
+		expect(line()).toBe('Свободно на диске 10 МБ, после изменений — 8 МБ.');
+		expect(screen.getByText(/сначала сотрётся скачанный архив/)).toBeTruthy();
+		expect(button('Применить').disabled).toBe(false);
+		cleanup();
+		await show({ ...over, freeBytes: 10 * MIB + 100, pending: pending() }, list);
+		await tick('Бот');
+		expect(screen.queryByText(/сотрётся/)).toBeNull();
+		cleanup();
+		// Стирать нечего.
+		await show(over, list);
+		await tick('Бот');
 		expect(screen.queryByText(/сотрётся/)).toBeNull();
 	});
 

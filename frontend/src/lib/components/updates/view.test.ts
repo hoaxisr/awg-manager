@@ -344,7 +344,7 @@ describe('набор', () => {
 		expect(groups(start)).toEqual([['system', [['old', 'installed'], ['terminal', 'absent']]]]);
 		const off = toggle(cat, start, 'old', false);
 		expect(groups(off)).toEqual([['system', [['old', 'willRemove'], ['terminal', 'absent']]]]);
-		expect(pickSummary(list, cat, off)).toEqual({ install: [], uninstall: ['old'], freeBefore: 10_000, freeAfter: 10_500, lacking: 0 });
+		expect(pickSummary(list, cat, off)).toEqual({ install: [], uninstall: ['old'], freeBefore: 10_000, freeAfter: 10_500, lacking: 0, tight: false });
 		expect(pickSummary(list, cat, toggle(cat, off, 'old', true))).toMatchObject({ install: [], uninstall: [] });
 	});
 
@@ -381,7 +381,7 @@ describe('набор', () => {
 
 	it('pickSummary counts free space after', () => {
 		const same = initialChecked(list);
-		expect(pickSummary(list, cat, same)).toEqual({ install: [], uninstall: [], freeBefore: 10_000, freeAfter: 10_000, lacking: 0 });
+		expect(pickSummary(list, cat, same)).toEqual({ install: [], uninstall: [], freeBefore: 10_000, freeAfter: 10_000, lacking: 0, tight: false });
 		const checked = toggle(cat, toggle(cat, same, 'bot', true), 'terminal', false);
 		expect(pickSummary(list, cat, checked)).toEqual({
 			install: ['tg', 'bot'],
@@ -389,6 +389,7 @@ describe('набор', () => {
 			freeBefore: 10_000,
 			freeAfter: 10_000 - 3500 + 600,
 			lacking: 0,
+			tight: false,
 		});
 	});
 
@@ -399,6 +400,7 @@ describe('набор', () => {
 			freeBefore: null,
 			freeAfter: null,
 			lacking: 0,
+			tight: false,
 		});
 	});
 
@@ -430,6 +432,8 @@ describe('набор', () => {
 				expect(lacking(at(need - 2500), [old], 'tg', 'bot')).toBe(0);
 				expect(lacking(at(need - 2501), [old], 'tg', 'bot')).toBe(1);
 			}
+			const tight = (n: number) => pickSummary([row('tg', { state: 'outdated' })], at(n), new Set(['tg', 'bot'])).tight;
+			expect([tight(need - 2500), tight(need - 1), tight(need)]).toEqual([true, true, false]);
 			// Годный не трогают: место — только под новый и его архив.
 			expect(lacking(at(500 + 90 + 4096), [row('tg')], 'tg', 'bot')).toBe(0);
 		});
