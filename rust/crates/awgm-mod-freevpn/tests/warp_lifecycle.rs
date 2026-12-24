@@ -1918,6 +1918,53 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     assert_eq!(res, Err(FetchError::Cancelled));
 }
 
+// B10: `.conf` с ключом текущей регистрации не стирает её токен и лицензию; с другим ключом —
+// заменяет аккаунт, а файл со своим токеном берётся целиком.
+#[test]
+fn warp_b10_conf_import_keeps_registration_of_same_key() {
+    let mut live = sample_official_account("live-1", "tok-live", [93u8; 32]);
+    live.license = "LIC-PAID".into();
+    live.license_unverified = true;
+    live.account_type = "unlimited".into();
+    live.warp_plus = true;
+    live.token_origin = TokenOrigin::CustomRelay("https://relay.example/v0".into());
+    let conf = |key: &str| {
+        format!(
+            "[Interface]\nPrivateKey = {key}\nAddress = 172.16.0.7/32\n[Peer]\nPublicKey = {WARP_PEER_PUBLIC_KEY}\n"
+        )
+    };
+    let before = ModuleData {
+        account: Some(live.clone()),
+        ..ModuleData::default()
+    };
+
+    let mut data = before.clone();
+    warp::import_account(&mut data, &[], &conf(&live.private_key), 900).unwrap();
+    let got = data.account.as_ref().unwrap();
+    let mut want = live.clone();
+    want.address_v4 = "172.16.0.7".into();
+    want.address_v6 = got.address_v6.clone();
+    want.client_id = got.client_id.clone();
+    want.imported = true;
+    want.created_at_unix = 900;
+    assert!(*got == want, "{got:?}");
+    assert!(data.pending_retire.is_empty());
+
+    let mut data = before.clone();
+    let (other, _) = warp::keypair_from_secret_bytes([94u8; 32]);
+    warp::import_account(&mut data, &[], &conf(&other), 900).unwrap();
+    let got = data.account.as_ref().unwrap();
+    assert!(!got.has_token && got.token.is_empty() && got.license.is_empty(), "{got:?}");
+    assert_eq!(data.pending_retire[0].id, "live-1");
+
+    let mut data = before;
+    let json = json!({"id": "file-1", "token": "tok-file", "privateKey": live.private_key});
+    warp::import_account(&mut data, &[], &json.to_string(), 900).unwrap();
+    let got = data.account.as_ref().unwrap();
+    assert_eq!((got.id.as_str(), got.token.as_str()), ("file-1", "tok-file"));
+    assert_eq!(got.token_origin, TokenOrigin::Official);
+}
+
 // B62: reconcile_owned и remove_deleted_tunnel переносят в `pending_retire` выделенные аккаунты
 // удалённых туннелей, но НЕ аккаунт основного слота (reuseAccount=true).
 #[test]

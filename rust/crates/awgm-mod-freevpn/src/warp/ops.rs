@@ -267,6 +267,22 @@ pub fn import_account(
     )?;
 
     let old = data.account.clone();
+    // Тот же ключ без токена в файле (`.conf`) — та же регистрация: замени её записью без токена, и
+    // её уже не снять у Cloudflare и лицензию не сменить.
+    if let Some(live) = &old
+        && live.has_token
+        && !acct.has_token
+        && live.private_key == acct.private_key
+    {
+        acct.id = live.id.clone();
+        acct.token = live.token.clone();
+        acct.has_token = true;
+        acct.token_origin = live.token_origin.clone();
+        acct.license = live.license.clone();
+        acct.license_unverified = live.license_unverified;
+        acct.account_type = live.account_type.clone();
+        acct.warp_plus = live.warp_plus;
+    }
     if let Some(prev) = &old
         && same_account_content(prev, &acct)
     {
