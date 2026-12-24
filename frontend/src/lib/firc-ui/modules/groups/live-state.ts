@@ -1,4 +1,4 @@
-import { BLOCK, DNS } from "../../data/iface-choices";
+import { BLOCK, DNS, HOSTS } from "../../data/iface-choices";
 import type { GroupResolver } from "../../types";
 import type { IfaceState } from "./iface-list";
 
@@ -128,6 +128,13 @@ export function liveTooltip(
         return {
           title: t("Working"),
           lines: [t("The daemon answers the group's names itself; nothing is routed.")],
+          footer: true,
+        };
+      }
+      if (ctx.iface === HOSTS) {
+        return {
+          title: t("Working"),
+          lines: [t("The daemon answers the group's names from its rules; nothing is routed.")],
           footer: true,
         };
       }

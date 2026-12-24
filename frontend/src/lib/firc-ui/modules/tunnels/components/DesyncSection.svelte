@@ -3,8 +3,9 @@
   import Select from "../../../components/ui/Select.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { interfaces } from "../../../data/interfaces.svelte";
-  import { t } from "../../../data/locale.svelte";
+  import { locale, t } from "../../../data/locale.svelte";
   import { ask } from "../../../utils/confirm.svelte";
+  import { strategies } from "../strategies.svelte";
   import { STATE_POLL_MS, type TunnelsStore } from "../tunnels.svelte";
   import AdvancedSection from "./AdvancedSection.svelte";
   import RouterPoliciesRow from "./RouterPoliciesRow.svelte";
@@ -13,6 +14,7 @@
   import { ChevronRight, Clear } from "../../../components/ui/icons";
   import type { DesyncKey, Tunnel } from "../../../types";
   import { groupedRows, rowVerdict } from "../desync";
+  import { describeId } from "../strategies";
   import { agoText, fallbackOptions } from "../tunnel-editor";
   import { plain, type ClientTunnel } from "../tunnels-data";
 
@@ -85,6 +87,11 @@
     });
   }
 
+  const about = (row: DesyncKey) =>
+    row.via === "fallback" || row.closed || row.wins === 0
+      ? ""
+      : describeId(row.strategy, strategies.rows, t, locale.current);
+
   async function clear() {
     const ok = await ask({
       tone: "warn",
@@ -128,6 +135,7 @@
         </thead>
         <tbody>
           {#each sortRows(entries, sorts[id]) as row (row.proto + row.key)}
+            {@const how = about(row)}
             <tr data-desync-row={row.key} data-desync-proto={row.proto}>
               <td class="key"
                 >{row.key}{#if row.proto === "quic"}<span class="badge" data-desync-quic>QUIC</span
@@ -140,7 +148,7 @@
                     class="badge via"
                     class:quiet={!row.learning}
                     data-desync-via={row.learning ? "learning" : "none"}>{rowVerdict(row, t)}</span
-                  >{:else}{rowVerdict(row, t)}{/if}</td
+                  >{:else}{rowVerdict(row, t)}{/if}{#if how}<span class="how">{how}</span>{/if}</td
               >
               <td class="num" data-label={t("Worked")}>{row.wins}</td>
               <td class="num" data-label={t("Failed")}>{row.losses}</td>
@@ -288,10 +296,15 @@
     font: inherit;
     font-weight: 600;
     text-align: left;
+    overflow-wrap: anywhere;
     cursor: pointer;
+  }
+  .group-toggle .count {
+    flex: none;
   }
   .chev {
     display: inline-flex;
+    flex: none;
     color: var(--text-2);
     transition: transform 0.15s;
   }
@@ -299,7 +312,6 @@
     transform: rotate(90deg);
   }
   .table-wrap {
-    overflow-x: auto;
     padding-bottom: 6px;
     border-top: 1px solid var(--bg-light);
   }
@@ -312,6 +324,10 @@
   td {
     padding: 6px 14px;
     text-align: left;
+    overflow-wrap: anywhere;
+  }
+  th:nth-child(n + 3),
+  td:nth-child(n + 3) {
     white-space: nowrap;
   }
   th {
@@ -356,6 +372,13 @@
   }
   .off {
     color: var(--text-2);
+  }
+  .how {
+    display: block;
+    color: var(--text-2);
+    font-size: 0.8rem;
+    line-height: 1.3;
+    text-wrap: pretty;
   }
   .badge {
     margin-left: 8px;
@@ -404,7 +427,15 @@
     align-items: center;
     gap: 8px;
   }
-  @media (max-width: 700px) {
+  @media (min-width: 901px) {
+    th:first-child {
+      width: 36%;
+    }
+    th:nth-child(n + 3) {
+      width: 1px;
+    }
+  }
+  @media (max-width: 900px) {
     thead {
       display: block;
     }
@@ -422,33 +453,31 @@
       display: block;
     }
     tbody tr {
-      display: grid;
-      grid-template-columns: auto auto minmax(0, 1fr);
+      display: flex;
+      flex-wrap: wrap;
       gap: 2px 14px;
       padding: 6px 14px;
     }
     td {
       padding: 0;
-      white-space: normal;
     }
     td.key,
     td[data-desync-verdict] {
-      grid-column: 1 / -1;
-      overflow-wrap: anywhere;
+      flex: 1 0 100%;
+      min-width: 0;
     }
     td.num {
       text-align: left;
-      white-space: nowrap;
     }
     td[data-label]::before {
       content: attr(data-label) ": ";
       color: var(--text-2);
     }
     .ago {
-      text-align: right;
-      white-space: nowrap;
-      color: var(--text-2);
+      margin-left: auto;
     }
+  }
+  @media (max-width: 700px) {
     .sec :global(.row) {
       grid-template-columns: 1fr;
       gap: 8px;

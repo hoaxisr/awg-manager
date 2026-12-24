@@ -1,17 +1,25 @@
-import { isSynthetic } from "../../data/iface-choices";
+import { HOSTS, isSynthetic } from "../../data/iface-choices";
 import type { GroupLive } from "./live-state";
+
+export type CheckState = "opens" | "blocked" | "unknown" | "unchecked";
 
 export type IfaceState = {
   name: string;
   state: "alive" | "dead" | "unknown";
   since: number;
   error: string;
+  check?: CheckState;
 };
 
 const IFACES_MAX = 4;
 
 export function ifaceList(group: { interface: string | string[] }): string[] {
   return Array.isArray(group.interface) ? [...group.interface] : [group.interface];
+}
+
+export function isHostsGroup(group: { interface: string | string[] }): boolean {
+  const list = ifaceList(group);
+  return list.length === 1 && list[0] === HOSTS;
 }
 
 export function ifaceValue(list: string[]): string | string[] {

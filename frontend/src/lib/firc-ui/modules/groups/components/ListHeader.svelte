@@ -4,9 +4,11 @@
   import Button from "../../../components/ui/Button.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { relativeTime } from "../../../data/dnsstats.svelte";
+  import { interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
+  import { loadTunnelDevices, tunnelDevices } from "../../../data/tunnel-devices.svelte";
   import { GROUPS_STORE_CONTEXT, normalizeListUrl, type GroupsStore } from "../groups.svelte";
-  import { listErrorText, listKey, syncProgressLabel } from "../lists.svelte";
+  import { listErrorText, listKey, listRouteName, syncProgressLabel } from "../lists.svelte";
 
   import { CloudSync, Link, Refresh } from "../../../components/ui/icons";
   import type { Group, GroupList } from "../../../types";
@@ -51,8 +53,13 @@
   let urlError = $derived(store.hasListUrlError(group.id, list.id));
   let syncProgress = $derived(store.lists.syncProgress[listKey(group.id, list.id)]);
   let syncError = $derived(
-    list.sync?.state !== "error" ? "" : listErrorText(list.sync.error ?? ""),
+    list.sync?.state !== "error"
+      ? ""
+      : listErrorText(list.sync.error ?? "", t, listRouteName(tunnelDevices.list, interfaces.list)),
   );
+  $effect(() => {
+    if (syncError !== "" && !tunnelDevices.loaded) void loadTunnelDevices();
+  });
 
   let now = $state(Math.floor(Date.now() / 1000));
   onMount(() => {
@@ -116,6 +123,11 @@
         {listCount}
         {t("from the list")}
       </span>
+      {#if list.unanswered}
+        <span class="unanswered"
+          >{t("without an answer: {n}").replace("{n}", String(list.unanswered))}</span
+        >
+      {/if}
       {#if tail}
         {@render tail()}
       {/if}
@@ -175,6 +187,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text);
+  }
+
+  .unanswered {
+    color: var(--orange);
+    white-space: nowrap;
   }
 
   .list-url-input {

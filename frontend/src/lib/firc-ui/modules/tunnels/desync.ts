@@ -1,9 +1,20 @@
 import type { DesyncGroup, DesyncKey } from "../../types";
 
-export function strategyLabel(id: number, t: (key: string) => string, proto = "tcp"): string {
-  if (id === 0) return t("none");
-  const quic = proto === "quic";
-  return t(quic ? "QUIC #{n}" : "Golden #{n}").replace("{n}", String(id));
+export function strategyLabel(id: string, t: (key: string) => string): string {
+  if (id === "none") return t("none");
+  const at = id.indexOf(":");
+  const kind = id.slice(0, at);
+  const rest = id.slice(at + 1);
+  if (kind === "user") return rest;
+  const word =
+    kind === "golden"
+      ? t("Golden #{n}")
+      : kind === "silver"
+        ? t("Silver #{n}")
+        : kind === "quic"
+          ? t("QUIC #{n}")
+          : "";
+  return at > 0 && word ? word.replace("{n}", rest) : id;
 }
 
 export function rowVerdict(row: DesyncKey, t: (key: string) => string): string {
@@ -12,7 +23,7 @@ export function rowVerdict(row: DesyncKey, t: (key: string) => string): string {
   }
   if (row.closed) return t("closed, via TCP");
   if (row.wins === 0) return t("did not open");
-  return strategyLabel(row.id, t, row.proto);
+  return strategyLabel(row.strategy, t);
 }
 
 export function groupedRows(groups: DesyncGroup[], rows: DesyncKey[]) {
