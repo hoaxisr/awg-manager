@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Сборка Rust-бинарей под роутеры: build-rust.sh <mipsel|mips|aarch64|all>
-# Результат: build/rust/<arch>/<bin> для awgm-core, awgm-fetch и модулей (MODS).
+# Результат: build/rust/<arch>/<bin> для awgm-core, awgm-fetch и модулей (MODS); исполнители модулей —
+# в bin/, тексты их лицензий — в licenses/<модуль>/ (install_executors).
 # Рецепт — как в ibbur (scripts/build-keenetic.sh): musl, статика; mips/mipsel
 # без готового std (tier 3) — nightly -Z build-std, unwind из libgcc_eh.a.
 set -euo pipefail
@@ -9,7 +10,7 @@ MANIFEST="$ROOT/rust/Cargo.toml"
 TARGET_DIR="$ROOT/rust/target"
 OUT="$ROOT/build/rust"
 BINS=(awgm-core awgm-fetch)
-MODS=(awgm-mod-firc awgm-mod-shoes awgm-mod-terminal)
+MODS=(awgm-mod-firc awgm-mod-freevpn awgm-mod-shoes awgm-mod-terminal)
 # Пакеты, а не `--bin`: с одними `--bin` выбраны все члены workspace, и features их
 # зависимостей (axum и др. у модулей и devkit) объединяются с ядром. Имя пакета = имя бинаря.
 # `--features` не передаётся: dev-сборка отсюда не выходит.
@@ -47,9 +48,19 @@ install_bin() { # $1 = built file, $2 = dest, $3 = want byte
     install -D -m755 "$1" "$2"
 }
 
+# Исполнители не собираются здесь: warpscout — `make -C c-core/warpscout cross`, shoes — из его выпуска.
+install_executors() { # $1 = arch, $2 = arch in warpscout file names, $3 = want byte
+    local warpscout="$ROOT/c-core/warpscout"
+    local built="$warpscout/out/awgm-warpscout-$2"
+    [[ -f "$built" ]] || { echo "ERROR: no $built: make -C c-core/warpscout cross" >&2; exit 1; }
+    install_bin "$built" "$OUT/$1/bin/awgm-warpscout" "$3"
+    install -D -m644 "$warpscout/vendor/MONOCYPHER-LICENCE.md" "$OUT/$1/licenses/freevpn/MONOCYPHER-LICENCE.md"
+    "$ROOT/scripts/fetch-shoes.sh" "$1" "$OUT/$1"
+}
+
 build_mips_family() { # $1 = mipsel|mips
-    local arch="$1" triple="$1-unknown-linux-musl" var want=01 bin
-    [[ "$arch" == mips ]] && want=02
+    local arch="$1" triple="$1-unknown-linux-musl" var want=01 c_arch=mipsle bin
+    [[ "$arch" == mips ]] && want=02 c_arch=mips
     local cc="${HOME}/toolchains/${arch}-linux-muslsf-cross/bin/${arch}-linux-muslsf-gcc"
     [[ -x "$cc" ]] || { echo "ERROR: no compiler $cc" >&2; exit 1; }
     need_toolchain "$NIGHTLY" rust-src
@@ -66,6 +77,7 @@ build_mips_family() { # $1 = mipsel|mips
     for bin in "${BINS[@]}" "${MODS[@]}"; do
         install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$arch/$bin" "$want"
     done
+    install_executors "$arch" "$c_arch" "$want"
 }
 
 build_aarch64() {
@@ -78,6 +90,7 @@ build_aarch64() {
     for bin in "${BINS[@]}" "${MODS[@]}"; do
         install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/aarch64/$bin" 01
     done
+    install_executors aarch64 arm64 01
 }
 
 case "${1:-all}" in
