@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ModuleRow, OpError, Progress } from '$lib/api/coreModules';
+import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
+import { failure } from '$lib/utils/failure';
 import { applying, both, catalog, entry, row, single } from './fixtures.test-helper';
-import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, tableRows, toggle } from './view';
+import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, toggle } from './view';
 
 const MIB = 1024 * 1024;
 
@@ -160,7 +162,7 @@ describe('failures', () => {
 	it('failures offers force only for hook_failed', () => {
 		const tg = row('tg', { title: both('Телеграм') });
 		expect(one({ code: 'hook_failed', message: 'E x' }, [tg])).toMatchObject({
-			title: 'Телеграм: не получилось',
+			title: 'Телеграм не удалён',
 			text: 'компонент не убрал свои правила',
 			kind: 'uninstall',
 			actions: ['retry', 'force'],
@@ -174,16 +176,16 @@ describe('failures', () => {
 		const e = { code: 'internal', message: 'x' };
 		expect(one(e).actions).toEqual(['retry']);
 		// Установлен, а код общий: могло не выйти удаление.
-		expect(one(e, [row('tg')])).toMatchObject({ kind: null, actions: [] });
+		expect(one(e, [row('tg', { title: both('Телеграм') })])).toMatchObject({ title: 'Телеграм', kind: null, actions: [] });
 	});
 
 	it('retry repeats what the core says failed', () => {
 		const tg = row('tg', { title: both('Телеграм') });
-		for (const kind of ['install', 'uninstall'] as const) {
-			expect(one({ code: 'internal', message: 'x', kind }, [tg])).toMatchObject({ title: 'Телеграм: не получилось', kind, actions: ['retry'] });
-		}
+		const general = { code: 'internal', message: 'x' };
+		expect(one({ ...general, kind: 'install' }, [tg])).toMatchObject({ title: 'Телеграм не обновлён', kind: 'install', actions: ['retry'] });
+		expect(one({ ...general, kind: 'uninstall' }, [tg])).toMatchObject({ title: 'Телеграм не удалён', kind: 'uninstall', actions: ['retry'] });
 		// Удалился, но не до конца: ставить его заново никто не просил.
-		expect(one({ code: 'internal', message: 'x', kind: 'uninstall' })).toMatchObject({ title: 'Телеграм: не получилось', actions: [] });
+		expect(one({ code: 'internal', message: 'x', kind: 'uninstall' })).toMatchObject({ title: 'Телеграм не удалён', actions: [] });
 	});
 
 	it('a missing dependency is named by title', () => {
@@ -199,6 +201,30 @@ describe('failures', () => {
 
 	it('unknown code falls back to core message', () => {
 		expect(one({ code: 'frobnicated', message: 'что-то пошло не так' })).toMatchObject({ text: 'что-то пошло не так', hint: '' });
+	});
+});
+
+describe('refusal', () => {
+	const title = (name: string) => (name === 'tg' ? 'Телеграм' : name);
+
+	it('names dependents by title and keeps the core words as the cause', () => {
+		const e = new ApiError('conflict', 'aa нужен: tg', 409, { dependents: ['tg', 'x-foo'] });
+		const { error, note } = refusal(e, title);
+		expect(failure(error)).toEqual({ reason: 'он нужен компонентам: Телеграм, x-foo', details: 'aa нужен: tg' });
+		expect(note).toBeUndefined();
+	});
+
+	it('explains no_space and gives its advice', () => {
+		const { error, note } = refusal(new ApiError('no_space', 'нужно 9437184 байт', 409, { need: 9 * MIB, have: 6 * MIB }), title);
+		expect(failure(error)).toEqual({ reason: 'мало места', details: 'нужно 9437184 байт' });
+		expect(note).toMatch(/^Нужно 9 МБ, свободно 6 МБ\./);
+	});
+
+	it('passes the rest as is', () => {
+		expect(failure(refusal({ code: 'conflict', message: 'идёт другая' }, title).error)).toEqual({ reason: 'идёт другая' });
+		const lost = new TypeError('Failed to fetch');
+		expect(refusal(lost, title)).toEqual({ error: lost });
+		expect(refusal(null, title)).toEqual({ error: null });
 	});
 });
 

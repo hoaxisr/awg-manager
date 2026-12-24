@@ -21,7 +21,7 @@ type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
 
 const entryOf = (cat: CatalogView, name: string) => cat.modules.find((e) => e.name === name);
 
-function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang): string {
+export function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang): string {
 	return (list.find((r) => r.name === name) ?? entryOf(cat, name))?.title[locale] ?? name;
 }
 
@@ -138,6 +138,9 @@ function explain(e: OpError, title: (name: string) => string): Pick<Failure, 'te
 	const d = e.details ?? {};
 	// Код при этом — от нужного компонента: у него своя плашка с советом.
 	if (typeof d.dependency === 'string') return { text: m.components_fail_dependency({ name: title(d.dependency) }), hint: '' };
+	if (Array.isArray(d.dependents)) {
+		return { text: m.components_fail_dependents({ names: d.dependents.map((n) => title(String(n))).join(', ') }), hint: '' };
+	}
 	switch (e.code) {
 		case 'no_space': {
 			const advice = m.components_fail_no_space_hint();
@@ -159,6 +162,12 @@ function explain(e: OpError, title: (name: string) => string): Pick<Failure, 'te
 	}
 }
 
+function failureTitle(name: string, kind: Failure['kind'], absent: boolean): string {
+	if (kind === 'uninstall') return m.components_fail_uninstall({ name });
+	if (kind === null) return name;
+	return absent ? m.components_fail_install({ name }) : m.components_fail_update({ name });
+}
+
 export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Failure[] {
 	const title = (name: string) => titleOf(name, list, cat, locale);
 	return Object.entries(cat.errors).map(([name, e]) => {
@@ -172,14 +181,23 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 		if (e.code === 'hook_failed') actions.push('force');
 		return {
 			name,
-			title:
-				absent && kind === 'install' ? m.components_fail_absent({ name: title(name) }) : m.components_fail_present({ name: title(name) }),
+			title: failureTitle(title(name), kind, absent),
 			...explain(e, title),
 			technical: e.message,
 			kind,
 			actions,
 		};
 	});
+}
+
+/** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */
+export function refusal(e: unknown, title: (name: string) => string): { error: unknown; note?: string } {
+	const { code, message, details } = (e ?? {}) as Partial<OpError>;
+	// Отказа нет либо он не от ядра: обрыв, ошибка браузера.
+	if (typeof code !== 'string' || typeof message !== 'string') return { error: e };
+	const { text, hint } = explain({ code, message, details }, title);
+	const cause = new Error(message);
+	return { error: text === message ? cause : new Error(text, { cause }), note: hint || undefined };
 }
 
 /** Подпись действия; незнакомое (панель старше ядра) — `null`. */

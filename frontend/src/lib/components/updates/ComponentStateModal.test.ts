@@ -1,0 +1,62 @@
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import type { ModuleRow } from '$lib/api/coreModules';
+import ComponentStateModal from './ComponentStateModal.svelte';
+import { both, catalog, row } from './fixtures.test-helper';
+import { tableRows } from './view';
+
+function open(over: Partial<ModuleRow>, props = {}) {
+	const r = row('terminal', { title: both('Терминал'), state: 'failed', ...over });
+	const onaction = vi.fn();
+	render(ComponentStateModal, {
+		props: { row: r, shown: tableRows([r], catalog(), null, 'ru')[0], busy: false, error: null, onaction, onclose: vi.fn(), ...props },
+	});
+	return onaction;
+}
+const buttons = () => screen.getAllByRole('button').map((b) => b.textContent?.trim() || b.getAttribute('aria-label'));
+const click = (name: string) => fireEvent.click(screen.getAllByRole('button', { name }).at(-1)!);
+
+describe('ComponentStateModal', () => {
+	it('shows the state, the reason and the output of the core', () => {
+		open({ actions: ['start', 'reset'], reason: 'порт занят', stderrTail: ['I старт', 'E порт занят: 7681'] });
+		expect(screen.getByText('Остановился')).toBeTruthy();
+		expect(screen.getByText('порт занят')).toBeTruthy();
+		expect(document.querySelector('pre')?.textContent).toBe('I старт\nE порт занят: 7681');
+	});
+
+	it('offers only the actions the core sent, unknown ones are skipped', async () => {
+		const onaction = open({ actions: ['start', 'frobnicate', 'reset'] });
+		expect(buttons()).toEqual(['Закрыть', 'Запустить', 'Сбросить настройки']);
+		await click('Запустить');
+		expect(onaction).toHaveBeenCalledExactlyOnceWith('start', 'keep');
+	});
+
+	it('reset asks first', async () => {
+		const onaction = open({ actions: ['reset'] });
+		await click('Сбросить настройки');
+		expect(onaction).not.toHaveBeenCalled();
+		expect(screen.getByText('Сбросить настройки «Терминал»?')).toBeTruthy();
+		await click('Сбросить настройки');
+		expect(onaction).toHaveBeenCalledExactlyOnceWith('reset', 'keep');
+	});
+
+	it('uninstall asks and keeps the settings unless told otherwise', async () => {
+		const onaction = open({ actions: ['uninstall'] });
+		await click('Удалить');
+		const box = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Удалить вместе с настройками' });
+		expect(box().checked).toBe(false);
+		await fireEvent.click(box());
+		await click('Отмена');
+		// Прежний выбор не помнится.
+		await click('Удалить');
+		expect(box().checked).toBe(false);
+		await click('Удалить');
+		expect(onaction).toHaveBeenCalledExactlyOnceWith('uninstall', 'keep');
+	});
+
+	it('is locked while a request is in flight and shows a refusal', () => {
+		open({ actions: ['start', 'install'] }, { busy: true, error: new Error('идёт другая операция') });
+		for (const name of ['Запустить', 'Переустановить']) expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true);
+		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: идёт другая операция');
+	});
+});
