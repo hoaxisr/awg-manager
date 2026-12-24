@@ -160,11 +160,11 @@ fn known(s: Source) -> Result<(), ApiError> {
 /// Кто вошёл (П4). Билет в рукопожатии решает один: его просят на каждое соединение заново. Вне рукопожатия он
 /// не действует, но вынут и погашен: дальше — в журналы и к модулю — живой билет не идёт.
 fn identify(auth: &Auth, peer: &Peer, source: Source, req: &mut Request) -> Result<Entry, ApiError> {
-    let tickets = take_tickets(req.uri_mut());
-    // Гасятся все: `find_map` остановился бы на первом годном.
-    let ticket = tickets.iter().map(|t| live(auth.sessions.redeem(t))).fold(None, Option::or);
-    if !tickets.is_empty() && handshake(req) {
-        return ticket.ok_or_else(|| ApiError::new(Code::AuthRequired, "билет использован или просрочен"));
+    if let Some(ticket) = take_ticket(req.uri_mut()) {
+        let entry = live(auth.sessions.redeem(&ticket));
+        if handshake(req) {
+            return entry.ok_or_else(|| ApiError::new(Code::AuthRequired, "билет использован или просрочен"));
+        }
     }
     if let Some(key) = bearer(req.headers()) {
         if let Some(lease) = auth.enter_by_key(key) {
@@ -199,33 +199,30 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case(b"bearer").then(|| str::from_utf8(key.trim_ascii()).unwrap_or_default())
 }
 
-/// Токены сессии из `Cookie`: своё значение с нашим именем может поставить и соседний сервис того же имени узла.
-/// По байтам: чужие cookie бывают и не ASCII.
+/// Сколько значений с нашим именем смотреть: своё у браузера одно, остальные — соседних сервисов.
+const COOKIES_MAX: usize = 8;
+
+/// Токены сессии из `Cookie`, первые `COOKIES_MAX`: значение с нашим именем может поставить и соседний сервис того
+/// же имени узла. По байтам: чужие cookie бывают и не ASCII.
 pub fn tokens(h: &HeaderMap) -> impl Iterator<Item = &str> {
-    h.get_all(COOKIE).iter().flat_map(|v| v.as_bytes().split(|b| *b == b';')).filter_map(|c| {
+    let ours = h.get_all(COOKIE).iter().flat_map(|v| v.as_bytes().split(|b| *b == b';')).filter_map(|c| {
         let v = c.trim_ascii().strip_prefix(session::COOKIE.as_bytes())?.strip_prefix(b"=")?;
         str::from_utf8(v).ok()
-    })
+    });
+    ours.take(COOKIES_MAX)
 }
 
-/// Вынимает из строки запроса все `ticket=` (П16).
-fn take_tickets(uri: &mut Uri) -> Vec<String> {
-    let (mut tickets, mut rest) = (Vec::new(), Vec::new());
-    for p in uri.query().unwrap_or_default().split('&') {
-        match p.strip_prefix("ticket=") {
-            Some(t) => tickets.push(t.to_owned()),
-            None => rest.push(p),
-        }
-    }
-    if tickets.is_empty() {
-        return tickets;
-    }
+/// Вынимает из строки запроса все `ticket=` (П16); билет — первый: страница панели шлёт один.
+fn take_ticket(uri: &mut Uri) -> Option<String> {
+    let query = uri.query()?;
+    let ticket = query.split('&').find_map(|p| p.strip_prefix("ticket="))?.to_owned();
+    let rest: Vec<&str> = query.split('&').filter(|p| !p.starts_with("ticket=")).collect();
     let sep = if rest.is_empty() { "" } else { "?" };
     let left = format!("{}{sep}{}", uri.path(), rest.join("&"));
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(left.try_into().expect("часть годной строки запроса годна"));
     *uri = Uri::from_parts(parts).expect("узел и схема прежние");
-    tickets
+    Some(ticket)
 }
 
 #[cfg(test)]
@@ -725,26 +722,31 @@ mod tests {
             let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={ticket}"), &[("upgrade", value)]);
             assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"), "{value}");
         }
-        // Повторы вынимаются и гасятся все; годен хоть один — вход.
+        // Билет в запросе один — первый: он действует и гасится, остальные только вынимаются. Мутация: гасить все.
         let (a, b) = (x.auth.sessions.ticket(&token).unwrap(), x.auth.sessions.ticket(&token).unwrap());
-        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket=x&ticket={a}&ticket={b}"), &[up]);
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={a}&ticket={b}"), &[up]);
         assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"));
         assert_eq!(r.uri(), "/api/m/terminal/ws");
-        assert!([a, b].iter().all(|t| matches!(x.auth.sessions.redeem(t), Lookup::Gone)));
+        assert!(matches!(x.auth.sessions.redeem(&a), Lookup::Gone));
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket=x&ticket={b}"), &[up]);
+        assert_eq!(brief(&x.admit(&[], &mut r).await), AUTH_REQUIRED);
+        assert_eq!(r.uri(), "/api/m/terminal/ws");
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={b}"), &[up]);
+        assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"));
     }
 
     #[test]
-    fn guard_tickets_are_cut_from_the_query() {
+    fn guard_every_ticket_is_cut_from_the_query() {
         let take = |s: &str| {
             let mut u: Uri = s.parse().unwrap();
-            let t = take_tickets(&mut u);
-            (t.join(","), u.to_string())
+            let t = take_ticket(&mut u);
+            (t.unwrap_or_default(), u.to_string())
         };
         for (uri, tickets, left) in [
             ("/ws?ticket=ab", "ab", "/ws"),
             ("/ws?a=1&ticket=ab", "ab", "/ws?a=1"),
             ("/ws?ticket=ab&a=%20&b", "ab", "/ws?a=%20&b"),
-            ("/ws?ticket=ab&x=1&ticket=cd", "ab,cd", "/ws?x=1"),
+            ("/ws?ticket=ab&x=1&ticket=cd", "ab", "/ws?x=1"),
             ("http://h:1/ws?ticket=ab", "ab", "http://h:1/ws"),
             ("http://h:1?ticket=ab", "ab", "http://h:1/"),
             ("/ws?ticket=ab&имя=ё&%&", "ab", "/ws?имя=ё&%&"),
@@ -753,6 +755,22 @@ mod tests {
         }
         for same in ["*", "h:1", "/ws", "/ws?", "/ws?a=1", "/ws?xticket=ab&tickets=1"] {
             assert_eq!(take(same), (String::new(), same.to_owned()));
+        }
+    }
+
+    // Мутация: без `COOKIES_MAX`.
+    #[tokio::test(start_paused = true)]
+    async fn guard_cookies_beyond_the_limit_are_not_looked_at() {
+        let x = hx().await;
+        let (token, _) = x.login();
+        for (before, want) in [(7, (200, "session")), (8, SESSION_EXPIRED)] {
+            let c = format!("{}awgm_session={token}", "awgm_session=bad; ".repeat(before));
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &c)])).await), want, "{before}");
+            // Считаются по запросу, а не по заголовку; чужие cookie — не в счёт.
+            let bad = ("cookie", "a=1; awgm_session=bad; b=2");
+            let mut all = vec![bad; before];
+            all.push(("cookie", &c[c.len() - token.len() - "awgm_session=".len()..]));
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &all)).await), want, "{before}");
         }
     }
 
