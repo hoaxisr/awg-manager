@@ -15,8 +15,10 @@
 
 	let login = $state('');
 	let password = $state('');
-	let error = $state('');
+	/** Отказ целиком, а не текст: текст меняется вместе с языком. */
+	let error = $state.raw<unknown>(null);
 	let submitting = $state(false);
+	let asking = $state(false);
 	let form: HTMLFormElement | undefined = $state();
 
 	// Тот же выбор, что у формы 2.x: способ входа помнит браузер.
@@ -27,6 +29,7 @@
 	});
 	const methods = $derived($coreAuth.methods);
 	const method = $derived(methods.length === 1 ? methods[0] : $preferred);
+	const expired = $derived($coreAuth.lost === 'session_expired');
 	const isEntware = $derived(method === 'entware');
 	const methodOptions: SegmentedOption<AuthMethod>[] = $derived([
 		{ value: 'router', label: m.login_method_router() },
@@ -41,19 +44,38 @@
 		return () => coreLoginShown.set(false);
 	});
 
-	onMount(() => {
-		coreAuth.check().catch((e: unknown) => (error = errorText(e)));
-	});
+	onMount(ask);
+
+	async function ask() {
+		asking = true;
+		try {
+			await coreAuth.check();
+			error = null;
+		} catch (e) {
+			// У вошедшего страница на месте: ошибка всплыла бы потом, рядом с концом сессии.
+			if (!$coreAuth.authenticated) error = e;
+		}
+		asking = false;
+	}
+
+	/** Коды, которые отдают вход и проверка входа. */
+	const texts: Record<string, () => string> = {
+		auth_failed: m.core_login_auth_failed,
+		weak_password: m.core_login_weak_password,
+		router_unavailable: m.core_login_router_unavailable,
+		entware_unavailable: m.core_login_entware_unavailable,
+		unavailable: m.core_login_unavailable,
+		forbidden: m.core_login_forbidden,
+		invalid_body: m.core_login_invalid_body,
+		bad_response: m.core_login_bad_response,
+	};
 
 	function errorText(e: unknown): string {
 		if (e instanceof ApiError) {
-			if (e.code === 'auth_failed') return m.core_login_auth_failed();
-			if (e.code === 'weak_password') return m.core_login_weak_password();
-			if (e.code === 'entware_unavailable') return m.core_login_entware_unavailable();
 			const seconds = e.details?.retryAfter;
 			if (e.code === 'too_many_attempts' && typeof seconds === 'number') return m.core_login_too_many_attempts({ seconds });
+			return texts[e.code]?.() ?? e.message;
 		}
-		// Остальное, в том числе router_unavailable, — словами ядра: причину знает оно.
 		const { reason } = failure(e);
 		return reason[0].toUpperCase() + reason.slice(1);
 	}
@@ -62,11 +84,11 @@
 		e.preventDefault();
 		if (!login || !password || submitting) return;
 		submitting = true;
-		error = '';
+		error = null;
 		try {
 			await coreAuth.login(login, password, method);
 		} catch (err) {
-			error = errorText(err);
+			error = err;
 		}
 		password = '';
 		submitting = false;
@@ -81,7 +103,7 @@
 	}
 
 	function clearError() {
-		error = '';
+		error = null;
 	}
 </script>
 
@@ -95,54 +117,68 @@
 					<div class="header">
 						<BrandLogoMark dimension={52} />
 						<h1>AWG Manager</h1>
-						<p class="subtitle">{isEntware ? m.login_subtitle_entware() : m.login_subtitle_router()}</p>
+						{#if methods.length > 0}
+							<p class="subtitle">{isEntware ? m.login_subtitle_entware() : m.login_subtitle_router()}</p>
+						{/if}
 					</div>
 
-					<form onsubmit={submit} bind:this={form} use:focusEmpty>
-						{#if $coreAuth.lost === 'session_expired'}
-							<p class="notice" role="status">{m.api_session_expired()}</p>
-						{/if}
-						{#if error}
-							<p class="notice notice-error" role="alert">{error}</p>
-						{/if}
-						{#if methods.length > 1}
-							<SegmentedControl
-								value={method}
-								options={methodOptions}
-								ariaLabel={m.login_method_aria()}
+					{#if methods.length === 0}
+						<!-- Способов ядро не назвало: пароль ушёл бы не туда, а сессия, может быть, жива. -->
+						<div class="stack">
+							{#if error}
+								<p class="notice notice-error" role="alert">{errorText(error)}</p>
+							{/if}
+							<Button variant="primary" size="md" fullWidth loading={asking} onclick={ask}>{m.common_retry()}</Button>
+						</div>
+					{:else}
+						<form class="stack" onsubmit={submit} bind:this={form} use:focusEmpty>
+							{#if expired}
+								<p class="notice" id="core-login-expired">{m.api_session_expired()}</p>
+							{/if}
+							{#if error}
+								<p class="notice notice-error" role="alert">{errorText(error)}</p>
+							{/if}
+							{#if methods.length > 1}
+								<SegmentedControl
+									value={method}
+									options={methodOptions}
+									ariaLabel={m.login_method_aria()}
+									disabled={submitting}
+									fullWidth
+									onchange={(value) => {
+										preferred.set(value);
+										clearError();
+									}}
+								/>
+							{/if}
+							<Input
+								label={m.login_label_login()}
+								placeholder={isEntware ? m.login_placeholder_login_entware() : m.login_placeholder_login_router()}
+								name="login"
+								autocomplete="username"
+								describedBy={expired ? 'core-login-expired' : undefined}
 								disabled={submitting}
+								bind:value={login}
+								oninput={clearError}
 								fullWidth
-								onchange={(value) => {
-									preferred.set(value);
-									clearError();
-								}}
 							/>
-						{/if}
-						<Input
-							label={m.login_label_login()}
-							placeholder={isEntware ? m.login_placeholder_login_entware() : m.login_placeholder_login_router()}
-							name="login"
-							autocomplete="username"
-							disabled={submitting}
-							bind:value={login}
-							oninput={clearError}
-							fullWidth
-						/>
-						<Input
-							type="password"
-							label={m.login_label_password()}
-							placeholder={isEntware ? m.login_placeholder_password_entware() : m.login_placeholder_password_router()}
-							name="password"
-							autocomplete="current-password"
-							disabled={submitting}
-							bind:value={password}
-							oninput={clearError}
-							fullWidth
-						/>
-						<Button type="submit" variant="primary" size="md" fullWidth loading={submitting} disabled={!login || !password}>
-							{submitting ? m.login_submitting() : m.login_submit()}
-						</Button>
-					</form>
+							<Input
+								type="password"
+								label={m.login_label_password()}
+								placeholder={isEntware ? m.login_placeholder_password_entware() : m.login_placeholder_password_router()}
+								name="password"
+								autocomplete="current-password"
+								describedBy={expired ? 'core-login-expired' : undefined}
+								disabled={submitting}
+								bind:value={password}
+								oninput={clearError}
+								fullWidth
+							/>
+							<Button type="submit" variant="primary" size="md" fullWidth loading={submitting} disabled={!login || !password}>
+								{submitting ? m.login_submitting() : m.login_submit()}
+							</Button>
+						</form>
+					{/if}
 				</Card>
 			</div>
 		{:else}
@@ -179,7 +215,7 @@
 		font-size: 1.5rem;
 	}
 
-	form {
+	.stack {
 		display: flex;
 		flex-direction: column;
 		gap: 1rem;

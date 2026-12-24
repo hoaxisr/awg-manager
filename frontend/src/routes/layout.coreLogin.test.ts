@@ -119,6 +119,15 @@ describe('оболочка и форма входа ядра', () => {
 		expectBareHeader();
 	});
 
+	it('способы входа неизвестны: шапка тоже без меню', async () => {
+		h.core.mockImplementation(async () => json({ authenticated: false, methods: [] }));
+		render(Layout, { props: { children: modulePage() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: m.common_retry() })).toBeInTheDocument());
+		await tick();
+		expect(menu()).toBeNull();
+		expect(document.querySelectorAll('header button')).toHaveLength(0);
+	});
+
 	it('вход возвращает меню, потеря сессии убирает его вместе со страницей', async () => {
 		await openWithForm();
 		h.core.mockResolvedValueOnce(json({ login: 'admin', method: 'router' }));

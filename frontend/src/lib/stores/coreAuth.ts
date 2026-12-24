@@ -1,6 +1,7 @@
 // Вход в ядро 3.0 (panel.md B15–B18). Вход панели 2.x — stores/auth.ts, живёт отдельно.
 import { writable } from 'svelte/store';
-import { coreFetch, onAuthLoss, type AuthLoss } from '$lib/api/core';
+import { ApiError, authGeneration, authRenewed, coreFetch, onAuthLoss, type AuthLoss } from '$lib/api/core';
+import { m } from '$lib/i18n';
 
 export type AuthMethod = 'router' | 'entware';
 
@@ -15,7 +16,7 @@ interface CoreAuthState {
 	authenticated: boolean;
 	login: string | null;
 	method: AuthMethod | null;
-	/** Способы, которые есть на этом роутере. */
+	/** Способы, которые есть на этом роутере; пусто — ядро их ещё не назвало. */
 	methods: AuthMethod[];
 	/** Почему вход кончился сам; после «Выйти» и до первого входа — null. */
 	lost: AuthLoss | null;
@@ -41,8 +42,13 @@ function createCoreAuth() {
 
 		/** Вошёл ли. Отказ — ядро не ответило: тогда прежнее состояние остаётся, обрыв связи — не выход. */
 		async check(): Promise<boolean> {
+			const askedIn = authGeneration();
 			try {
 				const r = await coreFetch<{ authenticated: boolean; who?: Who; methods: AuthMethod[] }>('/api/auth/status');
+				// Без способов отвечает не ядро, а панель 2.x.
+				if (!Array.isArray(r?.methods)) throw new ApiError('bad_response', m.api_server_error({ status: 200 }), 200);
+				// Пока ждали, пользователь вошёл: ответ — о прежней сессии.
+				if (askedIn !== authGeneration()) return true;
 				update((s) => ({
 					checked: true,
 					authenticated: r.authenticated,
@@ -60,6 +66,7 @@ function createCoreAuth() {
 
 		async login(login: string, password: string, method: AuthMethod): Promise<void> {
 			const who = await coreFetch<Who>('/api/auth/login', { method: 'POST', body: { login, password, method } });
+			authRenewed();
 			update((s) => ({ ...s, authenticated: true, login: who.login, method: who.method, lost: null }));
 		},
 

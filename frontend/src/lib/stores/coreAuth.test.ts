@@ -96,6 +96,37 @@ describe('coreAuth', () => {
 		expect(get(coreAuth).lost).toBe('session_expired');
 	});
 
+	it('late answers of the previous session do not end the new one', async () => {
+		await signedIn();
+		const late: ((r: Response) => void)[] = [];
+		for (let i = 0; i < 2; i++) fetchMock.mockReturnValueOnce(new Promise((done) => late.push(done)));
+		const note = failure(coreFetch('/api/m/hello/note'));
+		const status = coreAuth.check();
+		answer(401, { code: 'session_expired', message: 'm' });
+		await failure(coreFetch('/api/m/hello/note'));
+		answer(200, { login: 'admin', method: 'router' });
+		await coreAuth.login('admin', 'pw', 'router');
+
+		late[0](new Response(JSON.stringify({ code: 'session_expired', message: 'm' }), { status: 401 }));
+		expect(await note).toMatchObject({ code: 'session_expired' });
+		expect(get(coreAuth)).toMatchObject({ authenticated: true, lost: null });
+		late[1](new Response(JSON.stringify(OUT), { status: 200 }));
+		expect(await status).toBe(true);
+		expect(get(coreAuth)).toMatchObject({ authenticated: true, lost: null });
+
+		// Запрос, отправленный уже в новой сессии, действует как всегда.
+		answer(401, { code: 'session_expired', message: 'm' });
+		await failure(coreFetch('/api/m/hello/note'));
+		expect(get(coreAuth).authenticated).toBe(false);
+	});
+
+	it('status without methods is not an answer of the core', async () => {
+		// Тело Go 2.x (internal/api/auth.go).
+		answer(200, { authenticated: false });
+		expect(await failure(coreAuth.check())).toMatchObject({ name: 'ApiError', code: 'bad_response' });
+		expect(get(coreAuth)).toMatchObject({ checked: true, authenticated: false, methods: [] });
+	});
+
 	it('session found dead by status is an expired one', async () => {
 		await signedIn();
 		answer(200, OUT);

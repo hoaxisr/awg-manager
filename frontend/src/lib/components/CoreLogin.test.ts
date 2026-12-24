@@ -5,7 +5,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { createRawSnippet, tick, type Component, type Snippet } from 'svelte';
 import { get } from 'svelte/store';
 import { coreFetch } from '$lib/api/core';
-import { m } from '$lib/i18n';
+import { locale, m } from '$lib/i18n';
 import { coreAuth } from '$lib/stores/coreAuth';
 import CoreLogin from './CoreLogin.svelte';
 
@@ -47,6 +47,7 @@ afterEach(async () => {
 	await coreAuth.logout();
 	fetchMock.mockReset();
 	vi.unstubAllGlobals();
+	locale.set('ru');
 	localStorage.clear();
 });
 
@@ -98,8 +99,12 @@ describe('CoreLogin', () => {
 		[401, { code: 'auth_failed', message: 'core' }, 'Неверный логин или пароль'],
 		[403, { code: 'weak_password', message: 'core' }, 'Пароль по умолчанию: задайте свой командой passwd'],
 		[429, { code: 'too_many_attempts', message: 'core', details: { retryAfter: 42 } }, 'Слишком много попыток, повторите через 42 с'],
-		[503, { code: 'router_unavailable', message: 'политика блокировки роутера не оставляет попыток' }, 'Политика блокировки роутера не оставляет попыток'],
+		[503, { code: 'router_unavailable', message: 'core' }, 'Роутер не проверил пароль: не отвечает или его политика блокировки не оставляет попыток'],
 		[503, { code: 'entware_unavailable', message: 'core' }, 'Учётные записи Entware недоступны'],
+		[503, { code: 'unavailable', message: 'core' }, 'Панель запускается или останавливается, повторите чуть позже'],
+		[403, { code: 'forbidden', message: 'core' }, 'Вход с этого адреса закрыт: откройте панель по адресу роутера'],
+		[400, { code: 'invalid_body', message: 'core' }, 'Логин или пароль слишком длинный'],
+		[418, { code: 'something_new', message: 'core сам знает' }, 'core сам знает'],
 	])('maps each code to its text: %i %o', async (status, body, text) => {
 		await form();
 		answer(status, body);
@@ -130,7 +135,9 @@ describe('CoreLogin', () => {
 
 		answer(401, { code: 'session_expired', message: 'm' });
 		await coreFetch('/api/m/hello/note').catch(() => {});
-		expect((await screen.findByRole('status')).textContent).toBe(m.api_session_expired());
+		// Фокус уходит в поле — причину скринридер читает вместе с ним.
+		await waitFor(() => expect(password()).toHaveAccessibleDescription(m.api_session_expired()));
+		expect(login()).toHaveAccessibleDescription(m.api_session_expired());
 		expect(page()).toBeNull();
 		expect(password()).toHaveValue('');
 		// Логин уже заполнен.
@@ -145,14 +152,92 @@ describe('CoreLogin', () => {
 		answer(401, { code: 'auth_required', message: 'm' });
 		await coreFetch('/api/m/hello/note').catch(() => {});
 		await waitFor(() => expect(login()).toBeInTheDocument());
-		expect(screen.queryByRole('status')).toBeNull();
+		expect(login()).not.toHaveAccessibleDescription();
+		expect(screen.queryByText(m.api_session_expired())).toBeNull();
 	});
 
-	it('core does not answer: the form says so', async () => {
+	it('shown error follows the language', async () => {
+		await form();
+		answer(401, { code: 'auth_failed', message: 'core' });
+		await enter();
+		expect((await screen.findByRole('alert')).textContent).toBe('Неверный логин или пароль');
+		locale.set('en');
+		await tick();
+		expect(screen.getByRole('alert').textContent).toBe('Wrong username or password');
+	});
+
+	it('failed check of a signed-in user does not surface after the session ends', async () => {
+		answer(200, IN);
+		await coreAuth.check();
 		fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
 		render(CoreLogin, { children });
-		expect((await screen.findByRole('alert')).textContent).toBe('Панель не отвечает');
-		expect(login()).toBeInTheDocument();
+		expect(page()).toBeInTheDocument();
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		await tick();
+		answer(401, { code: 'session_expired', message: 'm' });
+		await coreFetch('/api/m/hello/note').catch(() => {});
+		expect(await screen.findByText(m.api_session_expired())).toBeInTheDocument();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+});
+
+describe('способы входа неизвестны', () => {
+	const retry = () => screen.getByRole('button', { name: m.common_retry() });
+
+	// Стор — как у новой вкладки: способов ядро ещё не называло.
+	beforeEach(async () => {
+		answer(200, { authenticated: false, methods: [] });
+		await coreAuth.check();
+		fetchMock.mockClear();
+	});
+
+	it.each<[string, () => Promise<Response>, string]>([
+		['503', async () => response(503, { code: 'unavailable', message: 'ядро запускается' }), 'Панель запускается или останавливается, повторите чуть позже'],
+		['нет сети', () => Promise.reject(new TypeError('Failed to fetch')), 'Панель не отвечает'],
+		['ответ панели 2.x', async () => response(200, { authenticated: false }), 'Панель ответила не так, как ожидалось'],
+	])('reason and a retry button instead of the fields: %s', async (_, reply, text) => {
+		fetchMock.mockImplementationOnce(reply);
+		render(CoreLogin, { children });
+		expect((await screen.findByRole('alert')).textContent).toBe(text);
+		expect(retry()).toBeEnabled();
+		expect(document.querySelector('input')).toBeNull();
+		expect(page()).toBeNull();
+	});
+
+	it('does not ask again by itself', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+		try {
+			fetchMock.mockImplementation(() => Promise.reject(new TypeError('Failed to fetch')));
+			render(CoreLogin, { children });
+			await vi.advanceTimersByTimeAsync(600_000);
+			expect(screen.getByRole('alert')).toBeInTheDocument();
+			expect(fetchMock).toHaveBeenCalledOnce();
+		} finally {
+			vi.useRealTimers();
+			fetchMock.mockReset();
+		}
+	});
+
+	async function refused() {
+		fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		render(CoreLogin, { children });
+		await screen.findByRole('alert');
+	}
+
+	it('retry with a live session opens the page', async () => {
+		await refused();
+		answer(200, IN);
+		await fireEvent.click(retry());
+		await waitFor(() => expect(page()).toBeInTheDocument());
+	});
+
+	it('retry without a session opens the usual form', async () => {
+		await refused();
+		answer(200, { authenticated: false, methods: ['router', 'entware'] });
+		await fireEvent.click(retry());
+		await waitFor(() => expect(login()).toHaveFocus());
+		expect(choice()).toBeInTheDocument();
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });
 

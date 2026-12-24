@@ -15,6 +15,8 @@
     placeholder?: string;
     label?: string;
     ariaLabel?: string;
+    /** id текста на странице, который скринридер читает вместе с полем. */
+    describedBy?: string;
     hint?: string;
     /** Пояснение за значком «?» у подписи (как в интерфейсе роутера). */
     help?: string;
@@ -50,6 +52,7 @@
     placeholder,
     label,
     ariaLabel,
+    describedBy,
     hint,
     help,
     error,
@@ -116,6 +119,7 @@
       {readonly}
       {autocomplete}
       aria-label={ariaLabel}
+      aria-describedby={describedBy}
       {name}
       {min}
       {max}
