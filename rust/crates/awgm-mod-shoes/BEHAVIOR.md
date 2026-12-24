@@ -407,7 +407,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
   module socket (0600), `GET /events` up to `connected`, convergence (B45), then
   `POST /ready`. SIGTERM stops shoes and exits with 0; NDMS objects and the
-  right stay, and a request in flight is not waited for. Exit 78: a variable of
+  right stay. A change that has begun is waited for (B66), another request in
+  flight is not. Exit 78: a variable of
   §0 is missing, the socket cannot be bound, the data file is broken or newer,
   `ready` answered 409. Exit 75: the event stream is gone or `ready` failed in
   another way. An engine that cannot start is not a reason to exit: the state
@@ -580,7 +581,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `ip.access-group` and `ipv6.access-group`) shows as bound: the rule is added
   before the binding, and adding it again makes the router log an error line.
   When the read fails or has another form, the rule is added and the answer
-  `a duplicate was found` tolerated.
+  `a duplicate was found` tolerated; that answer is not confirmed on a router.
   shoes creates the kernel device `opkgtunN` itself, as sing-box
   does in 2.x (shoes `docs/.../config/tun.md`). When the interface is destroyed
   from outside, shoes is stopped and both are made again. The router took the
@@ -921,6 +922,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   listed. What a list over the limit loses is said by `ruleLists` (B62). The
   journal warns when an entry appears or changes. The state follows the routes:
   it is computed when they are.
+
+- **B66 - A change does not need its client.** Source: `MODULES.md` (a broken
+  connection does not interrupt an operation). `PUT model` and `POST select`,
+  once their body is read, run to the end when the client goes away: the file is
+  written, the resource is published, and shoes gets the new configuration.
+  `POST enable` and `POST disable` run in the manager, which does not look at the
+  client. A module that stops takes no new `PUT model` or `POST select`
+  (503 `unavailable`), stops shoes and waits for those that have begun; an enable
+  that waits for `fircd --release` is not waited for (B55).
 
 ## Start, stop, removal
 

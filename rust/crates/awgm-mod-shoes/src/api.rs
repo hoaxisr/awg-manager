@@ -23,7 +23,7 @@ use axum::routing::{get, post};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::oneshot;
+use tokio::sync::{RwLock, oneshot};
 
 use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, Secret, render};
 use crate::controller::{Client, ControllerError, Delay, latency};
@@ -52,6 +52,9 @@ pub struct St {
     /// One choice at a time: shoes and the data file end with the same one.
     pub selecting: Arc<tokio::sync::Mutex<()>>,
     pub firc: Firc,
+    /// Read by every change that runs (B66). The stop asks to write: it waits for
+    /// them, and no other begins.
+    pub changes: Arc<RwLock<()>>,
 }
 
 pub fn router(st: St) -> Router {
@@ -139,6 +142,23 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| Fail::common(Code::Internal, e.to_string()))
+}
+
+/// B66: a change in a task of its own. A client that goes away drops only the
+/// wait for it. The commands of the manager need none: they run on its thread.
+async fn whole<T: Send + 'static>(
+    st: &St,
+    change: impl Future<Output = Result<T, Fail>> + Send + 'static,
+) -> Result<T, Fail> {
+    let running = Arc::clone(&st.changes)
+        .try_read_owned()
+        .map_err(|_| manager::gone())?;
+    tokio::spawn(async move {
+        let _running = running;
+        change.await
+    })
+    .await
+    .map_err(|e| Fail::common(Code::Internal, e.to_string()))?
 }
 
 async fn engine(st: &St) -> Result<Result<EngineInfo, String>, Fail> {
@@ -289,7 +309,11 @@ async fn model_put(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let model: Model = body(raw)?;
+    let model = body(raw)?;
+    whole(&st.clone(), set_model(st, model)).await
+}
+
+async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
     validate(&st, &model).await?;
     let set = move |data: &mut Data| {
         data.model = model;
@@ -500,7 +524,11 @@ async fn select(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let SelectIn { group, tunnel } = body(raw)?;
+    let choice = body(raw)?;
+    whole(&st.clone(), choose(st, choice)).await
+}
+
+async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCode, Fail> {
     let _turn = st.selecting.lock().await;
     let data = st.store.get();
     let Some(found) = data.model.groups.iter().find(|g| g.tag == group) else {
