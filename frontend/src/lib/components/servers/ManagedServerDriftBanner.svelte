@@ -82,7 +82,7 @@
 		margin-top: 0.25rem;
 	}
 	.drift-result {
-		margin: 0.5rem 0;
+		margin: 0.5rem 0 1rem;
 		display: flex;
 		gap: 0.5rem;
 		flex-wrap: wrap;
