@@ -310,6 +310,31 @@ pub struct ProtonApiError {
 }
 
 impl ProtonApiError {
+    pub fn api(status: u16, code: i32, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            session_dead: false,
+            cancelled: false,
+        }
+    }
+
+    pub fn parse_or_http(status: u16, error: &serde_json::Error) -> Self {
+        if status != 200 {
+            return Self::api(status, 0, format!("HTTP {status}"));
+        }
+        Self::api(
+            status,
+            0,
+            format!(
+                "API Proton: разбор ответа: строка {}, колонка {}",
+                error.line(),
+                error.column()
+            ),
+        )
+    }
+
     pub fn transport(message: String, cancelled: bool) -> Self {
         Self {
             status: 0,
@@ -677,6 +702,25 @@ struct RawEntry {
     entry_per_protocol: Option<RawEntryPerProtocol>,
 }
 
+impl RawEntry {
+    fn entry_ipv4(&self) -> Option<Ipv4Addr> {
+        let ip_str = self
+            .entry_per_protocol
+            .as_ref()
+            .and_then(|p| p.wireguard_udp.as_ref())
+            .and_then(|wg| wg.ipv4.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.entry_ip
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })?;
+        ip_str.parse::<Ipv4Addr>().ok()
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct RawLogical {
     #[serde(rename = "Name", default)]
@@ -736,32 +780,14 @@ impl<'a> FreeServersSink<'a> {
         // один адрес бывает в нескольких записях, снят — только если не работает ни одна.
         if !self.watched.is_empty() {
             for entry in &entries {
-                let entry_ip = entry
-                    .entry_per_protocol
-                    .as_ref()
-                    .and_then(|p| p.wireguard_udp.as_ref())
-                    .and_then(|wg| wg.ipv4.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        entry
-                            .entry_ip
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    });
-                let Some(ip_str) = entry_ip else {
-                    continue;
-                };
-                let Ok(ip) = ip_str.parse::<Ipv4Addr>() else {
+                let Some(ip) = entry.entry_ipv4() else {
                     continue;
                 };
                 let ep = format!("{ip}:{PROTON_PORT}");
                 if !self.watched.contains(&ep) {
                     continue;
                 }
-                let entry_online = entry.status == Some(1);
-                if logical_online && entry_online {
+                if logical_online && entry.status == Some(1) {
                     self.working_watched.insert(ep.clone());
                     self.down_watched.remove(&ep);
                 } else if !self.working_watched.contains(&ep) {
@@ -778,15 +804,7 @@ impl<'a> FreeServersSink<'a> {
             if entry.status != Some(1) {
                 continue;
             }
-            let entry_ip = entry
-                .entry_per_protocol
-                .and_then(|protocols| protocols.wireguard_udp)
-                .and_then(|wireguard| clean_field_value(wireguard.ipv4))
-                .or_else(|| clean_field_value(entry.entry_ip));
-            let Some(ip_text) = entry_ip else {
-                continue;
-            };
-            let Ok(ip) = ip_text.parse::<Ipv4Addr>() else {
+            let Some(ip) = entry.entry_ipv4() else {
                 continue;
             };
             if is_disallowed_relay_ip(IpAddr::V4(ip)) {
@@ -801,9 +819,8 @@ impl<'a> FreeServersSink<'a> {
             if !self.seen_ips.insert(ip) {
                 break;
             }
-            let entry_country = clean_field_value(logical.entry_country);
             let exit_country = clean_field_value(logical.exit_country)
-                .or(entry_country)
+                .or_else(|| clean_field_value(logical.entry_country))
                 .unwrap_or_default()
                 .to_ascii_uppercase();
             self.servers.push(ProtonServer {
@@ -919,20 +936,6 @@ impl<'de, 'w> DeserializeSeed<'de> for EnvelopeSeed<'w> {
     }
 }
 
-fn json_parse_error(status: u16, error: &serde_json::Error) -> ProtonApiError {
-    ProtonApiError {
-        status,
-        code: 0,
-        message: format!(
-            "API Proton: разбор ответа: строка {}, колонка {}",
-            error.line(),
-            error.column()
-        ),
-        session_dead: false,
-        cancelled: false,
-    }
-}
-
 /// Потоковый разбор `/vpn/v2/logicals` без построения `serde_json::Value` DOM.
 pub fn stream_parse_free_servers(
     status: u16,
@@ -941,57 +944,24 @@ pub fn stream_parse_free_servers(
 ) -> Result<ParsedLogicals, ProtonApiError> {
     let sink = FreeServersSink::new(watched_endpoints);
     let mut de = serde_json::Deserializer::from_str(body);
-    let parsed = match EnvelopeSeed(sink).deserialize(&mut de) {
-        Ok(env) => match de.end() {
-            Ok(()) => env,
-            Err(e) => {
-                if status != 200 {
-                    return Err(ProtonApiError {
-                        status,
-                        code: 0,
-                        message: format!("HTTP {status}"),
-                        session_dead: false,
-                        cancelled: false,
-                    });
-                }
-                return Err(json_parse_error(status, &e));
-            }
-        },
-        Err(e) => {
-            if status != 200 {
-                return Err(ProtonApiError {
-                    status,
-                    code: 0,
-                    message: format!("HTTP {status}"),
-                    session_dead: false,
-                    cancelled: false,
-                });
-            }
-            return Err(json_parse_error(status, &e));
-        }
-    };
+    let parsed = EnvelopeSeed(sink)
+        .deserialize(&mut de)
+        .and_then(|env| de.end().map(|()| env))
+        .map_err(|e| ProtonApiError::parse_or_http(status, &e))?;
     if status != 200 || parsed.code != 1000 {
         let code = i32::try_from(parsed.code).unwrap_or(if parsed.code < 0 {
             i32::MIN
         } else {
             i32::MAX
         });
-        return Err(ProtonApiError {
-            status,
-            code,
-            message: parsed.error,
-            session_dead: false,
-            cancelled: false,
-        });
+        return Err(ProtonApiError::api(status, code, parsed.error));
     }
     if !parsed.saw_logical_servers {
-        return Err(ProtonApiError {
+        return Err(ProtonApiError::api(
             status,
-            code: 0,
-            message: "API Proton: в ответе нет LogicalServers".to_owned(),
-            session_dead: false,
-            cancelled: false,
-        });
+            0,
+            "API Proton: в ответе нет LogicalServers",
+        ));
     }
     Ok(parsed.sink.finish())
 }
@@ -1064,6 +1034,10 @@ pub fn check_proton_key_moveable(
             .account
             .as_ref()
             .is_some_and(|w| w.public_key.trim() == new_key)
+            || data
+                .scan_account
+                .as_ref()
+                .is_some_and(|w| w.public_key.trim() == new_key)
             || data
                 .tunnel_accounts
                 .iter()

@@ -33,6 +33,8 @@ pub struct SnapshotDir {
     used_ipv4: Vec<String>,
     wan_routes: Vec<RouteRef>,
     default_wan: String,
+    ndms_to_kernel: BTreeMap<String, String>,
+    ndms_to_wan_kernel: BTreeMap<String, String>,
 }
 
 fn is_vpn_or_local_kernel(name: &str) -> bool {
@@ -48,6 +50,22 @@ fn is_vpn_or_local_kernel(name: &str) -> bool {
         || name.starts_with("openvpn")
         || name.starts_with("proxy")
         || name.starts_with("t2s")
+}
+
+/// Строгий белый список WAN-имён на случай, когда `GET /ndms/interfaces` недоступен.
+/// Домашние/гостевые LAN-VLAN без метаданных NDMS сюда не попадают.
+pub(crate) fn is_known_wan_name_fallback(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.starts_with("wifimaster") {
+        return lower.contains("/wifistation");
+    }
+    const WAN_PREFIXES: &[&str] = &[
+        "pppoe", "ppp", "isp", "wan", "lte", "usb", "cdc", "ndm", "dhcp", "eth",
+    ];
+    WAN_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
 fn is_wan_ndms_iface(
@@ -217,15 +235,17 @@ impl SnapshotDir {
             }
         }
 
+        let mut ndms_to_kernel = BTreeMap::new();
         let mut ndms_to_wan_kernel = BTreeMap::new();
         for i in ndms_ifaces {
             if let Some(raw_k) = i.kernel.as_deref() {
                 let k = warp::sanitize_iface_name(raw_k);
-                if !k.is_empty()
-                    && !i.id.trim().is_empty()
-                    && is_wan_ndms_iface(i, &k, &tunnel_kernels, &explicit_wan_refs)
-                {
-                    ndms_to_wan_kernel.insert(i.id.trim().to_owned(), k);
+                let id = i.id.trim();
+                if !k.is_empty() && !id.is_empty() {
+                    ndms_to_kernel.insert(id.to_owned(), k.clone());
+                    if is_wan_ndms_iface(i, &k, &tunnel_kernels, &explicit_wan_refs) {
+                        ndms_to_wan_kernel.insert(id.to_owned(), k);
+                    }
                 }
             }
         }
@@ -310,7 +330,58 @@ impl SnapshotDir {
             used_ipv4,
             wan_routes,
             default_wan,
+            ndms_to_kernel,
+            ndms_to_wan_kernel,
         }
+    }
+
+    /// Проверяет, соответствует ли интерфейс события `iface_id` (NDMS ID или имя ядра)
+    /// выбранному маршруту `route_ifname` (имени ядра из `config.warpApiRoute`).
+    pub fn matches_route_iface(&self, iface_id: &str, route_ifname: &str) -> bool {
+        let iface = iface_id.trim();
+        let route = route_ifname.trim();
+        if iface.is_empty() || route.is_empty() {
+            return false;
+        }
+        if iface == route {
+            return true;
+        }
+        if self.ndms_to_kernel.get(iface).is_some_and(|k| k == route) {
+            return true;
+        }
+        self.raw.iter().any(|raw| {
+            raw.link
+                .as_ref()
+                .is_some_and(|l| l.kernel == route && l.ndms == iface)
+        })
+    }
+
+    /// Проверяет, относится ли `iface_id` (NDMS ID или имя ядра) к WAN-интерфейсам.
+    /// При наличии списка NDMS использует его метаданные (LAN-VLAN без IP отсеиваются);
+    /// без списка NDMS допускает только явные ссылки туннелей и строгий белый список WAN-имён.
+    pub fn is_wan_iface(&self, iface_id: &str) -> bool {
+        let iface = iface_id.trim();
+        if iface.is_empty() {
+            return false;
+        }
+        if self.raw.iter().any(|raw| {
+            raw.link
+                .as_ref()
+                .is_some_and(|l| l.ndms == iface || l.kernel == iface)
+        }) {
+            return false;
+        }
+        if self.raw.iter().any(|raw| {
+            raw.active_wan.as_deref() == Some(iface)
+                || matches!(&raw.wan, awgm_proto::tunnel::WanRef::Iface(w) if w == iface)
+        }) {
+            return true;
+        }
+        if !self.ndms_to_kernel.is_empty() {
+            return self.ndms_to_wan_kernel.contains_key(iface)
+                || self.wan_routes.iter().any(|w| w.name == iface);
+        }
+        is_known_wan_name_fallback(iface)
     }
 
     pub fn tunnels(&self) -> &[TunnelRef] {

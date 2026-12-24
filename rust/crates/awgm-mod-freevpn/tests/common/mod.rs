@@ -410,6 +410,51 @@ impl H {
         .expect("таймаут ожидания входа proton_worker в проход")
     }
 
+    /// Прокручивает один полный проход `proton_worker` БЕЗ инкремента `reason_seq`
+    /// (через отклонённый `POST /proton/import` -> `spawn_proton_op` -> `wake()`):
+    /// если предшествующее событие ошибочно инкрементировало `reason_seq`, нежелательный
+    /// повтор гарантированно успеет выполниться до возврата из этой функции.
+    pub async fn nudge_proton_worker(&mut self) -> u64 {
+        let before = self.worker_passes();
+        let (st, _) = self.post("/api/m/freevpn/proton/import", &json!({})).await;
+        assert_eq!(st, 400);
+        self.wait_worker_pass(before + 1).await
+    }
+
+    /// Ждёт, пока `module::run` начнёт остановку (`ready == false` / `503` или закрыт `m.sock`).
+    /// Работает и при `tokio::time::pause()`.
+    pub async fn wait_stopping(&self) {
+        let deadline = std::time::Instant::now() + TEST_WAIT_TIMEOUT;
+        while std::time::Instant::now() < deadline {
+            match tokio::net::UnixStream::connect(self.sock()).await {
+                Err(_) => return,
+                Ok(s) => {
+                    let Ok((mut tx, conn)) =
+                        hyper::client::conn::http1::handshake(TokioIo::new(s)).await
+                    else {
+                        return;
+                    };
+                    tokio::spawn(conn);
+                    let req = hyper::Request::builder()
+                        .method("GET")
+                        .uri("/api/m/freevpn/state")
+                        .header("host", "localhost")
+                        .header(HEADER_CORE_VERSION, VERSION)
+                        .body(Full::new(Bytes::new()))
+                        .unwrap();
+                    match tx.send_request(req).await {
+                        Err(_) => return,
+                        Ok(resp) if resp.status().as_u16() == 503 => return,
+                        Ok(_) => {}
+                    }
+                }
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("таймаут ожидания начала остановки модуля");
+    }
+
     /// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
     /// параллельного теста и дал бы ETXTBSY при запуске.
     pub fn install_fake_fetch(&mut self, script_body: &str) -> PathBuf {

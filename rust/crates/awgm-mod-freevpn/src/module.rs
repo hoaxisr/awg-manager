@@ -302,14 +302,16 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                             if !changed_ids.is_empty() {
                                 let data = st.data();
                                 if data.proton.is_some()
-                                    && changed_ids.iter().any(|id| {
-                                        crate::proton_http::is_proton_retry_tunnel(
-                                            id, &data, &snapshot,
-                                        )
-                                    })
+                                    && st.proton_rt.observe_tunnels_and_check_retry(
+                                        &changed_ids,
+                                        &data,
+                                        &snapshot,
+                                    )
                                 {
                                     st.proton_rt.note_reason_and_wake();
                                 }
+                            } else {
+                                st.proton_rt.observe_tunnels(&snapshot);
                             }
                         }
                         Err(e) => log::warn(format_args!("сведение с ядром ({reason}): {e}")),
@@ -338,23 +340,23 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                 }
                 EventJob::IfaceChanged(iface_id) => {
                     let data = st.data();
-                    let need_check = data.proton.as_ref().is_some_and(|p| {
-                        p.source == crate::proton::ProtonSource::Free || !p.old_keys.is_empty()
-                    });
-                    if need_check {
-                        match st.snapshot(&data).await {
+                    if st.proton_rt.needs_iface_retry_check(&data) {
+                        match st.snapshot_with_routes(&data).await {
                             Ok(snapshot) => {
                                 if crate::proton_http::is_proton_retry_iface(
-                                    &iface_id, &data, &snapshot,
+                                    &iface_id,
+                                    &data,
+                                    &snapshot,
+                                    &st.proton_rt,
                                 ) {
                                     st.proton_rt.note_reason_and_wake();
                                 }
                             }
                             Err(_) => {
-                                // Ядро не ответило: сравниваем по настроенному маршруту или WAN.
+                                // Ядро не ответило: сравниваем по настроенному маршруту или строгому списку WAN.
                                 let matched = match &data.config.warp_api_route {
                                     Some(route) => iface_id == route.ifname,
-                                    None => crate::proton_http::is_wan_ndms_iface(&iface_id),
+                                    None => crate::runtime::is_known_wan_name_fallback(&iface_id),
                                 };
                                 if matched {
                                     st.proton_rt.note_reason_and_wake();
@@ -378,7 +380,7 @@ async fn lifecycle(
     event_worker: &mut Option<JoinHandle<()>>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
-    converge(st).await.map_err(|e| {
+    let (_, initial_snapshot) = converge(st).await.map_err(|e| {
         let code = if matches!(e, FreeVpnError::Storage(_)) {
             exit::CONFIG
         } else {
@@ -386,6 +388,7 @@ async fn lifecycle(
         };
         fail(code, format_args!("сведение с ядром не удалось: {e}"))
     })?;
+    st.proton_rt.observe_tunnels(&initial_snapshot);
 
     // Канал — до готовности: сигнал и маршрут запроса, пришедшего раньше ответа на `/ready`, ждут
     // в нём снятия.

@@ -10,13 +10,14 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::tunnel::WanRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use zeroize::Zeroize;
 
 use crate::api::{Route, St, effective_warp_route};
@@ -51,6 +52,8 @@ pub const PROTON_LOGICALS_MAX_BYTES: u64 = 8 << 20;
 pub const PROTON_LOGICALS_TIMEOUT_SEC: u64 = 60;
 /// Время на завершение уже отправленного `/auth/v4/refresh` при остановке модуля (как в 2.x).
 pub const PROTON_REFRESH_STOP_GRACE: Duration = Duration::from_secs(5);
+/// Окно подавления собственного эха после неудачного `PUT /tunnels/{id}` (как `protonEcho` в 2.x).
+pub const PROTON_FAILED_PUT_ECHO: Duration = Duration::from_secs(30);
 
 const PROTON_LOGICALS_PATH: &str =
     "/vpn/v2/logicals?WithEntriesForProtocols=WireGuardUDP&WithState=true";
@@ -86,11 +89,23 @@ pub(crate) struct ProtonRuntime {
 struct ProtonRuntimeInner {
     proton_error: String,
     proton_move_error: String,
+    no_auto: bool,
     tried_renew_key: String,
     tried_move_reason: Option<u64>,
     reason_seq: u64,
+    moving: bool,
+    failed_move_at: Option<Instant>,
+    down_tunnels: BTreeSet<String>,
     wake_tx: Option<mpsc::UnboundedSender<()>>,
     unsaved_tokens: Option<UnsavedProtonTokens>,
+}
+
+struct MoveGuard<'a>(&'a ProtonRuntime);
+
+impl Drop for MoveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().moving = false;
+    }
 }
 
 impl ProtonRuntime {
@@ -112,9 +127,13 @@ impl ProtonRuntime {
             inner: Mutex::new(ProtonRuntimeInner {
                 proton_error: String::new(),
                 proton_move_error: String::new(),
+                no_auto: false,
                 tried_renew_key: String::new(),
                 tried_move_reason: None,
                 reason_seq: 0,
+                moving: false,
+                failed_move_at: None,
+                down_tunnels: BTreeSet::new(),
                 wake_tx: None,
                 unsaved_tokens: None,
             }),
@@ -122,6 +141,10 @@ impl ProtonRuntime {
             custom_clock,
             worker_tx,
         }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ProtonRuntimeInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn now_unix(&self) -> i64 {
@@ -133,20 +156,16 @@ impl ProtonRuntime {
     }
 
     pub(crate) fn set_wake_tx(&self, tx: Option<mpsc::UnboundedSender<()>>) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.wake_tx = tx;
+        self.lock().wake_tx = tx;
     }
 
     pub(crate) fn errors(&self) -> (String, String) {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.lock();
         (g.proton_error.clone(), g.proton_move_error.clone())
     }
 
     pub(crate) fn wake(&self) {
-        let tx = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.wake_tx.clone()
-        };
+        let tx = self.lock().wake_tx.clone();
         if let Some(tx) = tx {
             let _ = tx.send(());
         }
@@ -156,7 +175,7 @@ impl ProtonRuntime {
     /// фоновую задачу.
     pub(crate) fn note_reason_and_wake(&self) {
         let tx = {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = self.lock();
             g.reason_seq = g.reason_seq.wrapping_add(1);
             g.wake_tx.clone()
         };
@@ -166,97 +185,205 @@ impl ProtonRuntime {
     }
 
     fn mark_worker_busy(&self, busy: bool) {
-        self.worker_tx.send_modify(|state| {
-            state.1 = busy;
-        });
+        self.worker_tx.send_modify(|s| s.1 = busy);
     }
 
     fn mark_worker_pass_done(&self) {
-        self.worker_tx.send_modify(|state| {
-            state.0 = state.0.saturating_add(1);
-            state.1 = false;
+        self.worker_tx.send_modify(|s| {
+            s.0 = s.0.saturating_add(1);
+            s.1 = false;
         });
     }
 
     fn reason_seq(&self) -> u64 {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.reason_seq
+        self.lock().reason_seq
+    }
+
+    fn is_no_auto(&self) -> bool {
+        self.lock().no_auto
+    }
+
+    fn set_no_auto(&self, msg: String) {
+        let mut g = self.lock();
+        g.no_auto = true;
+        g.proton_error = msg;
+        g.tried_renew_key.clear();
+    }
+
+    fn clear_no_auto(&self) {
+        self.lock().no_auto = false;
     }
 
     fn clear_renew_error(&self, tried_key: String) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         g.proton_error.clear();
         g.tried_renew_key = tried_key;
     }
 
     fn set_renew_error(&self, tried_key: String, msg: String) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         g.proton_error = msg;
         g.tried_renew_key = tried_key;
     }
 
     fn mark_renew_tried(&self, tried_key: String) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.tried_renew_key = tried_key;
+        self.lock().tried_renew_key = tried_key;
     }
 
     fn should_skip_renew(&self, why: &str) -> bool {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.tried_renew_key == why
+        self.lock().tried_renew_key == why
+    }
+
+    fn begin_move(&self) -> MoveGuard<'_> {
+        self.lock().moving = true;
+        MoveGuard(self)
+    }
+
+    fn mark_failed_put(&self) {
+        self.lock().failed_move_at = Some(Instant::now());
+    }
+
+    fn mark_tunnel_down(&self, id: &str) {
+        self.lock().down_tunnels.insert(id.to_owned());
     }
 
     fn clear_move_error(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         g.proton_move_error.clear();
         g.tried_move_reason = None;
+        g.failed_move_at = None;
     }
 
     fn set_move_error(&self, reason: Option<u64>, msg: String) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         g.proton_move_error = msg;
         g.tried_move_reason = reason;
     }
 
     fn should_skip_move(&self, reason: u64) -> bool {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.tried_move_reason == Some(reason)
+        self.lock().tried_move_reason == Some(reason)
     }
 
     pub(crate) fn set_unsaved_tokens(&self, tokens: UnsavedProtonTokens) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.unsaved_tokens = Some(tokens);
+        self.lock().unsaved_tokens = Some(tokens);
     }
 
     pub(crate) fn unsaved_tokens(&self) -> Option<UnsavedProtonTokens> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.unsaved_tokens.clone()
+        self.lock().unsaved_tokens.clone()
     }
 
     pub(crate) fn clear_unsaved_tokens_if_eq(&self, expected: &UnsavedProtonTokens) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         if g.unsaved_tokens.as_ref() == Some(expected) {
             g.unsaved_tokens = None;
         }
     }
 
     pub(crate) fn clear_unsaved_tokens(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.unsaved_tokens = None;
+        self.lock().unsaved_tokens = None;
     }
 
     pub(crate) fn apply_unsaved_tokens(&self, data: &mut ModuleData) {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.lock();
         if let Some(tokens) = &g.unsaved_tokens {
             apply_tokens_overlay(data, tokens);
         }
     }
 
+    /// Проверяет, нужно ли вообще опрашивать ядро по `IfaceChanged`: при спокойном состоянии
+    /// (нет `oldKeys`, нет `protonError`, `certRefreshUnix` в будущем, `needKey`/`no_auto` сняты)
+    /// событие отбрасывается без `GET /tunnels` и `GET /ndms/interfaces`.
+    pub(crate) fn needs_iface_retry_check(&self, data: &ModuleData) -> bool {
+        let Some(p) = data.proton.as_ref() else {
+            return false;
+        };
+        let now = self.now_unix();
+        let g = self.lock();
+        !p.old_keys.is_empty()
+            || (p.source == ProtonSource::Free
+                && p.has_session()
+                && p.need_key.is_empty()
+                && !g.no_auto
+                && (!g.proton_error.is_empty()
+                    || p.needs_cert_refresh(now)
+                    || p.needs_initial_servers()))
+    }
+
+    /// Обновляет память выключенных туннелей из снимка (при стартовом сведении).
+    pub(crate) fn observe_tunnels(&self, snapshot: &SnapshotDir) {
+        let mut g = self.lock();
+        for t in snapshot.tunnels() {
+            if !t.running {
+                g.down_tunnels.insert(t.id.clone());
+            } else {
+                g.down_tunnels.remove(&t.id);
+            }
+        }
+    }
+
+    /// Обновляет состояние туннелей и решает, является ли пакет `tunnel.changed` целевой причиной
+    /// повторить продление/перевод:
+    /// - выключенный туннель (`!running`) не даёт причину, а фиксируется для будущего `down -> up`;
+    /// - эхо собственного неудачного `PUT` в пределах `PROTON_FAILED_PUT_ECHO` гасится, если
+    ///   туннель не прошёл `down -> up`.
+    pub(crate) fn observe_tunnels_and_check_retry(
+        &self,
+        changed_ids: &BTreeSet<String>,
+        data: &ModuleData,
+        snapshot: &SnapshotDir,
+    ) -> bool {
+        let mut g = self.lock();
+        let echo = g.moving
+            || g.failed_move_at
+                .is_some_and(|t| t.elapsed() < PROTON_FAILED_PUT_ECHO);
+        for t in snapshot.tunnels() {
+            if !changed_ids.contains(&t.id) {
+                if !t.running {
+                    g.down_tunnels.insert(t.id.clone());
+                } else {
+                    g.down_tunnels.remove(&t.id);
+                }
+            }
+        }
+        let mut wake = false;
+        for id in changed_ids {
+            let tid = id.trim();
+            if tid.is_empty() {
+                continue;
+            }
+            let Some(tun) = snapshot.tunnels().iter().find(|t| t.id == tid) else {
+                continue;
+            };
+            if !tun.running {
+                g.down_tunnels.insert(tid.to_owned());
+                continue;
+            }
+            let came_up = g.down_tunnels.remove(tid);
+            if is_proton_retry_tunnel(tid, data, snapshot)
+                && !(tun.is_proton && echo && !came_up)
+            {
+                wake = true;
+            }
+        }
+        wake
+    }
+
+    fn echo_suppresses_tunnel(&self, tunnel_id: &str) -> bool {
+        let g = self.lock();
+        let echo = g.moving
+            || g.failed_move_at
+                .is_some_and(|t| t.elapsed() < PROTON_FAILED_PUT_ECHO);
+        echo && !g.down_tunnels.contains(tunnel_id)
+    }
+
     fn clear_all(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         g.proton_error.clear();
         g.proton_move_error.clear();
+        g.no_auto = false;
         g.tried_renew_key.clear();
         g.tried_move_reason = None;
+        g.failed_move_at = None;
         g.unsaved_tokens = None;
     }
 }
@@ -367,31 +494,8 @@ impl<'a> ProtonCall<'a> {
 }
 
 fn parse_envelope(status: u16, body: &str) -> Result<Value, ProtonApiError> {
-    let value: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(e) => {
-            if status != 200 {
-                return Err(ProtonApiError {
-                    status,
-                    code: 0,
-                    message: format!("HTTP {status}"),
-                    session_dead: false,
-                    cancelled: false,
-                });
-            }
-            return Err(ProtonApiError {
-                status,
-                code: 0,
-                message: format!(
-                    "API Proton: разбор ответа: строка {}, колонка {}",
-                    e.line(),
-                    e.column()
-                ),
-                session_dead: false,
-                cancelled: false,
-            });
-        }
-    };
+    let value: Value =
+        serde_json::from_str(body).map_err(|e| ProtonApiError::parse_or_http(status, &e))?;
     let code = value.get("Code").and_then(Value::as_i64).unwrap_or(0);
     let message = value
         .get("Error")
@@ -400,13 +504,7 @@ fn parse_envelope(status: u16, body: &str) -> Result<Value, ProtonApiError> {
         .to_owned();
     if status != 200 || code != 1000 {
         let code = i32::try_from(code).unwrap_or(if code < 0 { i32::MIN } else { i32::MAX });
-        return Err(ProtonApiError {
-            status,
-            code,
-            message,
-            session_dead: false,
-            cancelled: false,
-        });
+        return Err(ProtonApiError::api(status, code, message));
     }
     Ok(value)
 }
@@ -421,12 +519,12 @@ fn clean_json_field(value: &Value, key: &str) -> Option<String> {
 }
 
 fn required_json_field(status: u16, value: &Value, key: &str) -> Result<String, ProtonApiError> {
-    clean_json_field(value, key).ok_or_else(|| ProtonApiError {
-        status,
-        code: 0,
-        message: format!("API Proton: в ответе нет обязательного поля {key}"),
-        session_dead: false,
-        cancelled: false,
+    clean_json_field(value, key).ok_or_else(|| {
+        ProtonApiError::api(
+            status,
+            0,
+            format!("API Proton: в ответе нет обязательного поля {key}"),
+        )
     })
 }
 
@@ -459,13 +557,11 @@ async fn fetch_guest_session(
     let access_token = clean_json_field(&guest, "AccessToken").unwrap_or(init_access);
     let refresh_token = clean_json_field(&guest, "RefreshToken").unwrap_or(init_refresh);
     if uid.is_empty() || access_token.is_empty() {
-        return Err(ProtonApiError {
-            status: guest_status,
-            code: 0,
-            message: "API Proton: сервис вернул неполную гостевую сессию".to_owned(),
-            session_dead: false,
-            cancelled: false,
-        });
+        return Err(ProtonApiError::api(
+            guest_status,
+            0,
+            "API Proton: сервис вернул неполную гостевую сессию",
+        ));
     }
     Ok(GuestSession {
         uid,
@@ -538,22 +634,11 @@ async fn refresh_access_token(
         }
         Err(err) => return Err(err),
     };
-    let resp: RefreshResp = serde_json::from_value(value).map_err(|e| ProtonApiError {
-        status,
-        code: 0,
-        message: format!("API Proton: разбор refresh: {e}"),
-        session_dead: false,
-        cancelled: false,
-    })?;
+    let resp: RefreshResp = serde_json::from_value(value)
+        .map_err(|e| ProtonApiError::api(status, 0, format!("API Proton: разбор refresh: {e}")))?;
     let access_token = resp.access_token.unwrap_or_default();
     if access_token.is_empty() {
-        return Err(ProtonApiError {
-            status,
-            code: 0,
-            message: "API Proton: пустой токен".to_owned(),
-            session_dead: false,
-            cancelled: false,
-        });
+        return Err(ProtonApiError::api(status, 0, "API Proton: пустой токен"));
     }
     let refresh_token = resp.refresh_token.filter(|t| !t.is_empty());
     Ok((access_token, refresh_token))
@@ -608,13 +693,8 @@ async fn register_certificate(
         ),
     )
     .await?;
-    let resp: CertResp = serde_json::from_value(value).map_err(|e| ProtonApiError {
-        status,
-        code: 0,
-        message: format!("API Proton: разбор сертификата: {e}"),
-        session_dead: false,
-        cancelled: false,
-    })?;
+    let resp: CertResp = serde_json::from_value(value)
+        .map_err(|e| ProtonApiError::api(status, 0, format!("API Proton: разбор сертификата: {e}")))?;
     let expiration_unix = resp
         .expiration_time
         .as_ref()
@@ -677,6 +757,23 @@ impl AuthedError {
     }
 }
 
+async fn update_proton_for_key(
+    st: &St,
+    expected_pub: &str,
+    f: impl FnOnce(&mut ProtonAccount) + Send + 'static,
+) -> Result<(), FreeVpnError> {
+    let key = expected_pub.to_owned();
+    st.update(move |d| {
+        if let Some(cur) = d.proton.as_mut()
+            && cur.public_key == key
+        {
+            f(cur);
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Выполняет `call` с сессией `acct`; на `401` однократно обновляет токен через
 /// `/auth/v4/refresh` (не обрывая запрос сразу по остановке), держит новые токены в памяти
 /// при сбое записи на диск и немедленно сохраняет их на диск до повтора.
@@ -697,7 +794,6 @@ where
                 refresh_access_token(&st.fetch, &acct.secrets, route)
                     .await
                     .map_err(AuthedError::Api)?;
-            let expected_pub = acct.public_key.clone();
             let expected_uid = acct.secrets.uid.clone();
             acct.secrets.access_token = new_access.clone();
             if let Some(rt) = &new_refresh {
@@ -706,23 +802,18 @@ where
             // Refresh-токен одноразовый: держим в памяти до успешной записи на диск, чтобы
             // сбой I/O не откатил память на уже погашенный токен.
             st.proton_rt.set_unsaved_tokens(UnsavedProtonTokens {
-                public_key: expected_pub.clone(),
+                public_key: acct.public_key.clone(),
                 uid: expected_uid.clone(),
                 access_token: acct.secrets.access_token.clone(),
                 refresh_token: acct.secrets.refresh_token.clone(),
             });
-            let rt_save = new_refresh.clone();
-            st.update(move |d| {
-                if let Some(cur) = d.proton.as_mut()
-                    && cur.public_key == expected_pub
-                    && cur.secrets.uid == expected_uid
-                {
+            update_proton_for_key(st, &acct.public_key, move |cur| {
+                if cur.secrets.uid == expected_uid {
                     cur.secrets.access_token = new_access;
-                    if let Some(rt) = rt_save {
+                    if let Some(rt) = new_refresh {
                         cur.secrets.refresh_token = rt;
                     }
                 }
-                Ok(())
             })
             .await
             .map_err(AuthedError::Domain)?;
@@ -774,33 +865,26 @@ async fn load_and_save_servers(
     let now_list = st.proton_rt.now_unix();
     acct.servers = merged.clone();
     acct.servers_at_unix = now_list;
-    let expected_pub = acct.public_key.clone();
-    st.update(move |d| {
-        if let Some(cur) = d.proton.as_mut()
-            && cur.public_key == expected_pub
-        {
-            cur.servers = merged;
-            cur.servers_at_unix = now_list;
-        }
-        Ok(())
+    update_proton_for_key(st, &acct.public_key, move |cur| {
+        cur.servers = merged;
+        cur.servers_at_unix = now_list;
     })
     .await
-    .map_err(AuthedError::Domain)?;
-    Ok(())
+    .map_err(AuthedError::Domain)
 }
 
 /// Останавливает автозамену ключа при отказе автоматической регистрации нового аккаунта.
+/// Флаг `no_auto` выставляется в памяти до записи на диск, чтобы сломанный диск не вернул повторы.
 async fn stop_auto_replace(st: &St, err: &FreeVpnError) {
     let msg = format!(
         "ключ больше не действует, а новый зарегистрировать не удалось: {err} — нажмите «Сменить ключ»"
     );
     log::warn(format_args!("ProtonVPN: {msg}"));
-    st.proton_rt.set_renew_error(String::new(), msg.clone());
-    let msg_save = msg;
+    st.proton_rt.set_no_auto(msg.clone());
     if let Err(se) = st
         .update(move |d| {
             if let Some(a) = d.proton.as_mut() {
-                a.need_key = msg_save;
+                a.need_key = msg;
             }
             Ok(())
         })
@@ -811,6 +895,12 @@ async fn stop_auto_replace(st: &St, err: &FreeVpnError) {
         ));
     }
     st.publish("proton_need_key").await;
+}
+
+async fn stop_auto_if_needed(st: &St, by_user: bool, cancelled: bool, err: &FreeVpnError) {
+    if !by_user && !cancelled && !st.fetch.is_stopped() {
+        stop_auto_replace(st, err).await;
+    }
 }
 
 /// Подключение новой гостевой учётной записи ProtonVPN Free или «Смена ключа» с переводом
@@ -838,9 +928,7 @@ pub(crate) async fn connect_or_rotate(
         Ok(s) => s,
         Err(err) => {
             let dom = err.to_domain_error();
-            if !by_user && !err.cancelled && !st.fetch.is_stopped() {
-                stop_auto_replace(st, &dom).await;
-            }
+            stop_auto_if_needed(st, by_user, err.cancelled, &dom).await;
             return Err(dom);
         }
     };
@@ -864,9 +952,7 @@ pub(crate) async fn connect_or_rotate(
         Ok(c) => c,
         Err(err) => {
             let dom = err.to_domain_error();
-            if !by_user && !err.cancelled && !st.fetch.is_stopped() {
-                stop_auto_replace(st, &dom).await;
-            }
+            stop_auto_if_needed(st, by_user, err.cancelled, &dom).await;
             return Err(dom);
         }
     };
@@ -890,7 +976,7 @@ pub(crate) async fn connect_or_rotate(
 
     // П. 17: сохраняем новый аккаунт, токены, срок сертификата и `oldKeys` СРАЗУ после
     // `/vpn/v1/certificate`, до загрузки `/vpn/v2/logicals`.
-    let mut active = st
+    let mut active = match st
         .update(move |d| {
             let mut next = promoted;
             next.old_keys = d
@@ -901,7 +987,15 @@ pub(crate) async fn connect_or_rotate(
             d.proton = Some(next.clone());
             Ok(next)
         })
-        .await?;
+        .await
+    {
+        Ok(a) => a,
+        Err(dom) => {
+            stop_auto_if_needed(st, by_user, false, &dom).await;
+            return Err(dom);
+        }
+    };
+    st.proton_rt.clear_no_auto();
     st.proton_rt.clear_unsaved_tokens();
     st.proton_rt.clear_renew_error(String::new());
 
@@ -1002,18 +1096,13 @@ pub(crate) async fn refresh_proton(
         // до загрузки `/vpn/v2/logicals`.
         let exp = acct.cert_expires_unix;
         let ref_t = acct.cert_refresh_unix;
-        let expected_pub = acct.public_key.clone();
-        st.update(move |d| {
-            if let Some(cur) = d.proton.as_mut()
-                && cur.public_key == expected_pub
-            {
-                cur.cert_expires_unix = exp;
-                cur.cert_refresh_unix = ref_t;
-                cur.need_key.clear();
-            }
-            Ok(())
+        update_proton_for_key(st, &acct.public_key, move |cur| {
+            cur.cert_expires_unix = exp;
+            cur.cert_refresh_unix = ref_t;
+            cur.need_key.clear();
         })
         .await?;
+        st.proton_rt.clear_no_auto();
     }
 
     if need_servers {
@@ -1095,6 +1184,7 @@ pub(crate) async fn import_proton(
         Ok(())
     })
     .await?;
+    st.proton_rt.clear_no_auto();
     st.proton_rt.clear_unsaved_tokens();
     st.proton_rt.clear_renew_error(String::new());
 
@@ -1136,7 +1226,15 @@ pub(crate) async fn move_proton_tunnels(
         st.proton_rt.clear_move_error();
         return Ok(());
     }
+    // При переходе с custom на Free до загрузки `/logicals` серверов Free ещё нет:
+    // оставлять туннель на custom-сервере с бесплатным ключом нельзя — ждём список Free.
+    if acct.source == ProtonSource::Free && acct.servers.is_empty() {
+        let msg = "список серверов ProtonVPN Free пуст — перевод туннелей отложен".to_owned();
+        st.proton_rt.set_move_error(reason_for_retry, msg.clone());
+        return Err(FreeVpnError::TunnelsUnavailable(msg));
+    }
     let _op = st.op_lock.lock().await;
+    let _move_guard = st.proton_rt.begin_move();
     let data = st.data();
     let snapshot = match st.snapshot(&data).await {
         Ok(s) => s,
@@ -1212,6 +1310,10 @@ pub(crate) async fn move_proton_tunnels(
                     if confirmed {
                         true
                     } else {
+                        st.proton_rt.mark_failed_put();
+                        if !tun.running {
+                            st.proton_rt.mark_tunnel_down(&tun.id);
+                        }
                         failed_msgs.push(format!(
                             "новый ключ зарегистрирован, но туннель {:?} остался на прежнем: {err_domain}",
                             tun.name
@@ -1251,16 +1353,12 @@ pub(crate) async fn move_proton_tunnels(
         return Err(FreeVpnError::TunnelsUnavailable(msg));
     }
 
-    let expected_pub = acct.public_key.clone();
-    st.update(move |d| {
-        if let Some(cur) = d.proton.as_mut()
-            && cur.public_key == expected_pub
-        {
-            cur.old_keys.clear();
-        }
-        Ok(())
-    })
-    .await?;
+    if let Err(e) = update_proton_for_key(st, &acct.public_key, |cur| cur.old_keys.clear()).await {
+        let msg = format!("список старых ключей ProtonVPN не очищен на диске: {e}");
+        log::warn(format_args!("ProtonVPN: {msg}"));
+        st.proton_rt.set_move_error(reason_for_retry, msg);
+        return Err(e);
+    }
     acct.old_keys.clear();
     st.proton_rt.clear_move_error();
     Ok(())
@@ -1288,6 +1386,28 @@ fn select_server_for_move(acct: &ProtonAccount, tun: &TunnelRef) -> (String, Str
     )
 }
 
+fn select_active_proton_server(
+    data: &ModuleData,
+    now: i64,
+    endpoint: &str,
+    expired_msg: &str,
+) -> Result<(ProtonAccount, crate::proton::ProtonServer), FreeVpnError> {
+    let acct = data
+        .proton
+        .clone()
+        .ok_or_else(|| FreeVpnError::NoAccount("ProtonVPN не подключён".to_owned()))?;
+    if acct.is_expired(now) {
+        return Err(FreeVpnError::ProtonKeyExpired(expired_msg.to_owned()));
+    }
+    let srv = acct
+        .find_server(endpoint)
+        .cloned()
+        .ok_or_else(|| {
+            FreeVpnError::InvalidInput(format!("сервера {} нет в списке ProtonVPN", endpoint))
+        })?;
+    Ok((acct, srv))
+}
+
 /// Создание собственного туннеля ProtonVPN (`POST /api/m/freevpn/apply`, `provider="proton"`,
 /// `action="create"`). Ввод уже проверен в `api.rs`. Выполняется под `st.proton_lock`.
 pub(crate) async fn proton_create(
@@ -1299,27 +1419,12 @@ pub(crate) async fn proton_create(
         let mut data = st.data();
         let mut snapshot = st.snapshot(&data).await?;
         crate::api::reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
-        let now = st.proton_rt.now_unix();
-
-        let acct = data
-            .proton
-            .as_ref()
-            .ok_or_else(|| FreeVpnError::NoAccount("ProtonVPN не подключён".to_owned()))?;
-        if acct.is_expired(now) {
-            return Err(FreeVpnError::ProtonKeyExpired(
-                "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и создайте туннель снова"
-                    .to_owned(),
-            ));
-        }
-        let srv = acct
-            .find_server(&req.endpoint)
-            .cloned()
-            .ok_or_else(|| {
-                FreeVpnError::InvalidInput(format!(
-                    "сервера {} нет в списке ProtonVPN",
-                    req.endpoint
-                ))
-            })?;
+        let (acct, srv) = select_active_proton_server(
+            &data,
+            st.proton_rt.now_unix(),
+            &req.endpoint,
+            "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и создайте туннель снова",
+        )?;
         let awg = warp::resolve_awg_for_conf(&data.config.awg, req.awg.as_ref(), req.protocol)?;
 
         // Ключ Proton на два туннеля не делится (как в Go 2.x).
@@ -1409,30 +1514,16 @@ pub(crate) async fn proton_swap(
         let mut data = st.data();
         let mut snapshot = st.snapshot(&data).await?;
         crate::api::reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
-        let now = st.proton_rt.now_unix();
 
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
         check_owned_proton_target(&tun, req.mode, target_id, &data)?;
 
-        let acct = data
-            .proton
-            .clone()
-            .ok_or_else(|| FreeVpnError::NoAccount("ProtonVPN не подключён".to_owned()))?;
-        if acct.is_expired(now) {
-            return Err(FreeVpnError::ProtonKeyExpired(
-                "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и повторите смену сервера"
-                    .to_owned(),
-            ));
-        }
-        let srv = acct
-            .find_server(endpoint)
-            .cloned()
-            .ok_or_else(|| {
-                FreeVpnError::InvalidInput(format!(
-                    "сервера {} нет в списке ProtonVPN",
-                    req.endpoint
-                ))
-            })?;
+        let (acct, srv) = select_active_proton_server(
+            &data,
+            st.proton_rt.now_unix(),
+            endpoint,
+            "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и повторите смену сервера",
+        )?;
         let raw_t = snapshot
             .raw_tunnel(req.mode, target_id)
             .ok_or_else(|| {
@@ -1495,58 +1586,15 @@ fn watched_proton_endpoints(tunnels: &[TunnelRef]) -> BTreeSet<String> {
 
 // ── Фильтрация причин повтора (как в 2.x: маршрут/WAN и туннели ProtonVPN) ──
 
-/// Проверяет, относится ли имя интерфейса NDMS/ядра к WAN (а не к LAN, Wi-Fi AP, VPN или порту).
-pub fn is_wan_ndms_iface(id: &str) -> bool {
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("wifimaster") {
-        return lower.contains("/wifistation");
-    }
-    const NON_WAN_PREFIXES: &[&str] = &[
-        "bridge",
-        "br",
-        "lo",
-        "wireguard",
-        "opkgtun",
-        "proxy",
-        "awg",
-        "nwg",
-        "wg",
-        "openvpn",
-        "sstp",
-        "ipsec",
-        "zerotier",
-        "tor",
-        "t2s",
-        "ra",
-        "ap",
-        "switch",
-        "port",
-    ];
-    if NON_WAN_PREFIXES.iter().any(|p| lower.starts_with(p)) {
-        return false;
-    }
-    // Физический порт коммутатора вида `GigabitEthernet0/0` (без `Vlan`) не является WAN.
-    if let Some((_, suffix)) = lower.rsplit_once('/')
-        && !suffix.is_empty()
-        && suffix.bytes().all(|b| b.is_ascii_digit())
-    {
-        return false;
-    }
-    true
-}
-
 /// Является ли событие `iface.changed` для `iface_id` причиной повторить продление/перевод:
-/// - туннель ProtonVPN или его родительский интерфейс;
-/// - интерфейс выбранного `config.warpApiRoute`, если маршрут задан;
-/// - WAN-интерфейс, если маршрут не задан.
+/// - работающий туннель ProtonVPN (без собственного эха неудачного `PUT`) или его родитель;
+/// - интерфейс выбранного `config.warpApiRoute` (в т.ч. NDMS ID → kernel WAN);
+/// - WAN-интерфейс (по метаданным NDMS без LAN-VLAN), если маршрут не задан.
 pub(crate) fn is_proton_retry_iface(
     iface_id: &str,
     data: &ModuleData,
     snapshot: &SnapshotDir,
+    rt: &ProtonRuntime,
 ) -> bool {
     let iface = iface_id.trim();
     if iface.is_empty() {
@@ -1563,16 +1611,17 @@ pub(crate) fn is_proton_retry_iface(
         if !tun.is_proton {
             continue;
         }
-        if matches_link(raw) {
+        if matches_link(raw) && tun.running && !rt.echo_suppresses_tunnel(&tun.id) {
             return true;
         }
         match &raw.wan {
             WanRef::Iface(w) if w == iface => return true,
             WanRef::Tunnel(pid)
                 if snapshot
-                    .raw_tunnels()
+                    .tunnels()
                     .iter()
-                    .any(|p| p.id == *pid && matches_link(p)) =>
+                    .zip(snapshot.raw_tunnels().iter())
+                    .any(|(pt, p)| p.id == *pid && pt.running && matches_link(p)) =>
             {
                 return true;
             }
@@ -1580,32 +1629,16 @@ pub(crate) fn is_proton_retry_iface(
         }
     }
 
-    // 2. Явно выбранный маршрут `config.warpApiRoute`.
+    // 2. Явно выбранный маршрут `config.warpApiRoute` (включая NDMS -> kernel для WAN).
     if let Some(route) = &data.config.warp_api_route {
-        if iface == route.ifname {
-            return true;
-        }
-        return snapshot.raw_tunnels().iter().any(|raw| {
-            raw.link
-                .as_ref()
-                .is_some_and(|l| l.kernel == route.ifname && l.ndms == iface)
-        });
+        return snapshot.matches_route_iface(iface, &route.ifname);
     }
 
-    // 3. Маршрут не выбран — только WAN (не чужой VPN-туннель и не LAN/Wi-Fi AP).
-    if snapshot.raw_tunnels().iter().any(matches_link) {
-        return false;
-    }
-    if snapshot.raw_tunnels().iter().any(|raw| {
-        raw.active_wan.as_deref() == Some(iface)
-            || matches!(&raw.wan, WanRef::Iface(w) if w == iface)
-    }) {
-        return true;
-    }
-    is_wan_ndms_iface(iface)
+    // 3. Маршрут не выбран — только WAN из `SnapshotDir` (LAN-VLAN без IP отсеиваются).
+    snapshot.is_wan_iface(iface)
 }
 
-/// Является ли `tunnel.changed` для `tunnel_id` причиной повторить продление/перевод:
+/// Является ли `tunnel.changed` для работающего `tunnel_id` причиной повторить продление/перевод:
 /// туннель ProtonVPN, родитель туннеля ProtonVPN или туннель выбранного маршрута.
 pub(crate) fn is_proton_retry_tunnel(
     tunnel_id: &str,
@@ -1648,7 +1681,7 @@ pub(crate) fn is_proton_retry_tunnel(
 #[cfg(target_os = "linux")]
 pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Result<()> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use tokio::io::{unix::AsyncFd, Interest};
+    use tokio::io::{Interest, unix::AsyncFd};
 
     let fd = unsafe {
         libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC)
@@ -1660,26 +1693,24 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
 
     // В Linux нулевой `it_value` снимает таймер; минимальное ненулевое время — 1 нс.
-    // На 64-битных платформах `time_t` и `c_long` уже `i64`, на 32-битных (mips/mipsel) — `i32`/`i64`.
-    #[allow(clippy::useless_conversion)]
-    let sec_clamped = tv_sec.clamp(0, i64::from(libc::time_t::MAX));
+    // На 32-битном musl 1.2+ (`mips`/`mipsel`) у `libc::timespec` есть приватное поле `__pad0`,
+    // поэтому структуру обнуляем через `mem::zeroed`, а поля присваиваем напрямую.
+    #[allow(clippy::unnecessary_cast)]
+    let max_sec = libc::time_t::MAX as i64;
+    let sec_clamped = tv_sec.clamp(0, max_sec);
     let nsec_clamped = tv_nsec.clamp(0, 999_999_999);
     let (sec, nsec) = if sec_clamped == 0 && nsec_clamped == 0 {
         (0, 1)
     } else {
         (sec_clamped, nsec_clamped)
     };
-    #[allow(clippy::useless_conversion)]
-    let spec = libc::itimerspec {
-        it_interval: libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        it_value: libc::timespec {
-            tv_sec: sec.try_into().unwrap_or(libc::time_t::MAX),
-            tv_nsec: nsec.try_into().unwrap_or(0),
-        },
-    };
+    // SAFETY: `libc::itimerspec` — C POD-структура, нулевые байты допустимы.
+    let mut spec: libc::itimerspec = unsafe { std::mem::zeroed() };
+    #[allow(clippy::unnecessary_cast)]
+    {
+        spec.it_value.tv_sec = sec as libc::time_t;
+        spec.it_value.tv_nsec = nsec as libc::c_long;
+    }
     let rc = unsafe {
         libc::timerfd_settime(
             owned.as_raw_fd(),
@@ -1727,14 +1758,8 @@ async fn wait_refresh_deadline(st: &St, deadline_unix: Option<i64>) {
         std::future::pending::<()>().await;
         return;
     };
-    if st.proton_rt.uses_custom_clock() {
-        let now = st.proton_rt.now_unix();
-        let secs = u64::try_from(target.saturating_sub(now)).unwrap_or(0);
-        tokio::time::sleep(Duration::from_secs(secs)).await;
-        return;
-    }
     #[cfg(target_os = "linux")]
-    {
+    if !st.proton_rt.uses_custom_clock() {
         match wait_realtime_timespec(target, 0).await {
             Ok(()) => return,
             Err(e) => {
@@ -1744,8 +1769,7 @@ async fn wait_refresh_deadline(st: &St, deadline_unix: Option<i64>) {
             }
         }
     }
-    let now = st.proton_rt.now_unix();
-    let secs = u64::try_from(target.saturating_sub(now)).unwrap_or(0);
+    let secs = u64::try_from(target.saturating_sub(st.proton_rt.now_unix())).unwrap_or(0);
     tokio::time::sleep(Duration::from_secs(secs)).await;
 }
 
@@ -1781,17 +1805,17 @@ pub(crate) async fn run_proton_worker(st: St, mut wake_rx: mpsc::UnboundedReceiv
 }
 
 fn next_refresh_deadline(st: &St) -> Option<i64> {
+    if st.proton_rt.is_no_auto() {
+        return None;
+    }
     let data = st.data();
     let acct = data.proton.as_ref()?;
     if acct.source != ProtonSource::Free || !acct.has_session() || !acct.need_key.is_empty() {
         return None;
     }
     let now = st.proton_rt.now_unix();
-    if acct.cert_refresh_unix > now {
-        return Some(acct.cert_refresh_unix);
-    }
     // Срок уже наступил: повтор по таймеру запрещён — ждём только события.
-    None
+    (acct.cert_refresh_unix > now).then_some(acct.cert_refresh_unix)
 }
 
 fn route_key_from_config(data: &ModuleData) -> String {
@@ -1813,6 +1837,26 @@ fn renew_why(reason: u64, route_key: &str, acct: &ProtonAccount, now: i64) -> St
     )
 }
 
+/// Возвращает `(reason, route_key, why)`, если автопродление/загрузка серверов требуются и
+/// ещё не исчерпаны для текущей причины.
+fn pending_auto_renew(st: &St, data: &ModuleData) -> Option<(u64, String, String)> {
+    if st.proton_rt.is_no_auto() {
+        return None;
+    }
+    let acct = data.proton.as_ref()?;
+    if acct.source != ProtonSource::Free || !acct.has_session() || !acct.need_key.is_empty() {
+        return None;
+    }
+    let now = st.proton_rt.now_unix();
+    if !acct.needs_cert_refresh(now) && !acct.needs_initial_servers() {
+        return None;
+    }
+    let route_key = route_key_from_config(data);
+    let reason = st.proton_rt.reason_seq();
+    let why = renew_why(reason, &route_key, acct, now);
+    (!st.proton_rt.should_skip_renew(&why)).then_some((reason, route_key, why))
+}
+
 async fn lock_proton_or_stop(st: &St) -> Option<tokio::sync::MutexGuard<'_, ()>> {
     tokio::select! {
         biased;
@@ -1821,14 +1865,14 @@ async fn lock_proton_or_stop(st: &St) -> Option<tokio::sync::MutexGuard<'_, ()>>
     }
 }
 
+fn can_move_old_keys(acct: &ProtonAccount) -> bool {
+    !acct.old_keys.is_empty() && !(acct.source == ProtonSource::Free && acct.servers.is_empty())
+}
+
 async fn proton_maintain_once(st: &St) {
-    // 1. Сначала доводим незавершённый перевод туннелей (`oldKeys`).
-    let has_old_keys = st
-        .data()
-        .proton
-        .as_ref()
-        .is_some_and(|a| !a.old_keys.is_empty());
-    if has_old_keys {
+    // 1. Сначала доводим незавершённый перевод туннелей (`oldKeys`), если уже есть подходящий
+    //    список серверов (при переходе с custom на Free без `/logicals` перевод ждёт шага 2).
+    if st.data().proton.as_ref().is_some_and(can_move_old_keys) {
         let reason_pre = st.proton_rt.reason_seq();
         if !st.proton_rt.should_skip_move(reason_pre) {
             let Some(_guard) = lock_proton_or_stop(st).await else {
@@ -1837,7 +1881,7 @@ async fn proton_maintain_once(st: &St) {
             let reason = st.proton_rt.reason_seq();
             if !st.proton_rt.should_skip_move(reason)
                 && let Some(mut acct) = st.data().proton
-                && !acct.old_keys.is_empty()
+                && can_move_old_keys(&acct)
             {
                 if move_proton_tunnels(st, &mut acct, Some(reason)).await.is_ok() {
                     st.publish("proton_tunnels_moved").await;
@@ -1850,19 +1894,7 @@ async fn proton_maintain_once(st: &St) {
 
     // 2. Автопродление сертификата Free по дедлайну `certRefreshUnix` и целевым событиям.
     let data = st.data();
-    let Some(acct) = data.proton.as_ref() else {
-        return;
-    };
-    if acct.source != ProtonSource::Free || !acct.has_session() || !acct.need_key.is_empty() {
-        return;
-    }
-    let now = st.proton_rt.now_unix();
-    if !acct.needs_cert_refresh(now) && !acct.needs_initial_servers() {
-        return;
-    }
-    let route_key_pre = route_key_from_config(&data);
-    let why_pre = renew_why(st.proton_rt.reason_seq(), &route_key_pre, acct, now);
-    if st.proton_rt.should_skip_renew(&why_pre) {
+    if pending_auto_renew(st, &data).is_none() {
         return;
     }
 
@@ -1874,33 +1906,21 @@ async fn proton_maintain_once(st: &St) {
     // Перепроверяем после захвата замка: ручной запрос мог уже продлить сертификат или
     // зафиксировать попытку по той же причине.
     let fresh_data = st.data();
-    let Some(fresh_acct) = fresh_data.proton.as_ref() else {
+    let Some((reason, route_key, why)) = pending_auto_renew(st, &fresh_data) else {
         return;
     };
-    let now_after = st.proton_rt.now_unix();
-    if fresh_acct.source != ProtonSource::Free
-        || !fresh_acct.has_session()
-        || !fresh_acct.need_key.is_empty()
-        || (!fresh_acct.needs_cert_refresh(now_after) && !fresh_acct.needs_initial_servers())
-    {
-        return;
-    }
-    let route_key = route_key_from_config(&fresh_data);
-    let reason = st.proton_rt.reason_seq();
-    let why = renew_why(reason, &route_key, fresh_acct, now_after);
-    if st.proton_rt.should_skip_renew(&why) {
-        return;
-    }
 
-    match refresh_proton(st, None, false).await {
+    let res = refresh_proton(st, None, false).await;
+    let now_done = st.proton_rt.now_unix();
+    let fresh_after = st.data();
+    let why_after = fresh_after
+        .proton
+        .as_ref()
+        .map(|a| renew_why(reason, &route_key, a, now_done))
+        .unwrap_or(why);
+
+    match res {
         Ok(pub_acct) => {
-            let now_done = st.proton_rt.now_unix();
-            let why_after = st
-                .data()
-                .proton
-                .as_ref()
-                .map(|a| renew_why(reason, &route_key, a, now_done))
-                .unwrap_or(why);
             if pub_acct.expired {
                 log::warn(format_args!("ProtonVPN: {PROTON_CLOCK_HINT}"));
                 st.proton_rt
@@ -1914,20 +1934,18 @@ async fn proton_maintain_once(st: &St) {
             }
         }
         Err(err) => {
-            if st.fetch.is_stopped() {
-                return;
-            }
-            let already_stopped_auto = st
-                .data()
-                .proton
-                .as_ref()
-                .is_some_and(|a| !a.need_key.is_empty());
-            if already_stopped_auto {
+            if st.fetch.is_stopped()
+                || st.proton_rt.is_no_auto()
+                || fresh_after
+                    .proton
+                    .as_ref()
+                    .is_some_and(|a| !a.need_key.is_empty())
+            {
                 return;
             }
             let msg = format!("Продление ключа не удалось: {err}");
             log::warn(format_args!("ProtonVPN: {msg}"));
-            st.proton_rt.set_renew_error(why, msg);
+            st.proton_rt.set_renew_error(why_after, msg);
             st.publish("proton_renew_failed").await;
         }
     }
