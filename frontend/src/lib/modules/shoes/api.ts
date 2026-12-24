@@ -1,4 +1,8 @@
 // Запросы модуля shoes и его типы (rust/crates/awgm-mod-shoes/BEHAVIOR.md, «API and events»).
+import { apiFor, coreFetch } from '$lib/api/core';
+import { corePath } from '$lib/api/coreBridge';
+
+const api = apiFor('shoes');
 
 export type Target = 'direct' | 'block' | { tunnel: string } | { group: string };
 
@@ -104,4 +108,43 @@ export interface CoreTunnel {
 	enabled: boolean;
 	state: 'stopped' | 'starting' | 'running' | 'external' | 'error';
 	reason?: string;
+}
+
+export function getState(): Promise<ShoesState> {
+	return api.get('/state');
+}
+
+export function getModel(): Promise<Model> {
+	return api.get('/model');
+}
+
+/** Модель уходит как есть, вместе с ключами, которых страница не знает. Названия модуль обрезает: принятое — в `getModel`. */
+export function putModel(model: Model): Promise<void> {
+	return api.put('/model', model);
+}
+
+export function getNodes(): Promise<Nodes> {
+	return api.get('/nodes');
+}
+
+export function enable(): Promise<void> {
+	return api.post('/enable');
+}
+
+export function disable(): Promise<void> {
+	return api.post('/disable');
+}
+
+export function testDelay(target: { tunnel: string } | { group: string }): Promise<DelayResult> {
+	return api.post('/delay', target);
+}
+
+/** Выбор в группе «вручную». */
+export function select(group: string, tunnel: string): Promise<void> {
+	return api.post('/select', { group, tunnel });
+}
+
+/** Туннели ядра: имена и состояния. */
+export function listTunnels(): Promise<CoreTunnel[]> {
+	return coreFetch(corePath('/api/tunnels'));
 }
