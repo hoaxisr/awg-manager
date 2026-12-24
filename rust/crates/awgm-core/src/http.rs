@@ -14,7 +14,7 @@ use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
-use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, Ui};
+use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, ShellSection, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
@@ -37,7 +37,7 @@ use crate::auth::limit::Peer;
 use crate::auth::session::COOKIE;
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::guard::{self, Entry};
-use crate::module::disk::ARCH;
+use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
@@ -485,9 +485,12 @@ struct EntryOut<'a> {
     name: &'a ModuleName,
     title: &'a L10n,
     description: &'a L10n,
+    group: ShellSection,
     requires: &'a [ModuleName],
     size: u64,
     unpacked_size: u64,
+    /// Сколько займёт на этом накопителе.
+    disk_bytes: u64,
     installed: bool,
 }
 
@@ -541,22 +544,30 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
 }
 
 async fn modules_catalog(State(a): State<App>) -> Response {
+    // Раньше остального: диск читается долго, а реестр и `view` должны быть об одном и том же.
+    let usage = a.installer.usage().await;
     let modules: Vec<EntryOut> = a.installer.catalog().modules.iter().filter_map(|e| {
         let ar = e.archives.get(ARCH)?;
         Some(EntryOut {
             name: &e.name,
             title: &e.title,
             description: &e.description,
+            group: e.group,
             requires: &e.requires,
             size: ar.size,
             unpacked_size: ar.unpacked_size,
+            disk_bytes: disk::packed(ar.unpacked_size, usage.ubifs),
             installed: a.modules.state(e.name.as_str()).is_some(),
         })
     }).collect();
     let v = a.installer.view();
     let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }));
     let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
-    Json(serde_json::json!({ "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error })).into_response()
+    let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, b)| (n.to_string(), serde_json::json!({ "diskBytes": b }))).collect();
+    Json(serde_json::json!({
+        "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
+        "freeBytes": usage.free, "installed": installed,
+    })).into_response()
 }
 
 /// Тело `POST /api/modules/{name}/uninstall`; `force` — «Удалить всё равно» (Q3).

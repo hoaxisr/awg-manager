@@ -142,6 +142,16 @@ fn url_ok(url: &str) -> bool {
     url.len() <= URL_MAX && url.bytes().all(|b| b.is_ascii_graphic()) && (local || host.is_some_and(|h| !h.is_empty() && !h.contains('@')))
 }
 
+/// Место на накопителе модулей (П8), байт.
+#[derive(Default)]
+pub struct Usage {
+    /// `None` — неизвестно.
+    pub free: Option<u64>,
+    pub ubifs: bool,
+    /// Все установленные с диска, и сторонние.
+    pub installed: BTreeMap<ModuleName, u64>,
+}
+
 /// Идущая операция и отказы прежних.
 #[derive(Clone, Default)]
 pub struct View {
@@ -1008,6 +1018,20 @@ impl Installer {
         lock(&self.0.view).clone()
     }
 
+    /// Читает диск при каждом вызове: файлов у модуля десятки, кэша нет.
+    pub async fn usage(&self) -> Usage {
+        let x = &self.0;
+        let names: Vec<_> = x.modules.list().into_iter().filter(|m| m.source == Source::Disk).map(|m| m.name).collect();
+        let (space, root) = (x.space, x.root.clone());
+        let read = move || {
+            let free = space(&root);
+            let ubifs = free.is_some_and(|(_, u)| u);
+            let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or(0, |d| disk::occupied(&d, ubifs));
+            Usage { free: free.map(|(n, _)| n), ubifs, installed: names.into_iter().map(|n| (n.clone(), bytes(&n))).collect() }
+        };
+        spawn_blocking(read).await.unwrap_or_default()
+    }
+
     pub fn catalog(&self) -> &Catalog {
         &self.0.catalog
     }
@@ -1156,10 +1180,11 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
 "#;
 
     /// Свободное место — число в `<d>/space`, а пока есть `.staging` — в `<d>/space.staged`; файла
-    /// нет — неизвестно.
+    /// нет — неизвестно. Накопитель — ubifs, если есть `<d>/ubifs`.
     fn space(modules: &Path) -> Option<(u64, bool)> {
+        let d = modules.parent()?;
         let f = if modules.join(".staging").exists() { "space.staged" } else { "space" };
-        Some((std::fs::read_to_string(modules.parent()?.join(f)).ok()?.parse().unwrap(), false))
+        Some((std::fs::read_to_string(d.join(f)).ok()?.parse().unwrap(), d.join("ubifs").exists()))
     }
 
     fn catalog() -> Catalog {
@@ -1865,21 +1890,60 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         assert!(matches!(&warns[..], [a, b] if a.contains("операция над модулем") && b.contains("модули не вышли")), "{warns:?}");
     }
 
-    // В1. Мутации: без отбора по `ARCH` → `cc` в ответе; `installed` всегда `true`; `errors` не
-    // отдаётся; без операции `operation` нет в ответе → красный.
+    /// Модуль прежней версии `0.9`: не запускается, и файлы его не растут.
+    fn asleep(d: &Path, n: &str, hook: &str) -> Found {
+        Found::Ok(put_at(d, n, "0.9", &with_hook("exit 0", hook), |m| m.version = "0.9".into()))
+    }
+
+    /// Байты файлов каталога, без вложенных; FIFO — 0.
+    fn bytes(dir: PathBuf) -> u64 {
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().metadata().unwrap()).filter(|m| m.is_file()).map(|m| m.len()).sum()
+    }
+
+    // В1, П8. Мутации: без отбора по `ARCH` → `cc` в ответе; `installed` всегда `true`; `errors` не
+    // отдаётся; без операции `operation` нет в ответе; группа — константа; `diskBytes` — `size`; сторонний
+    // не посчитан; место установленного — из каталога выпуска → красный.
     #[tokio::test]
     async fn catalog_route_shape() {
-        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook("exit 0", "exit 1"), |_| {}))]).await;
+        let mut x = ix(|d| {
+            let foo = put_at(d, "x-foo", "0.4.1", "exit 0", |m| {
+                third(m, "0.4.1");
+                m.contract = Some(awgm_proto::CONTRACT - 1);
+            });
+            vec![asleep(d, "aa", "exit 1"), Found::Ok(foo)]
+        })
+        .await;
+        std::fs::write(x.d.join("space"), "5000").unwrap();
         let row = |n: &str, req: Value, installed: bool| {
-            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "requires": req, "size": 7, "unpackedSize": 9, "installed": installed})
+            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req,
+                "size": 7, "unpackedSize": 9, "diskBytes": 9, "installed": installed})
         };
         let modules = |aa: bool| json!([row("aa", json!([]), aa), row("bb", json!(["aa"]), false)]);
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(true), "operation": null, "errors": {}, "pending": null, "probeError": null})));
+        let mods = x.d.join("mods");
+        let disk = |v: &str| json!({"diskBytes": bytes(mods.join(v))});
+        let both = || json!({"aa": disk("aa/0.9"), "x-foo": disk("x-foo/0.4.1")});
+        let before = both();
+        assert_ne!(before["aa"], before["x-foo"]);
+        let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "installed": disk});
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({}), before)));
         let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
-        let want = json!({"modules": modules(true), "operation": null, "errors": {"aa": {"code": "hook_failed", "message": e.message}}, "pending": null, "probeError": null});
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"code": "hook_failed", "message": e.message}}), both())));
         assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(false), "operation": null, "errors": {}, "pending": null, "probeError": null})));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(false, json!({}), json!({"x-foo": disk("x-foo/0.4.1")}))));
+        x.fin().await;
+    }
+
+    // П8. Место неизвестно — это не «места нет», и накопитель считается не ubifs. Мутации: 0 вместо `null`;
+    // неизвестное — ubifs; ubifs не делится у каталога или у установленного → красный.
+    #[tokio::test]
+    async fn catalog_free_unknown_is_null() {
+        let x = ix(|d| vec![asleep(d, "aa", "exit 0")]).await;
+        let all = bytes(x.d.join("mods/aa/0.9"));
+        let seen = |v: Value| (v["freeBytes"].clone(), v["modules"][0]["diskBytes"].clone(), v["installed"]["aa"]["diskBytes"].clone());
+        File::create(x.d.join("ubifs")).unwrap();
+        assert_eq!(seen(x.catalog().await), (Value::Null, json!(9), json!(all)));
+        std::fs::write(x.d.join("space"), "5000").unwrap();
+        assert_eq!(seen(x.catalog().await), (json!(5000), json!(4), json!(all / 2)));
         x.fin().await;
     }
 
@@ -2642,6 +2706,8 @@ while :; do sleep 1000 & wait; done"#;
         let (s, v) = x.call("POST", "/api/modules/aa/install", "").await;
         assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
         assert!(!x.row("aa").await.unwrap()["actions"].as_array().unwrap().contains(&json!("install")));
+        // Файлы не наши: места они не занимают.
+        assert_eq!(x.catalog().await["installed"], json!({}));
         assert_eq!(x.install("bb").await, None);
         assert_eq!(x.fetched(), ["bb"]);
         x.fin().await;

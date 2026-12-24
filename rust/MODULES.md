@@ -347,7 +347,7 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 
 | Запрос | Ответ |
 |---|---|
-| `GET /api/modules/catalog` | `{"modules","operation","errors","pending","probeError"}` |
+| `GET /api/modules/catalog` | `{"modules","operation","errors","pending","probeError","freeBytes","installed"}` |
 | `POST /api/modules/{имя}/install` | 202: установка, переустановка или обновление модуля каталога; у установленного стороннего — `probe` по его ссылке |
 | `POST /api/modules/update` | 202: обновить модули каталога прежних версий; идёт операция — после неё |
 | `POST /api/modules/{имя}/uninstall` `{"settings":"keep"\|"delete","force"?}` | 202; `delete` — вместе с файлом данных, `force` — «Удалить всё равно» |
@@ -355,7 +355,8 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 | `POST /api/modules/confirm` `{"sha256"}` | 202: поставить показанный архив; `sha256` — из `pending` |
 | `DELETE /api/modules/pending` | 204: отказаться от показанного или прервать загрузку |
 
-- `modules` — модули выпуска под эту архитектуру: `{"name","title","description","requires","size","unpackedSize","installed"}`; `requires` здесь — массив имён, `installed` — `true` или `false`.
+- `modules` — модули выпуска под эту архитектуру: `{"name","title","description","group","requires","size","unpackedSize","diskBytes","installed"}`; `requires` здесь — массив имён, `installed` — `true` или `false`, `group` — из манифеста (§3), `diskBytes` — сколько байт модуль займёт на этом накопителе: распакованное, на ubifs — половина.
+- `freeBytes` — свободно на накопителе модулей, байт; `null` — неизвестно, тогда и `diskBytes` считается как не на ubifs. `installed` верхнего уровня — `{"<имя>":{"diskBytes"}}`: сколько занимает каждый установленный модуль, и сторонний; на ubifs — тоже половина, то есть оценка. Модулей из `serve --module` здесь нет. Размеры читаются с диска при каждом запросе.
 - `operation` — `null` или `{"name","kind"}`; `kind` — `install`, `uninstall` или `probe`, у `probe` `name` — `null`, пока имя неизвестно.
 - `errors` — последний отказ по именам модулей, `{"code","message","details"?}`; стирается началом новой операции над тем же модулем, перезапуска ядра не переживает. `probeError` — отказ загрузки или установки, который ни к какому установленному модулю не относится, иначе `null`.
 - `pending` — показанный сторонний модуль или `null`: `{"name","author","version","title","source","sha256","capabilities","public","exclusive"?,"requires","missing","size","unpackedSize","installed"?,"installedSource"?,"same"}`. `source` — ссылка без строки запроса. `requires` и `exclusive` — как в манифесте: `{"modules","kmod"}` и `{"group","locks"}`, а не `{"group","holder"?,…}` из `GET /api/modules`. `missing` — чего из `requires.modules` сейчас нет; установку это не держит. Модуль с этим именем уже стоит — `installed` называет его версию, `installedSource` — откуда он взят. `same: true` — стоит этот же архив, `confirm` ответит 409.
