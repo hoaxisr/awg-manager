@@ -392,10 +392,11 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
   module socket (0600), `GET /events` up to `connected`, convergence (B45), then
   `POST /ready`. SIGTERM stops shoes and exits with 0; NDMS objects and the
-  right stay. Exit 78: a variable of §0 is missing, the socket cannot be bound,
-  the data file is broken or newer, `ready` answered 409. Exit 75: the event
-  stream is gone or `ready` failed in another way. An engine that cannot start is
-  not a reason to exit: the state tells.
+  right stay, and a request in flight is not waited for. Exit 78: a variable of
+  §0 is missing, the socket cannot be bound, the data file is broken or newer,
+  `ready` answered 409. Exit 75: the event stream is gone or `ready` failed in
+  another way. An engine that cannot start is not a reason to exit: the state
+  tells.
 
 - **B40 - Journal.** Source: `MODULES.md` §1. Lines of the module and of shoes go
   through `awgm_proto::log`; a line of shoes reads `I shoes: <text>` (B9).

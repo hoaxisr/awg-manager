@@ -1,18 +1,17 @@
 //! The process of the module: start, events of the core, stop (B39).
 
-use std::fmt::Display;
+use std::convert::Infallible;
 use std::future::Future;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use awgm_proto::core::{Core, CoreError};
+use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
-use tokio::net::UnixListener;
+use awgm_proto::start::{self, bind, fail, serve};
 use tokio::sync::oneshot;
 
 use crate::api;
@@ -79,11 +78,7 @@ pub async fn run(
         data_dir,
         validating: Arc::default(),
     });
-    let server = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
-            log::error(format_args!("module socket: {e}"));
-        }
-    });
+    let server = serve(listener, app);
     let code = tokio::select! {
         () = stop => exit::OK,
         code = lifecycle(&core, &tx) => code,
@@ -94,57 +89,37 @@ pub async fn run(
         let _ = stopped.await;
     }
     // No new connections; a request in flight does not hold the exit up.
-    server.abort();
+    drop(server.close());
     code
 }
 
-fn fail(code: u8, error: impl Display) -> u8 {
-    log::error(error);
-    code
-}
-
+/// The steps of `MODULES.md` §4 after the socket, then the events of the core;
+/// the result is the exit code of what ended it.
 async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> u8 {
-    let mut events = match core.events().await {
-        Ok(events) => events,
-        Err(gone) => return fail(exit::CORE_GONE, gone),
-    };
-    loop {
-        match events.next().await {
-            Ok(CoreEvent::Connected { .. }) => break,
-            Ok(_) => {}
-            Err(gone) => return fail(exit::CORE_GONE, gone),
+    let stopped = || fail(exit::CONFIG, "the manager stopped");
+    let run = async {
+        let mut events = start::connected(core).await?;
+        let (done, converged) = oneshot::channel();
+        if tx.send(Msg::Initial(done)).is_err() || converged.await.is_err() {
+            return Err(stopped());
         }
-    }
-    let (done, converged) = oneshot::channel();
-    if tx.send(Msg::Initial(done)).is_err() || converged.await.is_err() {
-        return fail(exit::CONFIG, "the manager stopped");
-    }
-    if let Err(e) = core.ready().await {
-        let code = match e {
-            CoreError::Api { status: 409, .. } => exit::CONFIG,
-            _ => exit::CORE_GONE,
-        };
-        return fail(code, format_args!("ready: {e}"));
-    }
-    log::info("ready");
-    loop {
-        let msg = match events.next().await {
-            Ok(
+        start::ready(core).await?;
+        loop {
+            let msg = match start::next(&mut events).await? {
                 CoreEvent::Connected { .. }
                 | CoreEvent::TunnelChanged { .. }
-                | CoreEvent::TunnelDeleted { .. },
-            ) => Msg::Converge,
-            Ok(CoreEvent::IfaceChanged {
-                id,
-                hook: HookName::IfDestroyed,
-            }) => Msg::IfaceDestroyed(id),
-            Ok(_) => continue,
-            Err(gone) => return fail(exit::CORE_GONE, gone),
-        };
-        if tx.send(msg).is_err() {
-            return fail(exit::CONFIG, "the manager stopped");
+                | CoreEvent::TunnelDeleted { .. } => Msg::Converge,
+                CoreEvent::IfaceChanged {
+                    id,
+                    hook: HookName::IfDestroyed,
+                } => Msg::IfaceDestroyed(id),
+                _ => continue,
+            };
+            tx.send(msg).map_err(|_| stopped())?;
         }
-    }
+    };
+    let Err(code): Result<Infallible, u8> = run.await;
+    code
 }
 
 fn secret() -> std::io::Result<Secret> {
@@ -153,18 +128,6 @@ fn secret() -> std::io::Result<Secret> {
     Ok(Secret::new(
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
     ))
-}
-
-/// The old socket file is removed, the new one is 0600.
-fn bind(path: &Path) -> Result<UnixListener, String> {
-    let error = |e: std::io::Error| format!("{}: {e}", path.display());
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(error(e)),
-        _ => {}
-    }
-    let listener = UnixListener::bind(path).map_err(error)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(error)?;
-    Ok(listener)
 }
 
 #[cfg(test)]

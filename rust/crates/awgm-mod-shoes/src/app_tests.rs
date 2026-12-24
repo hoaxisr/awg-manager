@@ -557,6 +557,32 @@ async fn b39_stop_leaves_the_interface_and_the_right() {
     assert!(h.commands().iter().all(|c| c["ip"]["route"]["no"] != true));
 }
 
+// B39. A request whose body never comes does not hold the exit up. Mutation:
+// `server.close().await`: the test hangs.
+#[tokio::test]
+async fn b39_a_request_in_flight_does_not_delay_the_exit() {
+    let h = H::new().await;
+    let m = h.started().await;
+    let mut client = UnixStream::connect(h.path("m.sock")).expect("the module listens");
+    write!(
+        client,
+        "PUT /api/m/shoes/model HTTP/1.1\r\nhost: localhost\r\n{HEADER_CORE_VERSION}: {VERSION}\r\n\
+         content-length: 2\r\nexpect: 100-continue\r\n\r\n"
+    )
+    .expect("sent");
+    // The answer comes when the handler asks for the body.
+    let (client, asked) = tokio::task::spawn_blocking(move || {
+        let mut asked = [0; 25];
+        client.read_exact(&mut asked).expect("an answer");
+        (client, asked)
+    })
+    .await
+    .expect("no panic");
+    assert_eq!(&asked, b"HTTP/1.1 100 Continue\r\n\r\n");
+    assert_eq!(m.stop().await, exit::OK);
+    drop(client);
+}
+
 // B39. Exit codes.
 #[tokio::test]
 async fn b39_exit_codes() {

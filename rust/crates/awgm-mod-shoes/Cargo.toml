@@ -5,14 +5,14 @@ edition.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-awgm-proto = { path = "../awgm-proto" }
+awgm-proto = { path = "../awgm-proto", features = ["start"] }
 awgm-store = { path = "../awgm-store" }
 blake3 = { version = "1", default-features = false, features = ["pure"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "io-util", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "io-util", "macros"] }
 
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
