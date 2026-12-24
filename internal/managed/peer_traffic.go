@@ -190,11 +190,11 @@ func (s *Service) ResetPeerTraffic(ctx context.Context, id, pubkey string) error
 		return fmt.Errorf("сервер %s не найден", id)
 	}
 	if s.findPeerIndex(server, pubkey) < 0 {
-		return fmt.Errorf("peer not found: %s", pubkey)
+		return fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 	}
 	live, err := s.readLivePeers(ctx, server.InterfaceName)
 	if err != nil {
-		return fmt.Errorf("read peer counters: %w", err)
+		return fmt.Errorf("счётчики клиента не прочитаны: %w", err)
 	}
 	// Пира нет на роутере — живых счётчиков нет, база с нуля.
 	var rx, tx int64

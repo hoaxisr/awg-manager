@@ -173,7 +173,7 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 	// (GetServerInterfaces → nil): «серверов и сетей в записях нет» пропустило
 	// бы пересечение. Отказ — здесь, до них (T6).
 	if _, err := s.settings.Get(); err != nil {
-		return nil, query.Confirmed{}, false, fmt.Errorf("read settings: %w", err)
+		return nil, query.Confirmed{}, false, fmt.Errorf("настройки панели не прочитаны: %w", err)
 	}
 	// Подсети серверов в создании или правке (F554) — до списка, по правилу
 	// validateServerParams: снявшая резервацию операция в списке уже видна.
@@ -184,12 +184,12 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 	// записи) было бы вторым списком подряд.
 	confirmed, err := s.queries.Interfaces.ConfirmAll(ctx)
 	if err != nil {
-		return nil, query.Confirmed{}, false, fmt.Errorf("list interfaces: %w", err)
+		return nil, query.Confirmed{}, false, fmt.Errorf("список интерфейсов не прочитан: %w", err)
 	}
 	// Карта только что взята из этого списка.
 	ifaces, err := s.queries.Interfaces.List(ctx)
 	if err != nil {
-		return nil, query.Confirmed{}, false, fmt.Errorf("list interfaces: %w", err)
+		return nil, query.Confirmed{}, false, fmt.Errorf("список интерфейсов не прочитан: %w", err)
 	}
 	var out occupiedSnap
 	for _, u := range inflight {
@@ -259,7 +259,7 @@ func (s *Service) occupiedSnapshot(ctx context.Context, iface string) (occupiedS
 	// (F529). Маршрут по умолчанию пересекался бы с любой сетью — пропускается.
 	routes, err := s.queries.StaticRoutes.Fetch(ctx)
 	if err != nil {
-		return nil, query.Confirmed{}, false, fmt.Errorf("read static routes: %w", err)
+		return nil, query.Confirmed{}, false, fmt.Errorf("статические маршруты не прочитаны: %w", err)
 	}
 	var ownRoutes []occupiedEntry
 	for _, e := range routes {
@@ -345,7 +345,7 @@ func (s *Service) PresetsFor(ctx context.Context, serverNet *net.IPNet, segments
 	}
 	bridges, err := s.lanBridges(ctx)
 	if err != nil {
-		return peersubnet.Presets{}, fmt.Errorf("list LAN bridges: %w", err)
+		return peersubnet.Presets{}, fmt.Errorf("список LAN-сегментов не прочитан: %w", err)
 	}
 	want := map[string]bool{}
 	for _, seg := range segments {
@@ -389,7 +389,7 @@ func (s *Service) PeerPresets(ctx context.Context, id, dns string) (peersubnet.P
 	}
 	serverNet, err := parseManagedSubnet(server.Address, server.Mask)
 	if err != nil {
-		return peersubnet.Presets{}, fmt.Errorf("server subnet: %w", err)
+		return peersubnet.Presets{}, fmt.Errorf("подсеть сервера: %w", err)
 	}
 	return s.PresetsFor(ctx, serverNet, server.LANSegments, dns)
 }

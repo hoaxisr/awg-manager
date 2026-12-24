@@ -50,7 +50,7 @@ func (s *Service) driftWith(ctx context.Context, present presenceFn) ([]ManagedS
 	for _, sv := range servers {
 		ok, err := present(sv.InterfaceName)
 		if err != nil {
-			return nil, fmt.Errorf("read interface %s: %w", sv.InterfaceName, err)
+			return nil, fmt.Errorf("состояние интерфейса %s не прочитано: %w", sv.InterfaceName, err)
 		}
 		if !ok {
 			out = append(out, sv)

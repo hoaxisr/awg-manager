@@ -48,12 +48,12 @@ func (s *Service) ApplyLANSegmentsToInterface(ctx context.Context, ifaceName, ad
 // ApplyPolicyToInterface sets or clears the ip hotspot policy on an interface.
 func (s *Service) ApplyPolicyToInterface(ctx context.Context, ifaceName, policy string) error {
 	if policy == "" {
-		return fmt.Errorf("policy must not be empty")
+		return fmt.Errorf("политика доступа не указана")
 	}
 	if policy != "none" {
 		opts, err := s.ListPolicies(ctx)
 		if err != nil {
-			return fmt.Errorf("list policies: %w", err)
+			return err
 		}
 		known := false
 		for _, o := range opts {
@@ -63,7 +63,7 @@ func (s *Service) ApplyPolicyToInterface(ctx context.Context, ifaceName, policy 
 			}
 		}
 		if !known {
-			return fmt.Errorf("unknown policy: %s", policy)
+			return fmt.Errorf("политика доступа %s не найдена", policy)
 		}
 	}
 	iface, ok, err := s.confirmInterface(ctx, ifaceName, policy == "none")
@@ -72,11 +72,11 @@ func (s *Service) ApplyPolicyToInterface(ctx context.Context, ifaceName, policy 
 	}
 	if policy == "none" {
 		if err := s.rciClearHotspotPolicy(ctx, iface); err != nil {
-			return fmt.Errorf("clear policy: %w", err)
+			return fmt.Errorf("политика доступа не снята: %w", err)
 		}
 	} else {
 		if err := s.rciSetHotspotPolicy(ctx, iface, policy); err != nil {
-			return fmt.Errorf("set policy: %w", err)
+			return fmt.Errorf("политика доступа не назначена: %w", err)
 		}
 	}
 	s.log.Info("interface policy changed", "interface", ifaceName, "policy", policy)
