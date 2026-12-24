@@ -3,7 +3,6 @@ package serveringress
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -148,18 +147,17 @@ func (r *realIngress) startTg(on bool) {
 	r.must(r.SetTelegramEnabled(r.t.Context(), on))
 }
 
-// startTgWithoutDomain: порт у такого прокси стандартный, с другим он не
-// запускается, поэтому тест с ним не должен идти параллельно.
+// startTgWithoutDomain запускает прокси, у которого включённых доменов нет.
+// Выключенная запись задаёт порт: стандартный бывает занят тестом другого пакета.
 func (r *realIngress) startTgWithoutDomain() {
 	r.t.Helper()
 	cfg := r.tg.GetInternalConfig()
-	cfg.Scenario = tgwebproxy.ScenarioCDNHTTP
+	cfg.Scenario, cfg.ListenPort = tgwebproxy.ScenarioCDNHTTP, testutil.FreePort(r.t)
 	cfg.Backend = fmt.Sprintf("127.0.0.1:%d", testutil.FreePort(r.t))
+	ep := r.ep("")
+	ep.ID, ep.Enabled = "off", false
+	cfg.Endpoints = []tgwebproxy.WebProxyEndpoint{ep}
 	r.must(r.tg.UpdateConfig(cfg))
-	testutil.WaitFor(r.t, func() bool { // порт бывает занят тестом другого пакета
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.ListenPort))
-		return err == nil && ln.Close() == nil
-	}, "порт Telegram-прокси не освободился")
 	r.startTg(true)
 }
 
@@ -431,10 +429,14 @@ func TestTelegramRoutesRemovedInCard_Restart(t *testing.T) {
 // свои настройки.
 // Правка: брать для Telegram общий PublicHostname в mergeTopologyRoutes; в applyLocked.
 func TestTelegramWithoutDomain_VlessDomain(t *testing.T) {
+	t.Parallel()
 	r := newRealIngress(t)
-	r.saveVless(true, "v.example.com")
 	r.startTgWithoutDomain()
-	r.wantRoutes("запуск Telegram", "v.example.com:v")
+	r.saveVless(true, "v.example.com")
+	r.wantRoutes("запуск VLESS", "v.example.com:v")
+	r.startTg(false)
+	r.startTg(true)
+	r.wantRoutes("перезапуск Telegram", "v.example.com:v")
 	r.must(r.SetXrayEnabled(t.Context(), false))
 	r.must(r.SetXrayEnabled(t.Context(), true))
 	r.wantRoutes("перезапуск VLESS", "v.example.com:v")
@@ -596,6 +598,7 @@ func TestSharedDomain_VlessOpensOnlyItself(t *testing.T) {
 // при включённом диспетчере; ставить по PublicHostname маршруты обеих служб; отдать
 // диспетчеру его начальные настройки вместо сохранённых.
 func TestDaemonStart_ClosedDomain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ how, tg, want string }{
 		{"отметка", "остановлен", "v: x:"},
 		{"удаление", "остановлен", "v: x:"},
@@ -604,6 +607,7 @@ func TestDaemonStart_ClosedDomain(t *testing.T) {
 		{"удаление", "не запускали", "v:vt x:"},
 	} {
 		t.Run(tc.how+", Telegram "+tc.tg, func(t *testing.T) {
+			t.Parallel()
 			r := newRealIngress(t)
 			r.saveVless(true, "v.example.com")
 			if tc.tg != "не запускали" {
