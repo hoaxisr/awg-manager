@@ -1866,7 +1866,10 @@ async fn lock_proton_or_stop(st: &St) -> Option<tokio::sync::MutexGuard<'_, ()>>
 }
 
 fn can_move_old_keys(acct: &ProtonAccount) -> bool {
-    !acct.old_keys.is_empty() && !(acct.source == ProtonSource::Free && acct.servers.is_empty())
+    if acct.old_keys.is_empty() {
+        return false;
+    }
+    acct.source != ProtonSource::Free || !acct.servers.is_empty()
 }
 
 async fn proton_maintain_once(st: &St) {
