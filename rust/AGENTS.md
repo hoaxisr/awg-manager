@@ -25,6 +25,7 @@ rust/
     tests/               integration tests against the built binary
   crates/awgm-fetch/     HTTPS download, module archive unpacking and HTTPS requests for modules, a
                          separate binary so TLS, zstd and tar stay out of the core
+  crates/awgm-net/       TCP and DNS bound to a network interface; shared by the core and awgm-fetch
   crates/awgm-proto/     the module contract as types: wire formats, manifest, release catalog,
                          environment, exit codes, the `Core` client, module log; feature
                          `testkit` = fake core.sock

@@ -1,8 +1,7 @@
 //! Выделенный DNS-резолвер и привязка сокетов к сетевому интерфейсу Linux.
 //!
-//! Когда в запросе `awgm-fetch` заданы `interface` и `dns`, все пакеты (DNS и TCP)
-//! уходят строго через `SO_BINDTODEVICE` на указанный интерфейс, без отката на системный
-//! DNS или прямой маршрут.
+//! Когда заданы интерфейс и серверы DNS, все пакеты (DNS и TCP) уходят строго через
+//! `SO_BINDTODEVICE` на указанный интерфейс, без отката на системный DNS или прямой маршрут.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -27,7 +26,7 @@ const QCLASS_IN: u16 = 1;
 static TXID_COUNTER: AtomicU16 = AtomicU16::new(1);
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum NetError {
+pub enum NetError {
     #[error("неверное имя интерфейса")]
     InvalidInterface,
     #[error("интерфейс не поднят")]
@@ -45,7 +44,7 @@ pub(crate) enum NetError {
 }
 
 /// Проверка имени сетевого интерфейса Linux (IFNAMSIZ - 1, безопасный ASCII).
-pub(crate) fn validate_interface(name: &str) -> Result<(), NetError> {
+pub fn validate_interface(name: &str) -> Result<(), NetError> {
     let valid = !name.is_empty()
         && name.len() < 16
         && name != "."
@@ -57,7 +56,7 @@ pub(crate) fn validate_interface(name: &str) -> Result<(), NetError> {
 }
 
 /// Проверяет, что интерфейс существует и поднят (`IFF_UP`).
-pub(crate) fn ensure_interface_up(iface: &str) -> Result<(), NetError> {
+fn ensure_interface_up(iface: &str) -> Result<(), NetError> {
     validate_interface(iface)?;
     // SAFETY: socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) не обращается к памяти процесса.
     let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
@@ -135,7 +134,7 @@ fn clamp_mss(fd: RawFd, sysfs: &Path, iface: &str, v6: bool) -> Result<(), NetEr
 }
 
 /// Устанавливает TCP-соединение через указанный интерфейс (при `iface = Some`) без отката.
-pub(crate) async fn connect_tcp_addrs(
+pub async fn connect_tcp_addrs(
     addrs: &[SocketAddr],
     iface: Option<&str>,
     deadline: Instant,
@@ -167,7 +166,7 @@ pub(crate) async fn connect_tcp_addrs(
 
 /// Разрешает имя узла строго через переданный список DNS-серверов (`servers`),
 /// привязывая каждый сокет к `iface` (если задан). Системный резолвер не вызывается.
-pub(crate) async fn resolve_via_dns(
+pub async fn resolve_via_dns(
     host_bare: &str,
     port: u16,
     iface: Option<&str>,
@@ -346,7 +345,7 @@ enum DnsReply {
 }
 
 /// Собирает стандартный рекурсивный DNS-запрос (RFC 1035) для `A` или `AAAA`.
-pub(crate) fn encode_query(id: u16, host: &str, qtype: u16) -> Result<Vec<u8>, NetError> {
+fn encode_query(id: u16, host: &str, qtype: u16) -> Result<Vec<u8>, NetError> {
     let trimmed = host.strip_suffix('.').unwrap_or(host);
     if trimmed.is_empty() {
         return Err(NetError::InvalidDomain);
@@ -451,71 +450,72 @@ fn skip_name(packet: &[u8], mut pos: usize) -> Result<usize, NetError> {
     }
 }
 
+/// Собирает DNS-ответ на `query` с указанным `rcode`, флагом `tc` и списком IP.
+#[cfg(any(test, feature = "testkit"))]
+pub fn build_dns_reply(query: &[u8], rcode: u16, tc: bool, ips: &[IpAddr]) -> Vec<u8> {
+    let id = u16::from_be_bytes([query[0], query[1]]);
+    let qend = skip_name(query, 12).unwrap() + 4;
+    let question = &query[12..qend];
+    let qtype = u16::from_be_bytes([query[qend - 4], query[qend - 3]]);
+    let mut matched: Vec<IpAddr> = ips
+        .iter()
+        .copied()
+        .filter(|ip| matches!((ip, qtype), (IpAddr::V4(_), QTYPE_A) | (IpAddr::V6(_), QTYPE_AAAA)))
+        .collect();
+    if tc {
+        matched.clear();
+    }
+    let mut flags: u16 = 0x8180 | (rcode & 0x000f);
+    if tc {
+        flags |= 0x0200;
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&flags.to_be_bytes());
+    out.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+    out.extend_from_slice(&(matched.len() as u16).to_be_bytes()); // ANCOUNT
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(question);
+    for ip in matched {
+        out.extend_from_slice(&[0xc0, 0x0c]); // указатель на QNAME
+        match ip {
+            IpAddr::V4(v4) => {
+                out.extend_from_slice(&QTYPE_A.to_be_bytes());
+                out.extend_from_slice(&QCLASS_IN.to_be_bytes());
+                out.extend_from_slice(&60u32.to_be_bytes());
+                out.extend_from_slice(&4u16.to_be_bytes());
+                out.extend_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                out.extend_from_slice(&QTYPE_AAAA.to_be_bytes());
+                out.extend_from_slice(&QCLASS_IN.to_be_bytes());
+                out.extend_from_slice(&60u32.to_be_bytes());
+                out.extend_from_slice(&16u16.to_be_bytes());
+                out.extend_from_slice(&v6.octets());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use tokio::net::TcpListener;
-
-    /// Собирает DNS-ответ на `query` с указанным `rcode`, флагом `tc` и списком IP.
-    pub(crate) fn build_dns_reply(query: &[u8], rcode: u16, tc: bool, ips: &[IpAddr]) -> Vec<u8> {
-        let id = u16::from_be_bytes([query[0], query[1]]);
-        let qend = skip_name(query, 12).unwrap() + 4;
-        let question = &query[12..qend];
-        let qtype = u16::from_be_bytes([query[qend - 4], query[qend - 3]]);
-        let mut matched: Vec<IpAddr> = ips
-            .iter()
-            .copied()
-            .filter(|ip| matches!((ip, qtype), (IpAddr::V4(_), QTYPE_A) | (IpAddr::V6(_), QTYPE_AAAA)))
-            .collect();
-        if tc {
-            matched.clear();
-        }
-        let mut flags: u16 = 0x8180 | (rcode & 0x000f);
-        if tc {
-            flags |= 0x0200;
-        }
-        let mut out = Vec::new();
-        out.extend_from_slice(&id.to_be_bytes());
-        out.extend_from_slice(&flags.to_be_bytes());
-        out.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        out.extend_from_slice(&(matched.len() as u16).to_be_bytes()); // ANCOUNT
-        out.extend_from_slice(&0u16.to_be_bytes());
-        out.extend_from_slice(&0u16.to_be_bytes());
-        out.extend_from_slice(question);
-        for ip in matched {
-            out.extend_from_slice(&[0xc0, 0x0c]); // указатель на QNAME
-            match ip {
-                IpAddr::V4(v4) => {
-                    out.extend_from_slice(&QTYPE_A.to_be_bytes());
-                    out.extend_from_slice(&QCLASS_IN.to_be_bytes());
-                    out.extend_from_slice(&60u32.to_be_bytes());
-                    out.extend_from_slice(&4u16.to_be_bytes());
-                    out.extend_from_slice(&v4.octets());
-                }
-                IpAddr::V6(v6) => {
-                    out.extend_from_slice(&QTYPE_AAAA.to_be_bytes());
-                    out.extend_from_slice(&QCLASS_IN.to_be_bytes());
-                    out.extend_from_slice(&60u32.to_be_bytes());
-                    out.extend_from_slice(&16u16.to_be_bytes());
-                    out.extend_from_slice(&v6.octets());
-                }
-            }
-        }
-        out
-    }
 
     // B12. Видит узел: он режет ответ по MSS, объявленному клиентом. Мутации: не ставить `TCP_MAXSEG`;
     // отдавать MTU без вычета → красный.
     #[tokio::test]
     async fn mss_clamped_to_interface_mtu() {
         assert_eq!([(1280, false), (1420, false), (1280, true), (1500, false), (65536, false)].map(|(m, v6)| mss_for(m, v6)), [Some(1240), Some(1380), Some(1220), None, None]);
-        let sysfs = crate::fetch::tests::Tmp::new("mss");
-        std::fs::create_dir_all(sysfs.0.join("wg0")).unwrap();
-        std::fs::write(sysfs.0.join("wg0/mtu"), "1280\n").unwrap();
+        let sysfs = awgm_devkit::TmpDir::new("mss");
+        std::fs::create_dir_all(sysfs.join("wg0")).unwrap();
+        std::fs::write(sysfs.join("wg0/mtu"), "1280\n").unwrap();
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let sock = TcpSocket::new_v4().unwrap();
-        clamp_mss(sock.as_raw_fd(), &sysfs.0, "wg0", false).unwrap();
+        clamp_mss(sock.as_raw_fd(), &sysfs, "wg0", false).unwrap();
         let _client = sock.connect(l.local_addr().unwrap()).await.unwrap();
         let (server, _) = l.accept().await.unwrap();
         let (mut mss, mut len) = (0u32, size_of::<u32>() as libc::socklen_t);
@@ -523,7 +523,7 @@ pub(crate) mod tests {
         let rc = unsafe { libc::getsockopt(server.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_MAXSEG, (&raw mut mss).cast(), &raw mut len) };
         // Опции TCP вычитаются из того же: на метку времени — 12 байт.
         assert!(rc == 0 && (1200..=1240).contains(&mss), "{rc} {mss}");
-        assert!(clamp_mss(server.as_raw_fd(), &sysfs.0, "none", false).is_err());
+        assert!(clamp_mss(server.as_raw_fd(), &sysfs, "none", false).is_err());
     }
 
     #[test]

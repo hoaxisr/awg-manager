@@ -7,6 +7,7 @@ edition.workspace = true
 # (~1,3 МБ на mipsel) не сидел в ядре постоянно — решение владельца 20.12.
 [dependencies]
 awgm-proto = { path = "../awgm-proto" }
+awgm-net = { path = "../awgm-net" }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.11"
 libc = "0.2"
@@ -25,6 +26,7 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
+awgm-net = { path = "../awgm-net", features = ["testkit"] }
 tokio = { version = "1", features = ["macros", "sync"] }
 rcgen = "0.13"
 time = "0.3"
