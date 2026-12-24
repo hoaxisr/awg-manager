@@ -329,7 +329,7 @@ impl SnapshotDir {
             .iter()
             .find(|t| t.id == id && t.mode == mode)
             .cloned()
-            .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))
+            .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))
     }
 
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
@@ -661,8 +661,9 @@ pub fn write_error(e: CoreError) -> CoreWriteError {
             };
             let err = match status {
                 403 if body.code == "not_owned" => FreeVpnError::NotOwned(msg),
+                404 => FreeVpnError::TunnelGone(msg),
                 409 => FreeVpnError::Conflict(msg),
-                _ => FreeVpnError::InvalidInput(msg),
+                _ => FreeVpnError::RouterRefused(msg),
             };
             CoreWriteError::Definite(err)
         }

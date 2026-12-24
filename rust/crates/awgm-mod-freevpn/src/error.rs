@@ -20,6 +20,14 @@ pub enum FreeVpnError {
     #[error("{0}")]
     NotOwned(String),
 
+    /// Туннеля, с которым просили работать, у ядра нет.
+    #[error("{0}")]
+    TunnelGone(String),
+
+    /// Ядро отвергло запись туннеля (4xx) — она точно не применена. Текст ядра.
+    #[error("{0}")]
+    RouterRefused(String),
+
     #[error("{0}")]
     NoAccount(String),
 
@@ -80,6 +88,8 @@ impl FreeVpnError {
             Self::IncompatibleProtocol(_) => "freevpn.incompatible_protocol",
             Self::InvalidLicense(_) => "freevpn.invalid_license",
             Self::NotOwned(_) => "freevpn.not_owned",
+            Self::TunnelGone(_) => "freevpn.tunnel_gone",
+            Self::RouterRefused(_) => "freevpn.router_refused",
             Self::NoAccount(_) => "freevpn.no_account",
             Self::KeyInUse { .. } => "freevpn.key_in_use",
             Self::AddressInUse(_) => "freevpn.address_in_use",
@@ -103,8 +113,10 @@ impl FreeVpnError {
         match self {
             Self::InvalidInput(_)
             | Self::IncompatibleProtocol(_)
-            | Self::InvalidLicense(_) => 400,
+            | Self::InvalidLicense(_)
+            | Self::RouterRefused(_) => 400,
             Self::NotOwned(_) => 403,
+            Self::TunnelGone(_) => 404,
             Self::NoAccount(_)
             | Self::KeyInUse { .. }
             | Self::AddressInUse(_)

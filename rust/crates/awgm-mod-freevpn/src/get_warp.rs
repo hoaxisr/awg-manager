@@ -593,7 +593,7 @@ fn swap_target(
         .tunnels()
         .iter()
         .find(|t| t.id == id)
-        .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))?;
+        .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
     warp::check_owned_warp_target_exact(tun, tun.mode, id, owned)?;
     let mut endpoints = vec![tun.endpoint.clone()];
     if let Some(actual) = snapshot.raw_tunnel(tun.mode, id).and_then(|t| t.endpoint) {

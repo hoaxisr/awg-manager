@@ -1422,9 +1422,13 @@ async fn check_swap_applied(
         Ok(fresh) => fresh,
         Err(read_err) => return Err(unknown(&read_err.to_string())),
     };
-    let applied = fresh
-        .raw_tunnel(prepared.target_mode, &prepared.target_id)
-        .is_some_and(|t| t.peer.endpoint == prepared.target_endpoint);
+    let Some(t) = fresh.raw_tunnel(prepared.target_mode, &prepared.target_id) else {
+        return Err(FreeVpnError::TunnelGone(format!(
+            "туннель {} не найден",
+            prepared.target_id
+        )));
+    };
+    let applied = t.peer.endpoint == prepared.target_endpoint;
     if applied && old_endpoint == prepared.target_endpoint {
         return Err(unknown("прежний и новый адрес совпадают"));
     }

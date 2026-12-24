@@ -1927,7 +1927,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
             }),
         )
         .await;
-    assert_eq!((s2, v2["code"].as_str()), (400, Some("freevpn.invalid_input")));
+    assert_eq!((s2, v2["code"].as_str()), (400, Some("freevpn.router_refused")));
     assert!(
         fs.calls()
             .iter()
@@ -3077,7 +3077,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
                 }),
             )
             .await;
-        assert_eq!((s_err, v_err["code"].as_str()), (400, Some("freevpn.invalid_input")));
+        assert_eq!((s_err, v_err["code"].as_str()), (400, Some("freevpn.router_refused")));
 
         let disk_after_fail: ModuleData =
             serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
@@ -6391,6 +6391,118 @@ async fn get_warp_swap_cancel_before_put_leaves_tunnel_untouched() {
     assert!(s >= 400, "{v}");
     assert_eq!(m.stop().await, exit::OK);
     assert_eq!(count(&h, "PUT", "/tunnels"), 0);
+}
+
+const NATIVE_REFUSED: &str =
+    "nativewg — только на KeeneticOS 5.02.A.11 и новее (ASC 3.x); выберите kernel";
+
+// B16, B41, B47: отказ ядра принять запись — свой код и текст ядра, при создании и при смене.
+#[tokio::test]
+async fn freevpn_core_refusal_has_its_own_code() {
+    for swap in [false, true] {
+        let h = gw_module(
+            &format!("fv-refused-{swap}"),
+            json!([own_warp_tunnel("162.159.192.1:2408")]),
+        )
+        .await;
+        let (method, path) = if swap { ("PUT", "/tunnels/") } else { ("POST", "/tunnels") };
+        h.fake.rule(method, path, 400, json!({"code": "invalid_body", "message": NATIVE_REFUSED}));
+        install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
+        let m = h.started().await;
+
+        let (body, apply) = if swap {
+            (
+                json!({"targetId": SWAP_ID}),
+                json!({"action": "swap", "targetId": SWAP_ID, "endpoint": "162.159.192.3:2408"}),
+            )
+        } else {
+            // `reuseAccount` требует свободный ключ: туннелей с ним нет.
+            h.fake.rule("GET", "/tunnels", 200, json!([]));
+            (
+                json!({}),
+                json!({"action": "create", "endpoint": "162.159.192.3:2408", "reuseAccount": true}),
+            )
+        };
+        let gw = run_get_warp(&h, body).await;
+        assert_eq!(
+            (&gw["stage"], &gw["failedStage"], &gw["errorCode"], &gw["error"]),
+            (
+                &json!("failed"),
+                &json!(if swap { "swap" } else { "create" }),
+                &json!("freevpn.router_refused"),
+                &json!(NATIVE_REFUSED)
+            ),
+            "{gw}"
+        );
+        let (s, v) = h.post("/api/m/freevpn/apply", &apply).await;
+        assert_eq!(
+            (s, &v["code"], &v["message"]),
+            (400, &json!("freevpn.router_refused"), &json!(NATIVE_REFUSED)),
+            "{v}"
+        );
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B41, B47: туннеля нет — до поиска, при `PUT` и при проверке неизвестного исхода; код один.
+#[tokio::test]
+async fn freevpn_swap_of_missing_tunnel_has_its_own_code() {
+    let gone = json!({"code": "not_found", "message": "нет такого туннеля"});
+    for name in ["before", "put", "recheck"] {
+        let list = if name == "before" { json!([]) } else { json!([own_warp_tunnel("162.159.192.1:2408")]) };
+        let h = gw_module(&format!("fv-gone-{name}"), list.clone()).await;
+        match name {
+            "put" => h.fake.rule("PUT", "/tunnels/", 404, gone.clone()),
+            "recheck" => {
+                h.fake.rule("PUT", "/tunnels/", 502, json!({"code": "internal", "message": "сбой"}));
+                let fake = h.fake.clone();
+                h.fake.on("PUT", "/tunnels/", move |_| fake.rule("GET", "/tunnels", 200, json!([])));
+            }
+            _ => {}
+        }
+        let log = install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
+        let m = h.started().await;
+        let gw = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
+        assert_eq!(
+            (&gw["stage"], &gw["failedStage"], &gw["errorCode"]),
+            (
+                &json!("failed"),
+                &json!(if name == "before" { "account" } else { "swap" }),
+                &json!("freevpn.tunnel_gone")
+            ),
+            "{name}: {gw}"
+        );
+        assert_eq!(log.exists(), name != "before", "{name}: поиск");
+
+        h.fake.rule("GET", "/tunnels", 200, list);
+        let (s, v) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({"action": "swap", "targetId": SWAP_ID, "endpoint": "162.159.192.3:2408"}),
+            )
+            .await;
+        assert_eq!((s, &v["code"]), (404, &json!("freevpn.tunnel_gone")), "{name}: {v}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B47: негодные сохранённые данные до ядра не доходят и отказом роутера не называются.
+#[tokio::test]
+async fn get_warp_bad_saved_masking_is_invalid_input() {
+    let h = gw_module("fv-gw-bad-mask", json!([])).await;
+    let mut data = disk_json(&h);
+    data["config"]["awg"]["signatureProfile"] = json!("quic_initial");
+    std::fs::write(h.data(), data.to_string()).unwrap();
+    install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
+    let m = h.started().await;
+    let gw = run_get_warp(&h, json!({})).await;
+    assert_eq!(
+        (&gw["stage"], &gw["errorCode"]),
+        (&json!("failed"), &json!("freevpn.invalid_input")),
+        "{gw}"
+    );
+    assert_eq!(count(&h, "POST", "/tunnels"), 0);
+    assert_eq!(m.stop().await, exit::OK);
 }
 
 // B47: чужой туннель и свой не-WARP — отказ до поиска.
