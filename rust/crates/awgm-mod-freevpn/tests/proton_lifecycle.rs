@@ -776,7 +776,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
             200,
             json!([
                 proton_tunnel_json(
-                    "t-prnb11",
+                    "t-prnbaa",
                     "ForeignCur",
                     &cur_pub,
                     &b64_key(1),
@@ -1130,7 +1130,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             hook: HookName::IfCreated,
         });
         h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-other9".parse::<TunnelId>().unwrap(),
+            id: "t-other7".parse::<TunnelId>().unwrap(),
         });
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         let pass_after_noise = h.wait_worker_idle().await;
@@ -1173,7 +1173,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         std::fs::write(h.data(), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
         let (_, warp_pub) = keypair_from_secret_bytes([35u8; 32]);
         let mut warp_tun = proton_tunnel_json(
-            "t-warp00",
+            "t-warpaa",
             "WARP",
             &warp_pub,
             WARP_PEER_PUBLIC_KEY,
@@ -1225,7 +1225,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             hook: HookName::IfIpChanged,
         });
         h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-other9".parse::<TunnelId>().unwrap(),
+            id: "t-other7".parse::<TunnelId>().unwrap(),
         });
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         assert_eq!(h.wait_worker_idle().await, p1);
@@ -1599,11 +1599,11 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         std::fs::write(
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
-                owned: vec!["t-own111".to_owned()],
+                owned: vec!["t-ownaaa".to_owned()],
                 proton: Some(acct),
                 proton_tunnels: vec![ProtonTunnel {
                     tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-own111".to_owned(),
+                    tunnel_id: "t-ownaaa".to_owned(),
                     public_key: old_pub.clone(),
                 }],
                 ..ModuleData::default()
@@ -1617,7 +1617,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             200,
             json!([
                 proton_tunnel_json(
-                    "t-own111",
+                    "t-ownaaa",
                     "OwnProton",
                     &old_pub,
                     &b64_key(1),
@@ -1626,7 +1626,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
                     1000
                 ),
                 proton_tunnel_json(
-                    "t-frn111",
+                    "t-frnaaa",
                     "ForeignProton",
                     &old_pub,
                     &b64_key(1),
@@ -1670,12 +1670,12 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         std::fs::write(
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
-                owned: vec!["t-mv1111".to_owned(), "t-mv2222".to_owned()],
+                owned: vec!["t-mvaaaa".to_owned(), "t-mv2222".to_owned()],
                 proton: Some(acct),
                 proton_tunnels: vec![
                     ProtonTunnel {
                         tunnel_mode: TargetMode::Kernel,
-                        tunnel_id: "t-mv1111".to_owned(),
+                        tunnel_id: "t-mvaaaa".to_owned(),
                         public_key: old_pub.clone(),
                     },
                     ProtonTunnel {
@@ -1695,7 +1695,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             200,
             json!([
                 proton_tunnel_json(
-                    "t-mv1111",
+                    "t-mvaaaa",
                     "Move1",
                     &old_pub,
                     &b64_key(1),
@@ -1716,10 +1716,10 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         );
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
         let mut core = SilentCore::install(&mut h);
-        core.hold("PUT /tunnels/t-mv1111");
+        core.hold("PUT /tunnels/t-mvaaaa");
 
         let m = h.started().await;
-        recv_timeout(&mut core.held, "удержание первого PUT /tunnels/t-mv1111").await;
+        recv_timeout(&mut core.held, "удержание первого PUT /tunnels/t-mvaaaa").await;
         // Останавливаем модуль, затем отпускаем первый PUT: второй PUT начинаться не должен.
         let _ = m.stop.send(());
         core.release.notify_waiters();
@@ -1738,7 +1738,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             .collect();
         assert_eq!(
             puts,
-            vec!["/tunnels/t-mv1111".to_owned()],
+            vec!["/tunnels/t-mvaaaa".to_owned()],
             "после остановки второй туннель не должен переводиться"
         );
         let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
@@ -2834,11 +2834,11 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
                 account: Some(w_acct),
-                owned: vec!["t-prtgt1".to_owned()],
+                owned: vec!["t-prtgta".to_owned()],
                 proton: Some(p_acct),
                 proton_tunnels: vec![ProtonTunnel {
                     tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-prtgt1".to_owned(),
+                    tunnel_id: "t-prtgta".to_owned(),
                     public_key: p_pub.clone(),
                 }],
                 ..ModuleData::default()
@@ -2848,7 +2848,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         .unwrap();
 
         let mut own_proton = proton_tunnel_json(
-            "t-prtgt1",
+            "t-prtgta",
             "OwnProtonDefault",
             &p_pub,
             &b64_key(1),
@@ -2860,7 +2860,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         own_proton["link"] = json!({"ndms": "Wireguard0", "kernel": "awg-proton0"});
 
         let mut foreign_proton = proton_tunnel_json(
-            "t-prfrn1",
+            "t-prfrna",
             "ForeignProton",
             &p_pub,
             &b64_key(1),
@@ -2920,7 +2920,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         // Доменный инвариант: `may_interrupt_owners` и `resolve_scan_route` не берут ProtonVPN.
         let owned_proton_ref = TunnelRef {
             mode: TargetMode::Kernel,
-            id: "t-prtgt1".to_owned(),
+            id: "t-prtgta".to_owned(),
             name: "OwnProtonDefault".to_owned(),
             iface: "awg-proton0".to_owned(),
             endpoint: "203.0.113.10:51820".to_owned(),
@@ -2956,7 +2956,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["id"] == "t-prtgt1")
+            .find(|t| t["id"] == "t-prtgta")
             .unwrap();
         assert_eq!(t_own["isProton"], true);
         assert_eq!(t_own["isWarp"], false);
@@ -2965,7 +2965,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["id"] == "t-prfrn1")
+            .find(|t| t["id"] == "t-prfrna")
             .unwrap();
         assert_eq!(t_frn["isProton"], true);
         assert_eq!(t_frn["protected"], true);
@@ -2985,7 +2985,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
                 &json!({
                     "action": "swap",
                     "mode": "kernel",
-                    "targetId": "t-prtgt1",
+                    "targetId": "t-prtgta",
                     "endpoint": "162.159.192.1:2408"
                 }),
             )
@@ -3049,7 +3049,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
                 account: Some(w_acct),
-                owned: vec!["t-warp84".to_owned()],
+                owned: vec!["t-warp74".to_owned()],
                 proton: Some(p_acct),
                 ..ModuleData::default()
             })
@@ -3058,7 +3058,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         .unwrap();
 
         let mut warp_tun = proton_tunnel_json(
-            "t-warp84",
+            "t-warp74",
             "WARP",
             &w_pub,
             WARP_PEER_PUBLIC_KEY,
