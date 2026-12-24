@@ -19,6 +19,10 @@ use crate::log;
 
 pub const COOKIE: &str = "awgm_session";
 
+/// Сессий разом, лишняя вытесняет самую давнюю: клиент, который входит заново на каждый запрос, иначе
+/// копил бы их до конца срока, а каждый вход пишет файл целиком.
+const SESSIONS: usize = 64;
+
 const TICKET_TTL: Duration = Duration::from_secs(30);
 /// Живых билетов на сессию.
 const TICKETS: usize = 8;
@@ -126,6 +130,7 @@ impl Sessions {
         let (now, uptime) = (Instant::now(), boot());
         // Отметка из будущего — не от этой загрузки роутера.
         saved.router_failures.retain(|s| s.at <= uptime);
+        saved.sessions.sort_unstable_by_key(|s| std::cmp::Reverse(s.seen));
         let live = saved.sessions.into_iter().filter_map(|s| {
             let idle = uptime.checked_sub(s.seen).map(Duration::from_secs).filter(|idle| *idle < ttl)?;
             Some((s.id, Session::new(Who { login: s.login, method: s.method }, now.checked_sub(idle)?)))
@@ -136,7 +141,7 @@ impl Sessions {
             boot,
             urandom: File::open("/dev/urandom").expect("/dev/urandom есть всегда: его читает и старт ядра"),
             ttl,
-            live: live.collect(),
+            live: live.take(SESSIONS).collect(),
             router_fails: saved.router_failures.clone(),
             key: watch::Sender::new(()),
             wake,
@@ -152,6 +157,10 @@ impl Sessions {
         let mut st = self.state();
         if let Some(old) = replaces {
             st.live.remove(&hash(old));
+        }
+        while st.live.len() >= SESSIONS {
+            let Some(idlest) = st.live.iter().min_by_key(|(_, s)| s.seen).map(|(id, _)| id.clone()) else { break };
+            st.live.remove(&idlest);
         }
         let token = st.secret();
         st.live.insert(hash(&token), Session::new(who, Instant::now()));
@@ -177,11 +186,14 @@ impl Sessions {
         }
     }
 
-    /// Новый срок — и открытым сессиям, от последнего обращения.
+    /// Новый срок — и открытым сессиям, от последнего обращения. Истёкшие по прежнему уходят и из
+    /// файла: чтение мерит их новым сроком, и больший вернул бы их.
     pub fn set_ttl(&self, ttl: Duration) {
         let mut st = self.state();
+        st.sweep();
         st.ttl = ttl;
         st.wake.send_replace(());
+        st.write_or_warn();
     }
 
     /// Аренда вошедшего по ключу. Брать до сверки ключа: взятая после неё пережила бы отзыв,
@@ -260,7 +272,8 @@ impl State {
         self.live.get_mut(id)
     }
 
-    /// Убирает истёкшие; когда выйдет ближайший срок. Файл не пишется: просроченное отбросит чтение.
+    /// Убирает истёкшие; когда выйдет ближайший срок. Файл не пишется: просроченное отбросит чтение, а
+    /// перед сменой срока его запишет `set_ttl`.
     fn sweep(&mut self) -> Option<Instant> {
         #[cfg(test)]
         {
@@ -574,6 +587,105 @@ mod tests {
         std::fs::remove_dir_all(part).unwrap();
         s.create(who("admin"), None);
         assert_eq!(file(&d)["routerFailures"], json!([{"at": 7, "proxy": true}]));
+    }
+
+    // След записи, оборванной на середине.
+    #[tokio::test(start_paused = true)]
+    async fn session_stale_temp_file_does_not_block_writes() {
+        let d = TmpDir::new("sess");
+        let s = open(&d);
+        std::fs::create_dir_all(d.join("run")).unwrap();
+        std::fs::write(d.join("run/auth.json.part"), "{обрыв").unwrap();
+        s.save(&[]).unwrap();
+        assert_eq!(file(&d), json!({"sessions": [], "routerFailures": []}));
+        assert_eq!(std::fs::read_dir(d.join("run")).unwrap().count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_count_capped_by_dropping_idlest() {
+        let d = TmpDir::new("sess");
+        let s = open(&d);
+        let mut t = Vec::new();
+        for _ in 0..64 {
+            t.push(s.create(who("admin"), None));
+            pass(1).await;
+        }
+        assert!(t.iter().all(|t| s.peek(t).is_some()));
+        // Первая создана раньше всех, но к ней обращались: самая давняя теперь вторая.
+        let (idle, ticket) = (lease(&s, &t[1]), s.ticket(&t[1]).unwrap());
+        for t in t[2..].iter().chain([&t[0]]) {
+            pass(1).await;
+            s.lookup(t);
+        }
+        t.push(s.create(who("admin"), None));
+        assert_eq!(s.peek(&t[1]), None);
+        assert!(ready(pin!(idle.ended())).await);
+        assert!(live(s.redeem(&ticket)).is_none());
+        t.remove(1);
+        assert!(t.iter().all(|t| s.peek(t).is_some()));
+        assert_eq!(file(&d)["sessions"].as_array().unwrap().len(), 64);
+        // Повторный вход занимает место своей прежней сессии, а не чужое.
+        let last = t.pop().unwrap();
+        t.push(s.create(who("admin"), Some(&last)));
+        assert!(t.iter().all(|t| s.peek(t).is_some()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_restore_keeps_64_latest() {
+        let d = TmpDir::new("sess");
+        // Порядок в файле случаен; отметки из будущего места не занимают.
+        let names: Vec<_> = (0..70).map(|i| format!("т{i}")).collect();
+        let age = |i: usize| (i as u64 * 37) % 70;
+        let mut seen: Vec<_> = names.iter().enumerate().map(|(i, t)| (t.as_str(), boot() - age(i))).collect();
+        seen.push(("будущая", boot() + 1));
+        seed(&d, &seen, json!([]));
+        let s = open(&d);
+        assert_eq!(s.state().live.len(), 64);
+        for (i, t) in names.iter().enumerate() {
+            assert_eq!(s.peek(t).is_some(), age(i) < 64, "{t}");
+        }
+    }
+
+    // Мутация: спать до самого позднего срока → аренда ранней живёт лишние полчаса, красный.
+    #[tokio::test(start_paused = true)]
+    async fn session_each_expires_in_its_own_time() {
+        let d = TmpDir::new("sess");
+        let s = open(&d);
+        let early = lease(&s, &s.create(who("admin"), None));
+        pass(30 * 60).await;
+        let late = lease(&s, &s.create(who("admin"), None));
+        about(until_end(&early).await, HOUR / 2);
+        about(until_end(&late).await, HOUR / 2);
+    }
+
+    // Ни входа, ни смены срока после старта нет: задачу никто не будит.
+    #[tokio::test(start_paused = true)]
+    async fn session_restored_expires_in_time() {
+        let d = TmpDir::new("sess");
+        seed(&d, &[("прежняя", boot() - 600)], json!([]));
+        let s = open(&d);
+        let l = lease(&s, "прежняя");
+        about(until_end(&l).await, HOUR);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_longer_ttl_does_not_revive_expired() {
+        let d = TmpDir::new("sess");
+        let s = open(&d);
+        let old = s.create(who("admin"), None);
+        pass(30 * 60).await;
+        let t = s.create(who("root"), None);
+        pass(31 * 60).await;
+        // Из памяти ушла, в файле осталась; ядро падает сразу после смены срока.
+        assert_eq!(file(&d)["sessions"].as_array().unwrap().len(), 2);
+        s.set_ttl(2 * HOUR);
+        let s = Sessions::load(path(&d), 2 * HOUR, boot).0;
+        assert_eq!(s.peek(&old), None);
+        assert_eq!(s.peek(&t), Some(who("root")));
+        // Срок вышел, а задача истечения ещё не просыпалась: сессия и в памяти.
+        s.state().live.get_mut(&hash(&t)).unwrap().seen -= 2 * HOUR;
+        s.set_ttl(4 * HOUR);
+        assert_eq!(s.peek(&t), None);
     }
 
     // Недописанное (tmpfs полна) место не держит.
