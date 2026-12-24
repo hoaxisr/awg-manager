@@ -7695,6 +7695,8 @@
 	"m_freevpn_err_module_unavailable": "Free VPN is not running right now.",
 	"m_freevpn_err_network": "No connection to the router.",
 	"m_freevpn_err_unknown": "The action failed. Try again.",
+	"m_freevpn_unknown_create": "The router did not confirm that the connection was created, but it may have appeared. Check the list before getting a new one.",
+	"m_freevpn_unknown_swap": "The router did not confirm the server change, but it may have been applied. Check the connection before trying again.",
 	"tunnel_state_up": "Running",
 	"tunnel_state_no_link": "No connection",
 	"tunnel_state_connecting": "Connecting",

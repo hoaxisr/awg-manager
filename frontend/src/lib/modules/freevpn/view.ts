@@ -1,0 +1,188 @@
+// Чистые функции вида: что показать по снимку модуля и ядра. Без Svelte и запросов.
+import { m } from '$lib/i18n';
+import type {
+	AwgParams,
+	CoreTunnel,
+	FreevpnState,
+	GetWarpStage,
+	GetWarpStart,
+	GetWarpStatus,
+	Hit,
+	PublicWarpAccount,
+	TargetMode,
+	TunnelMasking,
+	TunnelState,
+	TunnelTarget,
+} from './api';
+import { errorText } from './errors';
+
+export type PageView = 'loading' | 'down' | 'loadError' | 'empty' | 'one' | 'many';
+export type TunnelStatus = 'working' | 'connecting' | 'off' | 'error';
+
+export interface WarpRow {
+	id: string;
+	name: string;
+	mode: TargetMode;
+	endpoint: string;
+	colo: string;
+	loc: string;
+	addressV4: string;
+	enabled: boolean;
+	status: TunnelStatus;
+	reason: string;
+	stale: boolean;
+	/** Секунды Unix; `null` — рукопожатия не было. */
+	handshake: number | null;
+	rx: number;
+	tx: number;
+	account: PublicWarpAccount | null;
+	/** Аккаунт свой, а не основной: действия страницы над аккаунтом его не касаются. */
+	ownAccount: boolean;
+	/** Маскировка подключения не та, что в настройках: смена сервера её заменит, прежняя потеряется. */
+	ownMasking: boolean;
+}
+
+const SIGNATURE = ['i1', 'i2', 'i3', 'i4', 'i5', 'contentPadding'] as const;
+
+function sameMasking(a: AwgParams, b: AwgParams): boolean {
+	return (
+		a.signatureProfile === b.signatureProfile &&
+		a.jc === b.jc &&
+		// При jc = 0 размеры не действуют: модуль пишет в туннель нули.
+		(a.jc === 0 || (a.jmin === b.jmin && a.jmax === b.jmax)) &&
+		a.timingJitter === b.timingJitter &&
+		a.randomTrailers === b.randomTrailers &&
+		a.disableCookies === b.disableCookies &&
+		SIGNATURE.every((k) => (a[k] ?? '') === (b[k] ?? ''))
+	);
+}
+
+/** Строка — свой туннель WARP. Нет его в ответе ядра — строка остаётся, без рукопожатия и счётчиков. */
+export function warpRows(
+	targets: TunnelTarget[],
+	core: CoreTunnel[],
+	state: FreevpnState,
+	masking: TunnelMasking[],
+): WarpRow[] {
+	const main = state.account;
+	return targets
+		.filter((t) => t.owned && t.isWarp)
+		.map((t) => {
+			const c = core.find((x) => x.id === t.id);
+			const { state: tunnelState, reason, stale } = c ?? t;
+			const enabled = c?.enabled ?? (t.state !== 'stopped' && t.state !== 'external');
+			// Запись есть у каждого туннеля модуля; основной аккаунт узнаётся по ключу.
+			const recorded = state.tunnelAccounts.find((a) => a.tunnelId === t.id)?.account;
+			const ownAccount = recorded !== undefined && recorded.publicKey !== main?.publicKey;
+			const awg = masking.find((x) => x.id === t.id)?.awg;
+			return {
+				id: t.id,
+				name: t.name,
+				mode: t.mode,
+				endpoint: t.endpoint,
+				colo: t.colo ?? '',
+				loc: t.loc ?? '',
+				addressV4: t.addressV4 ?? '',
+				enabled,
+				status: tunnelStatus(enabled, tunnelState),
+				reason: reason ?? '',
+				stale,
+				handshake: c?.handshake ?? null,
+				rx: c?.rx ?? 0,
+				tx: c?.tx ?? 0,
+				account: ownAccount ? recorded : main,
+				ownAccount,
+				ownMasking: awg !== undefined && !sameMasking(awg, state.config.awg),
+			};
+		});
+}
+
+/** `tunnelsLoaded: false` — списка ещё не было: «нет подключений» сказать нельзя. */
+export function pageView(
+	s: { data: FreevpnState | null; tunnelsLoaded: boolean; down: unknown; loadError: unknown },
+	rows: WarpRow[],
+): PageView {
+	if (s.down) return 'down';
+	// Прочитанное раньше остаётся на экране: неудачное перечитывание его не прячет.
+	if (!s.data || !s.tunnelsLoaded) return s.loadError ? 'loadError' : 'loading';
+	if (rows.length === 0) return 'empty';
+	return rows.length === 1 ? 'one' : 'many';
+}
+
+export function tunnelStatus(enabled: boolean, state: TunnelState): TunnelStatus {
+	if (!enabled) return 'off';
+	if (state === 'running') return 'working';
+	return state === 'error' ? 'error' : 'connecting';
+}
+
+export type StepId = 'account' | 'search' | 'masking' | 'create' | 'swap';
+
+/** Шаг, на котором операция стоит или кончилась; `null` — ни на каком. */
+function stepOf(gw: GetWarpStatus): StepId | null {
+	const stage: GetWarpStage = gw.failedStage ?? gw.stage;
+	switch (stage) {
+		case 'account':
+			// У смены сервера своего шага «аккаунт» нет: регистрация там — часть поиска.
+			return gw.targetId ? 'search' : 'account';
+		case 'search':
+		case 'masking':
+		case 'create':
+		case 'swap':
+			return stage;
+		default:
+			return null;
+	}
+}
+
+export function steps(gw: GetWarpStatus): { id: StepId; state: 'done' | 'now' | 'todo' }[] {
+	const current = stepOf(gw);
+	const ids: StepId[] = [
+		...(gw.targetId ? [] : (['account'] as const)),
+		'search',
+		...(current === 'masking' || gw.maskTotal > 0 ? (['masking'] as const) : []),
+		gw.targetId ? 'swap' : 'create',
+	];
+	const at = gw.stage === 'done' ? ids.length : current ? ids.indexOf(current) : -1;
+	return ids.map((id, i) => ({ id, state: i < at ? 'done' : i === at ? 'now' : 'todo' }));
+}
+
+export interface Failure {
+	/** `unknown` — не отказ: подключение могло появиться, а сервер — смениться. */
+	outcome: 'failed' | 'unknown';
+	runId: number;
+	stage: StepId;
+	code: string;
+	text: string;
+	targetId: string;
+	fallback: Hit | null;
+}
+
+export function failure(gw: GetWarpStatus, dismissedRunId: number | null): Failure | null {
+	if (gw.running || gw.runId === dismissedRunId) return null;
+	if (gw.stage !== 'failed' && gw.stage !== 'unknown') return null;
+	const code = gw.errorCode ?? '';
+	const targetId = gw.targetId ?? '';
+	let text = errorText(code);
+	if (gw.stage === 'unknown') text = targetId ? m.m_freevpn_unknown_swap() : m.m_freevpn_unknown_create();
+	return {
+		outcome: gw.stage,
+		runId: gw.runId,
+		stage: stepOf(gw) ?? 'search',
+		code,
+		text,
+		targetId,
+		fallback: gw.fallbackHit ?? null,
+	};
+}
+
+/** Подключиться через запасной сервер; запасного нет — обычный повтор, и пропускаемые остаются в силе. */
+export function fallbackStart(f: Failure, mode: TargetMode | undefined): GetWarpStart {
+	const server: GetWarpStart = f.fallback ? { endpoints: [f.fallback.endpoint], excludeColos: [] } : {};
+	return f.targetId ? { ...server, targetId: f.targetId } : { ...server, mode };
+}
+
+/** Без ответа ядра вид выбирает модуль. */
+export function pickMode(kmodLoaded: boolean | null): TargetMode | undefined {
+	if (kmodLoaded === null) return undefined;
+	return kmodLoaded ? 'kernel' : 'native';
+}
