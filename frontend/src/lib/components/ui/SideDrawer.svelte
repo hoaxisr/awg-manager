@@ -166,6 +166,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
+		flex-shrink: 0;
 		padding: 24px 24px 16px; /* ndw: drawer — разделителей нет */
 	}
 
@@ -179,6 +180,8 @@
 
 	.drawer-body {
 		flex: 1;
+		/* Прокручивается содержимое: шапка и подвал остаются в окне целиком. */
+		min-height: 0;
 		padding: 0 24px 24px;
 		overflow-y: auto;
 	}
@@ -187,6 +190,7 @@
 		display: flex;
 		justify-content: flex-end;
 		gap: 0.5rem;
+		flex-shrink: 0;
 		padding: 16px 24px 24px; /* ndw: drawer-footer-gap 16 */
 		background: var(--color-bg-secondary);
 	}
@@ -259,11 +263,6 @@
 
 		.drawer-close {
 			display: none;
-		}
-
-		.drawer-body {
-			max-height: calc(85vh - 60px);
-			overflow-y: auto;
 		}
 	}
 </style>

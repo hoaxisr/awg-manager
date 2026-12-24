@@ -15,7 +15,7 @@
 	const id = $props.id();
 </script>
 
-<label class="checkbox" class:is-disabled={disabled}>
+<label class="check-row" class:is-disabled={disabled}>
 	<input
 		type="checkbox"
 		{checked}
@@ -31,7 +31,7 @@
 </label>
 
 <style>
-	.checkbox {
+	.check-row {
 		display: flex;
 		align-items: flex-start;
 		gap: 10px;

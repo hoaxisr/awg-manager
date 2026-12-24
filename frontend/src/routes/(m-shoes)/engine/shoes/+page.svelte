@@ -262,4 +262,15 @@
 	.sections .kv-section {
 		margin-bottom: 0;
 	}
+
+	/* Вместе с промежутком — 28 px, на телефоне 32. */
+	.sections .kv-section + .kv-section {
+		margin-top: 16px;
+	}
+
+	@media (max-width: 760px) {
+		.sections .kv-section + .kv-section {
+			margin-top: 20px;
+		}
+	}
 </style>

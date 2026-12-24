@@ -485,12 +485,10 @@
     height: 24px;
     justify-content: flex-start;
     padding: 0;
-    /* Прозрачная рамка не сдвигает текст от края столбца. */
-    margin-left: -1px;
+    border: 0;
     background: none;
     color: var(--color-accent);
   }
-  .trigger.plain, .trigger.plain.open, .trigger.plain:focus-visible { border-color: transparent; }
   .trigger.plain .trigger-content { flex: 0 1 auto; }
   .trigger.plain .chevron { color: inherit; }
   .trigger.plain:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

@@ -126,6 +126,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
-		padding-top: 8px;
+		padding: 8px 0 10px;
 	}
 </style>
