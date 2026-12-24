@@ -505,12 +505,14 @@ tunnel interfaces that already exist, and never passes through the module itself
   only the new model has go direct, and those only the old one had are routed by
   the new rules.
 
-  The state tells why the wanted model failed for as long as it is wanted and
+  `lastError` tells why the wanted model failed for as long as it is wanted and
   shoes serves another one. Neither an event, a line that shoes prints for
   another attempt nor a crash that shoes comes back from takes that away, and an
-  error of the routes, the core or the controller meanwhile is in the journal
-  only; `pendingRoutes` tells of routes that are missing. While shoes does not
-  serve, the state tells why that is so.
+  error of the interface, the core or the controller meanwhile is in the journal
+  only. While shoes does not serve, `lastError` tells why that is so. When a
+  model saved later could not be sent, because the core gave no tunnels for
+  instance, it tells that, and what becomes of an older one meanwhile does not
+  replace it. Routes have an error of their own whatever the model (B61).
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
   B37. After a refused check or reload, a given-up reload, or shoes stopped by a
@@ -553,8 +555,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   lock, error), the member of each selector (`choices`), whether shoes runs and
   has answered, the number of its configuration (`applied`), the interface, the DNS
   address for clients, the tunnels without a link and the last error, the number
-  of routes still to be written (B61), what became of each rule list that sends
-  its addresses somewhere (B60, B62) and why the lists are not followed, if they
+  of routes still to be written and why some cannot be (B61), what became of each
+  rule list that sends its addresses somewhere (B60, B62) and why the lists are not followed, if they
   are not (B59), or not kept (B56), the lists the route limit leaves out
   (`listsOverLimit`, B62) and the limit (`listRouteLimit`),
   the addresses of rules that get no route (`unrouted`, B65) and
@@ -590,9 +592,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   user's choice while the group has it, else the first. It comes from the data
   file, so it is there when shoes does not run and `nodes` answers 409.
 
-  `ruleListsError` and `ruleCacheError` are `null` or `{"code", "message",
-  "list"}`: a code for the page, English text for the details, and the tag of the
-  list when it is about one.
+  `ruleListsError`, `ruleCacheError` and `routesError` are `null` or `{"code",
+  "message", "list"}`: a code for the page, English text for the details, and the
+  tag of the list when it is about one (`null` in `routesError`).
 
 - **B50 - The TUN interface is an `OpkgTun`.** Source:
   `singbox/router/fakeip_enable.go`, `fakeip_provision.go`,
@@ -864,9 +866,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   when the router answers `no such interface`, `no such route` or `file exists`
   (B51): 2.x `toleratesRouteRemoval`. Nothing is tolerated of an addition, where
   `file exists` is a real refusal (core `tolerate_file_exists`, rci B10).
-  Failure: the state shows the error. When the core says which commands of a
-  write the router refused (`details.errors`), the others of that write are
-  done, the writing goes on with the rest, and the refused routes wait for the
+  Failure: `routesError` of the state (B49) and only it: `lastError` has
+  `shoes.ndms` for the interface, not for routes. `notAdded`, the addresses of
+  some routes go direct; `notRemoved`, some that are not wanted any more still go
+  into the TUN; `notRecorded`, the routes are right and the data file is not.
+  When removals and additions both failed it is `notAdded`. It is `null` once the
+  routes are what they should be and while they are written again. With it, routes
+  of `pendingRoutes` wait for the next reason to converge; without it all of them
+  are being written. When the core says which commands of a write the router
+  refused (`details.errors`), the others of that write are done, the writing goes on with the rest, and the refused routes wait for the
   next reason to converge; so one refused route holds no other back. An addition
   that fails without saying which ends the writing. A failed removal holds back
   the other removals, not the additions. The core logs each write, one line of
@@ -918,7 +926,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   after, not when shoes says it is ready (B58): shoes may be waiting for them.
 
   Failure: a route the router refuses is not there, and its traffic goes direct;
-  the state shows the error (B61).
+  `routesError` of the state tells it, whichever model runs (B61).
 
 - **B64 - Disable and uninstall take the routes off first.** A route goes, then
   the interface: an interface removed under a rejecting route can leave

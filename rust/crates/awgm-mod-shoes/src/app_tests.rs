@@ -6,6 +6,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener as StdListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
@@ -71,6 +72,17 @@ fn notice(mut stream: &UnixStream, revision: u64) {
     let text = json!({"revision": revision.to_string(), "ruleSets": []}).to_string();
     let _ = stream.write_all(&[0x81, text.len() as u8]);
     let _ = stream.write_all(text.as_bytes());
+}
+
+/// What a broken module never does ends the test, not the run of all of them.
+/// Far more than any of it takes.
+const LIMIT: Duration = Duration::from_secs(30);
+
+async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(LIMIT, wait).await {
+        Ok(done) => done,
+        Err(_) => panic!("{what} did not come in {LIMIT:?}"),
+    }
 }
 
 struct Running {
@@ -552,7 +564,10 @@ impl H {
 
     /// The next publication of the state.
     async fn changed(&mut self) {
-        while self.published.recv().await.expect("a publication") != "shoes.state" {}
+        within("a publication of the state", async {
+            while self.published.recv().await.expect("a publication") != "shoes.state" {}
+        })
+        .await;
     }
 
     /// Waits until the module has dealt with all it was told, by one more line of
@@ -585,7 +600,9 @@ impl H {
             });
         }
         for _ in 0..=count {
-            seen.recv().await.expect("a convergence");
+            within("a convergence", seen.recv())
+                .await
+                .expect("a convergence");
         }
     }
 
@@ -600,9 +617,12 @@ impl H {
 
     /// Waits until the module has asked the controller for this.
     async fn asked(&self, wanted: &str) {
-        while !self.controller.try_iter().any(|(r, _)| r == wanted) {
-            tokio::task::yield_now().await;
-        }
+        within(wanted, async {
+            while !self.controller.try_iter().any(|(r, _)| r == wanted) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     /// Waits until the ranges of the lists as they are now are with the module: it
@@ -1124,7 +1144,9 @@ impl H {
             for mut stream in streams {
                 stream.shutdown(std::net::Shutdown::Write).expect("closed");
                 // To its end, which comes when the module has let go of it too.
-                stream.read_to_end(&mut Vec::new()).expect("closed");
+                stream.set_read_timeout(Some(LIMIT)).expect("a limit");
+                let end = stream.read_to_end(&mut Vec::new());
+                end.expect("the module lets go of the stream");
             }
         })
         .await
@@ -1135,6 +1157,18 @@ impl H {
         let pid = self.starts().pop().expect("a shoes");
         // SAFETY: the shoes of this test.
         unsafe { libc::kill(pid.parse().expect("a pid"), signal) };
+    }
+
+    /// Sends the model and waits until the module has converged to it and once
+    /// more by an event. The convergence of the change is not taken for one of
+    /// an event: that would be left over.
+    async fn saved(&self, model: &Value) {
+        let mut seen = self.hits("GET", "/exclusive");
+        assert_eq!(self.put_model(model).await.0, 204);
+        within("a convergence", seen.recv())
+            .await
+            .expect("a convergence");
+        self.events(1).await;
     }
 
     /// Sends the model and waits until the module has dealt with the first
@@ -1294,14 +1328,21 @@ async fn b59_the_lists_of_the_model_shoes_runs_are_followed_again() {
     h.fake.rule("POST", "/ndms/write", 502, no);
     h.lists(&[("ads", &ranges(&["102.0.0.0/24"]), 0)]);
     h.listed().await;
-    h.heard().await;
-    let state = h.get("state").await.1;
+    // The removal before it failed too: that some addresses go direct says more.
+    // Each notice of the lists begins both writes anew, so either error can be
+    // there in between.
+    let mut state = h.get("state").await.1;
+    while state["routesError"]["code"] != "notAdded" {
+        h.changed().await;
+        state = h.get("state").await.1;
+    }
     assert_ne!(state["pendingRoutes"], 0);
     assert_eq!(state["lastError"]["code"], "shoes.refused");
     h.fake
         .rule("POST", "/ndms/write", 200, json!({"replies": []}));
     h.events(1).await;
     let state = h.written(|s| s["pendingRoutes"] == 0).await;
+    assert_eq!(state["routesError"], Value::Null);
     assert_eq!(state["lastError"]["code"], "shoes.refused");
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -1386,6 +1427,88 @@ async fn b46_an_older_refusal_does_not_replace_a_failed_check() {
     assert_eq!(h.hups(), 2);
     assert!(h.yaml().contains("203.0.113"), "{}", h.yaml());
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// The convergences from now on get no tunnels from the core while `down` is
+/// set. The check of a model that is saved gets them.
+fn tunnels_down(h: &H) -> Arc<std::sync::atomic::AtomicBool> {
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (f, d) = (h.fake.clone(), Arc::clone(&down));
+    h.fake.on("GET", "/exclusive", move |_| {
+        let no = json!({"code": "internal", "message": "no"});
+        if d.load(std::sync::atomic::Ordering::SeqCst) {
+            f.rule("GET", "/tunnels", 500, no);
+        } else {
+            let there = tunnels(&[("t-aaaaaa", Some("nwg0"))]);
+            f.rule("GET", "/tunnels", 200, there);
+        }
+    });
+    down
+}
+
+// B45: why a model was refused is said of another one that gives the same
+// configuration, and not of one that has its own reason not to be sent.
+#[tokio::test]
+async fn b45_a_refusal_is_not_said_of_a_later_model() {
+    let mut h = H::holder().await;
+    let mut model = no_list();
+    h.store(&model);
+    let m = h.started().await;
+    h.served().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    model["rules"][0]["ipCidrs"] = json!(["192.0.2.0/24"]);
+    let refused = h.reloaded(&model).await;
+    assert_eq!(refused["lastError"]["code"], "shoes.refused");
+    std::fs::remove_file(h.path("reject")).expect("removed");
+
+    // Fake DNS is off, so shoes does not get the range.
+    model["fakeIp"]["ipv4Range"] = json!("198.18.0.0/16");
+    h.saved(&model).await;
+    assert_eq!(h.get("state").await.1["lastError"], refused["lastError"]);
+    assert_eq!(h.hups(), 1);
+
+    let down = tunnels_down(&h);
+    model["rules"][0]["ipCidrs"] = json!(["203.0.113.0/24"]);
+    h.saved(&model).await;
+    assert_eq!(h.get("state").await.1["lastError"]["code"], "shoes.core");
+    assert_eq!(h.hups(), 1);
+
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    while h.controller.try_recv().is_ok() {}
+    h.events(1).await;
+    h.settled(2).await;
+    assert_eq!(h.get("state").await.1["lastError"], Value::Null);
+    assert_eq!(h.hups(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45: nor is what became of a model that waited, taken or refused, an answer to
+// why the later one was not sent.
+#[tokio::test]
+async fn b45_an_older_outcome_does_not_hide_why_a_model_was_not_sent() {
+    for refused in [false, true] {
+        let mut h = H::holder().await;
+        h.store(&one_rule());
+        let m = h.started().await;
+        h.served().await;
+        std::fs::write(h.path("waits"), "").expect("written");
+        h.reloaded(&other_rule()).await;
+        tunnels_down(&h);
+        h.saved(&no_list()).await;
+        if refused {
+            std::fs::write(h.path("reject"), REJECTED).expect("written");
+        }
+        std::fs::remove_file(h.path("waits")).expect("removed");
+        while h.controller.try_recv().is_ok() {}
+        h.signal(libc::SIGHUP);
+        h.asked("GET /configs").await;
+        h.heard().await;
+        let state = h.get("state").await.1;
+        assert_eq!(state["lastError"]["code"], "shoes.core", "{refused}");
+        // The outcome was read: the live file is the accepted one.
+        assert_eq!(h.yaml().contains("198.51.100"), !refused);
+        assert_eq!(m.stop().await, exit::OK);
+    }
 }
 
 // B37, B46: a crash during a reload brings the accepted configuration back, and
@@ -2336,7 +2459,7 @@ async fn b61_what_a_failed_write_may_have_added_is_removed() {
     router.broken.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
     let m = h.started().await;
     h.listed().await;
-    h.state_where(|s| s["lastError"]["code"] == "shoes.ndms").await;
+    h.state_where(|s| s["routesError"]["code"] == "notAdded").await;
     assert_eq!(router.table(), routed(&["45.0.0.0", "45.0.2.0"]));
 
     let without = model(json!({
@@ -2370,7 +2493,7 @@ async fn b61_a_failed_addition_does_not_repeat_the_removals() {
     router.broken.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
     h.lists(&[("ads", &ranges(&["45.0.2.0/24"]), 0)]);
     h.listed().await;
-    h.state_where(|s| s["lastError"]["code"] == "shoes.ndms").await;
+    h.state_where(|s| s["routesError"]["code"] == "notAdded").await;
     router.broken.store(0, std::sync::atomic::Ordering::SeqCst);
     h.events(1).await;
     h.written(|_| true).await;
@@ -2402,7 +2525,7 @@ async fn b61_a_refused_removal_does_not_hold_back_the_additions() {
     h.lists(&[("ads", &ranges(&["45.0.2.0/24"]), 0)]);
     h.listed().await;
     let state = h
-        .state_where(|s| s["lastError"]["code"] == "shoes.ndms" && s["pendingRoutes"] == 1)
+        .state_where(|s| s["routesError"]["code"] == "notRemoved" && s["pendingRoutes"] == 1)
         .await;
     assert_eq!(state["running"], true);
     assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.2.0"]));
@@ -2483,14 +2606,18 @@ async fn b61_a_refused_route_holds_no_other_back() {
     let state = h
         .state_where(|s| s["ruleLists"][0]["ranges"] == 150 && s["pendingRoutes"] == 1)
         .await;
-    assert_eq!(state["lastError"]["code"], "shoes.ndms");
+    let error = &state["routesError"];
+    assert_eq!((&error["code"], &error["list"]), (&json!("notAdded"), &Value::Null));
+    assert!(!error["message"].as_str().expect("text").is_empty());
+    assert_eq!(state["lastError"], Value::Null);
     // The written range and all of the list but one.
     assert_eq!(router.table().len(), 1 + 149);
     assert!(!router.table().contains(&bad));
 
     router.refuses.lock().expect("no panic").clear();
     h.events(1).await;
-    h.written(|_| true).await;
+    let state = h.written(|_| true).await;
+    assert_eq!(state["routesError"], Value::Null);
     assert!(router.table().contains(&bad));
     assert_eq!(m.stop().await, exit::OK);
 }
