@@ -9,6 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody};
@@ -23,7 +24,7 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{HeaderMap, RETRY_AFTER, SET_COOKIE};
-use axum::response::sse::{self, Sse};
+use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete as del, get, post, put};
 use axum::serve::IncomingStream;
@@ -741,11 +742,15 @@ async fn settings_auth(State(x): State<Access>, Raw(b): Raw) -> Result<Response,
 }
 
 /// Поток панели (В7): `connected`, затем инвалидации и потоки модулей; из событий ядра —
-/// только туннели и модули, как инвалидация. Конец подписки — конец потока.
+/// только туннели и модули, как инвалидация. Конец подписки или входа — конец потока.
 struct PanelEvents {
     head: Option<sse::Event>,
     sub: Sub,
+    ended: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
+
+/// Комментарий после молчания: nginx KeenDNS рвёт молчащее соединение через 60 с.
+pub const SSE_PING: Duration = Duration::from_secs(25);
 
 fn invalidated(resource: &str, reason: impl Serialize) -> sse::Event {
     let data = serde_json::json!({ "resource": resource, "reason": reason });
@@ -769,6 +774,9 @@ impl futures_core::Stream for PanelEvents {
     type Item = Result<sse::Event, Infallible>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.ended.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
         if let Some(h) = self.head.take() {
             return Poll::Ready(Some(Ok(h)));
         }
@@ -781,18 +789,19 @@ impl futures_core::Stream for PanelEvents {
     }
 }
 
-async fn events(State(a): State<App>) -> Response {
+async fn events(State(a): State<App>, Extension(entry): Extension<Entry>) -> Response {
     let Some(sub) = a.bus.subscribe(SubKind::Panel) else { return stopping() };
     let connected = serde_json::json!({ "instanceId": a.bus.instance_id() });
     let head = Some(sse::Event::default().event("connected").data(connected.to_string()));
-    Sse::new(PanelEvents { head, sub }).into_response()
+    let events = PanelEvents { head, sub, ended: Box::pin(entry.ended()) };
+    Sse::new(events).keep_alive(KeepAlive::new().interval(SSE_PING)).into_response()
 }
 
-async fn module_proxy(State(a): State<App>, req: Request) -> Response {
+async fn module_proxy(State(a): State<App>, Extension(entry): Extension<Entry>, req: Request) -> Response {
     // Маршрут `/api/m/{name}…` — префикс есть.
     let rest = req.uri().path().strip_prefix("/api/m/").unwrap_or_default();
     let name = rest.split('/').next().unwrap_or_default().to_owned();
-    proxy::forward(&a.modules, &name, req).await
+    proxy::forward(&a.modules, &name, entry, req).await
 }
 
 #[cfg(test)]
@@ -803,12 +812,13 @@ mod tests {
     use http_body_util::BodyExt;
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
+    use tokio::time::{Instant, sleep, timeout};
     use tower::ServiceExt;
 
     use crate::auth::session::{Method, Who};
     use crate::module::{Boot, Broken, Found, Installed, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
-    use crate::testutil::{FakeNdms, TmpDir, access};
+    use crate::testutil::{FakeNdms, TmpDir, access, guarded};
     use crate::tunnel::observe::{Observed, State as St};
     use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
@@ -826,6 +836,7 @@ mod tests {
         d: TmpDir,
         w: World,
         t: Tunnels,
+        access: Access,
         app: Router,
         catalog: Catalog,
         _hooks: mpsc::Sender<Hook>,
@@ -839,8 +850,9 @@ mod tests {
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access(&w, &d) });
-        Hx { _f: f, d, w, t, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
+        let access = access(&w, &d);
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
+        Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
     }
 
     fn create_body(name: &str, wan: Value) -> Value {
@@ -854,9 +866,9 @@ mod tests {
     }
 
     impl Hx {
-        /// Статус и тело как текст.
+        /// Статус и тело как текст. Мимо допуска: здесь — то, что за ним.
         async fn raw(&self, method: &str, path: &str, body: &str) -> (StatusCode, String) {
-            let req = Request::builder().method(method).uri(path).body(Body::from(body.to_owned())).unwrap();
+            let req = Request::builder().method(method).uri(path).extension(Entry::Public).body(Body::from(body.to_owned())).unwrap();
             let resp = self.app.clone().oneshot(req).await.unwrap();
             let status = resp.status();
             let b = resp.into_body().collect().await.unwrap().to_bytes();
@@ -887,15 +899,39 @@ mod tests {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: access(&self.w, &self.d) });
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
             m
         }
 
-        /// `GET /api/events`: тело потока.
-        async fn events(&self) -> Body {
-            let r = self.app.clone().oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap()).await.unwrap();
+        /// Запрос со страницы панели через допуск; `who` — заголовок входа.
+        async fn admitted(&self, method: &str, path: &str, who: (&str, &str)) -> Response {
+            let stack = guarded(self.app.clone(), self.access.auth.clone(), Modules::fixed(Vec::new()));
+            let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+            let r = Request::builder().method(method).uri(path).header("host", "192.168.1.1").header("origin", "http://192.168.1.1");
+            stack.oneshot(r.header(who.0, who.1).extension(ConnectInfo(peer)).body(Body::empty()).unwrap()).await.unwrap()
+        }
+
+        /// `Cookie` новой сессии.
+        fn login(&self) -> String {
+            let who = Who { login: "admin".into(), method: Method::Router };
+            format!("{COOKIE}={}", self.access.auth.sessions.create(who, None))
+        }
+
+        /// `GET /api/events`: тело потока, `connected` из него прочитан.
+        async fn events_by(&self, who: (&str, &str)) -> Body {
+            let mut body = self.events_from(who).await;
+            assert_eq!(frame(&mut body, &mut Vec::new()).await.0, "connected");
+            body
+        }
+
+        async fn events_from(&self, who: (&str, &str)) -> Body {
+            let r = self.admitted("GET", "/api/events", who).await;
             assert_eq!(r.status(), StatusCode::OK);
             r.into_body()
+        }
+
+        async fn events(&self) -> Body {
+            self.events_from(("cookie", &self.login())).await
         }
     }
 
@@ -1240,8 +1276,81 @@ mod tests {
         assert_eq!(viewers(&mut tap), [false]);
         // Шина закрыта (остановка ядра) — новый поток не открывается.
         x.w.bus.close();
-        let r = x.app.clone().oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap()).await.unwrap();
+        let r = x.admitted("GET", "/api/events", ("cookie", &x.login())).await;
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    /// Как сервер: читает тело до конца и бросает его. Сколько это длилось и что пришло.
+    async fn drained(body: Body) -> (Duration, Bytes) {
+        let t = Instant::now();
+        let b = timeout(24 * HOUR, body.collect()).await.expect("поток не кончился").unwrap().to_bytes();
+        (t.elapsed(), b)
+    }
+
+    // ADR-0014. Мутации: поток без аренды; сперва события, потом конец входа → красный.
+    #[tokio::test(start_paused = true)]
+    async fn events_end_on_logout() {
+        let x = hx().await;
+        let (c, other) = (x.login(), x.login());
+        let (body, mut lives) = (x.events_by(("cookie", &c)).await, x.events_by(("cookie", &other)).await);
+        assert_eq!(x.admitted("POST", "/api/auth/logout", ("cookie", &c)).await.status(), StatusCode::NO_CONTENT);
+        // Что случилось после выхода, вышедшему не идёт; прочим — идёт.
+        x.w.bus.publish(Event::Stream { name: "hello.s".into(), data: json!(1) });
+        assert_eq!(drained(body).await, (Duration::ZERO, Bytes::new()));
+        assert_eq!(frame(&mut lives, &mut Vec::new()).await, ("hello.s".into(), json!(1)));
+        assert!(x.w.bus.viewers());
+        x.admitted("POST", "/api/auth/logout", ("cookie", &other)).await;
+        drained(lives).await;
+        assert!(!x.w.bus.viewers());
+    }
+
+    // Мутация: продлевать сессию на отправке события → красный.
+    #[tokio::test(start_paused = true)]
+    async fn events_end_at_session_expiry() {
+        let x = hx().await;
+        x.access.auth.sessions.set_ttl(HOUR);
+        let mut body = x.events_by(("cookie", &x.login())).await;
+        sleep(HOUR / 2).await;
+        x.w.bus.publish(Event::Stream { name: "hello.s".into(), data: json!(1) });
+        assert_eq!(frame(&mut body, &mut Vec::new()).await.0, "hello.s");
+        let (t, _) = drained(body).await;
+        // Таймер tokio округляет до миллисекунды вверх.
+        assert!(t >= HOUR / 2 && t < HOUR / 2 + Duration::from_millis(10), "{t:?}");
+    }
+
+    // Мутация: аренда только у сессии → поток по ключу жив, красный.
+    #[tokio::test(start_paused = true)]
+    async fn events_end_on_key_rotation() {
+        let x = hx().await;
+        let c = x.login();
+        let r = x.admitted("POST", "/api/auth/key", ("cookie", &c)).await;
+        let v: Value = serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let key = format!("Bearer {}", v["key"].as_str().unwrap());
+        let (by_key, mut by_session) = (x.events_by(("authorization", &key)).await, x.events_by(("cookie", &c)).await);
+        assert_eq!(x.admitted("POST", "/api/auth/key", ("cookie", &c)).await.status(), StatusCode::CREATED);
+        assert_eq!(drained(by_key).await, (Duration::ZERO, Bytes::new()));
+        assert_eq!(frame(&mut by_session, &mut Vec::new()).await.1["resource"], "settings");
+    }
+
+    // П14. Мутации: без пинга; интервал от открытия, а не от последнего кадра → красный.
+    #[tokio::test(start_paused = true)]
+    async fn events_ping_every_25s_of_silence() {
+        let x = hx().await;
+        let mut body = x.events_by(("cookie", &x.login())).await;
+        let t = Instant::now();
+        let ping = async |body: &mut Body| {
+            let f = timeout(HOUR, body.frame()).await.expect("пинга нет");
+            assert_eq!(f.unwrap().unwrap().into_data().unwrap(), ":\n\n");
+            t.elapsed().as_secs()
+        };
+        assert_eq!(ping(&mut body).await, 25);
+        sleep(Duration::from_secs(20)).await;
+        x.w.bus.publish(Event::Stream { name: "hello.s".into(), data: json!(1) });
+        assert_eq!(frame(&mut body, &mut Vec::new()).await.0, "hello.s");
+        assert_eq!(ping(&mut body).await, 70);
+        assert_eq!(ping(&mut body).await, 95);
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use axum::http::{Method, Uri};
 
 use crate::auth::Auth;
 use crate::auth::limit::Peer;
-use crate::auth::session::{self, Lease, Lookup, Who};
+use crate::auth::session::{self, Lease, Lookup};
 use crate::http::ApiError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,12 +123,30 @@ fn forbidden(reason: &str, message: &str) -> ApiError {
 /// Кем допущен запрос; лежит в его extensions.
 #[derive(Clone)]
 pub enum Entry {
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 10"))]
-    Session(Who, Lease),
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 10"))]
+    Session(Lease),
     Key(Lease),
     Public,
     Open,
+}
+
+impl Entry {
+    pub fn lease(&self) -> Option<&Lease> {
+        match self {
+            Entry::Session(l) | Entry::Key(l) => Some(l),
+            Entry::Public | Entry::Open => None,
+        }
+    }
+
+    /// Конец входа: до него живут потоки, открытые запросом. Без входа не наступает.
+    pub fn ended(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let ended = self.lease().map(Lease::ended);
+        async move {
+            match ended {
+                Some(e) => e.await,
+                None => std::future::pending().await,
+            }
+        }
+    }
 }
 
 /// Допускает запрос: кладёт в него `Entry`, вынимает билет, у публичных путей снимает `Cookie`.
@@ -188,7 +206,7 @@ fn identify(auth: &Auth, peer: &Peer, source: Source, req: &mut Request) -> Resu
 
 fn live(l: Lookup) -> Option<Entry> {
     match l {
-        Lookup::Live(who, lease) => Some(Entry::Session(who, lease)),
+        Lookup::Live(lease) => Some(Entry::Session(lease)),
         Lookup::Gone => None,
     }
 }
@@ -249,7 +267,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::auth::{self, session::Sessions};
+    use crate::auth::{self, session::{Sessions, Who}};
     use crate::data::{CORE_SCHEMA, CoreData};
     use crate::module::{Modules, test_module};
     use crate::testutil::{TmpDir, guarded};
@@ -709,8 +727,7 @@ mod tests {
         assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up, FOREIGN])).await), FORBIDDEN);
 
         let mut r = req("GET", &uri, &[up]);
-        let Ok(Entry::Session(who, lease)) = x.admit(&[], &mut r).await else { panic!("билет не принят") };
-        assert_eq!(who.login, "admin");
+        let Ok(Entry::Session(lease)) = x.admit(&[], &mut r).await else { panic!("билет не принят") };
         assert_eq!(r.uri(), "/api/m/terminal/ws?cols=80&rows=24");
         // Второй раз — отказ, даже с живой cookie.
         assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up])).await), AUTH_REQUIRED);
