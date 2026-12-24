@@ -598,7 +598,7 @@ func (s *Service) UpdateConfig(cfg Config) error {
 			}
 		}
 	}
-	if len(cfg.Endpoints) > 0 {
+	if cfg.Endpoints != nil {
 		s.config.Endpoints = make([]EndpointConfig, len(cfg.Endpoints))
 		copy(s.config.Endpoints, cfg.Endpoints)
 		NormalizeEndpoints(&s.config)
