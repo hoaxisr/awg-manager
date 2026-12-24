@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleError, ModuleRow } from '$lib/api/coreModules';
-import { applying, both, catalog, entry, row, single } from './fixtures.test-helper';
+import { ApiError } from '$lib/api/core';
+import { applying, both, catalog, entry, pending, row, single } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({
 	listModules: vi.fn(),
@@ -111,8 +112,56 @@ describe('окно причины', () => {
 		expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toContain('Не выполнено: он нужен компонентам: Бот');
 		// Следующее открытие — без прежнего отказа.
 		await click('Закрыть');
+		expect(screen.queryByRole('alert')).toBeNull();
 		await click('Терминал: причина');
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	describe('a window changed while the core answers', () => {
+		const two = [failed({ actions: ['start'] }), failed({ name: 'bot', title: both('Бот'), actions: ['start'] })];
+		const later = () => {
+			let settle = { resolve: () => {}, reject: (_: Error) => {} };
+			api.moduleAction.mockReturnValueOnce(new Promise<void>((resolve, reject) => (settle = { resolve, reject })));
+			return settle;
+		};
+		async function changeWindow() {
+			await show(two);
+			const answer = later();
+			await click('Терминал: причина');
+			await click('Запустить');
+			await click('Закрыть');
+			await click('Бот: причина');
+			return answer;
+		}
+
+		it('a refusal is told on the page, not in the other window', async () => {
+			(await changeWindow()).reject(new Error('порт занят другим'));
+			await settled();
+			const modal = within(screen.getByRole('dialog', { name: 'Бот' }));
+			expect(modal.queryByRole('alert')).toBeNull();
+			expect(screen.getByRole('alert').textContent).toContain('Терминал: не выполнено: порт занят другим');
+			// Чужое окно отказа не читало: закрытие его не гасит.
+			await click('Закрыть');
+			expect(screen.getByRole('alert')).toBeTruthy();
+		});
+
+		it('a success does not close the other window', async () => {
+			(await changeWindow()).resolve();
+			await settled();
+			expect(screen.getByRole('dialog', { name: 'Бот' })).toBeTruthy();
+		});
+	});
+
+	it('does not open by itself when the component comes back', async () => {
+		const { state } = await show([failed()]);
+		await click('Терминал: причина');
+		for (const list of [[], [failed()]]) {
+			api.listModules.mockResolvedValue(list);
+			await state.reload();
+			await settled();
+		}
+		expect(screen.getByRole('table')).toBeTruthy();
+		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
 	it('updating a third-party component leads to the window with its download', async () => {
@@ -128,6 +177,57 @@ describe('окно причины', () => {
 		await settled();
 		expect(api.installModule).toHaveBeenLastCalledWith('terminal');
 		expect(onpick).toHaveBeenCalledOnce();
+	});
+});
+
+describe('сторонний', () => {
+	const third = (over: Partial<ModuleRow> = {}) =>
+		row('x-foo', { title: both('Чужой'), source: 'thirdParty', actions: ['stop', 'install', 'uninstall'], ...over });
+
+	it('a running one can be updated', async () => {
+		await show([third()]);
+		await click('Чужой: подробнее');
+		const names = within(screen.getByRole('dialog')).getAllByRole('button').map((b) => b.textContent?.trim());
+		expect(names.filter(Boolean)).toEqual(['Остановить', 'Обновить', 'Удалить']);
+		await click('Обновить');
+		expect(api.installModule).toHaveBeenCalledExactlyOnceWith('x-foo');
+	});
+
+	it('a failure of a new one stays on the page', async () => {
+		const { state } = await show([], { pending: pending() });
+		api.getCatalog.mockResolvedValue(catalog({ operation: single('x-foo', 'install') }));
+		await state.reload();
+		await settled();
+		expect(screen.getByRole('cell', { name: 'Foo Сторонний' })).toBeTruthy();
+		api.getCatalog.mockResolvedValue(catalog({ probeError: { code: 'internal', message: 'E current: занято' } }));
+		await state.reload();
+		await settled();
+		expect(screen.getByRole('alert').textContent?.trim()).toBe('Не удалось установить «Foo»: E current: занято.');
+	});
+
+	it('a failure met on arrival is shown with its advice', async () => {
+		await show([], { probeError: { code: 'download_failed', message: 'HTTP 404' } });
+		const text = screen.getByRole('alert').textContent;
+		expect(text).toContain('Сторонний компонент не установлен: не скачался.');
+		expect(text).toContain('Проверьте интернет на роутере.');
+		expect(text).toContain('HTTP 404');
+	});
+
+	it.each([
+		['a downloaded archive', { pending: pending() }, '«Foo» скачан и ждёт подтверждения.'],
+		['an archive with nothing new', { pending: pending({ same: true }) }, 'Обновлений нет: этот архив уже установлен.'],
+		['a running download', { operation: single(null, 'probe') }, 'Скачивается…'],
+	])('%s leads to the window', async (_, over, text) => {
+		const { onpick } = await show([], over);
+		expect(screen.getByText(text)).toBeTruthy();
+		await click('Открыть');
+		expect(onpick).toHaveBeenCalledOnce();
+	});
+
+	it('nothing is said without a third-party one', async () => {
+		await show([terminal()]);
+		expect(screen.queryByRole('button', { name: 'Открыть' })).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });
 
@@ -174,6 +274,33 @@ describe('ход', () => {
 		await state.reload();
 		await settled();
 		expect(button('Изменить набор компонентов')).toBeTruthy();
+	});
+
+	it.each([
+		['is over', null],
+		['gave way to another', applying(steps('install'), { id: 8 })],
+	])('a cancel late for an operation that %s says nothing', async (_, operation) => {
+		await show([], { operation: applying(steps('install'), { id: 7 }) });
+		api.abortOperation.mockRejectedValueOnce(new ApiError('not_found', 'операции сейчас нет', 404));
+		api.getCatalog.mockResolvedValue(catalog({ operation }));
+		await click('Отменить установку');
+		await settled();
+		expect(api.abortOperation).toHaveBeenCalledOnce();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	// Номера после перезапуска ядра идут заново.
+	it('an operation with the number of a cancelled one can be cancelled', async () => {
+		const { state } = await show([], { operation: applying(steps('install'), { id: 1 }) });
+		await click('Отменить установку');
+		await settled();
+		for (const operation of [null, applying(steps('install'), { id: 1 })]) {
+			api.getCatalog.mockResolvedValue(catalog({ operation }));
+			await state.reload();
+			await settled();
+		}
+		await click('Отменить установку');
+		expect(api.abortOperation).toHaveBeenCalledTimes(2);
 	});
 
 	it('a refused cancel can be sent again', async () => {

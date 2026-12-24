@@ -36,21 +36,24 @@
 	const summary = $derived(catalog ? pickSummary(list, catalog, checked) : null);
 	const changed = $derived(summary !== null && summary.install.length + summary.uninstall.length > 0);
 	const lacking = $derived(summary?.freeAfter != null && summary.freeAfter < 0 ? -summary.freeAfter : 0);
+	/** Места не хватит — ядро сначала сотрёт скачанный архив стороннего, а дальше смотрит само. */
+	const dropping = $derived(lacking > 0 && Boolean(catalog?.pending));
 
 	/** Загрузка стороннего видна в его разделе. */
 	const installing = $derived(Boolean(catalog?.operation && catalog.operation.kind !== 'probe'));
 
 	let withSettings = $state(false);
+	// Галочка скрыта, пока нечего снимать, и появляться включённой не должна.
+	$effect.pre(() => {
+		if (!summary?.uninstall.length) withSettings = false;
+	});
 	const apply = new Request();
 
-	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current) : name);
+	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current, components.third) : name);
 	const size = (bytes: number) => formatBytes(bytes, 1);
 
 	function pick(name: string, on: boolean): void {
-		if (!catalog) return;
-		checked = toggle(catalog, checked, name, on);
-		// Галочка про настройки скрыта, пока нечего снимать, и появляться включённой не должна.
-		if (!summary?.uninstall.length) withSettings = false;
+		if (catalog) checked = toggle(catalog, checked, name, on);
 	}
 
 	async function send(): Promise<void> {
@@ -88,6 +91,7 @@
 				{m.components_free({ free: size(summary.freeBefore) })}
 			{/if}
 		</p>
+		{#if dropping}<p class="free">{m.components_free_dropping()}</p>{/if}
 	{/if}
 
 	{#if summary?.uninstall.length}
@@ -100,7 +104,7 @@
 
 	{#if installing}<p class="free">{m.components_apply_later()}</p>{/if}
 	{#if apply.error}
-		<div class="error"><SaveError title={m.failure_not_done()} {...refusal(apply.error, title)} /></div>
+		<div class="error"><SaveError title={m.failure_not_done()} {...refusal(apply.error, title, 'set')} /></div>
 	{/if}
 
 	<div class="kv-actions">
@@ -108,7 +112,7 @@
 			variant="primary"
 			size="md"
 			loading={apply.busy}
-			disabled={!changed || lacking > 0 || Boolean(catalog?.operation)}
+			disabled={!changed || (lacking > 0 && !dropping) || Boolean(catalog?.operation)}
 			onclick={() => void send()}>{m.common_apply()}</Button
 		>
 		<Button variant="outline-primary" size="md" disabled={apply.busy} onclick={onclose}>{m.common_cancel()}</Button>

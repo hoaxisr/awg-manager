@@ -8,7 +8,7 @@
 	import ComponentStateModal from './ComponentStateModal.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
-	import { failures, refusal, tableRows, titleOf, type Failure, type TableRow } from './view';
+	import { failures, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -23,9 +23,17 @@
 
 	const list = $derived(components.list ?? []);
 	const catalog = $derived(components.catalog);
-	const rows = $derived(catalog ? tableRows(list, catalog, components.progress, locale.current) : []);
+	const rows = $derived(catalog ? tableRows(list, catalog, components.progress, locale.current, components.third) : []);
 	const failed = $derived(catalog ? failures(list, catalog, locale.current) : []);
-	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current) : name);
+	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current, components.third) : name);
+	const thirdFailed = $derived(catalog && thirdFailure(catalog, components.third, title, locale.current));
+
+	/** Сторонний, которым занимаются в окне набора: качается или ждёт решения. */
+	const waiting = $derived.by(() => {
+		if (catalog?.operation?.kind === 'probe') return components.progress ? progressText(components.progress) : m.components_third_probing();
+		if (!catalog?.pending) return null;
+		return catalog.pending.same ? m.components_third_same() : m.components_third_waiting({ name: catalog.pending.title[locale.current] });
+	});
 
 	// Загрузка стороннего набора не меняет: она идёт и отменяется в окне.
 	const operation = $derived(catalog?.operation && catalog.operation.kind !== 'probe' ? catalog.operation : null);
@@ -33,34 +41,60 @@
 		operation !== null && (operation.steps.length > 0 ? operation.steps : [operation]).every((s) => s.kind === 'uninstall'),
 	);
 
-	/** Отменённая операция: кнопка занята, пока она не закончится. */
+	/** Операция, которую отменяли: кнопка занята, пока та не закончится или ядро не откажет. */
 	let abortedId = $state<number | null>(null);
-	const aborting = $derived(operation !== null && operation.id === abortedId);
 	const aborts = new Request();
+	const mine = $derived(operation !== null && operation.id === abortedId);
+	const aborting = $derived(mine && !aborts.error);
+	// После перезапуска ядра номера идут заново: без сброса новая операция показалась бы отменяемой.
+	$effect(() => {
+		if (!operation) abortedId = null;
+	});
 
-	async function abort(id: number): Promise<void> {
-		if (abortedId === id) return;
+	function abort(id: number): void {
+		if (aborting || aborts.busy) return;
 		abortedId = id;
-		if (!(await aborts.run(() => abortOperation(id)))) abortedId = null;
-		await components.reload();
+		// Перечитать до отказа: опоздавшая отмена говорит об операции, которой уже нет, и показывать нечего.
+		void aborts.run(async () => {
+			try {
+				await abortOperation(id);
+			} finally {
+				await components.reload();
+			}
+		});
 	}
 
 	/** Чьё окно причины открыто. */
 	let openName = $state<string | null>(null);
 	const openRow = $derived(list.find((r) => r.name === openName));
 	const openShown = $derived(rows.find((r) => r.name === openName));
+	// Строка исчезла — иначе окно открылось бы само, когда компонент поставят снова.
+	$effect(() => {
+		if (!openRow) openName = null;
+	});
 	const acts = new Request();
+	/** Чьё действие в `acts`: окно успевают сменить, пока ядро отвечает. */
+	let actedName = $state<string | null>(null);
+	const actedHere = $derived(actedName === openName);
+
+	function close(): void {
+		// Отказ, показанный в этом окне, прочитан.
+		if (actedHere) acts.error = null;
+		openName = null;
+	}
 
 	async function act(name: string, action: string, settings: KeepSettings): Promise<void> {
+		actedName = name;
 		const done = await acts.run(async () => {
 			if (action === 'install') await installModule(name);
 			else if (action === 'uninstall') await uninstallModule(name, settings);
 			else await moduleAction(name, action as 'start' | 'stop' | 'reset');
 		});
-		if (done) openName = null;
+		const here = done && openName === name;
+		if (here) openName = null;
 		await components.reload();
 		// Обновление стороннего сначала скачивается: ход, итог и подтверждение — в окне набора.
-		const third = done && action === 'install' && list.some((r) => r.name === name && r.source === 'thirdParty');
+		const third = here && action === 'install' && list.some((r) => r.name === name && r.source === 'thirdParty');
 		if (third && (catalog?.pending || catalog?.operation?.kind === 'probe')) onpick();
 	}
 
@@ -84,6 +118,14 @@
 	}
 </script>
 
+{#snippet why(f: Pick<Failure, 'title' | 'text' | 'hint' | 'technical'>)}
+	<p>{f.title}: {f.text}.</p>
+	{#if f.hint}<p class="hint">{f.hint}</p>{/if}
+	{#if f.technical !== f.text}
+		<details><summary>{m.failure_details()}</summary>{f.technical}</details>
+	{/if}
+{/snippet}
+
 <section class="kv-section">
 	<h2 class="kv-title">{m.components_title()}</h2>
 	<p class="kv-desc">{m.components_desc()}</p>
@@ -94,11 +136,7 @@
 
 	{#each failed as f (f.name)}
 		<div class="failure" role="alert">
-			<p>{f.title}: {f.text}.</p>
-			{#if f.hint}<p class="hint">{f.hint}</p>{/if}
-			{#if f.technical !== f.text}
-				<details><summary>{m.failure_details()}</summary>{f.technical}</details>
-			{/if}
+			{@render why(f)}
 			{#if f.actions.length}
 				<div class="kv-links">
 					{#if f.actions.includes('retry')}
@@ -124,6 +162,18 @@
 			{/if}
 		</div>
 	{/each}
+	{#if thirdFailed}<div class="failure" role="alert">{@render why(thirdFailed)}</div>{/if}
+	{#if acts.error && actedName !== null && !actedHere}
+		<div class="refused"><SaveError title={m.components_act_failed({ name: title(actedName) })} {...refusal(acts.error, title)} /></div>
+	{/if}
+
+	{#if waiting}
+		<div class="kv-plate">
+			<b>{m.components_third_title()}</b>
+			<span>{waiting}</span>
+			<div class="kv-links"><button type="button" class="kv-link" onclick={onpick}>{m.components_third_open()}</button></div>
+		</div>
+	{/if}
 
 	{#if rows.length}
 		<table class="kv-table components">
@@ -156,10 +206,7 @@
 										aria-label={row.more === 'reason'
 											? m.components_reason_of({ name: row.title })
 											: m.components_details_of({ name: row.title })}
-										onclick={() => {
-											acts.error = null;
-											openName = row.name;
-										}}>{row.more === 'reason' ? m.components_more_reason() : m.components_more_details()}</button
+										onclick={() => (openName = row.name)}>{row.more === 'reason' ? m.components_more_reason() : m.components_more_details()}</button
 									>
 								{/if}
 							</span>
@@ -176,7 +223,7 @@
 	{#if operation}
 		{#if operation.cancellable || aborting}
 			<div class="kv-actions">
-				<Button variant="outline-primary" size="md" loading={aborting} onclick={() => void abort(operation.id)}>
+				<Button variant="outline-primary" size="md" loading={aborting} onclick={() => abort(operation.id)}>
 					{removing ? m.components_cancel_removal() : m.components_cancel_install()}
 				</Button>
 			</div>
@@ -187,7 +234,7 @@
 			<Button variant="outline-primary" size="md" onclick={onpick}>{m.components_change_set()}</Button>
 		</div>
 	{/if}
-	{#if aborts.error}<SaveError title={m.failure_not_done()} {...refusal(aborts.error, title)} />{/if}
+	{#if mine}<SaveError title={m.failure_not_done()} {...refusal(aborts.error, title)} />{/if}
 </section>
 
 {#if openRow && openShown}
@@ -195,9 +242,9 @@
 		row={openRow}
 		shown={openShown}
 		busy={acts.busy}
-		{...refusal(acts.error, title)}
+		{...refusal(actedHere ? acts.error : null, title)}
 		onaction={(action, settings) => void act(openRow.name, action, settings)}
-		onclose={() => (openName = null)}
+		onclose={close}
 	/>
 {/if}
 
@@ -243,6 +290,10 @@
 
 	.failure :global(.save-error) {
 		margin-top: 10px;
+	}
+
+	.refused {
+		margin-top: 14px;
 	}
 
 	.components td {

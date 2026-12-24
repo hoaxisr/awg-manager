@@ -3,12 +3,10 @@
 	import { Button, Modal } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { isMockDevMode } from '$lib/env';
-	import { developFeedbackFabVisible } from '$lib/stores/developFeedbackFab';
 	import { requestDevelopFeedbackIncident } from '$lib/stores/developFeedbackIncident';
 	import { buildSuggestionIssueUrl } from '$lib/utils/githubFeedback';
 
 	let modalOpen = $state(false);
-	const showFab = $derived($developFeedbackFabVisible && !isMockDevMode());
 
 	const suggestionIssueUrl = $derived(buildSuggestionIssueUrl());
 
@@ -27,7 +25,7 @@
 	}
 </script>
 
-{#if showFab}
+{#if !isMockDevMode()}
 	<button
 		type="button"
 		class="fab"

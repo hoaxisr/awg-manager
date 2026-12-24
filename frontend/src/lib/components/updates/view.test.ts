@@ -4,7 +4,7 @@ import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
 import { applying, both, catalog, entry, row, single } from './fixtures.test-helper';
-import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, toggle } from './view';
+import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, thirdFailure, toggle } from './view';
 
 const MIB = 1024 * 1024;
 
@@ -112,6 +112,23 @@ describe('tableRows', () => {
 		});
 	});
 
+	it('a running third-party component can be opened, an own one cannot', () => {
+		const list = [row('firc'), row('x-foo', { source: 'thirdParty' })];
+		expect(tableRows(list, catalog(), null, 'ru').map((r) => [r.status, r.more])).toEqual([
+			['Работает', null],
+			['Работает', 'details'],
+		]);
+	});
+
+	it('a third-party component being installed is called by its title', () => {
+		const cat = catalog({ modules: [entry('tg')], operation: single('x-foo', 'install') });
+		const third = { name: 'x-foo', title: both('Чужой') };
+		const [coming] = tableRows([], cat, null, 'ru', third);
+		expect([coming.title, coming.thirdParty]).toEqual(['Чужой', true]);
+		expect(tableRows([], cat, null, 'ru', { ...third, name: 'x-bar' })[0].title).toBe('x-foo');
+		expect(tableRows([], { ...cat, operation: single('tg', 'install') }, null, 'ru', third)[0].thirdParty).toBe(false);
+	});
+
 	it('tableRows links only components with a menu', () => {
 		const menu = [{ href: '/terminal' }];
 		const list = [row('firc'), row('terminal', { menu }), row('x-foo', { menu, source: 'thirdParty' })];
@@ -189,6 +206,13 @@ describe('failures', () => {
 		expect(failures([row('x-foo', { source: 'thirdParty' })], cat(errors), 'ru')[0].actions).toEqual([]);
 	});
 
+	it('the advice of a third-party failure does not ask to repeat', () => {
+		const hint = (code: string) =>
+			failures([row('x-foo', { source: 'thirdParty' })], cat({ 'x-foo': { code, message: 'x', kind: 'install' } }), 'ru')[0].hint;
+		expect(hint('download_failed')).toBe('Проверьте интернет на роутере.');
+		expect(hint('bad_archive')).toBe('Напишите автору компонента.');
+	});
+
 	it('a missing dependency is named by title', () => {
 		const e = { code: 'no_space', message: 'нужный компонент tg не установлен: мало', details: { dependency: 'tg' }, kind: 'install' as const };
 		const view = { ...cat({ bot: e }), modules: [...cat({}).modules, entry('bot')] };
@@ -206,6 +230,26 @@ describe('failures', () => {
 	});
 });
 
+describe('thirdFailure', () => {
+	const broken = catalog({ probeError: { code: 'bad_archive', message: 'манифест не прочитан' } });
+
+	it('is named by what was going on', () => {
+		const title = (third?: Parameters<typeof thirdFailure>[1]) => thirdFailure(broken, third, String, 'ru')?.title;
+		expect(title({ name: 'x-foo', title: both('Чужой') })).toBe('Не удалось установить «Чужой»');
+		expect(title(null)).toBe('Архив не прошёл проверку');
+		expect(title(undefined)).toBe('Сторонний компонент не установлен');
+	});
+
+	it('explains the cause without asking to repeat', () => {
+		expect(thirdFailure(broken, null, String, 'ru')).toMatchObject({
+			text: 'архив повреждён',
+			hint: 'Напишите автору компонента.',
+			technical: 'манифест не прочитан',
+		});
+		expect(thirdFailure(catalog(), null, String, 'ru')).toBeNull();
+	});
+});
+
 describe('refusal', () => {
 	const title = (name: string) => (name === 'tg' ? 'Телеграм' : name);
 
@@ -214,6 +258,11 @@ describe('refusal', () => {
 		const { error, note } = refusal(e, title);
 		expect(failure(error)).toEqual({ reason: 'он нужен компонентам: Телеграм, x-foo', details: 'aa нужен: tg' });
 		expect(note).toBeUndefined();
+	});
+
+	it('speaks of the whole set when the set is refused', () => {
+		const e = new ApiError('conflict', 'x', 409, { dependents: ['tg'] });
+		expect(failure(refusal(e, title, 'set').error).reason).toBe('удаляемое нужно компонентам: Телеграм');
 	});
 
 	it('explains no_space and gives its advice', () => {

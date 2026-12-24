@@ -2,6 +2,7 @@
 import { onCoreStream } from '$lib/api/coreBridge';
 import { getCatalog, listModules, type CatalogView, type ModuleRow, type Progress } from '$lib/api/coreModules';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+import type { Third } from './view';
 
 export class ComponentsState {
 	list = $state.raw<ModuleRow[] | null>(null);
@@ -11,6 +12,7 @@ export class ComponentsState {
 	/** Отказ перечитывания: прежние данные на месте, но могли устареть. */
 	reloadError = $state.raw<unknown>(null);
 	progress = $state.raw<Progress | null>(null);
+	third = $state.raw<Third>();
 
 	#sent = 0;
 	#shown = 0;
@@ -43,6 +45,8 @@ export class ComponentsState {
 			this.#shown = my;
 			this.list = list;
 			this.catalog = catalog;
+			if (catalog.pending) this.third = catalog.pending;
+			else if (catalog.operation?.kind === 'probe') this.third = null;
 			this.loadError = null;
 			if (my === this.#sent) this.reloadError = null;
 			// Ответ на запрос, ушедший раньше хода, мог его операции ещё не видеть.

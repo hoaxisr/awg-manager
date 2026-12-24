@@ -1,4 +1,4 @@
-import type { CatalogEntry, CatalogView, L10n, ModuleRow, Operation } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, L10n, ModuleRow, Operation, Pending } from '$lib/api/coreModules';
 
 export const both = (s: string): L10n => ({ ru: s, en: s });
 
@@ -55,3 +55,23 @@ export function applying(steps: Operation['steps'], over: Partial<Operation> = {
 export function single(name: string | null, kind: Operation['kind']): Operation {
 	return { id: 1, name, kind, cancellable: false, steps: [] };
 }
+
+export const SHA = 'a'.repeat(64);
+
+/** Скачанный сторонний. */
+export const pending = (over: Partial<Pending> = {}): Pending => ({
+	name: 'x-foo',
+	author: 'Ivan',
+	version: '0.5',
+	title: both('Foo'),
+	source: 'https://example.org/foo.tar.zst',
+	sha256: SHA,
+	capabilities: ['tunnels.read', 'ndms.write', 'future.right'],
+	public: [],
+	requires: { modules: [], kmod: false },
+	missing: [],
+	size: 2 * 1024 * 1024,
+	unpackedSize: 5 * 1024 * 1024,
+	same: false,
+	...over,
+});

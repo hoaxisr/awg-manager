@@ -8,7 +8,7 @@
 	import { formatBytes } from '$lib/utils/format';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
-	import { progressText, refusal, rightText, titleOf } from './view';
+	import { progressText, refusal, rightText, thirdFailureTitle, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -24,7 +24,7 @@
 	const probing = $derived(operation?.kind === 'probe');
 	const pending = $derived(catalog?.pending ?? null);
 
-	const title = (name: string) => (catalog ? titleOf(name, components.list ?? [], catalog, locale.current) : name);
+	const title = (name: string) => (catalog ? titleOf(name, components.list ?? [], catalog, locale.current, components.third) : name);
 	const names = (all: string[]) => all.map(title).join(', ');
 	const size = (bytes: number) => formatBytes(bytes, 1);
 
@@ -33,7 +33,11 @@
 	$effect(() => {
 		if (probing) updating = operation?.name ?? null;
 	});
-	const probeError = $derived(catalog?.probeError ?? (updating !== null && !probing ? (catalog?.errors[updating] ?? null) : null));
+	const failed = $derived.by(() => {
+		if (catalog?.probeError) return { title: thirdFailureTitle(components.third, locale.current), error: catalog.probeError };
+		const error = updating !== null && !probing ? catalog?.errors[updating] : undefined;
+		return error && { title: m.components_fail_update({ name: title(updating!) }), error };
+	});
 
 	let url = $state('');
 	const request = new Request();
@@ -55,6 +59,7 @@
 		updating = null;
 		await send(async () => {
 			await probeThirdParty(url);
+			components.third = null;
 			// В ссылке бывает ключ доступа: дальше показывается только адрес от ядра.
 			url = '';
 		});
@@ -156,8 +161,8 @@
 				{m.common_check()}
 			</Button>
 		</form>
-		{#if probeError && !request.error}
-			<div class="error"><SaveError title={m.components_third_probe_failed()} {...refusal(probeError, title)} /></div>
+		{#if failed && !request.error}
+			<div class="error"><SaveError title={failed.title} {...refusal(failed.error, title, 'third')} /></div>
 		{/if}
 	{/if}
 	{#if request.error}

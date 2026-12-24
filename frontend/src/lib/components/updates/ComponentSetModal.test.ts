@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
-import { both, catalog, entry, row, single } from './fixtures.test-helper';
+import { both, catalog, entry, pending, row, single } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn(), applySet: vi.fn() }));
 vi.mock('$lib/api/coreModules', () => api);
@@ -44,6 +44,7 @@ const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', {
 const settled = () => new Promise((r) => setTimeout(r));
 
 beforeEach(() => {
+	Element.prototype.scrollIntoView = () => {};
 	api.applySet.mockResolvedValue({ id: 1 });
 });
 afterEach(() => Object.values(api).forEach((fn) => fn.mockReset()));
@@ -111,6 +112,17 @@ describe('применить', () => {
 		expect(box('Удалить вместе с настройками').checked).toBe(false);
 	});
 
+	it('the settings choice does not survive a removal made elsewhere', async () => {
+		const { state } = await show();
+		await tick('Терминал');
+		await tick('Удалить вместе с настройками');
+		answer([installed[0]]);
+		await state.reload();
+		await settled();
+		await tick('FIRC');
+		expect(box('Удалить вместе с настройками').checked).toBe(false);
+	});
+
 	it('apply is disabled without changes and while an operation runs', async () => {
 		const { state } = await show();
 		expect(button('Применить').disabled).toBe(true);
@@ -145,7 +157,7 @@ describe('применить', () => {
 		await fireEvent.click(button('Применить'));
 		await settled();
 		expect(onclose).not.toHaveBeenCalled();
-		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: он нужен компонентам: Чужой');
+		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: удаляемое нужно компонентам: Чужой');
 		expect(['Терминал', 'Бот', 'Телеграм', 'Чужой', 'FIRC'].map(mark)).toEqual([
 			'Будет удалён',
 			'Будет установлен',
@@ -198,6 +210,18 @@ describe('место', () => {
 		await tick('Телеграм');
 		expect(line()).toBe('Свободно на диске 6 МБ. Не хватает 3 МБ.');
 		expect(button('Применить').disabled).toBe(true);
+		expect(screen.queryByText(/сотрётся/)).toBeNull();
+	});
+
+	// Ядро такой набор принимает: сначала сотрёт архив, а место проверит само.
+	it('a downloaded archive gives way to the set', async () => {
+		await show({ freeBytes: 6 * MIB, pending: pending() });
+		expect(screen.queryByText(/сотрётся/)).toBeNull();
+		await tick('Телеграм');
+		expect(screen.getByText(/сначала сотрётся скачанный архив/)).toBeTruthy();
+		expect(button('Применить').disabled).toBe(false);
+		await fireEvent.click(button('Применить'));
+		expect(api.applySet).toHaveBeenCalledExactlyOnceWith(['tg'], []);
 	});
 });
 

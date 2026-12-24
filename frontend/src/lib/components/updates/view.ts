@@ -1,5 +1,5 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogView, L10n, ModuleError, ModuleRow, OpError, Progress, Step } from '$lib/api/coreModules';
+import type { CatalogView, L10n, ModuleError, ModuleRow, OpError, Pending, Progress, Step } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 
@@ -21,8 +21,15 @@ type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
 
 const entryOf = (cat: CatalogView, name: string) => cat.modules.find((e) => e.name === name);
 
-export function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang): string {
-	return (list.find((r) => r.name === name) ?? entryOf(cat, name))?.title[locale] ?? name;
+/**
+ * Последний скачанный сторонний: пока он ставится, ядро называет только внутреннее имя, а в отказе — ни имени, ни
+ * того, что не вышло. `null` — скачивался новый, `undefined` — при открытой странице сторонних не было.
+ */
+export type Third = Pick<Pending, 'name' | 'title'> | null | undefined;
+
+export function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang, third?: Third): string {
+	const known = list.find((r) => r.name === name) ?? entryOf(cat, name) ?? (third?.name === name ? third : undefined);
+	return known?.title[locale] ?? name;
 }
 
 /** Шаги, которые идут или ещё начнутся. */
@@ -69,7 +76,8 @@ const isBroken = (row: ModuleRow) => row.state === 'failed' && row.actions.lengt
 function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
 	switch (row.state) {
 		case 'running':
-			return { tone: 'ok', status: m.components_state_running(), more: null };
+			// Своё обновляется с выпуском и снимается в наборе, а стороннее обновить больше негде.
+			return { tone: 'ok', status: m.components_state_running(), more: row.source === 'thirdParty' ? 'details' : null };
 		case 'starting':
 			return { tone: 'off', status: m.components_state_starting(), more: 'details' };
 		case 'waiting': {
@@ -89,9 +97,9 @@ function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
 }
 
 /** `locale` — язык названий и описаний из ядра. */
-export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progress | null, locale: Lang): TableRow[] {
+export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progress | null, locale: Lang, third?: Third): TableRow[] {
 	const steps = activeSteps(cat);
-	const title = (name: string) => titleOf(name, list, cat, locale);
+	const title = (name: string) => titleOf(name, list, cat, locale, third);
 	const rows = list.map((row): TableRow => {
 		const step = steps.find((s) => s.name === row.name);
 		const thirdParty = row.source === 'thirdParty';
@@ -113,7 +121,7 @@ export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progres
 			title: title(step.name),
 			description: entryOf(cat, step.name)?.description[locale] ?? '',
 			href: null,
-			thirdParty: false,
+			thirdParty: entryOf(cat, step.name) === undefined,
 			...stepStatus(step, progress),
 			diskBytes: null,
 		})),
@@ -132,12 +140,16 @@ export interface Failure {
 	actions: ('retry' | 'force')[];
 }
 
-function explain(e: OpError, title: (name: string) => string): Pick<Failure, 'text' | 'hint'> {
+/** О чём отказ: о наборе целиком, о стороннем — у него свой автор и повтора рядом нет — или об одном своём. */
+type About = 'set' | 'third' | 'own';
+
+function explain(e: OpError, title: (name: string) => string, about: About): Pick<Failure, 'text' | 'hint'> {
 	const d = e.details ?? {};
 	// Код при этом — от нужного компонента: у него своя плашка с советом.
 	if (typeof d.dependency === 'string') return { text: m.components_fail_dependency({ name: title(d.dependency) }), hint: '' };
 	if (Array.isArray(d.dependents)) {
-		return { text: m.components_fail_dependents({ names: d.dependents.map((n) => title(String(n))).join(', ') }), hint: '' };
+		const names = d.dependents.map((n) => title(String(n))).join(', ');
+		return { text: about === 'set' ? m.components_fail_set_dependents({ names }) : m.components_fail_dependents({ names }), hint: '' };
 	}
 	switch (e.code) {
 		case 'no_space': {
@@ -149,10 +161,10 @@ function explain(e: OpError, title: (name: string) => string): Pick<Failure, 'te
 			return { text: m.components_fail_no_space(), hint: numbers + advice };
 		}
 		case 'download_failed':
-			return { text: m.components_fail_download(), hint: m.components_fail_download_hint() };
+			return { text: m.components_fail_download(), hint: about === 'third' ? m.components_fail_download_hint_third() : m.components_fail_download_hint() };
 		case 'hash_mismatch':
 		case 'bad_archive':
-			return { text: m.components_fail_archive(), hint: m.components_fail_archive_hint() };
+			return { text: m.components_fail_archive(), hint: about === 'third' ? m.components_fail_archive_hint_third() : m.components_fail_archive_hint() };
 		case 'hook_failed':
 			return { text: m.components_fail_hook(), hint: '' };
 		default:
@@ -168,7 +180,8 @@ function failureTitle(name: string, kind: Failure['kind'], absent: boolean): str
 export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Failure[] {
 	const title = (name: string) => titleOf(name, list, cat, locale);
 	return Object.entries(cat.errors).map(([name, e]) => {
-		const absent = !list.some((r) => r.name === name);
+		const row = list.find((r) => r.name === name);
+		const absent = row === undefined;
 		const actions: Failure['actions'] = [];
 		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
 		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : !absent) actions.push('retry');
@@ -176,12 +189,24 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 		return {
 			name,
 			title: failureTitle(title(name), e.kind, absent),
-			...explain(e, title),
+			...explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own'),
 			technical: e.message,
 			kind: e.kind,
 			actions,
 		};
 	});
+}
+
+/** Подпись к `probeError`: ядро не говорит, загрузка не вышла или установка. */
+export function thirdFailureTitle(third: Third, locale: Lang): string {
+	if (third) return m.components_third_install_failed({ name: third.title[locale] });
+	return third === null ? m.components_third_probe_failed() : m.components_third_failed();
+}
+
+/** Отказ загрузки или установки нового стороннего — плашкой: повторить его можно только по ссылке. */
+export function thirdFailure(cat: CatalogView, third: Third, title: (name: string) => string, locale: Lang) {
+	const e = cat.probeError;
+	return e && { title: thirdFailureTitle(third, locale), ...explain(e, title, 'third'), technical: e.message };
 }
 
 const RIGHTS: Record<string, () => string> = {
@@ -195,11 +220,11 @@ const RIGHTS: Record<string, () => string> = {
 export const rightText = (right: string): string => RIGHTS[right]?.() ?? right;
 
 /** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */
-export function refusal(e: unknown, title: (name: string) => string): { error: unknown; note?: string } {
+export function refusal(e: unknown, title: (name: string) => string, about: About = 'own'): { error: unknown; note?: string } {
 	const { code, message, details } = (e ?? {}) as Partial<OpError>;
 	// Отказа нет либо он не от ядра: обрыв, ошибка браузера.
 	if (typeof code !== 'string' || typeof message !== 'string') return { error: e };
-	const { text, hint } = explain({ code, message, details }, title);
+	const { text, hint } = explain({ code, message, details }, title, about);
 	const cause = new Error(message);
 	return { error: text === message ? cause : new Error(text, { cause }), note: hint || undefined };
 }

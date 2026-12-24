@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CatalogView, ModuleRow, Pending } from '$lib/api/coreModules';
+import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
-import { both, catalog, entry, row, single } from './fixtures.test-helper';
+import { both, catalog, entry, pending, row, SHA, single } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({
 	listModules: vi.fn(),
@@ -17,24 +17,6 @@ import { ComponentsState } from './componentsState.svelte';
 import ThirdPartySection from './ThirdPartySection.svelte';
 
 const MIB = 1024 * 1024;
-const SHA = 'a'.repeat(64);
-const pending = (over: Partial<Pending> = {}): Pending => ({
-	name: 'x-foo',
-	author: 'Иван',
-	version: '0.5',
-	title: both('Чужой'),
-	source: 'https://example.org/foo.tar.zst',
-	sha256: SHA,
-	capabilities: ['tunnels.read', 'ndms.write', 'future.right'],
-	public: [],
-	requires: { modules: [], kmod: false },
-	missing: [],
-	size: 2 * MIB,
-	unpackedSize: 5 * MIB,
-	same: false,
-	...over,
-});
-
 const scrolled = vi.fn();
 async function show(over: Partial<CatalogView> = {}, list: ModuleRow[] = []) {
 	answer(over, list);
@@ -96,8 +78,20 @@ describe('ссылка', () => {
 	it('probe error is shown', async () => {
 		await show({ probeError: { code: 'download_failed', message: 'HTTP 404' } });
 		const text = screen.getByRole('alert').textContent;
-		expect(text).toContain('Архив не проверен: не скачался');
+		expect(text).toContain('Сторонний компонент не установлен: не скачался');
 		expect(text).toContain('HTTP 404');
+		expect(text).toContain('Проверьте интернет на роутере.');
+	});
+
+	it('a failed check does not inherit the name of the previous component', async () => {
+		const { state } = await show({ pending: pending() });
+		answer({});
+		await state.reload();
+		await settled();
+		// Отказало раньше, чем страница увидела загрузку.
+		answer({ probeError: { code: 'bad_archive', message: 'x' } });
+		await check();
+		expect(screen.getByRole('alert').textContent).toContain('Архив не прошёл проверку: архив повреждён');
 	});
 
 	it('a failed update of an installed component is shown here too', async () => {
@@ -106,7 +100,7 @@ describe('ссылка', () => {
 		answer({ errors: { 'x-foo': { code: 'download_failed', message: 'HTTP 404', kind: 'install' } } }, list);
 		await state.reload();
 		await settled();
-		expect(screen.getByRole('alert').textContent).toContain('Архив не проверен: не скачался');
+		expect(screen.getByRole('alert').textContent).toContain('x-foo не обновлён: не скачался');
 	});
 
 	it('an old failure of a component is not taken for a failed check', async () => {
@@ -160,8 +154,8 @@ describe('скачанное', () => {
 				installedSource: 'https://other.example/foo.tar.zst',
 			}),
 		});
-		expect(value('Название')).toBe('Чужой');
-		expect(value('Автор')).toBe('Иван');
+		expect(value('Название')).toBe('Foo');
+		expect(value('Автор')).toBe('Ivan');
 		expect(value('Версия')).toBe('0.5 установлена 0.4');
 		expect(value('Сейчас установлен из')).toBe('https://other.example/foo.tar.zst');
 		expect(value('SHA-256')).toBe(SHA);
