@@ -11,9 +11,11 @@
 		page: ShoesPage;
 		/** Где отказ: «Правило 2», «Список «Реклама»»; пусто — места нет. */
 		place: string;
+		/** Что не даст сохранить, с местом: модуль отказал бы. */
+		problem?: string;
 	}
 
-	let { page, place }: Props = $props();
+	let { page, place, problem = '' }: Props = $props();
 
 	let confirming = $state(false);
 	const reason = $derived(page.saveError ? errorText(page.saveError, 'save') : '');
@@ -22,11 +24,15 @@
 <SaveBar
 	dirty={page.dirty}
 	saving={page.saving}
-	disabled={page.conflict}
+	disabled={page.conflict || problem !== ''}
 	note={page.state?.right.held ? m.m_shoes_save_note() : ''}
 	onsave={() => page.save()}
 	oncancel={() => page.cancel()}
 >
+	{#if problem && !page.conflict}
+		<Notice tone="warn">{problem}</Notice>
+	{/if}
+
 	{#if reason}
 		<Notice tone="error" details={page.saveError instanceof ApiError ? page.saveError.message : null}>
 			{place ? m.m_shoes_save_at({ place, reason }) : reason}

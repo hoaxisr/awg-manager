@@ -4,6 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import IconButton from './IconButton.svelte';
 	import { X } from 'lucide-svelte';
+	import { holdFocus, openWindow, takesEscape } from './windows';
 
 	interface Props {
 		open: boolean;
@@ -23,9 +24,21 @@
 	let sheetDragging = $state(false);
 	let sheetTouchStartY = 0;
 
+	const id = Symbol('drawer');
+	$effect(() => {
+		if (open) return openWindow(id);
+	});
+
 	function handleEsc(e: KeyboardEvent) {
-		if (open && e.key === 'Escape') onClose();
+		if (takesEscape(id, e)) onClose();
 	}
+
+	// Кто был в фокусе до открытия: запоминается до отрисовки окна, поле внутри может забрать фокус сразу.
+	let opener: Element | null = null;
+	$effect.pre(() => {
+		if (open) opener = document.activeElement;
+	});
+	const windowFocus = (node: HTMLElement) => holdFocus(node, id, opener);
 
 	function resetSheetDrag() {
 		sheetDragging = false;
@@ -92,6 +105,8 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label={title}
+		tabindex="-1"
+		use:windowFocus
 	>
 		<div class="drawer-handle" aria-hidden="true" use:sheetSwipeTarget></div>
 		<header class="drawer-header" use:sheetSwipeTarget>
@@ -138,6 +153,8 @@
 		display: flex;
 		flex-direction: column;
 		-webkit-overflow-scrolling: touch;
+		/* В фокусе бывает только программно, при открытии. */
+		outline: none;
 	}
 
 	.drawer-handle {

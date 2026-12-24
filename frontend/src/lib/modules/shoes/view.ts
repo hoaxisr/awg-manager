@@ -51,6 +51,15 @@ export function tunnelUse(id: string, s: ShoesState | null, tunnels: CoreTunnel[
 	return known.state === 'running' || known.state === 'external' ? 'ok' : 'stopped';
 }
 
+/** Туннели для выбора: все известные ядру, а без его ответа — те, что уже есть в настройках. `own` — уже выбранные: остаются, даже если туннель удалён. */
+export function tunnelIds(m: Model, tunnels: CoreTunnel[] | null, own: string[]): string[] {
+	const known = tunnels?.map((t) => t.id) ?? [...namedTunnels(m), ...m.groups.flatMap((g) => g.members), ...m.ruleSets.flatMap((x) => x.via ?? [])];
+	return [...new Set([...known, ...own])];
+}
+
+const namedTunnels = (m: Model) =>
+	[...m.rules.map((r) => r.target), m.fallback].flatMap((t) => (typeof t === 'object' && 'tunnel' in t && !noTarget(t) ? [t.tunnel] : []));
+
 export function tunnelName(id: string, tunnels: CoreTunnel[] | null): string {
 	return tunnels?.find((t) => t.id === id)?.name ?? id;
 }
@@ -159,13 +168,10 @@ export function warnings(
 
 /** Туннели модели, которых сам движок не проверяет: участников групп «с наименьшей задержкой» и «запасной» он проверяет. */
 export function delayTargets(m: Model): string[] {
-	const named = [...m.rules.map((r) => r.target), m.fallback].flatMap((t) =>
-		typeof t === 'object' && 'tunnel' in t && !noTarget(t) ? [t.tunnel] : [],
-	);
 	const members = (self: boolean) => m.groups.filter((g) => (g.kind !== 'selector') === self).flatMap((g) => g.members);
 	const via = m.ruleSets.flatMap((x) => x.via ?? []);
 	const checked = new Set(members(true));
-	return [...new Set([...named, ...members(false), ...via])].filter((id) => !checked.has(id));
+	return [...new Set([...namedTunnels(m), ...members(false), ...via])].filter((id) => !checked.has(id));
 }
 
 /** Движок отвечает — туннель, через который группа идёт; нет — сохранённый выбор группы «вручную». */

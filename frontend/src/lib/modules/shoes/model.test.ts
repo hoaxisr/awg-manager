@@ -22,7 +22,7 @@ import {
 	saveList,
 	sameModel,
 	setCache,
-	twinOf,
+	twinsOf,
 	withSites,
 	type Draft,
 	type Place,
@@ -293,14 +293,16 @@ describe('shoes model: lists and groups', () => {
 		]);
 		// Новый список — в конец.
 		expect(saveList(start, set('e')).model.ruleSets).toEqual([...sets, set('e')]);
-		expect([twinOf(start.model, url, 'srs')?.tag, twinOf(start.model, url, 'srs', 'a')?.tag]).toEqual(['a', 'b']);
-		expect([twinOf(start.model, url, 'json', 'c'), twinOf(start.model, 'https://e.example/none', 'srs')]).toEqual([null, null]);
+		const tags = (...of: [string, 'srs' | 'json' | null, string?]) => twinsOf(start.model, ...of).map((s) => s.tag);
+		expect([tags(url, 'srs'), tags(url, 'srs', 'a')]).toEqual([['a', 'b'], ['b']]);
+		expect(tags(url, null)).toEqual(['a', 'b', 'c']);
+		expect([tags(url, 'json', 'c'), tags('https://e.example/none', 'srs')]).toEqual([[], []]);
 	});
 
 	// Мутация: не обрезать → красный.
 	it('spaces around a pasted link are dropped', () => {
 		const start = draftOf(model({ ruleSets: [set('a')] }));
-		expect(twinOf(start.model, ` ${set('a').url}\n`, 'srs')?.tag).toBe('a');
+		expect(twinsOf(start.model, ` ${set('a').url}\n`, 'srs')[0]?.tag).toBe('a');
 		const pasted = set('b', { url: ` ${set('a').url} `, updateInterval: '7d' });
 		expect(saveList(start, pasted).model.ruleSets).toEqual([
 			set('a', { updateInterval: '7d' }),

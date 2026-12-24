@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import type { CoreTunnel, Rule } from './api';
 import { model, rule } from './fixtures.test-helper';
 
@@ -29,7 +30,7 @@ const R = rule({ domainSuffixes: ['a.example'], ruleSets: ['tg'], target: { tunn
 
 function show(r: Rule | null = R, changes: Record<string, unknown> = {}) {
 	const ondone = vi.fn();
-	const props = { rule: r, model: M, state: null, tunnels: TUNNELS, ondone, oncancel: vi.fn(), ondelete: vi.fn(), ...changes };
+	const props = { rule: r, model: M, state: null, tunnels: TUNNELS, ondone, oncancel: vi.fn(), ondelete: vi.fn(), onaddlist: vi.fn(), ...changes };
 	return { ondone, ...render(RuleEditor, { props }) };
 }
 const field = (name: string) => screen.getByLabelText<HTMLTextAreaElement>(name);
@@ -48,6 +49,18 @@ describe('shoes rule editor', () => {
 		await fireEvent.click(screen.getByLabelText('Реклама'));
 		await fireEvent.click(done());
 		expect(ondone.mock.calls).toEqual([[{ ...own, ipCidrs: ['192.0.2.0/24'], ruleSets: ['tg', 'ads'] }]]);
+	});
+
+	it('a list added from here is ticked at once', async () => {
+		const onaddlist = vi.fn();
+		const { ondone, rerender } = show(R, { onaddlist });
+		await fireEvent.click(screen.getByRole('button', { name: 'Добавить список' }));
+		await rerender({ model: { ...M, ruleSets: [...M.ruleSets, { ...M.ruleSets[0], tag: 'new', title: 'Новый' }] } });
+		onaddlist.mock.calls[0][0](['new']);
+		await tick();
+		expect(screen.getByLabelText('Новый')).toBeChecked();
+		await fireEvent.click(done());
+		expect(ondone.mock.calls[0][0].ruleSets).toEqual(['tg', 'new']);
 	});
 
 	it('the exact-names field exists only for a rule that has them', async () => {
@@ -99,6 +112,7 @@ describe('shoes rule editor', () => {
 		const quic = screen.getByLabelText('Только для QUIC (UDP, порт 443)');
 		await fireEvent.click(quic);
 		expect(quic).toHaveAccessibleDescription('Без сайтов и адресов правило заберёт весь QUIC');
+		expect(done()).toBeEnabled();
 		await fireEvent.click(done());
 		expect(ondone.mock.calls).toEqual([[rule({ quic: true, target: { tunnel: 't-1' } })]]);
 	});

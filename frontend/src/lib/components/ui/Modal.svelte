@@ -1,22 +1,8 @@
-<script module lang="ts">
-    // Стек открытых модалок в порядке открытия: последняя — верхняя.
-    // Нужен потому, что слушатель Esc висит на window вне `{#if open}`
-    // и событие приходит КАЖДОЙ смонтированной модалке разом: без стека
-    // Esc поверх пикера закрывал бы и пикер, и мастер под ним.
-    const openStack: symbol[] = [];
-
-    // Последний Esc, который уже обработала какая-то модалка. Доверенное
-    // событие Svelte флашит СИНХРОННО, прямо внутри диспатча: подтверждение,
-    // поднятое верхней модалкой, успевает смонтироваться и само стать верхним
-    // раньше, чем событие дойдёт до его window-слушателя, — и закрывает себя
-    // тем же нажатием (F426). Пометка события обрывает эту цепочку.
-    let handledEscape: Event | null = null;
-</script>
-
 <script lang="ts">
     import { m } from '$lib/i18n';
-    import { tick, type Snippet } from 'svelte';
+    import type { Snippet } from 'svelte';
     import ConfirmModal from './ConfirmModal.svelte';
+    import { holdFocus, openWindow, takesEscape } from './windows';
 
     interface Props {
         open: boolean;
@@ -103,13 +89,8 @@
     }
 
     function handleKeydown(e: KeyboardEvent) {
-        if (e.key === 'Escape') {
-            if (handledEscape === e) return; // этот Esc уже обработан
-            if (openStack[openStack.length - 1] !== instanceId) return; // не верхняя
-            if (confirmOpen) return; // ConfirmModal owns Esc while open
-            handledEscape = e;
-            attemptClose();
-        }
+        if (confirmOpen) return; // ConfirmModal owns Esc while open
+        if (takesEscape(instanceId, e)) attemptClose();
     }
 
     // Tracks whether the current pointer gesture started on the backdrop.
@@ -132,12 +113,7 @@
     // получало бы имя нижнего (aria-labelledby берёт первый в документе).
     const titleId = `modal-title-${Math.random().toString(36).slice(2, 8)}`;
     $effect(() => {
-        if (!open) return;
-        openStack.push(instanceId);
-        return () => {
-            const i = openStack.indexOf(instanceId);
-            if (i !== -1) openStack.splice(i, 1);
-        };
+        if (open) return openWindow(instanceId);
     });
 
     // Кто был в фокусе до открытия. Запоминается до отрисовки окна: поле внутри
@@ -147,26 +123,8 @@
         if (open) opener = document.activeElement;
     });
 
-    // Фокус — в окно: иначе клавиши уходят в то, что под ним. Сначала `autofocus`:
-    // сам Svelte ставит по нему фокус, только если он ни на чём не стоял. Без него —
-    // карточка, а не подложка: та по Enter и пробелу закрывает окно.
-    function holdFocus(card: HTMLElement) {
-        const back = opener;
-        void tick().then(() => {
-            if (card.contains(document.activeElement)) return;
-            (card.querySelector<HTMLElement>('[autofocus]') ?? card).focus({ preventScroll: true });
-        });
-        return {
-            destroy() {
-                // После всех окон, закрытых разом: верхнее ещё держит фокус. Уже уведённый не отбираем
-                // и под окно, которое ещё открыто, не уводим.
-                void tick().then(() => {
-                    if (document.activeElement !== document.body || !(back instanceof HTMLElement)) return;
-                    if (openStack.length === 0 || back.closest('.modal-card')) back.focus({ preventScroll: true });
-                });
-            },
-        };
-    }
+    // На карточку, а не на подложку: та по Enter и пробелу закрывает окно.
+    const windowFocus = (card: HTMLElement) => holdFocus(card, instanceId, opener);
 
     function handleBackdropPointerDown(e: PointerEvent) {
         pointerDownOnBackdrop = e.target === backdropEl;
@@ -228,7 +186,7 @@
             style:max-width={width ? `min(${width}, calc(100vw - 2rem))` : undefined}
             role="document"
             tabindex="-1"
-            use:holdFocus
+            use:windowFocus
         >
             <header class="modal-header">
                 <div class="modal-heading">

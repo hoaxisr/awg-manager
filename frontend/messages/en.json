@@ -7890,6 +7890,103 @@
 	"m_shoes_line_not_site": "Line {line}: “{text}” is not a site name",
 	"m_shoes_line_not_net": "Line {line}: “{text}” is not an address",
 	"m_shoes_tunnel_create": "Create a tunnel",
+	"m_shoes_name": "Name",
+	"m_shoes_group_title": "Tunnel group",
+	"m_shoes_group_new": "New group",
+	"m_shoes_groups_title": "Tunnel groups",
+	"m_shoes_groups_desc": "Several tunnels under one name. A group can be chosen in a rule.",
+	"m_shoes_group_add": "Add a group",
+	"m_shoes_col_group": "Group",
+	"m_shoes_col_kind": "How it chooses",
+	"m_shoes_col_now": "Now",
+	"m_shoes_kind_selector": "By hand",
+	"m_shoes_kind_url_test": "With the lowest delay",
+	"m_shoes_kind_fallback": "Backup",
+	"m_shoes_kind_selector_hint": "You choose the tunnel; at first it is the first one in order",
+	"m_shoes_kind_url_test_hint": "Tunnels are checked every minute, traffic goes through the fastest one",
+	"m_shoes_kind_fallback_hint": "The first working one in order",
+	"m_shoes_member_up": "{name}: up",
+	"m_shoes_member_down": "{name}: down",
+	"m_shoes_change": "Change",
+	"m_shoes_change_in": "Change the tunnel of the group “{title}”",
+	"m_shoes_rules_numbered": [
+		{
+			"declarations": [
+				"input count",
+				"input rules",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "rule {rules}",
+				"countPlural=*": "rules {rules}"
+			}
+		}
+	],
+	"m_shoes_group_used": "The group is chosen as the direction: {places}.",
+	"m_shoes_group_used_text": "Choose another one there first.",
+	"m_shoes_lists_desc": "Ready lists of sites and addresses. They are downloaded from a link and update themselves.",
+	"m_shoes_lists_not_followed": "Changes of addresses in the lists are not followed",
+	"m_shoes_list_title": "List",
+	"m_shoes_list_new": "New list",
+	"m_shoes_list_add": "Add a list",
+	"m_shoes_col_list": "List",
+	"m_shoes_col_interval": "Update",
+	"m_shoes_col_state": "State",
+	"m_shoes_interval_6h": "Every 6 hours",
+	"m_shoes_interval_12h": "Every 12 hours",
+	"m_shoes_interval_1d": "Once a day",
+	"m_shoes_interval_7d": "Once a week",
+	"m_shoes_list_direct": "directly",
+	"m_shoes_list_through": "through “{name}”",
+	"m_shoes_list_loaded": "Downloaded",
+	"m_shoes_list_loaded_ranges": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Downloaded · {count} address",
+				"countPlural=*": "Downloaded · {count} addresses"
+			}
+		}
+	],
+	"m_shoes_list_failed": "Not downloaded",
+	"m_shoes_list_unused": "Not used",
+	"m_shoes_list_too_big": "Too large: its addresses go past the tunnel",
+	"m_shoes_list_url": "Link",
+	"m_shoes_list_format": "Format",
+	"m_shoes_list_format_pick": "Choose the format",
+	"m_shoes_list_format_srs": "SRS (binary)",
+	"m_shoes_list_format_json": "JSON (text)",
+	"m_shoes_list_via_hint": "If the server of the list cannot be reached directly, choose a tunnel",
+	"m_shoes_list_known": "This address is already there: the list “{title}”",
+	"m_shoes_list_twins": "Several lists have one address: {names}. They share the update and “Download through”.",
+	"m_shoes_list_delete": "Delete the list “{title}”?",
+	"m_shoes_list_delete_users": "Rules have it and will lose it: {places}.",
+	"m_shoes_list_delete_rules": [
+		{
+			"declarations": [
+				"input count",
+				"input places",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Also deleted: {places}, nothing else is set there.",
+				"countPlural=*": "Also deleted: {places}, nothing else is set there."
+			}
+		}
+	],
+	"m_shoes_list_via": "Download through",
 	"m_terminal_page_title": "Terminal — AWG Manager",
 	"m_terminal_previous_ended": "The previous session has ended",
 	"m_terminal_state_connecting": "Connecting…",

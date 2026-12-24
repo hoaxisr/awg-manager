@@ -24,6 +24,8 @@
 		ondone: (r: Rule) => void;
 		oncancel: () => void;
 		ondelete?: () => void;
+		/** Новые списки сразу отмечаются в правиле. */
+		onaddlist: (added: (tags: string[]) => void) => void;
 	}
 
 	let {
@@ -36,6 +38,7 @@
 		ondone,
 		oncancel,
 		ondelete,
+		onaddlist,
 	}: Props = $props();
 
 	/** Столько ошибок поля называем сами, остальные — числом. */
@@ -90,6 +93,8 @@
 	const siteError = (e: Parsed['errors'][number]) => m.m_shoes_line_not_site(e);
 	const netError = (e: Parsed['errors'][number]) => m.m_shoes_line_not_net(e);
 
+	const addLists = (tags: string[]) => (ruleSets = [...new Set([...ruleSets, ...tags])]);
+
 	function toggleList(tag: string, on: boolean) {
 		ruleSets = on ? [...ruleSets, tag] : ruleSets.filter((x) => x !== tag);
 	}
@@ -139,12 +144,13 @@
 			<Notice text={from.sources.join(', ')}>{m.m_shoes_rule_sources()}</Notice>
 		{/if}
 	</div>
-	{#if model.ruleSets.length > 0}
-		<h3 class="lists-title">{m.m_shoes_lists_title()}</h3>
-		{#each model.ruleSets as set (set.tag)}
-			<Checkbox label={titleOf(set)} checked={ruleSets.includes(set.tag)} onchange={(on) => toggleList(set.tag, on)} />
-		{/each}
-	{/if}
+	<h3 class="lists-title">{m.m_shoes_lists_title()}</h3>
+	{#each model.ruleSets as set (set.tag)}
+		<Checkbox label={titleOf(set)} checked={ruleSets.includes(set.tag)} onchange={(on) => toggleList(set.tag, on)} />
+	{/each}
+	<div class="kv-links">
+		<button type="button" class="kv-link" onclick={() => onaddlist(addLists)}>{m.m_shoes_list_add()}</button>
+	</div>
 </section>
 
 <section class="kv-section">

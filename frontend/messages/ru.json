@@ -8162,6 +8162,109 @@
 	"m_shoes_line_not_site": "Строка {line}: «{text}» — не имя сайта",
 	"m_shoes_line_not_net": "Строка {line}: «{text}» — не адрес",
 	"m_shoes_tunnel_create": "Создать туннель",
+	"m_shoes_name": "Название",
+	"m_shoes_group_title": "Группа туннелей",
+	"m_shoes_group_new": "Новая группа",
+	"m_shoes_groups_title": "Группы туннелей",
+	"m_shoes_groups_desc": "Несколько туннелей под одним именем. Группу можно выбрать в правиле.",
+	"m_shoes_group_add": "Добавить группу",
+	"m_shoes_col_group": "Группа",
+	"m_shoes_col_kind": "Как выбирается",
+	"m_shoes_col_now": "Сейчас",
+	"m_shoes_kind_selector": "Вручную",
+	"m_shoes_kind_url_test": "С наименьшей задержкой",
+	"m_shoes_kind_fallback": "Запасной",
+	"m_shoes_kind_selector_hint": "Туннель выбираете вы; сначала — первый по порядку",
+	"m_shoes_kind_url_test_hint": "Туннели проверяются раз в минуту, трафик идёт через самый быстрый",
+	"m_shoes_kind_fallback_hint": "Первый работающий по порядку",
+	"m_shoes_member_up": "{name}: выше",
+	"m_shoes_member_down": "{name}: ниже",
+	"m_shoes_change": "Сменить",
+	"m_shoes_change_in": "Сменить туннель группы «{title}»",
+	"m_shoes_rules_numbered": [
+		{
+			"declarations": [
+				"input count",
+				"input rules",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "правило {rules}",
+				"countPlural=few": "правила {rules}",
+				"countPlural=many": "правила {rules}",
+				"countPlural=*": "правила {rules}"
+			}
+		}
+	],
+	"m_shoes_group_used": "Группа выбрана направлением: {places}.",
+	"m_shoes_group_used_text": "Сначала выберите там другое.",
+	"m_shoes_lists_desc": "Готовые списки сайтов и адресов. Скачиваются по ссылке и обновляются сами.",
+	"m_shoes_lists_not_followed": "Изменения адресов в списках не отслеживаются",
+	"m_shoes_list_title": "Список",
+	"m_shoes_list_new": "Новый список",
+	"m_shoes_list_add": "Добавить список",
+	"m_shoes_col_list": "Список",
+	"m_shoes_col_interval": "Обновление",
+	"m_shoes_col_state": "Состояние",
+	"m_shoes_interval_6h": "Раз в 6 часов",
+	"m_shoes_interval_12h": "Раз в 12 часов",
+	"m_shoes_interval_1d": "Раз в сутки",
+	"m_shoes_interval_7d": "Раз в неделю",
+	"m_shoes_list_direct": "напрямую",
+	"m_shoes_list_through": "через «{name}»",
+	"m_shoes_list_loaded": "Скачан",
+	"m_shoes_list_loaded_ranges": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Скачан · {count} адрес",
+				"countPlural=few": "Скачан · {count} адреса",
+				"countPlural=many": "Скачан · {count} адресов",
+				"countPlural=*": "Скачан · {count} адреса"
+			}
+		}
+	],
+	"m_shoes_list_failed": "Не скачался",
+	"m_shoes_list_unused": "Не используется",
+	"m_shoes_list_too_big": "Слишком большой: его адреса идут мимо туннеля",
+	"m_shoes_list_url": "Ссылка",
+	"m_shoes_list_format": "Формат",
+	"m_shoes_list_format_pick": "Выберите формат",
+	"m_shoes_list_format_srs": "SRS (двоичный)",
+	"m_shoes_list_format_json": "JSON (текст)",
+	"m_shoes_list_via_hint": "Если сервер списка напрямую недоступен, выберите туннель",
+	"m_shoes_list_known": "Этот адрес уже есть: список «{title}»",
+	"m_shoes_list_twins": "Один адрес у нескольких списков: {names}. Обновление и «Скачивать через» у них общие.",
+	"m_shoes_list_delete": "Удалить список «{title}»?",
+	"m_shoes_list_delete_users": "Он есть в правилах и уйдёт из них: {places}.",
+	"m_shoes_list_delete_rules": [
+		{
+			"declarations": [
+				"input count",
+				"input places",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Удалится и {places}: других условий там нет.",
+				"countPlural=few": "Удалятся и {places}: других условий там нет.",
+				"countPlural=many": "Удалятся и {places}: других условий там нет.",
+				"countPlural=*": "Удалятся и {places}: других условий там нет."
+			}
+		}
+	],
+	"m_shoes_list_via": "Скачивать через",
 	"m_terminal_page_title": "Терминал — AWG Manager",
 	"m_terminal_previous_ended": "Прежний сеанс завершён",
 	"m_terminal_state_connecting": "Подключение…",

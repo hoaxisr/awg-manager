@@ -187,6 +187,31 @@ describe('Modal: фокус', () => {
 		opener.remove();
 	});
 
+	// Мутация: снять ловушку в windows.ts → фокус уходит на страницу под окном.
+	it('Tab не выходит из окна: с последнего — на первый и обратно', async () => {
+		render(Modal, { props: { open: true, title: 'Окно', onclose: vi.fn(), children: body('<input class="last" />') } });
+		await settle();
+		const last = document.querySelector<HTMLElement>('.last')!;
+		const close = document.querySelector('.modal-close');
+		// С самого окна назад — тоже наружу.
+		expect(document.activeElement).toBe(document.querySelector('.modal-card'));
+		await fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
+		expect(document.activeElement).toBe(last);
+		await fireEvent.keyDown(last, { key: 'Tab' });
+		expect(document.activeElement).toBe(close);
+		await fireEvent.keyDown(close!, { key: 'Tab', shiftKey: true });
+		expect(document.activeElement).toBe(last);
+	});
+
+	it('Tab держит верхнее из двух окон', async () => {
+		render(Modal, { props: { open: true, title: 'Нижнее', onclose: vi.fn(), children: body('<input class="lower" />') } });
+		render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn(), children: body('<input class="upper" />') } });
+		await settle();
+		document.querySelector<HTMLElement>('.upper')!.focus();
+		await fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+		expect(document.activeElement).toBe(document.querySelectorAll('.modal-close')[1]);
+	});
+
 	it('закрытие не отбирает фокус у того, кому его уже отдали', async () => {
 		const opener = openerButton();
 		const other = document.createElement('input');

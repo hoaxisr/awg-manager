@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
 	putModel: vi.fn(),
 	getNodes: vi.fn(),
 	listTunnels: vi.fn(),
+	select: vi.fn(),
 	enable: vi.fn(),
 	disable: vi.fn(),
 	goto: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('$lib/modules/shoes/api', async (orig) => ({
 	putModel: h.putModel,
 	getNodes: h.getNodes,
 	listTunnels: h.listTunnels,
+	select: h.select,
 	enable: h.enable,
 	disable: h.disable,
 }));
@@ -88,6 +90,7 @@ beforeEach(() => {
 	h.getNodes.mockResolvedValue({ tunnels: [], groups: [] });
 	h.listTunnels.mockResolvedValue([]);
 	h.putModel.mockResolvedValue(undefined);
+	h.select.mockResolvedValue(undefined);
 	h.goto.mockImplementation(goTo);
 	goTo(HOME);
 });
@@ -336,6 +339,121 @@ describe('shoes page', () => {
 		h.goto.mockImplementation(() => h.leave!(away));
 		await press(m.tunnel_unsaved_confirm());
 		expect(away.cancel).toHaveBeenCalledTimes(1);
+	});
+
+	const TG = { tag: 'tg', title: 'Telegram', url: 'https://e.example/tg.srs', format: 'srs' as const, updateInterval: '1d', via: null };
+	const FAST = { tag: 'g', title: 'Быстрые', kind: 'selector' as const, members: ['t-1', 't-2'] };
+	const C = model({ ...A, groups: [FAST], ruleSets: [TG] });
+
+	it('a group and a list are edited in windows; the server hears of them on save', async () => {
+		h.listTunnels.mockResolvedValue([{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }]);
+		await open(OFF, C);
+		button('Быстрые')!.focus();
+		await press('Быстрые');
+		await type('Название', 'Скорые');
+		await press('Готово');
+		expect(button('Скорые')).toHaveFocus();
+		await press('Telegram');
+		await type('Название', 'Мессенджер');
+		await press('Готово');
+		expect(h.putModel).not.toHaveBeenCalled();
+		await press('Сохранить');
+		expect(h.putModel.mock.calls).toEqual([[{ ...C, groups: [{ ...FAST, title: 'Скорые' }], ruleSets: [{ ...TG, title: 'Мессенджер' }] }]]);
+	});
+
+	it('deleting from a window empties the row', async () => {
+		await open(OFF, C);
+		await press('Быстрые');
+		await press('Удалить');
+		await press('Telegram');
+		await press('Удалить');
+		expect([button('Быстрые'), button('Telegram'), screen.queryByRole('dialog')]).toEqual([null, null, null]);
+	});
+
+	it('what is typed in a window outlives events, a missing component and a foreign change, and leaving asks', async () => {
+		await open(OFF, C);
+		await press('Telegram');
+		await type('Название', 'Недопис');
+		h.getModel.mockResolvedValue(B);
+		h.getState.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flush();
+		expect(field('Название').value).toBe('Недопис');
+		const away: Nav = { willUnload: false, type: 'link', from: { route: { id: '/engine' } }, to: { route: { id: '/tunnels' }, url: new URL('http://localhost/tunnels') }, cancel: vi.fn() };
+		h.leave!(away);
+		expect(away.cancel).toHaveBeenCalledTimes(1);
+		await flush();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' }).at(-1)!);
+		await flush();
+
+		h.getState.mockResolvedValue(OFF);
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flush();
+		await press('Готово');
+		expect(button('Недопис')).toBeInTheDocument();
+		expect(screen.getByText(m.m_shoes_conflict())).toBeInTheDocument();
+	});
+
+	it('change of a manual group posts select and rereads nodes', async () => {
+		const nodes = (now: string) => ({ tunnels: [], groups: [{ tag: 'g', kind: 'selector', now, members: ['t-1', 't-2'] }] });
+		h.getNodes.mockResolvedValue(nodes('t-1'));
+		await open(shoesState(), C);
+		const change = () => screen.getByRole('button', { name: /^Сменить туннель группы «Быстрые»/ });
+		expect(change()).toHaveAccessibleName(/t-1$/);
+		h.getNodes.mockResolvedValue(nodes('t-2'));
+		await fireEvent.click(change());
+		await fireEvent.click(screen.getByRole('option', { name: /t-2/ }));
+		await flush();
+		expect(h.select.mock.calls).toEqual([['g', 't-2']]);
+		expect(change()).toHaveAccessibleName(/t-2$/);
+	});
+
+	it('a list added from a rule is ticked in it and goes to the draft', async () => {
+		await open();
+		await press('b.example');
+		await press('Добавить список');
+		await type('Название', 'Мой');
+		await type('Ссылка', 'https://e.example/my.srs');
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Готово' }).at(-1)!);
+		await flush();
+		expect(screen.getByLabelText('Мой')).toBeChecked();
+		await press('Готово');
+		await press('Сохранить');
+		const sent = h.putModel.mock.calls[0][0] as Model;
+		expect(sent.rules[1].ruleSets).toEqual([sent.ruleSets[0].tag]);
+	});
+
+	it('the plate of a failed download opens that list at «Скачивать через»; a list already removed cannot be opened', async () => {
+		const failed = shoesState({ lastError: { code: 'shoes.rule_list', message: 'm', ruleList: { tag: 'tg', url: TG.url, via: null } } });
+		await open(failed, C);
+		await press('Открыть список');
+		expect(document.activeElement).toBe(screen.getByLabelText('Скачивать через'));
+		await press('Удалить');
+		expect(button('Открыть список')).toBeNull();
+	});
+
+	it('what the component would refuse is told with its place before saving', async () => {
+		await open(OFF, model({ ...A, groups: [FAST], ruleSets: [{ ...TG, updateInterval: '1h' }], ruleCacheDir: 'shoes-rules' }));
+		await edit();
+		expect(button('Сохранить')).toBeDisabled();
+		expect(screen.getByText(/^Список «Telegram»: /)).toHaveTextContent('не чаще раза в 6 часов');
+		await press('Telegram');
+		await fireEvent.click(screen.getByLabelText('Обновление'));
+		await fireEvent.click(screen.getByRole('option', { name: 'Раз в сутки' }));
+		await press('Готово');
+		expect(button('Сохранить')).toBeEnabled();
+	});
+
+	it('a refusal about a group or a list is told in its row', async () => {
+		await open(OFF, C);
+		await edit();
+		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'groups[0].members' }));
+		await press('Сохранить');
+		expect(screen.getByRole('alert')).toHaveTextContent('Группа «Быстрые»: ');
+		expect(button('Быстрые')!.closest('tr')).toHaveTextContent('Одного из туннелей группы больше нет');
+		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'ruleSets[0].via' }));
+		await press('Сохранить');
+		expect(button('Telegram')!.closest('tr')).toHaveTextContent('Туннеля для скачивания больше нет');
 	});
 
 	it('a rule that is not there opens the list', async () => {

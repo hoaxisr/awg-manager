@@ -1,7 +1,7 @@
 // Черновик модели маршрутизации: правки меняют только свои ключи, остальное уходит обратно как пришло.
 import { isIPv4 } from '$lib/utils/cidr';
 import { isIPv6Entry } from '$lib/utils/ipFamily';
-import type { Model, Rule, RuleSet, Target } from './api';
+import type { Group, Model, Rule, RuleSet, Target } from './api';
 
 export interface Draft {
 	model: Model;
@@ -101,6 +101,12 @@ export function parseSites(text: string): Parsed {
 	return parse(text, site);
 }
 
+/** Группа — по тегу: известная меняется на месте, новая — в конец. */
+export function putGroup(d: Draft, group: Group): Draft {
+	const known = d.model.groups.some((g) => g.tag === group.tag);
+	return patch(d, { groups: known ? d.model.groups.map((g) => (g.tag === group.tag ? group : g)) : [...d.model.groups, group] });
+}
+
 /** Текст поля → значения. Нетронутое — как пришло: страница такого могла и не принять бы. */
 export function edited(text: string, before: string[], read: (text: string) => Parsed): Parsed {
 	return text === before.join('\n') ? { values: before, errors: [] } : read(text);
@@ -192,8 +198,19 @@ export function saveList(d: Draft, edited: RuleSet): Draft {
 	return patch(d, { ruleSets: known ? others : [...others, set] });
 }
 
-export function twinOf(m: Model, url: string, format: RuleSet['format'], exceptTag?: string): RuleSet | null {
-	return m.ruleSets.find((s) => s.url === url.trim() && s.format === format && s.tag !== exceptTag) ?? null;
+/** Формат по имени файла в ссылке; `null` — по ней не видно. */
+export function formatOf(url: string): RuleSet['format'] | null {
+	const [, format] = /\.(srs|json)$/i.exec(isListUrl(url) ? new URL(url.trim()).pathname : '') ?? [];
+	return (format?.toLowerCase() as RuleSet['format'] | undefined) ?? null;
+}
+
+export function isListUrl(url: string): boolean {
+	return /^https?:\/\/[^\s/]\S*$/i.test(url.trim()) && URL.canParse(url.trim());
+}
+
+/** Списки с тем же адресом; формат ещё не известен — с любым. */
+export function twinsOf(m: Model, url: string, format: RuleSet['format'] | null, exceptTag?: string): RuleSet[] {
+	return m.ruleSets.filter((s) => s.url === url.trim() && (format === null || s.format === format) && s.tag !== exceptTag);
 }
 
 /** Хвост случайный: выбор в удалённой группе модуль хранит по тегу, и новая группа с тем же тегом его унаследовала бы. */
@@ -248,7 +265,8 @@ export function noTarget(t: Target): boolean {
 
 const UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
 
-function tooOften(interval: string | null): boolean {
+/** Чаще, чем можно, пока копии хранятся на диске. */
+export function tooOften(interval: string | null): boolean {
 	const [, number, unit] = /^(\d+)([smhd])$/.exec(interval ?? '') ?? [];
 	return number !== undefined && Number(number) * UNIT[unit] < MIN_CACHED_INTERVAL;
 }

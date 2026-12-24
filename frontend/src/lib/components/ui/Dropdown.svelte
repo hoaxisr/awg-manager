@@ -35,6 +35,10 @@
     ariaLabel?: string;
     /** Без рамки, цветом ссылки: выбор внутри строки таблицы. */
     plain?: boolean;
+    /** Действие вместо выбранного: «Сменить» рядом со значением. */
+    actionLabel?: string;
+    /** Фокус сюда при открытии окна Modal или SideDrawer. */
+    autofocus?: boolean;
     /** Выбор меняет родитель; вместе с bind:value не используется. */
     onchange?: (v: T) => void;
   }
@@ -54,6 +58,8 @@
     fullWidth = false,
     ariaLabel,
     plain = false,
+    actionLabel,
+    autofocus = false,
     onchange,
   }: Props = $props();
 
@@ -76,6 +82,7 @@
 
   const VIEWPORT_PADDING = 8;
   const PANEL_GAP = 4;
+  const PLAIN_PANEL_WIDTH = 220;
   const ESTIMATED_PANEL_HEIGHT = 280; // matches max-height in CSS
 
   // Portal action: appends node to document.body so the dropdown panel
@@ -91,11 +98,16 @@
     };
   }
 
+  /** В строке таблицы надпись узкая: список шире её, но не за краем окна. */
+  function placeAcross(rect: DOMRect) {
+    panelWidth = plain ? Math.max(rect.width, PLAIN_PANEL_WIDTH) : rect.width;
+    panelLeft = plain ? Math.max(VIEWPORT_PADDING, Math.min(rect.left, window.innerWidth - VIEWPORT_PADDING - panelWidth)) : rect.left;
+  }
+
   function recomputePlacement() {
     if (!triggerEl) return;
     const rect = triggerEl.getBoundingClientRect();
-    panelLeft = rect.left;
-    panelWidth = rect.width;
+    placeAcross(rect);
 
     // Use measured panel height if available, otherwise estimate.
     const measuredH = panelEl?.getBoundingClientRect().height ?? 0;
@@ -123,8 +135,7 @@
     // the portal renders at a sensible position from frame one.
     if (triggerEl) {
       const rect = triggerEl.getBoundingClientRect();
-      panelLeft = rect.left;
-      panelWidth = rect.width;
+      placeAcross(rect);
       panelTop = rect.bottom + PANEL_GAP;
     }
     // Focus the currently selected option, or the first enabled one.
@@ -285,6 +296,7 @@
         {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
       </span>
     {/if}
+    <!-- svelte-ignore a11y_autofocus -->
     <button
       bind:this={triggerEl}
       id={fieldId}
@@ -298,11 +310,14 @@
       aria-controls="{fieldId}-listbox"
       aria-describedby={error || hint ? `${fieldId}-hint` : undefined}
       {disabled}
+      {autofocus}
       onclick={toggle}
       onkeydown={handleTriggerKey}
     >
       <span class="trigger-content">
-        {#if selectedOption}
+        {#if actionLabel}
+          <span class="trigger-label">{actionLabel}</span>
+        {:else if selectedOption}
           {#if selectedOption.icon}
             <span class="trigger-icon">{@render selectedOption.icon()}</span>
           {/if}

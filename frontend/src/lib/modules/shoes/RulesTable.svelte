@@ -7,6 +7,7 @@
 	import type { CoreTunnel, ShoesState, Target } from './api';
 	import { unroutedText } from './errors';
 	import type { Draft } from './model';
+	import SectionTable from './SectionTable.svelte';
 	import TargetSelect from './TargetSelect.svelte';
 	import type { RuleRow, TargetView, TunnelView } from './view';
 
@@ -47,13 +48,13 @@
 	}: Props = $props();
 
 	let root = $state<HTMLDivElement>();
-	let body = $state<HTMLTableSectionElement>();
+	const bodyRows = () => [...(root?.querySelectorAll<HTMLTableRowElement>('tbody tr') ?? [])];
 	onMount(() => {
 		if (focus === null) return;
 		// Последнее удалили — фокус на том, что теперь последнее.
-		const links = body?.querySelectorAll<HTMLElement>('.what .kv-link') ?? [];
+		const links = root?.querySelectorAll<HTMLElement>('.what .kv-link') ?? [];
 		const link = focus === 'new' ? null : links[Math.min(focus, links.length - 1)];
-		(link ?? root?.querySelector<HTMLElement>('.empty button, .add button'))?.focus();
+		(link ?? root?.querySelector<HTMLElement>('.empty button, .kv-actions button'))?.focus();
 	});
 	let moved = $state.raw<{ rule: number; of: number } | null>(null);
 
@@ -64,7 +65,7 @@
 		await tick();
 		// Вернули порядок как был — и на экране уже чужая модель: этого правила здесь нет.
 		if (draft.model.rules[i + by] !== rule) return;
-		const [up, down] = body?.rows[i + by].querySelectorAll<HTMLButtonElement>('.move button') ?? [];
+		const [up, down] = bodyRows()[i + by].querySelectorAll<HTMLButtonElement>('.move button');
 		const [same, other] = by < 0 ? [up, down] : [down, up];
 		(same.disabled ? other : same).focus();
 		moved = { rule: i + by + 1, of: rows.length };
@@ -129,6 +130,10 @@
 	}
 </script>
 
+{#snippet add()}
+	<Button size="md" onclick={() => onopen('new')}>{m.m_shoes_rule_add()}</Button>
+{/snippet}
+
 {#snippet dot(t: TargetView)}
 	{@const now = current(t)}
 	{#if live && now && now.use !== 'unknown'}
@@ -144,88 +149,73 @@
 		</div>
 	{/if}
 	<!-- «Всё остальное» меняется и без правил: иначе весь трафик нельзя ни пустить в туннель, ни вернуть. -->
-	<table class="kv-table">
-		<thead>
+	<SectionTable columns={['', m.m_shoes_col_what(), m.m_shoes_col_where(), '']} actions={rows.length > 0 ? add : undefined}>
+		{#each rows as row, i (draft.model.rules[i])}
+			{@const note = targetNote(row.target)}
+			{@const missed = unrouted.get(i)}
 			<tr>
-				<th></th>
-				<th>{m.m_shoes_col_what()}</th>
-				<th>{m.m_shoes_col_where()}</th>
-				<th></th>
-			</tr>
-		</thead>
-		<tbody bind:this={body}>
-			{#each rows as row, i (draft.model.rules[i])}
-				{@const note = targetNote(row.target)}
-				{@const missed = unrouted.get(i)}
-				<tr>
-					<td class="n">{i + 1}</td>
-					<td class="what">
-						<button type="button" class="kv-link" onclick={() => onopen(i)}>{what(row)}</button>
-						{#if small(row)}<small>{small(row)}</small>{/if}
-						{#if error?.row === i}<small class="bad">{error.text}</small>{/if}
-						{#if missed}
-							<details>
-								<summary>{m.m_shoes_unrouted_some()}</summary>
-								<ul>
-									{#each missed as u, n (n)}
-										<li>
-											{#if u.ruleSet !== null}{m.m_shoes_rule_lists({ count: 1, names: m.m_shoes_quoted({ name: listTitle(u.ruleSet) }) })}:{/if}
-											{u.ranges.join(', ')}
-											{#if u.count > u.ranges.length}{m.m_shoes_and_more({ count: u.count - u.ranges.length })}{/if}
-											— {unroutedText(u)}
-										</li>
-									{/each}
-								</ul>
-							</details>
-						{/if}
-					</td>
-					<td class="where">
-						<span class="phone">{m.m_shoes_col_where()}:</span>
-						{@render dot(row.target)}{targetText(row.target)}
-						{#if note}<small>{note}</small>{/if}
-					</td>
-					<td class="move">
-						<IconButton size="md" ariaLabel={m.m_shoes_rule_up({ rule: i + 1 })} disabled={i === 0} onclick={() => move(i, -1)}>
-							<ArrowUp aria-hidden="true" />
-						</IconButton>
-						<IconButton
-							size="md"
-							ariaLabel={m.m_shoes_rule_down({ rule: i + 1 })}
-							disabled={i === rows.length - 1}
-							onclick={() => move(i, 1)}
-						>
-							<ArrowDown aria-hidden="true" />
-						</IconButton>
-					</td>
-				</tr>
-			{/each}
-			<tr class="last">
-				<td class="n"></td>
-				<td class="what">{m.m_shoes_rule_rest()}</td>
-				<td class="where" colspan="2">
-					<div class="fallback">
-						{@render dot(fallback)}
-						<TargetSelect
-							plain
-							ariaLabel={m.m_shoes_rule_rest()}
-							target={draft.model.fallback}
-							model={draft.model}
-							state={s}
-							{tunnels}
-							error={error && error.row === null ? error.text : undefined}
-							onchange={onfallback}
-						/>
-					</div>
-					{#if targetNote(fallback)}<small>{targetNote(fallback)}</small>{/if}
+				<td class="n">{i + 1}</td>
+				<td class="what">
+					<button type="button" class="kv-link" onclick={() => onopen(i)}>{what(row)}</button>
+					{#if small(row)}<small>{small(row)}</small>{/if}
+					{#if error?.row === i}<small class="bad">{error.text}</small>{/if}
+					{#if missed}
+						<details>
+							<summary>{m.m_shoes_unrouted_some()}</summary>
+							<ul>
+								{#each missed as u, n (n)}
+									<li>
+										{#if u.ruleSet !== null}{m.m_shoes_rule_lists({ count: 1, names: m.m_shoes_quoted({ name: listTitle(u.ruleSet) }) })}:{/if}
+										{u.ranges.join(', ')}
+										{#if u.count > u.ranges.length}{m.m_shoes_and_more({ count: u.count - u.ranges.length })}{/if}
+										— {unroutedText(u)}
+									</li>
+								{/each}
+							</ul>
+						</details>
+					{/if}
+				</td>
+				<td class="where">
+					<span class="phone">{m.m_shoes_col_where()}:</span>
+					{@render dot(row.target)}{targetText(row.target)}
+					{#if note}<small>{note}</small>{/if}
+				</td>
+				<td class="move">
+					<IconButton size="md" ariaLabel={m.m_shoes_rule_up({ rule: i + 1 })} disabled={i === 0} onclick={() => move(i, -1)}>
+						<ArrowUp aria-hidden="true" />
+					</IconButton>
+					<IconButton
+						size="md"
+						ariaLabel={m.m_shoes_rule_down({ rule: i + 1 })}
+						disabled={i === rows.length - 1}
+						onclick={() => move(i, 1)}
+					>
+						<ArrowDown aria-hidden="true" />
+					</IconButton>
 				</td>
 			</tr>
-		</tbody>
-	</table>
-	{#if rows.length > 0}
-		<div class="kv-actions add">
-			<Button size="md" onclick={() => onopen('new')}>{m.m_shoes_rule_add()}</Button>
-		</div>
-	{/if}
+		{/each}
+		<tr class="last">
+			<td class="n"></td>
+			<td class="what">{m.m_shoes_rule_rest()}</td>
+			<td class="where" colspan="2">
+				<div class="fallback">
+					{@render dot(fallback)}
+					<TargetSelect
+						plain
+						ariaLabel={m.m_shoes_rule_rest()}
+						target={draft.model.fallback}
+						model={draft.model}
+						state={s}
+						{tunnels}
+						error={error && error.row === null ? error.text : undefined}
+						onchange={onfallback}
+					/>
+				</div>
+				{#if targetNote(fallback)}<small>{targetNote(fallback)}</small>{/if}
+			</td>
+		</tr>
+	</SectionTable>
 </div>
 <p class="sr-only" aria-live="polite">{moved ? m.m_shoes_rule_moved(moved) : ''}</p>
 
@@ -251,15 +241,10 @@
 
 	.what {
 		width: 42%;
-		overflow-wrap: anywhere;
 	}
 
 	.what .kv-link {
 		text-align: left;
-	}
-
-	.where {
-		overflow-wrap: anywhere;
 	}
 
 	.move {
@@ -269,17 +254,6 @@
 
 	.dot {
 		margin-right: 8px;
-	}
-
-	small {
-		display: block;
-		margin-top: 2px;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	small.bad {
-		color: var(--color-error);
 	}
 
 	details {
@@ -315,20 +289,11 @@
 		min-width: 0;
 	}
 
-	.add {
-		margin-top: 20px;
-	}
-
-	.phone {
-		display: none;
-	}
-
 	/* Телефон: строка — блоком, стрелки справа. */
 	@media (max-width: 760px) {
-		.kv-table tbody tr {
+		tr {
 			grid-template: 'what move' auto 'where move' auto / minmax(0, 1fr) auto;
 			align-items: start;
-			padding: 12px 0;
 		}
 
 		.n {
@@ -351,20 +316,6 @@
 
 		.last td {
 			background: none;
-		}
-
-		.add :global(.btn) {
-			flex: 1 1 auto;
-		}
-
-		/* Заголовков столбцов здесь нет: подпись — только для скринридера. */
-		.phone {
-			display: block;
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
 		}
 	}
 </style>

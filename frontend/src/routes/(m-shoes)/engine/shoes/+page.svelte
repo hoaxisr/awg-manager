@@ -8,11 +8,17 @@
 	import { LoadError, LoadingSpinner, ModuleDown, PageContainer, PageHeader } from '$lib/components/layout';
 	import { m } from '$lib/i18n';
 	import {
+		EditWindow,
 		errorText,
 		fieldPlace,
+		GroupsSection,
 		LeaveGuard,
+		ListsSection,
 		mode,
 		moveRule,
+		placeText,
+		PROBLEMS,
+		problems,
 		putRule,
 		removeRule,
 		RuleEditor,
@@ -25,6 +31,8 @@
 		titleOf,
 		tunnelName,
 		type Draft,
+		type Editing,
+		type Place,
 		warnings,
 	} from '$lib/modules/shoes';
 
@@ -41,14 +49,17 @@
 	});
 	/** Правило, из которого вернулись. */
 	let last = $state<number | 'new' | null>(null);
-	/** В правиле есть ещё не взятое в черновик. */
-	let typed = $state(false);
+	/** Открытое окно правки; из правила — поверх него. */
+	let editing = $state.raw<Editing | null>(null);
+	/** В правиле и в окне есть ещё не взятое в черновик. */
+	let typed = $state({ rule: false, window: false });
 
 	// Не в снятии эффекта: там состояние читается прежним, и только что взятая правка пропала бы.
 	$effect(() => {
-		const on = opened !== null;
-		if (on) last = opened;
-		else typed = false;
+		if (opened !== null) last = opened;
+		else typed.rule = false;
+		if (editing === null) typed.window = false;
+		const on = opened !== null || editing !== null;
 		untrack(() => shoes.hold(on));
 	});
 
@@ -79,18 +90,22 @@
 		const field = e instanceof ApiError && e.code === 'shoes.invalid_model' ? e.details?.field : undefined;
 		return typeof field === 'string' ? fieldPlace(field) : null;
 	});
-	const place = $derived.by(() => {
-		const { section, index = -1 } = refused ?? {};
-		if (!model || !section || section === 'model') return '';
-		if (section === 'advanced') return m.m_shoes_place_advanced();
-		if (section === 'rules') return index < 0 ? m.m_shoes_rule_rest() : m.m_shoes_place_rule({ rule: index + 1 });
-		const item = (section === 'groups' ? model.groups : model.ruleSets)[index];
-		if (!item) return '';
-		return section === 'groups' ? m.m_shoes_place_group({ title: titleOf(item) }) : m.m_shoes_place_list({ title: titleOf(item) });
-	});
+	const place = $derived(refused && model ? placeText(refused, model) : '');
 	const ruleError = $derived(
 		refused?.section === 'rules' ? { row: refused.index ?? null, text: errorText(shoes.saveError, 'save') } : null,
 	);
+	const errorIn = (section: Place['section']) =>
+		refused?.section === section && refused.index !== undefined
+			? { index: refused.index, text: errorText(shoes.saveError, 'save') }
+			: null;
+
+	const problem = $derived.by(() => {
+		const [first] = model ? problems(model) : [];
+		return first && model ? m.m_shoes_save_at({ place: placeText(first.place, model), reason: PROBLEMS[first.kind]() }) : '';
+	});
+
+	/** Нескачанный список бывает уже убран из черновика: открывать нечего. */
+	const failedListHere = $derived(model?.ruleSets.some((x) => x.tag === shoes.state?.lastError?.ruleList?.tag) ?? false);
 
 	/** Слова — по коду модуля, его ответ — под «Подробности». */
 	function worded(e: unknown): unknown {
@@ -108,10 +123,11 @@
 		state={shoes.state}
 		tunnels={shoes.tunnels}
 		busy={shoes.saving}
-		bind:touched={typed}
+		bind:touched={typed.rule}
 		ondone={(r) => closeRule(putRule(d, i === 'new' ? null : i, r), i === 'new' ? d.model.rules.length : i)}
 		oncancel={() => closeRule(null, i)}
 		ondelete={i === 'new' ? undefined : () => closeRule(removeRule(d, i), i)}
+		onaddlist={(added) => (editing = { kind: 'list', tag: null, added })}
 	/>
 {/snippet}
 
@@ -143,6 +159,7 @@
 					busy={shoes.toggling}
 					error={shoes.toggleError}
 					ontoggle={(on) => shoes.setEnabled(on)}
+					onopenlist={failedListHere ? (tag, focus) => (editing = { kind: 'list', tag, focus }) : undefined}
 				/>
 			{:else if !shoes.stateError}
 				<LoadingSpinner />
@@ -177,17 +194,48 @@
 								shoes.draft && shoes.edit({ ...shoes.draft, model: { ...shoes.draft.model, fallback: target } })}
 						/>
 					</section>
+					<section class="kv-section">
+						<h2 class="kv-title">{m.m_shoes_groups_title()}</h2>
+						<p class="kv-desc">{m.m_shoes_groups_desc()}</p>
+						<GroupsSection
+							{model}
+							state={shoes.state}
+							nodes={shoes.nodes}
+							tunnels={shoes.tunnels}
+							choosing={shoes.choosing}
+							chooseError={shoes.chooseError}
+							error={errorIn('groups')}
+							onopen={(tag) => (editing = { kind: 'group', tag })}
+							onchoose={(group, tunnel) => shoes.choose(group, tunnel)}
+						/>
+					</section>
+					<section class="kv-section">
+						<h2 class="kv-title">{m.m_shoes_lists_title()}</h2>
+						<p class="kv-desc">{m.m_shoes_lists_desc()}</p>
+						<ListsSection
+							draft={shoes.draft}
+							base={shoes.base ?? model}
+							state={shoes.state}
+							tunnels={shoes.tunnels}
+							error={errorIn('lists')}
+							onopen={(tag) => (editing = { kind: 'list', tag })}
+						/>
+					</section>
 				{/if}
 			</div>
-			<SavePanel page={shoes} {place} />
+			<SavePanel page={shoes} {place} {problem} />
 		{/if}
 	{/if}
 </PageContainer>
 
+{#if shoes.draft && editing}
+	<EditWindow page={shoes} draft={shoes.draft} {editing} bind:touched={typed.window} onclose={() => (editing = null)} />
+{/if}
+
 <LeaveGuard
-	dirty={shoes.dirty || typed}
+	dirty={shoes.dirty || typed.rule || typed.window}
 	ondiscard={() => {
-		typed = false;
+		typed = { rule: false, window: false };
 		shoes.cancel();
 	}}
 />

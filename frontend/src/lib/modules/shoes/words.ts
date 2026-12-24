@@ -1,0 +1,57 @@
+// Слова, общие для таблиц и окон экрана маршрутизации.
+import { m } from '$lib/i18n';
+import type { CoreTunnel, Group, Model, ShoesState } from './api';
+import type { Place, ProblemKind } from './model';
+import { titleOf, tunnelName, tunnelUse } from './view';
+
+/** Туннель в выборе: имя, а у неработающего — и почему. */
+export function tunnelLabel(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): string {
+	const name = tunnelName(id, tunnels);
+	const use = tunnelUse(id, s, tunnels);
+	if (use === 'stopped') return m.m_shoes_target_stopped({ name });
+	return use === 'deleted' ? m.m_shoes_target_deleted({ name }) : name;
+}
+
+export const KINDS: Record<Group['kind'], () => string> = {
+	selector: m.m_shoes_kind_selector,
+	urlTest: m.m_shoes_kind_url_test,
+	fallback: m.m_shoes_kind_fallback,
+};
+
+/** Как часто обновлять список; `1d` стоит и у списка, где не задано ничего. */
+export const INTERVALS: Record<string, () => string> = {
+	'6h': m.m_shoes_interval_6h,
+	'12h': m.m_shoes_interval_12h,
+	'1d': m.m_shoes_interval_1d,
+	'7d': m.m_shoes_interval_7d,
+};
+
+/** Заданное не здесь — как есть. */
+export function intervalText(interval: string | null): string {
+	return INTERVALS[interval ?? '1d']?.() ?? interval ?? '';
+}
+
+/** «правила 1, 3»: номера строк черновика, с единицы. */
+export function rulesText(rows: number[]): string {
+	return m.m_shoes_rules_numbered({ count: rows.length, rules: rows.map((i) => i + 1).join(', ') });
+}
+
+/** Место в черновике: «Правило 2», «Список «Реклама»»; пусто — места нет. */
+export function placeText({ section, index = -1 }: Place, model: Model): string {
+	if (section === 'model') return '';
+	if (section === 'advanced') return m.m_shoes_place_advanced();
+	if (section === 'rules') return index < 0 ? m.m_shoes_rule_rest() : m.m_shoes_place_rule({ rule: index + 1 });
+	const item = (section === 'groups' ? model.groups : model.ruleSets)[index];
+	if (!item) return '';
+	return section === 'groups' ? m.m_shoes_place_group({ title: titleOf(item) }) : m.m_shoes_place_list({ title: titleOf(item) });
+}
+
+/** Что не даст сохранить — теми же словами, что и отказ модуля. */
+export const PROBLEMS: Record<ProblemKind, () => string> = {
+	emptyRule: m.m_shoes_field_rule_empty,
+	noTarget: m.m_shoes_field_target,
+	noMembers: m.m_shoes_field_group,
+	noUrl: m.m_shoes_field_list,
+	shortInterval: m.m_shoes_field_interval,
+	noDns: m.m_shoes_field_dns,
+};
