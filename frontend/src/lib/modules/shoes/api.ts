@@ -97,6 +97,8 @@ export interface ShoesState {
 	ruleLists: { tag: string; ranges: number; unrouted: number; omitted: number; routes: number; overLimit: boolean }[];
 	listsOverLimit: { tag: string; routes: number }[];
 	ruleListsError: Problem | null;
+	/** Маршруты не такие, как нужно, и до следующего повода не пишутся; прежние версии модуля поля не дают. */
+	routesError?: Problem | null;
 	ruleCacheError: Problem | null;
 	unrouted: Unrouted[];
 	blocked: string[];

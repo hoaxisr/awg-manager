@@ -6,7 +6,7 @@
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { ApiError } from '$lib/api/core';
 	import type { ShoesState } from './api';
-	import { errorText, holderName, lastErrorView } from './errors';
+	import { errorText, holderName, lastErrorView, routesErrorText } from './errors';
 	import type { Draft } from './model';
 	import Notice from './Notice.svelte';
 	import { mode, warnings } from './view';
@@ -141,6 +141,10 @@
 	</Notice>
 {/if}
 
+{#if s.routesError}
+	<Notice tone="warn" details={s.routesError.message}>{routesErrorText(s.routesError)}</Notice>
+{/if}
+
 {#each s.listsOverLimit as over (over.tag)}
 	<Notice tone="warn" text={m.m_shoes_over_limit_text()}>
 		{m.m_shoes_over_limit({ title: titleOf(over.tag), routes: over.routes, limit: s.listRouteLimit })}
@@ -160,7 +164,8 @@
 	</Notice>
 {/if}
 
-{#if s.pendingRoutes > 0}
+<!-- С отказом запись стоит до следующего повода. -->
+{#if s.pendingRoutes > 0 && !s.routesError}
 	<p class="pending kv-muted" role="status">{m.m_shoes_pending_routes({ count: s.pendingRoutes })}</p>
 {/if}
 

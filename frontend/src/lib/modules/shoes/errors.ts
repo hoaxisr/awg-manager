@@ -169,3 +169,17 @@ export function cacheErrorText(p: Problem, titleOf: (tag: string) => string): st
 	if (p.code === 'notSaved' && p.list) return m.m_shoes_cache_not_saved({ title: titleOf(p.list) });
 	return m.m_shoes_cache_other();
 }
+
+/** Почему маршруты не такие, как нужно (`routesError`). */
+export function routesErrorText({ code }: Problem): string {
+	switch (code) {
+		case 'notAdded':
+			return m.m_shoes_routes_not_added();
+		case 'notRemoved':
+			return m.m_shoes_routes_not_removed();
+		case 'notRecorded':
+			return m.m_shoes_routes_not_recorded();
+		default:
+			return m.m_shoes_routes_other();
+	}
+}

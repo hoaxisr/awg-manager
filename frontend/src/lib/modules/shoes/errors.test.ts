@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import type { ShoesState } from './api';
-import { cacheErrorText, errorText, lastErrorView, moduleDown, unroutedText } from './errors';
+import { cacheErrorText, errorText, lastErrorView, moduleDown, routesErrorText, unroutedText } from './errors';
 import { shoesState, STATE_LIST_FAILED } from './fixtures.test-helper';
 
 const SERVER = 'server words';
@@ -201,6 +201,17 @@ describe('shoes errors: warnings', () => {
 			'На диске мало места: списки не сохраняются, без интернета маршрутизация не запустится',
 			'Список «<ads>» не сохранился на диск',
 			'Списки не сохраняются на диск',
+		]);
+	});
+
+	// Коды — BEHAVIOR.md модуля, B61.
+	it('every way the routes fail has its words', () => {
+		const words = ['notAdded', 'notRemoved', 'notRecorded', 'later'].map((code) => routesErrorText({ code, message: SERVER }));
+		expect(words).toEqual([
+			'Роутер не принял часть маршрутов: эти адреса идут мимо туннеля',
+			'Роутер не убрал часть ненужных маршрутов: эти адреса ещё идут через туннель',
+			'Маршруты верны, но запись о них не сохранилась на диск',
+			'Маршруты записаны не полностью: часть адресов может идти мимо туннеля',
 		]);
 	});
 });

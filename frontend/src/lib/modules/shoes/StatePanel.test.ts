@@ -172,6 +172,23 @@ describe('shoes state panel', () => {
 		expect(text()).not.toContain('не открываются совсем');
 	});
 
+	it('routes the router refused are told with the reason, and the writing is not shown as going on', async () => {
+		const routesError = { code: 'notAdded', message: 'the router refused 192.0.2.0/24', list: null };
+		const { rerender } = show(shoesState({ routesError, pendingRoutes: 3 }));
+		const plate = screen.getByText('Роутер не принял часть маршрутов: эти адреса идут мимо туннеля').closest<HTMLElement>('.notice')!;
+		expect(plate).toHaveClass('warn');
+		expect(plate.querySelector('details')).not.toHaveAttribute('open');
+		expect(plate.querySelector('details')).toHaveTextContent('the router refused 192.0.2.0/24');
+		expect(text()).not.toContain('Записываются маршруты');
+
+		await rerender({ state: shoesState({ routesError: null, pendingRoutes: 3 }) });
+		expect(text()).toContain('Записываются маршруты, осталось 3');
+		// Прежний модуль поля не даёт.
+		await rerender({ state: shoesState({ pendingRoutes: 3 }) });
+		expect(text()).toContain('Записываются маршруты, осталось 3');
+		expect(document.querySelector('.notice.warn')).toBeNull();
+	});
+
 	it('rules that miss the tunnel are named by their rows in the draft', () => {
 		const d = draftOf(model({ rules: [rule({ ipCidrs: ['0.0.0.0/0'] }), rule(), rule()] }));
 		const u = { rule: 0, ruleSet: null, ranges: ['0.0.0.0/0'], count: 1, code: 'defaultRoute' as const, reason: 'r' };
