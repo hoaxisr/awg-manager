@@ -1,19 +1,25 @@
 use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::RangeInclusive;
 
 use awgm_proto::name::ModuleName;
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::tunnel::record::Records;
 
 /// Версия схемы `core.json`. Смена формата без миграции = отказ загрузки (storage B6).
 pub const CORE_SCHEMA: u32 = 1;
 
-/// Содержимое `core.json`. Настройки добавляет P4.
+/// Содержимое `core.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoreData {
     // Приватное и без сеттера: мутатор `update` не может сменить схему — держит компилятор.
     schema: u32,
+    /// Настройки по умолчанию не пишутся: файл без них остаётся прежним.
+    #[serde(default, skip_serializing_if = "Settings::is_default")]
+    pub settings: Settings,
     #[serde(default)]
     pub tunnels: Records,
     /// Группа взаимоисключения → модуль с правом (`module/exclusive.rs`).
@@ -23,17 +29,114 @@ pub struct CoreData {
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, tunnels: Records::default(), exclusive: BTreeMap::new() }
+        Self { schema: CORE_SCHEMA, settings: Settings::default(), tunnels: Records::default(), exclusive: BTreeMap::new() }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Settings {
+    pub auth: AuthSettings,
+}
+
+impl Settings {
+    fn is_default(&self) -> bool {
+        *self == Settings::default()
+    }
+}
+
+/// Пределы срока сессии (B6). Правка проверяет их сама: значение вне пределов `core.json` потом не
+/// прочитает.
+pub const SESSION_TTL_HOURS: RangeInclusive<u16> = 1..=720;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "camelCase")]
+pub struct AuthSettings {
+    #[serde(deserialize_with = "ttl_hours")]
+    pub session_ttl_hours: u16,
+    /// sha256 ключа API, hex; нет — ключ не выпущен.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_hash: Option<String>,
+}
+
+impl Default for AuthSettings {
+    fn default() -> Self {
+        Self { session_ttl_hours: 24, api_key_hash: None }
+    }
+}
+
+/// Вручную: хэш ключа не печатается.
+impl fmt::Debug for AuthSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthSettings").field("session_ttl_hours", &self.session_ttl_hours).field("api_key", &self.api_key_hash.is_some()).finish()
+    }
+}
+
+/// serde пути поля не даёт, а файл правят и руками: путь — в тексте отказа.
+fn ttl_hours<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    let at = |e: &dyn fmt::Display| D::Error::custom(format_args!("settings.auth.sessionTtlHours: {e}"));
+    let v = u16::deserialize(d).map_err(|e| at(&e))?;
+    if SESSION_TTL_HOURS.contains(&v) { Ok(v) } else { Err(at(&format_args!("{v} вне {}…{}", SESSION_TTL_HOURS.start(), SESSION_TTL_HOURS.end()))) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_devkit::TmpDir;
+    use awgm_store::{StoreError, StoreHandle};
+    use serde_json::{Value, json};
 
     #[test]
     fn core_data_default_carries_schema() {
         let v = serde_json::to_value(CoreData::default()).unwrap();
         assert_eq!(v["schema"], CORE_SCHEMA);
+    }
+
+    async fn load(settings: Option<Value>) -> Result<StoreHandle<CoreData>, StoreError> {
+        let d = TmpDir::new("settings");
+        let mut v = json!({"schema": CORE_SCHEMA, "tunnels": {}});
+        if let Some(s) = settings {
+            v["settings"] = s;
+        }
+        std::fs::write(d.join("core.json"), v.to_string()).unwrap();
+        awgm_store::load(d.join("core.json"), CORE_SCHEMA, |m| crate::log::warn(m))
+    }
+
+    #[tokio::test]
+    async fn settings_default_and_roundtrip() {
+        let d = load(None).await.unwrap().get();
+        assert_eq!((d.settings.auth.session_ttl_hours, &d.settings.auth.api_key_hash), (24, &None));
+        // Ничего не задано — в файл не пишется ничего.
+        assert!(serde_json::to_value(&*d).unwrap().get("settings").is_none());
+
+        for settings in [json!({"auth": {"sessionTtlHours": 1, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 720}}), json!({"auth": {"sessionTtlHours": 24, "apiKeyHash": "ab"}})] {
+            let d = load(Some(settings.clone())).await.unwrap().get();
+            assert_eq!(serde_json::to_value(&*d).unwrap()["settings"], settings);
+        }
+        // Неполные секции — остальное по умолчанию.
+        for settings in [json!({}), json!({"auth": {}})] {
+            assert_eq!(load(Some(settings)).await.unwrap().get().settings, Settings::default());
+        }
+
+        for (settings, want) in [
+            (json!({"auth": {"sessionTtlHours": 0}}), "settings.auth.sessionTtlHours: 0 вне 1…720"),
+            (json!({"auth": {"sessionTtlHours": 721}}), "settings.auth.sessionTtlHours: 721 вне 1…720"),
+            (json!({"auth": {"sessionTtlHours": 70000}}), "settings.auth.sessionTtlHours: "),
+            (json!({"auth": {"sessionTtlHours": "24"}}), "settings.auth.sessionTtlHours: "),
+            (json!({"auth": {"bogusField": 1}}), "bogusField"),
+            (json!({"bogusField": 1}), "bogusField"),
+        ] {
+            let r = load(Some(settings)).await;
+            assert!(matches!(&r, Err(StoreError::Parse { msg, .. }) if msg.contains(want)), "{:?}", r.err());
+        }
+    }
+
+    // Мутация: производный `Debug` → хэш в выводе, красный.
+    #[test]
+    fn settings_debug_hides_key_hash() {
+        let mut d = CoreData::default();
+        d.settings.auth.api_key_hash = Some("cafebabe".into());
+        let text = format!("{d:?}");
+        assert!(text.contains("api_key: true") && !text.contains("cafebabe"), "{text}");
     }
 }

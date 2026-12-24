@@ -110,7 +110,7 @@ impl Clients {
 }
 
 /// Отказ, который засчитал роутер.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
     /// Секунды `CLOCK_BOOTTIME`.
     pub at: u64,
