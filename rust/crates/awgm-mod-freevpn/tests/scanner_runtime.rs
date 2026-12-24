@@ -877,7 +877,7 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     assert_eq!(scan_val["data"]["truncated"], true);
     let kept_hits = scan_val["data"]["hits"].as_array().unwrap().len();
     assert!(
-        kept_hits >= 100 && kept_hits < 300,
+        (100..300).contains(&kept_hits),
         "двоичный поиск должен сохранять максимум помещающихся находок, а не сбрасывать половину: {kept_hits}"
     );
 
