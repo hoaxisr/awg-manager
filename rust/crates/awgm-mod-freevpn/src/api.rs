@@ -585,9 +585,11 @@ async fn account_import(
     let now = unix_now();
 
     let account = spawn_op(st, move |st| async move {
-        let account = {
+        let mut drafted = false;
+        let result: Result<PublicWarpAccount, FreeVpnError> = async {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
+            drafted = data.pending_create.is_some() || data.pending_register.is_some();
             let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let raw = body.raw;
@@ -615,12 +617,17 @@ async fn account_import(
                 }
                 Ok(account)
             })
-            .await?
-        };
+            .await
+        }
+        .await;
 
-        // Только удачный импорт: отклонённый мог возвращать в работу ждущую снятия регистрацию —
-        // снимать её в ответ нельзя. Маршрут импорта уже в `config.warpApiRoute`.
-        st.wake_retire(None);
+        // Отклонённый импорт мог возвращать в работу ждущую снятия регистрацию — снимать её в ответ
+        // нельзя. Но черновик, перенесённый в очередь этим же запросом, больше никто не разбудит.
+        // Маршрут импорта уже в `config.warpApiRoute`.
+        if result.is_ok() || drafted {
+            st.wake_retire(None);
+        }
+        let account = result?;
         st.publish("account_imported").await;
         Ok(account)
     })

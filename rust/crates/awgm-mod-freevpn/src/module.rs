@@ -41,7 +41,8 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
             route = more.or(route);
         }
         let mut holders = BTreeSet::new();
-        for acct in st.data().pending_retire {
+        let ids: Vec<String> = st.data().pending_retire.iter().map(|a| a.id.clone()).collect();
+        for id in ids {
             if st.fetch.is_stopped() {
                 break;
             }
@@ -54,6 +55,10 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
                     ));
                     break;
                 }
+            };
+            // Запись — свежая: за проход её могли вернуть импортом и сменить ей ключ.
+            let Some(acct) = st.data().pending_retire.into_iter().find(|a| a.id == id) else {
+                continue;
             };
             let owners = warp::key_owners_in_list(
                 snapshot.tunnels(),

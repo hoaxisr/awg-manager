@@ -1063,10 +1063,19 @@ async fn freevpn_request_route_survives_ready_window() {
     assert_eq!(calls[0]["interface"], "wg0");
 }
 
-// B62: остаток неудачной регистрации снимается маршрутом той операции, что его нашла.
+// B62: остаток неудачной регистрации снимается маршрутом той операции, что его нашла; отклонённый
+// импорт снятие ждущих не будит, но найденный им остаток — будит.
 #[tokio::test]
 async fn freevpn_leftover_registration_retired_via_request_route() {
-    for (n, path) in ["register", "delete"].into_iter().enumerate() {
+    let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
+    for (n, (path, body, want, iface)) in [
+        ("register", route.clone(), 200, json!("wg0")),
+        ("delete", route, 200, json!("wg0")),
+        ("import", json!({"raw": "мусор"}), 400, Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut h = H::new(&format!("fv-leftover-{n}")).await;
         let broken = Arc::new(AtomicBool::new(true));
         let broken_in = broken.clone();
@@ -1090,9 +1099,8 @@ async fn freevpn_leftover_registration_retired_via_request_route() {
 
         broken.store(false, Ordering::SeqCst);
         let before = fs.calls().len();
-        let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
-        let (status, v) = h.post(&format!("/api/m/freevpn/account/{path}"), &route).await;
-        assert_eq!(status, 200, "{path}: {v}");
+        let (status, v) = h.post(&format!("/api/m/freevpn/account/{path}"), &body).await;
+        assert_eq!(status, want, "{path}: {v}");
         wait_event_reason(&mut events_rx, "account_retired").await;
         assert_eq!(m.stop().await, exit::OK);
         let deletes: Vec<Value> = fs.calls()[before..]
@@ -1100,7 +1108,7 @@ async fn freevpn_leftover_registration_retired_via_request_route() {
             .filter(|c| c["method"] == "DELETE")
             .map(|c| c["interface"].clone())
             .collect();
-        assert_eq!(deletes, [json!("wg0")], "{path}");
+        assert_eq!(deletes, [iface], "{path}");
     }
 }
 
