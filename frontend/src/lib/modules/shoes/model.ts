@@ -1,0 +1,255 @@
+// Черновик модели маршрутизации: правки меняют только свои ключи, остальное уходит обратно как пришло.
+import { isIPv4 } from '$lib/utils/cidr';
+import { isIPv6Entry } from '$lib/utils/ipFamily';
+import type { Model, Rule, RuleSet, Target } from './api';
+
+export interface Draft {
+	model: Model;
+	/** `ruleKeys[i]` — номер правила `i` в сохранённой модели; `null` — новое. */
+	ruleKeys: (number | null)[];
+}
+
+export type Place = { section: 'rules' | 'groups' | 'lists' | 'advanced' | 'model'; index?: number; field?: string };
+
+export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns';
+
+export interface Parsed {
+	values: string[];
+	errors: { line: number; text: string }[];
+}
+
+/** Каталог копий по умолчанию — `RULE_CACHE_DIR` модуля. */
+const CACHE_DIR = 'shoes-rules';
+/** Чаще хранимые списки не обновляются, секунды — `MIN_CACHED_INTERVAL` модуля. */
+const MIN_CACHED_INTERVAL = 6 * 3600;
+
+export function draftOf(base: Model): Draft {
+	return { model: base, ruleKeys: base.rules.map((_, i) => i) };
+}
+
+/** Порядок ключей не важен, порядок массивов важен; ключ с `undefined` — всё равно что без ключа: в запрос он не попадёт. */
+export function sameModel(a: Model, b: Model): boolean {
+	return same(a, b);
+}
+
+function same(a: unknown, b: unknown): boolean {
+	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
+	if (!isRecord(a) || !isRecord(b)) return a === b;
+	return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) => same(a[k], b[k]));
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+	return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+const patch = (d: Draft, changes: Partial<Model>): Draft => ({ ...d, model: { ...d.model, ...changes } });
+
+export function moveRule(d: Draft, i: number, by: -1 | 1): Draft {
+	const to = i + by;
+	if (to < 0 || to >= d.model.rules.length) return d;
+	const swap = <T>(list: T[]) => {
+		const next = [...list];
+		[next[i], next[to]] = [next[to], next[i]];
+		return next;
+	};
+	return { model: { ...d.model, rules: swap(d.model.rules) }, ruleKeys: swap(d.ruleKeys) };
+}
+
+/** `i === null` — новое правило, в конец. Правку собирать из прежнего правила: `{ ...rule, … }`. */
+export function putRule(d: Draft, i: number | null, rule: Rule): Draft {
+	if (i === null) return { model: { ...d.model, rules: [...d.model.rules, rule] }, ruleKeys: [...d.ruleKeys, null] };
+	return patch(d, { rules: d.model.rules.map((r, n) => (n === i ? rule : r)) });
+}
+
+export function removeRule(d: Draft, i: number): Draft {
+	return keepRules(d, (_, n) => n !== i);
+}
+
+function keepRules(d: Draft, keep: (r: Rule, i: number) => boolean): Draft {
+	const kept = d.model.rules.map(keep);
+	return {
+		model: { ...d.model, rules: d.model.rules.filter((_, i) => kept[i]) },
+		ruleKeys: d.ruleKeys.filter((_, i) => kept[i]),
+	};
+}
+
+/** Поле «Сайты» — имена с поддоменами; точные имена (`domains`) правятся своим полем. */
+export function withSites(rule: Rule, sites: string[]): Rule {
+	return { ...rule, domainSuffixes: sites };
+}
+
+/** По одному в строке; запятые и пробелы внутри строки тоже разделяют. */
+function parse(text: string, read: (token: string) => string | null): Parsed {
+	const values = new Set<string>();
+	const errors: Parsed['errors'] = [];
+	text.split('\n').forEach((line, i) => {
+		for (const token of line.split(/[\s,;]+/).filter(Boolean)) {
+			const value = read(token);
+			if (value === null) errors.push({ line: i + 1, text: token });
+			else values.add(value);
+		}
+	});
+	return { values: [...values], errors };
+}
+
+export function parseSites(text: string): Parsed {
+	return parse(text, site);
+}
+
+function site(token: string): string | null {
+	const host = token
+		.replace(/^([a-z][a-z0-9+.-]*:)?\/\//i, '')
+		.replace(/[/?#].*$/, '')
+		.replace(/:\d+$/, '')
+		.replace(/^(\*?\.)/, '')
+		.replace(/\.$/, '');
+	const name = ascii(host)?.toLowerCase();
+	if (!name || name.length > 253) return null;
+	const labels = name.split('.');
+	// Имя с числом на конце — это адрес: ему место в «Адресах и подсетях».
+	if (/^\d+$/.test(labels[labels.length - 1])) return null;
+	return labels.every((l) => /^[a-z0-9_-]{1,63}$/.test(l)) ? name : null;
+}
+
+/** Имя с буквами не из ASCII — в punycode: другого модуль не принимает. */
+function ascii(host: string): string | null {
+	if (/^[\x21-\x7e]*$/.test(host)) return host;
+	try {
+		return new URL(`http://${host}`).hostname;
+	} catch {
+		return null;
+	}
+}
+
+export function parseNets(text: string): Parsed {
+	return parse(text, (token) => (isNet(token) ? token : null));
+}
+
+function isNet(token: string): boolean {
+	if (token.includes(':')) return isIPv6Entry(token);
+	const [address, prefix, ...rest] = token.split('/');
+	return rest.length === 0 && isIPv4(address) && (prefix === undefined || (/^\d{1,2}$/.test(prefix) && Number(prefix) <= 32));
+}
+
+/** Правило без условий; «только QUIC» условием здесь не считается: такое правило ловит весь QUIC. */
+export function emptyRule(r: Rule): boolean {
+	return [r.sources, r.domains, r.domainSuffixes, r.ipCidrs, r.ruleSets].every((x) => x.length === 0);
+}
+
+const indexes = <T>(list: T[], is: (x: T) => boolean): number[] => list.flatMap((x, i) => (is(x) ? [i] : []));
+
+export function listUsers(m: Model, tag: string): number[] {
+	return indexes(m.rules, (r) => r.ruleSets.includes(tag));
+}
+
+export function groupUsers(m: Model, tag: string): { rules: number[]; fallback: boolean } {
+	const uses = (t: Target) => typeof t === 'object' && 'group' in t && t.group === tag;
+	return { rules: indexes(m.rules, (r) => uses(r.target)), fallback: uses(m.fallback) };
+}
+
+/** Снимает список с правил; правило, оставшееся без условий, удаляется. `removedRules` — номера в `d`. */
+export function removeList(d: Draft, tag: string): { draft: Draft; removedRules: number[] } {
+	const without = (r: Rule): Rule => ({ ...r, ruleSets: r.ruleSets.filter((x) => x !== tag) });
+	const users = listUsers(d.model, tag);
+	const removedRules = users.filter((i) => emptyRule(without(d.model.rules[i])));
+	const cleared = patch(d, {
+		ruleSets: d.model.ruleSets.filter((s) => s.tag !== tag),
+		rules: d.model.rules.map((r, i) => (users.includes(i) ? without(r) : r)),
+	});
+	return { draft: keepRules(cleared, (_, i) => !removedRules.includes(i)), removedRules };
+}
+
+/** `null`, пока на группу есть ссылки: другое направление выбирает пользователь. */
+export function removeGroup(d: Draft, tag: string): Draft | null {
+	const users = groupUsers(d.model, tag);
+	if (users.rules.length > 0 || users.fallback) return null;
+	return patch(d, { groups: d.model.groups.filter((g) => g.tag !== tag) });
+}
+
+/** Списки с одним адресом и форматом скачиваются один раз: интервал и туннель у них общие, иначе модуль откажет. */
+export function saveList(d: Draft, set: RuleSet): Draft {
+	const { updateInterval, via } = set;
+	const twin = (s: RuleSet) => s.url === set.url && s.format === set.format;
+	const known = d.model.ruleSets.some((s) => s.tag === set.tag);
+	const others = d.model.ruleSets.map((s) => (s.tag === set.tag ? set : twin(s) ? { ...s, updateInterval, via } : s));
+	return patch(d, { ruleSets: known ? others : [...others, set] });
+}
+
+export function twinOf(m: Model, url: string, format: RuleSet['format'], exceptTag?: string): RuleSet | null {
+	return m.ruleSets.find((s) => s.url === url && s.format === format && s.tag !== exceptTag) ?? null;
+}
+
+export function newTag(prefix: 'list' | 'group', taken: string[]): string {
+	let n = 1;
+	while (taken.includes(`${prefix}-${n}`)) n++;
+	return `${prefix}-${n}`;
+}
+
+/** Каталог, заданный не здесь, не трогается: снять и поставить галочку — вернуть его. */
+export function setCache(d: Draft, on: boolean, base: Model): Draft {
+	return patch(d, { ruleCacheDir: on ? (d.model.ruleCacheDir ?? base.ruleCacheDir ?? CACHE_DIR) : null });
+}
+
+export function dnsFromText(text: string): string[] {
+	const tokens = text.split(/[\s,;]+/).filter(Boolean);
+	// Адрес IPv6 в URL — в скобках.
+	return tokens.map((t) => (t.includes('://') ? t : `udp://${isIPv6Entry(t) ? `[${t}]` : t}`));
+}
+
+export function dnsToText(servers: string[]): string {
+	return servers.map((s) => s.replace(/^udp:\/\/(.+)$/, '$1').replace(/^\[([^\]]+)\]$/, '$1')).join(', ');
+}
+
+/** Подсказки до отправки; остальное называет модуль (`details.field`). */
+export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
+	const found: { place: Place; kind: ProblemKind }[] = [];
+	m.rules.forEach((r, index) => {
+		// Правило «весь QUIC» модуль принимает.
+		if (emptyRule(r) && !r.quic) found.push({ place: { section: 'rules', index }, kind: 'emptyRule' });
+		if (noTarget(r.target)) found.push({ place: { section: 'rules', index, field: 'target' }, kind: 'noTarget' });
+	});
+	if (noTarget(m.fallback)) found.push({ place: { section: 'rules', field: 'fallback' }, kind: 'noTarget' });
+	m.groups.forEach((g, index) => {
+		if (g.members.length === 0) found.push({ place: { section: 'groups', index, field: 'members' }, kind: 'noMembers' });
+	});
+	m.ruleSets.forEach((s, index) => {
+		if (s.url.trim() === '') found.push({ place: { section: 'lists', index, field: 'url' }, kind: 'noUrl' });
+		if (m.ruleCacheDir !== null && tooOften(s.updateInterval)) {
+			found.push({ place: { section: 'lists', index, field: 'updateInterval' }, kind: 'shortInterval' });
+		}
+	});
+	if (m.dnsServers.length === 0) found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' });
+	return found;
+}
+
+/** Направление ещё не выбрано — пустой id туннеля или тег группы. */
+export function noTarget(t: Target): boolean {
+	return typeof t === 'object' && ('tunnel' in t ? t.tunnel : t.group) === '';
+}
+
+const UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+
+function tooOften(interval: string | null): boolean {
+	const [, number, unit] = /^(\d+)([smhd])$/.exec(interval ?? '') ?? [];
+	return number !== undefined && Number(number) * UNIT[unit] < MIN_CACHED_INTERVAL;
+}
+
+const ROWS: Record<string, Place['section']> = { rules: 'rules', groups: 'groups', ruleSets: 'lists' };
+
+/** Место из `details.field` модуля. Номер — в отправленной модели, то есть строка черновика на миг отправки. */
+export function fieldPlace(field: string | undefined): Place {
+	const [, list, index, own] = /^(rules|groups|ruleSets|rewrites)\[(\d+)\](?:\.(\w+))?$/.exec(field ?? '') ?? [];
+	if (list === 'rewrites') return { section: 'advanced', index: Number(index), field: own ? `rewrites.${own}` : 'rewrites' };
+	if (list) return { section: ROWS[list], index: Number(index), ...(own ? { field: own } : {}) };
+	switch (field) {
+		case 'fallback':
+			return { section: 'rules', field };
+		case 'dnsServers':
+		case 'fakeIp.ipv4Range':
+		case 'fakeIp.ipv6Range':
+		case 'ruleCacheDir':
+			return { section: 'advanced', field };
+		default:
+			return { section: 'model' };
+	}
+}
