@@ -77,6 +77,7 @@ pub async fn run(
         run_dir: env.run_dir.clone(),
         data_dir,
         validating: Arc::default(),
+        selecting: Arc::default(),
         firc,
     });
     let server = serve(listener, app);

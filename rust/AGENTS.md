@@ -33,7 +33,7 @@ rust/
   crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
   crates/awgm-mod-firc/  FIRC module: wired to the core, reports the package status; does not start
                          fircd yet
-  crates/awgm-mod-terminal/  router shell on a panel page: session, WebSocket, close; no page yet
+  crates/awgm-mod-terminal/  router shell: session, WebSocket, close; page `/terminal`
   crates/awgm-mod-mcp/   MCP module: wired to the core, settings and key API; request admission and
                          tool catalogue are not served yet (no MCP transport)
   crates/awgm-mod-shoes/     `shoes` engine module: model, TUN interface and routes, runs the `shoes`

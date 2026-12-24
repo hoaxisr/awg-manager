@@ -30,6 +30,7 @@ use crate::controller::{Client, ControllerError, Delay, latency};
 use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Model};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::firc::{self, Firc};
+use crate::log;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 
@@ -48,6 +49,8 @@ pub struct St {
     pub data_dir: PathBuf,
     /// One validation at a time: they share a file.
     pub validating: Arc<tokio::sync::Mutex<()>>,
+    /// One choice at a time: shoes and the data file end with the same one.
+    pub selecting: Arc<tokio::sync::Mutex<()>>,
     pub firc: Firc,
 }
 
@@ -213,12 +216,18 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         Ok(state) if state.holder.is_none() => {
             let firc = st.firc.clone();
             let locked = blocking(move || firc.locked()).await?;
-            RightOut {
-                lock: matches!(locked, Ok(true)).then(|| firc::TITLE.to_owned()),
-                error: locked
-                    .err()
-                    .map(|e| format!("the lock of FIRC was not read: {e}")),
-                ..RightOut::default()
+            // Asked after the lock was read: it is the module's own command
+            // that holds it (B55). Its end is published.
+            if lock(&st.shared).releasing {
+                RightOut::default()
+            } else {
+                RightOut {
+                    lock: matches!(locked, Ok(true)).then(|| firc::TITLE.to_owned()),
+                    error: locked
+                        .err()
+                        .map(|e| format!("the lock of FIRC was not read: {e}")),
+                    ..RightOut::default()
+                }
             }
         }
         Ok(state) => {
@@ -492,8 +501,9 @@ async fn select(
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
     let SelectIn { group, tunnel } = body(raw)?;
-    let model = st.store.get().model.clone();
-    let Some(found) = model.groups.iter().find(|g| g.tag == group) else {
+    let _turn = st.selecting.lock().await;
+    let data = st.store.get();
+    let Some(found) = data.model.groups.iter().find(|g| g.tag == group) else {
         return Err(Fail::common(Code::NotFound, "there is no such group"));
     };
     if found.kind != GroupKindModel::Selector {
@@ -507,23 +517,39 @@ async fn select(
         return Err(Fail::common(Code::NotFound, "the group has no such member"));
     }
     let client = client(&st)?;
-    let member = format!("{GROUP_PREFIX}{tunnel}");
-    let selector = group.clone();
-    blocking(move || client.select(&selector, &member))
-        .await?
-        .map_err(engine_error)?;
+    let put = async |member: &TunnelId| {
+        let (client, group) = (Arc::clone(&client), group.clone());
+        let member = format!("{GROUP_PREFIX}{member}");
+        blocking(move || client.select(&group, &member)).await
+    };
+    put(&tunnel).await?.map_err(engine_error)?;
     // What shoes keeps of it is gone with the next start of the module.
+    let (of, to) = (group.clone(), tunnel.clone());
     let kept = st.store.update(move |data| {
-        data.choices.insert(group, tunnel);
+        data.choices.insert(of, to);
         Ok::<(), std::convert::Infallible>(())
     });
-    match kept.await {
+    let error = match kept.await {
         Ok(_) => {
             manager::publish_async(&st.core, manager::STATE).await;
-            Ok(StatusCode::NO_CONTENT)
+            return Ok(StatusCode::NO_CONTENT);
         }
         Err(UpdateError::Rejected(never)) => match never {},
-        Err(UpdateError::Io(e)) => Err(Fail::common(Code::Internal, e.to_string())),
-        Err(UpdateError::Closed) => Err(manager::gone()),
-    }
+        Err(UpdateError::Io(e)) => e,
+        // The module stops, and shoes with it.
+        Err(UpdateError::Closed) => return Err(manager::gone()),
+    };
+    // The state gives the choice of the file, so shoes goes back to it.
+    let choices = data.model.choices(&data.choices);
+    let before = choices.get(&group).expect("the group has a member");
+    let Err(e) = put(before).await? else {
+        let message = format!("the choice was not written, {before} stays in use: {error}");
+        return Err(Fail::common(Code::Internal, message));
+    };
+    let message = format!(
+        "the choice was not written: {error}. shoes did not go back to {before}: {e}. {tunnel} is \
+         in use until routing is disabled and enabled again, or the module is restarted"
+    );
+    log::warn(&message);
+    Err(Fail::module(500, "shoes.choice_not_kept", message))
 }

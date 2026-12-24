@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use awgm_proto::tunnel::TunnelId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::{
     Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, PRIVATE_RANGES, Rewrite, Rule,
@@ -175,7 +175,11 @@ pub enum GroupKindModel {
 pub struct GroupModel {
     pub tag: String,
     /// The name the user reads; shoes gets the tag only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "trimmed",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub title: Option<String>,
     pub kind: GroupKindModel,
     pub members: Vec<TunnelId>,
@@ -194,7 +198,11 @@ pub enum ListFormat {
 pub struct RuleSetModel {
     pub tag: String,
     /// As [`GroupModel::title`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "trimmed",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub title: Option<String>,
     pub url: String,
     pub format: ListFormat,
@@ -207,7 +215,14 @@ pub struct RuleSetModel {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RewriteModel {
     pub pattern: String,
-    pub addresses: Vec<IpAddr>,
+    /// IP addresses.
+    pub addresses: Vec<String>,
+}
+
+/// A title without the spaces around it.
+fn trimmed<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    let title = Option::<String>::deserialize(from)?;
+    Ok(title.map(|t| t.trim().to_owned()))
 }
 
 /// The name shoes gets for `set`, which is how it reports the list: the first
@@ -400,6 +415,21 @@ impl Model {
         for (index, group) in self.groups.iter().enumerate() {
             check_title(group.title.as_deref(), &format!("groups[{index}]"))?;
         }
+        let mut rewrites = Vec::new();
+        for (index, rewrite) in self.rewrites.iter().enumerate() {
+            let address = |text: &String| {
+                text.parse::<IpAddr>().map_err(|_| {
+                    Invalid::at(
+                        format!("rewrites[{index}].addresses"),
+                        format!("{text:?} is not an IP address"),
+                    )
+                })
+            };
+            rewrites.push(Rewrite {
+                pattern: rewrite.pattern.clone(),
+                addresses: rewrite.addresses.iter().map(address).collect::<Result<_, _>>()?,
+            });
+        }
         let target = |target: &TargetModel| match target {
             TargetModel::Direct => Target::Direct,
             TargetModel::Block => Target::Block,
@@ -443,14 +473,7 @@ impl Model {
             },
             dns: Dns {
                 servers: self.dns_servers.clone(),
-                rewrites: self
-                    .rewrites
-                    .iter()
-                    .map(|rewrite| Rewrite {
-                        pattern: rewrite.pattern.clone(),
-                        addresses: rewrite.addresses.clone(),
-                    })
-                    .collect(),
+                rewrites,
                 fake_ip: self.fake_ip.enabled.then(|| FakeIp {
                     ipv4_range: self.fake_ip.ipv4_range.clone(),
                     ipv6_range: self.fake_ip.ipv6_range.clone(),

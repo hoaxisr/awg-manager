@@ -96,6 +96,8 @@ pub struct Shared {
     pub snapshot: Snapshot,
     /// The controller of the shoes that runs and has answered.
     pub client: Option<Arc<Client>>,
+    /// `fircd --release` runs, with the lock of FIRC (B55).
+    pub releasing: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -438,6 +440,7 @@ impl Manager {
             };
             let changed = shared.snapshot != snapshot;
             shared.snapshot = snapshot;
+            shared.releasing = self.releasing.is_some();
             changed
         };
         if changed || command {

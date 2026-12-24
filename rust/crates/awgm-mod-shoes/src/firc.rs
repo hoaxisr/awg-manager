@@ -36,6 +36,9 @@ impl Default for Firc {
 impl Firc {
     /// Whether somebody holds the lock now. Read from the kernel's list, not
     /// tried: a `fircd` that starts while the lock is tried would give up.
+    ///
+    /// Holds for a lock on tmpfs, as `/tmp` of the router is: on btrfs `stat`
+    /// gives another device than the list has, and the answer is always no.
     pub fn locked(&self) -> io::Result<bool> {
         let file = match fs::metadata(&self.lock) {
             Ok(file) => file,

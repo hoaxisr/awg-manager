@@ -24,10 +24,14 @@ is built for `mipsel`, `mips` and `aarch64`
 takes a configuration of the module, starts and carries a connection, the MIPS
 ones under QEMU.
 Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the
-core's and not there yet. **The module may be tried on a test router.** It has
-not been tried on any, and the wait of up to 15 s at a first start (B58) is
-unmeasured there. That `reject` acts only while nothing holds the TUN was checked
-on a KN-1810 without shoes (Q17).
+core's and not there yet. The module was run on a KN-1810 (`mipsel`, 5.02.C.2)
+with `0.3.8-awgm.5` on 2026-12-24: enable, disable, Fake DNS, each kind of
+target, a rule list, a shoes that is killed, a tunnel that stops; ready in 2 s at
+a first start without lists. **Not tried on a router:** `mips` and `aarch64`, the
+IPv6 pool, a reboot, the limit of 2000 routes (B62), a start from kept lists
+without the network (B56), a first start with a list to download (B58), and
+`right.lock` before an enable (B49). That `reject` acts only while nothing holds
+the TUN was checked there without shoes (Q17).
 B1-B37 cover the library part, B38-B65 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
@@ -303,9 +307,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   tunnel, and the module writes `selections.json` from there, mode 0600, before
   it starts shoes; a shoes that is restarted by itself keeps its own file. It
   survives a restart of the module and a reboot. A choice whose group or member
-  is gone from the model stays in the data file, as in that of shoes. Failure:
-  a choice that shoes took and the data file did not is answered 500 and lasts
-  until the next start of the module. The file holds
+  is gone from the model stays in the data file, as in that of shoes. Choices
+  are made one at a time. Failure: when the data file is not written, shoes is
+  given the previous member again and the answer is 500 `internal`: nothing has
+  changed. When shoes does not take that either, the answer is 500
+  `shoes.choice_not_kept`: the new member is in use until routing is disabled
+  and enabled again or the module is restarted, and the state names the previous
+  one meanwhile. The file holds
   only the choices made by the user, by group and member name (shoes
   `src/control/store.rs`). It is kept when groups change: shoes ignores a choice
   for a group or a member that is gone and takes the first member
@@ -413,7 +421,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56),
   `owned` (the interface and the routes, B50, B51) and `choices` (the selectors,
   B34). A group and a rule set may have a `title`, the name the user reads: 1-64
-  characters, none of them a control one, and no key when there is none. It is
+  characters, none of them a control one, and no key when there is none; the
+  spaces around it are taken off. It is
   not in the configuration of shoes, so changing it alone does not touch shoes
   (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
@@ -449,6 +458,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | no upstream, or one that is not a DNS server URL | `dnsServers` |
   | a Fake DNS pool | `fakeIp.ipv4Range`, `fakeIp.ipv6Range` |
   | a rewrite: its pattern, no address, an order shoes cannot keep (B17) | `rewrites[i]`, of two the later |
+  | what is not an IP address in a rewrite | `rewrites[i].addresses` |
   | the directory of the lists (B56) | `ruleCacheDir` |
 
   shoes names no place, so what `shoes check` refuses has `details.stage`,
@@ -537,7 +547,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   then the module looks itself, for a page has to say that FIRC runs before the
   user enables: it finds the inode of `/tmp/firc/fircd.lock` in `/proc/locks`.
   Nothing is taken, neither the right nor the lock, which a `fircd` starting at
-  that moment would find busy, and `fircd --release` is not run. With another
+  that moment would find busy, and `fircd --release` is not run. While that
+  command runs for an enable (B55) the lock is its own, and `lock` is `null`; its
+  end is published, also after a disable. With another
   module as the holder `lock` is `null`: `holder` says who. FIRC starting or
   stopping is no event: the state is read anew by each `GET`. What could not be
   read is `right.error`.
@@ -568,11 +580,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   `ip.access-group` and `ipv6.access-group`) shows as bound: the rule is added
   before the binding, and adding it again makes the router log an error line.
   When the read fails or has another form, the rule is added and the answer
-  `a duplicate was found` tolerated; that form is not confirmed on a router.
+  `a duplicate was found` tolerated.
   shoes creates the kernel device `opkgtunN` itself, as sing-box
   does in 2.x (shoes `docs/.../config/tun.md`). When the interface is destroyed
-  from outside, shoes is stopped and both are made again. No RCI form here is
-  confirmed on a router.
+  from outside, shoes is stopped and both are made again. The router took the
+  forms (KN-1810, 2026-12-24).
 
 - **B51 - Routes lead into the TUN.** Source: `fakeip_enable.go`,
   `fakeip_cidr_routes.go` (`desiredTunCIDRs`). Static routes to the interface:
@@ -602,8 +614,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   somebody else added to the interface has no such comment and stays. Failure:
   a read that fails is a warning and the record is all there is. 2.x reads the
   same entries under `show/rc/ip/route`, which the core refuses to a module;
-  that the two paths without `show` answer on a router, and in this form, is not
-  confirmed.
+  that the paths without `show` answer was seen on a KN-1810 (2026-12-24: a
+  disable goes through only then, B64), the form of the entries was not looked
+  at.
 
 - **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
   (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
@@ -956,7 +969,7 @@ Under `/api/m/shoes`:
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
 | `GET nodes` | B53 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
 | `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404 |
-| `POST select` `{"group","tunnel"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable` |
+| `POST select` `{"group","tunnel"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
 
 Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 
@@ -964,7 +977,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 
 - `tunnels.read` for tunnels and their kernel names; `ndms.read` to find the
   module's interface and its routes (`ip/route`, `ipv6/route`); `ndms.write` to create it, set it up and route to it.
-- RCI forms (none confirmed on a router): interface settings and ACL commands of
+- RCI forms (taken by a KN-1810 with 5.02.C.2, those of the IPv6 pool not
+  tried): interface settings and ACL commands of
   B50; `ip route` and `ipv6 route` of B51 with `auto` and `reject` (B63; 2.x
   notes that its stand with 5.01 took `ipv6 route ... auto reject`), removal
   with `no` and no `reject` (B64), tolerating
@@ -1195,8 +1209,10 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   packets enter the TUN and shoes sends them into the tunnel again, so it never
   connects; the endpoint of another tunnel in the range ends up inside this one.
   2.x was the same: host routes for kernel tunnels only (`SetupEndpointRoute`),
-  and `desiredTunCIDRs` leaves out private ranges, not endpoints. Not checked on
-  a router, nor how policy tables treat the router's own packets. Options:
+  and `desiredTunCIDRs` leaves out private ranges, not endpoints. Seen on a
+  KN-1810 (2026-12-24): a `nativewg` tunnel with its server inside a range is
+  dead, and the module says nothing of it. How policy tables treat the router's
+  own packets was not checked. Options:
   (a) accept, as 2.x; (b) the module routes such a range without the endpoint
   addresses that `GET /tunnels` gives, split into the prefixes around them, again
   on `tunnel.changed`, and says so in the state; (c) the module leaves the whole
