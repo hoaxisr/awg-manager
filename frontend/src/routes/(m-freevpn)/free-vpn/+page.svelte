@@ -152,7 +152,7 @@
 			notifications.warning(news);
 		} else if (watched && !news) {
 			// Список не перечитан — есть ли подключение, пока неизвестно.
-			if (fail && st.loadError) return;
+			if (ended && st.loadError) return;
 			if (gone) notifications.warning(m.m_freevpn_swap_gone());
 			else if (stopping !== runKey(gw) && quietEnd(gw)) notifications.warning(quietEnd(gw));
 		}

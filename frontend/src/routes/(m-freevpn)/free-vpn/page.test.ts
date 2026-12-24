@@ -353,6 +353,21 @@ describe('/free-vpn', () => {
 		expect(warnings().map((n) => n.message)).toEqual([GONE]);
 	});
 
+	it('a connection missing only from the outdated list is not called deleted', async () => {
+		server.targets = [warp];
+		await open();
+		// Другое устройство завело второе подключение и меняет ему сервер, а список здесь не читается.
+		answers.set('/targets', () => json({ code: 'freevpn.tunnels_unavailable', message: '' }, 502));
+		await becomes(run({ runId: 9, targetId: second.id, stage: 'swap' }));
+		await becomes(refused);
+		expect(warnings()).toEqual([]);
+		answers.clear();
+		server.targets = [warp, second];
+		await event('tunnels');
+		expect(text()).toContain('Подключение «WARP 2» осталось на прежнем.');
+		expect(warnings()).toEqual([]);
+	});
+
 	it('a connection that survived the refused switch stays named, its later deletion is not news', async () => {
 		server.targets = [warp];
 		await open();
