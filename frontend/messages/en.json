@@ -7206,6 +7206,7 @@
 	"m_freevpn_fail_swap": "Could not switch the server",
 	"m_freevpn_fail_swap_kept": "The connection stays on the previous one.",
 	"m_freevpn_fail_swap_kept_named": "“{name}” stays on the previous one.",
+	"m_freevpn_fail_swap_refused": "The router did not accept the server change: the connection may have been deleted.",
 	"m_freevpn_fail_account_kept": "The account and masking are kept.",
 	"m_freevpn_fallback_only": "Only {city} responds, and we skip that server.",
 	"m_freevpn_fallback_connect": "Connect through {city}, {ms} ms",

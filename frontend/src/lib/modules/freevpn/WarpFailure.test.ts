@@ -60,6 +60,13 @@ describe('WarpFailure', () => {
 		expect(show(failed).text).not.toContain('осталось на прежнем');
 	});
 
+	it('a refused switch does not claim the connection is still there', () => {
+		const text = m.m_freevpn_fail_swap_refused();
+		const shown = show({ ...upstream, targetId: 't-1', code: 'freevpn.invalid_input', text }, { name: 'WARP 2' }).text;
+		expect(shown).toContain(text);
+		expect(shown).not.toContain('осталось на прежнем');
+	});
+
 	it('failure says the account is kept only when it is', () => {
 		expect(show(failed, { accountSaved: true }).text).toContain('Аккаунт и маскировка сохранены.');
 		cleanup();

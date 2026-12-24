@@ -7460,6 +7460,7 @@
 	"m_freevpn_fail_swap": "Сменить сервер не удалось",
 	"m_freevpn_fail_swap_kept": "Подключение осталось на прежнем.",
 	"m_freevpn_fail_swap_kept_named": "Подключение «{name}» осталось на прежнем.",
+	"m_freevpn_fail_swap_refused": "Роутер не принял смену сервера: возможно, подключение уже удалили.",
 	"m_freevpn_fail_account_kept": "Аккаунт и маскировка сохранены.",
 	"m_freevpn_fallback_only": "Отвечает только {city}, а этот сервер мы пропускаем.",
 	"m_freevpn_fallback_connect": "Подключиться через {city}, {ms} мс",

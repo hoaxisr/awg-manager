@@ -172,6 +172,8 @@ export function failure(gw: GetWarpStatus, dismissed: string | null): Failure | 
 	const targetId = gw.targetId ?? '';
 	let text = errorText(code);
 	if (gw.stage === 'unknown') text = targetId ? m.m_freevpn_unknown_swap() : m.m_freevpn_unknown_create();
+	// Общий текст зовёт проверить введённое, а здесь ничего не вводили.
+	else if (code === 'freevpn.invalid_input') text = targetId ? m.m_freevpn_fail_swap_refused() : m.m_freevpn_err_unknown();
 	return {
 		outcome: gw.stage,
 		run: runKey(gw),
@@ -181,6 +183,11 @@ export function failure(gw: GetWarpStatus, dismissed: string | null): Failure | 
 		targetId,
 		fallback: gw.fallbackHit ?? null,
 	};
+}
+
+/** Отказ смены, чьего подключения в прочитанном списке уже нет: повторять нечего, а блок занял бы место «Получить WARP». */
+export function targetGone(f: Failure, rows: WarpRow[], tunnelsLoaded: boolean): boolean {
+	return tunnelsLoaded && f.outcome === 'failed' && f.targetId !== '' && !rows.some((r) => r.id === f.targetId);
 }
 
 /** Подключиться через запасной сервер; запасного нет — обычный повтор, и пропускаемые остаются в силе. */

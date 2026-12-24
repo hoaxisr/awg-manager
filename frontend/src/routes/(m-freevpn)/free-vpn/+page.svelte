@@ -1,6 +1,23 @@
 <script lang="ts" module>
-	// Запуск, о чьих предупреждениях уже сказали: переживает уход со страницы и возврат.
-	let warned = '';
+	// Запуск, о чьих предупреждениях уже сказали: переживает и обновление страницы.
+	const WARNED = 'awgm.freevpn.warned';
+
+	// Хранилища может не быть (запрет в браузере): тогда скажем ещё раз.
+	function readWarned(): string {
+		try {
+			return sessionStorage.getItem(WARNED) ?? '';
+		} catch {
+			return '';
+		}
+	}
+
+	function writeWarned(run: string): void {
+		try {
+			sessionStorage.setItem(WARNED, run);
+		} catch {
+			// см. readWarned
+		}
+	}
 </script>
 
 <script lang="ts">
@@ -33,6 +50,7 @@
 		startGetWarp,
 		steps,
 		stopGetWarp,
+		targetGone,
 		warningText,
 		warpRows,
 		type Failure,
@@ -55,7 +73,10 @@
 	const gw = $derived(st.data?.getWarp);
 	const running = $derived(gw?.running ?? false);
 	let dismissed = $state<string | null>(null);
-	const fail = $derived(gw ? failure(gw, dismissed) : null);
+	const fail = $derived.by(() => {
+		const f = gw && failure(gw, dismissed);
+		return f && !targetGone(f, rows, st.tunnelsLoaded) ? f : null;
+	});
 
 	// Запрос запуска в пути; дальше занятость держит `running`.
 	let starting = $state(false);
@@ -128,10 +149,12 @@
 		}
 	}
 
+	let warned = readWarned();
 	$effect(() => {
 		const warnings = gw?.result?.warnings;
 		if (!gw || gw.running || !warnings?.length || runKey(gw) === warned) return;
 		warned = runKey(gw);
+		writeWarned(warned);
 		notifications.warning(warnings.map(warningText).join(' '));
 	});
 </script>
@@ -215,17 +238,21 @@
 					<WarpEmpty {skip} blocked={blockedReason(st.data)} {busy} onget={() => launch(newWarp())} />
 				{/if}
 			</section>
-			<SkipServersEditor
-				open={editing}
-				codes={st.data.config.excludeColos}
-				locale={locale.current}
-				{saving}
-				onsave={saveSkip}
-				onclose={() => (editing = false)}
-			/>
 		{/if}
 	{/if}
 </PageContainer>
+
+<!-- Вне выбора вида: перезапуск компонента не должен стереть несохранённую правку. -->
+{#if st.data}
+	<SkipServersEditor
+		open={editing}
+		codes={st.data.config.excludeColos}
+		locale={locale.current}
+		{saving}
+		onsave={saveSkip}
+		onclose={() => (editing = false)}
+	/>
+{/if}
 
 <ConfirmModal
 	open={asking !== null}

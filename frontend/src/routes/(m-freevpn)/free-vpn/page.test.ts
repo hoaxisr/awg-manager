@@ -126,6 +126,7 @@ beforeEach(() => {
 	nav.page.set({ url: new URL('http://router/free-vpn') });
 	nav.goto.mockClear();
 	for (const n of get(notifications)) notifications.remove(n.id);
+	sessionStorage.clear();
 });
 
 afterEach(() => {
@@ -262,6 +263,14 @@ describe('/free-vpn', () => {
 		expect(sent[1]).toEqual(['/get-warp/start', { mode: 'kernel' }]);
 	});
 
+	it('a failed switch of a deleted connection does not lock the page', async () => {
+		server.state = { ...failed, getWarp: { ...failed.getWarp, targetId: 't-gone' } };
+		await open();
+		expect(text()).not.toContain('Другой сервер не нашёлся');
+		await press(GET);
+		expect(sent).toEqual([['/get-warp/start', { mode: 'kernel' }]]);
+	});
+
 	it('second run keeps the table and shows progress above it', async () => {
 		server.targets = [warp, second];
 		await open();
@@ -309,18 +318,53 @@ describe('/free-vpn', () => {
 		expect(text()).toContain(title);
 	});
 
-	it('license warnings are announced once per run', async () => {
+	it('license warnings are announced once per run, also after a page refresh', async () => {
 		server.targets = [warp];
 		const result = { tunnelId: warp.id, name: warp.name, endpoint: '', accountReused: false };
 		server.state = { ...done, getWarp: run({ running: false, stage: 'done', result: { ...result, warnings: ['device_limit'] } }) };
 		await open();
 		expect(warnings().map((n) => n.message)).toEqual([m.m_freevpn_warn_device_limit()]);
 		await event('freevpn.state');
+		expect(warnings()).toHaveLength(1);
 		cleanup();
 		await open();
 		expect(warnings()).toHaveLength(1);
 		await becomes(run({ running: false, stage: 'done', result: { ...result, warnings: ['unverified'] } }));
 		expect(warnings().map((n) => n.message)).toEqual([m.m_freevpn_warn_device_limit(), m.m_freevpn_warn_unverified()]);
+	});
+
+	it('license warnings are announced even when the browser gives no storage', async () => {
+		vi.stubGlobal('sessionStorage', {
+			getItem: () => {
+				throw new DOMException('denied', 'SecurityError');
+			},
+			setItem: () => {
+				throw new DOMException('denied', 'SecurityError');
+			},
+		});
+		const result = { tunnelId: warp.id, name: warp.name, endpoint: '', accountReused: false, warnings: ['no_key' as const] };
+		server.targets = [warp];
+		server.state = { ...done, getWarp: run({ running: false, stage: 'done', result }) };
+		await open();
+		await event('freevpn.state');
+		expect(warnings().map((n) => n.message)).toEqual([m.m_freevpn_warn_no_key()]);
+	});
+
+	it('a restart of the component keeps the unsaved list', async () => {
+		server.targets = [warp];
+		await open();
+		await press(m.m_freevpn_more());
+		await press(m.common_edit());
+		await press('Больше не пропускать: Москва (DME)');
+		answers.set('/state', () => json({ code: 'module_unavailable', message: '', details: { state: 'starting' } }, 503));
+		await event('modules');
+		expect(text()).toContain(m.module_down_starting({ title: 'Бесплатные VPN' }));
+		expect(screen.getByRole('dialog')).not.toBeNull();
+		answers.clear();
+		await event('modules');
+		expect(button('Больше не пропускать: Москва (DME)')).toBeNull();
+		await press(m.common_save());
+		expect(sent).toEqual([['/config', { excludeColos: ['LED'] }]]);
 	});
 
 	it('saving skipped servers updates the row from the response', async () => {

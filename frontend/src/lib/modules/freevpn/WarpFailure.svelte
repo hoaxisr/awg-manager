@@ -27,6 +27,8 @@
 	const unknown = $derived(failure.outcome === 'unknown');
 	const swap = $derived(failure.targetId !== '');
 	const noServer = $derived(failure.code === 'freevpn.no_working_attempt');
+	// Отказ принять смену: остался ли прежний сервер, неизвестно — подключение могли удалить.
+	const refused = $derived(failure.code === 'freevpn.invalid_input');
 	const hit = $derived(unknown ? null : failure.fallback);
 
 	const title = $derived.by(() => {
@@ -43,8 +45,9 @@
 		} else if (!noServer) {
 			parts.push(failure.text);
 		}
-		if (swap) parts.push(name ? m.m_freevpn_fail_swap_kept_named({ name }) : m.m_freevpn_fail_swap_kept());
-		else if (accountSaved) parts.push(m.m_freevpn_fail_account_kept());
+		if (swap) {
+			if (!refused) parts.push(name ? m.m_freevpn_fail_swap_kept_named({ name }) : m.m_freevpn_fail_swap_kept());
+		} else if (accountSaved) parts.push(m.m_freevpn_fail_account_kept());
 		return parts;
 	});
 	const fallbackText = $derived.by(() => {

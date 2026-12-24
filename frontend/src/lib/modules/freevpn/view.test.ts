@@ -10,7 +10,7 @@ import {
 	parseState,
 	parseTargets,
 } from './fixtures.test-helper';
-import { blockedReason, failure, fallbackStart, pageView, pickMode, runKey, steps, tunnelStatus, warpRows } from './view';
+import { blockedReason, failure, fallbackStart, pageView, pickMode, runKey, steps, targetGone, tunnelStatus, warpRows } from './view';
 
 const state = parseState(STATE_DONE);
 const {
@@ -211,6 +211,23 @@ describe('failure', () => {
 			text: m.m_freevpn_unknown_swap(),
 			targetId: 't-swpaaa',
 		});
+	});
+
+	it('a refused request does not ask to check what was never entered', () => {
+		const refused = { ...failed, errorCode: 'freevpn.invalid_input', fallbackHit: undefined };
+		expect(failure({ ...refused, targetId: 't-1' }, null)?.text).toBe(m.m_freevpn_fail_swap_refused());
+		expect(failure(refused, null)?.text).toBe(m.m_freevpn_err_unknown());
+	});
+
+	it('targetGone: only a refused switch whose connection is not in the read list', () => {
+		const rows = warpRows([own], [], state, []);
+		const swap = failure({ ...failed, targetId: 't-gone' }, null)!;
+		expect(targetGone(swap, rows, true)).toBe(true);
+		expect(targetGone(swap, [], true)).toBe(true);
+		expect(targetGone(swap, [], false)).toBe(false);
+		expect(targetGone({ ...swap, targetId: own.id }, rows, true)).toBe(false);
+		expect(targetGone({ ...swap, targetId: '' }, rows, true)).toBe(false);
+		expect(targetGone({ ...swap, outcome: 'unknown' }, rows, true)).toBe(false);
 	});
 
 	it('is silent about other outcomes and the dismissed run', () => {
