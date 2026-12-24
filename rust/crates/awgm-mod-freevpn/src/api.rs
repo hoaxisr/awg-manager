@@ -584,7 +584,7 @@ async fn account_import(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     let now = unix_now();
 
-    let account = spawn_account_op(st, explicit_route.clone(), move |st| async move {
+    let account = spawn_op(st, move |st| async move {
         let account = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -618,6 +618,9 @@ async fn account_import(
             .await?
         };
 
+        // Только удачный импорт: отклонённый мог возвращать в работу ждущую снятия регистрацию —
+        // снимать её в ответ нельзя. Маршрут импорта уже в `config.warpApiRoute`.
+        st.wake_retire(None);
         st.publish("account_imported").await;
         Ok(account)
     })

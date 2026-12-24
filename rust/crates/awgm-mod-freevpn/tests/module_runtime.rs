@@ -1306,6 +1306,64 @@ async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
     assert!(pending(&h).is_empty());
 }
 
+// B10: `.conf` с ключом регистрации, ждущей снятия, возвращает её в работу вместе с токеном и
+// лицензией; пока её `DELETE` выполняется — 409.
+#[tokio::test]
+async fn freevpn_conf_import_revives_registration_waiting_for_retire() {
+    let mut h = H::new("fv-revive").await;
+    let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(Some(gate));
+    let fs = FetchServer::install(&mut h, move |req| {
+        assert_eq!(req["method"], "DELETE");
+        if req["url"].as_str().unwrap().ends_with("/reg/last") {
+            return (204, String::new());
+        }
+        if let Some(gate) = gate.lock().unwrap().take() {
+            entered_tx.send(()).unwrap();
+            let _ = gate.recv_timeout(TEST_WAIT_TIMEOUT);
+        }
+        (503, "cf down".to_owned())
+    });
+    let mut waiting = sample_acct("waiting", "tok-w", [95u8; 32]);
+    waiting.license = "LIC-W".into();
+    waiting.account_type = "unlimited".into();
+    waiting.warp_plus = true;
+    let init = ModuleData {
+        pending_retire: vec![waiting.clone(), sample_acct("last", "tok-l", [96u8; 32])],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    recv_timeout(&mut entered, "DELETE /reg/waiting").await;
+
+    let conf = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = 172.16.0.7/32\n[Peer]\nPublicKey = {WARP_PEER_PUBLIC_KEY}\n",
+        waiting.private_key
+    );
+    let body = json!({"raw": conf});
+    let (status, v) = h.post("/api/m/freevpn/account/import", &body).await;
+    assert_eq!(status, 409, "{v}");
+    release.send(()).unwrap();
+    // `last` снимается после `waiting`: его `DELETE` уже закончился отказом.
+    wait_event_reason(&mut events_rx, "account_retired").await;
+
+    let (status, v) = h.post("/api/m/freevpn/account/import", &body).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(m.stop().await, exit::OK);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let got = disk.account.as_ref().unwrap();
+    assert_eq!((got.id.as_str(), got.token.as_str()), ("waiting", "tok-w"));
+    assert_eq!((got.license.as_str(), got.account_type.as_str()), ("LIC-W", "unlimited"));
+    assert!(got.warp_plus && got.has_token);
+    assert_eq!(got.token_origin, TokenOrigin::Official);
+    assert_eq!(got.address_v4, "172.16.0.7");
+    assert!(disk.pending_retire.is_empty());
+    // Два хоста на `waiting` и один `last`: ставшую рабочей регистрацию больше не снимают.
+    assert_eq!(fs.calls().len(), 3);
+}
+
 // B63: занятость ключа читается перед каждым `DELETE` — чужой туннель появился, пока снималась
 // предыдущая запись. О пропущенном — одна строка журнала на проход, с именами всех туннелей.
 #[tokio::test]

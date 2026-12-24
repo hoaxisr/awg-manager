@@ -267,12 +267,14 @@ pub fn import_account(
     )?;
 
     let old = data.account.clone();
-    // Тот же ключ без токена в файле (`.conf`) — та же регистрация: замени её записью без токена, и
-    // её уже не снять у Cloudflare и лицензию не сменить.
-    if let Some(live) = &old
-        && live.has_token
-        && !acct.has_token
-        && live.private_key == acct.private_key
+    // Тот же ключ без токена в файле (`.conf`) — та же регистрация, текущая или ждущая снятия: замени
+    // её записью без токена, и её уже не снять у Cloudflare и лицензию не сменить. Из
+    // `pending_retire` ставшую рабочей запись убирает `normalize_in_place`.
+    if !acct.has_token
+        && let Some(live) = old
+            .iter()
+            .chain(&data.pending_retire)
+            .find(|a| a.has_token && a.private_key == acct.private_key)
     {
         acct.id = live.id.clone();
         acct.token = live.token.clone();
