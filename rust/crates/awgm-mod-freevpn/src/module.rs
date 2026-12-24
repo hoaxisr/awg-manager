@@ -22,16 +22,50 @@ use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::log;
 use crate::runtime::{self, SnapshotDir};
-use crate::warp::TunnelAccount;
+use crate::warp::{self, TunnelAccount};
 
 pub const NAME: &str = "freevpn";
 
 /// Снятие регистраций у Cloudflare: по сигналу проходит весь `pending_retire` с диска. Работает
 /// после `POST /ready`, вне `op_lock` и вне цикла событий; сигнал несёт маршрут запроса, без него
 /// берётся `config.warpApiRoute`.
+///
+/// Регистрация, чьим ключом пользуется живой туннель ядра — свой или чужой, — остаётся в
+/// `pending_retire`: её снятие оборвало бы этот туннель. Туннель удалят — разбудит `tunnel.deleted`.
 async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
     while let Some(route) = wake.recv().await {
-        for acct in st.data().pending_retire {
+        let data = st.data();
+        if data.pending_retire.is_empty() || st.fetch.is_stopped() {
+            continue;
+        }
+        let snapshot = match runtime::snapshot(&st.core, &data).await {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn(format_args!("регистрации WARP не сняты, остаются в pendingRetire: {e}"));
+                continue;
+            }
+        };
+        let mut holders = BTreeSet::new();
+        let mut free = Vec::new();
+        for acct in data.pending_retire.iter().cloned() {
+            let owners = warp::key_owners_in_list(
+                snapshot.tunnels(),
+                &data.tunnel_accounts,
+                &acct.public_key,
+            );
+            if owners.is_empty() {
+                free.push(acct);
+            }
+            holders.extend(owners.into_iter().map(|t| t.name));
+        }
+        if !holders.is_empty() {
+            let names: Vec<String> = holders.into_iter().collect();
+            log::info(format_args!(
+                "регистрации WARP не сняты: их ключами пользуются туннели: {}",
+                names.join(", ")
+            ));
+        }
+        for acct in free {
             if st.retire_pending_account(&acct, route.clone()).await {
                 st.publish("account_retired").await;
             }
@@ -165,11 +199,14 @@ async fn converge(core: &Core, st: &St) -> Result<bool, FreeVpnError> {
     st.update(move |d| Ok(apply_converge(d))).await
 }
 
-/// Обрабатывает `tunnel.deleted` под `op_lock`; результат — как у [`converge`].
-async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<bool, FreeVpnError> {
+/// Обрабатывает `tunnel.deleted` под `op_lock`.
+async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<(), FreeVpnError> {
     let _guard = st.op_lock.lock().await;
-    st.update(move |d| Ok(d.remove_deleted_tunnel(&tunnel_id)))
-        .await
+    st.update(move |d| {
+        d.remove_deleted_tunnel(&tunnel_id);
+        Ok(())
+    })
+    .await
 }
 
 async fn run_event_worker(core: Core, st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) {
@@ -202,10 +239,9 @@ async fn run_event_worker(core: Core, st: St, mut ev_rx: mpsc::UnboundedReceiver
                 }
                 EventJob::TunnelDeleted(id) => {
                     match handle_tunnel_deleted(&st, id.clone()).await {
-                        Ok(fresh) => {
-                            if fresh {
-                                st.wake_retire(None);
-                            }
+                        Ok(()) => {
+                            // И для чужого туннеля: его ключ мог удерживать запись.
+                            st.wake_retire(None);
                             st.publish("tunnel_deleted").await;
                         }
                         Err(e) => {
@@ -259,6 +295,8 @@ async fn lifecycle(
     loop {
         match start::next(&mut events).await? {
             CoreEvent::Connected { .. } => {
+                // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
+                st.wake_retire(None);
                 let _ = ev_tx.send(EventJob::Converge("connected"));
             }
             CoreEvent::TunnelChanged { .. } => {

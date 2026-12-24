@@ -231,9 +231,9 @@ impl ModuleData {
         self.drop_tunnels(|id| !alive_tunnel_ids.contains(id))
     }
 
-    /// Удаляет ссылки на туннель по событию `tunnel.deleted`; результат — как у [`Self::reconcile_owned`].
-    pub fn remove_deleted_tunnel(&mut self, tunnel_id: &str) -> bool {
-        self.drop_tunnels(|id| id == tunnel_id)
+    /// Удаляет ссылки на туннель по событию `tunnel.deleted`.
+    pub fn remove_deleted_tunnel(&mut self, tunnel_id: &str) {
+        self.drop_tunnels(|id| id == tunnel_id);
     }
 
     fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {

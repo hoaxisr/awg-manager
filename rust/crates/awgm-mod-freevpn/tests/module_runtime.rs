@@ -872,6 +872,153 @@ async fn freevpn_import_and_create_retire_stale_registrations() {
     }
 }
 
+// B62: регистрация ждёт в `pendingRetire`, пока её ключом пользуется туннель ядра, и снимается,
+// когда его удалили: по `tunnel.deleted` чужого туннеля и по `connected` после обрыва событий.
+#[tokio::test]
+async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
+    let mut h = H::new("fv-held").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "DELETE");
+        (204, String::new())
+    });
+    let deleted = || -> Vec<String> {
+        fs.calls()
+            .iter()
+            .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap().to_owned())
+            .collect()
+    };
+    let pending = |h: &H| -> Vec<String> {
+        let d: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        d.pending_retire.iter().map(|a| a.id.clone()).collect()
+    };
+    let by_office = sample_acct("by-office", "tok-b", [71u8; 32]);
+    let by_manual = sample_acct("by-manual", "tok-m", [72u8; 32]);
+    let old = sample_acct("old", "tok-old", [73u8; 32]);
+    let gone = |id: &str, account: &WarpAccount| TunnelAccount {
+        tunnel_mode: TargetMode::Kernel,
+        tunnel_id: id.into(),
+        account: account.clone(),
+    };
+    // Свои туннели t-gone22 и t-gone33 удалены, пока модуль не работал; ключ первого живёт в чужом.
+    let init = ModuleData {
+        account: Some(old.clone()),
+        pending_retire: vec![by_office.clone()],
+        owned: vec!["t-gone22".into(), "t-gone33".into()],
+        tunnel_accounts: vec![
+            gone("t-gone22", &by_manual),
+            gone("t-gone33", &sample_acct("free", "tok-f", [74u8; 32])),
+        ],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let foreign = |id, name, by, key: &str| {
+        let mut t = tunnel_json(id, name, "198.51.100.1:51820", by);
+        t["publicKey"] = json!(key);
+        t
+    };
+    let office = foreign("t-office", "Office", Some("hello"), &by_office.public_key);
+    let spare = foreign("t-spare2", "Spare", None, &old.public_key);
+    let manual = foreign("t-manua2", "Manual", None, &by_manual.public_key);
+    h.fake.rule("GET", "/tunnels", 200, json!([office, spare, manual]));
+    awgm_proto::log::take_lines();
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+
+    // `free` — последний в списке: до него проход пропустил удержанные.
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(deleted(), ["free"]);
+    assert_eq!(pending(&h), ["by-office", "by-manual"]);
+    let lines = awgm_proto::log::take_lines();
+    let held: Vec<&String> = lines.iter().filter(|l| l.contains("ключами")).collect();
+    assert_eq!(
+        held,
+        ["I регистрации WARP не сняты: их ключами пользуются туннели: Manual, Office"]
+    );
+
+    // Импорт на место аккаунта, чей ключ занят: прежняя регистрация тоже ждёт.
+    let (new_priv, _) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([75u8; 32]);
+    let raw = json!({"id": "imp", "token": "tok-imp", "privateKey": new_priv}).to_string();
+    let (status, v) = h
+        .post("/api/m/freevpn/account/import", &json!({"raw": raw}))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(pending(&h), ["by-office", "by-manual", "old"]);
+
+    h.fake.rule("GET", "/tunnels", 200, json!([office, spare]));
+    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-manua2".parse().unwrap() });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(deleted(), ["free", "by-manual"]);
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.drop_events();
+    for _ in 0..2 {
+        wait_event_reason(&mut events_rx, "account_retired").await;
+    }
+    assert_eq!(deleted(), ["free", "by-manual", "by-office", "old"]);
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(pending(&h).is_empty());
+}
+
+// B62: ядро не ответило на `GET /tunnels` — проход пропущен, запись цела и снова сверяется с
+// туннелями на следующем проходе.
+#[tokio::test]
+async fn freevpn_core_failure_skips_retire_and_keeps_records() {
+    let mut h = H::new("fv-core-fail").await;
+    let fs = FetchServer::install(&mut h, |req| {
+        assert_eq!(req["method"], "DELETE");
+        (204, String::new())
+    });
+    let first = sample_acct("first", "tok-1", [76u8; 32]);
+    let own = |id: &str, account: &WarpAccount| TunnelAccount {
+        tunnel_mode: TargetMode::Kernel,
+        tunnel_id: id.into(),
+        account: account.clone(),
+    };
+    let init = ModuleData {
+        owned: vec!["t-first2".into(), "t-second".into()],
+        tunnel_accounts: vec![
+            own("t-first2", &first),
+            own("t-second", &sample_acct("second", "tok-2", [77u8; 32])),
+        ],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let live = |id| tunnel_json(id, "WARP", "162.159.192.1:2408", Some("freevpn"));
+    h.fake.rule("GET", "/tunnels", 200, json!([live("t-first2"), live("t-second")]));
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+
+    let mut reads = h.hits("GET", "/tunnels");
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        500,
+        json!({"code": "internal", "message": "core busy"}),
+    );
+    awgm_proto::log::take_lines();
+    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-first2".parse().unwrap() });
+    recv_timeout(&mut reads, "GET /tunnels перед снятием").await;
+
+    // Ядро отвечает снова: ключ `first` теперь у чужого туннеля, снимается только `second`.
+    let mut manual = tunnel_json("t-manua2", "Manual", "198.51.100.1:51820", None);
+    manual["publicKey"] = json!(first.public_key);
+    h.fake.rule("GET", "/tunnels", 200, json!([manual]));
+    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-second".parse().unwrap() });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    let urls: Vec<Value> = fs.calls().iter().map(|c| c["url"].clone()).collect();
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    assert!(urls[0].as_str().unwrap().ends_with("/reg/second"), "{urls:?}");
+    let lines = awgm_proto::log::take_lines();
+    assert!(
+        lines.iter().any(|l| l.starts_with("W ") && l.contains("core busy")),
+        "{lines:?}"
+    );
+    assert_eq!(m.stop().await, exit::OK);
+    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(disk.pending_retire.len(), 1);
+    assert_eq!(disk.pending_retire[0].id, "first");
+}
+
 // Сквозной HTTP API WARP: state, targets (link.kernel), частичный config, импорт с маршрутом
 // в warpApiRoute, лицензия + пустая лицензия 400, addressV4 при создании, reuse + 409,
 // swap с сохранением qlen и persistentKeepalive, один PUT при переименовании + чужой 403,

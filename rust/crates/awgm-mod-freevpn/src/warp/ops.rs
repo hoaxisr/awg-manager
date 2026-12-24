@@ -57,7 +57,7 @@ pub struct ApplyResult {
 
 /// Все туннели ядра, работающие на ключе `pub_key`: по `publicKey` из `GET /tunnels` — чьи бы они
 /// ни были, и по записям `tunnel_accounts` живых своих туннелей.
-fn key_owners_in_list(
+pub(crate) fn key_owners_in_list(
     tunnels: &[TunnelRef],
     tunnel_accounts: &[TunnelAccount],
     pub_key: &str,
@@ -249,8 +249,8 @@ pub(crate) fn resolve_awg_for_conf(
     validate_awg_params(chosen)
 }
 
-/// Импорт аккаунта WARP в `ModuleData` с проверкой занятости ключа; прежняя неиспользуемая
-/// регистрация уходит в `pending_retire`.
+/// Импорт аккаунта WARP в `ModuleData` с проверкой занятости ключа; прежняя регистрация уходит в
+/// `pending_retire`.
 pub fn import_account(
     data: &mut ModuleData,
     tunnels: &[TunnelRef],
@@ -267,9 +267,6 @@ pub fn import_account(
     )?;
 
     let old = data.account.clone();
-    let old_in_use = old.as_ref().is_some_and(|o| {
-        !key_owners_in_list(tunnels, &data.tunnel_accounts, &o.public_key).is_empty()
-    });
     if let Some(prev) = &old
         && same_account_content(prev, &acct)
     {
@@ -281,9 +278,7 @@ pub fn import_account(
     data.account = Some(acct);
     data.pending_key = None;
 
-    if let Some(prev) = old
-        && !old_in_use
-    {
+    if let Some(prev) = old {
         data.push_pending_retire(prev);
     }
     Ok(public)

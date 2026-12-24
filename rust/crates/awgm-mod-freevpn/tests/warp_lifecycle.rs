@@ -1948,11 +1948,11 @@ fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
         ..ModuleData::default()
     };
 
-    assert!(data.remove_deleted_tunnel("t-aaaaaa"));
+    data.remove_deleted_tunnel("t-aaaaaa");
     assert_eq!(data.owned, ["t-aaaaab", "t-aaaaac"]);
     assert_eq!(data.tunnel_accounts.len(), 2);
 
-    assert!(!data.remove_deleted_tunnel("t-aaaaab"));
+    data.remove_deleted_tunnel("t-aaaaab");
     assert_eq!(data.owned, ["t-aaaaac"]);
 
     let alive = std::collections::BTreeSet::new();
