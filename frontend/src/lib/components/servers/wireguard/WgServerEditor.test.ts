@@ -291,13 +291,19 @@ describe('WgServerEditor: managed', () => {
 		expect(api.updateManagedServer).not.toHaveBeenCalled();
 	});
 
-	it('негодный адрес прежних версий не мешает править остальное', async () => {
+	// Мутация: сравнивать адрес с сохранённым вместе с крайними пробелами.
+	it.each([
+		{ name: 'как есть', typed: 'not a host!' },
+		{ name: 'с лишним пробелом', typed: 'not a host! ' },
+	])('негодный адрес прежних версий ($name) не мешает править остальное', async ({ typed }) => {
 		setStore(snapshot({ managed: [managed({ endpoint: 'not a host!' })] }));
 		api.updateManagedServer.mockResolvedValue(snapshot({ managed: [managed()] }));
 		mount();
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint()), { target: { value: typed } });
 		await fireEvent.input(screen.getByLabelText<HTMLInputElement>('MTU'), { target: { value: '1300' } });
 		await save();
 		await waitFor(() => expect(api.updateManagedServer).toHaveBeenCalled());
+		expect(api.updateManagedServer.mock.calls[0][1]).not.toHaveProperty('endpoint');
 	});
 
 	it('без адреса в поле — имя KeenDNS при прямом доступе, иначе WAN IP', async () => {

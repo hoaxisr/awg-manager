@@ -277,7 +277,7 @@
 		saveError = null;
 		// Негодное значение прежних версий не мешает править остальное.
 		endpointError =
-			draft.endpoint === baseline?.endpoint || isValidEndpointHost(draft.endpoint)
+			draft.endpoint.trim() === baseline?.endpoint.trim() || isValidEndpointHost(draft.endpoint)
 				? ''
 				: () => m.servers_edit_endpoint_invalid();
 		// Негодный порт — поле уже показывает ошибку, запроса нет.
