@@ -11,16 +11,12 @@
 		error: unknown;
 		/** Hide the raw "details" disclosure (e.g. inside tight status lines). */
 		hideRaw?: boolean;
-		/** Suppress the "go to download settings" link — set when this notice
-		 *  is already rendered inside the Settings → Downloads context. */
-		hideSettingsLink?: boolean;
 	}
 
-	let { error, hideRaw = false, hideSettingsLink = false }: Props = $props();
+	let { error, hideRaw = false }: Props = $props();
 
 	const info: HumanizedDownloadError = $derived(humanizeDownloadError(error));
 	const showRaw = $derived(!hideRaw && info.kind !== 'generic' && info.raw.trim().length > 0);
-	const showSettingsLink = $derived(info.needsDownloadSettings && !hideSettingsLink);
 </script>
 
 <div class="dl-error" class:dl-error-singbox={info.kind === 'singbox-off'}>
@@ -28,7 +24,7 @@
 	{#if info.detail}
 		<span class="dl-error-detail">{info.detail}</span>
 	{/if}
-	{#if showSettingsLink}
+	{#if info.needsDownloadSettings}
 		<a class="dl-error-link" href={DOWNLOAD_SETTINGS_HREF}>
 			{m.downloads_error_open_settings()}
 		</a>

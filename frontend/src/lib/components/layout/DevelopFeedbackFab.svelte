@@ -25,12 +25,6 @@
 		requestDevelopFeedbackIncident();
 		void goto('/diagnostics?tab=checks');
 	}
-
-	function goToFeedbackSetting(e: MouseEvent) {
-		e.preventDefault();
-		closeModal();
-		void goto('/settings?feedbackFab');
-	}
 </script>
 
 {#if showFab}
@@ -49,10 +43,6 @@
 	<div class="body">
 		<p>
 			{m.layout_feedback_intro()}
-		</p>
-		<p>
-			{m.layout_feedback_hide_before()}
-			<a href="/settings?feedbackFab" onclick={goToFeedbackSetting}>{m.layout_feedback_hide_link()}</a>.
 		</p>
 	</div>
 
@@ -126,10 +116,6 @@
 
 	.body p {
 		margin: 0;
-	}
-
-	.body a {
-		color: var(--color-accent);
 	}
 
 	.feedback-actions {

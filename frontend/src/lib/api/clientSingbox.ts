@@ -133,25 +133,12 @@ export class SingboxClient extends RoutingClient {
 		return this.request('/singbox/update', { method: 'POST' });
 	}
 
-	async singboxUninstall(): Promise<SingboxStatus> {
-		return this.request('/singbox/uninstall', { method: 'POST' });
-	}
-
 	async singboxControl(action: 'start' | 'stop' | 'restart'): Promise<SingboxStatus> {
 		return this.request('/singbox/control', {
 			method: 'POST',
 			body: JSON.stringify({ action }),
 		});
 	}
-
-	async singboxToggleNDMSProxy(enabled: boolean): Promise<{ enabled: boolean; migrated: boolean }> {
-		return this.request('/singbox/ndms-proxy', {
-			method: 'POST',
-			body: JSON.stringify({ enabled }),
-		});
-	}
-
-
 
 	async singboxGetConfigPreview(): Promise<SingboxConfigPreview> {
 		return this.request<SingboxConfigPreview>('/singbox/config-preview');
