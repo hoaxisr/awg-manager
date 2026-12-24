@@ -172,6 +172,17 @@ describe('CoreLogin', () => {
 		expect(screen.getByRole('alert').textContent).toBe('Wrong username or password');
 	});
 
+	it('language is chosen on the form', async () => {
+		await form();
+		expect(screen.getByRole('group', { name: 'Язык интерфейса' })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Русский' })).toHaveAttribute('aria-pressed', 'true');
+		await fireEvent.input(login(), { target: { value: 'admin' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'English' }));
+		expect(localStorage.getItem('awg-manager-locale')).toBe('en');
+		expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+		expect(screen.getByLabelText('Username')).toHaveValue('admin');
+	});
+
 	it('failed check of a signed-in user does not surface after the session ends', async () => {
 		answer(200, IN);
 		await coreAuth.check();
@@ -207,6 +218,7 @@ describe('способы входа неизвестны', () => {
 		expect((await screen.findByRole('alert')).textContent).toBe(text);
 		expect(retry()).toBeEnabled();
 		expect(document.querySelector('input')).toBeNull();
+		expect(screen.getByRole('button', { name: 'English' })).toBeInTheDocument();
 		expect(page()).toBeNull();
 	});
 

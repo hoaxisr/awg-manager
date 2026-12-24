@@ -2,7 +2,7 @@
 	// Вход в ядро 3.0 вокруг страниц модуля: не вошёл — форма вместо страницы, адрес прежний (B15).
 	import { onMount, tick, type Snippet } from 'svelte';
 	import { ApiError } from '$lib/api/core';
-	import { m } from '$lib/i18n';
+	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
 	import { Button, Card, Input, SegmentedControl } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
 	import BrandLogoMark from '$lib/components/layout/BrandLogoMark.svelte';
@@ -35,6 +35,8 @@
 		{ value: 'router', label: m.login_method_router() },
 		{ value: 'entware', label: 'Entware' },
 	]);
+
+	const languageOptions: SegmentedOption<Locale>[] = LOCALES.map((value) => ({ value, label: LOCALE_LABELS[value] }));
 
 	// До ответа ядра меню остаётся: у вошедшего оно мигало бы на каждой странице модуля.
 	const formShown = $derived($coreAuth.checked && !$coreAuth.authenticated);
@@ -118,6 +120,15 @@
 		{#if formShown}
 			<div class="core-login-card">
 				<Card padding="lg">
+					<div class="language">
+						<SegmentedControl
+							value={locale.current}
+							options={languageOptions}
+							ariaLabel={m.settings_language_label()}
+							onchange={(next) => locale.set(next)}
+						/>
+					</div>
+
 					<div class="header">
 						<BrandLogoMark dimension={52} />
 						<h1>AWG Manager</h1>
@@ -203,6 +214,20 @@
 	.core-login-card {
 		width: 100%;
 		max-width: 380px;
+	}
+
+	/* Там же, где у формы 2.x. */
+	.language {
+		display: flex;
+		justify-content: flex-end;
+		margin: -1.25rem -1.25rem 0.5rem 0;
+	}
+
+	/* Здесь переключатель во всю ширину: у формы 2.x он вылезает за правый край полей. */
+	@media (max-width: 640px) {
+		.language {
+			margin-right: 0;
+		}
 	}
 
 	/* Отступ — здесь: сброс margin из app.css сильнее утилит Tailwind. */
