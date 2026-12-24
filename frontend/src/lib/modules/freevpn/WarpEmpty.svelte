@@ -18,7 +18,7 @@
 
 <p class="kv-desc">{skip ? m.m_freevpn_warp_desc_skip({ skip }) : m.m_freevpn_warp_desc()}</p>
 <WarpBox>
-	<Button variant="primary" size="lg" loading={busy} disabled={blocked !== ''} onclick={onget}>{m.m_freevpn_get()}</Button>
+	<Button variant="primary" size="md" loading={busy} disabled={blocked !== ''} onclick={onget}>{m.m_freevpn_get()}</Button>
 	<span class="sub">{blocked || m.m_freevpn_get_hint()}</span>
 </WarpBox>
 
