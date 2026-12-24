@@ -1071,9 +1071,10 @@ async fn b55_a_failed_spawn_does_not_enable() {
     refused_by_fircd(None, 502, "shoes.firc_release_failed", "could not be run").await;
 }
 
-/// Runs until the file `go` is there; its process id is in `fircd.pid`.
+/// Runs until the file `go` is there, or its own file is not: a test that fails
+/// leaves no process behind. Its process id is in `fircd.pid`.
 const SLOW_FIRCD: &str = r#"echo $$ > "$0.pid"
-while [ ! -f "$(dirname "$0")/go" ]; do sleep 0.02; done"#;
+while [ -f "$0" ] && [ ! -f "$(dirname "$0")/go" ]; do sleep 0.02; done"#;
 
 /// The process id of a [`SLOW_FIRCD`] that has started.
 async fn slow_fircd_pid(h: &H) -> String {
@@ -1130,14 +1131,18 @@ async fn b55_stop_does_not_wait_for_fircd() {
     let h = H::new().await;
     fircd(&h, SLOW_FIRCD);
     let m = h.started().await;
-    let (enable, code) = tokio::join!(h.post("enable", json!({})), async {
-        slow_fircd_pid(&h).await;
-        m.stop().await
+    let (enable, (pid, code)) = tokio::join!(h.post("enable", json!({})), async {
+        let pid = slow_fircd_pid(&h).await;
+        (pid, m.stop().await)
     });
     assert_eq!(code, exit::OK);
     assert_eq!(enable.0, 503, "{}", enable.1);
     assert_eq!(h.count("POST /exclusive"), 0);
+    assert!(alive(&pid));
     std::fs::write(h.path("go"), "").expect("written");
+    while alive(&pid) {
+        tokio::task::yield_now().await;
+    }
 }
 
 // B56: shoes is told to keep the lists beside the data file, and the files of
