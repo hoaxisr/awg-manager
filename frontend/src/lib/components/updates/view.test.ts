@@ -3,7 +3,7 @@ import type { CatalogEntry, CatalogView, ModuleError, ModuleRow, Progress, Third
 import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
-import { applying, both, catalog, entry, row, single } from './fixtures.test-helper';
+import { applying, both, catalog, entry, row, single, takes } from './fixtures.test-helper';
 import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, thirdFailure, toggle } from './view';
 
 const MIB = 1024 * 1024;
@@ -52,7 +52,7 @@ describe('tableRows', () => {
 		const cat = (over = {}) =>
 			catalog({
 				modules: [entry('tg', { title: both('Телеграм'), description: both('Прокси') })],
-				installed: { terminal: { diskBytes: 600 } },
+				installed: { terminal: takes(600) },
 				operation: applying([
 					{ name: 'terminal', kind: 'uninstall', state: 'done' },
 					{ name: 'tg', kind: 'install', state: 'running' },
@@ -132,7 +132,7 @@ describe('tableRows', () => {
 	it('tableRows links only components with a menu', () => {
 		const menu = [{ href: '/terminal' }];
 		const list = [row('firc'), row('terminal', { menu }), row('x-foo', { menu, source: 'thirdParty' })];
-		const cat = catalog({ installed: { firc: { diskBytes: 900 } } });
+		const cat = catalog({ installed: { firc: takes(900) } });
 		expect(tableRows(list, cat, null, 'ru').map((r) => [r.href, r.thirdParty, r.diskBytes])).toEqual([
 			[null, false, 900],
 			['/terminal', false, null],
@@ -317,7 +317,7 @@ describe('набор', () => {
 				entry('auto', { title: both('Жук') }),
 				entry('freevpn', { group: 'internet', title: both('Бесплатные VPN') }),
 			],
-			installed: { firc: { diskBytes: 900 }, 'x-foo': { diskBytes: 70 } },
+			installed: { firc: takes(900), 'x-foo': takes(70) },
 		});
 		const groups = pickGroups(list, cat, new Set(['firc', 'zet']), 'ru');
 		expect(groups.map((g) => [g.id, g.label, g.items.map((i) => i.title)])).toEqual([
@@ -338,7 +338,7 @@ describe('набор', () => {
 
 	it('an installed component gone from the release can be removed and put back', () => {
 		const list = [row('old', { title: both('Прежний'), state: 'outdated' }), row('dev', { source: 'flag' })];
-		const cat = catalog({ modules: [entry('terminal', { group: 'system', title: both('Терминал') })], installed: { old: { diskBytes: 500 } } });
+		const cat = catalog({ modules: [entry('terminal', { group: 'system', title: both('Терминал') })], installed: { old: takes(500) } });
 		const groups = (checked: Set<string>) => pickGroups(list, cat, checked, 'ru').map((g) => [g.id, g.items.map((i) => [i.name, i.mark])]);
 		const start = initialChecked(list);
 		expect(groups(start)).toEqual([['system', [['old', 'installed'], ['terminal', 'absent']]]]);
@@ -362,7 +362,7 @@ describe('набор', () => {
 	const list = [row('firc'), row('terminal'), row('dev', { source: 'flag' })];
 	const cat = catalog({
 		modules: [entry('firc'), entry('terminal'), entry('tg', { diskBytes: 3000 }), entry('bot', { diskBytes: 500, requires: ['tg'] })],
-		installed: { firc: { diskBytes: 900 }, terminal: { diskBytes: 600 } },
+		installed: { firc: takes(900), terminal: takes(600) },
 	});
 
 	it('carryChecked follows components changed elsewhere and keeps user ticks', () => {
@@ -406,7 +406,7 @@ describe('набор', () => {
 		const lacking = (cat: CatalogView, list: ModuleRow[], ...checked: string[]) => pickSummary(list, cat, new Set(checked)).lacking;
 		const tg = (over: Partial<CatalogEntry> = {}) => entry('tg', { diskBytes: 3000, size: 200, ...over });
 		const free = (freeBytes: number | null, over: Partial<CatalogView> = {}) =>
-			catalog({ modules: [tg(), entry('bot', { diskBytes: 500, size: 90, requires: ['tg'] })], installed: { old: { diskBytes: 600 } }, reserveBytes: 4096, freeBytes, ...over });
+			catalog({ modules: [tg(), entry('bot', { diskBytes: 500, size: 90, requires: ['tg'] })], installed: { old: takes(600, 590) }, reserveBytes: 4096, freeBytes, ...over });
 		const need = 3000 + 500 + 200 + 4096;
 
 		it('everything unpacked, the largest archive and the reserve', () => {
@@ -423,8 +423,8 @@ describe('набор', () => {
 			expect(lacking(free(0), [row('old')])).toBe(0);
 		});
 
-		it('a stale requirement is installed anew in place of its old files', () => {
-			const at = (n: number) => free(n, { installed: { tg: { diskBytes: 2500 } } });
+		it('a stale requirement is installed anew in place of its old files but the manifest', () => {
+			const at = (n: number) => free(n, { installed: { tg: takes(2600, 2500) } });
 			const broken = row('tg', { state: 'failed', actions: ['install', 'uninstall'] });
 			for (const old of [row('tg', { state: 'outdated' }), broken]) {
 				expect(lacking(at(need - 2500), [old], 'tg', 'bot')).toBe(0);

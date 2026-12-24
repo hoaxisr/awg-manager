@@ -36,10 +36,7 @@
 	const summary = $derived(catalog ? pickSummary(list, catalog, checked) : null);
 	const changed = $derived(summary !== null && summary.install.length + summary.uninstall.length > 0);
 	const lacking = $derived(summary?.lacking ?? 0);
-	/**
-	 * Не хватает — ядро сотрёт скачанный сторонний, если он ждёт, а сам набор тогда заранее не сверяет: удаления
-	 * прошли бы и там, где стёртого всё равно мало.
-	 */
+	/** Не хватает — ядро сотрёт скачанный сторонний, если он ждёт; мало и с ним — откажет всему набору. */
 	const dropping = $derived(lacking > 0 && lacking <= (catalog?.pending?.diskBytes ?? 0));
 
 	/** Загрузка стороннего видна в его разделе. */

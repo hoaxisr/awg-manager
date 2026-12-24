@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
-import { both, catalog, entry, pending, row, single } from './fixtures.test-helper';
+import { both, catalog, entry, pending, row, single, takes } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn(), applySet: vi.fn() }));
 vi.mock('$lib/api/coreModules', () => api);
@@ -19,7 +19,7 @@ const cat = (over: Partial<CatalogView> = {}) =>
 			entry('tg', { title: both('Телеграм'), diskBytes: 9 * MIB }),
 			entry('bot', { title: both('Бот'), requires: ['tg'], diskBytes: MIB }),
 		],
-		installed: { firc: { diskBytes: MIB }, terminal: { diskBytes: MIB } },
+		installed: { firc: takes(MIB), terminal: takes(MIB) },
 		freeBytes: 41 * MIB,
 		...over,
 	});
@@ -220,7 +220,7 @@ describe('место', () => {
 		expect(button('Применить').disabled).toBe(true);
 	});
 
-	// Ждёт сторонний — ядро до начала место не сверяет: удаления прошли бы, а ставить всё равно некуда.
+	// Мало и вместе со стёртым — ядро откажет всему набору.
 	it('a downloaded archive too small to help does not allow the set', async () => {
 		await show({ freeBytes: 6 * MIB, pending: pending({ diskBytes: 3 * MIB + 99, unpackedSize: 9 * MIB }) });
 		await tick('Телеграм');

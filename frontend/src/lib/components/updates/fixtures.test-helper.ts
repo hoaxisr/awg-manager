@@ -59,6 +59,9 @@ export function single(name: string | null, kind: Operation['kind']): Operation 
 
 export const SHA = 'a'.repeat(64);
 
+/** Место установленного; замена версии освобождает столько же, если не сказано иное. */
+export const takes = (diskBytes: number, replacedBytes = diskBytes) => ({ diskBytes, replacedBytes });
+
 /** Скачанный сторонний. */
 export const pending = (over: Partial<Pending> = {}): Pending => ({
 	name: 'x-foo',

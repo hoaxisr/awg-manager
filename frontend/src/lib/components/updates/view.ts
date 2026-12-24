@@ -365,7 +365,7 @@ export function pickSummary(list: ModuleRow[], cat: CatalogView, checked: Set<st
 	const sum = (sizes: number[]) => sizes.reduce((a, b) => a + b, 0);
 	const taken = sum(lay.map((e) => e.diskBytes));
 	// Уходит и прежняя версия того, что ставится заново.
-	const freed = sum([...uninstall, ...lay.map((e) => e.name)].map((n) => cat.installed[n]?.diskBytes ?? 0));
+	const freed = sum([...uninstall.map((n) => cat.installed[n]?.diskBytes ?? 0), ...lay.map((e) => cat.installed[e.name]?.replacedBytes ?? 0)]);
 	const freeBefore = cat.freeBytes;
 	if (freeBefore === null) return { install, uninstall, freeBefore, freeAfter: null, lacking: 0 };
 	const freeAfter = freeBefore - taken + freed;
