@@ -1568,14 +1568,13 @@ pub(crate) fn is_proton_retry_iface(
         }
         match &raw.wan {
             WanRef::Iface(w) if w == iface => return true,
-            WanRef::Tunnel(pid) => {
+            WanRef::Tunnel(pid)
                 if snapshot
                     .raw_tunnels()
                     .iter()
-                    .any(|p| p.id == *pid && matches_link(p))
-                {
-                    return true;
-                }
+                    .any(|p| p.id == *pid && matches_link(p)) =>
+            {
+                return true;
             }
             _ => {}
         }
@@ -1649,7 +1648,7 @@ pub(crate) fn is_proton_retry_tunnel(
 #[cfg(target_os = "linux")]
 pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Result<()> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use tokio::io::unix::AsyncFd;
+    use tokio::io::{unix::AsyncFd, Interest};
 
     let fd = unsafe {
         libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC)
@@ -1661,6 +1660,8 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
 
     // В Linux нулевой `it_value` снимает таймер; минимальное ненулевое время — 1 нс.
+    // На 64-битных платформах `time_t` и `c_long` уже `i64`, на 32-битных (mips/mipsel) — `i32`/`i64`.
+    #[allow(clippy::useless_conversion)]
     let sec_clamped = tv_sec.clamp(0, i64::from(libc::time_t::MAX));
     let nsec_clamped = tv_nsec.clamp(0, 999_999_999);
     let (sec, nsec) = if sec_clamped == 0 && nsec_clamped == 0 {
@@ -1668,6 +1669,7 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
     } else {
         (sec_clamped, nsec_clamped)
     };
+    #[allow(clippy::useless_conversion)]
     let spec = libc::itimerspec {
         it_interval: libc::timespec {
             tv_sec: 0,
@@ -1690,7 +1692,9 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
         return Err(std::io::Error::last_os_error());
     }
 
-    let async_fd = AsyncFd::new(owned)?;
+    // SAFETY: `owned` — открытый `OwnedFd` от `timerfd_create`, переданный `AsyncFd` во владение:
+    // он не закрывается и не подменяется, пока жив `AsyncFd`, а `as_raw_fd` всегда возвращает его же.
+    let async_fd = unsafe { AsyncFd::register_with_interest(owned, Interest::READABLE) }?;
     loop {
         let mut guard = async_fd.readable().await?;
         let mut expirations = 0u64;
