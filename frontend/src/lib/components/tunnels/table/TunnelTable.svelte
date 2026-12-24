@@ -502,9 +502,7 @@
 		tbody tr .col-type {
 			grid-area: type;
 			min-width: 0;
-			overflow: hidden;
-			text-overflow: ellipsis;
-			white-space: nowrap;
+			overflow-wrap: anywhere;
 			font-size: 12px;
 			color: var(--color-text-muted);
 		}
