@@ -560,7 +560,7 @@ async fn freevpn_b8_corrupt_or_newer_data_exits_78_untouched() {
     assert!(h.fake.requests().is_empty());
 }
 
-// Неверная версия ядра -> 409; ready 409 -> 78; ready 500 -> 75; CoreGone -> 75.
+// Неверная версия ядра -> 409; ready 409 -> 78; ready 500 -> 75; CoreGone -> 75; отказ сведения.
 #[tokio::test]
 async fn freevpn_b6_b9_b10_version_ready_and_core_gone() {
     let h = H::new("fv-b9").await;
@@ -610,6 +610,25 @@ async fn freevpn_b6_b9_b10_version_ready_and_core_gone() {
             .unwrap(),
         exit::CORE_GONE
     );
+
+    // Сведение на старте: ядро не отдало туннели -> 75; данные не записались -> 78.
+    let init = ModuleData {
+        owned: vec!["t-gone22".into()],
+        ..ModuleData::default()
+    };
+    for (name, status, mode, code) in [
+        ("fv-b10c", 500, 0o700, exit::CORE_GONE),
+        ("fv-b10d", 200, 0o500, exit::CONFIG),
+    ] {
+        let h = H::new(name).await;
+        h.fake.rule("GET", "/tunnels", status, json!([]));
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let dir = h.d.join("data");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let got = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.spawn().task).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(got.expect("таймаут выхода на сведении").unwrap(), code, "{name}");
+    }
 }
 
 // B62: стартовое сведение снимает устаревшие регистрации строго ПОСЛЕ POST /ready
@@ -914,6 +933,105 @@ async fn freevpn_import_and_create_retire_stale_registrations() {
             .collect();
         assert_eq!(deleted, gone, "{path}");
     }
+}
+
+// B60: остановка отменяет запрос к Cloudflare раньше, чем ждёт закрытия сокета, — операция, которая
+// его начала, модуль не держит.
+#[tokio::test]
+async fn freevpn_stop_cancels_cloudflare_request_of_open_operation() {
+    let mut h = H::new("fv-stop-cancel").await;
+    let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let _fs = FetchServer::install(&mut h, move |_| {
+        entered_tx.send(()).unwrap();
+        // Дольше срока остановки в тесте: ответ модулю помочь не должен.
+        let _ = gate.lock().unwrap().recv_timeout(3 * TEST_WAIT_TIMEOUT);
+        (503, String::new())
+    });
+    let m = h.started().await;
+    let client = h
+        .send_and_hold("/api/m/freevpn/account/register", &json!({}))
+        .await;
+    recv_timeout(&mut entered, "POST /reg").await;
+    assert_eq!(m.stop().await, exit::OK);
+    drop(client);
+    release.send(()).unwrap();
+}
+
+// B63: `tunnel.deleted`, пришедший следом за `tunnel.changed`, не теряется при склейке событий.
+#[tokio::test]
+async fn freevpn_deleted_right_after_changed_is_not_lost() {
+    let mut h = H::new("fv-changed-deleted").await;
+    let fs = FetchServer::install(&mut h, |_| (204, String::new()));
+    let held = sample_acct("held", "tok-h", [90u8; 32]);
+    let init = ModuleData {
+        pending_retire: vec![held.clone()],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let mut manual = tunnel_json("t-manua2", "Manual", "198.51.100.1:51820", None);
+    manual["publicKey"] = json!(held.public_key);
+    h.fake.rule("GET", "/tunnels", 200, json!([manual]));
+    let mut reads = h.hits("GET", "/tunnels");
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    // Сведение на старте и первый проход: запись удержана.
+    for _ in 0..2 {
+        recv_timeout(&mut reads, "GET /tunnels на старте").await;
+    }
+    wait_event_reason(&mut events_rx, "ready").await;
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    let id: TunnelId = "t-manua2".parse().unwrap();
+    h.fake.emit(CoreEvent::TunnelChanged { id: id.clone() });
+    h.fake.emit(CoreEvent::TunnelChanged { id: id.clone() });
+    h.fake.emit(CoreEvent::TunnelDeleted { id });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    assert_eq!(fs.calls().len(), 1);
+}
+
+// B62: создание и правка туннеля будят снятие своим маршрутом.
+#[tokio::test]
+async fn freevpn_apply_retires_via_request_route() {
+    for action in ["create", "swap"] {
+        apply_retires_via_request_route(action).await;
+    }
+}
+
+async fn apply_retires_via_request_route(action: &str) {
+    let mut h = H::new(&format!("fv-{action}-route")).await;
+    // Cloudflare доступен только через wg0.
+    let fs = FetchServer::install(&mut h, |req| {
+        if req["interface"] == "wg0" {
+            (204, String::new())
+        } else {
+            (503, String::new())
+        }
+    });
+    let init = ModuleData {
+        account: Some(sample_acct("prim", "tok-prim", [91u8; 32])),
+        pending_retire: vec![sample_acct("stuck", "tok-s", [92u8; 32])],
+        owned: vec!["t-ownaa2".into()],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let own = tunnel_json("t-ownaa2", "WARP", "162.159.192.9:2408", Some("freevpn"));
+    h.fake.rule("GET", "/tunnels", 200, json!([own]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaa2"}));
+    h.fake.rule("PUT", "/tunnels/t-ownaa2", 204, Value::Null);
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    let body = json!({
+        "action": action, "endpoint": "162.159.192.1:2408", "reuseAccount": true,
+        "targetId": "t-ownaa2", "ifname": "wg0", "dns": ["1.1.1.1"],
+    });
+    let (status, v) = h.post("/api/m/freevpn/apply", &body).await;
+    assert_eq!(status, 200, "{action}: {v}");
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    assert!(fs.calls().last().unwrap()["url"].as_str().unwrap().ends_with("/reg/stuck"));
 }
 
 // B62: снятие идёт маршрутом запроса, даже если запрос пришёл между готовностью модуля и ответом
