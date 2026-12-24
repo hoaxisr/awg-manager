@@ -175,6 +175,9 @@ pub enum GroupKindModel {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupModel {
     pub tag: String,
+    /// The name the user reads; shoes gets the tag only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub kind: GroupKindModel,
     pub members: Vec<TunnelId>,
 }
@@ -191,6 +194,9 @@ pub enum ListFormat {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuleSetModel {
     pub tag: String,
+    /// As [`GroupModel::title`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub url: String,
     pub format: ListFormat,
     pub update_interval: Option<String>,
@@ -231,6 +237,18 @@ impl Invalid {
             message: message.into(),
         }
     }
+}
+
+/// The title of `of`, a place in the model.
+fn check_title(title: Option<&str>, of: &str) -> Result<(), Invalid> {
+    let valid = |t: &str| (1..=64).contains(&t.chars().count()) && !t.chars().any(char::is_control);
+    if title.is_none_or(valid) {
+        return Ok(());
+    }
+    Err(Invalid::at(
+        format!("{of}.title"),
+        "a title is 1-64 characters, none of them a control one",
+    ))
 }
 
 impl std::fmt::Display for Invalid {
@@ -302,6 +320,7 @@ impl Model {
                     "a tag is 1-32 of A-Z, a-z, 0-9, - and _",
                 ));
             }
+            check_title(set.title.as_deref(), &field())?;
             if !valid_url(&set.url) {
                 return Err(Invalid::at(field(), "the URL is not an HTTP(S) URL"));
             }
@@ -350,6 +369,9 @@ impl Model {
                     format!("tag {:?} is used twice", set.tag),
                 ));
             }
+        }
+        for (index, group) in self.groups.iter().enumerate() {
+            check_title(group.title.as_deref(), &format!("groups[{index}]"))?;
         }
         let target = |target: &TargetModel| match target {
             TargetModel::Direct => Target::Direct,
@@ -857,6 +879,34 @@ mod tests {
                 "dnsServers": ["udp://1.1.1.1"],
                 "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},
                 "suppressHttps": false, "fallback": "direct", "ruleCacheDir": null}})
+        );
+    }
+
+    // B41: a title is optional and leaves no key behind when there is none.
+    #[test]
+    fn b41_title_is_kept_and_optional() {
+        let bare = serde_json::to_value(rich()).expect("serializes");
+        for place in ["/groups/0", "/ruleSets/0"] {
+            assert_eq!(bare.pointer(place).expect(place).get("title"), None);
+            let mut titled = bare.clone();
+            titled.pointer_mut(place).expect(place)["title"] = json!("Для телевизора");
+            let model: Model = serde_json::from_value(titled.clone()).expect("reads");
+            assert_eq!(serde_json::to_value(model).expect("serializes"), titled);
+        }
+    }
+
+    // B10, B41: shoes is told nothing of a title.
+    #[test]
+    fn b10_a_title_alone_changes_nothing_for_shoes() {
+        let mut titled = serde_json::to_value(rich()).expect("serializes");
+        titled["groups"][0]["title"] = json!("Для телевизора");
+        titled["ruleSets"][0]["title"] = json!("Реклама");
+        let titled: Model = serde_json::from_value(titled).expect("reads");
+        assert_ne!(titled, rich());
+        let (with, without) = (build(&titled, &[]), build(&rich(), &[]));
+        assert_eq!(
+            apply_kind(&without.expect("builds"), &with.expect("builds")),
+            Apply::Unchanged
         );
     }
 

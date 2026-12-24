@@ -290,7 +290,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   change these three and starts a group made in the router editor with 3m
   (`internal/mcp/localdeps/singbox_router.go`); neither is carried over yet. A
   selector starts at its first member. A group tag follows the rules of a tunnel
-  tag and shares its namespace. Failure: refused for a group without members, a
+  tag and shares its namespace; the user's name of the group is its `title` (B41). Failure: refused for a group without members, a
   repeated or unknown member or a taken tag. Load balancing is not a kind of
   the model. Not supported yet:
   `direct` or another group as a member, which 2.x allows.
@@ -392,8 +392,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model` and `shoes.state`, no streams, no
-  public paths, schema 1. `menu` and `ui.routes` are empty lists until the module
-  has pages.
+  public paths, schema 1. One menu item, `engine` in the section `rules`, and one
+  page, `/engine/shoes`: another engine gets `/engine/<name>`. `/routing` is not
+  used: `ui.routes` are prefixes, and it would cover the page of 2.x.
 
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
   module socket (0600), `GET /events` up to `connected`, convergence (B45), then
@@ -411,7 +412,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
   `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56),
   `owned` (the interface and the routes, B50, B51) and `choices` (the selectors,
-  B34). A tunnel
+  B34). A group and a rule set may have a `title`, the name the user reads: 1-64
+  characters, none of them a control one, and no key when there is none. It is
+  not in the configuration of shoes, so changing it alone does not touch shoes
+  (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
@@ -425,7 +429,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   B19. `PUT` is refused with 400 and the file is not written when a field is
   unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
   already in the stored model, a rule names a missing group or rule set, a tag is
-  repeated, the configuration does not render, or `shoes check` refuses it (when
+  repeated, a title is empty, too long or has a control character (B41), the configuration does not render, or `shoes check` refuses it (when
   the binary is ready). A stored tunnel that the user has deleted since stays
   valid (B47).
 

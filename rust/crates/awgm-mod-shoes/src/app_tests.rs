@@ -487,7 +487,7 @@ impl H {
 }
 
 // B38. Mutations: another resource in the manifest or the code, a right more
-// or less, another lock: red.
+// or less, another lock, page or menu item: red.
 #[test]
 fn b38_the_manifest_matches_the_code() {
     let m = Manifest::parse(&stamp(include_bytes!("../manifest.json"), VERSION).expect("stamps"))
@@ -513,7 +513,12 @@ fn b38_the_manifest_matches_the_code() {
         v["exclusive"],
         json!({"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]})
     );
-    assert_eq!((&v["menu"], &v["ui"]), (&json!([]), &json!({"routes": []})));
+    assert_eq!(
+        v["menu"],
+        json!([{"section": "rules", "id": "engine", "href": "/engine/shoes",
+                "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}])
+    );
+    assert_eq!(m.ui.routes, ["/engine/shoes"]);
 }
 
 // B39, B43. Without the right nothing is started or made; the socket is 0600
@@ -2251,6 +2256,62 @@ async fn b42_a_bad_model_is_not_written() {
         (200, &again["dnsServers"], &again["rules"][0]["ipCidrs"])
     );
     assert_eq!(h.data()["model"], read);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B10, B41: titles are kept with the model, and a change of them alone does not
+// touch shoes.
+#[tokio::test]
+async fn b41_a_title_is_given_back_and_shoes_is_left_alone() {
+    let mut h = H::holder().await;
+    let mut titled = one_list();
+    titled["groups"] = json!([{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa"]}]);
+    h.store(&titled);
+    let m = h.started().await;
+    h.serving().await;
+    titled["groups"][0]["title"] = json!("Для телевизора");
+    titled["ruleSets"][0]["title"] = json!("Реклама");
+    assert_eq!(h.put_model(&titled).await.0, 204);
+    let read = h.get("model").await.1;
+    assert_eq!(read["groups"][0]["title"], "Для телевизора");
+    assert_eq!(read["ruleSets"][0]["title"], "Реклама");
+    assert_eq!(h.data()["model"], read);
+    // The convergence of the model is one of those it waits for.
+    h.events(1).await;
+    assert_eq!((h.starts().len(), h.hups()), (1, 0));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B42: a title is 1-64 characters, none of them a control one; what is refused
+// is named and not written.
+#[tokio::test]
+async fn b42_bad_title_is_refused() {
+    let h = H::new().await;
+    let m = h.started().await;
+    let mut titled = one_list();
+    titled["groups"] = json!([{"tag": "a", "kind": "selector", "members": ["t-aaaaaa"]},
+                              {"tag": "b", "kind": "selector", "members": ["t-aaaaaa"]}]);
+    let long = "ы".repeat(65);
+    for (list, index) in [("groups", 1), ("ruleSets", 0)] {
+        for bad in ["", &long, "a\nb"] {
+            let mut model = titled.clone();
+            model[list][index]["title"] = json!(bad);
+            let (status, body) = h.put_model(&model).await;
+            assert_eq!(
+                (status, &body["code"], &body["details"]),
+                (
+                    400,
+                    &json!("shoes.invalid_model"),
+                    &json!({"field": format!("{list}[{index}].title")})
+                ),
+                "{bad:?}: {body}"
+            );
+        }
+    }
+    assert!(!h.path("data/shoes.json").exists());
+    titled["groups"][1]["title"] = json!("ы".repeat(64));
+    titled["ruleSets"][0]["title"] = json!("x");
+    assert_eq!(h.put_model(&titled).await, (204, Value::Null));
     assert_eq!(m.stop().await, exit::OK);
 }
 

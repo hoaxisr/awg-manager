@@ -11,7 +11,10 @@
   "resources": ["shoes.model", "shoes.state"],
   "streams": [],
   "public": [],
-  "menu": [],
-  "ui": {"routes": []},
+  "menu": [
+    {"section": "rules", "id": "engine", "href": "/engine/shoes",
+     "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}
+  ],
+  "ui": {"routes": ["/engine/shoes"]},
   "schema": 1
 }

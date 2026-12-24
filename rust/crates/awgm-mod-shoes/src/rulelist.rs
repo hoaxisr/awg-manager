@@ -200,6 +200,7 @@ mod tests {
         ] {
             let set = RuleSetModel {
                 tag: "a".to_owned(),
+                title: None,
                 url: url.to_owned(),
                 format,
                 update_interval: Some("1d".to_owned()),
