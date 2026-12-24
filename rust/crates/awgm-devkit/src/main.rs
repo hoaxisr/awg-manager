@@ -758,9 +758,11 @@ mod tests {
     }
 
     /// Архив-заглушка модуля `name` под `arch`: манифест и `.meta` — как у `pack-modules.sh`.
+    /// Группа — `home` у `aa`, `rules` у прочих.
     fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
+        let group = if name == "aa" { "home" } else { "rules" };
         let src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
-            "executors": [], "requires": {"modules": requires, "kmod": false}, "group": "home", "capabilities": [], "resources": [],
+            "executors": [], "requires": {"modules": requires, "kmod": false}, "group": group, "capabilities": [], "resources": [],
             "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
         let raw = dir.join("src.json");
         std::fs::write(&raw, src.to_string()).unwrap();
@@ -838,15 +840,15 @@ mod tests {
         let c = catalog(VERSION, "https://h/r/", &d).unwrap();
         let ar = |f: &str| Archive { url: format!("https://h/r/{f}.tar.zst"), size: 2, unpacked_size: 70, sha256: "ab".repeat(32) };
         let l = |ru: &str, en: &str| manifest::L10n { ru: ru.into(), en: en.into() };
-        let entry = |name: &str, requires: Vec<ModuleName>, archs: &[&str]| Entry {
+        let entry = |name: &str, group: ShellSection, requires: Vec<ModuleName>, archs: &[&str]| Entry {
             name: name.parse().unwrap(),
             title: l("М", "M"),
             description: l("О", "D"),
-            group: ShellSection::Home,
+            group,
             requires,
             archives: archs.iter().map(|a| ((*a).to_owned(), ar(&format!("{name}-{a}")))).collect(),
         };
-        let modules = vec![entry("aa", vec![], &["mips", "x86_64"]), entry("bb", vec!["aa".parse().unwrap()], &["mipsel"])];
+        let modules = vec![entry("aa", ShellSection::Home, vec![], &["mips", "x86_64"]), entry("bb", ShellSection::Rules, vec!["aa".parse().unwrap()], &["mipsel"])];
         assert_eq!(c, Catalog { version: VERSION.to_owned(), modules });
     }
 
