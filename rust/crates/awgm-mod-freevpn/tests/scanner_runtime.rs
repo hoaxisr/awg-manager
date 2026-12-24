@@ -206,7 +206,8 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
     );
     let (_tx, mut rx) = watch::channel(false);
     let mut coord = ScanCoordinator::new();
-    let run_id = coord.start(true, false, 2, acct.public_key.clone(), 100).unwrap();
+    let run_id = coord.begin_preparing(100);
+    assert!(coord.activate_prepared(run_id, 2, acct.public_key.clone()));
     let outcome = run_warpscout_process(
         &check_bin,
         &params,
@@ -721,22 +722,16 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     // 3. Координатор: incomplete не ранжируется, thresholdPct останавливает рано,
     //    apply проверяет run_id и сохраняет AWG 3.0/3.1 флаги.
     let mut coord = FindJunkCoordinator::new();
-    let (run_id, _) = coord
-        .start(
-            FindJunkRequest {
-                i1_profile: "none".to_owned(),
-                max_attempts: 4,
-                threshold_pct: 80,
-                per_subnet: 1,
-                ..FindJunkRequest::default()
-            },
-            true,
-            false,
-            true,
-            String::new(),
-            100,
-        )
-        .unwrap();
+    let norm = normalize_find_junk_request(FindJunkRequest {
+        i1_profile: "none".to_owned(),
+        max_attempts: 4,
+        threshold_pct: 80,
+        per_subnet: 1,
+        ..FindJunkRequest::default()
+    })
+    .unwrap();
+    let run_id = coord.begin_preparing(&norm, 100);
+    assert!(coord.activate_prepared(run_id, String::new()));
 
     let stop1 = coord.record_attempt(
         run_id,
@@ -1119,7 +1114,8 @@ async fn scanner_engine_error_event_redacts_secrets() {
     );
     let (_tx, mut rx) = watch::channel(false);
     let mut coord = ScanCoordinator::new();
-    let run_id = coord.start(true, false, 10, acct.public_key.clone(), 100).unwrap();
+    let run_id = coord.begin_preparing(100);
+    assert!(coord.activate_prepared(run_id, 10, acct.public_key.clone()));
     let mut seen_messages = Vec::new();
     let err = run_warpscout_process(
         &bin,
@@ -1154,21 +1150,22 @@ async fn scanner_engine_error_event_redacts_secrets() {
 async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     // 1. Координаторы: `stop_for_run(old_id)` не трогает новый активный прогон.
     let mut sc = ScanCoordinator::new();
-    let r1 = sc.start(true, false, 10, "key-1".to_owned(), 100).unwrap();
+    let r1 = sc.begin_preparing(100);
+    assert!(sc.activate_prepared(r1, 10, "key-1".to_owned()));
     sc.finish(r1, None, None, false, 101);
-    let r2 = sc.start(true, false, 10, "key-2".to_owned(), 102).unwrap();
+    let r2 = sc.begin_preparing(102);
+    assert!(sc.activate_prepared(r2, 10, "key-2".to_owned()));
     assert!(!sc.stop_for_run(r1, 103));
     assert!(sc.is_running());
     assert_eq!(sc.status().run_id, r2);
 
     let mut fj = FindJunkCoordinator::new();
-    let (fj1, _) = fj
-        .start(FindJunkRequest::default(), true, false, true, "ppp0".to_owned(), 100)
-        .unwrap();
+    let norm_fj = normalize_find_junk_request(FindJunkRequest::default()).unwrap();
+    let fj1 = fj.begin_preparing(&norm_fj, 100);
+    assert!(fj.activate_prepared(fj1, "ppp0".to_owned()));
     fj.finish(fj1, None, None, false, 101);
-    let (fj2, _) = fj
-        .start(FindJunkRequest::default(), true, false, true, "ppp0".to_owned(), 102)
-        .unwrap();
+    let fj2 = fj.begin_preparing(&norm_fj, 102);
+    assert!(fj.activate_prepared(fj2, "ppp0".to_owned()));
     assert!(!fj.stop_for_run(fj1, 103));
     assert!(fj.is_running());
     assert_eq!(fj.status().run_id, fj2);
@@ -2360,6 +2357,10 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     let _ = tokio::time::timeout(Duration::from_secs(5), route_rx.recv())
         .await
         .expect("второй запуск должен дойти до запроса маршрутов до отпускания FIFO");
+    // Даём второму запуску завершить разбор ответа и войти в `start_or_join_registration`
+    // (ветка после освобождения слота отдельно и детерминированно проверяется в
+    // `get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan`).
+    tokio::time::sleep(Duration::from_millis(30)).await;
 
     go_rw.write_all(b"GO\n").unwrap();
     go_rw.flush().unwrap();
@@ -2834,13 +2835,13 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         let primary_pub = primary.public_key.clone();
         let mut own_tun: Value =
             serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
-        own_tun["id"] = json!("t-race01");
+        own_tun["id"] = json!("t-raceaa");
         own_tun["defaultRoute"] = json!(false);
         own_tun["createdBy"] = json!("freevpn");
         own_tun["publicKey"] = json!(primary_pub);
         own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
         core_srv.set_tunnels(json!([own_tun]));
-        core_srv.set_post_tunnels(201, json!({"id": "t-race02"}));
+        core_srv.set_post_tunnels(201, json!({"id": "t-raceab"}));
 
         let in_fifo = d.join("in.fifo");
         let go_fifo = d.join("go.fifo");
@@ -2875,10 +2876,10 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
             account: Some(primary.clone()),
             tunnel_accounts: vec![awgm_mod_freevpn::warp::TunnelAccount {
                 tunnel_mode: TargetMode::Kernel,
-                tunnel_id: "t-race01".into(),
+                tunnel_id: "t-raceaa".into(),
                 account: primary,
             }],
-            owned: vec!["t-race01".into()],
+            owned: vec!["t-raceaa".into()],
             ..ModuleData::default()
         };
         std::fs::write(d.join("data/freevpn.json"), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
@@ -2966,7 +2967,7 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         std::fs::create_dir(d.join("data")).unwrap();
         let (core_srv, mut ev_rx) = PausedCore::start(&d.join("c.sock")).await;
         core_srv.set_tunnels(json!([]));
-        core_srv.set_post_tunnels(201, json!({"id": "t-racep1"}));
+        core_srv.set_post_tunnels(201, json!({"id": "t-racepa"}));
 
         let in_fifo = d.join("in.fifo");
         let go_fifo = d.join("go.fifo");
@@ -3410,12 +3411,6 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
 
     // 3. Проверка отсутствия технических терминов `awgm-warpscout`, `run_id`, `endpoint` в текстах ошибок.
     let mut human_errors = Vec::new();
-    let mut sc = ScanCoordinator::new();
-    human_errors.push(
-        sc.start(false, false, 10, "k".into(), 100)
-            .unwrap_err()
-            .to_string(),
-    );
     human_errors.push(warp::valid_endpoint("bad").unwrap_err().to_string());
     human_errors.push(warp::valid_ipv4_endpoint("[::1]:2408").unwrap_err().to_string());
     let fj = FindJunkCoordinator::new();
@@ -3434,6 +3429,13 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
     let (_d3, _f3, st3) = make_runtime_state("fv-no-bin", ModuleData::default(), None, Duration::from_millis(50)).await;
     human_errors.push(
         st3.scanner()
+            .start_scan(st3.clone(), ScanRequest::default(), 9, 13_150)
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    human_errors.push(
+        st3.scanner()
             .start_get_warp(st3.clone(), GetWarpRequest::default(), 9, 13_200)
             .await
             .unwrap_err()
@@ -3449,4 +3451,241 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
     st.scanner().shutdown().await;
     st2.scanner().shutdown().await;
     st3.scanner().shutdown().await;
+}
+
+// Регрессия F3B и F7:
+// - `pendingCreate` на диске сразу после `POST /reg` хранит подобранный неконфликтующий `addressV4` (`172.16.0.3`);
+// - отмена `get-warp` во время `PUT /account` при `DELETE 503` (путь `rollback_and_clear_pending_create`)
+//   переносит временный токен в `pendingRetire` на диске и очищает `pendingCreate`.
+#[tokio::test]
+async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_persists_ipv4() {
+    let d = TmpDir::new("fv-rollback-put-503");
+    std::fs::create_dir(d.join("data")).unwrap();
+    let fake = FakeCore::start(&d.join("c.sock")).await;
+    let mut occupied: Value =
+        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    occupied["id"] = json!("t-occaaa");
+    occupied["interface"]["addresses"] = json!(["172.16.0.2/32"]);
+    occupied["createdBy"] = json!("freevpn");
+    occupied["defaultRoute"] = json!(false);
+    fake.rule("GET", "/tunnels", 200, json!([occupied]));
+
+    let put_in = d.join("put-in.fifo");
+    let put_go = d.join("put-go.fifo");
+    for fifo in [&put_in, &put_go] {
+        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+    }
+    let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
+    let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
+
+    let fake_fetch = d.join("fetch.sh");
+    write_exec(
+        &fake_fetch,
+        &format!(
+            "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-put-503\",\"token\":\"tok-put-503\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":503,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
+            put_in.display(),
+            put_go.display(),
+        ),
+    );
+    let mod_dir = d.join("mod");
+    write_exec(
+        &mod_dir.join("bin/awgm-warpscout"),
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
+    );
+
+    let mut primary = sample_account("rb-prim", [102u8; 32]);
+    primary.warp_plus = true;
+    primary.account_type = "unlimited".to_owned();
+    primary.license = "LIC-ROLLBACK-503".to_owned();
+    let init = ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(primary),
+        ..ModuleData::default()
+    };
+    let data_path = d.join("data/freevpn.json");
+    std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+    let st = St::with_runtime(
+        awgm_store::load::<ModuleData>(data_path.clone(), DATA_SCHEMA_VERSION, |_| {}).unwrap(),
+        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
+        Arc::new(AtomicBool::new(true)),
+        FetchClient::new(Some(fake_fetch), None),
+        Arc::new(AtomicBool::new(false)),
+        ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
+    );
+
+    st.scanner()
+        .start_get_warp(
+            st.clone(),
+            GetWarpRequest {
+                endpoints: vec!["162.159.192.6:2408".into()],
+                reuse_account: Some(false),
+                ..GetWarpRequest::default()
+            },
+            11,
+            14_000,
+        )
+        .await
+        .unwrap();
+
+    let wait_put = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(put_in_rw).read_line(&mut line);
+        line
+    });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), wait_put)
+            .await
+            .expect("таймаут ожидания PUT /account")
+            .unwrap()
+            .trim(),
+        "IN_PUT"
+    );
+
+    // F3B: pendingCreate на диске уже содержит подобранный свободный addressV4 = 172.16.0.3.
+    let mid: ModuleData = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    let pc = mid.pending_create.expect("pendingCreate обязан быть на диске");
+    assert_eq!(pc.account.id, "gw-put-503");
+    assert_eq!(
+        pc.account.address_v4, "172.16.0.3",
+        "pendingCreate обязан сразу фиксировать подобранный свободный IPv4"
+    );
+
+    // Отменяем get-warp во время паузы на PUT /account, затем отпускаем PUT -> DELETE 503.
+    let stopped = st.scanner().stop_get_warp().await;
+    assert_eq!(stopped.stage, GetWarpStage::Cancelled);
+    put_go_rw.write_all(b"GO\n").unwrap();
+    put_go_rw.flush().unwrap();
+    st.scanner().shutdown().await;
+
+    let end: ModuleData = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    assert!(end.pending_create.is_none());
+    assert!(
+        end.pending_retire
+            .iter()
+            .any(|a| a.id == "gw-put-503" && a.token == "tok-put-503"),
+        "при отмене в PUT /account и сбое DELETE 503 токен обязан попасть в pendingRetire: {:?}",
+        end.pending_retire
+    );
+}
+
+// Регрессия F5:
+// - `stop_scan` во время медленного `snapshot_with_routes` в стадии `preparing` прерывает подготовку
+//   немедленно (без ожидания ответа ядра) и переводит статус в `cancelled` с публикацией `scan_finished`;
+// - обрыв/отмена задачи `start_scan` (HTTP disconnect) во время `preparing` также публикует `scan_finished`.
+#[tokio::test]
+async fn scanner_cancel_and_disconnect_during_preparing_stage() {
+    let d = TmpDir::new("fv-prep-cancel");
+    std::fs::create_dir(d.join("data")).unwrap();
+    let (core_srv, mut ev_rx) = PausedCore::start(&d.join("c.sock")).await;
+    core_srv.set_tunnels(json!([]));
+
+    let mod_dir = d.join("mod");
+    write_exec(
+        &mod_dir.join("bin/awgm-warpscout"),
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
+    );
+    let init = ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(sample_account("prep-p1", [103u8; 32])),
+        ..ModuleData::default()
+    };
+    let data_path = d.join("data/freevpn.json");
+    std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+    let st = St::with_runtime(
+        awgm_store::load::<ModuleData>(data_path, DATA_SCHEMA_VERSION, |_| {}).unwrap(),
+        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
+        Arc::new(AtomicBool::new(true)),
+        FetchClient::new(None, None),
+        Arc::new(AtomicBool::new(false)),
+        ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
+    );
+
+    // 1. Отмена через `stop_scan` прямо на паузе `GET /tunnels` (без отпускания `get_go`).
+    let (get_in_1, _get_go_1) = core_srv.pause_next_get_tunnels();
+    let st1 = st.clone();
+    let start_h1 = tokio::spawn(async move {
+        st1.scanner()
+            .start_scan(
+                st1.clone(),
+                ScanRequest {
+                    endpoints: vec!["162.159.192.6:2408".into()],
+                    ..ScanRequest::default()
+                },
+                12,
+                14_100,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), get_in_1)
+        .await
+        .expect("таймаут входа в GET /tunnels")
+        .unwrap();
+    assert_eq!(st.scanner().scan_status().stage, ScanStage::Preparing);
+
+    let stopped = tokio::time::timeout(Duration::from_secs(3), st.scanner().stop_scan())
+        .await
+        .expect("stop_scan обязан немедленно прервать snapshot_with_routes на стадии preparing");
+    assert!(!stopped.running);
+    assert_eq!(stopped.stage, ScanStage::Cancelled);
+    assert!(stopped.aborted);
+    let res1 = tokio::time::timeout(Duration::from_secs(3), start_h1)
+        .await
+        .expect("start_scan обязан завершиться после отмены")
+        .unwrap()
+        .unwrap();
+    assert!(!res1.running);
+    assert_eq!(res1.stage, ScanStage::Cancelled);
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(3), ev_rx.recv())
+            .await
+            .expect("ожидалась публикация scan_finished после отмены preparing")
+            .unwrap();
+        if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
+            break;
+        }
+    }
+
+    // 2. Обрыв HTTP-клиента (drop/abort задачи `start_scan`) во время `preparing` обязан
+    //    снять статус `preparing` и опубликовать `scan_finished`.
+    let (get_in_2, _get_go_2) = core_srv.pause_next_get_tunnels();
+    let st2 = st.clone();
+    let start_h2 = tokio::spawn(async move {
+        let _ = st2
+            .scanner()
+            .start_scan(
+                st2.clone(),
+                ScanRequest {
+                    endpoints: vec!["162.159.192.6:2408".into()],
+                    ..ScanRequest::default()
+                },
+                13,
+                14_200,
+            )
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), get_in_2)
+        .await
+        .expect("таймаут входа во второй GET /tunnels")
+        .unwrap();
+    assert_eq!(st.scanner().scan_status().stage, ScanStage::Preparing);
+    start_h2.abort();
+    let _ = start_h2.await;
+
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(3), ev_rx.recv())
+            .await
+            .expect("StartingGuard::drop обязан опубликовать scan_finished при обрыве клиента")
+            .unwrap();
+        if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
+            break;
+        }
+    }
+    let after_drop = st.scanner().scan_status();
+    assert!(!after_drop.running);
+    assert_eq!(after_drop.stage, ScanStage::Cancelled);
+    assert!(after_drop.aborted);
+
+    st.scanner().shutdown().await;
 }

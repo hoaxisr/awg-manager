@@ -50,9 +50,21 @@ fn is_vpn_or_local_kernel(name: &str) -> bool {
         || name.starts_with("t2s")
 }
 
-fn is_wan_ndms_iface(iface: &IfaceOut, kernel: &str, tunnel_kernels: &BTreeSet<String>) -> bool {
+fn is_wan_ndms_iface(
+    iface: &IfaceOut,
+    kernel: &str,
+    tunnel_kernels: &BTreeSet<String>,
+    explicit_wan_refs: &BTreeSet<&str>,
+) -> bool {
     if tunnel_kernels.contains(kernel) || is_vpn_or_local_kernel(kernel) {
         return false;
+    }
+    if iface.r#type == "Vlan" {
+        // На Keenetic домашние/гостевые LAN-VLAN входят в Bridge0 без собственного IP-адреса.
+        // Пропускаем VLAN как WAN только при наличии IP-адреса или явного упоминания в маршруте/activeWan.
+        return !iface.address.trim().is_empty()
+            || explicit_wan_refs.contains(iface.id.trim())
+            || explicit_wan_refs.contains(kernel);
     }
     !matches!(
         iface.r#type.as_str(),
@@ -186,13 +198,25 @@ impl SnapshotDir {
             });
         }
 
+        let mut explicit_wan_refs = BTreeSet::new();
+        if let Some(route_iface) = default_route_ndms.map(str::trim).filter(|s| !s.is_empty()) {
+            explicit_wan_refs.insert(route_iface);
+        }
+        for t in &raw {
+            if t.state == TunnelState::Running
+                && let Some(wan_id) = t.active_wan.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                explicit_wan_refs.insert(wan_id);
+            }
+        }
+
         let mut ndms_to_wan_kernel = BTreeMap::new();
         for i in ndms_ifaces {
             if let Some(raw_k) = i.kernel.as_deref() {
                 let k = warp::sanitize_iface_name(raw_k);
                 if !k.is_empty()
                     && !i.id.trim().is_empty()
-                    && is_wan_ndms_iface(i, &k, &tunnel_kernels)
+                    && is_wan_ndms_iface(i, &k, &tunnel_kernels, &explicit_wan_refs)
                 {
                     ndms_to_wan_kernel.insert(i.id.trim().to_owned(), k);
                 }
@@ -205,7 +229,7 @@ impl SnapshotDir {
                 default_wan = k.clone();
             } else if ndms_ifaces.iter().any(|i| {
                 i.kernel.as_deref() == Some(route_iface)
-                    && is_wan_ndms_iface(i, route_iface, &tunnel_kernels)
+                    && is_wan_ndms_iface(i, route_iface, &tunnel_kernels, &explicit_wan_refs)
             }) {
                 default_wan = warp::sanitize_iface_name(route_iface);
             }
@@ -223,22 +247,24 @@ impl SnapshotDir {
         }
 
         let mut wan_routes = Vec::new();
+        let mut wan_has_addr = Vec::new();
         let mut seen_wan = BTreeSet::new();
         for i in ndms_ifaces {
             let Some(raw_k) = i.kernel.as_deref() else {
                 continue;
             };
             let kernel = warp::sanitize_iface_name(raw_k);
-            if kernel.is_empty() || !is_wan_ndms_iface(i, &kernel, &tunnel_kernels) {
+            if kernel.is_empty()
+                || !is_wan_ndms_iface(i, &kernel, &tunnel_kernels, &explicit_wan_refs)
+            {
                 continue;
             }
             if !seen_wan.insert(kernel.clone()) {
                 continue;
             }
+            let has_addr = !i.address.trim().is_empty();
             let is_def = !default_wan.is_empty() && kernel == default_wan;
-            let up = i.state == "up"
-                && i.conf != "disabled"
-                && (i.link_up || !i.address.trim().is_empty() || is_def);
+            let up = i.state == "up" && i.conf != "disabled" && (i.link_up || has_addr || is_def);
             let label = if !i.description.trim().is_empty() {
                 i.description.trim().to_owned()
             } else if !i.id.trim().is_empty() {
@@ -246,6 +272,7 @@ impl SnapshotDir {
             } else {
                 kernel.clone()
             };
+            wan_has_addr.push(has_addr);
             wan_routes.push(RouteRef {
                 name: kernel,
                 label,
@@ -256,11 +283,17 @@ impl SnapshotDir {
                 tunnel_mode: TargetMode::Kernel,
             });
         }
-        if default_wan.is_empty()
-            && let Some(first_up) = wan_routes.iter_mut().find(|w| w.up)
-        {
-            first_up.default_route = true;
-            default_wan = first_up.name.clone();
+        if default_wan.is_empty() {
+            let picked = wan_routes
+                .iter()
+                .enumerate()
+                .find(|(idx, w)| w.up && wan_has_addr[*idx])
+                .or_else(|| wan_routes.iter().enumerate().find(|(_, w)| w.up))
+                .map(|(idx, _)| idx);
+            if let Some(idx) = picked {
+                wan_routes[idx].default_route = true;
+                default_wan = wan_routes[idx].name.clone();
+            }
         }
 
         Self {

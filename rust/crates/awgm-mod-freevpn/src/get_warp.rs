@@ -22,14 +22,14 @@ use crate::fetch;
 use crate::log;
 use crate::scanner::{
     ERR_SCANNER_UNAVAILABLE, Hit, ScanBuildContext, ScanRequest, adaptive_budget_ms,
-    bound_scan_error, build_scan_params_for_route, merge_preserved_awg3, resolve_scan_route,
-    upsert_hit, validate_scan_common_inputs,
+    bound_scan_error, build_scan_params_for_route, is_false, merge_preserved_awg3,
+    resolve_scan_route, upsert_hit, validate_scan_common_inputs,
 };
 use crate::scanner_exec::{
     AdaptivePlanner, HARD_DEADLINE_GRACE, InFlightRegKind, ProcessOutcome,
     STREAM_PROGRESS_THROTTLE, ScannerRuntime, await_in_flight_reg, redact_secrets_list,
-    resolve_or_register_scan_account_cancellable, retire_or_queue_pending, run_warpscout_process,
-    unix_now,
+    resolve_or_register_scan_account_cancellable, retire_pending_register_and_clear,
+    run_warpscout_process, unix_now,
 };
 use crate::warp::{
     self, ApplyRequest, ApplyResult, AwgParams, Filters, Protocol, TargetMode, WarpAccount,
@@ -45,10 +45,6 @@ pub const GET_WARP_TOTAL_STEPS: u32 = 4;
 
 const GET_WARP_MAX_HITS: u32 = 20;
 const GET_WARP_KEEP_HITS: usize = 10;
-
-fn is_false(v: &bool) -> bool {
-    !*v
-}
 
 /// Стадия выполнения операции «Получить WARP».
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -788,7 +784,7 @@ async fn register_primary_account_cancellable(
         },
         move || async move {
             let secret = warp_http::random_secret_bytes()?;
-            let reg_res = warp_http::register_fresh_primary_persisted(
+            let reg_res = warp_http::register_persisted_slot(
                 &st_c.fetch,
                 &st_c.store,
                 &relay_c,
@@ -805,10 +801,10 @@ async fn register_primary_account_cancellable(
             let saved = {
                 let _op_lock = st_c.op_lock.lock().await;
                 st_c.update(move |d| {
-                    d.pending_register = None;
                     if d.account.is_some() {
                         return Ok(false);
                     }
+                    d.pending_register = None;
                     d.account = Some(to_store);
                     Ok(true)
                 })
@@ -820,7 +816,7 @@ async fn register_primary_account_cancellable(
                     Ok(acct)
                 }
                 Ok(false) => {
-                    retire_or_queue_pending(
+                    retire_pending_register_and_clear(
                         &st_c,
                         &acct,
                         route_c,
@@ -832,7 +828,7 @@ async fn register_primary_account_cancellable(
                     })
                 }
                 Err(err) => {
-                    retire_or_queue_pending(
+                    retire_pending_register_and_clear(
                         &st_c,
                         &acct,
                         route_c,
@@ -923,6 +919,8 @@ async fn run_get_warp_scan_step(
 
 /// Стадия 4: делегирует создание включённого туннеля общему пути `api::warp_create_unified`
 /// в отслеживаемой фоновой задаче под `in_flight_guard`.
+/// `stop_get_warp` не блокируется на `POST /tunnels` (в это время новые мутации отклоняются `409 scanner_busy`
+/// через `in_flight_creates > 0`); если ядро всё же создало туннель, `set_late_result` переводит итог в `done`.
 #[allow(clippy::too_many_arguments)]
 async fn create_warp_tunnel_stage(
     runtime: &ScannerRuntime,

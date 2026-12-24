@@ -148,7 +148,7 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
-fn is_false(v: &bool) -> bool {
+pub(crate) fn is_false(v: &bool) -> bool {
     !*v
 }
 
@@ -868,7 +868,7 @@ impl ScanCoordinator {
     }
 
     /// Переводит координатор в стадию подготовки до получения маршрутов и аккаунта сканера.
-    pub(crate) fn begin_preparing(&mut self, now_unix: i64) -> u64 {
+    pub fn begin_preparing(&mut self, now_unix: i64) -> u64 {
         self.next_run_id += 1;
         let run_id = self.next_run_id;
         self.active_max_hits = 20;
@@ -885,7 +885,7 @@ impl ScanCoordinator {
     }
 
     /// Переводит подготовленный прогон в активное сканирование с фиксацией `max_hits` и ключа.
-    pub(crate) fn activate_prepared(
+    pub fn activate_prepared(
         &mut self,
         run_id: u64,
         max_hits: u32,
@@ -911,30 +911,6 @@ impl ScanCoordinator {
         }
         self.status.stage = stage;
         true
-    }
-
-    /// Запускает новый прогон, проверяя доступность сканера и отсутствие конкурентного запуска (B21).
-    pub fn start(
-        &mut self,
-        scanner_available: bool,
-        other_engine_busy: bool,
-        max_hits: u32,
-        scan_public_key: String,
-        now_unix: i64,
-    ) -> Result<u64, FreeVpnError> {
-        if !scanner_available {
-            return Err(FreeVpnError::ScannerUnavailable(
-                ERR_SCANNER_UNAVAILABLE.to_owned(),
-            ));
-        }
-        if self.status.running || other_engine_busy {
-            return Err(FreeVpnError::ScannerBusy(
-                "сканирование или подбор маскировки уже выполняется".to_owned(),
-            ));
-        }
-        let run_id = self.begin_preparing(now_unix);
-        self.activate_prepared(run_id, max_hits, scan_public_key);
-        Ok(run_id)
     }
 
     /// Принимает событие сканера, отбрасывая поздние/устаревшие ответы чужого `run_id` (B24).
@@ -1269,7 +1245,7 @@ impl FindJunkCoordinator {
     }
 
     /// Переводит координатор `find-junk` в стадию подготовки.
-    pub(crate) fn begin_preparing(&mut self, norm: &FindJunkRequest, now_unix: i64) -> u64 {
+    pub fn begin_preparing(&mut self, norm: &FindJunkRequest, now_unix: i64) -> u64 {
         self.next_run_id += 1;
         let run_id = self.next_run_id;
         self.status = FindJunkStatus {
@@ -1286,42 +1262,13 @@ impl FindJunkCoordinator {
     }
 
     /// Переводит подготовленный прогон `find-junk` в активное выполнение.
-    pub(crate) fn activate_prepared(&mut self, run_id: u64, scan_iface: String) -> bool {
+    pub fn activate_prepared(&mut self, run_id: u64, scan_iface: String) -> bool {
         if !self.status.running || self.status.run_id != run_id {
             return false;
         }
         self.status.scan_interface = scan_iface;
         self.status.stage = ScanStage::Scanning;
         true
-    }
-
-    /// Запускает серию `find-junk`, фиксируя `scan_interface` и выдавая уникальный `run_id` (B31, B32).
-    pub fn start(
-        &mut self,
-        req: FindJunkRequest,
-        scanner_available: bool,
-        other_engine_busy: bool,
-        has_account: bool,
-        pinned_scan_iface: String,
-        now_unix: i64,
-    ) -> Result<(u64, FindJunkRequest), FreeVpnError> {
-        let norm = normalize_find_junk_request(req)?;
-        if !has_account {
-            return Err(FreeVpnError::NoAccount(
-                "учётная запись WARP не зарегистрирована".to_owned(),
-            ));
-        }
-        if !scanner_available {
-            return Err(FreeVpnError::ScannerUnavailable(
-                ERR_SCANNER_UNAVAILABLE.to_owned(),
-            ));
-        }
-        if self.status.running || other_engine_busy {
-            return Err(FreeVpnError::ScannerBusy("сканер уже занят".to_owned()));
-        }
-        let run_id = self.begin_preparing(&norm, now_unix);
-        self.activate_prepared(run_id, pinned_scan_iface);
-        Ok((run_id, norm))
     }
 
     /// Регистрирует итог попытки; отбрасывает чужой `run_id`, не ранжирует `incomplete`,

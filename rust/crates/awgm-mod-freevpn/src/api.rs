@@ -571,54 +571,25 @@ async fn reconcile_pending_register_if_any(
     Ok(())
 }
 
-/// Единый откат неудавшегося создания туннеля: при временной регистрации сначала выполняет
-/// `DELETE /reg/{id}` и стирает `pending_create` только после подтверждённого снятия;
-/// при сбое `DELETE` либо оставляет `pending_create` на диске (для `/apply`), либо сразу
-/// переносит токен в `pending_retire` и будит фоновое снятие (для «Получить WARP»).
+/// Единый откат неудавшегося создания туннеля: делегирует `warp_http::rollback_and_clear_pending_create`
+/// и при переносе в `pendingRetire` будит фоновое снятие.
 async fn abort_pending_create(
     st: &St,
     plan: &WarpCreatePlan,
     create_route: Route,
     move_to_retire_on_fail: bool,
 ) {
-    let retired = if plan.temp_created() && plan.tunnel_account().can_retire_remotely() {
-        warp_http::rollback_create_plan(&st.fetch, plan, create_route.clone()).await
-    } else {
-        true
-    };
-    if retired {
-        let _short_lock = if move_to_retire_on_fail {
-            Some(st.op_lock.lock().await)
-        } else {
-            None
-        };
-        if let Err(ce) = st
-            .update(|d| {
-                d.pending_create = None;
-                Ok(())
-            })
-            .await
-        {
-            log::warn(format_args!("маркер pending создания не снят: {ce}"));
-        }
-    } else if move_to_retire_on_fail {
-        let _short_lock = st.op_lock.lock().await;
-        match st
-            .update(|d| {
-                let pending = d.pending_create.take();
-                if let Some(p) = pending
-                    && p.temp_created
-                {
-                    return Ok(d.push_pending_retire(p.account));
-                }
-                Ok(false)
-            })
-            .await
-        {
-            Ok(true) => st.wake_retire(create_route),
-            Ok(false) => {}
-            Err(ce) => log::warn(format_args!("маркер pending создания не снят: {ce}")),
-        }
+    let queued = warp_http::rollback_and_clear_pending_create(
+        &st.fetch,
+        &st.store,
+        plan.temp_created().then(|| plan.tunnel_account()),
+        create_route.clone(),
+        move_to_retire_on_fail,
+        move_to_retire_on_fail.then_some(&st.op_lock),
+    )
+    .await;
+    if queued {
+        st.wake_retire(create_route);
     }
 }
 
@@ -794,12 +765,13 @@ async fn account_import(
             let raw = body.raw;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
             let retiring_in = st.retiring_ids.clone();
-            let scanner_in = st.scanner.clone();
+            let st_chk = st.clone();
             // Маршрут, указанный при импорте, сохраняем в config.warpApiRoute.
             let save_route = explicit_route.map(|(ifname, dns)| FetchRoute { ifname, dns });
             st.update(move |d| {
+                ensure_primary_key_not_scanning(&st_chk, d)?;
                 let parsed = warp::parse_account_import(&raw, now)?;
-                if scanner_in.is_key_protected(&parsed.public_key) {
+                if st_chk.scanner.is_key_protected(&parsed.public_key) {
                     return Err(FreeVpnError::KeyInUse {
                         message: "ключ из импортируемых данных занят активным или подготавливаемым сканером — остановите скан"
                             .to_owned(),
@@ -892,8 +864,12 @@ async fn account_address(
             let data = st.data();
             ensure_primary_key_not_scanning(&st, &data)?;
             let snapshot = st.snapshot(&data).await?;
-            st.update(move |d| warp::set_address(d, snapshot.used_ipv4(), &body.address))
-                .await?
+            let st_chk = st.clone();
+            st.update(move |d| {
+                ensure_primary_key_not_scanning(&st_chk, d)?;
+                warp::set_address(d, snapshot.used_ipv4(), &body.address)
+            })
+            .await?
         };
         st.publish("account_address").await;
         Ok(public)
@@ -927,7 +903,10 @@ async fn account_delete(
             let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
+            let st_chk = st.clone();
             st.update(move |d| {
+                ensure_primary_key_not_scanning(&st_chk, d)?;
+                ensure_scan_slot_not_scanning(&st_chk, d)?;
                 d.reconcile_owned(&alive);
                 warp::delete_account(d, snapshot.tunnels())
             })
@@ -1204,6 +1183,7 @@ pub(crate) async fn warp_create_unified(
                 &opts.relay_url,
                 opts.cancel_rx.as_ref(),
                 move_to_retire,
+                move_to_retire.then_some(&st.op_lock),
             )
             .await;
             if move_to_retire && !st.data().pending_retire.is_empty() {
@@ -1254,15 +1234,20 @@ pub(crate) async fn warp_create_unified(
 
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
+        let hold_op_lock = opts.hold_op_lock;
         let commit_res = {
-            let _short_lock = if !opts.hold_op_lock {
+            let _short_lock = if !hold_op_lock {
                 Some(st.op_lock.lock().await)
             } else {
                 None
             };
             st.update(move |d| {
                 d.pending_create = None;
-                let stale = d.reconcile_owned(&known_ids);
+                let stale = if hold_op_lock {
+                    d.reconcile_owned(&known_ids)
+                } else {
+                    false
+                };
                 Ok::<_, FreeVpnError>((exec_commit.commit_to_data(d), stale))
             })
             .await

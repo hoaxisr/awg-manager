@@ -66,11 +66,11 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
                 &data.tunnel_accounts,
                 &acct.public_key,
             );
-            if owners.is_empty() {
+            if owners.is_empty() && !st.scanner.is_key_protected(&acct.public_key) {
                 if st.retire_pending_account(&acct, route.clone()).await {
                     st.publish("account_retired").await;
                 }
-            } else {
+            } else if !owners.is_empty() {
                 holders.extend(owners.into_iter().map(|t| t.name));
             }
         }

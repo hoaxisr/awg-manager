@@ -3832,7 +3832,7 @@ fn freevpn_manifest_matches_code_and_logs_only_via_log() {
 // - GET /targets отдаёт link.kernel (opkgtun3, не OpkgTun3), defaultRoute, routes;
 // - POST /scan/start при занятом ключе туннеля регистрирует и сохраняет отдельный scanAccount;
 // - инвалидации freevpn.state публикуются всегда (scan_started / scan_finished), а потоки — только при viewers;
-// - POST /apply (swap) и POST /export применяют hit.awg.
+// - POST /apply (swap) и POST /export применяют переданную маску `awg`.
 #[tokio::test]
 async fn freevpn_scanner_items_8_9_11_12_http_e2e() {
     let mut h = H::new("fv-scan-e2e").await;
@@ -3994,7 +3994,7 @@ async fn freevpn_scanner_items_8_9_11_12_http_e2e() {
         "повторный скан обязан переиспользовать сохранённый scanAccount"
     );
 
-    // 5. POST /apply (swap) и POST /export применяют переданную маску hit.awg.
+    // 5. POST /apply (swap) и POST /export применяют переданную маску `awg`.
     let hit_awg = json!({
         "signatureProfile": "custom",
         "jc": 6,
@@ -4188,7 +4188,7 @@ async fn freevpn_targets_ndms_default_wan_routes_and_protected_excluded() {
     assert_eq!(wan_eth["defaultRoute"], false);
 
     // `/targets` отдаёт `state`, `reason` и `stale` из ответа ядра.
-    let err_t = tgt["tunnels"]
+    let err_t = tgt["targets"]
         .as_array()
         .unwrap()
         .iter()
@@ -4888,7 +4888,7 @@ async fn freevpn_scan_account_abandoned_attempt_wakes_retire_worker() {
         } else if method == "DELETE" && url.ends_with("/reg/abandoned-scan-1") {
             let n = del_c.fetch_add(1, Ordering::SeqCst) + 1;
             if n == 1 {
-                // Первая попытка отката внутри register_temp_account падает -> уходит в pendingRetire.
+                // Первая попытка отката внутри register_persisted_slot падает -> уходит в pendingRetire.
                 (503, String::new())
             } else {
                 // Пробуждённый retire_worker снимает запись.
@@ -4898,6 +4898,8 @@ async fn freevpn_scan_account_abandoned_attempt_wakes_retire_worker() {
             (500, String::new())
         }
     });
+    // При панике `patch_go_tx` обязан сброситься ДО `fs`, чтобы `FetchServer::drop` не завис на `recv()`.
+    let patch_go_tx = patch_go_tx;
 
     h.install_fake_warpscout(
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
@@ -4988,28 +4990,38 @@ async fn freevpn_vlan_default_wan_ignores_default_route_warp_apply_ipv4_and_clea
         account: Some(primary),
         tunnel_accounts: vec![TunnelAccount {
             tunnel_mode: TargetMode::Kernel,
-            tunnel_id: "t-vln001".into(),
+            tunnel_id: "t-vlnaaa".into(),
             account: own_acct,
         }],
-        owned: vec!["t-vln001".into()],
+        owned: vec!["t-vlnaaa".into()],
         ..ModuleData::default()
     };
     std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
 
     // Работающий WARP-туннель с defaultRoute=true и адресом 172.16.0.2/32.
-    let mut warp_def = tunnel_json("t-vln001", "WARP Def", "162.159.192.1:2408", Some("freevpn"));
+    let mut warp_def = tunnel_json("t-vlnaaa", "WARP Def", "162.159.192.1:2408", Some("freevpn"));
     warp_def["link"] = json!({"ndms": "OpkgTun3", "kernel": "opkgtun3"});
     warp_def["publicKey"] = json!(own_pub);
     warp_def["defaultRoute"] = json!(true);
     warp_def["interface"]["addresses"] = json!(["172.16.0.2/32"]);
 
     h.fake.rule("GET", "/tunnels", 200, json!([warp_def]));
-    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-vln002"}));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-vlnaab"}));
     h.fake.rule(
         "GET",
         "/ndms/interfaces",
         200,
         json!([
+            {
+                "id": "GigabitEthernet0/Vlan1",
+                "type": "Vlan",
+                "description": "Home LAN VLAN",
+                "state": "up",
+                "linkUp": true,
+                "conf": "running",
+                "address": "",
+                "kernel": "eth2.1"
+            },
             {
                 "id": "GigabitEthernet0/Vlan2",
                 "type": "Vlan",
@@ -5046,7 +5058,22 @@ async fn freevpn_vlan_default_wan_ignores_default_route_warp_apply_ipv4_and_clea
     let mut events_rx = h.hits("POST", "/events");
     let mut create_hits = h.hits("POST", "/tunnels");
 
-    // 1. Скан без явного ifname идёт через VLAN WAN `eth3.2`, а не через defaultRoute WARP `opkgtun3`.
+    // 1. Безадресный мостовой LAN-VLAN `eth2.1` не попадает в маршруты, а скан без явного ifname
+    //    идёт через ISP VLAN WAN `eth3.2`, а не через defaultRoute WARP `opkgtun3`.
+    let (s_tgt, tgt_body) = h.get("/api/m/freevpn/targets").await;
+    assert_eq!(s_tgt, 200);
+    let route_names: Vec<&str> = tgt_body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    assert!(
+        !route_names.contains(&"eth2.1"),
+        "безадресный мостовой LAN-VLAN не должен попадать в WAN routes: {route_names:?}"
+    );
+    assert!(route_names.contains(&"eth3.2"));
+
     let (s_sc, _) = h
         .post(
             "/api/m/freevpn/scan/start",
@@ -5148,6 +5175,8 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
             (500, String::new())
         }
     });
+    // При панике `put_go_tx` обязан сброситься ДО `fs`, чтобы `FetchServer::drop` не завис на `recv()`.
+    let put_go_tx = put_go_tx;
 
     h.install_fake_warpscout(
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
@@ -5165,7 +5194,7 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
 
     h.fake.rule("GET", "/tunnels", 200, json!([]));
-    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-cnv001"}));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-cnvaaa"}));
 
     let m = h.started().await;
     let mut events_rx = h.hits("POST", "/events");
@@ -5179,9 +5208,13 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     assert_eq!(s_start, 200);
 
     // Ждём входа в `PUT /account` — `pendingCreate` уже на диске, а `in_flight_creates > 0`.
-    tokio::task::spawn_blocking(move || put_in_rx.recv().unwrap())
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || put_in_rx.recv().unwrap()),
+    )
+    .await
+    .expect("таймаут ожидания PUT /account")
+    .unwrap();
 
     let mid_disk: ModuleData =
         serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
@@ -5192,7 +5225,7 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
 
     // Провоцируем `converge` через `TunnelChanged` прямо во время in-flight создания туннеля.
     h.fake.emit(CoreEvent::TunnelChanged {
-        id: "t-any001".parse().unwrap(),
+        id: "t-anyaaa".parse().unwrap(),
     });
     wait_event_reason(&mut events_rx, "tunnel_changed").await;
 
@@ -5226,8 +5259,265 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     let (s_st, st_after) = h.get("/api/m/freevpn/state").await;
     assert_eq!(s_st, 200);
     assert_eq!(st_after["getWarp"]["stage"], "done");
-    assert_eq!(st_after["getWarp"]["result"]["tunnelId"], "t-cnv001");
+    assert_eq!(st_after["getWarp"]["result"]["tunnelId"], "t-cnvaaa");
     assert_eq!(del_count.load(Ordering::SeqCst), 0);
+
+    assert_eq!(m.stop().await, exit::OK);
+    drop(fs);
+}
+
+// Регрессия F7 (`skip_pending_register = st.scanner.is_reg_in_flight()` в `converge` в `module.rs`):
+// пока регистрация `scanAccount` стоит на паузе в `PATCH` (с `pendingRegister` на диске),
+// событие `CoreEvent::TunnelChanged` запускает `converge`. `converge` НЕ имеет права переносить
+// активный `pendingRegister` в `pendingRetire` или отправлять `DELETE`.
+#[tokio::test]
+async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
+    let mut h = H::new("fv-conv-in-flight-pr").await;
+    let (patch_in_tx, patch_in_rx) = std::sync::mpsc::channel::<()>();
+    let (patch_go_tx, patch_go_rx) = std::sync::mpsc::channel::<()>();
+    let patch_in_tx = Arc::new(std::sync::Mutex::new(Some(patch_in_tx)));
+    let patch_go_rx = Arc::new(std::sync::Mutex::new(patch_go_rx));
+    let del_count = Arc::new(AtomicUsize::new(0));
+    let del_c = del_count.clone();
+
+    let fs = FetchServer::install(&mut h, move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        let url = req["url"].as_str().unwrap_or("");
+        if method == "POST" && url.ends_with("/reg") {
+            (200, reg_disabled_json("sc-inflight-1", "tok-sc-inflight-1"))
+        } else if method == "PATCH" && url.ends_with("/reg/sc-inflight-1") {
+            if let Some(tx) = patch_in_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = patch_go_rx.lock().unwrap().recv();
+            (200, reg_ok_json("sc-inflight-1", "tok-sc-inflight-1"))
+        } else if method == "DELETE" {
+            del_c.fetch_add(1, Ordering::SeqCst);
+            (204, String::new())
+        } else {
+            (500, String::new())
+        }
+    });
+    // При панике `patch_go_tx` обязан сброситься ДО `fs`, чтобы `FetchServer::drop` не завис на `recv()`.
+    let patch_go_tx = patch_go_tx;
+
+    h.install_fake_warpscout(
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
+    );
+
+    let primary = sample_acct("conv-pr-prim", "tok-conv-pr-prim", [86u8; 32]);
+    let primary_pub = primary.public_key.clone();
+    let init = ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(primary.clone()),
+        tunnel_accounts: vec![TunnelAccount {
+            tunnel_mode: TargetMode::Kernel,
+            tunnel_id: "t-cpraaa".into(),
+            account: primary,
+        }],
+        owned: vec!["t-cpraaa".into()],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+    let mut own_tun = tunnel_json("t-cpraaa", "WARP Busy", "162.159.192.1:2408", Some("freevpn"));
+    own_tun["publicKey"] = json!(primary_pub);
+    own_tun["defaultRoute"] = json!(false);
+    h.fake.rule("GET", "/tunnels", 200, json!([own_tun]));
+
+    let m = h.started().await;
+    let mut events_rx = h.hits("POST", "/events");
+
+    let mut scan_conn = h
+        .send_and_hold(
+            "/api/m/freevpn/scan/start",
+            &json!({"endpoints": ["162.159.192.6:2408"]}),
+        )
+        .await;
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || patch_in_rx.recv().unwrap()),
+    )
+    .await
+    .expect("таймаут ожидания PATCH scanAccount")
+    .unwrap();
+
+    let mid: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        mid.pending_register.as_ref().map(|p| p.id.as_str()),
+        Some("sc-inflight-1")
+    );
+
+    h.fake.emit(CoreEvent::TunnelChanged {
+        id: "t-cpraaa".parse().unwrap(),
+    });
+    wait_event_reason(&mut events_rx, "tunnel_changed").await;
+
+    let after_conv: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        after_conv.pending_register.as_ref().map(|p| p.id.as_str()),
+        Some("sc-inflight-1"),
+        "converge не имеет права сносить активный pendingRegister во время регистрации scanAccount"
+    );
+    assert!(
+        after_conv.pending_retire.is_empty(),
+        "pendingRetire обязан остаться пустым: {:?}",
+        after_conv.pending_retire
+    );
+    assert_eq!(del_count.load(Ordering::SeqCst), 0);
+
+    patch_go_tx.send(()).unwrap();
+    let mut resp_buf = [0u8; 64];
+    let n = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::io::AsyncReadExt::read(&mut scan_conn, &mut resp_buf),
+    )
+    .await
+    .expect("таймаут ответа POST /scan/start")
+    .unwrap();
+    assert!(
+        std::str::from_utf8(&resp_buf[..n])
+            .unwrap_or("")
+            .starts_with("HTTP/1.1 200"),
+        "ожидался HTTP 200 от POST /scan/start"
+    );
+    drop(scan_conn);
+    wait_event_reason(&mut events_rx, "scan_finished").await;
+
+    let end: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        end.scan_account.as_ref().map(|a| a.id.as_str()),
+        Some("sc-inflight-1")
+    );
+    assert!(end.pending_register.is_none());
+    assert_eq!(del_count.load(Ordering::SeqCst), 0);
+
+    assert_eq!(m.stop().await, exit::OK);
+    drop(fs);
+}
+
+// Регрессия F1: восстановленная защита `is_key_protected` в `run_retire_worker` не отправляет
+// `DELETE` для записи в `pendingRetire`, пока её ключ защищён активным сканом; после остановки
+// скана повторное пробуждение снимает запись.
+#[tokio::test]
+async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
+    let mut h = H::new("fv-retire-protected-key").await;
+    let (boot_del_tx, boot_del_rx) = std::sync::mpsc::channel::<()>();
+    let boot_del_tx = Arc::new(std::sync::Mutex::new(Some(boot_del_tx)));
+    let allow_retire = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let allow_retire_c = allow_retire.clone();
+    let del_count = Arc::new(AtomicUsize::new(0));
+    let del_c = del_count.clone();
+    let fs = FetchServer::install(&mut h, move |req| {
+        if req["method"] == "DELETE" {
+            let n = del_c.fetch_add(1, Ordering::SeqCst) + 1;
+            if !allow_retire_c.load(Ordering::SeqCst) {
+                // Стартовый проход делает 2 попытки (основной + запасной хост Cloudflare).
+                if n >= 2
+                    && let Some(tx) = boot_del_tx.lock().unwrap().take()
+                {
+                    let _ = tx.send(());
+                }
+                (503, String::new())
+            } else {
+                (204, String::new())
+            }
+        } else {
+            (500, String::new())
+        }
+    });
+
+    let started_fifo = h.d.join("scan-started.fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&started_fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let started_rw = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&started_fifo)
+        .unwrap();
+    h.install_fake_warpscout(&format!(
+        "#!/bin/sh\ncat >/dev/null\nprintf 'STARTED\\n' > '{}'\nsleep 30\n",
+        started_fifo.display()
+    ));
+
+    let primary = sample_acct("prot-prim", "tok-prot-prim", [87u8; 32]);
+    // Запись в pendingRetire с тем же публичным ключом, но другим id (проверяет защиту is_key_protected).
+    let mut pending_same_key = primary.clone();
+    pending_same_key.id = "prot-retire-1".to_owned();
+    pending_same_key.token = "tok-prot-retire-1".to_owned();
+    let init = ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(primary),
+        pending_retire: vec![pending_same_key],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+
+    let m = h.started().await;
+    let mut events_rx = h.hits("POST", "/events");
+    // Дожидаемся завершения стартового прохода retire_worker (оба хоста вернули 503).
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || boot_del_rx.recv().unwrap()),
+    )
+    .await
+    .expect("таймаут стартового прохода retire_worker")
+    .unwrap();
+    let before_scan_dels = del_count.load(Ordering::SeqCst);
+    assert!(before_scan_dels >= 2);
+    allow_retire.store(true, Ordering::SeqCst);
+
+    let (s_sc, _) = h
+        .post(
+            "/api/m/freevpn/scan/start",
+            &json!({"endpoints": ["162.159.192.6:2408"]}),
+        )
+        .await;
+    assert_eq!(s_sc, 200);
+    let wait_started = tokio::task::spawn_blocking(move || {
+        use std::io::BufRead;
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(started_rw).read_line(&mut line);
+        line
+    });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), wait_started)
+            .await
+            .expect("таймаут старта сканера")
+            .unwrap()
+            .trim(),
+        "STARTED"
+    );
+
+    // Будим `retire_worker` событием `TunnelDeleted`, пока скан активен на этом ключе.
+    h.fake.emit(CoreEvent::TunnelDeleted {
+        id: "t-anybbb".parse().unwrap(),
+    });
+    wait_event_reason(&mut events_rx, "tunnel_deleted").await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        del_count.load(Ordering::SeqCst),
+        before_scan_dels,
+        "run_retire_worker не имеет права отправлять DELETE для защищённого активным сканом ключа"
+    );
+
+    // После остановки скана следующее пробуждение снимает запись.
+    let (s_stop, _) = h.post("/api/m/freevpn/scan/stop", &json!({})).await;
+    assert_eq!(s_stop, 200);
+    wait_event_reason(&mut events_rx, "scan_finished").await;
+
+    h.fake.emit(CoreEvent::TunnelDeleted {
+        id: "t-anybbc".parse().unwrap(),
+    });
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(del_count.load(Ordering::SeqCst), before_scan_dels + 1);
 
     assert_eq!(m.stop().await, exit::OK);
     drop(fs);

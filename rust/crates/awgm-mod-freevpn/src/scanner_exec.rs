@@ -505,30 +505,72 @@ struct StartingRun {
     run_id: u64,
     cancelled: bool,
     cancel_tx: watch::Sender<bool>,
+    done_rx: watch::Receiver<bool>,
     protected_keys: Vec<String>,
 }
 
 struct StartingGuard {
     inner: Arc<StdMutex<ScannerInner>>,
+    st: St,
     seq: u64,
     kind: StartingKind,
     run_id: u64,
+    done_tx: watch::Sender<bool>,
 }
 
 impl Drop for StartingGuard {
     fn drop(&mut self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if g.starting.as_ref().is_some_and(|s| s.seq == self.seq) {
-            g.starting = None;
-            let now = unix_now();
-            match self.kind {
-                StartingKind::Scan => {
-                    g.scan.finish(self.run_id, None, None, true, now);
+        let dropped_active = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.starting.as_ref().is_some_and(|s| s.seq == self.seq) {
+                g.starting = None;
+                let now = unix_now();
+                match self.kind {
+                    StartingKind::Scan => {
+                        g.scan.finish(self.run_id, None, None, true, now);
+                    }
+                    StartingKind::FindJunk => {
+                        g.find_junk.finish(self.run_id, None, None, true, now);
+                    }
                 }
-                StartingKind::FindJunk => {
-                    g.find_junk.finish(self.run_id, None, None, true, now);
-                }
+                true
+            } else {
+                false
             }
+        };
+        let _ = self.done_tx.send(true);
+        if dropped_active && let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let st = self.st.clone();
+            let inner = self.inner.clone();
+            let kind = self.kind;
+            handle.spawn(async move {
+                match kind {
+                    StartingKind::Scan => {
+                        let snap = inner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .scan
+                            .status()
+                            .clone();
+                        st.publish("scan_finished").await;
+                        if st.should_publish_streams() {
+                            st.publish_scan_stream(&snap).await;
+                        }
+                    }
+                    StartingKind::FindJunk => {
+                        let snap = inner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .find_junk
+                            .status()
+                            .clone();
+                        st.publish("find_junk_finished").await;
+                        if st.should_publish_streams() {
+                            st.publish_find_junk_stream(&snap).await;
+                        }
+                    }
+                }
+            });
         }
     }
 }
@@ -862,7 +904,9 @@ impl ScannerRuntime {
             ));
         };
 
+        // Короткий `op_lock` для взаимоисключения с `account/*` и `/apply` (без удержания поверх сети).
         let (initial_status, started_tx) = {
+            let _op_lock = st.op_lock.lock().await;
             let mut task_slot = self.task.lock().await;
             let (run_id, initial_status, cancel_rx) = {
                 let mut g = self.lock_inner();
@@ -1047,7 +1091,7 @@ impl ScannerRuntime {
         };
 
         // Короткий `op_lock` только на чтение состояния, проверку занятости и перевод в `preparing`.
-        let (data, initial_primary_pub, start_seq, run_id, mut start_cancel_rx) = {
+        let (data, initial_primary_pub, start_seq, run_id, mut start_cancel_rx, done_tx) = {
             let _op_lock = st.op_lock.lock().await;
             let data = st.data();
             let Some(primary) = &data.account else {
@@ -1087,21 +1131,25 @@ impl ScannerRuntime {
             g.next_start_seq = g.next_start_seq.wrapping_add(1);
             let seq = g.next_start_seq;
             let (cancel_tx, cancel_rx) = watch::channel(false);
+            let (done_tx, done_rx) = watch::channel(false);
             g.starting = Some(StartingRun {
                 kind,
                 seq,
                 run_id,
                 cancelled: false,
                 cancel_tx,
+                done_rx,
                 protected_keys,
             });
-            (data, primary_pub, seq, run_id, cancel_rx)
+            (data, primary_pub, seq, run_id, cancel_rx, done_tx)
         };
         let starting_guard = StartingGuard {
             inner: self.inner.clone(),
+            st: st.clone(),
             seq: start_seq,
             kind,
             run_id,
+            done_tx,
         };
 
         // Публикуем старт сразу, чтобы `/state` видел стадию подготовки (`preparing`).
@@ -1111,7 +1159,26 @@ impl ScannerRuntime {
             Option<(ModuleData, SnapshotDir, ResolvedScanRoute, WarpAccount)>,
             FreeVpnError,
         > = async {
-            let snapshot = st.snapshot_with_routes(&data).await?;
+            if *start_cancel_rx.borrow() {
+                if self.lock_inner().closing {
+                    return Err(FreeVpnError::ScannerUnavailable(
+                        "модуль останавливается".to_owned(),
+                    ));
+                }
+                return Ok(None);
+            }
+            let snapshot = tokio::select! {
+                biased;
+                _ = start_cancel_rx.changed() => {
+                    if self.lock_inner().closing {
+                        return Err(FreeVpnError::ScannerUnavailable(
+                            "модуль останавливается".to_owned(),
+                        ));
+                    }
+                    return Ok(None);
+                }
+                res = st.snapshot_with_routes(&data) => res?,
+            };
             let resolved_route = resolve_scan_route(
                 req_ifname,
                 &data.config.scan_interface,
@@ -1248,40 +1315,50 @@ impl ScannerRuntime {
         Act: FnOnce(&mut ScannerInner) -> (S, ActiveKind),
         Spawn: FnOnce(watch::Receiver<bool>, oneshot::Receiver<()>) -> JoinHandle<()>,
     {
+        enum Ready<S> {
+            Closing(FreeVpnError),
+            Cancelled,
+            Activated(S, ActiveKind, watch::Receiver<bool>),
+        }
+        // Короткий `op_lock` для взаимоисключения с `account/*` и `/apply` (без удержания поверх сети).
         let (initial_status, started_tx) = {
+            let _op_lock = st.op_lock.lock().await;
             let mut task_slot = self.task.lock().await;
             let ready = {
                 let mut g = self.lock_inner();
                 if g.closing {
-                    let err = FreeVpnError::ScannerUnavailable("модуль останавливается".to_owned());
-                    drop(g);
-                    drop(task_slot);
-                    self.finish_manual_preparing(st, kind, start_seq, run_id, Some(&err))
-                        .await;
-                    return Err(err);
-                }
-                if g.starting
+                    Ready::Closing(FreeVpnError::ScannerUnavailable(
+                        "модуль останавливается".to_owned(),
+                    ))
+                } else if g
+                    .starting
                     .as_ref()
                     .is_none_or(|s| s.seq != start_seq || s.cancelled)
                 {
-                    None
+                    Ready::Cancelled
                 } else {
                     let (snap, active_kind) = activate(&mut g);
                     let (cancel_tx, cancel_rx) = watch::channel(false);
                     g.active_kind = Some(active_kind);
                     g.active_cancel = Some(cancel_tx);
                     g.starting = None;
-                    Some((snap, active_kind, cancel_rx))
+                    Ready::Activated(snap, active_kind, cancel_rx)
                 }
             };
             match ready {
-                None => {
+                Ready::Closing(err) => {
+                    drop(task_slot);
+                    self.finish_manual_preparing(st, kind, start_seq, run_id, Some(&err))
+                        .await;
+                    return Err(err);
+                }
+                Ready::Cancelled => {
                     drop(task_slot);
                     self.finish_manual_preparing(st, kind, start_seq, run_id, None)
                         .await;
                     return Ok(None);
                 }
-                Some((snap, active_kind, cancel_rx)) => {
+                Ready::Activated(snap, active_kind, cancel_rx) => {
                     let (started_tx, started_rx) = oneshot::channel::<()>();
                     let handle = spawn_task(cancel_rx, started_rx);
                     *task_slot = Some(ActiveTask {
@@ -1627,14 +1704,16 @@ impl ScannerRuntime {
         &self,
         kind: StartingKind,
         expected_run_id: Option<u64>,
-    ) -> Option<ActiveKind> {
+    ) -> (Option<ActiveKind>, Option<watch::Receiver<bool>>) {
         let mut g = self.lock_inner();
+        let mut prep_done = None;
         if let Some(ref mut s) = g.starting
             && s.kind == kind
             && expected_run_id.is_none_or(|wanted| wanted == s.run_id)
         {
             s.cancelled = true;
             let _ = s.cancel_tx.send(true);
+            prep_done = Some(s.done_rx.clone());
         }
         let matched = match (kind, g.active_kind) {
             (StartingKind::Scan, Some(ActiveKind::Scan(id)))
@@ -1654,7 +1733,7 @@ impl ScannerRuntime {
         {
             let _ = tx.send(true);
         }
-        matched
+        (matched, prep_done)
     }
 
     /// Останавливает активный ручной скан (идемпотентно), гарантированно завершая процесс
@@ -1665,7 +1744,11 @@ impl ScannerRuntime {
 
     /// Останавливает ручной скан (при заданном `expected_run_id` — только совпадающий прогон, B25).
     pub async fn stop_scan_for_run(&self, expected_run_id: Option<u64>) -> ScanStatus {
-        if let Some(kind) = self.cancel_manual_target(StartingKind::Scan, expected_run_id) {
+        let (active, prep_done) = self.cancel_manual_target(StartingKind::Scan, expected_run_id);
+        if let Some(mut rx) = prep_done {
+            let _ = rx.wait_for(|&done| done).await;
+        }
+        if let Some(kind) = active {
             self.stop_active_kind(kind).await;
         }
         self.scan_status()
@@ -2012,7 +2095,12 @@ impl ScannerRuntime {
 
     /// Останавливает `find-junk` (при заданном `expected_run_id` — только совпадающий прогон, B34).
     pub async fn stop_find_junk_for_run(&self, expected_run_id: Option<u64>) -> FindJunkStatus {
-        if let Some(kind) = self.cancel_manual_target(StartingKind::FindJunk, expected_run_id) {
+        let (active, prep_done) =
+            self.cancel_manual_target(StartingKind::FindJunk, expected_run_id);
+        if let Some(mut rx) = prep_done {
+            let _ = rx.wait_for(|&done| done).await;
+        }
+        if let Some(kind) = active {
             self.stop_active_kind(kind).await;
         }
         self.find_junk_status()
@@ -2057,31 +2145,44 @@ impl ScannerRuntime {
     }
 }
 
-/// Пытается подтверждённо снять неиспользованную регистрацию Cloudflare (`2xx`/`404`).
-/// Если удалённое снятие не удалось, сохраняет запись в долговечный `pendingRetire` на диске
-/// и будит фоновое снятие, чтобы живой токен не был потерян.
-pub(crate) async fn retire_or_queue_pending(
+/// Снимает незакоммиченную регистрацию `pendingRegister` (оставляя её на диске на время `DELETE`),
+/// затем под `op_lock` атомарно очищает `pendingRegister` и при неудаче `DELETE` переносит токен
+/// в `pendingRetire`, пробуждая `retire_worker`.
+pub(crate) async fn retire_pending_register_and_clear(
     st: &St,
     acct: &WarpAccount,
     route: Option<(String, Vec<String>)>,
     label: &str,
 ) {
-    if !acct.can_retire_remotely() {
-        return;
-    }
-    let context = format!("{label} не снята удалённо");
-    if warp_http::retire_account_confirmed(&st.fetch, acct, route.clone(), &context).await {
-        return;
-    }
+    let retired = if acct.can_retire_remotely() {
+        let context = format!("{label} не снята удалённо");
+        warp_http::retire_account_confirmed(&st.fetch, acct, route.clone(), &context).await
+    } else {
+        true
+    };
+    let id_match = acct.id.clone();
     let to_queue = acct.clone();
-    match st
-        .update(move |d| Ok(d.push_pending_retire(to_queue)))
+    let queued = {
+        let _op_lock = st.op_lock.lock().await;
+        st.update(move |d| {
+            if d.pending_register
+                .as_ref()
+                .is_some_and(|p| p.id == id_match)
+            {
+                d.pending_register = None;
+            }
+            if !retired {
+                return Ok(d.push_pending_retire(to_queue));
+            }
+            Ok(false)
+        })
         .await
-    {
+    };
+    match queued {
         Ok(true) => st.wake_retire(route),
         Ok(false) => {}
         Err(e) => log::warn(format_args!(
-            "{label} не удалось сохранить в pendingRetire: {e}"
+            "{label} не удалось обновить pendingRegister/pendingRetire: {e}"
         )),
     }
 }
@@ -2205,9 +2306,10 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                         ));
                     }
                     let secret = warp_http::random_secret_bytes()?;
-                    let reg_res = warp_http::register_scan_account(
+                    let reg_res = warp_http::register_persisted_slot(
                         &st_bg.fetch,
                         &st_bg.store,
+                        "",
                         secret,
                         now_unix,
                         api_route.clone(),
@@ -2218,13 +2320,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                     }
                     let mut fresh = reg_res?;
                     if !avoid_bg.is_empty() && fresh.public_key.trim() == avoid_bg {
-                        let _ = st_bg
-                            .update(|d| {
-                                d.pending_register = None;
-                                Ok(())
-                            })
-                            .await;
-                        retire_or_queue_pending(
+                        retire_pending_register_and_clear(
                             &st_bg,
                             &fresh,
                             api_route,
@@ -2244,13 +2340,13 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                         let _op_lock = st_bg.op_lock.lock().await;
                         st_bg
                             .update(move |d| {
-                                d.pending_register = None;
                                 if d.account.is_none() {
                                     return Ok(ScanSlotSave::NoPrimary);
                                 }
                                 if let Some(existing) = &d.scan_account {
                                     return Ok(ScanSlotSave::Existing(Box::new(existing.clone())));
                                 }
+                                d.pending_register = None;
                                 d.scan_account = Some(to_store);
                                 Ok(ScanSlotSave::Stored)
                             })
@@ -2262,7 +2358,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                             Ok(fresh)
                         }
                         Ok(ScanSlotSave::Existing(existing)) => {
-                            retire_or_queue_pending(
+                            retire_pending_register_and_clear(
                                 &st_bg,
                                 &fresh,
                                 api_route,
@@ -2272,7 +2368,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                             Ok(*existing)
                         }
                         Ok(ScanSlotSave::NoPrimary) => {
-                            retire_or_queue_pending(
+                            retire_pending_register_and_clear(
                                 &st_bg,
                                 &fresh,
                                 api_route,
@@ -2284,13 +2380,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                             ))
                         }
                         Err(err) => {
-                            let _ = st_bg
-                                .update(|d| {
-                                    d.pending_register = None;
-                                    Ok(())
-                                })
-                                .await;
-                            retire_or_queue_pending(
+                            retire_pending_register_and_clear(
                                 &st_bg,
                                 &fresh,
                                 api_route,
