@@ -604,8 +604,8 @@ where
             }
             let guard = tokio::select! {
                 biased;
-                res = cw_rx.wait_for(|busy| *busy) => {
-                    if res.is_ok() {
+                is_busy = async { cw_rx.wait_for(|busy| *busy).await.is_ok() } => {
+                    if is_busy {
                         return Err(FreeVpnError::Conflict(
                             proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
                         ));
