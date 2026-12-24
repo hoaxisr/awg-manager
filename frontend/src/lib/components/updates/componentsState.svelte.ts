@@ -6,12 +6,16 @@ import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 export class ComponentsState {
 	list = $state.raw<ModuleRow[] | null>(null);
 	catalog = $state.raw<CatalogView | null>(null);
-	/** Отказ первой загрузки; отказ перечитывания оставляет прежние данные. */
+	/** Отказ первой загрузки: показать нечего. */
 	loadError = $state.raw<unknown>(null);
+	/** Отказ перечитывания: прежние данные на месте, но могли устареть. */
+	reloadError = $state.raw<unknown>(null);
 	progress = $state.raw<Progress | null>(null);
 
 	#sent = 0;
 	#shown = 0;
+	/** Последний запрос, ушедший до получения хода. */
+	#beforeProgress = 0;
 
 	/** Загрузка и подписки; возвращает остановку. */
 	start(): () => void {
@@ -19,6 +23,7 @@ export class ComponentsState {
 			onResourceInvalidated('modules', () => void this.reload()),
 			onCoreStream('modules:progress', (data) => {
 				this.progress = data as Progress;
+				this.#beforeProgress = this.#sent;
 			}),
 		];
 		document.addEventListener('visibilitychange', this.#onVisibility);
@@ -39,10 +44,14 @@ export class ComponentsState {
 			this.list = list;
 			this.catalog = catalog;
 			this.loadError = null;
-			if (!catalog.operation) this.progress = null;
+			if (my === this.#sent) this.reloadError = null;
+			// Ответ на запрос, ушедший раньше хода, мог его операции ещё не видеть.
+			if (!catalog.operation && my > this.#beforeProgress) this.progress = null;
 		} catch (e) {
 			// За отказавшим запросом идёт следующий — решит он.
-			if (my === this.#sent && !this.catalog) this.loadError = e;
+			if (my !== this.#sent) return;
+			if (this.catalog) this.reloadError = e;
+			else this.loadError = e;
 		}
 	}
 

@@ -127,7 +127,8 @@ export interface Failure {
 	hint: string;
 	/** Причина словами ядра — под раскрытием. */
 	technical: string;
-	/** `retry` — та же операция ещё раз: у `force` это удаление, иначе установка. Пусто — неизвестно, что повторять. */
+	/** Что повторяет `retry`; `null` — неизвестно, и `retry` нет. */
+	kind: 'install' | 'uninstall' | null;
 	actions: ('retry' | 'force')[];
 }
 
@@ -162,15 +163,20 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 	const title = (name: string) => titleOf(name, list, cat, locale);
 	return Object.entries(cat.errors).map(([name, e]) => {
 		const absent = !list.some((r) => r.name === name);
+		// Без `kind` у общего кода не узнать, что не вышло: повтор мог бы сделать обратное.
+		const install = absent || e.details?.dependency !== undefined || INSTALL_ONLY.includes(e.code);
+		const kind = e.kind ?? (e.code === 'hook_failed' ? 'uninstall' : install ? 'install' : null);
 		const actions: Failure['actions'] = [];
-		if (e.code === 'hook_failed') actions.push('retry', 'force');
-		// Ядро не говорит, что не вышло — установка или удаление: у общего кода повтор мог бы сделать обратное.
-		else if (absent || e.details?.dependency !== undefined || INSTALL_ONLY.includes(e.code)) actions.push('retry');
+		// Удалять отсутствующее нечего.
+		if (kind === 'install' || (kind === 'uninstall' && !absent)) actions.push('retry');
+		if (e.code === 'hook_failed') actions.push('force');
 		return {
 			name,
-			title: absent ? m.components_fail_absent({ name: title(name) }) : m.components_fail_present({ name: title(name) }),
+			title:
+				absent && kind === 'install' ? m.components_fail_absent({ name: title(name) }) : m.components_fail_present({ name: title(name) }),
 			...explain(e, title),
 			technical: e.message,
+			kind,
 			actions,
 		};
 	});
@@ -216,6 +222,17 @@ const GROUPS: { id: string; label: () => string }[] = [
 
 export function initialChecked(list: ModuleRow[], _cat: CatalogView): Set<string> {
 	return new Set(list.map((r) => r.name));
+}
+
+/**
+ * Список установленных сменился при открытом окне. Галочка — отличие от установленного, и по полному набору
+ * поставленное не здесь стало бы снимаемым, а снятое — ставимым; остальные галочки — пользователя.
+ */
+export function carryChecked(prev: ModuleRow[], list: ModuleRow[], checked: Set<string>): Set<string> {
+	const next = new Set(checked);
+	for (const { name } of list) if (!prev.some((r) => r.name === name)) next.add(name);
+	for (const { name } of prev) if (!list.some((r) => r.name === name)) next.delete(name);
+	return next;
 }
 
 /** Установленного, которого нет ни в выпуске, ни среди сторонних, здесь нет: раздел его неизвестен, снимают из таблицы. */

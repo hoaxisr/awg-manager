@@ -93,15 +93,51 @@ describe('ComponentsState', () => {
 		expect(names()).toEqual(['firc']);
 	});
 
-	it('reload failure keeps previous data', async () => {
+	it('an answer is shown while the next request is still in flight', async () => {
+		const [first, second] = [later(), later()];
+		void state.reload();
+		void state.reload();
+		first.resolve([row('first')]);
+		await flush();
+		expect(names()).toEqual(['first']);
+		second.resolve([row('second')]);
+		await flush();
+		expect(names()).toEqual(['second']);
+	});
+
+	it('a failure followed by another request is not reported', async () => {
+		const [first, second] = [later(), later()];
+		void state.reload();
+		void state.reload();
+		first.reject(new Error('обрыв'));
+		await flush();
+		expect(state.loadError).toBeNull();
+		second.resolve([row('new')]);
+		await flush();
+		expect(names()).toEqual(['new']);
+	});
+
+	it('reload failure keeps previous data and is reported until the latest request succeeds', async () => {
 		getCatalog.mockResolvedValue(busy);
 		await state.reload();
-		getCatalog.mockRejectedValueOnce(new Error('обрыв'));
+		const e = new Error('обрыв');
+		getCatalog.mockRejectedValueOnce(e);
 		listModules.mockResolvedValueOnce([row('other')]);
 		await state.reload();
 		expect(names()).toEqual(['firc']);
 		expect(state.catalog).toBe(busy);
 		expect(state.loadError).toBeNull();
+		expect(state.reloadError).toBe(e);
+		const [first, second] = [later(), later()];
+		void state.reload();
+		void state.reload();
+		first.resolve([row('firc')]);
+		await flush();
+		// Последний запрос ещё не ответил.
+		expect(state.reloadError).toBe(e);
+		second.resolve([row('firc')]);
+		await flush();
+		expect(state.reloadError).toBeNull();
 	});
 
 	it('progress follows the stream and goes away with the operation', async () => {
@@ -113,6 +149,20 @@ describe('ComponentsState', () => {
 		await state.reload();
 		expect(state.progress).toEqual(progress);
 		getCatalog.mockResolvedValue(catalog());
+		await state.reload();
+		expect(state.progress).toBeNull();
+	});
+
+	it('an answer requested before the progress does not erase it', async () => {
+		stop = state.start();
+		await flush();
+		const first = later();
+		void state.reload();
+		streams.get('modules:progress')?.(progress);
+		first.resolve([row('firc')]);
+		await flush();
+		expect(state.catalog?.operation).toBeNull();
+		expect(state.progress).toEqual(progress);
 		await state.reload();
 		expect(state.progress).toBeNull();
 	});

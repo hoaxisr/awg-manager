@@ -42,6 +42,8 @@ export interface CatalogEntry {
 export interface OpError {
 	code: string;
 	message: string;
+	/** Что не вышло; нет — ядро не сказало. */
+	kind?: 'install' | 'uninstall';
 	details?: Record<string, unknown>;
 }
 

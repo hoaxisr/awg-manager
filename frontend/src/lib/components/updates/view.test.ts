@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ModuleRow, OpError, Progress } from '$lib/api/coreModules';
 import { locale } from '$lib/i18n';
 import { applying, both, catalog, entry, row, single } from './fixtures.test-helper';
-import { actionLabel, failures, initialChecked, pickGroups, pickSummary, tableRows, toggle } from './view';
+import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, tableRows, toggle } from './view';
 
 const MIB = 1024 * 1024;
 
@@ -139,6 +139,7 @@ describe('failures', () => {
 			text: 'мало места',
 			hint: 'Нужно 9 МБ, свободно 6 МБ. Удалите ненужный компонент или перенесите Entware на USB-диск.',
 			technical: 'не хватает места',
+			kind: 'install',
 			actions: ['retry'],
 		});
 		expect(one({ code: 'no_space', message: 'закончилось место' }).hint).toBe(
@@ -161,6 +162,7 @@ describe('failures', () => {
 		expect(one({ code: 'hook_failed', message: 'E x' }, [tg])).toMatchObject({
 			title: 'Телеграм: не получилось',
 			text: 'компонент не убрал свои правила',
+			kind: 'uninstall',
 			actions: ['retry', 'force'],
 		});
 		for (const code of ['no_space', 'download_failed', 'hash_mismatch', 'bad_archive', 'internal', 'conflict']) {
@@ -172,7 +174,16 @@ describe('failures', () => {
 		const e = { code: 'internal', message: 'x' };
 		expect(one(e).actions).toEqual(['retry']);
 		// Установлен, а код общий: могло не выйти удаление.
-		expect(one(e, [row('tg')]).actions).toEqual([]);
+		expect(one(e, [row('tg')])).toMatchObject({ kind: null, actions: [] });
+	});
+
+	it('retry repeats what the core says failed', () => {
+		const tg = row('tg', { title: both('Телеграм') });
+		for (const kind of ['install', 'uninstall'] as const) {
+			expect(one({ code: 'internal', message: 'x', kind }, [tg])).toMatchObject({ title: 'Телеграм: не получилось', kind, actions: ['retry'] });
+		}
+		// Удалился, но не до конца: ставить его заново никто не просил.
+		expect(one({ code: 'internal', message: 'x', kind: 'uninstall' })).toMatchObject({ title: 'Телеграм: не получилось', actions: [] });
 	});
 
 	it('a missing dependency is named by title', () => {
@@ -257,6 +268,20 @@ describe('набор', () => {
 	const cat = catalog({
 		modules: [entry('firc'), entry('terminal'), entry('tg', { diskBytes: 3000 }), entry('bot', { diskBytes: 500, requires: ['tg'] })],
 		installed: { firc: { diskBytes: 900 }, terminal: { diskBytes: 600 } },
+	});
+
+	it('carryChecked follows components changed elsewhere and keeps user ticks', () => {
+		const prev = [row('firc'), row('terminal'), row('old')];
+		// Пользователь: снять terminal, поставить tg.
+		const checked = new Set(['firc', 'old', 'tg']);
+		expect([...carryChecked(prev, [row('firc'), row('terminal'), row('old'), row('x-foo')], checked)].sort()).toEqual([
+			'firc',
+			'old',
+			'tg',
+			'x-foo',
+		]);
+		expect([...carryChecked(prev, [row('firc'), row('terminal')], checked)].sort()).toEqual(['firc', 'tg']);
+		expect([...checked]).toEqual(['firc', 'old', 'tg']);
 	});
 
 	it('pickSummary counts free space after', () => {
