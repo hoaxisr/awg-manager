@@ -1290,7 +1290,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
         wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let p1 = h.wait_worker_pass(1).await;
+        let _ = h.wait_worker_pass(1).await;
         assert_eq!(fs.calls().len(), 1);
 
         // При заданном `warpApiRoute = opkgtun0` события WAN `PPPoE0` и чужого `OpkgTun7` игнорируются.
@@ -4069,7 +4069,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let first_priv = swap_puts[0]["interface"]["privateKey"].as_str().unwrap();
         assert_eq!(public_key_of(first_priv).unwrap(), new_pub);
         assert_eq!(swap_puts[0]["peer"]["endpoint"], "203.0.113.20:51820");
-        assert_eq!(swap_puts[0]["peer"]["publicKey"], k2);
+        assert_eq!(swap_puts[0]["peer"]["publicKey"], b64_key(2));
         let (_, st_done) = h.get("/api/m/freevpn/state").await;
         assert!(
             st_done["proton"].get("oldKeys").is_none(),
