@@ -21,6 +21,7 @@ const TABLE: [string, string][] = [
 	['clientvpn', '/routing?tab=clientvpn'],
 	['policy', '/routing?tab=policy'],
 	['dns', '/diagnostics?tab=dns'],
+	['engine', '/engine/shoes'],
 	['firc', '/routing?tab=firc'],
 	['singbox', '/routing?tab=singbox'],
 	['autolist', '/routing?tab=autolist'],
@@ -108,6 +109,13 @@ describe('navMenu', () => {
 	it('пункт «Бесплатные VPN» подписан по-русски', () => {
 		const item = NAV_SECTIONS.flatMap((s) => s.items).find((i) => i.id === 'freevpn');
 		expect(item?.label()).toBe('Бесплатные VPN');
+	});
+
+	it('nav has the engine item first in rules', () => {
+		expect(NAV_SECTIONS.find((x) => x.id === 'rules')?.items[0]).toMatchObject({ id: 'engine', href: '/engine/shoes' });
+		expect(title('/engine/shoes')).toBe('Маршрутизация');
+		// Правка правила — на том же пункте.
+		expect(at('/engine/shoes?rule=new')).toBe('engine');
 	});
 
 	it('у каждого пункта есть подпись на обоих языках', () => {

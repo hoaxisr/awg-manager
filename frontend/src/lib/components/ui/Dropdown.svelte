@@ -31,6 +31,10 @@
     name?: string;
     id?: string;
     fullWidth?: boolean;
+    /** Имя для скринридера, когда видимой подписи нет; к нему добавляется выбранное. */
+    ariaLabel?: string;
+    /** Без рамки, цветом ссылки: выбор внутри строки таблицы. */
+    plain?: boolean;
     /** Выбор меняет родитель; вместе с bind:value не используется. */
     onchange?: (v: T) => void;
   }
@@ -48,6 +52,8 @@
     name,
     id,
     fullWidth = false,
+    ariaLabel,
+    plain = false,
     onchange,
   }: Props = $props();
 
@@ -285,6 +291,8 @@
       type="button"
       class="trigger"
       class:open
+      class:plain
+      aria-label={ariaLabel ? `${ariaLabel}: ${selectedOption?.label ?? placeholderText}` : undefined}
       aria-haspopup="listbox"
       aria-expanded={open}
       aria-controls="{fieldId}-listbox"
@@ -320,7 +328,7 @@
         class="dropdown-panel"
         class:menu-up={menuUp}
         tabindex="-1"
-        aria-label={label ?? placeholderText}
+        aria-label={label ?? ariaLabel ?? placeholderText}
         style="top: {panelTop}px; left: {panelLeft}px; width: {panelWidth}px;"
         onkeydown={handlePanelKey}
       >
@@ -457,7 +465,23 @@
     transition: border-color var(--t-fast) ease;
   }
 
-  .trigger:hover:not(:disabled):not(.open) {
+  .trigger.plain {
+    height: 24px;
+    justify-content: flex-start;
+    padding: 0;
+    background: none;
+    border-color: transparent;
+    color: var(--color-accent);
+  }
+  .trigger.plain .trigger-content { flex: 0 1 auto; }
+  .trigger.plain .chevron { color: inherit; }
+  .trigger.plain:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+  /* Палец: мельче 40 px промахивается. */
+  @media (pointer: coarse) {
+    .trigger.plain { height: 40px; }
+  }
+
+  .trigger:hover:not(:disabled):not(.open):not(.plain) {
     border-color: var(--ndwu-color-brand-30);
   }
 

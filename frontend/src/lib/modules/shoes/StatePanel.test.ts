@@ -1,0 +1,176 @@
+import '@testing-library/jest-dom/vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { ApiError } from '$lib/api/core';
+import { m } from '$lib/i18n';
+import type { ShoesState } from './api';
+import { model, rule, shoesState, STATE_LIST_FAILED, STATE_OVER_LIMIT } from './fixtures.test-helper';
+import { draftOf, moveRule } from './model';
+import StatePanel from './StatePanel.svelte';
+
+const h = vi.hoisted(() => ({ copy: vi.fn(), success: vi.fn(), error: vi.fn() }));
+vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard: h.copy }));
+vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error } }));
+
+const FREE = { held: false, holder: null, lock: null, error: null };
+const HELD = { ...FREE, held: true, holder: 'shoes' };
+const ENGINE = shoesState().engine;
+const titles: Record<string, string> = { ads: 'Реклама' };
+
+function show(state: ShoesState, changes: Record<string, unknown> = {}) {
+	const ontoggle = vi.fn();
+	const onopenlist = vi.fn();
+	const props = {
+		state,
+		draft: draftOf(model()),
+		titleOf: (tag: string) => titles[tag] ?? tag,
+		tunnelName: () => 'Хельсинки',
+		busy: false,
+		error: null,
+		ontoggle,
+		onopenlist,
+		...changes,
+	};
+	return { ontoggle, onopenlist, ...render(StatePanel, { props }) };
+}
+const text = () => document.body.textContent!.replace(/\s+/g, ' ');
+const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Маршрутизация' });
+const button = (name: string) => screen.queryByRole('button', { name });
+
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+});
+
+describe('shoes state panel', () => {
+	it('names every state in words', () => {
+		const lastError = { code: 'shoes.config', message: 'bad', ruleList: null };
+		const cases: [Partial<ShoesState>, string, string | null][] = [
+			[{ right: FREE, running: false, ready: false }, 'Выключена', null],
+			[{}, 'Включена', 'Работает'],
+			[{ ready: false }, 'Включена', 'Запускается'],
+			[{ ready: false, running: false, lastError }, 'Включена', 'Не работает'],
+			[{ ready: false, running: false }, 'Включена', 'Не работает'],
+			[{ right: { ...HELD, lock: 'FIRC' } }, 'Включена', 'Не работает'],
+		];
+		const tags = ['Работает', 'Запускается', 'Не работает'];
+		for (const [changes, label, tag] of cases) {
+			const { unmount } = show(shoesState(changes));
+			expect(screen.getByText(label)).toBeInTheDocument();
+			expect(toggle().checked).toBe(label === 'Включена');
+			expect(tags.filter((t) => screen.queryByText(t))).toEqual(tag ? [tag] : []);
+			unmount();
+		}
+	});
+
+	it('over-limit warning is shown beside the state, with the list, its routes and the limit from the state', () => {
+		show({ ...(JSON.parse(STATE_OVER_LIMIT) as ShoesState), listRouteLimit: 1500 });
+		expect(text()).toContain('Список «Реклама» слишком большой: ему нужно 2001 маршрутов, а на все списки отведено 1500.');
+	});
+
+	it('the DNS hint shows the address of the state and copies it', async () => {
+		h.copy.mockResolvedValue(true);
+		show(shoesState({ clientDns: '172.19.7.2' }));
+		expect(text()).toContain('Укажите в роутере сервер DNS 172.19.7.2');
+		await fireEvent.click(screen.getByRole('button', { name: 'Скопировать' }));
+		expect(h.copy.mock.calls).toEqual([['172.19.7.2']]);
+		await vi.waitFor(() => expect(h.success).toHaveBeenCalledWith(m.common_copied()));
+
+		h.copy.mockResolvedValue(false);
+		await fireEvent.click(screen.getByRole('button', { name: 'Скопировать' }));
+		await vi.waitFor(() => expect(h.error).toHaveBeenCalledTimes(1));
+		cleanup();
+		// Движок не отвечает — совет оставил бы дом без DNS.
+		show(shoesState({ ready: false, running: false }));
+		expect(text()).not.toContain('сервер DNS');
+	});
+
+	it('the toggle is disabled while another module holds the right and while a request is in flight', async () => {
+		const { ontoggle, rerender } = show(shoesState({ right: { ...FREE, holder: 'ibbur' }, running: false, ready: false }));
+		expect(toggle()).toBeDisabled();
+		expect(text()).toContain('Сейчас маршрутами управляет ibbur.');
+		expect(button('Открыть FIRC')).toBeNull();
+
+		// Занято службой вне ядра — ещё до включения.
+		await rerender({ state: shoesState({ right: { ...FREE, lock: 'FIRC' }, running: false, ready: false }) });
+		expect(toggle()).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Открыть FIRC' })).toHaveAttribute('href', '/routing?tab=firc');
+
+		await rerender({ state: shoesState({ right: FREE, running: false, ready: false }), busy: true });
+		expect(toggle()).toBeDisabled();
+		await rerender({ busy: false });
+		expect(toggle()).toBeEnabled();
+		await fireEvent.click(toggle());
+		expect(ontoggle.mock.calls).toEqual([[true]]);
+		// Включено — это ответ модуля, а не нажатие.
+		expect(toggle().checked).toBe(false);
+	});
+
+	it('routing can always be turned off, even without the engine or beside FIRC', async () => {
+		const absent = { ...ENGINE, status: 'absent' as const, reason: 'no bin/shoes' };
+		const { ontoggle, rerender } = show(shoesState({ engine: absent, right: FREE, running: false, ready: false }));
+		expect(toggle()).toBeDisabled();
+		expect(text()).toContain('Движок не установлен');
+
+		await rerender({ state: shoesState({ engine: absent, running: false, ready: false, blocked: ['192.0.2.0/24'] }) });
+		expect(toggle()).toBeEnabled();
+		expect(screen.getByText('Не работает')).toBeInTheDocument();
+		await fireEvent.click(toggle());
+		expect(ontoggle.mock.calls).toEqual([[false]]);
+
+		await rerender({ state: shoesState({ right: { ...HELD, lock: 'FIRC' } }) });
+		expect(toggle()).toBeEnabled();
+	});
+
+	it('a list that failed is opened at its tunnel field, and routing is started again', async () => {
+		const failed = { ...(JSON.parse(STATE_LIST_FAILED) as ShoesState), running: false, ready: false };
+		const { onopenlist, ontoggle, rerender } = show(failed);
+		expect(text()).toContain('Не скачался список «Реклама». Проверьте туннель «Хельсинки».');
+		await fireEvent.click(button('Открыть список')!);
+		expect(onopenlist.mock.calls).toEqual([['ads', 'via']]);
+		await fireEvent.click(button('Запустить снова')!);
+		expect(ontoggle.mock.calls).toEqual([[true]]);
+
+		// Движок работает на прежних списках — запускать нечего.
+		await rerender({ state: { ...failed, running: true, ready: true } });
+		expect(button('Открыть список')).toBeInTheDocument();
+		expect(button('Запустить снова')).toBeNull();
+	});
+
+	it('a refused switch is told by what was asked, once', async () => {
+		const off = { right: FREE, running: false, ready: false };
+		const e = new ApiError('shoes.firc_outdated', 'update it', 409);
+		const lastError = { code: 'shoes.firc_outdated', message: 'update it', ruleList: null };
+		const { rerender } = show(shoesState({ ...off, lastError }), { error: { on: true, error: e } });
+		expect(text().split('Обновите FIRC')).toHaveLength(2);
+
+		const internal = new ApiError('internal', 'm', 500);
+		await rerender({ state: shoesState(off), error: { on: true, error: internal } });
+		expect(text()).toContain('Не удалось проверить, свободен ли FIRC');
+		await rerender({ state: shoesState(), error: { on: false, error: internal } });
+		expect(text()).toContain('Выключите ещё раз');
+
+		// Плашка «управляет FIRC» уже всё сказала.
+		const conflict = new ApiError('conflict', 'm', 409, { lock: 'FIRC' });
+		await rerender({ state: shoesState({ ...off, right: { ...FREE, lock: 'FIRC' } }), error: { on: true, error: conflict } });
+		expect(text().split('маршрутами управляет FIRC')).toHaveLength(2);
+	});
+
+	it('addresses closed with the engine down are counted and the first ones are named', async () => {
+		const blocked = Array.from({ length: 12 }, (_, i) => `192.0.2.${i}/32`);
+		const { rerender } = show(shoesState({ running: false, ready: false, blocked }));
+		expect(text()).toContain('12 адресов из правил не открываются совсем');
+		expect(text()).toContain('192.0.2.9/32 и ещё 2');
+		expect(text()).not.toContain('192.0.2.10/32');
+		await rerender({ state: shoesState({ blocked }) });
+		expect(text()).not.toContain('не открываются совсем');
+	});
+
+	it('rules that miss the tunnel are named by their rows in the draft', () => {
+		const d = draftOf(model({ rules: [rule({ ipCidrs: ['0.0.0.0/0'] }), rule(), rule()] }));
+		const u = { rule: 0, ruleSet: null, ranges: ['0.0.0.0/0'], count: 1, code: 'defaultRoute' as const, reason: 'r' };
+		show(shoesState({ unrouted: [u], pendingRoutes: 3 }), { draft: moveRule(d, 0, 1) });
+		expect(text()).toContain('Часть адресов идёт мимо туннеля: правило 2');
+		expect(text()).toContain('Записываются маршруты, осталось 3');
+	});
+});

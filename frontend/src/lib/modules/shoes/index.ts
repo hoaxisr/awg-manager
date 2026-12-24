@@ -5,3 +5,7 @@ export * from './view';
 export { SHOES_RESOURCES } from './resources';
 export type { ShoesResource } from './resources';
 export { ShoesPage } from './state.svelte';
+export { default as LeaveGuard } from './LeaveGuard.svelte';
+export { default as RulesTable } from './RulesTable.svelte';
+export { default as SavePanel } from './SavePanel.svelte';
+export { default as StatePanel } from './StatePanel.svelte';
