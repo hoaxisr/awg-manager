@@ -219,12 +219,15 @@ fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
         if let Some(expected_pem) = want_pem {
             assert_eq!(got_pem, expected_pem);
         }
-        let gen = generate_proton_keys(raw_priv);
-        assert_eq!(gen.wg_private_key, wg_priv_b64);
-        assert_eq!(public_key_of(&gen.wg_private_key).unwrap(), gen.wg_public_key);
-        assert_eq!(gen.cert_public_pem, got_pem);
-        let dbg = format!("{gen:?}");
-        assert!(!dbg.contains(&gen.wg_private_key));
+        let generated = generate_proton_keys(raw_priv);
+        assert_eq!(generated.wg_private_key, wg_priv_b64);
+        assert_eq!(
+            public_key_of(&generated.wg_private_key).unwrap(),
+            generated.wg_public_key
+        );
+        assert_eq!(generated.cert_public_pem, got_pem);
+        let dbg = format!("{generated:?}");
+        assert!(!dbg.contains(&generated.wg_private_key));
     }
 
     // Произвольный секрет: `proton_cert_public_pem(wg_private_key)` совпадает с `generate_proton_keys`.
