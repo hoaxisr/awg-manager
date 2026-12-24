@@ -16,6 +16,6 @@ export function restoreOutcomeText(r: RestoreOutcome): string {
 		case 'failed':
 			return m.servers_drift_failed({ name: r.name });
 		default:
-			return m.servers_drift_unknown({ name: (r as RestoreOutcome).name });
+			return m.servers_drift_unknown({ name: r.name });
 	}
 }
