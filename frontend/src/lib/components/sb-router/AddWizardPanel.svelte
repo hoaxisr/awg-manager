@@ -33,7 +33,7 @@
     wizardEditRule, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
     closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, resetWizardState,
     setWizardEditRule,
-    type WizardCompositeMode,
+    type OutboundCategory, type WizardCompositeMode,
   } from './addWizardStore';
   import {
     templatesSelection, openTemplatesModal, clearSelection,
@@ -156,11 +156,9 @@
     });
   }
 
-  async function syncDnsAfterSave() {
+  async function syncDnsAfterSave(cat: OutboundCategory | null, tags: string[]) {
     if (get(mode) !== 'beginner') return;
     try {
-      const cat = get(wizardOutboundCategory);
-      const tags = get(wizardTunnelTags);
       if (cat === 'tunnel' && tags.length > 0) await ensureTunnelDnsInfra(tags[0]!);
       await syncTunnelDnsRule();
     } catch (e) {
@@ -194,7 +192,7 @@
         };
         await singboxRouterStore.editRows(async () => {
           await submitWizardEdit(input);
-          await syncDnsAfterSave();
+          await syncDnsAfterSave(input.outboundCategory, input.tunnelTags);
           notifications.success(m.sb_router_wizard_rule_updated());
           clearSelection();
           closeAddWizard();
@@ -213,7 +211,7 @@
         existingOutbounds: get(outbounds),
       });
       if (result.failures.length === 0) {
-        await syncDnsAfterSave();
+        await syncDnsAfterSave(get(wizardOutboundCategory), get(wizardTunnelTags));
         const created = result.successes.length;
         if (continueAfter) {
           notifications.success(m.sb_router_wizard_created_continue({ count: created }));
