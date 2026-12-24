@@ -21,6 +21,32 @@
 
 	onMount(refresh);
 
+	const RESTORED: RestoreOutcome['action'][] = ['created', 'merged', 'renamed'];
+
+	function resultTitle(outcomes: RestoreOutcome[]): string {
+		const restored = outcomes.filter((r) => RESTORED.includes(r.action)).length;
+		if (restored === outcomes.length) return m.servers_drift_done();
+		return restored === 0
+			? m.servers_drift_none()
+			: m.servers_drift_partial({ restored, total: outcomes.length });
+	}
+
+	function outcomeText(r: RestoreOutcome): string {
+		switch (r.action) {
+			case 'created':
+				return m.servers_drift_created({ name: r.name });
+			case 'merged':
+				return m.servers_drift_merged({ name: r.name });
+			case 'renamed':
+				return m.servers_drift_renamed({ name: r.name, newName: r.newName ?? r.name });
+			case 'conflict':
+			case 'failed':
+				return m.servers_drift_failed({ name: r.name });
+			default:
+				return m.servers_drift_unknown({ name: (r as RestoreOutcome).name });
+		}
+	}
+
 	async function restore() {
 		restoring = true;
 		try {
@@ -49,9 +75,9 @@
 
 {#if lastResult}
 	<div class="drift-result">
-		{m.servers_drift_done()}
+		{resultTitle(lastResult)}
 		{#each lastResult as r}
-			<span class="drift-pill drift-{r.action}">{r.name}: {r.action}</span>
+			<span class="drift-pill drift-{r.action}">{outcomeText(r)}</span>
 		{/each}
 		{#each lastResult as r}
 			{#each [...(r.conflicts ?? []), r.error, r.warning].filter(Boolean) as reason}

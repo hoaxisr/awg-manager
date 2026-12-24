@@ -1218,14 +1218,21 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "Обнаружен {count} сервер в конфигурации, отсутствующий в NDMS.",
-				"countPlural=few": "Обнаружено {count} сервера в конфигурации, отсутствующих в NDMS.",
-				"countPlural=many": "Обнаружено {count} серверов в конфигурации, отсутствующих в NDMS.",
-				"countPlural=*": "Обнаружено {count} сервера в конфигурации, отсутствующих в NDMS."
+				"countPlural=one": "На роутере нет {count} сервера, который есть в настройках панели.",
+				"countPlural=few": "На роутере нет {count} серверов, которые есть в настройках панели.",
+				"countPlural=many": "На роутере нет {count} серверов, которые есть в настройках панели.",
+				"countPlural=*": "На роутере нет {count} сервера, которые есть в настройках панели."
 			}
 		}
 	],
 	"servers_drift_done": "Готово:",
+	"servers_drift_partial": "Восстановлено {restored} из {total}:",
+	"servers_drift_none": "Серверы не восстановлены:",
+	"servers_drift_created": "{name} — восстановлен",
+	"servers_drift_merged": "{name} — добавлены недостающие клиенты",
+	"servers_drift_renamed": "{name} — восстановлен как {newName}",
+	"servers_drift_failed": "{name} — не восстановлен",
+	"servers_drift_unknown": "{name} — результат неизвестен",
 	"servers_policy_default": "Политика по умолчанию",
 	"servers_policy_missing": "{policy} (отсутствует)",
 	"servers_policy_title": "Политика доступа",

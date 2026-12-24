@@ -48,7 +48,7 @@ describe('servers i18n', () => {
 		const first = render(WireguardPage);
 		await waitFor(() => expect(first.container.querySelector('strong')).toBeTruthy());
 		expect(first.container.querySelector('strong')?.textContent).toBe(
-			'Обнаружен 1 сервер в конфигурации, отсутствующий в NDMS.',
+			'На роутере нет 1 сервера, который есть в настройках панели.',
 		);
 		first.unmount();
 
@@ -56,13 +56,13 @@ describe('servers i18n', () => {
 		const second = render(WireguardPage);
 		await waitFor(() => expect(second.container.querySelector('strong')).toBeTruthy());
 		expect(second.container.querySelector('strong')?.textContent).toBe(
-			'Обнаружено 3 сервера в конфигурации, отсутствующих в NDMS.',
+			'На роутере нет 3 серверов, которые есть в настройках панели.',
 		);
 
 		locale.set('en');
 		flushSync();
 		expect(second.container.querySelector('strong')?.textContent).toBe(
-			'Detected 3 servers in the configuration that are missing in NDMS.',
+			'The router is missing 3 servers that are in the panel settings.',
 		);
 		expect(screen.getByText('Restore')).toBeTruthy();
 	});
@@ -86,6 +86,47 @@ describe('servers i18n', () => {
 			'Wireguard2: роутер не ответил',
 			'Wireguard9: обфускации нет',
 		]);
+	});
+
+	it.each([
+		[
+			'всё восстановлено',
+			[
+				{ name: 'Wireguard1', action: 'created' },
+				{ name: 'Wireguard2', newName: 'Wireguard9', action: 'renamed' },
+				{ name: 'Wireguard3', action: 'merged' },
+			],
+			'Готово:',
+			['Wireguard1 — восстановлен', 'Wireguard2 — восстановлен как Wireguard9', 'Wireguard3 — добавлены недостающие клиенты'],
+		],
+		[
+			'частично; незнакомый код — нейтрально',
+			[
+				{ name: 'Wireguard1', action: 'created' },
+				{ name: 'Wireguard2', action: 'conflict' },
+				{ name: 'Wireguard3', action: 'teleported' },
+			],
+			'Восстановлено 1 из 3:',
+			['Wireguard1 — восстановлен', 'Wireguard2 — не восстановлен', 'Wireguard3 — результат неизвестен'],
+		],
+		[
+			'полный отказ',
+			[
+				{ name: 'Wireguard1', action: 'conflict' },
+				{ name: 'Wireguard2', action: 'failed' },
+			],
+			'Серверы не восстановлены:',
+			['Wireguard1 — не восстановлен', 'Wireguard2 — не восстановлен'],
+		],
+	])('ManagedServerDriftBanner: %s', async (_, outcomes, title, pills) => {
+		vi.mocked(api.managedServerDrift).mockResolvedValue({ drift: [{ interfaceName: 'Wireguard1' }] });
+		vi.mocked(api.managedServerRestoreDrift).mockResolvedValue({ outcomes });
+		const { container } = render(ManagedServerDriftBanner);
+		await waitFor(() => expect(container.querySelector('button')).toBeTruthy());
+		container.querySelector('button')?.click();
+		await waitFor(() => expect(container.querySelector('.drift-result')).toBeTruthy());
+		expect(container.querySelector('.drift-result')?.firstChild?.textContent?.trim()).toBe(title);
+		expect([...container.querySelectorAll('.drift-pill')].map((el) => el.textContent)).toEqual(pills);
 	});
 
 	it('routerDnsHint: функция возвращает текст в текущей локали', () => {

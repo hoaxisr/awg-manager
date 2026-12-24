@@ -1198,12 +1198,19 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "Detected {count} server in the configuration that is missing in NDMS.",
-				"countPlural=*": "Detected {count} servers in the configuration that are missing in NDMS."
+				"countPlural=one": "The router is missing {count} server that is in the panel settings.",
+				"countPlural=*": "The router is missing {count} servers that are in the panel settings."
 			}
 		}
 	],
 	"servers_drift_done": "Done:",
+	"servers_drift_partial": "Restored {restored} of {total}:",
+	"servers_drift_none": "Servers not restored:",
+	"servers_drift_created": "{name} — restored",
+	"servers_drift_merged": "{name} — missing clients added",
+	"servers_drift_renamed": "{name} — restored as {newName}",
+	"servers_drift_failed": "{name} — not restored",
+	"servers_drift_unknown": "{name} — result unknown",
 	"servers_policy_default": "Default policy",
 	"servers_policy_missing": "{policy} (missing)",
 	"servers_policy_title": "Access policy",
