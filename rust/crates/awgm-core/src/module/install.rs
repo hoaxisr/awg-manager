@@ -154,6 +154,14 @@ impl OpError {
     }
 }
 
+/// Отказ операции над модулем: `kind` — вид этой операции, `install` или `uninstall`, чтобы панель повторила её же.
+#[derive(Clone, Serialize)]
+pub struct Failure {
+    pub kind: &'static str,
+    #[serde(flatten)]
+    pub error: OpError,
+}
+
 /// Скачанный и разобранный, но не подтверждённый сторонний модуль (Q13); файлы — в `.staging`.
 /// `Debug` нет намеренно, как и у `Origin`.
 #[derive(Clone)]
@@ -209,10 +217,10 @@ pub struct View {
     pub cancellable: bool,
     /// Последний отказ каждого модуля; стирается началом операции над ним же (B17), а принятым
     /// набором — у всех.
-    pub errors: BTreeMap<ModuleName, OpError>,
+    pub errors: BTreeMap<ModuleName, Failure>,
     pub pending: Option<Pending>,
     /// Отказ `probe` или `confirm`, который не отнести к установленному модулю; стирается следующим
-    /// `probe`.
+    /// `probe`. Без `kind`: повторяют его только новой загрузкой по ссылке.
     pub probe_error: Option<OpError>,
 }
 
@@ -632,7 +640,7 @@ async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleName>, stop: 
             // `Closed`: другого источника у этого кода здесь нет.
             Err(e) if e.code == Code::Unavailable => return,
             Err(e) => {
-                fail(view, "обновление", name.clone(), e);
+                fail(view, "install", "обновление", name.clone(), e);
                 failed.push(name);
             }
         }
@@ -651,7 +659,7 @@ async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut wat
         let set = |s: StepState| lock(view).steps[i].state = s;
         if gone.is_none() && let Some(e) = lacking(&ctx.cfg.catalog, view, &name) {
             set(StepState::Skipped);
-            fail(view, "установка", name, e);
+            fail(view, kind(gone), "установка", name, e);
             continue;
         }
         lock(view).begin(&name, kind(gone));
@@ -666,7 +674,7 @@ async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut wat
             Err(e) if cut(&e, stop) => return,
             Err(e) => {
                 set(StepState::Failed);
-                fail(view, what, name, e);
+                fail(view, kind(gone), what, name, e);
             }
         }
     }
@@ -675,7 +683,7 @@ async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut wat
 /// Нужный модулю `name` в этом наборе не встал: ставить `name` незачем, причина — та же (П5).
 fn lacking(c: &Catalog, view: &Mutex<View>, name: &ModuleName) -> Option<OpError> {
     let v = lock(view);
-    let (n, e) = c.get(name.as_str())?.requires.iter().find_map(|n| Some((n, v.errors.get(n)?)))?;
+    let (n, e) = c.get(name.as_str())?.requires.iter().find_map(|n| Some((n, &v.errors.get(n)?.error)))?;
     Some(OpError {
         code: e.code,
         message: format!("нужный компонент {n} не установлен: {}", e.message),
@@ -703,16 +711,16 @@ async fn uninstall(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: S
     Ok(())
 }
 
-/// Отказ операции `what` над модулем: в журнал и в `View`.
-fn fail(view: &Mutex<View>, what: &str, name: ModuleName, e: OpError) {
-    log_failure(what, &name, &e);
-    lock(view).errors.insert(name, e);
+/// Отказ операции над модулем: в журнал (`what`) и в `View` (`kind`).
+fn fail(view: &Mutex<View>, kind: &'static str, what: &str, name: ModuleName, error: OpError) {
+    log_failure(what, &name, &error);
+    lock(view).errors.insert(name, Failure { kind, error });
 }
 
 /// То же о стороннем модуле: которого нет среди установленных — в `probe_error`.
 fn fail_third(ctx: &Ctx, view: &Mutex<View>, what: &str, name: Option<ModuleName>, e: OpError) {
     match name.filter(|n| ctx.modules.state(n.as_str()).is_some()) {
-        Some(n) => fail(view, what, n, e),
+        Some(n) => fail(view, "install", what, n, e),
         None => {
             log::error(format_args!("сторонний модуль: {}", escape(&e.message)));
             lock(view).probe_error = Some(e);
@@ -939,14 +947,14 @@ async fn run(
                 if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await
                     && !cut(&e, &stop)
                 {
-                    fail(&view, "установка", name, e);
+                    fail(&view, "install", "установка", name, e);
                 }
             }
             Op::Uninstall { name, settings, force } => {
                 if let Err(e) = uninstall(&ctx, &view, &name, settings, force).await
                     && !cut(&e, &stop)
                 {
-                    fail(&view, "удаление", name, e);
+                    fail(&view, "uninstall", "удаление", name, e);
                 }
             }
             Op::Apply { todo, stop: mut own } => apply_all(&ctx, &view, todo, &mut own, &stop).await,
@@ -1593,7 +1601,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         async fn done(&mut self, n: &str) -> Option<OpError> {
             self.finished().await;
             assert!(self.inst.view().operation.is_none());
-            self.inst.view().errors.get(&name(n)).cloned()
+            self.inst.view().errors.get(&name(n)).map(|f| f.error.clone())
         }
 
         async fn uninstall(&mut self, n: &str, settings: Settings, force: bool) -> Option<OpError> {
@@ -1641,7 +1649,13 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         }
 
         fn code(&self, n: &str) -> Option<Code> {
-            self.inst.view().errors.get(&name(n)).map(|e| e.code)
+            self.inst.view().errors.get(&name(n)).map(|f| f.error.code)
+        }
+
+        /// Имена отказов каталога и `kind` каждого — как в ответе ручки.
+        async fn kinds(&self) -> Value {
+            let c = self.call("GET", "/api/modules/catalog", "").await.1;
+            c["errors"].as_object().unwrap().iter().map(|(n, e)| (n.clone(), e["kind"].clone())).collect()
         }
 
         async fn call(&self, method: &str, path: &str, body: &str) -> (u16, Value) {
@@ -1775,7 +1789,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         assert_eq!((x.right().as_deref(), x.removals(), x.has(HOOK_FILE)), (Some("aa"), 0, true));
         x.intact("aa").await;
         assert_eq!(x.uninstall("bb", Settings::Keep, false).await.map(|e| e.code), Some(Code::HookFailed));
-        assert_eq!(x.inst.view().errors.get(&name("aa")), Some(&e));
+        assert_eq!(x.inst.view().errors.get(&name("aa")).map(|f| &f.error), Some(&e));
         File::create(x.d.join("ok")).unwrap();
         assert_eq!(x.uninstall("aa", Settings::Keep, false).await, None);
         assert_eq!(x.inst.view().errors.keys().map(ModuleName::as_str).collect::<Vec<_>>(), ["bb"]);
@@ -2181,7 +2195,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "installed": disk});
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({}), before)));
         let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"code": "hook_failed", "message": e.message}}), both())));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"kind": "uninstall", "code": "hook_failed", "message": e.message}}), both())));
         assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(false, json!({}), json!({"x-foo": disk("x-foo/0.4.1")}))));
         x.fin().await;
@@ -3102,8 +3116,9 @@ while :; do sleep 1000 & wait; done"#;
         x.fetch("printf 'h: сеть %s\\033\\n' $n >&2; exit 10");
         x.done("aa").await;
         let v = x.inst.view();
-        let got: Vec<_> = v.errors.iter().map(|(n, e)| (n.as_str(), e.code, e.message.as_str())).collect();
+        let got: Vec<_> = v.errors.iter().map(|(n, f)| (n.as_str(), f.error.code, f.error.message.as_str())).collect();
         assert_eq!(got, [("aa", Code::DownloadFailed, "h: сеть aa\u{1b}"), ("cc", Code::DownloadFailed, "h: сеть cc\u{1b}")]);
+        assert_eq!(x.kinds().await, json!({"aa": "install", "cc": "install"}));
         let want = ["aa", "cc"].map(|n| format!("E модуль {n}: обновление: h: сеть {n}\\u{{1b}}"));
         assert_eq!(x.errors(), want);
         for n in ["aa", "cc"] {
@@ -3258,7 +3273,7 @@ while :; do sleep 1000 & wait; done"#;
         away(&x);
         x.done("cc").await;
         let v = x.inst.view().errors;
-        let why = |n: &str| v.get(&name(n)).map(|e| (e.code, e.message.split(" — ").nth(1).unwrap_or_default()));
+        let why = |n: &str| v.get(&name(n)).map(|f| (f.error.code, f.error.message.split(" — ").nth(1).unwrap_or_default()));
         assert_eq!(why("aa"), Some((Code::Internal, "не каталог")));
         assert_eq!(why("bb"), Some((Code::Internal, "каталог, а не ссылка: ядро его не удаляет")));
         assert_eq!((x.fetched(), v.len()), (vec!["cc".to_owned()], 2));
@@ -3517,8 +3532,9 @@ while :; do sleep 1000 & wait; done"#;
         .await;
         x.applied(&[], &[("aa", "keep"), ("bb", "keep"), ("cc", "keep")]).await;
         let e = x.inst.view().errors;
-        assert_eq!(e.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::Conflict), ("bb", Code::HookFailed)]);
-        assert_eq!(e[&name("aa")].details, Some(json!({"dependents": ["bb"]})));
+        assert_eq!(e.iter().map(|(n, f)| (n.as_str(), f.error.code)).collect::<Vec<_>>(), [("aa", Code::Conflict), ("bb", Code::HookFailed)]);
+        assert_eq!(x.kinds().await, json!({"aa": "uninstall", "bb": "uninstall"}));
+        assert_eq!(e[&name("aa")].error.details, Some(json!({"dependents": ["bb"]})));
         assert_eq!((x.log(), x.has("mods/aa/current"), x.has("mods/bb/current")), (vec!["снят cc".to_owned()], true, true));
         x.fin().await;
     }
@@ -3615,10 +3631,10 @@ while :; do sleep 1000 & wait; done"#;
         x.fresh("dd");
         let e = x.inst.view().errors;
         assert_eq!(e.keys().map(ModuleName::as_str).collect::<Vec<_>>(), ["aa", "bb", "ee"]);
-        assert!(e.values().all(|e| e.code == Code::DownloadFailed));
-        let bb = &e[&name("bb")];
+        assert!(e.values().all(|f| f.error.code == Code::DownloadFailed));
+        let bb = &e[&name("bb")].error;
         assert_eq!((bb.message.as_str(), &bb.details), ("нужный компонент aa не установлен: E сеть", &Some(json!({"dependency": "aa"}))));
-        assert_eq!(e[&name("ee")].details, Some(json!({"dependency": "bb"})));
+        assert_eq!(e[&name("ee")].error.details, Some(json!({"dependency": "bb"})));
         assert!(!x.has("mods/bb") && !x.has("mods/ee"));
         x.fin().await;
     }
@@ -3630,6 +3646,24 @@ while :; do sleep 1000 & wait; done"#;
         x.applied(&["aa"], &[("cc", "delete")]).await;
         assert_eq!((x.code("cc"), x.inst.view().errors.len(), x.has("mods/cc/current/run.sh")), (Some(Code::HookFailed), 1, true));
         x.fresh("aa");
+        x.fin().await;
+    }
+
+    // `kind` — вид самого несделанного шага, а не набора и не того, из-за кого шаг не начат. Мутации: `kind` всегда
+    // `install` или всегда `uninstall`; без `flatten` → красный.
+    #[tokio::test]
+    async fn error_kind_is_own_action() {
+        let mut x = set(|d| vec![Found::Ok(put(d, "cc", &with_hook("exit 0", "exit 1"), |_| {}))]).await;
+        x.fetch(&refuse("aa"));
+        x.applied(&["bb"], &[("cc", "keep")]).await;
+        assert_eq!(x.catalog().await["errors"], json!({
+            "aa": {"kind": "install", "code": "download_failed", "message": "E сеть"},
+            "bb": {"kind": "install", "code": "download_failed", "message": "нужный компонент aa не установлен: E сеть", "details": {"dependency": "aa"}},
+            "cc": {"kind": "uninstall", "code": "hook_failed", "message": "код 1"},
+        }));
+        // Одиночные: последняя операция над тем же компонентом и задаёт `kind`.
+        assert!(x.install("cc").await.is_none() && x.install("aa").await.is_some());
+        assert_eq!(x.kinds().await, json!({"aa": "install", "bb": "install"}));
         x.fin().await;
     }
 
@@ -4226,6 +4260,7 @@ while :; do sleep 1000 & wait; done"#;
         let (pid, files) = (x.m.pid("x-foo"), x.ls("mods/x-foo/0.4.1"));
         x.fetch("mkdir \"$dir\"; : > \"$dir/x\"; echo 'файл компонента: нет места' >&2; exit 13");
         assert_eq!(x.install("x-foo").await.map(|e| e.code), Some(Code::NoSpace));
+        assert_eq!(x.kinds().await, json!({"x-foo": "install"}));
         let intact = |x: &Ix| {
             assert_eq!((x.m.pid("x-foo"), alive(pid.unwrap()), x.ls("mods/x-foo/0.4.1"), x.ls("mods")), (pid, true, files.clone(), vec!["x-foo".to_owned()]));
             assert!(x.inst.view().probe_error.is_none() && x.pending().is_none());
