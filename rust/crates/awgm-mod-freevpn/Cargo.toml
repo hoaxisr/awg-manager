@@ -6,7 +6,8 @@ edition.workspace = true
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
-ed25519-dalek = { version = "3.0.0", default-features = false }
+curve25519-dalek = { version = "5.1.0", default-features = false }
+libc = "0.2"
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.11"

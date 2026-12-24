@@ -116,6 +116,10 @@ impl SnapshotDir {
         &self.tunnels
     }
 
+    pub fn raw_tunnels(&self) -> &[Tunnel] {
+        &self.raw
+    }
+
     pub fn used_ipv4(&self) -> &[String] {
         &self.used_ipv4
     }
@@ -307,16 +311,18 @@ struct CreateBody {
     peer: CreatePeer,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EditInterface {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
     addresses: Vec<String>,
     mtu: u16,
     dns: Vec<String>,
     awg: ProtoAwgParams,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EditPeer {
     public_key: String,
@@ -326,7 +332,7 @@ struct EditPeer {
     persistent_keepalive: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditSwapBody {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -336,25 +342,31 @@ pub struct EditSwapBody {
     peer: EditPeer,
 }
 
-/// Собирает тело `POST /tunnels` напрямую из плана создания (без промежуточного `.conf`).
-pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
-    let acct = plan.tunnel_account();
-    let mut addr = plan.address_v4().trim().to_owned();
+/// Общие параметры сборки тела `POST /tunnels` для туннелей WARP и ProtonVPN.
+pub struct TunnelCreateSpec<'a> {
+    pub mode: TargetMode,
+    pub name: &'a str,
+    pub private_key: &'a str,
+    pub address_v4: &'a str,
+    pub peer_public_key: &'a str,
+    pub endpoint: &'a str,
+    pub protocol: Protocol,
+    pub awg: &'a WarpAwgParams,
+}
+
+/// Собирает тело `POST /tunnels` напрямую (без промежуточного `.conf`), сразу включая туннель.
+pub fn build_tunnel_create_body(spec: &TunnelCreateSpec<'_>) -> Result<Value, FreeVpnError> {
+    let mut addr = spec.address_v4.trim().to_owned();
     if addr.is_empty() {
         addr = DEFAULT_TUNNEL_IPV4.to_owned();
     }
     if !addr.contains('/') {
         addr.push_str("/32");
     }
-    let peer_public_key = if acct.peer_public_key.is_empty() {
-        WARP_PEER_PUBLIC_KEY.to_owned()
-    } else {
-        acct.peer_public_key.clone()
-    };
     let persistent_keepalive = Some(
-        if plan.protocol() != Protocol::Wg
-            && plan.mode() == TargetMode::Kernel
-            && plan.awg().timing_jitter
+        if spec.protocol != Protocol::Wg
+            && spec.mode == TargetMode::Kernel
+            && spec.awg.timing_jitter
         {
             WARP_JITTER_KEEPALIVE.to_owned()
         } else {
@@ -362,28 +374,48 @@ pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
         },
     );
     let body = CreateBody {
-        name: plan.name().trim().to_owned(),
+        name: spec.name.trim().to_owned(),
         // Туннель создаёт пользователь кнопкой — он ждёт его работающим.
         enabled: true,
-        backend: backend_of(plan.mode()),
+        backend: backend_of(spec.mode),
         default_route: false,
         wan: "auto",
         interface: CreateInterface {
-            private_key: acct.private_key.clone(),
+            private_key: spec.private_key.to_owned(),
             addresses: vec![addr],
             mtu: DEFAULT_MTU,
             dns: vec!["1.1.1.1".to_owned(), "1.0.0.1".to_owned()],
-            awg: proto_awg_from_warp(plan.awg(), Some(plan.protocol())),
+            awg: proto_awg_from_warp(spec.awg, Some(spec.protocol)),
         },
         peer: CreatePeer {
-            public_key: peer_public_key,
-            endpoint: plan.endpoint().to_owned(),
+            public_key: spec.peer_public_key.to_owned(),
+            endpoint: spec.endpoint.to_owned(),
             allowed_ips: vec!["0.0.0.0/0".to_owned()],
             persistent_keepalive,
         },
     };
     serde_json::to_value(&body)
         .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
+}
+
+/// Собирает тело `POST /tunnels` напрямую из плана создания WARP.
+pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
+    let acct = plan.tunnel_account();
+    let peer_public_key = if acct.peer_public_key.is_empty() {
+        WARP_PEER_PUBLIC_KEY
+    } else {
+        acct.peer_public_key.as_str()
+    };
+    build_tunnel_create_body(&TunnelCreateSpec {
+        mode: plan.mode(),
+        name: plan.name(),
+        private_key: &acct.private_key,
+        address_v4: plan.address_v4(),
+        peer_public_key,
+        endpoint: plan.endpoint(),
+        protocol: plan.protocol(),
+        awg: plan.awg(),
+    })
 }
 
 /// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
@@ -411,6 +443,7 @@ pub fn build_swap_body(
                 .unwrap_or_else(|| t.interface.awg.clone())
         };
         Some(EditInterface {
+            private_key: None,
             addresses: t.interface.addresses.clone(),
             mtu: t.interface.mtu,
             dns: t.interface.dns.iter().map(ToString::to_string).collect(),
@@ -429,6 +462,35 @@ pub fn build_swap_body(
             persistent_keepalive: t.peer.persistent_keepalive.clone(),
         },
     }
+}
+
+/// Собирает тело `PUT /tunnels/{id}` для смены сервера и/или ключа ProtonVPN, сохраняя
+/// все посторонние поля туннеля (`addresses`, `mtu`, `dns`, `awg` с `qlen`, `allowedIps`,
+/// `persistentKeepalive`).
+pub fn build_proton_edit_body(
+    t: &Tunnel,
+    endpoint: &str,
+    peer_public_key: &str,
+    private_key: Option<&str>,
+) -> Result<Value, FreeVpnError> {
+    let body = EditSwapBody {
+        name: None,
+        interface: private_key.map(|pk| EditInterface {
+            private_key: Some(pk.to_owned()),
+            addresses: t.interface.addresses.clone(),
+            mtu: t.interface.mtu,
+            dns: t.interface.dns.iter().map(ToString::to_string).collect(),
+            awg: t.interface.awg.clone(),
+        }),
+        peer: EditPeer {
+            public_key: peer_public_key.to_owned(),
+            endpoint: endpoint.to_owned(),
+            allowed_ips: t.peer.allowed_ips.clone(),
+            persistent_keepalive: t.peer.persistent_keepalive.clone(),
+        },
+    };
+    serde_json::to_value(&body)
+        .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT туннеля ProtonVPN: {e}")))
 }
 
 #[derive(Debug)]
@@ -497,105 +559,4 @@ pub async fn publish_resource(core: &Core, resource: &str, reason: &str) {
             "событие {resource} ({reason}) не опубликовано: {e}"
         ));
     }
-}
-
-/// Параметры сборки тела `POST /tunnels` для нового туннеля ProtonVPN.
-pub struct ProtonCreateSpec<'a> {
-    pub mode: TargetMode,
-    pub name: &'a str,
-    pub private_key: &'a str,
-    pub address_v4: &'a str,
-    pub peer_public_key: &'a str,
-    pub endpoint: &'a str,
-    pub protocol: Protocol,
-    pub awg: &'a WarpAwgParams,
-}
-
-/// Собирает тело `POST /tunnels` напрямую для ProtonVPN (без промежуточного `.conf`),
-/// сразу включая туннель (`"enabled": true`), как при создании по кнопке пользователя.
-pub fn build_proton_create_body(spec: &ProtonCreateSpec<'_>) -> Result<Value, FreeVpnError> {
-    let mut addr = spec.address_v4.trim().to_owned();
-    if !addr.contains('/') {
-        addr.push_str("/32");
-    }
-    let persistent_keepalive = Some(
-        if spec.protocol != Protocol::Wg
-            && spec.mode == TargetMode::Kernel
-            && spec.awg.timing_jitter
-        {
-            WARP_JITTER_KEEPALIVE.to_owned()
-        } else {
-            "25".to_owned()
-        },
-    );
-    let body = CreateBody {
-        name: spec.name.trim().to_owned(),
-        enabled: true,
-        backend: backend_of(spec.mode),
-        default_route: false,
-        wan: "auto",
-        interface: CreateInterface {
-            private_key: spec.private_key.to_owned(),
-            addresses: vec![addr],
-            mtu: DEFAULT_MTU,
-            dns: vec!["1.1.1.1".to_owned(), "1.0.0.1".to_owned()],
-            awg: proto_awg_from_warp(spec.awg, Some(spec.protocol)),
-        },
-        peer: CreatePeer {
-            public_key: spec.peer_public_key.to_owned(),
-            endpoint: spec.endpoint.to_owned(),
-            allowed_ips: vec!["0.0.0.0/0".to_owned()],
-            persistent_keepalive,
-        },
-    };
-    serde_json::to_value(&body)
-        .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ProtonEditInterface {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    private_key: Option<String>,
-    addresses: Vec<String>,
-    mtu: u16,
-    dns: Vec<String>,
-    awg: ProtoAwgParams,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ProtonEditBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    interface: Option<ProtonEditInterface>,
-    peer: EditPeer,
-}
-
-/// Собирает тело `PUT /tunnels/{id}` для смены сервера и/или ключа ProtonVPN, сохраняя
-/// все посторонние поля туннеля (`addresses`, `mtu`, `dns`, `awg` с `qlen`, `allowedIps`,
-/// `persistentKeepalive`).
-pub fn build_proton_edit_body(
-    t: &Tunnel,
-    endpoint: &str,
-    peer_public_key: &str,
-    private_key: Option<&str>,
-) -> Result<Value, FreeVpnError> {
-    let interface = private_key.map(|pk| ProtonEditInterface {
-        private_key: Some(pk.to_owned()),
-        addresses: t.interface.addresses.clone(),
-        mtu: t.interface.mtu,
-        dns: t.interface.dns.iter().map(ToString::to_string).collect(),
-        awg: t.interface.awg.clone(),
-    });
-    let body = ProtonEditBody {
-        interface,
-        peer: EditPeer {
-            public_key: peer_public_key.to_owned(),
-            endpoint: endpoint.to_owned(),
-            allowed_ips: t.peer.allowed_ips.clone(),
-            persistent_keepalive: t.peer.persistent_keepalive.clone(),
-        },
-    };
-    serde_json::to_value(&body)
-        .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT туннеля ProtonVPN: {e}")))
 }

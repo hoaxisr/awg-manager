@@ -81,8 +81,6 @@ pub struct ModuleData {
     pub pending_retire: Vec<WarpAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proton: Option<ProtonAccount>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_proton: Option<ProtonAccount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proton_tunnels: Vec<ProtonTunnel>,
 }
@@ -100,7 +98,6 @@ impl Default for ModuleData {
             pending_create: None,
             pending_retire: Vec::new(),
             proton: None,
-            pending_proton: None,
             proton_tunnels: Vec::new(),
         }
     }

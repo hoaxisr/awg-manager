@@ -208,6 +208,16 @@ impl FetchClient {
         &self,
         req: FetchRequest<'_>,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
+        self.request_with_stop_grace(req, None).await
+    }
+
+    /// Выполняет один HTTPS-запрос через `awgm-fetch request`, при `stop_grace = Some(d)` не
+    /// обрывая уже отправленный запрос сразу по остановке модуля, а давая ему дойти в пределах `d`.
+    pub async fn request_with_stop_grace(
+        &self,
+        req: FetchRequest<'_>,
+        stop_grace: Option<Duration>,
+    ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
         if self.is_stopped() {
             return Err(FetchError::Cancelled);
         }
@@ -302,7 +312,7 @@ impl FetchClient {
 
         let cut = tokio::select! {
             biased;
-            () = wait_stopped(&mut stop_rx) => FetchError::Cancelled,
+            () = wait_stopped_with_grace(&mut stop_rx, stop_grace) => FetchError::Cancelled,
             res = tokio::time::timeout(bound, work) => match res {
                 Ok((stdin_res, stdout_res, stderr_bytes, status_res)) => {
                     let status = status_res.map_err(|e| {
@@ -346,6 +356,16 @@ async fn wait_stopped(rx: &mut Option<watch::Receiver<bool>>) {
             let _ = r.wait_for(|&v| v).await;
         }
         None => std::future::pending::<()>().await,
+    }
+}
+
+async fn wait_stopped_with_grace(
+    rx: &mut Option<watch::Receiver<bool>>,
+    grace: Option<Duration>,
+) {
+    wait_stopped(rx).await;
+    if let Some(d) = grace {
+        tokio::time::sleep(d).await;
     }
 }
 

@@ -84,20 +84,25 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
 }
 
 enum EventJob {
-    Converge(&'static str),
+    Converge {
+        reason: &'static str,
+        changed_tunnel: Option<String>,
+    },
     TunnelDeleted(String),
+    IfaceChanged(String),
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    run_with_clock(get, stop, None).await
+    run_with_hooks(get, stop, None, None).await
 }
 
-/// Вариант [`run`] с подменяемыми часами (для офлайн-тестов автопродления без `sleep`).
-pub async fn run_with_clock(
+/// Вариант [`run`] с подменяемыми часами и наблюдателем проходов `proton_worker` (для офлайн-тестов).
+pub async fn run_with_hooks(
     get: impl Fn(&str) -> Option<String>,
     stop: impl Future<Output = ()>,
     now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+    worker_tx: Option<watch::Sender<(u64, bool)>>,
 ) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
@@ -117,7 +122,7 @@ pub async fn run_with_clock(
     let ready = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
-    let st = St::with_clock(store, core.clone(), ready.clone(), fetch, now_fn);
+    let st = St::with_hooks(store, core.clone(), ready.clone(), fetch, now_fn, worker_tx);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
@@ -194,16 +199,17 @@ pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> bool {
 /// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register` с `GET /tunnels` под `op_lock`.
 ///
 /// Запросы к Cloudflare здесь не выполняются: аккаунты к снятию остаются в `pending_retire` на диске
-/// до успешного `DELETE`. `true` — там появились новые, пора разбудить снятие.
-async fn converge(st: &St) -> Result<bool, FreeVpnError> {
+/// до успешного `DELETE`. Возвращает `(fresh_retire, snapshot)`.
+async fn converge(st: &St) -> Result<(bool, SnapshotDir), FreeVpnError> {
     let _guard = st.op_lock.lock().await;
     let data = st.data();
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
+    let snap_for_converge = snapshot.clone();
 
     let apply_converge = move |d: &mut ModuleData| -> bool {
-        let mut fresh = reconcile_pending_create(d, &snapshot);
+        let mut fresh = reconcile_pending_create(d, &snap_for_converge);
         fresh |= reconcile_pending_register(d);
         for id in &core_owned {
             d.mark_owned(id.clone());
@@ -214,18 +220,22 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
     let mut preview = data.clone();
     let _ = apply_converge(&mut preview);
     if preview == data {
-        return Ok(false);
+        return Ok((false, snapshot));
     }
 
-    st.update(move |d| Ok(apply_converge(d))).await
+    let fresh = st.update(move |d| Ok(apply_converge(d))).await?;
+    Ok((fresh, snapshot))
 }
 
-/// Обрабатывает `tunnel.deleted` под `op_lock`.
-async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<(), FreeVpnError> {
+/// Обрабатывает `tunnel.deleted` под `op_lock`; возвращает `true`, если событие касается ProtonVPN
+/// (удалён свой туннель Proton либо открыт перевод `oldKeys`).
+async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<bool, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
     st.update(move |d| {
+        let relevant = d.proton_tunnels.iter().any(|pt| pt.tunnel_id == tunnel_id)
+            || d.proton.as_ref().is_some_and(|p| !p.old_keys.is_empty());
         d.remove_deleted_tunnel(&tunnel_id);
-        Ok(())
+        Ok(relevant)
     })
     .await
 }
@@ -234,11 +244,26 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
     while let Some(mut job) = ev_rx.recv().await {
         loop {
             match job {
-                EventJob::Converge(mut reason) => {
+                EventJob::Converge {
+                    mut reason,
+                    changed_tunnel,
+                } => {
+                    let mut changed_ids = BTreeSet::new();
+                    if let Some(id) = changed_tunnel {
+                        changed_ids.insert(id);
+                    }
                     let mut next_job = None;
                     while let Ok(more) = ev_rx.try_recv() {
                         match more {
-                            EventJob::Converge(r) => reason = r,
+                            EventJob::Converge {
+                                reason: r,
+                                changed_tunnel: cid,
+                            } => {
+                                reason = r;
+                                if let Some(id) = cid {
+                                    changed_ids.insert(id);
+                                }
+                            }
                             other => {
                                 next_job = Some(other);
                                 break;
@@ -246,10 +271,25 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                         }
                     }
                     match converge(&st).await {
-                        // Только новое: `tunnel.changed` приходит на каждый хук интерфейса, и
-                        // неудавшийся `DELETE` он повторять не должен.
-                        Ok(true) => st.wake_retire(None),
-                        Ok(false) => {}
+                        Ok((fresh, snapshot)) => {
+                            // Только новое: `tunnel.changed` приходит на каждый хук интерфейса, и
+                            // неудавшийся `DELETE` он повторять не должен.
+                            if fresh {
+                                st.wake_retire(None);
+                            }
+                            if !changed_ids.is_empty() {
+                                let data = st.data();
+                                if data.proton.is_some()
+                                    && changed_ids.iter().any(|id| {
+                                        crate::proton_http::is_proton_retry_tunnel(
+                                            id, &data, &snapshot,
+                                        )
+                                    })
+                                {
+                                    st.proton_rt.note_reason_and_wake();
+                                }
+                            }
+                        }
                         Err(e) => log::warn(format_args!("сведение с ядром ({reason}): {e}")),
                     }
                     st.publish(reason).await;
@@ -260,14 +300,44 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                 }
                 EventJob::TunnelDeleted(id) => {
                     match handle_tunnel_deleted(&st, id.clone()).await {
-                        Ok(()) => {
-                            // И для чужого туннеля: его ключ мог удерживать запись или перевод Proton.
+                        Ok(proton_relevant) => {
+                            // И для чужого туннеля: его ключ мог удерживать запись WARP или перевод Proton.
                             st.wake_retire(None);
-                            st.proton_rt.note_reason_and_wake();
+                            if proton_relevant {
+                                st.proton_rt.note_reason_and_wake();
+                            }
                             st.publish("tunnel_deleted").await;
                         }
                         Err(e) => {
                             log::warn(format_args!("туннель {id} не удалён из данных: {e}"))
+                        }
+                    }
+                    break;
+                }
+                EventJob::IfaceChanged(iface_id) => {
+                    let data = st.data();
+                    let need_check = data.proton.as_ref().is_some_and(|p| {
+                        p.source == crate::proton::ProtonSource::Free || !p.old_keys.is_empty()
+                    });
+                    if need_check {
+                        match st.snapshot(&data).await {
+                            Ok(snapshot) => {
+                                if crate::proton_http::is_proton_retry_iface(
+                                    &iface_id, &data, &snapshot,
+                                ) {
+                                    st.proton_rt.note_reason_and_wake();
+                                }
+                            }
+                            Err(_) => {
+                                // Ядро не ответило: сравниваем по настроенному маршруту или WAN.
+                                let matched = match &data.config.warp_api_route {
+                                    Some(route) => iface_id == route.ifname,
+                                    None => crate::proton_http::is_wan_ndms_iface(&iface_id),
+                                };
+                                if matched {
+                                    st.proton_rt.note_reason_and_wake();
+                                }
+                            }
                         }
                     }
                     break;
@@ -323,21 +393,28 @@ async fn lifecycle(
             CoreEvent::Connected { .. } => {
                 // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
                 st.wake_retire(None);
-                st.proton_rt.note_reason_and_wake();
-                let _ = ev_tx.send(EventJob::Converge("connected"));
+                if st.data().proton.is_some() {
+                    st.proton_rt.note_reason_and_wake();
+                }
+                let _ = ev_tx.send(EventJob::Converge {
+                    reason: "connected",
+                    changed_tunnel: None,
+                });
             }
             CoreEvent::TunnelChanged { id } => {
-                st.proton_rt.note_tunnel_changed_and_wake(&id.to_string());
-                let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
+                let _ = ev_tx.send(EventJob::Converge {
+                    reason: "tunnel_changed",
+                    changed_tunnel: Some(id.to_string()),
+                });
             }
             CoreEvent::TunnelDeleted { id } => {
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
             }
             CoreEvent::IfaceChanged {
+                id,
                 hook: HookName::IfCreated | HookName::IfLayerChanged | HookName::IfIpChanged,
-                ..
             } => {
-                st.proton_rt.note_reason_and_wake();
+                let _ = ev_tx.send(EventJob::IfaceChanged(id));
             }
             _ => {}
         }

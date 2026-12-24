@@ -1,6 +1,6 @@
 //! Доменная логика ProtonVPN (пункты 13–17 разбора #1486, #1480/#1482):
-//! типы учётных записей и привязок туннелей, вывод ключей Ed25519/X25519 по RFC 8032
-//! через audited `ed25519-dalek`/`x25519-dalek`, разбор `.conf`, потоковый разбор
+//! типы учётных записей и привязок туннелей, вывод открытого ключа Ed25519 из закрытого
+//! ключа WireGuard через audited `curve25519-dalek`, разбор `.conf`, потоковый разбор
 //! `/vpn/v2/logicals` без полного DOM, сохранение серверов собственных туннелей и проверки владения.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,18 +9,16 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
-use ed25519_dalek::SigningKey;
+use curve25519_dalek::edwards::EdwardsPoint;
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha512};
-use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::Zeroize;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::warp::{
-    AwgParams, TargetMode, TunnelRef, canonical_base64, is_disallowed_relay_ip, public_key_of,
-    valid_endpoint,
+    AwgParams, Protocol, TargetMode, TunnelRef, canonical_base64, is_disallowed_relay_ip,
+    keypair_from_secret_bytes, public_key_of, valid_endpoint,
 };
 
 /// Клиентский IPv4-адрес, который сервер ProtonVPN ждёт от любого пира.
@@ -47,9 +45,6 @@ pub const PROTON_CODE_OLD_API: i32 = 5005;
 const ED25519_SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
-
-const MAX_STREAM_SEEN_IPS: usize = 8192;
-const COMPACT_FREE_THRESHOLD: usize = PROTON_MAX_SERVERS * 4;
 
 /// Провайдер туннеля в `POST /api/m/freevpn/apply`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -81,16 +76,12 @@ pub struct ProtonServer {
     pub load: u32,
     pub endpoint: String,
     pub public_key: String,
-    #[serde(default)]
-    pub ping_ms: u32,
 }
 
 /// Секреты учётной записи ProtonVPN (никогда не выходят в публичные ответы, события и журнал).
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProtonSecrets {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub seed: String,
     pub private_key: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
@@ -103,7 +94,6 @@ pub struct ProtonSecrets {
 impl fmt::Debug for ProtonSecrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProtonSecrets")
-            .field("seed", &"<redacted>")
             .field("private_key", &"<redacted>")
             .field("uid", &"<redacted>")
             .field("access_token", &"<redacted>")
@@ -114,7 +104,6 @@ impl fmt::Debug for ProtonSecrets {
 
 impl Drop for ProtonSecrets {
     fn drop(&mut self) {
-        self.seed.zeroize();
         self.private_key.zeroize();
         self.uid.zeroize();
         self.access_token.zeroize();
@@ -252,7 +241,7 @@ pub struct ProtonTunnel {
     pub public_key: String,
 }
 
-/// Ключи, выведенные из одного 32-байтового Ed25519 `seed`.
+/// Ключи WireGuard X25519 и соответствующий им SPKI PEM открытого ключа Ed25519.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProtonDerivedKeys {
     pub wg_private_key: String,
@@ -299,15 +288,14 @@ impl Drop for ProtonImportRequest {
     }
 }
 
-/// Запрос создания/смены сервера туннеля ProtonVPN через `POST /api/m/freevpn/apply`.
+/// Проверенный запрос создания/смены сервера туннеля ProtonVPN через `POST /api/m/freevpn/apply`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtonApplyRequest {
-    pub action: String,
     pub mode: TargetMode,
     pub target_id: String,
     pub name: String,
     pub endpoint: String,
-    pub protocol: String,
+    pub protocol: Protocol,
     pub awg: Option<AwgParams>,
 }
 
@@ -343,7 +331,7 @@ impl ProtonApiError {
     }
 
     pub fn is_unauthorized(&self) -> bool {
-        self.status == 401 || self.code == 401 || self.code == 10013
+        self.status == 401
     }
 
     /// Прежним ключом продлиться нельзя: сессия мертва или ключ занят чужой учётной записью.
@@ -405,78 +393,61 @@ pub fn sanitize_api_message(raw: &str) -> String {
     }
 }
 
-// ── Криптография RFC 8032 (Ed25519 + X25519) через audited dalek ─────────
+// ── Криптография Ed25519/X25519 через audited curve25519-dalek ───────────
 
-/// Выводит 32-байтовый открытый ключ Ed25519 из 32-байтового `seed` (RFC 8032 §5.1.5).
-/// Арифметику Ed25519 считает audited `ed25519-dalek`, своей криптографии здесь нет.
-pub fn ed25519_public_key_from_seed(seed: &[u8; 32]) -> [u8; 32] {
-    SigningKey::from_bytes(seed).verifying_key().to_bytes()
+/// Выводит 32-байтовый открытый ключ Ed25519 из 32-байтового закрытого ключа WireGuard (X25519)
+/// умножением на базовую точку через audited `curve25519-dalek` (`mul_base_clamped`).
+/// Для ключей, ранее выведенных из RFC 8032 `seed` (`SHA-512(seed)[..32]` с клампингом),
+/// результат побитово совпадает с `ed25519-dalek`.
+pub fn ed25519_public_key_from_wg_private(wg_priv_bytes: &[u8; 32]) -> [u8; 32] {
+    EdwardsPoint::mul_base_clamped(*wg_priv_bytes)
+        .compress()
+        .to_bytes()
 }
 
-/// Выводит из 32-байтового `seed` пару WireGuard X25519 (RFC 8032: `SHA-512(seed)[..32]` с
-/// клампингом) и PEM открытого ключа Ed25519 для `POST /vpn/v1/certificate`.
-pub fn derive_proton_keys(seed: &[u8]) -> Result<ProtonDerivedKeys, FreeVpnError> {
-    let seed_arr: [u8; 32] = seed
-        .try_into()
-        .map_err(|_| FreeVpnError::InvalidInput("Proton: неверная длина seed".to_owned()))?;
-
-    let ed_pub = ed25519_public_key_from_seed(&seed_arr);
+fn ed25519_spki_pem(ed_pub: &[u8; 32]) -> String {
     let mut der = Vec::with_capacity(44);
     der.extend_from_slice(&ED25519_SPKI_PREFIX);
-    der.extend_from_slice(&ed_pub);
+    der.extend_from_slice(ed_pub);
     let b64_der = B64_STD.encode(&der);
-    let cert_public_pem =
-        format!("-----BEGIN PUBLIC KEY-----\n{b64_der}\n-----END PUBLIC KEY-----\n");
+    format!("-----BEGIN PUBLIC KEY-----\n{b64_der}\n-----END PUBLIC KEY-----\n")
+}
 
-    let digest = Sha512::digest(seed_arr);
-    let mut k = [0u8; 32];
-    k.copy_from_slice(&digest[..32]);
-    k[0] &= 248;
-    k[31] = (k[31] & 127) | 64;
-    let secret = X25519StaticSecret::from(k);
-    let public = X25519PublicKey::from(&secret);
-    let wg_private_key = B64_STD.encode(secret.to_bytes());
-    let wg_public_key = B64_STD.encode(public.to_bytes());
-    k.zeroize();
+/// Выводит SPKI PEM открытого ключа Ed25519 для `POST /vpn/v1/certificate` из закрытого
+/// ключа WireGuard (base64, 32 байта).
+pub fn proton_cert_public_pem(wg_priv_b64: &str) -> Result<String, FreeVpnError> {
+    let mut raw = B64_STD
+        .decode(wg_priv_b64.trim())
+        .map_err(|_| FreeVpnError::InvalidInput("Proton: некорректный закрытый ключ".to_owned()))?;
+    let arr_res: Result<[u8; 32], _> = raw.as_slice().try_into();
+    raw.zeroize();
+    let mut priv_arr = arr_res.map_err(|_| {
+        FreeVpnError::InvalidInput("Proton: неверная длина закрытого ключа".to_owned())
+    })?;
+    let ed_pub = ed25519_public_key_from_wg_private(&priv_arr);
+    priv_arr.zeroize();
+    Ok(ed25519_spki_pem(&ed_pub))
+}
 
-    Ok(ProtonDerivedKeys {
+/// Создаёт пару ключей WireGuard X25519 и соответствующий ей SPKI PEM открытого ключа Ed25519
+/// из 32 случайных байт без SHA-512 и отдельного поля `seed`.
+pub fn generate_proton_keys(mut secret_bytes: [u8; 32]) -> ProtonDerivedKeys {
+    let (wg_private_key, wg_public_key) = keypair_from_secret_bytes(secret_bytes);
+    let ed_pub = ed25519_public_key_from_wg_private(&secret_bytes);
+    secret_bytes.zeroize();
+    ProtonDerivedKeys {
         wg_private_key,
         wg_public_key,
-        cert_public_pem,
-    })
+        cert_public_pem: ed25519_spki_pem(&ed_pub),
+    }
 }
 
 // ── Серверы, `.conf` и потоковый разбор `/vpn/v2/logicals` ─────────────────
 
-/// Сортирует серверы ProtonVPN: сначала измеренные по возрастанию `ping_ms`, затем по `load`.
-pub fn sort_proton_servers(list: &mut [ProtonServer]) {
-    list.sort_by(|a, b| {
-        let a_measured = a.ping_ms > 0;
-        let b_measured = b.ping_ms > 0;
-        b_measured
-            .cmp(&a_measured)
-            .then_with(|| a.ping_ms.cmp(&b.ping_ms))
-            .then_with(|| a.load.cmp(&b.load))
-    });
-}
-
-/// Переносит ранее измеренный `ping_ms` на обновлённый список серверов и сортирует его.
-pub fn keep_ping(mut fresh: Vec<ProtonServer>, old: &[ProtonServer]) -> Vec<ProtonServer> {
-    let pings: BTreeMap<&str, u32> = old
-        .iter()
-        .map(|s| (s.endpoint.as_str(), s.ping_ms))
-        .collect();
-    for srv in &mut fresh {
-        if srv.ping_ms == 0 {
-            srv.ping_ms = pings.get(srv.endpoint.as_str()).copied().unwrap_or(0);
-        }
-    }
-    sort_proton_servers(&mut fresh);
-    fresh
-}
-
-/// Серверы собственных туннелей ProtonVPN, выпавшие из свежего списка Proton (`fresh`),
-/// но не отмеченные им как снятые с работы (`down`).
+/// Серверы собственных туннелей ProtonVPN на записи Free `prev`, выпавшие из свежего списка
+/// Proton (`fresh`), но не отмеченные им как снятые с работы (`down`).
+/// Для записей `custom` и при отсутствии `prev` ничего не добавляет; туннели на чужом/старом
+/// ключе также пропускаются (как `protonUsedServers` в 2.x).
 pub fn proton_used_servers(
     tunnels: &[TunnelRef],
     proton_tunnels: &[ProtonTunnel],
@@ -484,26 +455,31 @@ pub fn proton_used_servers(
     fresh: &[ProtonServer],
     down: &BTreeSet<String>,
 ) -> Vec<ProtonServer> {
+    let Some(prev) = prev.filter(|p| p.source == ProtonSource::Free) else {
+        return Vec::new();
+    };
+    let prev_pub = prev.public_key.trim();
     let mut have: BTreeSet<String> = fresh.iter().map(|s| s.endpoint.clone()).collect();
-    let prev_keys: BTreeSet<String> = prev
-        .map(|a| a.all_keys().into_iter().collect())
-        .unwrap_or_default();
     let mut out = Vec::new();
     for r in tunnels {
         let ep = r.endpoint.trim();
         if ep.is_empty() || have.contains(ep) || !r.is_proton || down.contains(ep) {
             continue;
         }
-        let srv = if let Some(found) = prev.and_then(|p| p.find_server(ep)) {
+        let srv = if let Some(found) = prev.find_server(ep) {
             found.clone()
         } else {
-            let bound_to_prev = prev_keys.contains(r.local_public_key.trim())
-                || proton_tunnels.iter().any(|pt| {
+            let local_pub = r.local_public_key.trim();
+            let on_prev_key = if !local_pub.is_empty() {
+                local_pub == prev_pub
+            } else {
+                proton_tunnels.iter().any(|pt| {
                     pt.tunnel_mode == r.mode
                         && pt.tunnel_id == r.id
-                        && (prev_keys.is_empty() || prev_keys.contains(pt.public_key.trim()))
-                });
-            if !bound_to_prev || r.peer_public_key.trim().is_empty() {
+                        && pt.public_key.trim() == prev_pub
+                })
+            };
+            if !on_prev_key || r.peer_public_key.trim().is_empty() {
                 continue;
             }
             ProtonServer {
@@ -513,7 +489,6 @@ pub fn proton_used_servers(
                 load: 0,
                 endpoint: ep.to_owned(),
                 public_key: r.peer_public_key.trim().to_owned(),
-                ping_ms: 0,
             }
         };
         have.insert(srv.endpoint.clone());
@@ -523,11 +498,10 @@ pub fn proton_used_servers(
 }
 
 /// Объединяет свежий каталог серверов с серверами своих туннелей (не отбрасывая последние)
-/// и переносит прежние пинги.
+/// и сортирует по возрастанию нагрузки.
 pub fn merge_proton_servers(
     mut fresh: Vec<ProtonServer>,
     used: Vec<ProtonServer>,
-    old: &[ProtonServer],
 ) -> Vec<ProtonServer> {
     let mut seen: BTreeSet<String> = fresh.iter().map(|s| s.endpoint.clone()).collect();
     for srv in used {
@@ -535,7 +509,8 @@ pub fn merge_proton_servers(
             fresh.push(srv);
         }
     }
-    keep_ping(fresh, old)
+    fresh.sort_by_key(|s| s.load);
+    fresh
 }
 
 /// Вычисляет сроки действия и продления сертификата из ответа `/vpn/v1/certificate`.
@@ -591,7 +566,6 @@ pub fn parse_proton_conf(raw: &str) -> Result<(String, ProtonServer), FreeVpnErr
         load: 0,
         endpoint: String::new(),
         public_key: String::new(),
-        ping_ms: 0,
     };
 
     for line in raw.lines() {
@@ -751,8 +725,8 @@ impl<'a> FreeServersSink<'a> {
     }
 
     fn ingest(&mut self, logical: RawLogical) {
-        let logical_online = small_value(logical.status) != Some(0);
-        let tier = small_value(logical.tier).map_or(0, i32::from);
+        let logical_online = logical.status == Some(1);
+        let tier = logical.tier.unwrap_or(0);
         let load = small_value(logical.load).map_or(100, u32::from);
         let Some(entries) = logical.servers else {
             return;
@@ -786,7 +760,7 @@ impl<'a> FreeServersSink<'a> {
                 if !self.watched.contains(&ep) {
                     continue;
                 }
-                let entry_online = small_value(entry.status).is_some_and(|st| st != 0);
+                let entry_online = entry.status == Some(1);
                 if logical_online && entry_online {
                     self.working_watched.insert(ep.clone());
                     self.down_watched.remove(&ep);
@@ -801,7 +775,7 @@ impl<'a> FreeServersSink<'a> {
         }
 
         for entry in entries {
-            if small_value(entry.status).is_none_or(|status| status == 0) {
+            if entry.status != Some(1) {
                 continue;
             }
             let entry_ip = entry
@@ -824,11 +798,8 @@ impl<'a> FreeServersSink<'a> {
             let Some(key) = canonical_base64(&raw_key, 32) else {
                 continue;
             };
-            if self.seen_ips.contains(&ip) {
+            if !self.seen_ips.insert(ip) {
                 break;
-            }
-            if self.seen_ips.len() < MAX_STREAM_SEEN_IPS {
-                self.seen_ips.insert(ip);
             }
             let entry_country = clean_field_value(logical.entry_country);
             let exit_country = clean_field_value(logical.exit_country)
@@ -842,21 +813,14 @@ impl<'a> FreeServersSink<'a> {
                 load,
                 endpoint: format!("{ip}:{PROTON_PORT}"),
                 public_key: key,
-                ping_ms: 0,
             });
-            if self.servers.len() >= COMPACT_FREE_THRESHOLD {
-                sort_proton_servers(&mut self.servers);
-                self.servers.truncate(PROTON_MAX_SERVERS);
-            }
             break;
         }
     }
 
     fn finish(mut self) -> ParsedLogicals {
-        sort_proton_servers(&mut self.servers);
-        if self.servers.len() > PROTON_MAX_SERVERS {
-            self.servers.truncate(PROTON_MAX_SERVERS);
-        }
+        self.servers.sort_by_key(|s| s.load);
+        self.servers.truncate(PROTON_MAX_SERVERS);
         ParsedLogicals {
             servers: self.servers,
             down_endpoints: self.down_watched,
