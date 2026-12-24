@@ -626,6 +626,27 @@ func TestResetVless_DropsTelegramCover(t *testing.T) {
 	r.wantOpen("сброс", "a:t b:t v:")
 }
 
+// Прямой режим прикрытием не пользуется, но помнит его: сброс VLESS стирает и там.
+// Правка: снимать прикрытие только при работающем диспетчере.
+func TestResetVless_DropsCoverInDirectMode(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	r.must(r.saveTg(r.ep("a.example.com")))
+	r.startTg(true)
+	cfg := r.tg.GetInternalConfig()
+	cfg.Scenario, cfg.DirectPort, cfg.DirectHost = tgwebproxy.ScenarioDirectFakeTLS, testutil.FreePort(t), "203.0.113.7"
+	r.must(r.tg.UpdateConfig(cfg))
+	if got := r.tg.GetInternalConfig(); got.CoverUpstream == "" || got.Scenario != cfg.Scenario || !got.Enabled {
+		t.Fatalf("до сброса: прикрытие %q, режим %q, включён %v", got.CoverUpstream, got.Scenario, got.Enabled)
+	}
+	res, err := r.ResetVless(t.Context(), ResetOptions{})
+	r.must(err)
+	if got := r.tg.GetInternalConfig(); got.CoverUpstream != "" || !got.Enabled || len(res.Warnings) != 0 {
+		t.Errorf("после сброса: прикрытие %q, включён %v, предупреждения %v", got.CoverUpstream, got.Enabled, res.Warnings)
+	}
+}
+
 // Общий домен, закрытый у оставшейся службы, после сброса закрыт. Остановленный
 // Telegram, запущенный после сброса VLESS, открывает только то, что было открыто.
 func TestReset_SharedAndStopped(t *testing.T) {

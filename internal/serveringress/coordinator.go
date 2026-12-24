@@ -3111,13 +3111,18 @@ func (c *Coordinator) cleanupKeenDNSForResetLocked(
 func (c *Coordinator) dropTgCoverLocked(txID string, cfg tgwebproxy.Config) error {
 	cfg.CoverUpstream = ""
 	id, err := c.tgSvc.PrepareCandidate(txID, cfg)
+	if err == nil {
+		if err = c.tgSvc.CommitPrepared(id); err != nil {
+			err = errors.Join(err, c.tgSvc.RollbackPrepared(id))
+		}
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("домены Telegram-прокси ещё ведут посетителей на сброшенный VLESS (%w) — остановите и запустите Telegram-прокси", err)
 	}
-	if err := c.tgSvc.CommitPrepared(id); err != nil {
-		return errors.Join(err, c.tgSvc.RollbackPrepared(id))
+	if err := c.tgSvc.FinalizePrepared(id); err != nil {
+		return fmt.Errorf("временные файлы Telegram-прокси не удалены: %w", err)
 	}
-	return c.tgSvc.FinalizePrepared(id)
+	return nil
 }
 
 // ResetVless resets only the VLESS server (and REALITY + VLESS routes in Dispatcher)
@@ -3188,9 +3193,10 @@ func (c *Coordinator) ResetVless(ctx context.Context, opts ResetOptions) (ResetR
 		} else {
 			res.DispatcherReset = true
 		}
-		if tgNeedsDisp && tgCfg.CoverUpstream != "" {
+		// И в прямом режиме: адрес остаётся в настройке до перехода на домены.
+		if tgCfg.Enabled && tgCfg.CoverUpstream != "" {
 			if err := c.dropTgCoverLocked(txID, tgCfg); err != nil {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("домены Telegram-прокси ещё ведут посетителей на сброшенный VLESS (%v) — остановите и запустите Telegram-прокси", err))
+				res.Warnings = append(res.Warnings, err.Error())
 			}
 		}
 
