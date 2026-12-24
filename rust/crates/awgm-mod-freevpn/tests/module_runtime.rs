@@ -986,6 +986,57 @@ async fn freevpn_leftover_registration_retired_via_request_route() {
     }
 }
 
+// Остановка не ждёт ответа ядра: оно молчит на запрос снятия, сведения, HTTP-операции или события.
+#[tokio::test]
+async fn freevpn_stop_does_not_wait_for_silent_core() {
+    for (n, (request, trigger)) in [
+        ("GET /tunnels", "tunnel.deleted"),
+        ("GET /tunnels", "tunnel.changed"),
+        ("GET /tunnels", "account/delete"),
+        ("POST /events", "tunnel.deleted"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut h = H::new(&format!("fv-silent-{n}")).await;
+        let _fs = FetchServer::install(&mut h, |req| panic!("запрос к Cloudflare: {req}"));
+        let mut core = SilentCore::install(&mut h);
+        let id: TunnelId = "t-silent".parse().unwrap();
+        let init = ModuleData {
+            owned: vec![id.to_string()],
+            tunnel_accounts: vec![TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: id.to_string(),
+                account: sample_acct("ded", "tok-ded", [85u8; 32]),
+            }],
+            ..ModuleData::default()
+        };
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let live = tunnel_json("t-silent", "WARP", "162.159.192.1:2408", Some("freevpn"));
+        h.fake.rule("GET", "/tunnels", 200, json!([live]));
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut events_rx, "ready").await;
+
+        core.hold(request);
+        let mut client = None;
+        match trigger {
+            "tunnel.deleted" => h.fake.emit(CoreEvent::TunnelDeleted { id }),
+            "tunnel.changed" => h.fake.emit(CoreEvent::TunnelChanged { id }),
+            path => {
+                let path = format!("/api/m/freevpn/{path}");
+                client = Some(h.send_and_hold(&path, &json!({})).await);
+            }
+        }
+        recv_timeout(&mut core.held, request).await;
+        assert_eq!(m.stop().await, exit::OK, "{request} по {trigger}");
+        drop(client);
+        // Неснятая регистрация — на диске: снимет следующий запуск.
+        let disk = std::fs::read_to_string(h.data()).unwrap();
+        assert!(disk.contains("tok-ded"), "{request} по {trigger}");
+    }
+}
+
 // B62: пачка `tunnel.deleted` при недоступном Cloudflare — не больше двух проходов снятия, а не
 // по проходу на событие.
 #[tokio::test]

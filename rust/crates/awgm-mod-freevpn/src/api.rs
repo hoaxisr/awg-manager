@@ -30,7 +30,7 @@ use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::log;
 use crate::module;
-use crate::runtime::{self, CoreWriteError};
+use crate::runtime::{self, CoreWriteError, SnapshotDir};
 use crate::warp::{
     self, ApplyRequest, ApplyResult, AwgParams, ConfigPatch, ExportRequest, ExportResult,
     FreeVpnConfig, PreparedWarpSwap, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
@@ -188,8 +188,24 @@ impl St {
         }
     }
 
+    /// Свежий `GET /tunnels`. У запросов к ядру срока нет, поэтому остановка модуля ответа не ждёт.
+    pub(crate) async fn snapshot(&self, data: &ModuleData) -> Result<SnapshotDir, FreeVpnError> {
+        tokio::select! {
+            biased;
+            () = self.fetch.stopped() => Err(FreeVpnError::TunnelsUnavailable(
+                "модуль останавливается".to_owned(),
+            )),
+            res = runtime::snapshot(&self.core, data) => res,
+        }
+    }
+
+    /// Инвалидация `freevpn.state`; остановка модуля ответа ядра не ждёт.
     pub async fn publish(&self, reason: &str) {
-        runtime::publish_resource(&self.core, RESOURCE_STATE, reason).await;
+        tokio::select! {
+            biased;
+            () = self.fetch.stopped() => {}
+            () = runtime::publish_resource(&self.core, RESOURCE_STATE, reason) => {}
+        }
     }
 }
 
@@ -369,7 +385,7 @@ where
 async fn reconcile_pending_if_any(
     st: &St,
     data: &mut ModuleData,
-    snapshot: &mut runtime::SnapshotDir,
+    snapshot: &mut SnapshotDir,
 ) -> Result<(), FreeVpnError> {
     if data.pending_create.is_some() || data.pending_register.is_some() {
         let snap_rec = snapshot.clone();
@@ -380,7 +396,7 @@ async fn reconcile_pending_if_any(
         })
         .await?;
         *data = st.data();
-        *snapshot = runtime::snapshot(&st.core, data).await?;
+        *snapshot = st.snapshot(data).await?;
     }
     Ok(())
 }
@@ -477,7 +493,7 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
 async fn targets_get(State(st): State<St>) -> Result<Json<TargetsSnapshot>, Fail> {
     require_ready(&st)?;
     let data = st.data();
-    let snapshot = runtime::snapshot(&st.core, &data).await?;
+    let snapshot = st.snapshot(&data).await?;
     Ok(Json(snapshot.into_targets_snapshot()))
 }
 
@@ -518,7 +534,7 @@ async fn account_register(
                 relay_url: body.relay_url,
             };
             let snapshot = if data.account.is_some() && req.force {
-                let mut snap = runtime::snapshot(&st.core, &data).await?;
+                let mut snap = st.snapshot(&data).await?;
                 reconcile_pending_if_any(&st, &mut data, &mut snap).await?;
                 Some(snap)
             } else {
@@ -529,7 +545,7 @@ async fn account_register(
             let now = unix_now();
             let tunnels = snapshot
                 .as_ref()
-                .map(runtime::SnapshotDir::tunnels)
+                .map(SnapshotDir::tunnels)
                 .unwrap_or(&[]);
             warp_http::register_account(
                 &st.fetch,
@@ -574,7 +590,7 @@ async fn account_import(
         let account = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
-            let mut snapshot = runtime::snapshot(&st.core, &data).await?;
+            let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let raw = body.raw;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
@@ -658,7 +674,7 @@ async fn account_address(
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
-            let snapshot = runtime::snapshot(&st.core, &data).await?;
+            let snapshot = st.snapshot(&data).await?;
             st.update(move |d| warp::set_address(d, snapshot.used_ipv4(), &body.address))
                 .await?
         };
@@ -689,7 +705,7 @@ async fn account_delete(
         {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
-            let mut snapshot = runtime::snapshot(&st.core, &data).await?;
+            let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
             st.update(move |d| {
@@ -861,7 +877,7 @@ async fn warp_create(
     let result = {
         let _lock = st.op_lock.lock().await;
         let mut data = st.data();
-        let mut snapshot = runtime::snapshot(&st.core, &data).await?;
+        let mut snapshot = st.snapshot(&data).await?;
 
         // Под op_lock другого активного создания нет — если на диске остался хвост
         // pending_create от прежнего сбоя, сводим его с ядром вместо ложного 409.
@@ -920,7 +936,7 @@ async fn warp_create(
                 }
                 CoreWriteError::Ambiguous(err) => {
                     let data_now = st.data();
-                    match runtime::snapshot(&st.core, &data_now).await {
+                    match st.snapshot(&data_now).await {
                         Ok(fresh) => {
                             if let Some(found) = fresh.find_created_tunnel(&known_ids) {
                                 found
@@ -964,7 +980,7 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
     let result = {
         let _lock = st.op_lock.lock().await;
         let mut data = st.data();
-        let mut snapshot = runtime::snapshot(&st.core, &data).await?;
+        let mut snapshot = st.snapshot(&data).await?;
         reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
         let target_id = req.target_id.trim();
         let tun = snapshot.get_tunnel(req.mode, target_id)?;

@@ -21,7 +21,7 @@ use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::log;
-use crate::runtime::{self, SnapshotDir};
+use crate::runtime::SnapshotDir;
 use crate::warp::{self, TunnelAccount};
 
 pub const NAME: &str = "freevpn";
@@ -43,7 +43,7 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
         if data.pending_retire.is_empty() || st.fetch.is_stopped() {
             continue;
         }
-        let snapshot = match runtime::snapshot(&st.core, &data).await {
+        let snapshot = match st.snapshot(&data).await {
             Ok(s) => s,
             Err(e) => {
                 log::warn(format_args!("регистрации WARP не сняты, остаются в pendingRetire: {e}"));
@@ -179,10 +179,10 @@ pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> bool {
 ///
 /// Запросы к Cloudflare здесь не выполняются: аккаунты к снятию остаются в `pending_retire` на диске
 /// до успешного `DELETE`. `true` — там появились новые, пора разбудить снятие.
-async fn converge(core: &Core, st: &St) -> Result<bool, FreeVpnError> {
+async fn converge(st: &St) -> Result<bool, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
     let data = st.data();
-    let snapshot = runtime::snapshot(core, &data).await?;
+    let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
 
@@ -214,7 +214,7 @@ async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<(), FreeVpn
     .await
 }
 
-async fn run_event_worker(core: Core, st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) {
+async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) {
     while let Some(mut job) = ev_rx.recv().await {
         loop {
             match job {
@@ -229,7 +229,7 @@ async fn run_event_worker(core: Core, st: St, mut ev_rx: mpsc::UnboundedReceiver
                             }
                         }
                     }
-                    match converge(&core, &st).await {
+                    match converge(&st).await {
                         // Только новое: `tunnel.changed` приходит на каждый хук интерфейса, и
                         // неудавшийся `DELETE` он повторять не должен.
                         Ok(true) => st.wake_retire(None),
@@ -268,7 +268,7 @@ async fn lifecycle(
     event_worker: &mut Option<JoinHandle<()>>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
-    converge(core, st).await.map_err(|e| {
+    converge(st).await.map_err(|e| {
         let code = if matches!(e, FreeVpnError::Storage(_)) {
             exit::CONFIG
         } else {
@@ -293,11 +293,7 @@ async fn lifecycle(
 
     // Обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<EventJob>();
-    *event_worker = Some(tokio::spawn(run_event_worker(
-        core.clone(),
-        st.clone(),
-        ev_rx,
-    )));
+    *event_worker = Some(tokio::spawn(run_event_worker(st.clone(), ev_rx)));
 
     loop {
         match start::next(&mut events).await? {
