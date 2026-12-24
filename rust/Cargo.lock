@@ -68,13 +68,18 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "md-5",
  "serde",
  "serde_json",
+ "sha-crypt",
+ "sha2",
+ "subtle",
  "thiserror",
  "tokio",
  "tower",
  "tower-service",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -1648,6 +1653,16 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
+]
+
+[[package]]
+name = "sha-crypt"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32ee31e0190f9dc366d26b032ac36a99328532f40a237a79385a20d2d7f29810"
+dependencies = [
+ "base64ct",
+ "sha2",
 ]
 
 [[package]]
