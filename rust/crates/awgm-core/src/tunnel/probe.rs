@@ -481,11 +481,13 @@ mod tests {
 
     /// DNS на loopback: каждый ответ — через `pause`, `rcode` 0 — с адресом 127.0.0.1.
     async fn dns(pause: Duration, rcode: u16) -> u16 {
-        dns_at("127.0.0.1:0".parse().unwrap(), pause, rcode, None).await
+        dns_at("127.0.0.1:0".parse().unwrap(), pause, rcode, None, LOOPBACK).await
     }
 
-    /// То же на заданном адресе; на запросы типа `mute` — молчание.
-    async fn dns_at(at: SocketAddr, pause: Duration, rcode: u16, mute: Option<u8>) -> u16 {
+    const LOOPBACK: &[IpAddr] = &[IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST)];
+
+    /// То же на заданном адресе и с адресами `ips`; на запросы типа `mute` — молчание.
+    async fn dns_at(at: SocketAddr, pause: Duration, rcode: u16, mute: Option<u8>, ips: &'static [IpAddr]) -> u16 {
         let udp = UdpSocket::bind(at).await.unwrap();
         let port = udp.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -497,8 +499,7 @@ mod tests {
                     continue;
                 }
                 tokio::time::sleep(pause).await;
-                let ips = [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()];
-                udp.send_to(&build_dns_reply(&buf[..n], rcode, false, &ips), peer).await.unwrap();
+                udp.send_to(&build_dns_reply(&buf[..n], rcode, false, ips), peer).await.unwrap();
             }
         });
         port
@@ -519,8 +520,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_ipv4_is_asked() {
         let (a, aaaa) = (1, 28);
-        let port = dns_at("127.0.0.1:0".parse().unwrap(), Duration::ZERO, 0, Some(aaaa)).await;
-        dns_at((Ipv4Addr::new(127, 0, 0, 2), port).into(), Duration::ZERO, 0, Some(a)).await;
+        let port = dns_at("127.0.0.1:0".parse().unwrap(), Duration::ZERO, 0, Some(aaaa), LOOPBACK).await;
+        dns_at((Ipv4Addr::new(127, 0, 0, 2), port).into(), Duration::ZERO, 0, Some(a), LOOPBACK).await;
         let mut got = vec![];
         for first in [1, 2] {
             let p = NetProbe { dns: Arc::new(FakeResolve::default()), dns_port: port };
@@ -546,6 +547,19 @@ mod tests {
         let v6 = NetProbe::new(system(&[Ipv6Addr::LOCALHOST.into()]));
         let o = v6.run(spec(CheckMethod::Http, named().await)).await;
         assert_eq!(o.error, format!("{NAME}: нет адресов IPv4"));
+    }
+
+    // Имя только с IPv6 и имя, которого нет, — разные причины. Мутация: пустой ответ на `A` — «не найдено» → красный.
+    #[tokio::test(start_paused = true)]
+    async fn name_without_ipv4_is_not_missing() {
+        let mut got = vec![];
+        for rcode in [0, 3] {
+            let port = dns_at("127.0.0.1:0".parse().unwrap(), Duration::ZERO, rcode, None, &LOOPBACK[1..]).await;
+            let p = NetProbe { dns: Arc::new(FakeResolve::default()), dns_port: port };
+            let s = spec(CheckMethod::Http, format!("http://{NAME}/"));
+            got.push(p.run(ProbeSpec { dns: vec![Ipv4Addr::LOCALHOST.into()], ..s }).await.error);
+        }
+        assert_eq!(got, [format!("{NAME}: нет адресов IPv4"), format!("{NAME}: имя не найдено")]);
     }
 
     // B7а: серверы имён туннеля способу `warp` не указ. Мутация: взять их → красный.

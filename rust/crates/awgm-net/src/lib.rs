@@ -177,7 +177,8 @@ pub async fn resolve_via_dns(
 }
 
 /// [`resolve_via_dns`] для тех, кому IPv6 не нужен: спрашивается только `A`. Иначе потерянный ответ `AAAA`
-/// держал бы до срока сервера, а потерянный `A` при пришедшем `AAAA` оставил бы без адреса IPv4.
+/// держал бы до срока сервера, а потерянный `A` при пришедшем `AAAA` оставил бы без адреса IPv4. Имя есть, но
+/// без `A`, — пустой список, а не [`NetError::NameNotFound`].
 pub async fn resolve_v4_via_dns(
     host_bare: &str,
     port: u16,
@@ -228,6 +229,7 @@ async fn resolve(
                 _ => {}
             }
         }
+        let a_answered = a_res.is_ok();
         let not_found = [&a_res, &aaaa_res].iter().any(|r| matches!(r, Err(NetError::NameNotFound))) || (a_res.is_ok() && aaaa_res.is_ok());
         let mut addrs: Vec<SocketAddr> = Vec::new();
         for ips in [a_res, aaaa_res].into_iter().flatten() {
@@ -238,7 +240,7 @@ async fn resolve(
                 }
             }
         }
-        if !addrs.is_empty() {
+        if !addrs.is_empty() || (!v6 && a_answered) {
             return Ok(addrs);
         }
         // NXDOMAIN или имя без адресов — ответ, а не сбой сервера: следующего не спрашиваем. Адрес из второго
