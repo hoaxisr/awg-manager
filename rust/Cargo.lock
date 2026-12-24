@@ -53,6 +53,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.2",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -71,11 +72,15 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "awgm-core"
 version = "3.0.0"
 dependencies = [
+ "argon2",
  "awgm-devkit",
  "awgm-proto",
  "awgm-store",
  "axum",
+ "base64ct",
+ "blake2",
  "futures-core",
+ "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -85,6 +90,7 @@ dependencies = [
  "serde_json",
  "sha-crypt",
  "sha2",
+ "sha3",
  "subtle",
  "thiserror",
  "tokio",
@@ -1823,6 +1829,9 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "subtle"

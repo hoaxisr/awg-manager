@@ -723,7 +723,7 @@ mod tests {
     }
 
     // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4) и у проверки пароля Entware (вход). Мутация: вернуть
+    // (потребитель — статус сохранения в UI, P4) и у проверки паролей (вход). Мутация: вернуть
     // метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
@@ -731,7 +731,15 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        let want = [("auth/shadow.rs", "pub fn available("), ("auth/shadow.rs", "pub fn check("), ("ndms/save.rs", "pub fn status(")];
+        let want = [
+            ("auth/kdf.rs", "pub async fn shadow("),
+            ("auth/kdf.rs", "pub fn new("),
+            ("auth/router.rs", "pub async fn verify("),
+            ("auth/shadow.rs", "pub fn available("),
+            ("ndms/facade.rs", "pub async fn http_config("),
+            ("ndms/facade.rs", "pub async fn lan_address("),
+            ("ndms/save.rs", "pub fn status("),
+        ];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }

@@ -41,7 +41,6 @@ pub fn available(f: &ShadowFiles) -> bool {
 
 /// Порядок — как у libc: запись в `shadow` есть — решает она, даже замок; нет записи или файла —
 /// `passwd`. Любой отказ стоит одного счёта: быстрый ответ выдал бы, какие логины есть.
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 4"))]
 pub fn check(f: &ShadowFiles, login: &str, password: &[u8]) -> Checked {
     let files = read(f);
     if files.is_empty() {
