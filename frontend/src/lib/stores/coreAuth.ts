@@ -1,0 +1,74 @@
+// Вход в ядро 3.0 (panel.md B15–B18). Вход панели 2.x — stores/auth.ts, живёт отдельно.
+import { writable } from 'svelte/store';
+import { coreFetch, onAuthLoss, type AuthLoss } from '$lib/api/core';
+
+export type AuthMethod = 'router' | 'entware';
+
+interface Who {
+	login: string;
+	method: AuthMethod;
+}
+
+interface CoreAuthState {
+	/** Ядро уже спрашивали. До этого не показывать ни страницу, ни форму. */
+	checked: boolean;
+	authenticated: boolean;
+	login: string | null;
+	method: AuthMethod | null;
+	/** Способы, которые есть на этом роутере. */
+	methods: AuthMethod[];
+	/** Почему вход кончился сам; после «Выйти» и до первого входа — null. */
+	lost: AuthLoss | null;
+}
+
+function createCoreAuth() {
+	const { subscribe, update } = writable<CoreAuthState>({
+		checked: false,
+		authenticated: false,
+		login: null,
+		method: null,
+		methods: [],
+		lost: null,
+	});
+
+	const signedOut = { authenticated: false, login: null, method: null };
+
+	// Запоздавшие 401 причину не меняют: форма уже показана.
+	onAuthLoss((why) => update((s) => (s.authenticated ? { ...s, ...signedOut, lost: why } : s)));
+
+	return {
+		subscribe,
+
+		/** Вошёл ли. Отказ — ядро не ответило: тогда прежнее состояние остаётся, обрыв связи — не выход. */
+		async check(): Promise<boolean> {
+			try {
+				const r = await coreFetch<{ authenticated: boolean; who?: Who; methods: AuthMethod[] }>('/api/auth/status');
+				update((s) => ({
+					checked: true,
+					authenticated: r.authenticated,
+					login: r.who?.login ?? null,
+					method: r.who?.method ?? null,
+					methods: r.methods,
+					lost: r.authenticated ? null : s.authenticated ? 'session_expired' : s.lost,
+				}));
+				return r.authenticated;
+			} catch (e) {
+				update((s) => ({ ...s, checked: true }));
+				throw e;
+			}
+		},
+
+		async login(login: string, password: string, method: AuthMethod): Promise<void> {
+			const who = await coreFetch<Who>('/api/auth/login', { method: 'POST', body: { login, password, method } });
+			update((s) => ({ ...s, authenticated: true, login: who.login, method: who.method, lost: null }));
+		},
+
+		/** Отказ — сессия на роутере осталась, и состояние прежнее. */
+		async logout(): Promise<void> {
+			await coreFetch('/api/auth/logout', { method: 'POST' });
+			update((s) => ({ ...s, ...signedOut, lost: null }));
+		},
+	};
+}
+
+export const coreAuth = createCoreAuth();
