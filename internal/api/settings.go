@@ -199,10 +199,12 @@ type SettingsHandler struct {
 	// autolist ходит в панель по фиксированному -router, поэтому его надо
 	// перезапустить на новом адресе.
 	onListenChanged func() error
-	downloadSvc     *downloader.Service
-	log             *logging.ScopedLogger
-	bus             *events.Bus
-	exposure        exposureChecker
+	// checkPort — отказ занять порт, на который уже ведёт другая настройка.
+	checkPort   func(port int) error
+	downloadSvc *downloader.Service
+	log         *logging.ScopedLogger
+	bus         *events.Bus
+	exposure    exposureChecker
 }
 
 // exposureChecker re-runs the "are we exposed without a password" check
@@ -296,6 +298,11 @@ func (h *SettingsHandler) SetOnApiKeyChanged(fn func() error) {
 // ходят по старому адресу, пока их не перезапустить.
 func (h *SettingsHandler) SetOnListenChanged(fn func() error) {
 	h.onListenChanged = fn
+}
+
+// SetPortChecker задаёт проверку нового порта HTTP-сервера до записи настроек.
+func (h *SettingsHandler) SetPortChecker(fn func(port int) error) {
+	h.checkPort = fn
 }
 
 // notifyListenChanged зовёт хук в горутине: перезапуск сателлита не должен
@@ -463,6 +470,7 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 //	@Param			body	body		storage.SettingsPatch	true	"Settings patch — any subset of fields"
 //	@Success		200		{object}	SettingsResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/settings/update [post]
 func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -498,6 +506,13 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if dErr != nil {
 		respondSettingsError(w, dErr)
 		return
+	}
+
+	if h.checkPort != nil && want.Server.Port != oldSettings.Server.Port {
+		if err := h.checkPort(want.Server.Port); err != nil {
+			response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "PORT_TAKEN")
+			return
+		}
 	}
 
 	// Шаги деривации, ходящие наружу: проверка маршрута загрузок дёргает

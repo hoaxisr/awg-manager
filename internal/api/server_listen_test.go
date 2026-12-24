@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -134,5 +136,43 @@ func TestServerListenConfirm_NotifiesListenHook(t *testing.T) {
 			t.Fatal("confirm не вызвал хук смены адреса")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Порт, на который уже ведёт домен Telegram-прокси, панель не занимает — ни живой
+// сменой, ни записью настроек. Прежний порт не проверяется.
+func TestPanelPortChange_RejectsTakenPort(t *testing.T) {
+	taken := func(port int) error {
+		if port == 9443 || port == 2222 {
+			return errors.New("порт занят внешним бэкендом")
+		}
+		return nil
+	}
+
+	h, _, ctrl := newListenHandler(t)
+	h.SetPortChecker(taken)
+	for port, want := range map[int]int{9443: http.StatusConflict, 9444: http.StatusOK, 2222: http.StatusOK} {
+		ctrl.beganP = 0
+		w := httptest.NewRecorder()
+		h.Change(w, httptest.NewRequest(http.MethodPost, "/api/server/listen/change", strings.NewReader(fmt.Sprintf(`{"port":%d}`, port))))
+		if w.Code != want || (ctrl.beganP == port) != (want == http.StatusOK) {
+			t.Errorf("смена на %d: %d, применён порт %d: %s", port, w.Code, ctrl.beganP, w.Body.String())
+		}
+		if want == http.StatusConflict && !strings.Contains(w.Body.String(), "порт занят внешним бэкендом") {
+			t.Errorf("отказ без причины: %s", w.Body.String())
+		}
+	}
+
+	sh, store := newSettingsHandlerFromRaw(t, `{"schemaVersion":2,"server":{"port":2222}}`)
+	sh.SetPortChecker(taken)
+	for _, c := range []struct{ port, code, saved int }{{9443, http.StatusConflict, 2222}, {2222, http.StatusOK, 2222}, {9444, http.StatusOK, 9444}} {
+		w := postSettingsUpdate(t, sh, fmt.Sprintf(`{"server":{"port":%d}}`, c.port))
+		got, err := store.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != c.code || got.Server.Port != c.saved {
+			t.Errorf("запись порта %d: %d, сохранён %d: %s", c.port, w.Code, got.Server.Port, w.Body.String())
+		}
 	}
 }

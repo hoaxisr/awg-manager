@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
 	EXTERNAL_ACCESS_LABELS,
 	VLESS_PRESET_LABELS,
-	TELEGRAM_WEB_PRESETS,
 	formatTelegramCarrierLabel,
 	formatXrayEgressLabel,
 	formatTelegramEgressLabel,
@@ -70,7 +69,6 @@ describe('connectionLabels', () => {
 		const serialized = JSON.stringify({
 			EXTERNAL_ACCESS_LABELS,
 			VLESS_PRESET_LABELS,
-			TELEGRAM_WEB_PRESETS,
 		});
 		expect(serialized).not.toMatch(/Mihomo/i);
 		expect(serialized).not.toMatch(/Xray-core/i);
@@ -751,6 +749,18 @@ describe('externalAccessModel', () => {
 			} as unknown as TgWebProxyStatus,
 		});
 		expect(stoppedSummary.telegram.overallState).toBe('stopped');
+	});
+
+	it('Telegram работает частично, когда сервер снял running, а прокси отвечает', () => {
+		for (const scenario of ['dual', 'direct_fake_tls', 'cdn_http']) {
+			const state = (running: boolean) =>
+				buildExternalAccessSummary({
+					tgConfig: { enabled: true, scenario } as unknown as TgWebProxyConfig,
+					tgStatus: { running, direct_online: true, webproxy_online: true } as unknown as TgWebProxyStatus,
+				}).telegram.overallState;
+			expect(state(false)).toBe('partial');
+			expect(state(true)).toBe('running');
+		}
 	});
 
 	it('disables KeenDNS and web-only fields for MTProto-only (direct_fake_tls) while keeping them for web proxy / VLESS', () => {

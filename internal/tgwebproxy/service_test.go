@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 	tproxysession "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/session"
@@ -125,6 +126,10 @@ func (f fakeTproxy) IsPrimaryRunning() bool {
 	defer f.mu.Unlock()
 	return f.web
 }
+
+func (f fakeTproxy) HasFailedDomains() bool { return false }
+
+func (f fakeTproxy) SetLogger(*logging.ScopedLogger) {}
 
 func (f fakeTproxy) CheckPrimaryReady(context.Context) error {
 	f.mu.Lock()
@@ -1550,6 +1555,57 @@ func TestPresets_FourPresetsAndPerEndpointConfigGen(t *testing.T) {
 	}
 }
 
+// Прикрытие службы достаётся каждому домену без своего — и при сохранении
+// настроек, и при запуске, а не только через мастер.
+func TestCoverUpstreamReachesEveryEndpoint(t *testing.T) {
+	svc, dir, _ := setupTestService(t)
+	const cover, own = "http://127.0.0.1:9008", "http://127.0.0.1:9100"
+	svc.config.CoverUpstream, svc.config.Enabled = cover, true // их ставят диспетчер и запуск, не форма
+	ep := func(id string, port int, upstream string) WebProxyEndpoint {
+		return WebProxyEndpoint{ID: id, Hostname: id + ".example.test", Preset: PresetCDNStatic,
+			ListenPort: port, AdminPort: port + 2, PublicUpstream: upstream, Enabled: true}
+	}
+	if err := svc.UpdateConfig(Config{
+		Scenario: ScenarioDual, NetworkPreset: PresetCDNStatic,
+		Secret:    "0123456789abcdef0123456789abcdef",
+		Endpoints: []WebProxyEndpoint{ep("one", 8084, ""), ep("two", 18084, ""), ep("three", 18094, own), ep("four", 18104, "none")},
+	}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	want := map[string]string{"config.json": cover, "config_two.json": cover, "config_three.json": own, "config_four.json": ""}
+	check := func(when string) {
+		t.Helper()
+		for name, upstream := range want {
+			raw, err := os.ReadFile(filepath.Join(dir, "tproxy", name))
+			if err != nil {
+				t.Fatalf("%s: %v", when, err)
+			}
+			var got struct {
+				PublicUpstream string `json:"public_upstream"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || got.PublicUpstream != upstream {
+				t.Errorf("%s: %s: public_upstream = %q (%v), want %q", when, name, got.PublicUpstream, err, upstream)
+			}
+		}
+	}
+	check("сохранение")
+	if err := os.Remove(filepath.Join(dir, "tproxy", "config_two.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartConfigured(); err != nil {
+		t.Fatalf("StartConfigured: %v", err)
+	}
+	check("запуск")
+	tx, err := svc.PrepareCandidate("tx-cover", svc.GetInternalConfig())
+	if err != nil {
+		t.Fatalf("PrepareCandidate: %v", err)
+	}
+	if err := svc.CommitPrepared(tx); err != nil {
+		t.Fatalf("CommitPrepared: %v", err)
+	}
+	check("мастер и запуск из панели")
+}
+
 func TestMux_HotRebindListenPortAndBusyPortPreservesOldListener(t *testing.T) {
 	mux := NewMux()
 	defer mux.Stop()
@@ -1684,7 +1740,7 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 
 	// 1. Start two local HTTP servers representing:
 	//    - primary managed tproxy-server on primaryPort (normal endpoint)
-	//    - standalone external file-https-v1 harness on extPort (ExternalBackend: true)
+	//    - standalone external backend on extPort (ExternalBackend: true)
 	primaryLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen primary: %v", err)
@@ -1706,9 +1762,9 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	defer extLn.Close()
 	extPort := extLn.Addr().(*net.TCPAddr).Port
 	extSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Owner", "standalone-file-https-harness")
+		w.Header().Set("X-Owner", "standalone-backend")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ext-harness-ok:" + r.Host + ":" + r.URL.Path))
+		_, _ = w.Write([]byte("ext-ok:" + r.Host + ":" + r.URL.Path))
 	})}
 	go extSrv.Serve(extLn)
 	defer extSrv.Close()
@@ -1744,9 +1800,9 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 				ID:              "ep-twcdn-ext",
 				Hostname:        "twcdn.example.com",
 				ListenPort:      extPort,
-				Description:     "Standalone File-HTTPS Harness",
-				Preset:          PresetCDNFileHTTPS,
-				CarrierMode:     CarrierModeFileHTTPS,
+				Description:     "Standalone Backend",
+				Preset:          PresetCDNStatic,
+				CarrierMode:     "https-lanes",
 				IsCDN:           true,
 				Enabled:         true,
 				ExternalBackend: true,
@@ -1778,11 +1834,11 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	}
 
 	// 4. Prove single owner of extPort and host-only routing through Mux:
-	//    - Request for twcdn.example.com with file-https-v1 token routes to extSrv
+	//    - Request for twcdn.example.com with its bridge token routes to extSrv
 	//    - Request for primary.example.com routes to primarySrv
 	hc := &http.Client{Timeout: 2 * time.Second}
-	fileTok := DeriveFileBridgeToken("twcdn.example.com", secret)
-	reqExt, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/bridge/v1/session.bin?b=%s", muxPort, fileTok), nil)
+	extTok := DeriveBridgeToken("twcdn.example.com", secret)
+	reqExt, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/?bridge=%s", muxPort, extTok), nil)
 	reqExt.Host = "twcdn.example.com"
 	respExt, err := hc.Do(reqExt)
 	if err != nil {
@@ -1790,7 +1846,7 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	}
 	bodyExt, _ := io.ReadAll(respExt.Body)
 	respExt.Body.Close()
-	if respExt.Header.Get("X-Owner") != "standalone-file-https-harness" || string(bodyExt) != "ext-harness-ok:twcdn.example.com:/bridge/v1/session.bin" {
+	if respExt.Header.Get("X-Owner") != "standalone-backend" || string(bodyExt) != "ext-ok:twcdn.example.com:/" {
 		t.Fatalf("unexpected response from external backend via mux: owner=%q body=%q", respExt.Header.Get("X-Owner"), string(bodyExt))
 	}
 
@@ -1806,6 +1862,73 @@ func TestService_ExternalBackendEndpointNoWorkerContentionAndHostOnlyMux(t *test
 	respPri.Body.Close()
 	if respPri.Header.Get("X-Owner") != "primary-tproxy" || string(bodyPri) != "primary-ok:primary.example.com" {
 		t.Fatalf("unexpected response from primary endpoint via mux: owner=%q body=%q", respPri.Header.Get("X-Owner"), string(bodyPri))
+	}
+}
+
+// Запись с удалённым режимом file-https-v1 переезжает на обычный при загрузке и
+// не мешает ни запуску, ни сохранению — у своего домена, у домена с внешним
+// бэкендом и у верхних полей.
+func TestLoadConfig_ReplacesFileHTTPSMode(t *testing.T) {
+	svc, _, engines := setupTestService(t)
+	svc.tproxyValidator = defaultTproxyValidator
+	extPort := testutil.FreePort(t)
+	saved := Config{
+		SchemaVersion:  CurrentSchemaVersion,
+		Enabled:        true,
+		Scenario:       ScenarioCDNHTTP,
+		ListenPort:     testutil.FreePort(t),
+		AdminPort:      DefaultAdminPort,
+		DirectPort:     DefaultDirectPort,
+		Backend:        DefaultBackend,
+		Secret:         "0123456789abcdef0123456789abcdef",
+		PublicHostname: "files.example.com",
+		NetworkPreset:  "cdn_file_https",
+		CarrierMode:    "file-https-v1",
+		Endpoints: []WebProxyEndpoint{
+			{ID: "own", Hostname: "files.example.com", ListenPort: 8084, AdminPort: 8086, Preset: "cdn_file_https", CarrierMode: "file-https-v1", Enabled: true},
+			{ID: "ext", Hostname: "ext.example.com", ListenPort: extPort, Preset: "cdn_file_https", CarrierMode: "file-https-v1", ExternalBackend: true, Enabled: true},
+			{ID: "kept", Hostname: "kept.example.com", ListenPort: 18087, AdminPort: 18089, Preset: "cdn_file_https", CarrierMode: "https", Enabled: true},
+			{ID: "direct", Hostname: "direct.example.com", ListenPort: 18090, AdminPort: 18092, Preset: PresetStaticIP, CarrierMode: "file-https-v1", Enabled: true},
+		},
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(svc.cfgPath(), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.loadAndMigrateConfig(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	cfg := svc.GetInternalConfig()
+	if cfg.NetworkPreset != PresetCDNStatic || cfg.CarrierMode != "https-lanes" {
+		t.Errorf("верхние поля: %q/%q", cfg.NetworkPreset, cfg.CarrierMode)
+	}
+	want := map[string][2]string{
+		"own":    {PresetCDNStatic, "https-lanes"},
+		"ext":    {PresetCDNStatic, "https-lanes"},
+		"kept":   {PresetCDNStatic, "https"},
+		"direct": {PresetStaticIP, "websocket-lanes"},
+	}
+	for _, ep := range cfg.Endpoints {
+		if got := [2]string{ep.Preset, ep.CarrierMode}; got != want[ep.ID] {
+			t.Errorf("%s: %v, ожидалось %v", ep.ID, got, want[ep.ID])
+		}
+		if ep.IsCDN != (ep.ID != "direct") {
+			t.Errorf("%s: is_cdn = %v", ep.ID, ep.IsCDN)
+		}
+	}
+	if disk, err := os.ReadFile(svc.cfgPath()); err != nil || strings.Contains(string(disk), "file-https-v1") || strings.Contains(string(disk), "cdn_file_https") {
+		t.Errorf("прежний режим остался в файле (%v): %s", err, disk)
+	}
+
+	if err := svc.UpdateConfig(cfg); err != nil {
+		t.Fatalf("сохранение: %v", err)
+	}
+	if !(fakeTproxy{engines}).IsPrimaryRunning() {
+		t.Error("встроенный сервер не запущен")
 	}
 }
 
@@ -2069,8 +2192,6 @@ func TestStatusLinks_SizesMatchEndpointConfig(t *testing.T) {
 		return cmp.Or(c.Limits.Batch, def.CarrierBatchBytes), cmp.Or(c.Limits.Pending, def.MaxPendingPerSession)
 	}
 	batch, pending := sizes(GenerateTproxyConfigJSON(cfg, "p", "k"))
-	// Основной домен всегда обслуживает наш движок, что бы ни стояло в поле.
-	cfg.Endpoints[0].ExternalBackend = true
 	links := buildStatusWebProxyLinks(cfg)
 	if len(links) != 3 {
 		t.Fatalf("доменов %d, ждали 3", len(links))
@@ -2078,12 +2199,16 @@ func TestStatusLinks_SizesMatchEndpointConfig(t *testing.T) {
 	if links[0].CarrierBatchBytes != batch || links[0].MaxPendingPerSession != pending {
 		t.Errorf("основной домен: %+v, в config.json %d и %d", links[0], batch, pending)
 	}
-	batch, pending = sizes(GenerateEndpointTproxyConfigJSON(cfg.Endpoints[1], "p", "k"))
+	batch, pending = sizes(GenerateEndpointTproxyConfigJSON(cfg.Endpoints[1], "", "p", "k"))
 	if links[1].CarrierBatchBytes != batch || links[1].MaxPendingPerSession != pending {
 		t.Errorf("второй домен: %+v, в config.json %d и %d", links[1], batch, pending)
 	}
 	if links[2].CarrierBatchBytes != 0 || links[2].MaxPendingPerSession != 0 {
 		t.Errorf("внешний бэкенд: показаны наши размеры %+v", links[2])
+	}
+	cfg.Endpoints[0].ExternalBackend = true
+	if link := buildStatusWebProxyLinks(cfg)[0]; link.CarrierBatchBytes != 0 || link.MaxPendingPerSession != 0 {
+		t.Errorf("первый домен с внешним бэкендом: показаны наши размеры %+v", link)
 	}
 }
 

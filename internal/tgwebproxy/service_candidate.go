@@ -76,6 +76,7 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 	if candidate.Backend == "" {
 		candidate.Backend = DefaultBackend
 	}
+	replaceFileHTTPSMode(&candidate)
 	if candidate.CarrierMode == "" {
 		candidate.CarrierMode = DefaultCarrierMode
 	}
@@ -95,7 +96,7 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 			!isWebSocketCarrier(candidate.CarrierMode)
 		if len(candidate.Endpoints) > 0 {
 			ep0 := candidate.Endpoints[0]
-			if ep0.IsCDN || ep0.Preset == PresetCDNKeenDNS || ep0.Preset == PresetCDNStatic || ep0.Preset == PresetCDNFileHTTPS {
+			if ep0.IsCDN || ep0.Preset == PresetCDNKeenDNS || ep0.Preset == PresetCDNStatic {
 				isCDN = true
 			} else if ep0.Preset == PresetKeenDNS || ep0.Preset == PresetStaticIP || isWebSocketCarrier(ep0.CarrierMode) {
 				isCDN = false
@@ -117,20 +118,7 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 				candidate.Endpoints[i].CarrierMode = spec.CarrierMode
 			}
 		}
-		if candidate.Endpoints[i].ListenPort <= 0 || (i > 0 && candidate.Endpoints[i].ListenPort >= 8080 && candidate.Endpoints[i].ListenPort < 9000) {
-			if i == 0 {
-				candidate.Endpoints[i].ListenPort = 8084
-			} else {
-				candidate.Endpoints[i].ListenPort = 18084 + (i-1)*3
-			}
-		}
-		if candidate.Endpoints[i].AdminPort <= 0 || (i > 0 && candidate.Endpoints[i].AdminPort >= 8080 && candidate.Endpoints[i].AdminPort < 9000) {
-			if i == 0 {
-				candidate.Endpoints[i].AdminPort = 8086
-			} else {
-				candidate.Endpoints[i].AdminPort = 18086 + (i-1)*3
-			}
-		}
+		normalizeEndpointPorts(&candidate.Endpoints[i], i)
 	}
 
 	var validator EgressValidator
@@ -216,33 +204,35 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 	}
 
 	// 2. Render candidate files
-	profilesJSON, err := GenerateProfilesJSON(candidate)
-	if err != nil {
-		_ = os.RemoveAll(txPath)
-		return "", fmt.Errorf("generate candidate profiles: %w", err)
-	}
-
-	tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
-	profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
-	configJSON, err := GenerateTproxyConfigJSON(candidate, profilesPath, tokenKeyPath)
-	if err != nil {
-		_ = os.RemoveAll(txPath)
-		return "", fmt.Errorf("generate candidate config.json: %w", err)
-	}
-
 	settingsJSON, err := json.MarshalIndent(candidate, "", "  ")
 	if err != nil {
 		_ = os.RemoveAll(txPath)
 		return "", fmt.Errorf("marshal candidate settings: %w", err)
 	}
 
-	candFiles := []struct {
+	type candFile struct {
 		name    string
 		content []byte
-	}{
-		{"profiles.json.candidate", profilesJSON},
-		{"config.json.candidate", configJSON},
-		{"tgwebproxy-settings.json.candidate", settingsJSON},
+	}
+	candFiles := []candFile{{"tgwebproxy-settings.json.candidate", settingsJSON}}
+	primaryExternal := candidate.primaryIsExternal()
+	if !primaryExternal {
+		profilesJSON, err := GenerateProfilesJSON(candidate)
+		if err != nil {
+			_ = os.RemoveAll(txPath)
+			return "", fmt.Errorf("generate candidate profiles: %w", err)
+		}
+		tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
+		profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
+		configJSON, err := GenerateTproxyConfigJSON(candidate, profilesPath, tokenKeyPath)
+		if err != nil {
+			_ = os.RemoveAll(txPath)
+			return "", fmt.Errorf("generate candidate config.json: %w", err)
+		}
+		candFiles = append(candFiles,
+			candFile{"profiles.json.candidate", profilesJSON},
+			candFile{"config.json.candidate", configJSON},
+		)
 	}
 
 	for _, cf := range candFiles {
@@ -254,7 +244,7 @@ func (s *Service) PrepareCandidate(txID string, candidate Config) (string, error
 	}
 
 	// 3. Validation hook
-	if candidate.Enabled && candidate.IsWebEnabled() && s.tproxyValidator != nil {
+	if candidate.Enabled && candidate.IsWebEnabled() && !primaryExternal && s.tproxyValidator != nil {
 		if err := s.tproxyValidator(txPath); err != nil {
 			_ = os.RemoveAll(txPath)
 			return "", fmt.Errorf("candidate validation failed: %w", err)
@@ -329,14 +319,19 @@ func (s *Service) CommitPrepared(txID string) error {
 
 	// 1. Commit active files
 	if candidate.Enabled {
-		filePairs := []struct {
+		type filePair struct {
 			candPath string
 			dstPath  string
-		}{
-			{filepath.Join(txPath, "profiles.json.candidate"), filepath.Join(s.tproxyDir(), "profiles.json")},
-			{filepath.Join(txPath, "config.json.candidate"), filepath.Join(s.tproxyDir(), "config.json")},
-			{filepath.Join(txPath, "tgwebproxy-settings.json.candidate"), s.cfgPath()},
 		}
+		var filePairs []filePair
+		primaryExternal := candidate.primaryIsExternal()
+		if !primaryExternal {
+			filePairs = append(filePairs,
+				filePair{filepath.Join(txPath, "profiles.json.candidate"), filepath.Join(s.tproxyDir(), "profiles.json")},
+				filePair{filepath.Join(txPath, "config.json.candidate"), filepath.Join(s.tproxyDir(), "config.json")},
+			)
+		}
+		filePairs = append(filePairs, filePair{filepath.Join(txPath, "tgwebproxy-settings.json.candidate"), s.cfgPath()})
 
 		for _, fp := range filePairs {
 			if !fileExists(fp.candPath) {
@@ -351,11 +346,11 @@ func (s *Service) CommitPrepared(txID string) error {
 		tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
 		endpoints := candidate.GetEndpoints()
 		activeFiles := map[string]bool{
-			"config.json":   true,
-			"profiles.json": true,
+			"config.json":   !primaryExternal,
+			"profiles.json": !primaryExternal,
 		}
 		for i, ep := range endpoints {
-			if i == 0 {
+			if i == 0 || ep.ExternalBackend {
 				continue
 			}
 			epCfgName := fmt.Sprintf("config_%s.json", ep.ID)
@@ -371,11 +366,7 @@ func (s *Service) CommitPrepared(txID string) error {
 			if err := atomicWriteMetadata(epProfPath, epProfJSON, 0600); err != nil {
 				return rollbackAndJoin(fmt.Errorf("write extra endpoint profiles %s: %w", ep.ID, err))
 			}
-			epCfg := ep
-			if epCfg.PublicUpstream == "" {
-				epCfg.PublicUpstream = candidate.CoverUpstream
-			}
-			epConfigJSON, err := GenerateEndpointTproxyConfigJSON(epCfg, epProfPath, tokenKeyPath)
+			epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, candidate.CoverUpstream, epProfPath, tokenKeyPath)
 			if err != nil {
 				return rollbackAndJoin(fmt.Errorf("generate extra endpoint config %s: %w", ep.ID, err))
 			}
@@ -383,7 +374,7 @@ func (s *Service) CommitPrepared(txID string) error {
 				return rollbackAndJoin(fmt.Errorf("write extra endpoint config %s: %w", ep.ID, err))
 			}
 		}
-		for _, pattern := range []string{"config_*.json", "profiles_*.json"} {
+		for _, pattern := range []string{"config*.json", "profiles*.json"} {
 			matches, err := filepath.Glob(filepath.Join(s.tproxyDir(), pattern))
 			if err != nil {
 				return rollbackAndJoin(fmt.Errorf("glob obsolete %s: %w", pattern, err))

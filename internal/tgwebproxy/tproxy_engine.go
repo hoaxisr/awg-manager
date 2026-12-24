@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/proxyutil"
 	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 	tproxyserver "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/server"
@@ -23,6 +24,7 @@ const defaultTproxyDir = "/opt/etc/awg-manager/tproxy"
 
 type tproxySpec struct {
 	key          string
+	host         string
 	configPath   string
 	profilesPath string
 }
@@ -51,7 +53,10 @@ type TproxyEngine struct {
 	dir       string
 	lastCfg   Config
 	hasCfg    bool
+	active    bool // движок поднят; без своего первого домена иного признака нет
 	instances map[string]*tproxyInstance
+	degraded  bool // не первый домен не поднялся: остальные работают без него
+	log       *logging.ScopedLogger
 }
 
 func NewTproxyEngine(dir string) *TproxyEngine {
@@ -98,27 +103,26 @@ func validateTproxyFiles(cfgPath, profPath string) error {
 func (e *TproxyEngine) desiredSpecsLocked(cfg Config) []tproxySpec {
 	dir := e.getDirLocked()
 	defaultProfiles := filepath.Join(dir, "profiles.json")
-	specs := []tproxySpec{
-		{
+	var specs []tproxySpec
+	if !cfg.primaryIsExternal() {
+		specs = append(specs, tproxySpec{
 			key:          "primary",
 			configPath:   filepath.Join(dir, "config.json"),
 			profilesPath: defaultProfiles,
-		},
+		})
 	}
 	for i, ep := range cfg.GetEndpoints() {
 		if i == 0 || ep.ID == "" || !ep.Enabled || ep.ExternalBackend {
 			continue
 		}
 		epCfg := filepath.Join(dir, fmt.Sprintf("config_%s.json", ep.ID))
-		if !fileExists(epCfg) {
-			continue
-		}
 		epProf := filepath.Join(dir, fmt.Sprintf("profiles_%s.json", ep.ID))
 		if !fileExists(epProf) {
 			epProf = defaultProfiles
 		}
 		specs = append(specs, tproxySpec{
 			key:          ep.ID,
+			host:         ep.Hostname,
 			configPath:   epCfg,
 			profilesPath: epProf,
 		})
@@ -148,15 +152,39 @@ func (e *TproxyEngine) Stop() {
 	e.stopAllLocked()
 }
 
+// IsPrimaryRunning — работает ли движок. Первый домен с внешним бэкендом
+// слушает не он, но остальные домены по-прежнему его.
 func (e *TproxyEngine) IsPrimaryRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.lastCfg.primaryIsExternal() {
+		return e.active
+	}
 	inst := e.instances["primary"]
 	return inst != nil && inst.app != nil && inst.lis != nil
 }
 
+// HasFailedDomains — есть ли домен, сервер которого не поднялся.
+func (e *TproxyEngine) HasFailedDomains() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.degraded
+}
+
+// SetLogger подключает журнал: отказ одного домена остальные не останавливает
+// и виден только в нём и в статусе.
+func (e *TproxyEngine) SetLogger(log *logging.ScopedLogger) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.log = log
+}
+
 func (e *TproxyEngine) CheckPrimaryReady(ctx context.Context) error {
 	e.mu.Lock()
+	if e.active && e.lastCfg.primaryIsExternal() {
+		e.mu.Unlock()
+		return nil
+	}
 	inst := e.instances["primary"]
 	if inst == nil || inst.app == nil || inst.lis == nil {
 		e.mu.Unlock()
@@ -208,13 +236,31 @@ func (e *TproxyEngine) applyLocked(cfg Config, forceRestart bool) error {
 		}
 	}
 
+	// Меняющиеся серверы снимаются все сразу: порт одного домена может достаться
+	// другому.
+	for _, spec := range specs {
+		if inst := e.instances[spec.key]; inst != nil {
+			if data, err := os.ReadFile(spec.configPath); err != nil || !bytes.Equal(inst.cfgBytes, data) {
+				stopTproxyInstance(inst)
+				delete(e.instances, spec.key)
+			}
+		}
+	}
+
+	e.degraded = false
 	for _, spec := range specs {
 		if err := e.reconcileInstanceLocked(spec); err != nil {
 			if spec.key == "primary" {
 				return err
 			}
+			// Прежний сервер домена не оставляем: он работал бы со старыми секретами.
+			stopTproxyInstance(e.instances[spec.key])
+			delete(e.instances, spec.key)
+			e.degraded = true
+			e.log.Warn("start-domain", spec.host, "веб-прокси домена не запущен: "+err.Error())
 		}
 	}
+	e.active = true
 	return nil
 }
 
@@ -278,7 +324,7 @@ func (e *TproxyEngine) reconcileInstanceLocked(spec tproxySpec) error {
 	var adminSrv *http.Server
 	var adminAddr string
 	if parsed.AdminListen != "" {
-		adminLis, err = net.Listen("tcp", parsed.AdminListen)
+		adminLis, err = proxyutil.Listen(parsed.AdminListen)
 		if err != nil {
 			_ = lis.Close()
 			app.Shutdown()
@@ -323,6 +369,8 @@ func (e *TproxyEngine) reconcileInstanceLocked(spec tproxySpec) error {
 }
 
 func (e *TproxyEngine) stopAllLocked() {
+	e.active = false
+	e.degraded = false
 	for key, inst := range e.instances {
 		stopTproxyInstance(inst)
 		delete(e.instances, key)

@@ -305,13 +305,16 @@ export function overallState(
 		return 'partial';
 	}
 	if (!status?.running && !mtOnline && !webOnline) return 'stopped';
+	// running сервера снят, хотя прокси отвечает, — не поднялась его часть,
+	// например один из веб-доменов.
+	const online = status?.running ? 'running' : 'partial';
 	if (expectsMt && expectsWeb) {
-		if (mtOnline && webOnline) return 'running';
+		if (mtOnline && webOnline) return online;
 		if (mtOnline || webOnline) return 'partial';
 		return 'stopped';
 	}
-	if (expectsMt) return mtOnline ? 'running' : 'stopped';
-	if (expectsWeb) return webOnline ? 'running' : 'stopped';
+	if (expectsMt) return mtOnline ? online : 'stopped';
+	if (expectsWeb) return webOnline ? online : 'stopped';
 	return status?.running ? 'running' : 'stopped';
 }
 

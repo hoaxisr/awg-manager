@@ -49,3 +49,25 @@ func TestLoopbackBuffers(t *testing.T) {
 		}
 	}
 }
+
+// Копия дескриптора, как у дочернего процесса до exec, порт не держит.
+// Мутация: CloseListener без Shutdown → красный.
+func TestCloseListener_PortFreeAtOnce(t *testing.T) {
+	ln, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := ln.(loopbackListener).Listener.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Listen(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("порт не освобождён: %v", err)
+	}
+	_ = again.Close()
+}

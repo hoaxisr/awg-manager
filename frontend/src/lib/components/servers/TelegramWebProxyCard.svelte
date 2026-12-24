@@ -270,10 +270,10 @@
 	async function togglePower() {
 		actionLoading = true;
 		try {
-			const nextAction = status?.running ? 'stop' : 'start';
+			const nextAction = overallStatusState === 'stopped' ? 'start' : 'stop';
 			status = await api.tgWebProxyAction(nextAction);
 			invalidateRevealCache();
-			notifications.success(status?.running ? m.servers_tg_started() : m.servers_tg_stopped());
+			notifications.success(nextAction === 'start' ? m.servers_tg_started() : m.servers_tg_stopped());
 			await loadData();
 			onRefreshParent?.();
 		} catch (e) {
@@ -379,7 +379,7 @@
 				</Button>
 				<Button variant="secondary" size="sm" onclick={togglePower} disabled={actionLoading}>
 					<Power size={14} class="mr-1" />
-					{status?.running ? m.common_stop() : m.common_start()}
+					{overallStatusState === 'stopped' ? m.common_start() : m.common_stop()}
 				</Button>
 				<IconButton
 					size="md"

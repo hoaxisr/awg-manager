@@ -29,6 +29,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
+	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 )
 
 var (
@@ -367,6 +368,10 @@ func (s *Service) loadAndMigrateConfig() error {
 		needsMigration = true
 	}
 
+	if replaceFileHTTPSMode(&loaded) {
+		needsMigration = true
+	}
+
 	// Migrate endpoints: ensure CDN endpoints (e.g. edge, cdn, selcdn) are marked as is_cdn: true
 	// and sanitize any endpoint port collisions (especially legacy 8087 which collides with entware-server)
 	for i := range loaded.Endpoints {
@@ -390,15 +395,8 @@ func (s *Service) loadAndMigrateConfig() error {
 				needsMigration = true
 			}
 		}
-		if i > 0 {
-			if loaded.Endpoints[i].ListenPort <= 0 || (loaded.Endpoints[i].ListenPort >= 8080 && loaded.Endpoints[i].ListenPort < 9000) {
-				loaded.Endpoints[i].ListenPort = 18084 + (i-1)*3
-				needsMigration = true
-			}
-			if loaded.Endpoints[i].AdminPort <= 0 || (loaded.Endpoints[i].AdminPort >= 8080 && loaded.Endpoints[i].AdminPort < 9000) {
-				loaded.Endpoints[i].AdminPort = 18086 + (i-1)*3
-				needsMigration = true
-			}
+		if i > 0 && normalizeEndpointPorts(&loaded.Endpoints[i], i) {
+			needsMigration = true
 		}
 	}
 
@@ -466,20 +464,39 @@ func (s *Service) loadAndMigrateConfig() error {
 		return nil
 	}
 
-	// Sanitize any endpoint port collisions (especially legacy 8087 which collides with entware-server)
-	for i := range loaded.Endpoints {
-		if i > 0 {
-			if loaded.Endpoints[i].ListenPort <= 0 || (loaded.Endpoints[i].ListenPort >= 8080 && loaded.Endpoints[i].ListenPort < 9000) {
-				loaded.Endpoints[i].ListenPort = 18084 + (i-1)*3
-			}
-			if loaded.Endpoints[i].AdminPort <= 0 || (loaded.Endpoints[i].AdminPort >= 8080 && loaded.Endpoints[i].AdminPort < 9000) {
-				loaded.Endpoints[i].AdminPort = 18086 + (i-1)*3
-			}
-		}
-	}
-
 	s.config = loaded
 	return nil
+}
+
+// replaceFileHTTPSMode переводит записи удалённого режима file-https-v1 на
+// обычный: пресет выводится заново (режим был только для CDN), транспорт
+// берётся от него.
+func replaceFileHTTPSMode(cfg *Config) bool {
+	replace := func(host string, isCDN *bool, preset, carrier *string) bool {
+		oldPreset := strings.EqualFold(strings.TrimSpace(*preset), "cdn_file_https")
+		oldCarrier := strings.EqualFold(strings.TrimSpace(*carrier), "file-https-v1")
+		if !oldPreset && !oldCarrier {
+			return false
+		}
+		if oldPreset || *preset == "" {
+			*isCDN = true
+		}
+		*preset = InferEndpointPreset(WebProxyEndpoint{Hostname: host, IsCDN: *isCDN, Preset: *preset}, *cfg)
+		if spec, ok := ResolvePresetSpec(*preset); ok && oldCarrier {
+			*carrier = spec.CarrierMode
+		}
+		return true
+	}
+
+	var primaryCDN bool
+	changed := replace(cfg.PublicHostname, &primaryCDN, &cfg.NetworkPreset, &cfg.CarrierMode)
+	for i := range cfg.Endpoints {
+		ep := &cfg.Endpoints[i]
+		if replace(ep.Hostname, &ep.IsCDN, &ep.Preset, &ep.CarrierMode) {
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *Service) saveSettingsFileLocked(cfg Config) error {
@@ -613,16 +630,16 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 	if len(newCfg.Upstreams) > 0 {
 		newCfg.Upstreams = NormalizeUpstreams(newCfg.Upstreams)
 		if err := validateUpstreamsWithEgress(newCfg.Upstreams, checkEgress); err != nil {
-			return err
+			return ConfigError{err}
 		}
 		newCfg.UpstreamDevice = newCfg.PrimaryUpstreamDevice()
 	} else if checkEgress != nil && newCfg.UpstreamDevice != "" {
 		if err := checkEgress(newCfg.UpstreamDevice); err != nil {
-			return fmt.Errorf("egress validation failed: %w", err)
+			return ConfigError{fmt.Errorf("egress validation failed: %w", err)}
 		}
 	}
 	if err := ValidatePortsAndUpstreams(newCfg); err != nil {
-		return err
+		return ConfigError{err}
 	}
 
 	// 2. Generate 5 files payloads
@@ -631,22 +648,23 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 		return fmt.Errorf("marshal settings: %w", err)
 	}
 
-	profilesJSON, err := GenerateProfilesJSON(newCfg)
-	if err != nil {
-		return fmt.Errorf("generate profiles: %w", err)
-	}
-
+	files := []FilePayload{{TargetPath: s.cfgPath(), Content: settingsBytes, Mode: 0600}}
 	tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
-	profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
-	configJSON, err := GenerateTproxyConfigJSON(newCfg, profilesPath, tokenKeyPath)
-	if err != nil {
-		return fmt.Errorf("generate config.json: %w", err)
-	}
-
-	files := []FilePayload{
-		{TargetPath: s.cfgPath(), Content: settingsBytes, Mode: 0600},
-		{TargetPath: profilesPath, Content: profilesJSON, Mode: 0600},
-		{TargetPath: filepath.Join(s.tproxyDir(), "config.json"), Content: configJSON, Mode: 0600},
+	primaryExternal := newCfg.primaryIsExternal()
+	if !primaryExternal {
+		profilesJSON, err := GenerateProfilesJSON(newCfg)
+		if err != nil {
+			return fmt.Errorf("generate profiles: %w", err)
+		}
+		profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
+		configJSON, err := GenerateTproxyConfigJSON(newCfg, profilesPath, tokenKeyPath)
+		if err != nil {
+			return fmt.Errorf("generate config.json: %w", err)
+		}
+		files = append(files,
+			FilePayload{TargetPath: profilesPath, Content: profilesJSON, Mode: 0600},
+			FilePayload{TargetPath: filepath.Join(s.tproxyDir(), "config.json"), Content: configJSON, Mode: 0600},
+		)
 	}
 
 	endpoints := newCfg.GetEndpoints()
@@ -666,7 +684,7 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 			Mode:       0600,
 		})
 
-		epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, epProfilesPath, tokenKeyPath)
+		epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, newCfg.CoverUpstream, epProfilesPath, tokenKeyPath)
 		if err != nil {
 			return fmt.Errorf("generate endpoint config for %s: %w", ep.Hostname, err)
 		}
@@ -683,7 +701,7 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 		return fmt.Errorf("generate txid: %w", err)
 	}
 	var validator TproxyValidator
-	if newCfg.Enabled && newCfg.IsWebEnabled() {
+	if newCfg.Enabled && newCfg.IsWebEnabled() && !primaryExternal {
 		validator = s.tproxyValidator
 	}
 
@@ -709,17 +727,18 @@ func (s *Service) applyLocked(newCfg Config, userEdit bool) error {
 		return err
 	}
 
-	// Clean up obsolete config_*.json and profiles_*.json
-	activeFiles := make(map[string]bool)
-	activeFiles["config.json"] = true
-	activeFiles["profiles.json"] = true
+	// Clean up obsolete config*.json and profiles*.json
+	activeFiles := map[string]bool{
+		"config.json":   !primaryExternal,
+		"profiles.json": !primaryExternal,
+	}
 	for i, ep := range endpoints {
 		if i > 0 && !ep.ExternalBackend {
 			activeFiles[fmt.Sprintf("config_%s.json", ep.ID)] = true
 			activeFiles[fmt.Sprintf("profiles_%s.json", ep.ID)] = true
 		}
 	}
-	for _, pattern := range []string{"config_*.json", "profiles_*.json"} {
+	for _, pattern := range []string{"config*.json", "profiles*.json"} {
 		if matches, err := filepath.Glob(filepath.Join(s.tproxyDir(), pattern)); err == nil {
 			for _, m := range matches {
 				if !activeFiles[filepath.Base(m)] {
@@ -742,6 +761,9 @@ func (s *Service) SetAppLogger(appLogger logging.AppLogger) {
 	defer s.mu.Unlock()
 	s.appLog = logging.NewScopedLogger(appLogger, logging.GroupServer, logging.SubFirewall)
 	s.workerLog = logging.NewScopedLogger(appLogger, logging.GroupServer, logging.SubProxy)
+	if s.workers != nil {
+		s.workers.tproxy.SetLogger(s.workerLog)
+	}
 }
 
 // SyncDirectWANFirewall reconciles Keenetic's WAN firewall rule with the current config under s.mu.
@@ -985,6 +1007,22 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 		return ErrRecoveryRequired
 	}
 
+	saved := s.config.GetEndpoints()
+	for i, ep := range cfg.Endpoints {
+		// Уже сохранённое имя другим правкам не мешает; пустое бывает у первой
+		// записи, пока домена нет.
+		if !ep.Enabled || (i == 0 && ep.Hostname == "") || slices.ContainsFunc(saved, func(old WebProxyEndpoint) bool {
+			return old.Enabled && old.Hostname == ep.Hostname
+		}) {
+			continue
+		}
+		if err := tproxyconfig.ValidateHostname(strings.ToLower(strings.TrimSpace(ep.Hostname))); err != nil {
+			return ConfigError{fmt.Errorf("домен %q: %w", ep.Hostname, err)}
+		}
+	}
+
+	// Страница, открытая до обновления панели, присылает удалённый режим.
+	replaceFileHTTPSMode(&cfg)
 	newCfg := s.config
 
 	if cfg.NetworkPreset != "" {
@@ -1026,20 +1064,7 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 					newCfg.Endpoints[i].CarrierMode = spec.CarrierMode
 				}
 			}
-			if newCfg.Endpoints[i].ListenPort <= 0 || (!newCfg.Endpoints[i].ExternalBackend && i > 0 && newCfg.Endpoints[i].ListenPort >= 8080 && newCfg.Endpoints[i].ListenPort < 9000) {
-				if i == 0 {
-					newCfg.Endpoints[i].ListenPort = 8084
-				} else {
-					newCfg.Endpoints[i].ListenPort = 18084 + (i-1)*3
-				}
-			}
-			if !newCfg.Endpoints[i].ExternalBackend && (newCfg.Endpoints[i].AdminPort <= 0 || (i > 0 && newCfg.Endpoints[i].AdminPort >= 8080 && newCfg.Endpoints[i].AdminPort < 9000)) {
-				if i == 0 {
-					newCfg.Endpoints[i].AdminPort = 8086
-				} else {
-					newCfg.Endpoints[i].AdminPort = 18086 + (i-1)*3
-				}
-			}
+			normalizeEndpointPorts(&newCfg.Endpoints[i], i)
 		}
 		if len(newCfg.Endpoints) > 0 && newCfg.Endpoints[0].Hostname != "" {
 			newCfg.PublicHostname = newCfg.Endpoints[0].Hostname
@@ -1680,7 +1705,7 @@ func (s *Service) StartConfigured() error {
 		epFileName := fmt.Sprintf("config_%s.json", ep.ID)
 		epPath := filepath.Join(s.tproxyDir(), epFileName)
 		if !fileExists(epPath) {
-			if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, epProfilesPath, tokenKeyPath); err == nil {
+			if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, s.config.CoverUpstream, epProfilesPath, tokenKeyPath); err == nil {
 				_ = os.WriteFile(epPath, epConfigJSON, 0600)
 			}
 		}
@@ -1714,26 +1739,31 @@ func (s *Service) StartConfigured() error {
 // from cfg when their content differs. It reports whether tproxy files were changed.
 // The caller must hold s.mu and must invoke it before workers read the files.
 func (s *Service) syncProfilesLocked(cfg Config) (bool, error) {
-	profilesJSON, err := GenerateProfilesJSON(cfg)
-	if err != nil {
-		return false, err
-	}
-	profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
 	changed := false
-	if existing, err := os.ReadFile(profilesPath); err != nil || !bytes.Equal(existing, profilesJSON) {
-		if err := atomicWriteMetadata(profilesPath, profilesJSON, 0600); err != nil {
+	tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
+	if !cfg.primaryIsExternal() {
+		profilesJSON, err := GenerateProfilesJSON(cfg)
+		if err != nil {
 			return false, err
 		}
-		changed = true
-	}
-
-	tokenKeyPath := filepath.Join(s.tproxyDir(), "token.key")
-	if configJSON, err := GenerateTproxyConfigJSON(cfg, profilesPath, tokenKeyPath); err == nil {
-		configPath := filepath.Join(s.tproxyDir(), "config.json")
-		if existing, err := os.ReadFile(configPath); err != nil || !bytes.Equal(existing, configJSON) {
-			_ = atomicWriteMetadata(configPath, configJSON, 0600)
+		profilesPath := filepath.Join(s.tproxyDir(), "profiles.json")
+		if existing, err := os.ReadFile(profilesPath); err != nil || !bytes.Equal(existing, profilesJSON) {
+			if err := atomicWriteMetadata(profilesPath, profilesJSON, 0600); err != nil {
+				return false, err
+			}
 			changed = true
 		}
+
+		if configJSON, err := GenerateTproxyConfigJSON(cfg, profilesPath, tokenKeyPath); err == nil {
+			configPath := filepath.Join(s.tproxyDir(), "config.json")
+			if existing, err := os.ReadFile(configPath); err != nil || !bytes.Equal(existing, configJSON) {
+				_ = atomicWriteMetadata(configPath, configJSON, 0600)
+				changed = true
+			}
+		}
+	} else { // в файлах прежнего сервера остались секреты
+		_ = os.Remove(filepath.Join(s.tproxyDir(), "config.json"))
+		_ = os.Remove(filepath.Join(s.tproxyDir(), "profiles.json"))
 	}
 
 	for i, ep := range cfg.GetEndpoints() {
@@ -1749,7 +1779,7 @@ func (s *Service) syncProfilesLocked(cfg Config) (bool, error) {
 		}
 		epFileName := fmt.Sprintf("config_%s.json", ep.ID)
 		epPath := filepath.Join(s.tproxyDir(), epFileName)
-		if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, epProfilesPath, tokenKeyPath); err == nil {
+		if epConfigJSON, err := GenerateEndpointTproxyConfigJSON(ep, cfg.CoverUpstream, epProfilesPath, tokenKeyPath); err == nil {
 			if existing, err := os.ReadFile(epPath); err != nil || !bytes.Equal(existing, epConfigJSON) {
 				_ = atomicWriteMetadata(epPath, epConfigJSON, 0600)
 				changed = true
@@ -2040,7 +2070,7 @@ func buildStatusWebProxyLinks(cfg Config) []WebProxyStatusLink {
 	}
 	for _, ep := range linkableEndpoints(cfg) {
 		var batch, pending int
-		if !ep.ExternalBackend || ep.ID == primaryID { // чужим бэкендом управляем не мы, а основной домен всегда наш
+		if !ep.ExternalBackend { // чужим бэкендом управляем не мы
 			// Без пресета в настройках config.json пишется без него же, хотя
 			// для показа пресет угадан; основному домену его выводит
 			// GenerateTproxyConfigJSON.
@@ -2199,7 +2229,7 @@ func (s *Service) GetStatus() Status {
 	}
 	s.mu.Unlock()
 
-	var directOnline, rawOnline, webProxyOnline bool
+	var directOnline, rawOnline, webProxyOnline, domainFailed bool
 	var pid, directPID int
 
 	if workers != nil && !recovery {
@@ -2208,6 +2238,7 @@ func (s *Service) GetStatus() Status {
 		rawOnline = workers.GetWorkerState(workerRaw).Running
 		web := workers.GetWorkerState(workerTproxy)
 		webProxyOnline, pid = web.Running, web.PID
+		domainFailed = workers.tproxy.HasFailedDomains()
 	}
 
 	s.upstreamMu.RLock()
@@ -2227,12 +2258,15 @@ func (s *Service) GetStatus() Status {
 
 	// Движки встроены в бинарь — «установлены» всегда; поля остаются ради
 	// формы ответа API (installed_telemt/installed_tproxy читает фронт).
-	running := directOnline && webProxyOnline && rawOnline
+	// Running — работает всё, что настроено: не поднявшийся домен его снимает,
+	// а WebProxyOnline остаётся — остальные домены отвечают.
+	webRunning := webProxyOnline && !domainFailed
+	running := directOnline && webRunning && rawOnline
 	switch cfg.Scenario {
 	case ScenarioDirectFakeTLS:
 		running = directOnline
 	case ScenarioCDNHTTP:
-		running = webProxyOnline && rawOnline
+		running = webRunning && rawOnline
 	}
 
 	return Status{

@@ -186,3 +186,15 @@ func TestHTTPProxyCommands_EnablePreserveHost(t *testing.T) {
 		t.Error("отказ заказал сохранение")
 	}
 }
+
+// Мутация: убрать любой порт из IsForbiddenPublicationPort → красный.
+func TestIsForbiddenPublicationPort(t *testing.T) {
+	for port, want := range map[int]bool{
+		22: true, 79: true, 80: true, 443: true, 1099: true, 2222: true, 2398: true, 8086: true,
+		0: false, 8080: false, 9009: false,
+	} {
+		if got := IsForbiddenPublicationPort(port); got != want {
+			t.Errorf("порт %d: %v, ждали %v", port, got, want)
+		}
+	}
+}

@@ -84,6 +84,16 @@ func (d *Dispatcher) SetInProcessTgMux(h http.Handler, portFn func() int) {
 	}
 }
 
+// LoopbackTargetPort — порт цели вида http://127.0.0.1:порт; false, если цель
+// указывает не на loopback или содержит что-то ещё.
+func LoopbackTargetPort(target string) (int, bool) {
+	u, err := url.Parse(strings.TrimSpace(target))
+	if err != nil {
+		return 0, false
+	}
+	return parseLoopbackHTTPPort(u)
+}
+
 func parseLoopbackHTTPPort(u *url.URL) (int, bool) {
 	if u == nil || !strings.EqualFold(u.Scheme, "http") {
 		return 0, false
@@ -316,6 +326,17 @@ func fromLoopback(r *http.Request) bool {
 func isLoopbackHost(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
+// XrayTelegramPath — путь VLESS, лежащий среди путей Telegram-прокси: на общем домене
+// диспетчер отдаёт его VLESS. Пусто — такого нет.
+func (c Config) XrayTelegramPath() string {
+	for _, p := range append([]string{c.XrayPathPrefix}, c.XrayAdditionalPrefixes...) {
+		if p = NormalizePathPrefix(p); isTelegramEndpoint(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 func isTelegramEndpoint(path string) bool {

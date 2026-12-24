@@ -20,6 +20,9 @@ var (
 	ErrKeenDNSConflict         = errors.New("KeenDNS publication name conflict")
 	ErrKeenDNSUnavailable      = errors.New("KeenDNS subsystem unavailable or unconfigured")
 	ErrKeenDNSReadbackMismatch = errors.New("KeenDNS publication readback verification failed")
+	ErrListenPortTaken         = errors.New("порт занят")
+	ErrDomainTaken             = errors.New("домен занят")
+	ErrRoutesChanged           = errors.New("настройки изменились, обновите страницу")
 )
 
 type StateFingerprintFunc func(ctx context.Context) (string, error)

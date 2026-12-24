@@ -66,6 +66,38 @@ func TestValidatePortsAndUpstreams_RejectsCollisionsAndSelfLoops(t *testing.T) {
 	}
 }
 
+// Мутации: порты выключенного первого домена не проверяются; порт внешнего
+// бэкенда сверяется только с Mux; два внешних домена на одном порту — отказ →
+// красный.
+func TestValidatePortsAndUpstreams_Endpoints(t *testing.T) {
+	own := func(port int, enabled bool) WebProxyEndpoint {
+		return WebProxyEndpoint{Hostname: "own.example.com", ListenPort: port, AdminPort: port + 1, Enabled: enabled}
+	}
+	external := func(port int, enabled bool) WebProxyEndpoint {
+		return WebProxyEndpoint{Hostname: "ext.example.com", ListenPort: port, ExternalBackend: true, Enabled: enabled}
+	}
+	for name, tc := range map[string]struct {
+		eps []WebProxyEndpoint
+		ok  bool
+	}{
+		"порты разные": {[]WebProxyEndpoint{own(18100, true), external(18200, true)}, true},
+		"второй на порту выключенного первого": {[]WebProxyEndpoint{own(18100, false), own(18100, true)}, false},
+		"второй выключен":                      {[]WebProxyEndpoint{own(18100, true), own(18100, false)}, true},
+		"внешний на порту Mux":                 {[]WebProxyEndpoint{external(8085, true)}, false},
+		"внешний на порту MTProto":             {[]WebProxyEndpoint{external(8443, true)}, false},
+		"внешний на внутреннем порту":          {[]WebProxyEndpoint{external(DefaultRawPort, true)}, false},
+		"внешний на порту нашего домена":       {[]WebProxyEndpoint{external(18100, true), own(18100, true)}, false},
+		"внешний на admin-порту":               {[]WebProxyEndpoint{own(18100, true), external(18101, true)}, false},
+		"внешний выключен":                     {[]WebProxyEndpoint{external(18100, false), own(18100, true)}, true},
+		"один бэкенд у двух доменов":           {[]WebProxyEndpoint{external(18200, true), external(18200, true)}, true},
+	} {
+		err := ValidatePortsAndUpstreams(Config{Enabled: true, Scenario: ScenarioDual, ListenPort: 8085, DirectPort: 8443, Endpoints: tc.eps})
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestTproxyBuiltinFallbackServes200WithoutXray(t *testing.T) {
 	dir := t.TempDir()
 	profPath := filepath.Join(dir, "profiles.json")
