@@ -1,0 +1,284 @@
+// Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
+import type { CatalogView, L10n, ModuleRow, OpError, Progress, Step } from '$lib/api/coreModules';
+import { locale as currentLocale, m } from '$lib/i18n';
+import { formatBytes } from '$lib/utils/format';
+
+type Lang = keyof L10n;
+
+export interface TableRow {
+	name: string;
+	title: string;
+	description: string;
+	href: string | null;
+	thirdParty: boolean;
+	tone: 'ok' | 'err' | 'warn' | 'off' | 'busy';
+	status: string;
+	more: 'reason' | 'details' | null;
+	diskBytes: number | null;
+}
+
+type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
+
+const entryOf = (cat: CatalogView, name: string) => cat.modules.find((e) => e.name === name);
+
+function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang): string {
+	return (list.find((r) => r.name === name) ?? entryOf(cat, name))?.title[locale] ?? name;
+}
+
+/** Шаги, которые идут или ещё начнутся. */
+function activeSteps({ operation: op }: CatalogView): Step[] {
+	if (!op) return [];
+	// Шаги есть только у набора: одиночная операция — сама себе шаг. Загрузка стороннего его не меняет.
+	if (op.steps.length === 0) {
+		return op.name !== null && op.kind !== 'probe' ? [{ name: op.name, kind: op.kind, state: 'running' }] : [];
+	}
+	// Прерванный набор доделывает идущий шаг, а неначатые не начинает.
+	return op.steps.filter((s) => s.state === 'running' || (s.state === 'pending' && op.cancellable));
+}
+
+const MIB = 1024 * 1024;
+
+function progressText(p: Progress): string {
+	switch (p.step) {
+		case 'download': {
+			const mib = (bytes: number) => (bytes / MIB).toLocaleString(currentLocale.current, { maximumFractionDigits: 1 });
+			return m.components_progress_download({ done: mib(p.done), total: mib(p.total) });
+		}
+		case 'verify':
+			return m.components_progress_verify();
+		case 'unpack':
+			return m.components_progress_unpack();
+		case 'start':
+			return m.components_state_starting();
+	}
+}
+
+function stepStatus(step: Step, progress: Progress | null): Status {
+	if (step.state === 'pending') return { tone: 'off', status: m.components_state_queued(), more: null };
+	if (step.kind === 'uninstall') return { tone: 'busy', status: m.components_state_removing(), more: null };
+	const status = progress?.name === step.name ? progressText(progress) : m.components_state_installing();
+	return { tone: 'busy', status, more: null };
+}
+
+/**
+ * Файлы негодны. `version` не признак: ядро называет её и у повреждённого, если манифест прочитан. Признак —
+ * действия: `reset` у остановившегося ядро не даёт только без годных файлов (пустой список — идёт операция).
+ */
+const isBroken = (row: ModuleRow) => row.state === 'failed' && row.actions.length > 0 && !row.actions.includes('reset');
+
+function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
+	switch (row.state) {
+		case 'running':
+			return { tone: 'ok', status: m.components_state_running(), more: null };
+		case 'starting':
+			return { tone: 'off', status: m.components_state_starting(), more: 'details' };
+		case 'waiting': {
+			const { kind, id } = row.waitingFor ?? { kind: '', id: '' };
+			return { tone: 'warn', status: m.components_state_waiting({ what: kind === 'module' ? title(id) : id }), more: 'details' };
+		}
+		case 'stopped':
+			return { tone: 'off', status: m.components_state_stopped(), more: 'details' };
+		case 'failed':
+			return { tone: 'err', status: isBroken(row) ? m.components_state_broken() : m.components_state_failed(), more: 'reason' };
+		case 'outdated': {
+			// Причины нет только у того, что обновится из этого выпуска.
+			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : row.reason;
+			return { tone: 'warn', status, more: 'details' };
+		}
+	}
+}
+
+/** `locale` — язык названий и описаний из ядра. */
+export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progress | null, locale: Lang): TableRow[] {
+	const steps = activeSteps(cat);
+	const title = (name: string) => titleOf(name, list, cat, locale);
+	const rows = list.map((row): TableRow => {
+		const step = steps.find((s) => s.name === row.name);
+		const thirdParty = row.source === 'thirdParty';
+		return {
+			name: row.name,
+			title: row.title[locale],
+			description: row.description[locale],
+			// Страницы стороннего в панели пока нет.
+			href: thirdParty ? null : (row.menu[0]?.href ?? null),
+			thirdParty,
+			...(step ? stepStatus(step, progress) : stateStatus(row, title)),
+			diskBytes: cat.installed[row.name]?.diskBytes ?? null,
+		};
+	});
+	const coming = steps.filter((s) => s.kind === 'install' && !list.some((r) => r.name === s.name));
+	return rows.concat(
+		coming.map((step) => ({
+			name: step.name,
+			title: title(step.name),
+			description: entryOf(cat, step.name)?.description[locale] ?? '',
+			href: null,
+			thirdParty: false,
+			...stepStatus(step, progress),
+			diskBytes: null,
+		})),
+	);
+}
+
+export interface Failure {
+	name: string;
+	title: string;
+	text: string;
+	hint: string;
+	/** Причина словами ядра — под раскрытием. */
+	technical: string;
+	/** `retry` — та же операция ещё раз: у `force` это удаление, иначе установка. Пусто — неизвестно, что повторять. */
+	actions: ('retry' | 'force')[];
+}
+
+const INSTALL_ONLY = ['no_space', 'download_failed', 'hash_mismatch', 'bad_archive', 'version_mismatch'];
+
+function explain(e: OpError, title: (name: string) => string): Pick<Failure, 'text' | 'hint'> {
+	const d = e.details ?? {};
+	// Код при этом — от нужного компонента: у него своя плашка с советом.
+	if (typeof d.dependency === 'string') return { text: m.components_fail_dependency({ name: title(d.dependency) }), hint: '' };
+	switch (e.code) {
+		case 'no_space': {
+			const advice = m.components_fail_no_space_hint();
+			const numbers =
+				typeof d.need === 'number' && typeof d.have === 'number'
+					? `${m.components_fail_no_space_numbers({ need: formatBytes(d.need), have: formatBytes(d.have) })} `
+					: '';
+			return { text: m.components_fail_no_space(), hint: numbers + advice };
+		}
+		case 'download_failed':
+			return { text: m.components_fail_download(), hint: m.components_fail_download_hint() };
+		case 'hash_mismatch':
+		case 'bad_archive':
+			return { text: m.components_fail_archive(), hint: m.components_fail_archive_hint() };
+		case 'hook_failed':
+			return { text: m.components_fail_hook(), hint: '' };
+		default:
+			return { text: e.message, hint: '' };
+	}
+}
+
+export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Failure[] {
+	const title = (name: string) => titleOf(name, list, cat, locale);
+	return Object.entries(cat.errors).map(([name, e]) => {
+		const absent = !list.some((r) => r.name === name);
+		const actions: Failure['actions'] = [];
+		if (e.code === 'hook_failed') actions.push('retry', 'force');
+		// Ядро не говорит, что не вышло — установка или удаление: у общего кода повтор мог бы сделать обратное.
+		else if (absent || e.details?.dependency !== undefined || INSTALL_ONLY.includes(e.code)) actions.push('retry');
+		return {
+			name,
+			title: absent ? m.components_fail_absent({ name: title(name) }) : m.components_fail_present({ name: title(name) }),
+			...explain(e, title),
+			technical: e.message,
+			actions,
+		};
+	});
+}
+
+/** Подпись действия; незнакомое (панель старше ядра) — `null`. */
+export function actionLabel(action: string, row: ModuleRow): string | null {
+	switch (action) {
+		case 'start':
+			return m.common_start();
+		case 'stop':
+			return m.common_stop();
+		case 'reset':
+			return m.components_action_reset();
+		case 'uninstall':
+			return m.common_delete();
+		case 'install':
+			return row.state === 'outdated' || row.source === 'thirdParty' ? m.common_update() : m.components_action_reinstall();
+		default:
+			return null;
+	}
+}
+
+export interface PickItem {
+	name: string;
+	title: string;
+	description: string;
+	diskBytes: number;
+	installed: boolean;
+	checked: boolean;
+	mark: 'installed' | 'absent' | 'willInstall' | 'willRemove';
+}
+
+/** Разделы меню в его порядке; `system` у ядра — «Управление» меню. */
+const GROUPS: { id: string; label: () => string }[] = [
+	{ id: 'status', label: m.nav_section_status },
+	{ id: 'internet', label: m.nav_section_internet },
+	{ id: 'servers', label: m.nav_section_servers },
+	{ id: 'home', label: m.nav_section_home },
+	{ id: 'rules', label: m.nav_section_rules },
+	{ id: 'system', label: m.nav_section_manage },
+];
+
+export function initialChecked(list: ModuleRow[], _cat: CatalogView): Set<string> {
+	return new Set(list.map((r) => r.name));
+}
+
+/** Установленного, которого нет ни в выпуске, ни среди сторонних, здесь нет: раздел его неизвестен, снимают из таблицы. */
+export function pickGroups(
+	list: ModuleRow[],
+	cat: CatalogView,
+	checked: Set<string>,
+	locale: Lang,
+): { id: string; label: string; items: PickItem[] }[] {
+	const collator = new Intl.Collator(locale);
+	const item = (src: { name: string; title: L10n; description: L10n }, diskBytes: number): PickItem => {
+		const installed = list.some((r) => r.name === src.name);
+		const on = checked.has(src.name);
+		return {
+			name: src.name,
+			title: src.title[locale],
+			description: src.description[locale],
+			diskBytes: cat.installed[src.name]?.diskBytes ?? diskBytes,
+			installed,
+			checked: on,
+			mark: installed ? (on ? 'installed' : 'willRemove') : on ? 'willInstall' : 'absent',
+		};
+	};
+	const sorted = (items: PickItem[]) => items.sort((a, b) => collator.compare(a.title, b.title));
+	const entries = cat.modules.filter((e) => list.find((r) => r.name === e.name)?.source !== 'flag');
+	const groups = GROUPS.map(({ id, label }) => ({
+		id,
+		label: label(),
+		items: sorted(entries.filter((e) => e.group === id).map((e) => item(e, e.diskBytes))),
+	}));
+	groups.push({
+		id: 'thirdParty',
+		label: m.components_group_third_party(),
+		items: sorted(list.filter((r) => r.source === 'thirdParty').map((r) => item(r, 0))),
+	});
+	return groups.filter((g) => g.items.length > 0);
+}
+
+/** Отметить — вместе со всем, что ему нужно; снять — вместе со всеми, кому он нужен. */
+export function toggle(cat: CatalogView, checked: Set<string>, name: string, on: boolean): Set<string> {
+	const chain = new Set([name]);
+	// Набор растёт по ходу обхода: добавленное обходится тоже.
+	for (const n of chain) {
+		const next = on ? (entryOf(cat, n)?.requires ?? []) : cat.modules.filter((e) => e.requires.includes(n)).map((e) => e.name);
+		for (const x of next) chain.add(x);
+	}
+	return on ? new Set([...checked, ...chain]) : new Set([...checked].filter((n) => !chain.has(n)));
+}
+
+export function pickSummary(
+	list: ModuleRow[],
+	cat: CatalogView,
+	checked: Set<string>,
+): { install: string[]; uninstall: string[]; freeBefore: number | null; freeAfter: number | null } {
+	const put = cat.modules.filter((e) => checked.has(e.name) && !list.some((r) => r.name === e.name));
+	const uninstall = list.filter((r) => r.source !== 'flag' && !checked.has(r.name)).map((r) => r.name);
+	const freeBefore = cat.freeBytes;
+	const taken = put.reduce((sum, e) => sum + e.diskBytes, 0);
+	const freed = uninstall.reduce((sum, n) => sum + (cat.installed[n]?.diskBytes ?? 0), 0);
+	return {
+		install: put.map((e) => e.name),
+		uninstall,
+		freeBefore,
+		freeAfter: freeBefore === null ? null : freeBefore - taken + freed,
+	};
+}
