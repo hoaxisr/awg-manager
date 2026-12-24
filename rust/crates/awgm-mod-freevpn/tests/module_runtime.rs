@@ -872,6 +872,68 @@ async fn freevpn_import_and_create_retire_stale_registrations() {
     }
 }
 
+// B62: пачка `tunnel.deleted` при недоступном Cloudflare — не больше двух проходов снятия, а не
+// по проходу на событие.
+#[tokio::test]
+async fn freevpn_burst_of_deleted_does_not_multiply_deletes() {
+    let mut h = H::new("fv-burst").await;
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(Some(gate));
+    let fs = FetchServer::install(&mut h, move |req| {
+        // Первый `DELETE` держит проход, пока модуль не обработает все события.
+        if let Some(gate) = gate.lock().unwrap().take() {
+            let _ = gate.recv_timeout(TEST_WAIT_TIMEOUT);
+        }
+        // Удаётся только `last` и только последним сигналом — запросом с маршрутом.
+        if req["url"].as_str().unwrap().ends_with("/reg/last") && req["interface"] == "wg0" {
+            (204, String::new())
+        } else {
+            (503, "cf down".to_owned())
+        }
+    });
+    let own = [("t-burst2", "r0"), ("t-burst3", "r1"), ("t-burst4", "r2"), ("t-burst5", "last")];
+    let init = ModuleData {
+        owned: own.iter().map(|(t, _)| (*t).into()).collect(),
+        tunnel_accounts: (0u8..)
+            .zip(own)
+            .map(|(i, (t, reg))| TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: t.into(),
+                account: sample_acct(reg, "tok-burst", [80 + i; 32]),
+            })
+            .collect(),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    let live = own.map(|(t, _)| tunnel_json(t, t, "162.159.192.1:2408", Some("freevpn")));
+    h.fake.rule("GET", "/tunnels", 200, json!(live));
+    let mut events_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    for (t, _) in own {
+        h.fake.emit(CoreEvent::TunnelDeleted { id: t.parse().unwrap() });
+    }
+    for _ in own {
+        wait_event_reason(&mut events_rx, "tunnel_deleted").await;
+    }
+    let route = json!({"ifname": "wg0", "dns": ["1.1.1.1"]});
+    let (status, v) = h.post("/api/m/freevpn/account/delete", &route).await;
+    assert_eq!(status, 200, "{v}");
+    release.send(()).unwrap();
+    wait_event_reason(&mut events_rx, "account_retired").await;
+    assert_eq!(m.stop().await, exit::OK);
+    let calls = fs.calls();
+    for reg in ["r0", "r1", "r2"] {
+        let n = calls
+            .iter()
+            .filter(|c| c["url"].as_str().unwrap().ends_with(&format!("/reg/{reg}")))
+            .count();
+        // Проход — запрос на основной и запасной хосты.
+        assert!((1..=4).contains(&n), "{reg}: {n}");
+    }
+}
+
 // B62: регистрация ждёт в `pendingRetire`, пока её ключом пользуется туннель ядра, и снимается,
 // когда его удалили: по `tunnel.deleted` чужого туннеля и по `connected` после обрыва событий.
 #[tokio::test]

@@ -33,7 +33,12 @@ pub const NAME: &str = "freevpn";
 /// Регистрация, чьим ключом пользуется живой туннель ядра — свой или чужой, — остаётся в
 /// `pending_retire`: её снятие оборвало бы этот туннель. Туннель удалят — разбудит `tunnel.deleted`.
 async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
-    while let Some(route) = wake.recv().await {
+    while let Some(mut route) = wake.recv().await {
+        // Накопившиеся сигналы — один проход: он всё равно идёт по всему `pending_retire`, и пачка
+        // `tunnel.deleted` не умножает `DELETE`. Маршрут — последний указанный.
+        while let Ok(more) = wake.try_recv() {
+            route = more.or(route);
+        }
         let data = st.data();
         if data.pending_retire.is_empty() || st.fetch.is_stopped() {
             continue;
