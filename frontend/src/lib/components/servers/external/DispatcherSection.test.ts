@@ -152,6 +152,20 @@ describe('DispatcherSection: окно доменов', () => {
 		expect(sent.tg_target).toBe('http://127.0.0.1:8085');
 	});
 
+	// Мутации: не слать expected_routes; сверять с маршрутами, какими их открыли.
+	it('сменили только ответ по умолчанию — маршруты уходят со сверкой с прочитанными сейчас', async () => {
+		const fresh = [{ ...cfg().routes[0], domain: 'new.example.com' }];
+		api.getDispatcherConfig.mockResolvedValue(cfg({ routes: fresh }));
+		api.updateDispatcherConfig.mockImplementation(async (c) => c);
+		mount();
+		await openEditor();
+		await fireEvent.click(within(dialog()).getByLabelText(m.servers_ext_dispatcher_default_action()));
+		await fireEvent.click(await screen.findByRole('option', { name: m.servers_cdn_default_action_reject() }));
+		await fireEvent.click(within(dialog()).getByRole('button', { name: m.common_save() }));
+		await waitFor(() => expect(api.updateDispatcherConfig).toHaveBeenCalled());
+		expect(api.updateDispatcherConfig.mock.calls[0][0]).toMatchObject({ default_action: 'reject', routes: fresh, expected_routes: fresh });
+	});
+
 	// Мутации: не перечитывать после 409; слать в expected_routes прежние маршруты.
 	it('маршруты сменили без нас — окно открыто, маршруты свежие, вторая запись сверяется с ними', async () => {
 		const fresh = [{ ...cfg().routes[0], domain: 'new.example.com' }];

@@ -101,7 +101,9 @@
 			const fresh = await api.getDispatcherConfig();
 			const updated = await api.updateDispatcherConfig({
 				...fresh,
-				// По маршрутам до правки сервер узнаёт, что их сменили без нас.
+				// По маршрутам до правки сервер узнаёт, что их сменили без нас. Маршруты не
+				// трогали — сверяем с только что прочитанными: их могли сменить и после чтения.
+				expected_routes: fresh.routes ?? [],
 				...(routesChanged ? { routes, tg_target: opened.tgTarget, expected_routes: opened.routes } : {}),
 				...(actionChanged ? { default_action: defaultAction } : {}),
 			});
