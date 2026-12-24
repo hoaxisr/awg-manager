@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use awgm_devkit::auth::FakeAuth;
+use awgm_devkit::auth::{AuthSeed, FakeAuth, Scheme};
 use awgm_devkit::{FakeNdms, KN1810, Reply, SPOOL_FILE, push_hook_line};
 use awgm_proto::catalog::{Archive, Catalog, Entry, FILE_URL_DEV_ONLY};
 use awgm_proto::manifest::{self, Manifest};
@@ -30,7 +30,7 @@ mod log {
     }
 }
 
-const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <каталог архивов>) [--dir <каталог>] [--listen <addr>]
+const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <каталог архивов>) [--dir <каталог>] [--listen <addr>] [--auth ndw2|ndw4]
        awgm-devkit hook [--module <имя> | --dir <каталог>] <ifcreated|ifdestroyed|iflayerchanged|ifipchanged> <id> [ключ=значение…]
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json> <версия>
@@ -39,11 +39,14 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        ключи hook: layer, level, address, system_name
        up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
        установленные модули остаются там до следующего запуска. Для hook и ndms при up --release
-       или --dir каталог задаётся через --dir";
+       или --dir каталог задаётся через --dir
+       --auth: чем впускает фейк /auth — ndw4 (KeeneticOS 5.2, по умолчанию) или ndw2 (прежние)";
 
 /// Учётная запись фейка `/auth`.
 const LOGIN: &str = "admin";
 const PASSWORD: &str = "keenetic-dev";
+/// Счёт дешёвый: ждать его в разработке незачем.
+const NDW4: Scheme = Scheme::Ndw4 { iter: 1, memcost_kib: 64 };
 const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
 /// Файл запущенного `up` в его каталоге: адреса фейков для `hook` и `ndms`.
 const UP_FILE: &str = ".up.json";
@@ -177,10 +180,11 @@ struct UpArgs {
     what: What,
     dir: Option<PathBuf>,
     listen: String,
+    auth: Scheme,
 }
 
 fn parse_up(args: &[&str]) -> Option<UpArgs> {
-    let (mut what, mut dir, mut listen) = (None, None, None);
+    let (mut what, mut dir, mut listen, mut auth) = (None, None, None, None);
     let mut it = args.iter();
     while let Some(&flag) = it.next() {
         let v = *it.next()?;
@@ -189,10 +193,17 @@ fn parse_up(args: &[&str]) -> Option<UpArgs> {
             "--release" if what.is_none() => what = Some(What::Release(PathBuf::from(v))),
             "--dir" if dir.is_none() => dir = Some(PathBuf::from(v)),
             "--listen" if listen.is_none() => listen = Some(v.to_owned()),
+            "--auth" if auth.is_none() => {
+                auth = Some(match v {
+                    "ndw2" => Scheme::Ndw2,
+                    "ndw4" => NDW4,
+                    _ => return None,
+                })
+            }
             _ => return None,
         }
     }
-    Some(UpArgs { what: what?, dir, listen: listen.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()) })
+    Some(UpArgs { what: what?, dir, listen: listen.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()), auth: auth.unwrap_or(NDW4) })
 }
 
 /// Сборка ядра и второго бинаря, который нужен `up`.
@@ -299,17 +310,21 @@ fn on_created(root: &Path, id: &str) {
     }
 }
 
-/// Вызов новой сессии `/auth`: 16 байт `/dev/urandom` в hex.
-fn random_challenge() -> String {
+fn random16() -> [u8; 16] {
     let mut b = [0u8; 16];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").expect("/dev/urandom"), &mut b).expect("/dev/urandom");
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    b
+}
+
+/// Вызов новой сессии `/auth`: 16 случайных байт в hex.
+fn random_challenge() -> String {
+    random16().iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Фейки `up` (В1): RCI отдаёт `Bridge0` с `127.0.0.1` и `ip http port` фейка `/auth` в
 /// running-config; созданные в RCI записи получают устройство и хук под `root`.
-async fn start_fakes(root: PathBuf) -> (FakeNdms, FakeAuth) {
-    let auth = FakeAuth::start(LOGIN, PASSWORD, random_challenge).await;
+async fn start_fakes(root: PathBuf, scheme: Scheme) -> (FakeNdms, FakeAuth) {
+    let auth = FakeAuth::start(LOGIN, PASSWORD, scheme, AuthSeed { challenge: random_challenge, salt: random16(), nonce: random16 }).await;
     let ndms = FakeNdms::start(KN1810).await;
     ndms.set_iface("Bridge0", json!({"address": "127.0.0.1"}));
     let rc = json!({"message": ["! $$$ Model: KN-1810", format!("ip http port {}", auth.addr().port()), "!"]}).to_string();
@@ -371,7 +386,7 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
             (core, None)
         }
     };
-    let (ndms, auth) = start_fakes(root.clone()).await;
+    let (ndms, auth) = start_fakes(root.clone(), a.auth).await;
     let r = run_core(core, module, &a, &dir, ndms.addr(), auth.addr(), &up_file).await;
     if let Err(e) = remove_up(&up_file) {
         log::err(e);
@@ -568,14 +583,14 @@ mod tests {
     }
 
     fn up_args(dir: &Path) -> UpArgs {
-        UpArgs { what: What::Module(hello()), dir: Some(dir.to_owned()), listen: DEFAULT_LISTEN.to_owned() }
+        UpArgs { what: What::Module(hello()), dir: Some(dir.to_owned()), listen: DEFAULT_LISTEN.to_owned(), auth: NDW4 }
     }
 
     // В1. Мутация: порт фейка RCI вместо порта `/auth` в running-config → красный.
     #[tokio::test]
     async fn up_fake_rci_answers_auth_address() {
         let d = TmpDir::new("up-rci");
-        let (ndms, auth) = start_fakes(d.join("root")).await;
+        let (ndms, auth) = start_fakes(d.join("root"), NDW4).await;
         let (_, list) = http(ndms.addr(), "GET", "/rci/show/interface/", "").await.unwrap();
         let list: Value = serde_json::from_str(&list).unwrap();
         let bridge = list.as_object().unwrap().values().find(|e| e["id"] == "Bridge0").unwrap();
@@ -596,7 +611,7 @@ mod tests {
         let root = d.join("root");
         // Каталог spool создаёт читатель ядра.
         std::fs::create_dir_all(spool_file(&root).parent().unwrap()).unwrap();
-        let (ndms, _auth) = start_fakes(root.clone()).await;
+        let (ndms, _auth) = start_fakes(root.clone(), NDW4).await;
         let (_, r) = http(ndms.addr(), "POST", "/rci/", &json!({"interface": {"Wireguard5": {}}}).to_string()).await.unwrap();
         assert!(r.contains("\\\"Wireguard5\\\" interface created"), "{r}");
         let uevent = std::fs::read_to_string(root.join("sys/class/net/nwg5/uevent")).unwrap();
@@ -869,6 +884,28 @@ mod tests {
         }
     }
 
+    // Мутации: умолчание `ndw2`; `--auth ndw2` даёт ndw4 → красный.
+    #[test]
+    fn up_auth_scheme_flag() {
+        let scheme = |args: &[&str]| parse_up(&[&["--module", "hello"], args].concat()).map(|a| a.auth);
+        assert_eq!(scheme(&[]), Some(NDW4));
+        assert_eq!(scheme(&["--auth", "ndw4"]), Some(NDW4));
+        assert_eq!(scheme(&["--auth", "ndw2"]), Some(Scheme::Ndw2));
+        assert_eq!(scheme(&["--auth", "none"]), None);
+        assert_eq!(scheme(&["--auth", "ndw2", "--auth", "ndw4"]), None);
+    }
+
+    // Мутация: схема из флага до фейка не доходит → красный.
+    #[tokio::test]
+    async fn up_fake_auth_speaks_chosen_scheme() {
+        let d = TmpDir::new("up-auth");
+        for (scheme, ndw4) in [(NDW4, true), (Scheme::Ndw2, false)] {
+            let (_ndms, auth) = start_fakes(d.join("root"), scheme).await;
+            let (h, _) = http(auth.addr(), "GET", "/auth", "").await.unwrap();
+            assert_eq!(h.contains("x-ndw4-interactive"), ndw4, "{h}");
+        }
+    }
+
     // Мутации: флаг `--module` ядру; каталог не под `--sys-root` → красный.
     #[tokio::test]
     async fn up_release_gives_core_catalog_only() {
@@ -877,7 +914,7 @@ mod tests {
         let (pack, dir) = (repo.join("pack"), repo.join("dev"));
         std::fs::create_dir(&pack).unwrap();
         put_archive(&pack, "aa", "mips", &[]);
-        let args = || UpArgs { what: What::Release(pack.clone()), dir: Some(dir.clone()), listen: DEFAULT_LISTEN.to_owned() };
+        let args = || UpArgs { what: What::Release(pack.clone()), ..up_args(&dir) };
         stub_core(&repo, &format!("echo \"$@\" >'{}'", repo.join("argv").display()));
         // Без помощника установщика — отказ до любых действий.
         let e = up(&repo, args()).await.unwrap_err();
@@ -902,7 +939,7 @@ mod tests {
         std::fs::write(repo.join("rust/target/debug/awgm-fetch"), "").unwrap();
         put_archive(&repo, "aa", "mips", &[]);
         stub_core(&repo, &format!("echo 'E каталог выпуска /c: модуль aa: {FILE_URL_DEV_ONLY}' >&2\nexec tail -f /dev/null"));
-        let a = UpArgs { what: What::Release(repo.to_path_buf()), dir: Some(repo.join("dev")), listen: DEFAULT_LISTEN.to_owned() };
+        let a = UpArgs { what: What::Release(repo.to_path_buf()), ..up_args(&repo.join("dev")) };
         let r = tokio::time::timeout(std::time::Duration::from_secs(60), up(&repo, a)).await.expect("ядро не остановлено");
         let e = r.unwrap_err();
         assert!(e.contains("без feature dev") && e.contains(&build_cmd("awgm-fetch")), "{e}");
