@@ -119,6 +119,14 @@ struct SavedSession {
     seen: u64,
 }
 
+/// Оставляет не больше `max` сессий, обратившихся последними.
+fn evict(live: &mut HashMap<String, Session>, max: usize) {
+    while live.len() > max {
+        let Some(idlest) = live.iter().min_by_key(|(_, s)| s.seen).map(|(id, _)| id.clone()) else { break };
+        live.remove(&idlest);
+    }
+}
+
 impl Sessions {
     /// Нужен tokio-рантайм: здесь стартует задача истечения. Отметки отказов роутера — ограничителю.
     pub fn load(path: PathBuf, ttl: Duration, boot: fn() -> u64) -> (Sessions, Vec<Stamp>) {
@@ -129,18 +137,19 @@ impl Sessions {
         let (now, uptime) = (Instant::now(), boot());
         // Отметка из будущего — не от этой загрузки роутера.
         saved.router_failures.retain(|s| s.at <= uptime);
-        saved.sessions.sort_unstable_by_key(|s| std::cmp::Reverse(s.seen));
         let live = saved.sessions.into_iter().filter_map(|s| {
             let idle = uptime.checked_sub(s.seen).map(Duration::from_secs).filter(|idle| *idle < ttl)?;
             Some((s.id, Session::new(Who { login: s.login, method: s.method }, now.checked_sub(idle)?)))
         });
+        let mut live = live.collect();
+        evict(&mut live, SESSIONS);
         let (wake, woken) = watch::channel(());
         let sessions = Sessions(Arc::new(Mutex::new(State {
             path,
             boot,
             urandom: File::open("/dev/urandom").expect("/dev/urandom есть всегда: его читает и старт ядра"),
             ttl,
-            live: live.take(SESSIONS).collect(),
+            live,
             router_fails: saved.router_failures.clone(),
             key: watch::Sender::new(()),
             wake,
@@ -157,10 +166,7 @@ impl Sessions {
         if let Some(old) = replaces {
             st.live.remove(&hash(old));
         }
-        while st.live.len() >= SESSIONS {
-            let Some(idlest) = st.live.iter().min_by_key(|(_, s)| s.seen).map(|(id, _)| id.clone()) else { break };
-            st.live.remove(&idlest);
-        }
+        evict(&mut st.live, SESSIONS - 1);
         let token = st.secret();
         st.live.insert(hash(&token), Session::new(who, Instant::now()));
         st.wake.send_replace(());

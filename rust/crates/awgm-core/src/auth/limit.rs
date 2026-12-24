@@ -163,9 +163,14 @@ fn wait(mut left: Vec<u64>, in_flight: usize, limit: u32) -> Option<u64> {
     if extra == 0 {
         return None;
     }
-    left.sort_unstable();
+    // Без сортировки: отметок не больше `STAMPS_MAX`, а сортировка std — килобайты кода.
+    let mut nth = None;
+    for _ in 0..extra {
+        let Some(i) = (0..left.len()).min_by_key(|&i| left[i]) else { break };
+        nth = Some(left.swap_remove(i));
+    }
     // Отметок нет — место держат попытки в полёте, они кончатся сами.
-    Some(left.into_iter().take(extra).next_back().unwrap_or(1))
+    Some(nth.unwrap_or(1))
 }
 
 impl RouterFails {
