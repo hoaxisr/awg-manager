@@ -91,8 +91,8 @@
 		{#if st?.checkError}
 			<div class="setting-row firc-error" role="alert">{m.firc_runtime_check_failed({ error: st.checkError })}</div>
 		{:else if st?.latestVersion}
-			<div class="setting-row text-secondary">
-				{st.updateAvailable ? m.firc_runtime_update_available({ version: st.latestVersion }) : m.firc_runtime_up_to_date()}
+			<div class="setting-row">
+				<span class="setting-description">{st.updateAvailable ? m.firc_runtime_update_available({ version: st.latestVersion }) : m.firc_runtime_up_to_date()}</span>
 			</div>
 		{/if}
 		{#if st?.op.busy}
@@ -102,9 +102,9 @@
 			<div class="setting-row firc-error" role="alert">{errorText}</div>
 		{/if}
 		{#if st?.state === 'ready' && st.selected}
-			<div class="setting-row text-secondary">{m.firc_runtime_dependency_warning()}</div>
+			<div class="setting-row"><span class="setting-description">{m.firc_runtime_dependency_warning()}</span></div>
 		{:else if st?.state === 'absent'}
-			<div class="setting-row text-secondary">{m.firc_runtime_activation_note()}</div>
+			<div class="setting-row"><span class="setting-description">{m.firc_runtime_activation_note()}</span></div>
 		{/if}
 	</div>
 </div>
