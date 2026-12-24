@@ -1,0 +1,31 @@
+//! shoes engine module of AWG Manager 3.0.
+//!
+//! Inside: detecting the shoes executor and its version, rendering its YAML
+//! configuration from the module's routing model, owning the child process
+//! (start, reload, stop, restart after a crash), and reading and steering it
+//! through its Clash controller. [`run`] is the module the core starts,
+//! [`uninstall`] the cleanup before it is removed.
+
+mod api;
+mod app;
+mod config;
+mod controller;
+mod data;
+mod engine;
+mod firc;
+mod http;
+mod lines;
+mod lists;
+mod log;
+mod manager;
+mod process;
+mod rulelist;
+mod supervise;
+#[cfg(test)]
+mod testdir;
+mod tun;
+mod uninstall;
+
+pub use app::run;
+pub use firc::Firc;
+pub use uninstall::uninstall;
