@@ -8,11 +8,12 @@ const api = vi.hoisted(() => ({
 	getState: vi.fn(),
 	getTargets: vi.fn(),
 	listCoreTunnels: vi.fn(),
-	getKmodLoaded: vi.fn(),
+	getKmodAvailable: vi.fn(),
 }));
 vi.mock('./api', () => api);
 
 import { createFreeVpnState } from './state.svelte';
+import { pageView, warpRows } from './view';
 
 const done = parseState(STATE_DONE);
 const running: FreevpnState = { ...done, getWarp: { ...done.getWarp, running: true, stage: 'create' } };
@@ -61,7 +62,7 @@ beforeEach(() => {
 	api.getState.mockResolvedValue(done);
 	api.getTargets.mockResolvedValue(targets);
 	api.listCoreTunnels.mockResolvedValue([]);
-	api.getKmodLoaded.mockResolvedValue(true);
+	api.getKmodAvailable.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -81,7 +82,7 @@ describe('FreeVpnState', () => {
 		expect(reads()).toEqual({ state: 1, tunnels: 1 });
 		expect(s.data).toBe(done);
 		expect([s.targets, s.masking, s.coreTunnels]).toEqual([targets.targets, targets.obfuscationSources, []]);
-		expect([s.tunnelsLoaded, s.kmodLoaded, s.loadError, s.down]).toEqual([true, true, null, null]);
+		expect([s.tunnelsLoaded, s.kmodAvailable, s.loadError, s.down]).toEqual([true, true, null, null]);
 	});
 
 	it('store reloads on freevpn.state', async () => {
@@ -110,6 +111,22 @@ describe('FreeVpnState', () => {
 		await event('freevpn.state');
 		expect(reads()).toEqual({ state: 1, tunnels: 1 });
 		expect(s.targets).toBe(fresh.targets);
+	});
+
+	it('the end of a run is shown together with the list', async () => {
+		api.getState.mockResolvedValue(running);
+		const s = await started();
+		const list = deferred<typeof targets>();
+		api.getTargets.mockReturnValue(list.promise);
+		api.getState.mockResolvedValue(done);
+		// Событие ядра о новом туннеле приходит вместе с событием модуля.
+		invalidateResource('freevpn.state');
+		await event('tunnels');
+		expect(s.data?.getWarp.running).toBe(true);
+		const fresh = { ...targets, targets: [] };
+		list.resolve(fresh);
+		await settle();
+		expect([s.data, s.targets]).toEqual([done, fresh.targets]);
 	});
 
 	it('the list is re-read even when a later request overtakes the event', async () => {
@@ -145,21 +162,67 @@ describe('FreeVpnState', () => {
 		expect(s.data).toBe(newer);
 	});
 
-	it('stale refusal and stale list are dropped', async () => {
+	it('stale refusal is dropped', async () => {
 		const s = await started();
 		const refused = deferred<FreevpnState>();
-		const list = deferred<typeof targets>();
 		api.getState.mockReturnValueOnce(refused.promise);
-		api.getTargets.mockReturnValueOnce(list.promise);
 		void s.reload();
-		void s.reloadTunnels();
 		await s.reload();
-		await s.reloadTunnels();
 		refused.reject(new Error('late'));
-		list.resolve({ targets: [], obfuscationSources: [] });
 		await settle();
 		expect(s.loadError).toBeNull();
-		expect(s.targets).toBe(targets.targets);
+	});
+
+	it('one list read at a time and a single repeat after it', async () => {
+		const s = await started();
+		reads();
+		const [first, second] = [deferred<typeof targets>(), deferred<typeof targets>()];
+		api.getTargets.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+		await event('tunnels');
+		// Поток восстановился: список старят сразу несколько событий.
+		for (const key of ['tunnels', 'modules', 'freevpn.state'] as const) await event(key);
+		expect(reads().tunnels).toBe(1);
+		first.resolve(targets);
+		await settle();
+		expect(reads().tunnels).toBe(1);
+		const fresh = { ...targets, targets: [] };
+		second.resolve(fresh);
+		await settle();
+		expect(reads().tunnels).toBe(0);
+		expect(s.targets).toBe(fresh.targets);
+	});
+
+	it('a refused list neither hides the end of a run nor counts as read', async () => {
+		api.getState.mockResolvedValue(running);
+		api.getTargets.mockResolvedValue({ ...targets, targets: [] });
+		const s = await started();
+		const err = new ApiError('freevpn.tunnels_unavailable', 'm', 502);
+		api.getTargets.mockRejectedValue(err);
+		api.getState.mockResolvedValue(done);
+		await event('freevpn.state');
+		expect([s.data, s.loadError, s.tunnelsLoaded]).toEqual([done, err, true]);
+		// Новое подключение не прочитано: кнопки получения быть не должно.
+		expect(pageView(s, warpRows(s.targets, s.coreTunnels, done, s.masking))).toBe('loadError');
+		reads();
+		api.getTargets.mockResolvedValue(targets);
+		await s.reload();
+		expect(reads()).toEqual({ state: 1, tunnels: 1 });
+		expect([s.targets, s.loadError]).toEqual([targets.targets, null]);
+	});
+
+	it('an answer to a change is shown at once and older state does not undo it', async () => {
+		const s = await started();
+		const [older, newer] = [deferred<FreevpnState>(), deferred<FreevpnState>()];
+		api.getState.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+		void s.reload();
+		void s.apply({ getWarp: running.getWarp });
+		expect(s.data?.getWarp.running).toBe(true);
+		older.resolve(done);
+		await settle();
+		expect(s.data?.getWarp.running).toBe(true);
+		newer.resolve(running);
+		await settle();
+		expect(s.data).toBe(running);
 	});
 
 	it('store marks the module absent on 404 and reloads on modules', async () => {
@@ -187,9 +250,15 @@ describe('FreeVpnState', () => {
 	});
 
 	it('unknown kernel module state does not hide the list', async () => {
-		api.getKmodLoaded.mockRejectedValue(new Error('x'));
+		api.getKmodAvailable.mockRejectedValue(new Error('x'));
 		const s = await started();
-		expect([s.kmodLoaded, s.tunnelsLoaded, s.loadError]).toEqual([null, true, null]);
+		expect([s.kmodAvailable, s.tunnelsLoaded, s.loadError]).toEqual([null, true, null]);
+		api.getKmodAvailable.mockResolvedValueOnce(false);
+		await event('tunnels');
+		expect(s.kmodAvailable).toBe(false);
+		// Разовый отказ известного не стирает.
+		await event('tunnels');
+		expect(s.kmodAvailable).toBe(false);
 	});
 
 	it('store reloads when the tab becomes visible, not on a timer', async () => {
@@ -208,15 +277,20 @@ describe('FreeVpnState', () => {
 		const s = await started();
 		reads();
 		const late = deferred<FreevpnState>();
+		const lateList = deferred<typeof targets>();
 		api.getState.mockReturnValueOnce(late.promise);
+		api.getTargets.mockReturnValueOnce(lateList.promise);
+		await event('tunnels');
 		await event('freevpn.state');
 		reads();
 		stop();
 		late.resolve({ ...done });
+		lateList.resolve({ ...targets, targets: [] });
 		for (const key of ['freevpn.state', 'tunnels', 'modules'] as const) await event(key);
 		show('visible');
 		await settle();
 		expect(reads()).toEqual({ state: 0, tunnels: 0 });
 		expect(s.data).toBe(done);
+		expect(s.targets).toBe(targets.targets);
 	});
 });

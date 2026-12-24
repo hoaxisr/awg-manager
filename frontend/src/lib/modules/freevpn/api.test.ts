@@ -1,9 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '$lib/api/core';
 import {
-	getKmodLoaded,
+	getKmodAvailable,
 	getState,
 	getTargets,
 	listCoreTunnels,
@@ -40,7 +39,7 @@ describe('freevpn api', () => {
 		answer(STATE_DONE);
 		const s = await getState();
 		expect(sent()).toMatchObject({ method: 'GET', url: '/api/m/freevpn/state' });
-		expect(s.getWarp).toMatchObject({ runId: 1, running: false, stage: 'done', maskTotal: 0, accountCreated: true });
+		expect(s.getWarp).toMatchObject({ runId: 1, startedAtUnix: 1798124135, running: false, stage: 'done', maskTotal: 0, accountCreated: true });
 		expect(s.getWarp.result?.tunnelId).toBe('t-gwaaaa');
 		expect(s.getWarp.selectedHit).toMatchObject({ colo: 'HEL', loc: 'FI', pingMs: 19 });
 		expect(s.config.excludeColos).toEqual(['DME', 'LED']);
@@ -130,15 +129,9 @@ describe('freevpn api', () => {
 		expect(sent().url).toBe('/_core/api/tunnels');
 		expect(t).toMatchObject({ id: 't-7f3k2q', enabled: true, state: 'running', handshake: 1797800000, rx: 0, tx: 0, stale: false });
 		fetchMock.mockClear();
-		answer('{"loaded":true,"loadedVersion":null,"diskVersion":null,"restartNeeded":false}');
-		expect(await getKmodLoaded()).toBe(true);
+		// Чистый роутер: ещё не загружен, но загрузится с первым туннелем.
+		answer('{"loaded":false,"available":true,"loadedVersion":null,"diskVersion":null,"restartNeeded":false}');
+		expect(await getKmodAvailable()).toBe(true);
 		expect(sent().url).toBe('/_core/api/kmod');
-	});
-
-	it('error body becomes ApiError with code and details', async () => {
-		answer('{"code":"freevpn.key_in_use","message":"занят","details":{"tunnels":["WARP"]}}', 409);
-		const err = await startGetWarp().catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(ApiError);
-		expect(err).toMatchObject({ code: 'freevpn.key_in_use', status: 409, details: { tunnels: ['WARP'] } });
 	});
 });

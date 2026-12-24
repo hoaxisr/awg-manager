@@ -105,7 +105,8 @@ export function pageView(
 	if (s.down) return 'down';
 	// Прочитанное раньше остаётся на экране: неудачное перечитывание его не прячет.
 	if (!s.data || !s.tunnelsLoaded) return s.loadError ? 'loadError' : 'loading';
-	if (rows.length === 0) return 'empty';
+	// Последнее чтение не удалось — подключение могло появиться: «нет WARP» и его кнопку не показываем.
+	if (rows.length === 0) return s.loadError ? 'loadError' : 'empty';
 	return rows.length === 1 ? 'one' : 'many';
 }
 
@@ -149,7 +150,8 @@ export function steps(gw: GetWarpStatus): { id: StepId; state: 'done' | 'now' | 
 export interface Failure {
 	/** `unknown` — не отказ: подключение могло появиться, а сервер — смениться. */
 	outcome: 'failed' | 'unknown';
-	runId: number;
+	/** `runKey` запуска. */
+	run: string;
 	stage: StepId;
 	code: string;
 	text: string;
@@ -157,8 +159,14 @@ export interface Failure {
 	fallback: Hit | null;
 }
 
-export function failure(gw: GetWarpStatus, dismissedRunId: number | null): Failure | null {
-	if (gw.running || gw.runId === dismissedRunId) return null;
+/** Отличает запуск от прежних: одного `runId` мало — после перезапуска модуля он снова с 1. */
+export function runKey(gw: GetWarpStatus): string {
+	return `${gw.runId}:${gw.startedAtUnix}`;
+}
+
+/** `dismissed` — `runKey` запуска, чей блок закрыли. */
+export function failure(gw: GetWarpStatus, dismissed: string | null): Failure | null {
+	if (gw.running || runKey(gw) === dismissed) return null;
 	if (gw.stage !== 'failed' && gw.stage !== 'unknown') return null;
 	const code = gw.errorCode ?? '';
 	const targetId = gw.targetId ?? '';
@@ -166,7 +174,7 @@ export function failure(gw: GetWarpStatus, dismissedRunId: number | null): Failu
 	if (gw.stage === 'unknown') text = targetId ? m.m_freevpn_unknown_swap() : m.m_freevpn_unknown_create();
 	return {
 		outcome: gw.stage,
-		runId: gw.runId,
+		run: runKey(gw),
 		stage: stepOf(gw) ?? 'search',
 		code,
 		text,
@@ -182,7 +190,7 @@ export function fallbackStart(f: Failure, mode: TargetMode | undefined): GetWarp
 }
 
 /** Без ответа ядра вид выбирает модуль. */
-export function pickMode(kmodLoaded: boolean | null): TargetMode | undefined {
-	if (kmodLoaded === null) return undefined;
-	return kmodLoaded ? 'kernel' : 'native';
+export function pickMode(kmodAvailable: boolean | null): TargetMode | undefined {
+	if (kmodAvailable === null) return undefined;
+	return kmodAvailable ? 'kernel' : 'native';
 }

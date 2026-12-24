@@ -93,7 +93,9 @@ export interface ApplyResult {
 }
 
 export interface GetWarpStatus {
+	/** После перезапуска модуля счёт начинается заново: запуск различают по паре с `startedAtUnix`. */
 	runId: number;
+	startedAtUnix: number;
 	running: boolean;
 	stage: GetWarpStage;
 	failedStage?: GetWarpStage;
@@ -195,6 +197,7 @@ export function setTunnelEnabled(id: string, on: boolean): Promise<void> {
 	return coreFetch(corePath(`/api/tunnels/${encodeURIComponent(id)}/${on ? 'start' : 'stop'}`), { method: 'POST' });
 }
 
-export async function getKmodLoaded(): Promise<boolean> {
-	return (await coreFetch<{ loaded: boolean }>(corePath('/api/kmod'))).loaded;
+/** Загружен или готов загрузиться: на чистом роутере ядро грузит его с первым туннелем. */
+export async function getKmodAvailable(): Promise<boolean> {
+	return (await coreFetch<{ available: boolean }>(corePath('/api/kmod'))).available;
 }

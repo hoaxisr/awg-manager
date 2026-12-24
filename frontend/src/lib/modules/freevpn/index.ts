@@ -1,5 +1,5 @@
 export {
-	getKmodLoaded,
+	getKmodAvailable,
 	getState,
 	getTargets,
 	listCoreTunnels,
@@ -28,5 +28,5 @@ export { FREEVPN_RESOURCES, FREEVPN_STATE } from './resources';
 export type { FreevpnResource } from './resources';
 export { cityName, placeLabel, skipLabel } from './places';
 export { createFreeVpnState, FreeVpnState } from './state.svelte';
-export { failure, fallbackStart, pageView, pickMode, steps, tunnelStatus, warpRows } from './view';
+export { failure, fallbackStart, pageView, pickMode, runKey, steps, tunnelStatus, warpRows } from './view';
 export type { Failure, PageView, StepId, TunnelStatus, WarpRow } from './view';

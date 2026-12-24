@@ -2,7 +2,7 @@
 // и при возврате на вкладку; таймеров нет (MODULES.md §6).
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import {
-	getKmodLoaded,
+	getKmodAvailable,
 	getState,
 	getTargets,
 	listCoreTunnels,
@@ -21,54 +21,82 @@ export class FreeVpnState {
 	coreTunnels = $state.raw<CoreTunnel[]>([]);
 	/** Список хотя бы раз прочитан: до этого пустой `targets` — не «подключений нет». */
 	tunnelsLoaded = $state(false);
-	/** Загружен ли модуль ядра AmneziaWG; `null` — ядро не ответило. */
-	kmodLoaded = $state<boolean | null>(null);
+	/** Есть ли чем поднять туннель в ядре; `null` — ответа ещё не было. */
+	kmodAvailable = $state<boolean | null>(null);
 	#stateError = $state.raw<unknown>(null);
 	#tunnelsError = $state.raw<unknown>(null);
 	loadError = $derived(this.#stateError ?? this.#tunnelsError);
 	down = $derived(moduleDown(this.#stateError));
 
-	// Номера запросов: ответ более раннего отбрасывается.
+	// Номер запроса состояния: ответ более раннего отбрасывается.
 	#stateSeq = 0;
-	#tunnelsSeq = 0;
 	// Владельца и место туннеля модуль записывает уже после события `tunnels` от ядра, поэтому
 	// `freevpn.state` старит и список. Пока операция идёт, он не меняется — читается по её концу.
-	#tunnelsStale = false;
+	// Прочитанным список считается только по успешному ответу на чтение, начатое после устаревания.
+	#tunnelsVersion = 0;
+	#tunnelsRead = 0;
+	#tunnelsReading: Promise<void> | null = null;
+	#life = 0;
 
 	async reload(): Promise<void> {
 		const seq = ++this.#stateSeq;
 		try {
 			const next = await getState();
+			// Конец операции показываем вместе со списком: на прежнем списке «подключений нет»
+			// с живой кнопкой запустило бы получение второй раз.
+			if (seq === this.#stateSeq && !next.getWarp.running && this.#tunnelsRead !== this.#tunnelsVersion) {
+				await this.#readTunnels();
+			}
 			if (seq !== this.#stateSeq) return;
 			this.data = next;
 			this.#stateError = null;
 		} catch (e) {
 			if (seq === this.#stateSeq) this.#stateError = e;
-			return;
 		}
-		if (this.#tunnelsStale && !this.data.getWarp.running) await this.reloadTunnels();
 	}
 
-	async reloadTunnels(): Promise<void> {
-		const seq = ++this.#tunnelsSeq;
-		this.#tunnelsStale = false;
-		try {
-			const [{ targets, obfuscationSources }, core, kmod] = await Promise.all([
-				getTargets(),
-				listCoreTunnels(),
-				// Только подсказка для вида нового туннеля: без неё список всё равно показываем.
-				getKmodLoaded().catch(() => null),
-			]);
-			if (seq !== this.#tunnelsSeq) return;
-			this.targets = targets;
-			this.masking = obfuscationSources;
-			this.coreTunnels = core;
-			this.kmodLoaded = kmod;
-			this.tunnelsLoaded = true;
-			this.#tunnelsError = null;
-		} catch (e) {
-			if (seq === this.#tunnelsSeq) this.#tunnelsError = e;
-		}
+	/** Ответ изменяющего запроса — сразу, не дожидаясь события; остальное дочитывает `reload`. */
+	apply(patch: Partial<Pick<FreevpnState, 'config' | 'getWarp'>>): Promise<void> {
+		if (this.data) this.data = { ...this.data, ...patch };
+		return this.reload();
+	}
+
+	reloadTunnels(): Promise<void> {
+		this.#tunnelsVersion++;
+		return this.#readTunnels();
+	}
+
+	/** Одно чтение в пути; список устарел за это время — по окончании читается ещё раз. */
+	#readTunnels(): Promise<void> {
+		return (this.#tunnelsReading ??= this.#readUntilFresh());
+	}
+
+	async #readUntilFresh(): Promise<void> {
+		const life = this.#life;
+		let version: number;
+		do {
+			version = this.#tunnelsVersion;
+			try {
+				const [{ targets, obfuscationSources }, core, kmod] = await Promise.all([
+					getTargets(),
+					listCoreTunnels(),
+					// Только подсказка для вида нового туннеля: без неё список всё равно показываем.
+					getKmodAvailable().catch(() => this.kmodAvailable),
+				]);
+				if (life !== this.#life) return;
+				this.targets = targets;
+				this.masking = obfuscationSources;
+				this.coreTunnels = core;
+				this.kmodAvailable = kmod;
+				this.tunnelsLoaded = true;
+				this.#tunnelsError = null;
+				this.#tunnelsRead = version;
+			} catch (e) {
+				if (life !== this.#life) return;
+				this.#tunnelsError = e;
+			}
+		} while (version !== this.#tunnelsVersion);
+		this.#tunnelsReading = null;
 	}
 
 	#reloadAll(): void {
@@ -83,7 +111,7 @@ export class FreeVpnState {
 		};
 		const offs = [
 			onResourceInvalidated(FREEVPN_STATE, () => {
-				this.#tunnelsStale = true;
+				this.#tunnelsVersion++;
 				void this.reload();
 			}),
 			onResourceInvalidated('tunnels', () => void this.reloadTunnels()),
@@ -95,7 +123,8 @@ export class FreeVpnState {
 			for (const off of offs) off();
 			document.removeEventListener('visibilitychange', onVisible);
 			this.#stateSeq++;
-			this.#tunnelsSeq++;
+			this.#life++;
+			this.#tunnelsReading = null;
 		};
 	}
 }

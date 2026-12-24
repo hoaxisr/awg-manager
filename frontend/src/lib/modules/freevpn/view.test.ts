@@ -10,7 +10,7 @@ import {
 	parseState,
 	parseTargets,
 } from './fixtures.test-helper';
-import { failure, fallbackStart, pageView, pickMode, steps, tunnelStatus, warpRows } from './view';
+import { failure, fallbackStart, pageView, pickMode, runKey, steps, tunnelStatus, warpRows } from './view';
 
 const state = parseState(STATE_DONE);
 const {
@@ -30,6 +30,7 @@ const core = (id: string, over: Partial<CoreTunnel> = {}): CoreTunnel => ({
 const target = (over: Partial<TunnelTarget>): TunnelTarget => ({ ...own, ...over });
 const run = (over: Partial<GetWarpStatus>): GetWarpStatus => ({
 	runId: 1,
+	startedAtUnix: 100,
 	running: true,
 	stage: 'account',
 	maskTotal: 0,
@@ -132,6 +133,10 @@ describe('pageView', () => {
 	it('a failed re-read keeps what is shown', () => {
 		expect(pageView({ ...s, loadError: new Error('x') }, rows)).toBe('many');
 	});
+
+	it('an empty list after a failed re-read is not "no connections"', () => {
+		expect(pageView({ ...s, loadError: new Error('x') }, [])).toBe('loadError');
+	});
 });
 
 describe('tunnelStatus', () => {
@@ -178,7 +183,7 @@ describe('failure', () => {
 	it('describes a failed run with its fallback server', () => {
 		expect(failure(failed, null)).toEqual({
 			outcome: 'failed',
-			runId: 1,
+			run: '1:1798124135',
 			stage: 'masking',
 			code: 'freevpn.no_working_attempt',
 			text: m.m_freevpn_err_no_working_attempt(),
@@ -211,8 +216,10 @@ describe('failure', () => {
 	it('is silent about other outcomes and the dismissed run', () => {
 		for (const stage of ['cancelled', 'done', 'idle'] as const) expect(failure(run({ running: false, stage }), null)).toBeNull();
 		expect(failure(run({ stage: 'search' }), null)).toBeNull();
-		expect(failure(failed, 1)).toBeNull();
-		expect(failure({ ...failed, runId: 2 }, 1)).not.toBeNull();
+		expect(failure(failed, runKey(failed))).toBeNull();
+		expect(failure({ ...failed, runId: 2 }, runKey(failed))).not.toBeNull();
+		// Модуль перезапустился, счёт пошёл заново.
+		expect(failure({ ...failed, startedAtUnix: failed.startedAtUnix + 60 }, runKey(failed))).not.toBeNull();
 	});
 });
 
