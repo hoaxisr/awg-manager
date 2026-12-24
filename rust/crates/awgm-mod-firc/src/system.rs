@@ -315,7 +315,9 @@ enum WaitOutcome {
 
 #[cfg(target_os = "linux")]
 fn siginfo_exit_zero(info: &libc::siginfo_t) -> bool {
-    info.si_code == libc::CLD_EXITED && info.si_status() == 0
+    // SAFETY: `info` заполнен успешным `waitid(P_PID, ..., WEXITED | WNOWAIT)`,
+    // поэтому при `si_code == CLD_EXITED` поле `si_status` активно.
+    info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0
 }
 
 #[cfg(not(target_os = "linux"))]
