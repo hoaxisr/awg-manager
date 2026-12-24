@@ -58,14 +58,18 @@
 		asking = false;
 	}
 
-	/** Коды, которые отдают вход и проверка входа. */
+	/** Коды, которые отдают вход и проверка входа; через дробь — причина из `details.reason`. */
 	const texts: Record<string, () => string> = {
 		auth_failed: m.core_login_auth_failed,
 		weak_password: m.core_login_weak_password,
 		router_unavailable: m.core_login_router_unavailable,
+		'router_unavailable/lockout_policy': m.core_login_router_lockout_policy,
 		entware_unavailable: m.core_login_entware_unavailable,
 		unavailable: m.core_login_unavailable,
 		forbidden: m.core_login_forbidden,
+		'forbidden/host': m.core_login_forbidden_host,
+		'forbidden/cross_site': m.core_login_forbidden_cross_site,
+		'forbidden/no_origin': m.core_login_forbidden_no_origin,
 		invalid_body: m.core_login_invalid_body,
 		bad_response: m.core_login_bad_response,
 	};
@@ -74,7 +78,7 @@
 		if (e instanceof ApiError) {
 			const seconds = e.details?.retryAfter;
 			if (e.code === 'too_many_attempts' && typeof seconds === 'number') return m.core_login_too_many_attempts({ seconds });
-			return texts[e.code]?.() ?? e.message;
+			return (texts[`${e.code}/${e.details?.reason}`] ?? texts[e.code])?.() ?? e.message;
 		}
 		const { reason } = failure(e);
 		return reason[0].toUpperCase() + reason.slice(1);
