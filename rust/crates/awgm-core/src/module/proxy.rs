@@ -88,8 +88,9 @@ pub async fn forward(modules: &Modules, name: &str, entry: Entry, req: Request) 
     }
 }
 
-/// Рукопожатие WebSocket (RFC 6455 §4.1). Смены протокола в HTTP/1.0 нет (RFC 9110 §7.8).
-fn websocket(req: &Request) -> bool {
+/// Рукопожатие WebSocket (RFC 6455 §4.1): только такой `Upgrade` дойдёт до модуля и только на нём действует
+/// билет. Смены протокола в HTTP/1.0 нет (RFC 9110 §7.8).
+pub fn websocket(req: &Request) -> bool {
     let h = req.headers();
     *req.method() == Method::GET
         && req.version() == Version::HTTP_11

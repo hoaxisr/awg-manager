@@ -14,6 +14,7 @@ use crate::auth::Auth;
 use crate::auth::limit::Peer;
 use crate::auth::session::{self, Lease, Lookup};
 use crate::http::ApiError;
+use crate::module::proxy::websocket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -159,6 +160,8 @@ pub fn admit(auth: &Auth, public: &[String], peer: &Peer, req: &mut Request) -> 
     if source == Source::Foreign {
         return Err(forbidden("cross_site", "запрос с чужой страницы"));
     }
+    // Билет вынут и погашен у любого запроса: дальше — в журналы и к модулю — живой не идёт.
+    let ticket = take_ticket(req.uri_mut()).map(|t| auth.sessions.redeem(&t));
     let entry = match class(req.method(), req.uri().path(), public) {
         Class::Open => {
             known(source)?;
@@ -168,7 +171,7 @@ pub fn admit(auth: &Auth, public: &[String], peer: &Peer, req: &mut Request) -> 
             req.headers_mut().remove(COOKIE);
             Entry::Public
         }
-        Class::Guarded => identify(auth, peer, source, req)?,
+        Class::Guarded => identify(auth, peer, source, ticket, req)?,
     };
     req.extensions_mut().insert(entry);
     Ok(())
@@ -183,13 +186,12 @@ fn known(s: Source) -> Result<(), ApiError> {
 }
 
 /// Кто вошёл (П4). Билет в рукопожатии решает один: его просят на каждое соединение заново. Вне рукопожатия он
-/// не действует, но вынут и погашен: дальше — в журналы и к модулю — живой билет не идёт.
-fn identify(auth: &Auth, peer: &Peer, source: Source, req: &mut Request) -> Result<Entry, ApiError> {
-    if let Some(ticket) = take_ticket(req.uri_mut()) {
-        let entry = live(auth.sessions.redeem(&ticket));
-        if handshake(req) {
-            return entry.ok_or_else(|| ApiError::new(Code::AuthRequired, "билет использован или просрочен"));
-        }
+/// не действует.
+fn identify(auth: &Auth, peer: &Peer, source: Source, ticket: Option<Lookup>, req: &Request) -> Result<Entry, ApiError> {
+    if let Some(found) = ticket
+        && websocket(req)
+    {
+        return live(found).ok_or_else(|| ApiError::new(Code::AuthRequired, "билет использован или просрочен"));
     }
     if let Some(key) = bearer(req.headers()) {
         if let Some(lease) = auth.enter_by_key(key) {
@@ -209,12 +211,6 @@ fn live(l: Lookup) -> Option<Entry> {
         Lookup::Live(lease) => Some(Entry::Session(lease)),
         Lookup::Gone => None,
     }
-}
-
-/// Рукопожатие WebSocket: `GET`, среди протоколов `Upgrade` — `websocket`.
-fn handshake(req: &Request) -> bool {
-    let mut offered = req.headers().get_all(UPGRADE).iter().flat_map(|v| v.as_bytes().split(|b| *b == b','));
-    *req.method() == Method::GET && offered.any(|p| p.trim_ascii().eq_ignore_ascii_case(b"websocket"))
 }
 
 /// Ключ из `Authorization: Bearer`; пустой — тоже предъявлен. Прочие схемы и стёртый заголовок — не ключ.
@@ -277,6 +273,9 @@ mod tests {
     const OWN: (&str, &str) = ("origin", "http://192.168.1.1:2222");
     const FOREIGN: (&str, &str) = ("origin", "http://evil.example");
     const KEY: &str = "Bearer abc";
+    /// Рукопожатие WebSocket — вместе.
+    const UP: (&str, &str) = ("upgrade", "websocket");
+    const CONN: (&str, &str) = ("connection", "Upgrade");
     /// sha256 от «abc» (FIPS 180-4).
     const KEY_HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -683,10 +682,21 @@ mod tests {
             assert_eq!(brief(&x.admit(&public, &mut r).await), (200, "public"));
         }
         assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("authorization", "Bearer no")])).await), AUTH_REQUIRED);
-        // `ticket` здесь — параметр модуля.
-        let mut r = req("GET", "/api/m/mcp/rpc?ticket=1", &[("upgrade", "websocket")]);
-        assert_eq!(brief(&x.admit(&public, &mut r).await), (200, "public"));
-        assert_eq!(r.uri(), "/api/m/mcp/rpc?ticket=1");
+    }
+
+    // Билет не входит и до модуля живым не доходит и там, где вход не нужен. Мутация: вынимать только у `Guarded`.
+    #[tokio::test(start_paused = true)]
+    async fn guard_ticket_is_spent_on_open_and_public_paths() {
+        let x = hx().await;
+        let (token, _) = x.login();
+        let ws = [UP, CONN];
+        for (m, path, headers, want) in [("GET", "/api/m/mcp/rpc", &ws[..], "public"), ("POST", "/api/m/mcp/rpc", &[], "public"), ("GET", "/api/auth/status", &[], "open")] {
+            let ticket = x.auth.sessions.ticket(&token).unwrap();
+            let mut r = req(m, &format!("{path}?a=1&ticket={ticket}"), headers);
+            assert_eq!(brief(&x.admit(&["/api/m/mcp/rpc"], &mut r).await), (200, want), "{m} {path}");
+            assert_eq!(r.uri().to_string(), format!("{path}?a=1"), "{m}");
+            assert!(matches!(x.auth.sessions.redeem(&ticket), Lookup::Gone), "{m} {path}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -720,18 +730,17 @@ mod tests {
     async fn guard_upgrade_with_ticket() {
         let x = hx().await;
         let (token, cookie) = x.login();
-        let up = ("upgrade", "websocket");
         let ticket = x.auth.sessions.ticket(&token).unwrap();
         let uri = format!("/api/m/terminal/ws?cols=80&ticket={ticket}&rows=24");
         // Отклонённый запрос чужой страницы билета не гасит.
-        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up, FOREIGN])).await), FORBIDDEN);
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[UP, CONN, FOREIGN])).await), FORBIDDEN);
 
-        let mut r = req("GET", &uri, &[up]);
+        let mut r = req("GET", &uri, &[UP, CONN]);
         let Ok(Entry::Session(lease)) = x.admit(&[], &mut r).await else { panic!("билет не принят") };
         assert_eq!(r.uri(), "/api/m/terminal/ws?cols=80&rows=24");
         // Второй раз — отказ, даже с живой cookie.
-        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up])).await), AUTH_REQUIRED);
-        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up, OWN, ("cookie", &cookie)])).await), AUTH_REQUIRED);
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[UP, CONN])).await), AUTH_REQUIRED);
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[UP, CONN, OWN, ("cookie", &cookie)])).await), AUTH_REQUIRED);
         // Соединение живёт, пока жива сессия билета.
         assert!(!ended(&lease).await);
         x.auth.sessions.end(&token);
@@ -739,23 +748,28 @@ mod tests {
     }
 
     // Не рукопожатие билетом не входит, но и дальше его не несёт: билет вынут и погашен. Мутации: не вынимать без
-    // рукопожатия; вынимать, не гася; признать рукопожатием другой метод или протокол.
+    // рукопожатия; вынимать, не гася; признать рукопожатием другой метод или протокол либо `Upgrade` без
+    // `Connection` — прокси его модулю не отдаст; сверять источник только у рукопожатия.
     #[tokio::test(start_paused = true)]
     async fn guard_ticket_is_spent_outside_a_handshake() {
         let x = hx().await;
         x.issue_key().await;
         let (token, cookie) = x.login();
-        let (c, key, up) = (("cookie", cookie.as_str()), ("authorization", KEY), ("upgrade", "websocket"));
+        let (c, key) = (("cookie", cookie.as_str()), ("authorization", KEY));
         for (m, headers, want) in [
             ("GET", &[][..], AUTH_REQUIRED),
             ("GET", &[c], (200, "session")),
             ("GET", &[key], (200, "key")),
-            ("GET", &[("upgrade", "h2c")], AUTH_REQUIRED),
-            ("GET", &[("upgrade", "websocketx")], AUTH_REQUIRED),
-            ("POST", &[up], AUTH_REQUIRED),
-            ("DELETE", &[up, OWN], AUTH_REQUIRED),
+            ("GET", &[("upgrade", "h2c"), CONN], AUTH_REQUIRED),
+            ("GET", &[("upgrade", "websocketx"), CONN], AUTH_REQUIRED),
+            ("GET", &[("upgrade", "x, websocket"), CONN], AUTH_REQUIRED),
+            ("GET", &[UP], AUTH_REQUIRED),
+            ("POST", &[UP, CONN], AUTH_REQUIRED),
+            ("DELETE", &[UP, CONN, OWN], AUTH_REQUIRED),
             // Источник сверяется у любого `Upgrade`, не только у рукопожатия.
             ("GET", &[("upgrade", "h2c"), c], FORBIDDEN),
+            ("GET", &[("upgrade", "x, websocket"), CONN, c], FORBIDDEN),
+            ("GET", &[UP, c], FORBIDDEN),
             ("GET", &[("upgrade", "h2c"), c, OWN], (200, "session")),
         ] {
             let ticket = x.auth.sessions.ticket(&token).unwrap();
@@ -764,21 +778,16 @@ mod tests {
             assert_eq!(r.uri(), "/api/m/terminal/ws?a=1", "{m} {headers:?}");
             assert!(matches!(x.auth.sessions.redeem(&ticket), Lookup::Gone), "{m} {headers:?}");
         }
-        for value in ["WebSocket", "h2c, websocket", "websocket,h2c"] {
-            let ticket = x.auth.sessions.ticket(&token).unwrap();
-            let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={ticket}"), &[("upgrade", value)]);
-            assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"), "{value}");
-        }
         // Билет в запросе один — первый: он действует и гасится, остальные только вынимаются. Мутация: гасить все.
         let (a, b) = (x.auth.sessions.ticket(&token).unwrap(), x.auth.sessions.ticket(&token).unwrap());
-        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={a}&ticket={b}"), &[up]);
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={a}&ticket={b}"), &[UP, CONN]);
         assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"));
         assert_eq!(r.uri(), "/api/m/terminal/ws");
         assert!(matches!(x.auth.sessions.redeem(&a), Lookup::Gone));
-        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket=x&ticket={b}"), &[up]);
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket=x&ticket={b}"), &[UP, CONN]);
         assert_eq!(brief(&x.admit(&[], &mut r).await), AUTH_REQUIRED);
         assert_eq!(r.uri(), "/api/m/terminal/ws");
-        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={b}"), &[up]);
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={b}"), &[UP, CONN]);
         assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"));
     }
 
@@ -893,6 +902,27 @@ mod tests {
         assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[c])).await), (200, "session"));
         let other = peer("192.168.1.6", "192.168.1.1");
         assert_eq!(brief(&x.admit_from(&other, &[], &mut req("GET", "/api/tunnels", &[wrong])).await), AUTH_REQUIRED);
+    }
+
+    // Отозванный ключ у скрипта на роутере входа снаружи не закрывает, с адреса роутера — закрывает; закрытому
+    // отвечают одинаково. Мутации: считать и loopback; не считать всё, что с роутера; не спрашивать предел.
+    #[tokio::test(start_paused = true)]
+    async fn guard_wrong_key_from_loopback_is_not_a_failure() {
+        let x = hx().await;
+        let router = peer("192.168.1.1", "192.168.1.1");
+        let ask = async |from: &Peer| brief(&x.admit_from(from, &[], &mut req("GET", "/api/tunnels", &[("authorization", "Bearer no")])).await).0;
+        let own = ["127.0.0.1", "127.8.9.1", "[::1]", "[::ffff:127.0.0.1]"].map(|ip| peer(ip, ip));
+        for from in &own {
+            for _ in 0..5 {
+                assert_eq!(ask(from).await, 401, "{from:?}");
+            }
+        }
+        for want in [401, 401, 401, 401, 401, 429] {
+            assert_eq!(ask(&router).await, want);
+        }
+        for from in &own {
+            assert_eq!(ask(from).await, 429, "{from:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
