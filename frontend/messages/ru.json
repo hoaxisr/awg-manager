@@ -1275,6 +1275,7 @@
 	"servers_peer_table_delete_title": "Удаление клиента",
 	"servers_peer_table_delete_message": "Удалить клиента «{name}»?",
 	"servers_peer_table_delete_secondary": "Туннельный IP: {ip}. Конфигурация и ключи будут удалены без возможности восстановления.",
+	"servers_import_created": "{name} — создан",
 	"servers_import_title": "Импорт резервной копии",
 	"servers_import_renumber": "Если слот занят другим сервером — переименовать на свободный Wireguard<N>",
 	"servers_conf_qr_too_large": "Конфигурация слишком большая для QR-кода ({size} байт). Используйте .conf файл.",

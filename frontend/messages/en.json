@@ -1253,6 +1253,7 @@
 	"servers_peer_table_delete_title": "Delete client",
 	"servers_peer_table_delete_message": "Delete client “{name}”?",
 	"servers_peer_table_delete_secondary": "Tunnel IP: {ip}. The configuration and keys will be deleted permanently.",
+	"servers_import_created": "{name} — created",
 	"servers_import_title": "Import backup",
 	"servers_import_renumber": "If the slot is taken by another server — rename to a free Wireguard<N>",
 	"servers_conf_qr_too_large": "The configuration is too large for a QR code ({size} bytes). Use the .conf file.",

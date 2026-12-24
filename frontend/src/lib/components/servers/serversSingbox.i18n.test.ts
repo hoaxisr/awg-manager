@@ -135,6 +135,7 @@ describe('servers i18n', () => {
 	it('ManagedServerImportModal: итог словами, причины видны', async () => {
 		vi.mocked(api.managedServerImport).mockResolvedValue({
 			outcomes: [
+				{ name: 'Wireguard0', action: 'created' },
 				{ name: 'Wireguard1', newName: 'Wireguard9', action: 'renamed' },
 				{ name: 'Wireguard2', action: 'merged', addedPeers: 2 },
 				{ name: 'Wireguard3', action: 'conflict', conflicts: ['номер интерфейса занят другим сервером'] },
@@ -146,6 +147,7 @@ describe('servers i18n', () => {
 		screen.getByRole('button', { name: m.tunnel_edit_import_button() }).click();
 		await waitFor(() => expect(baseElement.querySelector('.results')).toBeTruthy());
 		expect([...baseElement.querySelectorAll('.row')].map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+			'Wireguard0 — создан',
 			'Wireguard1 — восстановлен как Wireguard9',
 			'Wireguard2 — добавлены недостающие клиенты: 2',
 			'Wireguard3 — не восстановлен номер интерфейса занят другим сервером',

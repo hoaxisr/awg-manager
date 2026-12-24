@@ -63,7 +63,7 @@
 		<div class="results">
 			{#each outcomes as o, i (`${o.name}:${i}`)}
 				<div class="row {actionStyle(o.action)}">
-					<div>{restoreOutcomeText(o)}</div>
+					<div>{o.action === 'created' ? m.servers_import_created({ name: o.name }) : restoreOutcomeText(o)}</div>
 					{#if o.conflicts && o.conflicts.length}
 						<ul class="reasons">
 							{#each o.conflicts as c}<li>{c}</li>{/each}
