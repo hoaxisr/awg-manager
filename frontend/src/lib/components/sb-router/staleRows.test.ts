@@ -12,6 +12,7 @@ vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect()
 
 import { get } from 'svelte/store';
 import { m } from '$lib/i18n';
+import { notifications } from '$lib/stores/notifications';
 import { fakeipConfig } from '$lib/stores/fakeipConfig';
 import { singboxRouter } from '$lib/stores/singboxRouter';
 import RoutesTab from '$lib/components/fakeip/routes/RoutesTab.svelte';
@@ -30,9 +31,9 @@ beforeEach(() => {
 });
 
 describe.each([
-	{ name: 'RulesPanel', Panel: RulesPanel, store: singboxRouter, list: 'singboxRouterListRules', del: 'singboxRouterDeleteRule' },
-	{ name: 'FakeIP RoutesTab', Panel: RoutesTab, store: fakeipConfig, list: 'singboxFakeIPListRules', del: 'singboxFakeIPDeleteRule' },
-])('$name: удаление по устаревшему списку', ({ Panel, store, list, del }) => {
+	{ name: 'RulesPanel', Panel: RulesPanel, store: singboxRouter, list: 'singboxRouterListRules', del: 'singboxRouterDeleteRule', bulk: 'singboxRouterBulkOutbound' },
+	{ name: 'FakeIP RoutesTab', Panel: RoutesTab, store: fakeipConfig, list: 'singboxFakeIPListRules', del: 'singboxFakeIPDeleteRule', bulk: 'singboxFakeIPBulkOutbound' },
+])('$name: удаление по устаревшему списку', ({ Panel, store, list, del, bulk }) => {
 	it('отказ закрывает вопрос и перечитывает список; соседняя строка цела', async () => {
 		h.api[list] = vi.fn(async () => {
 			if (down) throw new Error('роутер занят');
@@ -63,5 +64,30 @@ describe.each([
 		await removeSecond();
 		expect(h.api[del]).toHaveBeenCalledTimes(2);
 		await waitFor(() => expect(shown()).toBe('a'));
+	});
+
+	// Мутации: читать номера выделенного внутри editRows; сбрасывать выделение при bulkBusy.
+	it('массовая правка во время чтения уходит после него с выбранными номерами', async () => {
+		const info = vi.spyOn(notifications, 'info');
+		let release = () => {};
+		h.api[list] = vi.fn(async () => [...rules]);
+		h.api[bulk] = vi.fn(async () => ({ updated: 1 }));
+		const { container } = render(Panel);
+		await waitFor(() => expect(container.textContent).toContain('c.example'));
+		await waitFor(() => expect(get(store.loading)).toBe(false));
+		await fireEvent.click(screen.getByRole('button', { name: m.common_select() }));
+		await fireEvent.click(container.querySelectorAll('input[type="checkbox"]')[1]);
+
+		h.api[list] = vi.fn(() => new Promise((r) => (release = () => r([...rules]))));
+		void store.loadAll();
+		await fireEvent.click(screen.getByRole('button', { name: m.common_apply() }));
+		expect(h.api[bulk]).not.toHaveBeenCalled();
+		// Отметка, добавленная за время ожидания, в уже начатую правку не попадает.
+		await fireEvent.click(container.querySelectorAll('input[type="checkbox"]')[2]);
+		h.api[list] = vi.fn(async () => [...rules]);
+		release();
+		await waitFor(() => expect(h.api[bulk]).toHaveBeenCalledExactlyOnceWith([1], expect.any(String), [rule('b.example')]));
+		await waitFor(() => expect(get(store.loading)).toBe(false));
+		expect(info).not.toHaveBeenCalled();
 	});
 });

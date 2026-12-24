@@ -17,20 +17,49 @@ function manual() {
 }
 
 describe('createListFreshness', () => {
-	it('правка по номеру: пока идёт она или перечитывание, вторая не уходит', async () => {
+	// Мутации: не ждать предыдущую правку; не ждать чтение.
+	it('вторая правка подряд ждёт первую и её перечитывание, потом уходит', async () => {
 		const { list, pending } = manual();
-		const first = vi.fn(async () => {});
 		const second = vi.fn(async () => {});
-		const done = list.editRows(first);
-		await expect(list.editRows(second)).rejects.toThrow('ещё обновляется');
+		const done = list.editRows(async () => {});
+		const next = list.editRows(second);
 		await vi.waitFor(() => expect(pending).toHaveLength(1));
-		await expect(list.editRows(second)).rejects.toThrow('ещё обновляется');
+		expect(second).not.toHaveBeenCalled();
 		pending[0].ok([]);
 		await done;
-		const third = list.editRows(second);
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		expect(second).toHaveBeenCalledOnce();
+		pending[1].ok([]);
+		await next;
+	});
+
+	it('список перечитывается по подсказке сервера — правка ждёт последнее чтение и уходит', async () => {
+		const { list, pending } = manual();
+		const change = vi.fn(async () => {});
+		void list.loadAll();
+		const done = list.editRows(change);
+		void list.loadAll();
+		pending[0].ok(['старое']);
+		await new Promise((r) => setTimeout(r));
+		expect(change).not.toHaveBeenCalled();
+		pending[1].ok(['a']);
+		await vi.waitFor(() => expect(change).toHaveBeenCalledOnce());
+		pending[2].ok(['a']);
+		await done;
+	});
+
+	// Мутация: отказ предыдущей правки передавать следующей.
+	it('первой правке отказано — вторая уходит после перечитывания', async () => {
+		const { list, pending } = manual();
+		const second = vi.fn(async () => {});
+		const first = list.editRows(() => Promise.reject(new Error('Конфиг занят')));
+		const next = list.editRows(second);
+		await expect(first).rejects.toThrow('Конфиг занят');
+		expect(second).not.toHaveBeenCalled();
+		pending[0].ok([]);
 		await vi.waitFor(() => expect(pending).toHaveLength(2));
 		pending[1].ok([]);
-		await third;
+		await next;
 		expect(second).toHaveBeenCalledOnce();
 	});
 

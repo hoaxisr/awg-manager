@@ -174,24 +174,26 @@
     try {
       const edit = get(wizardEditRule);
       if (edit !== null && get(wizardEditMode)) {
+        // До editRows: пока она ждёт чтения, мастер можно закрыть, и выбор сбросится.
+        const input: Parameters<typeof submitWizardEdit>[0] = {
+          ruleIndex: edit.index,
+          expectedRule: edit.rule,
+          onRuleSaved: setWizardEditRule,
+          editMode: get(wizardEditMode)!,
+          selectedTemplates: Array.from(get(templatesSelection)),
+          customFields: get(wizardCustom),
+          outboundCategory: get(wizardOutboundCategory)!,
+          tunnelTags: get(wizardTunnelTags),
+          compositeMode: get(wizardCompositeMode),
+          groups,
+          presets: get(presets),
+          existingRuleSetTags: get(ruleSets).map((r) => r.tag),
+          existingOutbounds: get(outbounds),
+          existingInlineRuleSetTag: get(wizardExistingInlineRuleSetTag),
+          wasInlineText: get(wizardWasInlineText),
+        };
         await singboxRouterStore.editRows(async () => {
-          await submitWizardEdit({
-            ruleIndex: edit.index,
-            expectedRule: edit.rule,
-            onRuleSaved: setWizardEditRule,
-            editMode: get(wizardEditMode)!,
-            selectedTemplates: Array.from(get(templatesSelection)),
-            customFields: get(wizardCustom),
-            outboundCategory: get(wizardOutboundCategory)!,
-            tunnelTags: get(wizardTunnelTags),
-            compositeMode: get(wizardCompositeMode),
-            groups,
-            presets: get(presets),
-            existingRuleSetTags: get(ruleSets).map((r) => r.tag),
-            existingOutbounds: get(outbounds),
-            existingInlineRuleSetTag: get(wizardExistingInlineRuleSetTag),
-            wasInlineText: get(wizardWasInlineText),
-          });
+          await submitWizardEdit(input);
           await syncDnsAfterSave();
           notifications.success(m.sb_router_wizard_rule_updated());
           clearSelection();

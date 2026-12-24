@@ -7746,6 +7746,5 @@
 	"routing_client_load_failed": "Could not load client rules",
 	"singbox_list_stale": "The sing-box lists were not refreshed",
 	"singbox_list_outdated": "the list on screen is out of date and is being refreshed: check the row and try again",
-	"singbox_list_refreshing": "the list is still refreshing, try again in a few seconds",
 	"routing_singbox_rewrite_deleted": "The rewrite “{pattern}” was deleted"
 }

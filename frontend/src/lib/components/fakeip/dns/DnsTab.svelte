@@ -270,10 +270,10 @@
 		await fakeipConfig.loadAll();
 	}
 	async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule): Promise<void> {
+		const edit = dnsRuleEdit;
+		if (edit === null) return;
 		await fakeipConfig.editRows(async () => {
-			if (dnsRuleEdit !== null) {
-				await api.singboxFakeIPUpdateDNSRule(dnsRuleEdit.index, rule, dnsRuleEdit.rule);
-			}
+			await api.singboxFakeIPUpdateDNSRule(edit.index, rule, edit.rule);
 			dnsRuleEdit = null;
 		});
 	}

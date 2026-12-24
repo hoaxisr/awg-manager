@@ -154,3 +154,21 @@ it('правке отказано, но она успела пройти — с�
 	await waitFor(() => expect(screen.queryByText(/b\.example/)).toBeNull());
 	expect(screen.queryAllByText(/c\.example/)).not.toHaveLength(0);
 });
+
+// Мутация: не двигать строку до ответа сервера.
+it('стрелка вверх дважды подряд — правило поднимается на две строки', async () => {
+	let answer = () => {};
+	const answered = new Promise<void>((r) => (answer = r));
+	h.api.singboxRouterMoveRule = vi.fn(async (from: number, to: number) => {
+		await answered;
+		rules.splice(to, 0, ...rules.splice(from, 1));
+	});
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 2 })));
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 1 })));
+	answer();
+	await waitFor(() => expect(h.api.singboxRouterMoveRule).toHaveBeenCalledTimes(2));
+	expect(h.api.singboxRouterMoveRule.mock.calls).toEqual([[2, 1, rule('c.example')], [1, 0, rule('c.example')]]);
+	await settled();
+	expect(rules).toEqual([rule('c.example'), rule('a.example'), rule('b.example')]);
+	expect(error).not.toHaveBeenCalled();
+});

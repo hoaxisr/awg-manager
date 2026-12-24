@@ -8000,6 +8000,5 @@
 	"routing_client_load_failed": "Не удалось загрузить правила клиентов",
 	"singbox_list_stale": "Списки sing-box не обновились",
 	"singbox_list_outdated": "список на экране устарел, обновляем его — проверьте строку и повторите",
-	"singbox_list_refreshing": "список ещё обновляется, повторите через несколько секунд",
 	"routing_singbox_rewrite_deleted": "Перезапись «{pattern}» удалена"
 }

@@ -173,9 +173,10 @@
     if (selected.size === 0 || bulkBusy) return;
     bulkBusy = true;
     try {
-      const expected = [...selected].map((i) => $rules[i]);
+      const indices = [...selected];
+      const expected = indices.map((i) => $rules[i]);
       await singboxRouterStore.editRows(async () => {
-        const { updated } = await api.singboxRouterBulkOutbound([...selected], value, expected);
+        const { updated } = await api.singboxRouterBulkOutbound(indices, value, expected);
         notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
         selectMode = false;
         selected = new Set();
@@ -190,11 +191,11 @@
   // Список правил мог перезагрузиться из другого источника, пока шло
   // выделение (SSE-инвалидация `singbox.router.rules`, чужое действие) —
   // индексы больше не гарантированно соответствуют выбранным чекбоксам.
-  // Сбрасываем выделение; при собственном bulk-apply selectMode уже false
-  // к моменту прихода нового $rules, поэтому условие там не сработает.
+  // Сбрасываем выделение; bulkBusy гейтит собственный bulk-apply: он помнит
+  // номера сам и мог начаться с ожидания идущего чтения.
   $effect(() => {
     const current = $rules;
-    if (selectMode && prevRulesRef !== undefined && current !== prevRulesRef) {
+    if (selectMode && !bulkBusy && prevRulesRef !== undefined && current !== prevRulesRef) {
       selectMode = false;
       selected = new Set();
       notifications.info(m.sb_router_rules_selection_reset());

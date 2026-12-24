@@ -7,6 +7,9 @@ import { notifyActionFailure } from '$lib/utils/failure';
  * Свежесть списков, строки которых сервер знает только по номеру. Пока после правки
  * список не перечитан, номер на экране может указывать на соседнюю строку, поэтому
  * такие правки идут через editRows: по устаревшему списку она ничего не отправляет.
+ * Идущее чтение и предыдущую правку она пережидает: отказ «список обновляется» человек
+ * получал бы и за чужую подсказку, и за вторую быструю правку. Сместиться номер за это
+ * время может, но сервер сверяет запись (expected) и соседнюю строку не тронет.
  *
  * read — запросы; вернуть надо функцию, которая раскладывает ответы по сторам.
  */
@@ -19,7 +22,8 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 
 	let latest: Promise<void> = Promise.resolve();
 	let seq = 0;
-	let editing = false;
+	/** Последняя правка; отказ в ней следующей не мешает. */
+	let edits: Promise<unknown> = Promise.resolve();
 
 	async function run(mine: number, quiet: boolean): Promise<void> {
 		try {
@@ -47,14 +51,22 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 
 	const loadAll = () => reload(false);
 
-	/** Правка по номеру строки с перечитыванием. Номер с устаревшего экрана не уходит на сервер. */
-	async function editRows<T>(change: () => Promise<T>): Promise<T> {
-		if (editing || get(loading)) throw new Error(m.singbox_list_refreshing());
+	/**
+	 * Правка по номеру строки с перечитыванием. Номер с устаревшего экрана не уходит на сервер.
+	 * change может начаться не сразу: номер и запись вызывающий запоминает до editRows.
+	 */
+	function editRows<T>(change: () => Promise<T>): Promise<T> {
+		const run = edits.then(() => editNow(change));
+		edits = run.catch(() => {});
+		return run;
+	}
+
+	async function editNow<T>(change: () => Promise<T>): Promise<T> {
+		while (get(loading)) await latest;
 		if (get(error) !== null) {
 			void reload(true);
 			throw new Error(m.singbox_list_outdated());
 		}
-		editing = true;
 		try {
 			const result = await change();
 			await loadAll();
@@ -63,8 +75,6 @@ export function createListFreshness(read: () => Promise<() => void>, settled?: (
 			// Отказ не значит, что ничего не изменилось: номера снова под вопросом.
 			void reload(true);
 			throw e;
-		} finally {
-			editing = false;
 		}
 	}
 

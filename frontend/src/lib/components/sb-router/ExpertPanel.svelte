@@ -566,9 +566,10 @@
     if (rulesSelected.size === 0 || rulesBulkBusy) return;
     rulesBulkBusy = true;
     try {
-      const expected = [...rulesSelected].map((i) => $storeRules[i]);
+      const indices = [...rulesSelected];
+      const expected = indices.map((i) => $storeRules[i]);
       await singboxRouterStore.editRows(async () => {
-        const { updated } = await api.singboxRouterBulkOutbound([...rulesSelected], value, expected);
+        const { updated } = await api.singboxRouterBulkOutbound(indices, value, expected);
         notifications.success(m.sb_router_expert_changed({ count: updated }));
         rulesSelectMode = false;
         rulesSelected = new Set();
@@ -719,14 +720,21 @@
     };
   }
 
+  // Строка переезжает сразу, как в handleMoveDnsRule: второе нажатие стрелки подряд
+  // считает номер от нового места, а не от того, которого на сервере уже нет.
   async function handleMoveRule(idx: number, dir: 'up' | 'down') {
     const to = dir === 'up' ? idx - 1 : idx + 1;
-    if (idx < 0 || idx >= $storeRules.length || to < 0 || to >= $storeRules.length) return;
-    if (isSystemRule($storeRules[idx]) || isSystemRule($storeRules[to])) return;
+    const snapshot = get(singboxRouterStore.rules);
+    if (idx < 0 || idx >= snapshot.length || to < 0 || to >= snapshot.length) return;
+    if (isSystemRule(snapshot[idx]) || isSystemRule(snapshot[to])) return;
+    const next = snapshot.slice();
+    const [moved] = next.splice(idx, 1);
+    next.splice(to, 0, moved);
+    singboxRouterStore.applyRules(next);
     try {
-      const moved = $storeRules[idx];
       await singboxRouterStore.editRows(() => api.singboxRouterMoveRule(idx, to, moved));
     } catch (e) {
+      singboxRouterStore.applyRules(snapshot);
       notifyFailure((message) => m.sb_router_common_error({ message }), e);
     }
   }
@@ -892,10 +900,10 @@
   }
 
   async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule) {
+    const edit = dnsRuleEdit;
+    if (edit === null) return;
     await singboxRouterStore.editRows(async () => {
-      if (dnsRuleEdit !== null) {
-        await api.singboxRouterUpdateDNSRule(dnsRuleEdit.index, rule, dnsRuleEdit.rule);
-      }
+      await api.singboxRouterUpdateDNSRule(edit.index, rule, edit.rule);
       dnsRuleEdit = null;
     });
   }

@@ -164,9 +164,10 @@
 		if (selected.size === 0 || bulkBusy) return;
 		bulkBusy = true;
 		try {
-			const expected = [...selected].map((i) => $storeRules[i]);
+			const indices = [...selected];
+			const expected = indices.map((i) => $storeRules[i]);
 			await fakeipConfig.editRows(async () => {
-				const { updated } = await api.singboxFakeIPBulkOutbound([...selected], value, expected);
+				const { updated } = await api.singboxFakeIPBulkOutbound(indices, value, expected);
 				notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
 				selectMode = false;
 				selected = new Set();
@@ -181,11 +182,11 @@
 	// Список правил мог перезагрузиться из другого источника, пока шло
 	// выделение (SSE-инвалидация, чужое действие) — индексы больше не
 	// гарантированно соответствуют выбранным чекбоксам. Сбрасываем выделение;
-	// при собственном bulk-apply selectMode уже false к моменту прихода
-	// нового $storeRules, поэтому условие там не сработает.
+	// bulkBusy гейтит собственный bulk-apply: он помнит номера сам и мог
+	// начаться с ожидания идущего чтения.
 	$effect(() => {
 		const current = $storeRules;
-		if (selectMode && prevRulesRef !== undefined && current !== prevRulesRef) {
+		if (selectMode && !bulkBusy && prevRulesRef !== undefined && current !== prevRulesRef) {
 			selectMode = false;
 			selected = new Set();
 			notifications.info(m.sb_router_rules_selection_reset());
