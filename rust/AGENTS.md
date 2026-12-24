@@ -99,7 +99,7 @@ downloaded by `scripts/fetch-shoes.sh` and checked against `scripts/shoes.SHA256
   builds for routers.
 - Never run the script for several architectures in parallel.
 
-Size budget: `awgm-core` for mipsel must stay ≤ 3 MiB (3145728 bytes); the script fails otherwise.
+Size budget: `awgm-core` for mipsel must stay ≤ 5 MiB (5242880 bytes); the script fails otherwise.
 Every dependency costs flash and RAM. A new crate needs a stated reason and a measured size delta
 in the PR; turn off default features; no TLS, no async runtime other than tokio, nothing that
 needs a C toolchain on MIPS (`ring`, `aws-lc`).

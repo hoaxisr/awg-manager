@@ -20,7 +20,7 @@ PKGS=("${BINS[@]/#/--package=}")
 MOD_PKGS=("${MODS[@]/#/--package=}")
 # -Z build-std ломается между nightly: дата закреплена.
 NIGHTLY="${NIGHTLY:-nightly-2026-12-10}"
-CORE_BUDGET=3145728 # бюджет ядра mipsel, байт (дизайн 2026-12-20)
+CORE_BUDGET=5242880 # бюджет ядра mipsel, байт (5 МиБ, владелец 2026-12-24)
 # Флаги размера для mips/mipsel (build-std). `panic = "abort"` в профиле: таблицы
 # раскрутки (force-unwind-tables) и backtrace в std нужны лишь символизированному стеку
 # при панике; сообщение паники и место (file:line) остаются. SHA-2 — компактный: развёрнутый
