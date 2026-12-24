@@ -1,21 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
-import { m } from '$lib/i18n';
 import FircStateCard from './FircStateCard.svelte';
 
 describe('FircStateCard: отказ операции с пакетом', () => {
 	afterEach(cleanup);
 
+	const noChecksum = 'Не удалось установить: в списке пакетов репозитория нет контрольной суммы, пакет не скачан';
 	it.each([
-		['с кодом — текстом из словаря', 'UPDATE_NO_CHECKSUM', m.settings_update_no_checksum()],
-		['без кода — как ответил сервер', undefined, 'opkg: сбой'],
-	])('%s', (_, errorCode, text) => {
+		['пакета нет, отказ с кодом', 'absent', 'UPDATE_NO_CHECKSUM', noChecksum],
+		['пакета нет, без кода — как ответил сервер', 'absent', undefined, 'Не удалось установить: opkg: сбой'],
+		['старая версия, отказ с кодом', 'unsupported', 'UPDATE_NO_CHECKSUM', noChecksum],
+		// Обновляли или удаляли — статус не говорит.
+		['старая версия, без кода', 'unsupported', undefined, 'Не выполнено: opkg: сбой'],
+	] as const)('%s', (_, state, errorCode, text) => {
 		render(FircStateCard, {
 			props: {
-				kind: 'unsupported',
+				kind: state,
 				status: {
-					state: 'unsupported',
+					state,
 					version: '1.3.0',
 					minVersion: '1.4.0',
 					selected: false,
@@ -26,6 +29,6 @@ describe('FircStateCard: отказ операции с пакетом', () => {
 				onaction: vi.fn(),
 			},
 		});
-		expect(screen.getByRole('alert')).toHaveTextContent(text);
+		expect(screen.getByRole('alert')).toHaveTextContent(new RegExp(`^${text}$`));
 	});
 });

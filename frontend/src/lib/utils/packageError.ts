@@ -1,4 +1,5 @@
 import { m } from '$lib/i18n';
+import type { FircStatus } from '$lib/types/firc';
 
 /** Отказ в установке пакета (панель, firc, Autolist) по коду; прочие коды — undefined. */
 export function packageErrorText(code: string | undefined): string | undefined {
@@ -10,4 +11,17 @@ export function packageErrorText(code: string | undefined): string | undefined {
 		default:
 			return undefined;
 	}
+}
+
+/**
+ * Отказ последней операции с пакетом firc; нет отказа — undefined. Какой была операция,
+ * статус не говорит: установкой её считаем, когда пакета нет или отказу дал код репозиторий.
+ */
+export function fircOpErrorText(st: FircStatus): string | undefined {
+	const { error, errorCode } = st.op;
+	if (!error) return undefined;
+	const reason = packageErrorText(errorCode) ?? error;
+	return st.state === 'absent' || errorCode
+		? m.firc_op_install_failed({ reason })
+		: m.failure_action({ action: m.failure_not_done(), reason });
 }

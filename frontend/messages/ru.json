@@ -6262,6 +6262,7 @@
 	"firc_runtime_installing": "Устанавливается…",
 	"firc_runtime_removing": "Удаляется…",
 	"firc_runtime_loading": "Загрузка статуса…",
+	"firc_op_install_failed": "Не удалось установить: {reason}",
 	"firc_runtime_install": "Установить AWGM Route",
 	"firc_runtime_remove": "Удалить AWGM Route",
 	"firc_runtime_dependency_warning": "Удалить пакет можно, когда AWGM Route остановлен.",

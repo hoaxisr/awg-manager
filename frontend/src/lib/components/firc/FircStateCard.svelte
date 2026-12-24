@@ -6,7 +6,7 @@
 	import { m } from '$lib/i18n';
 	import { Button, Card } from '$lib/components/ui';
 	import { AlertTriangle } from 'lucide-svelte';
-	import { packageErrorText } from '$lib/utils/packageError';
+	import { fircOpErrorText } from '$lib/utils/packageError';
 	import type { FircStatus } from '$lib/types/firc';
 
 	interface Props {
@@ -20,6 +20,7 @@
 	let { kind, status, busy = false, onaction }: Props = $props();
 
 	const locked = $derived(busy || status.op.busy);
+	const opError = $derived(fircOpErrorText(status));
 	const opLabel = $derived(
 		status.op.busyAction === 'upgrade'
 			? m.firc_runtime_upgrading()
@@ -50,7 +51,7 @@
 		{#if status.op.busy}
 			<progress class="op-progress" max="1" value={status.op.progress} aria-label={opLabel}></progress>
 		{/if}
-		{#if status.op.error}<p class="state-text state-error" role="alert">{packageErrorText(status.op.errorCode) ?? status.op.error}</p>{/if}
+		{#if opError}<p class="state-text state-error" role="alert">{opError}</p>{/if}
 
 		<div class="state-actions">
 			{#if kind === 'absent'}
