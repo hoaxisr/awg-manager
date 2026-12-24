@@ -230,7 +230,8 @@ async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin),
 /// Сокет и байты, прочитанные из него вместе с рукопожатием.
 type Conn<S> = (S, Bytes);
 
-/// Заголовки кадров WebSocket (RFC 6455 §5.2) в потоке клиента: pong браузер шлёт сам, данные — страница.
+/// Заголовки кадров WebSocket (RFC 6455 §5.2) в потоке клиента. Ввод пользователя идёт двоичными
+/// кадрами; pong браузер шлёт сам, текстовые (ack на вывод) — страница, и тоже без человека.
 #[derive(Default)]
 struct Frames {
     /// Начало заголовка, пришедшего не целиком, и сколько его есть.
@@ -241,13 +242,14 @@ struct Frames {
 }
 
 impl Frames {
-    /// Начался ли в `b` кадр данных. Негодный кадр — дело модуля; здесь после него данных уже не видно.
-    fn data(&mut self, mut b: &[u8]) -> bool {
-        let mut data = false;
+    /// Начался ли в `b` ввод: продолжение (opcode 0) не в счёт. Негодный кадр — дело модуля; здесь после него
+    /// ввода уже не видно.
+    fn input(&mut self, mut b: &[u8]) -> bool {
+        let mut input = false;
         loop {
             let body = usize::try_from(self.left).unwrap_or(usize::MAX).min(b.len());
             self.left -= body as u64;
-            let Some((&byte, rest)) = b[body..].split_first() else { return data };
+            let Some((&byte, rest)) = b[body..].split_first() else { return input };
             b = rest;
             self.head[self.have] = byte;
             self.have += 1;
@@ -273,19 +275,19 @@ impl Frames {
                 _ => self.head[2..2 + long].iter().fold(0, |n, b| n << 8 | u64::from(*b)),
             };
             self.have = 0;
-            data |= opcode <= 2;
+            input |= opcode == 2;
         }
     }
 }
 
 /// Байты в обе стороны до конца любой из них или входа `entry`: выход, обе закрыты. Кадра Close при этом нет —
-/// страница видит обрыв (1006). Данные клиента продлевают сессию, вывод модуля — нет.
+/// страница видит обрыв (1006). Ввод клиента продлевает сессию, вывод модуля — нет.
 async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStream>, entry: &Entry) {
     let ((mut cr, mut cw), (mut mr, mut mw)) = (c.split(), m.split());
     let mut touched = Instant::now();
     let mut frames = Frames::default();
     let touch = |b: &[u8]| {
-        if frames.data(b) && touched.elapsed() >= TOUCH_EVERY && let Some(l) = entry.lease() {
+        if frames.input(b) && touched.elapsed() >= TOUCH_EVERY && let Some(l) = entry.lease() {
             l.touch();
             touched = Instant::now();
         }
@@ -935,7 +937,7 @@ mod tests {
         x.fin().await;
     }
 
-    // Решение 6 плана входа. Мутации: продлевать и на выводе; и на pong; не продлевать вовсе → красный.
+    // Решение 6 плана входа. Мутации: продлевать и на выводе; и на pong; и на ack; не продлевать вовсе → красный.
     #[tokio::test]
     async fn proxy_client_input_slides_session() {
         let x = px().await;
@@ -949,9 +951,12 @@ mod tests {
         }
         for minutes in [10, 10, 10, 10, 10, 9] {
             pass(minutes * MIN).await;
-            // Pong браузер шлёт и без человека.
-            c.write_all(&frame_of(10, 0)).await.unwrap();
-            reads(&mut m, frame_of(10, 0)).await;
+            // Без человека: pong браузера и ack страницы на вывод.
+            let ack = [&[0x81, 0x80 | 17, 0, 0, 0, 0][..], br#"{"t":"ack","n":1}"#].concat();
+            for f in [frame_of(10, 0), ack] {
+                c.write_all(&f).await.unwrap();
+                reads(&mut m, f).await;
+            }
             m.write_all(b"o").await.unwrap();
             reads(&mut c, "o").await;
         }
@@ -998,11 +1003,11 @@ mod tests {
         soon(t).await.unwrap();
     }
 
-    // Мутации: служебные — тоже данные; данные — только двоичные → красный.
+    // Мутации: ввод — и служебные кадры; и текстовые; и продолжение → красный.
     #[test]
-    fn frames_only_data_opcodes_count() {
-        for (opcode, data) in [(0, true), (1, true), (2, true), (8, false), (9, false), (10, false)] {
-            assert_eq!(Frames::default().data(&frame_of(opcode, 3)), data, "{opcode}");
+    fn frames_only_binary_counts() {
+        for opcode in [0, 1, 2, 8, 9, 10] {
+            assert_eq!(Frames::default().input(&frame_of(opcode, 3)), opcode == 2, "{opcode}");
         }
     }
 
@@ -1013,10 +1018,10 @@ mod tests {
     fn frames_header_split_by_byte_and_long_lengths() {
         for (len, header) in [(0, 6), (125, 6), (126, 8), (300, 8), (65_535, 8), (65_536, 14), (70_000, 14)] {
             for opcode in [2, 10] {
-                let stream = [frame_of(opcode, len), frame_of(1, 0)].concat();
+                let stream = [frame_of(opcode, len), frame_of(2, 0)].concat();
                 let want = if opcode == 2 { vec![header, header + len + 6] } else { vec![header + len + 6] };
                 let mut f = Frames::default();
-                let at: Vec<usize> = (1..=stream.len()).filter(|n| f.data(&stream[n - 1..*n])).collect();
+                let at: Vec<usize> = (1..=stream.len()).filter(|n| f.input(&stream[n - 1..*n])).collect();
                 assert_eq!(at, want, "{opcode} {len}");
             }
         }
@@ -1027,7 +1032,7 @@ mod tests {
     fn frames_two_in_one_read() {
         let (pong, data) = (frame_of(10, 2), frame_of(2, 2));
         for (read, want) in [([&pong[..], &data].concat(), true), ([&data[..], &pong].concat(), true), ([&pong[..], &pong].concat(), false)] {
-            assert_eq!(Frames::default().data(&read), want);
+            assert_eq!(Frames::default().input(&read), want);
         }
     }
 
@@ -1036,7 +1041,7 @@ mod tests {
     fn frames_after_a_bad_one_do_not_count() {
         for bad in [&[0x82, 0][..], &[0x83, 0x80, 0, 0, 0, 0], &[0x8b, 0x80, 0, 0, 0, 0]] {
             let mut f = Frames::default();
-            assert!(!f.data(bad) && !f.data(&frame_of(2, 1)), "{bad:?}");
+            assert!(!f.input(bad) && !f.input(&frame_of(2, 1)), "{bad:?}");
         }
     }
 
