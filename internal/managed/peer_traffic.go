@@ -187,7 +187,7 @@ func (s *Service) ResetPeerTraffic(ctx context.Context, id, pubkey string) error
 	defer s.traffic.lockServer(id)()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 	if s.findPeerIndex(server, pubkey) < 0 {
 		return fmt.Errorf("peer not found: %s", pubkey)

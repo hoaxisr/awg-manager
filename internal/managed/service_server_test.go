@@ -652,8 +652,8 @@ func TestService_Create_FailsWhenPrivateKeyUnavailable(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected Create to fail when private key cannot be read")
 	}
-	if !strings.Contains(err.Error(), "read private key") {
-		t.Fatalf("expected read private key error, got: %v", err)
+	if !strings.Contains(err.Error(), "приватный ключ сервера не прочитан") {
+		t.Fatalf("expected private key error, got: %v", err)
 	}
 
 	if got := len(store.GetManagedServers()); got != 0 {

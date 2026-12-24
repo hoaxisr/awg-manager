@@ -375,7 +375,7 @@ func (s *Service) PresetsFor(ctx context.Context, serverNet *net.IPNet, segments
 func (s *Service) PeerPresets(ctx context.Context, id, dns string) (peersubnet.Presets, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return peersubnet.Presets{}, fmt.Errorf("managed server not found: %s", id)
+		return peersubnet.Presets{}, fmt.Errorf("сервер %s не найден", id)
 	}
 	dns, err := ValidatePeerDNS(dns)
 	if err != nil {

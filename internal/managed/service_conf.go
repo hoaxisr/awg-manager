@@ -18,7 +18,7 @@ import (
 func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost string) (string, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return "", fmt.Errorf("managed server not found: %s", id)
+		return "", fmt.Errorf("сервер %s не найден", id)
 	}
 
 	idx := s.findPeerIndex(server, pubkey)

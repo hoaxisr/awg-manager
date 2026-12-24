@@ -56,7 +56,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	// Find free index
 	idx, err := s.queries.WGServers.FindFreeIndex(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("find free index: %w", err)
+		return nil, fmt.Errorf("не удалось подобрать свободный номер интерфейса: %w", err)
 	}
 	ifaceName := fmt.Sprintf("Wireguard%d", idx)
 
@@ -73,7 +73,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	// Create interface via RCI — подтверждение свежим списком на весь поток.
 	iface, _, err := s.rciCreateInterface(ctx, ifaceName, false)
 	if err != nil {
-		return nil, fmt.Errorf("create interface: %w", err)
+		return nil, fmt.Errorf("интерфейс не создан: %w", err)
 	}
 
 	// Configure all properties in a single RCI call:
@@ -84,7 +84,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 		// берёт память без адреса.
 		s.queries.Interfaces.Invalidate(ifaceName)
 		s.cleanupInterface(ctx, iface)
-		return nil, fmt.Errorf("configure interface: %w", err)
+		return nil, fmt.Errorf("интерфейс не настроен: %w", err)
 	}
 	// Адрес и порт — в карту: метка «грязно», следующее чтение (проверка
 	// подсети следующего Create) берёт свежий список (П4, F546).
@@ -93,7 +93,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	// Enable NAT by default
 	if err := s.rciSetNAT(ctx, iface, true); err != nil {
 		s.cleanupInterface(ctx, iface)
-		return nil, fmt.Errorf("enable NAT: %w", err)
+		return nil, fmt.Errorf("NAT не включён: %w", err)
 	}
 
 	// Read the auto-generated private key from the kernel and fail-fast if
@@ -102,7 +102,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	privateKey, err := s.readCreatedServerPrivateKey(ctx, ifaceName)
 	if err != nil {
 		s.cleanupInterface(ctx, iface)
-		return nil, fmt.Errorf("read private key: %w", err)
+		return nil, fmt.Errorf("приватный ключ сервера не прочитан: %w", err)
 	}
 
 	// Generate/apply ASC params by default (backward-compatible) but allow
@@ -117,14 +117,14 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 		asc, err := s.generateDefaultASCParams(req.Mode)
 		if err != nil {
 			s.cleanupInterface(ctx, iface)
-			return nil, fmt.Errorf("generate ASC params: %w", err)
+			return nil, fmt.Errorf("параметры обфускации не созданы: %w", err)
 		}
 		if storedASC, err = s.applyASCParams(ctx, iface, asc); err != nil {
 			if !s.ascUnverified("create", ifaceName, err) {
 				s.cleanupInterface(ctx, iface)
-				return nil, fmt.Errorf("apply ASC params: %w", err)
+				return nil, fmt.Errorf("параметры обфускации не применены: %w", err)
 			}
-			unverified = fmt.Errorf("сервер %s создан, но ASC не сверен: %w", ifaceName, err)
+			unverified = fmt.Errorf("сервер %s создан, но параметры обфускации не сверены: %w", ifaceName, err)
 			storedASC = nil // что встало на роутере, неизвестно — дочитает MigrateServerASC
 		}
 	}
@@ -147,7 +147,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 	}
 	if err := s.settings.AddManagedServer(server); err != nil {
 		s.cleanupInterface(ctx, iface)
-		return nil, fmt.Errorf("save to storage: %w", err)
+		return nil, fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 
 	s.log.Info("managed server created", "interface", ifaceName, "address", req.Address, "port", req.ListenPort)
@@ -160,7 +160,7 @@ func (s *Service) Create(ctx context.Context, req CreateServerRequest) (*storage
 func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest) error {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	// Проверяем только изменённое: негодное значение из прежних версий не
@@ -197,7 +197,7 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 		// добавленный параллельно пир остался бы в прежней подсети (F1037).
 		defer s.LockPeerSubnets()()
 		if server, ok = s.settings.GetManagedServerByID(id); !ok {
-			return fmt.Errorf("managed server not found: %s", id)
+			return fmt.Errorf("сервер %s не найден", id)
 		}
 		if err := peersFitSubnet(server.Peers, req.Address, mask); err != nil {
 			return err
@@ -255,7 +255,7 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 			// Ответ мог потеряться после применения (таймаут) — новый адрес на
 			// роутере: метка «грязно» до снятия резервации, как в Create (Q1).
 			s.queries.Interfaces.Invalidate(server.InterfaceName)
-			return fmt.Errorf("update server: %w", err)
+			return fmt.Errorf("новые настройки не применены: %w", err)
 		}
 		// Новые адрес/порт — в запись кэша: по ней проверяются подсети (П4).
 		s.queries.Interfaces.Invalidate(server.InterfaceName)
@@ -280,7 +280,7 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 			// восстановимо повтором Update; явно логируем, чтобы не было тихо.
 			s.log.Warn("LAN ACL rebuild failed after subnet change; router/storage out of sync until next Update",
 				"error", err, "interface", server.InterfaceName, "newAddress", req.Address)
-			return fmt.Errorf("rebuild LAN ACL after subnet change: %w", err)
+			return fmt.Errorf("доступ к LAN-сегментам не настроен: %w", err)
 		}
 	}
 
@@ -306,7 +306,7 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateServerRequest
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("save to storage: %w", err)
+		return fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 
 	s.log.Info("managed server updated", "interface", server.InterfaceName, "address", req.Address, "port", req.ListenPort)
@@ -342,7 +342,7 @@ func (s *Service) natStaticTargets(ctx context.Context) ([]string, error) {
 	}
 	wan, err := s.queries.Routes.GetDefaultGatewayInterface(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("internet-only требует WAN (нет дефолт-маршрута): %w", err)
+		return nil, fmt.Errorf("режиму «Только интернет» нужен выход в интернет, а маршрут по умолчанию не прочитан: %w", err)
 	}
 	return []string{wan}, nil
 }
@@ -365,7 +365,7 @@ func (s *Service) applyNATModeRaw(ctx context.Context, iface query.Confirmed, mo
 	switch mode {
 	case "full":
 		if err := s.rciSetNAT(ctx, iface, true); err != nil {
-			return nil, fmt.Errorf("set NAT: %w", err)
+			return nil, fmt.Errorf("NAT не включён: %w", err)
 		}
 		if len(prevWANs) > 0 { // только если ранее реально ставили static (internet-only)
 			if err := s.removeStaticNATs(ctx, iface, prevWANs); err != nil {
@@ -375,7 +375,7 @@ func (s *Service) applyNATModeRaw(ctx context.Context, iface query.Confirmed, mo
 				if rbErr := s.rciSetNAT(ctx, iface, false); rbErr != nil {
 					s.log.Warn("full rollback: disable NAT failed", "error", rbErr, "interface", ifaceName)
 					s.appLog.Warn("nat", ifaceName, "откат `ip nat` не удался: "+rbErr.Error())
-					return nil, errors.Join(err, fmt.Errorf("откат ip nat: %w", rbErr))
+					return nil, errors.Join(err, fmt.Errorf("вернуть прежний NAT не удалось: %w", rbErr))
 				}
 				return nil, err
 			}
@@ -415,16 +415,16 @@ func (s *Service) applyNATModeRaw(ctx context.Context, iface query.Confirmed, mo
 			}
 			if err := s.rciSetStaticNAT(ctx, iface, wan, true); err != nil {
 				rollback()
-				return nil, fmt.Errorf("set static NAT (%s): %w", t, err)
+				return nil, fmt.Errorf("NAT на выходе %s не включён: %w", t, err)
 			}
 			applied = append(applied, t)
 		}
 		if len(applied) == 0 {
-			return nil, fmt.Errorf("internet-only: ни одного выхода для static NAT нет в NDMS")
+			return nil, fmt.Errorf("режим «Только интернет»: ни одного из его выходов в интернет на роутере нет")
 		}
 		if err := s.rciSetNAT(ctx, iface, false); err != nil {
 			rollback()
-			return nil, fmt.Errorf("disable NAT: %w", err)
+			return nil, fmt.Errorf("NAT не выключен: %w", err)
 		}
 		// Хвосты прошлого включения, не попавшие в новый список целей.
 		for _, w := range prevWANs {
@@ -445,7 +445,7 @@ func (s *Service) applyNATModeRaw(ctx context.Context, iface query.Confirmed, mo
 			}
 		}
 		if err := s.rciSetNAT(ctx, iface, false); err != nil {
-			return nil, fmt.Errorf("disable NAT: %w", err)
+			return nil, fmt.Errorf("NAT не выключен: %w", err)
 		}
 		return nil, nil
 	default:
@@ -458,7 +458,7 @@ func (s *Service) SetNATMode(ctx context.Context, id, mode string) error {
 	defer s.LockNATMode()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 	iface, err := s.requireServer(ctx, server.InterfaceName)
 	if err != nil {
@@ -475,7 +475,7 @@ func (s *Service) SetNATMode(ctx context.Context, id, mode string) error {
 		sv.NATStaticWAN = "" // источник правды теперь список
 		return nil
 	}); err != nil {
-		return fmt.Errorf("save to storage: %w", err)
+		return fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 	s.log.Info("managed server NAT mode changed", "interface", server.InterfaceName, "mode", mode)
 	return nil
@@ -506,16 +506,16 @@ func (s *Service) removeStaticNATs(ctx context.Context, iface query.Confirmed, s
 		// нечего», иначе `ip static` остаются сиротами (F556, решение 4).
 		wan, err := s.queries.Routes.GetDefaultGatewayInterface(ctx)
 		if err != nil {
-			return fmt.Errorf("remove static NAT: WAN по умолчанию: %w", err)
+			return fmt.Errorf("прежний NAT не снят, выход по умолчанию не прочитан: %w", err)
 		}
 		if wan == "" {
-			return fmt.Errorf("remove static NAT: WAN по умолчанию не определён")
+			return fmt.Errorf("прежний NAT не снят: выход по умолчанию не определён")
 		}
 		wans = []string{wan}
 	}
 	present, err := s.confirmWANs(ctx, wans)
 	if err != nil {
-		return fmt.Errorf("remove static NAT: %w", err)
+		return fmt.Errorf("прежний NAT не снят: %w", err)
 	}
 	for _, w := range wans {
 		wan, ok := present[w]
@@ -533,7 +533,7 @@ func (s *Service) removeStaticNATs(ctx context.Context, iface query.Confirmed, s
 func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	iface, ok, err := s.confirmServer(ctx, server.InterfaceName)
@@ -554,7 +554,7 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 		}
 	} else {
 		if err := s.rciInterfaceDown(ctx, iface); err != nil {
-			return fmt.Errorf("interface down: %w", err)
+			return fmt.Errorf("интерфейс не выключен: %w", err)
 		}
 	}
 
@@ -569,7 +569,7 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 func (s *Service) RestartOrStart(ctx context.Context, id string) error {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	iface, err := s.requireServer(ctx, server.InterfaceName)
@@ -583,7 +583,7 @@ func (s *Service) RestartOrStart(ctx context.Context, id string) error {
 
 	if wasUp {
 		if err := s.rciInterfaceDown(ctx, iface); err != nil {
-			return fmt.Errorf("interface down: %w", err)
+			return fmt.Errorf("интерфейс не выключен: %w", err)
 		}
 		time.Sleep(1200 * time.Millisecond)
 	}
@@ -615,12 +615,12 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	defer s.LockNATMode()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	iface, present, err := s.confirmServer(ctx, server.InterfaceName)
 	if err != nil {
-		return fmt.Errorf("delete: %w", err)
+		return fmt.Errorf("сервер не удалён: %w", err)
 	}
 	if present {
 		// Disable NAT if enabled — best-effort. NAT cleanup is opportunistic;
@@ -650,7 +650,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		// retry the cleanup from.
 		if err := s.rciDeleteInterface(ctx, iface); err != nil {
 			s.appLog.Warn("delete", server.InterfaceName, fmt.Sprintf("Failed to delete NDMS interface: %v", err))
-			return fmt.Errorf("delete interface: %w", err)
+			return fmt.Errorf("интерфейс не удалён: %w", err)
 		}
 	} else {
 		s.appLog.Info("delete", server.InterfaceName, "интерфейса нет в NDMS — снимать нечего, удаляем запись")
@@ -658,7 +658,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 
 	// Delete from storage
 	if err := s.settings.DeleteManagedServer(id); err != nil {
-		return fmt.Errorf("delete from storage: %w", err)
+		return fmt.Errorf("сервер не удалён из настроек: %w", err)
 	}
 	s.traffic.forgetServer(server.InterfaceName)
 
@@ -693,7 +693,7 @@ func (s *Service) List() []storage.ManagedServer {
 func (s *Service) Get(id string) (*storage.ManagedServer, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return nil, fmt.Errorf("managed server not found: %s", id)
+		return nil, fmt.Errorf("сервер %s не найден", id)
 	}
 	return server, nil
 }
@@ -702,12 +702,12 @@ func (s *Service) Get(id string) (*storage.ManagedServer, error) {
 func (s *Service) GetStats(ctx context.Context, id string) (*ManagedServerStats, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return nil, fmt.Errorf("managed server not found: %s", id)
+		return nil, fmt.Errorf("сервер %s не найден", id)
 	}
 
 	wgServer, err := s.queries.WGServers.Get(ctx, server.InterfaceName)
 	if err != nil {
-		return nil, fmt.Errorf("get runtime data: %w", err)
+		return nil, fmt.Errorf("состояние сервера не прочитано: %w", err)
 	}
 	// WGServers.Get — кэш на 30 с; живые поля пиров — из PeerStore, его
 	// держит тёплым поллер метрик (тот же класс, что F476 у системных
@@ -829,13 +829,13 @@ func (s *Service) readCreatedServerPrivateKey(ctx context.Context, ifaceName str
 	for attempt := 1; attempt <= createPrivateKeyReadAttempts; attempt++ {
 		kernelName := s.resolveKernelName(ctx, ifaceName)
 		if kernelName == "" {
-			lastErr = fmt.Errorf("kernel interface name is not available yet")
+			lastErr = fmt.Errorf("имя интерфейса в ядре ещё неизвестно")
 		} else {
 			pk, err := readKernelPrivateKeyWith(ctx, kernelName, s.wgRun)
 			if err != nil {
 				lastErr = err
 			} else if strings.TrimSpace(pk) == "" {
-				lastErr = fmt.Errorf("empty private key returned for %s", kernelName)
+				lastErr = fmt.Errorf("ключ интерфейса %s пуст", kernelName)
 			} else {
 				return strings.TrimSpace(pk), nil
 			}
@@ -850,7 +850,7 @@ func (s *Service) readCreatedServerPrivateKey(ctx context.Context, ifaceName str
 		case <-time.After(createPrivateKeyReadDelay):
 		}
 	}
-	return "", fmt.Errorf("cannot read private key after %d attempts: %w", createPrivateKeyReadAttempts, lastErr)
+	return "", fmt.Errorf("попыток %d: %w", createPrivateKeyReadAttempts, lastErr)
 }
 
 // permitRule — одно правило permit (src→dst) для ACL; seg — имя сегмента dst.
@@ -883,7 +883,7 @@ func resolveLANSegmentsPlan(addr, mask string, peerNets, segments []string, brid
 func lanACLSources(addr, mask string, nets []string) ([]*net.IPNet, error) {
 	cidr, err := parseManagedSubnet(addr, mask)
 	if err != nil {
-		return nil, fmt.Errorf("peer subnet: %w", err)
+		return nil, fmt.Errorf("подсеть сервера: %w", err)
 	}
 	parsed, err := parseCIDRs(nets)
 	if err != nil {
@@ -907,7 +907,7 @@ func segmentRules(srcs []*net.IPNet, segments []string, bridges []query.LANBridg
 		}
 		segCidr, err := parseManagedSubnet(b.Address, b.Mask)
 		if err != nil {
-			return nil, fmt.Errorf("segment %q subnet: %w", seg, err)
+			return nil, fmt.Errorf("подсеть сегмента «%s»: %w", seg, err)
 		}
 		dsts = append(dsts, segCidr)
 	}
@@ -931,7 +931,7 @@ func parseCIDRs(cidrs []string) ([]*net.IPNet, error) {
 	for _, c := range cidrs {
 		_, n, err := net.ParseCIDR(c)
 		if err != nil {
-			return nil, fmt.Errorf("remote subnet %q: %w", c, err)
+			return nil, fmt.Errorf("сеть за клиентом %s: %w", c, err)
 		}
 		out = append(out, n)
 	}
@@ -993,7 +993,7 @@ func (s *Service) applyLANSegmentsRaw(ctx context.Context, iface query.Confirmed
 	}
 	bridges, err := s.lanBridges(ctx)
 	if err != nil {
-		return fmt.Errorf("list LAN bridges: %w", err)
+		return fmt.Errorf("список LAN-сегментов не прочитан: %w", err)
 	}
 	plan, err := resolveLANSegmentsPlan(addr, mask, peerNets, segments, bridges)
 	if err != nil {
@@ -1034,12 +1034,12 @@ func (s *Service) applyLANSegmentsRaw(ctx context.Context, iface query.Confirmed
 		// Дубль толерируем (как SetPermitAllACL): чтение могло отстать от
 		// записи — состояние роутера уже совпадает с планом, падать не за что.
 		if err := aclCmd.ACLPermitIP(ctx, acl, r.srcSub, r.srcMask, r.dstSub, r.dstMask); err != nil && !command.IsACLDuplicate(err) {
-			return fmt.Errorf("permit %s/%s → %s: %w", r.srcSub, r.srcMask, r.seg, err)
+			return fmt.Errorf("доступ %s/%s → %s не открыт: %w", r.srcSub, r.srcMask, r.seg, err)
 		}
 	}
 	for _, r := range stale {
 		if err := aclCmd.ACLRemovePermitIP(ctx, acl, r.srcSub, r.srcMask, r.dstSub, r.dstMask); err != nil {
-			return fmt.Errorf("remove %s/%s → %s: %w", r.srcSub, r.srcMask, r.seg, err)
+			return fmt.Errorf("доступ %s/%s → %s не закрыт: %w", r.srcSub, r.srcMask, r.seg, err)
 		}
 	}
 	if len(plan) == 0 || (exists && bound) {
@@ -1145,7 +1145,7 @@ func (s *Service) SetLANSegments(ctx context.Context, id string, segments []stri
 	defer s.LockPeerSubnets()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 	iface, err := s.requireServer(ctx, server.InterfaceName)
 	if err != nil {
@@ -1158,7 +1158,7 @@ func (s *Service) SetLANSegments(ctx context.Context, id string, segments []stri
 		sv.LANSegments = segments
 		return nil
 	}); err != nil {
-		return fmt.Errorf("save to storage: %w", err)
+		return fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 	s.log.Info("managed server LAN segments changed", "interface", server.InterfaceName, "segments", segments)
 	segs := strings.Join(segments, ", ")

@@ -22,7 +22,7 @@ func (s *Service) SetPolicy(ctx context.Context, id, policy string) error {
 	}
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	// No-op shortcut runs before profile-list validation so a repeat

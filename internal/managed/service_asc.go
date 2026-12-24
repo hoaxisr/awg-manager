@@ -17,7 +17,7 @@ import (
 func (s *Service) GetASCParams(ctx context.Context, id string) (json.RawMessage, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return nil, fmt.Errorf("managed server not found: %s", id)
+		return nil, fmt.Errorf("сервер %s не найден", id)
 	}
 
 	return s.queries.WGServers.GetASCParams(ctx, server.InterfaceName, osdetect.AtLeast(5, 1))
@@ -29,7 +29,7 @@ func (s *Service) GetASCParams(ctx context.Context, id string) (json.RawMessage,
 func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMessage) error {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 	if err := validateASCParamsRequired(params); err != nil {
 		return err
