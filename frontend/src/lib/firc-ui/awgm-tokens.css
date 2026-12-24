@@ -16,18 +16,29 @@
 	--green: var(--color-success);
 	--yellow: var(--color-warning);
 	--yellow-bright: var(--color-warning);
+	--orange: var(--color-warning);
 	--blue: var(--color-info);
 	--shadow-popover: var(--shadow);
 }
 
-/* awgm: имена классов mt-c совпадают с утилитами Skeleton (@layer utilities) и
-   с общими классами панели (app.css, lib/styles). Внутри копии чужие правила
-   снимаются до умолчаний браузера — под них mt-c и свёрстан. Специфичность
-   (0,1,1): выше классов панели (0,1,0), ниже scoped-стилей копии
-   (.chip.svelte-xxx — 0,2,0). Список — по skeletonClassGuard.test.ts; новое
-   совпадение после синхронизации — дописать. */
-:where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del, .card, .badge, .bulk-bar, .bulk-count, .empty-state, .table-wrap, .mark):not(html) {
-	all: revert;
+/* awgm: имена классов mt-c совпадают с утилитами Tailwind и Skeleton (@layer
+   utilities) и с общими классами панели (app.css, lib/styles). Внутри копии чужие
+   правила снимаются до умолчаний браузера — под них mt-c и свёрстан; псевдоэлементы
+   — тоже: `.del::before` у Skeleton рисует «−». Специфичность (0,1,1): выше классов
+   панели (0,1,0), ниже scoped-стилей копии (.chip.svelte-xxx — 0,2,0). Полноту
+   списка держит skeletonClassGuard.test.ts; новое совпадение после синхронизации
+   — дописать. */
+:where(.firc-ui) :is(.chip, .label, .checkbox, .kbd, .placeholder, .table, .del, .card, .badge, .bulk-bar, .bulk-count, .empty-state, .table-wrap, .mark, .ring):not(html) {
+	&,
+	&::before,
+	&::after {
+		all: revert;
+	}
+}
+
+/* awgm: контур логотипа — SVG: all: revert снял бы и его атрибуты (fill, stroke). */
+:where(.firc-ui) .outline:not(html) {
+	outline: revert;
 }
 
 /* awgm: слой плавающих элементов копии — см. FircUiRoot. Сам клики не ловит,

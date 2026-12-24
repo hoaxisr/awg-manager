@@ -17,7 +17,9 @@
 
 - `FircUiRoot.svelte`, `awgm-tokens.css` — свои файлы: корень вместо App/AppLayout
   (вкладки панели, без истории браузера, тосты → уведомления панели), токены mt-c
-  → переменные панели, сброс классов, совпавших с утилитами Skeleton, слой
+  → переменные панели, сброс классов (и их `::before`/`::after`), совпавших с утилитами
+  Tailwind, Skeleton и с классами панели — полноту держит `skeletonClassGuard.test.ts`;
+  состояния `.chip` панели исключают копию сами (`src/app.css`), слой
   `.firc-ui-layer` (fixed, `--z-modal`) для порталов bits-ui, оверлеев и подсказок:
   z-index mt-c (15–51) внутри страницы проигрывает вкладкам и шапке панели.
 - `data/tunnels-bridge.svelte.ts` (свой файл) и `modules/tunnels/TunnelsView.svelte` — стор
@@ -32,6 +34,7 @@
   в `Portal` (в mt-c рисуются на месте).
 - `modules/groups/components/GroupIcon.svelte` — чёрные значки реестра выворачиваются в
   белые только на тёмной теме: у mt-c светлой нет.
+- `components/ui/Kbd.svelte` — цвета клавиш из токенов: на светлой теме текст был тёмным на тёмном.
 - `utils/fetcher.ts` — база `/api/firc/v1`, без `X-Firc-Token`, 401 → `api.notifyUnauthorized()`.
 - `modules/groups/lists.svelte.ts` — поток синхронизации без токена, 401 → сессия панели.
 - `data/locale.svelte.ts` — язык из настройки панели.
@@ -44,4 +47,3 @@
 `.confirm`, `.footer`… перекрашивают одноимённые классы панели.
 
 Копия не линтится (`eslint.config.js`) и не сканируется Tailwind (`@source not` в `src/app.css`).
-Прирост сборки при снятии: +273 КБ gz (+929 КБ несжато).

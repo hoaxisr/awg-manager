@@ -1,9 +1,12 @@
 // Правки панели в вендор-копии фронта mt-c (src/lib/firc-ui, метки awgm:).
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import postcss, { type Rule } from 'postcss';
+import { compile } from 'svelte/compiler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { api } from '$lib/api/client';
+import { fircUiScope } from '$lib/firc-ui-scope';
 import { fetcher } from '$lib/firc-ui/utils/fetcher';
 import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
 
@@ -171,10 +174,37 @@ describe('firc-ui: правки панели', () => {
 		expect(css).toMatch(/\.firc-ui-layer\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-modal\)[^}]*pointer-events:\s*none/);
 	});
 
-	it('светлая тема: чёрные значки не выворачиваются в белые, жёлтый текст — цвет панели', () => {
-		const icon = readFileSync(join(COPY, 'modules/groups/components/GroupIcon.svelte'), 'utf8');
-		expect(icon).toMatch(/:global\(\[data-theme="dark"\]\) \.monochrome\s*\{\s*filter: invert\(1\)/);
-		expect(copyCss()['awgm-tokens.css']).toContain('--yellow-bright: var(--color-warning);');
+	it('чёрный значок выворачивается в белый только на тёмной теме', () => {
+		// Как в сборке: компиляция svelte, потом привязка к .firc-ui (vite.config.ts).
+		const file = join(COPY, 'modules/groups/components/GroupIcon.svelte');
+		const { css } = compile(readFileSync(file, 'utf8'), { filename: file, css: 'external' });
+		const built = postcss([fircUiScope()]).process(css!.code, { from: `${file}?svelte&type=style&lang.css` });
+		const inverts: string[] = [];
+		built.root.walkDecls('filter', (d) => void inverts.push((d.parent as Rule).selector));
+		expect(inverts).toHaveLength(1);
+		const hash = css!.code.match(/\.(svelte-[\w-]+)/)![1];
+		for (const theme of ['dark', 'light']) {
+			const page = new DOMParser().parseFromString(
+				`<html data-theme="${theme}"><body><div class="firc-ui"><img class="monochrome ${hash}"></div></body></html>`,
+				'text/html',
+			);
+			expect(page.querySelector('img')!.matches(inverts[0]), theme).toBe(theme === 'dark');
+		}
+	});
+
+	// Токены mt-c, рассчитанные на тёмный фон: на светлой теме ими пишут текст.
+	it('жёлтый и оранжевый текст копии — цвет предупреждения панели', () => {
+		const decls = new Map<string, string>();
+		postcss.parse(copyCss()['awgm-tokens.css']).walkRules('.firc-ui', (r) => r.walkDecls((d) => void decls.set(d.prop, d.value)));
+		for (const token of ['--yellow', '--yellow-bright', '--orange']) expect(decls.get(token), token).toBe('var(--color-warning)');
+	});
+
+	it('клавиши подсказок: фон и рамка меняются с темой', () => {
+		const { css } = compile(readFileSync(join(COPY, 'components/ui/Kbd.svelte'), 'utf8'), { css: 'external' });
+		const colours: string[] = [];
+		postcss.parse(css!.code).walkDecls(/^(background|border|color)$/, (d) => void colours.push(d.value));
+		expect(colours).toHaveLength(3);
+		for (const c of colours) expect(c).toMatch(/var\(--/);
 	});
 
 	it('настройки открываются без самообновления mt-c (обновляет установщик панели)', async () => {
