@@ -47,3 +47,4 @@ export { default as RadioGroup } from './RadioGroup.svelte';
 export { default as RowMenu } from './RowMenu.svelte';
 export { default as RowMenuItem } from './RowMenuItem.svelte';
 export { default as SparkBars } from './SparkBars.svelte';
+export { default as SaveBar } from './SaveBar.svelte';
