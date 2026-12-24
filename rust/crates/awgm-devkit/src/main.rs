@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use awgm_devkit::auth::{AuthSeed, FakeAuth, Scheme};
+use awgm_devkit::auth::{AuthSeed, FakeAuth, Scheme, random_bytes};
 use awgm_devkit::{FakeNdms, KN1810, Reply, SPOOL_FILE, push_hook_line};
 use awgm_proto::catalog::{Archive, Catalog, Entry, FILE_URL_DEV_ONLY};
 use awgm_proto::manifest::{self, Manifest};
@@ -310,21 +310,15 @@ fn on_created(root: &Path, id: &str) {
     }
 }
 
-fn random16() -> [u8; 16] {
-    let mut b = [0u8; 16];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").expect("/dev/urandom"), &mut b).expect("/dev/urandom");
-    b
-}
-
 /// Вызов новой сессии `/auth`: 16 случайных байт в hex.
 fn random_challenge() -> String {
-    random16().iter().map(|x| format!("{x:02x}")).collect()
+    random_bytes::<16>().iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Фейки `up` (В1): RCI отдаёт `Bridge0` с `127.0.0.1` и `ip http port` фейка `/auth` в
 /// running-config; созданные в RCI записи получают устройство и хук под `root`.
 async fn start_fakes(root: PathBuf, scheme: Scheme) -> (FakeNdms, FakeAuth) {
-    let auth = FakeAuth::start(LOGIN, PASSWORD, scheme, AuthSeed { challenge: random_challenge, salt: random16(), nonce: random16 }).await;
+    let auth = FakeAuth::start(LOGIN, PASSWORD, scheme, AuthSeed { challenge: random_challenge, salt: random_bytes(), nonce: random_bytes }).await;
     let ndms = FakeNdms::start(KN1810).await;
     ndms.set_iface("Bridge0", json!({"address": "127.0.0.1"}));
     let rc = json!({"message": ["! $$$ Model: KN-1810", format!("ip http port {}", auth.addr().port()), "!"]}).to_string();
