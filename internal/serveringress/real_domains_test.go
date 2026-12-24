@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -584,6 +586,44 @@ func TestReset_OtherServiceClosed(t *testing.T) {
 			r.wantOpen("перезапуск демона", tc.want)
 		})
 	}
+}
+
+// Сброс VLESS снимает его прикрытие со всех доменов работающего Telegram-прокси:
+// иначе они отвечают посетителю ошибкой, пока прокси не перезапустят.
+// Правка: не звать dropTgCoverLocked.
+func TestResetVless_DropsTelegramCover(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com")))
+	r.startTg(true)
+	covered := func() (names []string) {
+		files, err := filepath.Glob(filepath.Join(r.dir, "tproxy", "config*.json"))
+		r.must(err)
+		if len(files) != 2 {
+			t.Fatalf("файлов серверов %v, ждали два", files)
+		}
+		for _, f := range files {
+			raw, err := os.ReadFile(f)
+			r.must(err)
+			if strings.Contains(string(raw), "public_upstream") {
+				names = append(names, filepath.Base(f))
+			}
+		}
+		return names
+	}
+	if got := covered(); len(got) != 2 {
+		t.Fatalf("до сброса прикрытие у %v, ждали у обоих доменов", got)
+	}
+	res, err := r.ResetVless(t.Context(), ResetOptions{})
+	r.must(err)
+	if got := covered(); len(got) != 0 || len(res.Warnings) != 0 {
+		t.Errorf("после сброса прикрытие у %v, предупреждения %v", got, res.Warnings)
+	}
+	if !r.tg.GetInternalConfig().Enabled {
+		t.Error("сброс VLESS выключил Telegram-прокси")
+	}
+	r.wantOpen("сброс", "a:t b:t v:")
 }
 
 // Общий домен, закрытый у оставшейся службы, после сброса закрыт. Остановленный

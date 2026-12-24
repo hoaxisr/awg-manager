@@ -3106,6 +3106,20 @@ func (c *Coordinator) cleanupKeenDNSForResetLocked(
 	return deleted, skipped, warnings
 }
 
+// dropTgCoverLocked возвращает доменам работающего Telegram-прокси встроенную
+// страницу: прикрытием служил VLESS, которого больше нет.
+func (c *Coordinator) dropTgCoverLocked(txID string, cfg tgwebproxy.Config) error {
+	cfg.CoverUpstream = ""
+	id, err := c.tgSvc.PrepareCandidate(txID, cfg)
+	if err != nil {
+		return err
+	}
+	if err := c.tgSvc.CommitPrepared(id); err != nil {
+		return errors.Join(err, c.tgSvc.RollbackPrepared(id))
+	}
+	return c.tgSvc.FinalizePrepared(id)
+}
+
 // ResetVless resets only the VLESS server (and REALITY + VLESS routes in Dispatcher)
 // back to factory defaults while keeping any active Telegram server running.
 // If Telegram is inactive, CDN Dispatcher and its Keenetic hooks are fully reset as well.
@@ -3173,6 +3187,11 @@ func (c *Coordinator) ResetVless(ctx context.Context, opts ResetOptions) (ResetR
 			}
 		} else {
 			res.DispatcherReset = true
+		}
+		if tgNeedsDisp && tgCfg.CoverUpstream != "" {
+			if err := c.dropTgCoverLocked(txID, tgCfg); err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("домены Telegram-прокси ещё ведут посетителей на сброшенный VLESS (%v) — остановите и запустите Telegram-прокси", err))
+			}
 		}
 
 		if opts.DeleteKeenDNS {

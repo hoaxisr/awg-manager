@@ -1568,11 +1568,11 @@ func TestCoverUpstreamReachesEveryEndpoint(t *testing.T) {
 	if err := svc.UpdateConfig(Config{
 		Scenario: ScenarioDual, NetworkPreset: PresetCDNStatic,
 		Secret:    "0123456789abcdef0123456789abcdef",
-		Endpoints: []WebProxyEndpoint{ep("one", 8084, ""), ep("two", 18084, ""), ep("three", 18094, own)},
+		Endpoints: []WebProxyEndpoint{ep("one", 8084, ""), ep("two", 18084, ""), ep("three", 18094, own), ep("four", 18104, "none")},
 	}); err != nil {
 		t.Fatalf("UpdateConfig: %v", err)
 	}
-	want := map[string]string{"config.json": cover, "config_two.json": cover, "config_three.json": own}
+	want := map[string]string{"config.json": cover, "config_two.json": cover, "config_three.json": own, "config_four.json": ""}
 	check := func(when string) {
 		t.Helper()
 		for name, upstream := range want {
@@ -1596,6 +1596,14 @@ func TestCoverUpstreamReachesEveryEndpoint(t *testing.T) {
 		t.Fatalf("StartConfigured: %v", err)
 	}
 	check("запуск")
+	tx, err := svc.PrepareCandidate("tx-cover", svc.GetInternalConfig())
+	if err != nil {
+		t.Fatalf("PrepareCandidate: %v", err)
+	}
+	if err := svc.CommitPrepared(tx); err != nil {
+		t.Fatalf("CommitPrepared: %v", err)
+	}
+	check("мастер и запуск из панели")
 }
 
 func TestMux_HotRebindListenPortAndBusyPortPreservesOldListener(t *testing.T) {
