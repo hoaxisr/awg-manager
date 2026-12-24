@@ -5168,7 +5168,7 @@
 	"api_server_error": "Server error ({status})",
 	"api_server_error_text": "Server error ({status}): {text}",
 	"api_bad_response": "Invalid server response ({status})",
-	"api_entry_changed": "The list has changed and this position now holds a different entry — find yours in the refreshed list and try again",
+	"api_entry_changed": "the list has changed and this position now holds a different entry — find yours in the refreshed list and try again",
 	"api_request_error": "Request error ({status})",
 	"api_connection_lost": "Connection lost",
 	"api_conflict_rejected": "Conflict: the operation was rejected (409)",
