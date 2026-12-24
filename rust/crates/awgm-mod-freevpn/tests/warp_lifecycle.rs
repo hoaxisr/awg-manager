@@ -1521,6 +1521,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
             is_warp: true,
             owned: true,
             running: false,
+            default_route: false,
             protected: false,
             protect_reason: String::new(),
         })
@@ -1650,6 +1651,7 @@ fn warp_item4_partial_config_patch() {
         ConfigPatch {
             auto_rename: Some(false),
             warp_api_route: Some(Some(route.clone())),
+            scan_interface: None,
             awg: None,
         },
     )
@@ -1663,6 +1665,7 @@ fn warp_item4_partial_config_patch() {
         ConfigPatch {
             auto_rename: None,
             warp_api_route: None,
+            scan_interface: None,
             awg: Some(AwgParamsPatch {
                 signature_profile: Some("custom".to_owned()),
                 jc: Some(7),
@@ -2277,6 +2280,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
             is_warp: true,
             owned: true,
             running: false,
+            default_route: false,
             protected: false,
             protect_reason: String::new(),
         })
@@ -3179,4 +3183,67 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         let pending_ids: Vec<&str> = disk.pending_retire.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(pending_ids, ["old-free"]);
     }
+}
+
+// B37: частичное обновление `config.scanInterface` сохраняется и сбрасывается пустой строкой.
+#[test]
+fn warp_item4_config_patch_preserves_scan_interface() {
+    let mut data = ModuleData::default();
+    let p1: ConfigPatch = serde_json::from_str(r#"{"scanInterface":"opkgtun3"}"#).unwrap();
+    let c1 = warp::apply_config_patch(&mut data, p1).unwrap();
+    assert_eq!(c1.scan_interface, "opkgtun3");
+
+    // Правка autoRename не сбрасывает scanInterface.
+    let p2: ConfigPatch = serde_json::from_str(r#"{"autoRename":false}"#).unwrap();
+    let c2 = warp::apply_config_patch(&mut data, p2).unwrap();
+    assert!(!c2.auto_rename);
+    assert_eq!(c2.scan_interface, "opkgtun3");
+
+    // Пустая строка сбрасывает на маршрут по умолчанию.
+    let p3: ConfigPatch = serde_json::from_str(r#"{"scanInterface":""}"#).unwrap();
+    let c3 = warp::apply_config_patch(&mut data, p3).unwrap();
+    assert!(c3.scan_interface.is_empty());
+}
+
+// B15, B18, B42: удаление аккаунта проверяет занятость ключей обоих слотов (включая чужие
+// туннели по `publicKey`) и переносит и основной слот, и `scan_account` в `pending_retire`.
+#[test]
+fn warp_delete_accounts_retires_primary_and_scan_slot() {
+    let primary = sample_official_account("prim-del", "tok-p", [23u8; 32]);
+    let scan_slot = sample_official_account("scan-del", "tok-s", [24u8; 32]);
+    let mut data = ModuleData {
+        account: Some(primary),
+        scan_account: Some(scan_slot.clone()),
+        ..ModuleData::default()
+    };
+
+    // Если ключ scan_account занят чужим туннелем (B18) — отказ 409 key_in_use и данные не тронуты.
+    let busy_tunnels = vec![TunnelRef {
+        mode: TargetMode::Kernel,
+        id: "t-scan1".to_owned(),
+        name: "Manual WARP".to_owned(),
+        iface: "opkgtun1".to_owned(),
+        endpoint: "162.159.192.1:2408".to_owned(),
+        address_v4: "172.16.0.3".to_owned(),
+        local_public_key: scan_slot.public_key.clone(),
+        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
+        is_warp: true,
+        owned: false,
+        running: true,
+        default_route: false,
+        protected: true,
+        protect_reason: "foreign".to_owned(),
+    }];
+    let err = warp::delete_account(&mut data, &busy_tunnels).unwrap_err();
+    assert_eq!(err.code(), "freevpn.key_in_use");
+    assert!(data.account.is_some());
+    assert!(data.scan_account.is_some());
+    assert!(data.pending_retire.is_empty());
+
+    // Когда оба ключа свободны — оба аккаунта очищаются и уходят в долговечный `pending_retire`.
+    warp::delete_account(&mut data, &[]).unwrap();
+    let ids: Vec<&str> = data.pending_retire.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, vec!["prim-del", "scan-del"]);
+    assert!(data.account.is_none());
+    assert!(data.scan_account.is_none());
 }

@@ -16,14 +16,17 @@ use crate::fetch::{FetchError, FetchRoute};
 
 pub use crate::warp_import::parse_account_import;
 pub use conf::{
-    ConfOptions, ExportRequest, ExportResult, build_conf_with_options, check_signature_packets,
-    cps_to_raw, derive_warp_tunnel_name, export_conf, export_tunnel_conf, is_valid_colo_code,
-    normalize_awg_params, normalize_config, normalize_content_padding, validate_awg_params,
+    ConfOptions, ExportRequest, ExportResult, MAX_SCAN_SIGNATURE_RAW_BYTES, NESTED_SIGNATURE_MAX,
+    adaptive_search_seconds, build_conf_with_options, check_signature_packets, cps_to_raw,
+    current_unix_u32, derive_warp_tunnel_name, export_conf, export_tunnel_conf, fill_os_random,
+    fit_signature, fit_signature_runtime, is_valid_colo_code, normalize_awg_params,
+    normalize_config, normalize_content_padding, normalize_filters, sanitize_iface_name,
+    signature_hex, signature_hex_runtime, validate_awg_params, validate_scan_iface_name,
 };
 pub use ops::{
-    ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap,
-    SwapOptions, WarpCreatePlan, apply_config_patch, check_address_available,
-    check_owned_warp_target_exact, delete_account, import_account, list_targets,
+    ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap, SwapOptions, WarpCreatePlan,
+    apply_config_patch, check_address_available, check_owned_warp_target_exact, delete_account,
+    import_account, list_targets, may_interrupt_owners, pick_non_colliding_ipv4,
     prepare_create_reuse_account, set_address,
 };
 pub(crate) use ops::{
@@ -38,6 +41,7 @@ pub use validate::{
     alt_api_base_for, bare_ip_host, canonical_base64, is_disallowed_relay_ip,
     is_disallowed_relay_literal_ip, is_valid_registration_id, keypair_from_secret_bytes,
     normalize_relay_base_url, normalize_tunnel_ipv4, public_key_of, valid_endpoint,
+    valid_ipv4_endpoint,
 };
 
 /// Публичный ключ серверов Cloudflare WARP.
@@ -470,7 +474,31 @@ pub struct AwgParamsPatch {
     pub disable_cookies: Option<bool>,
 }
 
-/// Конфигурация модуля `freevpn` (только WARP).
+/// Фильтры подбора узлов ручного сканера WARP.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Filters {
+    #[serde(default)]
+    pub protocol: Protocol,
+    #[serde(default)]
+    pub exclude_colos: Vec<String>,
+    #[serde(default)]
+    pub allowed_countries: Vec<String>,
+    #[serde(default)]
+    pub max_rtt_ms: u32,
+    #[serde(default)]
+    pub require_telegram: bool,
+    #[serde(default)]
+    pub max_candidates: u32,
+    #[serde(default)]
+    pub ports: Vec<u16>,
+    #[serde(default)]
+    pub adaptive: bool,
+    #[serde(default)]
+    pub search_seconds: u32,
+}
+
+/// Конфигурация модуля `freevpn` (WARP + сканер и маскировка).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FreeVpnConfig {
@@ -478,6 +506,9 @@ pub struct FreeVpnConfig {
     pub auto_rename: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp_api_route: Option<FetchRoute>,
+    /// Явное имя интерфейса ядра (`link.kernel`) для сканера; пусто — маршрут по умолчанию.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scan_interface: String,
     #[serde(default)]
     pub awg: AwgParams,
 }
@@ -491,6 +522,7 @@ impl Default for FreeVpnConfig {
         Self {
             auto_rename: true,
             warp_api_route: None,
+            scan_interface: String::new(),
             awg: AwgParams::default(),
         }
     }
@@ -504,6 +536,8 @@ pub struct ConfigPatch {
     pub auto_rename: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub warp_api_route: Option<Option<FetchRoute>>,
+    #[serde(default)]
+    pub scan_interface: Option<String>,
     #[serde(default)]
     pub awg: Option<AwgParamsPatch>,
 }
@@ -534,9 +568,24 @@ pub struct TunnelRef {
     pub is_warp: bool,
     pub owned: bool,
     pub running: bool,
+    #[serde(default)]
+    pub default_route: bool,
     pub protected: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub protect_reason: String,
+}
+
+/// Доступный маршрут для выбора интерфейса сканирования (`name` = `link.kernel`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRef {
+    pub name: String,
+    pub label: String,
+    pub kind: String,
+    pub up: bool,
+    pub default_route: bool,
+    pub tunnel_id: String,
+    pub tunnel_mode: TargetMode,
 }
 
 /// Источник параметров маскировки для копирования в настройках.
@@ -560,6 +609,9 @@ pub struct TargetsSnapshot {
     pub targets: Vec<TunnelRef>,
     pub obfuscation_sources: Vec<ObfuscationSource>,
     pub used_ipv4: Vec<String>,
+    pub routes: Vec<RouteRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_route_tunnel_id: Option<String>,
 }
 
 /// Параметры регистрации WARP (`POST /account/register`).

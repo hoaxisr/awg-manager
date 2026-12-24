@@ -2,6 +2,8 @@
 //! именование туннелей и экспорт конфигурации WARP.
 
 use std::fmt;
+use std::io::Read;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -9,13 +11,48 @@ use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 
 use super::ops::{resolve_awg_for_conf, validate_account_for_conf};
-use super::validate::{hex_decode, valid_endpoint};
+use super::validate::{hex_decode, hex_encode, valid_endpoint};
 use super::{
-    AwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, FreeVpnConfig, MAX_CPS_RAND_TAG_BYTES,
+    AwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, Filters, FreeVpnConfig, MAX_CPS_RAND_TAG_BYTES,
     MAX_CPS_RAW_BYTES, MAX_SIGNATURE_CHARS, Protocol, TargetMode, WARP_JITTER_KEEPALIVE,
     WARP_KEEPALIVE_TIMEOUT, WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY,
     WARP_REJECT_AFTER_TIME, WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT, WarpAccount,
 };
+
+/// Потолок сырого пакета `I1..I5` при работе внутри внешнего туннеля WARP (MTU 1280).
+pub const NESTED_SIGNATURE_MAX: usize = 1200;
+
+/// Потолок сырого пакета `I1..I5` во входном конфиге `c-core/warpscout`.
+pub const MAX_SCAN_SIGNATURE_RAW_BYTES: usize = 1400;
+
+const ADAPTIVE_SEARCH_DEFAULT_SEC: u32 = 30;
+const ADAPTIVE_SEARCH_MIN_SEC: u32 = 12;
+const ADAPTIVE_SEARCH_MAX_SEC: u32 = 120;
+const MAX_FILTER_CANDIDATES: u32 = 20_000;
+const MAX_FILTER_RTT_MS: u32 = 600_000;
+const MAX_IFACE_LEN: usize = 15;
+
+/// Заполняет буфер криптографически случайными байтами из `/dev/urandom`.
+pub fn fill_os_random(buf: &mut [u8]) -> Result<(), FreeVpnError> {
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let mut file = std::fs::File::open("/dev/urandom").map_err(|e| {
+        FreeVpnError::Storage(format!(
+            "системный генератор случайных чисел недоступен: {e}"
+        ))
+    })?;
+    file.read_exact(buf)
+        .map_err(|e| FreeVpnError::Storage(format!("не удалось получить случайные байты: {e}")))
+}
+
+/// Текущая метка времени Unix (32-битная) для CPS-тега `<t>`.
+pub fn current_unix_u32() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
 
 /// Проверяет и нормализует `ContentPaddingAddition` (`0..=65535` или `min-max`).
 pub fn normalize_content_padding(raw: &str) -> Result<String, FreeVpnError> {
@@ -52,6 +89,16 @@ pub fn normalize_content_padding(raw: &str) -> Result<String, FreeVpnError> {
 pub fn cps_to_raw<F>(spec: &str, now_unix: u32, mut fill_random: F) -> Result<Vec<u8>, FreeVpnError>
 where
     F: FnMut(&mut [u8]),
+{
+    try_cps_to_raw(spec, now_unix, |buf| {
+        fill_random(buf);
+        Ok(())
+    })
+}
+
+fn try_cps_to_raw<F>(spec: &str, now_unix: u32, mut fill_random: F) -> Result<Vec<u8>, FreeVpnError>
+where
+    F: FnMut(&mut [u8]) -> Result<(), FreeVpnError>,
 {
     let spec = spec.trim();
     if spec.is_empty() {
@@ -123,7 +170,7 @@ where
                     )));
                 }
                 let mut buf = vec![0u8; n];
-                fill_random(&mut buf);
+                fill_random(&mut buf)?;
                 match tag.as_str() {
                     "rc" => {
                         const LETTERS: &[u8] =
@@ -187,6 +234,9 @@ pub fn normalize_awg_params(mut a: AwgParams) -> AwgParams {
     if a.jc > 128 {
         a.jc = 128;
     }
+    if a.jmin > 1280 {
+        a.jmin = 1280;
+    }
     if a.jmax < a.jmin {
         a.jmax = a.jmin;
     }
@@ -234,8 +284,196 @@ pub fn validate_awg_params(mut input: AwgParams) -> Result<AwgParams, FreeVpnErr
 }
 
 pub fn normalize_config(mut c: FreeVpnConfig) -> FreeVpnConfig {
+    c.scan_interface = sanitize_iface_name(&c.scan_interface);
     c.awg = normalize_awg_params(c.awg);
     c
+}
+
+/// Нормализует имя сетевого интерфейса ядра Linux (`1..=15` безопасных ASCII); невалидное -> `""`.
+pub fn sanitize_iface_name(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.len() > MAX_IFACE_LEN
+        || s == "."
+        || s == ".."
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return String::new();
+    }
+    s.to_owned()
+}
+
+/// Строгая проверка имени интерфейса сканирования (пустая строка допустима — маршрут по умолчанию).
+pub fn validate_scan_iface_name(raw: &str) -> Result<String, FreeVpnError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let clean = sanitize_iface_name(trimmed);
+    if clean.is_empty() {
+        return Err(FreeVpnError::InvalidInput(
+            "некорректное имя интерфейса сканирования (допустимо до 15 символов [A-Za-z0-9._-])"
+                .to_owned(),
+        ));
+    }
+    Ok(clean)
+}
+
+/// Бюджет адаптивного подбора маскировки в секундах (12..=120, по умолчанию 30).
+pub fn adaptive_search_seconds(f: &Filters) -> u32 {
+    if f.search_seconds == 0 {
+        ADAPTIVE_SEARCH_DEFAULT_SEC
+    } else {
+        f.search_seconds
+            .clamp(ADAPTIVE_SEARCH_MIN_SEC, ADAPTIVE_SEARCH_MAX_SEC)
+    }
+}
+
+fn normalize_code_list(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let code = item.trim().to_ascii_uppercase();
+        if code.is_empty() || code.len() > 7 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            continue;
+        }
+        if !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    out
+}
+
+/// Нормализует фильтры сканера (коды ДЦ/стран, порты, потолок кандидатов, бюджет adaptive).
+pub fn normalize_filters(mut f: Filters) -> Filters {
+    f.exclude_colos = normalize_code_list(f.exclude_colos);
+    f.allowed_countries = normalize_code_list(f.allowed_countries);
+    let mut ports = Vec::new();
+    for p in f.ports {
+        if p > 0 && !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    f.ports = ports;
+    if f.max_candidates > MAX_FILTER_CANDIDATES {
+        f.max_candidates = MAX_FILTER_CANDIDATES;
+    }
+    if f.max_rtt_ms > MAX_FILTER_RTT_MS {
+        f.max_rtt_ms = MAX_FILTER_RTT_MS;
+    }
+    if f.protocol == Protocol::Wg {
+        f.adaptive = false;
+    }
+    if f.adaptive {
+        f.search_seconds = adaptive_search_seconds(&f);
+    }
+    f
+}
+
+/// Преобразует `I1..I5` в 5 hex-строк сырых байтов для `stdin` процесса `awgm-warpscout`.
+pub fn signature_hex<F>(
+    awg: &AwgParams,
+    now_unix: u32,
+    mut fill_random: F,
+) -> Result<[String; 5], FreeVpnError>
+where
+    F: FnMut(&mut [u8]),
+{
+    let specs = [&awg.i1, &awg.i2, &awg.i3, &awg.i4, &awg.i5];
+    let mut out = std::array::from_fn(|_| String::new());
+    for (idx, spec) in specs.into_iter().enumerate() {
+        let raw = cps_to_raw(spec, now_unix, &mut fill_random)
+            .map_err(|e| FreeVpnError::InvalidInput(format!("I{}: {e}", idx + 1)))?;
+        if !raw.is_empty() {
+            out[idx] = hex_encode(&raw);
+        }
+    }
+    Ok(out)
+}
+
+/// Подгоняет `I1..I5` под потолок `max_raw` байт (для маршрута через внешний WARP с MTU 1280).
+pub fn fit_signature<F>(
+    mut awg: AwgParams,
+    max_raw: usize,
+    now_unix: u32,
+    mut fill_random: F,
+) -> Result<AwgParams, FreeVpnError>
+where
+    F: FnMut(&mut [u8]),
+{
+    let slots = [
+        &mut awg.i1,
+        &mut awg.i2,
+        &mut awg.i3,
+        &mut awg.i4,
+        &mut awg.i5,
+    ];
+    for (idx, spec) in slots.into_iter().enumerate() {
+        let raw = cps_to_raw(spec, now_unix, &mut fill_random)
+            .map_err(|e| FreeVpnError::InvalidInput(format!("сигнатура I{}: {e}", idx + 1)))?;
+        if raw.len() > max_raw {
+            *spec = format!("<b 0x{}>", hex_encode(&raw[..max_raw]));
+        }
+    }
+    Ok(awg)
+}
+
+/// Разворачивает `I1..I5` в 5 hex-строк для `awgm-warpscout` с реальным временем (`<t>`)
+/// и `/dev/urandom` (`<r>/<rc>/<rd>`), проверяя потолок сырого пакета `max_raw` байт.
+pub fn signature_hex_runtime(
+    awg: &AwgParams,
+    max_raw: usize,
+) -> Result<[String; 5], FreeVpnError> {
+    let now_unix = current_unix_u32();
+    let specs = [&awg.i1, &awg.i2, &awg.i3, &awg.i4, &awg.i5];
+    let mut out = std::array::from_fn(|_| String::new());
+    for (idx, spec) in specs.into_iter().enumerate() {
+        let raw = try_cps_to_raw(spec, now_unix, fill_os_random).map_err(|e| match e {
+            FreeVpnError::InvalidInput(msg) => {
+                FreeVpnError::InvalidInput(format!("I{}: {msg}", idx + 1))
+            }
+            other => other,
+        })?;
+        if raw.len() > max_raw {
+            return Err(FreeVpnError::InvalidInput(format!(
+                "сигнатура I{} ({} байт) превышает предел сканера ({max_raw} байт)",
+                idx + 1,
+                raw.len()
+            )));
+        }
+        if !raw.is_empty() {
+            out[idx] = hex_encode(&raw);
+        }
+    }
+    Ok(out)
+}
+
+/// Подгоняет `I1..I5` под потолок `max_raw` байт с реальным временем и `/dev/urandom`.
+pub fn fit_signature_runtime(
+    mut awg: AwgParams,
+    max_raw: usize,
+) -> Result<AwgParams, FreeVpnError> {
+    let now_unix = current_unix_u32();
+    let slots = [
+        &mut awg.i1,
+        &mut awg.i2,
+        &mut awg.i3,
+        &mut awg.i4,
+        &mut awg.i5,
+    ];
+    for (idx, spec) in slots.into_iter().enumerate() {
+        let raw = try_cps_to_raw(spec, now_unix, fill_os_random).map_err(|e| match e {
+            FreeVpnError::InvalidInput(msg) => {
+                FreeVpnError::InvalidInput(format!("сигнатура I{}: {msg}", idx + 1))
+            }
+            other => other,
+        })?;
+        if raw.len() > max_raw {
+            *spec = format!("<b 0x{}>", hex_encode(&raw[..max_raw]));
+        }
+    }
+    Ok(awg)
 }
 
 /// Опции сборки `.conf` без привязки к версии прошивки.

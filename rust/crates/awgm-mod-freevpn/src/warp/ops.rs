@@ -10,13 +10,15 @@ use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::warp_import::parse_account_import;
 
-use super::conf::{derive_warp_tunnel_name, normalize_config, validate_awg_params};
+use super::conf::{
+    derive_warp_tunnel_name, normalize_config, validate_awg_params, validate_scan_iface_name,
+};
 use super::validate::{
     bare_ip_host, canonical_base64, normalize_tunnel_ipv4, public_key_of, valid_endpoint,
 };
 use super::{
     AwgParams, ConfigPatch, DEFAULT_TUNNEL_IPV4, FreeVpnConfig, LicenseWarning, ObfuscationSource,
-    Protocol, PublicWarpAccount, TargetMode, TargetsSnapshot, TunnelAccount, TunnelRef,
+    Protocol, PublicWarpAccount, RouteRef, TargetMode, TargetsSnapshot, TunnelAccount, TunnelRef,
     WARP_PEER_PUBLIC_KEY, WarpAccount,
 };
 
@@ -115,6 +117,42 @@ pub(crate) fn check_key_free(
     })
 }
 
+/// Допустим ли узкий фолбэк сканирования ключом владельцев: ключ ничей или у ровно одного
+/// незащищённого собственного туннеля (чужие и защищённые туннели не прерываются).
+pub fn may_interrupt_owners(owners: &[TunnelRef]) -> bool {
+    owners.is_empty() || (owners.len() == 1 && owners[0].owned && !owners[0].protected)
+}
+
+/// Выбирает свободный локальный IPv4 из `172.16.0.2..=254` / `172.16.1.2..=254` для отдельного
+/// аккаунта сканера или нового туннеля без коллизии с существующими туннелями.
+pub fn pick_non_colliding_ipv4(preferred: &str, used_ipv4: &[String], avoid: &[&str]) -> String {
+    let mut occupied = BTreeSet::new();
+    for ip in used_ipv4 {
+        if let Some(host) = bare_ip_host(ip) {
+            occupied.insert(host);
+        }
+    }
+    for ip in avoid {
+        if let Some(host) = bare_ip_host(ip) {
+            occupied.insert(host);
+        }
+    }
+    if let Some(host) = bare_ip_host(preferred)
+        && !occupied.contains(&host)
+    {
+        return host;
+    }
+    for sub in 0u8..=1 {
+        for last in 2u8..=254 {
+            let cand = format!("172.16.{sub}.{last}");
+            if !occupied.contains(&cand) {
+                return cand;
+            }
+        }
+    }
+    "172.16.0.3".to_owned()
+}
+
 /// Проверяет, что IPv4-адрес не занят ни одним туннелем ядра (B14).
 pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<(), FreeVpnError> {
     let Some(cand_host) = bare_ip_host(candidate) else {
@@ -166,6 +204,8 @@ pub fn list_targets(
     mut targets: Vec<TunnelRef>,
     mut obfuscation_sources: Vec<ObfuscationSource>,
     used_ipv4: &[String],
+    wan_routes: Vec<RouteRef>,
+    default_wan_iface: &str,
 ) -> TargetsSnapshot {
     targets.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.name.cmp(&b.name)));
     obfuscation_sources.sort_by(|a, b| {
@@ -180,10 +220,60 @@ pub fn list_targets(
             used_set.insert(host);
         }
     }
+    let default_route_tunnel_id = targets
+        .iter()
+        .find(|t| t.default_route && t.running)
+        .map(|t| t.id.clone());
+    let default_wan = default_wan_iface.trim();
+    let mut seen_routes = BTreeSet::new();
+    let mut routes: Vec<RouteRef> = Vec::new();
+    for mut wan in wan_routes {
+        let name = wan.name.trim().to_owned();
+        if name.is_empty() || !seen_routes.insert(name.clone()) {
+            continue;
+        }
+        wan.name = name;
+        wan.default_route =
+            default_route_tunnel_id.is_none() && !default_wan.is_empty() && wan.name == default_wan;
+        routes.push(wan);
+    }
+    for t in &targets {
+        if t.protected || t.iface.trim().is_empty() || !seen_routes.insert(t.iface.clone()) {
+            continue;
+        }
+        let is_default = (t.default_route && t.running)
+            || (default_route_tunnel_id.is_none()
+                && !default_wan.is_empty()
+                && t.iface == default_wan);
+        routes.push(RouteRef {
+            name: t.iface.clone(),
+            label: if t.name.trim().is_empty() {
+                t.iface.clone()
+            } else {
+                t.name.clone()
+            },
+            kind: if t.is_warp {
+                "warp".to_owned()
+            } else {
+                "tunnel".to_owned()
+            },
+            up: t.running,
+            default_route: is_default,
+            tunnel_id: t.id.clone(),
+            tunnel_mode: t.mode,
+        });
+    }
+    routes.sort_by(|a, b| {
+        b.up.cmp(&a.up)
+            .then_with(|| b.default_route.cmp(&a.default_route))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     TargetsSnapshot {
         targets,
         obfuscation_sources,
         used_ipv4: used_set.into_iter().collect(),
+        routes,
+        default_route_tunnel_id,
     }
 }
 
@@ -324,8 +414,8 @@ pub fn set_address(
     Ok(public)
 }
 
-/// Локальное удаление аккаунта WARP с проверкой занятости ключа (B15, B18–B19); регистрация
-/// уходит в `pending_retire`.
+/// Локальное удаление основного аккаунта WARP и отдельного слота сканера с проверкой
+/// занятости ключей (B15, B18–B19); обе регистрации уходят в долговечный `pending_retire`.
 pub fn delete_account(
     data: &mut ModuleData,
     tunnels: &[TunnelRef],
@@ -339,9 +429,21 @@ pub fn delete_account(
             "удаление снимет его регистрацию у Cloudflare; сначала удалите туннели",
         )?;
     }
+    if let Some(scan_acct) = &data.scan_account {
+        check_key_free(
+            tunnels,
+            &data.tunnel_accounts,
+            &scan_acct.public_key,
+            "ключ дополнительной учётной записи сканера",
+            "удаление снимет его регистрацию у Cloudflare; сначала удалите туннели",
+        )?;
+    }
     data.pending_key = None;
     if let Some(prev) = data.account.take() {
         data.push_pending_retire(prev);
+    }
+    if let Some(prev_scan) = data.scan_account.take() {
+        data.push_pending_retire(prev_scan);
     }
     Ok(())
 }
@@ -357,6 +459,9 @@ pub fn apply_config_patch(
     }
     if let Some(route_opt) = patch.warp_api_route {
         cfg.warp_api_route = route_opt;
+    }
+    if let Some(raw_iface) = patch.scan_interface {
+        cfg.scan_interface = validate_scan_iface_name(&raw_iface)?;
     }
     if let Some(awg_patch) = patch.awg {
         let mut awg = cfg.awg;
