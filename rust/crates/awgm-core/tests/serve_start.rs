@@ -546,7 +546,7 @@ fn put_catalog(t: &TmpDir, version: &str) -> PathBuf {
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
     let h = "0".repeat(64);
     let c = serde_json::json!({"version": version, "modules": [{
-        "name": "aa", "title": {"ru": "Альфа", "en": "Alpha"}, "description": {"ru": "", "en": ""}, "requires": [],
+        "name": "aa", "title": {"ru": "Альфа", "en": "Alpha"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
         "archives": {"mipsel": {"url": "https://h/a.tar.zst", "size": 1, "unpackedSize": 1, "sha256": h}}
     }]});
     std::fs::write(&f, c.to_string()).unwrap();

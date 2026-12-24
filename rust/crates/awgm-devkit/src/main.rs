@@ -121,7 +121,8 @@ fn catalog(version: &str, base: &str, dir: &Path) -> Result<Catalog, String> {
             if m.name.as_str() != name || m.version != version {
                 return Err(format!("{}: модуль {} версии {}, а нужен {name} версии {version}", mf.display(), m.name, m.version));
             }
-            let e = Entry { name: m.name, title: m.title, description: m.description, requires: m.requires.modules, archives: BTreeMap::new() };
+            let group = m.group.ok_or_else(|| format!("{}: нужно поле group", mf.display()))?;
+            let e = Entry { name: m.name, title: m.title, description: m.description, group, requires: m.requires.modules, archives: BTreeMap::new() };
             mods.insert(name.to_owned(), e);
         }
         let mp = dir.join(format!("{stem}.meta"));
@@ -576,6 +577,7 @@ async fn ndms(args: &[&str]) -> Result<(), String> {
 mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
+    use awgm_proto::manifest::ShellSection;
 
     fn hello() -> ModuleName {
         "hello".parse().unwrap()
@@ -758,7 +760,7 @@ mod tests {
     /// Архив-заглушка модуля `name` под `arch`: манифест и `.meta` — как у `pack-modules.sh`.
     fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
         let src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
-            "executors": [], "requires": {"modules": requires, "kmod": false}, "capabilities": [], "resources": [],
+            "executors": [], "requires": {"modules": requires, "kmod": false}, "group": "home", "capabilities": [], "resources": [],
             "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
         let raw = dir.join("src.json");
         std::fs::write(&raw, src.to_string()).unwrap();
@@ -808,7 +810,25 @@ mod tests {
         }
     }
 
-    // B1. Мутация: второй архив заводит строку модуля заново → первый потерян, красный.
+    // Компонент без группы каталог выпуска не примет. Мутация: убрать `group` у одного из манифестов →
+    // красный.
+    #[test]
+    fn module_manifests_name_a_group() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut seen = Vec::new();
+        for e in std::fs::read_dir(crates).unwrap() {
+            let f = e.unwrap().path().join("manifest.json");
+            if f.is_file() {
+                let m = Manifest::parse(stamp(&f, VERSION).unwrap().as_bytes()).unwrap();
+                assert!(m.group.is_some(), "{}: нет group", f.display());
+                seen.push(m.name.to_string());
+            }
+        }
+        assert!(seen.iter().any(|n| n == "firc"), "{seen:?}");
+    }
+
+    // B1. Мутации: второй архив заводит строку модуля заново → первый потерян; группа — константа, а не
+    // поле манифеста → красный.
     #[test]
     fn catalog_from_archives() {
         let d = TmpDir::new("cat");
@@ -822,6 +842,7 @@ mod tests {
             name: name.parse().unwrap(),
             title: l("М", "M"),
             description: l("О", "D"),
+            group: ShellSection::Home,
             requires,
             archives: archs.iter().map(|a| ((*a).to_owned(), ar(&format!("{name}-{a}")))).collect(),
         };
@@ -833,13 +854,19 @@ mod tests {
     #[test]
     fn catalog_refuses_bad_input() {
         type Case = (&'static str, &'static str, fn(&Path), &'static str);
-        let cases: [Case; 10] = [
+        let cases: [Case; 11] = [
             ("версия", "0.0.1", |_| {}, "aa.manifest.json: модуль aa версии"),
             ("чужой манифест", VERSION, |d| {
                 put_archive(d, "bb", "mips", &[]);
                 std::fs::copy(d.join("bb.manifest.json"), d.join("aa.manifest.json")).unwrap();
             }, "aa.manifest.json: модуль bb версии"),
             ("нет манифеста", VERSION, |d| std::fs::remove_file(d.join("aa.manifest.json")).unwrap(), "aa.manifest.json: "),
+            ("нет group", VERSION, |d| {
+                let p = d.join("aa.manifest.json");
+                let mut m: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+                m.as_object_mut().unwrap().remove("group").unwrap();
+                std::fs::write(p, m.to_string()).unwrap();
+            }, "aa.manifest.json: нужно поле group"),
             ("нет .meta", VERSION, |d| std::fs::remove_file(d.join("aa-mips.meta")).unwrap(), "aa-mips.meta: "),
             ("битая .meta", VERSION, |d| std::fs::write(d.join("aa-mips.meta"), "2 70").unwrap(), "aa-mips.meta: нужно"),
             ("недописанный архив", VERSION, |d| std::fs::write(d.join("aa-mips.tar.zst"), "a").unwrap(), "aa-mips.tar.zst: 1 байт, а в .meta — 2"),

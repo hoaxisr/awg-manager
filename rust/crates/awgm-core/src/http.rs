@@ -1154,7 +1154,7 @@ mod tests {
         let h = "0".repeat(64);
         let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
         let entry = |n: &str, ru: &str, arch: &str| {
-            json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "requires": [],
+            json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
                 "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
         };
         let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});

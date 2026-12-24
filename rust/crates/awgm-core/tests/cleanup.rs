@@ -191,7 +191,7 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     let ar = json!({"url": "https://127.0.0.1:1/a", "size": 1, "unpackedSize": 1, "sha256": "0".repeat(64)});
     let text = json!({"ru": "А", "en": "A"});
     let catalog = json!({"version": awgm_proto::VERSION, "modules": [
-        {"name": "aa", "title": text, "description": text, "requires": [], "archives": {std::env::consts::ARCH: ar}}
+        {"name": "aa", "title": text, "description": text, "group": "system", "requires": [], "archives": {std::env::consts::ARCH: ar}}
     ]});
     write(x.t.join("root/opt/lib/awg-manager/catalog.json"), &catalog.to_string());
     x.core_json(json!({"schema": 1, "exclusive": {"routing": "aa", "dns": "bb"}}));

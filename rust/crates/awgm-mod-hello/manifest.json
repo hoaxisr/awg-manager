@@ -5,6 +5,7 @@
   "bin": "awgm-mod-hello",
   "executors": [],
   "requires": {"modules": [], "kmod": false},
+  "group": "system",
   "capabilities": ["tunnels.read"],
   "resources": ["hello.note"],
   "streams": [],

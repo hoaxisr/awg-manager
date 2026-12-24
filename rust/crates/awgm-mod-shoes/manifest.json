@@ -5,6 +5,7 @@
   "bin": "awgm-mod-shoes",
   "executors": [{"name": "shoes", "path": "bin/shoes"}],
   "requires": {"modules": [], "kmod": false},
+  "group": "rules",
   "exclusive": {"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]},
   "capabilities": ["tunnels.read", "ndms.read", "ndms.write"],
   "resources": ["shoes.model", "shoes.state"],

@@ -1171,7 +1171,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     fn catalog_of(mods: &[(&str, &str, &[&str])]) -> Catalog {
         let ar = json!({"url": "https://h/a?key=SECRET", "size": 7, "unpackedSize": 9, "sha256": "0".repeat(64)});
         let entry = |(n, arch, req): &(&str, &str, &[&str])| {
-            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "requires": req, "archives": {*arch: ar}})
+            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req, "archives": {*arch: ar}})
         };
         let c = json!({"version": crate::VERSION, "modules": mods.iter().map(entry).collect::<Vec<_>>()});
         Catalog::parse(c.to_string().as_bytes()).unwrap()

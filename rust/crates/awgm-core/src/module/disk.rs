@@ -1105,7 +1105,7 @@ mod tests {
     fn catalog_json(version: &str, url: &str) -> String {
         let h = "0".repeat(64);
         serde_json::json!({"version": version, "modules": [{
-            "name": "aa", "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "requires": [],
+            "name": "aa", "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
             "archives": {"mipsel": {"url": url, "size": 1, "unpackedSize": 1, "sha256": h}}
         }]})
         .to_string()
