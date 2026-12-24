@@ -23,18 +23,18 @@ func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost str
 
 	idx := s.findPeerIndex(server, pubkey)
 	if idx < 0 {
-		return "", fmt.Errorf("peer not found: %s", pubkey)
+		return "", fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 	}
 	peer := server.Peers[idx]
 
 	// Get server public key from RCI
 	serverInfo, err := s.queries.WGServers.Get(ctx, server.InterfaceName)
 	if err != nil {
-		return "", fmt.Errorf("get server info: %w", err)
+		return "", fmt.Errorf("состояние сервера не прочитано: %w", err)
 	}
 	serverPubKey := serverInfo.PublicKey
 	if serverPubKey == "" {
-		return "", fmt.Errorf("server public key not available")
+		return "", fmt.Errorf("публичный ключ сервера не прочитан")
 	}
 
 	// Resolve endpoint: explicit host → stored value → KeenDNS → WAN IP
@@ -45,7 +45,7 @@ func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost str
 	if endpoint == "" {
 		wanIP, err := testing.GetWANIPWithFallback(ctx, s.queries.WANInterfaceAddress)
 		if err != nil {
-			return "", fmt.Errorf("get WAN IP: %w", err)
+			return "", fmt.Errorf("внешний адрес роутера не определён: %w", err)
 		}
 		endpoint = wanIP
 	}

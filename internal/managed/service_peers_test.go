@@ -74,7 +74,7 @@ func TestDeletePeer_RCIFailureKeepsPeerInStorage(t *testing.T) {
 	withPeerRouter(svc, poster)
 
 	err := svc.DeletePeer(context.Background(), "Wireguard0", pub)
-	if err == nil || !strings.Contains(err.Error(), "remove peer via RCI: ") {
+	if err == nil || !strings.Contains(err.Error(), "клиент не удалён: ") {
 		t.Fatalf("err = %v", err)
 	}
 	sv, ok := store.GetManagedServerByID("Wireguard0")

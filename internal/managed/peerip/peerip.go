@@ -17,7 +17,7 @@ import (
 
 // ErrNoFree is returned when no host address is left to allocate, or the
 // server address is not an IPv4 address the allocator understands.
-var ErrNoFree = errors.New("no free address left in the server subnet")
+var ErrNoFree = errors.New("в подсети сервера нет свободного адреса")
 
 // NextFree returns the first unused host address of the server's subnet as
 // "x.y.z.n/32": neither the network nor the broadcast address, nor the

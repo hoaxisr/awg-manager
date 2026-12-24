@@ -20,7 +20,7 @@ import (
 // "DNS = …", so anything else — a hostname, a second line, a "PostUp ="
 // smuggled after a newline — is a config injection that wg-quick would
 // execute on the user's machine when they import the file.
-var ErrInvalidPeerDNS = errors.New("peer DNS must be a comma-separated list of IP addresses")
+var ErrInvalidPeerDNS = errors.New("DNS клиента — это IP-адреса через запятую")
 
 // ValidatePeerDNS checks and canonicalises a peer DNS list. Empty is
 // allowed (the server default applies). Each entry must parse as an IP;
@@ -91,12 +91,12 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 	// Generate keys
 	privKey, pubKey, err := s.keyGen.GenerateKeyPair(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("generate keypair: %w", err)
+		return nil, fmt.Errorf("ключи клиента не созданы: %w", err)
 	}
 
 	psk, err := s.keyGen.GeneratePresharedKey(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("generate PSK: %w", err)
+		return nil, fmt.Errorf("общий ключ клиента не создан: %w", err)
 	}
 
 	// Сигнатура принадлежит пиру: генерируем по дефолтному профилю. Отказ
@@ -153,7 +153,7 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 	}
 	for _, p := range server.Peers {
 		if p.TunnelIP == req.TunnelIP {
-			return nil, fmt.Errorf("tunnel IP %s already in use", req.TunnelIP)
+			return nil, fmt.Errorf("адрес %s занят другим клиентом", req.TunnelIP)
 		}
 	}
 	ip, _, err := net.ParseCIDR(req.TunnelIP)
@@ -168,7 +168,7 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		// F508: занятые → валидация → роутер → запись под одной блокировкой.
 		snap, c, ok, err := s.occupiedSnapshot(ctx, ifaceName)
 		if err != nil {
-			return nil, fmt.Errorf("occupied subnets: %w", err)
+			return nil, fmt.Errorf("занятые подсети не прочитаны: %w", err)
 		}
 		if !ok {
 			return nil, errServerGone(ifaceName)
@@ -193,7 +193,7 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		// могли встать — без отката это невидимый сирота. Ключ свежий, чужого
 		// пира снятие не заденет.
 		s.rollbackAddedPeer(ctx, "add-peer", iface, pubKey, req.Description, nil)
-		return nil, fmt.Errorf("add peer: %w", err)
+		return nil, fmt.Errorf("клиент не добавлен: %w", err)
 	}
 
 	// Шаги 3–4 спеки: allow-ips и маршруты на сети за клиентом, затем их
@@ -204,11 +204,11 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		if err := peersubnet.ReconcileConfirmed(ctx, router, iface, pubKey, []net.IP{ip}, remote); err != nil {
 			s.logRollback("add-peer", req.Description, err)
 			s.rollbackAddedPeer(ctx, "add-peer", iface, pubKey, req.Description, router)
-			return nil, fmt.Errorf("apply remote subnets: %w", err)
+			return nil, fmt.Errorf("сети за клиентом не применены: %w", err)
 		}
 		if undoACL, err = s.applyPeerSubnetsACL(ctx, iface, server, aclEdit); err != nil {
 			s.rollbackAddedPeer(ctx, "add-peer", iface, pubKey, req.Description, router)
-			return nil, fmt.Errorf("apply remote subnets: %w", err)
+			return nil, fmt.Errorf("сети за клиентом не применены: %w", err)
 		}
 	}
 
@@ -237,7 +237,7 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		// адреса не пропускает, кто бы её ни поменял.
 		for _, p := range sv.Peers {
 			if p.TunnelIP == req.TunnelIP {
-				return fmt.Errorf("tunnel IP %s already in use", req.TunnelIP)
+				return fmt.Errorf("адрес %s занят другим клиентом", req.TunnelIP)
 			}
 		}
 		sv.Peers = append(sv.Peers, peer)
@@ -248,7 +248,7 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 		undoACL(rbCtx)
 		cancel()
 		s.rollbackAddedPeer(ctx, "add-peer", iface, pubKey, req.Description, router)
-		return nil, fmt.Errorf("save to storage: %w", err)
+		return nil, fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 
 	s.log.Info("peer added", "interface", ifaceName, "description", req.Description, "tunnelIP", req.TunnelIP)
@@ -265,7 +265,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 		}
 		idx := s.findPeerIndex(server, pubkey)
 		if idx < 0 {
-			return nil, -1, fmt.Errorf("peer not found: %s", pubkey)
+			return nil, -1, fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 		}
 		return server, idx, nil
 	}
@@ -326,7 +326,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 			default:
 				// Чужую ошибку не переклеиваем в «слишком большая»: вызывающий
 				// не должен показывать пользователю неверную причину.
-				return fmt.Errorf("validate signature: %w", err)
+				return fmt.Errorf("сигнатура обфускации не проверена: %w", err)
 			}
 		}
 	}
@@ -338,7 +338,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 		// Check not used by another peer
 		for i, p := range server.Peers {
 			if i != idx && p.TunnelIP == req.TunnelIP {
-				return fmt.Errorf("tunnel IP %s already in use", req.TunnelIP)
+				return fmt.Errorf("адрес %s занят другим клиентом", req.TunnelIP)
 			}
 		}
 	}
@@ -353,7 +353,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 	if reconcile && len(*req.RemoteSubnets) > 0 {
 		snap, c, ok, err := s.occupiedSnapshot(ctx, ifaceName)
 		if err != nil {
-			return fmt.Errorf("occupied subnets: %w", err)
+			return fmt.Errorf("занятые подсети не прочитаны: %w", err)
 		}
 		if !ok {
 			return errServerGone(ifaceName)
@@ -398,7 +398,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 			return
 		}
 		warn := func(msg string) {
-			s.appLog.Warn("update-peer", req.Description, "tunnel IP не возвращён после "+after+": "+msg)
+			s.appLog.Warn("update-peer", req.Description, "адрес клиента не возвращён после "+after+": "+msg)
 		}
 		if s.commands == nil || s.commands.Wireguard == nil {
 			warn("ndms commands not wired")
@@ -440,16 +440,16 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 		// allow-ips на отсутствующий ключ создали бы призрака. Проверка — под
 		// блокировкой, которую берёт и удаление.
 		if present, err := s.peerPresent(ctx, iface, pubkey); err != nil {
-			return fmt.Errorf("check peer on router: %w", err)
+			return fmt.Errorf("наличие клиента на роутере не проверено: %w", err)
 		} else if !present {
-			return fmt.Errorf("peer %s: %w", shortKey(pubkey), peersubnet.ErrPeerNotFound)
+			return fmt.Errorf("клиент %s: %w", shortKey(pubkey), peersubnet.ErrPeerNotFound)
 		}
 		if err := s.rciUpdatePeerAllowIPs(ctx, iface, pubkey, oldIPStr, newIPStr); err != nil {
 			// Старый /32 уже мог сняться до отказа добавления нового.
 			rbCtx, cancel := detachedCtx(ctx)
 			revertTunnelIP(rbCtx, "отказа смены адреса")
 			cancel()
-			return fmt.Errorf("update allow-ips: %w", err)
+			return fmt.Errorf("адрес клиента не изменён: %w", err)
 		}
 	}
 
@@ -463,7 +463,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 				revertTunnelIP(rbCtx, "отказа смены имени")
 				cancel()
 			}
-			return fmt.Errorf("set peer comment: %w", err)
+			return fmt.Errorf("имя клиента не изменено: %w", err)
 		}
 	}
 
@@ -476,7 +476,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 			rbCtx, cancel := detachedCtx(ctx)
 			revertTunnelIP(rbCtx, "отказа сетей за клиентом")
 			cancel()
-			return fmt.Errorf("apply remote subnets: %w", err)
+			return fmt.Errorf("сети за клиентом не применены: %w", err)
 		}
 		if undoACL, err = s.applyPeerSubnetsACL(ctx, iface, server, aclEdit); err != nil {
 			rbCtx, cancel := detachedCtx(ctx)
@@ -485,7 +485,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 			}
 			revertTunnelIP(rbCtx, "отказа ACL LAN-сегментов")
 			cancel()
-			return fmt.Errorf("apply remote subnets: %w", err)
+			return fmt.Errorf("сети за клиентом не применены: %w", err)
 		}
 	}
 
@@ -495,7 +495,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 		// may be stale if another goroutine added/removed peers in between.
 		i := s.findPeerIndex(sv, pubkey)
 		if i < 0 {
-			return fmt.Errorf("peer not found: %s", pubkey)
+			return fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 		}
 		if wantTunnelChange {
 			sv.Peers[i].TunnelIP = req.TunnelIP
@@ -539,7 +539,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 		}
 		revertTunnelIP(rbCtx, "отказа записи")
 		cancel()
-		return fmt.Errorf("save to storage: %w", err)
+		return fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 
 	s.log.Info("peer updated", "interface", ifaceName, "pubkey", shortKey(pubkey))
@@ -569,7 +569,7 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error)
 
 	idx := s.findPeerIndex(server, pubkey)
 	if idx < 0 {
-		return fmt.Errorf("peer not found: %s", pubkey)
+		return fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 	}
 
 	peerName := server.Peers[idx].Description
@@ -581,7 +581,7 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error)
 	// списка ACL на роутере нет вместе с ним: снимать нечего, только запись.
 	iface, present, err := s.confirmServer(ctx, ifaceName)
 	if err != nil {
-		return fmt.Errorf("remove peer: %w", err)
+		return fmt.Errorf("клиент не удалён: %w", err)
 	}
 	if present {
 		// Свои маршруты — до снятия пира и fail-closed (11.B/11.6): маршрут-сирота
@@ -592,7 +592,7 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error)
 			return err
 		}
 		if err := peersubnet.RemoveRoutesConfirmed(ctx, router, iface, pubkey); err != nil {
-			return fmt.Errorf("remove peer routes: %w", err)
+			return fmt.Errorf("маршруты клиента не сняты: %w", err)
 		}
 
 		// Remove via RCI — fail-closed: a peer that stayed on the router while the
@@ -600,7 +600,7 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error)
 		// не по фразе отказа (`no input […]` — общая), а свежим чтением rc в
 		// rciRemovePeer.
 		if err := s.rciRemovePeer(ctx, iface, pubkey); err != nil {
-			return fmt.Errorf("remove peer via RCI: %w", err)
+			return fmt.Errorf("клиент не удалён: %w", err)
 		}
 	}
 
@@ -610,12 +610,12 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error)
 		// may be stale if another goroutine added/removed peers in between.
 		i := s.findPeerIndex(sv, pubkey)
 		if i < 0 {
-			return fmt.Errorf("peer not found: %s", pubkey)
+			return fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 		}
 		sv.Peers = append(sv.Peers[:i], sv.Peers[i+1:]...)
 		return nil
 	}); err != nil {
-		return fmt.Errorf("save to storage: %w", err)
+		return fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 	// Правила ACL сетей пира — после того, как пира не стало: best-effort, на
 	// отвязанном ctx, как остальная работа после коммита записи.
@@ -639,7 +639,7 @@ func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled boo
 
 	idx := s.findPeerIndex(server, pubkey)
 	if idx < 0 {
-		return fmt.Errorf("peer not found: %s", pubkey)
+		return fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 	}
 
 	ifaceName := server.InterfaceName
@@ -657,7 +657,7 @@ func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled boo
 		return err
 	}
 	if err := s.rciSetPeerConnect(ctx, iface, pubkey, enabled, peerName); err != nil {
-		return fmt.Errorf("toggle peer: %w", err)
+		return fmt.Errorf("состояние клиента не изменено: %w", err)
 	}
 
 	if err := s.settings.UpdateManagedServer(id, func(sv *storage.ManagedServer) error {
@@ -665,12 +665,12 @@ func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled boo
 		// may be stale if another goroutine added/removed peers in between.
 		i := s.findPeerIndex(sv, pubkey)
 		if i < 0 {
-			return fmt.Errorf("peer not found: %s", pubkey)
+			return fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 		}
 		sv.Peers[i].Enabled = enabled
 		return nil
 	}); err != nil {
-		return fmt.Errorf("save to storage: %w", err)
+		return fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 
 	s.log.Info("peer toggled", "interface", ifaceName, "pubkey", shortKey(pubkey), "enabled", enabled)

@@ -210,7 +210,7 @@ func (h *ServersHandler) AddServerPeer(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 	if peerTunnelIPInUse(server, req.TunnelIP, h.storedPeerHost(name)) {
-		response.Error(w, "tunnel IP already in use", "TUNNEL_IP_IN_USE")
+		response.Error(w, fmt.Sprintf("адрес %s занят другим клиентом", req.TunnelIP), "TUNNEL_IP_IN_USE")
 		return
 	}
 	// Правило одно на обе серверные роли — берём его у managed, своей копии не
@@ -274,7 +274,7 @@ func (h *ServersHandler) AddServerPeer(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 	if peerTunnelIPInUse(serverWithPeers(peers), req.TunnelIP, h.storedPeerHost(name)) {
-		response.Error(w, "tunnel IP already in use", "TUNNEL_IP_IN_USE")
+		response.Error(w, fmt.Sprintf("адрес %s занят другим клиентом", req.TunnelIP), "TUNNEL_IP_IN_USE")
 		return
 	}
 	h.pruneOrphanPeerSecrets(name, peers, server)
@@ -494,7 +494,7 @@ func (h *ServersHandler) UpdateServerPeer(w http.ResponseWriter, r *http.Request
 		// F512: занятость — как в Add. Правимый пир сам себе не мешает: его
 		// адрес здесь считается так же, как oldIP выше, а oldIP != newIP.
 		if peerTunnelIPInUse(server, req.TunnelIP, h.storedPeerHost(name)) {
-			response.Error(w, "tunnel IP already in use", "TUNNEL_IP_IN_USE")
+			response.Error(w, fmt.Sprintf("адрес %s занят другим клиентом", req.TunnelIP), "TUNNEL_IP_IN_USE")
 			return
 		}
 	}

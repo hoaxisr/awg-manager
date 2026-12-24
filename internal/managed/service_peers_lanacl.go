@@ -27,7 +27,7 @@ func (s *Service) peerSubnetACLRules(ctx context.Context, server *storage.Manage
 	}
 	bridges, err := s.lanBridges(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list LAN bridges: %w", err)
+		return nil, fmt.Errorf("список LAN-сегментов не прочитан: %w", err)
 	}
 	rules, err := segmentRules(srcs, server.LANSegments, bridges)
 	if errors.Is(err, ErrUnknownLANSegment) {
@@ -92,7 +92,7 @@ func (s *Service) planPeerSubnetsACL(ctx context.Context, server *storage.Manage
 func (s *Service) lanACLHasOrphans(ctx context.Context, server *storage.ManagedServer, nets, rules []string) (bool, error) {
 	bridges, err := s.lanBridges(ctx)
 	if err != nil {
-		return false, fmt.Errorf("list LAN bridges: %w", err)
+		return false, fmt.Errorf("список LAN-сегментов не прочитан: %w", err)
 	}
 	plan, err := resolveLANSegmentsPlan(server.Address, server.Mask, nets, server.LANSegments, bridges)
 	if err != nil {
@@ -114,7 +114,7 @@ func (s *Service) lanACLState(ctx context.Context, iface string) (exists, bound 
 	}
 	lines, err := s.queries.RunningConfig.Fetch(ctx)
 	if err != nil {
-		return false, false, nil, fmt.Errorf("read running-config: %w", err)
+		return false, false, nil, fmt.Errorf("конфигурация роутера не прочитана: %w", err)
 	}
 	acl := "AWGM_" + iface
 	header := "access-list " + acl
@@ -137,7 +137,7 @@ func (s *Service) applyPeerSubnetsACL(ctx context.Context, conf query.Confirmed,
 	iface := server.InterfaceName
 	if e.rebuild {
 		if err := s.applyLANSegmentsRaw(ctx, conf, server.Address, server.Mask, server.LANSegments, e.newNets, e.oldNets); err != nil {
-			return nil, fmt.Errorf("LAN ACL rebuild: %w", err)
+			return nil, fmt.Errorf("доступ к LAN-сегментам не настроен: %w", err)
 		}
 		return func(ctx context.Context) {
 			if err := s.applyLANSegmentsRaw(ctx, conf, server.Address, server.Mask, server.LANSegments, e.oldNets, e.newNets); err != nil {
@@ -163,11 +163,11 @@ func (s *Service) applyPeerSubnetsACL(ctx context.Context, conf query.Confirmed,
 			}
 		}
 	}
-	fail := func(r permitRule, err error) (func(context.Context), error) {
+	fail := func(r permitRule, what string, err error) (func(context.Context), error) {
 		rbCtx, cancel := detachedCtx(ctx)
 		undo(rbCtx)
 		cancel()
-		return nil, fmt.Errorf("LAN ACL %s/%s → %s: %w", r.srcSub, r.srcMask, r.seg, err)
+		return nil, fmt.Errorf("доступ %s/%s → %s %s: %w", r.srcSub, r.srcMask, r.seg, what, err)
 	}
 	for _, r := range e.add {
 		err := cmd.ACLPermitIP(ctx, acl, r.srcSub, r.srcMask, r.dstSub, r.dstMask)
@@ -175,13 +175,13 @@ func (s *Service) applyPeerSubnetsACL(ctx context.Context, conf query.Confirmed,
 			continue // стояло до нас — откатом не снимать
 		}
 		if err != nil {
-			return fail(r, err)
+			return fail(r, "не открыт", err)
 		}
 		added = append(added, r)
 	}
 	for _, r := range e.remove {
 		if err := cmd.ACLRemovePermitIP(ctx, acl, r.srcSub, r.srcMask, r.dstSub, r.dstMask); err != nil {
-			return fail(r, err)
+			return fail(r, "не закрыт", err)
 		}
 		removed = append(removed, r)
 	}
