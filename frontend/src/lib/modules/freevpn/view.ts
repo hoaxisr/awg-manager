@@ -1,5 +1,6 @@
 // Чистые функции вида: что показать по снимку модуля и ядра. Без Svelte и запросов.
-import { m } from '$lib/i18n';
+import { formatLocale, m } from '$lib/i18n';
+import { formatDate } from '$lib/utils/format';
 import type {
 	AwgParams,
 	CoreTunnel,
@@ -95,6 +96,21 @@ export function warpRows(
 				ownMasking: awg !== undefined && !sameMasking(awg, state.config.awg),
 			};
 		});
+}
+
+/** Время последней связи; год — только если он не текущий. */
+export function contactText(handshake: number | null): string {
+	if (handshake === null) return m.m_freevpn_no_contact();
+	const at = new Date(handshake * 1000);
+	if (at.getFullYear() === new Date().getFullYear()) return formatDate(at.toISOString());
+	return at.toLocaleString(formatLocale(), {
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit',
+	});
 }
 
 /** `tunnelsLoaded: false` — списка ещё не было: «нет подключений» сказать нельзя. */

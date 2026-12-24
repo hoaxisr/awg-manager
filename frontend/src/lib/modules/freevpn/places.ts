@@ -98,6 +98,12 @@ export function placeLabel(colo: string, loc: string, locale: string): string {
 	return [country, colo].filter(Boolean).join(' · ');
 }
 
+/** «Москва, Петербург»; хоть один код без города — пустая строка: без кода его не назвать. */
+export function skipCities(codes: string[], locale: string): string {
+	const cities = codes.map((code) => cityName(code, locale));
+	return cities.every(Boolean) ? cities.join(', ') : '';
+}
+
 /** «Москва (DME), Петербург (LED)»; вне таблицы — код. */
 export function skipLabel(codes: string[], locale: string): string {
 	return codes

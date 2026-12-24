@@ -2,21 +2,29 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
+	import { skipCities, skipLabel } from './places';
 	import WarpBox from './WarpBox.svelte';
 
 	interface Props {
-		/** Пропускаемые серверы (`skipLabel`); пусто — не пропускаем ни одного. */
-		skip: string;
+		/** Коды пропускаемых серверов. */
+		skip: string[];
+		locale: string;
 		/** Почему получить сейчас нельзя; пусто — можно. */
 		blocked: string;
 		busy: boolean;
 		onget: () => void;
 	}
 
-	let { skip, blocked, busy, onget }: Props = $props();
+	let { skip, locale, blocked, busy, onget }: Props = $props();
+
+	const desc = $derived.by(() => {
+		if (skip.length === 0) return m.m_freevpn_warp_desc();
+		const cities = skipCities(skip, locale);
+		return cities ? m.m_freevpn_warp_desc_skip_cities({ cities }) : m.m_freevpn_warp_desc_skip({ skip: skipLabel(skip, locale) });
+	});
 </script>
 
-<p class="kv-desc">{skip ? m.m_freevpn_warp_desc_skip({ skip }) : m.m_freevpn_warp_desc()}</p>
+<p class="kv-desc">{desc}</p>
 <WarpBox>
 	<Button variant="primary" size="md" loading={busy} disabled={blocked !== ''} onclick={onget}>{m.m_freevpn_get()}</Button>
 	<span class="sub">{blocked || m.m_freevpn_get_hint()}</span>

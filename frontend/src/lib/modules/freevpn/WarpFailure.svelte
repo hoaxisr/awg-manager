@@ -80,7 +80,7 @@
 
 <style>
 	.text {
-		max-width: 560px;
+		max-width: 720px;
 	}
 	.text p {
 		margin: 4px 0 0;

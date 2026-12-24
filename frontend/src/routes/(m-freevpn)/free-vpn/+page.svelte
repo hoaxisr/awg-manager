@@ -39,6 +39,7 @@
 		apiErrorMessage,
 		blockedReason,
 		createFreeVpnState,
+		errorReason,
 		failure,
 		fallbackStart,
 		pageView,
@@ -176,7 +177,7 @@
 			<div class="error">
 				<LoadError
 					title={view === 'loadError' ? m.failure_not_loaded() : m.m_freevpn_outdated()}
-					error={new Error(apiErrorMessage(st.loadError), { cause: st.loadError })}
+					error={new Error(errorReason(st.loadError), { cause: st.loadError })}
 					onretry={reloadAll}
 				/>
 			</div>
@@ -235,7 +236,13 @@
 						onadd={() => launch(newWarp())}
 					/>
 				{:else if view === 'empty' && !running && fail?.outcome !== 'failed'}
-					<WarpEmpty {skip} blocked={blockedReason(st.data)} {busy} onget={() => launch(newWarp())} />
+					<WarpEmpty
+						skip={st.data.config.excludeColos}
+						locale={locale.current}
+						blocked={blockedReason(st.data)}
+						{busy}
+						onget={() => launch(newWarp())}
+					/>
 				{/if}
 			</section>
 		{/if}

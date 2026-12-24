@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/i18n';
 import type { CoreTunnel, GetWarpStatus, TunnelTarget } from './api';
 import {
@@ -10,7 +10,19 @@ import {
 	parseState,
 	parseTargets,
 } from './fixtures.test-helper';
-import { blockedReason, failure, fallbackStart, pageView, pickMode, runKey, steps, targetGone, tunnelStatus, warpRows } from './view';
+import {
+	blockedReason,
+	contactText,
+	failure,
+	fallbackStart,
+	pageView,
+	pickMode,
+	runKey,
+	steps,
+	targetGone,
+	tunnelStatus,
+	warpRows,
+} from './view';
 
 const state = parseState(STATE_DONE);
 const {
@@ -268,4 +280,17 @@ it('blockedReason', () => {
 	expect(blockedReason(bare)).toBe('');
 	// Аккаунт уже есть: регистрировать нечего.
 	expect(blockedReason({ ...state, fetchAvailable: false })).toBe('');
+});
+
+describe('contactText', () => {
+	afterEach(() => void vi.useRealTimers());
+
+	it('names the year only when it is not the current one', () => {
+		const at = Date.UTC(2026, 11, 24, 12) / 1000;
+		vi.useFakeTimers({ now: Date.UTC(2026, 11, 25, 12) });
+		expect(contactText(at)).toMatch(/^24\.12, \d\d:\d\d:\d\d$/);
+		vi.setSystemTime(Date.UTC(2027, 0, 5, 12));
+		expect(contactText(at)).toMatch(/^24\.12\.2026, \d\d:\d\d:\d\d$/);
+		expect(contactText(null)).toBe(m.m_freevpn_no_contact());
+	});
 });

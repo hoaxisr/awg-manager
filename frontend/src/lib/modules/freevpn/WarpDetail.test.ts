@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { m } from '$lib/i18n';
-import { formatDate } from '$lib/utils/format';
 import { row } from './rows.test-helper';
+import { contactText } from './view';
 
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true) }));
 vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard }));
@@ -47,9 +47,21 @@ describe('WarpDetail', () => {
 		await rerender({ row: row({ status: 'off', enabled: false }) });
 		expect(plate()).toBe('Выключен');
 		expect(screen.queryByRole('alert')).toBeNull();
-		await rerender({ row: row({ status: 'error', reason: 'нет выхода в интернет' }) });
+		await rerender({ row: row({ status: 'error', reason: 'WAN не поднят' }) });
 		expect(plate()).toBe('Ошибка');
-		expect(screen.getByRole('alert').textContent).toContain('нет выхода в интернет');
+		// На виду — слова, ответ роутера — под закрытым раскрытием.
+		const alert = screen.getByRole('alert');
+		const details = alert.querySelector('details')!;
+		expect(details.open).toBe(false);
+		expect(details.textContent).toContain('WAN не поднят');
+		details.remove();
+		expect(alert.textContent?.trim()).toBe('Подключение не поднялось.');
+	});
+
+	it('an error without a reason has nothing to unfold', () => {
+		show({ row: row({ status: 'error', reason: '' }) });
+		expect(screen.getByRole('alert').textContent).toContain('Подключение не поднялось.');
+		expect(document.querySelector('details')).toBeNull();
 	});
 
 	it('says that a change has not been applied yet', async () => {
@@ -97,7 +109,7 @@ describe('WarpDetail', () => {
 
 	it('last contact is absolute time, not relative', () => {
 		const { container } = show();
-		expect(value('Последняя связь')).toBe(formatDate(new Date(1798124135000).toISOString()));
+		expect(value('Последняя связь')).toBe(contactText(1798124135));
 		expect(container.textContent).not.toMatch(/назад|только что/);
 		cleanup();
 		show({ row: row({ handshake: null }) });

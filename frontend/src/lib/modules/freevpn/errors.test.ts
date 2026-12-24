@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { locale, m } from '$lib/i18n';
-import { apiErrorMessage, errorText, moduleDown, warningText } from './errors';
+import { apiErrorMessage, errorReason, errorText, moduleDown, warningText } from './errors';
 
 const moduleCodes = [
 	...readFileSync(new URL('../../../../../rust/crates/awgm-mod-freevpn/src/error.rs', import.meta.url), 'utf-8').matchAll(
@@ -44,6 +44,13 @@ describe('freevpn errors', () => {
 		expect(apiErrorMessage(new ApiError('bad_response', m.api_server_error({ status: 502 }), 502))).toBe(
 			m.api_server_error({ status: 502 }),
 		);
+	});
+
+	it('a reason after a colon starts with a small letter unless it is a name', () => {
+		expect(errorReason(new ApiError('freevpn.tunnels_unavailable', 'm', 502))).toMatch(/^роутер не ответил/);
+		expect(errorReason(new ApiError('freevpn.upstream_error', 'm', 502))).toMatch(/^Cloudflare не ответил/);
+		locale.set('en');
+		expect(errorReason(new ApiError('freevpn.tunnels_unavailable', 'm', 502))).toMatch(/^the router did not/);
 	});
 
 	it('every license warning has its own text', () => {

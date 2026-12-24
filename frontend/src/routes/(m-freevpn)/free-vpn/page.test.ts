@@ -139,7 +139,7 @@ describe('/free-vpn', () => {
 	it('shows the empty state and starts the operation with the picked mode', async () => {
 		server.kmod = false;
 		await open();
-		expect(text()).toContain('кроме этих: Москва (DME), Петербург (LED).');
+		expect(text()).toContain('кроме этих городов: Москва, Петербург.');
 		await press(GET);
 		expect(sent).toEqual([['/get-warp/start', { mode: 'native' }]]);
 		expect(current()).toBe('Регистрируем аккаунт');
@@ -433,7 +433,7 @@ describe('/free-vpn', () => {
 	it('a failed list is not "no connections"', async () => {
 		answers.set('/targets', () => json({ code: 'freevpn.tunnels_unavailable', message: 'targets: x' }, 502));
 		await open();
-		expect(screen.getByRole('alert').textContent).toContain(m.m_freevpn_err_tunnels_unavailable());
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось загрузить: роутер не ответил');
 		expect(button(GET)).toBeNull();
 		expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
 		answers.clear();
@@ -452,7 +452,7 @@ describe('/free-vpn', () => {
 		const texts = [ru, en].flatMap((dict) => Object.entries(dict).filter(([key]) => key.startsWith('m_freevpn_')));
 		expect(texts.length).toBeGreaterThan(100);
 		for (const [key, value] of texts) {
-			expect(value, key).not.toMatch(/warpscout|endpoint|run_?id|ndms|colo|модул|манифест|сканер|узел|узл/i);
+			expect(value, key).not.toMatch(/masking|warpscout|endpoint|run_?id|ndms|colo|модул|манифест|сканер|узел|узл/i);
 		}
 	});
 });

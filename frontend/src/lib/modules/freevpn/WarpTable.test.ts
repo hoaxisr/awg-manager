@@ -5,7 +5,7 @@ import WarpTable from './WarpTable.svelte';
 
 const rows = [
 	row(),
-	row({ id: 't-2', name: 'WARP 2', colo: 'FRA', loc: 'DE', status: 'error', reason: 'нет выхода в интернет', handshake: null }),
+	row({ id: 't-2', name: 'WARP 2', colo: 'FRA', loc: 'DE', status: 'error', reason: 'WAN не поднят', handshake: null }),
 	row({ id: 't-3', name: 'WARP 3', colo: '', loc: '', status: 'off', enabled: false }),
 ];
 
@@ -39,8 +39,9 @@ describe('WarpTable', () => {
 	it('row shows state, city and last contact', () => {
 		show();
 		expect(cells(0).slice(0, 3)).toEqual(['WARP HEL', 'Работает', 'Хельсинки']);
-		expect(cells(1)).toEqual(['WARP 2', 'Ошибка', 'Франкфурт', 'Последняя связь: ещё не было']);
-		expect(screen.getByText('Ошибка').closest('td')?.title).toBe('нет выхода в интернет');
+		expect(cells(1)).toEqual(['WARP 2', 'Ошибка Подключение не поднялось. Подробности WAN не поднят', 'Франкфурт', 'Последняя связь: ещё не было']);
+		expect(document.querySelectorAll('details')).toHaveLength(1);
+		expect(document.querySelector('details')!.open).toBe(false);
 		expect(cells(2).slice(1, 3)).toEqual(['Выключен', '162.159.192.1:2408']);
 	});
 

@@ -2,10 +2,10 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Button, StatusDot, Toggle } from '$lib/components/ui';
-	import { formatDate } from '$lib/utils/format';
 	import { cityName, placeLabel } from './places';
 	import { STATUS } from './status';
-	import type { WarpRow } from './view';
+	import { contactText, type WarpRow } from './view';
+	import WarpReason from './WarpReason.svelte';
 
 	interface Props {
 		rows: WarpRow[];
@@ -23,7 +23,7 @@
 	const server = (row: WarpRow) => cityName(row.colo, locale) || placeLabel(row.colo, row.loc, locale) || row.endpoint;
 </script>
 
-<div class="kv-actions">
+<div class="kv-actions add">
 	<Button size="md" disabled={busy} onclick={onadd}>{m.m_freevpn_add()}</Button>
 </div>
 <table class="kv-table" aria-label="Cloudflare WARP">
@@ -54,13 +54,14 @@
 						<button type="button" class="kv-link" onclick={() => onopen(row.id)}>{row.name}</button>
 					</div>
 				</td>
-				<td title={row.reason || undefined}>
+				<td>
 					<span class="state"><StatusDot variant={status.dot} />{status.text()}</span>
+					{#if row.status === 'error'}<div class="why"><WarpReason reason={row.reason} /></div>{/if}
 				</td>
 				<td>{server(row)}</td>
 				<td>
 					<span class="phone-label kv-muted">{m.m_freevpn_last_contact()}:</span>
-					{row.handshake === null ? m.m_freevpn_no_contact() : formatDate(new Date(row.handshake * 1000).toISOString())}
+					{contactText(row.handshake)}
 				</td>
 			</tr>
 		{/each}
@@ -68,6 +69,9 @@
 </table>
 
 <style>
+	.add {
+		margin-top: 16px;
+	}
 	.name,
 	.state {
 		display: flex;
@@ -77,6 +81,11 @@
 	}
 	.state {
 		gap: 8px;
+	}
+	.why {
+		margin-top: 2px;
+		font-size: 13px;
+		color: var(--color-text-secondary);
 	}
 	.kv-link {
 		min-width: 0;

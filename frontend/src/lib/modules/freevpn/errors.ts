@@ -44,6 +44,12 @@ export function apiErrorMessage(e: unknown): string {
 	return m.m_freevpn_err_unknown();
 }
 
+/** Тот же текст после двоеточия: с маленькой буквы, если это не название. */
+export function errorReason(e: unknown): string {
+	const text = apiErrorMessage(e);
+	return /^(Cloudflare|\p{Lu}{2})/u.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
+}
+
 const WARNINGS: Record<LicenseWarning, () => string> = {
 	device_limit: m.m_freevpn_warn_device_limit,
 	invalid_key: m.m_freevpn_warn_invalid_key,

@@ -6,10 +6,11 @@
 	import { Badge, Button, IconButton, Toggle } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { copyToClipboard } from '$lib/utils/clipboard';
-	import { formatBytes, formatDate } from '$lib/utils/format';
+	import { formatBytes } from '$lib/utils/format';
 	import { placeLabel } from './places';
 	import { STATUS } from './status';
-	import type { WarpRow } from './view';
+	import { contactText, type WarpRow } from './view';
+	import WarpReason from './WarpReason.svelte';
 
 	interface Props {
 		row: WarpRow;
@@ -56,8 +57,7 @@
 
 {#if row.status === 'error'}
 	<div class="why" role="alert">
-		{m.m_freevpn_error_title()}
-		{#if row.reason}<span>{row.reason}</span>{/if}
+		<WarpReason reason={row.reason} />
 	</div>
 {/if}
 {#if row.stale}<p class="kv-muted stale">{m.m_freevpn_stale()}</p>{/if}
@@ -77,9 +77,7 @@
 	</div>
 	<div class="kv-row">
 		<span class="kv-label">{m.m_freevpn_last_contact()}</span>
-		<span class="kv-value">
-			{row.handshake === null ? m.m_freevpn_no_contact() : formatDate(new Date(row.handshake * 1000).toISOString())}
-		</span>
+		<span class="kv-value">{contactText(row.handshake)}</span>
 	</div>
 	<div class="kv-row">
 		<span class="kv-label">{m.m_freevpn_traffic()}</span>
@@ -125,12 +123,6 @@
 		border: 1px solid var(--ndwu-color-red-15);
 		border-radius: var(--radius-sm);
 		background: var(--ndwu-color-red-10);
-		overflow-wrap: anywhere;
-	}
-	.why span {
-		display: block;
-		margin-top: 2px;
-		color: var(--color-text-secondary);
 	}
 	.stale {
 		margin: 10px 0 0;

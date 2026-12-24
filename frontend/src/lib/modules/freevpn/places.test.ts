@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CITIES, cityName, cityVia, placeLabel, skipLabel } from './places';
+import { CITIES, cityName, cityVia, placeLabel, skipCities, skipLabel } from './places';
 
 describe('freevpn places', () => {
 	it('placeLabel', () => {
@@ -58,6 +58,12 @@ describe('freevpn places', () => {
 		]);
 		expect(cityVia('DME', 'en')).toBe('Moscow');
 		expect(cityVia('XXX', 'ru')).toBe('');
+	});
+
+	it('skipCities names cities only when every one is known', () => {
+		expect(skipCities(['DME', 'LED'], 'ru')).toBe('Москва, Петербург');
+		expect(skipCities(['DME', 'LED'], 'en')).toBe('Moscow, Saint Petersburg');
+		expect(skipCities(['DME', 'XXX'], 'ru')).toBe('');
 	});
 
 	it('skipLabel', () => {
