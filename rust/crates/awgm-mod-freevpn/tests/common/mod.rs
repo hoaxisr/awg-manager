@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::TmpDir;
-use awgm_mod_freevpn::module::{run, run_with_hooks};
+use awgm_mod_freevpn::module::run_with_hooks;
 use awgm_proto::testkit::{FakeCore, Recorded};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
 use http_body_util::{BodyExt, Full};
@@ -501,23 +501,19 @@ impl H {
     pub fn spawn(&self) -> Running {
         let env = self.env.clone();
         let (stop, rx) = oneshot::channel::<()>();
-        let task = match &self.clock {
-            Some(clock) => {
-                let clock = clock.clone();
-                let worker_tx = self.worker_tx.clone();
-                tokio::spawn(run_with_hooks(
-                    move |k| env.get(k).cloned(),
-                    async move {
-                        let _ = rx.await;
-                    },
-                    Some(Arc::new(move || clock.load(Ordering::SeqCst))),
-                    Some(worker_tx),
-                ))
-            }
-            None => tokio::spawn(run(move |k| env.get(k).cloned(), async move {
+        let worker_tx = self.worker_tx.clone();
+        let now_fn = self.clock.as_ref().map(|clock| {
+            let clock = clock.clone();
+            Arc::new(move || clock.load(Ordering::SeqCst)) as Arc<dyn Fn() -> i64 + Send + Sync>
+        });
+        let task = tokio::spawn(run_with_hooks(
+            move |k| env.get(k).cloned(),
+            async move {
                 let _ = rx.await;
-            })),
-        };
+            },
+            now_fn,
+            Some(worker_tx),
+        ));
         Running { task, stop }
     }
 

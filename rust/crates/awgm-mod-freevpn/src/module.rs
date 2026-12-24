@@ -252,14 +252,15 @@ async fn converge(st: &St) -> Result<(bool, SnapshotDir), FreeVpnError> {
 }
 
 /// Обрабатывает `tunnel.deleted` под `op_lock`; возвращает `true`, если событие касается ProtonVPN
-/// (удалён собственный туннель, открыт перевод `oldKeys` либо висит ошибка продления/ключа).
+/// (удалён наблюдаемый туннель ProtonVPN либо открыт перевод `oldKeys`).
 async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<bool, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
-    let has_proton_err = st.proton_rt.has_proton_error();
+    let was_proton = st.proton_rt.remove_observed_proton_tunnel(&tunnel_id);
     st.update(move |d| {
-        let relevant = d.proton.as_ref().is_some_and(|p| {
-            !p.old_keys.is_empty() || has_proton_err || d.is_owned(&tunnel_id)
-        });
+        let relevant = d
+            .proton
+            .as_ref()
+            .is_some_and(|p| was_proton || !p.old_keys.is_empty());
         d.remove_deleted_tunnel(&tunnel_id);
         Ok(relevant)
     })

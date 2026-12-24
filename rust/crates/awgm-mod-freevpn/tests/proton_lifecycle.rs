@@ -19,7 +19,9 @@ use awgm_mod_freevpn::proton::{
     ed25519_public_key_from_wg_private, generate_proton_keys, parse_proton_conf,
     proton_cert_public_pem, proton_used_servers, stream_parse_free_servers,
 };
-use awgm_mod_freevpn::proton_http::{PROTON_LOGICALS_MAX_BYTES, PROTON_REFRESH_STOP_GRACE};
+use awgm_mod_freevpn::proton_http::{
+    PROTON_LOGICALS_MAX_BYTES, PROTON_REFRESH_STOP_GRACE, watch_clock_set_target,
+};
 use awgm_mod_freevpn::runtime::SnapshotDir;
 use awgm_mod_freevpn::warp::{
     TargetMode, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount, keypair_from_secret_bytes,
@@ -5358,23 +5360,15 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         mock_pppoe0_wan(&h);
 
         let started_fifo = h.d.join("gw-started.fifo");
-        let release_fifo = h.d.join("gw-release.fifo");
         assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
-        assert!(Command::new("mkfifo").arg(&release_fifo).status().unwrap().success());
         let _start_rw = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&started_fifo)
             .unwrap();
-        let rel_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&release_fifo)
-            .unwrap();
         h.install_fake_warpscout(&format!(
-            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nread _line < '{}'\nprintf '{{\"type\":\"done\",\"total\":1,\"scanned\":1,\"hits\":0}}\\n'\n",
+            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
             started_fifo.display(),
-            release_fifo.display(),
         ));
 
         let mut ev_rx = h.hits("POST", "/events");
@@ -5427,14 +5421,17 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             .await;
         assert_eq!((s_ps, v_ps["code"].as_str()), (409, Some("freevpn.scanner_busy")), "{v_ps}");
 
-        // Отпускаем `get-warp` (0 hits -> failed) и убеждаемся, что освобождение чистое.
-        std::fs::write(&release_fifo, b"DONE\n").unwrap();
-        drop(rel_rw);
+        // Останавливаем `get-warp` штатным `/get-warp/stop` (не уходим во 2-й запуск masking).
+        let (s_stop, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
+        assert_eq!(s_stop, 200);
         wait_event_reason(&mut ev_rx, "get_warp_finished").await;
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // 1b. Фоновый перевод `oldKeys` в `proton_worker` ждёт окончания `get-warp`, а не падает с 409.
+    // 1b (Аудит2 P1 #1): автозамена мёртвой сессии во время активной «Получить WARP»
+    // сохраняет новый ключ, отпускает `proton_lock` (ручной `POST /apply` сразу получает
+    // `409 scanner_busy`, не вися на замке), а шаг 3 (`maintain_move_old_keys`) ждёт конца
+    // `get-warp` без замка и переводит туннель после её завершения.
     {
         let mut h = H::with_clock("fv-p-gw-bgwait", 1_700_000_000).await;
         let mut acct = sample_free_proton(123, 1_700_600_000, 1_700_513_600, 1_700_000_000);
@@ -5467,23 +5464,15 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         mock_pppoe0_wan(&h);
 
         let started_fifo = h.d.join("gw2-started.fifo");
-        let release_fifo = h.d.join("gw2-release.fifo");
         assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
-        assert!(Command::new("mkfifo").arg(&release_fifo).status().unwrap().success());
         let _start_rw = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&started_fifo)
             .unwrap();
-        let rel_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&release_fifo)
-            .unwrap();
         h.install_fake_warpscout(&format!(
-            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nread _line < '{}'\nprintf '{{\"type\":\"done\",\"total\":1,\"scanned\":1,\"hits\":0}}\\n'\n",
+            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
             started_fifo.display(),
-            release_fifo.display(),
         ));
 
         let k1 = b64_key(1);
@@ -5526,25 +5515,170 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         .await
         .unwrap();
 
-        // Пока идёт `get-warp`, сдвигаем часы и будим воркер: автозамена регистрирует новый ключ,
-        // но ЖДЁТ конца `get-warp` перед `PUT /tunnels/t-p3bgwa` (не падает с 409).
+        // Пока идёт `get-warp`, сдвигаем часы и будим воркер: шаг 2 регистрирует новый ключ,
+        // публикует `proton_connected` и ОТПУСКАЕТ `proton_lock` до ожидания `get-warp`.
         h.set_clock(1_700_550_000);
         h.fake.emit(CoreEvent::IfaceChanged {
             id: "PPPoE0".to_owned(),
             hook: HookName::IfIpChanged,
         });
-        let _ = h.wait_worker_busy().await;
-        // До освобождения `get-warp` перевод не падает с 409.
+        wait_event_reason(&mut ev_rx, "proton_connected").await;
+        assert_eq!(
+            req_count(&h, "PUT", "/tunnels"),
+            0,
+            "перевод туннеля не должен начинаться, пока идёт get-warp"
+        );
+        // `proton_lock` отпущен: ручной `POST /apply` Proton не висит, а сразу получает 409!
+        let (s_fast, v_fast) = tokio::time::timeout(
+            common::TEST_WAIT_TIMEOUT,
+            h.post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p3bgwa",
+                    "endpoint": "203.0.113.10:51820"
+                }),
+            ),
+        )
+        .await
+        .expect("proton_lock не должен удерживаться во время ожидания get-warp");
+        assert_eq!(
+            (s_fast, v_fast["code"].as_str()),
+            (409, Some("freevpn.scanner_busy")),
+            "{v_fast}"
+        );
         let (_, st_mid) = h.get("/api/m/freevpn/state").await;
         assert!(st_mid.get("protonMoveError").is_none(), "{st_mid}");
+        assert_eq!(st_mid["proton"]["oldKeys"], json!([old_pub]));
 
-        std::fs::write(&release_fifo, b"DONE\n").unwrap();
-        drop(rel_rw);
-        wait_event_reason(&mut ev_rx, "proton_connected").await;
+        // Останавливаем `get-warp`: шаг 3 просыпается и переводит `t-p3bgwa` без 409.
+        let (s_stop, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
+        assert_eq!(s_stop, 200);
+        wait_event_reason(&mut ev_rx, "proton_tunnels_moved").await;
         let (_, st_done) = h.get("/api/m/freevpn/state").await;
         assert!(st_done["proton"].get("oldKeys").is_none(), "{st_done}");
         assert!(st_done.get("protonMoveError").is_none(), "{st_done}");
         assert_eq!(req_count(&h, "PUT", "/tunnels"), 1);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 1d (Аудит2 P1 #1): `refresh_proton(by_user = false)` загружает пустой список `/logicals`
+    // при `oldKeys` во время активной «Получить WARP» — НЕ вызывает `PUT` до конца `get-warp`
+    // и не держит `proton_lock`, а после конца `get-warp` шаг 3 переводит туннель.
+    {
+        let mut h = H::with_clock("fv-p-gw-refwait", 1_700_000_000).await;
+        let mut acct = sample_free_proton(137, 1_700_600_000, 1_700_500_000, 0);
+        let (_, old_pub) = keypair_from_secret_bytes([138u8; 32]);
+        acct.servers.clear();
+        acct.old_keys = vec![old_pub.clone()];
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                account: Some(sample_warp_account(139)),
+                owned: vec!["t-p3rfwa".to_owned()],
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let tun_old = proton_tunnel_json(
+            "t-p3rfwa",
+            "ProtonRefWait",
+            &old_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
+        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+        apply_proton_puts(&h, json!([tun_old]));
+        mock_pppoe0_wan(&h);
+
+        let started_fifo = h.d.join("gw3-started.fifo");
+        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
+        let _start_rw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&started_fifo)
+            .unwrap();
+        h.install_fake_warpscout(&format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
+            started_fifo.display(),
+        ));
+
+        let online = Arc::new(AtomicUsize::new(0));
+        let online_in = online.clone();
+        let k1 = b64_key(1);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if online_in.load(Ordering::SeqCst) == 0 {
+                return (503, json!({"Code": 503, "Error": "offline"}).to_string());
+            }
+            if url.contains("/vpn/v2/logicals") {
+                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
+        let _ = h.wait_worker_pass(1).await;
+
+        let (s_gw, v_gw) = h
+            .post(
+                "/api/m/freevpn/get-warp/start",
+                &json!({"endpoints": ["162.159.192.1:2408"], "reuseAccount": true}),
+            )
+            .await;
+        assert_eq!(s_gw, 200, "{v_gw}");
+        let sf = started_fifo.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            let mut r = std::io::BufReader::new(std::fs::File::open(sf).unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+        })
+        .await
+        .unwrap();
+
+        // Пока идёт `get-warp`, приходит WAN: `refresh_proton` загружает `/logicals` и публикует
+        // `proton_refreshed`, НО не трогает ядро (`PUT == 0`) и отпускает `proton_lock`.
+        online.store(1, Ordering::SeqCst);
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        assert_eq!(req_count(&h, "PUT", "/tunnels"), 0);
+        let (s_fast, v_fast) = tokio::time::timeout(
+            common::TEST_WAIT_TIMEOUT,
+            h.post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p3rfwa",
+                    "endpoint": "203.0.113.10:51820"
+                }),
+            ),
+        )
+        .await
+        .expect("proton_lock должен быть свободен при ожидании get-warp");
+        assert_eq!((s_fast, v_fast["code"].as_str()), (409, Some("freevpn.scanner_busy")));
+
+        let (s_stop, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
+        assert_eq!(s_stop, 200);
+        wait_event_reason(&mut ev_rx, "proton_tunnels_moved").await;
+        assert_eq!(req_count(&h, "PUT", "/tunnels"), 1);
+        let (_, st_done) = h.get("/api/m/freevpn/state").await;
+        assert!(st_done["proton"].get("oldKeys").is_none(), "{st_done}");
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -5946,43 +6080,137 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         wait_event_reason(&mut ev_rx, "proton_connected").await;
         assert_eq!(m.stop().await, exit::OK);
     }
-}
 
-/// Тесты `8032794573` (Тесты #3 и #4):
-/// 1) `proton_worker` с настоящими системными часами (без `H::with_clock`) и `timerfd` со сроком
-///    через 1 с;
-/// 2) `Code: 401` при HTTP 200 не запускает `/auth/v4/refresh`;
-/// 3) один и тот же адрес сервера в двух записях `logicals` (`Status: 0` и `Status: 1`) в обоих
-///    порядках не считается снятым и попадает в список серверов.
-#[tokio::test]
-async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
-    // 1. Настоящие системные часы (`H::new`, `custom_clock = false`): `proton_worker` взводит
-    //    `timerfd` на `real_now + 1` и сам запускает автопродление.
+    // 7 (Аудит2 P1 #2): при висящей ошибке `protonError` (без `oldKeys`) удаление постороннего
+    // туннеля и удаление собственного WARP-туннеля НЕ будят автопродление ProtonVPN, тогда как
+    // удаление наблюдаемого туннеля ProtonVPN — будит.
     {
-        let mut h = H::new("fv-p-real-tfd").await;
-        let now_real = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let acct = sample_free_proton(134, now_real + 3600, now_real + 1, now_real);
+        let mut h = H::with_clock("fv-p-del-filter", 1_700_600_100).await;
+        let p_acct = sample_free_proton(140, 1_700_600_000, 1_700_513_600, 1_700_000_000);
+        let p_pub = p_acct.public_key.clone();
+        let warp_acct = sample_warp_account(141);
+        let warp_pub = warp_acct.public_key.clone();
         std::fs::write(
             h.data(),
             serde_json::to_vec_pretty(&ModuleData {
-                proton: Some(acct),
+                account: Some(warp_acct),
+                owned: vec!["t-p3wrpa".to_owned(), "t-p3prta".to_owned()],
+                proton: Some(p_acct),
                 ..ModuleData::default()
             })
             .unwrap(),
         )
         .unwrap();
+        let warp_tun = proton_tunnel_json(
+            "t-p3wrpa",
+            "OwnedWarp",
+            &warp_pub,
+            WARP_PEER_PUBLIC_KEY,
+            "162.159.192.1:2408",
+            true,
+            0,
+        );
+        let proton_tun = proton_tunnel_json(
+            "t-p3prta",
+            "OwnedProton",
+            &p_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            json!([
+                warp_tun,
+                proton_tun,
+                other_running_tunnel_json("t-p3frna"),
+            ]),
+        );
+
+        let online = Arc::new(AtomicUsize::new(0));
+        let online_in = online.clone();
         let k1 = b64_key(1);
-        let new_exp = now_real + 604_800;
-        let new_ref = now_real + 518_400;
-        let _fs = FetchServer::install(&mut h, move |req| {
+        let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
+            if online_in.load(Ordering::SeqCst) == 0 {
+                return (503, json!({"Code": 503, "Error": "offline"}).to_string());
+            }
             if url.ends_with("/vpn/v1/certificate") {
                 (
                     200,
-                    json!({"Code": 1000, "ExpirationTime": new_exp, "RefreshTime": new_ref})
+                    json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
+                        .to_string(),
+                )
+            } else if url.contains("/vpn/v2/logicals") {
+                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
+        let _ = h.wait_worker_pass(1).await;
+        assert_eq!(fs.calls().len(), 1);
+
+        // Включаем API, но удаляем сначала чужой туннель, затем свой WARP — 0 лишних повторов!
+        online.store(1, Ordering::SeqCst);
+        h.fake.emit(CoreEvent::TunnelDeleted {
+            id: "t-p3frna".parse::<TunnelId>().unwrap(),
+        });
+        wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
+        h.fake.emit(CoreEvent::TunnelDeleted {
+            id: "t-p3wrpa".parse::<TunnelId>().unwrap(),
+        });
+        wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
+        let _ = h.nudge_proton_worker().await;
+        assert_eq!(
+            fs.calls().len(),
+            1,
+            "удаление чужого и WARP-туннеля не должно будить автопродление ProtonVPN"
+        );
+
+        // Удаление наблюдаемого туннеля ProtonVPN — будит и продлевает сертификат.
+        h.fake.emit(CoreEvent::TunnelDeleted {
+            id: "t-p3prta".parse::<TunnelId>().unwrap(),
+        });
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        assert!(fs.calls().len() >= 3);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+/// Тесты `8032794573` (Тесты #3 и #4) и `audit2.md` (P2 #3 и #4):
+/// 1) `proton_worker` с настоящими системными часами (без `H::with_clock`) проходит проход 1
+///    вхолостую (0 вызовов `/certificate`), взводит реальный `timerfd` и просыпается по сроку;
+/// 2) `watch_clock_set_target` возвращает `None` при RTC >= `KTIME_SAFE_MAX_SECS - 60` (без spin);
+/// 3) `Code: 401` при HTTP 200 не запускает `/auth/v4/refresh`;
+/// 4) один и тот же адрес сервера в двух записях `logicals` (`Status: 0` и `Status: 1`) в обоих
+///    порядках не считается снятым и попадает в список серверов.
+#[tokio::test]
+async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
+    // 1. Настоящие системные часы (`H::new`, `custom_clock = false`): сперва ставим `FetchServer`,
+    //    затем фиксируем `now_real + 2`, убеждаемся что проход 1 завершился с 0 вызовов (взвёл
+    //    реальный `timerfd`), и только затем `timerfd` будит автопродление.
+    {
+        let mut h = H::new("fv-p-real-tfd").await;
+        let cert_calls = Arc::new(AtomicUsize::new(0));
+        let cert_in = cert_calls.clone();
+        let new_exp_box = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let new_exp_in = new_exp_box.clone();
+        let k1 = b64_key(1);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/vpn/v1/certificate") {
+                cert_in.fetch_add(1, Ordering::SeqCst);
+                let exp = new_exp_in.load(Ordering::SeqCst);
+                (
+                    200,
+                    json!({"Code": 1000, "ExpirationTime": exp, "RefreshTime": exp - 86_400})
                         .to_string(),
                 )
             } else if url.contains("/vpn/v2/logicals") {
@@ -5994,13 +6222,46 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
                 panic!("неожиданный запрос: {req}");
             }
         });
+        let now_real = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let new_exp = now_real + 604_800;
+        new_exp_box.store(new_exp, Ordering::SeqCst);
+        let acct = sample_free_proton(134, now_real + 3600, now_real + 2, now_real);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
+        let p1 = h.wait_worker_pass(1).await;
+        assert_eq!(
+            cert_calls.load(Ordering::SeqCst),
+            0,
+            "проход 1 обязан завершиться вхолостую и взвести timerfd до дедлайна"
+        );
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        let _ = h.wait_worker_pass(p1 + 1).await;
+        assert_eq!(cert_calls.load(Ordering::SeqCst), 1);
         let (_, st) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st["proton"]["certExpiresUnix"], new_exp);
         assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 1b (Аудит2 P2 #3): защита от 100% CPU busy-spin при сбитом RTC >= 2100-01-01.
+    #[cfg(target_os = "linux")]
+    {
+        let normal = watch_clock_set_target(1_700_000_000).expect("normal target");
+        assert!(normal > 1_700_000_000);
+        assert!(watch_clock_set_target(4_102_444_800).is_none());
+        assert!(watch_clock_set_target(i64::MAX).is_none());
     }
 
     // 2. `HTTP 200` с `Code: 401` НЕ запускает `/auth/v4/refresh` (только HTTP 401 обновляет токен).
