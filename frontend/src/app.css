@@ -2065,7 +2065,8 @@ input.api-key-input {
 	font-size: 14px;
 	color: var(--color-text-primary);
 }
-.kv-table th {
+/* Шапка одна с «Туннелями». :where — чтобы таблица могла её поправить. */
+:where(.kv-table, .tunnel-table) th {
 	padding: 8px 12px;
 	text-align: left;
 	font-size: 12px;
