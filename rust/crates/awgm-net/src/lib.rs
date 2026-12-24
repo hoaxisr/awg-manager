@@ -173,6 +173,29 @@ pub async fn resolve_via_dns(
     servers: &[SocketAddr],
     deadline: Instant,
 ) -> Result<Vec<SocketAddr>, NetError> {
+    resolve(host_bare, port, iface, servers, deadline, true).await
+}
+
+/// [`resolve_via_dns`] для тех, кому IPv6 не нужен: спрашивается только `A`. Иначе потерянный ответ `AAAA`
+/// держал бы до срока сервера, а потерянный `A` при пришедшем `AAAA` оставил бы без адреса IPv4.
+pub async fn resolve_v4_via_dns(
+    host_bare: &str,
+    port: u16,
+    iface: Option<&str>,
+    servers: &[SocketAddr],
+    deadline: Instant,
+) -> Result<Vec<SocketAddr>, NetError> {
+    resolve(host_bare, port, iface, servers, deadline, false).await
+}
+
+async fn resolve(
+    host_bare: &str,
+    port: u16,
+    iface: Option<&str>,
+    servers: &[SocketAddr],
+    deadline: Instant,
+    v6: bool,
+) -> Result<Vec<SocketAddr>, NetError> {
     if let Some(name) = iface {
         ensure_interface_up(name)?;
     }
@@ -193,7 +216,9 @@ pub async fn resolve_via_dns(
         let step_deadline = Instant::now() + remaining.min(DNS_PER_SERVER_CAP);
         let (a_res, aaaa_res) = tokio::join!(
             query_server(server, iface, host_bare, QTYPE_A, step_deadline),
-            query_server(server, iface, host_bare, QTYPE_AAAA, step_deadline),
+            async {
+                if v6 { query_server(server, iface, host_bare, QTYPE_AAAA, step_deadline).await } else { Ok(Vec::new()) }
+            },
         );
         // Если привязка к интерфейсу отказала, не пробуем другие серверы.
         for r in [&a_res, &aaaa_res] {

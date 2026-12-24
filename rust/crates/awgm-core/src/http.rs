@@ -296,7 +296,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         tx: o.tx,
         stale: o.stale,
         // Проверку пока никто не ведёт: настройки записи и состояние «не идёт».
-        check: Checker::new(v.id.clone()).view(t.check()),
+        check: Checker::new(v.id.clone()).view(t.check(), 0),
         created_by: t.created_by().cloned(),
     }
 }

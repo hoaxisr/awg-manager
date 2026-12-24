@@ -1,7 +1,9 @@
 //! Книга проверок (pingcheck B16, B19): состояние по туннелям и журнал. Только память: перезапуск ядра
 //! стирает и то и другое.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -18,7 +20,7 @@ pub const LOG_MAX: usize = 4000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
-    /// Номер растёт и после очистки: по нему панель спрашивает новое.
+    /// Номер растёт и после очистки: по нему панель спрашивает новое. Начало — своё у каждого запуска ядра.
     pub n: u64,
     pub id: TunnelId,
     /// Секунды Unix.
@@ -57,12 +59,21 @@ pub enum Transition {
 #[derive(Clone, Default)]
 pub struct Checks(Arc<Mutex<Book>>);
 
-#[derive(Default)]
 struct Book {
     checks: BTreeMap<TunnelId, TunnelCheck>,
     /// Возраст — по монотонным часам: время роутера прыгает при синхронизации.
     log: VecDeque<(Instant, LogEntry)>,
+    /// Последний выданный номер.
     n: u64,
+}
+
+impl Default for Book {
+    /// Начало нумерации случайно: вкладка с номером от прошлого запуска попадёт либо ниже первого нового, либо
+    /// выше последнего, и `log` отдаст ей всё. С единицы новые номера догнали бы старый, и записи до него
+    /// пропали бы молча. 52 бита — число без потерь и в JS.
+    fn default() -> Self {
+        Book { checks: BTreeMap::new(), log: VecDeque::new(), n: RandomState::new().hash_one(0) >> 12 }
+    }
 }
 
 impl Book {
@@ -79,11 +90,11 @@ impl Checks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Запись в журнал; ответ — она же с номером и временем `at`.
-    pub fn push(&self, at: u64, mut e: LogEntry) -> LogEntry {
+    /// Запись в журнал; ответ — она же с номером.
+    pub fn push(&self, mut e: LogEntry) -> LogEntry {
         let mut b = self.book();
         b.n += 1;
-        (e.n, e.at) = (b.n, at);
+        e.n = b.n;
         b.log.push_back((Instant::now(), e.clone()));
         b.trim();
         e
@@ -97,21 +108,23 @@ impl Checks {
         self.book().checks.get(id).cloned()
     }
 
-    /// Можно ли винить в провале не этот туннель, а то, что за ним (П4). До первого успеха решает последняя
-    /// проба: после старта ядра порог у родителя и ребёнка набирается одновременно. О ком записи нет — не
-    /// проверяется, как и выключенный.
+    /// Работает ли путь через этот туннель (П4): не на паузе и последняя проба связь нашла. Порога не ждём:
+    /// у родителя и ребёнка он набирается одновременно. `skipped_place` и `not_warp` путь не портят — трафик
+    /// через туннель идёт. О ком записи нет — не проверяется, как и выключенный.
     pub fn healthy(&self, id: &TunnelId) -> bool {
         self.book().checks.get(id).is_none_or(|c| match c.state {
-            CheckState::Off | CheckState::Ok => true,
-            CheckState::Waiting => c.last.as_ref().is_none_or(|p| p.ok),
-            CheckState::Paused | CheckState::Failing | CheckState::Down => false,
+            CheckState::Off => true,
+            CheckState::Paused => false,
+            _ => c.last.as_ref().is_none_or(|p| p.cause != Some(CheckCause::NoLink)),
         })
     }
 
-    /// Записи с номером больше `after`, старые — первыми; `id` — только этого туннеля.
+    /// Записи с номером больше `after`, старые — первыми; `id` — только этого туннеля. `after`, которого этот
+    /// запуск ядра не выдавал, — от прошлого: отдаётся всё.
     pub fn log(&self, id: Option<&TunnelId>, after: u64) -> Vec<LogEntry> {
         let mut b = self.book();
         b.trim();
+        let after = if after > b.n { 0 } else { after };
         b.log.iter().map(|(_, e)| e).filter(|e| e.n > after && id.is_none_or(|i| *i == e.id)).cloned().collect()
     }
 
@@ -138,10 +151,21 @@ mod tests {
         TunnelId::from_u30(n)
     }
 
+    /// Книга с нумерацией от единицы.
+    fn checks() -> Checks {
+        let c = Checks::default();
+        c.book().n = 0;
+        c
+    }
+
     fn entry(i: u32) -> LogEntry {
+        entry_at(i, 7)
+    }
+
+    fn entry_at(i: u32, at: u64) -> LogEntry {
         let mut c = Checker::new(id(i));
         c.reset(false);
-        c.pause().unwrap()
+        c.pause(at).unwrap()
     }
 
     fn numbers(c: &Checks, i: Option<&TunnelId>, after: u64) -> Vec<u64> {
@@ -151,28 +175,28 @@ mod tests {
     // B16. Мутации: без обрезки по числу; без обрезки по возрасту при чтении → красный.
     #[tokio::test(start_paused = true)]
     async fn log_bounded_by_age_and_count() {
-        let c = Checks::default();
+        let c = checks();
         for _ in 0..LOG_MAX + 3 {
-            c.push(1, entry(0));
+            c.push(entry(0));
         }
         let got = numbers(&c, None, 0);
         assert_eq!((got.len(), got[0]), (LOG_MAX, 4));
         tokio::time::advance(LOG_AGE - Duration::from_secs(1)).await;
-        let fresh = c.push(2, entry(0)).n;
+        let fresh = c.push(entry(0)).n;
         tokio::time::advance(Duration::from_secs(2)).await;
         // Обрезает и чтение: новых записей нет.
         assert_eq!(numbers(&c, None, 0), [fresh]);
         tokio::time::advance(LOG_AGE).await;
-        c.push(3, entry(0));
+        c.push(entry(0));
         assert_eq!(c.book().log.len(), 1);
     }
 
     // Мутации: `>=` вместо `>`; выборка без `id` → красный.
     #[tokio::test]
     async fn log_after_and_by_id() {
-        let c = Checks::default();
+        let c = checks();
         for (at, i) in [(10, 0), (11, 1), (12, 0)] {
-            c.push(at, entry(i));
+            c.push(entry_at(i, at));
         }
         assert_eq!(numbers(&c, None, 0), [1, 2, 3]);
         assert_eq!(numbers(&c, None, 2), [3]);
@@ -182,41 +206,65 @@ mod tests {
         c.clear();
         assert_eq!(numbers(&c, None, 0), [0u64; 0]);
         // Панель с номером 3 увидит следующую и после очистки.
-        c.push(13, entry(0));
+        c.push(entry(0));
         assert_eq!(numbers(&c, None, 3), [4]);
     }
 
-    fn state(state: CheckState, ok: Option<bool>) -> TunnelCheck {
-        let probe = |ok| CheckProbe { at: 1, ok, latency_ms: None, colo: String::new(), loc: String::new(), cause: None, error: String::new() };
-        TunnelCheck { state, last: ok.map(probe), ..Checker::new(id(0)).view(&CheckSettings::default()) }
+    // Открытая вкладка помнит номер прошлого запуска ядра. Мутации: номер выше последнего — «нового нет»;
+    // нумерация с единицы → красный.
+    #[tokio::test]
+    async fn log_after_core_restart_loses_nothing() {
+        let c = checks();
+        c.push(entry(0));
+        c.push(entry(1));
+        assert_eq!(numbers(&c, None, 2), [0u64; 0]);
+        assert_eq!(numbers(&c, None, 3), [1, 2]);
+        assert_eq!(numbers(&c, Some(&id(1)), 3), [2]);
+        let [old, new] = [Checks::default(), Checks::default()].map(|c| c.push(entry(0)).n);
+        assert!(old.abs_diff(new) > LOG_MAX as u64 && old.max(new) < 1 << 53, "{old} {new}");
     }
 
-    // П4. Мутация: `waiting` здоров при проваленной пробе → красный.
+    /// `last` — причина провала последней пробы; `None` внутри — успех.
+    fn state(state: CheckState, last: Option<Option<CheckCause>>) -> TunnelCheck {
+        let probe = |cause: Option<CheckCause>| CheckProbe { at: 1, ok: cause.is_none(), latency_ms: None, colo: String::new(), loc: String::new(), cause, error: String::new() };
+        TunnelCheck { state, last: last.map(probe), ..Checker::new(id(0)).view(&CheckSettings::default(), 0) }
+    }
+
+    // П4. Мутации: здоровье по одному состоянию (`waiting` здоров всегда); нездоров при любом провале → красный.
     #[test]
     fn healthy_by_state_and_last_probe() {
         let c = Checks::default();
         assert!(c.healthy(&id(0)));
-        for (s, ok, want) in [
-            (CheckState::Off, Some(false), true),
-            (CheckState::Ok, Some(true), true),
+        let [no_link, skipped, not_warp] = [CheckCause::NoLink, CheckCause::SkippedPlace, CheckCause::NotWarp].map(|c| Some(Some(c)));
+        for (s, last, want) in [
+            (CheckState::Off, no_link, true),
+            (CheckState::Ok, Some(None), true),
             (CheckState::Waiting, None, true),
-            (CheckState::Waiting, Some(false), false),
-            (CheckState::Paused, Some(true), false),
-            (CheckState::Failing, Some(false), false),
-            (CheckState::Down, Some(true), false),
+            (CheckState::Waiting, no_link, false),
+            (CheckState::Waiting, skipped, true),
+            (CheckState::Paused, None, false),
+            (CheckState::Paused, Some(None), false),
+            (CheckState::Paused, skipped, false),
+            (CheckState::Failing, no_link, false),
+            (CheckState::Failing, not_warp, true),
+            (CheckState::Down, no_link, false),
+            (CheckState::Down, skipped, true),
+            (CheckState::Down, not_warp, true),
+            // Первый успех из двух: связь через туннель уже есть.
+            (CheckState::Down, Some(None), true),
         ] {
-            c.set(&id(0), state(s, ok));
-            assert_eq!(c.healthy(&id(0)), want, "{s:?} {ok:?}");
+            c.set(&id(0), state(s, last));
+            assert_eq!(c.healthy(&id(0)), want, "{s:?} {last:?}");
         }
     }
 
     // Мутация: журнал удалённого остаётся → красный.
     #[tokio::test]
     async fn forget_drops_state_and_log() {
-        let c = Checks::default();
+        let c = checks();
         for i in [0, 1] {
             c.set(&id(i), state(CheckState::Ok, None));
-            c.push(1, entry(i));
+            c.push(entry(i));
         }
         c.forget(&id(0));
         assert_eq!((c.view(&id(0)), numbers(&c, None, 0)), (None, vec![2]));
@@ -226,7 +274,7 @@ mod tests {
     // Форма записи для панели. Мутация: пустые поля пишутся → красный.
     #[tokio::test]
     async fn log_entry_bytes() {
-        let e = Checks::default().push(7, entry(0));
+        let e = checks().push(entry(0));
         let want = r#"{"n":1,"id":"t-aaaaaa","at":7,"ok":false,"fails":0,"threshold":0,"transition":"paused"}"#;
         assert_eq!(serde_json::to_string(&e).unwrap(), want);
         let e = LogEntry {

@@ -1,7 +1,8 @@
 //! Счёт проверок туннеля (pingcheck B6, B10–B13): автомат без ввода-вывода. Ведёт его задача туннеля,
 //! итоги пробы приносит ей `probe`.
 
-use awgm_proto::check::{CheckEvent, CheckProbe, CheckSettings, CheckState, TunnelCheck};
+use awgm_proto::check::{CheckCause, CheckEvent, CheckProbe, CheckSettings, CheckState, TunnelCheck};
+use tokio::time::Instant;
 
 use super::checks::{LogEntry, Transition};
 use super::probe::{Outcome, effective_url};
@@ -24,7 +25,8 @@ pub struct Checker {
     changed: bool,
     /// В журнале «пауза», а «возобновлена» ещё нет.
     paused: bool,
-    failing_since: Option<u64>,
+    /// Первый провал серии — по монотонным часам: время роутера прыгает при синхронизации.
+    failing_since: Option<Instant>,
     last: Option<CheckProbe>,
 }
 
@@ -63,8 +65,8 @@ impl Checker {
         self.generation
     }
 
-    /// Проверка остановлена; `None` — уже на паузе. Номер и время записи ставит `Checks::push`.
-    pub fn pause(&mut self) -> Option<LogEntry> {
+    /// Проверка остановлена в `at` (секунды Unix); `None` — уже на паузе. Номер записи ставит `Checks::push`.
+    pub fn pause(&mut self, at: u64) -> Option<LogEntry> {
         let was = self.state;
         self.clear(CheckState::Paused);
         if was == CheckState::Paused {
@@ -74,7 +76,7 @@ impl Checker {
         Some(LogEntry {
             n: 0,
             id: self.id.clone(),
-            at: 0,
+            at,
             ok: false,
             latency_ms: None,
             colo: String::new(),
@@ -96,14 +98,15 @@ impl Checker {
     }
 
     /// Итог пробы поколения `generation`. `path_ok` — путь до сервера здоров (WAN есть, родитель отвечает): иначе
-    /// провал не засчитывается (П4). `None` — чужое поколение либо пауза уже записана.
+    /// `no_link` не засчитывается (П4). `skipped_place` и `not_warp` — всегда: ответ пришёл, путь работал. `None` —
+    /// чужое поколение либо пауза уже записана.
     pub fn result(&mut self, generation: u64, o: Outcome, path_ok: bool, at: u64, threshold: u32) -> Option<Step> {
         if generation != self.generation {
             return None;
         }
         let was = self.state;
         let mut action = None;
-        let transition = if !o.ok && !path_ok {
+        let transition = if o.cause == Some(CheckCause::NoLink) && !path_ok {
             if was == CheckState::Paused {
                 return None;
             }
@@ -112,7 +115,7 @@ impl Checker {
             self.paused = true;
             Some(Transition::Paused)
         } else {
-            action = if o.ok { self.succeeded() } else { self.failed(at, threshold) };
+            action = if o.ok { self.succeeded() } else { self.failed(threshold) };
             let resumed = std::mem::take(&mut self.paused);
             match action {
                 Some(CheckEvent::Failed) => Some(Transition::Failed),
@@ -139,10 +142,10 @@ impl Checker {
         std::mem::take(&mut self.announced).then_some(CheckEvent::Recovered)
     }
 
-    fn failed(&mut self, at: u64, threshold: u32) -> Option<CheckEvent> {
+    fn failed(&mut self, threshold: u32) -> Option<CheckEvent> {
         self.oks = 0;
         self.fails = self.fails.saturating_add(1);
-        self.failing_since.get_or_insert(at);
+        self.failing_since.get_or_insert_with(Instant::now);
         // Каждые `threshold` провалов — снова: лечение повторяет новая серия, а не таймер (B13).
         if self.fails.is_multiple_of(threshold) {
             self.state = CheckState::Down;
@@ -158,13 +161,13 @@ impl Checker {
         None
     }
 
-    /// Блок `check` ответа туннеля.
-    pub fn view(&self, s: &CheckSettings) -> TunnelCheck {
+    /// Блок `check` ответа туннеля; `now` — секунды Unix.
+    pub fn view(&self, s: &CheckSettings, now: u64) -> TunnelCheck {
         TunnelCheck {
             settings: s.clone(),
             state: if s.enabled { self.state } else { CheckState::Off },
             fails: self.fails,
-            failing_since: self.failing_since,
+            failing_since: self.failing_since.map(|t| now.saturating_sub(t.elapsed().as_secs())),
             target: effective_url(s),
             last: self.last.clone(),
         }
@@ -174,7 +177,8 @@ impl Checker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_proto::check::{CheckCause, CheckMethod};
+    use awgm_proto::check::CheckMethod;
+    use std::time::Duration;
 
     const T: u32 = 3;
 
@@ -268,7 +272,7 @@ mod tests {
         assert_eq!((c.state, c.fails, c.oks, c.last.is_none()), (CheckState::Waiting, 0, 0, true));
         // Пауза отбрасывает летящую пробу — и повторная, после паузы по пути.
         c.result(g, outcome(false), false, 100, T).unwrap();
-        assert_eq!(c.pause(), None);
+        assert_eq!(c.pause(100), None);
         assert_eq!(c.result(g, outcome(true), true, 100, T), None);
     }
 
@@ -291,7 +295,7 @@ mod tests {
         let s = bad(&mut c).unwrap();
         assert_eq!((s.action, s.entry.transition, s.entry.fails, s.state_changed), (None, Some(Transition::Paused), 0, true));
         assert_eq!((bad(&mut c), bad(&mut c)), (None, None));
-        assert_eq!((c.state, c.fails, c.failing_since), (CheckState::Paused, 0, None));
+        assert_eq!((c.state, c.fails, c.failing_since.is_none()), (CheckState::Paused, 0, true));
         // Путь здоров: счёт с нуля, запись «возобновлена» — одна.
         let s = c.result(g, outcome(false), true, 100, T).unwrap();
         assert_eq!((s.entry.transition, s.entry.fails, c.state), (Some(Transition::Resumed), 1, CheckState::Waiting));
@@ -301,16 +305,30 @@ mod tests {
         assert_eq!(c.state, CheckState::Ok);
     }
 
-    // Мутация: время каждого провала → красный.
+    // П4: ответ пришёл — путь ни при чём. Мутация: пауза при любом провале → красный.
     #[test]
-    fn failing_since_is_first_fail() {
-        let (mut c, g) = started();
-        for at in [10, 20, 30, 40] {
-            c.result(g, outcome(false), true, at, T).unwrap();
-            assert_eq!(c.failing_since, Some(10), "{at}");
+    fn answered_failure_counts_on_unhealthy_path() {
+        for cause in [CheckCause::SkippedPlace, CheckCause::NotWarp] {
+            let (mut c, g) = started();
+            let bad = |c: &mut Checker| c.result(g, Outcome { cause: Some(cause), ..outcome(false) }, false, 100, T).unwrap();
+            assert_eq!((bad(&mut c).entry.transition, bad(&mut c).entry.fails), (None, 2), "{cause:?}");
+            assert_eq!((bad(&mut c).action, c.state), (Some(CheckEvent::Failed), CheckState::Down), "{cause:?}");
         }
-        c.result(g, outcome(true), true, 50, T).unwrap();
-        assert_eq!(c.failing_since, None);
+    }
+
+    // Часы роутера до синхронизации показывают 1970 год. Мутации: время каждого провала; время по часам
+    // роутера в миг провала → красный.
+    #[tokio::test(start_paused = true)]
+    async fn failing_since_is_first_fail_and_survives_clock_jump() {
+        let s = CheckSettings::default();
+        let (mut c, g) = started();
+        for (at, now, since) in [(100, 100, 100), (110, 110, 100), (120, 1_800_000_020, 1_800_000_000)] {
+            c.result(g, outcome(false), true, at, T).unwrap();
+            assert_eq!(c.view(&s, now).failing_since, Some(since), "{at}");
+            tokio::time::advance(Duration::from_secs(10)).await;
+        }
+        c.result(g, outcome(true), true, 130, T).unwrap();
+        assert_eq!(c.view(&s, 130).failing_since, None);
     }
 
     // Мутация: `recovered` на каждом переходе в `ok` → красный.
@@ -326,12 +344,12 @@ mod tests {
     #[test]
     fn pause_logged_once_and_resumed() {
         let mut c = checker();
-        assert_eq!(c.pause(), None);
+        assert_eq!(c.pause(100), None);
         let g = c.reset(false);
         feed(&mut c, g, "+-");
-        let e = c.pause().unwrap();
-        assert_eq!((e.transition, e.fails, e.ok), (Some(Transition::Paused), 0, false));
-        assert_eq!((c.pause(), c.state, c.fails), (None, CheckState::Paused, 0));
+        let e = c.pause(102).unwrap();
+        assert_eq!((e.transition, e.at, e.fails, e.ok), (Some(Transition::Paused), 102, 0, false));
+        assert_eq!((c.pause(103), c.state, c.fails), (None, CheckState::Paused, 0));
         let g = c.reset(false);
         let s = c.result(g, outcome(true), true, 100, T).unwrap();
         assert_eq!((s.entry.transition, s.entry.server_changed), (Some(Transition::Resumed), false));
@@ -342,14 +360,14 @@ mod tests {
     fn view_shows_state_probe_and_target() {
         let s = CheckSettings { target: "8.8.8.8".into(), ..CheckSettings::default() };
         let (mut c, g) = started();
-        assert_eq!((c.view(&s).state, c.view(&s).last), (CheckState::Waiting, None));
+        assert_eq!((c.view(&s, 7).state, c.view(&s, 7).last), (CheckState::Waiting, None));
         c.result(g, outcome(false), true, 7, T).unwrap();
-        let v = c.view(&s);
+        let v = c.view(&s, 7);
         assert_eq!((v.settings, v.state, v.fails, v.failing_since), (s.clone(), CheckState::Waiting, 1, Some(7)));
         assert_eq!(v.target, crate::tunnel::probe::DEFAULT_URL);
         let p = v.last.unwrap();
         assert_eq!((p.at, p.ok, p.latency_ms, p.colo.as_str(), p.loc.as_str(), p.cause), (7, false, None, "HEL", "FI", Some(CheckCause::NoLink)));
         let s = CheckSettings { enabled: false, method: CheckMethod::Warp, target: String::new(), ..s };
-        assert_eq!((c.view(&s).state, c.view(&s).target.as_str()), (CheckState::Off, crate::tunnel::probe::TRACE_URL));
+        assert_eq!((c.view(&s, 7).state, c.view(&s, 7).target.as_str()), (CheckState::Off, crate::tunnel::probe::TRACE_URL));
     }
 }

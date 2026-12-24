@@ -17,7 +17,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::route::Resolve;
 
-/// Срок пробы целиком и срок соединения внутри него (B7).
+/// Срок пробы целиком и срок соединения с каждым адресом внутри него (B7).
 pub const PROBE_BOUND: Duration = Duration::from_secs(7);
 pub const CONNECT_BOUND: Duration = Duration::from_secs(3);
 pub const DEFAULT_URL: &str = "http://cp.cloudflare.com/generate_204";
@@ -121,16 +121,20 @@ async fn exchange(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, d
     let mut addrs = if servers.is_empty() && host.parse::<IpAddr>().is_err() {
         dns.resolve(host).await?.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
     } else {
-        awgm_net::resolve_via_dns(host, port, Some(&spec.iface), servers, deadline).await.map_err(|e| format!("{host}: {e}"))?
+        awgm_net::resolve_v4_via_dns(host, port, Some(&spec.iface), servers, deadline).await.map_err(|e| format!("{host}: {e}"))?
     };
     addrs.retain(SocketAddr::is_ipv4);
-    if addrs.is_empty() {
-        return Err(format!("{host}: нет адресов IPv4"));
+    // Срок и задержка — у каждого адреса свои: молчащий сосед не съедает срок остальных и в задержку не входит.
+    let mut connected = Err(format!("{host}: нет адресов IPv4"));
+    for addr in addrs {
+        let start = Instant::now();
+        let s = awgm_net::connect_tcp_addrs(&[addr], Some(&spec.iface), start + CONNECT_BOUND).await;
+        connected = s.map(|s| (s, (start.elapsed().as_millis() as u32).max(1))).map_err(|e| format!("соединение: {e}"));
+        if connected.is_ok() {
+            break;
+        }
     }
-    let start = Instant::now();
-    let s = awgm_net::connect_tcp_addrs(&addrs, Some(&spec.iface), deadline.min(start + CONNECT_BOUND)).await;
-    let s = s.map_err(|e| format!("соединение: {e}"))?;
-    let latency_ms = (start.elapsed().as_millis() as u32).max(1);
+    let (s, latency_ms) = connected?;
 
     let path = uri.path_and_query().map_or("/", |p| p.as_str());
     let host = uri.authority().map_or("", |a| a.as_str());
@@ -208,8 +212,10 @@ mod tests {
     use crate::testutil::{read_req, resp};
     use crate::tunnel::route::FakeResolve;
     use awgm_net::build_dns_reply;
+    use std::net::Ipv6Addr;
     use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
+    use tokio::sync::oneshot;
 
     /// Сервер на один запрос; ответ — дословно, соединение держится, пока его не закроет клиент.
     async fn serve(reply: String) -> String {
@@ -270,12 +276,29 @@ mod tests {
         assert_eq!((o.ok, o.cause, o.latency_ms), (false, Some(CheckCause::NoLink), None), "{o:?}");
     }
 
-    // B1: все сокеты — в интерфейсе туннеля. Мутация: соединение без интерфейса → красный.
-    #[tokio::test]
-    async fn probe_never_leaves_its_interface() {
-        let url = serve(resp("204 No Content", "", "")).await;
-        let o = run(ProbeSpec { iface: "awgm_no_such0".into(), ..spec(CheckMethod::Http, url) }).await;
-        assert_eq!((o.ok, o.cause), (false, Some(CheckCause::NoLink)), "{o:?}");
+    // B1: соединение — только в интерфейсе туннеля. Имя даёт системный резолвер: до соединения интерфейс
+    // не спрашивает никто. Мутация: соединение без интерфейса → красный.
+    #[tokio::test(start_paused = true)]
+    async fn connection_never_leaves_its_interface() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let url = format!("http://{NAME}:{}/", l.local_addr().unwrap().port());
+        let p = NetProbe::new(system(&[Ipv4Addr::LOCALHOST.into()]));
+        let o = p.run(ProbeSpec { iface: "awgm_no_such0".into(), ..spec(CheckMethod::Http, url) }).await;
+        assert_eq!((o.ok, o.error.as_str()), (false, "соединение: интерфейс не поднят"));
+        assert!(l.accept().is_err(), "соединение ушло мимо интерфейса");
+    }
+
+    // B1, B9: и запрос имени — только в нём. Мутация: запрос без интерфейса → красный.
+    #[tokio::test(start_paused = true)]
+    async fn name_query_never_leaves_its_interface() {
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_nonblocking(true).unwrap();
+        let p = NetProbe { dns: Arc::new(FakeResolve::default()), dns_port: udp.local_addr().unwrap().port() };
+        let s = spec(CheckMethod::Http, format!("http://{NAME}/"));
+        let o = p.run(ProbeSpec { iface: "awgm_no_such0".into(), dns: vec![Ipv4Addr::LOCALHOST.into()], ..s }).await;
+        assert_eq!((o.ok, o.error), (false, format!("{NAME}: интерфейс не поднят")));
+        assert!(udp.recv_from(&mut [0; 512]).is_err(), "запрос имени ушёл мимо интерфейса");
     }
 
     // B7а. Мутация: не заполнять `colo` → красный.
@@ -362,21 +385,94 @@ mod tests {
         assert_eq!((t.elapsed(), o.ok, o.cause), (Duration::from_secs(7), false, Some(CheckCause::NoLink)), "{o:?}");
     }
 
+    /// Сервер, до которого не дойти: очередь приёма занята, и ядро молча отбрасывает следующий SYN.
+    async fn deaf(at: SocketAddr) -> (TcpListener, TcpStream) {
+        let l = TcpSocket::new_v4().unwrap();
+        l.bind(at).unwrap();
+        let l = l.listen(0).unwrap();
+        let held = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
+        (l, held)
+    }
+
     // Мутация: срок соединения — срок пробы → красный.
     #[tokio::test(start_paused = true)]
     async fn connect_ends_at_its_bound() {
-        // Очередь приёма занята: ядро молча отбрасывает следующий SYN.
-        let l = TcpSocket::new_v4().unwrap();
-        l.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let l = l.listen(0).unwrap();
-        let at = l.local_addr().unwrap();
-        let _held = TcpStream::connect(at).await.unwrap();
+        let d = deaf("127.0.0.1:0".parse().unwrap()).await;
+        let at = d.0.local_addr().unwrap();
         let t = Instant::now();
         let o = run(spec(CheckMethod::Http, format!("http://{at}/"))).await;
         assert_eq!((t.elapsed(), o.cause, o.latency_ms), (Duration::from_secs(3), Some(CheckCause::NoLink), None), "{o:?}");
     }
 
+    // B7. Мутации: срок соединения — один на все адреса; задержка — от первого адреса; снят срок пробы → красный.
+    #[tokio::test(start_paused = true)]
+    async fn silent_address_leaves_the_next_its_bound() {
+        let url = named().await;
+        let port = url.parse::<Uri>().unwrap().port_u16().unwrap();
+        let ip = |n| Ipv4Addr::new(127, 0, 0, n);
+        let mut held = vec![];
+        for n in 2..=4 {
+            held.push(deaf((ip(n), port).into()).await);
+        }
+        let probe = |ips: [u8; 3]| {
+            let p = NetProbe::new(system(&ips.map(|n| ip(n).into())));
+            p.run(spec(CheckMethod::Http, url.clone()))
+        };
+        let t = Instant::now();
+        let o = probe([2, 1, 3]).await;
+        assert_eq!((o.ok, t.elapsed()), (true, CONNECT_BOUND), "{o:?}");
+        assert!(o.latency_ms.is_some_and(|ms| ms < 100), "{o:?}");
+        let t = Instant::now();
+        let o = probe([2, 3, 4]).await;
+        assert_eq!((o.ok, t.elapsed()), (false, PROBE_BOUND), "{o:?}");
+    }
+
+    /// Сервер, который после `reply` молчит: адрес, «запрос получен», «клиент закрыл соединение».
+    async fn hold(reply: &'static str) -> (String, oneshot::Receiver<()>, oneshot::Receiver<()>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", l.local_addr().unwrap());
+        let ((asked, on_asked), (closed, on_closed)) = (oneshot::channel(), oneshot::channel());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            read_req(&mut s).await.unwrap();
+            s.write_all(reply.as_bytes()).await.unwrap();
+            asked.send(()).unwrap();
+            assert!(read_req(&mut s).await.is_none());
+            closed.send(()).unwrap();
+        });
+        (url, on_asked, on_closed)
+    }
+
+    // П1: пробу снимают `abort`. Мутация: запрос — в отдельной задаче, проба ждёт её итога → красный.
+    #[tokio::test(start_paused = true)]
+    async fn aborted_probe_closes_connection() {
+        let (url, asked, closed) = hold("").await;
+        let t = tokio::spawn(run(spec(CheckMethod::Http, url)));
+        asked.await.unwrap();
+        t.abort();
+        tokio::time::timeout(Duration::from_secs(60), closed).await.expect("соединение осталось").unwrap();
+    }
+
+    // И по сроку: до ответа и посреди тела. Мутация та же.
+    #[tokio::test(start_paused = true)]
+    async fn expired_probe_closes_connection() {
+        let mut got = vec![];
+        for (method, reply) in [(CheckMethod::Http, ""), (CheckMethod::Warp, "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\ncolo=")] {
+            let (url, _asked, closed) = hold(reply).await;
+            let t = Instant::now();
+            assert!(!run(spec(method, url)).await.ok);
+            assert_eq!(t.elapsed(), PROBE_BOUND, "{method:?}");
+            got.push(tokio::time::timeout(Duration::from_secs(60), closed).await.is_ok());
+        }
+        assert_eq!(got, [true, true], "соединение осталось");
+    }
+
     const NAME: &str = "probe.example.test";
+
+    /// Системный резолвер, знающий только [`NAME`].
+    fn system(ips: &[IpAddr]) -> Arc<FakeResolve> {
+        Arc::new(FakeResolve { answers: [(NAME.to_owned(), Ok(ips.to_vec()))].into(), ..FakeResolve::default() })
+    }
 
     /// `serve` под именем [`NAME`].
     async fn named() -> String {
@@ -385,14 +481,23 @@ mod tests {
 
     /// DNS на loopback: каждый ответ — через `pause`, `rcode` 0 — с адресом 127.0.0.1.
     async fn dns(pause: Duration, rcode: u16) -> u16 {
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        dns_at("127.0.0.1:0".parse().unwrap(), pause, rcode, None).await
+    }
+
+    /// То же на заданном адресе; на запросы типа `mute` — молчание.
+    async fn dns_at(at: SocketAddr, pause: Duration, rcode: u16, mute: Option<u8>) -> u16 {
+        let udp = UdpSocket::bind(at).await.unwrap();
         let port = udp.local_addr().unwrap().port();
         tokio::spawn(async move {
             let mut buf = [0; 512];
             loop {
                 let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+                // Тип — предпоследнее поле вопроса.
+                if mute == Some(buf[n - 3]) {
+                    continue;
+                }
                 tokio::time::sleep(pause).await;
-                let ips = [Ipv4Addr::LOCALHOST.into()];
+                let ips = [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()];
                 udp.send_to(&build_dns_reply(&buf[..n], rcode, false, &ips), peer).await.unwrap();
             }
         });
@@ -410,19 +515,35 @@ mod tests {
         assert!(o.latency_ms.is_some_and(|ms| ms < 100), "{o:?}");
     }
 
+    // Потеря ответа AAAA пробу не держит, а потеря A ведёт ко второму серверу. Мутация: спрашивать и AAAA → красный.
+    #[tokio::test(start_paused = true)]
+    async fn only_ipv4_is_asked() {
+        let (a, aaaa) = (1, 28);
+        let port = dns_at("127.0.0.1:0".parse().unwrap(), Duration::ZERO, 0, Some(aaaa)).await;
+        dns_at((Ipv4Addr::new(127, 0, 0, 2), port).into(), Duration::ZERO, 0, Some(a)).await;
+        let mut got = vec![];
+        for first in [1, 2] {
+            let p = NetProbe { dns: Arc::new(FakeResolve::default()), dns_port: port };
+            let servers = [first, 1].map(|n| Ipv4Addr::new(127, 0, 0, n).into()).to_vec();
+            let s = ProbeSpec { dns: servers, ..spec(CheckMethod::Http, named().await) };
+            let t = Instant::now();
+            let o = p.run(s).await;
+            got.push((o.ok, t.elapsed().as_secs(), o.error));
+        }
+        assert_eq!(got, [(true, 0, String::new()), (true, 5, String::new())]);
+    }
+
     // B1, B9: имя — у серверов туннеля; их нет — системный резолвер, из ответа только IPv4. Отказ серверов
     // туннеля к системному не ведёт. Мутации: не звать резолвер; звать его и при отказе; не отсеивать IPv6.
     #[tokio::test]
     async fn names_asked_at_tunnel_dns_else_system() {
-        let answers = [(NAME.to_owned(), Ok(vec!["::1".parse().unwrap(), Ipv4Addr::LOCALHOST.into()]))].into();
-        let sys = Arc::new(FakeResolve { answers, ..FakeResolve::default() });
+        let sys = system(&[Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()]);
         let p = NetProbe { dns: sys.clone(), dns_port: dns(Duration::ZERO, 2).await };
         let o = p.run(spec(CheckMethod::Http, named().await)).await;
         assert_eq!((o.ok, sys.calls()), (true, 1), "{o:?}");
         let o = p.run(ProbeSpec { dns: vec![Ipv4Addr::LOCALHOST.into()], ..spec(CheckMethod::Http, named().await) }).await;
         assert_eq!((o.ok, o.cause, sys.calls()), (false, Some(CheckCause::NoLink), 1), "{o:?}");
-        let answers = [(NAME.to_owned(), Ok(vec!["::1".parse().unwrap()]))].into();
-        let v6 = NetProbe::new(Arc::new(FakeResolve { answers, ..FakeResolve::default() }));
+        let v6 = NetProbe::new(system(&[Ipv6Addr::LOCALHOST.into()]));
         let o = v6.run(spec(CheckMethod::Http, named().await)).await;
         assert_eq!(o.error, format!("{NAME}: нет адресов IPv4"));
     }

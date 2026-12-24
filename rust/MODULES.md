@@ -84,10 +84,19 @@ HTTP/1.1 поверх unix-сокета, слушает ядро. Каждый �
  "peer":{"publicKey":"…","endpoint":"vpn.example:51820","allowedIps":["0.0.0.0/0"]},
  "link":{"ndms":"OpkgTun3","kernel":"opkgtun3"},
  "state":"running","activeWan":"PPPoE0","endpoint":"203.0.113.5:51820","handshake":1797800000,
- "rx":0,"tx":0,"stale":false}
+ "rx":0,"tx":0,"stale":false,
+ "check":{"settings":{"enabled":true,"method":"warp","target":"","intervalSec":30,"failThreshold":3,"excludeColos":["DME"]},
+  "state":"down","fails":4,"failingSince":1797799910,"target":"http://cp.cloudflare.com/cdn-cgi/trace",
+  "last":{"at":1797800000,"ok":false,"latencyMs":41,"colo":"DME","loc":"RU","cause":"skipped_place","error":"выход в пропускаемом городе"}}}
 ```
 
 `state`: `stopped|starting|running|external|error` (при `error` — ещё `reason`); `external` — туннель выключен, но его интерфейс поднят не ядром. `stale` — сохранённая правка ещё не применена к системе. `activeWan`, `endpoint` и `handshake` (секунды Unix) — только когда известны, иначе ключа нет. `link` — `null`, пока объекта в системе нет. Секретов (`privateKey`, `presharedKey`) в ответе нет, и запросить их нельзя. `publicKey` верхнего уровня ядро вычисляет из `privateKey`: по нему модуль узнаёт, что его ключ занят другим туннелем. `wan` — `"auto"`, `{"iface":"<id NDMS>"}` или `{"tunnel":"t-…"}`. `createdBy` — имя модуля-создателя; у туннеля, созданного пользователем, ключа нет. Негодный или неизвестный id — 404.
+
+`check` — проверка туннеля ядром, есть всегда:
+- `settings` — настройки из записи; `target` рядом с ними — адрес, по которому проверка идёт на деле (в `settings` он бывает пустым).
+- `state`: `off` — выключена; `paused` — туннель опущен либо не работает путь до сервера, провалы не считаются; `waiting` — успеха после старта, паузы, смены настроек или сервера ещё не было; `ok`; `failing` — провалы подряд, порога ещё нет; `down` — порог достигнут. Из `down` выводят два успеха подряд.
+- `fails` — провалов подряд, `failingSince` — первый из них, секунды Unix; нет провалов — ключа нет.
+- `last` — последняя проба, пока её не было — ключа нет. `latencyMs` — время TCP-соединения без DNS, если ответ был; `colo` и `loc` — код города и страны выхода, только у способа `warp`; `cause` и `error` — у провала. `cause`: `no_link` — ответа нет или он негоден; `skipped_place` — выход в городе из `excludeColos`; `not_warp` — ответ есть, но трафик идёт мимо WARP. Адрес выхода ядро не хранит и не отдаёт.
 
 **Создание и правка** (право `tunnels.write`):
 
@@ -103,6 +112,7 @@ HTTP/1.1 поверх unix-сокета, слушает ядро. Каждый �
 
 - Обязательны все поля примера, кроме `presharedKey` и `persistentKeepalive`. `backend` — `kernel` или `nativewg`; `mtu` — 576…1500; `endpoint` — `хост:порт`; `persistentKeepalive` — строка `"N"` или `"A-B"`, 1…65535.
 - В `awg` обязательны двенадцать полей примера: `h1`…`h4` — строки (пустая — не задано), остальные — числа. Необязательны строки `i1`…`i5`, `headerProtectionKey`, `contentPaddingAddition`, `rekeyAfterTime`, `rekeyTimeout`, `rejectAfterTime`, `keepaliveTimeout`, `maxHandshakeAttempts` и булевы `randomTrailers`, `disableCookies`.
+- `check` необязателен, как и каждое его поле: пропущенное — умолчание `{"enabled":true,"method":"http","target":"","intervalSec":45,"failThreshold":3,"excludeColos":[]}`. `method`: `http` — ответ 200…399 по адресу `target`; `warp` — страница Cloudflare: признак WARP и город выхода. `target` — `http://узел[:порт][/путь]` (схему можно опустить), узел — имя или IPv4, не длиннее 2048 байт; `https` — 400; пусто или один IP без порта и пути — общий адрес. У `warp` `target` — только пустой. `intervalSec` — 10…3600, `failThreshold` — 1…10, `excludeColos` — до 64 кодов `[A-Z0-9]{1,7}`.
 - У `nativewg` нельзя `wan.tunnel` и `defaultRoute: true`.
 - 201 → `{"id":"t-…"}`; негодное значение — 400 `invalid_body` с причиной. Создателем записывается модуль.
 - Туннель создаётся **выключенным**. Необязательное `"enabled":true` — сразу включить: так можно, только когда туннель создаётся по действию пользователя. 201 означает, что туннель создан, а не что он запущен: не запустился — он остаётся включённым, в `GET /tunnels/{id}` — `state: error` и причина.
@@ -114,7 +124,7 @@ HTTP/1.1 поверх unix-сокета, слушает ядро. Каждый �
  "peer":{"publicKey":"<base64, 32 байта>","endpoint":"vpn.example:51821","allowedIps":["0.0.0.0/0"],"persistentKeepalive":"25"}}
 ```
 
-- Верхнее поле (`name`, `defaultRoute`, `wan`, `interface`, `peer`) пропущено — прежнее значение; `backend` и другие поля — 400. `interface` и `peer` передаются целиком, с теми же обязательными полями, что при создании, кроме ключей: `privateKey` или `presharedKey` пропущен — остаётся прежний, `"presharedKey":""` — снимается. Пропущенный `persistentKeepalive` не «прежний», а выключенный.
+- Верхнее поле (`name`, `defaultRoute`, `wan`, `interface`, `peer`, `check`) пропущено — прежнее значение; `backend` и другие поля — 400. `check` правится по полям: пропущенное внутри него — тоже прежнее. `interface` и `peer` передаются целиком, с теми же обязательными полями, что при создании, кроме ключей: `privateKey` или `presharedKey` пропущен — остаётся прежний, `"presharedKey":""` — снимается. Пропущенный `persistentKeepalive` не «прежний», а выключенный.
 - 204 — правка сохранена. К системе она применяется после ответа; не применилась — у туннеля `stale: true`.
 - Правятся только туннели, созданные этим модулем: чужой — 403 `not_owned`, запись не меняется.
 - Родителем (`wan.tunnel`) модуль может назначить только свой туннель, иначе 403 `not_owned`.

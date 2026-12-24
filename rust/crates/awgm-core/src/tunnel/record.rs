@@ -25,6 +25,8 @@ const MTU: std::ops::RangeInclusive<u16> = 576..=1500;
 const CHECK_INTERVAL: std::ops::RangeInclusive<u32> = 10..=3600;
 const CHECK_THRESHOLD: std::ops::RangeInclusive<u32> = 1..=10;
 const COLOS_MAX: usize = 64;
+/// Адрес хранится в записи и дважды повторяется в каждом ответе туннеля.
+const CHECK_TARGET_MAX: usize = 2048;
 
 /// Розыгрыш id из 4 байт `rand` (старшие 30 бит); занятый — новый розыгрыш.
 ///
@@ -540,6 +542,9 @@ fn check(t: &Tunnel) -> Result<(), RecordError> {
     }
     if !CHECK_THRESHOLD.contains(&c.fail_threshold) {
         return bad("check.failThreshold 1…10", &c.fail_threshold.to_string());
+    }
+    if c.target.len() > CHECK_TARGET_MAX {
+        return bad("check.target: не длиннее 2048 байт", &c.target.len().to_string());
     }
     // Адрес способа `warp` постоянный: заданный молча ничего бы не делал.
     if c.method == CheckMethod::Warp && !c.target.is_empty() {
@@ -1325,6 +1330,7 @@ mod tests {
         let mut d = with(&["t-aaaaaa"]);
         let before = d.clone();
         let many = format!(r#"{{"excludeColos":[{}]}}"#, vec![r#""DME""#; 65].join(","));
+        let long = |n| format!(r#"{{"target":"http://a/{}"}}"#, "x".repeat(n - "http://a/".len()));
         for bad in [
             r#"{"intervalSec":9}"#,
             r#"{"intervalSec":3601}"#,
@@ -1344,6 +1350,7 @@ mod tests {
             r#"{"excludeColos":[""]}"#,
             r#"{"excludeColos":["ABCDEFGH"]}"#,
             &many,
+            &long(2049),
         ] {
             let r = set_check(&mut d, bad);
             assert!(matches!(r, Err(RecordError::Invalid(_))), "{bad}: {r:?}");
@@ -1355,6 +1362,7 @@ mod tests {
             r#"{"target":"http://Example.com:8080/x?y=1"}"#,
             r#"{"target":"8.8.8.8"}"#,
             r#"{"target":"192.0.2.1:80/x"}"#,
+            &long(2048),
             r#"{"target":"","method":"warp"}"#,
         ] {
             set_check(&mut d, good).unwrap_or_else(|e| panic!("{good}: {e}"));
