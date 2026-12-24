@@ -200,7 +200,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `SelectorActive`), `internal/monitoring/clashstate.go`. Clients and groups come
   by name with kind, members, selected member and up to ten delay tests. The
   latency is the last test; after a failed one there is none. A reload empties
-  the history. A selector's own history
+  the history; `applied` of the state (B49) tells when. A selector's own history
   has only tests made by its own name.
 
 - **B24 - Testing one node.** Source: `delaychecker.go`, shoes
@@ -532,7 +532,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
   lock, error), the member of each selector (`choices`), whether shoes runs and
-  has answered, the interface, the DNS
+  has answered, the number of its configuration (`applied`), the interface, the DNS
   address for clients, the tunnels without a link and the last error, the number
   of routes still to be written (B61), what became of each rule list that sends
   its addresses somewhere (B60, B62) and why the lists are not followed, if they
@@ -554,6 +554,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   module as the holder `lock` is `null`: `holder` says who. FIRC starting or
   stopping is no event: the state is read anew by each `GET`. What could not be
   read is `right.error`.
+
+  `applied` is another number after each start that answered and after each
+  reload shoes took, refused ones not counted. Both empty the delay history
+  (B23), and a reload may change nothing else of the state: the new number is
+  what publishes it and tells the page to test the tunnels again. Numbers are
+  compared for equality only; they begin at the time of the module's start, so
+  that one started again does not repeat them.
 
   `choices` gives, for each selector of the model, the member it uses (B34): the
   user's choice while the group has it, else the first. It comes from the data

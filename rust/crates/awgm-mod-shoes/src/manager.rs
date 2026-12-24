@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
@@ -105,6 +106,9 @@ pub struct Shared {
 pub struct Snapshot {
     pub running: bool,
     pub ready: bool,
+    /// Another one after each start that answered and each reload shoes took:
+    /// both empty its delay history (B23).
+    pub applied: u64,
     pub interface: Option<InterfaceState>,
     pub client_dns: Option<String>,
     pub unavailable_tunnels: Vec<TunnelId>,
@@ -208,6 +212,7 @@ pub struct Manager {
     starting: bool,
     dirty: bool,
     answered: bool,
+    applied: u64,
     iface: Option<Iface>,
     configured: Option<String>,
     routes: Routes,
@@ -288,6 +293,12 @@ pub struct Setup {
 
 /// Starts the manager thread. It ends after [`Msg::Shutdown`].
 pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Result<()> {
+    // Not from 0: a page that was open all along would take the numbers of a
+    // module started again for those it has seen.
+    let applied = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    lock(&setup.shared).snapshot.applied = applied;
     let mut manager = Manager {
         core: setup.core,
         store: setup.store,
@@ -304,6 +315,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         starting: false,
         dirty: false,
         answered: false,
+        applied,
         iface: None,
         configured: None,
         routes: Routes::default(),
@@ -397,6 +409,7 @@ impl Manager {
         let snapshot = Snapshot {
             running,
             ready: running && self.answered,
+            applied: self.applied,
             interface: self.iface.as_ref().map(|i| InterfaceState {
                 id: i.id.clone(),
                 kernel: i.kernel.clone(),
@@ -1132,6 +1145,7 @@ impl Manager {
                 );
             }
             Ok(Some(Reload::Applied) | None) => {
+                self.applied += 1;
                 self.answered = true;
                 self.last_error = None;
                 self.follow_lists();

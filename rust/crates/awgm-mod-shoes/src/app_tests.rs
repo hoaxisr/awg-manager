@@ -1467,6 +1467,54 @@ async fn b45_b47_tunnel_events_reconfigure_only_on_a_difference() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B49: a reload is published although nothing else of the state changes, with
+// another number; so is a new run of shoes. A refused reload has neither.
+// Mutations: `applied` that never grows, does so on a start only, on a reload
+// only, or on a refusal too: red.
+#[tokio::test]
+async fn b49_a_reload_with_the_same_state_is_published() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let mut state = h.serving().await;
+    h.settled(1).await;
+    let mut other = one_rule();
+    other["rules"][0]["domains"] = json!(["a.example"]);
+    while h.published.try_recv().is_ok() {}
+    assert_eq!(h.put_model(&other).await.0, 204);
+    h.settled(2).await;
+    let published: Vec<String> = std::iter::from_fn(|| h.published.try_recv().ok()).collect();
+    assert_eq!(published, ["shoes.model", "shoes.state"]);
+    let mut reloaded = h.get("state").await.1;
+    let first = state["applied"].take();
+    let second = reloaded["applied"].take();
+    assert!(first.is_u64() && second.is_u64(), "{first} {second}");
+    assert_ne!(first, second);
+    assert_eq!(state, reloaded);
+
+    // SAFETY: the shoes of this test.
+    unsafe { libc::kill(h.starts()[0].parse().expect("a pid"), libc::SIGKILL) };
+    h.settled(1).await;
+    assert_eq!(h.starts().len(), 2);
+    let state = h.get("state").await.1;
+    assert_eq!(state["ready"], true);
+    assert_ne!(state["applied"], second);
+
+    // The controller tells of a refusal from the first reload on.
+    std::fs::remove_file(h.path("hups")).expect("removed");
+    std::fs::write(
+        h.path("reject"),
+        "Reload rejected; current servers retained: x\n",
+    )
+    .expect("written");
+    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    h.settled(2).await;
+    let refused = h.get("state").await.1;
+    assert_eq!(refused["lastError"]["code"], "shoes.refused");
+    assert_eq!(refused["applied"], state["applied"]);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B46: a configuration shoes does not take stays unsent, and what was said of it
 // is past once the running one is wanted again.
 #[tokio::test]
