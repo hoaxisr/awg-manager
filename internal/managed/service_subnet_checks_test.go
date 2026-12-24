@@ -134,7 +134,7 @@ func TestCreate_PortTakenOnRouter(t *testing.T) {
 			svc, store, getter := newCreateTestService(t)
 			seed(getter)
 			_, err := svc.Create(context.Background(), CreateServerRequest{Address: "10.9.0.1", Mask: "24", ListenPort: port})
-			if err == nil || !strings.Contains(err.Error(), "listen-port 51830") || !strings.Contains(err.Error(), "Дача") {
+			if err == nil || !strings.Contains(err.Error(), "порт 51830") || !strings.Contains(err.Error(), "Дача") {
 				t.Fatalf("err = %v", err)
 			}
 			if posts := svc.transport.(*recordingPoster).posts; len(posts) != 0 || len(store.GetManagedServers()) != 0 {
@@ -371,7 +371,7 @@ func TestDisabledTwinDoesNotBlockServer(t *testing.T) {
 				List: `{"id":"Wireguard6","type":"Wireguard","description":"Дача","state":"down","conf":"disabled","wireguard":{"listen-port":51820}}`,
 				RC:   `{"wireguard":{"listen-port":{"port":51820}}}`}})
 			out := restore(t, s)
-			if len(out) != 1 || out[0].Action != "conflict" || !strings.Contains(strings.Join(out[0].Conflicts, " "), "listen-port 51820 уже используется: интерфейс «Дача» (Wireguard6)") {
+			if len(out) != 1 || out[0].Action != "conflict" || !strings.Contains(strings.Join(out[0].Conflicts, " "), "порт 51820 уже используется: интерфейс «Дача» (Wireguard6)") {
 				t.Fatalf("outcomes: %+v", out)
 			}
 			if len(poster.posts) != 0 {

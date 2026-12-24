@@ -517,13 +517,13 @@ func TestService_CreateRejectsConflicts(t *testing.T) {
 			name:       "port collision — rejected",
 			req:        CreateServerRequest{Address: "10.77.77.1", Mask: "255.255.255.0", ListenPort: 51820},
 			wantErr:    true,
-			wantErrSub: "listen-port",
+			wantErrSub: "порт ",
 		},
 		{
 			name:       "subnet ok + port collision — rejected on port (port checked first)",
 			req:        CreateServerRequest{Address: "10.88.88.1", Mask: "255.255.255.0", ListenPort: 51820},
 			wantErr:    true,
-			wantErrSub: "listen-port",
+			wantErrSub: "порт ",
 		},
 		{
 			name:       "subnet conflict + port ok — rejected on subnet",
@@ -535,7 +535,7 @@ func TestService_CreateRejectsConflicts(t *testing.T) {
 			name:       "invalid port — rejected by range check",
 			req:        CreateServerRequest{Address: "10.99.99.1", Mask: "255.255.255.0", ListenPort: 70000},
 			wantErr:    true,
-			wantErrSub: "invalid port",
+			wantErrSub: "неверный порт",
 		},
 	}
 	for _, tc := range cases {
@@ -1922,7 +1922,7 @@ func TestService_Create_ParallelSameSubnetRejected(t *testing.T) {
 	}
 	// Порт создания в полёте тоже занят (раунд 1, c).
 	_, err = svc.Create(context.Background(), CreateServerRequest{Address: "10.88.88.1", Mask: "255.255.255.0", ListenPort: 51820})
-	if err == nil || !strings.Contains(err.Error(), "listen-port") {
+	if err == nil || !strings.Contains(err.Error(), "порт ") {
 		t.Errorf("same port while the first create is in flight: err=%v", err)
 	}
 	if err := finish(); err != nil {
@@ -2032,7 +2032,7 @@ func TestUpdate_InFlightSubnetAndPortReserved(t *testing.T) {
 		t.Errorf("subnet of an update in flight: err=%v", err)
 	}
 	_, err = svc.Create(ctx, CreateServerRequest{Address: "10.99.99.1", Mask: "255.255.255.0", ListenPort: 51830})
-	if err == nil || !strings.Contains(err.Error(), "listen-port") {
+	if err == nil || !strings.Contains(err.Error(), "порт ") {
 		t.Errorf("port of an update in flight: err=%v", err)
 	}
 	if err := finish(); err != nil {

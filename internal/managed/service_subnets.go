@@ -63,7 +63,7 @@ const (
 func parseManagedSubnet(address, mask string) (*net.IPNet, error) {
 	ip := net.ParseIP(address).To4()
 	if ip == nil {
-		return nil, fmt.Errorf("invalid IPv4 address: %s", address)
+		return nil, fmt.Errorf("неверный адрес IPv4: %s", address)
 	}
 	prefix, err := maskToPrefix(mask)
 	if err != nil {
@@ -84,22 +84,22 @@ func parseManagedSubnet(address, mask string) (*net.IPNet, error) {
 // so the network/broadcast carve-out can't drift out of one path.
 func validatePeerTunnelIP(subnet *net.IPNet, serverIP, ip net.IP) error {
 	if !subnet.Contains(ip) {
-		return fmt.Errorf("tunnel IP %s is not in server subnet %s", ip, subnet)
+		return fmt.Errorf("адрес %s не из подсети сервера %s", ip, subnet)
 	}
 	if serverIP != nil && ip.Equal(serverIP) {
-		return fmt.Errorf("tunnel IP %s is the server's own address", ip)
+		return fmt.Errorf("адрес %s занят самим сервером", ip)
 	}
 	ones, bits := subnet.Mask.Size()
 	if ones < bits-1 { // /31 and /32 have no network/broadcast
 		if ip.Equal(subnet.IP) {
-			return fmt.Errorf("tunnel IP %s is the network address", ip)
+			return fmt.Errorf("адрес %s — это адрес сети", ip)
 		}
 		broadcast := make(net.IP, len(subnet.IP))
 		for i := range subnet.IP {
 			broadcast[i] = subnet.IP[i] | ^subnet.Mask[i]
 		}
 		if ip.Equal(broadcast) {
-			return fmt.Errorf("tunnel IP %s is the broadcast address", ip)
+			return fmt.Errorf("адрес %s — широковещательный", ip)
 		}
 	}
 	return nil
@@ -109,17 +109,17 @@ func validatePeerTunnelIP(subnet *net.IPNet, serverIP, ip net.IP) error {
 func maskToPrefix(mask string) (int, error) {
 	if n, err := strconv.Atoi(mask); err == nil {
 		if n < 0 || n > 32 {
-			return 0, fmt.Errorf("invalid mask: /%d", n)
+			return 0, fmt.Errorf("неверная маска: /%d", n)
 		}
 		return n, nil
 	}
 	dotted := net.ParseIP(mask).To4()
 	if dotted == nil {
-		return 0, fmt.Errorf("invalid mask: %s", mask)
+		return 0, fmt.Errorf("неверная маска: %s", mask)
 	}
 	ones, bits := net.IPMask(dotted).Size()
 	if bits != 32 {
-		return 0, fmt.Errorf("invalid mask: %s", mask)
+		return 0, fmt.Errorf("неверная маска: %s", mask)
 	}
 	return ones, nil
 }
@@ -128,7 +128,7 @@ func maskToPrefix(mask string) (int, error) {
 func validateRFC1918(address string) error {
 	ip := net.ParseIP(address).To4()
 	if ip == nil {
-		return fmt.Errorf("invalid IPv4 address: %s", address)
+		return fmt.Errorf("неверный адрес IPv4: %s", address)
 	}
 	for _, n := range rfc1918Networks {
 		if n.Contains(ip) {
@@ -144,7 +144,7 @@ func validateRFC1918(address string) error {
 func validateHostAddress(address string, cidr *net.IPNet) error {
 	ip := net.ParseIP(address).To4()
 	if ip == nil {
-		return fmt.Errorf("invalid IPv4 address: %s", address)
+		return fmt.Errorf("неверный адрес IPv4: %s", address)
 	}
 	prefix, _ := cidr.Mask.Size()
 	// /31 and /32 don't have meaningful network/broadcast — accept.

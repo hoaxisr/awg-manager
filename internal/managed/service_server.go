@@ -760,17 +760,17 @@ func (s *Service) GetStats(ctx context.Context, id string) (*ManagedServerStats,
 // (Invalidate) и запись в хранилище, и список и хранилище её видят.
 func (s *Service) validateServerParams(ctx context.Context, address, mask string, port int, excludeIface string, scope neighbourScope, inflight []usedSubnet, inflightPorts []usedPort) error {
 	if net.ParseIP(address) == nil {
-		return fmt.Errorf("invalid IP address: %s", address)
+		return fmt.Errorf("неверный IP-адрес: %s", address)
 	}
 	if port < 1 || port > 65535 {
-		return fmt.Errorf("invalid port: %d (must be 1-65535)", port)
+		return fmt.Errorf("неверный порт: %d (нужен от 1 до 65535)", port)
 	}
 	prefix, err := maskToPrefix(mask)
 	if err != nil {
 		return err
 	}
 	if prefix < 16 || prefix > 30 {
-		return fmt.Errorf("invalid mask: /%d (must be /16-/30)", prefix)
+		return fmt.Errorf("неверная маска: /%d (нужна от /16 до /30)", prefix)
 	}
 
 	if err := validateRFC1918(address); err != nil {
@@ -791,7 +791,7 @@ func (s *Service) validateServerParams(ctx context.Context, address, mask string
 		return fmt.Errorf("проверка занятости порта: %w", err)
 	}
 	if portConflict := findPortConflict(port, append(usedPorts, inflightPorts...)); portConflict != nil {
-		return fmt.Errorf("listen-port %d уже используется: %s", port, portConflict.owner)
+		return fmt.Errorf("порт %d уже используется: %s", port, portConflict.owner)
 	}
 
 	if scope == sameSubnet {

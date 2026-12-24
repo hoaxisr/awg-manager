@@ -452,7 +452,7 @@ func TestRestore_MergeRejectsDuplicatePeerPublicKey(t *testing.T) {
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "duplicate peer public key") {
+	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "публичный ключ клиента «") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -508,7 +508,7 @@ func TestRestore_MergeRejectsInvalidPublicKey(t *testing.T) {
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "invalid peer public key") {
+	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "повреждён") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -670,6 +670,9 @@ func TestRestore_MergeASCFailureStillReportsAddedPeers(t *testing.T) {
 	}
 	if out[0].AddedPeers != 1 {
 		t.Fatalf("failed outcome must carry the peers already merged, got: %+v", out[0])
+	}
+	if !strings.HasPrefix(out[0].Error, "клиенты добавлены, но параметры обфускации не применены: ") {
+		t.Fatalf("error: %q", out[0].Error)
 	}
 }
 
@@ -959,7 +962,7 @@ func TestRestore_InvalidPrivateKeyConflictsBeforeRCI(t *testing.T) {
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "invalid server private key") {
+	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "приватный ключ сервера повреждён") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -1015,7 +1018,7 @@ func TestRestore_LiveSameAddressMaskButDifferentIdentityDoesNotMerge(t *testing.
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "occupied by a different server") {
+	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "номер интерфейса занят другим сервером") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	for _, post := range poster.posts {
@@ -1074,7 +1077,7 @@ func TestRestore_LiveInterfaceWithNilWGServersIsTreatedAsForeignOccupied(t *test
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "occupied by a different server") {
+	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "номер интерфейса занят другим сервером") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -1430,6 +1433,70 @@ func TestRestore_RejectsEmptyPrivateKey(t *testing.T) {
 	if len(outcomes) != 1 || outcomes[0].Action != "failed" {
 		t.Fatalf("outcomes: %+v", outcomes)
 	}
+	if want := "нет приватного ключа сервера, без него сервер не восстановить"; outcomes[0].Error != want {
+		t.Fatalf("error %q, want %q", outcomes[0].Error, want)
+	}
+}
+
+// Причины уходят на экран как есть: по-русски, без имён полей и полных ключей.
+func TestRestore_ReasonsForUser(t *testing.T) {
+	store := storage.NewSettingsStore(t.TempDir())
+	_, _ = store.Load()
+	getter := &restoreLiveGetter{live: map[string]restoreLiveEntry{}}
+	ifaces := query.NewInterfaceStoreWithTTL(getter, query.NopLogger(), 0, 0)
+	s := &Service{settings: store, queries: &query.Queries{Interfaces: ifaces, WGServers: query.NewWGServerStore(getter, query.NopLogger(), ifaces)}}
+	named, unnamed := validPeerKey(1), validPeerKey(2)
+	server := ManagedServerExport{InterfaceName: "Wireguard0", Address: "10.60.0.1", Mask: "255.255.255.0", ListenPort: 51850}
+
+	bad := server
+	bad.Peers = []storage.ManagedPeer{
+		{TunnelIP: "10.60.0.9/32"},
+		{Description: "Телефон", PublicKey: named, TunnelIP: "10.60.0.2/32"},
+		{Description: "Телефон", PublicKey: named, TunnelIP: "10.60.0.2/32"},
+		{PublicKey: unnamed, TunnelIP: "10.60.0.3"},
+		{Description: "Чужой", PublicKey: validPeerKey(3), TunnelIP: "10.61.0.2/32"},
+	}
+	peers := []string{
+		"у одного из клиентов нет публичного ключа",
+		"публичный ключ клиента «Телефон» повторяется",
+		"адрес 10.60.0.2 у нескольких клиентов",
+		"неверный адрес клиента «" + unnamed[:8] + "...»: 10.60.0.3",
+		"клиент «Чужой»: адрес 10.61.0.2 не из подсети сервера 10.60.0.0/24",
+	}
+	if got := s.preflightMergePeers(server, bad); !reflect.DeepEqual(got, peers) {
+		t.Errorf("merge:\n%q\nwant\n%q", got, peers)
+	}
+	noAddr := bad
+	noAddr.Peers = append(bad.Peers[:len(bad.Peers):len(bad.Peers)], storage.ManagedPeer{Description: "Пустой", PublicKey: validPeerKey(4)})
+	if got, want := s.preflight(context.Background(), noAddr, ""), append(peers, "у клиента «Пустой» нет адреса"); !reflect.DeepEqual(got, want) {
+		t.Errorf("create:\n%q\nwant\n%q", got, want)
+	}
+
+	first, second, third := server, server, server
+	first.PrivateKey, first.Peers = "K", bad.Peers[1:2]
+	second.InterfaceName, second.PrivateKey, second.Peers = "Wireguard1", "K", bad.Peers[1:2]
+	third.InterfaceName, third.Address, third.ListenPort = "Wireguard2", "10.62.0.1", 51852
+	got := s.preflightBatch([]ManagedServerExport{first, second, third, third})
+	want := [][]string{
+		{"ошибки у других серверов из списка — сначала исправьте их"},
+		{
+			"у серверов Wireguard0 и Wireguard1 один и тот же приватный ключ",
+			"у серверов Wireguard0 и Wireguard1 один и тот же порт 51850",
+			"подсеть 10.60.0.0/24 пересекается с подсетью сервера Wireguard0 (10.60.0.0/24)",
+			"публичный ключ клиента «Телефон» повторяется: серверы Wireguard0 и Wireguard1",
+		},
+		{"ошибки у других серверов из списка — сначала исправьте их"},
+		{
+			"сервер Wireguard2 указан несколько раз",
+			"у серверов Wireguard2 и Wireguard2 один и тот же порт 51852",
+			"подсеть 10.62.0.0/24 пересекается с подсетью сервера Wireguard2 (10.62.0.0/24)",
+		},
+	}
+	for i, o := range got {
+		if !reflect.DeepEqual(o.Conflicts, want[i]) {
+			t.Errorf("batch %d:\n%q\nwant\n%q", i, o.Conflicts, want[i])
+		}
+	}
 }
 
 func TestRestore_PreflightDetectsInvalidAddress(t *testing.T) {
@@ -1451,7 +1518,7 @@ func TestRestore_PreflightDetectsInvalidAddress(t *testing.T) {
 	}
 	found := false
 	for _, c := range outcomes[0].Conflicts {
-		if strings.Contains(c, "invalid IP address") {
+		if strings.Contains(c, "неверный IP-адрес") {
 			found = true
 		}
 	}

@@ -22,10 +22,10 @@ func TestValidatePeerTunnelIP(t *testing.T) {
 		wantErr string // substring, "" = must pass
 	}{
 		{"10.0.0.2", ""},
-		{"10.0.0.0", "network address"},
-		{"10.0.0.255", "broadcast address"},
-		{"10.0.0.1", "server's own address"},
-		{"10.9.0.5", "not in server subnet"},
+		{"10.0.0.0", "это адрес сети"},
+		{"10.0.0.255", "широковещательный"},
+		{"10.0.0.1", "занят самим сервером"},
+		{"10.9.0.5", "не из подсети сервера"},
 	}
 	for _, c := range cases {
 		ip, _, perr := net.ParseCIDR(c.ip + "/32")
