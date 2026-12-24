@@ -7,7 +7,7 @@ import en from '../../../messages/en.json';
 // текст. Как переводить строки — CONTRIBUTING.md, «Локализация интерфейса».
 
 const sources = import.meta.glob<string>(
-	['/src/**/*.svelte', '/src/**/*.ts', '!/src/**/*.test.ts', '!/src/lib/paraglide/**', '!/src/vitest.setup.ts'],
+	['/src/**/*.svelte', '/src/**/*.ts', '!/src/**/*.test.ts', '!/src/**/*.test-helper.ts', '!/src/lib/paraglide/**', '!/src/vitest.setup.ts'],
 	{ query: '?raw', import: 'default', eager: true },
 );
 
