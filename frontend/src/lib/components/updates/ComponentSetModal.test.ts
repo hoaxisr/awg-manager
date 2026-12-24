@@ -200,3 +200,14 @@ describe('место', () => {
 		expect(button('Применить').disabled).toBe(true);
 	});
 });
+
+// Переезд окна в <body> сбрасывает прокрутку: раньше него прокручивать без толку.
+it('a running probe is scrolled to after the window has settled in body', async () => {
+	const parents: (Element | null | undefined)[] = [];
+	Element.prototype.scrollIntoView = function () {
+		parents.push(this.closest('.modal-backdrop')?.parentElement);
+	};
+	await show({ operation: { ...single('x-foo', 'install'), kind: 'probe' } });
+	await settled();
+	expect(parents).toEqual([document.body]);
+});

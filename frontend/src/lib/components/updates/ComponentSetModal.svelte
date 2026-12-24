@@ -9,6 +9,7 @@
 	import ComponentPickRow from './ComponentPickRow.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
+	import ThirdPartySection from './ThirdPartySection.svelte';
 	import { carryChecked, initialChecked, pickGroups, pickSummary, refusal, titleOf, toggle } from './view';
 
 	interface Props {
@@ -112,6 +113,14 @@
 		>
 		<Button variant="outline-primary" size="md" disabled={apply.busy} onclick={onclose}>{m.common_cancel()}</Button>
 	</div>
+
+	<!-- Ход принятой установки — на странице. Отмеченное, но не применённое закрытие потеряло бы. -->
+	<ThirdPartySection
+		state={components}
+		onconfirmed={() => {
+			if (!changed) onclose();
+		}}
+	/>
 </Modal>
 
 <style>

@@ -184,6 +184,16 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 	});
 }
 
+const RIGHTS: Record<string, () => string> = {
+	'tunnels.read': m.components_right_tunnels_read,
+	'tunnels.write': m.components_right_tunnels_write,
+	'ndms.read': m.components_right_ndms_read,
+	'ndms.write': m.components_right_ndms_write,
+};
+
+/** Право словами; незнакомое (панель старше ядра) — как есть: скрыть его нельзя. */
+export const rightText = (right: string): string => RIGHTS[right]?.() ?? right;
+
 /** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */
 export function refusal(e: unknown, title: (name: string) => string): { error: unknown; note?: string } {
 	const { code, message, details } = (e ?? {}) as Partial<OpError>;
