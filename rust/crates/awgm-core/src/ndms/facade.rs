@@ -515,16 +515,22 @@ pub struct Lockout {
     pub window: Duration,
 }
 
-/// Чтения для входа паролем роутера (П6): на каждую попытку, без кэша.
+/// Чтения для входа паролем роутера (П6).
 impl Ndms {
+    /// На каждую попытку, без кэша.
     pub async fn http_config(&self) -> Result<HttpConfig, RciError> {
         const PATH: &str = "show/rc/ip/http";
         let v = self.rci.get(PATH).await?;
         http_config(&v).ok_or_else(|| RciError::Body { op: format!("GET /rci/{PATH}"), msg: "порт или lockout-policy не разобраны".into() })
     }
 
-    /// Адрес `Bridge0` из свежего списка; записи или адреса нет — `None`, не разобран — ошибка.
+    /// Адрес `Bridge0` из карты как есть: её ведут хуки, а список на каждую попытку входа держал бы очередь RCI и
+    /// ждал бы `ListHold`. Годного адреса в карте нет (первый список не прочитан, запись снята) — свежий список:
+    /// записи или адреса нет и в нём — `None`, не разобран — ошибка.
     pub async fn lan_address(&self) -> Result<Option<Ipv4Addr>, RciError> {
+        if let Some(ip) = self.ifaces.current().await?.get("Bridge0").and_then(|i| i.address.parse().ok()) {
+            return Ok(Some(ip));
+        }
         let Some(i) = self.ifaces.confirm("Bridge0").await?.filter(|i| !i.address.is_empty()) else { return Ok(None) };
         let bad = |_| RciError::Body { op: "адрес Bridge0".into(), msg: format!("не IPv4: {:?}", i.address) };
         i.address.parse().map(Some).map_err(bad)
@@ -2425,22 +2431,43 @@ mod tests {
         assert!(matches!(c.r.ndms.http_config().await, Err(RciError::Lost { .. })));
     }
 
-    // П6. Мутации: карта как есть вместо списка → прежний адрес; неразобранный адрес — `None` → красный.
+    // П6. Адреса в карте нет — спрашивает список, пока не найдёт. Мутации: без списка → `None` навсегда;
+    // неразобранный адрес — `None` → красный.
     #[tokio::test]
     async fn lan_address_is_bridge0() {
         let c = chan().await;
         let addr = async || c.r.ndms.lan_address().await;
         assert_eq!(addr().await.unwrap(), None, "адреса в фикстуре нет");
+        c.f.rule("", Reply::FailList);
+        assert!(addr().await.is_err());
+        c.f.clear_rules();
+        c.f.drop_iface("Bridge0");
+        assert_eq!(addr().await.unwrap(), None);
+        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1/24"}));
+        assert!(matches!(addr().await, Err(RciError::Body { msg, .. }) if msg.contains("10.0.0.1/24")));
         c.f.set_iface("Bridge0", json!({"address": "192.168.0.1"}));
         c.f.set_iface("Bridge1", json!({"address": "192.168.1.1"}));
         assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(192, 168, 0, 1)));
-        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1"}));
-        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(10, 0, 0, 1)), "свежее чтение");
-        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1/24"}));
-        assert!(matches!(addr().await, Err(RciError::Body { msg, .. }) if msg.contains("10.0.0.1/24")));
-        c.f.drop_iface("Bridge0");
-        assert_eq!(addr().await.unwrap(), None);
-        c.f.rule("", Reply::FailList);
-        assert!(addr().await.is_err());
+    }
+
+    // Адрес есть в карте — списка нет, даже под `ListHold` и при «грязной» карте; смену адреса несёт хук.
+    // Мутации: `confirm`; `snapshot` вместо карты как есть → вход ждёт удержания, красный.
+    #[tokio::test]
+    async fn lan_address_follows_hooks_without_lists() {
+        let c = chan().await;
+        c.f.set_iface("Bridge0", json!({"address": "192.168.0.1"}));
+        let ifaces = c.r.ndms.ifaces();
+        ifaces.confirm("Bridge0").await.unwrap();
+        ifaces.mark_dirty();
+        let _hold = ifaces.hold_lists().await;
+        c.f.clear();
+        for ip in [[192, 168, 0, 1], [10, 0, 0, 1]].map(Ipv4Addr::from) {
+            let hook = |address: String| Hook { kind: HookKind::IfIpChanged, id: "Bridge0".into(), system_name: "br0".into(), layer: String::new(), level: String::new(), address };
+            ifaces.apply(hook(ip.to_string()));
+            // Без адреса — прежний: мост его потерял или ещё не получил.
+            ifaces.apply(hook(String::new()));
+            assert_eq!(within(c.r.ndms.lan_address()).await.unwrap(), Some(ip));
+        }
+        assert!(c.f.requests().is_empty(), "{:?}", c.f.requests());
     }
 }
