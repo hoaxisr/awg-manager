@@ -4035,8 +4035,15 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let new_pub = st_mid["proton"]["publicKey"].as_str().unwrap().to_owned();
         assert_eq!(st_mid["proton"]["oldKeys"], json!([old_pub]));
 
-        // Теперь `PUT` проходит: ручной `swap` обновляет туннель и очищает `oldKeys`.
+        // Теперь `PUT` проходит: ручной `swap` отправляет новый ключ и выбранный сервер,
+        // обновляет привязку `protonTunnels` и очищает `oldKeys`.
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
+        let puts_before = h
+            .fake
+            .requests()
+            .iter()
+            .filter(|r| r.method == "PUT" && r.path == "/tunnels/t-p2swpa")
+            .count();
         let (st_s, _) = h
             .post(
                 "/api/m/freevpn/apply",
@@ -4050,12 +4057,32 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             )
             .await;
         assert_eq!(st_s, 200);
+        let swap_puts: Vec<Value> = h
+            .fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "PUT" && r.path == "/tunnels/t-p2swpa")
+            .skip(puts_before)
+            .map(|r| r.body)
+            .collect();
+        assert!(!swap_puts.is_empty(), "swap обязан выполнить PUT /tunnels/t-p2swpa");
+        let first_priv = swap_puts[0]["interface"]["privateKey"].as_str().unwrap();
+        assert_eq!(public_key_of(first_priv).unwrap(), new_pub);
+        assert_eq!(swap_puts[0]["peer"]["endpoint"], "203.0.113.20:51820");
+        assert_eq!(swap_puts[0]["peer"]["publicKey"], k2);
         let (_, st_done) = h.get("/api/m/freevpn/state").await;
         assert!(
             st_done["proton"].get("oldKeys").is_none(),
             "swap обязан очистить oldKeys после перевода последнего туннеля"
         );
-        let _ = new_pub;
+        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        assert!(disk.proton.unwrap().old_keys.is_empty());
+        assert!(
+            disk.proton_tunnels
+                .iter()
+                .any(|pt| pt.tunnel_id == "t-p2swpa" && pt.public_key == new_pub),
+            "привязка protonTunnels должна быть обновлена на новый ключ"
+        );
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -4227,7 +4254,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             let uid = req["headers"]["x-pm-uid"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") && uid == "uid-seed-107" {
+            if url.ends_with("/vpn/v1/certificate") && uid == "uid-seed" {
                 (401, json!({"Code": 401, "Error": "expired"}).to_string())
             } else if url.ends_with("/auth/v4/refresh") {
                 (400, json!({"Code": 10013, "Error": "dead session"}).to_string())
@@ -4384,20 +4411,19 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         recv_timeout(&mut core.held, "удержание первого PUT /tunnels/t-p2mvd2").await;
 
         // Пока первый PUT заблокирован и вернёт 503, приходит событие WAN: `reason_seq` растёт.
-        // (`IfaceChanged` не берёт `op_lock`, поэтому синхронизируемся по `GET /ndms/interfaces`.)
+        // (`IfaceChanged` не берёт `op_lock`; два `IfaceChanged` подряд гарантируют, что к моменту
+        // второго `GET /ndms/interfaces` первый уже завершил `note_reason_and_wake()`.)
         let mut ndms_hit = h.hits("GET", "/ndms/interfaces");
         h.fake.emit(CoreEvent::IfaceChanged {
             id: "PPPoE0".to_owned(),
             hook: HookName::IfIpChanged,
         });
-        recv_timeout(&mut ndms_hit, "обработка IfaceChanged во время PUT").await;
-        // Дожидаемся возврата `snapshot_with_routes` и вызова `note_reason_and_wake`.
-        let mut rci_hit = h.hits("GET", "/ndms/rci/show/ip/route");
         h.fake.emit(CoreEvent::IfaceChanged {
             id: "PPPoE0".to_owned(),
             hook: HookName::IfIpChanged,
         });
-        recv_timeout(&mut rci_hit, "завершение первого IfaceChanged").await;
+        recv_timeout(&mut ndms_hit, "первый IfaceChanged во время PUT").await;
+        recv_timeout(&mut ndms_hit, "второй IfaceChanged (первый уже вызвал wake)").await;
 
         // Снимаем удержание с `PUT`: первый получает 503, но воркер сразу же повторяет
         // без новых событий благодаря накопленному `reason_seq`.

@@ -416,7 +416,9 @@ impl H {
     /// повтор гарантированно успеет выполниться до возврата из этой функции.
     pub async fn nudge_proton_worker(&mut self) -> u64 {
         let before = self.worker_passes();
-        let (st, _) = self.post("/api/m/freevpn/proton/import", &json!({})).await;
+        let (st, _) = self
+            .post("/api/m/freevpn/proton/import", &json!({"confs": []}))
+            .await;
         assert_eq!(st, 400);
         self.wait_worker_pass(before + 1).await
     }
