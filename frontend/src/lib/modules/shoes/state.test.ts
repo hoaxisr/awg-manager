@@ -72,6 +72,8 @@ beforeEach(() => {
 	stop = () => {};
 });
 afterEach(() => {
+	// Иначе правки достанутся следующему тесту.
+	page.cancel();
 	stop();
 	vi.useRealTimers();
 });
@@ -112,6 +114,58 @@ describe('shoes page: the draft', () => {
 	it('cancel drops the edits', async () => {
 		await open();
 		page.edit(moveRule(page.draft!, 0, 1));
+		page.cancel();
+		expect([sites(), page.dirty]).toEqual([['a.example', 'b.example'], false]);
+	});
+
+	it('undoing the edit by hand shows what is on the server by then', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		h.getModel.mockResolvedValue(B);
+		await event('shoes.model');
+		expect([sites(), page.conflict]).toEqual([['b.example', 'a.example'], true]);
+		page.edit(moveRule(page.draft!, 0, 1));
+		expect([sites(), page.dirty, page.conflict]).toEqual([['foreign.example'], false, false]);
+	});
+
+	it('the same model read again keeps its objects, so the rows are not made anew', async () => {
+		await open();
+		const [first] = page.draft!.model.rules;
+		h.getModel.mockResolvedValue(structuredClone(A));
+		await event('shoes.model');
+		expect(page.draft!.model.rules[0]).toBe(first);
+	});
+
+	it('edits outlive the page when the session ends, and are dropped when the user leaves', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		stop();
+		page = new ShoesPage();
+		await open();
+		expect([sites(), page.dirty, page.conflict]).toEqual([['b.example', 'a.example'], true, false]);
+
+		// Пока был вход, модель сменили.
+		stop();
+		page = new ShoesPage();
+		await open(OFF, B);
+		expect([sites(), page.dirty, page.conflict]).toEqual([['b.example', 'a.example'], true, true]);
+
+		page.cancel();
+		stop();
+		page = new ShoesPage();
+		await open();
+		expect([sites(), page.dirty]).toEqual([['a.example', 'b.example'], false]);
+	});
+
+	it('kept edits can be dropped before the model is read', async () => {
+		await open();
+		page.edit(moveRule(page.draft!, 0, 1));
+		stop();
+		page = new ShoesPage();
+		h.getModel.mockRejectedValue(new TypeError('Failed to fetch'));
+		stop = page.start();
+		await flush();
+		expect(page.dirty).toBe(true);
 		page.cancel();
 		expect([sites(), page.dirty]).toEqual([['a.example', 'b.example'], false]);
 	});
@@ -318,6 +372,31 @@ describe('shoes page: delays', () => {
 		h.getState.mockResolvedValue(ON);
 		await event('shoes.state');
 		expect(h.testDelay).toHaveBeenCalledTimes(36);
+	});
+
+	it('another configuration of the engine is tested anew, and its old delays are not shown', async () => {
+		await open(ON, many);
+		expect(h.testDelay).toHaveBeenCalledTimes(20);
+		expect(page.nodes).toBe(NODES);
+
+		const nodes = deferred<Nodes>();
+		h.getNodes.mockReturnValue(nodes.promise);
+		h.getState.mockResolvedValue({ ...ON, applied: ON.applied + 1 });
+		await event('shoes.state');
+		expect(page.nodes).toBeNull();
+		expect(h.testDelay).toHaveBeenCalledTimes(40);
+		const fresh: Nodes = { tunnels: [], groups: [] };
+		nodes.resolve(fresh);
+		await flush();
+		expect(page.nodes).toBe(fresh);
+	});
+
+	it('a tunnel that comes with the model later is tested too', async () => {
+		await open(ON, many);
+		h.testDelay.mockClear();
+		h.getModel.mockResolvedValue({ ...many, fallback: { tunnel: 't-new' } });
+		await event('shoes.model');
+		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-new' }]]);
 	});
 
 	it('closing the page stops the tests', async () => {

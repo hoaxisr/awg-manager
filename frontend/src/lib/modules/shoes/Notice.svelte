@@ -69,6 +69,9 @@
 	code {
 		display: block;
 		margin-top: 4px;
+		/* Плашка бывает и в прилипающей полосе: ответ длиннее экрана закрыл бы его весь. */
+		max-height: 30vh;
+		overflow: auto;
 		white-space: pre-wrap;
 	}
 

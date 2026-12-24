@@ -14,7 +14,6 @@ vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.succes
 
 const FREE = { held: false, holder: null, lock: null, error: null };
 const HELD = { ...FREE, held: true, holder: 'shoes' };
-const ENGINE = shoesState().engine;
 const titles: Record<string, string> = { ads: 'Реклама' };
 
 function show(state: ShoesState, changes: Record<string, unknown> = {}) {
@@ -107,10 +106,17 @@ describe('shoes state panel', () => {
 	});
 
 	it('routing can always be turned off, even without the engine or beside FIRC', async () => {
-		const absent = { ...ENGINE, status: 'absent' as const, reason: 'no bin/shoes' };
+		const absent = { status: 'absent' as const, version: null, build: null, reason: null };
 		const { ontoggle, rerender } = show(shoesState({ engine: absent, right: FREE, running: false, ready: false }));
 		expect(toggle()).toBeDisabled();
 		expect(text()).toContain('Движок не установлен');
+		expect(screen.queryByText(m.failure_details())).toBeNull();
+
+		const unsupported = { ...absent, status: 'unsupported' as const, reason: 'version 0.3.8-awgm.1 is below 0.3.8-awgm.4' };
+		await rerender({ state: shoesState({ engine: unsupported, right: FREE, running: false, ready: false }) });
+		expect(toggle()).toBeDisabled();
+		expect(text()).toContain(m.m_shoes_engine_unsupported());
+		expect(text()).toContain('version 0.3.8-awgm.1 is below');
 
 		await rerender({ state: shoesState({ engine: absent, running: false, ready: false, blocked: ['192.0.2.0/24'] }) });
 		expect(toggle()).toBeEnabled();

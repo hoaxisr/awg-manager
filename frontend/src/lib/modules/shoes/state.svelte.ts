@@ -25,6 +25,9 @@ import { delayTargets, mode } from './view';
 /** Столько проверок модуль держит разом (BEHAVIOR.md, B24). */
 const MAX_TESTS = 16;
 
+/** Правки страницы, которую сняли без спроса: сессия кончилась, и на её месте вход. */
+let kept: { base: Model; draft: Draft } | null = null;
+
 /** Чтение, у которого ответ раннего запроса не побеждает: такой вызов дожидается последнего. */
 function latest<T>(ask: () => Promise<T>, done: (value: T) => void, failed: (e: unknown) => void): () => Promise<void> {
 	let asked = 0;
@@ -82,8 +85,9 @@ export class ShoesPage {
 	/** Туннели, которые ещё предстоит проверить. */
 	#queue: string[] = [];
 	#testers = 0;
-	/** Проверено для этого запуска движка. */
-	#tested = false;
+	/** Проверка началась — при настройках `#testedFor` движка. */
+	#tested = new Set<string>();
+	#testedFor: number | null = null;
 
 	loadState = latest(getState, (s) => this.#gotState(s), (e) => (this.stateError = e));
 	loadModel = latest(getModel, (model) => this.#gotModel(model), (e) => (this.modelError = e));
@@ -100,6 +104,8 @@ export class ShoesPage {
 	/** Первая загрузка и подписки; возвращает снятие. */
 	start(): () => void {
 		this.#live = true;
+		if (kept) ({ base: this.base, draft: this.draft } = kept);
+		kept = null;
 		const load = () => void Promise.all([this.loadState(), this.loadModel(), this.loadTunnels()]);
 		const onvisible = () => {
 			if (document.visibilityState === 'visible') load();
@@ -116,6 +122,8 @@ export class ShoesPage {
 		return () => {
 			this.#live = false;
 			this.#queue = [];
+			// После осознанного ухода черновик уже чист.
+			kept = this.dirty ? { base: this.base!, draft: this.draft! } : null;
 			document.removeEventListener('visibilitychange', onvisible);
 			for (const stop of off) stop();
 		};
@@ -124,6 +132,8 @@ export class ShoesPage {
 	#gotState(s: ShoesState): void {
 		// Пока модуля не было, его события сюда не доходили.
 		const missed = this.down !== null || moduleDown(this.modelError) !== null;
+		// Задержки и «сейчас» — от прежних настроек движка.
+		if (s.applied !== this.state?.applied) this.nodes = null;
 		this.state = s;
 		this.stateError = null;
 		if (this.toggleError?.on ? mode(s) === 'on' : !s.right.held) this.toggleError = null;
@@ -141,21 +151,30 @@ export class ShoesPage {
 	}
 
 	#accept(model: Model): void {
-		this.base = model;
-		this.draft = draftOf(model);
+		// Та же модель — прежние объекты: по ним живут строки, с фокусом и раскрытым.
+		if (!this.base || !sameModel(model, this.base)) this.base = model;
+		this.draft = draftOf(this.base);
 		this.saveError = null;
 	}
 
-	/** Раз за запуск движка проверяет туннели, которых сам движок не проверяет: без этого у них нет задержки. */
+	/** Раз на каждые настройки движка проверяет туннели, которых сам движок не проверяет: без этого у них нет задержки. */
 	#testDelays(): void {
 		if (!this.state?.ready) {
-			this.#tested = false;
+			this.#testedFor = null;
 			this.#queue = [];
 			return;
 		}
-		if (this.#tested || !this.base || !this.#live) return;
-		this.#tested = true;
-		this.#queue = delayTargets(this.base);
+		if (!this.base || !this.#live) return;
+		if (this.#testedFor !== this.state.applied) {
+			this.#testedFor = this.state.applied;
+			this.#tested.clear();
+			this.#queue = [];
+		}
+		for (const tunnel of delayTargets(this.base)) {
+			if (this.#tested.has(tunnel)) continue;
+			this.#tested.add(tunnel);
+			this.#queue.push(tunnel);
+		}
 		for (let i = Math.min(this.#queue.length, MAX_TESTS - this.#testers); i > 0; i--) void this.#tester();
 	}
 
@@ -177,11 +196,14 @@ export class ShoesPage {
 		if (this.saving) return;
 		this.draft = next;
 		this.saveError = null;
+		// Своих правок не осталось — и на экране то, что на сервере, даже если это уже чужое.
+		if (!this.dirty) this.cancel();
 	}
 
 	/** Отбросить правки; если на сервере уже другое — показать его. */
 	cancel(): void {
-		if (this.remote) this.#accept(this.remote);
+		const model = this.remote ?? this.base;
+		if (model) this.#accept(model);
 	}
 
 	takeRemote(): void {

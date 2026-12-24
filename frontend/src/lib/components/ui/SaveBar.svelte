@@ -24,8 +24,8 @@
 	<div class="save-bar">
 		{@render children?.()}
 		<div class="row">
-			<Button variant="primary" loading={saving} {disabled} onclick={() => onsave()}>{m.common_save()}</Button>
-			<Button disabled={saving} onclick={() => oncancel()}>{m.common_cancel()}</Button>
+			<Button size="md" variant="primary" loading={saving} {disabled} onclick={() => onsave()}>{m.common_save()}</Button>
+			<Button size="md" disabled={saving} onclick={() => oncancel()}>{m.common_cancel()}</Button>
 			{#if note}<span class="note">{note}</span>{/if}
 		</div>
 	</div>

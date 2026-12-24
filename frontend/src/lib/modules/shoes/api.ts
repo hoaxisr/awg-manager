@@ -80,6 +80,8 @@ export interface ShoesState {
 	listRouteLimit: number;
 	running: boolean;
 	ready: boolean;
+	/** Другое — движок запустился или перечитал настройки, и прежние задержки стёрты; сравнивается только на равенство. */
+	applied: number;
 	interface: { id: string; kernel: string } | null;
 	clientDns: string | null;
 	unavailableTunnels: string[];

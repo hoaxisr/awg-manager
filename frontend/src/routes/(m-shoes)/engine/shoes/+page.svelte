@@ -28,8 +28,10 @@
 
 	const model = $derived(shoes.draft?.model ?? null);
 	const rows = $derived(model?.rules.map((r) => ruleRow(r, model, shoes.state, shoes.nodes, shoes.tunnels)) ?? []);
+	/** Номера правил в состоянии — уже по чужой модели: в этом черновике они показали бы не на те строки. */
+	const noted = $derived(shoes.conflict ? null : shoes.draft);
 	const unrouted = $derived(
-		shoes.state && shoes.draft ? warnings(shoes.state, shoes.draft).unroutedByRow : new Map<number, never>(),
+		shoes.state && noted ? warnings(shoes.state, noted).unroutedByRow : new Map<number, never>(),
 	);
 	const live = $derived(shoes.state !== null && mode(shoes.state) === 'on');
 	const downState = $derived(shoes.stateError instanceof ApiError ? shoes.stateError.details?.state : undefined);
@@ -83,7 +85,7 @@
 		{#if shoes.state}
 			<StatePanel
 				state={shoes.state}
-				draft={shoes.draft}
+				draft={noted}
 				titleOf={listTitle}
 				tunnelName={nameOf}
 				busy={shoes.toggling}
@@ -128,7 +130,7 @@
 	{/if}
 </PageContainer>
 
-<LeaveGuard dirty={shoes.dirty} />
+<LeaveGuard dirty={shoes.dirty} ondiscard={() => shoes.cancel()} />
 
 <style>
 	.sections {

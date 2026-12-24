@@ -127,84 +127,86 @@
 		<b>{emptyText()}</b>
 		<Button size="md" variant="primary" onclick={() => onopen('new')}>{m.m_shoes_rule_add()}</Button>
 	</div>
-{:else}
-	<table class="kv-table">
-		<thead>
+{/if}
+<!-- «Всё остальное» меняется и без правил: иначе весь трафик нельзя ни пустить в туннель, ни вернуть. -->
+<table class="kv-table">
+	<thead>
+		<tr>
+			<th></th>
+			<th>{m.m_shoes_col_what()}</th>
+			<th>{m.m_shoes_col_where()}</th>
+			<th></th>
+		</tr>
+	</thead>
+	<tbody bind:this={body}>
+		{#each rows as row, i (draft.model.rules[i])}
+			{@const note = targetNote(row.target)}
+			{@const missed = unrouted.get(i)}
 			<tr>
-				<th></th>
-				<th>{m.m_shoes_col_what()}</th>
-				<th>{m.m_shoes_col_where()}</th>
-				<th></th>
-			</tr>
-		</thead>
-		<tbody bind:this={body}>
-			{#each rows as row, i (draft.model.rules[i])}
-				{@const note = targetNote(row.target)}
-				{@const missed = unrouted.get(i)}
-				<tr>
-					<td class="n">{i + 1}</td>
-					<td class="what">
-						<button type="button" class="kv-link" onclick={() => onopen(i)}>{what(row)}</button>
-						{#if small(row)}<small>{small(row)}</small>{/if}
-						{#if error?.row === i}<small class="bad">{error.text}</small>{/if}
-						{#if missed}
-							<details>
-								<summary>{m.m_shoes_unrouted_some()}</summary>
-								<ul>
-									{#each missed as u, n (n)}
-										<li>
-											{#if u.ruleSet !== null}{m.m_shoes_rule_lists({ count: 1, names: m.m_shoes_quoted({ name: listTitle(u.ruleSet) }) })}:{/if}
-											{u.ranges.join(', ')}
-											{#if u.count > u.ranges.length}{m.m_shoes_and_more({ count: u.count - u.ranges.length })}{/if}
-											— {unroutedText(u)}
-										</li>
-									{/each}
-								</ul>
-							</details>
-						{/if}
-					</td>
-					<td class="where">
-						<span class="phone">{m.m_shoes_col_where()}:</span>
-						{@render dot(row.target)}{targetText(row.target)}
-						{#if note}<small>{note}</small>{/if}
-					</td>
-					<td class="move">
-						<IconButton size="md" ariaLabel={m.m_shoes_rule_up({ rule: i + 1 })} disabled={i === 0} onclick={() => move(i, -1)}>
-							<ArrowUp aria-hidden="true" />
-						</IconButton>
-						<IconButton
-							size="md"
-							ariaLabel={m.m_shoes_rule_down({ rule: i + 1 })}
-							disabled={i === rows.length - 1}
-							onclick={() => move(i, 1)}
-						>
-							<ArrowDown aria-hidden="true" />
-						</IconButton>
-					</td>
-				</tr>
-			{/each}
-			<tr class="last">
-				<td class="n"></td>
-				<td class="what">{m.m_shoes_rule_rest()}</td>
-				<td class="where" colspan="2">
-					<div class="fallback">
-						{@render dot(fallback)}
-						<TargetSelect
-							plain
-							ariaLabel={m.m_shoes_rule_rest()}
-							target={draft.model.fallback}
-							model={draft.model}
-							state={s}
-							{tunnels}
-							error={error && error.row === null ? error.text : undefined}
-							onchange={onfallback}
-						/>
-					</div>
-					{#if targetNote(fallback)}<small>{targetNote(fallback)}</small>{/if}
+				<td class="n">{i + 1}</td>
+				<td class="what">
+					<button type="button" class="kv-link" onclick={() => onopen(i)}>{what(row)}</button>
+					{#if small(row)}<small>{small(row)}</small>{/if}
+					{#if error?.row === i}<small class="bad">{error.text}</small>{/if}
+					{#if missed}
+						<details>
+							<summary>{m.m_shoes_unrouted_some()}</summary>
+							<ul>
+								{#each missed as u, n (n)}
+									<li>
+										{#if u.ruleSet !== null}{m.m_shoes_rule_lists({ count: 1, names: m.m_shoes_quoted({ name: listTitle(u.ruleSet) }) })}:{/if}
+										{u.ranges.join(', ')}
+										{#if u.count > u.ranges.length}{m.m_shoes_and_more({ count: u.count - u.ranges.length })}{/if}
+										— {unroutedText(u)}
+									</li>
+								{/each}
+							</ul>
+						</details>
+					{/if}
+				</td>
+				<td class="where">
+					<span class="phone">{m.m_shoes_col_where()}:</span>
+					{@render dot(row.target)}{targetText(row.target)}
+					{#if note}<small>{note}</small>{/if}
+				</td>
+				<td class="move">
+					<IconButton size="md" ariaLabel={m.m_shoes_rule_up({ rule: i + 1 })} disabled={i === 0} onclick={() => move(i, -1)}>
+						<ArrowUp aria-hidden="true" />
+					</IconButton>
+					<IconButton
+						size="md"
+						ariaLabel={m.m_shoes_rule_down({ rule: i + 1 })}
+						disabled={i === rows.length - 1}
+						onclick={() => move(i, 1)}
+					>
+						<ArrowDown aria-hidden="true" />
+					</IconButton>
 				</td>
 			</tr>
-		</tbody>
-	</table>
+		{/each}
+		<tr class="last">
+			<td class="n"></td>
+			<td class="what">{m.m_shoes_rule_rest()}</td>
+			<td class="where" colspan="2">
+				<div class="fallback">
+					{@render dot(fallback)}
+					<TargetSelect
+						plain
+						ariaLabel={m.m_shoes_rule_rest()}
+						target={draft.model.fallback}
+						model={draft.model}
+						state={s}
+						{tunnels}
+						error={error && error.row === null ? error.text : undefined}
+						onchange={onfallback}
+					/>
+				</div>
+				{#if targetNote(fallback)}<small>{targetNote(fallback)}</small>{/if}
+			</td>
+		</tr>
+	</tbody>
+</table>
+{#if rows.length > 0}
 	<div class="kv-actions add">
 		<Button size="md" onclick={() => onopen('new')}>{m.m_shoes_rule_add()}</Button>
 	</div>
@@ -213,6 +215,9 @@
 
 <style>
 	.empty {
+		margin-bottom: 14px;
+		border: 1px solid var(--color-border);
+		border-radius: 4px;
 		align-items: center;
 		gap: 14px;
 		padding: 26px 20px;

@@ -131,12 +131,12 @@ describe('shoes rules table', () => {
 		const { onfallback } = show(m, propsOf(m, true));
 		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: t-gone (удалён)' }));
 		expect(screen.getAllByRole('option').map((o) => o.textContent!.trim())).toEqual([
+			'Напрямую',
+			'Заблокировать',
 			'Самый быстрый',
 			'Хельсинки',
 			'Франкфурт (остановлен)',
 			't-gone (удалён)',
-			'Напрямую',
-			'Заблокировать',
 		]);
 		await fireEvent.click(screen.getByRole('option', { name: 'Франкфурт (остановлен)' }));
 		expect(onfallback.mock.calls).toEqual([[{ tunnel: 't-2' }]]);
@@ -146,13 +146,16 @@ describe('shoes rules table', () => {
 		show(M, { tunnels: null });
 		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Напрямую' }));
 		const names = screen.getAllByRole('option').map((o) => o.textContent!.trim());
-		expect(names).toEqual(['Самый быстрый', 't-2', 't-gone', 't-1', 'Напрямую', 'Заблокировать']);
+		expect(names).toEqual(['Напрямую', 'Заблокировать', 'Самый быстрый', 't-2', 't-gone', 't-1']);
 	});
 
-	it('without rules it says where the traffic goes and offers to add one', async () => {
-		const { onopen } = show(model(), propsOf(model(), true));
+	it('without rules it says where the traffic goes, lets it be changed and offers to add one', async () => {
+		const { onopen, onfallback } = show(model(), propsOf(model(), true));
 		expect(screen.getByText('Правил пока нет: весь трафик идёт напрямую.')).toBeInTheDocument();
-		expect(screen.queryByRole('table')).toBeNull();
+		expect(bodyRows().map(cells)).toEqual([['Всё остальное', 'Напрямую']]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Напрямую' }));
+		await fireEvent.click(screen.getByRole('option', { name: 'Заблокировать' }));
+		expect(onfallback.mock.calls).toEqual([['block']]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Добавить правило' }));
 		expect(onopen.mock.calls).toEqual([['new']]);
 		cleanup();

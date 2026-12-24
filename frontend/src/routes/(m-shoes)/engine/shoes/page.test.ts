@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import type { Model } from '$lib/modules/shoes';
+import { ShoesPage, type Model } from '$lib/modules/shoes';
 import { model, rule, shoesState } from '$lib/modules/shoes/fixtures.test-helper';
 
 interface Nav {
@@ -82,7 +82,14 @@ beforeEach(() => {
 	h.listTunnels.mockResolvedValue([]);
 	h.putModel.mockResolvedValue(undefined);
 });
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	// Правки переживают снятую страницу — и достались бы следующему тесту.
+	const left = new ShoesPage();
+	const stop = left.start();
+	left.cancel();
+	stop();
+});
 
 describe('shoes page', () => {
 	it('module absent shows the plate and no sections', async () => {
@@ -194,7 +201,7 @@ describe('shoes page', () => {
 		h.leave!(same);
 		expect(same.cancel).not.toHaveBeenCalled();
 
-		const closing = { ...nav('/tunnels'), willUnload: true, to: null };
+		const closing = { ...nav('/tunnels'), type: 'leave', willUnload: true, to: null };
 		h.leave!(closing);
 		expect(closing.cancel).toHaveBeenCalledTimes(1);
 
@@ -205,6 +212,52 @@ describe('shoes page', () => {
 		expect(h.goto).not.toHaveBeenCalled();
 		await press(m.tunnel_unsaved_confirm());
 		expect(h.goto.mock.calls.map(([url]) => String(url))).toEqual(['http://localhost/tunnels']);
+		// Согласие отбросило правки: второй раз не спрашивают и вернувшемуся их не показывают.
+		const again = nav('/tunnels');
+		h.leave!(again);
+		expect(again.cancel).not.toHaveBeenCalled();
+		cleanup();
+		await open();
+		expect(button('Сохранить')).toBeNull();
+	});
+
+	it('a link that leaves the panel is asked about in the same window', async () => {
+		await open();
+		await edit();
+		const away: Nav = {
+			willUnload: true,
+			type: 'link',
+			from: { route: { id: '/engine' } },
+			// Хэш того же адреса: на другой jsdom не переходит.
+			to: { route: { id: 'outside' }, url: new URL('#outside', location.href) },
+			cancel: vi.fn(),
+		};
+		h.leave!(away);
+		await flush();
+		expect(away.cancel).toHaveBeenCalledTimes(1);
+		await press(m.tunnel_unsaved_confirm());
+		expect([location.hash, h.goto.mock.calls.length]).toEqual(['#outside', 0]);
+		location.hash = '';
+	});
+
+	it('edits are still there after signing in again', async () => {
+		const { unmount } = await open();
+		await edit();
+		unmount();
+		await open();
+		expect(button('Сохранить')).toBeEnabled();
+		expect(screen.getAllByRole('row')[1]).toHaveTextContent('b.example');
+	});
+
+	it('with a foreign change the marks of the running rules are not shown at the rows of the draft', async () => {
+		const u = { rule: 0, ruleSet: null, ranges: ['0.0.0.0/0'], count: 1, code: 'defaultRoute' as const, reason: 'r' };
+		await open(shoesState({ unrouted: [u] }));
+		await edit();
+		expect(screen.getAllByText(/Часть адресов идёт мимо туннеля/)).toHaveLength(2);
+		h.getModel.mockResolvedValue(B);
+		await press('Сохранить');
+		expect(screen.getByText(m.m_shoes_conflict())).toBeInTheDocument();
+		expect(screen.queryByText(/Часть адресов идёт мимо туннеля/)).toBeNull();
 	});
 
 	it('a failed list of tunnels leaves the rest in place', async () => {
