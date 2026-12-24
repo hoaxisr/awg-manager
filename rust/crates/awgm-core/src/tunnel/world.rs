@@ -112,3 +112,30 @@ pub(crate) async fn test_world(
     };
     (w, rec, dns, wg)
 }
+
+/// Включённый nativewg-туннель `id` с проверкой по адресу `a.example`; его интерфейс поднят, карта это знает.
+/// До запуска супервизора: связь с системой (`Link`) ставит только этот модуль.
+#[cfg(test)]
+pub(crate) async fn test_up(w: &World, fake: &crate::testutil::FakeNdms, id: &'static str) {
+    use super::link::Link;
+    use super::record::{self, Backend, TunnelCreate, TunnelId};
+    use awgm_proto::check::CheckEdit;
+    let iface = serde_json::json!({
+        "description": format!("tun [awgm:{id}]"), "state": "up", "summary": {"layer": {"conf": "running"}}, "conf-layer": "running"
+    });
+    fake.set_iface("Wireguard2", iface);
+    w.ndms.ifaces().mark_dirty();
+    w.ndms.ifaces().snapshot(std::time::Duration::MAX).await.unwrap();
+    let link = Link::from_system(Backend::NativeWg, "Wireguard2".into(), "nwg2".into());
+    let check = CheckEdit { target: Some("a.example".into()), ..CheckEdit::default() };
+    let c = TunnelCreate { backend: Backend::NativeWg, check: Some(check), ..record::sample("tun") };
+    w.store
+        .update(move |d| {
+            let id: TunnelId = id.parse().unwrap();
+            record::create(d, id.clone(), c, None, 1)?;
+            record::set_enabled(d, &id, true)?;
+            record::set_link(d, &id, Some(link))
+        })
+        .await
+        .unwrap();
+}

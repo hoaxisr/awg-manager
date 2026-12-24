@@ -13,8 +13,10 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
 use super::check::Checker;
+use super::checks::LogEntry;
 use super::conf;
 use super::observe::{Mem, Observed, admin_up, observe_on};
+use super::probe::{Outcome, ProbeSpec};
 use super::reason::Reason;
 use super::record::{self, Backend, EndpointRoute, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId, WanRef};
 use super::route;
@@ -24,7 +26,7 @@ use super::world::World;
 use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
 use crate::grant::{Granted, TunnelsWrite};
-use awgm_proto::check::TunnelCheck;
+use awgm_proto::check::{CheckSettings, TunnelCheck};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::name::ModuleName;
 use crate::ndms::hooks::{Hook, HookKind};
@@ -349,6 +351,46 @@ impl Tunnels {
     /// первого запуска состояния нет вовсе — тогда настройки записи и «не идёт».
     fn check(&self, id: &TunnelId, t: &Tunnel) -> TunnelCheck {
         self.x.w.checks.view(id).filter(|c| c.settings == *t.check()).unwrap_or_else(|| Checker::new(id.clone()).view(t.check(), 0))
+    }
+
+    /// Проверки всех туннелей (pingcheck B19) — по записям: NDMS не спрашивается.
+    pub fn checks(&self) -> Vec<(TunnelId, TunnelCheck)> {
+        self.x.w.store.get().tunnels.iter().map(|(id, t)| (id.clone(), self.check(id, t))).collect()
+    }
+
+    /// Журнал проверок: записи новее `after` и номер последней.
+    pub fn check_log(&self, id: Option<&TunnelId>, after: u64) -> (Vec<LogEntry>, u64) {
+        self.x.w.checks.log(id, after)
+    }
+
+    pub fn clear_check_log(&self) {
+        self.x.w.checks.clear();
+    }
+
+    /// Внеочередная проба туннеля, `None` — всех (pingcheck B20); итога не ждёт. Кого проверять, решает задача
+    /// туннеля.
+    pub fn check_now(&self, id: Option<&TunnelId>) -> Result<(), TunnelError> {
+        self.x.open()?;
+        let snap = self.x.w.store.get();
+        if let Some(id) = id {
+            snap.tunnels.get(id).ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))?;
+            return self.x.send(id, Event::CheckNow);
+        }
+        for (id, _) in snap.tunnels.iter() {
+            // Удаляемому — нечего.
+            let _ = self.x.send(id, Event::CheckNow);
+        }
+        Ok(())
+    }
+
+    /// «Связность» (pingcheck B21): разовая проба по общему адресу мимо счёта и журнала. `None` — туннель не
+    /// работает.
+    pub async fn connectivity(&self, id: &TunnelId) -> Result<Option<Outcome>, TunnelError> {
+        let t = self.x.w.store.get().tunnels.get(id).cloned().ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))?;
+        match ProbeSpec::of(&t, &CheckSettings::default()) {
+            Some(spec) if self.is_up(id).await => Ok(Some(self.x.w.probe.run(spec).await)),
+            _ => Ok(None),
+        }
     }
 
     /// Растёт на каждом подъёме WAN. WAN, поднятый уже к старту ядра, не считается: повод тогда —
@@ -2333,10 +2375,10 @@ mod tests {
         // Опущенный даёт запись журнала.
         p.answer(Duration::ZERO, None);
         x.t().edit(&id(A), TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() }).await.unwrap();
-        until(|| !x.w.checks.log(None, 0).is_empty()).await;
+        until(|| !x.w.checks.log(None, 0).0.is_empty()).await;
         assert!(x.w.checks.view(&id(A)).is_some());
         x.t().delete(&id(A)).await.unwrap();
-        assert_eq!((x.w.checks.view(&id(A)), x.w.checks.log(None, 0)), (None, vec![]));
+        assert_eq!((x.w.checks.view(&id(A)), x.w.checks.log(None, 0).0), (None, vec![]));
         tokio::time::sleep(Duration::from_secs(120)).await;
         assert_eq!((p.count(), x.w.checks.view(&id(A))), (2, None));
     }

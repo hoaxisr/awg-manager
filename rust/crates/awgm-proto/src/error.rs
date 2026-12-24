@@ -35,6 +35,7 @@ pub enum Code {
     TooManyAttempts,
     RouterUnavailable,
     EntwareUnavailable,
+    TunnelNotRunning,
 }
 
 impl Code {
@@ -67,6 +68,7 @@ impl Code {
             Code::TooManyAttempts => "too_many_attempts",
             Code::RouterUnavailable => "router_unavailable",
             Code::EntwareUnavailable => "entware_unavailable",
+            Code::TunnelNotRunning => "tunnel_not_running",
         }
     }
 
@@ -76,7 +78,7 @@ impl Code {
             Code::NotFound => 404,
             Code::InvalidBody | Code::UnknownResource => 400,
             Code::BodyTooLarge => 413,
-            Code::Conflict | Code::VersionMismatch | Code::NoSpace => 409,
+            Code::Conflict | Code::VersionMismatch | Code::NoSpace | Code::TunnelNotRunning => 409,
             Code::Unavailable | Code::ModuleUnavailable | Code::RouterUnavailable | Code::EntwareUnavailable => 503,
             Code::Forbidden | Code::CapabilityMissing | Code::NotOwned | Code::WeakPassword => 403,
             Code::Internal | Code::HookFailed => 500,
@@ -138,6 +140,7 @@ mod tests {
             (Code::HashMismatch, 502, "hash_mismatch"),
             (Code::BadArchive, 502, "bad_archive"),
             (Code::HookFailed, 500, "hook_failed"),
+            (Code::TunnelNotRunning, 409, "tunnel_not_running"),
         ];
         for (code, status, s) in table {
             assert_eq!((code.status(), code.as_str()), (status, s), "{code:?}");

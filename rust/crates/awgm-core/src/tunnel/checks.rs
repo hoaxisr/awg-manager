@@ -120,12 +120,14 @@ impl Checks {
     }
 
     /// Записи с номером больше `after`, старые — первыми; `id` — только этого туннеля. `after`, которого этот
-    /// запуск ядра не выдавал, — от прошлого: отдаётся всё.
-    pub fn log(&self, id: Option<&TunnelId>, after: u64) -> Vec<LogEntry> {
+    /// запуск ядра не выдавал, — от прошлого: отдаётся всё. Второе — последний выданный номер, под тем же захватом:
+    /// запись, добавленная следом, в следующий ответ попадёт.
+    pub fn log(&self, id: Option<&TunnelId>, after: u64) -> (Vec<LogEntry>, u64) {
         let mut b = self.book();
         b.trim();
         let after = if after > b.n { 0 } else { after };
-        b.log.iter().map(|(_, e)| e).filter(|e| e.n > after && id.is_none_or(|i| *i == e.id)).cloned().collect()
+        let entries = b.log.iter().map(|(_, e)| e).filter(|e| e.n > after && id.is_none_or(|i| *i == e.id));
+        (entries.cloned().collect(), b.n)
     }
 
     /// Очистка журнала; состояния и нумерация остаются.
@@ -169,7 +171,7 @@ mod tests {
     }
 
     fn numbers(c: &Checks, i: Option<&TunnelId>, after: u64) -> Vec<u64> {
-        c.log(i, after).iter().map(|e| e.n).collect()
+        c.log(i, after).0.iter().map(|e| e.n).collect()
     }
 
     // B16. Мутации: без обрезки по числу; без обрезки по возрасту при чтении → красный.
@@ -202,7 +204,7 @@ mod tests {
         assert_eq!(numbers(&c, None, 2), [3]);
         assert_eq!(numbers(&c, Some(&id(0)), 0), [1, 3]);
         assert_eq!(numbers(&c, Some(&id(9)), 0), [0u64; 0]);
-        assert_eq!(c.log(None, 1).iter().map(|e| e.at).collect::<Vec<_>>(), [11, 12]);
+        assert_eq!(c.log(None, 1).0.iter().map(|e| e.at).collect::<Vec<_>>(), [11, 12]);
         c.clear();
         assert_eq!(numbers(&c, None, 0), [0u64; 0]);
         // Панель с номером 3 увидит следующую и после очистки.

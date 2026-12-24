@@ -31,6 +31,7 @@ use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::window::{HookVerdict, Settled, Window};
 use super::world::{Report, Sent, World};
+use crate::bus::Event as BusEvent;
 use crate::store::Changed;
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::forms;
@@ -63,7 +64,6 @@ pub(in crate::tunnel) enum Event {
     /// Проба своего интерфейса на поколение окна; шлёт сама задача по сроку.
     Settle(u64),
     /// Внеочередная проба туннеля (pingcheck B20).
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — ручка «Проверить сейчас»"))]
     CheckNow,
     Delete(oneshot::Sender<Result<(), Reason>>),
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
@@ -541,13 +541,18 @@ impl Task {
         false
     }
 
-    /// Состояние проверки — в книгу, `e` — в журнал. Удалённого за время шага туннеля там быть не должно.
+    /// Состояние проверки — в книгу, `e` — в журнал и, пока есть зритель, в поток панели (pingcheck B18).
+    /// Удалённого за время шага туннеля там быть не должно.
     fn note(&self, e: Option<LogEntry>) {
         let snap = self.w.store.get();
         let Some(t) = snap.tunnels.get(&self.id) else { return };
-        self.w.checks.set(&self.id, self.checker.view(t.check(), crate::unix_now()));
-        if let Some(e) = e {
-            self.w.checks.push(e);
+        let check = self.checker.view(t.check(), crate::unix_now());
+        self.w.checks.set(&self.id, check.clone());
+        let Some(e) = e else { return };
+        let entry = self.w.checks.push(e);
+        if self.w.bus.viewers() {
+            let data = serde_json::json!({ "entry": entry, "check": check });
+            self.w.bus.publish(BusEvent::Stream { name: "pingcheck".to_owned(), data });
         }
     }
 
@@ -4766,7 +4771,7 @@ mod tests {
         }
 
         fn log(&self) -> Vec<LogEntry> {
-            self.w.checks.log(Some(&self.id), 0)
+            self.w.checks.log(Some(&self.id), 0).0
         }
 
         /// Прошло `n` секунд, всё накопившееся разобрано.
