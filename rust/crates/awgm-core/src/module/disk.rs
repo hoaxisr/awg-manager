@@ -318,7 +318,7 @@ pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manif
     })?;
     match name {
         Some(n) if *n != m.name => return Err(bad(&format_args!("имя {}", m.name))),
-        None if !m.name.is_third_party() => return Err(bad(&format_args!("имя {}, а у стороннего модуля — x-…", m.name))),
+        None if !m.name.is_third_party() => return Err(bad(&format_args!("имя {}, а у стороннего компонента — x-…", m.name))),
         None if !m.compatible(crate::VERSION) => return Err(foreign(m.name)),
         // Подтверждать нечего: такой модуль не запустится.
         None if m.requires.kmod => return Err(Unfit { code: Code::BadArchive, why: NO_KMOD.to_owned(), name: Some(m.name) }),
@@ -602,7 +602,7 @@ pub(super) fn inspect(home: &Path, name: ModuleName, link: io::Result<PathBuf>) 
 }
 
 fn broken(name: ModuleName, version: Option<String>, why: String) -> Found {
-    Found::Broken(Broken { name, version, reason: format!("файлы модуля повреждены: {why}") })
+    Found::Broken(Broken { name, version, reason: format!("файлы компонента повреждены: {why}") })
 }
 
 /// Манифест версии, на которую указывает `current`. Хэши не пересчитываются (B4). Не разобрался,
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(got.keys().collect::<Vec<_>>(), ["x-alias", "x-own"]);
         for (n, r) in got {
             let why = r.unwrap_err();
-            assert!(why.starts_with("файлы модуля повреждены: ") && why.contains("colour\\u{202e}"), "{n}: {why}");
+            assert!(why.starts_with("файлы компонента повреждены: ") && why.contains("colour\\u{202e}"), "{n}: {why}");
         }
     }
 
@@ -802,7 +802,7 @@ mod tests {
         assert_eq!(got.keys().collect::<Vec<_>>(), ["bb", "cc", "cut", "dd", "ee", "gg", "hh", "real"]);
         for (n, r) in got {
             let why = r.expect_err(&n);
-            assert!(why.starts_with("файлы модуля повреждены: "), "{n}: {why}");
+            assert!(why.starts_with("файлы компонента повреждены: "), "{n}: {why}");
         }
     }
 
@@ -1294,7 +1294,7 @@ mod tests {
         m.requires.kmod = true;
         put(&m, 0);
         let e = accept(&d, None, ARCH).unwrap_err();
-        assert_eq!((e.code, e.why.as_str(), e.name.as_ref()), (Code::BadArchive, "requires.kmod не поддержан", Some(&m.name)));
+        assert_eq!((e.code, e.why.as_str(), e.name.as_ref()), (Code::BadArchive, "компоненту нужен модуль ядра роутера: это не поддерживается", Some(&m.name)));
         m.requires.kmod = false;
         // Имя известно и у негодных файлов, и у чужого контракта — раньше, чем смотрятся бинари.
         std::fs::remove_file(d.join("sub/ex")).unwrap();

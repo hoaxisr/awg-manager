@@ -137,7 +137,7 @@ pub enum Refused {
 
 /// Файлы модуля из `--module` не наши.
 #[cfg(feature = "dev")]
-const FLAG: Refused = Refused::Conflict("модуль задан флагом --module: не ставится и не снимается");
+const FLAG: Refused = Refused::Conflict("компонент задан флагом --module: не ставится и не снимается");
 
 /// Отказ операции: то, что видит панель.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -689,7 +689,7 @@ async fn uninstall_step(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settin
     let stay = |o: &ModuleInfo| needs(o, name) && lock(view).errors.contains_key(&o.name);
     let left: Vec<ModuleName> = ctx.modules.list().into_iter().filter(stay).map(|o| o.name).collect();
     if !left.is_empty() {
-        return Err(dependents(&format!("модуль {name} нужен"), &left).into());
+        return Err(dependents(&format!("компонент {name} нужен"), &left).into());
     }
     uninstall(ctx, view, name, settings, false).await
 }
@@ -1022,7 +1022,7 @@ impl Installer {
         }
         if let Some(m) = list.iter().find(|m| m.name.as_str() == name && m.name.is_third_party()) {
             let from = if m.broken() { None } else { origin(&x.root, &m.name).await };
-            let from = from.ok_or(Refused::Conflict("ссылка на архив модуля не прочитана: поставьте его заново по ссылке"))?;
+            let from = from.ok_or(Refused::Conflict("ссылка на архив компонента не прочитана: поставьте его заново по ссылке"))?;
             return self.look(from.url, Some(m.name.clone()));
         }
         let name = &x.catalog.get(name).ok_or(Refused::NotFound)?.name;
@@ -1102,7 +1102,7 @@ impl Installer {
         self.begin(|v, _| {
             let p = v.pending.as_ref().ok_or(Refused::NotFound)?;
             if p.sha256 != sha256 {
-                return Err(Refused::Conflict("скачан другой архив: проверьте модуль ещё раз"));
+                return Err(Refused::Conflict("скачан другой архив: проверьте компонент ещё раз"));
             }
             if p.same {
                 return Err(Refused::Conflict("обновлений нет: этот архив уже установлен"));
@@ -1837,9 +1837,9 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         }).await.unwrap();
         assert_eq!(x.row("aa").await.unwrap()["actions"], json!(["install", "uninstall"]));
         let e = x.uninstall("aa", Settings::Delete, false).await.unwrap();
-        assert_eq!((e.code, e.message.as_str()), (Code::HookFailed, "файлы модуля повреждены"));
+        assert_eq!((e.code, e.message.as_str()), (Code::HookFailed, "файлы компонента повреждены"));
         let log = x.errors();
-        assert!(matches!(&log[..], [l] if l.contains("модуль aa: хук удаления: файлы модуля повреждены")), "{log:?}");
+        assert!(matches!(&log[..], [l] if l.contains("модуль aa: хук удаления: файлы компонента повреждены")), "{log:?}");
         assert_eq!((x.has("mods/aa/current"), x.right().as_deref(), x.has("data/aa.json")), (true, Some("aa"), true));
         assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
         x.gone().await;
@@ -1921,7 +1921,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     async fn uninstall_flag_module_409() {
         let x = ix(|d| vec![Found::Ok(Installed { source: Source::Flag, ..put(d, "aa", "exit 0", |_| {}) })]).await;
         let (s, v) = x.call("POST", "/api/modules/aa/uninstall", r#"{"settings":"keep","force":true}"#).await;
-        assert_eq!((s, &v["code"], &v["message"]), (409, &json!("conflict"), &json!("модуль задан флагом --module: не ставится и не снимается")));
+        assert_eq!((s, &v["code"], &v["message"]), (409, &json!("conflict"), &json!("компонент задан флагом --module: не ставится и не снимается")));
         assert!(x.has("mods/aa/current/run.sh") && x.inst.view().operation.is_none());
         assert!(!x.row("aa").await.unwrap()["actions"].as_array().unwrap().contains(&json!("uninstall")));
         x.fin().await;
@@ -1989,7 +1989,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
                 Some(f)
             };
             let e = x.uninstall("aa", Settings::Delete, true).await.unwrap();
-            let want = if io { (Code::Internal, "mod-aa.lock") } else { (Code::Conflict, "прежний процесс модуля (pid -1) не завершился") };
+            let want = if io { (Code::Internal, "mod-aa.lock") } else { (Code::Conflict, "прежний процесс компонента (pid -1) не завершился") };
             assert!(e.code == want.0 && e.message.contains(want.1), "{e:?}");
             assert_eq!((x.removals(), x.has(HOOK_FILE)), (0, true));
             match held {
@@ -2564,7 +2564,7 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!(x.log(), ["TERM: новый нет", "manifest.json"]);
         let row = x.row("aa").await.unwrap();
         assert_eq!((&row["state"], &row["version"], &row["actions"]), (&json!("failed"), &json!(crate::VERSION), &json!(["install", "uninstall"])), "{row}");
-        assert!(row["reason"].as_str().unwrap().starts_with("файлы модуля повреждены"), "{row}");
+        assert!(row["reason"].as_str().unwrap().starts_with("файлы компонента повреждены"), "{row}");
         assert_eq!(x.right().as_deref(), Some("aa"));
         // Без перезапуска ядра.
         have(need);
@@ -4028,10 +4028,10 @@ while :; do sleep 1000 & wait; done"#;
     #[tokio::test]
     async fn probe_refuses_catalog_name_bad_contract_own_origin() {
         let mut x = ix(|_| Vec::new()).await;
-        const WRONG: &str = "нужна версия модуля для контракта 1";
+        const WRONG: &str = "нужна версия компонента для контракта 1";
         type Case = (Code, &'static str, fn(&Path));
         let cases: [Case; 9] = [
-            (Code::BadArchive, "requires.kmod не поддержан", |d| tree(d, "x-foo", |m| {
+            (Code::BadArchive, "компоненту нужен модуль ядра роутера: это не поддерживается", |d| tree(d, "x-foo", |m| {
                 third(m, "0.4.1");
                 m.requires.kmod = true;
             })),
@@ -4224,7 +4224,7 @@ while :; do sleep 1000 & wait; done"#;
         let mut x = ix(|d| vec![third_own(d, "0.4.1", RUN, 'a')]).await;
         x.line("mods/x-foo/current/up").await;
         let (pid, files) = (x.m.pid("x-foo"), x.ls("mods/x-foo/0.4.1"));
-        x.fetch("mkdir \"$dir\"; : > \"$dir/x\"; echo 'файл модуля: нет места' >&2; exit 13");
+        x.fetch("mkdir \"$dir\"; : > \"$dir/x\"; echo 'файл компонента: нет места' >&2; exit 13");
         assert_eq!(x.install("x-foo").await.map(|e| e.code), Some(Code::NoSpace));
         let intact = |x: &Ix| {
             assert_eq!((x.m.pid("x-foo"), alive(pid.unwrap()), x.ls("mods/x-foo/0.4.1"), x.ls("mods")), (pid, true, files.clone(), vec!["x-foo".to_owned()]));
@@ -4426,7 +4426,7 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!((&p["requires"], &p["missing"]), (&json!({"modules": ["aa"], "kmod": false}), &json!(["aa"])));
         assert_eq!(x.confirm("x-foo", 'b').await, None);
         x.m.sync().await;
-        assert_eq!(x.row("x-foo").await.unwrap()["reason"], "нет модуля aa");
+        assert_eq!(x.row("x-foo").await.unwrap()["reason"], "нет компонента aa");
         x.fetch(GOT);
         assert_eq!(x.install("aa").await, None);
         x.m.sync().await;
@@ -4552,7 +4552,7 @@ while :; do sleep 1000 & wait; done"#;
         x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
         assert_eq!(x.probe(URL).await, None);
         let (s, v) = x.call("POST", "/api/modules/confirm", &json!({"sha256": sha('b')}).to_string()).await;
-        assert_eq!((s, &v["message"]), (409, &json!("модуль задан флагом --module: не ставится и не снимается")));
+        assert_eq!((s, &v["message"]), (409, &json!("компонент задан флагом --module: не ставится и не снимается")));
         assert_eq!(x.link("x-foo").as_deref(), Some("0.4.1"));
         x.fin().await;
     }

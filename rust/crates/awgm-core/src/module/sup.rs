@@ -252,7 +252,7 @@ pub(super) fn ended(status: Option<ExitStatus>) -> String {
 
 /// Причина `failed`: прежний процесс держит замок и после SIGKILL.
 fn survived(pid: i32) -> String {
-    format!("прежний процесс модуля (pid {pid}) не завершился")
+    format!("прежний процесс компонента (pid {pid}) не завершился")
 }
 
 /// Почему прежнего процесса нельзя считать вышедшим. Файлы его тогда не трогаются, и второй
@@ -267,7 +267,7 @@ enum Left {
 
 impl Left {
     fn unknown(f: &Path, e: std::io::Error) -> Left {
-        Left::Unknown(format!("не проверить, жив ли прежний процесс модуля: {}: {e}", f.display()))
+        Left::Unknown(format!("не проверить, жив ли прежний процесс компонента: {}: {e}", f.display()))
     }
 
     /// Причина `failed`.
@@ -303,7 +303,7 @@ fn swept(lock_file: &Path) -> Result<(), Left> {
 }
 
 /// Причина `failed` вместо `survived`, когда того процесса не стало.
-const PRIOR_GONE: &str = "прежний процесс модуля завершился, модуль можно запустить";
+const PRIOR_GONE: &str = "прежний процесс компонента завершился, компонент можно запустить";
 
 /// Конец процесса, пережившего SIGKILL. Нет ожидания или оно уже сработало — не кончается.
 async fn next_gone(gone: &mut Option<oneshot::Receiver<()>>) {
@@ -414,7 +414,7 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
             }
             Cmd::Hook(r) => {
                 // `bin` чужого контракта не прочитан: запускать нечего.
-                let why = if let Found::Foreign(_) = slot.found { wrong_contract() } else { "файлы модуля повреждены".to_owned() };
+                let why = if let Found::Foreign(_) = slot.found { wrong_contract() } else { "файлы компонента повреждены".to_owned() };
                 drop(r.send(Err(hook_failed(slot.name(), why))));
             }
             Cmd::Ready(ack) | Cmd::Blocked(_, ack) => drop(ack.send(())),
@@ -744,7 +744,7 @@ impl Owner {
         }
         if let Some(x) = m.requires.modules.iter().find(|x| self.peer_state(x.as_str()).is_none()) {
             self.wait = Some(Wait::Missing(x.clone()));
-            return self.failed(format!("нет модуля {x}"));
+            return self.failed(format!("нет компонента {x}"));
         }
         self.requires_or_launch();
     }
@@ -1276,7 +1276,7 @@ impl Owner {
             }
         } else if is(exit::CORE_GONE) {
             // В10: при живом ядре — сбой модуля, перезапуск его не лечит.
-            self.failed("модуль потерял поток событий");
+            self.failed("компонент потерял поток событий");
         } else {
             let how = ended(status);
             if r.ready {
@@ -1607,7 +1607,7 @@ pub(crate) mod tests {
     async fn requires_sees_adopted_peer() {
         let mut x = mx(|d| vec![edit(module(d, "bb", UP_SLEEP), |m| m.requires.modules = req("aa"))]).await;
         x.expect("bb", Failed).await;
-        assert_eq!(x.reason("bb"), "нет модуля aa");
+        assert_eq!(x.reason("bb"), "нет компонента aa");
         let i = module(&x.d, "aa", UP_SLEEP);
         x.adopt(i).unwrap();
         x.expect("aa", Starting).await;
@@ -1629,7 +1629,7 @@ pub(crate) mod tests {
         let two = || vec!["aa".parse().unwrap(), "cc".parse().unwrap()];
         let mut x = mx(|d| vec![edit(module(d, "bb", UP_SLEEP), |m| m.requires.modules = two())]).await;
         x.expect("bb", Failed).await;
-        assert_eq!((x.reason("bb").as_str(), x.info("bb").startable), ("нет модуля aa", true));
+        assert_eq!((x.reason("bb").as_str(), x.info("bb").startable), ("нет компонента aa", true));
         // Занятый не трогается: идёт его удаление или замена.
         let c = x.m.claim("bb").await.unwrap();
         let i = module(&x.d, "zz", UP_SLEEP);
@@ -1639,12 +1639,12 @@ pub(crate) mod tests {
         x.adopt(i).unwrap();
         x.expect("aa", Starting).await;
         x.m.sync().await;
-        assert_eq!((x.reason("bb").as_str(), changes(&mut x, "bb")), ("нет модуля aa", vec![]));
+        assert_eq!((x.reason("bb").as_str(), changes(&mut x, "bb")), ("нет компонента aa", vec![]));
         drop(c);
         // Одно появилось, другого всё ещё нет.
         x.ready("aa").await;
         x.m.sync().await;
-        assert_eq!((x.info("bb").state, x.reason("bb").as_str()), (Failed, "нет модуля cc"));
+        assert_eq!((x.info("bb").state, x.reason("bb").as_str()), (Failed, "нет компонента cc"));
         changes(&mut x, "bb");
         x.ready("zz").await;
         x.m.sync().await;
@@ -1666,13 +1666,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn broken_entry_listed_failed() {
         let x = mx(|_| Vec::new()).await;
-        let bad = || Found::Broken(Broken { name: "aa".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
+        let bad = || Found::Broken(Broken { name: "aa".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
         crate::log::take_lines();
         x.m.adopt(bad()).unwrap();
         assert_eq!(x.m.adopt(bad()), Err(ActionError::Conflict(Failed)));
-        assert_eq!(crate::log::take_lines(), ["E модуль aa: файлы модуля повреждены: x"]);
+        assert_eq!(crate::log::take_lines(), ["E модуль aa: файлы компонента повреждены: x"]);
         let i = x.info("aa");
-        assert_eq!((i.state, i.reason.as_deref(), i.startable), (Failed, Some("файлы модуля повреждены: x"), false));
+        assert_eq!((i.state, i.reason.as_deref(), i.startable), (Failed, Some("файлы компонента повреждены: x"), false));
         assert!(i.manifest.is_none() && x.m.manifest("aa").is_none());
         for r in [x.m.start("aa").await, x.m.stop("aa").await, x.m.reset("aa").await] {
             assert_eq!(r, Err(ActionError::Conflict(Failed)));
@@ -1856,7 +1856,7 @@ pub(crate) mod tests {
         x.m.adopt(Found::Broken(Broken { name: "aa".parse().unwrap(), version: None, reason: "r".into() })).unwrap();
         let c = x.m.claim("aa").await.unwrap();
         assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Conflict(Failed)));
-        assert_eq!(c.hook().await, Err(HookError::Failed("файлы модуля повреждены".into())));
+        assert_eq!(c.hook().await, Err(HookError::Failed("файлы компонента повреждены".into())));
         assert_eq!((x.m.state("aa"), x.reason("aa").as_str()), (Some(Failed), "r"));
         c.retire().await.unwrap();
         assert!(x.m.list().is_empty());
@@ -1989,7 +1989,7 @@ sleep 1000 while 1'"#,
             kill(kid, libc::SIGKILL);
             wait_dead(kid).await;
             old.wait().unwrap();
-            let want = format!("r; прежний процесс модуля (pid {pid}) не завершился");
+            let want = format!("r; прежний процесс компонента (pid {pid}) не завершился");
             assert_eq!(boot, (vec![Failed], want));
             assert_eq!(got, (Err(ActionError::Prior(Failed, survived(pid))), true, 1));
             // До занятия: о конце процесса владелец узнаёт сам.
@@ -2579,7 +2579,7 @@ exit "$c""#;
         x.expect("hello", Starting).await;
         x.expect("hello", Stopped).await;
         assert_eq!(x.count("hello"), 1);
-        let cases = [("78", "порт 443 занят"), ("69", "код 69 без /blocked"), ("75", "модуль потерял поток событий")];
+        let cases = [("78", "порт 443 занят"), ("69", "код 69 без /blocked"), ("75", "компонент потерял поток событий")];
         for (n, (code, reason)) in cases.into_iter().enumerate() {
             std::fs::write(x.d.join("hello/code"), code).unwrap();
             x.m.start("hello").await.unwrap();
@@ -2865,7 +2865,7 @@ while :; do wait; done"#;
         std::fs::write(x.d.join("data/hello.json"), "{}").unwrap();
         x.m.start("hello").await.unwrap();
         x.expect("hello", Failed).await;
-        assert_eq!(x.reason("hello"), format!("прежний процесс модуля (pid {}) не завершился", old.id()));
+        assert_eq!(x.reason("hello"), format!("прежний процесс компонента (pid {}) не завершился", old.id()));
         assert_eq!(x.m.reset("hello").await, Err(ActionError::Prior(Failed, survived(old.id() as i32))));
         assert_eq!(x.m.stop("hello").await, Err(ActionError::Conflict(Failed)));
         assert!(x.d.join("data/hello.json").exists());
@@ -3186,7 +3186,7 @@ while :; do sleep 1000 & wait; done"#;
         drop(x.m.claim("hello").await.unwrap());
         x.m.sync().await;
         assert!(!x.d.join("run/mod-hello.lock").exists());
-        assert_eq!((x.reason("hello").as_str(), changes(&mut x, "hello")), ("нет модуля nosuch", vec![]));
+        assert_eq!((x.reason("hello").as_str(), changes(&mut x, "hello")), ("нет компонента nosuch", vec![]));
         drop(h);
         x.fin().await;
     }
@@ -3812,7 +3812,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         assert_eq!(x.m.start("user").await, Err(ActionError::Conflict(Waiting)));
         assert_eq!(x.count("user"), 0);
         x.expect("lost", Failed).await;
-        assert_eq!(x.reason("lost"), "нет модуля nosuch");
+        assert_eq!(x.reason("lost"), "нет компонента nosuch");
         x.ready("base").await;
         x.expect("base", Running).await;
         x.expect("user", Starting).await;
@@ -3893,7 +3893,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         assert_eq!(x.info("x-foo").reason, None);
         x.expect("x-new", Outdated).await;
         assert_eq!((x.count("x-foo"), x.count("x-new")), (1, 0));
-        assert_eq!(x.reason("x-new"), "нужна версия модуля для контракта 1");
+        assert_eq!(x.reason("x-new"), "нужна версия компонента для контракта 1");
         x.fin().await;
     }
 
@@ -3912,7 +3912,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         crate::log::take_lines();
         x.m.adopt(look()).unwrap();
         x.m.sync().await;
-        let why = "нужна версия модуля для контракта 1";
+        let why = "нужна версия компонента для контракта 1";
         let i = x.info("x-foo");
         assert_eq!((i.state, i.reason.as_deref(), i.version.as_deref(), i.startable), (Outdated, Some(why), Some("2.0"), false));
         assert!(i.manifest.is_none());

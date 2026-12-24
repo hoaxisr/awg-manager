@@ -400,7 +400,7 @@ fn serve_starts_with_broken_module_b14() {
     assert_eq!((s.as_str(), v.as_array().map(Vec::len)), ("200", Some(2)), "{v}");
     let (bad, good) = (&v[0], &v[1]);
     assert_eq!((bad["name"].as_str(), bad["state"].as_str()), (Some("bad"), Some("failed")), "{v}");
-    assert!(bad["reason"].as_str().unwrap().starts_with("файлы модуля повреждены: "), "{v}");
+    assert!(bad["reason"].as_str().unwrap().starts_with("файлы компонента повреждены: "), "{v}");
     assert_eq!((good["name"].as_str(), good["source"].as_str(), good["state"].as_str()), (Some("good"), Some("catalog"), Some("starting")), "{v}");
     let (ok, lines) = core.exit(true);
     assert!(ok, "{lines:#?}");

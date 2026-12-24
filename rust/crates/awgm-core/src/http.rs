@@ -372,7 +372,7 @@ struct ModuleOut<'a> {
 }
 
 /// B20: прежняя версия модуля, которого в этом выпуске нет (или нет под это ядро), — только удалить.
-const NOT_IN_RELEASE: &str = "в этом выпуске модуля нет";
+const NOT_IN_RELEASE: &str = "в этом выпуске компонента нет";
 /// Каталог выпуска пуст — не прочитан (нет файла, битый, чужая версия, П10): «модуля нет» было
 /// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
 const CATALOG_UNREAD: &str = "каталог выпуска не прочитан";
@@ -573,7 +573,7 @@ async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<Response, Ap
 async fn modules_abort(State(a): State<App>, id: Result<Path<u64>, PathRejection>) -> Result<StatusCode, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::new(Code::InvalidBody, "номер операции — целое число"))?;
     a.installer.abort(id).map_err(|e| match e {
-        Refused::NotFound => ApiError::new(Code::NotFound, "операции над модулями сейчас нет"),
+        Refused::NotFound => ApiError::new(Code::NotFound, "операции над компонентами сейчас нет"),
         e => refused("", e),
     })?;
     Ok(StatusCode::NO_CONTENT)
@@ -615,7 +615,7 @@ struct Confirm {
 async fn module_confirm(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let c: Confirm = body(&b)?;
     a.installer.confirm(&c.sha256).await.map_err(|e| match e {
-        Refused::NotFound => ApiError::new(Code::NotFound, "нет скачанного модуля, который ждёт подтверждения"),
+        Refused::NotFound => ApiError::new(Code::NotFound, "нет скачанного компонента, который ждёт подтверждения"),
         e => refused("", e),
     })?;
     Ok(StatusCode::ACCEPTED)
@@ -629,14 +629,14 @@ async fn module_cancel(State(a): State<App>) -> StatusCode {
 fn refused(name: &str, e: Refused) -> ApiError {
     match e {
         Refused::NotFound => action_error(name, ActionError::NotFound),
-        Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над модулями"),
+        Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над компонентами"),
         Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
         Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
         Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
-        Refused::Installed(n) => ApiError::new(Code::Conflict, format!("модуль {n} уже установлен")).with_details(serde_json::json!({ "name": n })),
-        Refused::Needed { name: n, by } => ApiError::new(Code::Conflict, format!("модуль {n} нужен модулю {by}: снять его нельзя")).with_details(serde_json::json!({ "name": n })),
-        Refused::Dependents(v) => dependents(&format!("модуль {name} нужен"), &v),
+        Refused::Installed(n) => ApiError::new(Code::Conflict, format!("компонент {n} уже установлен")).with_details(serde_json::json!({ "name": n })),
+        Refused::Needed { name: n, by } => ApiError::new(Code::Conflict, format!("компонент {n} нужен компоненту {by}: снять его нельзя")).with_details(serde_json::json!({ "name": n })),
+        Refused::Dependents(v) => dependents(&format!("компонент {name} нужен"), &v),
         Refused::NoSpace { need, have } => no_space(need, have),
         Refused::Closed => action_error(name, ActionError::Closed),
     }
@@ -645,7 +645,7 @@ fn refused(name: &str, e: Refused) -> ApiError {
 /// Модуль нужен этим (Q6); `what` — что именно нужно.
 pub(crate) fn dependents(what: &str, v: &[ModuleName]) -> ApiError {
     let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
-    ApiError::new(Code::Conflict, format!("{what} модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
+    ApiError::new(Code::Conflict, format!("{what} компонентам: {list}")).with_details(serde_json::json!({ "dependents": v }))
 }
 
 /// Место (B9), байт.
@@ -655,11 +655,11 @@ pub(crate) fn no_space(need: u64, have: u64) -> ApiError {
 
 pub(crate) fn action_error(name: &str, e: ActionError) -> ApiError {
     match e {
-        ActionError::NotFound => ApiError::new(Code::NotFound, format!("модуля {name} нет")),
-        ActionError::Conflict(state) => ApiError::new(Code::Conflict, format!("модуль {name}: действие не применимо в этом состоянии"))
+        ActionError::NotFound => ApiError::new(Code::NotFound, format!("компонента {name} нет")),
+        ActionError::Conflict(state) => ApiError::new(Code::Conflict, format!("компонент {name}: действие не применимо в этом состоянии"))
             .with_details(serde_json::json!({ "state": state })),
         ActionError::Prior(state, why) => ApiError::new(Code::Conflict, why).with_details(serde_json::json!({ "state": state })),
-        ActionError::Closed => ApiError::new(Code::Unavailable, "модули остановлены"),
+        ActionError::Closed => ApiError::new(Code::Unavailable, "компоненты остановлены"),
         ActionError::Io(m) => ApiError::new(Code::Internal, m),
     }
 }
@@ -1082,14 +1082,14 @@ mod tests {
     async fn http_modules_broken_row() {
         let mut x = hx().await;
         let cc = test_module(&x.d.join("mods"), "cc", "exec sleep 1000");
-        let aa = Broken { name: "aa".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() };
+        let aa = Broken { name: "aa".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() };
         let m = x.registry(Registry::new(vec![Found::Ok(cc), Found::Broken(aa)]).unwrap());
         let (s, v) = x.call("GET", "/api/modules", None).await;
         assert_eq!(s, StatusCode::OK);
         let none = json!({"ru": "", "en": ""});
         let want = json!({
             "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
-            "reason": "файлы модуля повреждены: x", "stderrTail": [], "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
+            "reason": "файлы компонента повреждены: x", "stderrTail": [], "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[0], want);
         assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));
@@ -1098,8 +1098,27 @@ mod tests {
         m.shutdown().await;
     }
 
+    // Экран зовёт их компонентами. Мутация: «модуль» в любом из текстов → красный.
+    #[test]
+    fn module_refusals_say_component() {
+        let n = || "aa".parse::<ModuleName>().unwrap();
+        let of = |e| refused("aa", e).message;
+        let (state, by) = (ModuleState::Running, "bb".parse().unwrap());
+        for (got, want) in [
+            (of(Refused::NotFound), "компонента aa нет"),
+            (of(Refused::Busy), "идёт другая операция над компонентами"),
+            (of(Refused::Installed(n())), "компонент aa уже установлен"),
+            (of(Refused::Needed { name: n(), by }), "компонент aa нужен компоненту bb: снять его нельзя"),
+            (of(Refused::Dependents(vec![n()])), "компонент aa нужен компонентам: aa"),
+            (of(Refused::Closed), "компоненты остановлены"),
+            (action_error("aa", ActionError::Conflict(state)).message, "компонент aa: действие не применимо в этом состоянии"),
+        ] {
+            assert_eq!(got, want);
+        }
+    }
+
     // B14, B20. Повреждённый модуль — название из каталога выпуска, нет там — имя; `outdated`
-    // вне каталога или без архива под это ядро — «в этом выпуске модуля нет» и без «Обновить», с
+    // вне каталога или без архива под это ядро — «в этом выпуске компонента нет» и без «Обновить», с
     // архивом — без причины. Мутации: название всегда имя; причина всем `outdated`; причина никому;
     // причина только по имени в каталоге → красный.
     #[tokio::test]
@@ -1119,7 +1138,7 @@ mod tests {
             Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
             i
         };
-        let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
+        let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
         let mut tap = x.w.bus.tap();
         let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
         let m = x.registry(reg);
@@ -1133,7 +1152,7 @@ mod tests {
         assert_eq!((&aa["title"], &aa["state"], aa.get("version")), (&json!({"ru": "Альфа", "en": "aa"}), &json!("failed"), None), "{aa}");
         assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
         for r in [row("oo"), row("qq")] {
-            assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске модуля нет"), &json!(["reset", "uninstall"])), "{r}");
+            assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске компонента нет"), &json!(["reset", "uninstall"])), "{r}");
         }
         assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
         m.shutdown().await;
@@ -1150,7 +1169,7 @@ mod tests {
             (m.version, m.contract, m.author) = ("0.4.1".into(), Some(contract), Some("a".into()));
             Found::Ok(i)
         };
-        let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), version: None, reason: "файлы модуля повреждены: x".into() });
+        let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
         let foreign = |n: &str, v: Option<&str>| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned) });
         let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0")), foreign("x-two", None)]).unwrap();
         let m = x.registry(reg);
@@ -1158,24 +1177,24 @@ mod tests {
         let (_, v) = x.call("GET", "/api/modules", None).await;
         let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]])).collect();
         let want = [
-            json!(["x-bad", "thirdParty", "failed", null, "файлы модуля повреждены: x"]),
+            json!(["x-bad", "thirdParty", "failed", null, "файлы компонента повреждены: x"]),
             json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
-            json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия модуля для контракта 1"]),
-            json!(["x-too", "thirdParty", "outdated", "2.0", "нужна версия модуля для контракта 1"]),
-            json!(["x-two", "thirdParty", "outdated", null, "нужна версия модуля для контракта 1"]),
+            json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия компонента для контракта 1"]),
+            json!(["x-too", "thirdParty", "outdated", "2.0", "нужна версия компонента для контракта 1"]),
+            json!(["x-two", "thirdParty", "outdated", null, "нужна версия компонента для контракта 1"]),
         ];
         assert_eq!(rows, want);
         // Что не прочитано, не выдумано: название — имя, версии нет.
         let bare = json!({
             "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
-            "state": "outdated", "reason": "нужна версия модуля для контракта 1", "actions": ["install", "uninstall"], "menu": [], "ui": {"routes": []}
+            "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[4], bare);
         m.shutdown().await;
     }
 
     // M5: каталог не прочитан — `outdated` получает «каталог выпуска не прочитан», а не «модуля
-    // нет». Мутация: причина всегда «в этом выпуске модуля нет» → красный.
+    // нет». Мутация: причина всегда «в этом выпуске компонента нет» → красный.
     #[tokio::test]
     async fn modules_list_outdated_with_unread_catalog() {
         let mut x = hx().await;

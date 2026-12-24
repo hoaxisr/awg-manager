@@ -181,7 +181,7 @@ impl Manifest {
         }
         for (field, set) in [("contract", self.contract.is_some()), ("author", self.author.is_some())] {
             if set != self.name.is_third_party() {
-                let why = if set { "только у стороннего модуля (имя x-…)" } else { "обязательно у стороннего модуля (имя x-…)" };
+                let why = if set { "только у стороннего компонента (имя x-…)" } else { "обязательно у стороннего компонента (имя x-…)" };
                 return Err(ManifestError::Invalid(format!("{field}: {why}")));
             }
         }
@@ -272,7 +272,7 @@ impl Manifest {
             }
         }
         if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {
-            return bad(format!("requires.modules[{i}]"), self.name.as_str(), "модуль не зависит от себя");
+            return bad(format!("requires.modules[{i}]"), self.name.as_str(), "компонент не зависит от себя");
         }
         Ok(())
     }

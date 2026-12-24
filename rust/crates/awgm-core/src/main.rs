@@ -862,7 +862,7 @@ mod tests {
         let e = err(&ok, &run);
         assert!(e.contains("<имя>=<каталог>"), "{e}");
         let e = err(&format!("Hello={ok}"), &run);
-        assert!(e.contains("имя модуля \"Hello\""), "{e}");
+        assert!(e.contains("имя компонента \"Hello\""), "{e}");
         let none = t.join("none");
         let e = err(&format!("hello={}", none.display()), &run);
         assert!(e.contains(&format!("каталог {:?}", none.display().to_string())), "{e}");
@@ -1310,10 +1310,10 @@ mod tests {
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let at = |l: &str| lines.iter().position(|x| x == l);
-        let refused = at("E модуль aa: хук удаления: файлы модуля повреждены");
+        let refused = at("E модуль aa: хук удаления: файлы компонента повреждены");
         let gone = at("I модуль aa: файлы удалены, несмотря на отказ");
         assert!(refused.is_some() && refused < gone && !mods.join("aa").exists(), "{lines:?}");
-        assert!(at("E модуль bb: хук удаления: файлы модуля повреждены").is_some(), "{lines:?}");
+        assert!(at("E модуль bb: хук удаления: файлы компонента повреждены").is_some(), "{lines:?}");
         assert_eq!((r.is_err(), ro.exists(), at("I модуль bb: файлы удалены, несмотря на отказ").is_none()), (denied, denied, denied), "{lines:?}");
     }
 

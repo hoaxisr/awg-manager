@@ -66,14 +66,14 @@ fn strip(h: &mut HeaderMap, extra: &[&str]) {
 }
 
 fn unavailable(name: &str, state: ModuleState) -> Response {
-    ApiError::new(Code::ModuleUnavailable, format!("модуль {name} не работает"))
+    ApiError::new(Code::ModuleUnavailable, format!("компонент {name} не работает"))
         .with_details(serde_json::json!({ "state": state }))
         .into_response()
 }
 
 pub async fn forward(modules: &Modules, name: &str, entry: Entry, req: Request) -> Response {
     let (Some(state), Some(sock)) = (modules.state(name), modules.sock(name)) else {
-        return ApiError::new(Code::NotFound, format!("модуля {name} нет")).into_response();
+        return ApiError::new(Code::NotFound, format!("компонента {name} нет")).into_response();
     };
     let ws = req.headers().contains_key(header::UPGRADE);
     if ws && !websocket(&req) {
