@@ -281,8 +281,9 @@ fn fit(space: Space, modules: &Path, name: &ModuleName, a: &Archive) -> Result<b
 }
 
 /// Не хватает места набору целиком (П4): `Some` — сколько нужно и сколько есть вместе с тем, что
-/// освободят удаления, — они идут первыми, — и замена прежних версий, как в `fit`. Ставить нечего — `None`: снимать можно и с полного накопителя.
-/// Место неизвестно — тоже `None`. Блокирующее.
+/// освободят удаления, — они идут первыми, — и замена прежних версий, как в `fit`. Порядок установок сумма не
+/// учитывает: каждый шаг ещё раз сверяет место сам. Ставить нечего — `None`: снимать можно и с полного
+/// накопителя. Место неизвестно — тоже `None`. Блокирующее.
 fn short(space: Space, modules: &Path, c: &Catalog, todo: &[Todo]) -> Option<(u64, u64)> {
     let put: Vec<&Archive> = todo.iter().filter(|(_, gone)| gone.is_none()).filter_map(|(n, _)| archive(c, n)).collect();
     // Архив удаляется сразу после распаковки: разом лежит один.
@@ -3366,9 +3367,9 @@ while :; do sleep 1000 & wait; done"#;
             v["id"].as_u64().unwrap()
         }
 
-        /// `DELETE /api/modules/operation`.
+        /// `DELETE /api/modules/operation/{id}`.
         async fn abort(&self, id: u64) -> (u16, Value) {
-            self.call("DELETE", "/api/modules/operation", &json!({"id": id}).to_string()).await
+            self.call("DELETE", &format!("/api/modules/operation/{id}"), "").await
         }
 
         /// Шаги набора: имя, вид, состояние.
@@ -3797,7 +3798,7 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     // Отмена прежнего набора пришла, когда идёт следующий: он доходит до конца. Мутации: номер не сверять;
-    // конец операции его не меняет → 204; каталог отдаёт не тот номер → красный.
+    // конец операции его не меняет → 204; каталог отдаёт не тот номер; отказ разбора — текстом axum → красный.
     #[tokio::test]
     async fn abort_of_ended_leaves_next() {
         let mut x = set(|_| Vec::new()).await;
@@ -3808,9 +3809,12 @@ while :; do sleep 1000 & wait; done"#;
         x.line("at").await;
         let (s, v) = x.abort(old).await;
         assert_eq!((s, &v["code"], &v["message"]), (409, &json!("conflict"), &json!("та операция уже кончилась, идёт другая")));
-        for b in ["", "{}", r#"{"id":"1"}"#, r#"{"id":1,"force":true}"#] {
-            assert_eq!(x.call("DELETE", "/api/modules/operation", b).await.0, 400, "{b}");
+        for bad in ["install", "-1", "1.0", "18446744073709551616", "%FF"] {
+            let (s, v) = x.call("DELETE", &format!("/api/modules/operation/{bad}"), "").await;
+            assert_eq!((s, &v["code"]), (400, &json!("invalid_body")), "{bad}: {v}");
         }
+        // Без номера ручки нет.
+        assert_eq!(x.call("DELETE", "/api/modules/operation", "").await.0, 404);
         let op = &x.catalog().await["operation"];
         assert_eq!((&op["id"], &op["cancellable"]), (&json!(id), &json!(true)));
         x.gate();

@@ -19,6 +19,7 @@ use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
 use axum::http::header::{HOST, HeaderMap, ORIGIN, RETRY_AFTER, SET_COOKIE, UPGRADE};
 use axum::http::uri::Authority;
@@ -96,7 +97,7 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/probe", post(module_probe))
         .route("/api/modules/confirm", post(module_confirm))
         .route("/api/modules/pending", del(module_cancel))
-        .route("/api/modules/operation", del(modules_abort))
+        .route("/api/modules/operation/{id}", del(modules_abort))
         .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
@@ -605,17 +606,10 @@ async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<Response, Ap
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
-/// Тело `DELETE /api/modules/operation`: какую операцию прервать.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Abort {
-    id: u64,
-}
-
-/// Прервать набор (П6).
-async fn modules_abort(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
-    let b: Abort = body(&b)?;
-    a.installer.abort(b.id).map_err(|e| match e {
+/// Прервать набор (П6) с этим номером.
+async fn modules_abort(State(a): State<App>, id: Result<Path<u64>, PathRejection>) -> Result<StatusCode, ApiError> {
+    let Path(id) = id.map_err(|_| ApiError::new(Code::InvalidBody, "номер операции — целое число"))?;
+    a.installer.abort(id).map_err(|e| match e {
         Refused::NotFound => ApiError::new(Code::NotFound, "операции над модулями сейчас нет"),
         e => refused("", e),
     })?;
