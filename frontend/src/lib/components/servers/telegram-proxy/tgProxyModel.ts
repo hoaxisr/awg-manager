@@ -142,16 +142,13 @@ function sizeLabel(bytes: number): string {
 }
 
 /**
- * Характеристики домена: режим — его собственный, порция и буфер — действующие
- * на роутере. Пресет сменили в форме — показываем, что даст новый. У домена с
- * внешним бэкендом размеров нет: ими управляем не мы.
+ * Порция и буфер домена, действующие на роутере. Пресет сменили в форме — показываем,
+ * что даст новый. У домена с внешним бэкендом размеров нет: ими управляем не мы.
  */
-export function endpointSpecs(ep: WebProxyEndpoint, meta: PresetMeta, links?: WebProxyStatusLink[]): string {
+export function endpointSpecs(ep: WebProxyEndpoint, meta: PresetMeta, links?: WebProxyStatusLink[]): string | undefined {
 	const live = links?.find((l) => l.id === ep.id && l.preset === meta.id);
-	const mode = ep.carrier_mode || meta.carrier_mode;
-	if (live && !live.carrier_batch_bytes) return mode;
+	if (live && !live.carrier_batch_bytes) return undefined;
 	return m.servers_tg_preset_specs({
-		mode,
 		batch: sizeLabel(live?.carrier_batch_bytes || meta.batch_bytes),
 		buffer: sizeLabel(live?.max_pending_per_session || meta.buffer_bytes),
 	});

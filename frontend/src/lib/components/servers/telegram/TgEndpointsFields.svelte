@@ -116,13 +116,14 @@
 	}
 	.tg-endpoint-grid {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+		grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 		gap: 12px;
 	}
 	.tg-endpoint-add {
 		align-self: flex-start;
 	}
-	@media (max-width: 760px) {
+	/* До 900px окно ещё в две колонки, и имя KeenDNS рядом с описанием не помещается. */
+	@media (max-width: 900px) {
 		.tg-endpoint-grid {
 			grid-template-columns: minmax(0, 1fr);
 		}

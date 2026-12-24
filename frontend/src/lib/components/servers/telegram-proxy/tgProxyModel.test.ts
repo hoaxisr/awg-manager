@@ -44,7 +44,7 @@ describe('tgProxyModel KeenDNS preset & egress disambiguation', () => {
 		expect(inferEndpointPreset({ hostname: 'tg.example.com', is_cdn: false })).toBe('static_ip');
 	});
 
-	it('shows the carrier and sizes the domain actually works with, not the preset ones', () => {
+	it('shows the sizes the domain actually works with, not the preset ones', () => {
 		const keendns = getPresetMeta('keendns');
 		const ep = {
 			id: 'ep-1',
@@ -60,19 +60,15 @@ describe('tgProxyModel KeenDNS preset & egress disambiguation', () => {
 			{ id: 'ep-1', hostname: ep.hostname, preset: 'keendns', is_cdn: false, carrier_batch_bytes: 128 * 1024, max_pending_per_session: 4 * 1024 * 1024 },
 		];
 		const specs = endpointSpecs(ep, keendns, links);
-		expect(specs).toMatch(/^websocket ·/);
 		expect(specs).toContain('128');
+		expect(specs).not.toContain('websocket');
 		expect(specs).toMatch(/ 4 (МБ|MB)$/);
-
-		// Повторный выбор пресета ставит его режим.
-		const reselected = { ...ep, carrier_mode: keendns.carrier_mode };
-		expect(endpointSpecs(reselected, keendns, links)).toMatch(/^websocket-lanes ·/);
 
 		// Выбран другой пресет — размеры его, а не прежние действующие.
 		expect(endpointSpecs(ep, getPresetMeta('static_ip'), links)).toMatch(/ 64 (МБ|MB)$/);
 		// Внешний бэкенд: размеров в статусе нет — и в форме нет.
 		const external = [{ id: 'ep-1', hostname: ep.hostname, preset: 'keendns', is_cdn: false }];
-		expect(endpointSpecs(ep, keendns, external)).toBe('websocket');
+		expect(endpointSpecs(ep, keendns, external)).toBeUndefined();
 	});
 
 	it('disambiguates duplicate tunnel names by appending interface id in parentheses', () => {
