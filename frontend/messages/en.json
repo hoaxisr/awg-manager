@@ -6010,6 +6010,7 @@
 	"firc_runtime_removing": "Removing…",
 	"firc_runtime_loading": "Loading status…",
 	"firc_op_install_failed": "Could not install: {reason}",
+	"firc_op_upgrade_failed": "Could not update: {reason}",
 	"firc_runtime_install": "Install AWGM Route",
 	"firc_runtime_remove": "Remove AWGM Route",
 	"firc_runtime_dependency_warning": "The package can be removed once AWGM Route is stopped.",

@@ -15,13 +15,14 @@ export function packageErrorText(code: string | undefined): string | undefined {
 
 /**
  * Отказ последней операции с пакетом firc; нет отказа — undefined. Какой была операция,
- * статус не говорит: установкой её считаем, когда пакета нет или отказу дал код репозиторий.
+ * статус не говорит: пакета нет — установка; пакет стоит, а отказал репозиторий (есть код) —
+ * обновление; иначе это могло быть и удаление.
  */
 export function fircOpErrorText(st: FircStatus): string | undefined {
 	const { error, errorCode } = st.op;
 	if (!error) return undefined;
 	const reason = packageErrorText(errorCode) ?? error;
-	return st.state === 'absent' || errorCode
-		? m.firc_op_install_failed({ reason })
-		: m.failure_action({ action: m.failure_not_done(), reason });
+	if (st.state === 'absent') return m.firc_op_install_failed({ reason });
+	if (errorCode) return m.firc_op_upgrade_failed({ reason });
+	return m.failure_action({ action: m.failure_not_done(), reason });
 }
