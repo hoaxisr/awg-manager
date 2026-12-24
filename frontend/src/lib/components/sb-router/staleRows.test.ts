@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => {
-	const fns: Record<string, ReturnType<typeof vi.fn>> = {};
+	const fns: Record<string, ReturnType<typeof vi.fn<(...args: never[]) => unknown>>> = {};
 	return { api: new Proxy(fns, { get: (t, name: string) => (t[name] ??= vi.fn(async () => [])) }) };
 });
 vi.mock('$lib/api/client', () => ({ api: h.api }));
@@ -28,7 +28,7 @@ import { singboxRouter } from '$lib/stores/singboxRouter';
 import RoutesTab from '$lib/components/fakeip/routes/RoutesTab.svelte';
 import RulesPanel from './RulesPanel.svelte';
 
-const rule = (domain: string) => ({ domain_suffix: [domain], action: 'route', outbound: 'direct' });
+const rule = (domain: string) => ({ domain_suffix: [domain], action: 'route' as const, outbound: 'direct' });
 let rules: unknown[];
 let down: boolean;
 

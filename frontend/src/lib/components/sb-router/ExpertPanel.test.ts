@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => {
-	const fns: Record<string, ReturnType<typeof vi.fn>> = {};
+	const fns: Record<string, ReturnType<typeof vi.fn<(...args: never[]) => unknown>>> = {};
 	// Неназванные методы отвечают пустым списком: панель читает их десятками.
 	const api = new Proxy(fns, { get: (t, name: string) => (t[name] ??= vi.fn(async () => [])) });
 	return { api };
