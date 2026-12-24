@@ -199,6 +199,21 @@ describe('AutolistTab — lifecycle', () => {
 		await vi.waitFor(() => expect(screen.queryByRole('button', { name: m.autolist_update() })).toBeNull());
 	});
 
+	it('нет контрольной суммы — причина из словаря, а не ответ сервера', async () => {
+		vi.spyOn(api, 'getAutolistStatus').mockResolvedValue({ ...runningStatus, running: false, installed: false, enabled: false });
+		vi.spyOn(api, 'installAutolist').mockRejectedValue(
+			Object.assign(new Error('сырой текст'), { status: 409, body: { code: 'UPDATE_NO_CHECKSUM' } }),
+		);
+		const error = vi.spyOn(notifications, 'error');
+
+		render(AutolistTab);
+		await fireEvent.click(await screen.findByRole('button', { name: m.autolist_install() }));
+
+		await vi.waitFor(() =>
+			expect(error).toHaveBeenCalledWith(`${m.autolist_install_err()}: ${m.settings_update_no_checksum()}`, { details: undefined }),
+		);
+	});
+
 	it('offers enable for an installed-but-disabled satellite', async () => {
 		vi.spyOn(api, 'getAutolistStatus')
 			.mockResolvedValueOnce({ ...runningStatus, running: false, enabled: false })

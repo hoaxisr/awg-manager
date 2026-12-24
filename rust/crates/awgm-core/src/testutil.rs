@@ -13,10 +13,13 @@ use axum::response::IntoResponse;
 use tower::ServiceExt;
 
 use crate::auth::Auth;
+use crate::auth::access::Access;
 use crate::auth::limit::Peer;
+use crate::auth::shadow::ShadowFiles;
 use crate::guard;
 use crate::module::Modules;
 use crate::ndms::hooks::{Hook, HookKind};
+use crate::tunnel::world::World;
 
 /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
 /// строка `… mod tests {`), а не до первого `#[cfg(test)]` — в main.rs он стоит у
@@ -119,6 +122,12 @@ pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
             Err(e) => e.into_response(),
         }
     })
+}
+
+/// Вход в мире теста: файлы — в `dir`, баз Entware нет.
+pub(crate) fn access(w: &World, dir: &Path) -> Access {
+    let files = ShadowFiles { shadow: dir.join("shadow"), passwd: dir.join("passwd") };
+    Access::open(dir.join("run/auth.json"), files, w.ndms.clone(), w.store.clone(), w.bus.clone(), || 1_000)
 }
 
 const HOOKCAP: &str = include_str!("tunnel/testdata/hookcap-2026-12-20.log");

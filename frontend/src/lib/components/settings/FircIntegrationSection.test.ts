@@ -77,6 +77,16 @@ describe('карточка пакета firc в «Компонентах»', () 
 		for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled();
 	});
 
+	it('отказ с кодом — текстом из словаря', () => {
+		setStatus(st({ state: 'absent', op: { busy: false, busyAction: '', progress: 0, error: 'сырой текст', errorCode: 'UPDATE_NO_CHECKSUM' } }));
+		render(FircIntegrationSection);
+		expect(screen.getByRole('alert')).toHaveTextContent(/^Не удалось установить: в списке пакетов репозитория нет контрольной суммы, пакет не скачан$/);
+	});
+	it('пакет стоит, отказ с кодом — это обновление, а не установка', () => {
+		setStatus(st({ op: { busy: false, busyAction: '', progress: 0, error: 'сырой текст', errorCode: 'UPDATE_NO_CHECKSUM' } }));
+		render(FircIntegrationSection);
+		expect(screen.getByRole('alert')).toHaveTextContent(/^Не удалось обновить: в списке пакетов репозитория нет контрольной суммы, пакет не скачан$/);
+	});
 	it('ход операции — по op.progress', () => {
 		setStatus(st({ op: { busy: true, busyAction: 'install', progress: 0.5 } }));
 		const { container } = render(FircIntegrationSection);

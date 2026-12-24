@@ -21,6 +21,10 @@ type restoreLiveGetter struct {
 	asc   map[string]map[string]string
 	rcErr error // сбой чтения дерева /show/rc/interface/
 	ifErr error // сбой чтения /show/interface/
+	// onRC зовётся при каждом чтении дерева rc; honorCtx — отменённый запрос не
+	// выполняется, как у настоящего транспорта.
+	onRC     func()
+	honorCtx bool
 }
 
 type restoreLiveEntry struct {
@@ -28,18 +32,30 @@ type restoreLiveEntry struct {
 	Address   string
 	Mask      string
 	PublicKey string
+	RC        string // запись дерева rc целиком; пусто — только ASC
+	List      string // запись списка целиком
 }
 
 func (g *restoreLiveGetter) Get(ctx context.Context, path string, out any) error {
+	if g.honorCtx && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	// Дерево rc (F546): присутствующие интерфейсы без пиров, ASC — последний
 	// записанный POST-ом.
 	if path == "/show/rc/interface/" {
 		if g.rcErr != nil {
 			return g.rcErr
 		}
+		if g.onRC != nil {
+			g.onRC()
+		}
 		tree := map[string]any{}
 		for name, ent := range g.live {
 			if !ent.Present {
+				continue
+			}
+			if ent.RC != "" {
+				tree[name] = json.RawMessage(ent.RC)
 				continue
 			}
 			src, ok := g.asc[name]
@@ -64,6 +80,10 @@ func (g *restoreLiveGetter) Get(ctx context.Context, path string, out any) error
 	m := map[string]json.RawMessage{}
 	for name, ent := range g.live {
 		if !ent.Present {
+			continue
+		}
+		if ent.List != "" {
+			m[name] = json.RawMessage(ent.List)
 			continue
 		}
 		addr := ent.Address
@@ -432,7 +452,7 @@ func TestRestore_MergeRejectsDuplicatePeerPublicKey(t *testing.T) {
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "duplicate peer public key") {
+	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "публичный ключ клиента «") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -488,7 +508,7 @@ func TestRestore_MergeRejectsInvalidPublicKey(t *testing.T) {
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "invalid peer public key") {
+	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "повреждён") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -650,6 +670,9 @@ func TestRestore_MergeASCFailureStillReportsAddedPeers(t *testing.T) {
 	}
 	if out[0].AddedPeers != 1 {
 		t.Fatalf("failed outcome must carry the peers already merged, got: %+v", out[0])
+	}
+	if !strings.HasPrefix(out[0].Error, "клиенты добавлены, но параметры обфускации не применены: ") {
+		t.Fatalf("error: %q", out[0].Error)
 	}
 }
 
@@ -939,7 +962,7 @@ func TestRestore_InvalidPrivateKeyConflictsBeforeRCI(t *testing.T) {
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "invalid server private key") {
+	if len(out[0].Conflicts) == 0 || !strings.Contains(out[0].Conflicts[0], "приватный ключ сервера повреждён") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -995,7 +1018,7 @@ func TestRestore_LiveSameAddressMaskButDifferentIdentityDoesNotMerge(t *testing.
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "occupied by a different server") {
+	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "номер интерфейса занят другим сервером") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	for _, post := range poster.posts {
@@ -1054,7 +1077,7 @@ func TestRestore_LiveInterfaceWithNilWGServersIsTreatedAsForeignOccupied(t *test
 	if len(out) != 1 || out[0].Action != "conflict" {
 		t.Fatalf("outcomes: %+v", out)
 	}
-	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "occupied by a different server") {
+	if !strings.Contains(strings.Join(out[0].Conflicts, " "), "номер интерфейса занят другим сервером") {
 		t.Fatalf("unexpected conflicts: %+v", out[0].Conflicts)
 	}
 	if len(poster.posts) != 0 {
@@ -1410,6 +1433,70 @@ func TestRestore_RejectsEmptyPrivateKey(t *testing.T) {
 	if len(outcomes) != 1 || outcomes[0].Action != "failed" {
 		t.Fatalf("outcomes: %+v", outcomes)
 	}
+	if want := "нет приватного ключа сервера, без него сервер не восстановить"; outcomes[0].Error != want {
+		t.Fatalf("error %q, want %q", outcomes[0].Error, want)
+	}
+}
+
+// Причины уходят на экран как есть: по-русски, без имён полей и полных ключей.
+func TestRestore_ReasonsForUser(t *testing.T) {
+	store := storage.NewSettingsStore(t.TempDir())
+	_, _ = store.Load()
+	getter := &restoreLiveGetter{live: map[string]restoreLiveEntry{}}
+	ifaces := query.NewInterfaceStoreWithTTL(getter, query.NopLogger(), 0, 0)
+	s := &Service{settings: store, queries: &query.Queries{Interfaces: ifaces, WGServers: query.NewWGServerStore(getter, query.NopLogger(), ifaces)}}
+	named, unnamed := validPeerKey(1), validPeerKey(2)
+	server := ManagedServerExport{InterfaceName: "Wireguard0", Address: "10.60.0.1", Mask: "255.255.255.0", ListenPort: 51850}
+
+	bad := server
+	bad.Peers = []storage.ManagedPeer{
+		{TunnelIP: "10.60.0.9/32"},
+		{Description: "Телефон", PublicKey: named, TunnelIP: "10.60.0.2/32"},
+		{Description: "Телефон", PublicKey: named, TunnelIP: "10.60.0.2/32"},
+		{PublicKey: unnamed, TunnelIP: "10.60.0.3"},
+		{Description: "Чужой", PublicKey: validPeerKey(3), TunnelIP: "10.61.0.2/32"},
+	}
+	peers := []string{
+		"у одного из клиентов нет публичного ключа",
+		"публичный ключ клиента «Телефон» повторяется",
+		"адрес 10.60.0.2 у нескольких клиентов",
+		"неверный адрес клиента «" + unnamed[:8] + "...»: 10.60.0.3",
+		"клиент «Чужой»: адрес 10.61.0.2 не из подсети сервера 10.60.0.0/24",
+	}
+	if got := s.preflightMergePeers(server, bad); !reflect.DeepEqual(got, peers) {
+		t.Errorf("merge:\n%q\nwant\n%q", got, peers)
+	}
+	noAddr := bad
+	noAddr.Peers = append(bad.Peers[:len(bad.Peers):len(bad.Peers)], storage.ManagedPeer{Description: "Пустой", PublicKey: validPeerKey(4)})
+	if got, want := s.preflight(context.Background(), noAddr, ""), append(peers, "у клиента «Пустой» нет адреса"); !reflect.DeepEqual(got, want) {
+		t.Errorf("create:\n%q\nwant\n%q", got, want)
+	}
+
+	first, second, third := server, server, server
+	first.PrivateKey, first.Peers = "K", bad.Peers[1:2]
+	second.InterfaceName, second.PrivateKey, second.Peers = "Wireguard1", "K", bad.Peers[1:2]
+	third.InterfaceName, third.Address, third.ListenPort = "Wireguard2", "10.62.0.1", 51852
+	got := s.preflightBatch([]ManagedServerExport{first, second, third, third})
+	want := [][]string{
+		{"ошибки у других серверов из списка — сначала исправьте их"},
+		{
+			"у серверов Wireguard0 и Wireguard1 один и тот же приватный ключ",
+			"у серверов Wireguard0 и Wireguard1 один и тот же порт 51850",
+			"подсеть 10.60.0.0/24 пересекается с подсетью сервера Wireguard0 (10.60.0.0/24)",
+			"публичный ключ клиента «Телефон» повторяется: серверы Wireguard0 и Wireguard1",
+		},
+		{"ошибки у других серверов из списка — сначала исправьте их"},
+		{
+			"сервер Wireguard2 указан несколько раз",
+			"у серверов Wireguard2 и Wireguard2 один и тот же порт 51852",
+			"подсеть 10.62.0.0/24 пересекается с подсетью сервера Wireguard2 (10.62.0.0/24)",
+		},
+	}
+	for i, o := range got {
+		if !reflect.DeepEqual(o.Conflicts, want[i]) {
+			t.Errorf("batch %d:\n%q\nwant\n%q", i, o.Conflicts, want[i])
+		}
+	}
 }
 
 func TestRestore_PreflightDetectsInvalidAddress(t *testing.T) {
@@ -1431,7 +1518,7 @@ func TestRestore_PreflightDetectsInvalidAddress(t *testing.T) {
 	}
 	found := false
 	for _, c := range outcomes[0].Conflicts {
-		if strings.Contains(c, "invalid IP address") {
+		if strings.Contains(c, "неверный IP-адрес") {
 			found = true
 		}
 	}
@@ -1532,5 +1619,126 @@ func TestLiveInterfaceIdentity_AbsentIsNotError(t *testing.T) {
 	exists, same, err := s.liveInterfaceIdentity(context.Background(), ManagedServerExport{InterfaceName: "Wireguard0", PrivateKey: validPrivateKey(62)})
 	if exists || same || err != nil {
 		t.Fatalf("exists=%v same=%v err=%v", exists, same, err)
+	}
+}
+
+// Файл бэкапа с другого роутера: выхода из natStaticWans, LAN-сегмента и
+// свободной сети может не быть — сервер поднимается с тем, что есть, итог
+// называет остальное.
+func TestRestore_BackupFromOtherRouter(t *testing.T) {
+	svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+	sim := newSimRouter(t, fg, poster, `[]`)
+	setRunningConfig(fg, "interface Wireguard2", "    ip global 32000", "!")
+	k1, k2 := validPeerKey(71), validPeerKey(72)
+	out := svc.Restore(context.Background(), []ManagedServerExport{{
+		InterfaceName: "Wireguard5", Address: "10.77.0.1", Mask: "255.255.255.0", ListenPort: 51825,
+		PrivateKey: validPrivateKey(9), Policy: "none", ASC: ascDisabled,
+		NATMode:       "internet-only",
+		NATStaticWANs: []string{"PPPoE0", "Bridge1"}, // первого нет, второй здесь не выход
+		LANSegments:   []string{"Bridge0", "Bridge9"},
+		Peers: []storage.ManagedPeer{
+			{PublicKey: k1, Description: "телефон", TunnelIP: "10.77.0.2/32", Enabled: true, ClientAllowedIPs: "10.77.0.0/24,fd00::/8"},
+			{PublicKey: k2, Description: "дача", TunnelIP: "10.77.0.3/32", Enabled: true, ClientAllowedIPs: "10.77.0.0/24\nPostUp = id",
+				RemoteSubnets: []string{"172.16.5.0/24", "192.168.90.0/24"}}, // первая занята сервером Wireguard0
+		},
+	}}, RestoreOptions{})
+	if len(out) != 1 || out[0].Action != "created" {
+		t.Fatalf("outcomes: %+v", out)
+	}
+	for _, want := range []string{"Bridge9", "«дача»", "AllowedIPs"} {
+		if !strings.Contains(out[0].Warning, want) {
+			t.Errorf("итог не называет %q: %q", want, out[0].Warning)
+		}
+	}
+	for _, not := range []string{"Bridge0", "«телефон»", "обфускации"} {
+		if strings.Contains(out[0].Warning, not) {
+			t.Errorf("итог зря называет %q: %q", not, out[0].Warning)
+		}
+	}
+
+	var static []string
+	for _, p := range postsJSON(poster) {
+		if strings.Contains(p, `"static"`) {
+			static = append(static, p)
+		}
+	}
+	if want := `{"ip":{"static":{"interface":"Wireguard5","to-interface":"Wireguard2"}}}`; len(static) != 1 || static[0] != want {
+		t.Errorf("static NAT: %q, нужно одно правило %s", static, want)
+	}
+	if allow, _ := sim.state("Wireguard5", k2, ""); !reflect.DeepEqual(allow, []string{"10.77.0.3/255.255.255.255", "192.168.90.0/255.255.255.0"}) {
+		t.Errorf("allow-ips пира: %v", allow)
+	}
+	if acl := strings.Join(aclParses(poster), "\n"); !strings.Contains(acl, "AWGM_Wireguard5 permit ip 10.77.0.0 255.255.255.0 "+segBr0) {
+		t.Errorf("доступ к сегменту не открыт: %q", acl)
+	}
+
+	sv, _ := store.GetManagedServerByID("Wireguard5")
+	if sv.NATMode != "internet-only" || sv.NATEnabled || !reflect.DeepEqual(sv.NATStaticWANs, []string{"Wireguard2"}) ||
+		!reflect.DeepEqual(sv.LANSegments, []string{"Bridge0"}) {
+		t.Errorf("запись: %+v", sv)
+	}
+	if sv.Peers[0].ClientAllowedIPs != "10.77.0.0/24, fd00::/8" || sv.Peers[1].ClientAllowedIPs != "" ||
+		!reflect.DeepEqual(sv.Peers[1].RemoteSubnets, []string{"192.168.90.0/24"}) {
+		t.Errorf("пиры: %+v", sv.Peers)
+	}
+}
+
+// Мерж трогает только добавленных пиров: сети бывшего пира, которых нет в
+// записи, — не потеря восстановления.
+func TestRestore_MergeNamesOnlyAddedPeers(t *testing.T) {
+	svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+	newSimRouter(t, fg, poster, `[]`)
+	priv, old, added := validPrivateKey(58), validPeerKey(60), validPeerKey(61)
+	if err := store.UpdateManagedServer("Wireguard1", func(sv *storage.ManagedServer) error {
+		sv.PrivateKey = priv
+		sv.Peers = []storage.ManagedPeer{{PublicKey: old, TunnelIP: "10.66.66.2/32", Enabled: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setListPublicKey(t, fg, "Wireguard1", mustDerivePublicKey(t, priv))
+	out := svc.Restore(context.Background(), []ManagedServerExport{{
+		InterfaceName: "Wireguard1", Address: "10.66.66.1", Mask: "255.255.255.0", ListenPort: 51821, PrivateKey: priv, Policy: "none",
+		Peers: []storage.ManagedPeer{
+			{PublicKey: old, Description: "старый", TunnelIP: "10.66.66.2/32", RemoteSubnets: []string{"192.168.90.0/24"}},
+			{PublicKey: added, Description: "новый", TunnelIP: "10.66.66.3/32", RemoteSubnets: []string{"172.16.5.0/24"}},
+		},
+	}}, RestoreOptions{})
+	if len(out) != 1 || out[0].Action != "merged" || !strings.Contains(out[0].Warning, "«новый»") || strings.Contains(out[0].Warning, "«старый»") {
+		t.Fatalf("outcomes: %+v", out)
+	}
+}
+
+// Старый файл без natMode: режим — по natEnabled, static NAT не ставится.
+func TestRestore_OldBackupNATFromEnabledFlag(t *testing.T) {
+	for enabled, want := range map[bool]struct{ mode, cmd string }{
+		true:  {"full", `{"ip":{"nat":{"interface":"Wireguard5"}}}`},
+		false: {"none", `{"ip":{"nat":[{"interface":"Wireguard5","no":true}]}}`},
+	} {
+		svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+		newSimRouter(t, fg, poster, `[]`)
+		out := svc.Restore(context.Background(), []ManagedServerExport{{InterfaceName: "Wireguard5", Address: "10.77.0.1", Mask: "255.255.255.0",
+			ListenPort: 51825, PrivateKey: validPrivateKey(9), Policy: "none", ASC: ascDisabled, NATEnabled: enabled}}, RestoreOptions{})
+		if len(out) != 1 || out[0].Action != "created" || out[0].Warning != "" {
+			t.Fatalf("natEnabled=%v: %+v", enabled, out)
+		}
+		posts := strings.Join(postsJSON(poster), "\n")
+		if sv, _ := store.GetManagedServerByID("Wireguard5"); sv.NATMode != want.mode || !strings.Contains(posts, want.cmd) || strings.Contains(posts, `"static"`) {
+			t.Errorf("natEnabled=%v: режим %q, команды:\n%s", enabled, sv.NATMode, posts)
+		}
+	}
+}
+
+// Режим NAT в файле неизвестен — отказ до первой команды на роутер.
+func TestRestore_UnknownNATModeRefusedBeforeRCI(t *testing.T) {
+	svc, store, poster, fg := newPeerSubnetTestService(t, `[]`)
+	newSimRouter(t, fg, poster, `[]`)
+	out := svc.Restore(context.Background(), []ManagedServerExport{{InterfaceName: "Wireguard5", Address: "10.77.0.1", Mask: "255.255.255.0",
+		ListenPort: 51825, PrivateKey: validPrivateKey(9), Policy: "none", NATMode: "bogus"}}, RestoreOptions{})
+	if len(out) != 1 || out[0].Action != "conflict" || len(out[0].Conflicts) != 1 || !strings.Contains(out[0].Conflicts[0], "bogus") {
+		t.Fatalf("outcomes: %+v", out)
+	}
+	if _, ok := store.GetManagedServerByID("Wireguard5"); ok || len(postsJSON(poster)) != 0 {
+		t.Errorf("до отказа ушли команды: %v", postsJSON(poster))
 	}
 }

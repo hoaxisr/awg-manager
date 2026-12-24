@@ -12,6 +12,9 @@ var (
 	ErrOutboundReferenced        = errors.New("outbound is referenced by one or more rules")
 	ErrInvalidMatchers           = errors.New("rule must have at least one matcher")
 	ErrRuleIndexOutOfRange       = errors.New("rule index out of range")
+	// ErrEntryChanged — под номером строки стоит не та запись, которую видел
+	// вызывающий (checkExpected): список изменился после чтения. API — 409.
+	ErrEntryChanged = errors.New("список изменился: под этим номером уже другая запись")
 	// ErrRuleProtected — правило системное или managed: правки MCP его не
 	// трогают (InsertRule и соседи). Ввод, не сбой.
 	ErrRuleProtected = errors.New("правило защищено")

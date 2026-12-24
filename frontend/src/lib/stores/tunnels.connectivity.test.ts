@@ -89,10 +89,10 @@ describe('unsettled', () => {
 		expect(get(tunnels.unsettled).has(id)).toBe(true);
 		h.api.getTunnelsAll.mockReturnValue(snap.promise);
 		op.resolve();
-		await start;
+		await vi.advanceTimersByTimeAsync(0);
 		expect(get(tunnels.unsettled).has(id)).toBe(true);
 		snap.resolve({ tunnels: [], external: [], system: [] });
-		await vi.advanceTimersByTimeAsync(0);
+		await start;
 		expect(get(tunnels.unsettled).has(id)).toBe(false);
 	});
 

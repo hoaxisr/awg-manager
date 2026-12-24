@@ -4,6 +4,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use awgm_proto::error::Code;
+use awgm_proto::manifest::plain_path;
 use axum::extract::Request;
 use axum::http::header::{AUTHORIZATION, COOKIE, HOST, HeaderMap, UPGRADE};
 use axum::http::uri::Authority;
@@ -23,15 +24,14 @@ pub enum Class {
     Guarded,
 }
 
-/// `public` — префиксы манифестов: путь равен префиксу или продолжает его через `/`. Путь с `%`, `\`,
-/// `;`, `//` или `..` не публичный: модуль получит его как есть, а как разберёт — ядру неизвестно.
+/// `public` — префиксы манифестов: путь равен префиксу или продолжает его через `/`. Путь не `plain_path` не
+/// публичный: модуль получит его как есть, а как разберёт — ядру неизвестно.
 pub fn class(method: &Method, path: &str, public: &[String]) -> Class {
     if matches!((method.as_str(), path), ("GET", "/api/auth/status") | ("POST", "/api/auth/login" | "/api/auth/logout")) {
         return Class::Open;
     }
-    let plain = !path.contains(['%', '\\', ';']) && !path.contains("//") && !path.contains("..");
     let covers = |p: &String| path.strip_prefix(p.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    if plain && public.iter().any(covers) { Class::Public } else { Class::Guarded }
+    if plain_path(path) && public.iter().any(covers) { Class::Public } else { Class::Guarded }
 }
 
 /// С чьей страницы запрос.
@@ -81,12 +81,15 @@ fn same(scheme: &str, at: &str, host: &Authority) -> bool {
         _ => return false,
     };
     let Ok(at) = Authority::try_from(at) else { return false };
-    // `None` — после узла не порт, перед узлом — имя пользователя. `parse` берёт и `+80`.
-    let port = |a: &Authority| match a.as_str().strip_prefix(a.host())? {
+    at.host().eq_ignore_ascii_case(host.host()) && port(&at, default).is_some_and(|p| port(host, default) == Some(p))
+}
+
+/// `None` — после узла не порт, перед узлом — имя пользователя. `parse` берёт и `+80`.
+fn port(a: &Authority, default: u16) -> Option<u16> {
+    match a.as_str().strip_prefix(a.host())? {
         "" => Some(default),
-        p => p.strip_prefix(':').filter(|p| p.bytes().all(|b| b.is_ascii_digit()))?.parse::<u16>().ok(),
-    };
-    at.host().eq_ignore_ascii_case(host.host()) && port(&at).is_some_and(|p| port(host) == Some(p))
+        p => p.strip_prefix(':').filter(|p| p.bytes().all(|b| b.is_ascii_digit()))?.parse().ok(),
+    }
 }
 
 /// Имя узла без порта (Р3 (б)). Через прокси роутера — любое; напрямую — IP-адрес, `localhost` и
@@ -99,15 +102,16 @@ pub fn host_allowed(h: &str, peer: &Peer) -> bool {
     ip || peer.proxied() || ["localhost", "my.keenetic.net"].iter().any(|n| h.eq_ignore_ascii_case(n))
 }
 
-/// Правило `Host`: заголовок один, разборчив, узел допустим, а узел в строке запроса, если назван, — тот же.
-/// `admit` зовёт его сам; отдельно — для ответов до допуска.
+/// Правило `Host`: заголовок один, в нём только узел и порт, узел допустим, а узел в строке запроса, если
+/// назван, — тот же. `admit` зовёт его сам; отдельно — для ответов до допуска.
 pub fn host(req: &Request, peer: &Peer) -> Result<Authority, ApiError> {
     let mut all = req.headers().get_all(HOST).iter();
     let one = match (all.next(), all.next()) {
         (Some(h), None) => Authority::try_from(h.as_bytes()).ok(),
         _ => None,
     };
-    one.filter(|h| req.uri().authority().is_none_or(|a| a == h) && host_allowed(h.host(), peer))
+    one.filter(|h| port(h, 80).is_some())
+        .filter(|h| req.uri().authority().is_none_or(|a| a == h) && host_allowed(h.host(), peer))
         .ok_or_else(|| ApiError::new(Code::Forbidden, "откройте панель по адресу роутера"))
 }
 
@@ -153,15 +157,14 @@ fn known(s: Source) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Кто вошёл (П4). Билет в рукопожатии решает один: его просят на каждое соединение заново.
+/// Кто вошёл (П4). Билет в рукопожатии решает один: его просят на каждое соединение заново. Вне рукопожатия он
+/// не действует, но вынут и погашен: дальше — в журналы и к модулю — живой билет не идёт.
 fn identify(auth: &Auth, peer: &Peer, source: Source, req: &mut Request) -> Result<Entry, ApiError> {
-    if req.headers().contains_key(UPGRADE)
-        && let Some(ticket) = take_ticket(req.uri_mut())
-    {
-        return match auth.sessions.redeem(&ticket) {
-            Lookup::Live(who, lease) => Ok(Entry::Session(who, lease)),
-            Lookup::Gone => Err(ApiError::new(Code::AuthRequired, "билет использован или просрочен")),
-        };
+    if let Some(ticket) = take_ticket(req.uri_mut()) {
+        let entry = live(auth.sessions.redeem(&ticket));
+        if handshake(req) {
+            return entry.ok_or_else(|| ApiError::new(Code::AuthRequired, "билет использован или просрочен"));
+        }
     }
     if let Some(key) = bearer(req.headers()) {
         if let Some(lease) = auth.enter_by_key(key) {
@@ -169,12 +172,24 @@ fn identify(auth: &Auth, peer: &Peer, source: Source, req: &mut Request) -> Resu
         }
         auth.key_refused(peer)?;
     }
-    let token = token(req.headers()).ok_or_else(|| ApiError::new(Code::AuthRequired, "нужен вход в панель"))?;
+    let mut tokens = tokens(req.headers()).peekable();
+    tokens.peek().ok_or_else(|| ApiError::new(Code::AuthRequired, "нужен вход в панель"))?;
     known(source)?;
-    match auth.sessions.lookup(token) {
-        Lookup::Live(who, lease) => Ok(Entry::Session(who, lease)),
-        Lookup::Gone => Err(ApiError::new(Code::SessionExpired, "сессия закончилась, войдите снова")),
+    // Продлевается только найденная: поиск на ней и кончается.
+    tokens.find_map(|t| live(auth.sessions.lookup(t))).ok_or_else(|| ApiError::new(Code::SessionExpired, "сессия закончилась, войдите снова"))
+}
+
+fn live(l: Lookup) -> Option<Entry> {
+    match l {
+        Lookup::Live(who, lease) => Some(Entry::Session(who, lease)),
+        Lookup::Gone => None,
     }
+}
+
+/// Рукопожатие WebSocket: `GET`, среди протоколов `Upgrade` — `websocket`.
+fn handshake(req: &Request) -> bool {
+    let mut offered = req.headers().get_all(UPGRADE).iter().flat_map(|v| v.as_bytes().split(|b| *b == b','));
+    *req.method() == Method::GET && offered.any(|p| p.trim_ascii().eq_ignore_ascii_case(b"websocket"))
 }
 
 /// Ключ из `Authorization: Bearer`; пустой — тоже предъявлен. Прочие схемы и стёртый заголовок — не ключ.
@@ -184,25 +199,25 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case(b"bearer").then(|| str::from_utf8(key.trim_ascii()).unwrap_or_default())
 }
 
-/// Токен сессии из `Cookie`. По байтам: соседние cookie бывают и не ASCII.
-pub fn token(h: &HeaderMap) -> Option<&str> {
-    h.get_all(COOKIE).iter().flat_map(|v| v.as_bytes().split(|b| *b == b';')).find_map(|c| {
+/// Сколько значений с нашим именем смотреть: своё у браузера одно, остальные — соседних сервисов. Те ставят их на
+/// каждый уровень пути, а браузер шлёт cookie длинных путей первыми.
+const COOKIES_MAX: usize = 32;
+
+/// Токены сессии из `Cookie`, первые `COOKIES_MAX`: значение с нашим именем может поставить и соседний сервис того
+/// же имени узла. По байтам: чужие cookie бывают и не ASCII.
+pub fn tokens(h: &HeaderMap) -> impl Iterator<Item = &str> {
+    let ours = h.get_all(COOKIE).iter().flat_map(|v| v.as_bytes().split(|b| *b == b';')).filter_map(|c| {
         let v = c.trim_ascii().strip_prefix(session::COOKIE.as_bytes())?.strip_prefix(b"=")?;
         str::from_utf8(v).ok()
-    })
+    });
+    ours.take(COOKIES_MAX)
 }
 
-/// Вынимает `ticket=` из строки запроса (П16): дальше — в журналы и к модулю — билет не идёт.
+/// Вынимает из строки запроса все `ticket=` (П16); билет — первый: страница панели шлёт один.
 fn take_ticket(uri: &mut Uri) -> Option<String> {
-    let mut ticket = None;
-    let rest: Vec<&str> = uri.query()?.split('&').filter(|p| match p.strip_prefix("ticket=") {
-        Some(t) => {
-            ticket.get_or_insert_with(|| t.to_owned());
-            false
-        }
-        None => true,
-    }).collect();
-    let ticket = ticket?;
+    let query = uri.query()?;
+    let ticket = query.split('&').find_map(|p| p.strip_prefix("ticket="))?.to_owned();
+    let rest: Vec<&str> = query.split('&').filter(|p| !p.starts_with("ticket=")).collect();
     let sep = if rest.is_empty() { "" } else { "?" };
     let left = format!("{}{sep}{}", uri.path(), rest.join("&"));
     let mut parts = uri.clone().into_parts();
@@ -423,6 +438,10 @@ mod tests {
         assert_eq!(ask("http://192.168.1.2:2222/x", &[ADDR]), None);
         assert_eq!(ask("http://192.168.1.1/x", &[ADDR]), None);
         assert_eq!(ask("http://192.168.1.1:2222/x", &[]), None);
+        // Имя пользователя и негодный порт.
+        for h in ["x@192.168.1.1:2222", "x@192.168.1.1", "192.168.1.1:99999", "192.168.1.1:", "192.168.1.1:+80", "[::1]:x"] {
+            assert_eq!(ask("/x", &[h]), None, "{h}");
+        }
     }
 
     #[test]
@@ -439,6 +458,46 @@ mod tests {
         for p in [peer("127.0.0.1", "127.0.0.1"), peer("192.168.1.1", "192.168.1.1")] {
             for h in ["name.keenetic.pro", "192.168.1.1:2222", "evil.example"] {
                 assert!(ok(h, &p), "{h}");
+            }
+        }
+    }
+
+    // Правило `Host` — часть допуска, а не дело вызывающего. Мутация: `admit` разбирает заголовок сам, без `host`.
+    #[tokio::test(start_paused = true)]
+    async fn guard_admit_applies_the_host_rule() {
+        let x = hx().await;
+        x.issue_key().await;
+        let (_, cookie) = x.login();
+        let (c, key, up) = (("cookie", cookie.as_str()), ("authorization", KEY), ("upgrade", "websocket"));
+        let evil = ("origin", "http://evil.example");
+        let ask = |m: &str, uri: &str, hosts: &[&'static str], headers: &[(&str, &str)]| {
+            let mut r = req(m, uri, headers);
+            r.headers_mut().remove("host");
+            for h in hosts {
+                r.headers_mut().append("host", HeaderValue::from_static(h));
+            }
+            r
+        };
+        const RPC: &str = "/api/m/mcp/rpc";
+        let router = peer("127.0.0.1", "127.0.0.1");
+        for (m, uri, headers, who) in [
+            ("GET", "/api/tunnels", &[c][..], "session"),
+            ("POST", "/api/tunnels", &[c, evil], "session"),
+            ("GET", "/api/m/terminal/ws", &[c, evil, up], "session"),
+            ("GET", "/api/tunnels", &[key], "key"),
+            ("POST", "/api/tunnels", &[key, evil], "key"),
+            ("POST", "/api/auth/login", &[evil], "open"),
+            ("POST", RPC, &[evil], "public"),
+        ] {
+            let mut r = ask(m, uri, &["evil.example"], headers);
+            assert_eq!(brief(&x.admit(&[RPC], &mut r).await), FORBIDDEN, "{m} {uri} {who}");
+            // Через прокси роутера имя любое: отказ выше — именно за него.
+            let mut r = ask(m, uri, &["evil.example"], headers);
+            assert_eq!(brief(&x.admit_from(&router, &[RPC], &mut r).await), (200, who), "{m} {uri} {who}");
+        }
+        for headers in [&[c][..], &[key]] {
+            for (uri, hosts) in [("/api/tunnels", &[ADDR, ADDR][..]), ("/api/tunnels", &[]), ("http://192.168.1.2:2222/api/tunnels", &[ADDR])] {
+                assert_eq!(brief(&x.admit(&[], &mut ask("GET", uri, hosts, headers)).await), FORBIDDEN, "{uri} {hosts:?}");
             }
         }
     }
@@ -489,10 +548,26 @@ mod tests {
             "/api/m/mcp/rpc/;a",
             "/api/m/mcp/rpc\\x",
             "/api/m/mcp/rpc/\\x",
+            "/api/m/mcp/rpc/.",
+            "/api/m/mcp/rpc/./state",
+            "/api/m/mcp/rpc/．．/state",
+            "/api/m/mcp/rpc/я",
         ] {
             assert_eq!(class(&Method::GET, p, &public), Class::Guarded, "{p}");
         }
         assert_eq!(class(&Method::GET, "/api/m/mcp/rpc", &[]), Class::Guarded);
+    }
+
+    // Манифест таких записей не пускает; дошедшая открывает только саму себя, не весь модуль. Мутация: срезать
+    // «/» записи.
+    #[test]
+    fn guard_public_entry_with_trailing_slash_covers_nothing_below() {
+        for entry in ["/api/m/x/", "/api/m/x/rpc/"] {
+            for below in ["a", "a/b", "/a", "../state"] {
+                assert_eq!(class(&Method::GET, &format!("{entry}{below}"), &[entry.to_owned()]), Class::Guarded, "{entry}{below}");
+            }
+        }
+        assert_eq!(class(&Method::GET, "/api/m/x/rpc", &["/api/m/x/rpc/".to_owned()]), Class::Guarded);
     }
 
     /// Полный маршрутизатор в миниатюре: отвечает, кем допущен запрос и что в нём осталось.
@@ -601,10 +676,8 @@ mod tests {
         let up = ("upgrade", "websocket");
         let ticket = x.auth.sessions.ticket(&token).unwrap();
         let uri = format!("/api/m/terminal/ws?cols=80&ticket={ticket}&rows=24");
-        // Чужая страница и запрос без `Upgrade` билета не гасят.
+        // Отклонённый запрос чужой страницы билета не гасит.
         assert_eq!(brief(&x.admit(&[], &mut req("GET", &uri, &[up, FOREIGN])).await), FORBIDDEN);
-        let mut r = req("GET", &uri, &[]);
-        assert_eq!(brief(&x.admit(&[], &mut r).await), AUTH_REQUIRED);
 
         let mut r = req("GET", &uri, &[up]);
         let Ok(Entry::Session(who, lease)) = x.admit(&[], &mut r).await else { panic!("билет не принят") };
@@ -619,25 +692,107 @@ mod tests {
         assert!(ended(&lease).await);
     }
 
+    // Не рукопожатие билетом не входит, но и дальше его не несёт: билет вынут и погашен. Мутации: не вынимать без
+    // рукопожатия; вынимать, не гася; признать рукопожатием другой метод или протокол.
+    #[tokio::test(start_paused = true)]
+    async fn guard_ticket_is_spent_outside_a_handshake() {
+        let x = hx().await;
+        x.issue_key().await;
+        let (token, cookie) = x.login();
+        let (c, key, up) = (("cookie", cookie.as_str()), ("authorization", KEY), ("upgrade", "websocket"));
+        for (m, headers, want) in [
+            ("GET", &[][..], AUTH_REQUIRED),
+            ("GET", &[c], (200, "session")),
+            ("GET", &[key], (200, "key")),
+            ("GET", &[("upgrade", "h2c")], AUTH_REQUIRED),
+            ("GET", &[("upgrade", "websocketx")], AUTH_REQUIRED),
+            ("POST", &[up], AUTH_REQUIRED),
+            ("DELETE", &[up, OWN], AUTH_REQUIRED),
+            // Источник сверяется у любого `Upgrade`, не только у рукопожатия.
+            ("GET", &[("upgrade", "h2c"), c], FORBIDDEN),
+            ("GET", &[("upgrade", "h2c"), c, OWN], (200, "session")),
+        ] {
+            let ticket = x.auth.sessions.ticket(&token).unwrap();
+            let mut r = req(m, &format!("/api/m/terminal/ws?a=1&ticket={ticket}"), headers);
+            assert_eq!(brief(&x.admit(&[], &mut r).await), want, "{m} {headers:?}");
+            assert_eq!(r.uri(), "/api/m/terminal/ws?a=1", "{m} {headers:?}");
+            assert!(matches!(x.auth.sessions.redeem(&ticket), Lookup::Gone), "{m} {headers:?}");
+        }
+        for value in ["WebSocket", "h2c, websocket", "websocket,h2c"] {
+            let ticket = x.auth.sessions.ticket(&token).unwrap();
+            let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={ticket}"), &[("upgrade", value)]);
+            assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"), "{value}");
+        }
+        // Билет в запросе один — первый: он действует и гасится, остальные только вынимаются. Мутация: гасить все.
+        let (a, b) = (x.auth.sessions.ticket(&token).unwrap(), x.auth.sessions.ticket(&token).unwrap());
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={a}&ticket={b}"), &[up]);
+        assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"));
+        assert_eq!(r.uri(), "/api/m/terminal/ws");
+        assert!(matches!(x.auth.sessions.redeem(&a), Lookup::Gone));
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket=x&ticket={b}"), &[up]);
+        assert_eq!(brief(&x.admit(&[], &mut r).await), AUTH_REQUIRED);
+        assert_eq!(r.uri(), "/api/m/terminal/ws");
+        let mut r = req("GET", &format!("/api/m/terminal/ws?ticket={b}"), &[up]);
+        assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "session"));
+    }
+
     #[test]
-    fn guard_ticket_is_cut_from_the_query() {
+    fn guard_every_ticket_is_cut_from_the_query() {
         let take = |s: &str| {
             let mut u: Uri = s.parse().unwrap();
             let t = take_ticket(&mut u);
-            (t, u.to_string())
+            (t.unwrap_or_default(), u.to_string())
         };
-        let some = |t: &str, u: &str| (Some(t.to_owned()), u.to_owned());
-        assert_eq!(take("/ws?ticket=ab"), some("ab", "/ws"));
-        assert_eq!(take("/ws?a=1&ticket=ab"), some("ab", "/ws?a=1"));
-        assert_eq!(take("/ws?ticket=ab&a=%20&b"), some("ab", "/ws?a=%20&b"));
-        // Повторы — тоже билеты: модулю не идёт ни один.
-        assert_eq!(take("/ws?ticket=ab&x=1&ticket=cd"), some("ab", "/ws?x=1"));
-        assert_eq!(take("http://h:1/ws?ticket=ab"), some("ab", "http://h:1/ws"));
-        assert_eq!(take("http://h:1?ticket=ab"), some("ab", "http://h:1/"));
-        assert_eq!(take("/ws?ticket=ab&имя=ё&%&"), some("ab", "/ws?имя=ё&%&"));
-        for same in ["*", "h:1", "/ws", "/ws?", "/ws?a=1", "/ws?xticket=ab&tickets=1"] {
-            assert_eq!(take(same), (None, same.to_owned()));
+        for (uri, tickets, left) in [
+            ("/ws?ticket=ab", "ab", "/ws"),
+            ("/ws?a=1&ticket=ab", "ab", "/ws?a=1"),
+            ("/ws?ticket=ab&a=%20&b", "ab", "/ws?a=%20&b"),
+            ("/ws?ticket=ab&x=1&ticket=cd", "ab", "/ws?x=1"),
+            ("http://h:1/ws?ticket=ab", "ab", "http://h:1/ws"),
+            ("http://h:1?ticket=ab", "ab", "http://h:1/"),
+            ("/ws?ticket=ab&имя=ё&%&", "ab", "/ws?имя=ё&%&"),
+        ] {
+            assert_eq!(take(uri), (tickets.to_owned(), left.to_owned()), "{uri}");
         }
+        for same in ["*", "h:1", "/ws", "/ws?", "/ws?a=1", "/ws?xticket=ab&tickets=1"] {
+            assert_eq!(take(same), (String::new(), same.to_owned()));
+        }
+    }
+
+    // Мутация: без `COOKIES_MAX`.
+    #[tokio::test(start_paused = true)]
+    async fn guard_cookies_beyond_the_limit_are_not_looked_at() {
+        let x = hx().await;
+        let (token, _) = x.login();
+        for (before, want) in [(31, (200, "session")), (32, SESSION_EXPIRED)] {
+            let c = format!("{}awgm_session={token}", "awgm_session=bad; ".repeat(before));
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &c)])).await), want, "{before}");
+            // Считаются по запросу, а не по заголовку; чужие cookie — не в счёт.
+            let bad = ("cookie", "a=1; awgm_session=bad; b=2");
+            let mut all = vec![bad; before];
+            all.push(("cookie", &c[c.len() - token.len() - "awgm_session=".len()..]));
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &all)).await), want, "{before}");
+        }
+    }
+
+    // Соседний сервис на том же имени может поставить cookie с нашим именем: вход решает живая. Мутации: только
+    // первая; только последняя; продлевать и прочие живые.
+    #[tokio::test(start_paused = true)]
+    async fn guard_any_live_cookie_enters() {
+        let x = hx().await;
+        let ((a, _), (b, _)) = (x.login(), x.login());
+        for c in [format!("awgm_session=bad; awgm_session={a}"), format!("awgm_session={a}; awgm_session=bad"), format!("awgm_session=; x=1; awgm_session={a}; awgm_session=bad")] {
+            assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &c)])).await), (200, "session"), "{c}");
+        }
+        let mut two = req("GET", "/api/tunnels", &[("cookie", "awgm_session=bad"), ("cookie", &format!("awgm_session={a}"))]);
+        assert_eq!(brief(&x.admit(&[], &mut two).await), (200, "session"));
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", "awgm_session=bad; awgm_session=no")])).await), SESSION_EXPIRED);
+        // Продлевается только найденная.
+        advance(HOUR - Duration::from_secs(1)).await;
+        let c = format!("awgm_session={a}; awgm_session={b}");
+        assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &c)])).await), (200, "session"));
+        advance(Duration::from_secs(1)).await;
+        assert!(x.auth.sessions.peek(&a).is_some() && x.auth.sessions.peek(&b).is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -770,6 +925,6 @@ mod tests {
         // `Cookie` доходит: по ней выход и статус узнают сессию.
         let mut r = req("GET", "/api/auth/status", &[("cookie", "awgm_session=x")]);
         assert_eq!(brief(&x.admit(&[], &mut r).await), (200, "open"));
-        assert_eq!(token(r.headers()), Some("x"));
+        assert_eq!(tokens(r.headers()).collect::<Vec<_>>(), ["x"]);
     }
 }

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { m } from '$lib/i18n';
 import type { AWGTunnel, TunnelListItem } from '$lib/types';
 
 const h = vi.hoisted(() => ({
@@ -73,6 +74,22 @@ describe('TunnelRoutingForm', () => {
 		await fireEvent.click(picker());
 		await fireEvent.click(await screen.findByRole('option', { name: 'DE' }));
 		expect(h.api.updateTunnel).toHaveBeenCalledWith('t1', { ispInterface: 'tunnel:t2', ispInterfaceLabel: 'DE' });
+	});
+
+	it('цель удалена — выбор виден по имени, а не «— выбрать —»', async () => {
+		show({ tunnel: { ...tunnel, ispInterface: 'tunnel:t9', ispInterfaceLabel: 'FI' } });
+		expect(picker().textContent).toContain('Через FI');
+		await fireEvent.click(picker());
+		await waitFor(() => expect(options()).toEqual(['Автоматически', 'Через FI', 'Провайдер (ISP)', 'DE']));
+	});
+
+	it('подключение по кругу — отказ словами панели, прежний выбор на месте', async () => {
+		h.api.updateTunnel.mockRejectedValueOnce(Object.assign(new Error('tunnel chain cycle'), { body: { code: 'TUNNEL_CHAIN_CYCLE' } }));
+		show();
+		await fireEvent.click(picker());
+		await fireEvent.click(await screen.findByRole('option', { name: 'DE' }));
+		await waitFor(() => expect(h.error.mock.calls[0]?.[0]).toContain(m.tunnel_detail_isp_cycle()));
+		expect(picker().textContent).toContain('Автоматически');
 	});
 
 	it('маршрут по умолчанию: показывает ответ роутера; отказ оставляет прежнее', async () => {

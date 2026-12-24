@@ -33,7 +33,7 @@ describe('DNSRewritesList: удаление', () => {
 		h.api.singboxRouterDeleteDNSRewrite.mockResolvedValue(undefined);
 		await remove();
 		await waitFor(() => expect(h.success).toHaveBeenCalledWith('Перезапись «nas.lan» удалена'));
-		expect(h.api.singboxRouterDeleteDNSRewrite).toHaveBeenCalledExactlyOnceWith(0);
+		expect(h.api.singboxRouterDeleteDNSRewrite).toHaveBeenCalledExactlyOnceWith(0, rewrites[0]);
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 	});
 });

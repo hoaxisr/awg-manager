@@ -21,6 +21,10 @@ for hook in iflayerchanged ifcreated ifdestroyed ifipchanged; do
     chmod 755 "/opt/etc/ndm/${hook}.d/50-awg-manager.sh" 2>/dev/null || true
 done
 
+# Отказ прежней установки: новая панель показала бы его как свой. Живой скрипт
+# пишет эту строку последней, уже после postinst, — его журнал не заденем.
+grep -q '^upgrade FAILED' /tmp/awg-manager-upgrade.log 2>/dev/null && rm -f /tmp/awg-manager-upgrade.log
+
 # Start awg-manager
 START_OK=1
 /opt/etc/init.d/S99awg-manager start || START_OK=0

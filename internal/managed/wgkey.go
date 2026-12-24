@@ -35,7 +35,7 @@ func readKernelPrivateKeyWith(ctx context.Context, kernelName string, run wgRunn
 		return strings.TrimSpace(out), nil
 	}
 	if isBinaryMissingError(err) {
-		return "", fmt.Errorf("wireguard-tools (%s) is required: %w", wgBin, err)
+		return "", fmt.Errorf("нужен пакет wireguard-tools (%s): %w", wgBin, err)
 	}
 	return "", err
 }

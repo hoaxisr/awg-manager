@@ -3,6 +3,7 @@
 	import { Button, Modal, Toggle } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifyActionFailure } from '$lib/utils/failure';
+	import { restoreOutcomeText } from './restoreOutcome';
 	import type { ManagedServerBackupFile, RestoreOutcome } from '$lib/types';
 
 	interface Props {
@@ -62,12 +63,7 @@
 		<div class="results">
 			{#each outcomes as o, i (`${o.name}:${i}`)}
 				<div class="row {actionStyle(o.action)}">
-					<span class="iface">
-						{o.name}{#if o.newName} → {o.newName}{/if}
-					</span>
-					<span class="action">
-						{o.action}{#if o.addedPeers !== undefined && o.addedPeers > 0} (+{o.addedPeers} peers){/if}
-					</span>
+					<div>{o.action === 'created' ? m.servers_import_created({ name: o.name }) : restoreOutcomeText(o)}</div>
 					{#if o.conflicts && o.conflicts.length}
 						<ul class="reasons">
 							{#each o.conflicts as c}<li>{c}</li>{/each}
@@ -75,6 +71,9 @@
 					{/if}
 					{#if o.error}
 						<div class="reasons">{o.error}</div>
+					{/if}
+					{#if o.warning}
+						<div class="reasons">{o.warning}</div>
 					{/if}
 				</div>
 			{/each}
@@ -107,14 +106,6 @@
 	.row.warn  { border-left: 3px solid var(--color-warning); }
 	.row.err   { border-left: 3px solid var(--color-error); }
 	.row.muted { border-left: 3px solid var(--color-text-muted); }
-	.iface {
-		font-family: var(--font-mono);
-		margin-right: 0.5rem;
-	}
-	.action {
-		font-size: 0.875rem;
-		color: var(--color-text-secondary);
-	}
 	.reasons {
 		margin: 0.5rem 0 0;
 		padding-left: 1rem;

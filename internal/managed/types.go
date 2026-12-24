@@ -109,18 +109,18 @@ func (p PeerSignature) packets() signature.GeneratedPackets {
 
 // ErrSignatureTooLarge — суммарная длина строк I1–I5 больше
 // signature.MaxSignatureChars.
-var ErrSignatureTooLarge = errors.New("signature exceeds size limit")
+var ErrSignatureTooLarge = errors.New("сигнатура обфускации слишком длинная")
 
 // ErrInvalidSignatureTag — тег <r>/<rc>/<rd> с аргументом, который нельзя
 // отдавать модулю ядра (см. signature.CheckTags).
-var ErrInvalidSignatureTag = errors.New("invalid signature packet tag")
+var ErrInvalidSignatureTag = errors.New("неверный тег в сигнатуре обфускации")
 
 // ErrUnknownSignatureProfile — профиль имитации не из signature.Profiles.
-var ErrUnknownSignatureProfile = errors.New("unknown signature profile")
+var ErrUnknownSignatureProfile = errors.New("неизвестный профиль сигнатуры")
 
 // ErrSignatureGenerate — генератор сигнатуры отказал при добавлении пира.
 // AddPeer фейлится закрыто: пир без имитации выдавать молча нельзя.
-var ErrSignatureGenerate = errors.New("signature generation failed")
+var ErrSignatureGenerate = errors.New("сигнатура обфускации не создана")
 
 // ErrUnknownLANSegment — сегмента из LANSegments сервера нет среди бриджей
 // роутера (бридж удалён или переименован): ошибка конфигурации сервера.

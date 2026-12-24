@@ -6,7 +6,7 @@
 	import { api } from '$lib/api/client';
 	import { VersionBadge } from '$lib/components/ui';
 	import { classifyAwgVersionFromAsc } from '$lib/utils/classifyAwgVersion';
-	import { formatHostPort } from '$lib/utils/endpoint';
+	import { directKeenDns, formatHostPort } from '$lib/utils/endpoint';
 	import { maskToPrefix, resolveNatMode } from '$lib/utils/network';
 
 	interface Common {
@@ -28,7 +28,7 @@
 	const address = $derived(props.server.address);
 	const port = $derived(props.server.listenPort);
 	const clientHost = $derived(props.clientHost);
-	const keenDns = $derived(system?.keenDnsDomain ?? '');
+	const keenDns = $derived(directKeenDns(props.server));
 
 	const egress = $derived.by(() => {
 		if (system) {

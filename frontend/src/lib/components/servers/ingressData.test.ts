@@ -145,17 +145,4 @@ describe('IngressData', () => {
 		expect(api.getXrayServerStatus).not.toHaveBeenCalled();
 		expect(api.singboxRouterGetSettings).not.toHaveBeenCalled();
 	});
-
-	it('ingressLock выполняет записи по очереди', async () => {
-		const d = new IngressData();
-		const order: string[] = [];
-		let release!: () => void;
-		const first = d.ingressLock(() => new Promise<void>((r) => (release = () => { order.push('a'); r(); })));
-		const second = d.ingressLock(async () => { order.push('b'); });
-		await Promise.resolve();
-		expect(order).toEqual([]);
-		release();
-		await Promise.all([first, second]);
-		expect(order).toEqual(['a', 'b']);
-	});
 });

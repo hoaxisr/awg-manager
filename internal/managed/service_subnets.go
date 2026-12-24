@@ -9,6 +9,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/peersubnet"
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // rfc1918Networks lists the private IPv4 ranges that are valid for a
@@ -35,7 +36,26 @@ type usedSubnet struct {
 	id    string // NDMS id интерфейса; пуст у синтетических записей
 	label string
 	cidr  *net.IPNet
+	// off — рабочего адреса у интерфейса нет, подсеть только в настройках: он
+	// выключен.
+	off bool
 }
+
+// neighbourScope — какие соседи по роутеру мешают подсети сервера. Порт занят
+// всегда, и у выключенного: роутер назначить его второму не даёт, а подсеть —
+// даёт, отказывая лишь включить обоих сразу (KeeneticOS 5.2).
+type neighbourScope int
+
+const (
+	// anyNeighbour — новая подсеть: занимает её и выключенный интерфейс.
+	anyNeighbour neighbourScope = iota
+	// workingNeighbour — восстановление: подсеть уже выдана клиентам,
+	// выключенный сосед не повод оставить их без сервера.
+	workingNeighbour
+	// sameSubnet — правка, не меняющая подсеть: пересечение, возникшее раньше,
+	// не мешает менять остальное.
+	sameSubnet
+)
 
 // parseManagedSubnet converts (address, mask) — where mask is either
 // a CIDR prefix length or dotted notation — into the CIDR network the
@@ -43,7 +63,7 @@ type usedSubnet struct {
 func parseManagedSubnet(address, mask string) (*net.IPNet, error) {
 	ip := net.ParseIP(address).To4()
 	if ip == nil {
-		return nil, fmt.Errorf("invalid IPv4 address: %s", address)
+		return nil, fmt.Errorf("неверный адрес IPv4: %s", address)
 	}
 	prefix, err := maskToPrefix(mask)
 	if err != nil {
@@ -64,22 +84,22 @@ func parseManagedSubnet(address, mask string) (*net.IPNet, error) {
 // so the network/broadcast carve-out can't drift out of one path.
 func validatePeerTunnelIP(subnet *net.IPNet, serverIP, ip net.IP) error {
 	if !subnet.Contains(ip) {
-		return fmt.Errorf("tunnel IP %s is not in server subnet %s", ip, subnet)
+		return fmt.Errorf("адрес %s не из подсети сервера %s", ip, subnet)
 	}
 	if serverIP != nil && ip.Equal(serverIP) {
-		return fmt.Errorf("tunnel IP %s is the server's own address", ip)
+		return fmt.Errorf("адрес %s занят самим сервером", ip)
 	}
 	ones, bits := subnet.Mask.Size()
 	if ones < bits-1 { // /31 and /32 have no network/broadcast
 		if ip.Equal(subnet.IP) {
-			return fmt.Errorf("tunnel IP %s is the network address", ip)
+			return fmt.Errorf("адрес %s — это адрес сети", ip)
 		}
 		broadcast := make(net.IP, len(subnet.IP))
 		for i := range subnet.IP {
 			broadcast[i] = subnet.IP[i] | ^subnet.Mask[i]
 		}
 		if ip.Equal(broadcast) {
-			return fmt.Errorf("tunnel IP %s is the broadcast address", ip)
+			return fmt.Errorf("адрес %s — широковещательный", ip)
 		}
 	}
 	return nil
@@ -89,17 +109,17 @@ func validatePeerTunnelIP(subnet *net.IPNet, serverIP, ip net.IP) error {
 func maskToPrefix(mask string) (int, error) {
 	if n, err := strconv.Atoi(mask); err == nil {
 		if n < 0 || n > 32 {
-			return 0, fmt.Errorf("invalid mask: /%d", n)
+			return 0, fmt.Errorf("неверная маска: /%d", n)
 		}
 		return n, nil
 	}
 	dotted := net.ParseIP(mask).To4()
 	if dotted == nil {
-		return 0, fmt.Errorf("invalid mask: %s", mask)
+		return 0, fmt.Errorf("неверная маска: %s", mask)
 	}
 	ones, bits := net.IPMask(dotted).Size()
 	if bits != 32 {
-		return 0, fmt.Errorf("invalid mask: %s", mask)
+		return 0, fmt.Errorf("неверная маска: %s", mask)
 	}
 	return ones, nil
 }
@@ -108,7 +128,7 @@ func maskToPrefix(mask string) (int, error) {
 func validateRFC1918(address string) error {
 	ip := net.ParseIP(address).To4()
 	if ip == nil {
-		return fmt.Errorf("invalid IPv4 address: %s", address)
+		return fmt.Errorf("неверный адрес IPv4: %s", address)
 	}
 	for _, n := range rfc1918Networks {
 		if n.Contains(ip) {
@@ -124,7 +144,7 @@ func validateRFC1918(address string) error {
 func validateHostAddress(address string, cidr *net.IPNet) error {
 	ip := net.ParseIP(address).To4()
 	if ip == nil {
-		return fmt.Errorf("invalid IPv4 address: %s", address)
+		return fmt.Errorf("неверный адрес IPv4: %s", address)
 	}
 	prefix, _ := cidr.Mask.Size()
 	// /31 and /32 don't have meaningful network/broadcast — accept.
@@ -173,7 +193,20 @@ func (s *Service) listUsedSubnets(ctx context.Context, excludeIface string) ([]u
 	if err != nil {
 		return nil, err
 	}
-	return usedSubnetsOf(snap.Records(), excludeIface), nil
+	return s.usedSubnetsOf(ctx, snap.Records(), excludeIface)
+}
+
+// lanBridges — LAN-бриджи роутера, в том числе выключенные: сегмент,
+// выбранный у сервера, при их выключении не становится неизвестным.
+func (s *Service) lanBridges(ctx context.Context) ([]query.LANBridge, error) {
+	ifaces, err := s.queries.Interfaces.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ifaces, err = s.queries.WGServers.WithConfiguredAddresses(ctx, ifaces); err != nil {
+		return nil, err
+	}
+	return query.LANBridgesOf(ifaces), nil
 }
 
 // reserveServerSubnet — validateServerParams и резервация подсети и порта
@@ -186,11 +219,11 @@ func (s *Service) listUsedSubnets(ctx context.Context, excludeIface string) ([]u
 // или интерфейс снесён) и после записи в хранилище; лок release берёт только
 // ради карты. excludeIface — сервер правки ("" — создание). release вызвать
 // ровно один раз.
-func (s *Service) reserveServerSubnet(ctx context.Context, address, mask string, port int, excludeIface string) (release func(), err error) {
+func (s *Service) reserveServerSubnet(ctx context.Context, address, mask string, port int, excludeIface string, scope neighbourScope) (release func(), err error) {
 	s.serverSubnetMu.Lock()
 	defer s.serverSubnetMu.Unlock()
 	subs, ports := s.reservationsLocked()
-	if err := s.validateServerParams(ctx, address, mask, port, excludeIface, subs, ports); err != nil {
+	if err := s.validateServerParams(ctx, address, mask, port, excludeIface, scope, subs, ports); err != nil {
 		return nil, err
 	}
 	cidr, err := parseManagedSubnet(address, mask)
@@ -204,7 +237,7 @@ func (s *Service) reserveServerSubnet(ctx context.Context, address, mask string,
 		label = "сервер " + excludeIface + " (правка)"
 	}
 	u := &usedSubnet{label: label, cidr: cidr}
-	pt := &usedPort{iface: label, port: port}
+	pt := &usedPort{owner: label, port: port}
 	if s.inflight == nil {
 		s.inflight = make(map[*usedSubnet]struct{})
 		s.inflightPorts = make(map[*usedPort]struct{})
@@ -240,9 +273,13 @@ func (s *Service) reservationsLocked() ([]usedSubnet, []usedPort) {
 }
 
 // usedSubnetsOf — разбор listUsedSubnets над уже прочитанным списком.
-func usedSubnetsOf(all []ndms.Interface, excludeIface string) []usedSubnet {
+func (s *Service) usedSubnetsOf(ctx context.Context, all []ndms.Interface, excludeIface string) ([]usedSubnet, error) {
+	configured, err := s.queries.WGServers.WithConfiguredAddresses(ctx, all)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]usedSubnet, 0, len(all))
-	for _, iface := range all {
+	for i, iface := range configured {
 		if iface.Address == "" || iface.Mask == "" {
 			continue
 		}
@@ -260,9 +297,9 @@ func usedSubnetsOf(all []ndms.Interface, excludeIface string) []usedSubnet {
 		if label == "" {
 			label = iface.ID
 		}
-		out = append(out, usedSubnet{id: iface.ID, label: label, cidr: cidr})
+		out = append(out, usedSubnet{id: iface.ID, label: label, cidr: cidr, off: all[i].Address == ""})
 	}
-	return out
+	return out, nil
 }
 
 // findConflict returns the first occupied subnet that overlaps with
@@ -276,32 +313,77 @@ func findConflict(candidate *net.IPNet, used []usedSubnet) *usedSubnet {
 	return nil
 }
 
-// usedPort pairs a Wireguard listen port with the interface name that
-// owns it; returned by listUsedListenPorts so the caller can produce
-// a useful error message if the candidate collides.
+// usedPort pairs a Wireguard listen port with a description of its owner;
+// returned by listUsedListenPorts so the caller can produce a useful error
+// message if the candidate collides.
 type usedPort struct {
-	iface string
+	owner string
 	port  int
 }
 
-// listUsedListenPorts returns the listen ports already claimed by other
-// AWGM-managed servers. Only the local ManagedServers slice is consulted
-// — system Wireguard servers are out of scope (the operator picks their
-// ports through Keenetic's own UI). The interface whose name matches
-// excludeIface is skipped so Update can keep its current port.
-func (s *Service) listUsedListenPorts(excludeIface string) []usedPort {
+// listUsedListenPorts returns the listen ports already claimed: by other
+// AWGM-managed servers (from storage) and by every other WireguardN on the
+// router — system servers and nativewg tunnels alike (F1037). The router's
+// view of our own servers is not consulted: storage is what we apply, and the
+// cached view may still carry the port an edit has just replaced. The
+// interface whose name matches excludeIface is skipped so Update can keep its
+// current port.
+func (s *Service) listUsedListenPorts(ctx context.Context, excludeIface string) ([]usedPort, error) {
 	all := s.settings.GetManagedServers()
 	out := make([]usedPort, 0, len(all))
+	ours := map[string]bool{excludeIface: true}
 	for _, sv := range all {
-		if sv.InterfaceName == excludeIface {
+		ours[sv.InterfaceName] = true
+		if sv.InterfaceName == excludeIface || sv.ListenPort == 0 {
 			continue
 		}
-		if sv.ListenPort == 0 {
-			continue
-		}
-		out = append(out, usedPort{iface: sv.InterfaceName, port: sv.ListenPort})
+		out = append(out, usedPort{owner: "сервер " + sv.InterfaceName, port: sv.ListenPort})
 	}
-	return out
+	router, err := s.queries.WGServers.ListenPorts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Порт, на котором правимый сервер уже стоит вместе с чужим: правке
+	// остальных полей это не помеха. KeeneticOS 5.2 такого не допускает,
+	// прежние прошивки не проверены.
+	shared := 0
+	for _, p := range router {
+		if p.ID == excludeIface {
+			shared = p.Port
+		}
+	}
+	for _, p := range router {
+		if ours[p.ID] || p.Port == shared {
+			continue
+		}
+		owner := "интерфейс " + p.ID
+		if p.Description != "" {
+			owner = fmt.Sprintf("интерфейс «%s» (%s)", p.Description, p.ID)
+		}
+		out = append(out, usedPort{owner: owner, port: p.Port})
+	}
+	return out, nil
+}
+
+// peersFitSubnet — годятся ли адреса пиров для новой подсети сервера. Роутер
+// разрешает пиру только его адрес, а в .conf он уже выдан: за сменой подсети
+// он не переедет, и клиент молча перестал бы работать (F1037).
+func peersFitSubnet(peers []storage.ManagedPeer, address, mask string) error {
+	subnet, err := parseManagedSubnet(address, mask)
+	if err != nil {
+		return err
+	}
+	stray := 0
+	for _, p := range peers {
+		ip, _, err := net.ParseCIDR(p.TunnelIP)
+		if err != nil || validatePeerTunnelIP(subnet, net.ParseIP(address), ip) != nil {
+			stray++
+		}
+	}
+	if stray > 0 {
+		return fmt.Errorf("подсеть не изменена: в %s не помещаются адреса клиентов: %d. Сначала смените эти адреса или удалите клиентов", subnet, stray)
+	}
+	return nil
 }
 
 // findPortConflict returns the first interface that already uses port,

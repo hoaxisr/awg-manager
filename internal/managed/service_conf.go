@@ -14,38 +14,38 @@ import (
 
 // GenerateConf generates a WireGuard client .conf file for a peer of the
 // managed server identified by id. Непустой endpointHost подставляется в
-// [Peer] Endpoint как есть — без обращения к WAN/KeenDNS.
+// [Peer] Endpoint без обращения к WAN/KeenDNS.
 func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost string) (string, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return "", fmt.Errorf("managed server not found: %s", id)
+		return "", fmt.Errorf("сервер %s не найден", id)
 	}
 
 	idx := s.findPeerIndex(server, pubkey)
 	if idx < 0 {
-		return "", fmt.Errorf("peer not found: %s", pubkey)
+		return "", fmt.Errorf("клиент %s не найден", shortKey(pubkey))
 	}
 	peer := server.Peers[idx]
 
 	// Get server public key from RCI
 	serverInfo, err := s.queries.WGServers.Get(ctx, server.InterfaceName)
 	if err != nil {
-		return "", fmt.Errorf("get server info: %w", err)
+		return "", fmt.Errorf("состояние сервера не прочитано: %w", err)
 	}
 	serverPubKey := serverInfo.PublicKey
 	if serverPubKey == "" {
-		return "", fmt.Errorf("server public key not available")
+		return "", fmt.Errorf("публичный ключ сервера не прочитан")
 	}
 
-	// Resolve endpoint: explicit host → stored value → WAN IP
+	// Resolve endpoint: explicit host → stored value → KeenDNS → WAN IP
 	endpoint := endpointHost
 	if endpoint == "" {
-		endpoint = server.Endpoint
+		endpoint = ClientEndpointHost(ctx, s.queries, server.Endpoint)
 	}
 	if endpoint == "" {
 		wanIP, err := testing.GetWANIPWithFallback(ctx, s.queries.WANInterfaceAddress)
 		if err != nil {
-			return "", fmt.Errorf("get WAN IP: %w", err)
+			return "", fmt.Errorf("внешний адрес роутера не определён: %w", err)
 		}
 		endpoint = wanIP
 	}
@@ -65,7 +65,12 @@ func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost str
 	mtu := effectiveMTU(server.MTU)
 
 	// Numeric ASC params come from NDMS; the signature comes from the peer.
-	ascRaw, _ := s.GetASCParams(ctx, id)
+	// Сбой чтения не глотаем: файл без строк Jc/H1… выглядит правильным,
+	// а клиент с обфускацией не подключится (F800).
+	ascRaw, err := s.GetASCParams(ctx, id)
+	if err != nil {
+		return "", err
+	}
 
 	// Build .conf
 	var b strings.Builder
@@ -93,7 +98,7 @@ func (s *Service) GenerateConf(ctx context.Context, id, pubkey, endpointHost str
 	if peer.PresharedKey != "" {
 		b.WriteString(fmt.Sprintf("PresharedKey = %s\n", peer.PresharedKey))
 	}
-	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", endpoint, server.ListenPort))
+	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", FormatEndpointHost(endpoint), server.ListenPort))
 	allowed := peer.ClientAllowedIPs
 	if allowed == "" {
 		allowed = peersubnet.DefaultClientAllowedIPs

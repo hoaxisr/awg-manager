@@ -31,7 +31,6 @@ pub struct Kdf {
 }
 
 impl Kdf {
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
     pub fn new() -> Kdf {
         Kdf {
             one: Arc::new(Semaphore::new(1)),
@@ -69,7 +68,6 @@ impl Kdf {
     }
 
     /// `shadow::check` в общей очереди счёта.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
     pub async fn shadow(&self, files: ShadowFiles, login: String, password: Zeroizing<Vec<u8>>) -> Checked {
         let turn = self.turn().await;
         self.count(turn, move || shadow::check(&files, &login, &password)).await
@@ -171,6 +169,11 @@ pub(super) mod tests {
             let (kdf, (tx, rx)) = (Kdf::new(), mpsc::channel());
             kdf.probe.gates.lock().unwrap().push_back(rx);
             (kdf, tx)
+        }
+
+        /// Очередь занята, пока жив ответ.
+        pub(in crate::auth) async fn hold(&self) -> OwnedSemaphorePermit {
+            self.turn().await
         }
 
         fn with_meminfo(meminfo: fn() -> io::Result<String>) -> Kdf {

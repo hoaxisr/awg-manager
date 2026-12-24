@@ -517,7 +517,6 @@ pub struct Lockout {
 
 /// Чтения для входа паролем роутера (П6): на каждую попытку, без кэша.
 impl Ndms {
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
     pub async fn http_config(&self) -> Result<HttpConfig, RciError> {
         const PATH: &str = "show/rc/ip/http";
         let v = self.rci.get(PATH).await?;
@@ -525,7 +524,6 @@ impl Ndms {
     }
 
     /// Адрес `Bridge0` из свежего списка; записи или адреса нет — `None`, не разобран — ошибка.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
     pub async fn lan_address(&self) -> Result<Option<Ipv4Addr>, RciError> {
         let Some(i) = self.ifaces.confirm("Bridge0").await?.filter(|i| !i.address.is_empty()) else { return Ok(None) };
         let bad = |_| RciError::Body { op: "адрес Bridge0".into(), msg: format!("не IPv4: {:?}", i.address) };

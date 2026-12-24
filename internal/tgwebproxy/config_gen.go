@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
+	tproxyconfig "github.com/hoaxisr/awg-manager/internal/tgwebproxy/tproxy/config"
 )
 
 var (
@@ -119,7 +120,7 @@ func GenerateProfilesJSON(cfg Config) ([]byte, error) {
 		Preset:      cfg.NetworkPreset,
 		CarrierMode: cfg.CarrierMode,
 		IsCDN: (cfg.Scenario == ScenarioCDNHTTP || cfg.Scenario == ScenarioDual) &&
-			!strings.EqualFold(cfg.CarrierMode, "websocket") &&
+			!isWebSocketCarrier(cfg.CarrierMode) &&
 			cfg.NetworkPreset != PresetKeenDNS && cfg.NetworkPreset != PresetStaticIP,
 	}, cfg)
 }
@@ -145,8 +146,37 @@ func constrainTproxyLimitsForRAMMB(limits map[string]interface{}, totalRAMMB int
 	return limits
 }
 
+// endpointLimits — раздел limits в config.json: значения пресета, урезанные по
+// ОЗУ. Чего в нём нет, движок берёт из tproxyconfig.Defaults.
+func endpointLimits(preset string, totalRAMMB int) map[string]interface{} {
+	var limits map[string]interface{}
+	if spec, ok := ResolvePresetSpec(preset); ok {
+		limits = map[string]interface{}{
+			"carrier_batch_bytes":     spec.CarrierBatchBytes,
+			"max_pending_per_session": spec.MaxPendingPerSession,
+			"max_streams_per_session": spec.MaxStreamsPerSession,
+		}
+	}
+	return constrainTproxyLimitsForRAMMB(limits, totalRAMMB)
+}
+
+// effectiveCarrierSizes — порция и буфер, с которыми работает endpoint.
+func effectiveCarrierSizes(preset string, totalRAMMB int) (batch, pending int) {
+	def := tproxyconfig.Defaults().Limits
+	batch, pending = def.CarrierBatchBytes, def.MaxPendingPerSession
+	limits := endpointLimits(preset, totalRAMMB)
+	if v, ok := limits["carrier_batch_bytes"].(int); ok {
+		batch = v
+	}
+	if v, ok := limits["max_pending_per_session"].(int); ok {
+		pending = v
+	}
+	return batch, pending
+}
+
 // GenerateEndpointTproxyConfigJSON produces config JSON for an individual tproxy-server endpoint.
-func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKeyPath string) ([]byte, error) {
+// coverUpstream — прикрытие службы (Config.CoverUpstream) для домена без своего.
+func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, coverUpstream, profilesPath, tokenKeyPath string) ([]byte, error) {
 	listenPort := ep.ListenPort
 	if listenPort <= 0 {
 		listenPort = 8084
@@ -164,7 +194,6 @@ func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKe
 		"idle":            "300s",
 		"reconnect_grace": "120s",
 	}
-	var limits map[string]interface{}
 
 	if spec, ok := ResolvePresetSpec(ep.Preset); ok {
 		if spec.IdleTimeout != "" {
@@ -176,13 +205,8 @@ func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKe
 		if spec.LongPollTimeout != "" {
 			timeouts["long_poll"] = spec.LongPollTimeout
 		}
-		limits = map[string]interface{}{
-			"carrier_batch_bytes":     spec.CarrierBatchBytes,
-			"max_pending_per_session": spec.MaxPendingPerSession,
-			"max_streams_per_session": spec.MaxStreamsPerSession,
-		}
 	}
-	limits = constrainTproxyLimitsForRAMMB(limits, osdetect.GetTotalMemoryMB())
+	limits := endpointLimits(ep.Preset, osdetect.GetTotalMemoryMB())
 
 	configData := map[string]interface{}{
 		"public_hostname": publicHost,
@@ -193,7 +217,10 @@ func GenerateEndpointTproxyConfigJSON(ep WebProxyEndpoint, profilesPath, tokenKe
 		"profiles_file":   profilesPath,
 		"timeouts":        timeouts,
 	}
-	coverUpstream := strings.TrimSpace(ep.PublicUpstream)
+	if own := strings.TrimSpace(ep.PublicUpstream); own != "" {
+		coverUpstream = own
+	}
+	coverUpstream = strings.TrimSpace(coverUpstream)
 	if coverUpstream != "" && !strings.EqualFold(coverUpstream, "none") {
 		configData["public_upstream"] = coverUpstream
 	} else {
@@ -213,10 +240,7 @@ func GenerateTproxyConfigJSON(cfg Config, profilesPath, tokenKeyPath string) ([]
 		if ep0.Preset == "" && cfg.NetworkPreset != "" {
 			ep0.Preset = InferEndpointPreset(ep0, cfg)
 		}
-		if ep0.PublicUpstream == "" && cfg.CoverUpstream != "" {
-			ep0.PublicUpstream = cfg.CoverUpstream
-		}
-		return GenerateEndpointTproxyConfigJSON(ep0, profilesPath, tokenKeyPath)
+		return GenerateEndpointTproxyConfigJSON(ep0, cfg.CoverUpstream, profilesPath, tokenKeyPath)
 	}
 
 	listenPort := cfg.ListenPort
@@ -237,12 +261,11 @@ func GenerateTproxyConfigJSON(cfg Config, profilesPath, tokenKeyPath string) ([]
 	}
 
 	return GenerateEndpointTproxyConfigJSON(WebProxyEndpoint{
-		Hostname:       publicHost,
-		ListenPort:     listenPort,
-		AdminPort:      adminPort,
-		Preset:         cfg.NetworkPreset,
-		PublicUpstream: cfg.CoverUpstream,
-	}, profilesPath, tokenKeyPath)
+		Hostname:   publicHost,
+		ListenPort: listenPort,
+		AdminPort:  adminPort,
+		Preset:     cfg.NetworkPreset,
+	}, cfg.CoverUpstream, profilesPath, tokenKeyPath)
 }
 
 func parseLoopbackHTTPPort(rawURL string) (int, error) {
@@ -310,15 +333,13 @@ func ValidatePortsAndUpstreams(cfg Config) error {
 			return err
 		}
 		for i, ep := range cfg.GetEndpoints() {
-			if !ep.Enabled {
+			// Сервер первого домена работает и у выключенного.
+			if !ep.Enabled && (i > 0 || ep.ExternalBackend) {
 				continue
 			}
 			epListen := ep.ListenPort
 			if epListen <= 0 {
 				epListen = 8084
-			}
-			if ep.ExternalBackend && epListen == muxPort {
-				return fmt.Errorf("endpoint %q external backend port :%d self-references Mux listener", ep.Hostname, muxPort)
 			}
 			if !ep.ExternalBackend {
 				if err := reserve(epListen, fmt.Sprintf("tproxy endpoint %d listen", i+1)); err != nil {
@@ -347,6 +368,20 @@ func ValidatePortsAndUpstreams(cfg Config) error {
 				if owner, taken := used[upPort]; taken {
 					return fmt.Errorf("cover upstream %q conflicts with %s on port :%d", upstream, owner, upPort)
 				}
+			}
+		}
+		// Порт внешнего бэкенда — не наш. Сам он в used не попадает: один бэкенд
+		// может обслуживать несколько доменов.
+		for _, ep := range cfg.GetEndpoints() {
+			if !ep.Enabled || !ep.ExternalBackend {
+				continue
+			}
+			port := ep.ListenPort
+			if port <= 0 {
+				port = 8084
+			}
+			if owner, taken := used[port]; taken {
+				return fmt.Errorf("endpoint %q external backend port :%d is used by %s", ep.Hostname, port, owner)
 			}
 		}
 		if cover := strings.TrimSpace(cfg.CoverUpstream); cover != "" && !strings.EqualFold(cover, "none") {

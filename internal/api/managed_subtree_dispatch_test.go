@@ -134,6 +134,8 @@ func (s *recManagedSvc) GenerateConf(context.Context, string, string, string) (s
 	return "", nil
 }
 
+func (s *recManagedSvc) KeenDNSName(context.Context) (string, bool) { return "", false }
+
 func (s *recManagedSvc) GetStats(context.Context, string) (*managed.ManagedServerStats, error) {
 	return nil, nil
 }

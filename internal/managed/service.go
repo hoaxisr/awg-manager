@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/ndms/command"
@@ -61,6 +62,8 @@ type ManagedServerService interface {
 
 	// Config generation
 	GenerateConf(ctx context.Context, id, pubkey, endpointHost string) (string, error)
+	// KeenDNSName — имя KeenDNS и годится ли оно в .conf (прямой доступ).
+	KeenDNSName(ctx context.Context) (name string, direct bool)
 
 	// Runtime stats
 	GetStats(ctx context.Context, id string) (*ManagedServerStats, error)
@@ -106,6 +109,14 @@ type Service struct {
 	keyGen keyGenerator
 	// peerSubnetsMu — см. LockPeerSubnets.
 	peerSubnetsMu sync.Mutex
+	// natMu — см. LockNATMode.
+	natMu sync.Mutex
+	// natWaiting — пересчёт static NAT уже ждёт natMu; natSkipped — сервер →
+	// причина последнего отказа, под natMu (см. ReconcileStaticNAT).
+	natWaiting atomic.Bool
+	// ascWaiting — сверка ASC уже ждёт peerSubnetsMu (см. SyncServerASC).
+	ascWaiting atomic.Bool
+	natSkipped map[string]string
 	// serverSubnetMu — см. reserveServerSubnet; inflight/inflightPorts —
 	// подсети и порты серверов в создании или правке (до записи в
 	// хранилище), под serverSubnetMu (F554).

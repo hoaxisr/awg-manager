@@ -1486,6 +1486,17 @@ func (s *ServiceImpl) emitRulesEvent() {
 	events.PublishInvalidatedTo(s.deps.Bus, events.ResourceSingboxRouterRules, "")
 }
 
+// emitFakeIPEvent — слот FakeIP изменён. Списки в событие не кладём: их вид
+// singbox-router:* фронт относит к TProxy (F1053), а страница FakeIP
+// перечитывает свои сама. Прокси для устройств выходы FakeIP не предлагает,
+// будить его незачем. what — что изменилось: rules, outbounds, …
+func (s *ServiceImpl) emitFakeIPEvent(what string) {
+	if s.deps.Bus != nil {
+		events.PublishInvalidatedTo(s.deps.Bus, events.ResourceSingboxFakeIP, what)
+	}
+	s.emitCfgEvent("status", nil) // статус у режимов общий
+}
+
 func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 	settings, _ := s.deps.Settings.Load()
 	sr := storage.SingboxRouterSettings{}

@@ -201,6 +201,28 @@ describe('TgSettingsEditor: подключение', () => {
 		expect(p.network_preset).toBe('static_ip');
 	});
 
+	it('прямой домен: «Одно» соединение сохраняется режимом домена и всего прокси', async () => {
+		setup();
+		await mount();
+		const carrier = () => screen.getByLabelText<HTMLButtonElement>(m.servers_tg_carrier_label());
+		expect(carrier().textContent).toContain(m.servers_tg_carrier_lanes());
+		await fireEvent.click(carrier());
+		await fireEvent.click(await screen.findByRole('option', { name: m.servers_tg_carrier_single() }));
+		await save();
+		await waitFor(() => expect(api.updateTgWebProxyConfig).toHaveBeenCalledTimes(1));
+		expect(patch().endpoints[0].carrier_mode).toBe('websocket');
+		expect(patch().carrier_mode).toBe('websocket');
+	});
+
+	it('домен через CDN — выбора соединений нет, режим задаёт схема', async () => {
+		const cfg = tgConfig();
+		cfg.endpoints![0] = { ...cfg.endpoints![0], preset: 'cdn_static', carrier_mode: 'https-lanes', is_cdn: true };
+		setup(cfg);
+		await mount();
+		expect(screen.getByLabelText(m.servers_tg_domain_scheme())).toBeTruthy();
+		expect(screen.queryByLabelText(m.servers_tg_carrier_label())).toBeNull();
+	});
+
 	it('пустой TLS-домен — ошибка у поля, запроса нет', async () => {
 		setup();
 		await mount();

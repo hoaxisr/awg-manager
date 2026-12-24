@@ -291,6 +291,49 @@ describe('WgServerEditor: managed', () => {
 		expect(api.updateManagedServer).not.toHaveBeenCalled();
 	});
 
+	// Мутация: сравнивать адрес с сохранённым вместе с крайними пробелами.
+	it.each([
+		{ name: 'как есть', typed: 'not a host!' },
+		{ name: 'с лишним пробелом', typed: 'not a host! ' },
+	])('негодный адрес прежних версий ($name) не мешает править остальное', async ({ typed }) => {
+		setStore(snapshot({ managed: [managed({ endpoint: 'not a host!' })] }));
+		api.updateManagedServer.mockResolvedValue(snapshot({ managed: [managed()] }));
+		mount();
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint()), { target: { value: typed } });
+		await fireEvent.input(screen.getByLabelText<HTMLInputElement>('MTU'), { target: { value: '1300' } });
+		await save();
+		await waitFor(() => expect(api.updateManagedServer).toHaveBeenCalled());
+		expect(api.updateManagedServer.mock.calls[0][1]).not.toHaveProperty('endpoint');
+	});
+
+	it('без адреса в поле — имя KeenDNS при прямом доступе, иначе WAN IP', async () => {
+		const keen = (keenDnsDirect: boolean) => snapshot({ managed: [managed({ keenDnsDomain: 'me.keenetic.pro', keenDnsDirect })] });
+		setStore(keen(false));
+		mount();
+		const field = () => screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
+		expect(field().placeholder).toBe('203.0.113.7');
+		setStore(keen(true));
+		await waitFor(() => expect(field().placeholder).toBe('me.keenetic.pro'));
+	});
+
+	// Мутация: у нового сервера не спрашивать имя у соседних.
+	it('новый сервер, поле адреса очистили — имя KeenDNS, оно одно на роутер', async () => {
+		setStore(snapshot({ servers: [system({ keenDnsDomain: 'me.keenetic.pro', keenDnsDirect: true })] }));
+		mount({ serverId: null });
+		const field = screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
+		await fireEvent.input(field, { target: { value: '' } });
+		expect(field.placeholder).toBe('me.keenetic.pro');
+	});
+
+	// Мутация: подсказывать WAN IP, не зная имени KeenDNS.
+	it('первый сервер, поле адреса очистили — подсказки нет: имя KeenDNS ещё неизвестно', async () => {
+		setStore(snapshot({}));
+		mount({ serverId: null });
+		const field = screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
+		await fireEvent.input(field, { target: { value: '' } });
+		expect(field.placeholder).toBe('');
+	});
+
 	it.each([
 		['пустое', ''],
 		['меньше 1280', '1000'],

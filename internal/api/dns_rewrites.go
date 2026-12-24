@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -31,12 +32,18 @@ type SingboxDNSRewritesListResponse struct {
 type SingboxDNSRewriteUpdateRequest struct {
 	Index   int                  `json:"index" example:"0"`
 	Rewrite SingboxDNSRewriteDTO `json:"rewrite"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxDNSRewriteDTO `json:"expected,omitempty"`
 }
 
 // SingboxDNSRewriteDeleteRequest is the body for
 // POST /singbox/router/dns/rewrites/delete.
 type SingboxDNSRewriteDeleteRequest struct {
 	Index int `json:"index" example:"0"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxDNSRewriteDTO `json:"expected,omitempty"`
 }
 
 // SingboxDNSRewriteMoveRequest is the body for
@@ -44,14 +51,27 @@ type SingboxDNSRewriteDeleteRequest struct {
 type SingboxDNSRewriteMoveRequest struct {
 	From int `json:"from" example:"3"`
 	To   int `json:"to" example:"0"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxDNSRewriteDTO `json:"expected,omitempty"`
 }
 
 type DNSRewritesService interface {
 	List() ([]dnsrewrite.DNSRewrite, error)
 	Add(dnsrewrite.DNSRewrite) error
-	Update(int, dnsrewrite.DNSRewrite) error
-	Delete(int) error
-	Move(from, to int) error
+	Update(index int, r dnsrewrite.DNSRewrite, expected *dnsrewrite.DNSRewrite) error
+	Delete(index int, expected *dnsrewrite.DNSRewrite) error
+	Move(from, to int, expected *dnsrewrite.DNSRewrite) error
+}
+
+// writeRewriteErr — отказ правки перезаписи: устаревший номер строки — 409,
+// остальное — ошибка ввода.
+func writeRewriteErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, dnsrewrite.ErrConflict) {
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "ENTRY_CHANGED")
+		return
+	}
+	response.BadRequest(w, err.Error())
 }
 
 type DNSRewritesHandler struct {
@@ -146,6 +166,7 @@ func (h *DNSRewritesHandler) Add(w http.ResponseWriter, r *http.Request) {
 //	@Param			body	body		SingboxDNSRewriteUpdateRequest	true	"Index + replacement rewrite"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/dns/rewrites/update [post]
 func (h *DNSRewritesHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -154,17 +175,18 @@ func (h *DNSRewritesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Index   int                   `json:"index"`
-		Rewrite dnsrewrite.DNSRewrite `json:"rewrite"`
+		Index    int                    `json:"index"`
+		Rewrite  dnsrewrite.DNSRewrite  `json:"rewrite"`
+		Expected *dnsrewrite.DNSRewrite `json:"expected"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		h.log.Warn("dns-rewrite-update", "", err.Error())
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.Update(req.Index, req.Rewrite); err != nil {
+	if err := h.svc.Update(req.Index, req.Rewrite, req.Expected); err != nil {
 		h.log.Warn("dns-rewrite-update", "", err.Error())
-		response.BadRequest(w, err.Error())
+		writeRewriteErr(w, err)
 		return
 	}
 	h.log.Info("dns-rewrite-update", req.Rewrite.Pattern, "DNS rewrite updated: "+req.Rewrite.Pattern)
@@ -182,6 +204,7 @@ func (h *DNSRewritesHandler) Update(w http.ResponseWriter, r *http.Request) {
 //	@Param			body	body		SingboxDNSRewriteDeleteRequest	true	"Index of the rewrite to remove"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/dns/rewrites/delete [post]
 func (h *DNSRewritesHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -190,16 +213,17 @@ func (h *DNSRewritesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Index int `json:"index"`
+		Index    int                    `json:"index"`
+		Expected *dnsrewrite.DNSRewrite `json:"expected"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		h.log.Warn("dns-rewrite-delete", "", err.Error())
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.Delete(req.Index); err != nil {
+	if err := h.svc.Delete(req.Index, req.Expected); err != nil {
 		h.log.Warn("dns-rewrite-delete", "", err.Error())
-		response.BadRequest(w, err.Error())
+		writeRewriteErr(w, err)
 		return
 	}
 	h.log.Info("dns-rewrite-delete", strconv.Itoa(req.Index), "DNS rewrite deleted at index "+strconv.Itoa(req.Index))
@@ -217,6 +241,7 @@ func (h *DNSRewritesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 //	@Param			body	body		SingboxDNSRewriteMoveRequest	true	"from/to indices"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/dns/rewrites/move [post]
 func (h *DNSRewritesHandler) Move(w http.ResponseWriter, r *http.Request) {
@@ -225,17 +250,18 @@ func (h *DNSRewritesHandler) Move(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		From int `json:"from"`
-		To   int `json:"to"`
+		From     int                    `json:"from"`
+		To       int                    `json:"to"`
+		Expected *dnsrewrite.DNSRewrite `json:"expected"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		h.log.Warn("dns-rewrite-move", "", err.Error())
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.Move(req.From, req.To); err != nil {
+	if err := h.svc.Move(req.From, req.To, req.Expected); err != nil {
 		h.log.Warn("dns-rewrite-move", "", err.Error())
-		response.BadRequest(w, err.Error())
+		writeRewriteErr(w, err)
 		return
 	}
 	h.log.Info("dns-rewrite-move", strconv.Itoa(req.From),

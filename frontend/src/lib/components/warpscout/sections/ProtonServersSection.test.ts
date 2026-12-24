@@ -129,6 +129,21 @@ describe('ProtonServersSection', () => {
 		expect(get(notifications).some((n) => n.type === 'warning')).toBe(false);
 	});
 
+	it('names the reason when the created tunnel did not start', async () => {
+		const reason = 'адрес 10.2.0.2/32 пересекается с включённым интерфейсом «Proton» (Wireguard2)';
+		api.warpscoutApply.mockResolvedValue({ tunnel: { ...protonTunnel, startError: reason }, profileId: 'p1' });
+		mount([warp], servers);
+		await fireEvent.click(screen.getAllByRole('button', { name: m.proton_create() })[0]);
+		await waitFor(() =>
+			expect(
+				get(notifications).some(
+					(n) => n.type === 'warning' && n.message === m.warpscout_created_not_started({ name: 'ProtonVPN', reason }),
+				),
+			).toBe(true),
+		);
+		expect(get(notifications).some((n) => n.type === 'success')).toBe(false);
+	});
+
 	it('explains what watching the connection changes and keeps the tunnel kind under «Дополнительно»', () => {
 		mount([warp], servers);
 		expect(screen.getByLabelText<HTMLInputElement>(m.freevpn_watch_label()).checked).toBe(true);

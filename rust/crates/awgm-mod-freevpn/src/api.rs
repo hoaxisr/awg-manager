@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::data::{ModuleData, PendingCreate, read_store, same_account_identity, update_store};
+use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::get_warp::{GetWarpRequest, GetWarpStatus};
@@ -581,18 +581,39 @@ where
     .await
 }
 
-/// [`spawn_op`] для операций ProtonVPN: берёт `proton_lock` и по завершении (при любом исходе)
-/// будит фоновую задачу продления, чтобы срок сертификата всегда был взведён.
+/// [`spawn_op`] для операций ProtonVPN: при активной записи туннеля ProtonVPN в ядро сразу
+/// возвращает `409 freevpn.conflict` без ожидания ядра; иначе берёт `proton_lock` и по завершении
+/// (при любом исходе) будит фоновую задачу продления, чтобы срок сертификата всегда был взведён.
 async fn spawn_proton_op<T, F, Fut>(st: St, f: F) -> Result<T, Fail>
 where
     T: Send + 'static,
     F: FnOnce(St) -> Fut,
     Fut: Future<Output = Result<T, FreeVpnError>> + Send + 'static,
 {
+    if st.proton_rt.is_core_write_in_flight() {
+        return Err(FreeVpnError::Conflict(proton_http::PROTON_CORE_WRITE_BUSY.to_owned()).into());
+    }
     spawn_op(st, |st| {
         let op = f(st.clone());
         async move {
-            let guard = st.proton_lock.lock().await;
+            let mut cw_rx = st.proton_rt.core_write_rx();
+            if *cw_rx.borrow() {
+                return Err(FreeVpnError::Conflict(
+                    proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
+                ));
+            }
+            let guard = tokio::select! {
+                biased;
+                res = cw_rx.wait_for(|busy| *busy) => {
+                    if res.is_ok() {
+                        return Err(FreeVpnError::Conflict(
+                            proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
+                        ));
+                    }
+                    st.proton_lock.lock().await
+                }
+                guard = st.proton_lock.lock() => guard,
+            };
             let result = op.await;
             drop(guard);
             st.proton_rt.wake();
@@ -1085,6 +1106,8 @@ struct ApplyApiRequest {
     endpoint: String,
     #[serde(default)]
     colo: String,
+    #[serde(default)]
+    loc: String,
     #[serde(default = "default_mode")]
     mode: TargetMode,
     #[serde(default)]
@@ -1154,6 +1177,8 @@ async fn apply_post(
             target_id: body.target_id,
             name: body.name,
             endpoint: body.endpoint,
+            colo: body.colo,
+            loc: body.loc,
             protocol,
             awg: body.awg,
         };
@@ -1173,6 +1198,7 @@ async fn apply_post(
         action: body.action,
         endpoint: body.endpoint,
         colo: body.colo,
+        loc: body.loc,
         mode: body.mode,
         target_id: body.target_id,
         name: body.name,
@@ -1189,7 +1215,9 @@ async fn apply_post(
         .await?
     } else {
         spawn_account_op(st, explicit_route, move |st| async move {
-            warp_swap(&st, req).await
+            warp_swap_unified(&st, req, None)
+                .await?
+                .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
         })
         .await?
     };
@@ -1356,12 +1384,21 @@ pub(crate) async fn warp_create_unified(
                                 return Err(err);
                             }
                         }
-                        Err(_) => return Err(err),
+                        Err(read_err) => {
+                            log::warn(format_args!(
+                                "исход создания туннеля WARP неизвестен: {err}; {read_err}"
+                            ));
+                            return Err(FreeVpnError::OutcomeUnknown(
+                                "неизвестно, создан ли туннель: он мог появиться — проверьте список туннелей, прежде чем создавать снова"
+                                    .to_owned(),
+                            ));
+                        }
                     }
                 }
             },
         };
 
+        let place = Place::new(&req.colo, &req.loc, &req.endpoint);
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
         let hold_op_lock = opts.hold_op_lock;
@@ -1378,7 +1415,9 @@ pub(crate) async fn warp_create_unified(
                 } else {
                     false
                 };
-                Ok::<_, FreeVpnError>((exec_commit.commit_to_data(d), stale))
+                let committed = exec_commit.commit_to_data(d);
+                d.set_place(exec_commit.tunnel_id(), place);
+                Ok::<_, FreeVpnError>((committed, stale))
             })
             .await
         };
@@ -1425,16 +1464,30 @@ async fn warp_create(
     .ok_or_else(|| FreeVpnError::Upstream("создание туннеля отменено".to_owned()))
 }
 
-async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnError> {
+/// Единый путь смены сервера для `/apply` (`action="swap"`) и стадии `swap` операции «Получить
+/// WARP» (`get_warp_cancel` — её отмена), B41, B47. Операция сама и есть то, чем занят поиск,
+/// поэтому занятость она не проверяет и черновики регистраций не сводит: незавершённая регистрация
+/// может ещё идти. От чужих правок на время `PUT` её защищает `mark_create_in_flight`, поэтому
+/// `op_lock` она отпускает: остальные получают отказ сразу, а не ждут ядро (B48).
+/// `None` — операция отменена до отправки `PUT`, туннель не тронут.
+pub(crate) async fn warp_swap_unified(
+    st: &St,
+    req: ApplyRequest,
+    get_warp_cancel: Option<watch::Receiver<bool>>,
+) -> Result<Option<ApplyResult>, FreeVpnError> {
     let result = {
-        let _lock = st.op_lock.lock().await;
-        ensure_not_getting_warp(st)?;
+        let lock = st.op_lock.lock().await;
+        if get_warp_cancel.is_none() {
+            ensure_not_getting_warp(st)?;
+        }
         let mut data = st.data();
         if req.reuse_account {
             ensure_primary_key_not_scanning(st, &data)?;
         }
         let mut snapshot = st.snapshot(&data).await?;
-        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        if get_warp_cancel.is_none() {
+            reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        }
         let target_id = req.target_id.trim();
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
         let prepared = PreparedWarpSwap::prepare(&data, &tun, &req)?;
@@ -1454,10 +1507,37 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
 
+        if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow()) {
+            return Ok(None);
+        }
+        let lock = get_warp_cancel.is_none().then_some(lock);
         if let Err(e) = st.core.edit_tunnel(&tunnel_id, &body).await {
-            return match runtime::write_error(e) {
-                CoreWriteError::Definite(err) | CoreWriteError::Ambiguous(err) => Err(err),
-            };
+            match runtime::write_error(e) {
+                CoreWriteError::Definite(err) => return Err(err),
+                CoreWriteError::Ambiguous(err) => {
+                    check_swap_applied(st, &prepared, &raw_t.peer.endpoint, err).await?;
+                }
+            }
+        }
+
+        // Сервер уже сменён: отказ записи места не делает смену неудачной.
+        let _lock = match lock {
+            Some(lock) => lock,
+            None => st.op_lock.lock().await,
+        };
+        let place = Place::new(&req.colo, &req.loc, &prepared.target_endpoint);
+        let id = prepared.target_id.clone();
+        if let Err(e) = st
+            .update(move |d| {
+                d.set_place(&id, place);
+                Ok(())
+            })
+            .await
+        {
+            log::warn(format_args!(
+                "место нового сервера туннеля {} не записано: {e}",
+                prepared.target_id
+            ));
         }
 
         let final_name = prepared
@@ -1468,7 +1548,37 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
     };
 
     st.publish("apply_swap").await;
-    Ok(result)
+    Ok(Some(result))
+}
+
+/// Исход `PUT` неизвестен (обрыв, 5xx): один раз перечитывает туннель. `Ok` — сервер сменён.
+async fn check_swap_applied(
+    st: &St,
+    prepared: &PreparedWarpSwap,
+    old_endpoint: &str,
+    err: FreeVpnError,
+) -> Result<(), FreeVpnError> {
+    let unknown = |why: &str| {
+        log::warn(format_args!(
+            "исход смены сервера туннеля {} неизвестен: {err}; {why}",
+            prepared.target_id
+        ));
+        FreeVpnError::OutcomeUnknown(
+            "неизвестно, применилась ли смена сервера — проверьте туннель, прежде чем повторять"
+                .to_owned(),
+        )
+    };
+    let fresh = match st.snapshot(&st.data()).await {
+        Ok(fresh) => fresh,
+        Err(read_err) => return Err(unknown(&read_err.to_string())),
+    };
+    let applied = fresh
+        .raw_tunnel(prepared.target_mode, &prepared.target_id)
+        .is_some_and(|t| t.peer.endpoint == prepared.target_endpoint);
+    if applied && old_endpoint == prepared.target_endpoint {
+        return Err(unknown("прежний и новый адрес совпадают"));
+    }
+    if applied { Ok(()) } else { Err(err) }
 }
 
 #[derive(Default, Deserialize)]

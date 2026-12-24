@@ -31,6 +31,7 @@ vi.mock('$lib/stores/servers', async () => {
 	};
 });
 
+import { servers } from '$lib/stores/servers';
 import WgServerSection from './WgServerSection.svelte';
 
 function managed(over: Partial<ManagedServer> = {}): ManagedServer {
@@ -141,6 +142,31 @@ describe('WgServerSection: managed', () => {
 	it('адрес для клиентов без endpoint — WAN IP страницы', () => {
 		mountManaged(up, managed({ endpoint: '' }));
 		expect(screen.getByText('203.0.113.7:51820')).toBeTruthy();
+	});
+
+	// Мутации: брать имя и при облачном доступе; не брать его вовсе.
+	it.each([
+		{ access: 'прямой', keenDnsDirect: true, host: 'me.keenetic.pro' },
+		{ access: 'облачный', keenDnsDirect: false, host: '203.0.113.7' },
+	])('без endpoint, доступ KeenDNS $access — адрес $host, как в .conf', ({ keenDnsDirect, host }) => {
+		const keen = { endpoint: '', keenDnsDomain: 'me.keenetic.pro', keenDnsDirect };
+		mountManaged(up, managed(keen));
+		mountSystem(system(keen));
+		expect(screen.getByText(`${host}:51820`)).toBeTruthy();
+		expect(screen.getByText(`${host}:41495`)).toBeTruthy();
+	});
+
+	it('IPv6 в адресе для клиентов — в скобках', () => {
+		mountManaged(up, managed({ endpoint: '2001:db8::1' }));
+		expect(screen.getByText('[2001:db8::1]:51820')).toBeTruthy();
+	});
+
+	it('роутер ещё не показал новое состояние — переключатель уже в выбранном положении', async () => {
+		api.setManagedServerEnabled.mockResolvedValue({ servers: [], managed: [managed()], managedStats: { Wireguard5: up } });
+		mountManaged(up);
+		await fireEvent.click(within(heading()).getByRole('checkbox'));
+		await waitFor(() => expect(servers.applyMutationResponse).toHaveBeenCalled());
+		expect(vi.mocked(servers.applyMutationResponse).mock.calls[0][0].managedStats.Wireguard5.status).toBe('down');
 	});
 
 	it('WAN IP не определился и endpoint пуст — «—» и пояснение, без «:порт»', () => {
@@ -259,12 +285,14 @@ describe('WgServerSection: системный', () => {
 			publicKey: 'P=', description: 'phone', endpoint: '', rxBytes: 0, txBytes: 0,
 			lastHandshake: '', online: false, enabled: true, allowedIPs: ['172.16.6.2/32'],
 		};
-		mountSystem(system({ peers: [peer] }));
+		mountSystem(system({ peers: [peer], keenDnsDomain: 'me.keenetic.pro', keenDnsDirect: true }));
 		const row = screen.getByText('phone').closest('tr')!;
 		await fireEvent.click(within(row).getByRole('button', { name: m.tunnels_row_menu() }));
 		await fireEvent.click(screen.getByRole('menuitem', { name: m.servers_wg_peer_menu_conf() }));
 		await waitFor(() => expect(api.getServerConfig).toHaveBeenCalledWith('Wireguard0'));
 		expect(await screen.findByText(m.servers_confgen_title({ peer: 'phone' }))).toBeTruthy();
+		// Этот файл собирает панель, а не бэкенд: адрес тот же, что в .conf пира с ключами.
+		expect(within(screen.getByRole('dialog')).getByText('me.keenetic.pro:41495')).toBeTruthy();
 	});
 
 	it('NAT не прочитан — строка говорит «неизвестно», а не «без NAT»', () => {

@@ -24,7 +24,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/config"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/netutil"
-	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 )
 
@@ -284,18 +283,23 @@ func editRefused(message, code string) error {
 	return &TunnelEditError{Status: http.StatusBadRequest, Code: code, Message: message}
 }
 
-// validateTunnelChain проверяет «подключение через туннель» kernel-туннеля
-// (F806). На OS4 маршрутами до endpoint оператор не управляет — выбор молча
-// ничего бы не сделал. Цикл A→B→A не поднимет ни одного из двух: endpoint
-// каждого уходит в туннель другого. Звено nativewg хранит родителя NDMS-именем
-// (`connect via`), а не `tunnel:<id>`, — его сопоставляем с туннелями стора.
-// Предел шагов отсекает цикл, записанный до этой проверки и не проходящий
-// через id.
+func chainParentNotFound(parentID string) error {
+	return editRefused("туннель "+parentID+" не найден", "TUNNEL_CHAIN_PARENT_NOT_FOUND")
+}
+
+// validateTunnelChain проверяет «подключение через туннель» (F806); isp — в
+// том виде, в каком ляжет в запись. На OS4 маршрутами до endpoint
+// kernel-туннеля оператор не управляет — выбор молча ничего бы не сделал;
+// NativeWG ведёт прошивка, его этот отказ не касается. Цикл A→B→A не поднимет
+// ни одного из двух: endpoint каждого уходит в туннель другого. Звено nativewg
+// хранит родителя NDMS-именем (`connect via`), а не `tunnel:<id>`, — его
+// сопоставляем с туннелями стора. Предел шагов отсекает цикл, записанный до
+// этой проверки и не проходящий через id.
 func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
-	if !tunnel.IsTunnelRoute(isp) {
+	if isp == "" || isp == tunnel.ISPInterfaceAuto {
 		return nil
 	}
-	if !osdetect.Is5() {
+	if tunnel.IsTunnelRoute(isp) && !osdetect.Is5() {
 		return editRefused("подключение через туннель на KeeneticOS 4.x не поддерживается", "TUNNEL_CHAIN_UNSUPPORTED")
 	}
 	list, err := store.List()
@@ -307,11 +311,7 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	for i := range list {
 		t := &list[i]
 		byID[t.ID] = t
-		if t.Backend == "nativewg" {
-			byNDMS[nwg.NewNWGNames(t.NWGIndex).NDMSName] = t.ID
-		} else {
-			byNDMS[tunnel.NewNames(t.ID).NDMSName] = t.ID
-		}
+		byNDMS[tunnelNDMSName(t)] = t.ID
 	}
 	cur := isp
 	for hops := 0; hops <= 16; hops++ {
@@ -327,7 +327,7 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 		}
 		parent := byID[parentID]
 		if parent == nil {
-			return editRefused("туннель "+parentID+" не найден", "TUNNEL_CHAIN_PARENT_NOT_FOUND")
+			return chainParentNotFound(parentID)
 		}
 		cur = parent.ISPInterface
 	}
@@ -376,15 +376,10 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		return EditedTunnel{}, err
 	}
 
-	if existing.Backend != "nativewg" && req.ISPInterface != existing.ISPInterface {
-		if err := validateTunnelChain(h.store, id, req.ISPInterface); err != nil {
-			return EditedTunnel{}, err
-		}
-	}
-
 	// Detect changes before applying the patch.
 	oldPingCheckEnabled := existing.PingCheck != nil && existing.PingCheck.Enabled
 	oldISPInterface := existing.ISPInterface
+	sentISPInterface := req.ISPInterface
 
 	// NativeWG: convert ISPInterface to NDMS name for "connect via".
 	// Frontend sends kernel names (from WAN model), but NDMS needs NDMS IDs.
@@ -395,15 +390,29 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		if tunnel.IsTunnelRoute(req.ISPInterface) {
 			// Tunnel chaining: resolve parent tunnel's NDMS interface name.
 			parentID := tunnel.TunnelRouteID(req.ISPInterface)
-			if parent, err := h.store.Get(parentID); err == nil {
-				if parent.Backend == "nativewg" {
-					req.ISPInterface = nwg.NewNWGNames(parent.NWGIndex).NDMSName
-				} else {
-					req.ISPInterface = tunnel.NewNames(parentID).NDMSName
-				}
+			parent, err := h.store.Get(parentID)
+			switch {
+			case err == nil:
+				req.ISPInterface = tunnelNDMSName(parent)
+			case req.ISPInterface == existing.ISPInterface:
+				// В записи уже лежит tunnel:<id> без родителя (старая ошибка):
+				// привязку не меняют, правка другого поля не должна застрять.
+			case errors.Is(err, storage.ErrNotFound):
+				return EditedTunnel{}, chainParentNotFound(parentID)
+			default:
+				return EditedTunnel{}, editRefused(err.Error(), "UPDATE_FAILED")
 			}
 		} else if ndmsID := h.svc.WANModel().IDFor(req.ISPInterface); ndmsID != "" {
 			req.ISPInterface = ndmsID
+		}
+	}
+
+	// Неизменную привязку не проверяем: сохранённый раньше круг не должен
+	// мешать правке других полей. У NativeWG сравниваются оба вида — присланный
+	// и переведённый в имя NDMS.
+	if sentISPInterface != existing.ISPInterface && req.ISPInterface != existing.ISPInterface {
+		if err := validateTunnelChain(h.store, id, req.ISPInterface); err != nil {
+			return EditedTunnel{}, err
 		}
 	}
 
@@ -901,16 +910,27 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	// закрытая вкладка оставила бы туннель выключенным и после ребута (F520).
 	restartCtx := context.WithoutCancel(r.Context())
 
-	// Check if running — need to stop before replacing config
-	stateInfo := h.svc.GetState(r.Context(), id)
-	wasRunning := stateInfo.State == tunnel.StateRunning
+	// Check if running — need to stop before replacing config. NativeWG без
+	// рукопожатия (Starting, Broken) — тоже: замена .conf его и чинит (#702).
+	wasRunning := service.ShouldSyncRuntime(stored, h.svc.GetState(r.Context(), id))
+
+	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop ниже,
+	// возвращается: пользователь туннель не выключал.
+	keepEnabled := func() {
+		if !stored.Enabled {
+			return
+		}
+		if err := h.svc.SetEnabled(restartCtx, id, true); err != nil {
+			h.log.Warn("replace", stored.Name, "Restore autostart failed: "+err.Error())
+		}
+	}
 
 	if wasRunning {
 		if err := h.svc.Stop(r.Context(), id); err != nil {
 			if errors.Is(err, tunnel.ErrOperationInProgress) {
 				// Замок занят — конфиг не тронут, повтор через несколько
 				// секунд пройдёт. Ветка ловит только случай «туннель виден
-				// работающим»: если залипшая операция уже уронила видимое
+				// поднятым»: если залипшая операция уже уронила видимое
 				// состояние, Stop пропускается и замена идёт мимо замка
 				// оркестратора — отдельная дыра, не эта.
 				response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "OPERATION_IN_PROGRESS")
@@ -927,6 +947,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 			// туннель и пишет Enabled=true. Конфиг не тронут — прежний.
 			if rErr := h.svc.Restart(restartCtx, id); rErr != nil {
 				h.log.Warn("replace", stored.Name, "Restart after failed stop failed: "+rErr.Error())
+				keepEnabled()
 			}
 			response.InternalError(w, "failed to stop tunnel before config replace: "+err.Error())
 			return
@@ -942,6 +963,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		if wasRunning {
 			if startErr := h.svc.Start(restartCtx, id); startErr != nil {
 				h.log.Warn("replace", stored.Name, "Restart after failed config replace failed: "+startErr.Error())
+				keepEnabled()
 			}
 		}
 		if errors.Is(err, tunnel.ErrNotFound) {
@@ -964,6 +986,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	if wasRunning {
 		if err := h.svc.Start(restartCtx, id); err != nil {
 			warnings = append(warnings, "tunnel config replaced but failed to restart: "+err.Error())
+			keepEnabled()
 		}
 	}
 

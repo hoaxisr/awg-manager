@@ -911,7 +911,7 @@ impl ScannerRuntime {
                     ));
                 }
                 let other_busy = g.is_any_busy();
-                let run_id = g.get_warp.start(true, other_busy, now_unix)?;
+                let run_id = g.get_warp.start(true, other_busy, &req.target_id, now_unix)?;
                 let (cancel_tx, cancel_rx) = watch::channel(false);
                 g.active_kind = Some(ActiveKind::GetWarp(run_id));
                 g.active_cancel = Some(cancel_tx);
@@ -1408,6 +1408,7 @@ impl ScannerRuntime {
                 exclude_endpoints: &[],
                 used_ipv4: prep.snapshot.used_ipv4(),
                 salt,
+                emit_rejects: false,
             };
             let params =
                 build_scan_params_for_route(&req, &prep.scan_account, &base_awg, &build_ctx)?;
@@ -1897,6 +1898,7 @@ impl ScannerRuntime {
                 exclude_endpoints: &[],
                 used_ipv4: &used_ipv4,
                 salt: attempt_salt,
+                emit_rejects: false,
             };
             let mut params =
                 match build_scan_params_for_route(&attempt_req, &scan_account, &awg, &build_ctx) {

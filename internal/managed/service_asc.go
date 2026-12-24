@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/osdetect"
 )
 
@@ -15,7 +17,7 @@ import (
 func (s *Service) GetASCParams(ctx context.Context, id string) (json.RawMessage, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return nil, fmt.Errorf("managed server not found: %s", id)
+		return nil, fmt.Errorf("сервер %s не найден", id)
 	}
 
 	return s.queries.WGServers.GetASCParams(ctx, server.InterfaceName, osdetect.AtLeast(5, 1))
@@ -23,11 +25,11 @@ func (s *Service) GetASCParams(ctx context.Context, id string) (json.RawMessage,
 
 // SetASCParams sets ASC parameters on the managed server's interface.
 // I1-I5 из тела отбрасываются перед отправкой в NDMS и больше нигде не
-// сохраняются: сигнатура принадлежит пиру.
+// сохраняются: сигнатура принадлежит пиру. Применённое записывается в сервер.
 func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMessage) error {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 	if err := validateASCParamsRequired(params); err != nil {
 		return err
@@ -37,16 +39,48 @@ func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMe
 	if err != nil {
 		return err
 	}
-	if err := s.applyASCParams(ctx, iface, params); err != nil {
+	applied, err := s.applyASCParams(ctx, iface, params)
+	if err != nil {
 		// ErrASCUnverified отдаём как есть: handler публикует изменение (R44).
 		if !s.ascUnverified("set-asc", server.InterfaceName, err) {
-			s.appLog.Warn("set-asc", server.InterfaceName, "Failed to set ASC params: "+err.Error())
+			s.appLog.Warn("set-asc", server.InterfaceName, "параметры обфускации не применены: "+err.Error())
+		}
+		if errors.Is(err, ErrASCNotApplied) || errors.Is(err, ErrASCUnverified) {
+			s.resyncASC(ctx, *server)
 		}
 		return err
+	}
+	if err := s.storeASC(id, applied); err != nil {
+		return fmt.Errorf("параметры обфускации не сохранены: %w", err)
 	}
 
 	s.appLog.Full("set-asc", server.InterfaceName, "ASC params updated")
 	return nil
+}
+
+// resyncASC приводит запись к роутеру, когда исход записи ASC неизвестен или
+// она применилась не целиком: прежние параметры восстановили бы сервер молча не
+// тем. Роутер не прочитался — поле пустеет («неизвестно»), его дочитает
+// MigrateServerASC на следующем старте.
+func (s *Service) resyncASC(ctx context.Context, sv storage.ManagedServer) {
+	ctx, cancel := detachedCtx(ctx) // запрос мог быть уже отменён — этим сверка и сорвалась
+	defer cancel()
+	asc, err := s.readServerASC(ctx, sv) // команда записи сбросила кэш rc и при отказе
+	if err != nil {
+		s.appLog.Warn("set-asc", sv.InterfaceName, "параметры ASC после неудачной записи не прочитаны: "+err.Error())
+		asc = nil
+	}
+	if err := s.storeASC(sv.InterfaceName, asc); err != nil {
+		s.appLog.Warn("set-asc", sv.InterfaceName, "прежние параметры ASC остались в записи сервера: "+err.Error())
+	}
+}
+
+// storeASC записывает параметры обфускации сервера; nil — «неизвестно».
+func (s *Service) storeASC(id string, asc json.RawMessage) error {
+	return s.settings.UpdateManagedServer(id, func(sv *storage.ManagedServer) error {
+		sv.ASC = asc
+		return nil
+	})
 }
 
 // marshalNoEscape marshals v to JSON without HTML escaping (<, >, &).

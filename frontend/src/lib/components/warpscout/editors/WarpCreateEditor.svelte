@@ -184,13 +184,17 @@
 				reuseAccount: reuseAccount || undefined,
 			});
 			const created = res.tunnel?.name || res.tunnel?.id || name;
-			notifications.success(
-				res.accountReused
-					? m.warpscout_created_reused_ok({ name: created })
-					: autopilot && res.profileId
-						? m.warpscout_created_with_auto({ name: created })
-						: m.warpscout_created_ok({ name: created }),
-			);
+			if (res.tunnel?.startError) {
+				notifications.warning(m.warpscout_created_not_started({ name: created, reason: res.tunnel.startError }));
+			} else {
+				notifications.success(
+					res.accountReused
+						? m.warpscout_created_reused_ok({ name: created })
+						: autopilot && res.profileId
+							? m.warpscout_created_with_auto({ name: created })
+							: m.warpscout_created_ok({ name: created }),
+				);
+			}
 			if (res.licenseWarning) {
 				notifications.warning(
 					m.warpscout_created_license_warn({ name: created, reason: licenseWarnReason[res.licenseWarning]() }),

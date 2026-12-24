@@ -79,6 +79,9 @@ type WireguardServerDTO struct {
 	NATMode       string                   `json:"natMode,omitempty" example:"full"`
 	Policy        string                   `json:"policy,omitempty" example:"Policy0"`
 	KeenDNSDomain string                   `json:"keenDnsDomain,omitempty" example:"home.keenetic.pro"`
+	// KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+	// тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+	KeenDNSDirect bool `json:"keenDnsDirect,omitempty" example:"true"`
 	// Endpoint is the user-configured connect host for client .conf files.
 	// Empty = WAN IP at generation time.
 	Endpoint string `json:"endpoint,omitempty" example:"203.0.113.42"`
@@ -583,7 +586,7 @@ func (h *ServersHandler) SetEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == nil {
-		response.Error(w, "server not found", "NOT_FOUND")
+		response.Error(w, "сервер "+name+" не найден", "NOT_FOUND")
 		return
 	}
 
@@ -649,7 +652,7 @@ func (h *ServersHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if server == nil {
-		response.Error(w, "server not found", "NOT_FOUND")
+		response.Error(w, "сервер "+name+" не найден", "NOT_FOUND")
 		return
 	}
 
@@ -667,16 +670,25 @@ func (h *ServersHandler) Restart(w http.ResponseWriter, r *http.Request) {
 
 		// Give the accepted response a chance to reach the browser before we
 		// drop the server interface.
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(managedRestartDelay)
+
+		// Отказ роутера — как у managed-серверов: в журнал, а карточка
+		// перерисуется тем, что есть на самом деле.
+		failed := func(err error) {
+			h.log.Warn("restart", name, "restart failed: "+err.Error())
+			h.bus.PublishInvalidated(events.ResourceServers, "server-restart")
+		}
 
 		if wasUp {
 			if err := h.commands.Interfaces.InterfaceDown(ctx, iface); err != nil {
+				failed(err)
 				return
 			}
 			time.Sleep(1200 * time.Millisecond)
 		}
 
 		if err := h.commands.Interfaces.InterfaceUp(ctx, iface); err != nil {
+			failed(err)
 			return
 		}
 

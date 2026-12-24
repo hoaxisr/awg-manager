@@ -516,7 +516,7 @@ func TestSetASCParams_MismatchNoRetry(t *testing.T) {
 		"h1":"100000001","h2":"1200000002","h3":"2400000003","h4":"3600000004"
 	}`)
 	err = svc.SetASCParams(context.Background(), server.InterfaceName, raw)
-	if err == nil || errors.Is(err, ErrASCUnverified) || !strings.Contains(err.Error(), "not applied") {
+	if err == nil || errors.Is(err, ErrASCUnverified) || !strings.Contains(err.Error(), ErrASCNotApplied.Error()) {
 		t.Fatalf("несовпадение сверки — «не применено», got %v", err)
 	}
 	if reads != 2 {
@@ -555,8 +555,12 @@ func TestCreate_ASCUnverifiedKeepsServer(t *testing.T) {
 	if !strings.Contains(err.Error(), server.InterfaceName+" создан") {
 		t.Fatalf("ошибка не говорит, что сервер создан: %v", err)
 	}
-	if _, ok := store.GetManagedServerByID(server.InterfaceName); !ok {
+	stored, ok := store.GetManagedServerByID(server.InterfaceName)
+	if !ok {
 		t.Fatal("сервер не сохранён")
+	}
+	if len(stored.ASC) != 0 { // что встало на роутере, неизвестно — дочитает MigrateServerASC
+		t.Fatalf("в записи непроверенный ASC: %s", stored.ASC)
 	}
 	for _, p := range poster.posts {
 		if intf, ok := p["interface"].(map[string]interface{}); ok {
@@ -599,8 +603,8 @@ func TestSetASCParams_ReadErrorIsUnverified(t *testing.T) {
 	if !errors.Is(err, ErrASCUnverified) {
 		t.Fatalf("want ErrASCUnverified, got %v", err)
 	}
-	if reads != 3 {
-		t.Fatalf("деревьев rc: %d, want 3 (1 до записи + 2 сверки)", reads)
+	if reads != 4 {
+		t.Fatalf("деревьев rc: %d, want 4 (1 до записи + 2 сверки + 1 для записи сервера)", reads)
 	}
 }
 
@@ -622,5 +626,20 @@ func TestSetASCParams_WriteFailureIsNotApplied(t *testing.T) {
 	}
 	if err := svc.SetASCParams(context.Background(), server.InterfaceName, json.RawMessage(`{}`)); err == nil || errors.Is(err, ErrASCNotApplied) {
 		t.Fatalf("отказ валидации помечен как запись: %v", err)
+	}
+}
+
+// Текст отказа уходит на экран: у каждого поля своя причина.
+func TestValidateASCParams_ReasonPerField(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{}`:         "неверные параметры обфускации: набор пуст",
+		`{"i1":[1]}`: "параметр обфускации i1 должен быть строкой",
+		`{"jc":"x","jmin":64,"jmax":64,"s1":0,"h1":"1","h2":"2","h3":" ","s3":"x"}`: "неверные параметры обфускации: " +
+			"jc должен быть числом; s1 должен быть больше нуля; s2 не задан; jmax должен быть больше jmin; " +
+			"h3 не задан; h4 не задан; s3 должен быть числом; s4 не задан",
+	} {
+		if err := ValidateASCParams(json.RawMessage(raw)); err == nil || err.Error() != want {
+			t.Errorf("%s:\n got %v\nwant %s", raw, err, want)
+		}
 	}
 }

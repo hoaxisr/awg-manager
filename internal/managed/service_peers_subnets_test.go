@@ -621,7 +621,7 @@ func TestUpdatePeer_StoreFailure_RevertsSubnetsAndTunnelIP(t *testing.T) {
 		})
 	}
 	err := svc.UpdatePeer(context.Background(), "Wireguard1", "PEER1", UpdatePeerRequest{Description: "branch", TunnelIP: "10.66.66.3/32", RemoteSubnets: &[]string{"192.168.77.0/24"}})
-	if err == nil || !strings.Contains(err.Error(), "save to storage") {
+	if err == nil || !strings.Contains(err.Error(), "настройки сервера не сохранены") {
 		t.Fatalf("err = %v", err)
 	}
 	posts := postsJSON(poster)

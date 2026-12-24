@@ -17,20 +17,83 @@ function manual() {
 }
 
 describe('createListFreshness', () => {
-	it('правка по номеру: пока идёт она или перечитывание, вторая не уходит', async () => {
+	// Мутации: не ждать предыдущую правку; не ждать чтение.
+	it('вторая правка подряд ждёт первую и её перечитывание, потом уходит', async () => {
 		const { list, pending } = manual();
-		const first = vi.fn(async () => {});
 		const second = vi.fn(async () => {});
-		const done = list.editRows(first);
-		await expect(list.editRows(second)).rejects.toThrow('ещё обновляется');
+		const done = list.editRows(async () => {});
+		const next = list.editRows(second);
 		await vi.waitFor(() => expect(pending).toHaveLength(1));
-		await expect(list.editRows(second)).rejects.toThrow('ещё обновляется');
+		expect(second).not.toHaveBeenCalled();
 		pending[0].ok([]);
 		await done;
-		const third = list.editRows(second);
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		expect(second).toHaveBeenCalledOnce();
+		pending[1].ok([]);
+		await next;
+	});
+
+	it('список перечитывается по подсказке сервера — правка ждёт последнее чтение и уходит', async () => {
+		const { list, pending } = manual();
+		const change = vi.fn(async () => {});
+		void list.loadAll();
+		const done = list.editRows(change);
+		void list.loadAll();
+		pending[0].ok(['старое']);
+		await new Promise((r) => setTimeout(r));
+		expect(change).not.toHaveBeenCalled();
+		pending[1].ok(['a']);
+		await vi.waitFor(() => expect(change).toHaveBeenCalledOnce());
+		pending[2].ok(['a']);
+		await done;
+	});
+
+	// Мутации: выкладывать ответ под ждущей правкой; не выкладывать и первое чтение.
+	it('ответ, пришедший под ждущей правкой, на экран не попадает; после правки — попадает', async () => {
+		const { list, pending, shown } = manual();
+		const first = list.loadAll();
+		const early = list.editRows(async () => {});
+		pending[0].ok(['a', 'b']);
+		await first;
+		expect(shown()).toEqual(['a', 'b']);
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		pending[1].ok(['a', 'b']);
+		await early;
+
+		void list.loadAll();
+		const change = vi.fn(async () => {});
+		const done = list.editRows(change);
+		pending[2].ok(['до правки']);
+		await vi.waitFor(() => expect(change).toHaveBeenCalledOnce());
+		expect(shown()).toEqual(['a', 'b']);
+		pending[3].ok(['b', 'a']);
+		await done;
+		expect(shown()).toEqual(['b', 'a']);
+	});
+
+	// Мутация: после отказа считать правку всё ещё ждущей.
+	it('правке отказано — перечитанный список на экране', async () => {
+		const { list, pending, shown } = manual();
+		const first = list.loadAll();
+		pending[0].ok(['a']);
+		await first;
+		await expect(list.editRows(() => Promise.reject(new Error('Конфиг занят')))).rejects.toThrow('Конфиг занят');
+		pending[1].ok(['b']);
+		await vi.waitFor(() => expect(shown()).toEqual(['b']));
+	});
+
+	// Мутация: отказ предыдущей правки передавать следующей.
+	it('первой правке отказано — вторая уходит после перечитывания', async () => {
+		const { list, pending } = manual();
+		const second = vi.fn(async () => {});
+		const first = list.editRows(() => Promise.reject(new Error('Конфиг занят')));
+		const next = list.editRows(second);
+		await expect(first).rejects.toThrow('Конфиг занят');
+		expect(second).not.toHaveBeenCalled();
+		pending[0].ok([]);
 		await vi.waitFor(() => expect(pending).toHaveLength(2));
 		pending[1].ok([]);
-		await third;
+		await next;
 		expect(second).toHaveBeenCalledOnce();
 	});
 

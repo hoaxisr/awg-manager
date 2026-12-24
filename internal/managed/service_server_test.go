@@ -45,6 +45,10 @@ type stateAwareGetter struct {
 	// wans — прочие интерфейсы списка (выходы static NAT): ссылки на них
 	// подтверждаются списком (F546).
 	wans []string
+	// foreign/foreignRC — чужие интерфейсы (системный сервер, туннель nativewg):
+	// запись списка и запись дерева rc.
+	foreign   map[string]string
+	foreignRC map[string]string
 	// addr — адрес/маска, поставленные POST-ом configure: точечное чтение
 	// после него видит их, как на роутере (П4).
 	addr map[string][2]string
@@ -94,6 +98,9 @@ func (g *stateAwareGetter) Get(ctx context.Context, path string, out any) error 
 				}
 				tree[name] = map[string]any{"wireguard": map[string]any{"peer": peers, "asc": src}}
 			}
+			for name, rc := range g.foreignRC {
+				tree[name] = json.RawMessage(rc)
+			}
 			g.mu.Unlock()
 			raw, err := json.Marshal(tree)
 			if err != nil {
@@ -134,6 +141,9 @@ func (g *stateAwareGetter) Get(ctx context.Context, path string, out any) error 
 	brs := g.bridges
 	for _, name := range g.wans {
 		m[name] = json.RawMessage(`{"id":"` + name + `","interface-name":"` + name + `"}`)
+	}
+	for name, raw := range g.foreign {
+		m[name] = json.RawMessage(raw)
 	}
 	for name := range g.created {
 		if _, ok := m[name]; !ok {
@@ -507,13 +517,13 @@ func TestService_CreateRejectsConflicts(t *testing.T) {
 			name:       "port collision — rejected",
 			req:        CreateServerRequest{Address: "10.77.77.1", Mask: "255.255.255.0", ListenPort: 51820},
 			wantErr:    true,
-			wantErrSub: "listen-port",
+			wantErrSub: "порт ",
 		},
 		{
 			name:       "subnet ok + port collision — rejected on port (port checked first)",
 			req:        CreateServerRequest{Address: "10.88.88.1", Mask: "255.255.255.0", ListenPort: 51820},
 			wantErr:    true,
-			wantErrSub: "listen-port",
+			wantErrSub: "порт ",
 		},
 		{
 			name:       "subnet conflict + port ok — rejected on subnet",
@@ -525,7 +535,7 @@ func TestService_CreateRejectsConflicts(t *testing.T) {
 			name:       "invalid port — rejected by range check",
 			req:        CreateServerRequest{Address: "10.99.99.1", Mask: "255.255.255.0", ListenPort: 70000},
 			wantErr:    true,
-			wantErrSub: "invalid port",
+			wantErrSub: "неверный порт",
 		},
 	}
 	for _, tc := range cases {
@@ -642,8 +652,8 @@ func TestService_Create_FailsWhenPrivateKeyUnavailable(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected Create to fail when private key cannot be read")
 	}
-	if !strings.Contains(err.Error(), "read private key") {
-		t.Fatalf("expected read private key error, got: %v", err)
+	if !strings.Contains(err.Error(), "приватный ключ сервера не прочитан") {
+		t.Fatalf("expected private key error, got: %v", err)
 	}
 
 	if got := len(store.GetManagedServers()); got != 0 {
@@ -1259,7 +1269,7 @@ func TestUpdate_SubnetChange_RebuildsLANACL(t *testing.T) {
 	poster.mu.Unlock()
 
 	if err := svc.Update(ctx, ifaceName, UpdateServerRequest{
-		Address: "10.77.77.1", Mask: "255.255.255.0", ListenPort: 51820,
+		Address: "10.66.66.1", Mask: "255.255.0.0", ListenPort: 51820, // клиент остаётся внутри (F1037)
 	}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
@@ -1273,7 +1283,7 @@ func TestUpdate_SubnetChange_RebuildsLANACL(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if strings.Contains(cmd, "permit ip 10.77.77.0") {
+		if strings.Contains(cmd, "permit ip 10.66.0.0") {
 			foundNew = true
 		}
 		if strings.Contains(cmd, "permit ip 10.66.66.0") {
@@ -1281,7 +1291,7 @@ func TestUpdate_SubnetChange_RebuildsLANACL(t *testing.T) {
 		}
 	}
 	if !foundNew {
-		t.Errorf("expected permit with new source subnet 10.77.77.0; posts=%v", posts)
+		t.Errorf("expected permit with new source subnet 10.66.0.0; posts=%v", posts)
 	}
 	// Сети за клиентом пиров пересборка сохраняет (#713).
 	if !slices.Contains(parseStrings(poster), "access-list AWGM_Wireguard0 permit ip 192.168.77.0 255.255.255.0 10.10.10.0 255.255.255.0") {
@@ -1912,7 +1922,7 @@ func TestService_Create_ParallelSameSubnetRejected(t *testing.T) {
 	}
 	// Порт создания в полёте тоже занят (раунд 1, c).
 	_, err = svc.Create(context.Background(), CreateServerRequest{Address: "10.88.88.1", Mask: "255.255.255.0", ListenPort: 51820})
-	if err == nil || !strings.Contains(err.Error(), "listen-port") {
+	if err == nil || !strings.Contains(err.Error(), "порт ") {
 		t.Errorf("same port while the first create is in flight: err=%v", err)
 	}
 	if err := finish(); err != nil {
@@ -2022,7 +2032,7 @@ func TestUpdate_InFlightSubnetAndPortReserved(t *testing.T) {
 		t.Errorf("subnet of an update in flight: err=%v", err)
 	}
 	_, err = svc.Create(ctx, CreateServerRequest{Address: "10.99.99.1", Mask: "255.255.255.0", ListenPort: 51830})
-	if err == nil || !strings.Contains(err.Error(), "listen-port") {
+	if err == nil || !strings.Contains(err.Error(), "порт ") {
 		t.Errorf("port of an update in flight: err=%v", err)
 	}
 	if err := finish(); err != nil {
@@ -2138,7 +2148,7 @@ func TestReservations_ConcurrentReserveRelease(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				release, err := svc.reserveServerSubnet(ctx, fmt.Sprintf("10.%d.%d.1", 100+i, j), "255.255.255.0", 40000+i*100+j, "")
+				release, err := svc.reserveServerSubnet(ctx, fmt.Sprintf("10.%d.%d.1", 100+i, j), "255.255.255.0", 40000+i*100+j, "", anyNeighbour)
 				if err != nil {
 					t.Error(err)
 					return

@@ -16,8 +16,8 @@
 	import { notifyActionFailure, notifyDeleteFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { servers } from '$lib/stores/servers';
 	import { Badge, ConfirmModal, Toggle } from '$lib/components/ui';
-	import { resolveClientEndpointHost } from '$lib/utils/endpoint';
-	import { patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
+	import { bracketIPv6Host, directKeenDns, resolveClientEndpointHost } from '$lib/utils/endpoint';
+	import { patchManagedServerEnabledInSnapshot, patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
 	import ConfGeneratorModal from '../ConfGeneratorModal.svelte';
 	import PeerConfModal from '../PeerConfModal.svelte';
 	import { isMarkedSystemServer } from '../systemServers';
@@ -65,11 +65,8 @@
 				: { state: 'off', text: m.servers_wg_state_off() },
 	);
 
-	const keenDns = $derived(system?.keenDnsDomain ?? '');
 	const clientHost = $derived(
-		managed
-			? (managed.endpoint || props.wanIP).trim()
-			: resolveClientEndpointHost(system?.endpoint ?? '', keenDns, props.wanIP),
+		bracketIPv6Host(resolveClientEndpointHost(props.server.endpoint ?? '', directKeenDns(props.server), props.wanIP)),
 	);
 
 	// Окно обфускации записало параметры — сводку строк перечитать.
@@ -84,7 +81,9 @@
 		toggling = true;
 		try {
 			if (managed) {
-				servers.applyMutationResponse(await api.setManagedServerEnabled(managed.interfaceName, enabled));
+				const id = managed.interfaceName;
+				const fresh = await api.setManagedServerEnabled(id, enabled);
+				servers.applyMutationResponse(patchManagedServerEnabledInSnapshot(fresh, id, enabled));
 			} else if (system) {
 				const fresh = await api.setWireguardServerEnabled(system.id, enabled);
 				servers.applyMutationResponse(patchSystemServerEnabledInSnapshot(fresh, system.id, enabled));

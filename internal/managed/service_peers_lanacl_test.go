@@ -256,7 +256,7 @@ func TestUpdatePeer_StoreFailure_UndoesACL(t *testing.T) {
 		}
 	}
 	err := svc.UpdatePeer(context.Background(), "Wireguard1", "PEER1", UpdatePeerRequest{Description: "branch", TunnelIP: "10.66.66.2/32", RemoteSubnets: &[]string{"192.168.77.0/24"}})
-	if err == nil || !strings.Contains(err.Error(), "save to storage") {
+	if err == nil || !strings.Contains(err.Error(), "настройки сервера не сохранены") {
 		t.Fatalf("err = %v", err)
 	}
 	if got, want := aclParses(poster), []string{acl1 + net77 + segBr0, acl1Off + net77 + segBr0}; !slices.Equal(got, want) {
@@ -404,7 +404,7 @@ func TestAddPeer_StoreFailure_UndoesACL(t *testing.T) {
 		}
 	}
 	_, err := svc.AddPeer(context.Background(), "Wireguard1", AddPeerRequest{Description: "branch", TunnelIP: "10.66.66.2/32", RemoteSubnets: []string{"192.168.77.0/24"}})
-	if err == nil || !strings.Contains(err.Error(), "save to storage") {
+	if err == nil || !strings.Contains(err.Error(), "настройки сервера не сохранены") {
 		t.Fatalf("err = %v", err)
 	}
 	if got, want := aclParses(poster), []string{acl1 + net77 + segBr0, acl1Off + net77 + segBr0}; !slices.Equal(got, want) {
@@ -528,7 +528,7 @@ func TestUpdatePeer_LANACLRebuild_StoreFailure_RebuildsOld(t *testing.T) {
 		}
 	}
 	err := svc.UpdatePeer(context.Background(), "Wireguard1", "PEER1", UpdatePeerRequest{Description: "branch", TunnelIP: "10.66.66.2/32", RemoteSubnets: &[]string{"192.168.77.0/24"}})
-	if err == nil || !strings.Contains(err.Error(), "save to storage") {
+	if err == nil || !strings.Contains(err.Error(), "настройки сервера не сохранены") {
 		t.Fatalf("err = %v", err)
 	}
 	// Откат — сверка к прежним сетям: только что поставленная строка снимается.

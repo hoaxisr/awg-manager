@@ -18,11 +18,11 @@ import (
 // (no RCI traffic, no save). Validation runs before any RCI command.
 func (s *Service) SetPolicy(ctx context.Context, id, policy string) error {
 	if policy == "" {
-		return fmt.Errorf("policy must not be empty")
+		return fmt.Errorf("политика доступа не указана")
 	}
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	// No-op shortcut runs before profile-list validation so a repeat
@@ -34,7 +34,7 @@ func (s *Service) SetPolicy(ctx context.Context, id, policy string) error {
 	if policy != "none" {
 		opts, err := s.ListPolicies(ctx)
 		if err != nil {
-			return fmt.Errorf("list policies: %w", err)
+			return err
 		}
 		known := false
 		for _, o := range opts {
@@ -44,7 +44,7 @@ func (s *Service) SetPolicy(ctx context.Context, id, policy string) error {
 			}
 		}
 		if !known {
-			return fmt.Errorf("unknown policy: %s", policy)
+			return fmt.Errorf("политика доступа %s не найдена", policy)
 		}
 	}
 
@@ -54,11 +54,11 @@ func (s *Service) SetPolicy(ctx context.Context, id, policy string) error {
 	}
 	if policy == "none" {
 		if err := s.rciClearHotspotPolicy(ctx, iface); err != nil {
-			return fmt.Errorf("clear policy: %w", err)
+			return fmt.Errorf("политика доступа не снята: %w", err)
 		}
 	} else {
 		if err := s.rciSetHotspotPolicy(ctx, iface, policy); err != nil {
-			return fmt.Errorf("set policy: %w", err)
+			return fmt.Errorf("политика доступа не назначена: %w", err)
 		}
 	}
 
@@ -67,7 +67,7 @@ func (s *Service) SetPolicy(ctx context.Context, id, policy string) error {
 		return nil
 	}); err != nil {
 		s.log.Warn("policy applied via RCI but failed to persist", "error", err, "policy", policy)
-		return fmt.Errorf("save policy: %w", err)
+		return fmt.Errorf("настройки сервера не сохранены: %w", err)
 	}
 
 	s.log.Info("managed server policy changed", "interface", server.InterfaceName, "policy", policy)
@@ -84,7 +84,7 @@ func (s *Service) ListPolicies(ctx context.Context) ([]PolicyOption, error) {
 	}
 	policies, err := s.queries.Policies.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list policies: %w", err)
+		return nil, fmt.Errorf("список политик доступа не прочитан: %w", err)
 	}
 	out := make([]PolicyOption, 0, len(policies))
 	for _, p := range policies {

@@ -103,19 +103,25 @@ function endOperation(id: string): void {
 /**
  * Операция над туннелем. Снимок перечитывается и после отказа: сервер мог
  * сделать часть работы, а до свежего снимка туннель остаётся в unsettled.
+ * showsList — кнопка, начавшая операцию, показывает список (переключатель):
+ * удачная операция ждёт свежий снимок, иначе он мелькнёт прежним положением.
  */
-async function runOperation<T>(id: string, op: () => Promise<T>): Promise<T> {
+async function runOperation<T>(id: string, op: () => Promise<T>, showsList = false): Promise<T> {
 	if (!startOperation(id)) {
 		throw new Error(m.store_tunnels_operation_busy());
 	}
 	// Проверка, начатая до операции, расскажет уже о прошлом туннеле.
 	bumpLinkGeneration(id);
+	let done = false;
 	try {
-		return await op();
+		const result = await op();
+		done = true;
+		return result;
 	} finally {
 		operationEndedAt.set(id, serverNow());
 		endOperation(id);
-		basePolling.invalidate();
+		if (done && showsList) await basePolling.refetch();
+		else basePolling.invalidate();
 	}
 }
 
@@ -284,14 +290,14 @@ function start(id: string): Promise<void> {
 	return runOperation(id, async () => {
 		await api.startTunnel(id);
 		forgetConnectivity(id);
-	});
+	}, true);
 }
 
 function stop(id: string): Promise<void> {
 	return runOperation(id, async () => {
 		await api.stopTunnel(id);
 		forgetConnectivity(id);
-	});
+	}, true);
 }
 
 function restart(id: string): Promise<void> {
@@ -341,6 +347,7 @@ export interface TunnelsStore extends PollingStore<TunnelsSnapshot> {
 export const tunnels: TunnelsStore = {
 	subscribe: basePolling.subscribe,
 	peek: basePolling.peek,
+	load: basePolling.load,
 	refetch: basePolling.refetch,
 	invalidate: basePolling.invalidate,
 	applyMutationResponse: basePolling.applyMutationResponse,

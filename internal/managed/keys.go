@@ -12,11 +12,11 @@ import (
 func GeneratePrivateKey(ctx context.Context) (string, error) {
 	result, err := exec.Run(ctx, wgBin, "genkey")
 	if err != nil {
-		return "", fmt.Errorf("wg genkey: %w", exec.FormatError(result, err))
+		return "", fmt.Errorf("команда wg genkey не выполнена: %w", exec.FormatError(result, err))
 	}
 	key := strings.TrimSpace(result.Stdout)
 	if key == "" {
-		return "", fmt.Errorf("wg genkey: empty output")
+		return "", fmt.Errorf("команда wg genkey ничего не вывела")
 	}
 	return key, nil
 }
@@ -26,11 +26,11 @@ func DerivePublicKey(ctx context.Context, privateKey string) (string, error) {
 	result, err := exec.RunWithOptions(ctx, wgBin, []string{"pubkey"},
 		exec.Options{Stdin: strings.NewReader(privateKey + "\n")})
 	if err != nil {
-		return "", fmt.Errorf("wg pubkey: %w", exec.FormatError(result, err))
+		return "", fmt.Errorf("команда wg pubkey не выполнена: %w", exec.FormatError(result, err))
 	}
 	key := strings.TrimSpace(result.Stdout)
 	if key == "" {
-		return "", fmt.Errorf("wg pubkey: empty output")
+		return "", fmt.Errorf("команда wg pubkey ничего не вывела")
 	}
 	return key, nil
 }
@@ -39,11 +39,11 @@ func DerivePublicKey(ctx context.Context, privateKey string) (string, error) {
 func GeneratePresharedKey(ctx context.Context) (string, error) {
 	result, err := exec.Run(ctx, wgBin, "genpsk")
 	if err != nil {
-		return "", fmt.Errorf("wg genpsk: %w", exec.FormatError(result, err))
+		return "", fmt.Errorf("команда wg genpsk не выполнена: %w", exec.FormatError(result, err))
 	}
 	key := strings.TrimSpace(result.Stdout)
 	if key == "" {
-		return "", fmt.Errorf("wg genpsk: empty output")
+		return "", fmt.Errorf("команда wg genpsk ничего не вывела")
 	}
 	return key, nil
 }

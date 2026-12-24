@@ -328,6 +328,7 @@ export interface WarpTunnelRef {
 	viaLabel?: string;
 	viaEndpoint?: string;
 	viaRunning?: boolean;
+	startError?: string;
 }
 
 export interface WarpScanRequest {

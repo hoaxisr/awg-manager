@@ -219,6 +219,12 @@ func (f *settingsTreeFiller) fill(v reflect.Value, path string) {
 		f.used[path] = true
 		return
 	}
+	// Сырой JSON (ASC сервера) — свой валидный объект: поэлементная заливка
+	// байтов дала бы неразбираемое поле.
+	if v.Type() == reflect.TypeFor[json.RawMessage]() {
+		v.SetBytes([]byte(fmt.Sprintf(`{"fx":%d}`, f.next())))
+		return
+	}
 	switch v.Kind() {
 	case reflect.Bool:
 		// Всегда true: false не отличить от забытого в DTO поля.

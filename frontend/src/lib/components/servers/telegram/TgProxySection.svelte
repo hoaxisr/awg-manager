@@ -199,9 +199,9 @@
 	async function action(kind: 'start' | 'stop' | 'restart'): Promise<void> {
 		acting = true;
 		try {
-			const st = await api.tgWebProxyAction(kind);
+			await api.tgWebProxyAction(kind);
 			notifications.success(
-				kind === 'restart' ? m.servers_tg_restarted() : st.running ? m.servers_tg_started() : m.servers_tg_stopped(),
+				kind === 'restart' ? m.servers_tg_restarted() : kind === 'start' ? m.servers_tg_started() : m.servers_tg_stopped(),
 			);
 			await changed();
 		} catch (e) {
@@ -392,8 +392,8 @@
 			<button type="button" class="kv-link" onclick={() => (settingsOpen = true)}>{m.servers_tg_settings_btn()}</button>
 			<button type="button" class="kv-link" disabled={checking} onclick={runCheck}>{m.common_check()}</button>
 			<button type="button" class="kv-link" onclick={openEgress}>{m.servers_tg_link_egress()}</button>
-			<button type="button" class="kv-link" disabled={acting} onclick={() => action(status.running ? 'stop' : 'start')}>
-				{status.running ? m.common_stop() : m.common_start()}
+			<button type="button" class="kv-link" disabled={acting} onclick={() => action(overall === 'stopped' ? 'start' : 'stop')}>
+				{overall === 'stopped' ? m.common_start() : m.common_stop()}
 			</button>
 			<button type="button" class="kv-link" disabled={acting} onclick={() => action('restart')}>{m.common_restart()}</button>
 			<button type="button" class="kv-link kv-link-danger" disabled={acting} onclick={() => (resetOpen = true)}>

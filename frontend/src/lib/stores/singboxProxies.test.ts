@@ -51,4 +51,25 @@ describe('singboxProxies', () => {
 		expect(listSpy).toHaveBeenCalledTimes(1);
 		expect(singboxProxies.peek().data?.[0]?.tag).toBe('proxy');
 	});
+
+	it('первая загрузка статуса уже идёт — второй запрос не нужен', async () => {
+		vi.resetModules();
+		const fresh = await import('./singbox');
+		const { singboxProxies: proxies } = await import('./singboxProxies');
+		const { api: freshApi } = await import('$lib/api/client');
+		let answer = (_s: SingboxStatus) => {};
+		const statusSpy = vi
+			.spyOn(freshApi, 'singboxGetStatus')
+			.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+		const listSpy = vi.spyOn(freshApi, 'singboxRouterListProxies').mockResolvedValue({ groups: [] });
+		const unsubscribe = fresh.singboxStatus.subscribe(() => {});
+
+		const done = proxies.refetch();
+		answer(makeStatus({ installed: true, running: true }));
+		await done;
+
+		expect(statusSpy).toHaveBeenCalledTimes(1);
+		expect(listSpy).toHaveBeenCalledTimes(1);
+		unsubscribe();
+	});
 });

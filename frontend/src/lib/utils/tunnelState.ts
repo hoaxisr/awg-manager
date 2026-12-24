@@ -96,7 +96,9 @@ function noReply(t: StateInput, now: number): TunnelState {
 function runningState(t: StateInput, conn: Connectivity | undefined, now: number): TunnelState {
 	if (t.pingCheck?.status === 'recovering') {
 		const count = t.pingCheck.restartCount;
-		return make('connecting', count > 0 ? m.tunnel_state_reason_restart({ count }) : m.tunnel_state_reason_lost());
+		if (count <= 0) return make('connecting', m.tunnel_state_reason_lost());
+		// Kernel-туннель мониторинг не перезапускает (#1474): это счётчик попыток.
+		return make('connecting', t.backend === 'kernel' ? m.tunnel_state_reason_attempt({ count }) : m.tunnel_state_reason_restart({ count }));
 	}
 	const stamp = handshakeStamp(t);
 	const fresh = now - stamp < HANDSHAKE_FRESH_MS;

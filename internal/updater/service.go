@@ -108,6 +108,11 @@ func (s *Service) SetDownloader(dl Downloader) {
 
 // Start begins periodic update checks.
 func (s *Service) Start() {
+	// Отказ после prerm: демона остановил opkg, а этот процесс поднял скрипт
+	// установки — причину видно только из журнала.
+	if f, failed := takeUpgradeFailure(); failed {
+		s.setUpgradeFailure(f)
+	}
 	go s.run()
 }
 
@@ -204,7 +209,9 @@ func (s *Service) GetCached() *UpdateInfo {
 			CurrentVersion: s.version,
 		}
 	}
-	return s.cached
+	// Копия: Checking в кэше меняет следующая проверка.
+	info := *s.cached
+	return &info
 }
 
 // CheckNow triggers an immediate check and returns the result.
@@ -225,8 +232,9 @@ func (s *Service) CheckNow(ctx context.Context) *UpdateInfo {
 	// the next "Что нового" click hits the repo server for fresh content.
 	s.changelog.Invalidate()
 
+	cached := *info // копия: см. GetCached
 	s.mu.Lock()
-	s.cached = info
+	s.cached = &cached
 	s.mu.Unlock()
 
 	return info
@@ -258,60 +266,70 @@ func (s *Service) DownloadPackage(ctx context.Context, channel, packageName stri
 	return downloadPackage(ctx, downloadURL, pkg.SHA256, packageName, s.downloader)
 }
 
-// ApplyUpgrade downloads and installs the update from the entware repo.
-// Returns error if upgrade is already in progress or no download URL cached.
-func (s *Service) ApplyUpgrade(ctx context.Context) error {
+// ApplyUpgrade ставит обновление, найденное последней проверкой. version —
+// версия, которую подтвердил человек; фоновая проверка могла найти уже другую,
+// тогда ErrVersionChanged. Пустая version — поставить ту, что есть. Проверка не
+// нашла никакой (упала или ещё не шла) — ErrCheckRequired.
+func (s *Service) ApplyUpgrade(ctx context.Context, version string) error {
+	info := s.GetCached()
+	if version != "" && info.LatestVersion != "" && info.LatestVersion != version {
+		return ErrVersionChanged
+	}
+	return s.applyUpgrade(ctx, info)
+}
+
+// applyUpgrade скачивает и ставит ровно info, что бы ни оказалось в кэше.
+func (s *Service) applyUpgrade(ctx context.Context, info *UpdateInfo) error {
 	// Восстановление и opkg с его postinst боролись бы за одни и те же данные.
 	if s.isRestoring() {
 		return ErrRestoreInProgress
+	}
+	if info.DownloadURL == "" {
+		return ErrCheckRequired
 	}
 	s.mu.Lock()
 	if s.upgrading {
 		s.mu.Unlock()
 		return ErrUpgradeInProgress
 	}
-
-	var downloadURL, wantSHA256 string
-	if s.cached != nil {
-		downloadURL = s.cached.DownloadURL
-		wantSHA256 = s.cached.SHA256
-	}
-	if downloadURL == "" {
-		s.mu.Unlock()
-		return fmt.Errorf("no download URL available, run check first")
-	}
 	s.upgrading = true
 	s.failure = UpgradeFailure{}
 	s.mu.Unlock()
-	if err := upgradeWithDownloader(ctx, downloadURL, wantSHA256, s.downloader, s.snapshotBeforeInstall, s.onUpgradeExit); err != nil {
-		s.mu.Lock()
-		s.upgrading = false
-		s.mu.Unlock()
+
+	// Флаг живёт, пока жив скрипт установки: снимает его onUpgradeExit, а если
+	// до запуска скрипта не дошло — здесь.
+	started := false
+	defer func() {
+		if !started {
+			s.clearUpgrading()
+		}
+	}()
+	if err := upgradeWithDownloader(ctx, info.DownloadURL, info.LatestVersion, info.SHA256, s.downloader, s.snapshotBeforeInstall, s.onUpgradeExit); err != nil {
 		return err
 	}
-	// On success opkg restarts this daemon, so the flag never needs manual
-	// clearing. But if the detached install fails silently (opkg lock, disk
-	// full), the flag would otherwise stay set forever and every later apply
-	// would return ErrUpgradeInProgress until a manual restart. Give the
-	// install a generous window, then re-allow retries.
-	time.AfterFunc(10*time.Minute, func() {
-		s.mu.Lock()
-		s.upgrading = false
-		s.mu.Unlock()
-	})
+	started = true
 	return nil
 }
 
+func (s *Service) clearUpgrading() {
+	s.mu.Lock()
+	s.upgrading = false
+	s.mu.Unlock()
+}
+
 // onUpgradeExit — итог скрипта установки, который демон дождался. Ненулевой
-// код при живом демоне значит, что opkg отказал до prerm и старая версия
+// код при живом демоне значит, что до prerm дело не дошло и старая версия
 // продолжает работать: причину берём из лога установки и отдаём в UI.
 func (s *Service) onUpgradeExit(err error) {
 	if err == nil {
+		s.clearUpgrading()
 		return
 	}
-	raw, _ := os.ReadFile(upgradeLogPath)
-	f := UpgradeFailure{Reason: upgradeFailureReason(string(raw)), At: time.Now()}
-	f.Hint = upgradeFailureHint(f.Reason)
+	f, _ := takeUpgradeFailure()
+	s.setUpgradeFailure(f)
+}
+
+func (s *Service) setUpgradeFailure(f UpgradeFailure) {
 	s.mu.Lock()
 	s.upgrading = false
 	s.failure = f

@@ -4,9 +4,10 @@
 	import { Button } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifyActionFailure } from '$lib/utils/failure';
-	import type { ManagedServerExport, RestoreOutcome } from '$lib/types';
+	import { restoreOutcomeText } from './restoreOutcome';
+	import type { ManagedServerDriftResponse, RestoreOutcome } from '$lib/types';
 
-	let drift = $state<ManagedServerExport[]>([]);
+	let drift = $state<ManagedServerDriftResponse['drift']>([]);
 	let restoring = $state(false);
 	let lastResult = $state<RestoreOutcome[] | null>(null);
 
@@ -20,6 +21,16 @@
 	}
 
 	onMount(refresh);
+
+	const RESTORED: RestoreOutcome['action'][] = ['created', 'merged', 'renamed'];
+
+	function resultTitle(outcomes: RestoreOutcome[]): string {
+		const restored = outcomes.filter((r) => RESTORED.includes(r.action)).length;
+		if (restored === outcomes.length) return m.servers_drift_done();
+		return restored === 0
+			? m.servers_drift_none()
+			: m.servers_drift_partial({ restored, total: outcomes.length });
+	}
 
 	async function restore() {
 		restoring = true;
@@ -49,9 +60,14 @@
 
 {#if lastResult}
 	<div class="drift-result">
-		{m.servers_drift_done()}
+		{resultTitle(lastResult)}
 		{#each lastResult as r}
-			<span class="drift-pill drift-{r.action}">{r.name}: {r.action}</span>
+			<span class="drift-pill drift-{r.action}">{restoreOutcomeText(r)}</span>
+		{/each}
+		{#each lastResult as r}
+			{#each [...(r.conflicts ?? []), r.error, r.warning].filter(Boolean) as reason}
+				<div class="drift-warning">{r.newName ?? r.name}: {reason}</div>
+			{/each}
 		{/each}
 	</div>
 {/if}
@@ -77,11 +93,15 @@
 		margin-top: 0.25rem;
 	}
 	.drift-result {
-		margin: 0.5rem 0;
+		margin: 0.5rem 0 1rem;
 		display: flex;
 		gap: 0.5rem;
 		flex-wrap: wrap;
 		font-size: 0.8125rem;
+	}
+	.drift-warning {
+		flex-basis: 100%;
+		color: var(--color-warning);
 	}
 	.drift-pill {
 		padding: 0.125rem 0.5rem;

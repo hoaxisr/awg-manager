@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => {
-	const fns: Record<string, ReturnType<typeof vi.fn>> = {};
+	const fns: Record<string, ReturnType<typeof vi.fn<(...args: never[]) => unknown>>> = {};
 	// Неназванные методы отвечают пустым списком: панель читает их десятками.
 	const api = new Proxy(fns, { get: (t, name: string) => (t[name] ??= vi.fn(async () => [])) });
 	return { api };
@@ -89,7 +89,7 @@ describe('ExpertPanel: правка прошла, список не перечи
 		await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 2 })));
 		await waitFor(() => expect(said(error)).toContain(outdated));
 		await settled();
-		expect(h.api.singboxRouterDeleteRule).toHaveBeenCalledExactlyOnceWith(1);
+		expect(h.api.singboxRouterDeleteRule).toHaveBeenCalledExactlyOnceWith(1, rule('b.example'));
 		expect(h.api.singboxRouterMoveRule).not.toHaveBeenCalled();
 
 		down = null;
@@ -140,7 +140,7 @@ describe('ExpertPanel: правка прошла, список не перечи
 
 		await fireEvent.click(within(dialog).getByRole('button', { name: m.common_save() }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-		expect(h.api.singboxRouterUpdateDNSRewrite).toHaveBeenCalledExactlyOnceWith(1, { pattern: 'tv.lan', ips: ['10.0.0.9'] });
+		expect(h.api.singboxRouterUpdateDNSRewrite).toHaveBeenCalledExactlyOnceWith(1, { pattern: 'tv.lan', ips: ['10.0.0.9'] }, rewrite('tv.lan'));
 	});
 });
 
@@ -153,4 +153,47 @@ it('правке отказано, но она успела пройти — с�
 	await waitFor(() => expect(said(error)).toEqual([m.sb_router_common_error({ message: 'роутер не ответил вовремя' })]));
 	await waitFor(() => expect(screen.queryByText(/b\.example/)).toBeNull());
 	expect(screen.queryAllByText(/c\.example/)).not.toHaveLength(0);
+});
+
+// Мутация: не двигать строку до ответа сервера.
+it('стрелка вверх дважды подряд — правило поднимается на две строки', async () => {
+	let answer = () => {};
+	const answered = new Promise<void>((r) => (answer = r));
+	h.api.singboxRouterMoveRule = vi.fn(async (from: number, to: number) => {
+		await answered;
+		rules.splice(to, 0, ...rules.splice(from, 1));
+	});
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 2 })));
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 1 })));
+	answer();
+	await waitFor(() => expect(h.api.singboxRouterMoveRule).toHaveBeenCalledTimes(2));
+	expect(h.api.singboxRouterMoveRule.mock.calls).toEqual([[2, 1, rule('c.example')], [1, 0, rule('c.example')]]);
+	await settled();
+	expect(rules).toEqual([rule('c.example'), rule('a.example'), rule('b.example')]);
+	expect(error).not.toHaveBeenCalled();
+});
+
+// Мутация: выкладывать на экран чтение, закончившееся под ждущей правкой.
+it('стрелка дважды, пока идёт чужое чтение, — строка не возвращается, обе правки проходят', async () => {
+	h.api.singboxRouterMoveRule = vi.fn(async (from: number, to: number) => void rules.splice(to, 0, ...rules.splice(from, 1)));
+	const answer = h.api.singboxRouterListRules;
+	let release = () => {};
+	h.api.singboxRouterListRules = vi.fn(() => new Promise((r) => (release = () => r(answer()))));
+	void singboxRouter.loadAll();
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 2 })));
+	let applied = () => {};
+	h.api.singboxRouterMoveRule.mockImplementationOnce(async (from: number, to: number) => {
+		await new Promise<void>((r) => (applied = r));
+		rules.splice(to, 0, ...rules.splice(from, 1));
+	});
+	h.api.singboxRouterListRules = answer;
+	release();
+	await waitFor(() => expect(h.api.singboxRouterMoveRule).toHaveBeenCalledOnce());
+	await fireEvent.click(button(m.sb_router_table_move_up_aria({ n: 1 })));
+	applied();
+	await waitFor(() => expect(h.api.singboxRouterMoveRule).toHaveBeenCalledTimes(2));
+	expect(h.api.singboxRouterMoveRule.mock.calls).toEqual([[2, 1, rule('c.example')], [1, 0, rule('c.example')]]);
+	await settled();
+	expect(rules).toEqual([rule('c.example'), rule('a.example'), rule('b.example')]);
+	expect(error).not.toHaveBeenCalled();
 });

@@ -153,6 +153,7 @@ type Manager struct {
 	backendDialsInFlight int
 	pendingGlobalCost    int64
 	pendingGlobalItems   int64
+	budgetWait           chan struct{}
 	closed               bool
 	stop                 chan struct{}
 	done                 chan struct{}
@@ -378,6 +379,7 @@ func (m *Manager) createLocked(token, clientIP string, body []byte) (CreateResul
 		limits:        limits,
 		timeouts:      m.config.Timeouts,
 		budget:        m.changePendingBudget,
+		budgetFreed:   m.pendingBudgetFreed,
 		onFinished:    m.sessionFinished,
 		acquireStream: func() bool { return m.acquireStream(entry.profile) },
 		onBackendDialFinished: func(failed bool) {
@@ -645,6 +647,12 @@ func (m *Manager) changePendingBudget(
 			} else {
 				itemLimit -= reserveItems * sessions
 			}
+			// Загрузки ждут места и занимают его сразу, как освободится; отправка
+			// повторяет попытку реже и ждёт не дольше 30 с. Четверть — только ей.
+			if class == pendingDownlink {
+				costLimit -= costLimit / 4
+				itemLimit -= itemLimit / 4
+			}
 		}
 		if costDelta > costLimit || m.pendingGlobalCost > int64(costLimit-costDelta) {
 			m.limitHits.Add(1)
@@ -660,7 +668,22 @@ func (m *Manager) changePendingBudget(
 	if m.pendingGlobalCost < 0 || m.pendingGlobalItems < 0 {
 		panic("negative global pending budget")
 	}
+	if m.budgetWait != nil && (costDelta < 0 || itemDelta < 0) {
+		close(m.budgetWait)
+		m.budgetWait = nil
+	}
 	return true
+}
+
+// pendingBudgetFreed отдаёт канал, который закроется при следующем освобождении
+// общего бюджета.
+func (m *Manager) pendingBudgetFreed() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.budgetWait == nil {
+		m.budgetWait = make(chan struct{})
+	}
+	return m.budgetWait
 }
 
 func (m *Manager) releaseUnusedBootstrapLocked(value *bootstrap) {

@@ -339,6 +339,21 @@ func TestProtonSwitch_HoldsAccountLock(t *testing.T) {
 	}
 }
 
+func TestProtonSwitch_RefusedOnExpiredKey(t *testing.T) {
+	s, _, tun := protonConnected(t)
+	addProtonTunnel(s, tun)
+	swap := ApplyRequest{Action: "swap", Provider: ProviderProton, Mode: TargetNative, TargetID: "pv1", Endpoint: "203.0.113.20:51820"}
+	s.d.Now = func() time.Time { return time.Unix(protonFar+1, 0) }
+	_, err := s.Apply(context.Background(), swap)
+	if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "Сменить ключ") || len(tun.swaps) != 0 {
+		t.Fatalf("сервер сменён на истёкшем ключе: правок %d, %v", len(tun.swaps), err)
+	}
+	s.d.Now = func() time.Time { return time.Unix(protonFar-1, 0) }
+	if _, err := s.Apply(context.Background(), swap); err != nil || len(tun.swaps) != 1 {
+		t.Fatalf("действующий ключ: правок %d, %v", len(tun.swaps), err)
+	}
+}
+
 func TestProtonCreate_RefusedOnExpiredKey(t *testing.T) {
 	s, _, tun := protonConnected(t)
 	s.d.Now = func() time.Time { return time.Unix(protonFar+1, 0) }

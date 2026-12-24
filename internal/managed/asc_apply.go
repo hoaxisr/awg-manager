@@ -2,11 +2,13 @@ package managed
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	crand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"strings"
@@ -29,13 +31,13 @@ type ASCValidationError struct {
 
 func (e ASCValidationError) Error() string {
 	if len(e.Issues) == 0 {
-		return "invalid ASC parameters"
+		return "неверные параметры обфускации"
 	}
 	parts := make([]string, 0, len(e.Issues))
 	for _, i := range e.Issues {
 		parts = append(parts, fmt.Sprintf("%s %s", i.Field, i.Message))
 	}
-	return "invalid ASC parameters: " + strings.Join(parts, "; ")
+	return "неверные параметры обфускации: " + strings.Join(parts, "; ")
 }
 
 func (e *ASCValidationError) add(field, message string) {
@@ -54,7 +56,7 @@ func extractASCSignatures(raw json.RawMessage) (i1, i2, i3, i4, i5 string, _ err
 		}
 		var s string
 		if err := json.Unmarshal(v, &s); err != nil {
-			return "", fmt.Errorf("asc param %s must be a string", key)
+			return "", fmt.Errorf("параметр обфускации %s должен быть строкой", key)
 		}
 		return s, nil
 	}
@@ -72,7 +74,7 @@ func extractASCSignatures(raw json.RawMessage) (i1, i2, i3, i4, i5 string, _ err
 func stripASCSignatures(raw json.RawMessage) (json.RawMessage, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return nil, fmt.Errorf("parse ASC params: %w", err)
+		return nil, fmt.Errorf("параметры обфускации не разобраны: %w", err)
 	}
 	delete(obj, "i1")
 	delete(obj, "i2")
@@ -93,18 +95,22 @@ func isASCRequiredValueEmpty(v json.RawMessage) bool {
 	return false
 }
 
+// ascMissing — нет обязательного поля; как и тексты getASCPositiveNumber, идёт в
+// ASCValidationError после имени поля.
+const ascMissing = "не задан"
+
 func getASCPositiveNumber(obj map[string]json.RawMessage, key string) (float64, error) {
 	v, ok := obj[key]
 	if !ok || isASCRequiredValueEmpty(v) {
-		return 0, fmt.Errorf("ASC parameter %s is required", key)
+		return 0, errors.New(ascMissing)
 	}
 
 	var n float64
 	if err := json.Unmarshal(v, &n); err != nil {
-		return 0, fmt.Errorf("ASC parameter %s must be a number", key)
+		return 0, errors.New("должен быть числом")
 	}
 	if n <= 0 {
-		return 0, fmt.Errorf("ASC parameter %s must be greater than zero", key)
+		return 0, errors.New("должен быть больше нуля")
 	}
 	return n, nil
 }
@@ -150,14 +156,19 @@ func isASCDisabledState(obj map[string]json.RawMessage) bool {
 	return true
 }
 
+func isASCDisabledRaw(raw json.RawMessage) bool {
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(raw, &obj) == nil && isASCDisabledState(obj)
+}
+
 func validateASCParamsRequired(raw json.RawMessage) error {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return fmt.Errorf("parse ASC params: %w", err)
+		return fmt.Errorf("параметры обфускации не разобраны: %w", err)
 	}
 	if len(obj) == 0 {
 		return ASCValidationError{Issues: []ASCValidationIssue{
-			{Field: "asc", Message: "payload is empty"},
+			{Field: "набор", Message: "пуст"},
 		}}
 	}
 
@@ -170,7 +181,7 @@ func validateASCParamsRequired(raw json.RawMessage) error {
 		}
 		var s string
 		if err := json.Unmarshal(v, &s); err != nil {
-			return fmt.Errorf("asc param %s must be a string", k)
+			return fmt.Errorf("параметр обфускации %s должен быть строкой", k)
 		}
 	}
 
@@ -184,20 +195,14 @@ func validateASCParamsRequired(raw json.RawMessage) error {
 	for _, key := range numFields {
 		n, err := getASCPositiveNumber(obj, key)
 		if err != nil {
-			if strings.Contains(err.Error(), "required") {
-				verr.add(key, "is required")
-			} else if strings.Contains(err.Error(), "must be a number") {
-				verr.add(key, "must be a number")
-			} else {
-				verr.add(key, "must be greater than zero")
-			}
+			verr.add(key, err.Error())
 			continue
 		}
 		nums[key] = n
 	}
 	if len(verr.Issues) == 0 || (nums["jmin"] > 0 && nums["jmax"] > 0) {
 		if nums["jmax"] <= nums["jmin"] {
-			verr.add("jmax", "must be greater than jmin")
+			verr.add("jmax", "должен быть больше jmin")
 		}
 	}
 
@@ -205,12 +210,12 @@ func validateASCParamsRequired(raw json.RawMessage) error {
 	for _, key := range requiredText {
 		v, ok := obj[key]
 		if !ok || isASCRequiredValueEmpty(v) {
-			verr.add(key, "is required")
+			verr.add(key, ascMissing)
 			continue
 		}
 		var text string
 		if err := json.Unmarshal(v, &text); err != nil || strings.TrimSpace(text) == "" {
-			verr.add(key, "is required")
+			verr.add(key, ascMissing)
 		}
 	}
 
@@ -218,22 +223,10 @@ func validateASCParamsRequired(raw json.RawMessage) error {
 	_, hasS4 := obj["s4"]
 	if hasS3 || hasS4 {
 		if _, err := getASCPositiveNumber(obj, "s3"); err != nil {
-			if strings.Contains(err.Error(), "required") {
-				verr.add("s3", "is required")
-			} else if strings.Contains(err.Error(), "must be a number") {
-				verr.add("s3", "must be a number")
-			} else {
-				verr.add("s3", "must be greater than zero")
-			}
+			verr.add("s3", err.Error())
 		}
 		if _, err := getASCPositiveNumber(obj, "s4"); err != nil {
-			if strings.Contains(err.Error(), "required") {
-				verr.add("s4", "is required")
-			} else if strings.Contains(err.Error(), "must be a number") {
-				verr.add("s4", "must be a number")
-			} else {
-				verr.add("s4", "must be greater than zero")
-			}
+			verr.add("s4", err.Error())
 		}
 	}
 
@@ -256,49 +249,50 @@ func (s *Service) generateDefaultASCParams(mode string) (json.RawMessage, error)
 	return generateASCParamsRaw(extended, hRanges, rand.NewSource(time.Now().UnixNano()))
 }
 
-func (s *Service) applyASCParams(ctx context.Context, iface query.Confirmed, raw json.RawMessage) error {
+// ascDisabled — ASC сервера без обфускации: в записи он значит «обфускации
+// нет», а пустое поле — «неизвестно».
+var ascDisabled = json.RawMessage(`{"jc":0,"jmin":0,"jmax":0,"s1":0,"s2":0,"h1":"","h2":"","h3":"","h4":""}`)
+
+// applyASCParams применяет ASC и сверяет чтением. applied — отправленное на
+// роутер (без I1–I5, с сохранёнными параметрами 3.x) для записи сервера; оно
+// не пустое и при ErrASCUnverified — решает вызывающий.
+func (s *Service) applyASCParams(ctx context.Context, iface query.Confirmed, raw json.RawMessage) (applied json.RawMessage, err error) {
 	ifaceName := iface.Name()
 	if err := validateASCParamsRequired(raw); err != nil {
-		return err
+		return nil, err
 	}
 
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return fmt.Errorf("parse ASC params: %w", err)
+		return nil, fmt.Errorf("параметры обфускации не разобраны: %w", err)
 	}
 
 	if isASCDisabledState(obj) {
 		if err := s.rciClearASCParams(ctx, iface); err != nil {
-			return fmt.Errorf("clear ASC params: %w (%w)", err, ErrASCNotApplied)
+			return nil, fmt.Errorf("%w: %w", ErrASCNotApplied, err)
 		}
-		if err := s.verifyASCParamsApplied(ctx, ifaceName, raw); err != nil {
-			return err
-		}
-		return nil
+		return ascDisabled, s.verifyASCParamsApplied(ctx, ifaceName, raw)
 	}
 
 	stripped, err := stripASCSignatures(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Форма managed шлёт только поля 2.0, а запись без 3.x их снимает (5.02.A.11).
 	if s.queries == nil || s.queries.WGServers == nil {
-		return fmt.Errorf("cannot read ASC params: WGServers query store is not initialized")
+		return nil, fmt.Errorf("cannot read ASC params: WGServers query store is not initialized")
 	}
 	current, err := s.queries.WGServers.ASC3Fields(ctx, ifaceName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if stripped, err = ndms.KeepASC3(stripped, current); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.rciSetASCParams(ctx, iface, stripped); err != nil {
-		return fmt.Errorf("set ASC params: %w (%w)", err, ErrASCNotApplied)
+		return nil, fmt.Errorf("%w: %w", ErrASCNotApplied, err)
 	}
-	if err := s.verifyASCParamsApplied(ctx, ifaceName, raw); err != nil {
-		return err
-	}
-	return nil
+	return stripped, s.verifyASCParamsApplied(ctx, ifaceName, raw)
 }
 
 // hasASC3 — в ASC есть параметры 3.x (снимок сервера 3.1).
@@ -384,6 +378,26 @@ func normalizeASCForCompare(raw json.RawMessage) (map[string]string, bool, error
 	return out, disabled, nil
 }
 
+// sameASC — одни ли это параметры, как бы ни были записаны (число или строка,
+// опущенное поле или ноль). Пустое — «неизвестно», ничему не равно.
+func sameASC(a, b json.RawMessage) bool {
+	am, aOff, aErr := normalizeASCForCompare(a)
+	bm, bOff, bErr := normalizeASCForCompare(b)
+	if aErr != nil || bErr != nil || aOff != bOff {
+		return false
+	}
+	return aOff || ascCovers(am, bm) && ascCovers(bm, am)
+}
+
+func ascCovers(want, actual map[string]string) bool {
+	for k, v := range want {
+		if cmp.Or(actual[k], "0") != cmp.Or(v, "0") {
+			return false
+		}
+	}
+	return true
+}
+
 func isDisabledReadback(actual map[string]string) bool {
 	for _, k := range []string{"jc", "jmin", "jmax", "s1", "s2"} {
 		if actual[k] != "0" && actual[k] != "" {
@@ -406,7 +420,7 @@ func isDisabledReadback(actual map[string]string) bool {
 func (s *Service) verifyASCParamsApplied(ctx context.Context, ifaceName string, requested json.RawMessage) error {
 	want, wantDisabled, err := normalizeASCForCompare(requested)
 	if err != nil {
-		return fmt.Errorf("normalize requested ASC: %w", err)
+		return fmt.Errorf("параметры обфускации не разобраны: %w", err)
 	}
 	if s.queries == nil || s.queries.WGServers == nil {
 		return fmt.Errorf("cannot verify ASC params: WGServers query store is not initialized")
@@ -442,7 +456,7 @@ func (s *Service) verifyASCParamsApplied(ctx context.Context, ifaceName string, 
 		return fmt.Errorf("%w: %v", ErrASCUnverified, readErr)
 	}
 	if !ascReadbackMatches(want, wantDisabled, actual) {
-		return fmt.Errorf("%w: want=%v got=%v", ErrASCNotApplied, want, actual)
+		return fmt.Errorf("%w: %s", ErrASCNotApplied, ascMismatch(want, actual))
 	}
 	return nil
 }
@@ -457,7 +471,7 @@ var ErrASCUnverified = errors.New("роутер принял запись ASC, �
 // поэлементно, а при обрыве транспорта запись могла пройти без ответа — часть
 // могла примениться, и правка публикует изменение, хоть и отвечает отказом
 // (F601). Отказы ДО записи этим не помечаются.
-var ErrASCNotApplied = errors.New("ASC params were not applied by router")
+var ErrASCNotApplied = errors.New("роутер не применил параметры обфускации")
 
 // ascUnverified — err несёт ErrASCUnverified: шаг не провален (R44), в журнал
 // уходит предупреждение. Прочие ошибки — false, решает вызывающий.
@@ -497,4 +511,21 @@ func ascReadbackMatches(want map[string]string, wantDisabled bool, actual map[st
 		}
 	}
 	return true
+}
+
+// ascMismatch — несовпавшие поля сверки «поле: отправлено/прочитано». Ошибка
+// уходит в журнал, ответ API и MCP, поэтому ключ защиты заголовков — без
+// значения.
+func ascMismatch(want, actual map[string]string) string {
+	var diff []string
+	for _, k := range slices.Sorted(maps.Keys(want)) {
+		switch {
+		case actual[k] == want[k]:
+		case k == "header-protection-key":
+			diff = append(diff, k)
+		default:
+			diff = append(diff, fmt.Sprintf("%s: %q/%q", k, want[k], actual[k]))
+		}
+	}
+	return strings.Join(diff, ", ")
 }

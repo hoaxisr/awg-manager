@@ -153,7 +153,7 @@ type CreateServerRequestDTO struct {
 	Mask        string `json:"mask" example:"255.255.255.0"`
 	ListenPort  int    `json:"listenPort" example:"51821"`
 	Description string `json:"description,omitempty" example:"My WG Server"`
-	Endpoint    string `json:"endpoint,omitempty" example:"203.0.113.42:51821"`
+	Endpoint    string `json:"endpoint,omitempty" example:"203.0.113.42"`
 	DNS         string `json:"dns,omitempty" example:"8.8.8.8"`
 	MTU         int    `json:"mtu,omitempty" example:"1420"`
 	GenerateASC *bool  `json:"generateAsc,omitempty" example:"true"`
@@ -166,7 +166,7 @@ type UpdateServerRequestDTO struct {
 	Mask        string  `json:"mask" example:"255.255.255.0"`
 	ListenPort  int     `json:"listenPort" example:"51821"`
 	Description *string `json:"description,omitempty" example:"My WG Server"`
-	Endpoint    *string `json:"endpoint,omitempty" example:"203.0.113.42:51821"`
+	Endpoint    *string `json:"endpoint,omitempty" example:"203.0.113.42"`
 	DNS         *string `json:"dns,omitempty" example:"8.8.8.8"`
 	MTU         *int    `json:"mtu,omitempty" example:"1420"`
 }
@@ -184,12 +184,16 @@ func isValidWGKey(key string) bool {
 // ключей пиров. Он же — схема swagger: зеркала рядом нет, поле ответа не
 // разойдётся с документацией (F291).
 type ManagedServerDTO struct {
-	InterfaceName string   `json:"interfaceName"`
-	Description   string   `json:"description,omitempty"`
-	Address       string   `json:"address"`
-	Mask          string   `json:"mask"`
-	ListenPort    int      `json:"listenPort"`
-	Endpoint      string   `json:"endpoint,omitempty"`
+	InterfaceName string `json:"interfaceName"`
+	Description   string `json:"description,omitempty"`
+	Address       string `json:"address"`
+	Mask          string `json:"mask"`
+	ListenPort    int    `json:"listenPort"`
+	Endpoint      string `json:"endpoint,omitempty"`
+	KeenDNSDomain string `json:"keenDnsDomain,omitempty"`
+	// KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+	// тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+	KeenDNSDirect bool     `json:"keenDnsDirect,omitempty"`
 	DNS           string   `json:"dns,omitempty"`
 	MTU           int      `json:"mtu,omitempty"`
 	NATEnabled    bool     `json:"natEnabled"`
@@ -262,6 +266,14 @@ func toManagedServerResponse(s *storage.ManagedServer, foreign []string) *Manage
 	}
 }
 
+// serverResponse — DTO сервера вместе с именем KeenDNS, по которому генератор
+// .conf выбирает адрес для клиентов.
+func (h *ManagedServerHandler) serverResponse(ctx context.Context, s *storage.ManagedServer, foreign []string) *ManagedServerDTO {
+	dto := toManagedServerResponse(s, foreign)
+	dto.KeenDNSDomain, dto.KeenDNSDirect = h.svc.KeenDNSName(ctx)
+	return dto
+}
+
 // ManagedServerHandler handles managed WireGuard server operations.
 type ManagedServerHandler struct {
 	svc     managed.ManagedServerService
@@ -321,7 +333,7 @@ func (h *ManagedServerHandler) getManagedList(ctx context.Context) []*ManagedSer
 	servers := h.svc.List()
 	out := make([]*ManagedServerDTO, 0, len(servers))
 	for i := range servers {
-		out = append(out, toManagedServerResponse(&servers[i], h.foreignACLsFor(ctx, servers[i].InterfaceName)))
+		out = append(out, h.serverResponse(ctx, &servers[i], h.foreignACLsFor(ctx, servers[i].InterfaceName)))
 	}
 	return out
 }
@@ -622,7 +634,7 @@ func (h *ManagedServerHandler) Get(w http.ResponseWriter, r *http.Request, id st
 		response.Error(w, err.Error(), "NOT_FOUND")
 		return
 	}
-	response.Success(w, toManagedServerResponse(server, h.foreignACLsFor(r.Context(), server.InterfaceName)))
+	response.Success(w, h.serverResponse(r.Context(), server, h.foreignACLsFor(r.Context(), server.InterfaceName)))
 }
 
 // Stats returns runtime statistics for one managed server's peers.
@@ -685,7 +697,7 @@ func (h *ManagedServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.svc.InvalidateCache(server.InterfaceName)
-	response.Success(w, toManagedServerResponse(server, nil))
+	response.Success(w, h.serverResponse(r.Context(), server, nil))
 	h.publishServerUpdated()
 }
 

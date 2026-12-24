@@ -66,7 +66,12 @@
 			'server',
 		);
 		if (!res.ok) return;
-		notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
+		const made = res.value.tunnel;
+		if (made?.startError) {
+			notifications.warning(m.warpscout_created_not_started({ name: made.name, reason: made.startError }));
+		} else {
+			notifications.success(req.action === 'create' ? m.proton_created() : m.proton_switched());
+		}
 		if (req.enableAutopilot && !res.value.profileId) {
 			notifications.warning(m.freevpn_watch_not_enabled({ name: res.value.tunnel?.name || 'ProtonVPN' }));
 		}

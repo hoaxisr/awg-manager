@@ -1,0 +1,157 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, apiFor, coreFetch, onAuthLoss, type AuthLoss } from './core';
+
+const fetchMock = vi.fn();
+const sockets: string[] = [];
+
+class FakeSocket {
+	constructor(public url: string) {
+		sockets.push(url);
+	}
+}
+
+beforeEach(() => {
+	vi.stubGlobal('fetch', fetchMock);
+	vi.stubGlobal('WebSocket', FakeSocket);
+	vi.stubGlobal('location', { protocol: 'http:', host: '192.168.1.1:2222' });
+});
+
+afterEach(() => {
+	fetchMock.mockReset();
+	sockets.length = 0;
+	vi.unstubAllGlobals();
+});
+
+function answer(status: number, body: string | null) {
+	fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+}
+
+const failure = (p: Promise<unknown>) =>
+	p.then(
+		() => expect.unreachable('ожидался отказ'),
+		(e: unknown) => e,
+	);
+
+describe('coreFetch', () => {
+	it('returns the bare body', async () => {
+		answer(200, '{"note":"hi"}');
+		expect(await coreFetch('/api/settings')).toEqual({ note: 'hi' });
+		const [url, init] = fetchMock.mock.calls[0];
+		expect(url).toBe('/api/settings');
+		expect(init).toMatchObject({ method: 'GET', credentials: 'same-origin' });
+		expect(init.body).toBeUndefined();
+	});
+
+	// Строки — из теста `error_body_omits_empty_details` (rust/crates/awgm-proto/src/error.rs).
+	it('reads the flat error body of the core', async () => {
+		answer(404, '{"code":"not_found","message":"нет"}');
+		const bare = await failure(coreFetch('/api/x'));
+		expect(bare).toBeInstanceOf(ApiError);
+		expect(bare).toMatchObject({ code: 'not_found', message: 'нет', status: 404, details: undefined });
+
+		answer(404, '{"code":"not_found","message":"нет","details":{"capability":"ndms.write"}}');
+		expect(await failure(coreFetch('/api/x'))).toMatchObject({
+			code: 'not_found',
+			message: 'нет',
+			status: 404,
+			details: { capability: 'ndms.write' },
+		});
+	});
+
+	it('calls onAuthLoss for auth_required and session_expired, not for auth_failed', async () => {
+		const seen: AuthLoss[] = [];
+		const off = onAuthLoss((why) => seen.push(why));
+		try {
+			for (const code of ['auth_required', 'auth_failed', 'session_expired']) {
+				answer(401, JSON.stringify({ code, message: 'm' }));
+				expect(await failure(coreFetch('/api/x'))).toMatchObject({ code, status: 401 });
+			}
+			expect(seen).toEqual(['auth_required', 'session_expired']);
+		} finally {
+			off();
+		}
+		answer(401, '{"code":"auth_required","message":"m"}');
+		await failure(coreFetch('/api/x'));
+		expect(seen).toHaveLength(2);
+	});
+
+	it('returns undefined on 204', async () => {
+		answer(204, null);
+		expect(await coreFetch('/api/x', { method: 'DELETE' })).toBeUndefined();
+	});
+
+	it('returns undefined on 202 without a body', async () => {
+		answer(202, '');
+		expect(await coreFetch('/api/modules/update', { method: 'POST' })).toBeUndefined();
+	});
+
+	it('unparsable error body becomes bad_response', async () => {
+		for (const body of ['<html>', '', 'null', '{"code":"x"}', '{"error":{"code":"x","message":"m"}}']) {
+			answer(502, body);
+			const err = await failure(coreFetch('/api/x'));
+			expect(err, body).toBeInstanceOf(ApiError);
+			expect(err, body).toMatchObject({ code: 'bad_response', status: 502 });
+		}
+	});
+
+	it('unparsable success body becomes bad_response', async () => {
+		answer(200, '<html>');
+		const err = await failure(coreFetch('/api/x'));
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err).toMatchObject({ code: 'bad_response', status: 200 });
+	});
+});
+
+describe('apiFor', () => {
+	const api = apiFor('terminal');
+
+	it('prefixes module path', async () => {
+		for (let i = 0; i < 4; i++) answer(204, null);
+		await api.get('/note');
+		await api.post('/note', { a: 1 });
+		await api.put('/note', { a: 2 });
+		await api.del('/note');
+		expect(fetchMock.mock.calls.map(([url, init]) => [init.method, url, init.body])).toEqual([
+			['GET', '/api/m/terminal/note', undefined],
+			['POST', '/api/m/terminal/note', '{"a":1}'],
+			['PUT', '/api/m/terminal/note', '{"a":2}'],
+			['DELETE', '/api/m/terminal/note', undefined],
+		]);
+		expect(fetchMock.mock.calls[1][1].headers).toEqual({ 'Content-Type': 'application/json' });
+	});
+
+	it('post passes keepalive', async () => {
+		answer(204, null);
+		await api.post('/close', { sid: 'a' }, { keepalive: true });
+		expect(fetchMock.mock.calls[0][1].keepalive).toBe(true);
+	});
+
+	it('ws asks a ticket and opens the socket with it', async () => {
+		answer(200, '{"ticket":"0a1b"}');
+		const ws = await api.ws('/ws');
+		expect(ws).toBeInstanceOf(FakeSocket);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock.mock.calls[0]).toMatchObject(['/api/auth/ticket', { method: 'POST' }]);
+		expect(sockets).toEqual(['ws://192.168.1.1:2222/api/m/terminal/ws?ticket=0a1b']);
+	});
+
+	it('ws uses wss on https and keeps the query of the module', async () => {
+		vi.stubGlobal('location', { protocol: 'https:', host: 'r.example' });
+		answer(200, '{"ticket":"0a1b"}');
+		await api.ws('/ws?client=c&cols=80');
+		expect(sockets).toEqual(['wss://r.example/api/m/terminal/ws?client=c&cols=80&ticket=0a1b']);
+	});
+
+	it('ws without a ticket rejects, reports the auth loss and opens no socket', async () => {
+		const lost = vi.fn();
+		const off = onAuthLoss(lost);
+		try {
+			answer(401, '{"code":"session_expired","message":"сессия закончилась, войдите снова"}');
+			expect(await failure(api.ws('/ws'))).toMatchObject({ code: 'session_expired', status: 401 });
+		} finally {
+			off();
+		}
+		expect(lost.mock.calls).toEqual([['session_expired']]);
+		expect(sockets).toEqual([]);
+	});
+});

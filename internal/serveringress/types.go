@@ -20,6 +20,9 @@ var (
 	ErrKeenDNSConflict         = errors.New("KeenDNS publication name conflict")
 	ErrKeenDNSUnavailable      = errors.New("KeenDNS subsystem unavailable or unconfigured")
 	ErrKeenDNSReadbackMismatch = errors.New("KeenDNS publication readback verification failed")
+	ErrListenPortTaken         = errors.New("порт занят")
+	ErrDomainTaken             = errors.New("домен занят")
+	ErrRoutesChanged           = errors.New("настройки изменились, обновите страницу")
 )
 
 type StateFingerprintFunc func(ctx context.Context) (string, error)
@@ -220,6 +223,11 @@ type ResetResult struct {
 // FactoryResetter is an optional capability implemented by ingress services that support resetting to factory defaults.
 type FactoryResetter interface {
 	FactoryReset(ctx context.Context) error
+}
+
+// PublicationChecker — диспетчер, проверяющий публикации роутера по событию.
+type PublicationChecker interface {
+	CheckPublications()
 }
 
 // KeenDNSResetOperator is an optional capability on KeenDNSOperator to safely delete non-shared ingress publications.

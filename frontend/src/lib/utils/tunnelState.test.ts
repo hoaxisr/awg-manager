@@ -112,6 +112,8 @@ describe('tunnelState', () => {
 		expect(show({ lastHandshake: '' })).toEqual(['Подключается', 'warning', 'проверяем связь']);
 		const rec = (restartCount: number) => ({ pingCheck: { status: 'recovering' as const, restartCount, failCount: 1, failThreshold: 3 } });
 		expect(show(rec(2), ok)).toEqual(['Подключается', 'warning', 'перезапуск №2']);
+		// Kernel-туннель мониторинг не перезапускает — «перезапуск» обещал бы лишнее (#1474).
+		expect(show({ ...rec(2), backend: 'kernel' }, ok)).toEqual(['Подключается', 'warning', 'попытка №2']);
 		expect(show(rec(0), bad)).toEqual(['Подключается', 'warning', 'связь пропала']);
 	});
 

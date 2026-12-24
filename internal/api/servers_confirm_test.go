@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -215,5 +216,40 @@ func TestServersHandler_UpdateWithRollback_OneList(t *testing.T) {
 	}
 	if lists != 1 {
 		t.Fatalf("чтений полного списка = %d, want 1", lists)
+	}
+}
+
+// Отказ роутера включить системный сервер: при включении — с причиной в
+// ответе, при запуске (ответ уже ушёл) — в журнале, и карточка перерисуется.
+func TestServersHandler_UpRefused(t *testing.T) {
+	old := managedRestartDelay
+	managedRestartDelay = 0
+	t.Cleanup(func() { managedRestartDelay = old })
+
+	const refusal = `network 10.9.0.0/24 conflicts with interface "Wireguard6".`
+	const shown = "адрес 10.9.0.0/24 пересекается с включённым интерфейсом Wireguard6"
+	h, _, poster, p, spy := newServersSubnetHarness(t, `[]`, `[]`)
+	poster.setFailOn(func(payload string) error {
+		if strings.Contains(payload, `"up":true`) {
+			return errors.New(refusal)
+		}
+		return nil
+	})
+	rr := httptest.NewRecorder()
+	h.SetEnabled(rr, httptest.NewRequest(http.MethodPost, "/api/servers/enabled?name=Wireguard0", strings.NewReader(`{"enabled":true}`)))
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), shown) {
+		t.Errorf("включение: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	h.Restart(rr, httptest.NewRequest(http.MethodPost, "/api/servers/restart?name=Wireguard0", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("запуск: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := p.waitInvalidated(t, 10*time.Second); !slices.Contains(got, "servers/server-restart") {
+		t.Errorf("инвалидация: %v", got)
+	}
+	if !slices.ContainsFunc(spy.entries, func(e string) bool { return strings.Contains(e, "|restart|") && strings.Contains(e, shown) }) {
+		t.Errorf("журнал: %v", spy.entries)
 	}
 }

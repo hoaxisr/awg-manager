@@ -8,6 +8,7 @@
 	import { tunnels } from '$lib/stores/tunnels';
 	import type { AWGTunnel, RouterInterface, TunnelListItem, WANInterface } from '$lib/types';
 	import { notifyFailure } from '$lib/utils/failure';
+	import { ispCause, ispLabelToSave, withCurrentIsp } from '$lib/utils/ispChoice';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -24,8 +25,9 @@
 	let showAllInterfaces = $state(false);
 	let loadingAllInterfaces = $state(false);
 	let savingIsp = $state(false);
+	let savingDefaultRoute = $state(false);
 
-	const ispValue = $derived(tunnel.ispInterface || 'auto');
+	const currentIsp = $derived({ value: tunnel.ispInterface || 'auto', label: tunnel.ispInterfaceLabel ?? '' });
 	const otherTunnels = $derived(allTunnels.filter((t) => t.id !== tunnel.id));
 
 	onMount(async () => {
@@ -59,6 +61,7 @@
 	]);
 
 	async function toggleDefaultRoute() {
+		savingDefaultRoute = true;
 		try {
 			const data = await api.toggleDefaultRoute(tunnel.id);
 			tunnel.defaultRoute = data.defaultRoute;
@@ -67,22 +70,15 @@
 			tunnels.invalidate();
 		} catch (e) {
 			notifyFailure((reason) => m.tunnel_detail_default_route_failed({ name: tunnel.name, reason }), e);
+		} finally {
+			savingDefaultRoute = false;
 		}
 	}
 
 	async function updateIspInterface(value: string) {
 		savingIsp = true;
 		try {
-			let ispLabel = '';
-			if (value.startsWith('tunnel:')) {
-				const targetId = value.replace('tunnel:', '');
-				const target = allTunnels.find(t => t.id === targetId);
-				ispLabel = target?.name ?? value;
-			} else if (value !== 'auto' && value !== '') {
-				const iface = wanInterfaces.find(i => i.name === value)
-					|| allInterfaces.find(i => i.name === value);
-				ispLabel = iface?.label || value;
-			}
+			const ispLabel = ispLabelToSave(value, currentIsp, allTunnels, [...wanInterfaces, ...allInterfaces]);
 			await api.updateTunnel(tunnel.id, {
 				ispInterface: value,
 				ispInterfaceLabel: ispLabel,
@@ -91,7 +87,7 @@
 			tunnel.ispInterfaceLabel = ispLabel;
 			tunnels.invalidate();
 		} catch (e) {
-			notifyFailure((reason) => m.tunnel_detail_isp_failed({ name: tunnel.name, reason }), e);
+			notifyFailure((reason) => m.tunnel_detail_isp_failed({ name: tunnel.name, reason }), ispCause(e));
 		} finally {
 			savingIsp = false;
 		}
@@ -118,8 +114,8 @@
 		<SettingsSectionLabel label={m.tunnel_detail_section_isp()} icon={Router} tone="orange" header />
 		<p class="section-hint">{m.tunnel_detail_isp_hint()}</p>
 		<Dropdown
-			value={ispValue}
-			options={ispOpts}
+			value={currentIsp.value}
+			options={withCurrentIsp(ispOpts, currentIsp)}
 			onchange={updateIspInterface}
 			disabled={savingIsp || locked}
 			fullWidth
@@ -147,7 +143,7 @@
 					{m.tunnel_detail_default_route_desc_2()} <br>
 					{m.tunnel_detail_default_route_desc_3()}</span>
 			</div>
-			<Toggle checked={tunnel.defaultRoute} onchange={() => toggleDefaultRoute()} disabled={locked} controlled />
+			<Toggle checked={tunnel.defaultRoute} onchange={() => toggleDefaultRoute()} loading={savingDefaultRoute} disabled={locked} controlled />
 		</div>
 	</section>
 </div>

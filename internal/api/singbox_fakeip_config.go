@@ -49,6 +49,8 @@ func (h *SingboxFakeIPConfigHandler) handleErr(w http.ResponseWriter, action str
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "FAKEIP_LOCKED_FIELD")
 	case errors.Is(err, router.ErrFakeIPRealServerInvalid):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "FAKEIP_REAL_SERVER_INVALID")
+	case errors.Is(err, router.ErrEntryChanged):
+		response.ErrorWithStatus(w, http.StatusConflict, err.Error(), "ENTRY_CHANGED")
 	case errors.Is(err, router.ErrRuleSetReferenced),
 		errors.Is(err, router.ErrOutboundReferenced),
 		errors.Is(err, router.ErrRuleSetTagConflict),
@@ -58,6 +60,7 @@ func (h *SingboxFakeIPConfigHandler) handleErr(w http.ResponseWriter, action str
 		response.Error(w, err.Error(), "CONFLICT")
 	case errors.Is(err, router.ErrRuleIndexOutOfRange),
 		errors.Is(err, router.ErrDNSRuleIndexOutOfRange),
+		errors.Is(err, router.ErrDNSServerIndexOutOfRange),
 		errors.Is(err, router.ErrDNSServerNotFound),
 		errors.Is(err, router.ErrRuleSetNotFound),
 		errors.Is(err, router.ErrOutboundNotFound):
@@ -239,6 +242,7 @@ func (h *SingboxFakeIPConfigHandler) DeleteDNSServer(w http.ResponseWriter, r *h
 //	@Param			body	body		SingboxDNSServerMoveRequest	true	"From-index and to-index"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/dns/servers/move [post]
 func (h *SingboxFakeIPConfigHandler) MoveDNSServer(w http.ResponseWriter, r *http.Request) {
@@ -246,12 +250,16 @@ func (h *SingboxFakeIPConfigHandler) MoveDNSServer(w http.ResponseWriter, r *htt
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxDNSServerMoveRequest
+	var body struct {
+		From     int               `json:"from"`
+		To       int               `json:"to"`
+		Expected *router.DNSServer `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPMoveDNSServer(r.Context(), body.From, body.To); err != nil {
+	if err := h.svc.FakeIPMoveDNSServer(r.Context(), body.From, body.To, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -331,6 +339,7 @@ func (h *SingboxFakeIPConfigHandler) AddDNSRule(w http.ResponseWriter, r *http.R
 //	@Param			body	body		SingboxDNSRuleUpdateRequest	true	"Index + replacement rule"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/dns/rules/update [post]
 func (h *SingboxFakeIPConfigHandler) UpdateDNSRule(w http.ResponseWriter, r *http.Request) {
@@ -339,14 +348,15 @@ func (h *SingboxFakeIPConfigHandler) UpdateDNSRule(w http.ResponseWriter, r *htt
 		return
 	}
 	var body struct {
-		Index int            `json:"index"`
-		Rule  router.DNSRule `json:"rule"`
+		Index    int             `json:"index"`
+		Rule     router.DNSRule  `json:"rule"`
+		Expected *router.DNSRule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPUpdateDNSRule(r.Context(), body.Index, body.Rule); err != nil {
+	if err := h.svc.FakeIPUpdateDNSRule(r.Context(), body.Index, body.Rule, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -366,6 +376,7 @@ func (h *SingboxFakeIPConfigHandler) UpdateDNSRule(w http.ResponseWriter, r *htt
 //	@Param			body	body		SingboxDNSRuleDeleteRequest	true	"Index of the rule to remove"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/dns/rules/delete [post]
 func (h *SingboxFakeIPConfigHandler) DeleteDNSRule(w http.ResponseWriter, r *http.Request) {
@@ -373,12 +384,15 @@ func (h *SingboxFakeIPConfigHandler) DeleteDNSRule(w http.ResponseWriter, r *htt
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxDNSRuleDeleteRequest
+	var body struct {
+		Index    int             `json:"index"`
+		Expected *router.DNSRule `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPDeleteDNSRule(r.Context(), body.Index); err != nil {
+	if err := h.svc.FakeIPDeleteDNSRule(r.Context(), body.Index, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -398,6 +412,7 @@ func (h *SingboxFakeIPConfigHandler) DeleteDNSRule(w http.ResponseWriter, r *htt
 //	@Param			body	body		SingboxDNSRuleMoveRequest	true	"From-index and to-index"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/dns/rules/move [post]
 func (h *SingboxFakeIPConfigHandler) MoveDNSRule(w http.ResponseWriter, r *http.Request) {
@@ -405,12 +420,16 @@ func (h *SingboxFakeIPConfigHandler) MoveDNSRule(w http.ResponseWriter, r *http.
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxDNSRuleMoveRequest
+	var body struct {
+		From     int             `json:"from"`
+		To       int             `json:"to"`
+		Expected *router.DNSRule `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPMoveDNSRule(r.Context(), body.From, body.To); err != nil {
+	if err := h.svc.FakeIPMoveDNSRule(r.Context(), body.From, body.To, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -550,6 +569,7 @@ func (h *SingboxFakeIPConfigHandler) AddRule(w http.ResponseWriter, r *http.Requ
 //	@Param			body	body		SingboxRouterRuleUpdateRequest	true	"Index + replacement rule"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/rules/update [post]
 func (h *SingboxFakeIPConfigHandler) UpdateRule(w http.ResponseWriter, r *http.Request) {
@@ -558,14 +578,15 @@ func (h *SingboxFakeIPConfigHandler) UpdateRule(w http.ResponseWriter, r *http.R
 		return
 	}
 	var body struct {
-		Index int         `json:"index"`
-		Rule  router.Rule `json:"rule"`
+		Index    int          `json:"index"`
+		Rule     router.Rule  `json:"rule"`
+		Expected *router.Rule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPUpdateRule(r.Context(), body.Index, body.Rule); err != nil {
+	if err := h.svc.FakeIPUpdateRule(r.Context(), body.Index, body.Rule, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -586,6 +607,7 @@ func (h *SingboxFakeIPConfigHandler) UpdateRule(w http.ResponseWriter, r *http.R
 //	@Param			body	body		SingboxRouterRuleBulkOutboundRequest	true	"Rule indices + new outbound tag"
 //	@Success		200		{object}	SingboxRouterBulkUpdatedResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/rules/bulk-outbound [post]
 func (h *SingboxFakeIPConfigHandler) BulkSetRuleOutbound(w http.ResponseWriter, r *http.Request) {
@@ -593,12 +615,16 @@ func (h *SingboxFakeIPConfigHandler) BulkSetRuleOutbound(w http.ResponseWriter, 
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxRouterRuleBulkOutboundRequest
+	var body struct {
+		Indices  []int         `json:"indices"`
+		Outbound string        `json:"outbound"`
+		Expected []router.Rule `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPBulkSetRuleOutbound(r.Context(), body.Indices, body.Outbound); err != nil {
+	if err := h.svc.FakeIPBulkSetRuleOutbound(r.Context(), body.Indices, body.Outbound, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -618,6 +644,7 @@ func (h *SingboxFakeIPConfigHandler) BulkSetRuleOutbound(w http.ResponseWriter, 
 //	@Param			body	body		SingboxRouterRuleDeleteRequest	true	"Index of the rule to remove"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/rules/delete [post]
 func (h *SingboxFakeIPConfigHandler) DeleteRule(w http.ResponseWriter, r *http.Request) {
@@ -626,13 +653,14 @@ func (h *SingboxFakeIPConfigHandler) DeleteRule(w http.ResponseWriter, r *http.R
 		return
 	}
 	var body struct {
-		Index int `json:"index"`
+		Index    int          `json:"index"`
+		Expected *router.Rule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPDeleteRule(r.Context(), body.Index); err != nil {
+	if err := h.svc.FakeIPDeleteRule(r.Context(), body.Index, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -652,6 +680,7 @@ func (h *SingboxFakeIPConfigHandler) DeleteRule(w http.ResponseWriter, r *http.R
 //	@Param			body	body		SingboxRouterRuleMoveRequest	true	"From-index and to-index"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/fakeip/config/rules/move [post]
 func (h *SingboxFakeIPConfigHandler) MoveRule(w http.ResponseWriter, r *http.Request) {
@@ -660,14 +689,15 @@ func (h *SingboxFakeIPConfigHandler) MoveRule(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var body struct {
-		From int `json:"from"`
-		To   int `json:"to"`
+		From     int          `json:"from"`
+		To       int          `json:"to"`
+		Expected *router.Rule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.FakeIPMoveRule(r.Context(), body.From, body.To); err != nil {
+	if err := h.svc.FakeIPMoveRule(r.Context(), body.From, body.To, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}

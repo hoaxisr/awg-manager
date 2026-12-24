@@ -123,6 +123,7 @@ type SaveCoordinator struct {
 	// Сбрасывает подключение.
 	fallbackWarned bool
 	observer       func(deferred bool)
+	foreignSaved   func() // см. SetForeignSaved
 	// Эпохи (Н10b): requested растёт на каждом Request, saved — значение
 	// requested на момент POST полёта, закрытого событием или потолком.
 	requested, saved uint64
@@ -302,13 +303,26 @@ func (s *SaveCoordinator) Request() {
 func (s *SaveCoordinator) OnConfigurationSaved(raise float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f := s.cur
-	if f == nil || f.done || f.unknown {
+	if f := s.cur; f != nil && !f.done && !f.unknown && raise >= f.t0+uptimeTick {
+		s.completeLocked(f)
 		return
 	}
-	if raise >= f.t0+uptimeTick {
-		s.completeLocked(f)
+	if s.foreignSaved != nil {
+		go s.foreignSaved()
 	}
+}
+
+// SetForeignSaved — fn зовётся в своей горутине на сохранение, не закрывшее
+// наш полёт: конфигурацию записал кто-то другой (веб-морда, CLI), и что он в
+// ней поменял, панель не знает.
+//
+// Остаток: правка мимо панели, которую записало наше сохранение (сделана, пока
+// оно шло, или через CLI без сохранения), сюда не попадает. Её догонит
+// следующее чужое сохранение либо запуск панели.
+func (s *SaveCoordinator) SetForeignSaved(fn func()) {
+	s.mu.Lock()
+	s.foreignSaved = fn
+	s.mu.Unlock()
 }
 
 // OnBusState — подключение шины. Потеря во время полёта: события промежутка

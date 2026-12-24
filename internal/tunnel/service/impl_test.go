@@ -650,8 +650,8 @@ func TestShouldSyncRuntime(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := shouldSyncRuntime(c.stored, tunnel.StateInfo{State: c.state}); got != c.want {
-				t.Errorf("shouldSyncRuntime(%v) = %v, want %v", c.state, got, c.want)
+			if got := ShouldSyncRuntime(c.stored, tunnel.StateInfo{State: c.state}); got != c.want {
+				t.Errorf("ShouldSyncRuntime(%v) = %v, want %v", c.state, got, c.want)
 			}
 		})
 	}

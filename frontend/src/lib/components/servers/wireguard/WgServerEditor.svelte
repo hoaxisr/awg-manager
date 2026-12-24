@@ -21,6 +21,7 @@
 		emptyEndpointDescription,
 		emptyEndpointPlaceholder,
 		isValidEndpointHost,
+		directKeenDns,
 		resolveClientEndpointHost,
 	} from '$lib/utils/endpoint';
 	import { formatSubnetPlaceholder, type NatMode } from '$lib/utils/network';
@@ -59,7 +60,7 @@
 		/** Порты всех серверов — для подсказки свободного при создании. */
 		existingListenPorts: number[];
 		supportsAwg31: boolean;
-		/** Запись ingressInterfaces под ingressLock. */
+		/** Запись ingressInterfaces под замком настроек sing-box. */
 		setIngress: (ref: string, enabled: boolean) => Promise<void>;
 		onclose: () => void;
 	}
@@ -101,6 +102,13 @@
 	const systemLive = $derived(
 		kind === 'system' && id ? ($servers.data?.servers.find((s) => s.id === id) ?? null) : null,
 	);
+	// Сервер без своего адреса отдаёт клиентам имя KeenDNS. Оно одно на роутер, поэтому
+	// новому серверу подходит имя из записи любого другого. Серверов ещё нет — имя
+	// неизвестно, и поле ничего не подсказывает: WAN IP мог бы оказаться неправдой.
+	const keenDnsFrom = $derived(
+		managedLive ?? systemLive ?? $servers.data?.managed[0] ?? $servers.data?.servers[0] ?? null,
+	);
+	const keenDns = $derived(directKeenDns(keenDnsFrom));
 	const liveDraft = $derived(
 		managedLive
 			? managedDraft(managedLive, ingressRefs.includes(managedIngressRef(managedLive.interfaceName)))
@@ -232,7 +240,6 @@
 					name: managedLive?.description || systemLive?.description || id || '',
 				}),
 	);
-	const keenDns = $derived(systemLive?.keenDnsDomain ?? '');
 	const natOn = $derived(draft.natMode !== 'none');
 
 	// Имя интерфейса ядра системного сервера — с момента открытия. id (имя NDMS)
@@ -270,7 +277,11 @@
 
 	async function save(): Promise<void> {
 		saveError = null;
-		endpointError = isValidEndpointHost(draft.endpoint) ? '' : () => m.servers_edit_endpoint_invalid();
+		// Негодное значение прежних версий не мешает править остальное.
+		endpointError =
+			draft.endpoint.trim() === baseline?.endpoint.trim() || isValidEndpointHost(draft.endpoint)
+				? ''
+				: () => m.servers_edit_endpoint_invalid();
 		// Негодный порт — поле уже показывает ошибку, запроса нет.
 		if (endpointError || mtuError || busy || !isValidPort(draft.listenPort)) return;
 		busy = true;
@@ -358,7 +369,7 @@
 		label={m.servers_wg_row_endpoint()}
 		id="wg-srv-endpoint"
 		help={kind === 'managed' ? m.servers_edit_endpoint_hint() : emptyEndpointDescription(keenDns)}
-		placeholder={kind === 'managed' ? wanIP || 'WAN IP' : emptyEndpointPlaceholder(keenDns, wanIP)}
+		placeholder={keenDnsFrom ? emptyEndpointPlaceholder(keenDns, wanIP) : ''}
 		spellcheck={false}
 		autocomplete="off"
 		error={uiText(endpointError)}

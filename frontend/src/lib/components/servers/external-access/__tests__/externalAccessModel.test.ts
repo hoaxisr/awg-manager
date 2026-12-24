@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
 	EXTERNAL_ACCESS_LABELS,
 	VLESS_PRESET_LABELS,
-	TELEGRAM_WEB_PRESETS,
 	formatTelegramCarrierLabel,
 	formatXrayEgressLabel,
 	formatTelegramEgressLabel,
@@ -70,7 +69,6 @@ describe('connectionLabels', () => {
 		const serialized = JSON.stringify({
 			EXTERNAL_ACCESS_LABELS,
 			VLESS_PRESET_LABELS,
-			TELEGRAM_WEB_PRESETS,
 		});
 		expect(serialized).not.toMatch(/Mihomo/i);
 		expect(serialized).not.toMatch(/Xray-core/i);
@@ -663,7 +661,14 @@ describe('externalAccessModel', () => {
 		const directReq = buildPlanRequestFromDraft(draft);
 		expect(directReq.mode).toBe('xhttp_get');
 		expect(directReq.cdn_profile_id).toBe('direct');
-		expect(directReq.carrier_mode).toBe('websocket');
+		expect(directReq.carrier_mode).toBe('websocket-lanes');
+		// Мастер не меняет режим, выбранный в настройках работающего прокси.
+		const single = { ...draft, tgInitiallyEnabled: true, tgCarrierMode: 'websocket' };
+		expect(buildPlanRequestFromDraft(single).carrier_mode).toBe('websocket');
+		// Прокси ещё не настроен: websocket в черновике — умолчание, а не выбор.
+		expect(buildPlanRequestFromDraft({ ...single, tgInitiallyEnabled: false }).carrier_mode).toBe('websocket-lanes');
+		// Со схемы CDN на прямую — режим новой схемы.
+		expect(buildPlanRequestFromDraft({ ...single, tgCarrierMode: 'https-lanes' }).carrier_mode).toBe('websocket-lanes');
 
 		// 2. External HTTPS + direct_fake_tls: tgwebproxy-only forces 'direct',
 		//    while 'both' keeps VLESS's 'cdn_get' (backend forTelegram() normalizes Telegram to 'direct')
@@ -753,6 +758,18 @@ describe('externalAccessModel', () => {
 			} as unknown as TgWebProxyStatus,
 		});
 		expect(stoppedSummary.telegram.overallState).toBe('stopped');
+	});
+
+	it('Telegram работает частично, когда сервер снял running, а прокси отвечает', () => {
+		for (const scenario of ['dual', 'direct_fake_tls', 'cdn_http']) {
+			const state = (running: boolean) =>
+				buildExternalAccessSummary({
+					tgConfig: { enabled: true, scenario } as unknown as TgWebProxyConfig,
+					tgStatus: { running, direct_online: true, webproxy_online: true } as unknown as TgWebProxyStatus,
+				}).telegram.overallState;
+			expect(state(false)).toBe('partial');
+			expect(state(true)).toBe('running');
+		}
 	});
 
 	it('disables KeenDNS and web-only fields for MTProto-only (direct_fake_tls) while keeping them for web proxy / VLESS', () => {

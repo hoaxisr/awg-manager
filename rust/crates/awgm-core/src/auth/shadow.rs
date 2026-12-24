@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 use super::hash;
 
 /// Базы учёток. На роутере — `/opt/etc/shadow` и `/opt/etc/passwd`.
+#[derive(Clone)]
 pub struct ShadowFiles {
     pub shadow: PathBuf,
     pub passwd: PathBuf,
@@ -36,7 +37,6 @@ const DUMMY: &str = "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBn
 const WEAK: &[u8] = b"keenetic";
 
 /// Есть по чему проверять: иначе `check` ответит `Unavailable`.
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
 pub fn available(f: &ShadowFiles) -> bool {
     !read(f).is_empty()
 }

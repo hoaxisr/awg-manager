@@ -22,10 +22,10 @@ func TestValidatePeerTunnelIP(t *testing.T) {
 		wantErr string // substring, "" = must pass
 	}{
 		{"10.0.0.2", ""},
-		{"10.0.0.0", "network address"},
-		{"10.0.0.255", "broadcast address"},
-		{"10.0.0.1", "server's own address"},
-		{"10.9.0.5", "not in server subnet"},
+		{"10.0.0.0", "это адрес сети"},
+		{"10.0.0.255", "широковещательный"},
+		{"10.0.0.1", "занят самим сервером"},
+		{"10.9.0.5", "не из подсети сервера"},
 	}
 	for _, c := range cases {
 		ip, _, perr := net.ParseCIDR(c.ip + "/32")
@@ -51,5 +51,30 @@ func TestValidatePeerTunnelIP(t *testing.T) {
 		if err := validatePeerTunnelIP(p2p, nil, ip); err != nil {
 			t.Errorf("/31 host %s rejected: %v", h, err)
 		}
+	}
+}
+
+// Одна проверка на серверы панели и системные (api): текст уходит на экран.
+func TestValidateClientTunnelIP(t *testing.T) {
+	for ip, want := range map[string]string{
+		"10.9.0.2/32":   "",
+		"10.9.1.2/32":   "адрес 10.9.1.2 не из подсети сервера 10.9.0.0/24",
+		"10.9.0.1/32":   "адрес 10.9.0.1 занят самим сервером",
+		"10.9.0.0/32":   "адрес 10.9.0.0 — это адрес сети",
+		"10.9.0.255/32": "адрес 10.9.0.255 — широковещательный",
+		"10.9.0.2":      "неверный адрес клиента «10.9.0.2», нужен вида 10.0.0.2/32",
+		"10.9.0.2/24":   "адрес клиента 10.9.0.2/24 должен быть с маской /32", // F296: на роутер уходит голый хост
+	} {
+		got := ""
+		if err := ValidateClientTunnelIP("10.9.0.1", "255.255.255.0", ip); err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", ip, got, want)
+		}
+	}
+	// Подсеть неизвестна — проверить не с чем: отказ (F1037).
+	if err := ValidateClientTunnelIP("", "", "10.9.1.2/32"); err == nil {
+		t.Error("адрес принят при неизвестной подсети сервера")
 	}
 }

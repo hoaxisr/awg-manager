@@ -346,3 +346,29 @@ func TestPeerCommands_FailureLogged(t *testing.T) {
 		t.Fatalf("отказ не попал в журнал: %q", buf.String())
 	}
 }
+
+// Включение рядом с работающим соседом той же подсети роутер отвергает (стенд,
+// KeeneticOS 5.2): в ошибке — с кем пересечение, а не «включено».
+func TestSetEnabled_RouterRefusalReachesCaller(t *testing.T) {
+	const refusal = `"Wireguard1": network 10.7.0.0/24 conflicts with interface "Wireguard6".`
+	svc, store, getter := newCreateTestService(t)
+	addTestServer(t, store, "10.7.0.1", "255.255.255.0")
+	getter.foreign = map[string]string{"Wireguard1": `{"id":"Wireguard1","type":"Wireguard","state":"down"}`}
+	svc.transport.(*recordingPoster).respond = func(m map[string]interface{}) json.RawMessage {
+		if up, _ := ifacePayload(m, "Wireguard1")["up"].(bool); up {
+			b, _ := json.Marshal(map[string]any{"interface": map[string]any{"Wireguard1": map[string]any{"up": map[string]any{
+				"status": []any{map[string]any{"status": "error", "code": "72220686", "ident": "Network::Interface::Ip", "message": refusal}}}}}})
+			return b
+		}
+		return nil
+	}
+	const shown = "адрес 10.7.0.0/24 пересекается с включённым интерфейсом Wireguard6"
+	for name, call := range map[string]func() error{
+		"включение": func() error { return svc.SetEnabled(context.Background(), "Wireguard1", true) },
+		"запуск":    func() error { return svc.RestartOrStart(context.Background(), "Wireguard1") },
+	} {
+		if err := call(); err == nil || !strings.HasPrefix(err.Error(), shown) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

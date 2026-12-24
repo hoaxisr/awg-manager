@@ -73,7 +73,7 @@ impl fmt::Debug for AuthSettings {
 }
 
 /// serde пути поля не даёт, а файл правят и руками: путь — в тексте отказа.
-fn ttl_hours<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+pub(crate) fn ttl_hours<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
     let at = |e: &dyn fmt::Display| D::Error::custom(format_args!("settings.auth.sessionTtlHours: {e}"));
     let v = u16::deserialize(d).map_err(|e| at(&e))?;
     if SESSION_TTL_HOURS.contains(&v) { Ok(v) } else { Err(at(&format_args!("{v} вне {}…{}", SESSION_TTL_HOURS.start(), SESSION_TTL_HOURS.end()))) }

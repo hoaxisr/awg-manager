@@ -164,8 +164,10 @@
 		if (selected.size === 0 || bulkBusy) return;
 		bulkBusy = true;
 		try {
+			const indices = [...selected];
+			const expected = indices.map((i) => $storeRules[i]);
 			await fakeipConfig.editRows(async () => {
-				const { updated } = await api.singboxFakeIPBulkOutbound([...selected], value);
+				const { updated } = await api.singboxFakeIPBulkOutbound(indices, value, expected);
 				notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
 				selectMode = false;
 				selected = new Set();
@@ -282,7 +284,7 @@
 			const snapshot = get(fakeipConfig.rules);
 			fakeipConfig.applyRules(reorder(snapshot, from, to));
 			try {
-				await fakeipConfig.editRows(() => api.singboxFakeIPMoveRule(from, to));
+				await fakeipConfig.editRows(() => api.singboxFakeIPMoveRule(from, to, snapshot[from]));
 			} catch (e) {
 				fakeipConfig.applyRules(snapshot);
 				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
@@ -294,22 +296,20 @@
 
 	// ── Modal state ────────────────────────────────────────────────────────
 	let ruleAddOpen = $state(false);
-	let ruleEditIdx = $state<number | null>(null);
-
-	const ruleEditTarget = $derived<SingboxRouterRule | undefined>(
-		ruleEditIdx !== null ? $storeRules[ruleEditIdx] : undefined,
-	);
+	// Запись запоминается при открытии: список под окном может перечитаться, а
+	// сервер сверяет ту, которую человек видел (expected).
+	let ruleEdit = $state.raw<{ index: number; rule: SingboxRouterRule } | null>(null);
 
 	// ruleSetUsage для RuleEditModal: исключаем редактируемый индекс.
 	const ruleSetUsageForAdd = $derived(computeRuleSetUsage($storeRules));
 	const ruleSetUsageForEdit = $derived(
-		ruleEditIdx === null
+		ruleEdit === null
 			? new Map<string, number>()
-			: computeRuleSetUsage($storeRules, ruleEditIdx),
+			: computeRuleSetUsage($storeRules, ruleEdit.index),
 	);
 
 	// Подтверждение удаления.
-	let deleteIdx = $state<number | null>(null);
+	let del = $state.raw<{ index: number; rule: SingboxRouterRule; card: RuleCardData } | null>(null);
 	let deleteBusy = $state(false);
 
 	function ruleSummary(card: RuleCardData | undefined, idx: number): string {
@@ -319,30 +319,30 @@
 
 	// ── Handlers ─────────────────────────────────────────────────────────────
 	async function handleRuleSave(rule: SingboxRouterRule): Promise<void> {
-		const idx = ruleEditIdx;
-		if (idx === null) {
+		const edit = ruleEdit;
+		if (edit === null) {
 			await api.singboxFakeIPAddRule(rule);
 			ruleAddOpen = false;
 			return fakeipConfig.loadAll();
 		}
 		await fakeipConfig.editRows(async () => {
-			await api.singboxFakeIPUpdateRule(idx, rule);
-			ruleEditIdx = null;
+			await api.singboxFakeIPUpdateRule(edit.index, rule, edit.rule);
+			ruleEdit = null;
 		});
 	}
 
 	async function confirmDelete(): Promise<void> {
-		if (deleteIdx === null) return;
-		const idx = deleteIdx;
+		if (del === null) return;
+		const target = del;
 		deleteBusy = true;
 		try {
-			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteRule(idx));
+			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteRule(target.index, target.rule));
 			notifications.success(m.sb_router_rules_deleted());
 		} catch (e) {
 			notifyFailure((message) => m.sb_router_common_error({ message }), e);
 		} finally {
 			deleteBusy = false;
-			deleteIdx = null;
+			del = null;
 		}
 	}
 
@@ -457,7 +457,7 @@
 				<button
 					type="button"
 					class="ib"
-					onclick={() => (ruleEditIdx = i)}
+					onclick={() => (ruleEdit = { index: i, rule: $storeRules[i] })}
 					aria-label={m.sb_router_table_edit_title({ n: i })}
 					title={m.sb_router_table_edit_title({ n: i })}
 				>
@@ -466,7 +466,7 @@
 				<button
 					type="button"
 					class="ib danger"
-					onclick={() => (deleteIdx = i)}
+					onclick={() => (del = { index: i, rule: $storeRules[i], card })}
 					aria-label={m.sb_router_table_delete_title({ n: i })}
 					title={m.sb_router_table_delete_title({ n: i })}
 				>
@@ -640,27 +640,27 @@
 	/>
 {/if}
 
-{#if ruleEditIdx !== null && ruleEditTarget !== undefined}
+{#if ruleEdit !== null}
 	<RuleEditModal
-		rule={ruleEditTarget}
+		rule={ruleEdit.rule}
 		outboundOptions={$storeOptions}
 		availableRuleSets={$storeRuleSets}
 		ruleSetUsage={ruleSetUsageForEdit}
-		onClose={() => (ruleEditIdx = null)}
+		onClose={() => (ruleEdit = null)}
 		onSave={handleRuleSave}
 	/>
 {/if}
 
 <ConfirmModal
-	open={deleteIdx !== null}
+	open={del !== null}
 	title={m.sb_router_rules_delete_title()}
-	message={deleteIdx !== null
-		? m.sb_router_rules_delete_message({ summary: ruleSummary(cards[deleteIdx], deleteIdx) })
+	message={del !== null
+		? m.sb_router_rules_delete_message({ summary: ruleSummary(del.card, del.index) })
 		: ''}
 	busy={deleteBusy}
 	onConfirm={confirmDelete}
 	onClose={() => {
-		if (!deleteBusy) deleteIdx = null;
+		if (!deleteBusy) del = null;
 	}}
 />
 
@@ -1064,5 +1064,23 @@
 	.final-edit {
 		min-width: 12rem;
 		max-width: 100%;
+	}
+
+	/* Телефон: выход — под условием, рядом на него остаётся ~70 px. */
+	@media (max-width: 640px) {
+		.thead,
+		.rrow {
+			grid-template-columns: 18px 1.5rem minmax(0, 1fr) auto;
+		}
+		.th-out {
+			display: none;
+		}
+		.outbound {
+			grid-area: 2 / 3 / auto / -1;
+		}
+		.match :global(.matcher-chip) {
+			white-space: normal;
+			overflow-wrap: anywhere;
+		}
 	}
 </style>

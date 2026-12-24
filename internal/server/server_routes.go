@@ -140,6 +140,9 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 		h.settingsHandler.SetOnApiKeyChanged(s.autolistService.ApiKeyChanged)
 		h.settingsHandler.SetOnListenChanged(s.autolistService.RestartAfterPanelPortChange)
 	}
+	if s.serverIngressCoordinator != nil {
+		h.settingsHandler.SetPortChecker(s.serverIngressCoordinator.ValidatePanelPort)
+	}
 	if s.ndmsQueries != nil {
 		s.exposureGuard = api.NewExposureGuard(s.settings, s.ndmsQueries.StaticNAT, s.ndmsQueries.HTTPProxy, s.ndmsQueries.Interfaces, h.appLog)
 		s.exposureGuard.SetEventBus(s.bus)
@@ -235,6 +238,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 			h.tgWebProxyHandler.SetAuthChecker(s.settings)
 		}
 		h.tgWebProxyHandler.SetCoordinator(s.serverIngressCoordinator)
+		h.tgWebProxyHandler.SetAdminPortProvider(s.adminPort)
 		h.tgWebProxyHandler.SetEventBus(s.bus)
 	}
 	if s.serverIngressCoordinator != nil || s.cdnDispatcher != nil {
@@ -270,14 +274,7 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 				s.ndmsQueries.HTTPProxy,
 				s.ndmsCommands.HTTPProxy,
 			)
-			kdOp.SetAdminPortProvider(func() int {
-				if s.settings != nil {
-					if st, err := s.settings.Get(); err == nil && st != nil && st.Server.Port > 0 {
-						return st.Server.Port
-					}
-				}
-				return 2222
-			})
+			kdOp.SetAdminPortProvider(s.adminPort)
 			kdOp.SetWANInfoProvider(func(ctx context.Context) (string, bool) {
 				return serveringress.ResolveWANInfo(ctx, s.ndmsQueries)
 			})
@@ -296,6 +293,16 @@ func (s *Server) buildRouteHandlers() *routeHandlers {
 	h.guarded = s.authMiddleware.RequireAuthFunc
 
 	return h
+}
+
+// adminPort — порт панели из настроек.
+func (s *Server) adminPort() int {
+	if s.settings != nil {
+		if st, err := s.settings.Get(); err == nil && st != nil && st.Server.Port > 0 {
+			return st.Server.Port
+		}
+	}
+	return DefaultPort
 }
 
 // registerCoreRoutes — auth, health, OpenAPI spec, SSE events, NDM hooks, WAN status.
@@ -353,6 +360,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 		h.hookHandler.SetEndpointGuardNudge(s.nwgOp.NudgeEndpointGuard)
 	}
 	h.hookHandler.SetIPv4RunningHook(s.onIPv4Running)
+	h.hookHandler.SetIfDestroyedHook(s.onIfDestroyed)
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
 	mux.HandleFunc("/api/wan/status", h.guarded(h.wanHandler.GetStatus))
@@ -423,6 +431,9 @@ func (s *Server) registerSystemRoutes(mux *http.ServeMux, h *routeHandlers) {
 	// 256-битный токен из /change — cookie сессии привязана к хосту и смену
 	// интерфейса не переживает.
 	serverListenHandler := api.NewServerListenHandler(s, s.settings, h.appLog)
+	if s.serverIngressCoordinator != nil {
+		serverListenHandler.SetPortChecker(s.serverIngressCoordinator.ValidatePanelPort)
+	}
 	mux.HandleFunc("/api/server/listen", h.guarded(serverListenHandler.State))
 	mux.HandleFunc("/api/server/listen/change", h.guarded(serverListenHandler.Change))
 	mux.HandleFunc("/api/server/listen/confirm", serverListenHandler.Confirm)

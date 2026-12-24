@@ -1,6 +1,7 @@
 //! Ограничители попыток входа (B5, П6): по клиенту и по роутеру. Часов здесь нет: время — аргумент.
 
 use std::collections::HashMap;
+use std::mem::{Discriminant, discriminant};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,7 +81,6 @@ pub struct Attempt {
     _flight: Slot,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
 impl Clients {
     /// `Err` — сколько ждать. Попытки в полёте считаются отказами: иначе залп прошёл бы предел
     /// раньше, чем записан первый отказ.
@@ -107,13 +107,16 @@ impl Clients {
         Ok(Attempt { key: k, _flight: c.flight.clone() })
     }
 
-    pub fn failed(&mut self, a: Attempt, now: Instant) {
+    /// `true` — этим отказом клиент закрыт на `IP_BLOCK`: один раз на блок, в него отказы не приходят.
+    pub fn failed(&mut self, a: Attempt, now: Instant) -> bool {
         let c = self.0.entry(a.key).or_default();
         c.fails += 1;
         c.last_fail = Some(now);
-        if c.fails >= CLIENT_FAILS {
+        let closed = c.fails >= CLIENT_FAILS;
+        if closed {
             c.blocked_until = Some(now + IP_BLOCK);
         }
+        closed
     }
 
     pub fn succeeded(&mut self, a: Attempt) {
@@ -142,6 +145,8 @@ pub struct RouterFails {
     stamps: Vec<Stamp>,
     lan: Slot,
     proxy: Slot,
+    /// О каком отказе доли журнал уже знает, `[сеть, прокси]`; открылась — снова ни о каком.
+    told: [Option<Discriminant<RouterDenied>>; 2],
 }
 
 #[derive(Debug)]
@@ -164,38 +169,58 @@ fn wait(mut left: Vec<u64>, in_flight: usize, limit: u32) -> Option<u64> {
     if extra == 0 {
         return None;
     }
-    left.sort_unstable();
+    // Без сортировки: отметок не больше `STAMPS_MAX`, а сортировка std — килобайты кода.
+    let mut nth = None;
+    for _ in 0..extra {
+        let Some(i) = (0..left.len()).min_by_key(|&i| left[i]) else { break };
+        nth = Some(left.swap_remove(i));
+    }
     // Отметок нет — место держат попытки в полёте, они кончатся сами.
-    Some(left.into_iter().take(extra).next_back().unwrap_or(1))
+    Some(nth.unwrap_or(1))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
+/// Сколько секунд роутер помнит отказ, с запасом.
+fn window(policy: &Lockout) -> u64 {
+    policy.window.saturating_add(WINDOW_SLACK).as_secs()
+}
+
 impl RouterFails {
     pub fn restore(mut stamps: Vec<Stamp>, now: u64) -> RouterFails {
         stamps.retain(|s| now.checked_sub(s.at).is_some_and(|age| age < STAMP_KEEP));
-        RouterFails { stamps, lan: Slot::default(), proxy: Slot::default() }
+        RouterFails { stamps, lan: Slot::default(), proxy: Slot::default(), told: [None; 2] }
     }
 
     pub fn begin(&mut self, k: ClientKey, policy: &Lockout, now: u64) -> Result<RouterAttempt, RouterDenied> {
         let proxy = k == ClientKey::Proxy;
+        self.stamps.retain(|s| now.saturating_sub(s.at) < window(policy).max(STAMP_KEEP));
+        self.admits(proxy, policy, now, [in_flight(&self.lan), in_flight(&self.proxy)])?;
+        self.told[usize::from(proxy)] = None;
+        Ok(RouterAttempt { proxy, _flight: if proxy { &self.proxy } else { &self.lan }.clone() })
+    }
+
+    /// Доля закрыта, и журнал об этом ещё не знает. Попытки в полёте её не закрывают: они кончатся сами.
+    pub fn closed(&mut self, k: ClientKey, policy: &Lockout, now: u64) -> Option<RouterDenied> {
+        let proxy = k == ClientKey::Proxy;
+        let why = self.admits(proxy, policy, now, [0, 0]).err()?;
+        let told = self.told[usize::from(proxy)].replace(discriminant(&why));
+        (told != Some(discriminant(&why))).then_some(why)
+    }
+
+    /// `flying` — попытки в полёте, `[сеть, прокси]`.
+    fn admits(&self, proxy: bool, policy: &Lockout, now: u64, flying: [usize; 2]) -> Result<(), RouterDenied> {
         let threshold = if policy.threshold == u32::MAX { u32::MAX } else { policy.threshold.min(STAMPS_MAX as u32 + 1) };
         let (lan_share, proxy_share) = shares(threshold);
-        let (share, flight) = if proxy { (proxy_share, &self.proxy) } else { (lan_share, &self.lan) };
+        let share = if proxy { proxy_share } else { lan_share };
         if share == 0 {
             return Err(RouterDenied::NoBudget);
         }
-        let window = policy.window.saturating_add(WINDOW_SLACK).as_secs();
-        self.stamps.retain(|s| now.saturating_sub(s.at) < window.max(STAMP_KEEP));
         // Сколько каждой отметке осталось в окне.
-        let left = |s: &Stamp| window.checked_sub(now.saturating_sub(s.at)).filter(|left| *left > 0);
-        let own = wait(self.stamps.iter().filter(|s| s.proxy == proxy).filter_map(left).collect(), in_flight(flight), share);
+        let left = |s: &Stamp| window(policy).checked_sub(now.saturating_sub(s.at)).filter(|left| *left > 0);
+        let own = wait(self.stamps.iter().filter(|s| s.proxy == proxy).filter_map(left).collect(), flying[usize::from(proxy)], share);
         // Пока политика та же, доли сами держат сумму. После снижения порога или роста окна в чужой
         // доле отметок бывает больше, чем ей положено, — а роутер считает все вместе.
-        let all = wait(self.stamps.iter().filter_map(left).collect(), in_flight(&self.lan) + in_flight(&self.proxy), lan_share + proxy_share);
-        if let Some(secs) = own.max(all) {
-            return Err(RouterDenied::Wait(Duration::from_secs(secs)));
-        }
-        Ok(RouterAttempt { proxy, _flight: flight.clone() })
+        let all = wait(self.stamps.iter().filter_map(left).collect(), flying[0] + flying[1], lan_share + proxy_share);
+        own.max(all).map_or(Ok(()), |secs| Err(RouterDenied::Wait(Duration::from_secs(secs))))
     }
 
     /// `now` — когда пришёл отказ, а не когда начата попытка: роутер засчитал его не позже, и отметка

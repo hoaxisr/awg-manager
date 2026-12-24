@@ -19,6 +19,7 @@ import {
 	compareString,
 } from '$lib/utils/tunnelTableSort';
 import { stateRank, systemTunnelState, tunnelState, type Connectivity } from '$lib/utils/tunnelState';
+import { viaTunnelLabel } from '$lib/utils/ispChoice';
 import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
 
 type TrafficMap = Map<string, SingboxTraffic>;
@@ -41,11 +42,7 @@ export function managedRouteMeta(tunnel: TunnelListItem): string {
 	const viaTunnel = tunnel.ispInterface?.startsWith('tunnel:') ?? false;
 	const iface = tunnel.resolvedIspInterface || (viaTunnel ? '' : tunnel.ispInterface) || '';
 	let label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || '';
-	if (viaTunnel) {
-		// Бэкенд и записи прежних версий отдают «Через <имя>», новые записи — само имя.
-		const name = label.replace(/^Через /, '') || tunnel.ispInterface!.slice('tunnel:'.length);
-		label = m.tunnels_route_via({ name });
-	}
+	if (viaTunnel) label = viaTunnelLabel(tunnel.ispInterface!, label);
 	if (label && iface) return label === iface ? label : `${label} (${iface})`;
 	if (label) return label;
 	if (iface) return iface;

@@ -1,0 +1,98 @@
+// Транспорт к ядру 3.0 (panel.md B16, B17): успех — голое тело, ошибка — плоское {code,message,details?}
+// (ADR-0008). Клиент 2.x (client.ts) со своим конвертом живёт отдельно.
+import { m } from '$lib/i18n';
+
+export class ApiError extends Error {
+	constructor(
+		public code: string,
+		message: string,
+		public status: number,
+		public details?: Record<string, unknown>,
+	) {
+		super(message);
+		this.name = 'ApiError';
+	}
+}
+
+export type AuthLoss = 'auth_required' | 'session_expired';
+
+const authLossListeners = new Set<(why: AuthLoss) => void>();
+
+/** Ядро ответило, что входа нет. Возвращает отписку. */
+export function onAuthLoss(fn: (why: AuthLoss) => void): () => void {
+	authLossListeners.add(fn);
+	return () => {
+		authLossListeners.delete(fn);
+	};
+}
+
+export interface CoreInit {
+	method?: string;
+	body?: unknown;
+	signal?: AbortSignal;
+	keepalive?: boolean;
+}
+
+export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T> {
+	const { method = 'GET', body, signal, keepalive } = init;
+	const res = await fetch(path, {
+		method,
+		credentials: 'same-origin',
+		signal,
+		keepalive,
+		...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+	});
+	// Чтение и разбор порознь: отмена и обрыв на чтении — не «ответ не разобрался».
+	const text = await res.text();
+	if (!res.ok) {
+		const err = errorOf(res.status, text);
+		if (err.status === 401 && (err.code === 'auth_required' || err.code === 'session_expired')) {
+			for (const fn of authLossListeners) fn(err.code);
+		}
+		throw err;
+	}
+	// Без тела ядро отвечает не только 204, но и 202 (операции над модулями).
+	if (text === '') return undefined as T;
+	try {
+		return JSON.parse(text) as T;
+	} catch {
+		throw badResponse(res.status);
+	}
+}
+
+function errorOf(status: number, text: string): ApiError {
+	let body: unknown;
+	try {
+		body = JSON.parse(text);
+	} catch {
+		return badResponse(status);
+	}
+	if (!isRecord(body) || typeof body.code !== 'string' || typeof body.message !== 'string') return badResponse(status);
+	return new ApiError(body.code, body.message, status, isRecord(body.details) ? body.details : undefined);
+}
+
+function badResponse(status: number): ApiError {
+	return new ApiError('bad_response', m.api_server_error({ status }), status);
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+	return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Запросы модуля: пути — от `/api/m/<module>`. */
+export function apiFor(module: string) {
+	const base = `/api/m/${module}`;
+	return {
+		get: <T>(p: string) => coreFetch<T>(base + p),
+		post: <T>(p: string, body?: unknown, o?: { keepalive?: boolean }) =>
+			coreFetch<T>(base + p, { method: 'POST', body, keepalive: o?.keepalive }),
+		put: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PUT', body }),
+		del: <T>(p: string) => coreFetch<T>(base + p, { method: 'DELETE' }),
+		/** Билет одноразовый: на каждое соединение — новый. */
+		async ws(p: string): Promise<WebSocket> {
+			const { ticket } = await coreFetch<{ ticket: string }>('/api/auth/ticket', { method: 'POST' });
+			const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+			return new WebSocket(`${scheme}//${location.host}${base}${p}${p.includes('?') ? '&' : '?'}ticket=${ticket}`);
+		},
+	};
+}

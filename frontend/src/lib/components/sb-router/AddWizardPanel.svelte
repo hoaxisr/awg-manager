@@ -30,9 +30,10 @@
   import {
     addWizardOpen,
     wizardOutboundCategory, wizardTunnelTags, wizardCompositeMode, wizardCustom,
-    wizardEditRuleIndex, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
+    wizardEditRule, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
     closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, resetWizardState,
-    type WizardCompositeMode,
+    setWizardEditRule,
+    type OutboundCategory, type WizardCompositeMode,
   } from './addWizardStore';
   import {
     templatesSelection, openTemplatesModal, clearSelection,
@@ -80,7 +81,7 @@
 
   const groups = $derived(buildTemplateList($presets, $ruleSets, ''));
 
-  const isEditMode = $derived($wizardEditRuleIndex !== null);
+  const isEditMode = $derived($wizardEditRule !== null);
   const editMode = $derived($wizardEditMode);
 
   const hasTemplates = $derived($templatesSelection.size > 0);
@@ -155,11 +156,9 @@
     });
   }
 
-  async function syncDnsAfterSave() {
+  async function syncDnsAfterSave(cat: OutboundCategory | null, tags: string[]) {
     if (get(mode) !== 'beginner') return;
     try {
-      const cat = get(wizardOutboundCategory);
-      const tags = get(wizardTunnelTags);
       if (cat === 'tunnel' && tags.length > 0) await ensureTunnelDnsInfra(tags[0]!);
       await syncTunnelDnsRule();
     } catch (e) {
@@ -171,26 +170,29 @@
     if (!canSave) return;
     submitting = true;
     try {
-      const editIndex = get(wizardEditRuleIndex);
-      if (editIndex !== null && get(wizardEditMode)) {
-        const ruleIndex = editIndex;
+      const edit = get(wizardEditRule);
+      if (edit !== null && get(wizardEditMode)) {
+        // До editRows: пока она ждёт чтения, мастер можно закрыть, и выбор сбросится.
+        const input: Parameters<typeof submitWizardEdit>[0] = {
+          ruleIndex: edit.index,
+          expectedRule: edit.rule,
+          onRuleSaved: setWizardEditRule,
+          editMode: get(wizardEditMode)!,
+          selectedTemplates: Array.from(get(templatesSelection)),
+          customFields: get(wizardCustom),
+          outboundCategory: get(wizardOutboundCategory)!,
+          tunnelTags: get(wizardTunnelTags),
+          compositeMode: get(wizardCompositeMode),
+          groups,
+          presets: get(presets),
+          existingRuleSetTags: get(ruleSets).map((r) => r.tag),
+          existingOutbounds: get(outbounds),
+          existingInlineRuleSetTag: get(wizardExistingInlineRuleSetTag),
+          wasInlineText: get(wizardWasInlineText),
+        };
         await singboxRouterStore.editRows(async () => {
-          await submitWizardEdit({
-            ruleIndex,
-            editMode: get(wizardEditMode)!,
-            selectedTemplates: Array.from(get(templatesSelection)),
-            customFields: get(wizardCustom),
-            outboundCategory: get(wizardOutboundCategory)!,
-            tunnelTags: get(wizardTunnelTags),
-            compositeMode: get(wizardCompositeMode),
-            groups,
-            presets: get(presets),
-            existingRuleSetTags: get(ruleSets).map((r) => r.tag),
-            existingOutbounds: get(outbounds),
-            existingInlineRuleSetTag: get(wizardExistingInlineRuleSetTag),
-            wasInlineText: get(wizardWasInlineText),
-          });
-          await syncDnsAfterSave();
+          await submitWizardEdit(input);
+          await syncDnsAfterSave(input.outboundCategory, input.tunnelTags);
           notifications.success(m.sb_router_wizard_rule_updated());
           clearSelection();
           closeAddWizard();
@@ -209,7 +211,7 @@
         existingOutbounds: get(outbounds),
       });
       if (result.failures.length === 0) {
-        await syncDnsAfterSave();
+        await syncDnsAfterSave(get(wizardOutboundCategory), get(wizardTunnelTags));
         const created = result.successes.length;
         if (continueAfter) {
           notifications.success(m.sb_router_wizard_created_continue({ count: created }));

@@ -223,8 +223,12 @@ impl Manifest {
             if !p.starts_with(&public) {
                 return bad(format!("public[{i}]"), p, &format!("путь должен начинаться с {public:?}"));
             }
-            // По этому списку решают, ставить ли сторонний модуль (Q13).
+            // По этому списку решают, ставить ли сторонний модуль (Q13): каждая запись значит ровно то, что
+            // показано, — сам путь и вложенное. Одно начало кончается на «/» и тоже отвергается: весь модуль не открыть.
             text(format!("public[{i}]"), p, TEXT_MAX)?;
+            if p.ends_with('/') || !plain_path(p) {
+                return bad(format!("public[{i}]"), p, &format!("после {public:?} — непустой путь, видимые ASCII, без / на конце, //, .., сегмента . и символов % \\ ; ? #"));
+            }
         }
         let addr = |field: String, s: &str| {
             if addr_ok(s) { Ok(()) } else { bad(field, s, &format!("адрес панели: начинается с / (не //), видимые ASCII без \\, до {TEXT_MAX}")) }
@@ -282,6 +286,12 @@ fn text_ok(s: &str, max: usize) -> bool {
             || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
     };
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden)
+}
+
+/// Путь, который ядро и любой разбор на стороне модуля поймут одинаково: видимые ASCII, без кодированных
+/// символов, параметров, пустых сегментов и переходов `.` и `..`. Доступны без входа только такие.
+pub fn plain_path(p: &str) -> bool {
+    p.bytes().all(|b| b.is_ascii_graphic() && !b"%\\;?#".contains(&b)) && !p.contains("//") && !p.contains("..") && p.split('/').all(|s| s != ".")
 }
 
 /// Адрес страницы этой панели: `//узел` и `/\узел` браузер счёл бы чужим узлом.
@@ -507,7 +517,7 @@ mod tests {
             v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": ru, "en": en}, "icon": icon});
         }
         // Поле, предел, обязательное начало, запись.
-        let fields: [(&str, usize, &str, Put); 16] = [
+        let fields: [(&str, usize, &str, Put); 15] = [
             ("author", 64, "", |v, s| v["author"] = json!(s)),
             ("title.ru", 64, "", |v, s| v["title"]["ru"] = json!(s)),
             ("title.en", 64, "", |v, s| v["title"]["en"] = json!(s)),
@@ -520,7 +530,6 @@ mod tests {
             ("menu[0].section.icon", 64, "", |v, s| section(v, "a", "a", s)),
             ("exclusive.locks[0].title", 64, "", |v, s| lock(v, "/tmp/x", s)),
             ("exclusive.locks[0].path", 256, "/", |v, s| lock(v, s, "X")),
-            ("public[0]", 256, "/api/m/x-foo/", |v, s| v["public"] = json!([s])),
             ("bin", 256, "", |v, s| v["bin"] = json!(s)),
             ("executors[0].name", 64, "", |v, s| v["executors"][0]["name"] = json!(s)),
             ("executors[0].path", 256, "", |v, s| v["executors"][0]["path"] = json!(s)),
@@ -562,6 +571,30 @@ mod tests {
         assert!(group(64).is_ok() && group(65).is_err());
         // Название модуля каталога — по тому же правилу.
         assert!(Manifest::parse(&with(|v| v["title"]["ru"] = json!("\u{202E}x"))).is_err());
+    }
+
+    // Запись `public` значит одно: сам путь и вложенное. Весь модуль ею не открыть, и нет записей, которые ядро
+    // не применит никогда. Мутации: без отказа «/» на конце; без `plain_path`; без предела
+    // длины → красный.
+    #[test]
+    fn manifest_public_entries_are_effective() {
+        let parse = |s: &str| Manifest::parse(&third(|v| v["public"] = json!(["/api/m/x-foo/ok", s])));
+        for tail in ["rpc", "rpc/a", "a.b", ".well-known/x", "a_b-c~d@e:f!$&'()*+,="] {
+            let s = format!("/api/m/x-foo/{tail}");
+            assert_eq!(parse(&s).unwrap().public[1], s);
+        }
+        let bad = [
+            "", "/", "rpc/", "rpc//a", "/rpc", "%72pc", "rpc;a", "rpc\\a", "../x-bar/rpc", "rpc/..", "a..b", ".", "./rpc", "rpc/./a", "rpc/.", "rpc?a", "rpc#a", "r c", " ", "я", "rpc/．．",
+            "a\nb", "a\u{200B}b",
+        ];
+        for s in bad.map(|t| format!("/api/m/x-foo/{t}")).iter().map(String::as_str).chain(["/api/m/x-foo", "/api/m/x-foobar/rpc", "/api/m/x-bar/rpc", ""]) {
+            match parse(s) {
+                Err(ManifestError::Invalid(e)) => assert!(e.starts_with("public[1]"), "{s:?}: {e}"),
+                r => panic!("{s:?}: {r:?}"),
+            }
+        }
+        let long = |n: usize| format!("/api/m/x-foo/{}", "a".repeat(n - "/api/m/x-foo/".len()));
+        assert!(parse(&long(256)).is_ok() && parse(&long(257)).is_err());
     }
 
     // Адрес не уводит на чужой узел, id — без сюрпризов. Мутация: снять любое из условий или проверку

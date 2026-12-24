@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import FakeIPPageShell from './FakeIPPageShell.svelte';
 import { fakeipConfig } from '$lib/stores/fakeipConfig';
+import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { m } from '$lib/i18n';
 
 vi.mock('$lib/api/client', () => ({ api: {} }));
@@ -27,7 +28,7 @@ afterEach(() => {
 });
 
 function show(activeChip: string) {
-	render(FakeIPPageShell, {
+	return render(FakeIPPageShell, {
 		props: {
 			title: 'Outbounds',
 			chips: [],
@@ -45,6 +46,19 @@ describe('FakeIPPageShell', () => {
 		const loadAll = vi.spyOn(fakeipConfig, 'loadAll').mockResolvedValue();
 		show('outbounds');
 		expect(loadAll).toHaveBeenCalledOnce();
+	});
+
+	// F1053: правка FakeIP из другой вкладки или через MCP.
+	it('перечитывает конфиг по подсказке singbox.fakeip, а после ухода — нет', async () => {
+		const loadAll = vi.spyOn(fakeipConfig, 'loadAll').mockResolvedValue();
+		const { unmount } = show('outbounds');
+		invalidateResource('singbox.fakeip', 'rules');
+		await vi.waitFor(() => expect(loadAll).toHaveBeenCalledTimes(2));
+
+		unmount();
+		invalidateResource('singbox.fakeip', 'rules');
+		await new Promise((r) => setTimeout(r, LISTENER_COALESCE_MS * 2));
+		expect(loadAll).toHaveBeenCalledTimes(2);
 	});
 
 	// Методов в моке API нет — чтение списков отказывает само.

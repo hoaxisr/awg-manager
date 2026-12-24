@@ -326,7 +326,7 @@
 		{/if}
 
 		{#if config}
-			<TgEndpointsFields bind:endpoints={draft.endpoints} {config} disabled={busy} />
+			<TgEndpointsFields bind:endpoints={draft.endpoints} {config} webProxies={status.web_proxies} disabled={busy} />
 		{/if}
 
 		<h3 class="editor-group-title">{m.servers_tg_group_upstreams()}</h3>
@@ -416,7 +416,7 @@
 	.tg-fill {
 		margin-top: -8px;
 	}
-	@media (max-width: 760px) {
+	@media (max-width: 900px) {
 		.tg-grid {
 			grid-template-columns: minmax(0, 1fr);
 		}

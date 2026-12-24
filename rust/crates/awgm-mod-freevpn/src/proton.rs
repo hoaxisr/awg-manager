@@ -295,6 +295,8 @@ pub struct ProtonApplyRequest {
     pub target_id: String,
     pub name: String,
     pub endpoint: String,
+    pub colo: String,
+    pub loc: String,
     pub protocol: Protocol,
     pub awg: Option<AwgParams>,
 }

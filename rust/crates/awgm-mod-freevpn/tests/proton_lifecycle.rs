@@ -3073,6 +3073,8 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
             name: "OwnProtonDefault".to_owned(),
             iface: "awg-proton0".to_owned(),
             endpoint: "203.0.113.10:51820".to_owned(),
+            colo: String::new(),
+            loc: String::new(),
             address_v4: "10.2.0.2".to_owned(),
             local_public_key: p_pub.clone(),
             peer_public_key: b64_key(1),
@@ -4437,6 +4439,830 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         assert!(
             put_count >= 2,
             "причина, пришедшая во время неудавшегося PUT, обязана запустить повтор (puts={put_count})"
+        );
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+fn proton_disk_json(h: &H) -> Value {
+    serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap()
+}
+
+async fn proton_target_of(h: &H, id: &str) -> Value {
+    let (s, v) = h.get("/api/m/freevpn/targets").await;
+    assert_eq!(s, 200, "{v}");
+    v["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap_or_else(|| panic!("нет туннеля {id}: {v}"))
+        .clone()
+}
+
+fn apply_proton_puts(h: &H, tunnels: Value) {
+    let fake = h.fake.clone();
+    let list = Mutex::new(tunnels);
+    h.fake.on("PUT", "/tunnels/", move |r| {
+        let mut list = list.lock().unwrap();
+        for t in list.as_array_mut().unwrap() {
+            if r.path.ends_with(t["id"].as_str().unwrap()) {
+                if let Some(ep) = r.body["peer"]["endpoint"].as_str() {
+                    t["peer"]["endpoint"] = json!(ep);
+                }
+                if let Some(pk) = r.body["peer"]["publicKey"].as_str() {
+                    t["peer"]["publicKey"] = json!(pk);
+                }
+                if let Some(priv_k) = r.body["interface"]["privateKey"].as_str() {
+                    let pub_k = public_key_of(priv_k).unwrap();
+                    t["publicKey"] = json!(pub_k);
+                }
+            }
+        }
+        fake.rule("GET", "/tunnels", 200, list.clone());
+    });
+}
+
+fn req_count(h: &H, method: &str, path: &str) -> usize {
+    h.fake
+        .requests()
+        .iter()
+        .filter(|r| r.method == method && r.path.starts_with(path))
+        .count()
+}
+
+// B37, B43, B59, B61 (#1493): место сервера (`places` с адресом `endpoint`) пишется на всех
+// путях ProtonVPN (create, swap, перевод при смене ключа и импорте), скрывается при внешней
+// правке адреса, удаляется вместе с туннелем, а `config.excludeColos` относится только к WARP.
+#[tokio::test]
+async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_external_change() {
+    let mut h = H::with_clock("fv-p-places", 1_700_000_000).await;
+    let init_acct = sample_free_proton(111, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+    let init_pub = init_acct.public_key.clone();
+    std::fs::write(
+        h.data(),
+        serde_json::to_vec_pretty(&ModuleData {
+            proton: Some(init_acct),
+            ..ModuleData::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p2aaaa"}));
+    h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+
+    let k3 = b64_key(3);
+    let _fs = FetchServer::install(&mut h, move |req| {
+        let url = req["url"].as_str().unwrap_or("");
+        if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
+            (
+                200,
+                json!({"Code": 1000, "UID": "u-plc", "AccessToken": "a-plc", "RefreshToken": "r-plc"})
+                    .to_string(),
+            )
+        } else if url.ends_with("/vpn/v1/certificate") {
+            (
+                200,
+                json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
+                    .to_string(),
+            )
+        } else if url.contains("/vpn/v2/logicals") {
+            // Прежний Tokyo отмечен `down`, остаётся New York (длинный город с пробелом).
+            (
+                200,
+                sample_logicals_json(&[
+                    ("JP-FREE#2", "JP", "Tokyo", 10, 0, 0, "203.0.113.20", &b64_key(2), 0),
+                    ("US-FREE#3", "US", "New York", 15, 0, 1, "203.0.113.30", &k3, 1),
+                ]),
+            )
+        } else {
+            panic!("неожиданный запрос Proton: {req}");
+        }
+    });
+
+    let m = h.started().await;
+
+    // 1. `excludeColos` относится только к WARP и не мешает ProtonVPN.
+    let (s_cfg, v_cfg) = h
+        .post(
+            "/api/m/freevpn/config",
+            &json!({"excludeColos": ["DME", "LED", "AMS", "NRT", "NYC"]}),
+        )
+        .await;
+    assert_eq!(s_cfg, 200, "{v_cfg}");
+
+    // 2. Создание туннеля ProtonVPN записывает город, страну и адрес в `places`.
+    let (s_cr, v_cr) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "provider": "proton",
+                "action": "create",
+                "mode": "kernel",
+                "endpoint": "203.0.113.10:51820",
+                "name": "ProtonPlace"
+            }),
+        )
+        .await;
+    assert_eq!(s_cr, 200, "{v_cr}");
+    let tun_ams = proton_tunnel_json(
+        "t-p2aaaa",
+        "ProtonPlace",
+        &init_pub,
+        &b64_key(1),
+        "203.0.113.10:51820",
+        true,
+        1000,
+    );
+    h.fake.rule("GET", "/tunnels", 200, json!([tun_ams.clone()]));
+    apply_proton_puts(&h, json!([tun_ams]));
+    let t = proton_target_of(&h, "t-p2aaaa").await;
+    assert_eq!((&t["colo"], &t["loc"]), (&json!("Amsterdam"), &json!("NL")));
+    assert_eq!(
+        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        json!({"colo": "Amsterdam", "loc": "NL", "endpoint": "203.0.113.10:51820"})
+    );
+
+    // 3. Ручная смена сервера обновляет `places` новым городом, страной и адресом.
+    let (s_sw, v_sw) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "provider": "proton",
+                "action": "swap",
+                "mode": "kernel",
+                "targetId": "t-p2aaaa",
+                "endpoint": "203.0.113.20:51820"
+            }),
+        )
+        .await;
+    assert_eq!(s_sw, 200, "{v_sw}");
+    let t = proton_target_of(&h, "t-p2aaaa").await;
+    assert_eq!((&t["colo"], &t["loc"]), (&json!("Tokyo"), &json!("JP")));
+    assert_eq!(
+        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        json!({"colo": "Tokyo", "loc": "JP", "endpoint": "203.0.113.20:51820"})
+    );
+
+    // Переживает перезапуск модуля.
+    assert_eq!(m.stop().await, exit::OK);
+    let m = h.started().await;
+    let t = proton_target_of(&h, "t-p2aaaa").await;
+    assert_eq!((&t["colo"], &t["loc"]), (&json!("Tokyo"), &json!("JP")));
+
+    // 4. Смена ключа (`POST /proton/connect`) переводит туннель на New York/US и обновляет `places`;
+    // `excludeColos` из настроек WARP список серверов Proton не фильтрует.
+    let (s_rot, v_rot) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
+    assert_eq!(s_rot, 200, "{v_rot}");
+    assert_eq!(v_rot["servers"].as_array().unwrap().len(), 1);
+    assert_eq!(v_rot["servers"][0]["city"], "New York");
+    let t = proton_target_of(&h, "t-p2aaaa").await;
+    assert_eq!((&t["colo"], &t["loc"]), (&json!("New York"), &json!("US")));
+    assert_eq!(
+        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        json!({"colo": "New York", "loc": "US", "endpoint": "203.0.113.30:51820"})
+    );
+
+    // 5. Импорт пользовательского `.conf` (`# DE-CUSTOM#1`, город неизвестен, страна DE):
+    // `move_proton_tunnels` переводит туннель и затирает прежний город `"New York"`.
+    let (custom_priv, custom_pub) = keypair_from_secret_bytes([112u8; 32]);
+    let conf = format!(
+        "[Interface]\nPrivateKey = {custom_priv}\nAddress = 10.2.0.2/32\n\n\
+         [Peer]\n# DE-CUSTOM#1\nPublicKey = {}\nEndpoint = 198.51.100.5:51820\n",
+        b64_key(4)
+    );
+    let (s_imp, v_imp) = h
+        .post("/api/m/freevpn/proton/import", &json!({"confs": [conf]}))
+        .await;
+    assert_eq!(s_imp, 200, "{v_imp}");
+    let t = proton_target_of(&h, "t-p2aaaa").await;
+    assert!(t.get("colo").is_none(), "прежний город не должен остаться: {t}");
+    assert_eq!(t["loc"], "DE");
+    assert_eq!(
+        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        json!({"colo": "", "loc": "DE", "endpoint": "198.51.100.5:51820"})
+    );
+
+    // 6. Внешняя правка адреса туннеля в ядре скрывает прежнее место.
+    h.fake.rule(
+        "GET",
+        "/tunnels",
+        200,
+        json!([proton_tunnel_json(
+            "t-p2aaaa",
+            "ProtonPlace",
+            &custom_pub,
+            &b64_key(4),
+            "198.51.100.99:51820",
+            true,
+            1000
+        )]),
+    );
+    let t = proton_target_of(&h, "t-p2aaaa").await;
+    assert!(t.get("colo").is_none() && t.get("loc").is_none(), "{t}");
+
+    // 7. Удаление туннеля убирает запись из `places`.
+    let mut ev_rx = h.hits("POST", "/events");
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.emit(CoreEvent::TunnelDeleted {
+        id: "t-p2aaaa".parse().unwrap(),
+    });
+    wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
+    assert!(
+        proton_disk_json(&h).get("places").is_none(),
+        "{}",
+        proton_disk_json(&h)
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59, B61 (#1493): `freevpn.outcome_unknown` и однократная сверка при неопределённом сбое ядра
+// на создании, смене сервера и переводе ключа ProtonVPN, с готовыми фразами без ответов ядра.
+#[tokio::test]
+async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
+    const CREATE_UNKNOWN: &str = "неизвестно, создан ли туннель: он мог появиться — проверьте список туннелей, прежде чем создавать снова";
+    const SWAP_UNKNOWN: &str =
+        "неизвестно, применилась ли смена сервера — проверьте туннель, прежде чем повторять";
+    const KEY_MOVE_UNKNOWN: &str =
+        "неизвестно, применилась ли смена ключа — проверьте туннель, прежде чем повторять";
+
+    // Часть 1: `proton_create` при 502 на `POST /tunnels` — applied / refused / silent.
+    for (case_name, want_status, want_code) in [
+        ("applied", 200u16, Value::Null),
+        ("refused", 502u16, json!("freevpn.tunnels_unavailable")),
+        ("silent", 502u16, json!("freevpn.outcome_unknown")),
+    ] {
+        let h = H::with_clock(&format!("fv-p-cr5xx-{case_name}"), 1_700_000_000).await;
+        let acct = sample_free_proton(113, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let pub_k = acct.public_key.clone();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        h.fake.rule(
+            "POST",
+            "/tunnels",
+            502,
+            json!({"code": "internal", "message": "raw core post fail"}),
+        );
+        let fake = h.fake.clone();
+        let pub_in = pub_k.clone();
+        h.fake.on("POST", "/tunnels", move |_| match case_name {
+            "applied" => {
+                // Конкурирующий WARP-туннель с `createdBy: "freevpn"` не должен быть захвачен.
+                let mut warp_tun = proton_tunnel_json(
+                    "t-p2bbbb",
+                    "ConcurrentWARP",
+                    &b64_key(77),
+                    WARP_PEER_PUBLIC_KEY,
+                    "162.159.192.1:2408",
+                    true,
+                    0,
+                );
+                warp_tun["interface"]["addresses"] = json!(["172.16.0.2/32"]);
+                let proton_tun = proton_tunnel_json(
+                    "t-p2cccc",
+                    "ProtonNew",
+                    &pub_in,
+                    &b64_key(1),
+                    "203.0.113.10:51820",
+                    true,
+                    1000,
+                );
+                fake.rule("GET", "/tunnels", 200, json!([warp_tun, proton_tun]));
+            }
+            "refused" => fake.rule("GET", "/tunnels", 200, json!([])),
+            _ => fake.rule(
+                "GET",
+                "/tunnels",
+                500,
+                json!({"code": "internal", "message": "raw core get fail"}),
+            ),
+        });
+        let m = h.started().await;
+        let (s, v) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "create",
+                    "mode": "kernel",
+                    "endpoint": "203.0.113.10:51820",
+                    "name": "ProtonNew"
+                }),
+            )
+            .await;
+        assert_eq!((s, v["code"].clone()), (want_status, want_code), "{case_name}: {v}");
+        assert_eq!(req_count(&h, "POST", "/tunnels"), 1, "{case_name}");
+        match case_name {
+            "applied" => {
+                assert_eq!(v["tunnelId"], "t-p2cccc");
+                assert_eq!(
+                    proton_disk_json(&h)["places"]["t-p2cccc"],
+                    json!({"colo": "Amsterdam", "loc": "NL", "endpoint": "203.0.113.10:51820"})
+                );
+            }
+            "silent" => {
+                assert_eq!(v["message"], CREATE_UNKNOWN);
+                assert!(!v["message"].as_str().unwrap().contains("raw core"));
+            }
+            _ => assert!(proton_disk_json(&h).get("places").is_none()),
+        }
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // Часть 2: `proton_swap` при 502 / 400 на `PUT /tunnels/{id}` — applied / refused / silent / same / definite.
+    for (case_name, endpoint, put_status, want) in [
+        ("applied", "203.0.113.20:51820", 502u16, (200u16, Value::Null)),
+        (
+            "refused",
+            "203.0.113.20:51820",
+            502u16,
+            (502u16, json!("freevpn.tunnels_unavailable")),
+        ),
+        (
+            "silent",
+            "203.0.113.20:51820",
+            502u16,
+            (502u16, json!("freevpn.outcome_unknown")),
+        ),
+        (
+            "same",
+            "203.0.113.10:51820",
+            502u16,
+            (502u16, json!("freevpn.outcome_unknown")),
+        ),
+        (
+            "definite",
+            "203.0.113.20:51820",
+            400u16,
+            (400u16, json!("freevpn.invalid_input")),
+        ),
+    ] {
+        let h = H::with_clock(&format!("fv-p-sw5xx-{case_name}"), 1_700_000_000).await;
+        let acct = sample_free_proton(114, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let pub_k = acct.public_key.clone();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-p2dddd".to_owned()],
+                proton: Some(acct),
+                proton_tunnels: vec![ProtonTunnel {
+                    tunnel_mode: TargetMode::Kernel,
+                    tunnel_id: "t-p2dddd".to_owned(),
+                    public_key: pub_k.clone(),
+                }],
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let initial_tun = proton_tunnel_json(
+            "t-p2dddd",
+            "ProtonSwap",
+            &pub_k,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([initial_tun]));
+        h.fake.rule(
+            "PUT",
+            "/tunnels/",
+            put_status,
+            json!({"code": "internal", "message": "raw core put fail"}),
+        );
+        let fake = h.fake.clone();
+        let pub_in = pub_k.clone();
+        h.fake.on("PUT", "/tunnels/", move |_| match case_name {
+            "applied" => fake.rule(
+                "GET",
+                "/tunnels",
+                200,
+                json!([proton_tunnel_json(
+                    "t-p2dddd",
+                    "ProtonSwap",
+                    &pub_in,
+                    &b64_key(2),
+                    "203.0.113.20:51820",
+                    true,
+                    1000
+                )]),
+            ),
+            "silent" => fake.rule(
+                "GET",
+                "/tunnels",
+                500,
+                json!({"code": "internal", "message": "raw core silent"}),
+            ),
+            _ => {}
+        });
+
+        let m = h.started().await;
+        let reads_before = req_count(&h, "GET", "/tunnels");
+        let (s, v) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p2dddd",
+                    "endpoint": endpoint
+                }),
+            )
+            .await;
+        assert_eq!((s, v["code"].clone()), want, "{case_name}: {v}");
+        assert_eq!(req_count(&h, "PUT", "/tunnels"), 1, "{case_name}");
+        let expected_reads = if case_name == "definite" { 1 } else { 2 };
+        assert_eq!(
+            req_count(&h, "GET", "/tunnels") - reads_before,
+            expected_reads,
+            "{case_name}"
+        );
+        if want.1 == "freevpn.outcome_unknown" {
+            assert_eq!(v["message"], SWAP_UNKNOWN, "{case_name}");
+            assert!(!v["message"].as_str().unwrap().contains("raw core"));
+        }
+        let place_colo = proton_disk_json(&h)["places"]["t-p2dddd"]["colo"].clone();
+        assert_eq!(
+            place_colo,
+            if case_name == "applied" { json!("Tokyo") } else { Value::Null },
+            "{case_name}"
+        );
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // Часть 3: `move_proton_tunnels` (смена ключа через `POST /proton/connect`) при 502 на `PUT`:
+    // - `applied` (перечитанный туннель уже на новом ключе и сервере) -> 200, очищает `oldKeys` и пишет `places`;
+    // - `silent` (перечитать не вышло) -> 502 `freevpn.outcome_unknown`, безопасная фраза в ответе и `protonMoveError`, `oldKeys` цел.
+    for case_name in ["applied", "silent"] {
+        let mut h = H::with_clock(&format!("fv-p-mv5xx-{case_name}"), 1_700_000_000).await;
+        let old_acct = sample_free_proton(115, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let old_pub = old_acct.public_key.clone();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-p2eeee".to_owned()],
+                proton: Some(old_acct),
+                proton_tunnels: vec![ProtonTunnel {
+                    tunnel_mode: TargetMode::Kernel,
+                    tunnel_id: "t-p2eeee".to_owned(),
+                    public_key: old_pub.clone(),
+                }],
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let tun_old = proton_tunnel_json(
+            "t-p2eeee",
+            "MoveUnknown",
+            &old_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
+        h.fake.rule(
+            "PUT",
+            "/tunnels/",
+            502,
+            json!({"code": "internal", "message": "raw core move fail"}),
+        );
+        if case_name == "applied" {
+            apply_proton_puts(&h, json!([tun_old]));
+        } else {
+            let fake = h.fake.clone();
+            h.fake.on("PUT", "/tunnels/", move |_| {
+                fake.rule(
+                    "GET",
+                    "/tunnels",
+                    500,
+                    json!({"code": "internal", "message": "raw core readback fail"}),
+                );
+            });
+        }
+        let k2 = b64_key(2);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
+                (
+                    200,
+                    json!({"Code": 1000, "UID": "u-mv", "AccessToken": "a-mv", "RefreshToken": "r-mv"})
+                        .to_string(),
+                )
+            } else if url.ends_with("/vpn/v1/certificate") {
+                (
+                    200,
+                    json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
+                        .to_string(),
+                )
+            } else if url.contains("/vpn/v2/logicals") {
+                (
+                    200,
+                    sample_logicals_json(&[
+                        ("NL-FREE#1", "NL", "Amsterdam", 10, 0, 0, "203.0.113.10", &b64_key(1), 0),
+                        ("JP-FREE#2", "JP", "Tokyo", 12, 0, 1, "203.0.113.20", &k2, 1),
+                    ]),
+                )
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let m = h.started().await;
+        let (s, v) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
+        if case_name == "applied" {
+            assert_eq!(s, 200, "{v}");
+            assert!(v.get("oldKeys").is_none(), "{v}");
+            assert_eq!(
+                proton_disk_json(&h)["places"]["t-p2eeee"],
+                json!({"colo": "Tokyo", "loc": "JP", "endpoint": "203.0.113.20:51820"})
+            );
+        } else {
+            assert_eq!((s, v["code"].as_str()), (502, Some("freevpn.outcome_unknown")), "{v}");
+            assert_eq!(v["message"], KEY_MOVE_UNKNOWN);
+            assert!(!v["message"].as_str().unwrap().contains("raw core"));
+            let (_, st) = h.get("/api/m/freevpn/state").await;
+            assert_eq!(st["protonMoveError"], KEY_MOVE_UNKNOWN);
+            assert_eq!(st["proton"]["oldKeys"], json!([old_pub]));
+        }
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B59, B61 (#1493): `proton_create`, `proton_swap` и `move_proton_tunnels` отпускают `op_lock`
+// на время записи в ядро под стражем занятости: конкурирующие ручные запросы Proton сразу
+// получают 409 `freevpn.conflict`, а `POST /config` и `tunnel.deleted` не ждут ядро; при удалении
+// туннеля во время `PUT` осиротевшего `places`/`protonTunnels` не остаётся.
+#[tokio::test]
+async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409() {
+    // Часть 1: ручной `proton_swap` удерживает `PUT /tunnels/t-p2ffff`.
+    {
+        let mut h = H::with_clock("fv-p-busy-swap", 1_700_000_000).await;
+        let acct = sample_free_proton(116, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let pub_k = acct.public_key.clone();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-p2ffff".to_owned()],
+                proton: Some(acct),
+                proton_tunnels: vec![ProtonTunnel {
+                    tunnel_mode: TargetMode::Kernel,
+                    tunnel_id: "t-p2ffff".to_owned(),
+                    public_key: pub_k.clone(),
+                }],
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let tun = proton_tunnel_json(
+            "t-p2ffff",
+            "BusySwap",
+            &pub_k,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([tun]));
+        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+        let mut core = SilentCore::install(&mut h);
+        core.hold("PUT /tunnels/t-p2ffff");
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+
+        let _held_req = h
+            .send_and_hold(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p2ffff",
+                    "endpoint": "203.0.113.20:51820"
+                }),
+            )
+            .await;
+        recv_timeout(&mut core.held, "удержание PUT /tunnels/t-p2ffff").await;
+
+        // Конкурирующие ручные запросы Proton сразу получают 409, не ожидая ядра.
+        for (path, body) in [
+            (
+                "/api/m/freevpn/apply",
+                json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p2ffff",
+                    "endpoint": "203.0.113.20:51820"
+                }),
+            ),
+            ("/api/m/freevpn/proton/connect", json!({})),
+            ("/api/m/freevpn/proton/refresh", json!({})),
+            ("/api/m/freevpn/proton/delete", json!({})),
+        ] {
+            let (s, v) = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, h.post(path, &body))
+                .await
+                .unwrap_or_else(|_| panic!("{path} ждёт ответа ядра вместо 409"));
+            assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.conflict")), "{path}: {v}");
+        }
+
+        // `op_lock` отпущен: `POST /config` и `CoreEvent::TunnelDeleted` проходят сразу.
+        let (s_cfg, v_cfg) = tokio::time::timeout(
+            common::TEST_WAIT_TIMEOUT,
+            h.post("/api/m/freevpn/config", &json!({"autoRename": false})),
+        )
+        .await
+        .expect("POST /config не должен ждать PUT Proton");
+        assert_eq!((s_cfg, &v_cfg["autoRename"]), (200, &json!(false)));
+
+        h.fake.emit(CoreEvent::TunnelDeleted {
+            id: "t-p2ffff".parse().unwrap(),
+        });
+        wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
+
+        // Отпускаем PUT: для удалённого туннеля не остаётся ни `places`, ни `protonTunnels`.
+        core.hold("-");
+        core.release.notify_waiters();
+        wait_event_reason(&mut ev_rx, "apply_swap").await;
+        let disk = proton_disk_json(&h);
+        assert!(disk.get("places").is_none(), "осиротевший places: {disk}");
+        assert!(disk.get("protonTunnels").is_none(), "осиротевший protonTunnels: {disk}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // Часть 2: фоновый `move_proton_tunnels` в `proton_worker` удерживает `PUT /tunnels/t-p2gggg`.
+    {
+        let mut h = H::with_clock("fv-p-busy-move", 1_700_000_000).await;
+        let mut acct = sample_free_proton(117, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        let (_, old_pub) = keypair_from_secret_bytes([118u8; 32]);
+        acct.old_keys = vec![old_pub.clone()];
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                owned: vec!["t-p2gggg".to_owned()],
+                proton: Some(acct),
+                proton_tunnels: vec![ProtonTunnel {
+                    tunnel_mode: TargetMode::Kernel,
+                    tunnel_id: "t-p2gggg".to_owned(),
+                    public_key: old_pub.clone(),
+                }],
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let tun = proton_tunnel_json(
+            "t-p2gggg",
+            "BusyMove",
+            &old_pub,
+            &b64_key(1),
+            "203.0.113.10:51820",
+            true,
+            1000,
+        );
+        h.fake.rule("GET", "/tunnels", 200, json!([tun.clone()]));
+        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+        apply_proton_puts(&h, json!([tun]));
+        let mut core = SilentCore::install(&mut h);
+        core.hold("PUT /tunnels/t-p2gggg");
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        recv_timeout(&mut core.held, "удержание PUT /tunnels/t-p2gggg в worker").await;
+
+        let (s_sw, v_sw) = tokio::time::timeout(
+            common::TEST_WAIT_TIMEOUT,
+            h.post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p2gggg",
+                    "endpoint": "203.0.113.20:51820"
+                }),
+            ),
+        )
+        .await
+        .expect("ручной swap не должен ждать PUT воркера");
+        assert_eq!((s_sw, v_sw["code"].as_str()), (409, Some("freevpn.conflict")), "{v_sw}");
+
+        let (s_cfg, _) = tokio::time::timeout(
+            common::TEST_WAIT_TIMEOUT,
+            h.post("/api/m/freevpn/config", &json!({"autoRename": false})),
+        )
+        .await
+        .expect("POST /config не должен ждать PUT воркера");
+        assert_eq!(s_cfg, 200);
+
+        core.hold("-");
+        core.release.notify_waiters();
+        wait_event_reason(&mut ev_rx, "proton_tunnels_moved").await;
+        assert_eq!(
+            proton_disk_json(&h)["places"]["t-p2gggg"],
+            json!({"colo": "Amsterdam", "loc": "NL", "endpoint": "203.0.113.10:51820"})
+        );
+
+        // После снятия стража ручная смена проходит штатно.
+        let (s_ok, v_ok) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "swap",
+                    "mode": "kernel",
+                    "targetId": "t-p2gggg",
+                    "endpoint": "203.0.113.20:51820"
+                }),
+            )
+            .await;
+        assert_eq!(s_ok, 200, "{v_ok}");
+        assert_eq!(
+            proton_disk_json(&h)["places"]["t-p2gggg"],
+            json!({"colo": "Tokyo", "loc": "JP", "endpoint": "203.0.113.20:51820"})
+        );
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // Часть 3: `proton_create` удерживает `POST /tunnels` — второй create получает 409, `config` проходит.
+    {
+        let mut h = H::with_clock("fv-p-busy-create", 1_700_000_000).await;
+        let acct = sample_free_proton(119, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p2hhhh"}));
+        let mut core = SilentCore::install(&mut h);
+        core.hold("POST /tunnels");
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let _held_cr = h
+            .send_and_hold(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "create",
+                    "mode": "kernel",
+                    "endpoint": "203.0.113.10:51820",
+                    "name": "BusyCreate"
+                }),
+            )
+            .await;
+        recv_timeout(&mut core.held, "удержание POST /tunnels").await;
+
+        let (s_dup, v_dup) = tokio::time::timeout(
+            common::TEST_WAIT_TIMEOUT,
+            h.post(
+                "/api/m/freevpn/apply",
+                &json!({
+                    "provider": "proton",
+                    "action": "create",
+                    "mode": "kernel",
+                    "endpoint": "203.0.113.20:51820",
+                    "name": "BusyCreate2"
+                }),
+            ),
+        )
+        .await
+        .expect("второй create не должен ждать POST /tunnels");
+        assert_eq!((s_dup, v_dup["code"].as_str()), (409, Some("freevpn.conflict")), "{v_dup}");
+
+        let (s_cfg, _) = tokio::time::timeout(
+            common::TEST_WAIT_TIMEOUT,
+            h.post("/api/m/freevpn/config", &json!({"autoRename": false})),
+        )
+        .await
+        .expect("POST /config не должен ждать POST /tunnels Proton");
+        assert_eq!(s_cfg, 200);
+
+        core.hold("-");
+        core.release.notify_waiters();
+        wait_event_reason(&mut ev_rx, "apply_create").await;
+        assert_eq!(
+            proton_disk_json(&h)["places"]["t-p2hhhh"],
+            json!({"colo": "Amsterdam", "loc": "NL", "endpoint": "203.0.113.10:51820"})
         );
         assert_eq!(m.stop().await, exit::OK);
     }

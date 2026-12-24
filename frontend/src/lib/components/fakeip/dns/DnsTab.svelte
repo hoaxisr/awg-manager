@@ -134,7 +134,7 @@
 			const snapshot = get(fakeipConfig.dnsServers);
 			fakeipConfig.applyDNSServers(reorder(snapshot, from, to));
 			try {
-				await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSServer(from, to));
+				await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSServer(from, to, snapshot[from]));
 			} catch (e) {
 				fakeipConfig.applyDNSServers(snapshot);
 				notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
@@ -146,7 +146,7 @@
 		const snapshot = get(fakeipConfig.dnsRules);
 		fakeipConfig.applyDNSRules(reorder(snapshot, from, to));
 		try {
-			await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSRule(from, to));
+			await fakeipConfig.editRows(() => api.singboxFakeIPMoveDNSRule(from, to, snapshot[from]));
 		} catch (e) {
 			fakeipConfig.applyDNSRules(snapshot);
 			notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
@@ -186,29 +186,28 @@
 	// ── Modal state ───────────────────────────────────────────────────────
 	let dnsServerEditTag = $state<string | null>(null);
 	let dnsServerAddOpen = $state(false);
-	let dnsRuleEditIdx = $state<number | null>(null);
+	// Запись запоминается при открытии: список под окном может перечитаться, а
+	// сервер сверяет ту, которую человек видел (expected).
+	let dnsRuleEdit = $state.raw<{ index: number; rule: SingboxRouterDNSRule } | null>(null);
 	let dnsRuleAddOpen = $state(false);
 	let dnsGlobalsModalOpen = $state(false);
 
 	const dnsServerEditTarget = $derived<SingboxRouterDNSServer | undefined>(
 		dnsServerEditTag !== null ? $storeDnsServers.find((s) => s.tag === dnsServerEditTag) : undefined,
 	);
-	const dnsRuleEditTarget = $derived<SingboxRouterDNSRule | undefined>(
-		dnsRuleEditIdx !== null ? $storeDnsRules[dnsRuleEditIdx] : undefined,
-	);
 
 	// ruleSetUsage для DNSRuleEditModal: исключаем редактируемый индекс.
 	const ruleSetUsageForDnsAdd = $derived(computeRuleSetUsage($storeDnsRules));
 	const ruleSetUsageForDnsEdit = $derived(
-		dnsRuleEditIdx === null
+		dnsRuleEdit === null
 			? new Map<string, number>()
-			: computeRuleSetUsage($storeDnsRules, dnsRuleEditIdx),
+			: computeRuleSetUsage($storeDnsRules, dnsRuleEdit.index),
 	);
 
 	// Унифицированное подтверждение удаления (server / rule).
 	// Храним цель (код), а не готовый текст: заголовок/сообщение выводятся из неё
 	// при рендере и следуют за сменой языка.
-	let pendingConfirm = $state<{ kind: 'server'; tag: string } | { kind: 'rule'; idx: number } | null>(
+	let pendingConfirm = $state<{ kind: 'server'; tag: string } | { kind: 'rule'; idx: number; rule: SingboxRouterDNSRule } | null>(
 		null,
 	);
 	let confirmBusy = $state(false);
@@ -232,7 +231,7 @@
 		confirmBusy = true;
 		try {
 			if (pendingConfirm.kind === 'server') await deleteDnsServer(pendingConfirm.tag);
-			else await deleteDnsRule(pendingConfirm.idx);
+			else await deleteDnsRule(pendingConfirm.idx, pendingConfirm.rule);
 			pendingConfirm = null;
 		} finally {
 			confirmBusy = false;
@@ -271,19 +270,19 @@
 		await fakeipConfig.loadAll();
 	}
 	async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule): Promise<void> {
+		const edit = dnsRuleEdit;
+		if (edit === null) return;
 		await fakeipConfig.editRows(async () => {
-			if (dnsRuleEditIdx !== null) {
-				await api.singboxFakeIPUpdateDNSRule(dnsRuleEditIdx, rule);
-			}
-			dnsRuleEditIdx = null;
+			await api.singboxFakeIPUpdateDNSRule(edit.index, rule, edit.rule);
+			dnsRuleEdit = null;
 		});
 	}
 	function handleDeleteDNSRule(idx: number): void {
-		pendingConfirm = { kind: 'rule', idx };
+		pendingConfirm = { kind: 'rule', idx, rule: $storeDnsRules[idx] };
 	}
-	async function deleteDnsRule(idx: number): Promise<void> {
+	async function deleteDnsRule(idx: number, rule: SingboxRouterDNSRule): Promise<void> {
 		try {
-			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteDNSRule(idx));
+			await fakeipConfig.editRows(() => api.singboxFakeIPDeleteDNSRule(idx, rule));
 			notifications.success(m.sb_router_expert_dns_rule_deleted());
 		} catch (e) {
 			notifyFailure((message) => m.sb_router_common_error({ message }), e);
@@ -386,7 +385,7 @@
 		<button
 			type="button"
 			class="match-btn"
-			onclick={() => (dnsRuleEditIdx = i)}
+			onclick={() => (dnsRuleEdit = { index: i, rule: $storeDnsRules[i] })}
 			title={shadowed
 				? m.sb_router_dns_rule_summary_shadowed({ summary: dnsMatcherSummary(r), target: tgt.label })
 				: `${dnsMatcherSummary(r)} → ${tgt.label}`}
@@ -422,7 +421,7 @@
 			<button
 				type="button"
 				class="ib"
-				onclick={() => (dnsRuleEditIdx = i)}
+				onclick={() => (dnsRuleEdit = { index: i, rule: $storeDnsRules[i] })}
 				aria-label={m.sb_router_dns_rule_edit_aria({ n: i + 1 })}
 				title={m.sb_router_dns_rule_edit_title({ n: i + 1 })}
 			>
@@ -611,15 +610,15 @@
 	/>
 {/if}
 
-{#if dnsRuleEditIdx !== null && dnsRuleEditTarget !== undefined}
+{#if dnsRuleEdit !== null}
 	<DNSRuleEditModal
-		rule={dnsRuleEditTarget}
+		rule={dnsRuleEdit.rule}
 		servers={$storeDnsServers}
 		availableRuleSets={$storeRuleSets}
 		ruleSetUsage={ruleSetUsageForDnsEdit}
 		rules={$storeDnsRules}
-		ruleIndex={dnsRuleEditIdx ?? undefined}
-		onClose={() => (dnsRuleEditIdx = null)}
+		ruleIndex={dnsRuleEdit.index}
+		onClose={() => (dnsRuleEdit = null)}
 		onSave={handleDnsRuleEditSave}
 	/>
 {/if}

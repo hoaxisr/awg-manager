@@ -100,9 +100,11 @@ start() {
         export TZ="$(cat /etc/TZ)"
     fi
 
-    # Start daemon (port is read from settings.json)
-    start-stop-daemon -S -b -m -p "$PID_FILE" -x "$BIN" -- \
-        -data-dir "$DATA_DIR"
+    # Start daemon (port is read from settings.json). restart игнорирует HUP и
+    # PIPE — демону и его детям это передаваться не должно.
+    (trap - HUP PIPE
+    exec start-stop-daemon -S -b -m -p "$PID_FILE" -x "$BIN" -- \
+        -data-dir "$DATA_DIR")
 
     # Wait for process to start (up to 5 seconds)
     local count=0
@@ -158,6 +160,10 @@ stop() {
 }
 
 restart() {
+    # Терминал запустившего может закрыться во время stop (SSH, не узнанный
+    # проверкой терминал панели): без этого скрипт умер бы от HUP (или PIPE при
+    # записи в закрытый вывод) раньше, чем дошёл до start.
+    trap '' HUP PIPE
     stop
     sleep 1
     start

@@ -1,6 +1,7 @@
 package cdndispatcher
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -8,9 +9,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -742,6 +747,7 @@ func TestDispatcherHostAwareRouting_LoopbackReverseProxy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 			req.Host = tc.host
+			req.RemoteAddr = "127.0.0.1:43210" // nginx роутера
 			w := httptest.NewRecorder()
 
 			d.ServeHTTP(w, req)
@@ -1162,5 +1168,268 @@ func TestDispatcher_FullDuplexXrayStreamOneAndNetcrazeKeenDNS(t *testing.T) {
 	reqKD.Host = "connect.example.netcraze.club"
 	if !isKeenDNSLoopbackRequest(reqKD) {
 		t.Fatalf("expected *.netcraze.club loopback request to be recognized as KeenDNS")
+	}
+}
+
+func TestParseLoopbackHTTPPort(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantPort int
+		wantOK   bool
+	}{
+		{"http://127.0.0.1:8085", 8085, true},
+		{"http://127.0.0.1:8085/", 8085, true},
+		{"http://localhost:9099", 9099, true},
+		{"http://[::1]:8085", 8085, true},
+		{"https://127.0.0.1:8085", 0, false},
+		{"http://198.51.100.1:8085", 0, false},
+		{"http://127.0.0.1:8085/sub", 0, false},
+		{"http://127.0.0.1:8085?foo=bar", 0, false},
+		{"http://127.0.0.1:8085?", 0, false},
+		{"http://user@127.0.0.1:8085", 0, false},
+		{"http://127.0.0.1", 0, false},
+		{"http://127.0.0.1:0", 0, false},
+	}
+	for _, tc := range cases {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.raw, err)
+		}
+		gotPort, gotOK := parseLoopbackHTTPPort(u)
+		if gotPort != tc.wantPort || gotOK != tc.wantOK {
+			t.Errorf("parseLoopbackHTTPPort(%q) = (%d, %v), want (%d, %v)", tc.raw, gotPort, gotOK, tc.wantPort, tc.wantOK)
+		}
+	}
+}
+
+func TestDispatcher_InProcessTgMuxFastPathHijackAndFallback(t *testing.T) {
+	var tcpHits atomic.Int32
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tcpHits.Add(1)
+		w.Header().Set("X-Path-Mode", "tcp-fallback")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("tcp-ok"))
+	}))
+	defer fallbackSrv.Close()
+
+	u, err := url.Parse(fallbackSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetPort, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var activePort atomic.Int32
+	activePort.Store(int32(targetPort))
+
+	var (
+		mu         sync.Mutex
+		inProcHits atomic.Int32
+		gotHost    string
+		gotXFH     string
+		gotXFF     string
+		gotHop     string
+		gotConn    string
+		gotFwd     string
+		gotDropMe  string
+	)
+	inProcHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotHost = r.Host
+		gotXFH = r.Header.Get("X-Forwarded-Host")
+		gotXFF = r.Header.Get("X-Forwarded-For")
+		gotHop = strings.Join(r.Header.Values("X-Awgm-Proxy-Hop"), ",")
+		gotConn = r.Header.Get("Connection")
+		gotFwd = r.Header.Get("Forwarded")
+		gotDropMe = r.Header.Get("X-Drop-Me")
+		mu.Unlock()
+		inProcHits.Add(1)
+
+		if r.URL.Path == "/api/v1/early-1xx" {
+			w.WriteHeader(http.StatusEarlyHints)
+			clear(w.Header())
+			w.Header().Set("X-Final", "ok")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("after-1xx"))
+			return
+		}
+		if r.URL.Path == "/api/v1/early-flush" {
+			w.Header().Set("Cache-Control", "public")
+			w.Header().Del("X-Accel-Buffering")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			_, _ = w.Write([]byte("flushed"))
+			return
+		}
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			conn, rw, herr := http.NewResponseController(w).Hijack()
+			if herr != nil {
+				http.Error(w, "hijack failed: "+herr.Error(), http.StatusInternalServerError)
+				return
+			}
+			defer conn.Close()
+			var hbuf bytes.Buffer
+			hbuf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-InProc-Hijack: ok\r\n")
+			_ = w.Header().Write(&hbuf)
+			hbuf.WriteString("\r\nPONG-INPROC")
+			_, _ = rw.Write(hbuf.Bytes())
+			_ = rw.Flush()
+			return
+		}
+		w.Header().Set("X-Path-Mode", "in-process")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("inproc-ok"))
+	})
+
+	d := NewWithDataDir(t.TempDir(), Config{
+		ListenAddr:     ":9009",
+		TgTarget:       fallbackSrv.URL,
+		TgPublicHost:   "fallback.example.test",
+		PublicHostname: "fallback.example.test",
+		Routes: []CDNRouteRule{
+			{ID: "r1", Domain: "tg.example.test", RouteTelegram: true, Enabled: true},
+		},
+	})
+	d.SetInProcessTgMux(inProcHandler, func() int { return int(activePort.Load()) })
+
+	dispSrv := httptest.NewServer(d)
+	defer dispSrv.Close()
+
+	// 1. Normal HTTP request takes the in-process fast path, strips hop-by-hop/Forwarded,
+	//    blocks Connection: X-Awgm-Proxy-Hop erasure, and preserves all 5 Dispatcher headers.
+	req, _ := http.NewRequest(http.MethodGet, dispSrv.URL+"/api/v1/session", nil)
+	req.Host = "tg.example.test"
+	req.Header.Set("Connection", "X-Awgm-Proxy-Hop, X-Drop-Me")
+	req.Header.Set("X-Awgm-Proxy-Hop", "upstream:1")
+	req.Header.Set("X-Drop-Me", "secret")
+	req.Header.Set("Forwarded", "for=198.51.100.77")
+	req.Header.Set("X-Forwarded-For", "203.0.113.7, 198.51.100.9")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("in-process request failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || string(body) != "inproc-ok" {
+		t.Fatalf("expected 200 inproc-ok, got %d %q", resp.StatusCode, string(body))
+	}
+	if inProcHits.Load() != 1 || tcpHits.Load() != 0 {
+		t.Fatalf("expected inProcHits=1 tcpHits=0, got %d / %d", inProcHits.Load(), tcpHits.Load())
+	}
+	mu.Lock()
+	h, xfh, xff, hop, connH, fwd, dropMe := gotHost, gotXFH, gotXFF, gotHop, gotConn, gotFwd, gotDropMe
+	mu.Unlock()
+	if h != "tg.example.test" || xfh != "tg.example.test" || xff != "203.0.113.7" ||
+		!strings.Contains(hop, "upstream:1") || !strings.Contains(hop, "dispatcher::9009") ||
+		connH != "" || fwd != "" || dropMe != "" {
+		t.Fatalf("unexpected forwarded metadata: host=%q xfh=%q xff=%q hop=%q conn=%q fwd=%q dropMe=%q", h, xfh, xff, hop, connH, fwd, dropMe)
+	}
+	if vals := resp.Header.Values("X-CDN-Route"); len(vals) != 1 || vals[0] != "tgwebproxy" {
+		t.Fatalf("expected single X-CDN-Route=tgwebproxy, got %v", vals)
+	}
+	if resp.Header.Get("X-Accel-Buffering") != "no" || resp.Header.Get("Pragma") != "no-cache" || resp.Header.Get("Expires") != "0" {
+		t.Fatalf("missing no-buffering/no-cache headers: %v", resp.Header)
+	}
+
+	// 2. Loopback X-Forwarded-Host: 127.0.0.1 must be stripped when falling back to TgPublicHost.
+	reqLoop, _ := http.NewRequest(http.MethodGet, dispSrv.URL+"/api/v1/session", nil)
+	reqLoop.Host = "127.0.0.1:9009"
+	reqLoop.Header.Set("X-Forwarded-Host", "127.0.0.1:9009")
+	respLoop, err := http.DefaultClient.Do(reqLoop)
+	if err != nil {
+		t.Fatalf("loopback host request failed: %v", err)
+	}
+	_, _ = io.ReadAll(respLoop.Body)
+	respLoop.Body.Close()
+	mu.Lock()
+	hLoop, xfhLoop := gotHost, gotXFH
+	mu.Unlock()
+	if hLoop != "fallback.example.test" || xfhLoop != "" {
+		t.Fatalf("expected stale loopback X-Forwarded-Host stripped on fallback: host=%q xfh=%q", hLoop, xfhLoop)
+	}
+
+	// 3. Non-101 1xx (after clear) and early Flush() (after mutating headers) must restore all 5 Dispatcher headers.
+	for _, p := range []string{"/api/v1/early-1xx", "/api/v1/early-flush"} {
+		rTmp, _ := http.NewRequest(http.MethodGet, dispSrv.URL+p, nil)
+		rTmp.Host = "tg.example.test"
+		respTmp, err := http.DefaultClient.Do(rTmp)
+		if err != nil {
+			t.Fatalf("%s request failed: %v", p, err)
+		}
+		_, _ = io.ReadAll(respTmp.Body)
+		respTmp.Body.Close()
+		if respTmp.Header.Get("X-CDN-Route") != "tgwebproxy" ||
+			respTmp.Header.Get("X-Accel-Buffering") != "no" ||
+			!strings.Contains(respTmp.Header.Get("Cache-Control"), "no-transform") ||
+			respTmp.Header.Get("Pragma") != "no-cache" ||
+			respTmp.Header.Get("Expires") != "0" {
+			t.Fatalf("%s missing/unrestored Dispatcher headers: %v", p, respTmp.Header)
+		}
+	}
+
+	// 4. WebSocket upgrade hijacks cleanly through tgResponseHeaderWriter.Unwrap() and carries all 5 headers.
+	conn, err := net.Dial("tcp", dispSrv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial dispSrv: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	_, _ = conn.Write([]byte(
+		"GET /api/v1/ws HTTP/1.1\r\n" +
+			"Host: tg.example.test\r\n" +
+			"Connection: Upgrade, X-Awgm-Proxy-Hop\r\n" +
+			"Upgrade: websocket\r\n" +
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+			"Sec-WebSocket-Version: 13\r\n\r\n",
+	))
+	br := bufio.NewReader(conn)
+	wsResp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read ws 101: %v", err)
+	}
+	if wsResp.StatusCode != http.StatusSwitchingProtocols || wsResp.Header.Get("X-InProc-Hijack") != "ok" {
+		t.Fatalf("expected 101 with X-InProc-Hijack=ok, got %d %v", wsResp.StatusCode, wsResp.Header)
+	}
+	if wsResp.Header.Get("X-Accel-Buffering") != "no" || wsResp.Header.Get("Pragma") != "no-cache" || wsResp.Header.Get("Expires") != "0" {
+		t.Fatalf("expected all Dispatcher headers pre-populated on hijacked 101, got %v", wsResp.Header)
+	}
+	pong := make([]byte, len("PONG-INPROC"))
+	if _, err := io.ReadFull(br, pong); err != nil || string(pong) != "PONG-INPROC" {
+		t.Fatalf("expected PONG-INPROC, got %q err=%v", string(pong), err)
+	}
+
+	// 5. Programmatic request with nil Header must not panic on the in-process fast path.
+	nilHdrReq := httptest.NewRequest(http.MethodGet, "http://tg.example.test/api/v1/session", nil)
+	nilHdrReq.Header = nil
+	nilHdrRec := httptest.NewRecorder()
+	d.ServeHTTP(nilHdrRec, nilHdrReq)
+	if nilHdrRec.Code != http.StatusOK || nilHdrRec.Body.String() != "inproc-ok" {
+		t.Fatalf("nil Header request: got %d %q, want 200 inproc-ok", nilHdrRec.Code, nilHdrRec.Body.String())
+	}
+	mu.Lock()
+	hopAfterNil := gotHop
+	mu.Unlock()
+	if !strings.Contains(hopAfterNil, "dispatcher::9009") {
+		t.Fatalf("nil Header request missing dispatcher hop: %q", hopAfterNil)
+	}
+
+	// 6. Port mismatch (stopped 0 OR non-zero different port) falls back cleanly to ReverseProxy.
+	for idx, portVal := range []int32{0, int32(targetPort + 1)} {
+		activePort.Store(portVal)
+		reqF, _ := http.NewRequest(http.MethodGet, dispSrv.URL+"/api/v1/session", nil)
+		reqF.Host = "tg.example.test"
+		respF, err := http.DefaultClient.Do(reqF)
+		if err != nil {
+			t.Fatalf("fallback request %d failed: %v", idx, err)
+		}
+		bodyF, _ := io.ReadAll(respF.Body)
+		respF.Body.Close()
+		if respF.StatusCode != http.StatusOK || string(bodyF) != "tcp-ok" || tcpHits.Load() != int32(idx+1) {
+			t.Fatalf("expected fallback %d (port=%d) to TCP ReverseProxy, got %d %q tcpHits=%d", idx, portVal, respF.StatusCode, string(bodyF), tcpHits.Load())
+		}
 	}
 }

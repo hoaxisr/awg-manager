@@ -4,7 +4,7 @@
   та же семантика, что у «Доп. подсетей», но набором из-за объёма.
 
   Сохранение — тем же auto-save пайплайном, что и остальные настройки дровера:
-  onPatch → applyPatch → mergeAndSaveSettings → PUT /singbox/router/settings.
+  onPatch → savePatch → mergeAndSaveSettings → PUT /singbox/router/settings.
   Статус набора живёт в сторе bypassSetStatus: наполнение асинхронное, о его
   завершении бэкенд говорит resource:invalidated («bypass-set»).
 -->
@@ -22,11 +22,13 @@
     BYPASS_SET_MAX_ELEM,
     type GeoIPTagOption,
   } from './bypassGeoTags';
+  import { createChipEdits, setChosen } from './chipEdits.svelte';
   import type { SingboxRouterSettings } from '$lib/types';
 
   interface Props {
     cfg: SingboxRouterSettings;
-    onPatch: (patch: Partial<SingboxRouterSettings>) => void | Promise<void>;
+    /** Сохраняет настройки; false — сервер отказал. */
+    onPatch: (patch: Partial<SingboxRouterSettings>) => Promise<boolean>;
   }
   let { cfg, onPatch }: Props = $props();
 
@@ -41,7 +43,11 @@
   let installing = $state<'ipset' | 'conntrack' | null>(null);
 
   const status = $derived($bypassSetStatus.data);
-  const selected = $derived(cfg.bypassGeoipTags ?? []);
+  const edits = createChipEdits(
+    () => cfg.bypassGeoipTags ?? [],
+    (next) => onPatch({ bypassGeoipTags: next }),
+  );
+  const selected = $derived(edits.list);
   const total = $derived(sumSelectedTags(selected, options));
   const overBudget = $derived(total > BYPASS_SET_MAX_ELEM);
   const filtered = $derived.by(() => {
@@ -77,21 +83,21 @@
     }
   });
 
-  // Галка — отражение сохранённых настроек, а не собственного состояния: и
-  // отказ по бюджету, и неудавшийся PUT обязаны вернуть её к тому, что реально
-  // сохранено (иначе браузерное состояние input'а расходится с настройками).
+  // Галка — отражение списка (сохранённое плюс идущие правки), а не собственного
+  // состояния: и отказ по бюджету, и неудавшийся PUT обязаны вернуть её к тому,
+  // что в нём есть (иначе браузерное состояние input'а расходится с настройками).
   async function toggleTag(name: string, e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     budgetOverflow = null;
     const on = selected.includes(name);
-    const next = on ? selected.filter((t) => t !== name) : [...selected, name];
-    const nextTotal = sumSelectedTags(next, options);
+    const edit = setChosen(name, !on);
+    const nextTotal = sumSelectedTags(edit(selected), options);
     if (!on && nextTotal > BYPASS_SET_MAX_ELEM) {
       budgetOverflow = nextTotal;
       input.checked = on;
       return;
     }
-    await onPatch({ bypassGeoipTags: next });
+    await edits.apply(edit);
     // tick() — чтобы сверяться с уже долетевшими до пропса настройками:
     // mergeAndSaveSettings перечитывает стор, а до cfg это доезжает
     // следующим циклом обновления.

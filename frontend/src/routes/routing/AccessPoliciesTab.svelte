@@ -81,8 +81,9 @@
         }
     }
 
+    // Подсказка invalidate перед refetch начала бы ещё одно чтение, и окно ждало бы оба.
+    // Остальные списки (интерфейс включили или выключили) перечитает подсказка сервера.
     async function refreshPolicyData() {
-        invalidateAllRouting();
         await accessPoliciesStore.refetch();
     }
 

@@ -242,7 +242,9 @@
   });
 
   // Modal state
-  let ruleEditIdx = $state<number | null>(null);
+  // Запись запоминается при открытии: список под окном может перечитаться, а
+  // сервер сверяет ту, которую человек видел (expected).
+  let ruleEdit = $state.raw<{ index: number; rule: SingboxRouterRule } | null>(null);
   let ruleAddOpen = $state(false);
   let rewriteAddMode = $state(false);
   let rsEditTag = $state<string | null>(null);
@@ -255,7 +257,7 @@
   let outboundAddOpen = $state(false);
   let dnsServerEditTag = $state<string | null>(null);
   let dnsServerAddOpen = $state(false);
-  let dnsRuleEditIdx = $state<number | null>(null);
+  let dnsRuleEdit = $state.raw<{ index: number; rule: SingboxRouterDNSRule } | null>(null);
   let dnsRuleAddOpen = $state(false);
   let dnsGlobalsModalOpen = $state(false);
   let engineFatalOpen = $state(false);
@@ -347,9 +349,6 @@
   });
 
   // Derived modal targets
-  const ruleEditTarget = $derived<SingboxRouterRule | undefined>(
-    ruleEditIdx !== null ? $storeRules[ruleEditIdx] : undefined
-  );
   const rsEditTarget = $derived<SingboxRouterRuleSet | undefined>(
     rsEditTag !== null ? $storeRuleSets.find((rs) => rs.tag === rsEditTag) : undefined
   );
@@ -359,16 +358,13 @@
   const dnsServerEditTarget = $derived<SingboxRouterDNSServer | undefined>(
     dnsServerEditTag !== null ? $storeDnsServers.find((s) => s.tag === dnsServerEditTag) : undefined
   );
-  const dnsRuleEditTarget = $derived<SingboxRouterDNSRule | undefined>(
-    dnsRuleEditIdx !== null ? $storeDnsRules[dnsRuleEditIdx] : undefined
-  );
 
   // ruleSetUsage for RuleEditModal: exclude currently edited index
   const ruleSetUsageForRuleAdd = $derived(computeRuleSetUsage($storeRules));
   const ruleSetUsageForRuleEdit = $derived(
-    ruleEditIdx === null
+    ruleEdit === null
       ? new Map<string, number>()
-      : computeRuleSetUsage($storeRules, ruleEditIdx)
+      : computeRuleSetUsage($storeRules, ruleEdit.index)
   );
   // Catalog «добавлено»-tile differentiation: a set counts as used when ANY rule —
   // route or DNS — references it (route-only usage would mislabel DNS-only sets).
@@ -378,9 +374,9 @@
   // ruleSetUsage for DNSRuleEditModal: exclude currently edited index
   const ruleSetUsageForDnsAdd = $derived(computeRuleSetUsage($storeDnsRules));
   const ruleSetUsageForDnsEdit = $derived(
-    dnsRuleEditIdx === null
+    dnsRuleEdit === null
       ? new Map<string, number>()
-      : computeRuleSetUsage($storeDnsRules, dnsRuleEditIdx)
+      : computeRuleSetUsage($storeDnsRules, dnsRuleEdit.index)
   );
 
   // Engine badge keys on the live interception state, not the persisted
@@ -570,8 +566,10 @@
     if (rulesSelected.size === 0 || rulesBulkBusy) return;
     rulesBulkBusy = true;
     try {
+      const indices = [...rulesSelected];
+      const expected = indices.map((i) => $storeRules[i]);
       await singboxRouterStore.editRows(async () => {
-        const { updated } = await api.singboxRouterBulkOutbound([...rulesSelected], value);
+        const { updated } = await api.singboxRouterBulkOutbound(indices, value, expected);
         notifications.success(m.sb_router_expert_changed({ count: updated }));
         rulesSelectMode = false;
         rulesSelected = new Set();
@@ -675,12 +673,13 @@
 
   // Rule handlers
   function handleDeleteRule(idx: number) {
+    const rule = $storeRules[idx];
     pendingConfirm = {
       title: () => m.sb_router_expert_rule_delete_title(),
       message: () => m.sb_router_expert_rule_delete_message({ n: idx }),
       run: async () => {
         try {
-          await singboxRouterStore.editRows(() => api.singboxRouterDeleteRule(idx));
+          await singboxRouterStore.editRows(() => api.singboxRouterDeleteRule(idx, rule));
           notifications.success(m.sb_router_expert_rule_deleted());
         } catch (e) {
           notifyFailure((message) => m.sb_router_common_error({ message }), e);
@@ -690,12 +689,13 @@
   }
 
   function handleDeleteDNSRule(idx: number) {
+    const rule = $storeDnsRules[idx];
     pendingConfirm = {
       title: () => m.sb_router_expert_dns_rule_delete_title(),
       message: () => m.sb_router_expert_dns_rule_delete_message({ n: idx + 1 }),
       run: async () => {
         try {
-          await singboxRouterStore.editRows(() => api.singboxRouterDeleteDNSRule(idx));
+          await singboxRouterStore.editRows(() => api.singboxRouterDeleteDNSRule(idx, rule));
           notifications.success(m.sb_router_expert_dns_rule_deleted());
         } catch (e) {
           notifyFailure((message) => m.sb_router_common_error({ message }), e);
@@ -720,28 +720,36 @@
     };
   }
 
+  // Строка переезжает сразу, как в handleMoveDnsRule: второе нажатие стрелки подряд
+  // считает номер от нового места, а не от того, которого на сервере уже нет.
   async function handleMoveRule(idx: number, dir: 'up' | 'down') {
     const to = dir === 'up' ? idx - 1 : idx + 1;
-    if (idx < 0 || idx >= $storeRules.length || to < 0 || to >= $storeRules.length) return;
-    if (isSystemRule($storeRules[idx]) || isSystemRule($storeRules[to])) return;
+    const snapshot = get(singboxRouterStore.rules);
+    if (idx < 0 || idx >= snapshot.length || to < 0 || to >= snapshot.length) return;
+    if (isSystemRule(snapshot[idx]) || isSystemRule(snapshot[to])) return;
+    const next = snapshot.slice();
+    const [moved] = next.splice(idx, 1);
+    next.splice(to, 0, moved);
+    singboxRouterStore.applyRules(next);
     try {
-      await singboxRouterStore.editRows(() => api.singboxRouterMoveRule(idx, to));
+      await singboxRouterStore.editRows(() => api.singboxRouterMoveRule(idx, to, moved));
     } catch (e) {
+      singboxRouterStore.applyRules(snapshot);
       notifyFailure((message) => m.sb_router_common_error({ message }), e);
     }
   }
 
   // Rule save handlers (called by modals)
   async function handleRuleSave(rule: SingboxRouterRule) {
-    const idx = ruleEditIdx;
-    if (idx === null) {
+    const edit = ruleEdit;
+    if (edit === null) {
       await api.singboxRouterAddRule(rule);
       ruleAddOpen = false;
       return singboxRouterStore.loadAll();
     }
     await singboxRouterStore.editRows(async () => {
-      await api.singboxRouterUpdateRule(idx, rule);
-      ruleEditIdx = null;
+      await api.singboxRouterUpdateRule(edit.index, rule, edit.rule);
+      ruleEdit = null;
     });
   }
 
@@ -892,11 +900,11 @@
   }
 
   async function handleDnsRuleEditSave(rule: SingboxRouterDNSRule) {
+    const edit = dnsRuleEdit;
+    if (edit === null) return;
     await singboxRouterStore.editRows(async () => {
-      if (dnsRuleEditIdx !== null) {
-        await api.singboxRouterUpdateDNSRule(dnsRuleEditIdx, rule);
-      }
-      dnsRuleEditIdx = null;
+      await api.singboxRouterUpdateDNSRule(edit.index, rule, edit.rule);
+      dnsRuleEdit = null;
     });
   }
 
@@ -937,7 +945,7 @@
     next.splice(to, 0, moved);
     singboxRouterStore.applyDNSRules(next);
     try {
-      await singboxRouterStore.editRows(() => api.singboxRouterMoveDNSRule(from, to));
+      await singboxRouterStore.editRows(() => api.singboxRouterMoveDNSRule(from, to, moved));
     } catch (e) {
       singboxRouterStore.applyDNSRules(snapshot);
       notifyFailure((message) => m.sb_router_expert_move_failed({ message }), e);
@@ -1007,7 +1015,7 @@
           subscriptions={$subscriptionsStore.data}
           proxyGroups={$singboxProxies.data ?? []}
           singboxTunnels={$singboxTunnels.data ?? []}
-          onEdit={(idx) => (ruleEditIdx = idx)}
+          onEdit={(idx) => (ruleEdit = { index: idx, rule: $storeRules[idx] })}
           onDelete={handleDeleteRule}
           onMove={handleMoveRule}
           selectMode={rulesSelectMode}
@@ -1178,7 +1186,7 @@
           dnsUsage={dnsServerUsageContext}
           onEditServer={(tag) => (dnsServerEditTag = tag)}
           onDeleteServer={handleDeleteDnsServer}
-          onEditRule={(idx) => (dnsRuleEditIdx = idx)}
+          onEditRule={(idx) => (dnsRuleEdit = { index: idx, rule: $storeDnsRules[idx] })}
           onDeleteRule={handleDeleteDNSRule}
           onMoveRule={handleMoveDnsRule}
           onAddRule={() => (dnsRuleAddOpen = true)}
@@ -1236,13 +1244,13 @@
 {/if}
 
 <!-- RuleEditModal: edit -->
-{#if ruleEditIdx !== null && ruleEditTarget !== undefined}
+{#if ruleEdit !== null}
   <RuleEditModal
-    rule={ruleEditTarget}
+    rule={ruleEdit.rule}
     outboundOptions={$storeOptions}
     availableRuleSets={$storeRuleSets}
     ruleSetUsage={ruleSetUsageForRuleEdit}
-    onClose={() => (ruleEditIdx = null)}
+    onClose={() => (ruleEdit = null)}
     onSave={handleRuleSave}
   />
 {/if}
@@ -1342,15 +1350,15 @@
 {/if}
 
 <!-- DNSRuleEditModal: edit -->
-{#if dnsRuleEditIdx !== null && dnsRuleEditTarget !== undefined}
+{#if dnsRuleEdit !== null}
   <DNSRuleEditModal
-    rule={dnsRuleEditTarget}
+    rule={dnsRuleEdit.rule}
     servers={$storeDnsServers}
     availableRuleSets={sortedRuleSets}
     ruleSetUsage={ruleSetUsageForDnsEdit}
     rules={$storeDnsRules}
-    ruleIndex={dnsRuleEditIdx ?? undefined}
-    onClose={() => (dnsRuleEditIdx = null)}
+    ruleIndex={dnsRuleEdit.index}
+    onClose={() => (dnsRuleEdit = null)}
     onSave={handleDnsRuleEditSave}
   />
 {/if}

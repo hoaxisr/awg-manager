@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -272,6 +273,7 @@ func (s *WGServerStore) fetchSystemTunnels(ctx context.Context) ([]ndms.SystemWi
 		return nil, fmt.Errorf("list system wireguard: %w", err)
 	}
 	var tunnels []ndms.SystemWireguardTunnel
+	noAddress := false
 	for id, data := range raw {
 		var typeCheck struct {
 			Type        string `json:"type"`
@@ -296,7 +298,19 @@ func (s *WGServerStore) fetchSystemTunnels(ctx context.Context) ([]ndms.SystemWi
 		t := rciToSystemTunnel(detail)
 		t.ID = id
 		t.InterfaceName = s.resolveSystemName(ctx, id)
+		noAddress = noAddress || t.Address == ""
 		tunnels = append(tunnels, t)
+	}
+	// Адрес выключенного — из дерева rc: по нему его видит занятым подбор
+	// адреса WARP. Дерево дорогое, без выключенных оно не нужно.
+	if noAddress {
+		tree, err := s.rcTree.List(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list system wireguard: %w", err)
+		}
+		for i := range tunnels {
+			fillConfiguredAddress(&tunnels[i].Address, &tunnels[i].Mask, tree[tunnels[i].ID])
+		}
 	}
 	sort.Slice(tunnels, func(i, j int) bool { return tunnels[i].ID < tunnels[j].ID })
 	return tunnels, nil
@@ -307,8 +321,16 @@ func (s *WGServerStore) GetSystemTunnel(ctx context.Context, name string) (*ndms
 	// Интерфейса нет в снимке списка — пустой снимок без ошибки, как прежде
 	// давал конверт «unable to find». По имени NDMS не спрашивают (F546).
 	var detail rciWireguardDetail
-	if _, err := s.snapshotDetail(ctx, name, &detail); err != nil {
+	ok, err := s.snapshotDetail(ctx, name, &detail)
+	if err != nil {
 		return nil, fmt.Errorf("get system wireguard %s: %w", name, err)
+	}
+	if ok && detail.Address == "" {
+		raw, _, err := s.rcFor(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("get system wireguard %s: %w", name, err)
+		}
+		fillConfiguredAddress(&detail.Address, &detail.Mask, raw)
 	}
 	t := rciToSystemTunnel(detail)
 	t.ID = name
@@ -429,6 +451,51 @@ func (s *WGServerStore) InterfaceRCRawRecent(ctx context.Context, id string, max
 	return raw, ok, nil
 }
 
+// ListenPort — порт WG-интерфейса роутера.
+type ListenPort struct {
+	ID          string
+	Description string
+	Port        int
+}
+
+// ListenPorts — порты всех WireguardN (серверов и туннелей) из уже имеющихся
+// снимка списка и дерева rc: рабочий порт и заданный в настройках — у
+// выключенного интерфейса рабочего может не быть. Сбой чтения — ошибка, а не
+// неполный список.
+func (s *WGServerStore) ListenPorts(ctx context.Context) ([]ListenPort, error) {
+	raw, err := s.wireguardInterfaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := s.rcTree.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list interface configs: %w", err)
+	}
+	var out []ListenPort
+	for id, data := range raw {
+		var d rciWireguardDetail
+		if err := json.Unmarshal(data, &d); err != nil {
+			return nil, fmt.Errorf("interface %s: %w", id, err)
+		}
+		if d.Wireguard != nil && d.Wireguard.ListenPort != 0 {
+			out = append(out, ListenPort{ID: id, Description: d.Description, Port: d.Wireguard.ListenPort})
+		}
+		entry, ok := tree[id]
+		if !ok {
+			continue
+		}
+		var rc rciRCInterface
+		if err := json.Unmarshal(entry, &rc); err != nil {
+			return nil, fmt.Errorf("config of %s: %w", id, err)
+		}
+		if rc.Wireguard != nil && rc.Wireguard.ListenPort != nil && rc.Wireguard.ListenPort.Port != 0 {
+			out = append(out, ListenPort{ID: id, Description: d.Description, Port: rc.Wireguard.ListenPort.Port})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
 func (s *WGServerStore) fetchAll(ctx context.Context) ([]ndms.WireguardServer, error) {
 	raw, err := s.wireguardInterfaces(ctx)
 	if err != nil {
@@ -476,10 +543,8 @@ func (s *WGServerStore) fetchAll(ctx context.Context) ([]ndms.WireguardServer, e
 			}
 		}
 		for i := range servers {
+			fillConfiguredAddress(&servers[i].Address, &servers[i].Mask, tree[servers[i].ID])
 			byKey, err := s.peerRCByKey(servers[i].ID, tree[servers[i].ID])
-			if err == nil {
-				err = applyRCAddress(&servers[i], tree[servers[i].ID])
-			}
 			if err != nil {
 				return nil, fmt.Errorf("enrich wireguard server %s: %w", servers[i].ID, err)
 			}
@@ -511,10 +576,8 @@ func (s *WGServerStore) fetchItem(ctx context.Context, name string) (*ndms.Wireg
 	if err != nil {
 		return nil, fmt.Errorf("enrich wireguard server %s: %w", name, err)
 	}
+	fillConfiguredAddress(&srv.Address, &srv.Mask, rc)
 	rcByKey, err := s.peerRCByKey(name, rc)
-	if err == nil {
-		err = applyRCAddress(&srv, rc)
-	}
 	if err != nil {
 		return nil, fmt.Errorf("enrich wireguard server %s: %w", name, err)
 	}
@@ -526,22 +589,43 @@ func (s *WGServerStore) fetchItem(ctx context.Context, name string) (*ndms.Wireg
 	return &srv, nil
 }
 
-// applyRCAddress — адрес сервера из конфигурации, когда runtime его не дал:
-// выключенный интерфейс в `show interface` идёт без address/mask, и сервер
-// показывался с адресом «/0». Дерево rc уже прочитано ради пиров — лишнего
-// запроса нет.
-func applyRCAddress(srv *ndms.WireguardServer, raw json.RawMessage) error {
-	if srv.Address != "" || raw == nil {
-		return nil
+// fillConfiguredAddress ставит адрес и маску из записи дерева rc, если рабочих
+// нет: у выключенного интерфейса `show interface` их не отдаёт (стенд 5.2,
+// Wireguard0 в state down). Статического адреса в записи нет — остаётся пусто.
+func fillConfiguredAddress(address, mask *string, raw json.RawMessage) {
+	if *address != "" && *mask != "" {
+		return
 	}
-	var rc rciRCInterface
-	if err := json.Unmarshal(raw, &rc); err != nil {
-		return err
+	// У прочих интерфейсов address бывает и не объектом (DHCP) — это «нет
+	// статического адреса», а не ошибка разбора.
+	var rc struct {
+		IP struct {
+			Address json.RawMessage `json:"address"`
+		} `json:"ip"`
 	}
-	if rc.IP != nil && rc.IP.Address != nil {
-		srv.Address, srv.Mask = rc.IP.Address.Address, rc.IP.Address.Mask
+	var a struct {
+		Address string `json:"address"`
+		Mask    string `json:"mask"`
 	}
-	return nil
+	if json.Unmarshal(raw, &rc) != nil || json.Unmarshal(rc.IP.Address, &a) != nil || a.Address == "" || a.Mask == "" {
+		return
+	}
+	*address, *mask = a.Address, a.Mask
+}
+
+// WithConfiguredAddresses — копия списка интерфейсов, где у записей без
+// рабочего адреса стоит заданный в конфигурации: подсеть выключенного
+// интерфейса занята так же, как поднятого. Дерево rc не прочитано — ошибка.
+func (s *WGServerStore) WithConfiguredAddresses(ctx context.Context, ifaces []ndms.Interface) ([]ndms.Interface, error) {
+	tree, err := s.rcTree.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list interface configs: %w", err)
+	}
+	out := slices.Clone(ifaces)
+	for i := range out {
+		fillConfiguredAddress(&out[i].Address, &out[i].Mask, tree[out[i].ID])
+	}
+	return out, nil
 }
 
 type peerRCFields struct {

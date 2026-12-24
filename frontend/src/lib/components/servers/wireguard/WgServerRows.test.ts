@@ -85,7 +85,7 @@ describe('WgServerRows: системный', () => {
 
 	it('адрес для клиентов — KeenDNS: ссылка на домен', () => {
 		render(WgServerRows, {
-			props: { kind: 'system', server: system({ keenDnsDomain: 'me.keenetic.pro' }), ...common, clientHost: 'me.keenetic.pro' },
+			props: { kind: 'system', server: system({ keenDnsDomain: 'me.keenetic.pro', keenDnsDirect: true }), ...common, clientHost: 'me.keenetic.pro' },
 		});
 		const a = screen.getByRole<HTMLAnchorElement>('link', { name: 'me.keenetic.pro:41495' });
 		expect(a.href).toBe('https://me.keenetic.pro/');

@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api/client';
 	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
+	import { fircOpErrorText } from '$lib/utils/packageError';
 	import { m } from '$lib/i18n';
 	import { failureText } from '$lib/utils/failure';
 	import { Button, ConfirmModal, StatusDot } from '$lib/components/ui';
@@ -21,6 +22,7 @@
 	const st = $derived($fircStatus);
 	const busy = $derived(submitting || checking || st?.op.busy === true);
 	// Не проверяли или проверка не удалась — «Обновить» доступна, как раньше.
+	const errorText = $derived(actionError || (st && fircOpErrorText(st)));
 	const upToDate = $derived(Boolean(st?.latestVersion) && !st?.updateAvailable);
 	const stateLabel = $derived.by(() => {
 		if (!st) return m.firc_runtime_loading();
@@ -87,22 +89,22 @@
 			{/if}
 		</div>
 		{#if st?.checkError}
-			<div class="setting-row text-danger" role="alert">{m.firc_runtime_check_failed({ error: st.checkError })}</div>
+			<div class="setting-row firc-error" role="alert">{m.firc_runtime_check_failed({ error: st.checkError })}</div>
 		{:else if st?.latestVersion}
-			<div class="setting-row text-secondary">
-				{st.updateAvailable ? m.firc_runtime_update_available({ version: st.latestVersion }) : m.firc_runtime_up_to_date()}
+			<div class="setting-row">
+				<span class="setting-description">{st.updateAvailable ? m.firc_runtime_update_available({ version: st.latestVersion }) : m.firc_runtime_up_to_date()}</span>
 			</div>
 		{/if}
 		{#if st?.op.busy}
 			<div class="setting-row"><progress class="op-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
 		{/if}
-		{#if actionError || st?.op.error}
-			<div class="setting-row text-danger" role="alert">{actionError || st?.op.error}</div>
+		{#if errorText}
+			<div class="setting-row firc-error" role="alert">{errorText}</div>
 		{/if}
 		{#if st?.state === 'ready' && st.selected}
-			<div class="setting-row text-secondary">{m.firc_runtime_dependency_warning()}</div>
+			<div class="setting-row"><span class="setting-description">{m.firc_runtime_dependency_warning()}</span></div>
 		{:else if st?.state === 'absent'}
-			<div class="setting-row text-secondary">{m.firc_runtime_activation_note()}</div>
+			<div class="setting-row"><span class="setting-description">{m.firc_runtime_activation_note()}</span></div>
 		{/if}
 	</div>
 </div>
@@ -114,6 +116,11 @@
 {/if}
 
 <style>
+	.firc-error {
+		font-size: 0.8125rem;
+		color: var(--color-error);
+	}
+
 	.firc-header-row {
 		flex-direction: column;
 		align-items: stretch;

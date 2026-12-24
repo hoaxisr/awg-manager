@@ -15,6 +15,7 @@
 	import WgServerSection from '$lib/components/servers/wireguard/WgServerSection.svelte';
 	import WgServerEditor from '$lib/components/servers/wireguard/WgServerEditor.svelte';
 	import { IngressData } from '$lib/components/servers/ingressData.svelte';
+	import { withSettingsLock } from '$lib/components/sb-router/settingsActions';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { dedupBy } from '$lib/utils/dedupBy';
 	import { serversSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
@@ -67,7 +68,7 @@
 	});
 
 	async function setIngress(ref: string, enabled: boolean) {
-		await data.ingressLock(async () => {
+		await withSettingsLock(async () => {
 			const s = await api.singboxRouterGetSettings();
 			const set = new Set(s.ingressInterfaces ?? []);
 			if (enabled) set.add(ref);
