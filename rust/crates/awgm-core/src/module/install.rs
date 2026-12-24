@@ -212,8 +212,8 @@ pub struct Usage {
     /// `None` — неизвестно.
     pub free: Option<u64>,
     pub ubifs: bool,
-    /// Все установленные с диска, и сторонние.
-    pub installed: BTreeMap<ModuleName, u64>,
+    /// Все установленные с диска, и сторонние: занимает и освободит замена версии (`disk::freed`).
+    pub installed: BTreeMap<ModuleName, (u64, u64)>,
 }
 
 /// Идущая операция и отказы прежних.
@@ -304,19 +304,21 @@ fn fit(space: Space, modules: &Path, name: &ModuleName, a: &Archive) -> Result<b
 /// Не хватает места набору целиком (П4): `Some` — сколько нужно и сколько есть вместе с тем, что
 /// освободят удаления, — они идут первыми, — и замена прежних версий, как в `fit`. Порядок установок сумма не
 /// учитывает: каждый шаг ещё раз сверяет место сам. Ставить нечего — `None`: снимать можно и с полного
-/// накопителя. Место неизвестно — тоже `None`. Блокирующее.
-fn short(space: Space, modules: &Path, c: &Catalog, todo: &[Todo]) -> Option<(u64, u64)> {
+/// накопителя. Место неизвестно — тоже `None`. `held` — распакованное ждущего стороннего: не хватит места —
+/// установка его удалит (В2). Правило `packed` — к каждому отдельно, как в каталоге: панель складывает его
+/// числа и обязана прийти к тому же ответу. Блокирующее.
+fn short(space: Space, modules: &Path, c: &Catalog, todo: &[Todo], held: u64) -> Option<(u64, u64)> {
     let put: Vec<&Archive> = todo.iter().filter(|(_, gone)| gone.is_none()).filter_map(|(n, _)| archive(c, n)).collect();
     // Архив удаляется сразу после распаковки: разом лежит один.
     let largest = put.iter().map(|a| a.size).max()?;
     let (free, ubifs) = space(modules)?;
-    let unpacked = put.iter().fold(0, |s: u64, a| s.saturating_add(a.unpacked_size));
+    let unpacked = put.iter().fold(0, |s: u64, a| s.saturating_add(disk::packed(a.unpacked_size, ubifs)));
     let freed = todo.iter().filter_map(|(n, gone)| {
         let d = disk::current_dir(&modules.join(n.as_str()))?;
         Some(if gone.is_some() { disk::occupied(&d, ubifs) } else { disk::freed(&d, ubifs) })
     });
-    let have = freed.fold(free, u64::saturating_add);
-    let need = disk::need(largest, unpacked, ubifs);
+    let have = freed.fold(free.saturating_add(disk::packed(held, ubifs)), u64::saturating_add);
+    let need = disk::need(largest, unpacked, false);
     (have < need).then_some((need, have))
 }
 
@@ -1184,15 +1186,13 @@ impl Installer {
         let x = &self.0;
         let todo = self.todo(install, uninstall)?;
         let (space, root, c) = (x.space, x.root.clone(), x.catalog.clone());
-        let lack = spawn_blocking(move || short(space, &root, &c, &todo)).await;
+        let held = self.view().pending.map_or(0, |p| p.unpacked_size);
+        let lack = spawn_blocking(move || short(space, &root, &c, &todo, held)).await;
         let mut id = 0;
         self.begin(|v, h| {
             // Пока читался диск, другая операция могла начаться и кончиться: набор — по нынешнему реестру.
             let todo = self.todo(install, uninstall)?;
-            // Есть неподтверждённое — первая же установка, которой не хватит места, удалит его (В2).
-            if let Ok(Some((need, have))) = lack
-                && v.pending.is_none()
-            {
+            if let Ok(Some((need, have))) = lack {
                 return Err(Refused::NoSpace { need, have });
             }
             v.errors.clear();
@@ -1316,7 +1316,7 @@ impl Installer {
         let read = move || {
             let free = space(&root);
             let ubifs = free.is_some_and(|(_, u)| u);
-            let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or(0, |d| disk::occupied(&d, ubifs));
+            let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or((0, 0), |d| (disk::occupied(&d, ubifs), disk::freed(&d, ubifs)));
             Usage { free: free.map(|(n, _)| n), ubifs, installed: names.into_iter().map(|n| (n.clone(), bytes(&n))).collect() }
         };
         spawn_blocking(read).await.unwrap_or_default()
@@ -2198,7 +2198,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
 
     // В1, П8. Мутации: без отбора по `ARCH` → `cc` в ответе; `installed` всегда `true`; `errors` не
     // отдаётся; без операции `operation` нет в ответе; группа — константа; `diskBytes` — `size`; сторонний
-    // не посчитан; место установленного — из каталога выпуска → красный.
+    // не посчитан; место установленного — из каталога выпуска; `replacedBytes` с манифестом → красный.
     #[tokio::test]
     async fn catalog_route_shape() {
         let mut x = ix(|d| {
@@ -2216,7 +2216,11 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         };
         let modules = |aa: bool| json!([row("aa", json!([]), aa), row("bb", json!(["aa"]), false)]);
         let mods = x.d.join("mods");
-        let disk = |v: &str| json!({"diskBytes": bytes(mods.join(v))});
+        let disk = |v: &str| {
+            let (all, own) = (bytes(mods.join(v)), std::fs::metadata(mods.join(v).join("manifest.json")).unwrap().len());
+            assert!(own > 0 && own < all);
+            json!({"diskBytes": all, "replacedBytes": all - own})
+        };
         let both = || json!({"aa": disk("aa/0.9"), "x-foo": disk("x-foo/0.4.1")});
         let before = both();
         assert_ne!(before["aa"], before["x-foo"]);
@@ -2237,12 +2241,13 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         x.fetch(&third_archive(&x.d, "x-foo", "0.4.1", 'a'));
         assert_eq!(x.probe(URL).await, None);
         let all = bytes(x.d.join("mods/aa/0.9"));
-        let seen = |v: Value| (v["freeBytes"].clone(), v["modules"][0]["diskBytes"].clone(), v["installed"]["aa"]["diskBytes"].clone(), v["pending"]["diskBytes"].clone());
+        let replaced = all - std::fs::metadata(x.d.join("mods/aa/0.9/manifest.json")).unwrap().len();
+        let seen = |v: Value| (v["freeBytes"].clone(), v["modules"][0]["diskBytes"].clone(), v["installed"]["aa"].clone(), v["pending"]["diskBytes"].clone());
         File::create(x.d.join("ubifs")).unwrap();
-        assert_eq!(seen(x.catalog().await), (Value::Null, json!(9), json!(all), json!(900)));
+        assert_eq!(seen(x.catalog().await), (Value::Null, json!(9), json!({"diskBytes": all, "replacedBytes": replaced}), json!(900)));
         // Место, пока скачанное ждёт.
         std::fs::write(x.d.join("space.staged"), "5000").unwrap();
-        assert_eq!(seen(x.catalog().await), (json!(5000), json!(4), json!(all / 2), json!(450)));
+        assert_eq!(seen(x.catalog().await), (json!(5000), json!(4), json!({"diskBytes": all / 2, "replacedBytes": replaced / 2}), json!(450)));
         x.fin().await;
     }
 
@@ -3587,7 +3592,7 @@ while :; do sleep 1000 & wait; done"#;
         set("space", need - freed - 1);
         assert_eq!(short(x.apply(&["aa", "dd"], &[("cc", "keep")]).await), refused(need, need - 1));
         File::create(x.d.join("ubifs")).unwrap();
-        assert_eq!(short(x.apply(&["aa", "dd"], &[("cc", "keep")]).await), refused(7 + 9 + disk::SPACE_RESERVE, need - freed - 1 + freed / 2));
+        assert_eq!(short(x.apply(&["aa", "dd"], &[("cc", "keep")]).await), refused(7 + 4 + 4 + disk::SPACE_RESERVE, need - freed - 1 + freed / 2));
         std::fs::remove_file(x.d.join("ubifs")).unwrap();
         assert!(x.reqs().is_empty() && x.has("mods/cc/current"));
         set("space", need - freed);
@@ -3614,8 +3619,9 @@ while :; do sleep 1000 & wait; done"#;
         set(need - freed - 1);
         assert_eq!(short(x.apply(&["bb"], &[]).await), refused(need, need - 1));
         File::create(x.d.join("ubifs")).unwrap();
-        set(7 + 9 + disk::SPACE_RESERVE - freed / 2 - 1);
-        assert_eq!(short(x.apply(&["bb"], &[]).await), refused(7 + 9 + disk::SPACE_RESERVE, 7 + 9 + disk::SPACE_RESERVE - 1));
+        let need_ubifs = 7 + 4 + 4 + disk::SPACE_RESERVE;
+        set(need_ubifs - freed / 2 - 1);
+        assert_eq!(short(x.apply(&["bb"], &[]).await), refused(need_ubifs, need_ubifs - 1));
         std::fs::remove_file(x.d.join("ubifs")).unwrap();
         assert!(x.reqs().is_empty() && x.has("mods/aa/0.9/run.sh"));
         set(need - freed);
@@ -3627,8 +3633,7 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
-    // Снять можно и на полном накопителе; есть неподтверждённое — сумма не сверяется: установка удалит его
-    // сама (В2). Мутации: запас нужен и без установок → 409; неподтверждённое не смотреть → 409 — красный.
+    // Снять можно и на полном накопителе. Мутация: запас нужен и без установок → красный.
     #[tokio::test]
     async fn apply_space_not_summed() {
         let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
@@ -3637,12 +3642,51 @@ while :; do sleep 1000 & wait; done"#;
         set("space.staged", disk::SPACE_RESERVE);
         x.applied(&[], &[("cc", "keep")]).await;
         assert!(!x.has("mods/cc") && x.inst.view().errors.is_empty());
-        std::fs::write(x.d.join("space"), (disk::SPACE_RESERVE + 16).to_string()).unwrap();
+        x.fin().await;
+    }
+
+    // Ждущий сторонний удалит установка, которой не хватит места (В2), поэтому его место — в счёт, и ровно
+    // `pending.diskBytes`; мало и с ним — отказ до удалений. Мутации: не считать ждущего; считать его архив;
+    // при ждущем не сверять; без правила ubifs; половина от суммы вместо суммы половин → красный.
+    #[tokio::test]
+    async fn apply_space_counts_pending() {
+        let mut x = set(|d| vec![asleep(d, "cc", "echo снят >> \"$D/log\"; mv \"$D/space.after\" \"$D/space.staged\"")]).await;
+        let d = x.d.join("");
+        let set = |f: &str, n: u64| std::fs::write(d.join(f), n.to_string()).unwrap();
+        let conf = x.d.join("data/cc.json");
+        std::fs::create_dir_all(x.d.join("data")).unwrap();
+        std::fs::write(&conf, "{}").unwrap();
+        let (need, freed) = (7 + 9 + 9 + disk::SPACE_RESERVE, bytes(x.d.join("mods/cc/0.9")));
         x.fetch(&third_archive(&x.d, "x-foo", "0.4.1", 'a'));
-        assert_eq!((x.probe(URL).await, x.pending().is_some()), (None, true));
+        assert_eq!(x.probe(URL).await, None);
+        let kept = |x: &Ix| x.pending().is_some() && x.has("mods/.staging/tree/manifest.json") && conf.exists() && x.has("mods/cc/current") && x.log().is_empty() && x.reqs().len() == 1;
+        assert!(kept(&x));
+        let details = |(s, v): (u16, Value)| (s, v["code"].clone(), v["details"].clone());
+        // Число ядра и то, что по каталогу сосчитает панель.
+        async fn counted(x: &Ix) -> (u64, u64) {
+            let v = x.catalog().await;
+            let of = |n: &str| v["modules"].as_array().unwrap().iter().find(|m| m["name"] == n).unwrap()["diskBytes"].as_u64().unwrap();
+            let at = |v: &Value| v.as_u64().unwrap();
+            (7 + of("aa") + of("dd") + at(&v["reserveBytes"]), at(&v["freeBytes"]) + at(&v["installed"]["cc"]["diskBytes"]) + at(&v["pending"]["diskBytes"]))
+        }
+        for (ubifs, need, plus) in [(false, need, freed + 900), (true, 7 + 4 + 4 + disk::SPACE_RESERVE, freed / 2 + 450)] {
+            if ubifs {
+                File::create(x.d.join("ubifs")).unwrap();
+            }
+            set("space.staged", need - plus - 1);
+            assert_eq!(counted(&x).await, (need, need - 1));
+            assert_eq!(details(x.apply(&["aa", "dd"], &[("cc", "delete")]).await), (409, json!("no_space"), json!({"need": need, "have": need - 1})));
+            assert!(kept(&x) && x.inst.view().operation.is_none());
+        }
+        std::fs::remove_file(x.d.join("ubifs")).unwrap();
+        // Ровно хватает: `cc` снят, ждущий удалён первой же установкой.
+        set("space.staged", need - freed - 900);
+        set("space.after", need - 900);
+        set("space", need);
         x.fetch(GOT);
-        x.applied(&["dd"], &[]).await;
-        assert_eq!((x.inst.view().errors.len(), x.pending()), (0, None));
+        x.applied(&["aa", "dd"], &[("cc", "delete")]).await;
+        assert_eq!((x.inst.view().errors.len(), x.pending(), conf.exists(), x.has("mods/cc")), (0, None, false, false));
+        x.fresh("aa");
         x.fresh("dd");
         x.fin().await;
     }
