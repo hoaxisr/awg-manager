@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
 	installModule: vi.fn(),
 	uninstallModule: vi.fn(),
 	moduleAction: vi.fn(),
+	hideThirdError: vi.fn(),
 }));
 vi.mock('$lib/api/coreModules', () => api);
 
@@ -33,7 +34,7 @@ const click = (name: string) => fireEvent.click(button(name));
 const settled = () => new Promise((r) => setTimeout(r));
 
 beforeEach(() => {
-	for (const fn of [api.abortOperation, api.installModule, api.uninstallModule, api.moduleAction]) fn.mockResolvedValue(undefined);
+	for (const fn of [api.abortOperation, api.installModule, api.uninstallModule, api.moduleAction, api.hideThirdError]) fn.mockResolvedValue(undefined);
 });
 afterEach(() => Object.values(api).forEach((fn) => fn.mockReset()));
 
@@ -152,6 +153,19 @@ describe('окно причины', () => {
 		});
 	});
 
+	it('a refusal about a component that is gone is dropped', async () => {
+		await show([failed({ actions: ['uninstall'] }), row('bot')]);
+		api.uninstallModule.mockRejectedValue(new Error('обрыв'));
+		await click('Терминал: причина');
+		await click('Удалить');
+		// Ответ потерялся, а ядро удалило.
+		api.listModules.mockResolvedValue([row('bot')]);
+		await click('Удалить');
+		await settled();
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
 	it('does not open by itself when the component comes back', async () => {
 		const { state } = await show([failed()]);
 		await click('Терминал: причина');
@@ -199,18 +213,46 @@ describe('сторонний', () => {
 		await state.reload();
 		await settled();
 		expect(screen.getByRole('cell', { name: 'Foo Сторонний' })).toBeTruthy();
-		api.getCatalog.mockResolvedValue(catalog({ probeError: { code: 'internal', message: 'E current: занято' } }));
+		api.getCatalog.mockResolvedValue(catalog({ probeError: { kind: 'install', name: 'x-foo', title: both('Foo'), code: 'internal', message: 'E current: занято' } }));
 		await state.reload();
 		await settled();
-		expect(screen.getByRole('alert').textContent?.trim()).toBe('Не удалось установить «Foo»: E current: занято.');
+		expect(screen.getByRole('alert').querySelector('p')?.textContent).toBe('Не удалось установить «Foo»: E current: занято.');
 	});
 
 	it('a failure met on arrival is shown with its advice', async () => {
-		await show([], { probeError: { code: 'download_failed', message: 'HTTP 404' } });
+		await show([], { probeError: { kind: 'probe', code: 'download_failed', message: 'HTTP 404' } });
 		const text = screen.getByRole('alert').textContent;
-		expect(text).toContain('Сторонний компонент не установлен: не скачался.');
+		expect(text).toContain('Не удалось проверить архив: не скачался.');
 		expect(text).toContain('Проверьте интернет на роутере.');
 		expect(text).toContain('HTTP 404');
+	});
+
+	it('a failure is named by the core, not by what the page has seen', async () => {
+		const { state } = await show([], { pending: pending() });
+		// Скачанное отменили и проверили другую ссылку с телефона, пока вкладка спала.
+		api.getCatalog.mockResolvedValue(catalog({ probeError: { kind: 'probe', code: 'download_failed', message: 'HTTP 404' } }));
+		await state.reload();
+		await settled();
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось проверить архив: не скачался.');
+		expect(screen.getByRole('alert').textContent).not.toContain('Foo');
+	});
+
+	it('a failure can be hidden', async () => {
+		await show([], { probeError: { kind: 'probe', code: 'internal', message: 'x' } });
+		api.getCatalog.mockResolvedValue(catalog());
+		await click('Скрыть');
+		await settled();
+		expect(api.hideThirdError).toHaveBeenCalledOnce();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('a failure that could not be hidden says why', async () => {
+		await show([], { probeError: { kind: 'probe', code: 'internal', message: 'x' } });
+		api.hideThirdError.mockRejectedValueOnce(new Error('обрыв'));
+		await click('Скрыть');
+		await settled();
+		expect(screen.getAllByRole('alert')[0].textContent).toContain('Не выполнено: обрыв');
+		expect(button('Скрыть').disabled).toBe(false);
 	});
 
 	it.each([

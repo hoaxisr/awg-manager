@@ -46,7 +46,6 @@ export class ComponentsState {
 			this.list = list;
 			this.catalog = catalog;
 			if (catalog.pending) this.third = catalog.pending;
-			else if (catalog.operation?.kind === 'probe') this.third = null;
 			this.loadError = null;
 			if (my === this.#sent) this.reloadError = null;
 			// Ответ на запрос, ушедший раньше хода, мог его операции ещё не видеть.

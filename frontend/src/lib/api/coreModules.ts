@@ -50,6 +50,13 @@ export interface ModuleError extends OpError {
 	kind: 'install' | 'uninstall';
 }
 
+/** Отказ загрузки по ссылке или установки нового стороннего; имя и название — если их успели прочитать. */
+export interface ThirdError extends OpError {
+	kind: 'probe' | 'install';
+	name?: string;
+	title?: L10n;
+}
+
 export interface Step {
 	name: string;
 	kind: 'install' | 'uninstall';
@@ -80,6 +87,8 @@ export interface Pending {
 	missing: string[];
 	size: number;
 	unpackedSize: number;
+	/** Сколько занимает на этом накопителе, пока ждёт. */
+	diskBytes: number;
 	installed?: string;
 	installedSource?: string;
 	same: boolean;
@@ -90,9 +99,11 @@ export interface CatalogView {
 	operation: Operation | null;
 	errors: Record<string, ModuleError>;
 	pending: Pending | null;
-	probeError: OpError | null;
+	probeError: ThirdError | null;
 	/** `null` — неизвестно. */
 	freeBytes: number | null;
+	/** Запас, который установка обязана оставить. */
+	reserveBytes: number;
 	installed: Record<string, { diskBytes: number }>;
 }
 
@@ -137,3 +148,6 @@ export const probeThirdParty = (url: string) => send('/probe', { url });
 export const confirmThirdParty = (sha256: string) => send('/confirm', { sha256 });
 
 export const cancelPending = () => send('/pending', undefined, 'DELETE');
+
+/** Только отказ: скачанное и загрузку могли начать с другого устройства. */
+export const hideThirdError = () => send('/probe-error', undefined, 'DELETE');

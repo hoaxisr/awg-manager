@@ -76,22 +76,37 @@ describe('ссылка', () => {
 	});
 
 	it('probe error is shown', async () => {
-		await show({ probeError: { code: 'download_failed', message: 'HTTP 404' } });
+		await show({ probeError: { kind: 'probe', code: 'download_failed', message: 'HTTP 404' } });
 		const text = screen.getByRole('alert').textContent;
-		expect(text).toContain('Сторонний компонент не установлен: не скачался');
+		expect(text).toContain('Не удалось проверить архив: не скачался');
 		expect(text).toContain('HTTP 404');
 		expect(text).toContain('Проверьте интернет на роутере.');
 	});
 
-	it('a failed check does not inherit the name of the previous component', async () => {
-		const { state } = await show({ pending: pending() });
-		answer({});
+	it('a failed check of a link to an installed component is shown here', async () => {
+		const list = [row('x-foo', { title: both('Чужой'), source: 'thirdParty' })];
+		await show({}, list);
+		answer({ probeError: { kind: 'probe', name: 'x-foo', title: both('Чужой'), code: 'version_mismatch', message: 'другой контракт' } }, list);
+		await check();
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось проверить архив «Чужой»: другой контракт');
+	});
+
+	it('a failed replacement of an installed component is shown here', async () => {
+		const list = [row('x-foo', { title: both('Чужой'), source: 'thirdParty' })];
+		await show({ pending: pending({ installed: '0.4' }) }, list);
+		answer({ errors: { 'x-foo': { code: 'internal', message: 'файл занят', kind: 'install' } } }, list);
+		await fireEvent.click(button('Установить'));
+		await settled();
+		expect(screen.getByRole('alert').textContent).toContain('Чужой не обновлён: файл занят');
+	});
+
+	it('a later failure of the updated component keeps its own kind', async () => {
+		const list = [row('x-foo', { source: 'thirdParty' })];
+		const { state } = await show({ operation: single('x-foo', 'probe') }, list);
+		answer({ errors: { 'x-foo': { code: 'internal', message: 'файл занят', kind: 'uninstall' } } }, list);
 		await state.reload();
 		await settled();
-		// Отказало раньше, чем страница увидела загрузку.
-		answer({ probeError: { code: 'bad_archive', message: 'x' } });
-		await check();
-		expect(screen.getByRole('alert').textContent).toContain('Архив не прошёл проверку: архив повреждён');
+		expect(screen.getByRole('alert').textContent).toContain('x-foo не удалён: файл занят');
 	});
 
 	it('a failed update of an installed component is shown here too', async () => {

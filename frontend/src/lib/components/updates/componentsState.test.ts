@@ -167,16 +167,15 @@ describe('ComponentsState', () => {
 		expect(state.progress).toBeNull();
 	});
 
-	it('remembers the title of a downloaded third-party component until the next download', async () => {
+	it('remembers the title of a downloaded third-party component while it is installed', async () => {
 		const see = async (over: Parameters<typeof catalog>[0]) => {
 			getCatalog.mockResolvedValue(catalog(over));
 			await state.reload();
-			return state.third && state.third.title.ru;
+			return state.third?.title.ru;
 		};
 		expect(await see({})).toBeUndefined();
 		expect(await see({ pending: pending() })).toBe('Foo');
 		expect(await see({ operation: single('x-foo', 'install') })).toBe('Foo');
-		expect(await see({ operation: single(null, 'probe') })).toBeNull();
 	});
 
 	it('stop drops every subscription', async () => {

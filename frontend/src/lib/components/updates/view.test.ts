@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ModuleError, ModuleRow, Progress } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, ModuleError, ModuleRow, Progress, ThirdError } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
@@ -169,9 +169,12 @@ describe('failures', () => {
 
 	it('download and archive failures have their advice', () => {
 		expect(one({ code: 'download_failed', message: 'x' })).toMatchObject({ text: 'не скачался', hint: 'Проверьте интернет на роутере и повторите.' });
-		for (const code of ['hash_mismatch', 'bad_archive']) {
+		for (const [code, text] of [
+			['hash_mismatch', 'архив повреждён'],
+			['bad_archive', 'архив не подходит'],
+		]) {
 			expect(one({ code, message: 'x' })).toMatchObject({
-				text: 'архив повреждён',
+				text,
 				hint: 'Повторите; если повторится — напишите разработчику.',
 			});
 		}
@@ -210,7 +213,7 @@ describe('failures', () => {
 		const hint = (code: string) =>
 			failures([row('x-foo', { source: 'thirdParty' })], cat({ 'x-foo': { code, message: 'x', kind: 'install' } }), 'ru')[0].hint;
 		expect(hint('download_failed')).toBe('Проверьте интернет на роутере.');
-		expect(hint('bad_archive')).toBe('Напишите автору компонента.');
+		expect(hint('bad_archive')).toMatch(/напишите автору компонента\.$/);
 	});
 
 	it('a missing dependency is named by title', () => {
@@ -231,22 +234,25 @@ describe('failures', () => {
 });
 
 describe('thirdFailure', () => {
-	const broken = catalog({ probeError: { code: 'bad_archive', message: 'манифест не прочитан' } });
+	const broken = (over: Partial<ThirdError> = {}) =>
+		thirdFailure(catalog({ probeError: { kind: 'probe', code: 'bad_archive', message: 'манифест не прочитан', ...over } }), String, 'ru');
 
-	it('is named by what was going on', () => {
-		const title = (third?: Parameters<typeof thirdFailure>[1]) => thirdFailure(broken, third, String, 'ru')?.title;
-		expect(title({ name: 'x-foo', title: both('Чужой') })).toBe('Не удалось установить «Чужой»');
-		expect(title(null)).toBe('Архив не прошёл проверку');
-		expect(title(undefined)).toBe('Сторонний компонент не установлен');
+	it('is named by what the core says went wrong', () => {
+		const named = { name: 'x-foo', title: both('Чужой') };
+		expect(broken()?.title).toBe('Не удалось проверить архив');
+		expect(broken({ name: 'x-foo' })?.title).toBe('Не удалось проверить архив «x-foo»');
+		expect(broken(named)?.title).toBe('Не удалось проверить архив «Чужой»');
+		expect(broken({ kind: 'install', ...named })?.title).toBe('Не удалось установить «Чужой»');
 	});
 
-	it('explains the cause without asking to repeat', () => {
-		expect(thirdFailure(broken, null, String, 'ru')).toMatchObject({
-			text: 'архив повреждён',
-			hint: 'Напишите автору компонента.',
+	// Чужая архитектура, нужен модуль ядра, имя без x-: файл цел, слово «повреждён» было бы неправдой.
+	it('explains the cause in words true for any bad archive and does not ask to repeat', () => {
+		expect(broken()).toMatchObject({
+			text: 'архив не подходит',
+			hint: 'Проверьте, что по ссылке архив для этого роутера. Если так и есть — напишите автору компонента.',
 			technical: 'манифест не прочитан',
 		});
-		expect(thirdFailure(catalog(), null, String, 'ru')).toBeNull();
+		expect(thirdFailure(catalog(), String, 'ru')).toBeNull();
 	});
 });
 
@@ -338,7 +344,7 @@ describe('набор', () => {
 		expect(groups(start)).toEqual([['system', [['old', 'installed'], ['terminal', 'absent']]]]);
 		const off = toggle(cat, start, 'old', false);
 		expect(groups(off)).toEqual([['system', [['old', 'willRemove'], ['terminal', 'absent']]]]);
-		expect(pickSummary(list, cat, off)).toEqual({ install: [], uninstall: ['old'], freeBefore: 10_000, freeAfter: 10_500 });
+		expect(pickSummary(list, cat, off)).toEqual({ install: [], uninstall: ['old'], freeBefore: 10_000, freeAfter: 10_500, lacking: 0 });
 		expect(pickSummary(list, cat, toggle(cat, off, 'old', true))).toMatchObject({ install: [], uninstall: [] });
 	});
 
@@ -375,13 +381,14 @@ describe('набор', () => {
 
 	it('pickSummary counts free space after', () => {
 		const same = initialChecked(list);
-		expect(pickSummary(list, cat, same)).toEqual({ install: [], uninstall: [], freeBefore: 10_000, freeAfter: 10_000 });
+		expect(pickSummary(list, cat, same)).toEqual({ install: [], uninstall: [], freeBefore: 10_000, freeAfter: 10_000, lacking: 0 });
 		const checked = toggle(cat, toggle(cat, same, 'bot', true), 'terminal', false);
 		expect(pickSummary(list, cat, checked)).toEqual({
 			install: ['tg', 'bot'],
 			uninstall: ['terminal'],
 			freeBefore: 10_000,
 			freeAfter: 10_000 - 3500 + 600,
+			lacking: 0,
 		});
 	});
 
@@ -391,6 +398,40 @@ describe('набор', () => {
 			uninstall: [],
 			freeBefore: null,
 			freeAfter: null,
+			lacking: 0,
+		});
+	});
+
+	describe('lacking repeats the sum of the core', () => {
+		const lacking = (cat: CatalogView, list: ModuleRow[], ...checked: string[]) => pickSummary(list, cat, new Set(checked)).lacking;
+		const tg = (over: Partial<CatalogEntry> = {}) => entry('tg', { diskBytes: 3000, size: 200, ...over });
+		const free = (freeBytes: number | null, over: Partial<CatalogView> = {}) =>
+			catalog({ modules: [tg(), entry('bot', { diskBytes: 500, size: 90, requires: ['tg'] })], installed: { old: { diskBytes: 600 } }, reserveBytes: 4096, freeBytes, ...over });
+		const need = 3000 + 500 + 200 + 4096;
+
+		it('everything unpacked, the largest archive and the reserve', () => {
+			expect(lacking(free(need), [], 'tg', 'bot')).toBe(0);
+			expect(lacking(free(need - 1), [], 'tg', 'bot')).toBe(1);
+		});
+
+		it('against the free space with what the removals give', () => {
+			expect(lacking(free(need - 600), [row('old')], 'tg', 'bot')).toBe(0);
+			expect(lacking(free(need - 601), [row('old')], 'tg', 'bot')).toBe(1);
+		});
+
+		it('a removal needs no space', () => {
+			expect(lacking(free(0), [row('old')])).toBe(0);
+		});
+
+		it('a stale requirement is installed anew in place of its old files', () => {
+			const at = (n: number) => free(n, { installed: { tg: { diskBytes: 2500 } } });
+			const broken = row('tg', { state: 'failed', actions: ['install', 'uninstall'] });
+			for (const old of [row('tg', { state: 'outdated' }), broken]) {
+				expect(lacking(at(need - 2500), [old], 'tg', 'bot')).toBe(0);
+				expect(lacking(at(need - 2501), [old], 'tg', 'bot')).toBe(1);
+			}
+			// Годный не трогают: место — только под новый и его архив.
+			expect(lacking(at(500 + 90 + 4096), [row('tg')], 'tg', 'bot')).toBe(0);
 		});
 	});
 

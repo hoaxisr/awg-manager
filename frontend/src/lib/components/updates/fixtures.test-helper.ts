@@ -40,6 +40,7 @@ export function catalog(over: Partial<CatalogView> = {}): CatalogView {
 		pending: null,
 		probeError: null,
 		freeBytes: 10_000,
+		reserveBytes: 0,
 		installed: {},
 		...over,
 	};
@@ -72,6 +73,7 @@ export const pending = (over: Partial<Pending> = {}): Pending => ({
 	missing: [],
 	size: 2 * 1024 * 1024,
 	unpackedSize: 5 * 1024 * 1024,
+	diskBytes: 5 * 1024 * 1024,
 	same: false,
 	...over,
 });

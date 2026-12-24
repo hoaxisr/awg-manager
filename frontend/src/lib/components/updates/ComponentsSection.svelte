@@ -1,6 +1,6 @@
 <!-- Раздел «Компоненты»: установленные, ход установки, отказы. Меняют набор — в окне (`onpick`). -->
 <script lang="ts">
-	import { abortOperation, installModule, moduleAction, uninstallModule, type KeepSettings } from '$lib/api/coreModules';
+	import { abortOperation, hideThirdError, installModule, moduleAction, uninstallModule, type KeepSettings } from '$lib/api/coreModules';
 	import { locale, m } from '$lib/i18n';
 	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal, StatusDot, type StatusDotVariant } from '$lib/components/ui';
@@ -26,7 +26,11 @@
 	const rows = $derived(catalog ? tableRows(list, catalog, components.progress, locale.current, components.third) : []);
 	const failed = $derived(catalog ? failures(list, catalog, locale.current) : []);
 	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current, components.third) : name);
-	const thirdFailed = $derived(catalog && thirdFailure(catalog, components.third, title, locale.current));
+	const thirdFailed = $derived(catalog && thirdFailure(catalog, title, locale.current));
+
+	/** «Скрыть» у отказа стороннего: до перечитывания он ещё на странице. */
+	const hides = new Request();
+	const hide = () => hides.run(() => hideThirdError().then(() => components.reload()));
 
 	/** Сторонний, которым занимаются в окне набора: качается или ждёт решения. */
 	const waiting = $derived.by(() => {
@@ -76,6 +80,10 @@
 	/** Чьё действие в `acts`: окно успевают сменить, пока ядро отвечает. */
 	let actedName = $state<string | null>(null);
 	const actedHere = $derived(actedName === openName);
+	// Компонента уже нет — отказ о нём ничего не говорит: обрыв ответа на удаление, которое прошло.
+	$effect(() => {
+		if (acts.error && !list.some((r) => r.name === actedName)) acts.error = null;
+	});
 
 	function close(): void {
 		// Отказ, показанный в этом окне, прочитан.
@@ -162,7 +170,15 @@
 			{/if}
 		</div>
 	{/each}
-	{#if thirdFailed}<div class="failure" role="alert">{@render why(thirdFailed)}</div>{/if}
+	{#if thirdFailed}
+		<div class="failure" role="alert">
+			{@render why(thirdFailed)}
+			<div class="kv-links">
+				<button type="button" class="kv-link" disabled={hides.busy} onclick={() => void hide()}>{m.common_hide()}</button>
+			</div>
+			<SaveError title={m.failure_not_done()} error={hides.error} />
+		</div>
+	{/if}
 	{#if acts.error && actedName !== null && !actedHere}
 		<div class="refused"><SaveError title={m.components_act_failed({ name: title(actedName) })} {...refusal(acts.error, title)} /></div>
 	{/if}

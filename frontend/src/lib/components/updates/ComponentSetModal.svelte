@@ -35,9 +35,12 @@
 	const groups = $derived(catalog ? pickGroups(list, catalog, checked, locale.current) : []);
 	const summary = $derived(catalog ? pickSummary(list, catalog, checked) : null);
 	const changed = $derived(summary !== null && summary.install.length + summary.uninstall.length > 0);
-	const lacking = $derived(summary?.freeAfter != null && summary.freeAfter < 0 ? -summary.freeAfter : 0);
-	/** Места не хватит — ядро сначала сотрёт скачанный архив стороннего, а дальше смотрит само. */
-	const dropping = $derived(lacking > 0 && Boolean(catalog?.pending));
+	const lacking = $derived(summary?.lacking ?? 0);
+	/**
+	 * Не хватает — ядро сотрёт скачанный сторонний, если он ждёт, а сам набор тогда заранее не сверяет: удаления
+	 * прошли бы и там, где стёртого всё равно мало.
+	 */
+	const dropping = $derived(lacking > 0 && lacking <= (catalog?.pending?.diskBytes ?? 0));
 
 	/** Загрузка стороннего видна в его разделе. */
 	const installing = $derived(Boolean(catalog?.operation && catalog.operation.kind !== 'probe'));

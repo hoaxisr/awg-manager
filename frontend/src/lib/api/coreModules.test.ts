@@ -5,6 +5,7 @@ import {
 	cancelPending,
 	confirmThirdParty,
 	getCatalog,
+	hideThirdError,
 	installModule,
 	listModules,
 	moduleAction,
@@ -67,5 +68,6 @@ describe('coreModules', () => {
 		expect(await request(() => probeThirdParty('https://a/b?k=1'))).toEqual(['POST', '/_core/api/modules/probe', '{"url":"https://a/b?k=1"}']);
 		expect(await request(() => confirmThirdParty('ab'))).toEqual(['POST', '/_core/api/modules/confirm', '{"sha256":"ab"}']);
 		expect(await request(cancelPending)).toEqual(['DELETE', '/_core/api/modules/pending', undefined]);
+		expect(await request(hideThirdError)).toEqual(['DELETE', '/_core/api/modules/probe-error', undefined]);
 	});
 });

@@ -1,14 +1,14 @@
 <!-- Сторонний компонент: ссылка → что скачано → установка. Скачанное ядро держит до подтверждения. -->
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { cancelPending, confirmThirdParty, probeThirdParty } from '$lib/api/coreModules';
+	import { cancelPending, confirmThirdParty, probeThirdParty, type Pending } from '$lib/api/coreModules';
 	import { locale, m } from '$lib/i18n';
 	import { LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Input } from '$lib/components/ui';
 	import { formatBytes } from '$lib/utils/format';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
-	import { progressText, refusal, rightText, thirdFailureTitle, titleOf } from './view';
+	import { failures, progressText, refusal, rightText, thirdFailureTitle, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -28,15 +28,16 @@
 	const names = (all: string[]) => all.map(title).join(', ');
 	const size = (bytes: number) => formatBytes(bytes, 1);
 
-	/** Чьё обновление скачивалось: его отказ ядро кладёт к отказам компонентов, а не в `probeError`. */
+	/** Кого обновляли, пока окно открыто: отказ установленного ядро кладёт к отказам компонентов, а не в `probeError`. */
 	let updating = $state<string | null>(null);
 	$effect(() => {
 		if (probing) updating = operation?.name ?? null;
 	});
 	const failed = $derived.by(() => {
-		if (catalog?.probeError) return { title: thirdFailureTitle(components.third, locale.current), error: catalog.probeError };
-		const error = updating !== null && !probing ? catalog?.errors[updating] : undefined;
-		return error && { title: m.components_fail_update({ name: title(updating!) }), error };
+		if (!catalog) return;
+		if (catalog.probeError) return { title: thirdFailureTitle(catalog.probeError, locale.current), error: catalog.probeError };
+		const f = probing ? undefined : failures(components.list ?? [], catalog, locale.current).find((f) => f.name === updating);
+		return f && { title: f.title, error: catalog.errors[f.name] };
 	});
 
 	let url = $state('');
@@ -59,14 +60,17 @@
 		updating = null;
 		await send(async () => {
 			await probeThirdParty(url);
-			components.third = null;
 			// В ссылке бывает ключ доступа: дальше показывается только адрес от ядра.
 			url = '';
 		});
 	}
 
-	async function confirm(sha256: string): Promise<void> {
-		if (await send(() => confirmThirdParty(sha256))) onconfirmed();
+	async function confirm({ name, sha256 }: Pending): Promise<void> {
+		const done = await send(async () => {
+			await confirmThirdParty(sha256);
+			updating = name;
+		});
+		if (done) onconfirmed();
 	}
 
 	let section: HTMLElement;
@@ -136,7 +140,7 @@
 					size="md"
 					loading={request.busy}
 					disabled={operation !== null}
-					onclick={() => void confirm(pending.sha256)}>{m.components_third_install()}</Button
+					onclick={() => void confirm(pending)}>{m.components_third_install()}</Button
 				>
 			{/if}
 			<Button variant="outline-primary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>

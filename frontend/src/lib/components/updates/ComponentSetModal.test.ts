@@ -213,9 +213,24 @@ describe('место', () => {
 		expect(screen.queryByText(/сотрётся/)).toBeNull();
 	});
 
-	// Ядро такой набор принимает: сначала сотрёт архив, а место проверит само.
+	it('the reserve and the archive are counted: the core would refuse', async () => {
+		await show({ freeBytes: 12 * MIB, reserveBytes: 4 * MIB });
+		await tick('Телеграм');
+		expect(line()).toBe('Свободно на диске 12 МБ. Не хватает 1 МБ.');
+		expect(button('Применить').disabled).toBe(true);
+	});
+
+	// Ждёт сторонний — ядро до начала место не сверяет: удаления прошли бы, а ставить всё равно некуда.
+	it('a downloaded archive too small to help does not allow the set', async () => {
+		await show({ freeBytes: 6 * MIB, pending: pending({ diskBytes: 3 * MIB + 99, unpackedSize: 9 * MIB }) });
+		await tick('Телеграм');
+		expect(button('Применить').disabled).toBe(true);
+		expect(screen.queryByText(/сотрётся/)).toBeNull();
+	});
+
 	it('a downloaded archive gives way to the set', async () => {
-		await show({ freeBytes: 6 * MIB, pending: pending() });
+		// Архив «Телеграма» — 100 байт.
+		await show({ freeBytes: 6 * MIB, pending: pending({ diskBytes: 3 * MIB + 100 }) });
 		expect(screen.queryByText(/сотрётся/)).toBeNull();
 		await tick('Телеграм');
 		expect(screen.getByText(/сначала сотрётся скачанный архив/)).toBeTruthy();

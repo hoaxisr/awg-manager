@@ -1,5 +1,5 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogView, L10n, ModuleError, ModuleRow, OpError, Pending, Progress, Step } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, L10n, ModuleError, ModuleRow, OpError, Pending, Progress, Step, ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 
@@ -21,11 +21,8 @@ type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
 
 const entryOf = (cat: CatalogView, name: string) => cat.modules.find((e) => e.name === name);
 
-/**
- * Последний скачанный сторонний: пока он ставится, ядро называет только внутреннее имя, а в отказе — ни имени, ни
- * того, что не вышло. `null` — скачивался новый, `undefined` — при открытой странице сторонних не было.
- */
-export type Third = Pick<Pending, 'name' | 'title'> | null | undefined;
+/** Последний скачанный сторонний: пока он ставится, ядро называет только внутреннее имя. */
+export type Third = Pick<Pending, 'name' | 'title'> | undefined;
 
 export function titleOf(name: string, list: ModuleRow[], cat: CatalogView, locale: Lang, third?: Third): string {
 	const known = list.find((r) => r.name === name) ?? entryOf(cat, name) ?? (third?.name === name ? third : undefined);
@@ -163,8 +160,10 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 		case 'download_failed':
 			return { text: m.components_fail_download(), hint: about === 'third' ? m.components_fail_download_hint_third() : m.components_fail_download_hint() };
 		case 'hash_mismatch':
+			return { text: m.components_fail_archive(), hint: m.components_fail_archive_hint() };
+		// Повреждён, под другую архитектуру, нарушает правила — код один; что именно, говорит ядро под раскрытием.
 		case 'bad_archive':
-			return { text: m.components_fail_archive(), hint: about === 'third' ? m.components_fail_archive_hint_third() : m.components_fail_archive_hint() };
+			return { text: m.components_fail_bad_archive(), hint: about === 'third' ? m.components_fail_archive_hint_third() : m.components_fail_archive_hint() };
 		case 'hook_failed':
 			return { text: m.components_fail_hook(), hint: '' };
 		default:
@@ -197,16 +196,16 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 	});
 }
 
-/** Подпись к `probeError`: ядро не говорит, загрузка не вышла или установка. */
-export function thirdFailureTitle(third: Third, locale: Lang): string {
-	if (third) return m.components_third_install_failed({ name: third.title[locale] });
-	return third === null ? m.components_third_probe_failed() : m.components_third_failed();
+export function thirdFailureTitle(e: ThirdError, locale: Lang): string {
+	const name = e.title?.[locale] ?? e.name;
+	if (e.kind === 'install') return m.components_third_install_failed({ name: name ?? '' });
+	return name === undefined ? m.components_third_probe_failed() : m.components_third_probe_failed_of({ name });
 }
 
 /** Отказ загрузки или установки нового стороннего — плашкой: повторить его можно только по ссылке. */
-export function thirdFailure(cat: CatalogView, third: Third, title: (name: string) => string, locale: Lang) {
+export function thirdFailure(cat: CatalogView, title: (name: string) => string, locale: Lang) {
 	const e = cat.probeError;
-	return e && { title: thirdFailureTitle(third, locale), ...explain(e, title, 'third'), technical: e.message };
+	return e && { title: thirdFailureTitle(e, locale), ...explain(e, title, 'third'), technical: e.message };
 }
 
 const RIGHTS: Record<string, () => string> = {
@@ -339,20 +338,39 @@ export function toggle(cat: CatalogView, checked: Set<string>, name: string, on:
 	return on ? new Set([...checked, ...chain]) : new Set([...checked].filter((n) => !chain.has(n)));
 }
 
-export function pickSummary(
-	list: ModuleRow[],
-	cat: CatalogView,
-	checked: Set<string>,
-): { install: string[]; uninstall: string[]; freeBefore: number | null; freeAfter: number | null } {
-	const put = cat.modules.filter((e) => checked.has(e.name) && !list.some((r) => r.name === e.name));
+/** Что ядро поставит ради `names`: они сами и нужное им, кроме уже стоящего и годного (`plan` в ядре). */
+function toLay(list: ModuleRow[], cat: CatalogView, names: string[]): CatalogEntry[] {
+	const chain = new Set(names);
+	// Набор растёт по ходу обхода: добавленное обходится тоже.
+	for (const n of chain) for (const r of entryOf(cat, n)?.requires ?? []) chain.add(r);
+	return cat.modules.filter((e) => {
+		const row = list.find((r) => r.name === e.name);
+		return chain.has(e.name) && (!row || row.state === 'outdated' || isBroken(row));
+	});
+}
+
+export interface PickSummary {
+	install: string[];
+	uninstall: string[];
+	freeBefore: number | null;
+	freeAfter: number | null;
+	/** Сколько не хватает вместе с самым большим архивом и запасом — как считает ядро (`short`); 0 — хватает. */
+	lacking: number;
+}
+
+export function pickSummary(list: ModuleRow[], cat: CatalogView, checked: Set<string>): PickSummary {
+	const install = cat.modules.filter((e) => checked.has(e.name) && !list.some((r) => r.name === e.name)).map((e) => e.name);
 	const uninstall = list.filter((r) => r.source !== 'flag' && !checked.has(r.name)).map((r) => r.name);
+	const lay = toLay(list, cat, install);
+	const sum = (sizes: number[]) => sizes.reduce((a, b) => a + b, 0);
+	const taken = sum(lay.map((e) => e.diskBytes));
+	// Уходит и прежняя версия того, что ставится заново.
+	const freed = sum([...uninstall, ...lay.map((e) => e.name)].map((n) => cat.installed[n]?.diskBytes ?? 0));
 	const freeBefore = cat.freeBytes;
-	const taken = put.reduce((sum, e) => sum + e.diskBytes, 0);
-	const freed = uninstall.reduce((sum, n) => sum + (cat.installed[n]?.diskBytes ?? 0), 0);
-	return {
-		install: put.map((e) => e.name),
-		uninstall,
-		freeBefore,
-		freeAfter: freeBefore === null ? null : freeBefore - taken + freed,
-	};
+	if (freeBefore === null) return { install, uninstall, freeBefore, freeAfter: null, lacking: 0 };
+	const freeAfter = freeBefore - taken + freed;
+	// Архив стирается сразу после распаковки: разом лежит один. Ставить нечего — ядро место не сверяет, а наибольшее
+	// из ничего — минус бесконечность.
+	const spare = Math.max(...lay.map((e) => e.size)) + cat.reserveBytes;
+	return { install, uninstall, freeBefore, freeAfter, lacking: Math.max(0, spare - freeAfter) };
 }
