@@ -158,7 +158,7 @@ func TestAddPeer_RejectsNonHostTunnelIP(t *testing.T) {
 	if err := store.AddManagedServer(storage.ManagedServer{InterfaceName: "Wireguard1", Address: "10.0.0.1", Mask: "255.255.255.0", ListenPort: 51820, Policy: "none"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddPeer(context.Background(), "Wireguard1", AddPeerRequest{Description: "p", TunnelIP: "10.0.0.2/24"}); err == nil || !strings.Contains(err.Error(), "host address") {
+	if _, err := svc.AddPeer(context.Background(), "Wireguard1", AddPeerRequest{Description: "p", TunnelIP: "10.0.0.2/24"}); err == nil || !strings.Contains(err.Error(), "должен быть с маской") {
 		t.Fatalf("AddPeer с /24: %v", err)
 	}
 }

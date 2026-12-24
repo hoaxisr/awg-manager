@@ -205,7 +205,7 @@ func (h *ServersHandler) AddServerPeer(w http.ResponseWriter, r *http.Request, n
 	if !ok {
 		return
 	}
-	if err := h.validateServerPeerTunnelIP(server, req.TunnelIP); err != nil {
+	if err := managed.ValidateClientTunnelIP(server.Address, server.Mask, req.TunnelIP); err != nil {
 		response.Error(w, err.Error(), "INVALID_TUNNEL_IP")
 		return
 	}
@@ -481,7 +481,7 @@ func (h *ServersHandler) UpdateServerPeer(w http.ResponseWriter, r *http.Request
 	wantIPChange := ipChange()
 	newIP := ""
 	if wantIPChange {
-		if err := h.validateServerPeerTunnelIP(server, req.TunnelIP); err != nil {
+		if err := managed.ValidateClientTunnelIP(server.Address, server.Mask, req.TunnelIP); err != nil {
 			response.Error(w, err.Error(), "INVALID_TUNNEL_IP")
 			return
 		}
@@ -1024,46 +1024,6 @@ func isHostCIDR(s string) bool {
 	}
 	ones, bits := n.Mask.Size()
 	return ones == bits
-}
-
-func (h *ServersHandler) validateServerPeerTunnelIP(server *ndms.WireguardServer, tunnelIP string) error {
-	ip, ipNet, err := net.ParseCIDR(tunnelIP)
-	if err != nil {
-		return fmt.Errorf("invalid tunnel IP (must be CIDR, e.g. 10.0.0.2/32): %w", err)
-	}
-	// Адрес пира — хост: на роутер уходит голый адрес без маски, и `/24` в
-	// записи расходился бы с ним (F296).
-	if !isHostCIDR(tunnelIP) {
-		_, bits := ipNet.Mask.Size()
-		return fmt.Errorf("tunnel IP %s must be a host address (/%d)", tunnelIP, bits)
-	}
-	// Подсеть не разобралась — отказ, а не пропуск: проверить адрес не с чем
-	// (F1037, как у серверов панели).
-	serverNet := serverSubnetOf(server)
-	if serverNet == nil {
-		return fmt.Errorf("подсеть сервера неизвестна (адрес %q, маска %q)", server.Address, server.Mask)
-	}
-	serverIP := net.ParseIP(server.Address)
-	if !serverNet.Contains(ip) {
-		return fmt.Errorf("tunnel IP %s is not in server subnet %s", ip, serverNet)
-	}
-	if ip.Equal(serverIP) {
-		return fmt.Errorf("tunnel IP %s is the server's own address", ip)
-	}
-	ones, bits := serverNet.Mask.Size()
-	if ones < bits-1 {
-		if ip.Equal(serverNet.IP) {
-			return fmt.Errorf("tunnel IP %s is the network address", ip)
-		}
-		broadcast := make(net.IP, len(serverNet.IP))
-		for i := range serverNet.IP {
-			broadcast[i] = serverNet.IP[i] | ^serverNet.Mask[i]
-		}
-		if ip.Equal(broadcast) {
-			return fmt.Errorf("tunnel IP %s is the broadcast address", ip)
-		}
-	}
-	return nil
 }
 
 func (h *ServersHandler) readSystemServerEnabled(ctx context.Context, iface string) (enabled bool, known bool) {

@@ -75,7 +75,7 @@ func (s *Service) rollbackAddedPeer(ctx context.Context, op string, iface query.
 func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*storage.ManagedPeer, error) {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return nil, fmt.Errorf("managed server not found: %s", id)
+		return nil, fmt.Errorf("сервер %s не найден", id)
 	}
 
 	dns, err := ValidatePeerDNS(req.DNS)
@@ -129,7 +129,7 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 	// ней же выбирается адрес: два запроса без адреса иначе получили бы один.
 	defer s.LockPeerSubnets()()
 	if server, ok = s.settings.GetManagedServerByID(id); !ok {
-		return nil, fmt.Errorf("managed server not found: %s", id)
+		return nil, fmt.Errorf("сервер %s не найден", id)
 	}
 	// An empty TunnelIP means "allocate": the first free host address in
 	// the server's subnet. The MCP tools rely on this — an address invented
@@ -148,7 +148,7 @@ func (s *Service) AddPeer(ctx context.Context, id string, req AddPeerRequest) (*
 			return nil, peerip.ErrNoFree
 		}
 	}
-	if err := s.validateTunnelIP(server, req.TunnelIP); err != nil {
+	if err := ValidateClientTunnelIP(server.Address, server.Mask, req.TunnelIP); err != nil {
 		return nil, err
 	}
 	for _, p := range server.Peers {
@@ -261,7 +261,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 	load := func() (*storage.ManagedServer, int, error) {
 		server, ok := s.settings.GetManagedServerByID(id)
 		if !ok {
-			return nil, -1, fmt.Errorf("managed server not found: %s", id)
+			return nil, -1, fmt.Errorf("сервер %s не найден", id)
 		}
 		idx := s.findPeerIndex(server, pubkey)
 		if idx < 0 {
@@ -332,7 +332,7 @@ func (s *Service) UpdatePeer(ctx context.Context, id, pubkey string, req UpdateP
 	}
 	wantTunnelChange := req.TunnelIP != "" && req.TunnelIP != peer.TunnelIP
 	if wantTunnelChange {
-		if err := s.validateTunnelIP(server, req.TunnelIP); err != nil {
+		if err := ValidateClientTunnelIP(server.Address, server.Mask, req.TunnelIP); err != nil {
 			return err
 		}
 		// Check not used by another peer
@@ -564,7 +564,7 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error)
 	defer s.LockPeerSubnets()()
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	idx := s.findPeerIndex(server, pubkey)
@@ -634,7 +634,7 @@ func (s *Service) DeletePeer(ctx context.Context, id, pubkey string) (err error)
 func (s *Service) TogglePeer(ctx context.Context, id, pubkey string, enabled bool) error {
 	server, ok := s.settings.GetManagedServerByID(id)
 	if !ok {
-		return fmt.Errorf("managed server not found: %s", id)
+		return fmt.Errorf("сервер %s не найден", id)
 	}
 
 	idx := s.findPeerIndex(server, pubkey)
@@ -700,23 +700,26 @@ func (s *Service) findPeerIndex(server *storage.ManagedServer, pubkey string) in
 	return -1
 }
 
-func (s *Service) validateTunnelIP(server *storage.ManagedServer, tunnelIP string) error {
+// ValidateClientTunnelIP — адрес нового клиента сервера с адресом address и
+// маской mask: CIDR с маской хоста из подсети сервера, не занятый ни сервером,
+// ни сетью. Для серверов панели и системных (api).
+func ValidateClientTunnelIP(address, mask, tunnelIP string) error {
 	ip, ipNet, err := net.ParseCIDR(tunnelIP)
 	if err != nil {
-		return fmt.Errorf("invalid tunnel IP (must be CIDR, e.g. 10.0.0.2/32): %w", err)
+		return fmt.Errorf("неверный адрес клиента «%s», нужен вида 10.0.0.2/32", tunnelIP)
 	}
 	// Адрес пира — хост: на роутер уходит голый адрес, и `/24` в записи
 	// расходился бы с ним и проходил мимо проверки занятости по строке (F296).
 	if ones, bits := ipNet.Mask.Size(); ones != bits {
-		return fmt.Errorf("tunnel IP %s must be a host address (/%d)", tunnelIP, bits)
+		return fmt.Errorf("адрес клиента %s должен быть с маской /%d", tunnelIP, bits)
 	}
 
 	// Check it's in the server's subnet. Подсеть не разобралась — отказ:
 	// проверить адрес не с чем (F1037).
-	serverNet, err := parseManagedSubnet(server.Address, server.Mask)
+	serverNet, err := parseManagedSubnet(address, mask)
 	if err != nil {
 		return fmt.Errorf("подсеть сервера: %w", err)
 	}
 
-	return validatePeerTunnelIP(serverNet, net.ParseIP(server.Address), ip)
+	return validatePeerTunnelIP(serverNet, net.ParseIP(address), ip)
 }
