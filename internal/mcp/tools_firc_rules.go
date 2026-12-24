@@ -306,7 +306,7 @@ func registerFIRCRuleTools(s *mcp.Server, d Deps) {
 		Name: "add_firc_rule",
 		Description: "Add one rule to an AWGM Route group, so that a domain or a subnet is routed through the group's outbounds. It takes effect and is saved at once, as in the web interface; remove_firc_rule takes it back. " +
 			"A domain is added as namespace, the type the web interface picks for it; get_firc_events shows afterwards whether the group takes the name. " +
-			"Refused, with nothing changed: a rule the group already has, a regex, and a rule that would match everything. Rules of subscribed lists are not touched. " +
+			"Refused, with nothing changed: a rule the group already has, a regex, a rule that would match everything, and any rule for a group whose outbound is hosts (its rules need an answer of their own, given in the web interface). Rules of subscribed lists are not touched. " +
 			"Fails when AWGM Route is not the selected engine.",
 		Annotations: safeWrite("Add AWGM Route rule", false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in fircAddRuleIn) (*mcp.CallToolResult, FIRCRuleChange, error) {

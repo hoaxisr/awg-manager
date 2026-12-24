@@ -1072,3 +1072,60 @@ func TestFIRCRemoveRuleRefusesWhatAddCannotRestore(t *testing.T) {
 		}
 	}
 }
+
+// A rule of a hosts group needs an answer add_firc_rule cannot send, so the
+// daemon is not asked at all.
+func TestFIRCAddRuleRefusesAHostsGroup(t *testing.T) {
+	d := newFIRCDaemon()
+	d.group().Interface = []string{"hosts"}
+	_, err := fircWriteLocal(d, nil, nil).FIRCAddRule(t.Context(), "a0000001", mcpsrv.FIRCNewRule{Type: "domain", Rule: "nas.lan"})
+	if err == nil || !strings.Contains(err.Error(), "its own answer") || !strings.Contains(err.Error(), "Nothing was changed") || len(d.writes) != 0 {
+		t.Fatalf("a hosts group: %v, writes %v", err, d.writes)
+	}
+}
+
+// The daemon's reason reaches the answer, cleaned: one line, bounded, and an
+// address without its path.
+func TestFIRCWriteRefusalCarriesTheReason(t *testing.T) {
+	d := newFIRCDaemon()
+	d.writeErr = &fircpkg.StatusError{Path: "/api/v1/groups/a0000001/rules", Code: 422,
+		Reason: "a rule of a hosts group\nneeds an answer: https://lists.example.net/SECRET/video.lst " + strings.Repeat("x", 9000)}
+	_, err := fircWriteLocal(d, nil, nil).FIRCAddRule(t.Context(), "a0000001", mcpsrv.FIRCNewRule{Type: "namespace", Rule: "example.com"})
+	if err == nil {
+		t.Fatal("a refused add reported as done")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "a rule of a hosts group needs an answer: https://lists.example.net") || !strings.Contains(msg, "Nothing was changed") ||
+		strings.Contains(msg, "SECRET") || strings.Contains(msg, "\n") || len(msg) > 2*maxMessageRunes {
+		t.Fatalf("refusal: %s", msg)
+	}
+}
+
+// Both readers of rules show what firc 0.10.0 added to them.
+func TestFIRCRuleShowsAnswerAndStrategy(t *testing.T) {
+	var rules []fircpkg.GroupRule
+	if err := json.Unmarshal([]byte(`[
+		{"id":"d00000aa","type":"domain","rule":"nas.example.com","enable":true,"answer":"192.168.1.50"},
+		{"id":"d00000bb","type":"domain","rule":"video.example.com","enable":true,"strategy":{"tcp":"golden:3","quic":"none"}},
+		{"id":"d00000cc","type":"domain","rule":"plain.example.com","enable":true}]`), &rules); err != nil {
+		t.Fatal(err)
+	}
+	d := newFIRCDaemon()
+	d.group().Rules = rules
+	out, err := fircWriteLocal(d, nil, nil).FIRCGroup(t.Context(), "a0000001", "", 0)
+	if err != nil || len(out.Rules) != 3 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	for i, got := range out.Rules {
+		for from, r := range map[string]mcpsrv.FIRCRule{"group": got, "write": fircRuleOf(rules[i])} {
+			var strategy mcpsrv.FIRCRuleStrategy
+			if r.Strategy != nil {
+				strategy = *r.Strategy
+			}
+			if r.Answer != []string{"192.168.1.50", "", ""}[i] || (r.Strategy != nil) != (i == 1) ||
+				i == 1 && strategy != (mcpsrv.FIRCRuleStrategy{TCP: "golden:3", QUIC: "none"}) {
+				t.Errorf("%s: rule %d: %+v, strategy %+v", from, i, r, strategy)
+			}
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 )
 
@@ -258,9 +259,10 @@ func fircGroupByID(ctx context.Context, r FIRCRuntime, id string) (*fircpkg.Grou
 	return nil, fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", id)
 }
 
-// fircWriteError words a write the daemon did not carry out. Its answer
-// is not quoted: only whether it refused (nothing changed) or could not
-// be reached (unknown).
+// fircWriteError words a write the daemon did not carry out: it refused,
+// with its reason (nothing changed), or could not be reached (unknown).
+// The reason is the daemon's sentence and can quote the group, so any
+// address in it loses its path and query.
 func fircWriteError(ctx context.Context, err error, what string) error {
 	// The call ended with the request already sent: the daemon may have
 	// carried it out. The bare context error would not say so.
@@ -269,9 +271,21 @@ func fircWriteError(ctx context.Context, err error, what string) error {
 	}
 	var status *fircpkg.StatusError
 	if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
-		return fmt.Errorf("the AWGM Route daemon refused to %s (HTTP %d). Nothing was changed", what, status.Code)
+		reason := sanitizeText(logging.RedactURLs(status.Reason), maxMessageRunes)
+		if reason != "" {
+			reason = ": " + reason
+		}
+		return fmt.Errorf("the AWGM Route daemon refused to %s (HTTP %d)%s. Nothing was changed", what, status.Code, reason)
 	}
 	return fmt.Errorf("the AWGM Route daemon did not confirm it could %s; it is NOT known whether anything changed — read get_firc_group", what)
+}
+
+// fircRuleStrategy is the pinned desync strategy of a rule, nil without one.
+func fircRuleStrategy(s *fircpkg.RuleStrategy) *mcpsrv.FIRCRuleStrategy {
+	if s == nil {
+		return nil
+	}
+	return &mcpsrv.FIRCRuleStrategy{TCP: sanitizeLabel(s.TCP), QUIC: sanitizeLabel(s.QUIC)}
 }
 
 func fircRuleOf(r fircpkg.GroupRule) mcpsrv.FIRCRule {
@@ -279,6 +293,7 @@ func fircRuleOf(r fircpkg.GroupRule) mcpsrv.FIRCRule {
 		ID: sanitizeLabel(r.ID), Type: token(r.Type), Rule: sanitizeText(r.Rule, maxFIRCRuleRunes),
 		Enabled: r.Enable == nil || *r.Enable,
 		Proto:   token(r.Proto), Ports: sanitizeText(r.Ports, maxSettingRunes), Comment: sanitizeText(r.Comment, maxFIRCRuleRunes),
+		Answer: sanitizeText(r.Answer, maxFIRCRuleRunes), Strategy: fircRuleStrategy(r.Strategy),
 	}
 }
 
@@ -290,6 +305,10 @@ func (l *Local) FIRCAddRule(ctx context.Context, groupID string, rule mcpsrv.FIR
 	g, err := fircGroupByID(ctx, r, groupID)
 	if err != nil {
 		return mcpsrv.FIRCRuleChange{}, err
+	}
+	// The daemon takes only rules with an answer there, and add_firc_rule has none.
+	if slices.Contains(g.Interface, "hosts") {
+		return mcpsrv.FIRCRuleChange{}, errors.New("the group answers its names itself (outbound hosts): every rule of it needs its own answer, which add_firc_rule does not take. Add it in the web interface, or pick a group that routes. Nothing was changed")
 	}
 	before := make(map[string]bool, len(g.Rules))
 	for _, have := range g.Rules {
@@ -351,7 +370,7 @@ func (l *Local) FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (mcp
 	if !mcpsrv.FIRCRuleAddable(removed.Type) {
 		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q is a %s rule, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID, token(removed.Type))
 	}
-	if removed.Answer != "" || len(removed.Strategy) > 0 {
+	if removed.Answer != "" || removed.Strategy != nil {
 		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q has an answer of its own or a pinned desync strategy, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID)
 	}
 	if err := w.DeleteGroupRule(ctx, groupID, ruleID); err != nil {
@@ -670,6 +689,7 @@ func fircGroupDetail(g *fircpkg.GroupDetail, contains string, offset int) mcpsrv
 			Enabled: r.Enable == nil || *r.Enable,
 			// A port list cut short would read as "these ports only".
 			Proto: token(r.Proto), Ports: sanitizeText(r.Ports, maxSettingRunes), Comment: sanitizeText(r.Comment, maxSettingRunes),
+			Answer: sanitizeText(r.Answer, maxFIRCRuleRunes), Strategy: fircRuleStrategy(r.Strategy),
 		})
 	}
 	out.RulesTotal = len(rules)
