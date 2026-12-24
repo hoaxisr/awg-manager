@@ -42,7 +42,7 @@ check) if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
   while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
 esac"#;
 
-/// `/proxies` of the fake controller.
+/// `/proxies` of the fake controller, unless a file `proxies` has another.
 const PROXIES: &str = r#"{"proxies":{
   "t-aaaaaa":{"type":"Direct","name":"t-aaaaaa","history":[{"time":"2026-01-01T00:00:00Z","delay":41}]},
   "auto":{"type":"Selector","name":"auto","now":"via.t-aaaaaa","all":["via.t-aaaaaa","via.t-bbbbbb"],"history":[]}}}"#;
@@ -150,7 +150,8 @@ fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Receiver<(Stri
                     None => ("503 Service Unavailable", String::new()),
                 }
             } else if path == "GET /proxies" {
-                ("200 OK", PROXIES.to_owned())
+                let other = std::fs::read_to_string(run.join("../proxies"));
+                ("200 OK", other.unwrap_or_else(|_| PROXIES.to_owned()))
             } else if path.starts_with("GET /proxies/") {
                 ("200 OK", r#"{"delay":57}"#.to_owned())
             } else if path.starts_with("GET /group/") {
@@ -357,6 +358,7 @@ impl H {
         let firc = Firc {
             program: self.path("fircd"),
             config: self.path("firc.conf"),
+            lock: self.path("fircd.lock"),
         };
         let task = tokio::spawn(run(move |k| env.get(k).cloned(), firc, async move {
             let _ = rx.await;
@@ -513,6 +515,9 @@ fn b38_the_manifest_matches_the_code() {
         v["exclusive"],
         json!({"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]})
     );
+    let lock = &v["exclusive"]["locks"][0];
+    assert_eq!(Firc::default().lock.to_str(), lock["path"].as_str());
+    assert_eq!(crate::firc::TITLE, lock["title"]);
     assert_eq!(
         v["menu"],
         json!([{"section": "rules", "id": "engine", "href": "/engine/shoes",
@@ -1054,7 +1059,13 @@ async fn b55_status_1_does_not_enable() {
 
 #[tokio::test]
 async fn b55_status_2_asks_to_update_firc() {
-    refused_by_fircd(Some("exit 2"), 409, "shoes.firc_outdated", "Обновите FIRC").await;
+    refused_by_fircd(
+        Some("exit 2"),
+        409,
+        "shoes.firc_outdated",
+        "FIRC has no --release command: update FIRC",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1204,7 +1215,9 @@ async fn b56_a_full_disk_runs_without_the_cache() {
     huge.set_len(1 << 43).expect("a sparse file");
     let m = h.started().await;
     let state = h.serving().await;
-    let why = state["ruleCacheError"].as_str().expect("said");
+    assert_eq!(state["ruleCacheError"]["code"], "noSpace");
+    assert_eq!(state["ruleCacheError"]["list"], Value::Null);
+    let why = state["ruleCacheError"]["message"].as_str().expect("said");
     assert!(why.contains("not enough free space"), "{why}");
     assert!(!h.yaml().contains("rule_cache_dir"), "{}", h.yaml());
     // An event does not look again: the file is gone and nothing restarts.
@@ -1236,7 +1249,8 @@ async fn b56_a_list_not_kept_is_said() {
     let state = soon(&mut h, |s| !s["ruleCacheError"].is_null()).await;
     assert_eq!(
         state["ruleCacheError"],
-        "the rule list ads was not kept on disk: No space left on device (os error 28)"
+        json!({"code": "notSaved", "list": "ads",
+               "message": "the rule list ads was not kept on disk: No space left on device (os error 28)"})
     );
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -1460,7 +1474,7 @@ async fn b59_b60_routes_follow_the_lists() {
     assert_eq!(
         state["ruleLists"],
         json!([{"tag": "ads", "ranges": 2, "unrouted": 1, "omitted": 7, "routes": 1,
-                "overLimit": null}])
+                "overLimit": false}])
     );
     assert_eq!(state["ruleListsError"], Value::Null);
     assert_eq!(state["lastError"], Value::Null);
@@ -1534,6 +1548,9 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
         .await;
     assert_eq!(state["running"], true);
     assert_eq!(state["lastError"], Value::Null);
+    let error = &state["ruleListsError"];
+    assert_eq!((&error["code"], &error["list"]), (&json!("notOpened"), &Value::Null));
+    assert!(error["message"].as_str().expect("text").contains("not followed"));
     assert_eq!(h.route_changes(0), [format!("+203.0.113.0/{C}")]);
 
     h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
@@ -1546,6 +1563,7 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
         stream.shutdown(std::net::Shutdown::Both).expect("closed");
     }
     let state = h.written(|s| !s["ruleListsError"].is_null()).await;
+    assert_eq!(state["ruleListsError"]["code"], "lost");
     assert_eq!(state["running"], true);
     assert_eq!(h.route_changes(before), Vec::<String>::new());
     h.lists(&[("ads", &ranges(&["198.51.100.0/24"]), 0)]);
@@ -1559,17 +1577,40 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+/// `count` single addresses, no two of which merge.
+fn grown(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|i| format!("100.{}.{}.{}/32", i / 32768, i / 128 % 256, i % 128 * 2))
+        .collect()
+}
+
+// B62: the state has the limit as a number, before any list is left out too,
+// and says of a list only that it is over it.
+#[tokio::test]
+async fn b62_the_limit_is_a_number_in_the_state() {
+    let mut h = H::new().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &grown(2001), 0)]);
+    let m = h.started().await;
+    assert_eq!(h.get("state").await.1["listRouteLimit"], 2000);
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    let state = h.written(|s| !s["ruleLists"][0].is_null()).await;
+    assert_eq!(
+        state["ruleLists"],
+        json!([{"tag": "ads", "ranges": 2001, "unrouted": 0, "omitted": 0, "routes": 2001,
+                "overLimit": true}])
+    );
+    assert_eq!(state["listRouteLimit"], 2000);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B62: a list that outgrows the limit on a refresh loses all its routes, and
-// the state says why; written addresses keep theirs.
+// the state says so; written addresses keep theirs.
 #[tokio::test]
 async fn b62_a_list_that_outgrows_the_limit_loses_its_routes() {
     let mut h = H::holder().await;
     h.store(&one_list());
-    let grown = |count: usize| -> Vec<String> {
-        (0..count)
-            .map(|i| format!("100.{}.{}.{}/32", i / 32768, i / 128 % 256, i % 128 * 2))
-            .collect()
-    };
     h.lists(&[("ads", &grown(2), 0)]);
     let m = h.started().await;
     let state = h.written(|s| s["ruleLists"][0]["routes"] == 2).await;
@@ -1577,9 +1618,7 @@ async fn b62_a_list_that_outgrows_the_limit_loses_its_routes() {
 
     let before = h.commands().len();
     h.lists(&[("ads", &grown(crate::data::LIST_ROUTE_LIMIT + 1), 0)]);
-    let state = h
-        .written(|s| !s["ruleLists"][0]["overLimit"].is_null())
-        .await;
+    let state = h.written(|s| s["ruleLists"][0]["overLimit"] == true).await;
     assert_eq!(
         state["ruleLists"][0]["routes"],
         crate::data::LIST_ROUTE_LIMIT + 1
@@ -2147,6 +2186,7 @@ async fn b65_the_state_names_what_is_not_routed() {
     let state = soon(&mut h, |s| s["unrouted"] != json!([])).await;
     assert_eq!(state["unrouted"][0]["rule"], 0);
     assert_eq!(state["unrouted"][0]["ranges"], json!(["1.0.0.0/8"]));
+    assert_eq!(state["unrouted"][0]["code"], "dnsServer");
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2312,6 +2352,161 @@ async fn b42_bad_title_is_refused() {
     titled["groups"][1]["title"] = json!("ы".repeat(64));
     titled["ruleSets"][0]["title"] = json!("x");
     assert_eq!(h.put_model(&titled).await, (204, Value::Null));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B42: a refusal names the place in the model, one row for each of them; the
+// page finds the field by it. What `shoes check` refuses has no place.
+#[tokio::test]
+async fn b42_refusals_name_the_field() {
+    let h = H::new().await;
+    let m = h.started().await;
+    let known = json!({"tunnel": "t-aaaaaa"});
+    let stranger = json!({"tunnel": "t-zzzzzz"});
+    let rule = |changes: Value| {
+        let mut second = json!({"domains": ["b.example"], "target": known});
+        for (key, change) in changes.as_object().expect("an object") {
+            second[key] = change.clone();
+        }
+        json!({"rules": [{"domains": ["a.example"], "target": known}, second]})
+    };
+    let group = |tag: &str, members: &[&str]| {
+        json!({"groups": [{"tag": "first", "kind": "selector", "members": ["t-aaaaaa"]},
+                          {"tag": tag, "kind": "fallback", "members": members}]})
+    };
+    let list = |changes: Value| {
+        let mut second = json!({"tag": "b", "url": "https://e.example/b", "format": "srs"});
+        for (key, change) in changes.as_object().expect("an object") {
+            second[key] = change.clone();
+        }
+        json!({"ruleSets": [{"tag": "a", "url": "https://e.example/a", "format": "srs"}, second]})
+    };
+    let pools = |v4: &str, v6: &str| json!({"fakeIp": {"enabled": true, "ipv4Range": v4, "ipv6Range": v6}});
+    let rewrite = |first: &str, pattern: &str, addresses: &[&str]| {
+        json!({"rewrites": [{"pattern": first, "addresses": ["192.0.2.1"]},
+                            {"pattern": pattern, "addresses": addresses}]})
+    };
+    let v6 = "fc00::/18";
+    let v4 = "198.18.0.0/15";
+    let mut often = list(json!({"updateInterval": "1h"}));
+    often["ruleCacheDir"] = json!("lists");
+    let refused = [
+        (rule(json!({"target": {"group": "none"}})), "rules[1].target"),
+        (rule(json!({"target": stranger})), "rules[1].target"),
+        (json!({"fallback": {"group": "none"}}), "fallback"),
+        (json!({"fallback": stranger}), "fallback"),
+        (rule(json!({"domains": []})), "rules[1]"),
+        (rule(json!({"domains": ["a b"]})), "rules[1].domains"),
+        (rule(json!({"domainSuffixes": ["a b"]})), "rules[1].domainSuffixes"),
+        (rule(json!({"ipCidrs": ["1.2.3.4/33"]})), "rules[1].ipCidrs"),
+        (rule(json!({"sources": ["x"]})), "rules[1].sources"),
+        (rule(json!({"ruleSets": ["none"]})), "rules[1].ruleSets"),
+        (group("second", &["t-aaaaaa", "t-zzzzzz"]), "groups[1].members"),
+        (group("second", &[]), "groups[1]"),
+        (group("second", &["t-aaaaaa", "t-aaaaaa"]), "groups[1]"),
+        (group("first", &["t-aaaaaa"]), "groups[1]"),
+        (group("t-aaaaaa", &["t-aaaaaa"]), "groups[1]"),
+        (group("a b", &["t-aaaaaa"]), "groups[1]"),
+        (list(json!({"via": "t-zzzzzz"})), "ruleSets[1].via"),
+        (list(json!({"tag": "a"})), "ruleSets[1]"),
+        (list(json!({"url": "file:///b"})), "ruleSets[1]"),
+        (often, "ruleSets[1].updateInterval"),
+        (json!({"dnsServers": []}), "dnsServers"),
+        (json!({"dnsServers": ["1.1.1.1"]}), "dnsServers"),
+        (pools("x", v6), "fakeIp.ipv4Range"),
+        (pools("198.18.0.0/31", v6), "fakeIp.ipv4Range"),
+        // One value in both: right for the first, wrong for the second.
+        (pools(v4, v4), "fakeIp.ipv6Range"),
+        (rewrite("a.example", "*", &["192.0.2.2"]), "rewrites[1]"),
+        (rewrite("a.example", "a.example", &[]), "rewrites[1]"),
+        (
+            rewrite("a*.example.com", "*bcd.example.com", &["192.0.2.2"]),
+            "rewrites[1]",
+        ),
+        (json!({"ruleCacheDir": "../x"}), "ruleCacheDir"),
+    ];
+    for (changes, field) in refused {
+        let (status, body) = h.put_model(&model(changes.clone())).await;
+        assert_eq!(
+            (status, &body["code"], &body["details"]),
+            (400, &json!("shoes.invalid_model"), &json!({"field": field})),
+            "{changes}: {body}"
+        );
+    }
+    std::fs::write(h.path("refuse"), "shoes: no such thing\n").expect("written");
+    let (status, body) = h.put_model(&one_rule()).await;
+    assert_eq!(
+        (status, &body["code"], &body["details"]),
+        (400, &json!("shoes.invalid_model"), &json!({"stage": "check"})),
+        "{body}"
+    );
+    assert!(!h.path("data/shoes.json").exists());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B49: the page shows the choice of a selector whether shoes runs or not: the
+// one the user made while the group has it, else the first member.
+#[tokio::test]
+async fn b49_choices_are_in_the_state_without_shoes() {
+    let h = H::new().await;
+    let groups = |auto: &[&str]| {
+        model(json!({"groups": [
+            {"tag": "auto", "kind": "selector", "members": auto},
+            {"tag": "untouched", "kind": "selector", "members": ["t-bbbbbb", "t-aaaaaa"]},
+            {"tag": "best", "kind": "urlTest", "members": ["t-aaaaaa"]}
+        ]}))
+    };
+    let data = json!({"schema": 1, "model": groups(&["t-aaaaaa", "t-bbbbbb"]),
+                      "owned": {"tun": null, "routes": []},
+                      "choices": {"auto": "t-bbbbbb", "best": "t-aaaaaa", "gone": "t-aaaaaa"}});
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    let m = h.started().await;
+    let state = h.get("state").await.1;
+    assert_eq!((&state["right"]["held"], &state["running"]), (&json!(false), &json!(false)));
+    assert_eq!(
+        state["choices"],
+        json!({"auto": "t-bbbbbb", "untouched": "t-bbbbbb"})
+    );
+    assert_eq!(h.put_model(&groups(&["t-aaaaaa"])).await.0, 204);
+    assert_eq!(
+        h.get("state").await.1["choices"],
+        json!({"auto": "t-aaaaaa", "untouched": "t-bbbbbb"})
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B49: a FIRC that runs is said before an enable: from its lock, without
+// taking the right or running `fircd`. Whoever holds the right, the core has
+// the lock then, and it is not a FIRC.
+#[tokio::test]
+async fn b49_a_running_firc_is_said_without_the_right() {
+    let h = H::new().await;
+    fircd(&h, "exit 0");
+    let m = h.started().await;
+    let right = async || h.get("state").await.1["right"].clone();
+    let free = json!({"held": false, "holder": null, "lock": null, "error": null});
+    assert_eq!(right().await, free);
+    let lock = std::fs::File::create(h.path("fircd.lock")).expect("made");
+    assert_eq!(right().await, free);
+    lock.lock().expect("a free lock");
+    assert_eq!(
+        right().await,
+        json!({"held": false, "holder": null, "lock": "FIRC", "error": null})
+    );
+    for holder in ["shoes", "firc"] {
+        let held = json!({"group": "routing", "holder": holder});
+        h.fake.rule("GET", "/exclusive", 200, held);
+        assert_eq!(
+            right().await,
+            json!({"held": holder == "shoes", "holder": holder, "lock": null, "error": null})
+        );
+    }
+    let nobody = json!({"group": "routing"});
+    h.fake.rule("GET", "/exclusive", 200, nobody);
+    lock.unlock().expect("unlocked");
+    assert_eq!(right().await, free);
+    assert_eq!(h.count("POST /exclusive"), 0);
+    assert_eq!(fircd_runs(&h), Vec::<String>::new());
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2497,6 +2692,67 @@ async fn b53_nodes_delay_and_select() {
     assert_eq!(h.post("disable", json!({})).await.0, 204);
     let (status, body) = h.get("nodes").await;
     assert_eq!((status, &body["code"]), (409, &json!("shoes.not_running")));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B53: another window learns of a choice: there is nothing else to tell it.
+#[tokio::test]
+async fn b53_select_publishes_state() {
+    let mut h = H::holder().await;
+    h.store(&model(json!({
+        "fakeIp": {"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null},
+        "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]}]
+    })));
+    let m = h.started().await;
+    h.serving().await;
+    h.events(1).await;
+    while h.published.try_recv().is_ok() {}
+    let choice = json!({"group": "auto", "tunnel": "t-bbbbbb"});
+    assert_eq!(h.post("select", choice).await.0, 204);
+    assert_eq!(h.published.try_recv().as_deref(), Ok("shoes.state"));
+    assert_eq!(
+        h.get("state").await.1["choices"],
+        json!({"auto": "t-bbbbbb"})
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B53: a group checks its members under their `via.` names, `POST delay` a
+// tunnel under its own; the delay is that of the latest test of both.
+#[tokio::test]
+async fn b53_delay_comes_from_group_checks() {
+    let mut h = H::holder().await;
+    let members = ["t-aaaaaa", "t-bbbbbb", "t-cccccc", "t-dddddd"];
+    h.store(&model(json!({
+        "groups": [{"tag": "best", "kind": "urlTest", "members": members}]
+    })));
+    let node = |tests: &[(&str, u16)]| {
+        let history: Vec<Value> = tests
+            .iter()
+            .map(|(second, delay)| {
+                json!({"time": format!("2026-12-24T10:00:{second}+00:00"), "delay": delay})
+            })
+            .collect();
+        json!({"type": "Direct", "history": history})
+    };
+    let proxies = json!({"proxies": {
+        "t-aaaaaa": node(&[]), "via.t-aaaaaa": node(&[("01", 80), ("02", 42)]),
+        "t-bbbbbb": node(&[("01", 80)]), "via.t-bbbbbb": node(&[("01.5", 43)]),
+        "t-cccccc": node(&[("03", 44)]), "via.t-cccccc": node(&[("02.123456", 80)]),
+        // The latest test failed.
+        "t-dddddd": node(&[("01", 80)]), "via.t-dddddd": node(&[("02", 0)])
+    }});
+    std::fs::write(h.path("proxies"), proxies.to_string()).expect("written");
+    let m = h.started().await;
+    h.serving().await;
+    let nodes = h.get("nodes").await.1;
+    let delays: Vec<&Value> = nodes["tunnels"]
+        .as_array()
+        .expect("tunnels")
+        .iter()
+        .map(|t| &t["delayMs"])
+        .collect();
+    assert_eq!(delays, [&json!(42), &json!(43), &json!(44), &Value::Null]);
     assert_eq!(m.stop().await, exit::OK);
 }
 

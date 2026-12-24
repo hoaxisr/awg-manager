@@ -95,20 +95,22 @@ pub struct Node {
     pub history: Vec<Sample>,
 }
 
-impl Node {
-    /// The latest delay in milliseconds; `None` when the latest test failed or
-    /// there was none.
-    pub fn latency(&self) -> Option<u16> {
-        self.history
-            .last()
-            .map(|sample| sample.delay)
-            .filter(|&delay| delay != 0)
-    }
+/// The delay in milliseconds of the latest test of any of `nodes`; `None` when
+/// that one failed or there was none.
+pub fn latency<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Option<u16> {
+    nodes
+        .into_iter()
+        .filter_map(|node| node.history.last())
+        .max_by_key(|sample| &sample.time)
+        .map(|sample| sample.delay)
+        .filter(|&delay| delay != 0)
 }
 
 /// One delay test; `delay` is 0 when it failed.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Sample {
+    /// RFC 3339 in UTC, always written the same way: the order of the texts is
+    /// the order of the times.
     pub time: String,
     pub delay: u16,
 }
@@ -596,9 +598,9 @@ mod tests {
         assert_eq!(nodes["sel"].kind, "Selector");
         assert_eq!(nodes["sel"].now.as_deref(), Some("one"));
         assert_eq!(nodes["sel"].all, ["one", "failed"]);
-        assert_eq!(nodes["one"].latency(), Some(16));
-        assert_eq!(nodes["failed"].latency(), None);
-        assert_eq!(nodes["DIRECT"].latency(), None);
+        assert_eq!(latency(nodes.get("one")), Some(16));
+        assert_eq!(latency(nodes.get("failed")), None);
+        assert_eq!(latency(nodes.get("DIRECT")), None);
         assert_eq!(nodes["DIRECT"].now, None);
     }
 

@@ -345,6 +345,29 @@ impl fmt::Display for ConfigError {
 
 impl Error for ConfigError {}
 
+/// A [`ConfigError`] with the part of the model it is about, in the words of
+/// the API: rules, groups and rewrites have the same indices there.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    /// `None`: the module gave the value, not the user.
+    pub(crate) field: Option<String>,
+    pub(crate) error: ConfigError,
+}
+
+impl From<ConfigError> for Refused {
+    fn from(error: ConfigError) -> Self {
+        Self { field: None, error }
+    }
+}
+
+fn at(field: impl Into<String>) -> impl Fn(ConfigError) -> Refused {
+    let field = field.into();
+    move |error| Refused {
+        field: Some(field.clone()),
+        error,
+    }
+}
+
 /// How a new configuration reaches a running shoes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Apply {
@@ -380,6 +403,11 @@ pub fn apply_kind(running: &EngineConfig, wanted: &EngineConfig) -> Apply {
 /// The result holds the controller secret: write it only to a 0600 file in the
 /// module's run directory ([`crate::ConfigFile`]) and never log it.
 pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
+    render_placed(config).map_err(|refused| refused.error)
+}
+
+/// [`render`], with the place of what is refused.
+pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
     let device = interface(&config.tun.device)?;
     let socket = absolute(&config.controller.socket)?;
     let selections = absolute(&config.controller.selection_file)?;
@@ -388,7 +416,7 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     // and HTTP trims.
     let printable = secret.bytes().all(|byte| matches!(byte, b' '..=b'~'));
     if secret.is_empty() || !printable || secret.trim() != secret {
-        return Err(ConfigError::InvalidSecret);
+        return Err(ConfigError::InvalidSecret.into());
     }
     let mut tags: Vec<&str> = Vec::new();
     let mut groups = String::new();
@@ -409,12 +437,13 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     }
 
     let mut group_tags: Vec<&str> = Vec::new();
-    for group in &config.groups {
+    for (index, group) in config.groups.iter().enumerate() {
         let tag = group.tag.as_str();
-        new_tag(tag, &tags)?;
-        new_tag(tag, &group_tags)?;
+        let rendered = new_tag(tag, &tags)
+            .and_then(|()| new_tag(tag, &group_tags))
+            .and_then(|()| client_group(group, &tags));
+        groups.push_str(&rendered.map_err(at(format!("groups[{index}]")))?);
         group_tags.push(tag);
-        groups.push_str(&client_group(group, &tags)?);
     }
 
     let mut rules = String::new();
@@ -431,12 +460,15 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
     for (index, rule) in config.rules.iter().enumerate() {
         let names = name_leaves(index, rule, &config.tunnels)?;
         let mut destination = names.clone();
+        let place = |of: &str| at(format!("rules[{index}]{of}"));
         if !rule.ip_cidrs.is_empty() {
-            destination.push(leaf("ip_cidr", &cidrs(index, &rule.ip_cidrs)?));
+            let ranges = cidrs(index, &rule.ip_cidrs).map_err(place(".ipCidrs"))?;
+            destination.push(leaf("ip_cidr", &ranges));
         }
         let mut all = Vec::new();
         if !rule.sources.is_empty() {
-            all.push(leaf("source_ip_cidr", &cidrs(index, &rule.sources)?));
+            let clients = cidrs(index, &rule.sources).map_err(place(".sources"))?;
+            all.push(leaf("source_ip_cidr", &clients));
         }
         if !destination.is_empty() {
             all.push(combined("any", destination));
@@ -445,7 +477,7 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
             all.push("{protocol: quic}".to_owned());
         }
         if all.is_empty() {
-            return Err(ConfigError::EmptyRule { rule: index });
+            return Err(place("")(ConfigError::EmptyRule { rule: index }));
         }
         policy(
             &mut rules,
@@ -453,7 +485,8 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
             &rule.target,
             &tags,
             &group_tags,
-        )?;
+        )
+        .map_err(place(".target"))?;
         // sing-box does not resolve a name to try it against addresses; shoes
         // does, and a failed lookup would drop the flow.
         if !rule.ip_cidrs.is_empty() || !rule.rule_sets.is_empty() {
@@ -475,7 +508,8 @@ pub fn render(config: &EngineConfig) -> Result<String, ConfigError> {
         &config.fallback,
         &tags,
         &group_tags,
-    )?;
+    )
+    .map_err(at("fallback"))?;
 
     let dns = dns(&config.dns)?;
 
@@ -623,11 +657,11 @@ fn policy(
 }
 
 /// The rule's conditions on the destination name, one flow mapping each.
-fn name_leaves(index: usize, rule: &Rule, tunnels: &[Tunnel]) -> Result<Vec<String>, ConfigError> {
+fn name_leaves(index: usize, rule: &Rule, tunnels: &[Tunnel]) -> Result<Vec<String>, Refused> {
     let mut leaves = Vec::new();
-    for (key, values) in [
-        ("domain", &rule.domains),
-        ("domain_suffix", &rule.domain_suffixes),
+    for (key, field, values) in [
+        ("domain", "domains", &rule.domains),
+        ("domain_suffix", "domainSuffixes", &rule.domain_suffixes),
     ] {
         if values.is_empty() {
             continue;
@@ -640,11 +674,13 @@ fn name_leaves(index: usize, rule: &Rule, tunnels: &[Tunnel]) -> Result<Vec<Stri
                     value: value.clone(),
                 })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(at(format!("rules[{index}].{field}")))?;
         leaves.push(leaf(key, &names));
     }
     for set in &rule.rule_sets {
-        leaves.push(rule_set(index, set, tunnels)?);
+        let set = rule_set(index, set, tunnels);
+        leaves.push(set.map_err(at(format!("rules[{index}].ruleSets")))?);
     }
     Ok(leaves)
 }
@@ -728,9 +764,9 @@ fn combined(operator: &str, mut parts: Vec<String>) -> String {
 }
 
 /// The TUN entry's `dns` block.
-fn dns(dns: &Dns) -> Result<String, ConfigError> {
+fn dns(dns: &Dns) -> Result<String, Refused> {
     if dns.servers.is_empty() {
-        return Err(ConfigError::NoDnsServers);
+        return Err(at("dnsServers")(ConfigError::NoDnsServers));
     }
     let mut servers = Vec::new();
     for server in &dns.servers {
@@ -745,9 +781,9 @@ fn dns(dns: &Dns) -> Result<String, ConfigError> {
                 })
             });
         if !valid {
-            return Err(ConfigError::InvalidDnsServer {
+            return Err(at("dnsServers")(ConfigError::InvalidDnsServer {
                 value: server.clone(),
-            });
+            }));
         }
         servers.push(quoted(server));
     }
@@ -772,7 +808,8 @@ fn dns(dns: &Dns) -> Result<String, ConfigError> {
                 value: value.to_owned(),
             }),
         };
-        let ipv4 = range(&fake.ipv4_range, true)?;
+        let place = at("fakeIp.ipv4Range");
+        let ipv4 = range(&fake.ipv4_range, true).map_err(&place)?;
         // shoes refuses more names than the pool has addresses, less the two
         // lowest and the broadcast one.
         let entries = ipv4
@@ -786,12 +823,14 @@ fn dns(dns: &Dns) -> Result<String, ConfigError> {
             .filter(|entries| *entries > 0)
             .ok_or_else(|| ConfigError::InvalidFakeRange {
                 value: fake.ipv4_range.clone(),
-            })?;
+            })
+            .map_err(place)?;
         let ipv6 = fake
             .ipv6_range
             .as_deref()
             .map(|value| range(value, false))
-            .transpose()?;
+            .transpose()
+            .map_err(at("fakeIp.ipv6Range"))?;
         writeln!(out, "    fake_ip:\n      ipv4_range: {}", quoted(&ipv4)).expect("String");
         if let Some(ipv6) = ipv6 {
             writeln!(out, "      ipv6_range: {}", quoted(&ipv6)).expect("String");
@@ -925,16 +964,17 @@ fn label_matches((before, after): (&str, &str), label: &str) -> bool {
 /// earlier one covers entirely is left out: sing-box would never reach it. When
 /// two wildcards only share some names and shoes would prefer the later one,
 /// the map cannot express the order and the rewrites are refused.
-fn hosts(rewrites: &[Rewrite]) -> Result<Vec<(String, Vec<IpAddr>)>, ConfigError> {
+fn hosts(rewrites: &[Rewrite]) -> Result<Vec<(String, Vec<IpAddr>)>, Refused> {
     let mut earlier: Vec<Pattern> = Vec::new();
     let mut out: Vec<(String, Vec<IpAddr>)> = Vec::new();
-    for rewrite in rewrites {
+    for (index, rewrite) in rewrites.iter().enumerate() {
+        let place = at(format!("rewrites[{index}]"));
         let pattern = rewrite.pattern.clone();
         let Some(parsed) = Pattern::parse(&pattern) else {
-            return Err(ConfigError::InvalidRewritePattern { pattern });
+            return Err(place(ConfigError::InvalidRewritePattern { pattern }));
         };
         if rewrite.addresses.is_empty() {
-            return Err(ConfigError::RewriteWithoutAddresses { pattern });
+            return Err(place(ConfigError::RewriteWithoutAddresses { pattern }));
         }
         let addresses: Vec<IpAddr> = rewrite.addresses.iter().map(IpAddr::to_canonical).collect();
         if earlier.iter().any(|entry| entry.covers(&parsed)) {
@@ -945,10 +985,10 @@ fn hosts(rewrites: &[Rewrite]) -> Result<Vec<(String, Vec<IpAddr>)>, ConfigError
             let own = entry.key();
             let first = own.len() > key.len() || (own.len() == key.len() && own < key);
             if entry.overlaps(&parsed) && !first {
-                return Err(ConfigError::RewriteOrder {
+                return Err(place(ConfigError::RewriteOrder {
                     earlier: own,
                     later: key,
-                });
+                }));
             }
         }
         if let Pattern::Subtree(suffix) = &parsed {
@@ -1609,7 +1649,7 @@ pub(crate) mod tests {
             ("b*.example.com", "*c.example.com"),
         ] {
             assert_eq!(
-                translate(first, second),
+                translate(first, second).map_err(|refused| refused.error),
                 Err(ConfigError::RewriteOrder {
                     earlier: first.to_owned(),
                     later: second.to_owned(),

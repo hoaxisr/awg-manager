@@ -25,7 +25,9 @@ use tokio::sync::oneshot;
 use crate::api::Fail;
 use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
-use crate::data::{Data, ListState, OverLimit, Owned, RULE_CACHE_DIR, Unrouted};
+use crate::data::{
+    Data, LIST_ROUTE_LIMIT, ListState, OverLimit, Owned, RULE_CACHE_DIR, Unrouted,
+};
 use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
@@ -112,13 +114,22 @@ pub struct Snapshot {
     /// past the tunnel (B62). Empty: none does for that reason.
     pub lists_over_limit: Vec<OverLimit>,
     /// Why the ranges of the lists are not followed.
-    pub rule_lists_error: Option<String>,
+    pub rule_lists_error: Option<Problem>,
     /// Why the lists are not, or not all, kept on disk (B56).
-    pub rule_cache_error: Option<String>,
+    pub rule_cache_error: Option<Problem>,
     /// Addresses of rules that get no route and go direct (B65).
     pub unrouted: Vec<Unrouted>,
     /// Destinations the router rejects while shoes does not take them (Q17).
     pub blocked: Vec<String>,
+}
+
+/// What does not work beside shoes, by a code the page has words for.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Problem {
+    pub code: &'static str,
+    pub message: String,
+    /// The tag of the list it is about, when it is about one.
+    pub list: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -203,12 +214,12 @@ pub struct Manager {
     /// The stream that reports them, with its number.
     watch: Option<(u64, StreamCloser)>,
     watches: u64,
-    lists_error: Option<String>,
+    lists_error: Option<Problem>,
     /// The configuration for which the free space was last looked at, and why
     /// it is not enough for a cache.
     cache_space: Option<(EngineConfig, Option<String>)>,
     /// What shoes last could not keep.
-    not_kept: Option<String>,
+    not_kept: Option<Problem>,
     list_states: Vec<ListState>,
     unrouted: Vec<Unrouted>,
     /// A disable was asked for and did not complete, whichever step failed:
@@ -343,9 +354,12 @@ impl Manager {
                 }
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
                 Msg::ListNotKept { name, error } => {
-                    self.not_kept = Some(format!(
-                        "the rule list {name} was not kept on disk: {error}"
-                    ));
+                    self.not_kept = Some(Problem {
+                        code: "notSaved",
+                        message: format!("the rule list {name} was not kept on disk: {error}"),
+                        // The name the module wrote is a tag.
+                        list: Some(name),
+                    });
                 }
                 Msg::Lists { watch, told } => self.lists_told(watch, told),
                 Msg::Unserved => {
@@ -393,7 +407,7 @@ impl Manager {
             lists_over_limit: self
                 .list_states
                 .iter()
-                .filter(|l| l.over_limit.is_some())
+                .filter(|l| l.over_limit)
                 .map(|l| OverLimit {
                     tag: l.tag.clone(),
                     routes: l.routes,
@@ -404,6 +418,11 @@ impl Manager {
                 .cache_space
                 .as_ref()
                 .and_then(|(_, short)| short.clone())
+                .map(|message| Problem {
+                    code: "noSpace",
+                    message,
+                    list: None,
+                })
                 .or_else(|| self.not_kept.clone()),
             unrouted: self.unrouted.clone(),
             blocked: self.blocked(running && self.answered),
@@ -703,7 +722,7 @@ impl Manager {
             let _ = tx.send(Msg::Lists { watch, told });
         }) {
             Ok(closer) => self.watch = Some((watch, closer)),
-            Err(e) => self.lists_lost(e),
+            Err(e) => self.lists_lost("notOpened", e),
         }
     }
 
@@ -726,16 +745,20 @@ impl Manager {
             // The next reason to converge follows them again.
             Err(e) => {
                 self.watch = None;
-                self.lists_lost(e);
+                self.lists_lost("lost", e);
             }
         }
         self.sync_routes();
     }
 
-    fn lists_lost(&mut self, error: ControllerError) {
+    fn lists_lost(&mut self, code: &'static str, error: ControllerError) {
         let message = format!("the addresses of the rule lists are not followed: {error}");
         log::warn(&message);
-        self.lists_error = Some(message);
+        self.lists_error = Some(Problem {
+            code,
+            message,
+            list: None,
+        });
     }
 
     /// Routes follow the model and the lists (B51, B60).
@@ -754,10 +777,13 @@ impl Manager {
             wanted.extend(self.store.get().owned.routes.iter().cloned());
         }
         for list in &states {
-            if let Some(why) = &list.over_limit
-                && !self.list_states.contains(list)
-            {
-                log::warn(format_args!("the rule list {}: {why}", list.tag));
+            if list.over_limit && !self.list_states.contains(list) {
+                log::warn(format_args!(
+                    "the rule list {} has no routes: it needs {}, and all lists together have at \
+                     most {LIST_ROUTE_LIMIT}. Its addresses go direct unless the connection \
+                     enters the TUN for another reason",
+                    list.tag, list.routes
+                ));
             }
         }
         self.list_states = states;
@@ -974,9 +1000,11 @@ impl Manager {
                  Enable can be repeated"
                     .to_owned(),
             ),
-            Ok(exit) if exit.code() == Some(2) => {
-                (409, "shoes.firc_outdated", "Обновите FIRC".to_owned())
-            }
+            Ok(exit) if exit.code() == Some(2) => (
+                409,
+                "shoes.firc_outdated",
+                "FIRC has no --release command: update FIRC".to_owned(),
+            ),
             Ok(exit) => (
                 502,
                 "shoes.firc_release_failed",

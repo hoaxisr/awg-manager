@@ -63,7 +63,7 @@ pub async fn run(
         run_dir: env.run_dir.clone(),
         data_dir: data_dir.clone(),
         secret,
-        firc,
+        firc: firc.clone(),
     };
     if let Err(e) = manager::spawn(setup, tx.clone(), rx) {
         return fail(exit::CONFIG, e);
@@ -77,6 +77,7 @@ pub async fn run(
         run_dir: env.run_dir.clone(),
         data_dir,
         validating: Arc::default(),
+        firc,
     });
     let server = serve(listener, app);
     let code = tokio::select! {

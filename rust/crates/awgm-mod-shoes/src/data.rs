@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, PRIVATE_RANGES, Rewrite, Rule,
-    RuleSet, RuleSetFormat, Secret, Target, Tun, Tunnel, render, valid_url,
+    RuleSet, RuleSetFormat, Secret, Target, Tun, Tunnel, render_placed, valid_url,
 };
 use crate::lists::Lists;
 
@@ -33,8 +33,7 @@ pub const RULE_CACHE_DIR: &str = "shoes-rules";
 pub const LIST_ROUTE_LIMIT: usize = 2000;
 
 /// The shortest `updateInterval` of a list while lists are kept on disk, in
-/// seconds (B56). A proposal: every refresh writes the whole list to flash,
-/// changed or not.
+/// seconds (B56): every refresh writes the whole list to flash, changed or not.
 pub const MIN_CACHED_INTERVAL: u64 = 6 * 3600;
 
 /// Seconds of an `updateInterval` in the form shoes takes. Another form is
@@ -278,21 +277,49 @@ impl Model {
         }
     }
 
+    /// Every tunnel the model names, with the places that name it.
+    pub fn named_tunnels(&self) -> Vec<(String, &TunnelId)> {
+        let mut named = Vec::new();
+        for (index, rule) in self.rules.iter().enumerate() {
+            if let TargetModel::Tunnel(id) = &rule.target {
+                named.push((format!("rules[{index}].target"), id));
+            }
+        }
+        if let TargetModel::Tunnel(id) = &self.fallback {
+            named.push(("fallback".to_owned(), id));
+        }
+        for (index, group) in self.groups.iter().enumerate() {
+            let place = || format!("groups[{index}].members");
+            named.extend(group.members.iter().map(|id| (place(), id)));
+        }
+        for (index, set) in self.rule_sets.iter().enumerate() {
+            let via = set.via.iter();
+            named.extend(via.map(|id| (format!("ruleSets[{index}].via"), id)));
+        }
+        named
+    }
+
     /// Every tunnel the model names.
     pub fn tunnels(&self) -> BTreeSet<TunnelId> {
-        let targets = self
-            .rules
+        let named = self.named_tunnels();
+        named.into_iter().map(|(_, id)| id.clone()).collect()
+    }
+
+    /// The member each selector uses (B34): the one the user chose while the
+    /// group has it, else the first, as shoes takes them.
+    pub fn choices(&self, chosen: &BTreeMap<String, TunnelId>) -> BTreeMap<String, TunnelId> {
+        let selectors = self
+            .groups
             .iter()
-            .map(|rule| &rule.target)
-            .chain([&self.fallback])
-            .filter_map(|target| match target {
-                TargetModel::Tunnel(id) => Some(id),
-                _ => None,
-            });
-        targets
-            .chain(self.groups.iter().flat_map(|group| &group.members))
-            .chain(self.rule_sets.iter().filter_map(|set| set.via.as_ref()))
-            .cloned()
+            .filter(|group| group.kind == GroupKindModel::Selector);
+        selectors
+            .filter_map(|group| {
+                let kept = chosen.get(&group.tag);
+                let used = kept
+                    .filter(|id| group.members.contains(id))
+                    .or(group.members.first())?;
+                Some((group.tag.clone(), used.clone()))
+            })
             .collect()
     }
 
@@ -456,9 +483,9 @@ impl Model {
             fallback: target(&self.fallback),
             rule_cache_dir,
         };
-        render(&config).map_err(|error| Invalid {
-            field: None,
-            message: error.to_string(),
+        render_placed(&config).map_err(|refused| Invalid {
+            field: refused.field,
+            message: refused.error.to_string(),
         })?;
         Ok(config)
     }
@@ -515,28 +542,46 @@ impl Model {
             }
             // Why no range of this rule can have a route.
             let barred = if !rule.sources.is_empty() {
-                Some("the rule has a source condition, which a route cannot carry".to_owned())
+                Some(Reason::new(
+                    UnroutedCode::Source,
+                    "the rule has a source condition, which a route cannot carry",
+                ))
             } else if rule.quic {
-                Some("the rule has a QUIC condition, which a route cannot carry".to_owned())
+                Some(Reason::new(
+                    UnroutedCode::Quic,
+                    "the rule has a QUIC condition, which a route cannot carry",
+                ))
             } else {
                 closed.map(|by| {
-                    format!(
+                    let text = format!(
                         "the rule comes after direct rule {by}, which may take any address: \
                          it has a rule list or no destination"
-                    )
+                    );
+                    Reason::new(UnroutedCode::AfterDirect, text).by(by)
                 })
             };
             let excluded = |net: &Net| {
                 if net.prefix == 0 {
-                    return Some("a default route is never made".to_owned());
+                    return Some(Reason::new(
+                        UnroutedCode::DefaultRoute,
+                        "a default route is never made",
+                    ));
                 }
                 let (held, why) = direct.iter().find(|(d, _)| d.overlaps(net))?;
                 Some(match why {
-                    Why::Private => format!("it overlaps the private range {held} (B32)"),
-                    Why::Server(address) => {
-                        format!("it holds the DNS server {address}, which shoes dials direct")
-                    }
-                    Why::Direct(by) => format!("it overlaps {held} of direct rule {by}"),
+                    Why::Private => Reason::new(
+                        UnroutedCode::Private,
+                        format!("it overlaps the private range {held} (B32)"),
+                    ),
+                    Why::Server(address) => Reason::new(
+                        UnroutedCode::DnsServer,
+                        format!("it holds the DNS server {address}, which shoes dials direct"),
+                    ),
+                    Why::Direct(by) => Reason::new(
+                        UnroutedCode::DirectOverlap,
+                        format!("it overlaps {held} of direct rule {by}"),
+                    )
+                    .by(*by),
                 })
             };
             let refusal = |net: &Net| barred.clone().or_else(|| excluded(net));
@@ -588,16 +633,8 @@ impl Model {
             let own = merged(of_list.iter().filter(new).copied().collect());
             // A list is routed whole or not at all.
             let with = merged(of_lists.iter().chain(&own).copied().collect());
-            let free = LIST_ROUTE_LIMIT - of_lists.len();
-            let over_limit = (with.len() > LIST_ROUTE_LIMIT).then(|| {
-                format!(
-                    "the list has no routes: it needs {}, and {free} of the {LIST_ROUTE_LIMIT} \
-                     routes for lists are free. Its addresses go direct unless the connection \
-                     enters the TUN for another reason",
-                    own.len()
-                )
-            });
-            if over_limit.is_none() {
+            let over_limit = with.len() > LIST_ROUTE_LIMIT;
+            if !over_limit {
                 of_lists = with;
             }
             let list = self
@@ -707,6 +744,45 @@ enum Why {
     Direct(usize),
 }
 
+/// Why a range has no route, for the page to say in its own words (B65).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnroutedCode {
+    DefaultRoute,
+    Private,
+    DnsServer,
+    /// An earlier direct rule has addresses of the range.
+    DirectOverlap,
+    /// An earlier direct rule may take any address.
+    AfterDirect,
+    Source,
+    Quic,
+}
+
+#[derive(Clone)]
+struct Reason {
+    code: UnroutedCode,
+    by: Option<usize>,
+    text: String,
+}
+
+impl Reason {
+    fn new(code: UnroutedCode, text: impl Into<String>) -> Reason {
+        Reason {
+            code,
+            by: None,
+            text: text.into(),
+        }
+    }
+
+    fn by(self, rule: usize) -> Reason {
+        Reason {
+            by: Some(rule),
+            ..self
+        }
+    }
+}
+
 /// Addresses of one rule that get no route, for one reason (B65): the router
 /// sends them by its own routes, past the tunnel or the block of the rule.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -721,16 +797,19 @@ pub struct Unrouted {
     pub ranges: Vec<String>,
     /// How many there are.
     pub count: usize,
+    pub code: UnroutedCode,
+    /// Index of the direct rule that is the reason, for the two codes of one.
+    pub by: Option<usize>,
     pub reason: String,
     #[serde(skip)]
     nets: Vec<Net>,
 }
 
 impl Unrouted {
-    fn add(all: &mut Vec<Unrouted>, rule: usize, set: Option<&str>, net: Net, reason: String) {
+    fn add(all: &mut Vec<Unrouted>, rule: usize, set: Option<&str>, net: Net, reason: Reason) {
         let same = all
             .iter_mut()
-            .find(|e| e.rule == rule && e.rule_set.as_deref() == set && e.reason == reason);
+            .find(|e| e.rule == rule && e.rule_set.as_deref() == set && e.reason == reason.text);
         match same {
             Some(entry) => entry.nets.push(net),
             None => all.push(Unrouted {
@@ -738,7 +817,9 @@ impl Unrouted {
                 rule_set: set.map(str::to_owned),
                 ranges: Vec::new(),
                 count: 0,
-                reason,
+                code: reason.code,
+                by: reason.by,
+                reason: reason.text,
                 nets: vec![net],
             }),
         }
@@ -766,8 +847,9 @@ pub struct ListState {
     /// The routes the list needs: its ranges without those excluded or routed
     /// for a written address, merged.
     pub routes: usize,
-    /// Why the list has none of them (B62).
-    pub over_limit: Option<String>,
+    /// The list has none of them: they do not fit in [`LIST_ROUTE_LIMIT`]
+    /// (B62).
+    pub over_limit: bool,
 }
 
 /// A list without routes for the limit, and how many it needs (B62).
@@ -835,7 +917,7 @@ pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
 mod tests {
 
     use super::*;
-    use crate::config::{Apply, apply_kind};
+    use crate::config::{Apply, apply_kind, render};
     use serde_json::{Value, json};
 
     fn model(changes: Value) -> Model {
@@ -1091,10 +1173,10 @@ mod tests {
             ),
             (
                 json!({"rules": [{"domains": ["a.example"], "target": {"group": "none"}}]}),
-                None,
+                Some("rules[0].target"),
             ),
-            (json!({"rules": [{"target": "block"}]}), None),
-            (json!({"dnsServers": []}), None),
+            (json!({"rules": [{"target": "block"}]}), Some("rules[0]")),
+            (json!({"dnsServers": []}), Some("dnsServers")),
         ];
         for (changes, field) in cases {
             let error = build(&model(changes.clone()), &[]).expect_err(&changes.to_string());
@@ -1205,7 +1287,7 @@ mod tests {
             unrouted,
             omitted,
             routes,
-            over_limit: None,
+            over_limit: false,
         };
         assert_eq!(
             states,
@@ -1214,6 +1296,55 @@ mod tests {
                 state("b", 1, 1, 0, 0),
                 state("c", 2, 0, 0, 2),
                 state("d", 1, 1, 0, 0),
+            ]
+        );
+    }
+
+    /// What a model leaves without routes for each reason but a DNS server.
+    fn unrouted_for_every_reason() -> Vec<Unrouted> {
+        let tunnel = json!({"tunnel": "t-aaaaaa"});
+        let changes = json!({
+            "fakeIp": {"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null},
+            "ruleSets": [{"tag": "a", "url": "https://e/a", "format": "srs"}],
+            "rules": [
+                {"ipCidrs": ["7.0.0.0/8"], "target": "direct"},
+                {"ipCidrs": ["10.1.0.0/16", "0.0.0.0/0", "7.1.0.0/16", "8.0.0.0/8"],
+                 "target": tunnel},
+                {"sources": ["192.168.1.2"], "ipCidrs": ["5.0.0.0/8", "8.1.0.0/16"],
+                 "target": tunnel},
+                {"quic": true, "ipCidrs": ["6.0.0.0/8"], "target": "block"},
+                {"ruleSets": ["a"], "target": tunnel},
+                {"domains": [], "target": "direct"},
+                {"ipCidrs": ["9.0.0.0/8"], "target": "block"}
+            ]
+        });
+        let many: Vec<String> = (0..12).map(|i| format!("192.168.{i}.0/24")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let lists = Lists::from([("a".to_owned(), list(&many, 0))]);
+        model(changes).routes(&lists).2
+    }
+
+    // B65: each reason has a code of its own, `dnsServer` in the test below;
+    // the two about a direct rule name it.
+    #[test]
+    fn b65_every_unrouted_entry_has_a_code() {
+        let said: Vec<Value> = unrouted_for_every_reason()
+            .iter()
+            .map(|e| {
+                let e = serde_json::to_value(e).expect("serializes");
+                json!([e["rule"], e["code"], e["by"]])
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                json!([1, "private", null]),
+                json!([1, "defaultRoute", null]),
+                json!([1, "directOverlap", 0]),
+                json!([2, "source", null]),
+                json!([3, "quic", null]),
+                json!([4, "private", null]),
+                json!([6, "afterDirect", 5]),
             ]
         );
     }
@@ -1233,28 +1364,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&unrouted).expect("serializes"),
             json!([{"rule": 0, "ruleSet": null, "ranges": ["1.0.0.0/8"], "count": 1,
+                    "code": "dnsServer", "by": null,
                     "reason": "it holds the DNS server 1.1.1.1, which shoes dials direct"}])
         );
 
-        let changes = json!({
-            "fakeIp": off,
-            "ruleSets": [{"tag": "a", "url": "https://e/a", "format": "srs"}],
-            "rules": [
-                {"ipCidrs": ["7.0.0.0/8"], "target": "direct"},
-                {"ipCidrs": ["10.1.0.0/16", "0.0.0.0/0", "7.1.0.0/16", "8.0.0.0/8"],
-                 "target": tunnel},
-                {"sources": ["192.168.1.2"], "ipCidrs": ["5.0.0.0/8", "8.1.0.0/16"],
-                 "target": tunnel},
-                {"quic": true, "ipCidrs": ["6.0.0.0/8"], "target": "block"},
-                {"ruleSets": ["a"], "target": tunnel},
-                {"domains": [], "target": "direct"},
-                {"ipCidrs": ["9.0.0.0/8"], "target": "block"}
-            ]
-        });
-        let many: Vec<String> = (0..12).map(|i| format!("192.168.{i}.0/24")).collect();
-        let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        let lists = Lists::from([("a".to_owned(), list(&many, 0))]);
-        let (_, _, unrouted) = model(changes).routes(&lists);
+        let unrouted = unrouted_for_every_reason();
         let said: Vec<(usize, &str, usize, &str)> = unrouted
             .iter()
             .map(|e| (e.rule, e.ranges[0].as_str(), e.count, e.reason.as_str()))
@@ -1352,17 +1466,12 @@ mod tests {
         assert!(!routes.contains("2.0.0.0/32"));
         let of = |tag: &str| states.iter().find(|s| s.tag == tag).expect(tag);
         for tag in ["z-first", "small", "merging"] {
-            assert_eq!(of(tag).over_limit, None, "{tag}");
+            assert!(!of(tag).over_limit, "{tag}");
         }
         assert_eq!(of("merging").routes, 1);
         let big = of("big");
         assert_eq!((big.ranges, big.routes), (room + 1, room + 1));
-        let why = big.over_limit.as_deref().expect("left out");
-        let said = format!(
-            "it needs {}, and {room} of the {LIST_ROUTE_LIMIT}",
-            room + 1
-        );
-        assert!(why.contains(&said) && why.contains("go direct"), "{why}");
+        assert!(big.over_limit);
     }
 
     // B60: ranges are merged where the addresses stay the same, never into a
