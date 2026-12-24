@@ -19,9 +19,7 @@ use awgm_mod_freevpn::proton::{
     ed25519_public_key_from_wg_private, generate_proton_keys, parse_proton_conf,
     proton_cert_public_pem, proton_used_servers, stream_parse_free_servers,
 };
-use awgm_mod_freevpn::proton_http::{
-    PROTON_LOGICALS_MAX_BYTES, PROTON_REFRESH_STOP_GRACE, watch_clock_set_target,
-};
+use awgm_mod_freevpn::proton_http::{PROTON_LOGICALS_MAX_BYTES, PROTON_REFRESH_STOP_GRACE};
 use awgm_mod_freevpn::runtime::SnapshotDir;
 use awgm_mod_freevpn::warp::{
     TargetMode, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount, keypair_from_secret_bytes,
@@ -6258,6 +6256,8 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
     // 1b (Аудит2 P2 #3): защита от 100% CPU busy-spin при сбитом RTC >= 2100-01-01.
     #[cfg(target_os = "linux")]
     {
+        use awgm_mod_freevpn::proton_http::watch_clock_set_target;
+
         let normal = watch_clock_set_target(1_700_000_000).expect("normal target");
         assert!(normal > 1_700_000_000);
         assert!(watch_clock_set_target(4_102_444_800).is_none());
