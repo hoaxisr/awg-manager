@@ -313,7 +313,7 @@
 	"components_fail_download_hint_third": "Check the router's internet connection.",
 	"components_fail_archive": "the archive is damaged",
 	"components_fail_archive_hint": "Try again; if it happens again, contact the developer.",
-	"components_fail_bad_archive": "the archive does not fit",
+	"components_fail_bad_archive": "the archive is not suitable for this router",
 	"components_fail_archive_hint_third": "Check that the link leads to an archive for this router. If it does, contact the author of the component.",
 	"components_fail_hook": "the component did not clean up its rules",
 	"components_fail_dependency": "the component it needs, “{name}”, was not installed",
