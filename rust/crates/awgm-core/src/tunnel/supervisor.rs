@@ -347,10 +347,11 @@ impl Tunnels {
         TunnelView { id: id.clone(), tunnel: t.clone(), observed, check: self.check(id, t) }
     }
 
-    /// Состояние проверки. Его ведёт задача туннеля; правку настроек она разбирает позже ответа на неё, а до
-    /// первого запуска состояния нет вовсе — тогда настройки записи и «не идёт».
+    /// Состояние проверки. Его ведёт задача туннеля; правку она разбирает позже ответа на неё, а до первого
+    /// запуска состояния нет вовсе — тогда настройки записи и «не идёт».
     fn check(&self, id: &TunnelId, t: &Tunnel) -> TunnelCheck {
-        self.x.w.checks.view(id).filter(|c| c.settings == *t.check()).unwrap_or_else(|| Checker::new(id.clone()).view(t.check(), 0))
+        let of_this = self.x.w.checks.view(id).filter(|(of, _)| of.same_probe(t));
+        of_this.map_or_else(|| Checker::new(id.clone()).view(t.check(), 0), |(_, c)| c)
     }
 
     /// Проверки всех туннелей (pingcheck B19) — по записям: NDMS не спрашивается.
@@ -2383,16 +2384,33 @@ mod tests {
         assert_eq!((p.count(), x.w.checks.view(&id(A))), (2, None));
     }
 
-    // Настройки в ответе — записи: задача разбирает правку позже ответа на неё. Мутация: книга без сверки
-    // настроек → прежний период, красный.
+    // Состояние в ответе — о записи в нём: правку задача разбирает позже ответа на неё. Мутация: книга без
+    // сверки записи → прежний период либо причина прежнего сервера, красный.
     #[tokio::test(start_paused = true)]
-    async fn view_check_settings_are_the_records() {
-        let (x, _p) = sx_probed().await;
-        assert_eq!(x.t().view(&id(A)).await.unwrap().check.state, CheckState::Waiting);
-        let e = TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() };
-        x.owned(A, move |d, id| record::edit(d, id, e, None)).await;
-        let c = x.t().view(&id(A)).await.unwrap().check;
-        assert_eq!((c.settings.interval_sec, c.state), (60, CheckState::Paused));
+    async fn view_check_is_of_the_record() {
+        for endpoint in [false, true] {
+            let (x, p) = sx_probed().await;
+            p.answer(Duration::ZERO, Some(awgm_proto::check::CheckCause::NoLink));
+            // Висящая проба — по прежнему ответу; новая — с правкой периода.
+            let period = |n| TunnelEdit { check: Some(CheckEdit { interval_sec: Some(n), ..CheckEdit::default() }), ..TunnelEdit::default() };
+            x.t().edit(&id(A), period(50)).await.unwrap();
+            until(|| x.w.checks.log(None, 0).0.len() == 1).await;
+            let v = x.t().view(&id(A)).await.unwrap();
+            assert_eq!((v.check.state, v.check.last.is_some()), (CheckState::Waiting, true));
+            let peer = v.tunnel.peer().clone();
+            let e = if endpoint {
+                let endpoint = "192.0.2.9:51820".into();
+                let (public_key, allowed_ips) = (peer.public_key, peer.allowed_ips);
+                let e = record::PeerEdit { public_key, preshared_key: None, endpoint, allowed_ips, persistent_keepalive: peer.persistent_keepalive };
+                TunnelEdit { peer: Some(e), ..TunnelEdit::default() }
+            } else {
+                period(60)
+            };
+            x.owned(A, move |d, id| record::edit(d, id, e, None)).await;
+            let c = x.t().view(&id(A)).await.unwrap().check;
+            let want = if endpoint { 50 } else { 60 };
+            assert_eq!((c.settings.interval_sec, c.state, c.last), (want, CheckState::Paused, None));
+        }
     }
 
     // B17: модуль, получивший `failed`, застаёт сделанное ядром и новое состояние: сначала команды, потом
@@ -2411,7 +2429,7 @@ mod tests {
         x.rec.rule(
             "listen-port 0",
             Run::Call(Box::new(move || {
-                let state = w.checks.view(&id(A)).unwrap().state;
+                let state = w.checks.view(&id(A)).unwrap().1.state;
                 let sent = drained(&mut early).iter().any(|e| matches!(e, BusEvent::Core(CoreEvent::TunnelCheck { .. })));
                 *seen.lock().unwrap() = Some((state, sent));
             })),
@@ -2420,7 +2438,7 @@ mod tests {
         loop {
             assert!(t0.elapsed() < Duration::from_secs(600), "`tunnel.check` нет");
             match next(&mut tap).await {
-                BusEvent::Core(CoreEvent::TunnelChanged { .. }) => changed = x.w.checks.view(&id(A)).unwrap().state == CheckState::Down,
+                BusEvent::Core(CoreEvent::TunnelChanged { .. }) => changed = x.w.checks.view(&id(A)).unwrap().1.state == CheckState::Down,
                 BusEvent::Core(CoreEvent::TunnelCheck { id: i, state }) => {
                     assert_eq!((i, state), (id(A), awgm_proto::check::CheckEvent::Failed));
                     break;

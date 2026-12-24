@@ -726,7 +726,7 @@ mod tests {
     }
 
     // pingcheck B17. Мутация: без ветви `Notice::Check` в супервизоре — в `failed_event_after_repair`; здесь —
-    // байты кадра: другое имя или поле → красный.
+    // байты кадра. Мутации: другое имя события или поле в `CoreEvent` → красный.
     #[tokio::test]
     async fn module_gets_tunnel_check() {
         let c = cx().await;

@@ -164,6 +164,10 @@ impl Tunnel {
     pub fn check(&self) -> &CheckSettings {
         &self.check
     }
+    /// Проба по `self` говорит и об `o`: сервер, интерфейс, путь и настройки проверки те же.
+    pub fn same_probe(&self, o: &Tunnel) -> bool {
+        self.peer == o.peer && self.interface == o.interface && self.wan == o.wan && self.check == o.check
+    }
     pub fn created_by(&self) -> Option<&ModuleName> {
         self.created_by.as_ref()
     }

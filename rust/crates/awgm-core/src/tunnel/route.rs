@@ -41,6 +41,12 @@ impl Resolve for SysResolve {
 /// `host:port` или `[v6]:port` → адрес: литерал — без DNS; имя — первый IPv4 ответа, нет
 /// IPv4 — первый IPv6 (Q8).
 pub async fn resolve_endpoint(dns: &dyn Resolve, endpoint: &str) -> Result<SocketAddr, String> {
+    resolve_keeping(dns, endpoint, None).await
+}
+
+/// То же, но `known` (адрес, на котором туннель работает) остаётся, пока имя на него указывает: порядок
+/// нескольких адресов меняется от ответа к ответу, а смена адреса — запись на флеш (pingcheck B11).
+pub async fn resolve_keeping(dns: &dyn Resolve, endpoint: &str, known: Option<IpAddr>) -> Result<SocketAddr, String> {
     let bad = || format!("{endpoint}: не host:port");
     let (host, port) = endpoint.rsplit_once(':').ok_or_else(bad)?;
     let port: u16 = port.parse().map_err(|_| bad())?;
@@ -57,8 +63,9 @@ pub async fn resolve_endpoint(dns: &dyn Resolve, endpoint: &str) -> Result<Socke
         return Ok(SocketAddr::new(ip, port));
     }
     let ips = dns.resolve(host).await?;
-    let ip = ips.iter().find(|ip| ip.is_ipv4()).or(ips.first()).ok_or_else(|| format!("{host}: нет адресов"))?;
-    Ok(SocketAddr::new(*ip, port))
+    let kept = known.filter(|k| ips.contains(k));
+    let ip = kept.or_else(|| ips.iter().find(|ip| ip.is_ipv4()).or(ips.first()).copied()).ok_or_else(|| format!("{host}: нет адресов"))?;
+    Ok(SocketAddr::new(ip, port))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -400,6 +407,14 @@ mod tests {
         assert_eq!(resolve_endpoint(&dns, "vpn.example:51820").await.unwrap(), "198.51.100.1:51820".parse().unwrap());
         assert_eq!(resolve_endpoint(&dns, "v6.example:1").await.unwrap(), "[2001:db8::2]:1".parse().unwrap());
         assert_eq!(dns.calls(), 2);
+        // Известный адрес держится, пока имя на него указывает; литерал его не спрашивает.
+        for (ep, known, want) in [
+            ("vpn.example:1", "2001:db8::1", "[2001:db8::1]:1"),
+            ("vpn.example:1", "192.0.2.9", "198.51.100.1:1"),
+            ("203.0.113.5:1", "192.0.2.9", "203.0.113.5:1"),
+        ] {
+            assert_eq!(resolve_keeping(&dns, ep, Some(ip(known))).await.unwrap(), want.parse().unwrap(), "{ep} {known}");
+        }
         for host in ["empty.example", "missing.example"] {
             let e = resolve_endpoint(&dns, &format!("{host}:51820")).await.unwrap_err();
             assert!(e.contains(host), "{e}");

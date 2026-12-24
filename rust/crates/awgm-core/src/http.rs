@@ -12,6 +12,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use awgm_proto::catalog::Catalog;
+use awgm_proto::check::TunnelCheck;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
@@ -43,6 +44,7 @@ use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
+use crate::tunnel::checks::LogEntry;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
@@ -345,12 +347,21 @@ async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusC
 
 /// Проверки туннелей (pingcheck B18–B21).
 async fn checks(State(t): State<Tunnels>) -> Response {
-    let list = t.checks().into_iter().map(|(id, check)| serde_json::json!({ "id": id, "check": check }));
-    Json(list.collect::<Vec<_>>()).into_response()
+    #[derive(Serialize)]
+    struct Out {
+        id: TunnelId,
+        check: TunnelCheck,
+    }
+    Json(t.checks().into_iter().map(|(id, check)| Out { id, check }).collect::<Vec<_>>()).into_response()
 }
 
 /// `?id=&after=`. Журнал — не о туннеле, а о пробах: неизвестный id — пустой ответ, а не 404.
 async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Response, ApiError> {
+    #[derive(Serialize)]
+    struct Out {
+        entries: Vec<LogEntry>,
+        next: u64,
+    }
     let param = |name| uri.query()?.split('&').find_map(|p: &str| p.strip_prefix(name)?.strip_prefix('='));
     let after = param("after").unwrap_or("0");
     let after = after.parse().map_err(|_| ApiError::new(Code::InvalidBody, format!("after: {after} — не номер записи")))?;
@@ -359,7 +370,7 @@ async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Response, ApiEr
     if id.is_err() {
         entries.clear();
     }
-    Ok(Json(serde_json::json!({ "entries": entries, "next": next })).into_response())
+    Ok(Json(Out { entries, next }).into_response())
 }
 
 async fn check_log_clear(State(t): State<Tunnels>) -> StatusCode {
@@ -1730,6 +1741,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(60), seen).await.expect("события нет");
     }
 
+    // Мутация: `check_now` без поиска записи → 202, красный.
     #[tokio::test]
     async fn run_unknown_tunnel_404() {
         let x = hx().await;
@@ -1822,6 +1834,7 @@ mod tests {
         assert_eq!(p.count(), 1);
     }
 
+    // Мутация: пути проверки — `Open` в `guard::class` → 200, красный.
     #[tokio::test]
     async fn pingcheck_routes_guarded() {
         let (x, p) = probed(None).await;

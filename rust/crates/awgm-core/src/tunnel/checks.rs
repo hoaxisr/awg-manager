@@ -11,7 +11,7 @@ use awgm_proto::check::{CheckCause, CheckState, TunnelCheck};
 use serde::Serialize;
 use tokio::time::Instant;
 
-use super::record::TunnelId;
+use super::record::{Tunnel, TunnelId};
 
 pub const LOG_AGE: Duration = Duration::from_secs(2 * 3600);
 pub const LOG_MAX: usize = 4000;
@@ -60,7 +60,8 @@ pub enum Transition {
 pub struct Checks(Arc<Mutex<Book>>);
 
 struct Book {
-    checks: BTreeMap<TunnelId, TunnelCheck>,
+    /// Состояние и запись, о которой оно.
+    checks: BTreeMap<TunnelId, (Tunnel, TunnelCheck)>,
     /// Возраст — по монотонным часам: время роутера прыгает при синхронизации.
     log: VecDeque<(Instant, LogEntry)>,
     /// Последний выданный номер.
@@ -100,11 +101,11 @@ impl Checks {
         e
     }
 
-    pub fn set(&self, id: &TunnelId, c: TunnelCheck) {
-        self.book().checks.insert(id.clone(), c);
+    pub fn set(&self, id: &TunnelId, of: Tunnel, c: TunnelCheck) {
+        self.book().checks.insert(id.clone(), (of, c));
     }
 
-    pub fn view(&self, id: &TunnelId) -> Option<TunnelCheck> {
+    pub fn view(&self, id: &TunnelId) -> Option<(Tunnel, TunnelCheck)> {
         self.book().checks.get(id).cloned()
     }
 
@@ -112,7 +113,7 @@ impl Checks {
     /// у родителя и ребёнка он набирается одновременно. `skipped_place` и `not_warp` путь не портят — трафик
     /// через туннель идёт. О ком записи нет — не проверяется, как и выключенный.
     pub fn healthy(&self, id: &TunnelId) -> bool {
-        self.book().checks.get(id).is_none_or(|c| match c.state {
+        self.book().checks.get(id).is_none_or(|(_, c)| match c.state {
             CheckState::Off => true,
             CheckState::Paused => false,
             _ => c.last.as_ref().is_none_or(|p| p.cause != Some(CheckCause::NoLink)),
@@ -147,6 +148,7 @@ impl Checks {
 mod tests {
     use super::*;
     use crate::tunnel::check::Checker;
+    use crate::tunnel::record;
     use awgm_proto::check::{CheckProbe, CheckSettings};
 
     fn id(n: u32) -> TunnelId {
@@ -226,6 +228,12 @@ mod tests {
         assert!(old.abs_diff(new) > LOG_MAX as u64 && old.max(new) < 1 << 53, "{old} {new}");
     }
 
+    fn tunnel() -> Tunnel {
+        let mut d = crate::data::CoreData::default();
+        record::create(&mut d, id(0), record::sample("tun"), None, 1).unwrap();
+        d.tunnels.get(&id(0)).unwrap().clone()
+    }
+
     /// `last` — причина провала последней пробы; `None` внутри — успех.
     fn state(state: CheckState, last: Option<Option<CheckCause>>) -> TunnelCheck {
         let probe = |cause: Option<CheckCause>| CheckProbe { at: 1, ok: cause.is_none(), latency_ms: None, colo: String::new(), loc: String::new(), cause, error: String::new() };
@@ -255,7 +263,7 @@ mod tests {
             // Первый успех из двух: связь через туннель уже есть.
             (CheckState::Down, Some(None), true),
         ] {
-            c.set(&id(0), state(s, last));
+            c.set(&id(0), tunnel(), state(s, last));
             assert_eq!(c.healthy(&id(0)), want, "{s:?} {last:?}");
         }
     }
@@ -265,12 +273,12 @@ mod tests {
     async fn forget_drops_state_and_log() {
         let c = checks();
         for i in [0, 1] {
-            c.set(&id(i), state(CheckState::Ok, None));
+            c.set(&id(i), tunnel(), state(CheckState::Ok, None));
             c.push(entry(i));
         }
         c.forget(&id(0));
         assert_eq!((c.view(&id(0)), numbers(&c, None, 0)), (None, vec![2]));
-        assert_eq!(c.view(&id(1)), Some(state(CheckState::Ok, None)));
+        assert_eq!(c.view(&id(1)), Some((tunnel(), state(CheckState::Ok, None))));
     }
 
     // Форма записи для панели. Мутация: пустые поля пишутся → красный.

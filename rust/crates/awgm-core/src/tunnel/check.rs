@@ -11,6 +11,7 @@ use super::record::TunnelId;
 /// Успехов подряд, чтобы выйти из `down` (B12).
 const RECOVER: u32 = 2;
 
+#[derive(Clone)]
 pub struct Checker {
     id: TunnelId,
     /// Номер поколения: итог пробы, начатой до смены сервера, настроек или паузы, не засчитывается (П2).
@@ -76,7 +77,7 @@ impl Checker {
         Some(LogEntry { transition: Some(Transition::Paused), error: String::new(), ..self.skipped(at) })
     }
 
-    /// Проверку попросили, а интерфейс опущен (B20): запись без счёта.
+    /// Проверку попросили, а туннель не работает (B20): запись без счёта.
     pub fn skipped(&self, at: u64) -> LogEntry {
         LogEntry {
             n: 0,
@@ -87,7 +88,7 @@ impl Checker {
             colo: String::new(),
             loc: String::new(),
             cause: None,
-            error: "пропущено: интерфейс опущен".into(),
+            error: "пропущено: туннель не работает".into(),
             fails: 0,
             threshold: 0,
             transition: None,
