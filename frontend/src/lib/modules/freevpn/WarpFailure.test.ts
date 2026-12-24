@@ -50,7 +50,7 @@ describe('WarpFailure', () => {
 	it('failure of a switch says the connection is kept', () => {
 		const { text } = show({ ...failed, targetId: 't-1', fallback: null }, { accountSaved: true });
 		expect(text).toContain('Другой сервер не нашёлся');
-		expect(text).toContain('Подключение осталось на прежнем.');
+		expect(text).not.toContain('осталось на прежнем');
 		expect(text).not.toContain(m.m_freevpn_fail_account_kept());
 		cleanup();
 		expect(show({ ...failed, targetId: 't-1' }, { name: 'WARP 2' }).text).toContain('Подключение «WARP 2» осталось на прежнем.');
@@ -60,11 +60,13 @@ describe('WarpFailure', () => {
 		expect(show(failed).text).not.toContain('осталось на прежнем');
 	});
 
-	it('a refused switch does not claim the connection is still there', () => {
-		const text = m.m_freevpn_fail_swap_refused();
-		const shown = show({ ...upstream, targetId: 't-1', code: 'freevpn.invalid_input', text }, { name: 'WARP 2' }).text;
-		expect(shown).toContain(text);
-		expect(shown).not.toContain('осталось на прежнем');
+	it('a switch refused by the router names the connection only when it is known to be there', () => {
+		const refused = { ...upstream, targetId: 't-1', code: 'freevpn.invalid_input', text: m.m_freevpn_fail_swap_refused() };
+		expect(show(refused, { name: 'WARP 2' }).text).toContain('Роутер не принял смену сервера. Подключение «WARP 2» осталось на прежнем.');
+		cleanup();
+		const unknown = show(refused).text;
+		expect(unknown).toContain('Роутер не принял смену сервера.');
+		expect(unknown).not.toMatch(/осталось|удалили/);
 	});
 
 	it('failure says the account is kept only when it is', () => {

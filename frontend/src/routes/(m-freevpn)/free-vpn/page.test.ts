@@ -126,7 +126,7 @@ beforeEach(() => {
 	nav.page.set({ url: new URL('http://router/free-vpn') });
 	nav.goto.mockClear();
 	for (const n of get(notifications)) notifications.remove(n.id);
-	sessionStorage.clear();
+	localStorage.clear();
 });
 
 afterEach(() => {
@@ -267,8 +267,68 @@ describe('/free-vpn', () => {
 		server.state = { ...failed, getWarp: { ...failed.getWarp, targetId: 't-gone' } };
 		await open();
 		expect(text()).not.toContain('Другой сервер не нашёлся');
+		// Конца этой смены здесь не видели — говорить не о чем.
+		expect(warnings()).toEqual([]);
 		await press(GET);
 		expect(sent).toEqual([['/get-warp/start', { mode: 'kernel' }]]);
+	});
+
+	const refused: Partial<GetWarpStatus> = { running: false, stage: 'failed', failedStage: 'swap', errorCode: 'freevpn.invalid_input' };
+	const GONE = 'Подключение удалили, сервер менять не у чего.';
+
+	it('a connection deleted during the switch is announced once', async () => {
+		server.targets = [warp];
+		await open();
+		await press(SWITCH);
+		server.targets = [];
+		await event('tunnels');
+		expect(text()).toContain('Меняем сервер. Можно уйти со страницы: смена продолжится.');
+		expect(warnings()).toEqual([]);
+		await becomes(refused);
+		expect(button(GET)).toHaveProperty('disabled', false);
+		await event('freevpn.state');
+		expect(warnings().map((n) => n.message)).toEqual([GONE]);
+	});
+
+	it('says nothing about the connection until the list is read', async () => {
+		server.targets = [warp];
+		await open();
+		await press(SWITCH);
+		answers.set('/targets', () => json({ code: 'freevpn.tunnels_unavailable', message: '' }, 502));
+		await becomes(refused);
+		expect(text()).toContain('Роутер не принял смену сервера.');
+		expect(text()).not.toMatch(/осталось на прежнем|удалили/);
+		expect(warnings()).toEqual([]);
+		answers.clear();
+		server.targets = [];
+		await event('tunnels');
+		expect(warnings().map((n) => n.message)).toEqual([GONE]);
+	});
+
+	it('a connection that survived the refused switch stays named, its later deletion is not news', async () => {
+		server.targets = [warp];
+		await open();
+		await press(SWITCH);
+		await becomes(refused);
+		expect(text()).toContain('Роутер не принял смену сервера. Подключение «WARP HEL» осталось на прежнем.');
+		server.targets = [];
+		await event('tunnels');
+		expect(button(GET)).not.toBeNull();
+		expect(warnings()).toEqual([]);
+	});
+
+	it('the masking question closes when its connection is deleted', async () => {
+		server.targets = [warp];
+		server.masking = recorded.obfuscationSources;
+		await open();
+		await press(SWITCH);
+		await event('tunnels');
+		expect(screen.getByRole('dialog').textContent).toContain('«WARP HEL»');
+		server.targets = [];
+		await event('tunnels');
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(warnings().map((n) => n.message)).toEqual([GONE]);
+		expect(sent).toEqual([]);
 	});
 
 	it('second run keeps the table and shows progress above it', async () => {
@@ -318,7 +378,7 @@ describe('/free-vpn', () => {
 		expect(text()).toContain(title);
 	});
 
-	it('license warnings are announced once per run, also after a page refresh', async () => {
+	it('license warnings are announced once per run, also in a new tab', async () => {
 		server.targets = [warp];
 		const result = { tunnelId: warp.id, name: warp.name, endpoint: '', accountReused: false };
 		server.state = { ...done, getWarp: run({ running: false, stage: 'done', result: { ...result, warnings: ['device_limit'] } }) };
@@ -327,6 +387,8 @@ describe('/free-vpn', () => {
 		await event('freevpn.state');
 		expect(warnings()).toHaveLength(1);
 		cleanup();
+		// Новая вкладка: у неё своё хранилище сеанса.
+		sessionStorage.clear();
 		await open();
 		expect(warnings()).toHaveLength(1);
 		await becomes(run({ running: false, stage: 'done', result: { ...result, warnings: ['unverified'] } }));
@@ -334,14 +396,10 @@ describe('/free-vpn', () => {
 	});
 
 	it('license warnings are announced even when the browser gives no storage', async () => {
-		vi.stubGlobal('sessionStorage', {
-			getItem: () => {
-				throw new DOMException('denied', 'SecurityError');
-			},
-			setItem: () => {
-				throw new DOMException('denied', 'SecurityError');
-			},
-		});
+		const denied = () => {
+			throw new DOMException('denied', 'SecurityError');
+		};
+		vi.stubGlobal('localStorage', { getItem: denied, setItem: denied });
 		const result = { tunnelId: warp.id, name: warp.name, endpoint: '', accountReused: false, warnings: ['no_key' as const] };
 		server.targets = [warp];
 		server.state = { ...done, getWarp: run({ running: false, stage: 'done', result }) };

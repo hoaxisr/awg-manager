@@ -9,7 +9,7 @@
 
 	interface Props {
 		failure: Failure;
-		/** Подключение, у которого меняли сервер; в списке его нет — пусто. */
+		/** Подключение, у которого меняли сервер; пусто — цело ли оно, неизвестно. */
 		name: string;
 		/** Аккаунт есть: повтор заново его не заводит. */
 		accountSaved: boolean;
@@ -27,8 +27,6 @@
 	const unknown = $derived(failure.outcome === 'unknown');
 	const swap = $derived(failure.targetId !== '');
 	const noServer = $derived(failure.code === 'freevpn.no_working_attempt');
-	// Отказ принять смену: остался ли прежний сервер, неизвестно — подключение могли удалить.
-	const refused = $derived(failure.code === 'freevpn.invalid_input');
 	const hit = $derived(unknown ? null : failure.fallback);
 
 	const title = $derived.by(() => {
@@ -46,7 +44,7 @@
 			parts.push(failure.text);
 		}
 		if (swap) {
-			if (!refused) parts.push(name ? m.m_freevpn_fail_swap_kept_named({ name }) : m.m_freevpn_fail_swap_kept());
+			if (name) parts.push(m.m_freevpn_fail_swap_kept({ name }));
 		} else if (accountSaved) parts.push(m.m_freevpn_fail_account_kept());
 		return parts;
 	});

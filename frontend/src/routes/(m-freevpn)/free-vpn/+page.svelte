@@ -1,27 +1,6 @@
-<script lang="ts" module>
-	// Запуск, о чьих предупреждениях уже сказали: переживает и обновление страницы.
-	const WARNED = 'awgm.freevpn.warned';
-
-	// Хранилища может не быть (запрет в браузере): тогда скажем ещё раз.
-	function readWarned(): string {
-		try {
-			return sessionStorage.getItem(WARNED) ?? '';
-		} catch {
-			return '';
-		}
-	}
-
-	function writeWarned(run: string): void {
-		try {
-			sessionStorage.setItem(WARNED, run);
-		} catch {
-			// см. readWarned
-		}
-	}
-</script>
-
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { ApiError } from '$lib/api/core';
@@ -58,6 +37,7 @@
 		type GetWarpStart,
 	} from '$lib/modules/freevpn';
 	import { notifications } from '$lib/stores/notifications';
+	import { createPersistedStore } from '$lib/stores/persisted';
 
 	const HOME = '/free-vpn';
 
@@ -71,13 +51,18 @@
 	const skip = $derived(skipLabel(st.data?.config.excludeColos ?? [], locale.current));
 	const nameOf = (id = '') => rows.find((r) => r.id === id)?.name ?? '';
 
+	function progressTitle(targetId = ''): string {
+		if (!targetId) return m.m_freevpn_progress_leave();
+		const name = nameOf(targetId);
+		return name ? m.m_freevpn_progress_swap({ name }) : m.m_freevpn_progress_swap_unnamed();
+	}
+
 	const gw = $derived(st.data?.getWarp);
 	const running = $derived(gw?.running ?? false);
 	let dismissed = $state<string | null>(null);
-	const fail = $derived.by(() => {
-		const f = gw && failure(gw, dismissed);
-		return f && !targetGone(f, rows, st.tunnelsLoaded) ? f : null;
-	});
+	const ended = $derived(gw ? failure(gw, dismissed) : null);
+	const gone = $derived(ended !== null && targetGone(ended, rows, st.tunnelsLoaded));
+	const fail = $derived(gone ? null : ended);
 
 	// Запрос запуска в пути; дальше занятость держит `running`.
 	let starting = $state(false);
@@ -150,13 +135,33 @@
 		}
 	}
 
-	let warned = readWarned();
+	// Запуск, о чьих предупреждениях уже сказали: модуль помнит итог и на следующий день, в новой вкладке.
+	const warned = createPersistedStore('awgm.freevpn.warned', { defaultValue: '', deserialize: (raw) => raw, serialize: (run) => run });
 	$effect(() => {
 		const warnings = gw?.result?.warnings;
-		if (!gw || gw.running || !warnings?.length || runKey(gw) === warned) return;
-		warned = runKey(gw);
-		writeWarned(warned);
+		if (!gw || gw.running || !warnings?.length || runKey(gw) === get(warned)) return;
+		warned.set(runKey(gw));
 		notifications.warning(warnings.map(warningText).join(' '));
+	});
+
+	// Запуск, чей ход здесь видели: без слов он исчезнуть не должен.
+	let watched = '';
+	$effect(() => {
+		if (!gw) return;
+		if (gw.running) {
+			watched = runKey(gw);
+			return;
+		}
+		// Список не перечитан — есть ли подключение, пока неизвестно.
+		if (watched !== runKey(gw) || st.loadError) return;
+		watched = '';
+		if (gone) notifications.warning(m.m_freevpn_swap_gone());
+	});
+
+	$effect(() => {
+		if (!asking || rows.some((r) => r.id === asking?.targetId)) return;
+		asking = null;
+		notifications.warning(m.m_freevpn_swap_gone());
 	});
 </script>
 
@@ -188,9 +193,7 @@
 				{#if running}
 					<WarpProgress
 						steps={steps(gw)}
-						title={nameOf(gw.targetId)
-							? m.m_freevpn_progress_swap({ name: nameOf(gw.targetId) })
-							: m.m_freevpn_progress_leave()}
+						title={progressTitle(gw.targetId)}
 						runId={gw.runId}
 						stopping={stopping === runKey(gw)}
 						onstop={stop}
@@ -198,7 +201,7 @@
 				{:else if fail}
 					<WarpFailure
 						failure={fail}
-						name={nameOf(fail.targetId)}
+						name={st.loadError ? '' : nameOf(fail.targetId)}
 						accountSaved={st.data.account !== null}
 						{busy}
 						dismissible={rows.length > 0 || fail.outcome === 'unknown'}
