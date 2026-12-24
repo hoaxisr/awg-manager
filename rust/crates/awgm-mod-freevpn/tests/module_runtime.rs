@@ -4898,8 +4898,6 @@ async fn freevpn_scan_account_abandoned_attempt_wakes_retire_worker() {
             (500, String::new())
         }
     });
-    // При панике `patch_go_tx` обязан сброситься ДО `fs`, чтобы `FetchServer::drop` не завис на `recv()`.
-    let patch_go_tx = patch_go_tx;
 
     h.install_fake_warpscout(
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
