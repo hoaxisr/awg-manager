@@ -4,7 +4,7 @@
 //! запись исполняемых файлов — не в ядре. Сторонний модуль (Q10, Q13) ставится в два шага: `probe`
 //! скачивает и показывает, `confirm` ставит показанное.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -28,7 +28,7 @@ use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
 use crate::bus::{Bus, Event};
 use crate::coresock::guest_error;
-use crate::http::{action_error, no_space};
+use crate::http::{action_error, dependents, no_space};
 use crate::log;
 use crate::ndms::facade::{Ndms, Unremoved};
 use crate::ndms::write::escape;
@@ -75,6 +75,40 @@ pub enum Settings {
     Delete,
 }
 
+/// Что снять в наборе (`apply`) и как поступить с настройками.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    pub name: String,
+    pub settings: Settings,
+}
+
+/// Шаг набора для панели.
+#[derive(Clone, Serialize)]
+pub struct Step {
+    pub name: ModuleName,
+    pub kind: &'static str,
+    pub state: StepState,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    /// Не начинался: не встал тот, кто ему нужен.
+    Skipped,
+}
+
+/// Шаг набора: `Some` — удалить, так поступив с настройками; `None` — установить.
+type Todo = (ModuleName, Option<Settings>);
+
+fn kind(gone: Option<Settings>) -> &'static str {
+    if gone.is_some() { "uninstall" } else { "install" }
+}
+
 /// Отказ до начала: ничего не изменилось.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -87,14 +121,23 @@ pub enum Refused {
     BadUrl,
     /// Операция сейчас невозможна; причина — для панели.
     Conflict(&'static str),
+    /// Набор (`apply`) составлен неверно.
+    Invalid(&'static str),
+    /// Набор: ставить или снимать нечего — такого модуля нет.
+    Unknown(String),
+    /// Набор: этот модуль уже установлен.
+    Installed(ModuleName),
+    /// Набор: снимаемый `name` нужен устанавливаемому `by`.
+    Needed { name: ModuleName, by: ModuleName },
     /// Не хватает места (B9), байт.
     NoSpace { need: u64, have: u64 },
-    /// Модуль из `--module`: файлы не наши.
-    #[cfg(feature = "dev")]
-    Flag,
     /// Ядро останавливается.
     Closed,
 }
+
+/// Файлы модуля из `--module` не наши.
+#[cfg(feature = "dev")]
+const FLAG: Refused = Refused::Conflict("модуль задан флагом --module: не ставится и не снимается");
 
 /// Отказ операции: то, что видит панель.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -142,13 +185,30 @@ fn url_ok(url: &str) -> bool {
     url.len() <= URL_MAX && url.bytes().all(|b| b.is_ascii_graphic()) && (local || host.is_some_and(|h| !h.is_empty() && !h.contains('@')))
 }
 
+/// Место на накопителе модулей (П8), байт.
+#[derive(Default)]
+pub struct Usage {
+    /// `None` — неизвестно.
+    pub free: Option<u64>,
+    pub ubifs: bool,
+    /// Все установленные с диска, и сторонние.
+    pub installed: BTreeMap<ModuleName, u64>,
+}
+
 /// Идущая операция и отказы прежних.
 #[derive(Clone, Default)]
 pub struct View {
     /// Модуль и вид операции: `install`, `uninstall` или `probe` — у него до разбора архива имени
     /// нет. Установка с зависимостями называет тот, который ставится сейчас.
     pub operation: Option<(Option<ModuleName>, &'static str)>,
-    /// Последний отказ каждого модуля; стирается началом операции над ним же (B17).
+    /// Номер идущей операции; конец операции его увеличивает. Живёт до перезапуска ядра.
+    pub id: u64,
+    /// Шаги идущего набора; у прочих операций пусто.
+    pub steps: Vec<Step>,
+    /// Набор ещё можно прервать.
+    pub cancellable: bool,
+    /// Последний отказ каждого модуля; стирается началом операции над ним же (B17), а принятым
+    /// набором — у всех.
     pub errors: BTreeMap<ModuleName, OpError>,
     pub pending: Option<Pending>,
     /// Отказ `probe` или `confirm`, который не отнести к установленному модулю; стирается следующим
@@ -182,11 +242,11 @@ fn ready(m: &ModuleInfo) -> bool {
     m.source != Source::Disk || m.manifest.as_ref().is_some_and(|m| m.version == crate::VERSION)
 }
 
-/// Что ставить ради `root`: зависимости первыми (B11), кроме уже стоящих в этой версии, затем он
-/// сам.
-fn plan(c: &Catalog, list: &[ModuleInfo], root: &ModuleName) -> Vec<ModuleName> {
-    let mut v = c.order(std::slice::from_ref(root));
-    v.retain(|n| n == root || !list.iter().any(|m| m.name == *n && ready(m)));
+/// Что ставить ради `roots`: они сами и зависимости, кроме уже стоящих в этой версии; нужный раньше
+/// зависящего (B11).
+fn plan(c: &Catalog, list: &[ModuleInfo], roots: &[ModuleName]) -> Vec<ModuleName> {
+    let mut v = c.order(roots);
+    v.retain(|n| roots.contains(n) || !list.iter().any(|m| m.name == *n && ready(m)));
     v
 }
 
@@ -218,6 +278,25 @@ fn fit(space: Space, modules: &Path, name: &ModuleName, a: &Archive) -> Result<b
     }
     let freed = disk::current_dir(&modules.join(name.as_str())).map_or(0, |d| disk::freed(&d, ubifs));
     if have.saturating_add(freed) >= need { Ok(true) } else { Err((need, have)) }
+}
+
+/// Не хватает места набору целиком (П4): `Some` — сколько нужно и сколько есть вместе с тем, что
+/// освободят удаления, — они идут первыми, — и замена прежних версий, как в `fit`. Порядок установок сумма не
+/// учитывает: каждый шаг ещё раз сверяет место сам. Ставить нечего — `None`: снимать можно и с полного
+/// накопителя. Место неизвестно — тоже `None`. Блокирующее.
+fn short(space: Space, modules: &Path, c: &Catalog, todo: &[Todo]) -> Option<(u64, u64)> {
+    let put: Vec<&Archive> = todo.iter().filter(|(_, gone)| gone.is_none()).filter_map(|(n, _)| archive(c, n)).collect();
+    // Архив удаляется сразу после распаковки: разом лежит один.
+    let largest = put.iter().map(|a| a.size).max()?;
+    let (free, ubifs) = space(modules)?;
+    let unpacked = put.iter().fold(0, |s: u64, a| s.saturating_add(a.unpacked_size));
+    let freed = todo.iter().filter_map(|(n, gone)| {
+        let d = disk::current_dir(&modules.join(n.as_str()))?;
+        Some(if gone.is_some() { disk::occupied(&d, ubifs) } else { disk::freed(&d, ubifs) })
+    });
+    let have = freed.fold(free, u64::saturating_add);
+    let need = disk::need(largest, unpacked, ubifs);
+    (have < need).then_some((need, have))
 }
 
 /// Ход установки (B17) — только зрителям; у шага без меры `done` и `total` — 0. `name` — `None` до
@@ -525,7 +604,7 @@ async fn lay_pending(ctx: &Ctx, p: Pending, claim: &mut Option<Claim>) -> Result
 /// `root` и то, чего ему не хватает (B11). Отказ останавливает цепочку, поставленное остаётся;
 /// отказ — под именем того модуля, на котором встали.
 async fn install_all(ctx: &Ctx, view: &Mutex<View>, root: &ModuleName, stop: &mut watch::Receiver<()>) -> Result<(), (ModuleName, OpError)> {
-    for name in plan(&ctx.cfg.catalog, &ctx.modules.list(), root) {
+    for name in plan(&ctx.cfg.catalog, &ctx.modules.list(), std::slice::from_ref(root)) {
         lock(view).begin(&name, "install");
         ctx.bus.publish(changed("install"));
         install(ctx, view, &name, stop).await.map_err(|e| (name, e))?;
@@ -558,6 +637,70 @@ async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleName>, stop: 
             }
         }
     }
+}
+
+/// Набор (П3, П5): каждому шагу — одна попытка, отказ держит только тех, кому модуль нужен. Отказы — только
+/// этого набора: принятие стёрло прежние. `own` закрыт (набор прервали или ядро останавливается) — следующий
+/// шаг не начинается, а прерванное скачивание — не отказ. `core` закрывает только остановка ядра: удаление
+/// отмена не прерывает, и его отказ после неё — отказ (П6).
+async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut watch::Receiver<()>, core: &watch::Receiver<()>) {
+    for (i, (name, gone)) in todo.into_iter().enumerate() {
+        if own.has_changed().is_err() {
+            return;
+        }
+        let set = |s: StepState| lock(view).steps[i].state = s;
+        if gone.is_none() && let Some(e) = lacking(&ctx.cfg.catalog, view, &name) {
+            set(StepState::Skipped);
+            fail(view, "установка", name, e);
+            continue;
+        }
+        lock(view).begin(&name, kind(gone));
+        set(StepState::Running);
+        ctx.bus.publish(changed(kind(gone)));
+        let (what, res, stop) = match gone {
+            Some(settings) => ("удаление", uninstall_step(ctx, view, &name, settings).await, core),
+            None => ("установка", install(ctx, view, &name, own).await, &*own),
+        };
+        match res {
+            Ok(()) => set(StepState::Done),
+            Err(e) if cut(&e, stop) => return,
+            Err(e) => {
+                set(StepState::Failed);
+                fail(view, what, name, e);
+            }
+        }
+    }
+}
+
+/// Нужный модулю `name` в этом наборе не встал: ставить `name` незачем, причина — та же (П5).
+fn lacking(c: &Catalog, view: &Mutex<View>, name: &ModuleName) -> Option<OpError> {
+    let v = lock(view);
+    let (n, e) = c.get(name.as_str())?.requires.iter().find_map(|n| Some((n, v.errors.get(n)?)))?;
+    Some(OpError {
+        code: e.code,
+        message: format!("нужный компонент {n} не установлен: {}", e.message),
+        details: Some(serde_json::json!({ "dependency": n })),
+    })
+}
+
+/// Зависящий, чьё удаление только что не вышло, остался: без нужного он не встал бы, и тот тоже остаётся
+/// (Q6).
+async fn uninstall_step(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: Settings) -> Result<(), OpError> {
+    let stay = |o: &ModuleInfo| needs(o, name) && lock(view).errors.contains_key(&o.name);
+    let left: Vec<ModuleName> = ctx.modules.list().into_iter().filter(stay).map(|o| o.name).collect();
+    if !left.is_empty() {
+        return Err(dependents(&format!("модуль {name} нужен"), &left).into());
+    }
+    uninstall(ctx, view, name, settings, false).await
+}
+
+/// Удаление по просьбе пользователя. Показанный сторонний ждёт дальше, но обновлять ему уже нечего.
+async fn uninstall(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: Settings, force: bool) -> Result<(), OpError> {
+    remove(ctx, name, settings, force).await?;
+    if let Some(p) = lock(view).pending.as_mut().filter(|p| p.manifest.name == *name) {
+        (p.installed, p.from, p.same) = (None, None, false);
+    }
+    Ok(())
 }
 
 /// Отказ операции `what` над модулем: в журнал и в `View`.
@@ -676,17 +819,24 @@ pub async fn unmark_all(ctx: &Ctx) -> Result<(), OpError> {
     files(move || disk::remove_hook_files(&ndm, None).map(drop)).await
 }
 
+/// Порядок удаления: зависящий раньше нужного; нужны друг другу — любой.
+fn dependents_first(mut left: Vec<ModuleInfo>) -> Vec<ModuleInfo> {
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let next = left.iter().position(|m| !left.iter().any(|o| needs(o, &m.name))).unwrap_or(0);
+        out.push(left.remove(next));
+    }
+    out
+}
+
 /// Все модули каталога (B26): зависимые раньше тех, кто им нужен. Отказ — в журнал и в возврат;
 /// остальное от такого модуля (метки, файлы, право) снимает вызвавший — сразу у всех. `force` здесь
 /// не нужен: он пропустил бы хук. К возврату процесс прежнего ядра снят или назван в отказе — у
 /// каждого модуля.
 pub async fn remove_all(ctx: &Ctx) -> Vec<(ModuleName, OpError)> {
-    let mut left: Vec<ModuleInfo> = ctx.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
+    let all = ctx.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
     let mut failed = Vec::new();
-    while !left.is_empty() {
-        // Зависят друг от друга — порядок любой.
-        let next = left.iter().position(|m| !left.iter().any(|o| needs(o, &m.name))).unwrap_or(0);
-        let name = left.remove(next).name;
+    for ModuleInfo { name, .. } in dependents_first(all) {
         let Err(e) = remove(ctx, &name, Settings::Keep, false).await else { continue };
         // `remove` мог отказать раньше занятия, а оно и ждёт снятия прежнего процесса.
         let prior = ctx.modules.claim(name.as_str()).await.err().map(|p| OpError::from(action_error(name.as_str(), p)));
@@ -705,6 +855,8 @@ enum Op {
     /// `name` — обновление установленного по его ссылке (Q15).
     Probe { url: String, name: Option<ModuleName>, stop: watch::Receiver<()> },
     Confirm(Pending),
+    /// Набор: удаления, затем установки (П3); `stop` закрыт — его прервали или ядро останавливается.
+    Apply { todo: Vec<Todo>, stop: watch::Receiver<()> },
     /// Стереть файлы неподтверждённого: в `View` его уже нет. Через очередь, чтобы не задеть файлы
     /// следующего `probe`; операцией не считается. Ответ — когда файлов нет.
     Cancel(oneshot::Sender<()>),
@@ -736,6 +888,8 @@ struct Hand {
     _stop: watch::Sender<()>,
     /// То же для последнего `probe`: его снимает и `cancel`.
     probe: Option<watch::Sender<()>>,
+    /// То же для последнего набора: брошен (`abort`) — скачивание снято, следующие шаги не начинаются.
+    apply: Option<watch::Sender<()>>,
     task: JoinHandle<()>,
 }
 
@@ -758,7 +912,7 @@ fn launch(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
     let (modules, bus, catalog) = (ctx.modules.clone(), ctx.bus.clone(), ctx.cfg.catalog.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
     let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, wan_ups));
-    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, probe: None, task })) }))
+    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, probe: None, apply: None, task })) }))
 }
 
 /// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `wan_ups` —
@@ -788,16 +942,14 @@ async fn run(
                     fail(&view, "установка", name, e);
                 }
             }
-            Op::Uninstall { name, settings, force } => match remove(&ctx, &name, settings, force).await {
-                Err(e) if cut(&e, &stop) => {}
-                Err(e) => fail(&view, "удаление", name, e),
-                // Показанное ждёт дальше, но обновлять ему уже нечего.
-                Ok(()) => {
-                    if let Some(p) = lock(&view).pending.as_mut().filter(|p| p.manifest.name == name) {
-                        (p.installed, p.from, p.same) = (None, None, false);
-                    }
+            Op::Uninstall { name, settings, force } => {
+                if let Err(e) = uninstall(&ctx, &view, &name, settings, force).await
+                    && !cut(&e, &stop)
+                {
+                    fail(&view, "удаление", name, e);
                 }
-            },
+            }
+            Op::Apply { todo, stop: mut own } => apply_all(&ctx, &view, todo, &mut own, &stop).await,
             Op::Probe { url, name, mut stop } => {
                 ctx.bus.publish(changed("probe"));
                 match probe(&ctx, url, name.as_ref(), &mut stop).await {
@@ -846,7 +998,13 @@ async fn run(
                 update_all(&ctx, &view, todo, &mut stop).await;
             }
         }
-        lock(&view).operation = None;
+        {
+            let mut v = lock(&view);
+            v.operation = None;
+            v.id += 1;
+            v.steps.clear();
+            v.cancellable = false;
+        }
         ctx.bus.publish(changed("finished"));
     }
 }
@@ -860,7 +1018,7 @@ impl Installer {
         let list = x.modules.list();
         #[cfg(feature = "dev")]
         if list.iter().any(|m| m.name.as_str() == name && m.source == Source::Flag) {
-            return Err(Refused::Flag);
+            return Err(FLAG);
         }
         if let Some(m) = list.iter().find(|m| m.name.as_str() == name && m.name.is_third_party()) {
             let from = if m.broken() { None } else { origin(&x.root, &m.name).await };
@@ -868,7 +1026,7 @@ impl Installer {
             return self.look(from.url, Some(m.name.clone()));
         }
         let name = &x.catalog.get(name).ok_or(Refused::NotFound)?.name;
-        let todo = plan(&x.catalog, &list, name).into_iter().map(|n| Some((archive(&x.catalog, &n)?.clone(), n)));
+        let todo = plan(&x.catalog, &list, std::slice::from_ref(name)).into_iter().map(|n| Some((archive(&x.catalog, &n)?.clone(), n)));
         // Нет архива под это ядро — модуля для него нет.
         let todo: Vec<_> = todo.collect::<Option<_>>().ok_or(Refused::NotFound)?;
         let (space, root) = (x.space, x.root.clone());
@@ -898,7 +1056,7 @@ impl Installer {
         let m = list.iter().find(|m| m.name.as_str() == name).ok_or(Refused::NotFound)?;
         #[cfg(feature = "dev")]
         if m.source == Source::Flag {
-            return Err(Refused::Flag);
+            return Err(FLAG);
         }
         {
             let hand = lock(&x.hand);
@@ -951,7 +1109,7 @@ impl Installer {
             }
             #[cfg(feature = "dev")]
             if self.0.modules.list().iter().any(|m| m.name == p.manifest.name && m.source == Source::Flag) {
-                return Err(Refused::Flag);
+                return Err(FLAG);
             }
             let p = p.clone();
             v.pending = None;
@@ -984,6 +1142,112 @@ impl Installer {
         }
     }
 
+    /// Применить набор одной операцией (П2–П5); возврат — её номер. Отказ до начала — целиком: ни один шаг
+    /// не сделан.
+    pub async fn apply(&self, install: &[String], uninstall: &[Removal]) -> Result<u64, Refused> {
+        let x = &self.0;
+        let todo = self.todo(install, uninstall)?;
+        let (space, root, c) = (x.space, x.root.clone(), x.catalog.clone());
+        let lack = spawn_blocking(move || short(space, &root, &c, &todo)).await;
+        let mut id = 0;
+        self.begin(|v, h| {
+            // Пока читался диск, другая операция могла начаться и кончиться: набор — по нынешнему реестру.
+            let todo = self.todo(install, uninstall)?;
+            // Есть неподтверждённое — первая же установка, которой не хватит места, удалит его (В2).
+            if let Ok(Some((need, have))) = lack
+                && v.pending.is_none()
+            {
+                return Err(Refused::NoSpace { need, have });
+            }
+            v.errors.clear();
+            v.steps = todo.iter().map(|(n, gone)| Step { name: n.clone(), kind: kind(*gone), state: StepState::Pending }).collect();
+            v.operation = todo.first().map(|(n, gone)| (Some(n.clone()), kind(*gone)));
+            v.cancellable = true;
+            id = v.id;
+            let (tx, stop) = watch::channel(());
+            h.apply = Some(tx);
+            Ok(Op::Apply { todo, stop })
+        })?;
+        x.bus.publish(changed("apply"));
+        Ok(id)
+    }
+
+    /// Прервать набор (П6): скачивание снято, неначатые шаги не начинаются, сделанное остаётся; удаление и
+    /// замена файлов доходят до конца. Возврат сразу; о конце операции — `finished`. `id` — номер набора:
+    /// опоздавшая отмена не прерывает следующий. Уже прерван — успех.
+    pub fn abort(&self, id: u64) -> Result<(), Refused> {
+        {
+            let mut hand = lock(&self.0.hand);
+            let Some(h) = &mut *hand else { return Err(Refused::Closed) };
+            let mut v = lock(&self.0.view);
+            if v.operation.is_none() {
+                return Err(Refused::NotFound);
+            }
+            if v.id != id {
+                return Err(Refused::Conflict("та операция уже кончилась, идёт другая"));
+            }
+            if v.steps.is_empty() {
+                return Err(Refused::Conflict("эту операцию прервать нельзя"));
+            }
+            if !v.cancellable {
+                return Ok(());
+            }
+            v.cancellable = false;
+            h.apply = None;
+        }
+        log::info("набор компонентов прерван");
+        self.0.bus.publish(changed("aborted"));
+        Ok(())
+    }
+
+    /// Проверенный набор по порядку исполнения (П3). Имена ищутся только в каталоге и в реестре: диск не
+    /// читается.
+    fn todo(&self, install: &[String], uninstall: &[Removal]) -> Result<Vec<Todo>, Refused> {
+        let (c, list) = (&self.0.catalog, self.0.modules.list());
+        let mut names = BTreeSet::new();
+        if !install.iter().chain(uninstall.iter().map(|r| &r.name)).all(|n| names.insert(n.as_str())) {
+            return Err(Refused::Invalid("компонент назван дважды"));
+        }
+        if names.is_empty() {
+            return Err(Refused::Invalid("набор пуст: нечего ни ставить, ни снимать"));
+        }
+        #[cfg(feature = "dev")]
+        if list.iter().any(|m| m.source == Source::Flag && names.contains(m.name.as_str())) {
+            return Err(FLAG);
+        }
+        let at = |n: &str| list.iter().find(|m| m.name.as_str() == n);
+        let mut roots = Vec::new();
+        for n in install {
+            let e = c.get(n).ok_or_else(|| Refused::Unknown(n.clone()))?;
+            if at(n).is_some() {
+                return Err(Refused::Installed(e.name.clone()));
+            }
+            roots.push(e.name.clone());
+        }
+        let gone: Vec<ModuleInfo> = uninstall.iter().map(|r| at(&r.name).cloned().ok_or_else(|| Refused::Unknown(r.name.clone()))).collect::<Result<_, _>>()?;
+        let going = |n: &ModuleName| gone.iter().any(|m| m.name == *n);
+        let stay: Vec<ModuleName> = list.iter().filter(|o| !going(&o.name) && gone.iter().any(|m| needs(o, &m.name))).map(|o| o.name.clone()).collect();
+        if !stay.is_empty() {
+            return Err(Refused::Dependents(stay));
+        }
+        // Снимаемый сам никого не держит: называется тот, кому нужен первый снимаемый на пути.
+        for by in c.order(&roots).into_iter().filter(|n| !going(n)) {
+            if let Some(n) = c.get(by.as_str()).and_then(|e| e.requires.iter().find(|n| going(n))) {
+                return Err(Refused::Needed { name: n.clone(), by });
+            }
+        }
+        let settings = |n: &ModuleName| uninstall.iter().find(|r| r.name == n.as_str()).map(|r| r.settings);
+        let mut todo: Vec<Todo> = dependents_first(gone).into_iter().map(|m| (m.name.clone(), settings(&m.name))).collect();
+        for n in plan(c, &list, &roots) {
+            // Нет архива под это ядро — модуля для него нет.
+            if archive(c, &n).is_none() {
+                return Err(Refused::Unknown(n.to_string()));
+            }
+            todo.push((n, None));
+        }
+        Ok(todo)
+    }
+
     /// Принять операцию, если нет другой (B5). О её начале панели скажет она сама.
     fn begin(&self, op: impl FnOnce(&mut View, &mut Hand) -> Result<Op, Refused>) -> Result<(), Refused> {
         let mut hand = lock(&self.0.hand);
@@ -1006,6 +1270,20 @@ impl Installer {
 
     pub fn view(&self) -> View {
         lock(&self.0.view).clone()
+    }
+
+    /// Читает диск при каждом вызове: файлов у модуля десятки, кэша нет.
+    pub async fn usage(&self) -> Usage {
+        let x = &self.0;
+        let names: Vec<_> = x.modules.list().into_iter().filter(|m| m.source == Source::Disk).map(|m| m.name).collect();
+        let (space, root) = (x.space, x.root.clone());
+        let read = move || {
+            let free = space(&root);
+            let ubifs = free.is_some_and(|(_, u)| u);
+            let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or(0, |d| disk::occupied(&d, ubifs));
+            Usage { free: free.map(|(n, _)| n), ubifs, installed: names.into_iter().map(|n| (n.clone(), bytes(&n))).collect() }
+        };
+        spawn_blocking(read).await.unwrap_or_default()
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -1156,10 +1434,11 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
 "#;
 
     /// Свободное место — число в `<d>/space`, а пока есть `.staging` — в `<d>/space.staged`; файла
-    /// нет — неизвестно.
+    /// нет — неизвестно. Накопитель — ubifs, если есть `<d>/ubifs`.
     fn space(modules: &Path) -> Option<(u64, bool)> {
+        let d = modules.parent()?;
         let f = if modules.join(".staging").exists() { "space.staged" } else { "space" };
-        Some((std::fs::read_to_string(modules.parent()?.join(f)).ok()?.parse().unwrap(), false))
+        Some((std::fs::read_to_string(d.join(f)).ok()?.parse().unwrap(), d.join("ubifs").exists()))
     }
 
     fn catalog() -> Catalog {
@@ -1171,7 +1450,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     fn catalog_of(mods: &[(&str, &str, &[&str])]) -> Catalog {
         let ar = json!({"url": "https://h/a?key=SECRET", "size": 7, "unpackedSize": 9, "sha256": "0".repeat(64)});
         let entry = |(n, arch, req): &(&str, &str, &[&str])| {
-            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "requires": req, "archives": {*arch: ar}})
+            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req, "archives": {*arch: ar}})
         };
         let c = json!({"version": crate::VERSION, "modules": mods.iter().map(entry).collect::<Vec<_>>()});
         Catalog::parse(c.to_string().as_bytes()).unwrap()
@@ -1605,7 +1884,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
         }
         let (_, v) = x.call("GET", "/api/modules/catalog", "").await;
-        assert_eq!(v["operation"], json!({"name": "aa", "kind": "uninstall"}));
+        assert_eq!(v["operation"], json!({"id": 0, "name": "aa", "kind": "uninstall", "cancellable": false, "steps": []}));
         x.gate();
         assert_eq!(x.done("aa").await, None);
         x.gone().await;
@@ -1636,13 +1915,13 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         x.fin().await;
     }
 
-    // П12. Мутация: `Refused::Flag` не возвращается → 202, красный.
+    // П12. Мутация: `FLAG` не возвращается → 202, красный.
     #[cfg(feature = "dev")]
     #[tokio::test]
     async fn uninstall_flag_module_409() {
         let x = ix(|d| vec![Found::Ok(Installed { source: Source::Flag, ..put(d, "aa", "exit 0", |_| {}) })]).await;
         let (s, v) = x.call("POST", "/api/modules/aa/uninstall", r#"{"settings":"keep","force":true}"#).await;
-        assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
+        assert_eq!((s, &v["code"], &v["message"]), (409, &json!("conflict"), &json!("модуль задан флагом --module: не ставится и не снимается")));
         assert!(x.has("mods/aa/current/run.sh") && x.inst.view().operation.is_none());
         assert!(!x.row("aa").await.unwrap()["actions"].as_array().unwrap().contains(&json!("uninstall")));
         x.fin().await;
@@ -1856,7 +2135,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     #[tokio::test(start_paused = true)]
     async fn halt_waits_installer_and_modules_in_one_window() {
         let inst = Installer::idle(disk::empty_catalog());
-        *lock(&inst.0.hand) = Some(Hand { tx: mpsc::unbounded_channel().0, _stop: watch::channel(()).0, probe: None, task: tokio::spawn(std::future::pending()) });
+        *lock(&inst.0.hand) = Some(Hand { tx: mpsc::unbounded_channel().0, _stop: watch::channel(()).0, probe: None, apply: None, task: tokio::spawn(std::future::pending()) });
         crate::log::take_lines();
         let t0 = Instant::now();
         let r = crate::halt(&Bus::new("x".into()), (server(), "HTTP"), inst, Modules::stuck(), server(), Path::new("/nonexistent/core.sock")).await;
@@ -1865,21 +2144,60 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         assert!(matches!(&warns[..], [a, b] if a.contains("операция над модулем") && b.contains("модули не вышли")), "{warns:?}");
     }
 
-    // В1. Мутации: без отбора по `ARCH` → `cc` в ответе; `installed` всегда `true`; `errors` не
-    // отдаётся; без операции `operation` нет в ответе → красный.
+    /// Модуль прежней версии `0.9`: не запускается, и файлы его не растут.
+    fn asleep(d: &Path, n: &str, hook: &str) -> Found {
+        Found::Ok(put_at(d, n, "0.9", &with_hook("exit 0", hook), |m| m.version = "0.9".into()))
+    }
+
+    /// Байты файлов каталога, без вложенных; FIFO — 0.
+    fn bytes(dir: PathBuf) -> u64 {
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().metadata().unwrap()).filter(|m| m.is_file()).map(|m| m.len()).sum()
+    }
+
+    // В1, П8. Мутации: без отбора по `ARCH` → `cc` в ответе; `installed` всегда `true`; `errors` не
+    // отдаётся; без операции `operation` нет в ответе; группа — константа; `diskBytes` — `size`; сторонний
+    // не посчитан; место установленного — из каталога выпуска → красный.
     #[tokio::test]
     async fn catalog_route_shape() {
-        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook("exit 0", "exit 1"), |_| {}))]).await;
+        let mut x = ix(|d| {
+            let foo = put_at(d, "x-foo", "0.4.1", "exit 0", |m| {
+                third(m, "0.4.1");
+                m.contract = Some(awgm_proto::CONTRACT - 1);
+            });
+            vec![asleep(d, "aa", "exit 1"), Found::Ok(foo)]
+        })
+        .await;
+        std::fs::write(x.d.join("space"), "5000").unwrap();
         let row = |n: &str, req: Value, installed: bool| {
-            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "requires": req, "size": 7, "unpackedSize": 9, "installed": installed})
+            json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req,
+                "size": 7, "unpackedSize": 9, "diskBytes": 9, "installed": installed})
         };
         let modules = |aa: bool| json!([row("aa", json!([]), aa), row("bb", json!(["aa"]), false)]);
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(true), "operation": null, "errors": {}, "pending": null, "probeError": null})));
+        let mods = x.d.join("mods");
+        let disk = |v: &str| json!({"diskBytes": bytes(mods.join(v))});
+        let both = || json!({"aa": disk("aa/0.9"), "x-foo": disk("x-foo/0.4.1")});
+        let before = both();
+        assert_ne!(before["aa"], before["x-foo"]);
+        let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "installed": disk});
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({}), before)));
         let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
-        let want = json!({"modules": modules(true), "operation": null, "errors": {"aa": {"code": "hook_failed", "message": e.message}}, "pending": null, "probeError": null});
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"code": "hook_failed", "message": e.message}}), both())));
         assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
-        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, json!({"modules": modules(false), "operation": null, "errors": {}, "pending": null, "probeError": null})));
+        assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(false, json!({}), json!({"x-foo": disk("x-foo/0.4.1")}))));
+        x.fin().await;
+    }
+
+    // П8. Место неизвестно — это не «места нет», и накопитель считается не ubifs. Мутации: 0 вместо `null`;
+    // неизвестное — ubifs; ubifs не делится у каталога или у установленного → красный.
+    #[tokio::test]
+    async fn catalog_free_unknown_is_null() {
+        let x = ix(|d| vec![asleep(d, "aa", "exit 0")]).await;
+        let all = bytes(x.d.join("mods/aa/0.9"));
+        let seen = |v: Value| (v["freeBytes"].clone(), v["modules"][0]["diskBytes"].clone(), v["installed"]["aa"]["diskBytes"].clone());
+        File::create(x.d.join("ubifs")).unwrap();
+        assert_eq!(seen(x.catalog().await), (Value::Null, json!(9), json!(all)));
+        std::fs::write(x.d.join("space"), "5000").unwrap();
+        assert_eq!(seen(x.catalog().await), (json!(5000), json!(4), json!(all / 2)));
         x.fin().await;
     }
 
@@ -2618,7 +2936,7 @@ while :; do sleep 1000 & wait; done"#;
             assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
         }
         let (_, v) = x.call("GET", "/api/modules/catalog", "").await;
-        assert_eq!(v["operation"], json!({"name": "aa", "kind": "install"}));
+        assert_eq!(v["operation"], json!({"id": 0, "name": "aa", "kind": "install", "cancellable": false, "steps": []}));
         assert!(!v.to_string().contains("SECRET"));
         x.gate();
         assert_eq!(x.done("aa").await, None);
@@ -2642,6 +2960,8 @@ while :; do sleep 1000 & wait; done"#;
         let (s, v) = x.call("POST", "/api/modules/aa/install", "").await;
         assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
         assert!(!x.row("aa").await.unwrap()["actions"].as_array().unwrap().contains(&json!("install")));
+        // Файлы не наши: места они не занимают.
+        assert_eq!(x.catalog().await["installed"], json!({}));
         assert_eq!(x.install("bb").await, None);
         assert_eq!(x.fetched(), ["bb"]);
         x.fin().await;
@@ -3002,6 +3322,536 @@ while :; do sleep 1000 & wait; done"#;
         x.fin().await;
     }
 
+    /// Установщик с каталогом выпуска для набора: `bb` нужен `aa`, `ee` — `bb`, `gg` — `cc`; у `hh` нет
+    /// архива под это ядро, и он нужен `ii`. Архивы `aa`…`gg` готовы.
+    async fn set(mods: impl FnOnce(&Path) -> Vec<Found>) -> Ix {
+        let other = if disk::ARCH == "mipsel" { "mips" } else { "mipsel" };
+        let a = disk::ARCH;
+        let c = catalog_of(&[("aa", a, &[]), ("bb", a, &["aa"]), ("cc", a, &[]), ("dd", a, &[]), ("ee", a, &["bb"]), ("gg", a, &["cc"]), ("hh", other, &[]), ("ii", a, &["hh"])]);
+        let x = ix_of(c, launch, mods).await;
+        for n in ["aa", "bb", "cc", "dd", "ee", "gg"] {
+            tree(&x.d, n, |_| {});
+        }
+        x
+    }
+
+    /// Установленный модуль, который пишет в журнал, что его снимают; `req` — кто ему нужен.
+    fn logged(d: &Path, n: &str, req: &[&str]) -> Found {
+        Found::Ok(put(d, n, &with_hook("exit 0", &format!("echo 'снят {n}' >> \"$D/log\"")), |m| m.requires.modules = req.iter().map(|n| name(n)).collect()))
+    }
+
+    /// Помощник пишет в журнал, кого ставят, ждёт `gate` на модуле `n` и отказывает модулю `bad`.
+    fn traced(n: &str, bad: &str) -> String {
+        format!("echo \"ставится $n\" >> \"$D/log\"\n[ $n = {n} ] && {{ echo $n > \"$D/at\"; read g < \"$D/gate\"; }}\n{}", refuse(bad))
+    }
+
+    impl Ix {
+        /// `POST /api/modules/apply`; `gone` — имя и что с настройками.
+        async fn apply(&self, put: &[&str], gone: &[(&str, &str)]) -> (u16, Value) {
+            let gone: Vec<_> = gone.iter().map(|(n, s)| json!({"name": n, "settings": s})).collect();
+            self.call("POST", "/api/modules/apply", &json!({"install": put, "uninstall": gone}).to_string()).await
+        }
+
+        /// Набор принят и дошёл до конца.
+        async fn applied(&mut self, put: &[&str], gone: &[(&str, &str)]) {
+            assert_eq!(self.apply(put, gone).await.0, 202);
+            self.finished().await;
+            let v = self.inst.view();
+            assert!(v.operation.is_none() && v.steps.is_empty());
+        }
+
+        /// Набор принят; возврат — его номер.
+        async fn started(&self, put: &[&str], gone: &[(&str, &str)]) -> u64 {
+            let (s, v) = self.apply(put, gone).await;
+            assert_eq!(s, 202, "{v}");
+            v["id"].as_u64().unwrap()
+        }
+
+        /// `DELETE /api/modules/operation/{id}`.
+        async fn abort(&self, id: u64) -> (u16, Value) {
+            self.call("DELETE", &format!("/api/modules/operation/{id}"), "").await
+        }
+
+        /// Шаги набора: имя, вид, состояние.
+        async fn steps(&self) -> Vec<String> {
+            let c = self.catalog().await;
+            let s = |v: &Value| v.as_str().unwrap().to_owned();
+            c["operation"]["steps"].as_array().unwrap().iter().map(|v| format!("{}/{}/{}", s(&v["name"]), s(&v["kind"]), s(&v["state"]))).collect()
+        }
+    }
+
+    // П3, B11: место освобождается раньше, чем занимается, недостающее ставится само. Мутации: установки
+    // первыми; без зависимостей; о принятом наборе панели не сказано → висит — красный.
+    #[tokio::test]
+    async fn apply_removes_then_installs_in_order() {
+        let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
+        x.fetch(&format!("[ -L \"$D/mods/cc/current\" ] && c=есть || c=нет\necho \"$n: cc $c\" >> \"$D/log\"\n{GOT}"));
+        assert_eq!(x.apply(&["bb"], &[("cc", "keep")]).await.0, 202);
+        while *x.tap.recv().await.unwrap() != changed("apply") {}
+        x.finished().await;
+        assert_eq!(x.log(), ["снят cc", "aa: cc нет", "bb: cc нет"]);
+        assert!(!x.has("mods/cc") && x.inst.view().errors.is_empty());
+        x.fresh("aa");
+        x.fresh("bb");
+        x.fin().await;
+    }
+
+    // П4: отказ — раньше любого действия, и прежние отказы целы. Мутация на строку: снять проверку → её
+    // строка красная.
+    #[tokio::test]
+    async fn apply_refusals_change_nothing() {
+        let mut x = set(|d| vec![logged(d, "aa", &[]), logged(d, "bb", &["aa"]), logged(d, "cc", &[])]).await;
+        x.fetch(&refuse("dd"));
+        assert!(x.install("dd").await.is_some());
+        let before = x.reqs().len();
+        x.fetch(GOT);
+        type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], u16, &'a str, Value);
+        let cases: [Case; 13] = [
+            (&[], &[], 400, "invalid_body", Value::Null),
+            (&["dd", "dd"], &[], 400, "invalid_body", Value::Null),
+            (&[], &[("cc", "keep"), ("cc", "delete")], 400, "invalid_body", Value::Null),
+            (&["cc"], &[("cc", "keep")], 400, "invalid_body", Value::Null),
+            (&["dd", "zz"], &[], 404, "not_found", json!({"name": "zz"})),
+            (&["../x"], &[], 404, "not_found", json!({"name": "../x"})),
+            (&["hh"], &[], 404, "not_found", json!({"name": "hh"})),
+            (&["dd", "ii"], &[], 404, "not_found", json!({"name": "hh"})),
+            (&["dd"], &[("cc", "keep"), ("ee", "keep")], 404, "not_found", json!({"name": "ee"})),
+            (&["dd", "cc"], &[], 409, "conflict", json!({"name": "cc"})),
+            (&["dd"], &[("aa", "keep")], 409, "conflict", json!({"dependents": ["bb"]})),
+            (&["dd", "gg"], &[("cc", "keep")], 409, "conflict", json!({"name": "cc"})),
+            // По цепочке `ee` → `bb` → `aa` установке мешает снятие `bb`: `aa` нужен только ему.
+            (&["ee"], &[("aa", "keep"), ("bb", "keep")], 409, "conflict", json!({"name": "bb"})),
+        ];
+        for (put, gone, status, code, details) in cases {
+            let (s, v) = x.apply(put, gone).await;
+            assert_eq!((s, &v["code"], &v["details"]), (status, &json!(code), &details), "{put:?} {gone:?}: {v}");
+        }
+        for b in [r#"{"install":["dd"]}"#, r#"{"uninstall":[]}"#, r#"{"install":["dd"],"uninstall":[],"force":true}"#,
+            r#"{"install":[],"uninstall":[{"name":"cc"}]}"#, r#"{"install":[],"uninstall":[{"name":"cc","settings":"keep","force":true}]}"#] {
+            let (s, v) = x.call("POST", "/api/modules/apply", b).await;
+            assert_eq!((s, &v["code"]), (400, &json!("invalid_body")), "{b}: {v}");
+        }
+        let need = 16 + disk::SPACE_RESERVE;
+        std::fs::write(x.d.join("space"), (need - 1).to_string()).unwrap();
+        let (s, v) = x.apply(&["dd"], &[]).await;
+        assert_eq!((s, &v["code"], &v["details"]), (409, &json!("no_space"), &json!({"need": need, "have": need - 1})), "{v}");
+        std::fs::remove_file(x.d.join("space")).unwrap();
+        let v = x.inst.view();
+        assert!(v.operation.is_none() && v.steps.is_empty() && v.errors.contains_key(&name("dd")));
+        assert_eq!((x.reqs().len(), x.log()), (before, vec![]));
+        // Идёт другая операция.
+        x.fetch(&traced("dd", "-"));
+        x.inst.install("dd").await.unwrap();
+        x.line("at").await;
+        let (s, v) = x.apply(&[], &[("cc", "keep")]).await;
+        assert_eq!((s, &v["code"], &v["details"]), (409, &json!("conflict"), &Value::Null), "{v}");
+        x.gate();
+        assert_eq!(x.done("dd").await, None);
+        assert_eq!(x.log(), ["ставится dd"]);
+        x.fin().await;
+    }
+
+    // B5: автообновление — такая же операция. Мутация: занятость не смотреть → 202, красный.
+    #[tokio::test]
+    async fn apply_during_update_409() {
+        let mut x = ux(&[("aa", &[]), ("dd", &[])], |d| vec![stale(d, "aa")]).await;
+        x.fetch(&traced("aa", "-"));
+        x.line("at").await;
+        let (s, v) = x.apply(&["dd"], &[]).await;
+        assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
+        x.gate();
+        assert_eq!(x.done("aa").await, None);
+        assert_eq!(x.fetched(), ["aa"]);
+        x.fin().await;
+    }
+
+    // Пока читался диск, реестр сменился: решает нынешний. Мутация: принять проверенное раньше → `Ok`, красный.
+    #[test]
+    fn apply_checks_registry_at_acceptance() {
+        // Один поток на файловые шаги: пока он занят, проверка места стоит.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            let x = set(|_| Vec::new()).await;
+            let h = hold();
+            let (inst, put_dd) = (x.inst.clone(), ["dd".to_owned()]);
+            let mut a = std::pin::pin!(inst.apply(&put_dd, &[]));
+            assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(a.as_mut().poll(cx).is_pending())).await);
+            x.m.adopt(Found::Ok(put(&x.d, "dd", "exit 0", |_| {}))).unwrap();
+            drop(h);
+            assert_eq!(a.await, Err(Refused::Installed(name("dd"))));
+            assert!(x.inst.view().operation.is_none());
+            x.fin().await;
+        });
+    }
+
+    // П12. Мутация: без отказа → 202, красный.
+    #[cfg(feature = "dev")]
+    #[tokio::test]
+    async fn apply_flag_module_409() {
+        let x = set(|d| vec![Found::Ok(Installed { source: Source::Flag, ..put(d, "aa", "exit 0", |_| {}) })]).await;
+        for (s, v) in [x.apply(&["aa"], &[]).await, x.apply(&["dd"], &[("aa", "keep")]).await] {
+            assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
+        }
+        assert!(x.has("mods/aa/current/run.sh") && x.inst.view().operation.is_none());
+        x.fin().await;
+    }
+
+    // П3. Мутация: порядок запроса → `aa` первым, красный.
+    #[tokio::test]
+    async fn apply_removes_dependent_before_needed() {
+        let mut x = set(|d| vec![logged(d, "aa", &[]), logged(d, "bb", &["aa"])]).await;
+        x.applied(&[], &[("aa", "keep"), ("bb", "keep")]).await;
+        assert_eq!((x.log(), x.inst.view().errors.len()), (vec!["снят bb".to_owned(), "снят aa".into()], 0));
+        assert!(!x.has("mods/aa") && !x.has("mods/bb"));
+        x.fin().await;
+    }
+
+    // Q6 посреди набора: зависящий не снялся — нужный ему остаётся. Мутация: снимать дальше → `aa` удалён,
+    // красный.
+    #[tokio::test]
+    async fn apply_keeps_what_unremoved_needs() {
+        let mut x = set(|d| {
+            let stuck = put(d, "bb", &with_hook("exit 0", "exit 1"), |m| m.requires.modules = vec![name("aa")]);
+            vec![logged(d, "aa", &[]), Found::Ok(stuck), logged(d, "cc", &[])]
+        })
+        .await;
+        x.applied(&[], &[("aa", "keep"), ("bb", "keep"), ("cc", "keep")]).await;
+        let e = x.inst.view().errors;
+        assert_eq!(e.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::Conflict), ("bb", Code::HookFailed)]);
+        assert_eq!(e[&name("aa")].details, Some(json!({"dependents": ["bb"]})));
+        assert_eq!((x.log(), x.has("mods/aa/current"), x.has("mods/bb/current")), (vec!["снят cc".to_owned()], true, true));
+        x.fin().await;
+    }
+
+    // П4, П8. Мутации: каждый сам по себе → 202 без места; снимаемое не считается → 409 со снятием; сумма
+    // архивов вместо большего; без правила ubifs → красный.
+    #[tokio::test]
+    async fn apply_space_counts_sum_and_freed() {
+        // Место освобождается, когда `cc` снят.
+        let mut x = set(|d| vec![asleep(d, "cc", "mv \"$D/space.after\" \"$D/space\"")]).await;
+        let set = |f: &str, n: u64| std::fs::write(x.d.join(f), n.to_string()).unwrap();
+        let (need, freed) = (7 + 9 + 9 + disk::SPACE_RESERVE, bytes(x.d.join("mods/cc/0.9")));
+        let refused = |need: u64, have: u64| (409, json!("no_space"), json!({"need": need, "have": have}));
+        let short = |(s, v): (u16, Value)| (s, v["code"].clone(), v["details"].clone());
+        // Каждому по отдельности хватило бы.
+        assert!(need > 16 + disk::SPACE_RESERVE);
+        set("space", need - 1);
+        assert_eq!(short(x.apply(&["aa", "dd"], &[]).await), refused(need, need - 1));
+        set("space", need - freed - 1);
+        assert_eq!(short(x.apply(&["aa", "dd"], &[("cc", "keep")]).await), refused(need, need - 1));
+        File::create(x.d.join("ubifs")).unwrap();
+        assert_eq!(short(x.apply(&["aa", "dd"], &[("cc", "keep")]).await), refused(7 + 9 + disk::SPACE_RESERVE, need - freed - 1 + freed / 2));
+        std::fs::remove_file(x.d.join("ubifs")).unwrap();
+        assert!(x.reqs().is_empty() && x.has("mods/cc/current"));
+        set("space", need - freed);
+        set("space.after", need);
+        x.applied(&["aa", "dd"], &[("cc", "keep")]).await;
+        assert!(x.inst.view().errors.is_empty() && !x.has("mods/cc"));
+        x.fresh("aa");
+        x.fresh("dd");
+        x.fin().await;
+    }
+
+    // Нужный прежней версии ставится заново: место его файлов, кроме манифеста, освободит замена, как у
+    // одиночной установки. Мутации: не считать его; считать и манифест; без правила ubifs → красный.
+    #[tokio::test]
+    async fn apply_space_counts_replaced() {
+        let mut x = set(|d| vec![stale(d, "aa")]).await;
+        let set = |n: u64| std::fs::write(x.d.join("space"), n.to_string()).unwrap();
+        let old = x.d.join("mods/aa/0.9");
+        let freed = bytes(old.clone()) - std::fs::metadata(old.join("manifest.json")).unwrap().len();
+        let need = 7 + 9 + 9 + disk::SPACE_RESERVE;
+        let refused = |need: u64, have: u64| (409, json!({"need": need, "have": have}));
+        let short = |(s, v): (u16, Value)| (s, v["details"].clone());
+        assert!(freed > 1);
+        set(need - freed - 1);
+        assert_eq!(short(x.apply(&["bb"], &[]).await), refused(need, need - 1));
+        File::create(x.d.join("ubifs")).unwrap();
+        set(7 + 9 + disk::SPACE_RESERVE - freed / 2 - 1);
+        assert_eq!(short(x.apply(&["bb"], &[]).await), refused(7 + 9 + disk::SPACE_RESERVE, 7 + 9 + disk::SPACE_RESERVE - 1));
+        std::fs::remove_file(x.d.join("ubifs")).unwrap();
+        assert!(x.reqs().is_empty() && x.has("mods/aa/0.9/run.sh"));
+        set(need - freed);
+        x.fetch(&format!("printf {need} > \"$D/space\"\n{GOT}"));
+        x.applied(&["bb"], &[]).await;
+        assert!(x.inst.view().errors.is_empty());
+        x.fresh("aa");
+        x.fresh("bb");
+        x.fin().await;
+    }
+
+    // Снять можно и на полном накопителе; есть неподтверждённое — сумма не сверяется: установка удалит его
+    // сама (В2). Мутации: запас нужен и без установок → 409; неподтверждённое не смотреть → 409 — красный.
+    #[tokio::test]
+    async fn apply_space_not_summed() {
+        let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
+        let set = |f: &str, n: u64| std::fs::write(x.d.join(f), n.to_string()).unwrap();
+        set("space", 0);
+        set("space.staged", disk::SPACE_RESERVE);
+        x.applied(&[], &[("cc", "keep")]).await;
+        assert!(!x.has("mods/cc") && x.inst.view().errors.is_empty());
+        std::fs::write(x.d.join("space"), (disk::SPACE_RESERVE + 16).to_string()).unwrap();
+        x.fetch(&third_archive(&x.d, "x-foo", "0.4.1", 'a'));
+        assert_eq!((x.probe(URL).await, x.pending().is_some()), (None, true));
+        x.fetch(GOT);
+        x.applied(&["dd"], &[]).await;
+        assert_eq!((x.inst.view().errors.len(), x.pending()), (0, None));
+        x.fresh("dd");
+        x.fin().await;
+    }
+
+    // П5. Мутации: остановка на первом отказе → `dd` нет; `bb` ставится без `aa`; `ee` смотрит только на
+    // несостоявшееся скачивание → `ee` скачан; без `details` → красный.
+    #[tokio::test]
+    async fn apply_failure_keeps_going_and_marks_dependents() {
+        let mut x = set(|_| Vec::new()).await;
+        x.fetch(&traced("dd", "aa"));
+        assert_eq!(x.apply(&["ee", "dd"], &[]).await.0, 202);
+        x.line("at").await;
+        assert_eq!(x.steps().await, ["aa/install/failed", "bb/install/skipped", "ee/install/skipped", "dd/install/running"]);
+        x.gate();
+        x.finished().await;
+        assert_eq!(x.log(), ["ставится aa", "ставится dd"]);
+        x.fresh("dd");
+        let e = x.inst.view().errors;
+        assert_eq!(e.keys().map(ModuleName::as_str).collect::<Vec<_>>(), ["aa", "bb", "ee"]);
+        assert!(e.values().all(|e| e.code == Code::DownloadFailed));
+        let bb = &e[&name("bb")];
+        assert_eq!((bb.message.as_str(), &bb.details), ("нужный компонент aa не установлен: E сеть", &Some(json!({"dependency": "aa"}))));
+        assert_eq!(e[&name("ee")].details, Some(json!({"dependency": "bb"})));
+        assert!(!x.has("mods/bb") && !x.has("mods/ee"));
+        x.fin().await;
+    }
+
+    // П5. Мутация: отказ удаления останавливает набор → `aa` нет, красный.
+    #[tokio::test]
+    async fn apply_hook_failure_recorded_rest_proceeds() {
+        let mut x = set(|d| vec![Found::Ok(put(d, "cc", &with_hook("exit 0", "exit 1"), |_| {}))]).await;
+        x.applied(&["aa"], &[("cc", "delete")]).await;
+        assert_eq!((x.code("cc"), x.inst.view().errors.len(), x.has("mods/cc/current/run.sh")), (Some(Code::HookFailed), 1, true));
+        x.fresh("aa");
+        x.fin().await;
+    }
+
+    // B23. Мутация: одно значение на всех → красный.
+    #[tokio::test]
+    async fn apply_settings_delete_removes_only_named() {
+        let mut x = set(|d| vec![logged(d, "aa", &[]), logged(d, "bb", &[])]).await;
+        x.applied(&[], &[("aa", "delete"), ("bb", "keep")]).await;
+        assert_eq!((x.has("mods/aa"), x.has("mods/bb"), x.has("data/aa.json"), x.has("data/bb.json")), (false, false, false, true));
+        x.fin().await;
+    }
+
+    // B17. Мутации: шаг не отмечается; `operation` — весь набор первым шагом; шаги остаются после конца →
+    // красный.
+    #[tokio::test]
+    async fn apply_steps_and_operation_visible() {
+        let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
+        x.fetch(&traced("aa", "-"));
+        assert_eq!(x.apply(&["bb"], &[("cc", "keep")]).await.0, 202);
+        let v = x.inst.view();
+        assert_eq!((v.operation, v.steps.len()), (Some((Some(name("cc")), "uninstall")), 3));
+        x.line("at").await;
+        assert_eq!(x.steps().await, ["cc/uninstall/done", "aa/install/running", "bb/install/pending"]);
+        let op = x.catalog().await["operation"].clone();
+        assert_eq!((&op["name"], &op["kind"], &op["cancellable"], &op["steps"][1]), (&json!("aa"), &json!("install"), &json!(true), &json!({"name": "aa", "kind": "install", "state": "running"})));
+        x.gate();
+        x.finished().await;
+        assert_eq!((&x.catalog().await["operation"], x.inst.view().steps.len()), (&Value::Null, 0));
+        x.fin().await;
+    }
+
+    // П5: новый набор — новый итог. Мутация: стирать только своё → `dd` остался, красный.
+    #[tokio::test]
+    async fn apply_clears_previous_errors() {
+        let mut x = set(|_| Vec::new()).await;
+        x.fetch(&refuse("dd"));
+        assert!(x.install("dd").await.is_some());
+        x.applied(&["aa"], &[]).await;
+        assert!(x.inst.view().errors.is_empty());
+        x.fin().await;
+    }
+
+    // Мутации: прерванное — отказ → `errors`; следующий шаг после остановки → начат; красный.
+    #[tokio::test]
+    async fn apply_cut_by_core_stop_is_not_failure() {
+        let mut x = set(|_| Vec::new()).await;
+        x.fetch(STUCK);
+        assert_eq!(x.apply(&["aa", "dd"], &[]).await.0, 202);
+        let pid = x.line("at").await.parse().unwrap();
+        x.inst.clone().shutdown().await;
+        assert_eq!((alive(pid), x.begun(), x.reqs().len()), (false, 1, 1));
+        assert_eq!((x.inst.view().errors.len(), x.errors(), x.ls("mods/aa").len()), (0, Vec::new(), 0));
+        assert_eq!(x.apply(&["aa"], &[]).await.0, 503);
+        x.m.shutdown().await;
+        // Остановка застала удаление: оно доходит до конца, установка не начинается.
+        let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
+        let flight = x.w.ndms.creation_flight().await;
+        assert_eq!(x.apply(&["aa"], &[("cc", "keep")]).await.0, 202);
+        while x.log().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let i = x.inst.clone().shutdown();
+        drop(flight);
+        i.await;
+        assert_eq!((x.has("mods/cc"), x.begun(), x.reqs().len(), x.inst.view().errors.len()), (false, 0, 0, 0));
+        x.m.shutdown().await;
+    }
+
+    /// Помощник, который не кончит сам; его pid — в `at`.
+    const STUCK: &str = "mkdir \"$dir\"; echo $$ > \"$D/at\"; exec sleep 1000";
+
+    // П6. Мутации: `abort` бросает общий приёмник, а не свой → следующая установка сразу прервана; скачивание
+    // слушает только остановку ядра → висит; отмена — отказ → `errors`; без проверки перед шагом → начат `bb`
+    // — красный.
+    #[tokio::test]
+    async fn abort_kills_download_and_drops_rest() {
+        let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
+        x.fetch(STUCK);
+        let id = x.started(&["bb"], &[("cc", "keep")]).await;
+        let pid = x.line("at").await.parse().unwrap();
+        assert_eq!(x.steps().await, ["cc/uninstall/done", "aa/install/running", "bb/install/pending"]);
+        for _ in 0..2 {
+            // Второе нажатие, пока операция не кончилась, — тоже успех.
+            assert_eq!(x.abort(id).await, (204, Value::Null));
+        }
+        x.finished().await;
+        assert_eq!((alive(pid), x.ls("mods/aa"), x.has("mods/bb"), x.has("mods/cc")), (false, vec![], false, false));
+        assert_eq!((x.reqs().len(), x.inst.view().errors.len(), x.errors()), (1, 0, Vec::new()));
+        assert_eq!((x.m.state("aa"), &x.catalog().await["operation"]), (None, &Value::Null));
+        // Отменён этот набор, а не установщик.
+        x.fetch(GOT);
+        x.applied(&["bb"], &[]).await;
+        x.fresh("aa");
+        x.fresh("bb");
+        x.fin().await;
+    }
+
+    // П6: хук и замену файлов отмена не прерывает, но она видна сразу: и в каталоге, и в журнале. Мутации: без
+    // проверки перед следующим шагом → установка начата; `cancellable` остаётся; повтор — отказ или вторая
+    // строка журнала; панели не сказано → висит — красный.
+    #[tokio::test]
+    async fn abort_during_removal_finishes_it_then_stops() {
+        let mut x = set(|d| vec![Found::Ok(put(d, "cc", &with_hook("exit 0", "echo hook > \"$D/at\"; read x < \"$D/gate\""), |_| {}))]).await;
+        let id = x.started(&["aa"], &[("cc", "keep")]).await;
+        assert_eq!(x.line("at").await, "hook");
+        assert_eq!(x.catalog().await["operation"]["cancellable"], true);
+        for _ in 0..2 {
+            assert_eq!(x.abort(id).await.0, 204);
+            assert_eq!(x.catalog().await["operation"]["cancellable"], false);
+        }
+        assert_eq!(crate::log::take_lines().iter().filter(|l| *l == "I набор компонентов прерван").count(), 1);
+        while *x.tap.recv().await.unwrap() != changed("aborted") {}
+        assert_eq!(x.steps().await, ["cc/uninstall/running", "aa/install/pending"]);
+        assert!(x.has("mods/cc/current"));
+        x.gate();
+        x.finished().await;
+        assert_eq!((x.has("mods/cc"), x.has("mods/aa"), x.begun(), x.inst.view().errors.len()), (false, false, 0, 0));
+        x.fin().await;
+    }
+
+    // П6: удаление после отмены отказало само — это отказ, а не отмена. Мутация: удаление судить по приёмнику
+    // набора → `errors` пуст, красный.
+    #[tokio::test]
+    async fn abort_during_removal_keeps_its_failure() {
+        let mut x = set(|d| vec![Found::Ok(put(d, "cc", &with_hook("exit 0", "echo hook > \"$D/at\"; read x < \"$D/gate\""), |_| {}))]).await;
+        let id = x.started(&["aa"], &[("cc", "keep")]).await;
+        assert_eq!(x.line("at").await, "hook");
+        x.inst.abort(id).unwrap();
+        // Хук прервала остановка модулей: `Unavailable`, как у недоступной NDMS.
+        x.m.clone().shutdown().await;
+        x.finished().await;
+        assert_eq!((x.code("cc"), x.has("mods/cc/current"), x.reqs().len()), (Some(Code::Unavailable), true, 0));
+        x.fin().await;
+    }
+
+    // Мутация: нет операции — успех → 204, красный.
+    #[tokio::test]
+    async fn abort_without_operation_404() {
+        let mut x = set(|_| Vec::new()).await;
+        for _ in 0..2 {
+            let (s, v) = x.abort(x.inst.view().id).await;
+            assert_eq!((s, &v["code"]), (404, &json!("not_found")), "{v}");
+            // И после набора, который кончился.
+            x.applied(&["dd"], &[]).await;
+            assert_eq!(x.uninstall("dd", Settings::Keep, true).await, None);
+        }
+        x.fin().await;
+    }
+
+    // Мутация: вид операции не смотреть → 204, красный.
+    #[tokio::test]
+    async fn abort_single_install_409() {
+        let mut x = set(|_| Vec::new()).await;
+        // Прежний набор приёмник оставил.
+        x.applied(&["dd"], &[]).await;
+        x.fetch(&traced("aa", "-"));
+        x.inst.install("aa").await.unwrap();
+        x.line("at").await;
+        let id = x.catalog().await["operation"]["id"].as_u64().unwrap();
+        let (s, v) = x.abort(id).await;
+        assert_eq!((s, &v["code"], &v["message"]), (409, &json!("conflict"), &json!("эту операцию прервать нельзя")));
+        x.gate();
+        assert_eq!(x.done("aa").await, None);
+        x.fresh("aa");
+        x.fin().await;
+    }
+
+    // Отмена прежнего набора пришла, когда идёт следующий: он доходит до конца. Мутации: номер не сверять;
+    // конец операции его не меняет → 204; каталог отдаёт не тот номер; отказ разбора — текстом axum → красный.
+    #[tokio::test]
+    async fn abort_of_ended_leaves_next() {
+        let mut x = set(|_| Vec::new()).await;
+        let old = x.started(&["dd"], &[]).await;
+        x.finished().await;
+        x.fetch(&traced("aa", "-"));
+        let id = x.started(&["aa", "cc"], &[]).await;
+        x.line("at").await;
+        let (s, v) = x.abort(old).await;
+        assert_eq!((s, &v["code"], &v["message"]), (409, &json!("conflict"), &json!("та операция уже кончилась, идёт другая")));
+        for bad in ["install", "-1", "1.0", "18446744073709551616", "%FF"] {
+            let (s, v) = x.call("DELETE", &format!("/api/modules/operation/{bad}"), "").await;
+            assert_eq!((s, &v["code"]), (400, &json!("invalid_body")), "{bad}: {v}");
+        }
+        // Без номера ручки нет.
+        assert_eq!(x.call("DELETE", "/api/modules/operation", "").await.0, 404);
+        let op = &x.catalog().await["operation"];
+        assert_eq!((&op["id"], &op["cancellable"]), (&json!(id), &json!(true)));
+        x.gate();
+        x.finished().await;
+        assert!(x.inst.view().errors.is_empty());
+        x.fresh("aa");
+        x.fresh("cc");
+        x.fin().await;
+    }
+
+    // Мутации: `cancellable` у любой операции; остаётся после набора → красный.
+    #[tokio::test]
+    async fn catalog_cancellable_only_for_apply() {
+        let mut x = set(|_| Vec::new()).await;
+        x.fetch(&traced("aa", "-"));
+        for set in [true, false] {
+            if set { assert_eq!(x.apply(&["aa"], &[]).await.0, 202) } else { x.inst.install("aa").await.unwrap() }
+            x.line("at").await;
+            assert_eq!(x.catalog().await["operation"]["cancellable"], set);
+            x.gate();
+            x.finished().await;
+        }
+        x.fin().await;
+    }
+
+    // Остановка ядра снимает и скачивание набора. Мутация: приёмник набора переживает `Hand` → висит.
+    #[tokio::test]
+    async fn shutdown_drops_apply_stop() {
+        let x = set(|_| Vec::new()).await;
+        x.fetch(STUCK);
+        assert_eq!(x.apply(&["aa"], &[]).await.0, 202);
+        let pid = x.line("at").await.parse().unwrap();
+        x.inst.clone().shutdown().await;
+        assert_eq!((alive(pid), x.inst.view().errors.len(), x.inst.abort(0)), (false, 0, Err(Refused::Closed)));
+        x.m.shutdown().await;
+    }
+
     const URL: &str = "https://h/p/a.tar.zst?key=SECRET#frag";
 
     /// Манифест стороннего модуля своей версии.
@@ -3069,7 +3919,7 @@ while :; do sleep 1000 & wait; done"#;
         });
         let panel = x.w.bus.subscribe(SubKind::Panel);
         assert_eq!(x.call("POST", "/api/modules/probe", &json!({"url": URL}).to_string()).await, (202, Value::Null));
-        assert_eq!(x.catalog().await["operation"], json!({"name": null, "kind": "probe"}));
+        assert_eq!(x.catalog().await["operation"], json!({"id": 0, "name": null, "kind": "probe", "cancellable": false, "steps": []}));
         let mut steps = Vec::new();
         loop {
             match &*x.tap.recv().await.unwrap() {
@@ -3698,10 +4548,11 @@ while :; do sleep 1000 & wait; done"#;
             vec![Found::Ok(Installed { source: Source::Flag, ..i })]
         })
         .await;
-        assert_eq!(x.inst.install("x-foo").await, Err(Refused::Flag));
+        assert_eq!(x.inst.install("x-foo").await, Err(FLAG));
         x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
         assert_eq!(x.probe(URL).await, None);
-        assert_eq!(x.inst.confirm(&sha('b')).await, Err(Refused::Flag));
+        let (s, v) = x.call("POST", "/api/modules/confirm", &json!({"sha256": sha('b')}).to_string()).await;
+        assert_eq!((s, &v["message"]), (409, &json!("модуль задан флагом --module: не ставится и не снимается")));
         assert_eq!(x.link("x-foo").as_deref(), Some("0.4.1"));
         x.fin().await;
     }

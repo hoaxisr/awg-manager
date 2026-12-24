@@ -34,7 +34,7 @@ manifest() { # $1 = имя, $2 = исполнители, $3 = страницы
     mkdir -p "$R/rust/crates/awgm-mod-$1"
     cat >"$R/rust/crates/awgm-mod-$1/manifest.json" <<JSON
 {"name": "$1", "title": {"ru": "М", "en": "M"}, "description": {"ru": "", "en": ""}, "bin": "awgm-mod-$1",
- "executors": $2, "requires": {"modules": [], "kmod": false}, "capabilities": [], "resources": [],
+ "executors": $2, "requires": {"modules": [], "kmod": false}, "group": "system", "capabilities": [], "resources": [],
  "streams": [], "menu": [], "ui": {"routes": $3}, "schema": 1}
 JSON
 }

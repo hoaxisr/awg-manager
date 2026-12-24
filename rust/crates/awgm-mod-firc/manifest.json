@@ -8,6 +8,7 @@
   "bin": "awgm-mod-firc",
   "executors": [],
   "requires": {"modules": [], "kmod": false},
+  "group": "rules",
   "exclusive": {"group": "routing"},
   "capabilities": [],
   "resources": [],

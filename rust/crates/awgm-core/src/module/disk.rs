@@ -243,19 +243,27 @@ pub fn need(archive: u64, unpacked: u64, ubifs: bool) -> u64 {
     archive.saturating_add(packed(unpacked, ubifs)).saturating_add(SPACE_RESERVE)
 }
 
-fn packed(n: u64, ubifs: bool) -> u64 {
+/// Сколько распакованное займёт на накопителе (оценка).
+pub fn packed(n: u64, ubifs: bool) -> u64 {
     if ubifs { n / 2 } else { n }
 }
 
 /// Что освободит `strip` (П8): файлы версии, кроме её `manifest.json`. Блокирующее.
 pub fn freed(old: &Path, ubifs: bool) -> u64 {
-    fn size(p: &Path) -> u64 {
-        match std::fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() => entries(p).map(|p| size(&p)).sum(),
-            m => m.map_or(0, |m| m.len()),
-        }
-    }
     packed(entries(old).filter(|p| *p != old.join("manifest.json")).map(|p| size(&p)).sum(), ubifs)
+}
+
+/// Сколько занимает каталог версии целиком — по правилу `packed`. Блокирующее.
+pub fn occupied(dir: &Path, ubifs: bool) -> u64 {
+    packed(size(dir), ubifs)
+}
+
+/// Байты файлов под `p`; чего нет — 0.
+fn size(p: &Path) -> u64 {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => entries(p).map(|p| size(&p)).sum(),
+        m => m.map_or(0, |m| m.len()),
+    }
 }
 
 /// Содержимое каталога; что не прочиталось — нет.
@@ -1105,7 +1113,7 @@ mod tests {
     fn catalog_json(version: &str, url: &str) -> String {
         let h = "0".repeat(64);
         serde_json::json!({"version": version, "modules": [{
-            "name": "aa", "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "requires": [],
+            "name": "aa", "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
             "archives": {"mipsel": {"url": url, "size": 1, "unpackedSize": 1, "sha256": h}}
         }]})
         .to_string()
@@ -1186,6 +1194,18 @@ mod tests {
         let (n, ubifs) = free_space(&t.join("a/b/c")).unwrap();
         assert!(n > 0 && !ubifs);
         assert_eq!(free_space(&t.join("a/v/bin/x")), None);
+    }
+
+    // П8. Мутации: без вложенных → 400; без деления на ubifs → 1000 — красный.
+    #[test]
+    fn occupied_counts_tree_and_halves_on_ubifs() {
+        let t = TmpDir::new("occupied");
+        std::fs::create_dir_all(t.join("v/ui/_app")).unwrap();
+        for (f, n) in [("v/manifest.json", 100), ("v/bin", 300), ("v/ui/_app/a.js", 600)] {
+            std::fs::write(t.join(f), vec![0; n]).unwrap();
+        }
+        assert_eq!((occupied(&t.join("v"), false), occupied(&t.join("v"), true)), (1000, 500));
+        assert_eq!(occupied(&t.join("none"), false), 0);
     }
 
     /// Каталог с манифестом `aa` (`bin` и исполнитель `sub/ex`) и копиями `/bin/true` без права

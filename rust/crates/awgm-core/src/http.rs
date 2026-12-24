@@ -14,11 +14,12 @@ use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
-use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, Ui};
+use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, ShellSection, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
 use axum::http::header::{HOST, HeaderMap, ORIGIN, RETRY_AFTER, SET_COOKIE, UPGRADE};
 use axum::http::uri::Authority;
@@ -37,9 +38,9 @@ use crate::auth::limit::Peer;
 use crate::auth::session::COOKIE;
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::guard::{self, Entry};
-use crate::module::disk::ARCH;
+use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
-use crate::module::install::{self, Installer, OpError, Pending, Refused, Settings};
+use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
@@ -92,9 +93,11 @@ pub fn router(app: App) -> Router {
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
         .route("/api/modules/update", post(modules_update))
+        .route("/api/modules/apply", post(modules_apply))
         .route("/api/modules/probe", post(module_probe))
         .route("/api/modules/confirm", post(module_confirm))
         .route("/api/modules/pending", del(module_cancel))
+        .route("/api/modules/operation/{id}", del(modules_abort))
         .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
@@ -485,9 +488,12 @@ struct EntryOut<'a> {
     name: &'a ModuleName,
     title: &'a L10n,
     description: &'a L10n,
+    group: ShellSection,
     requires: &'a [ModuleName],
     size: u64,
     unpacked_size: u64,
+    /// Сколько займёт на этом накопителе.
+    disk_bytes: u64,
     installed: bool,
 }
 
@@ -541,22 +547,30 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
 }
 
 async fn modules_catalog(State(a): State<App>) -> Response {
+    // Раньше остального: диск читается долго, а реестр и `view` должны быть об одном и том же.
+    let usage = a.installer.usage().await;
     let modules: Vec<EntryOut> = a.installer.catalog().modules.iter().filter_map(|e| {
         let ar = e.archives.get(ARCH)?;
         Some(EntryOut {
             name: &e.name,
             title: &e.title,
             description: &e.description,
+            group: e.group,
             requires: &e.requires,
             size: ar.size,
             unpacked_size: ar.unpacked_size,
+            disk_bytes: disk::packed(ar.unpacked_size, usage.ubifs),
             installed: a.modules.state(e.name.as_str()).is_some(),
         })
     }).collect();
     let v = a.installer.view();
-    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }));
+    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps }));
     let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
-    Json(serde_json::json!({ "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error })).into_response()
+    let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, b)| (n.to_string(), serde_json::json!({ "diskBytes": b }))).collect();
+    Json(serde_json::json!({
+        "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
+        "freeBytes": usage.free, "installed": installed,
+    })).into_response()
 }
 
 /// Тело `POST /api/modules/{name}/uninstall`; `force` — «Удалить всё равно» (Q3).
@@ -572,6 +586,34 @@ struct Uninstall {
 async fn modules_update(State(a): State<App>) -> StatusCode {
     a.installer.update();
     StatusCode::ACCEPTED
+}
+
+/// Тело `POST /api/modules/apply`; обязательны оба списка.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    install: Vec<String>,
+    uninstall: Vec<Removal>,
+}
+
+/// «Применить» набор компонентов (П2); ответ — номер операции, по нему её прерывают.
+async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<Response, ApiError> {
+    let s: Apply = body(&b)?;
+    let id = a.installer.apply(&s.install, &s.uninstall).await.map_err(|e| match e {
+        Refused::Dependents(v) => dependents("снимаемое нужно", &v),
+        e => refused("", e),
+    })?;
+    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))).into_response())
+}
+
+/// Прервать набор (П6) с этим номером.
+async fn modules_abort(State(a): State<App>, id: Result<Path<u64>, PathRejection>) -> Result<StatusCode, ApiError> {
+    let Path(id) = id.map_err(|_| ApiError::new(Code::InvalidBody, "номер операции — целое число"))?;
+    a.installer.abort(id).map_err(|e| match e {
+        Refused::NotFound => ApiError::new(Code::NotFound, "операции над модулями сейчас нет"),
+        e => refused("", e),
+    })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn module_install(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
@@ -627,15 +669,20 @@ fn refused(name: &str, e: Refused) -> ApiError {
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над модулями"),
         Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
-        Refused::Dependents(v) => {
-            let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
-            ApiError::new(Code::Conflict, format!("модуль {name} нужен модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
-        }
-        #[cfg(feature = "dev")]
-        Refused::Flag => ApiError::new(Code::Conflict, format!("модуль {name} задан флагом --module")),
+        Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
+        Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
+        Refused::Installed(n) => ApiError::new(Code::Conflict, format!("модуль {n} уже установлен")).with_details(serde_json::json!({ "name": n })),
+        Refused::Needed { name: n, by } => ApiError::new(Code::Conflict, format!("модуль {n} нужен модулю {by}: снять его нельзя")).with_details(serde_json::json!({ "name": n })),
+        Refused::Dependents(v) => dependents(&format!("модуль {name} нужен"), &v),
         Refused::NoSpace { need, have } => no_space(need, have),
         Refused::Closed => action_error(name, ActionError::Closed),
     }
+}
+
+/// Модуль нужен этим (Q6); `what` — что именно нужно.
+pub(crate) fn dependents(what: &str, v: &[ModuleName]) -> ApiError {
+    let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
+    ApiError::new(Code::Conflict, format!("{what} модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
 }
 
 /// Место (B9), байт.
@@ -1154,7 +1201,7 @@ mod tests {
         let h = "0".repeat(64);
         let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
         let entry = |n: &str, ru: &str, arch: &str| {
-            json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "requires": [],
+            json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
                 "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
         };
         let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
