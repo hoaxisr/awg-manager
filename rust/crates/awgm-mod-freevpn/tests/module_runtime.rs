@@ -776,7 +776,10 @@ async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {
         }
     });
     let init = ModuleData {
-        pending_retire: vec![sample_acct("stuck", "tok-stuck", [61u8; 32])],
+        pending_retire: vec![
+            sample_acct("stuck", "tok-stuck", [61u8; 32]),
+            sample_acct("last", "tok-last", [60u8; 32]),
+        ],
         owned: vec!["t-fresh2".into()],
         tunnel_accounts: vec![TunnelAccount {
             tunnel_mode: TargetMode::Kernel,
@@ -794,13 +797,15 @@ async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {
     );
     let mut events_rx = h.hits("POST", "/events");
     let m = h.started().await;
+    // Стартовый проход закончен: снят последний аккаунт списка.
+    wait_event_reason(&mut events_rx, "account_retired").await;
     let id = "t-fresh2".parse::<TunnelId>().unwrap();
     for _ in 0..5 {
         h.fake.emit(CoreEvent::TunnelChanged { id: id.clone() });
         wait_event_reason(&mut events_rx, "tunnel_changed").await;
     }
 
-    // Очередь снятия последовательна: снятие удалённого туннеля идёт после всего, что в ней было.
+    // Новое снятие: проход идёт по порядку, `fresh` — после `stuck`.
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     h.fake.emit(CoreEvent::TunnelDeleted { id });
     wait_event_reason(&mut events_rx, "account_retired").await;
@@ -809,11 +814,62 @@ async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {
         .iter()
         .filter(|c| c["url"].as_str().unwrap().ends_with("/reg/stuck"))
         .count();
-    assert_eq!(stuck, 2, "одна попытка на старте модуля: основной и запасной хосты");
+    // Старт модуля и удалённый туннель — по запросу на основной и запасной хосты.
+    assert_eq!(stuck, 4);
     assert_eq!(m.stop().await, exit::OK);
     let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
     assert_eq!(disk.pending_retire.len(), 1);
     assert_eq!(disk.pending_retire[0].id, "stuck");
+}
+
+// B8, B62: импорт и создание сами замечают исчезнувший туннель и снимают его регистрацию, не
+// дожидаясь `tunnel.deleted`; импорт снимает и прежний аккаунт.
+#[tokio::test]
+async fn freevpn_import_and_create_retire_stale_registrations() {
+    let (new_priv, _) = awgm_mod_freevpn::warp::keypair_from_secret_bytes([57u8; 32]);
+    let raw = json!({"id": "imp-new", "token": "tok-imp", "privateKey": new_priv}).to_string();
+    let create =
+        json!({"action": "create", "endpoint": "162.159.192.1:2408", "reuseAccount": true});
+    for (n, path, body, gone) in [
+        (0, "account/import", json!({"raw": raw}), vec!["ded", "prim"]),
+        (1, "apply", create, vec!["ded"]),
+    ] {
+        let mut h = H::new(&format!("fv-stale-{n}")).await;
+        let fs = FetchServer::install(&mut h, |req| {
+            assert_eq!(req["method"], "DELETE");
+            (204, String::new())
+        });
+        let init = ModuleData {
+            account: Some(sample_acct("prim", "tok-prim", [58u8; 32])),
+            owned: vec!["t-stale2".into()],
+            tunnel_accounts: vec![TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-stale2".into(),
+                account: sample_acct("ded", "tok-ded", [59u8; 32]),
+            }],
+            ..ModuleData::default()
+        };
+        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let live = tunnel_json("t-stale2", "WARP", "162.159.192.1:2408", Some("freevpn"));
+        h.fake.rule("GET", "/tunnels", 200, json!([live]));
+        h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaa2"}));
+        let mut events_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+
+        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        let (status, v) = h.post(&format!("/api/m/freevpn/{path}"), &body).await;
+        assert_eq!(status, 200, "{path}: {v}");
+        for _ in &gone {
+            wait_event_reason(&mut events_rx, "account_retired").await;
+        }
+        assert_eq!(m.stop().await, exit::OK);
+        let deleted: Vec<String> = fs
+            .calls()
+            .iter()
+            .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(deleted, gone, "{path}");
+    }
 }
 
 // Сквозной HTTP API WARP: state, targets (link.kernel), частичный config, импорт с маршрутом
@@ -1123,8 +1179,10 @@ async fn freevpn_http_api_end_to_end_warp() {
 
     // В ядре остался orphan_own (без записи в tunnelAccounts), но t-ownaaa удалён -> delete 200.
     h.fake.rule("GET", "/tunnels", 200, json!([orphan_own]));
+    let mut events_rx = h.hits("POST", "/events");
     let (s_del, del) = h.post("/api/m/freevpn/account/delete", &json!({})).await;
     assert_eq!((s_del, del["deleted"].as_bool()), (200, Some(true)));
+    wait_event_reason(&mut events_rx, "account_retired").await;
     let del_call = fs.calls().into_iter().last().unwrap();
     assert_eq!(del_call["method"], "DELETE");
     assert!(
@@ -2216,7 +2274,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     }
 
     // 2. Остановка до успешного DELETE (пауза на PATCH): рабочий слот не затёрт, неснятый черновик
-    //    остаётся на диске с токеном, а после перезапуска снимается через RetireQueue.
+    //    остаётся на диске с токеном, а после перезапуска снимается через run_retire_worker.
     let mut h = H::new("fv-sigterm-unretired").await;
     let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
     let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
@@ -2320,17 +2378,17 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
 
 // Сквозная проверка надёжности:
 // 1. Неудачный `DELETE` при откате `warp_create` оставляет `pendingCreate` с токеном на диске,
-//    а последующее сведение снимает регистрацию через `RetireQueue` с `config.warpApiRoute`.
-// 2. Брошенные `abandoned`-регистрации после отката+fallback на запасной хост ставятся в `RetireQueue`
+//    а последующее сведение снимает регистрацию через `run_retire_worker` с `config.warpApiRoute`.
+// 2. Брошенные `abandoned`-регистрации после отката+fallback на запасной хост ставятся в `run_retire_worker`
 //    и снимаются с `config.warpApiRoute` (для `/account/register` и для `/apply create`).
 // 3. `converge` до `/ready` сохраняет токены в `pendingRetire` на диске при отказе `/ready` и при
-//    неудачном `DELETE` в `RetireQueue`, убирая запись только после подтверждённого `DELETE`.
+//    неудачном `DELETE` в `run_retire_worker`, убирая запись только после подтверждённого `DELETE`.
 // 4. Остановка модуля во время `PATCH` ротации сохраняет рабочий аккаунт и `pendingKey`, а после
 //    перезапуска рабочий ключ доступен и следующий `force: true` переиспользует тот же `pendingKey`.
 #[tokio::test]
 async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
     // 1. Неудачный DELETE при откате warp_create (POST /tunnels 400 + DELETE 503) оставляет
-    //    pendingCreate на диске до успешного DELETE через reconcile_pending_create + RetireQueue.
+    //    pendingCreate на диске до успешного DELETE через reconcile_pending_create + run_retire_worker.
     {
         let mut h = H::new("fv-faildel-http").await;
         let allow_delete = Arc::new(AtomicBool::new(false));
@@ -2394,7 +2452,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
         assert_eq!(kept.account.id, "faildel-1");
         assert_eq!(kept.account.token, "tok-faildel-1");
 
-        // Сеть восстановилась: событие TunnelChanged запускает converge -> reconcile_pending_create -> RetireQueue.
+        // Сеть восстановилась: событие TunnelChanged запускает converge -> reconcile_pending_create -> run_retire_worker.
         allow_delete.store(true, Ordering::SeqCst);
         h.fake.emit(CoreEvent::TunnelChanged {
             id: "t-aaaaaa".parse::<TunnelId>().unwrap(),
@@ -2412,7 +2470,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
     }
 
     // 2. `abandoned` после сбоя PATCH + DELETE на основном хосте и успеха на запасном хосте
-    //    ставится в RetireQueue и снимается с `config.warpApiRoute` (для register и для apply create).
+    //    ставится в run_retire_worker и снимается с `config.warpApiRoute` (для register и для apply create).
     {
         let mut h = H::new("fv-abandoned-q").await;
         let reg_n = AtomicUsize::new(0);
@@ -2459,17 +2517,17 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
         let m = h.started().await;
         wait_event_reason(&mut events_rx, "ready").await;
 
-        // 2a. POST /account/register -> primary PATCH/DELETE 503 -> alt OK -> abn-1 уходит в RetireQueue.
+        // 2a. POST /account/register -> primary PATCH/DELETE 503 -> alt OK -> abn-1 уходит в run_retire_worker.
         let (s_reg, v_reg) = h.post("/api/m/freevpn/account/register", &json!({})).await;
         assert_eq!(s_reg, 200);
         assert_eq!(v_reg["id"], "alt-ok-1");
-        let del_abn1 = recv_timeout(&mut abn_del_rx, "DELETE /reg/abn-1 из RetireQueue").await;
+        let del_abn1 = recv_timeout(&mut abn_del_rx, "DELETE /reg/abn-1 из run_retire_worker").await;
         assert_eq!(del_abn1["url"], format!("{API_BASE_ALT}/reg/abn-1"));
         assert_eq!(del_abn1["interface"], "opkgtun3");
         assert_eq!(del_abn1["dns"], json!(["1.1.1.1"]));
         wait_event_reason(&mut events_rx, "account_retired").await;
 
-        // 2b. POST /apply create (reuseAccount=false) -> primary PATCH/DELETE 503 -> alt OK -> abn-2 в RetireQueue.
+        // 2b. POST /apply create (reuseAccount=false) -> primary PATCH/DELETE 503 -> alt OK -> abn-2 в run_retire_worker.
         let (s_cr, v_cr) = h
             .post(
                 "/api/m/freevpn/apply",
@@ -2483,7 +2541,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
             .await;
         assert_eq!(s_cr, 200);
         assert_eq!(v_cr["tunnelId"], "t-abnaaa");
-        let del_abn2 = recv_timeout(&mut abn_del_rx, "DELETE /reg/abn-2 из RetireQueue").await;
+        let del_abn2 = recv_timeout(&mut abn_del_rx, "DELETE /reg/abn-2 из run_retire_worker").await;
         assert_eq!(del_abn2["url"], format!("{API_BASE_ALT}/reg/abn-2"));
         assert_eq!(del_abn2["interface"], "opkgtun3");
         assert_eq!(del_abn2["dns"], json!(["1.1.1.1"]));
@@ -2700,7 +2758,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
 // Сквозные регрессии B4 и B5:
 // 1. Повторный импорт того же аккаунта во время уже летящего `DELETE /reg/{id}` отклоняется `409`,
 //    не позволяя импортировать уничтожаемую на сервере регистрацию.
-// 2. Повторный импорт аккаунта из `pendingRetire` до начала его `DELETE` в `RetireQueue`
+// 2. Повторный импорт аккаунта из `pendingRetire` до начала его `DELETE` в `run_retire_worker`
 //    полностью отменяет снятие (запрос `DELETE` для повторно импортированного аккаунта не уходит).
 // 3. Остановка модуля (`SIGTERM`) во время `PUT /account` при `POST /apply create` с платной
 //    лицензией не создаёт бесплатный туннель в ядре (`0` вызовов `POST /tunnels`), сохраняет
@@ -2734,12 +2792,15 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         let _fs = FetchServer::install(&mut h, move |req| {
             assert_eq!(req["method"], "DELETE");
             assert!(req["url"].as_str().unwrap().ends_with("/reg/race-1"));
+            // Маршрут запроса на удаление действует и на снятие регистрации.
+            assert_eq!((&req["interface"], &req["dns"]), (&json!("wg7"), &json!(["9.9.9.9"])));
             let _ = del_entered_tx.send(());
             let _ = release_rx.lock().unwrap().recv();
             (204, String::new())
         });
         let release_tx = release_tx_init;
 
+        let mut events_rx = h.hits("POST", "/events");
         let m = h.started().await;
         let sock_path = h.sock();
         let del_task = tokio::spawn(async move {
@@ -2754,7 +2815,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
                 .header("host", "localhost")
                 .header("content-type", "application/json")
                 .header(HEADER_CORE_VERSION, VERSION)
-                .body(Full::new(Bytes::from("{}")))
+                .body(Full::new(Bytes::from(r#"{"ifname":"wg7","dns":["9.9.9.9"]}"#)))
                 .unwrap();
             let resp = tx.send_request(req).await.unwrap();
             resp.status().as_u16()
@@ -2778,6 +2839,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
             .expect("таймаут account/delete")
             .unwrap();
         assert_eq!(del_status, 200);
+        wait_event_reason(&mut events_rx, "account_retired").await;
         assert_eq!(m.stop().await, exit::OK);
         let disk_done: ModuleData =
             serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
@@ -2785,8 +2847,8 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         assert!(disk_done.pending_retire.is_empty());
     }
 
-    // 2. Повторный импорт ДО запуска DELETE в RetireQueue отменяет DELETE полностью.
-    //    Третий сторожевой элемент `tail-1` в FIFO-очереди гарантирует, что RetireQueue
+    // 2. Повторный импорт ДО запуска DELETE в run_retire_worker отменяет DELETE полностью.
+    //    Третий сторожевой элемент `tail-1` в FIFO-очереди гарантирует, что run_retire_worker
     //    детерминированно прошёл мимо `reimp-1` до вызова `m.stop()`.
     {
         let mut h = H::new("fv-b4-reimport-skip").await;
@@ -2848,7 +2910,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
 
         let mut events_rx = h.hits("POST", "/events");
         let m = h.started().await;
-        recv_timeout(&mut blk_entered_rx, "пауза RetireQueue на DELETE /reg/blk-1").await;
+        recv_timeout(&mut blk_entered_rx, "пауза run_retire_worker на DELETE /reg/blk-1").await;
 
         let (s_imp, v_imp) = h
             .post("/api/m/freevpn/account/import", &json!({"raw": reimport_raw}))
@@ -2949,7 +3011,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         assert_eq!(kept.account.id, "b5-tun");
         assert_eq!(kept.account.token, "tok-b5-tun");
 
-        // После перезапуска неиспользованная регистрация b5-tun снимается через RetireQueue.
+        // После перезапуска неиспользованная регистрация b5-tun снимается через run_retire_worker.
         let (del_tx, mut del_rx) = mpsc::unbounded_channel::<String>();
         let _fs2 = FetchServer::install(&mut h, move |req| {
             if req["method"] == "DELETE" {
@@ -2976,7 +3038,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
 // Сквозная регрессия C1 / B5: `POST /account/register` с `force: true` и `relayUrl` при
 // устаревшем туннеле `reuseAccount = true` в `tunnel_accounts` не отправляет `DELETE`
 // для сохранённой платной регистрации WARP+, тогда как сторонний устаревший выделенный
-// аккаунт штатно снимается через `RetireQueue`.
+// аккаунт штатно снимается через `run_retire_worker`.
 #[tokio::test]
 async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
     let mut h = H::new("fv-c1-b5-stale").await;
@@ -3032,7 +3094,7 @@ async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
 
     let mut events_rx = h.hits("POST", "/events");
     let m = h.started().await;
-    // Дожидаемся публикации `ready`, чтобы `RetireQueue` гарантированно уже стартовала.
+    // Дожидаемся публикации `ready`, чтобы `run_retire_worker` гарантированно уже стартовала.
     wait_event_reason(&mut events_rx, "ready").await;
 
     // Оба туннеля удалены в ядре, но `tunnel.deleted` / `converge` ещё не очистили `tunnel_accounts`.
@@ -3047,7 +3109,7 @@ async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
     assert_eq!(s_reg, 200, "перевыпуск через relay обязан завершиться 200: {v_reg}");
     assert_eq!(v_reg["id"], "fresh-c1");
 
-    recv_timeout(&mut ded_del_rx, "сторожевой DELETE /reg/ded-stale из RetireQueue").await;
+    recv_timeout(&mut ded_del_rx, "сторожевой DELETE /reg/ded-stale из run_retire_worker").await;
     wait_event_reason(&mut events_rx, "account_retired").await;
     assert_eq!(m.stop().await, exit::OK);
 

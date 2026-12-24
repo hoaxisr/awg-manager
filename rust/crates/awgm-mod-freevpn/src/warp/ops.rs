@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::data::{ModuleData, same_account_identity};
+use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::warp_import::parse_account_import;
 
@@ -187,21 +187,6 @@ pub fn list_targets(
     }
 }
 
-/// Итог чистой мутации основного аккаунта вместе с выводимой из эксплуатации регистрацией.
-pub struct AccountChangeOutcome {
-    pub account: PublicWarpAccount,
-    pub retired_account: Option<WarpAccount>,
-}
-
-impl fmt::Debug for AccountChangeOutcome {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AccountChangeOutcome")
-            .field("account", &self.account)
-            .field("has_retired", &self.retired_account.is_some())
-            .finish()
-    }
-}
-
 fn same_account_content(a: &WarpAccount, b: &WarpAccount) -> bool {
     a.id == b.id
         && a.token == b.token
@@ -264,13 +249,14 @@ pub(crate) fn resolve_awg_for_conf(
     validate_awg_params(chosen)
 }
 
-/// Импорт аккаунта WARP в `ModuleData` с проверкой занятости ключа.
+/// Импорт аккаунта WARP в `ModuleData` с проверкой занятости ключа; прежняя неиспользуемая
+/// регистрация уходит в `pending_retire`.
 pub fn import_account(
     data: &mut ModuleData,
     tunnels: &[TunnelRef],
     raw: &str,
     now_unix: i64,
-) -> Result<AccountChangeOutcome, FreeVpnError> {
+) -> Result<PublicWarpAccount, FreeVpnError> {
     let mut acct = parse_account_import(raw, now_unix)?;
     check_key_free(
         tunnels,
@@ -295,16 +281,12 @@ pub fn import_account(
     data.account = Some(acct);
     data.pending_key = None;
 
-    let retired_account = old.filter(|prev| {
-        !old_in_use && prev.can_retire_remotely() && !data.is_primary_account(prev)
-    });
-    if let Some(prev) = &retired_account {
-        data.push_pending_retire(prev.clone());
+    if let Some(prev) = old
+        && !old_in_use
+    {
+        data.push_pending_retire(prev);
     }
-    Ok(AccountChangeOutcome {
-        account: public,
-        retired_account,
-    })
+    Ok(public)
 }
 
 /// Настройка пользовательского IPv4 адреса туннеля (B13–B14).
@@ -330,13 +312,13 @@ pub fn set_address(
     Ok(public)
 }
 
-/// Локальное удаление аккаунта WARP с проверкой занятости ключа (B15, B18–B19).
+/// Локальное удаление аккаунта WARP с проверкой занятости ключа (B15, B18–B19); регистрация
+/// уходит в `pending_retire`.
 pub fn delete_account(
     data: &mut ModuleData,
     tunnels: &[TunnelRef],
-) -> Result<Option<WarpAccount>, FreeVpnError> {
-    let old = data.account.clone();
-    if let Some(existing) = &old {
+) -> Result<(), FreeVpnError> {
+    if let Some(existing) = &data.account {
         check_key_free(
             tunnels,
             &data.tunnel_accounts,
@@ -345,13 +327,11 @@ pub fn delete_account(
             "удаление снимет его регистрацию у Cloudflare; сначала удалите туннели",
         )?;
     }
-    data.account = None;
     data.pending_key = None;
-    let retired = old.filter(WarpAccount::can_retire_remotely);
-    if let Some(prev) = &retired {
-        data.push_pending_retire(prev.clone());
+    if let Some(prev) = data.account.take() {
+        data.push_pending_retire(prev);
     }
-    Ok(retired)
+    Ok(())
 }
 
 /// Частичное обновление настроек `POST /config` (B37): не затирает неуказанные поля.
@@ -425,8 +405,6 @@ pub struct WarpCreatePlan {
     pub(crate) tunnel_account: WarpAccount,
     pub(crate) account_reused: bool,
     pub(crate) warnings: Vec<LicenseWarning>,
-    pub(crate) stale_tunnel_ids: BTreeSet<String>,
-    pub(crate) retired_accounts: Vec<WarpAccount>,
     pub(crate) temp_created: bool,
 }
 
@@ -480,8 +458,6 @@ impl WarpCreatePlan {
             mode: self.mode,
             tunnel_id: created.id,
             tunnel_account: self.tunnel_account,
-            stale_tunnel_ids: self.stale_tunnel_ids,
-            retired_accounts: self.retired_accounts,
             result,
         }
     }
@@ -492,26 +468,15 @@ pub struct ExecutedWarpCreate {
     mode: TargetMode,
     tunnel_id: String,
     tunnel_account: WarpAccount,
-    stale_tunnel_ids: BTreeSet<String>,
-    retired_accounts: Vec<WarpAccount>,
     result: ApplyResult,
 }
 
 impl ExecutedWarpCreate {
-    pub fn retired_accounts(&self) -> &[WarpAccount] {
-        &self.retired_accounts
-    }
-
     pub fn tunnel_id(&self) -> &str {
         &self.tunnel_id
     }
 
     pub fn commit_to_data(&self, data: &mut ModuleData) -> ApplyResult {
-        if !self.stale_tunnel_ids.is_empty() {
-            data.owned.retain(|id| !self.stale_tunnel_ids.contains(id));
-            data.tunnel_accounts
-                .retain(|ta| !self.stale_tunnel_ids.contains(&ta.tunnel_id));
-        }
         data.mark_owned(self.tunnel_id.clone());
         data.tunnel_accounts
             .retain(|ta| !(ta.tunnel_mode == self.mode && ta.tunnel_id == self.tunnel_id));
@@ -521,49 +486,8 @@ impl ExecutedWarpCreate {
             account: self.tunnel_account.clone(),
         });
         data.remove_pending_retire(&self.tunnel_account);
-        for old in &self.retired_accounts {
-            data.push_pending_retire(old.clone());
-        }
         self.result.clone()
     }
-}
-
-pub(crate) fn collect_stale_tunnels(
-    data: &ModuleData,
-    tunnels: &[TunnelRef],
-    primary: &WarpAccount,
-) -> (BTreeSet<String>, Vec<WarpAccount>) {
-    let alive: BTreeSet<&str> = tunnels.iter().map(|t| t.id.as_str()).collect();
-    let mut stale_tunnel_ids = BTreeSet::new();
-    let mut retired_accounts: Vec<WarpAccount> = Vec::new();
-    for id in &data.owned {
-        if !alive.contains(id.as_str()) {
-            stale_tunnel_ids.insert(id.clone());
-        }
-    }
-    for ta in &data.tunnel_accounts {
-        if !alive.contains(ta.tunnel_id.as_str()) {
-            stale_tunnel_ids.insert(ta.tunnel_id.clone());
-            if !ta.account.can_retire_remotely() || same_account_identity(primary, &ta.account) {
-                continue;
-            }
-            let used_by_alive = data.tunnel_accounts.iter().any(|other| {
-                alive.contains(other.tunnel_id.as_str())
-                    && same_account_identity(&other.account, &ta.account)
-            });
-            if used_by_alive {
-                continue;
-            }
-            if retired_accounts
-                .iter()
-                .any(|seen| same_account_identity(seen, &ta.account))
-            {
-                continue;
-            }
-            retired_accounts.push(ta.account.clone());
-        }
-    }
-    (stale_tunnel_ids, retired_accounts)
 }
 
 /// Проверяет и вычисляет IPv4-адрес создаваемого туннеля с проверкой занятости.
@@ -629,7 +553,6 @@ pub fn prepare_create_reuse_account(
     )?;
     let clean = validate_account_for_conf(&primary)?;
     let address_v4 = resolve_create_address_v4(&req.address_v4, &clean.address_v4, used_ipv4)?;
-    let (stale_tunnel_ids, retired_accounts) = collect_stale_tunnels(data, tunnels, &primary);
     let name = resolve_create_name(&req.name, &req.colo, data.config.auto_rename);
     Ok(WarpCreatePlan {
         mode: req.mode,
@@ -641,8 +564,6 @@ pub fn prepare_create_reuse_account(
         tunnel_account: clean,
         account_reused: true,
         warnings: Vec::new(),
-        stale_tunnel_ids,
-        retired_accounts,
         temp_created: false,
     })
 }

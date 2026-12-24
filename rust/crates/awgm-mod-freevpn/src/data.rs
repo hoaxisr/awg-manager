@@ -225,91 +225,28 @@ impl ModuleData {
         self.pending_retire.len() != before
     }
 
-    /// Сверяет `owned` и `tunnel_accounts` со списком живых туннелей ядра.
-    /// Переносит снятые выделенные аккаунты в `pending_retire` и возвращает их список.
-    pub fn reconcile_owned(&mut self, alive_tunnel_ids: &BTreeSet<String>) -> Vec<WarpAccount> {
-        let has_stale_owned = self.owned.iter().any(|id| !alive_tunnel_ids.contains(id));
-        let has_stale_ta = self
-            .tunnel_accounts
-            .iter()
-            .any(|ta| !alive_tunnel_ids.contains(&ta.tunnel_id));
-        if !has_stale_owned && !has_stale_ta {
-            return Vec::new();
-        }
-
-        self.owned.retain(|id| alive_tunnel_ids.contains(id));
-
-        let mut removed = Vec::new();
-        let mut kept = Vec::with_capacity(self.tunnel_accounts.len());
-        for ta in self.tunnel_accounts.drain(..) {
-            if alive_tunnel_ids.contains(&ta.tunnel_id) {
-                kept.push(ta);
-            } else {
-                removed.push(ta.account);
-            }
-        }
-        self.tunnel_accounts = kept;
-        let retired = self.collect_retirable(removed);
-        for acct in &retired {
-            self.push_pending_retire(acct.clone());
-        }
-        retired
+    /// Сверяет `owned` и `tunnel_accounts` со списком живых туннелей ядра; `true` — в
+    /// `pending_retire` появились аккаунты исчезнувших туннелей.
+    pub fn reconcile_owned(&mut self, alive_tunnel_ids: &BTreeSet<String>) -> bool {
+        self.drop_tunnels(|id| !alive_tunnel_ids.contains(id))
     }
 
-    /// Удаляет ссылки на туннель по событию `tunnel.deleted`.
-    /// Переносит снятые выделенные аккаунты в `pending_retire` и возвращает
-    /// `(изменились_ли_данные, аккаунты_к_снятию_регистрации)`.
-    pub fn remove_deleted_tunnel(&mut self, tunnel_id: &str) -> (bool, Vec<WarpAccount>) {
-        let id = tunnel_id.trim();
-        if id.is_empty() {
-            return (false, Vec::new());
-        }
-        let had_owned = self.owned.iter().any(|item| item == id);
-        let had_ta = self.tunnel_accounts.iter().any(|ta| ta.tunnel_id == id);
-        if !had_owned && !had_ta {
-            return (false, Vec::new());
-        }
-
-        self.owned.retain(|item| item != id);
-        let mut removed = Vec::new();
-        let mut kept = Vec::with_capacity(self.tunnel_accounts.len());
-        for ta in self.tunnel_accounts.drain(..) {
-            if ta.tunnel_id == id {
-                removed.push(ta.account);
-            } else {
-                kept.push(ta);
-            }
-        }
-        self.tunnel_accounts = kept;
-        let retired = self.collect_retirable(removed);
-        for acct in &retired {
-            self.push_pending_retire(acct.clone());
-        }
-        (true, retired)
+    /// Удаляет ссылки на туннель по событию `tunnel.deleted`; результат — как у [`Self::reconcile_owned`].
+    pub fn remove_deleted_tunnel(&mut self, tunnel_id: &str) -> bool {
+        self.drop_tunnels(|id| id == tunnel_id)
     }
 
-    fn collect_retirable(&self, candidates: Vec<WarpAccount>) -> Vec<WarpAccount> {
-        let mut out: Vec<WarpAccount> = Vec::new();
-        for acct in candidates {
-            if !acct.can_retire_remotely() {
-                continue;
-            }
-            if self.is_primary_account(&acct) {
-                continue;
-            }
-            if self
-                .tunnel_accounts
-                .iter()
-                .any(|ta| same_account_identity(&ta.account, &acct))
-            {
-                continue;
-            }
-            if out.iter().any(|seen| same_account_identity(seen, &acct)) {
-                continue;
-            }
-            out.push(acct);
+    fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {
+        self.owned.retain(|id| !gone(id));
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
+            .into_iter()
+            .partition(|ta| gone(&ta.tunnel_id));
+        self.tunnel_accounts = kept;
+        let mut added = false;
+        for ta in removed {
+            added |= self.push_pending_retire(ta.account);
         }
-        out
+        added
     }
 }
 

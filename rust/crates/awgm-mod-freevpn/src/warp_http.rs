@@ -41,13 +41,6 @@ pub struct RegisterParams<'a> {
     pub route: Option<(String, Vec<String>)>,
 }
 
-/// Итог регистрации / перевыпуска основного слота WARP (новая запись уже сохранена на диске).
-pub struct RegisterOutcome {
-    pub account: PublicWarpAccount,
-    pub retired_account: Option<WarpAccount>,
-    pub abandoned: Vec<WarpAccount>,
-}
-
 /// Входные параметры создания нового туннеля с выделенной регистрацией (`reuseAccount=false`).
 pub struct CreateNewParams<'a> {
     pub tunnels: &'a [TunnelRef],
@@ -455,7 +448,7 @@ async fn register_new_persisted(
     fetch: &FetchClient,
     store: &StoreHandle<ModuleData>,
     input: NewRegInput<'_>,
-) -> Result<(WarpAccount, Vec<WarpAccount>), (FreeVpnError, Vec<WarpAccount>, bool)> {
+) -> Result<WarpAccount, (FreeVpnError, Vec<WarpAccount>, bool)> {
     let state = NewRegState {
         abandoned: Mutex::new(Vec::new()),
         wrote_disk: AtomicBool::new(false),
@@ -497,7 +490,9 @@ async fn register_new_persisted(
         .unwrap_or_else(|e| e.into_inner());
     let wrote = state.wrote_disk.load(Ordering::Relaxed);
     match res {
-        Ok(account) => Ok((account, abandoned_list)),
+        // Неснятые черновики прежних хостов уже в `pendingRetire` — их перенёс туда
+        // `persist_target_account`.
+        Ok(account) => Ok(account),
         Err(api_err) => {
             if let Ok(mut slot) = storage_err.lock()
                 && let Some(err) = slot.take()
@@ -795,12 +790,13 @@ async fn promote_primary_account(
     next: WarpAccount,
     retire_old: Option<WarpAccount>,
     alive_tunnels: Option<BTreeSet<String>>,
-) -> Result<Vec<WarpAccount>, FreeVpnError> {
+) -> Result<(), FreeVpnError> {
     update_store(store, move |d| {
         // Сверяем устаревшие туннели до замены основного слота, чтобы сохранённая по B5
         // прежняя регистрация не попала в `pending_retire` из устаревшей записи `tunnel_accounts`.
-        let extra_retired =
-            alive_tunnels.map_or_else(Vec::new, |alive| d.reconcile_owned(&alive));
+        if let Some(alive) = alive_tunnels {
+            d.reconcile_owned(&alive);
+        }
         d.remove_pending_retire(&next);
         d.account = Some(next);
         d.pending_register = None;
@@ -808,7 +804,7 @@ async fn promote_primary_account(
         if let Some(prev) = retire_old {
             d.push_pending_retire(prev);
         }
-        Ok(extra_retired)
+        Ok(())
     })
     .await
 }
@@ -826,18 +822,14 @@ pub async fn register_account(
     fetch: &FetchClient,
     store: &StoreHandle<ModuleData>,
     params: RegisterParams<'_>,
-) -> Result<RegisterOutcome, FreeVpnError> {
+) -> Result<PublicWarpAccount, FreeVpnError> {
     let relay_base = warp::normalize_relay_base_url(&params.req.relay_url)?;
     let data = read_store(store);
     let old = data.account.clone();
     if let Some(existing) = &old
         && !params.req.force
     {
-        return Ok(RegisterOutcome {
-            account: existing.to_public(),
-            retired_account: None,
-            abandoned: Vec::new(),
-        });
+        return Ok(existing.to_public());
     }
     if let Some(existing) = &old {
         warp::check_key_free(
@@ -966,11 +958,7 @@ pub async fn register_account(
                     Ok(())
                 })
                 .await?;
-                return Ok(RegisterOutcome {
-                    account: public,
-                    retired_account: None,
-                    abandoned: Vec::new(),
-                });
+                return Ok(public);
             }
             Err(err) if err.is_not_found() => {
                 // Регистрация удалена у Cloudflare — снимаем pendingKey и создаём новую регистрацию.
@@ -1012,7 +1000,7 @@ pub async fn register_account(
     }
 
     let reg_bases = &bases[start_base_idx..];
-    let (mut fresh, mut abandoned) = match register_new_persisted(
+    let mut fresh = match register_new_persisted(
         fetch,
         store,
         NewRegInput {
@@ -1084,14 +1072,8 @@ pub async fn register_account(
                     // PUT уже принят Cloudflare: фиксируем новый аккаунт с ключом лицензии
                     // в основном слоте до подтверждения GET.
                     warp::apply_license_meta(&mut fresh, &existing.license, None);
-                    let extra_retired = promote_primary_account(
-                        store,
-                        fresh.clone(),
-                        retire_candidate.clone(),
-                        alive_tunnels,
-                    )
-                    .await?;
-                    abandoned.extend(extra_retired);
+                    promote_primary_account(store, fresh.clone(), retire_candidate, alive_tunnels)
+                        .await?;
 
                     let get_meta = verify_license_meta(
                         fetch,
@@ -1110,11 +1092,7 @@ pub async fn register_account(
                         })
                         .await?;
                     }
-                    return Ok(RegisterOutcome {
-                        account: fresh.to_public(),
-                        retired_account: retire_candidate,
-                        abandoned,
-                    });
+                    return Ok(fresh.to_public());
                 }
                 Err(err) if err.is_cancelled() => {
                     // Остановка модуля во время переноса лицензии: сохраняем прежний рабочий
@@ -1141,20 +1119,8 @@ pub async fn register_account(
         retire_candidate
     };
     let public = fresh.to_public();
-    let extra_retired = promote_primary_account(
-        store,
-        fresh,
-        retired_account.clone(),
-        alive_tunnels,
-    )
-    .await?;
-    abandoned.extend(extra_retired);
-
-    Ok(RegisterOutcome {
-        account: public,
-        retired_account,
-        abandoned,
-    })
+    promote_primary_account(store, fresh, retired_account, alive_tunnels).await?;
+    Ok(public)
 }
 
 /// Двухфазная привязка лицензии WARP+ (пустой ключ — ошибка 400, как в 2.x).
@@ -1227,7 +1193,7 @@ pub async fn prepare_create_new_account(
     fetch: &FetchClient,
     store: &StoreHandle<ModuleData>,
     params: CreateNewParams<'_>,
-) -> Result<(WarpCreatePlan, Vec<WarpAccount>), FreeVpnError> {
+) -> Result<WarpCreatePlan, FreeVpnError> {
     let req = params.req;
     warp::valid_endpoint(&req.endpoint)?;
     if req.action != "create" {
@@ -1250,11 +1216,9 @@ pub async fn prepare_create_new_account(
     let address_v4 =
         warp::resolve_create_address_v4(&req.address_v4, &primary.address_v4, params.used_ipv4)?;
     let name = warp::resolve_create_name(&req.name, &req.colo, data.config.auto_rename);
-    let (stale_tunnel_ids, retired_accounts) =
-        warp::collect_stale_tunnels(&data, params.tunnels, &primary);
 
     let bases = bases_for_request_relay("");
-    let (mut fresh, abandoned) = match register_new_persisted(
+    let mut fresh = match register_new_persisted(
         fetch,
         store,
         NewRegInput {
@@ -1383,23 +1347,18 @@ pub async fn prepare_create_new_account(
             return Err(err);
         }
     };
-    Ok((
-        WarpCreatePlan {
-            mode: req.mode,
-            name,
-            address_v4,
-            protocol,
-            awg,
-            endpoint: req.endpoint.trim().to_owned(),
-            tunnel_account: clean_fresh,
-            account_reused: false,
-            warnings,
-            stale_tunnel_ids,
-            retired_accounts,
-            temp_created: true,
-        },
-        abandoned,
-    ))
+    Ok(WarpCreatePlan {
+        mode: req.mode,
+        name,
+        address_v4,
+        protocol,
+        awg,
+        endpoint: req.endpoint.trim().to_owned(),
+        tunnel_account: clean_fresh,
+        account_reused: false,
+        warnings,
+        temp_created: true,
+    })
 }
 
 /// Пытается снять временную регистрацию плана создания у Cloudflare; возвращает `true`,

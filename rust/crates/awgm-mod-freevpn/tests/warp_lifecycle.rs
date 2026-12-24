@@ -331,7 +331,7 @@ async fn warp_b1_b2_b4_register_flow_and_malformed_rollback() {
     )
     .await
     .unwrap();
-    assert_eq!(outcome.account.id, "dev-1");
+    assert_eq!(outcome.id, "dev-1");
     let after_ok = read_store(&store);
     assert!(after_ok.pending_register.is_none());
     let saved = after_ok.account.unwrap();
@@ -424,7 +424,7 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
         )
         .await
         .unwrap_or_else(|e| panic!("случай {label} обязан перейти на alt: {e}"));
-        assert_eq!(out.account.id, "alt-dev");
+        assert_eq!(out.id, "alt-dev");
         assert_eq!(
             read_store(&store).account.unwrap().token_origin,
             TokenOrigin::Official,
@@ -465,7 +465,7 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
         awg: None,
         reuse_account: false,
     };
-    let (plan, abandoned) = warp_http::prepare_create_new_account(
+    let plan = warp_http::prepare_create_new_account(
         cfetch.client(),
         &cstore,
         CreateNewParams {
@@ -479,7 +479,6 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
     )
     .await
     .unwrap();
-    assert!(abandoned.is_empty());
     assert_eq!(plan.tunnel_account().id, "tun-alt");
     assert_eq!(plan.name(), "WARP HEL");
     assert_eq!(cfetch.calls().len(), 2);
@@ -552,7 +551,7 @@ async fn warp_item5_patch_failure_rolls_back_then_falls_back_to_alt() {
     )
     .await
     .unwrap();
-    assert_eq!(out.account.id, "alt-ok");
+    assert_eq!(out.id, "alt-ok");
     let calls = fetch.calls();
     assert_eq!(calls.len(), 4);
     assert_eq!(
@@ -724,10 +723,10 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     )
     .await
     .unwrap();
-    assert_eq!(rot_out.account.id, "old-1");
-    assert_eq!(rot_out.account.public_key, expected_new_pub);
-    assert_eq!(rot_out.account.address_v4, "172.16.0.9");
-    assert!(rot_out.account.warp_plus);
+    assert_eq!(rot_out.id, "old-1");
+    assert_eq!(rot_out.public_key, expected_new_pub);
+    assert_eq!(rot_out.address_v4, "172.16.0.9");
+    assert!(rot_out.warp_plus);
     let after1 = read_disk_data(&p1);
     assert!(after1.pending_key.is_none());
     assert_eq!(after1.account.unwrap().license, "PAID-LIC-123");
@@ -847,7 +846,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     )
     .await
     .unwrap();
-    assert_eq!(retry_out.account.public_key, ambig_pub);
+    assert_eq!(retry_out.public_key, ambig_pub);
     let after3 = read_disk_data(&p3);
     assert_eq!(after3.account.unwrap().public_key, ambig_pub);
     assert!(after3.pending_key.is_none());
@@ -1092,7 +1091,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     )
     .await
     .unwrap();
-    assert_eq!(out_3d.account.id, "fresh-after-404");
+    assert_eq!(out_3d.id, "fresh-after-404");
     let after3d = read_disk_data(&p3d);
     assert!(after3d.pending_key.is_none());
     assert_eq!(after3d.account.unwrap().id, "fresh-after-404");
@@ -1138,11 +1137,11 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     )
     .await
     .unwrap();
-    assert_eq!(kept.account.id, "new-1");
-    assert_eq!(kept.account.address_v4, "172.16.0.9");
-    assert!(!kept.account.warp_plus);
-    assert!(kept.retired_account.is_none());
+    assert_eq!(kept.id, "new-1");
+    assert_eq!(kept.address_v4, "172.16.0.9");
+    assert!(!kept.warp_plus);
     let disk4 = read_disk_data(&p4);
+    assert_eq!(disk4.pending_retire, []);
     assert_eq!(disk4.account.unwrap().id, "new-1");
     assert!(disk4.pending_register.is_none());
     assert!(disk4.pending_key.is_none());
@@ -1153,7 +1152,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
 
     // 5. Успешный перенос лицензии и сохранение custom_ipv4.
     let s5 = TmpDir::new("fv-b5-ok-s");
-    let (_p5, st5) = open_store(
+    let (p5, st5) = open_store(
         &s5,
         Some(&ModuleData {
             account: Some(old),
@@ -1194,11 +1193,11 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     )
     .await
     .unwrap();
-    assert_eq!(out_ok.account.id, "new-2");
-    assert_eq!(out_ok.account.address_v4, "172.16.0.9");
-    assert!(out_ok.account.warp_plus);
-    assert!(!out_ok.account.license_unverified);
-    assert!(out_ok.retired_account.is_none(), "old уже вернул 404");
+    assert_eq!(out_ok.id, "new-2");
+    assert_eq!(out_ok.address_v4, "172.16.0.9");
+    assert!(out_ok.warp_plus);
+    assert!(!out_ok.license_unverified);
+    assert_eq!(read_disk_data(&p5).pending_retire, [], "old уже вернул 404");
 }
 
 // B6, B7: relay validation скрывает URL, режет запрещённые литеральные IP и localhost,
@@ -1278,14 +1277,16 @@ async fn warp_b6_b7_relay_guard_and_no_token_leak() {
     )
     .await
     .unwrap();
-    let saved = read_store(&store).account.unwrap();
+    let data = read_store(&store);
+    let saved = data.account.as_ref().unwrap();
     assert_eq!(
         saved.token_origin,
         TokenOrigin::CustomRelay("https://relay.example/v0a4005".to_owned())
     );
-    assert_eq!(out.account.token_origin, PublicTokenOrigin::Relay);
-    assert!(
-        out.retired_account.is_none(),
+    assert_eq!(out.token_origin, PublicTokenOrigin::Relay);
+    assert_eq!(
+        data.pending_retire,
+        [],
         "прежняя регистрация с лицензией не снимается при переходе на relay (B5)"
     );
     assert_eq!(fetch.calls().len(), 1, "лицензия не отправляется на relay");
@@ -1301,10 +1302,10 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
     );
     let mut data = ModuleData::default();
     let outcome = warp::import_account(&mut data, &[], &toml_raw, 500).unwrap();
-    assert!(outcome.account.has_token);
-    assert!(outcome.account.imported);
-    assert_eq!(outcome.account.public_key, pub_k);
-    assert_eq!(outcome.account.token_origin, PublicTokenOrigin::Official);
+    assert!(outcome.has_token);
+    assert!(outcome.imported);
+    assert_eq!(outcome.public_key, pub_k);
+    assert_eq!(outcome.token_origin, PublicTokenOrigin::Official);
 
     // Привязка лицензии на импортированном аккаунте с токеном идёт в Cloudflare API.
     let dir = TmpDir::new("fv-imp-s");
@@ -1333,11 +1334,11 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
     assert!(pub_card.warp_plus);
     assert!(!pub_card.license_unverified);
 
-    // Удаление импортированного аккаунта с токеном возвращает его для DELETE /reg/{id}.
+    // Удаление импортированного аккаунта с токеном ставит его в очередь на DELETE /reg/{id}.
     let mut after = read_store(&store);
-    let retired = warp::delete_account(&mut after, &[])
-        .unwrap()
-        .expect("должен вернуться к снятию");
+    warp::delete_account(&mut after, &[]).unwrap();
+    assert!(after.account.is_none());
+    let retired = after.pending_retire.pop().expect("аккаунт обязан ждать снятия");
     assert_eq!(retired.id, "imp-dev-1");
     let del_fetch = FakeFetch::new("fv-imp-del-f", |call| {
         assert_eq!(call.method, "DELETE");
@@ -1354,8 +1355,8 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
         "[Interface]\nPrivateKey = {priv_k}\nAddress = 172.16.0.4/32\n[Peer]\nPublicKey = {WARP_PEER_PUBLIC_KEY}\n"
     );
     let conf_out = warp::import_account(&mut after, &[], &conf_raw, 600).unwrap();
-    assert!(!conf_out.account.has_token);
-    assert_eq!(conf_out.account.token_origin, PublicTokenOrigin::Unknown);
+    assert!(!conf_out.has_token);
+    assert_eq!(conf_out.token_origin, PublicTokenOrigin::Unknown);
 
     let tdir = TmpDir::new("fv-imp-tokless-s");
     let (_tp, tstore) = open_store(&tdir, Some(&after));
@@ -1366,7 +1367,9 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "freevpn.token_required");
-    assert!(warp::delete_account(&mut after, &[]).unwrap().is_none());
+    warp::delete_account(&mut after, &[]).unwrap();
+    assert!(after.account.is_none());
+    assert_eq!(after.pending_retire, []);
 
     // Несоответствующая пара ключей отклоняется 400.
     let (_, other_pub) = warp::keypair_from_secret_bytes([14u8; 32]);
@@ -1494,7 +1497,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         awg: None,
         reuse_account: false,
     };
-    let (plan, _) = warp_http::prepare_create_new_account(
+    let plan = warp_http::prepare_create_new_account(
         warn_fetch.client(),
         &st3,
         CreateNewParams {
@@ -1915,8 +1918,8 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     assert_eq!(res, Err(FetchError::Cancelled));
 }
 
-// B62: reconcile_owned и remove_deleted_tunnel возвращают выделенные аккаунты
-// удалённых туннелей, но НЕ возвращают аккаунт основного слота (reuseAccount=true).
+// B62: reconcile_owned и remove_deleted_tunnel переносят в `pending_retire` выделенные аккаунты
+// удалённых туннелей, но НЕ аккаунт основного слота (reuseAccount=true).
 #[test]
 fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
     let primary = sample_official_account("primary-1", "tok-p", [20u8; 32]);
@@ -1945,26 +1948,23 @@ fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
         ..ModuleData::default()
     };
 
-    let (changed, retired1) = data.remove_deleted_tunnel("t-aaaaaa");
-    assert!(changed);
-    assert_eq!(retired1.len(), 1);
-    assert_eq!(retired1[0].id, "ded-1");
+    assert!(data.remove_deleted_tunnel("t-aaaaaa"));
+    assert_eq!(data.owned, ["t-aaaaab", "t-aaaaac"]);
+    assert_eq!(data.tunnel_accounts.len(), 2);
 
-    let (changed2, retired2) = data.remove_deleted_tunnel("t-aaaaab");
-    assert!(changed2);
-    assert!(retired2.is_empty());
+    assert!(!data.remove_deleted_tunnel("t-aaaaab"));
+    assert_eq!(data.owned, ["t-aaaaac"]);
 
     let alive = std::collections::BTreeSet::new();
-    let retired3 = data.reconcile_owned(&alive);
-    assert_eq!(retired3.len(), 1);
-    assert_eq!(retired3[0].id, "ded-2");
+    assert!(data.reconcile_owned(&alive));
     assert!(data.owned.is_empty());
     assert!(data.tunnel_accounts.is_empty());
     // Выведенные из эксплуатации аккаунты сохранены в pending_retire до подтверждённого DELETE,
     // а основной слот туда не попадает.
     let pending_ids: Vec<&str> = data.pending_retire.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(pending_ids, vec!["ded-1", "ded-2"]);
-    assert!(data.remove_pending_retire(&retired1[0]));
+    let ded1 = data.pending_retire[0].clone();
+    assert!(data.remove_pending_retire(&ded1));
     assert_eq!(data.pending_retire.len(), 1);
     assert_eq!(data.pending_retire[0].id, "ded-2");
 
@@ -2056,9 +2056,9 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     )
     .await
     .unwrap();
-    assert_eq!(out1.account.id, "new-bl3-1");
-    assert!(out1.account.warp_plus);
-    assert!(!out1.account.license_unverified);
+    assert_eq!(out1.id, "new-bl3-1");
+    assert!(out1.warp_plus);
+    assert!(!out1.license_unverified);
     let saved1 = read_disk_data(&p1).account.unwrap();
     assert_eq!(saved1.license, "PAID-CARRY-BL3");
     assert!(saved1.warp_plus);
@@ -2110,9 +2110,9 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     )
     .await
     .unwrap();
-    assert_eq!(out2.account.id, "new-bl3-2");
-    assert!(out2.account.license_unverified);
-    assert!(!out2.account.warp_plus);
+    assert_eq!(out2.id, "new-bl3-2");
+    assert!(out2.license_unverified);
+    assert!(!out2.warp_plus);
     let saved2 = read_disk_data(&p2).account.unwrap();
     assert_eq!(saved2.license, "PAID-CARRY-BL3");
     assert!(saved2.license_unverified);
@@ -2163,7 +2163,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
         awg: None,
         reuse_account: false,
     };
-    let (plan3, _) = warp_http::prepare_create_new_account(
+    let plan3 = warp_http::prepare_create_new_account(
         f3.client(),
         &st3,
         CreateNewParams {
@@ -2206,7 +2206,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
             _ => panic!("неожиданный вызов: {call:?}"),
         }
     });
-    let (plan4, _) = warp_http::prepare_create_new_account(
+    let plan4 = warp_http::prepare_create_new_account(
         f4.client(),
         &st4,
         CreateNewParams {
@@ -2493,18 +2493,16 @@ async fn warp_b1_distinct_keys_on_failover_and_id_based_pending_retire() {
     )
     .await
     .unwrap();
-    assert_eq!(out1.account.id, "alt-good");
-    assert_eq!(out1.abandoned.len(), 1);
-    assert_eq!(out1.abandoned[0].id, "abn-prim");
-    assert_ne!(
-        out1.abandoned[0].public_key, out1.account.public_key,
-        "брошенная и успешная регистрации на разных хостах обязаны иметь разные ключи"
-    );
+    assert_eq!(out1.id, "alt-good");
     let disk1 = read_disk_data(&p1);
     assert_eq!(disk1.account.unwrap().id, "alt-good");
     assert_eq!(disk1.pending_retire.len(), 1);
     assert_eq!(disk1.pending_retire[0].id, "abn-prim");
     assert_eq!(disk1.pending_retire[0].token, "tok-abn-p");
+    assert_ne!(
+        disk1.pending_retire[0].public_key, out1.public_key,
+        "брошенная и успешная регистрации на разных хостах обязаны иметь разные ключи"
+    );
 
     // 2. Оба хоста упали на PATCH+DELETE: оба токена сохраняются и после сведения оба в pending_retire.
     let d2 = TmpDir::new("fv-b1-both-fail-s");
@@ -2780,15 +2778,15 @@ async fn warp_unwritten_draft_with_failed_delete_is_saved() {
     assert_eq!((kept.id.as_str(), kept.token.as_str()), ("lost", "tok-lost"));
 }
 
-// Регрессия B4: `collect_stale_tunnels` не включает аккаунт, занятый другим живым туннелем,
-// и дедуплицирует `retired_accounts`.
+// Регрессия B4: `reconcile_owned` не ставит на снятие аккаунт, занятый другим живым туннелем,
+// и не дублирует аккаунт двух исчезнувших туннелей.
 #[test]
 fn warp_b4_stale_tunnels_keep_live_shared_account_and_dedup() {
     let primary = sample_official_account("prim-b4", "tok-pb4", [47u8; 32]);
     let shared_live = sample_official_account("shared-live", "tok-sl", [48u8; 32]);
     let dup_dead = sample_official_account("dup-dead", "tok-dd", [49u8; 32]);
 
-    let data = ModuleData {
+    let mut data = ModuleData {
         account: Some(primary),
         owned: vec![
             "t-live22".into(),
@@ -2820,59 +2818,10 @@ fn warp_b4_stale_tunnels_keep_live_shared_account_and_dedup() {
         ],
         ..ModuleData::default()
     };
-    let alive_tunnels = [TunnelRef {
-        mode: TargetMode::Kernel,
-        id: "t-live22".to_owned(),
-        name: "WARP Live".to_owned(),
-        iface: String::new(),
-        endpoint: "162.159.192.1:2408".to_owned(),
-        address_v4: "172.16.0.9".to_owned(),
-        local_public_key: String::new(),
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        is_warp: true,
-        owned: true,
-        running: true,
-        protected: false,
-        protect_reason: String::new(),
-    }];
-    let req = ApplyRequest {
-        action: "create".to_owned(),
-        endpoint: "162.159.192.2:2408".to_owned(),
-        colo: String::new(),
-        mode: TargetMode::Kernel,
-        target_id: String::new(),
-        name: "WARP New".to_owned(),
-        address_v4: String::new(),
-        protocol: "awg".to_owned(),
-        awg: None,
-        reuse_account: true,
-    };
-    let plan = warp::prepare_create_reuse_account(&data, &alive_tunnels, &[], &req).unwrap();
-    let executed = plan.finish(TunnelRef {
-        mode: TargetMode::Kernel,
-        id: "t-new222".to_owned(),
-        name: "WARP New".to_owned(),
-        iface: String::new(),
-        endpoint: "162.159.192.2:2408".to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        local_public_key: String::new(),
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        is_warp: true,
-        owned: true,
-        running: false,
-        protected: false,
-        protect_reason: String::new(),
-    });
-    let retired_ids: Vec<&str> = executed
-        .retired_accounts()
-        .iter()
-        .map(|a| a.id.as_str())
-        .collect();
-    assert_eq!(
-        retired_ids,
-        ["dup-dead"],
-        "живой аккаунт shared-live не должен попадать в retired_accounts, а dup-dead обязан быть без дублей"
-    );
+    assert!(data.reconcile_owned(&["t-live22".to_owned()].into()));
+    let retired_ids: Vec<&str> = data.pending_retire.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(retired_ids, ["dup-dead"]);
+    assert_eq!(data.owned, ["t-live22"]);
 }
 
 // Регрессия B5: остановка модуля (`Cancelled`) во время переноса лицензии (`PUT /account` или
@@ -3002,13 +2951,13 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
 }
 
 // Регрессия C1 / B5: при `force: true` и наличии устаревшего туннеля с `reuseAccount = true`
-// в `tunnel_accounts` сохраняемая по B5 платная регистрация не попадает ни в `pending_retire`,
-// ни в `abandoned`, тогда как сторонние устаревшие выделенные туннели и бесплатный прежний
+// в `tunnel_accounts` сохраняемая по B5 платная регистрация не попадает в `pending_retire`,
+// тогда как сторонние устаревшие выделенные туннели и бесплатный прежний
 // аккаунт продолжают штатно ставиться на снятие.
 #[tokio::test]
 async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
     // 1. B5 через relayUrl: платный `old-paid` (устаревший `t-dead22`) остаётся без DELETE,
-    //    а сторонний устаревший выделенный `ded-stale` (`t-ded222`) попадает в `abandoned` и `pending_retire`.
+    //    а сторонний устаревший выделенный `ded-stale` (`t-ded222`) попадает в `pending_retire`.
     {
         let mut old_paid = sample_official_account("old-paid", "tok-old-paid", [53u8; 32]);
         old_paid.warp_plus = true;
@@ -3063,17 +3012,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         .await
         .unwrap();
 
-        assert_eq!(out.account.id, "fresh-1");
-        assert!(
-            out.retired_account.is_none(),
-            "по B5 прежняя платная регистрация не должна ставиться в retired_account"
-        );
-        let abn_ids: Vec<&str> = out.abandoned.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(
-            abn_ids,
-            ["ded-stale"],
-            "в abandoned должен попасть только сторонний ded-stale, без old-paid"
-        );
+        assert_eq!(out.id, "fresh-1");
         let disk = read_disk_data(&path);
         assert_eq!(disk.account.unwrap().id, "fresh-1");
         assert!(disk.owned.is_empty());
@@ -3087,7 +3026,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
     }
 
     // 2. B5 после PATCH 404 + PUT /account 403 (DeviceLimit) с устаревшим `t-dead22`:
-    //    `old-404` не дублируется в `abandoned` и `pending_retire`.
+    //    `old-404` не попадает в `pending_retire`.
     {
         let mut old_404 = sample_official_account("old-404", "tok-old-404", [56u8; 32]);
         old_404.warp_plus = true;
@@ -3143,9 +3082,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         .await
         .unwrap();
 
-        assert_eq!(out.account.id, "fresh-2");
-        assert!(out.retired_account.is_none());
-        assert!(out.abandoned.is_empty());
+        assert_eq!(out.id, "fresh-2");
         let disk = read_disk_data(&path);
         assert_eq!(disk.account.unwrap().id, "fresh-2");
         assert!(disk.owned.is_empty());
@@ -3154,7 +3091,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
     }
 
     // 3. Контрольная ветка (бесплатный аккаунт `keep_old == false` + устаревший `t-dead22`):
-    //    `t-dead22` очищается, а прежний `old-free` штатно попадает в `retired_account` и `pending_retire`.
+    //    `t-dead22` очищается, а прежний `old-free` штатно попадает в `pending_retire`.
     {
         let old_free = sample_official_account("old-free", "tok-old-free", [58u8; 32]);
         let dir = TmpDir::new("fv-c1-free-s");
@@ -3197,12 +3134,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         .await
         .unwrap();
 
-        assert_eq!(out.account.id, "fresh-3");
-        assert_eq!(
-            out.retired_account.as_ref().map(|a| a.id.as_str()),
-            Some("old-free")
-        );
-        assert!(out.abandoned.is_empty());
+        assert_eq!(out.id, "fresh-3");
         let disk = read_disk_data(&path);
         assert_eq!(disk.account.unwrap().id, "fresh-3");
         assert!(disk.owned.is_empty());

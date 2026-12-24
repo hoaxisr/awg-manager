@@ -21,13 +21,13 @@ pub use conf::{
     normalize_awg_params, normalize_config, normalize_content_padding, validate_awg_params,
 };
 pub use ops::{
-    AccountChangeOutcome, ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap,
+    ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap,
     SwapOptions, WarpCreatePlan, apply_config_patch, check_address_available,
     check_owned_warp_target_exact, delete_account, import_account, list_targets,
     prepare_create_reuse_account, set_address,
 };
 pub(crate) use ops::{
-    check_key_free, collect_stale_tunnels, resolve_awg_for_conf, resolve_create_address_v4,
+    check_key_free, resolve_awg_for_conf, resolve_create_address_v4,
     resolve_create_name, validate_account_for_conf,
 };
 pub(crate) use validate::{

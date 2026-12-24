@@ -41,6 +41,9 @@ pub const NAME: &str = "freevpn";
 pub const RESOURCE_STATE: &str = "freevpn.state";
 pub const STATUS_PATH: &str = "/api/m/freevpn/status";
 
+/// Маршрут запросов к Cloudflare: интерфейс ядра и DNS; `None` — из `config.warpApiRoute`.
+pub(crate) type Route = Option<(String, Vec<String>)>;
+
 #[derive(Clone)]
 pub struct St {
     pub(crate) store: StoreHandle<ModuleData>,
@@ -48,7 +51,7 @@ pub struct St {
     pub(crate) ready: Arc<AtomicBool>,
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
-    retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<WarpAccount>>>>,
+    retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
 }
@@ -98,7 +101,7 @@ impl St {
         update_store(&self.store, f).await
     }
 
-    pub(crate) fn set_retire_tx(&self, tx: Option<mpsc::UnboundedSender<WarpAccount>>) {
+    pub(crate) fn set_retire_tx(&self, tx: Option<mpsc::UnboundedSender<Route>>) {
         if let Ok(mut guard) = self.retire_tx.lock() {
             *guard = tx;
         }
@@ -114,27 +117,23 @@ impl St {
         self.op_tx.lock().ok().and_then(|guard| guard.clone())
     }
 
-    pub(crate) fn enqueue_retire(&self, account: WarpAccount) {
+    /// Сигнал снять всё из `pending_retire`. Снятие остановлено — записи остаются на диске до
+    /// следующего запуска модуля.
+    pub(crate) fn wake_retire(&self, route: Route) {
         if let Ok(guard) = self.retire_tx.lock()
             && let Some(tx) = guard.as_ref()
         {
-            if tx.send(account).is_err() {
-                log::warn("очередь снятия регистраций WARP закрыта; снятие отложено");
-            }
-        } else {
-            log::warn("очередь снятия регистраций WARP не запущена; снятие отложено");
+            let _ = tx.send(route);
         }
     }
 
-    /// Единый безопасный путь снятия регистрации вне `op_lock` (общий для `RetireQueue` и HTTP-хвостов):
-    /// атомарно проверяет в задаче хранилища, что запись не стала рабочим аккаунтом или аккаунтом
-    /// живого туннеля и всё ещё находится в `pending_retire`, помечает ID как снимаемый на время
-    /// сетевого `DELETE`, и убирает из `pending_retire` только после подтверждённого 2xx / 404.
+    /// Снимает одну регистрацию вне `op_lock`: атомарно проверяет в задаче хранилища, что запись не
+    /// стала рабочим аккаунтом или аккаунтом живого туннеля и всё ещё находится в `pending_retire`,
+    /// помечает ID как снимаемый на время сетевого `DELETE`, и убирает из `pending_retire` только после подтверждённого 2xx / 404.
     pub(crate) async fn retire_pending_account(
         &self,
         account: &WarpAccount,
-        explicit_route: Option<(String, Vec<String>)>,
-        context: &str,
+        explicit_route: Route,
     ) -> bool {
         if self.fetch.is_stopped() || !account.can_retire_remotely() {
             return false;
@@ -151,12 +150,10 @@ impl St {
                     return Ok(None);
                 }
                 let id = check.id.trim().to_owned();
-                {
-                    let mut set = retiring.lock().unwrap_or_else(|e| e.into_inner());
-                    if !set.insert(id.clone()) {
-                        return Ok(None);
-                    }
-                }
+                retiring
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id.clone());
                 let route = effective_warp_route(explicit_route, &d.config);
                 Ok(Some((
                     RetireInFlightGuard {
@@ -171,6 +168,7 @@ impl St {
             return false;
         };
 
+        let context = "регистрация WARP не снята удалённо";
         if !warp_http::retire_account_confirmed(&self.fetch, account, route, context).await {
             return false;
         }
@@ -355,15 +353,14 @@ async fn reconcile_pending_if_any(
 ) -> Result<(), FreeVpnError> {
     if data.pending_create.is_some() || data.pending_register.is_some() {
         let snap_rec = snapshot.clone();
-        let retired = st
+        let fresh = st
             .update(move |d| {
-                let mut out = module::reconcile_pending_create(d, &snap_rec);
-                out.extend(module::reconcile_pending_register(d));
-                Ok(out)
+                let fresh = module::reconcile_pending_create(d, &snap_rec);
+                Ok(fresh | module::reconcile_pending_register(d))
             })
             .await?;
-        for acct in retired {
-            st.enqueue_retire(acct);
+        if fresh {
+            st.wake_retire(None);
         }
         *data = st.data();
         *snapshot = runtime::snapshot(&st.core, data).await?;
@@ -377,11 +374,11 @@ async fn reconcile_pending_register_if_any(
     data: &mut ModuleData,
 ) -> Result<(), FreeVpnError> {
     if data.pending_register.is_some() {
-        let retired = st
+        if st
             .update(|d| Ok(module::reconcile_pending_register(d)))
-            .await?;
-        for acct in retired {
-            st.enqueue_retire(acct);
+            .await?
+        {
+            st.wake_retire(None);
         }
         *data = st.data();
     }
@@ -391,13 +388,7 @@ async fn reconcile_pending_register_if_any(
 /// Единый откат неудавшегося создания туннеля под `op_lock`: при временной регистрации сначала
 /// выполняет `DELETE /reg/{id}` и стирает `pending_create` только после подтверждённого снятия;
 /// при сбое `DELETE` оставляет запись на диске для последующего сведения.
-async fn abort_pending_create(
-    st: &St,
-    lock: tokio::sync::MutexGuard<'_, ()>,
-    plan: &WarpCreatePlan,
-    create_route: Option<(String, Vec<String>)>,
-    abandoned: Vec<WarpAccount>,
-) {
+async fn abort_pending_create(st: &St, plan: &WarpCreatePlan, create_route: Route) {
     let can_clear = if plan.temp_created() && plan.tunnel_account().can_retire_remotely() {
         warp_http::rollback_create_plan(&st.fetch, plan, create_route).await
     } else {
@@ -412,10 +403,6 @@ async fn abort_pending_create(
             .await
     {
         log::warn(format_args!("маркер pending создания не снят: {ce}"));
-    }
-    drop(lock);
-    for acct in abandoned {
-        st.enqueue_retire(acct);
     }
 }
 
@@ -504,7 +491,7 @@ async fn account_register(
     warp::normalize_relay_base_url(&body.relay_url)?;
 
     let public = spawn_op(st, move |st| async move {
-        let outcome = {
+        let public = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
             if let Some(existing) = &data.account
@@ -545,19 +532,9 @@ async fn account_register(
             .await?
         };
 
-        for acct in outcome.abandoned {
-            st.enqueue_retire(acct);
-        }
-        if let Some(old) = &outcome.retired_account {
-            st.retire_pending_account(
-                old,
-                explicit_route,
-                "прежняя регистрация WARP не снята удалённо",
-            )
-            .await;
-        }
+        st.wake_retire(explicit_route);
         st.publish("account_registered").await;
-        Ok(outcome.account)
+        Ok(public)
     })
     .await?;
     Ok(Json(public))
@@ -582,7 +559,7 @@ async fn account_import(
     let now = unix_now();
 
     let account = spawn_op(st, move |st| async move {
-        let (account, retired, stale_retired) = {
+        let account = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
             let mut snapshot = runtime::snapshot(&st.core, &data).await?;
@@ -608,35 +585,17 @@ async fn account_import(
                         "снятие этой регистрации WARP ещё выполняется, повторите позже".to_owned(),
                     ));
                 }
-                let out = warp::import_account(d, snapshot.tunnels(), &raw, now)?;
-                let stale = d.reconcile_owned(&alive);
-                if let Some(prev) = &out.retired_account {
-                    d.push_pending_retire(prev.clone());
-                }
+                d.reconcile_owned(&alive);
+                let account = warp::import_account(d, snapshot.tunnels(), &raw, now)?;
                 if let Some(route) = save_route {
                     d.config.warp_api_route = Some(route);
                 }
-                Ok((out.account, out.retired_account, stale))
+                Ok(account)
             })
             .await?
         };
 
-        for acct in stale_retired {
-            if retired
-                .as_ref()
-                .is_none_or(|r| !same_account_identity(r, &acct))
-            {
-                st.enqueue_retire(acct);
-            }
-        }
-        if let Some(old) = &retired {
-            st.retire_pending_account(
-                old,
-                explicit_route,
-                "прежняя регистрация WARP не снята удалённо",
-            )
-            .await;
-        }
+        st.wake_retire(explicit_route);
         st.publish("account_imported").await;
         Ok(account)
     })
@@ -719,39 +678,20 @@ async fn account_delete(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     spawn_op(st, move |st| async move {
-        let (retired, stale_retired) = {
+        {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
             let mut snapshot = runtime::snapshot(&st.core, &data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
             st.update(move |d| {
-                let retired = warp::delete_account(d, snapshot.tunnels())?;
-                let stale = d.reconcile_owned(&alive);
-                if let Some(prev) = &retired {
-                    d.push_pending_retire(prev.clone());
-                }
-                Ok((retired, stale))
+                d.reconcile_owned(&alive);
+                warp::delete_account(d, snapshot.tunnels())
             })
-            .await?
-        };
+            .await?;
+        }
 
-        for acct in stale_retired {
-            if retired
-                .as_ref()
-                .is_none_or(|r| !same_account_identity(r, &acct))
-            {
-                st.enqueue_retire(acct);
-            }
-        }
-        if let Some(old) = &retired {
-            st.retire_pending_account(
-                old,
-                explicit_route,
-                "удалённая регистрация WARP не снята удалённо",
-            )
-            .await;
-        }
+        st.wake_retire(explicit_route);
         st.publish("account_deleted").await;
         Ok(())
     })
@@ -884,7 +824,9 @@ async fn apply_post(
                 .into());
             }
             spawn_op(st, move |st| async move {
-                warp_create(&st, req, explicit_route, now).await
+                let result = warp_create(&st, req, explicit_route.clone(), now).await;
+                st.wake_retire(explicit_route);
+                result
             })
             .await?
         }
@@ -905,10 +847,10 @@ async fn apply_post(
 async fn warp_create(
     st: &St,
     req: ApplyRequest,
-    explicit_route: Option<(String, Vec<String>)>,
+    explicit_route: Route,
     now: i64,
 ) -> Result<ApplyResult, FreeVpnError> {
-    let (result, retired_accounts, abandoned_accounts) = {
+    let result = {
         let _lock = st.op_lock.lock().await;
         let mut data = st.data();
         let mut snapshot = runtime::snapshot(&st.core, &data).await?;
@@ -917,9 +859,9 @@ async fn warp_create(
         // pending_create от прежнего сбоя, сводим его с ядром вместо ложного 409.
         reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
 
-        let create_route = effective_warp_route(explicit_route.clone(), &data.config);
+        let create_route = effective_warp_route(explicit_route, &data.config);
         let known_ids: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
-        let (plan, abandoned) = if req.reuse_account {
+        let plan = if req.reuse_account {
             let plan = warp::prepare_create_reuse_account(
                 &data,
                 snapshot.tunnels(),
@@ -935,7 +877,7 @@ async fn warp_create(
                 Ok(())
             })
             .await?;
-            (plan, Vec::new())
+            plan
         } else {
             let secret = warp_http::random_secret_bytes()?;
             warp_http::prepare_create_new_account(
@@ -956,7 +898,7 @@ async fn warp_create(
         let body = match runtime::build_create_body(&plan) {
             Ok(body) => body,
             Err(err) => {
-                abort_pending_create(st, _lock, &plan, create_route, abandoned).await;
+                abort_pending_create(st, &plan, create_route).await;
                 return Err(err);
             }
         };
@@ -965,7 +907,7 @@ async fn warp_create(
             Ok(id) => runtime::created_tunnel_ref(plan.mode(), &id.to_string(), plan.name()),
             Err(e) => match runtime::write_error(e) {
                 CoreWriteError::Definite(err) => {
-                    abort_pending_create(st, _lock, &plan, create_route, abandoned).await;
+                    abort_pending_create(st, &plan, create_route).await;
                     return Err(err);
                 }
                 CoreWriteError::Ambiguous(err) => {
@@ -975,29 +917,22 @@ async fn warp_create(
                             if let Some(found) = fresh.find_created_tunnel(&known_ids) {
                                 found
                             } else {
-                                abort_pending_create(st, _lock, &plan, create_route, abandoned)
-                                    .await;
+                                abort_pending_create(st, &plan, create_route).await;
                                 return Err(err);
                             }
                         }
-                        Err(_) => {
-                            drop(_lock);
-                            for acct in abandoned {
-                                st.enqueue_retire(acct);
-                            }
-                            return Err(err);
-                        }
+                        Err(_) => return Err(err),
                     }
                 }
             },
         };
 
         let executed = Arc::new(plan.finish(created));
-        let retired_accounts = executed.retired_accounts().to_vec();
         let exec_commit = executed.clone();
-        let result = match st
+        match st
             .update(move |d| {
                 d.pending_create = None;
+                d.reconcile_owned(&known_ids);
                 Ok::<_, FreeVpnError>(exec_commit.commit_to_data(d))
             })
             .await
@@ -1010,21 +945,9 @@ async fn warp_create(
                 ));
                 return Err(err);
             }
-        };
-        (result, retired_accounts, abandoned)
+        }
     };
 
-    for acct in abandoned_accounts {
-        st.enqueue_retire(acct);
-    }
-    for old in &retired_accounts {
-        st.retire_pending_account(
-            old,
-            explicit_route.clone(),
-            "прежняя регистрация WARP не снята удалённо",
-        )
-        .await;
-    }
     st.publish("apply_create").await;
     Ok(result)
 }
@@ -1309,33 +1232,6 @@ mod tests {
         );
     }
 
-    // `enqueue_retire` без активной очереди или при закрытой очереди пишет предупреждение в журнал.
-    #[tokio::test]
-    async fn enqueue_retire_without_queue_logs_warning() {
-        let (_dir, _fake, st) = test_state("fv-api-retire-log").await;
-        awgm_proto::log::take_lines();
-        st.enqueue_retire(sample_account("no-queue"));
-        let lines1 = awgm_proto::log::take_lines();
-        assert!(
-            lines1
-                .iter()
-                .any(|l| l.starts_with("W ") && l.contains("не запущена")),
-            "ожидалось предупреждение в журнале при отсутствующей очереди: {lines1:?}"
-        );
-
-        let (tx, rx) = mpsc::unbounded_channel();
-        drop(rx);
-        st.set_retire_tx(Some(tx));
-        st.enqueue_retire(sample_account("closed-queue"));
-        let lines2 = awgm_proto::log::take_lines();
-        assert!(
-            lines2
-                .iter()
-                .any(|l| l.starts_with("W ") && l.contains("закрыта")),
-            "ожидалось предупреждение в журнале при закрытой очереди: {lines2:?}"
-        );
-    }
-
     // Детерминированная проверка реальных обработчиков `account_register` (пустой слот и PATCH
     // ротации) и `apply_post` (`create`, `reuseAccount=false`): явный `caller.abort()` отменяет
     // HTTP-обработчик ДО освобождения ответа Cloudflare, но `spawn_op` доводит запись до конца
@@ -1481,8 +1377,8 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(!st.retire_pending_account(&active, None, "test").await);
-        assert!(!st.retire_pending_account(&missing, None, "test").await);
+        assert!(!st.retire_pending_account(&active, None).await);
+        assert!(!st.retire_pending_account(&missing, None).await);
         assert!(uf.calls().is_empty());
     }
 }
