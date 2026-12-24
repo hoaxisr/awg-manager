@@ -39,7 +39,7 @@ use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::guard::{self, Entry};
 use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
-use crate::module::install::{self, Installer, OpError, Pending, Refused, Settings};
+use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
@@ -92,6 +92,7 @@ pub fn router(app: App) -> Router {
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
         .route("/api/modules/update", post(modules_update))
+        .route("/api/modules/apply", post(modules_apply))
         .route("/api/modules/probe", post(module_probe))
         .route("/api/modules/confirm", post(module_confirm))
         .route("/api/modules/pending", del(module_cancel))
@@ -561,7 +562,7 @@ async fn modules_catalog(State(a): State<App>) -> Response {
         })
     }).collect();
     let v = a.installer.view();
-    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }));
+    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps }));
     let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
     let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, b)| (n.to_string(), serde_json::json!({ "diskBytes": b }))).collect();
     Json(serde_json::json!({
@@ -583,6 +584,24 @@ struct Uninstall {
 async fn modules_update(State(a): State<App>) -> StatusCode {
     a.installer.update();
     StatusCode::ACCEPTED
+}
+
+/// Тело `POST /api/modules/apply`; обязательны оба списка.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    install: Vec<String>,
+    uninstall: Vec<Removal>,
+}
+
+/// «Применить» набор компонентов (П2).
+async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    let s: Apply = body(&b)?;
+    a.installer.apply(&s.install, &s.uninstall).await.map_err(|e| match e {
+        Refused::Dependents(v) => dependents("снимаемое нужно", &v),
+        e => refused("", e),
+    })?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn module_install(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
@@ -638,15 +657,22 @@ fn refused(name: &str, e: Refused) -> ApiError {
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над модулями"),
         Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
-        Refused::Dependents(v) => {
-            let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
-            ApiError::new(Code::Conflict, format!("модуль {name} нужен модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
-        }
+        Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
+        Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
+        Refused::Installed(n) => ApiError::new(Code::Conflict, format!("модуль {n} уже установлен")).with_details(serde_json::json!({ "name": n })),
+        Refused::Needed { name: n, by } => ApiError::new(Code::Conflict, format!("модуль {n} нужен модулю {by}: снять его нельзя")).with_details(serde_json::json!({ "name": n })),
+        Refused::Dependents(v) => dependents(&format!("модуль {name} нужен"), &v),
         #[cfg(feature = "dev")]
         Refused::Flag => ApiError::new(Code::Conflict, format!("модуль {name} задан флагом --module")),
         Refused::NoSpace { need, have } => no_space(need, have),
         Refused::Closed => action_error(name, ActionError::Closed),
     }
+}
+
+/// Модуль нужен этим (Q6); `what` — что именно нужно.
+pub(crate) fn dependents(what: &str, v: &[ModuleName]) -> ApiError {
+    let list = v.iter().map(ModuleName::as_str).collect::<Vec<_>>().join(", ");
+    ApiError::new(Code::Conflict, format!("{what} модулям: {list}")).with_details(serde_json::json!({ "dependents": v }))
 }
 
 /// Место (B9), байт.
