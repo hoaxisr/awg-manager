@@ -81,8 +81,9 @@
         }
     }
 
+    // Правка в окне политики меняет только саму политику. Подсказка invalidate перед
+    // refetch начала бы ещё одно чтение, и окно ждало бы оба.
     async function refreshPolicyData() {
-        invalidateAllRouting();
         await accessPoliciesStore.refetch();
     }
 
