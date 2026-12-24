@@ -416,7 +416,7 @@
 	.tg-fill {
 		margin-top: -8px;
 	}
-	@media (max-width: 760px) {
+	@media (max-width: 900px) {
 		.tg-grid {
 			grid-template-columns: minmax(0, 1fr);
 		}
