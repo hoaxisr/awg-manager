@@ -1,6 +1,7 @@
 //! Единая фоновая операция «Получить WARP»:
-//! учётная запись → поиск рабочего сервера (по умолчанию без DME и LED) →
-//! адаптивный подбор маскировки (при 0 находок) → создание включённого туннеля через ядро.
+//! учётная запись → поиск рабочего сервера (без пропускаемых площадок из настроек) →
+//! адаптивный подбор маскировки (при 0 находок) → создание включённого туннеля через ядро
+//! либо, с `targetId`, смена сервера у своего туннеля.
 //!
 //! Операция живёт в собственной задаче модуля (`tokio::spawn`), переживает закрытие
 //! страницы/обрыв HTTP-запроса, отдаёт прогресс по стадиям (инвалидация `freevpn.state`
@@ -20,8 +21,9 @@ use crate::api::{self, St, WarpCreateOptions};
 use crate::error::FreeVpnError;
 use crate::fetch;
 use crate::log;
+use crate::runtime::{self, SnapshotDir};
 use crate::scanner::{
-    ERR_SCANNER_UNAVAILABLE, Hit, ScanBuildContext, ScanRequest, adaptive_budget_ms,
+    ERR_SCANNER_UNAVAILABLE, EngineEvent, Hit, ScanBuildContext, ScanRequest, adaptive_budget_ms,
     bound_scan_error, build_scan_params_for_route, is_false, merge_preserved_awg3,
     resolve_scan_route, upsert_hit, validate_scan_common_inputs,
 };
@@ -32,8 +34,8 @@ use crate::scanner_exec::{
     run_warpscout_process, unix_now,
 };
 use crate::warp::{
-    self, ApplyRequest, ApplyResult, AwgParams, DEFAULT_EXCLUDE_COLOS, Filters, Protocol,
-    TargetMode, WarpAccount, normalize_filters, validate_awg_params,
+    self, ApplyRequest, ApplyResult, AwgParams, Filters, Protocol, TargetMode, WarpAccount,
+    normalize_filters, validate_awg_params,
 };
 use crate::warp_http;
 
@@ -53,6 +55,7 @@ pub enum GetWarpStage {
     Search,
     Masking,
     Create,
+    Swap,
     Done,
     Cancelled,
     Failed,
@@ -66,7 +69,7 @@ impl GetWarpStage {
             Self::Account => 1,
             Self::Search => 2,
             Self::Masking => 3,
-            Self::Create | Self::Done => 4,
+            Self::Create | Self::Swap | Self::Done => 4,
             Self::Cancelled | Self::Failed => 0,
         }
     }
@@ -76,6 +79,9 @@ impl GetWarpStage {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetWarpRequest {
+    /// Туннель, у которого меняется сервер; пусто — получение нового туннеля.
+    #[serde(default)]
+    pub target_id: String,
     #[serde(default)]
     pub mode: TargetMode,
     #[serde(default)]
@@ -115,6 +121,8 @@ pub struct GetWarpRequest {
 #[serde(rename_all = "camelCase")]
 pub struct GetWarpStatus {
     pub run_id: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub target_id: String,
     pub running: bool,
     pub stage: GetWarpStage,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +141,9 @@ pub struct GetWarpStatus {
     pub hits: Vec<Hit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_hit: Option<Hit>,
+    /// Лучший сервер из отброшенных по площадке — только при отказе без находок.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_hit: Option<Hit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_awg: Option<AwgParams>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +181,7 @@ impl GetWarpCoordinator {
         &mut self,
         scanner_available: bool,
         other_engine_busy: bool,
+        target_id: &str,
         now_unix: i64,
     ) -> Result<u64, FreeVpnError> {
         if !scanner_available {
@@ -186,6 +198,7 @@ impl GetWarpCoordinator {
         let run_id = self.next_run_id;
         self.status = GetWarpStatus {
             run_id,
+            target_id: target_id.to_owned(),
             running: true,
             stage: GetWarpStage::Account,
             step: GetWarpStage::Account.step_number(),
@@ -289,6 +302,7 @@ impl GetWarpCoordinator {
         failed_stage: GetWarpStage,
         code: &str,
         message: &str,
+        fallback_hit: Option<Hit>,
         now_unix: i64,
     ) -> bool {
         if !self.status.running || self.status.run_id != run_id {
@@ -300,6 +314,7 @@ impl GetWarpCoordinator {
         self.status.finished_at_unix = now_unix;
         self.status.error_code = code.to_owned();
         self.status.error = bound_scan_error(message);
+        self.status.fallback_hit = fallback_hit;
         true
     }
 
@@ -336,6 +351,19 @@ pub fn validate_get_warp_request(
     if !req.address_v4.trim().is_empty() {
         let _ = warp::normalize_tunnel_ipv4(&req.address_v4)?;
     }
+    if !req.target_id.is_empty() {
+        runtime::tunnel_id(&req.target_id)?;
+        if !req.name.is_empty()
+            || !req.address_v4.is_empty()
+            || req.reuse_account.is_some()
+            || !req.relay_url.is_empty()
+        {
+            return Err(FreeVpnError::InvalidInput(
+                "name, addressV4, reuseAccount и relayUrl не сочетаются с targetId: они для нового туннеля"
+                    .to_owned(),
+            ));
+        }
+    }
     let trimmed_name = req.name.trim();
     if warp::has_control_bytes(&req.name) || trimmed_name.len() > 64 {
         return Err(FreeVpnError::InvalidInput(
@@ -345,15 +373,13 @@ pub fn validate_get_warp_request(
     Ok(api_route)
 }
 
-/// Собирает фильтры поиска сервера для «Получить WARP» (по умолчанию без DME и LED, adaptive=true).
-pub fn build_get_warp_filters(req: &GetWarpRequest) -> Filters {
-    let exclude_colos = match &req.exclude_colos {
-        Some(explicit) => explicit.clone(),
-        None => DEFAULT_EXCLUDE_COLOS
-            .iter()
-            .map(|c| (*c).to_owned())
-            .collect(),
-    };
+/// Собирает фильтры поиска сервера для «Получить WARP» (adaptive=true); `saved_colos` —
+/// пропускаемые площадки из настроек, действуют, если запрос своих не назвал.
+pub fn build_get_warp_filters(req: &GetWarpRequest, saved_colos: &[String]) -> Filters {
+    let exclude_colos = req
+        .exclude_colos
+        .clone()
+        .unwrap_or_else(|| saved_colos.to_vec());
     normalize_filters(Filters {
         protocol: Protocol::Awg,
         exclude_colos,
@@ -429,6 +455,26 @@ pub(crate) struct GetWarpTaskArgs {
     pub cancel_rx: watch::Receiver<bool>,
 }
 
+/// Что принёс поиск: находки и лучший сервер из отброшенных по площадке.
+#[derive(Default)]
+struct Found {
+    hits: Vec<Hit>,
+    fallback: Option<Hit>,
+}
+
+impl Found {
+    /// Запасной сервер — ответивший на ping и отброшенный только за площадку; остаётся самый
+    /// быстрый. Отброшенные по другим причинам непригодны.
+    fn keep_reject(&mut self, ev: &EngineEvent) {
+        if ev.reason == "colo_excluded"
+            && ev.ping_ms > 0
+            && self.fallback.as_ref().is_none_or(|h| ev.ping_ms < h.ping_ms)
+        {
+            self.fallback = Some(ev.to_hit());
+        }
+    }
+}
+
 enum StepOutcome {
     Done(ApplyResult),
     Cancelled,
@@ -444,7 +490,8 @@ pub(crate) async fn execute_get_warp_task(
     scrubber.push_relay_url(&args.req.relay_url);
     let _ = started_rx.await;
 
-    let outcome = run_get_warp_pipeline(&mut args, &mut scrubber).await;
+    let mut found = Found::default();
+    let outcome = run_get_warp_pipeline(&mut args, &mut scrubber, &mut found).await;
 
     let final_status = match outcome {
         StepOutcome::Done(result) => args.runtime.update_get_warp(|gw| {
@@ -460,8 +507,9 @@ pub(crate) async fn execute_get_warp_task(
             log::warn(format_args!(
                 "операция «Получить WARP» завершилась ошибкой на этапе {stage:?}: {safe_msg}"
             ));
+            let fallback = found.fallback.filter(|_| found.hits.is_empty());
             args.runtime.update_get_warp(|gw| {
-                gw.finish_failed(args.run_id, stage, err.code(), &safe_msg, unix_now());
+                gw.finish_failed(args.run_id, stage, err.code(), &safe_msg, fallback, unix_now());
                 gw.status().clone()
             })
         }
@@ -485,9 +533,41 @@ async fn publish_stage(runtime: &ScannerRuntime, st: &St, run_id: u64, stage: Ge
     }
 }
 
+/// Туннель, у которого операция меняет сервер.
+struct SwapTarget {
+    mode: TargetMode,
+    /// Нынешний сервер: адрес из карточки и действующий адрес ядра (в карточке может стоять имя).
+    endpoints: Vec<String>,
+}
+
+fn swap_target(
+    snapshot: &SnapshotDir,
+    id: &str,
+    owned: &[String],
+) -> Result<SwapTarget, FreeVpnError> {
+    let tun = snapshot
+        .tunnels()
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))?;
+    warp::check_owned_warp_target_exact(tun, tun.mode, id, owned)?;
+    let mut endpoints = vec![tun.endpoint.clone()];
+    if let Some(actual) = snapshot.raw_tunnel(tun.mode, id).and_then(|t| t.endpoint) {
+        endpoints.push(actual.to_string());
+    }
+    // Имя и IPv6 движок не разбирает и отказал бы целиком.
+    endpoints.retain(|ep| warp::valid_ipv4_endpoint(ep).is_ok());
+    endpoints.dedup();
+    Ok(SwapTarget {
+        mode: tun.mode,
+        endpoints,
+    })
+}
+
 async fn run_get_warp_pipeline(
     args: &mut GetWarpTaskArgs,
     scrubber: &mut SecretScrubber,
+    found: &mut Found,
 ) -> StepOutcome {
     let st = args.st.clone();
     let runtime = args.runtime.clone();
@@ -510,6 +590,14 @@ async fn run_get_warp_pipeline(
     let snapshot = match st.snapshot_with_routes(&data).await {
         Ok(s) => s,
         Err(e) => return StepOutcome::Failed(GetWarpStage::Account, e),
+    };
+    let target = if args.req.target_id.is_empty() {
+        None
+    } else {
+        match swap_target(&snapshot, &args.req.target_id, &data.owned) {
+            Ok(t) => Some(t),
+            Err(e) => return StepOutcome::Failed(GetWarpStage::Account, e),
+        }
     };
     let resolved_route = match resolve_scan_route(
         &args.req.ifname,
@@ -574,11 +662,11 @@ async fn run_get_warp_pipeline(
         return StepOutcome::Cancelled;
     }
 
-    // ── Стадия 2: поиск рабочего сервера (по умолчанию без DME и LED) ──
+    // ── Стадия 2: поиск рабочего сервера (без пропускаемых площадок и нынешнего сервера) ──
     publish_stage(&runtime, &st, run_id, GetWarpStage::Search).await;
 
     let base_awg = data.config.awg.clone();
-    let filters = build_get_warp_filters(&args.req);
+    let filters = build_get_warp_filters(&args.req, &data.config.exclude_colos);
     let scan_req = ScanRequest {
         filters: filters.clone(),
         max_hits: GET_WARP_MAX_HITS,
@@ -591,9 +679,10 @@ async fn run_get_warp_pipeline(
     let build_ctx = ScanBuildContext {
         ifname: &resolved_route.ifname,
         outer_warp: outer_warp.as_ref(),
-        exclude_endpoints: &[],
+        exclude_endpoints: target.as_ref().map_or(&[], |t| t.endpoints.as_slice()),
         used_ipv4: snapshot.used_ipv4(),
         salt: args.salt,
+        emit_rejects: true,
     };
     let params = match build_scan_params_for_route(&scan_req, &scan_account, &base_awg, &build_ctx)
     {
@@ -604,7 +693,6 @@ async fn run_get_warp_pipeline(
     let mut last_pub = Instant::now()
         .checked_sub(STREAM_PROGRESS_THROTTLE)
         .unwrap_or_else(Instant::now);
-    let mut hits: Vec<Hit> = Vec::new();
     let step0_deadline = Instant::now()
         + Duration::from_millis(u64::from(params.deadline_ms))
         + HARD_DEADLINE_GRACE;
@@ -618,7 +706,7 @@ async fn run_get_warp_pipeline(
         &mut args.cancel_rx,
         step0_deadline,
         &mut last_pub,
-        &mut hits,
+        found,
     )
     .await;
 
@@ -637,7 +725,7 @@ async fn run_get_warp_pipeline(
     let mut ran_masking = false;
     let mut winning_adaptive_awg: Option<AwgParams> = None;
 
-    if hits.is_empty() && budget_ms > 0 {
+    if found.hits.is_empty() && budget_ms > 0 {
         let mut planner = AdaptivePlanner::new(&base_awg, budget_ms);
         if !planner.is_empty() {
             ran_masking = true;
@@ -668,13 +756,13 @@ async fn run_get_warp_pipeline(
                     &mut args.cancel_rx,
                     trial.hard_deadline,
                     &mut last_pub,
-                    &mut hits,
+                    found,
                 )
                 .await;
                 match step_res {
                     Ok(ProcessOutcome::Cancelled) => return StepOutcome::Cancelled,
                     Ok(ProcessOutcome::Completed) => {
-                        if !hits.is_empty() {
+                        if !found.hits.is_empty() {
                             winning_adaptive_awg = Some(trial.candidate);
                             break;
                         }
@@ -693,8 +781,8 @@ async fn run_get_warp_pipeline(
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
-    hits.truncate(GET_WARP_KEEP_HITS);
-    let Some(best_hit) = hits.first().cloned() else {
+    found.hits.truncate(GET_WARP_KEEP_HITS);
+    let Some(best_hit) = found.hits.first().cloned() else {
         let failed_stage = if ran_masking {
             GetWarpStage::Masking
         } else {
@@ -733,14 +821,40 @@ async fn run_get_warp_pipeline(
     };
 
     runtime.update_get_warp(|gw| {
-        gw.set_selection(run_id, hits, selected_awg.clone());
+        gw.set_selection(run_id, found.hits.clone(), selected_awg.clone());
     });
 
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
 
-    // ── Стадия 4: создание включённого туннеля в ядре через общий путь `warp_create_unified` ──
+    // ── Стадия 4: смена сервера у туннеля `targetId` либо создание включённого туннеля ──
+    if let Some(target) = target {
+        publish_stage(&runtime, &st, run_id, GetWarpStage::Swap).await;
+        let req = ApplyRequest {
+            action: "swap".to_owned(),
+            endpoint: best_hit.endpoint,
+            colo: best_hit.colo,
+            loc: best_hit.loc,
+            mode: target.mode,
+            target_id: args.req.target_id.clone(),
+            name: String::new(),
+            address_v4: String::new(),
+            protocol: "awg".to_owned(),
+            awg: Some(selected_awg),
+            reuse_account: false,
+        };
+        let (st_put, cancel) = (st.clone(), args.cancel_rx.clone());
+        return write_tunnel_stage(
+            &runtime,
+            &st,
+            run_id,
+            GetWarpStage::Swap,
+            async move { api::warp_swap_unified(&st_put, req, Some(cancel)).await },
+            &mut args.cancel_rx,
+        )
+        .await;
+    }
     publish_stage(&runtime, &st, run_id, GetWarpStage::Create).await;
     create_warp_tunnel_stage(
         &runtime,
@@ -852,7 +966,7 @@ async fn run_get_warp_scan_step(
     cancel_rx: &mut watch::Receiver<bool>,
     hard_deadline: Instant,
     last_pub: &mut Instant,
-    hits: &mut Vec<Hit>,
+    found: &mut Found,
 ) -> Result<ProcessOutcome, FreeVpnError> {
     let (pub_tx, mut pub_rx) = tokio::sync::mpsc::unbounded_channel::<GetWarpStatus>();
     let st_pub = st.clone();
@@ -886,9 +1000,13 @@ async fn run_get_warp_scan_step(
                 }
                 "hit" => {
                     if !ev.endpoint.trim().is_empty() {
-                        upsert_hit(hits, ev.to_hit(), GET_WARP_MAX_HITS as usize);
+                        upsert_hit(&mut found.hits, ev.to_hit(), GET_WARP_MAX_HITS as usize);
                         is_immediate = true;
                     }
+                }
+                "reject" => {
+                    found.keep_reject(&ev);
+                    return;
                 }
                 "done" => {
                     cur_done = ev.scanned;
@@ -897,7 +1015,7 @@ async fn run_get_warp_scan_step(
                 _ => {}
             }
             let snap = runtime.update_get_warp(|gw| {
-                gw.set_scan_progress(run_id, cur_done, cur_total, hits.len() as u32);
+                gw.set_scan_progress(run_id, cur_done, cur_total, found.hits.len() as u32);
                 gw.status().clone()
             });
             let now = Instant::now();
@@ -914,10 +1032,7 @@ async fn run_get_warp_scan_step(
     res
 }
 
-/// Стадия 4: делегирует создание включённого туннеля общему пути `api::warp_create_unified`
-/// в отслеживаемой фоновой задаче под `in_flight_guard`.
-/// `stop_get_warp` не блокируется на `POST /tunnels` (в это время новые мутации отклоняются `409 scanner_busy`
-/// через `in_flight_creates > 0`); если ядро всё же создало туннель, `set_late_result` переводит итог в `done`.
+/// Стадия 4 получения: создание включённого туннеля общим путём `api::warp_create_unified`.
 #[allow(clippy::too_many_arguments)]
 async fn create_warp_tunnel_stage(
     runtime: &ScannerRuntime,
@@ -945,10 +1060,6 @@ async fn create_warp_tunnel_stage(
         awg: Some(selected_awg.clone()),
         reuse_account: req.reuse_account.unwrap_or(false),
     };
-    let in_flight_guard = runtime.mark_create_in_flight();
-    let (res_tx, mut res_rx) = oneshot::channel::<Result<Option<ApplyResult>, FreeVpnError>>();
-    let st_bg = st.clone();
-    let runtime_bg = runtime.clone();
     let opts = WarpCreateOptions {
         req: apply_req,
         explicit_route: api_route,
@@ -958,9 +1069,37 @@ async fn create_warp_tunnel_stage(
         hold_op_lock: false,
         cancel_rx: Some(cancel_rx.clone()),
     };
+    let st_post = st.clone();
+    write_tunnel_stage(
+        runtime,
+        st,
+        run_id,
+        GetWarpStage::Create,
+        async move { api::warp_create_unified(&st_post, opts).await },
+        cancel_rx,
+    )
+    .await
+}
+
+/// Выполняет запись туннеля в ядро (стадии `create` и `swap`) в отслеживаемой фоновой задаче под
+/// `in_flight_guard`. `stop_get_warp` не блокируется на ответе ядра (в это время новые мутации
+/// отклоняются `409 scanner_busy` через `in_flight_creates > 0`); если ядро запись всё же приняло,
+/// `set_late_result` переводит итог в `done`.
+async fn write_tunnel_stage(
+    runtime: &ScannerRuntime,
+    st: &St,
+    run_id: u64,
+    stage: GetWarpStage,
+    write: impl Future<Output = Result<Option<ApplyResult>, FreeVpnError>> + Send + 'static,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> StepOutcome {
+    let in_flight_guard = runtime.mark_create_in_flight();
+    let (res_tx, mut res_rx) = oneshot::channel::<Result<Option<ApplyResult>, FreeVpnError>>();
+    let st_bg = st.clone();
+    let runtime_bg = runtime.clone();
     runtime.spawn_bg_task(async move {
         let _in_flight_guard = in_flight_guard;
-        let outcome = api::warp_create_unified(&st_bg, opts).await;
+        let outcome = write.await;
         let late_commit = outcome.as_ref().ok().and_then(Clone::clone);
         if res_tx.send(outcome).is_err()
             && let Some(commit_result) = late_commit
@@ -978,7 +1117,7 @@ async fn create_warp_tunnel_stage(
 
     let map_res = |r: Result<Option<ApplyResult>, FreeVpnError>| match r {
         Ok(Some(result)) => StepOutcome::Done(result),
-        Err(err) => StepOutcome::Failed(GetWarpStage::Create, err),
+        Err(err) => StepOutcome::Failed(stage, err),
         Ok(None) => StepOutcome::Cancelled,
     };
     loop {

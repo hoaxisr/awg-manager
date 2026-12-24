@@ -33,8 +33,9 @@ use awgm_mod_freevpn::scanner::{
 };
 use awgm_mod_freevpn::scanner_exec::{ProcessOutcome, ScannerRuntime, run_warpscout_process};
 use awgm_mod_freevpn::warp::{
-    self, AwgParams, DEFAULT_EXCLUDE_COLOS, Filters, Protocol, TargetMode, TokenOrigin, TunnelRef,
-    WARP_PEER_PUBLIC_KEY, WarpAccount, current_unix_u32, normalize_awg_params, normalize_filters,
+    self, AwgParams, DEFAULT_EXCLUDE_COLOS, Filters, FreeVpnConfig, Protocol, TargetMode,
+    TokenOrigin, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount, current_unix_u32,
+    normalize_awg_params, normalize_filters,
 };
 use awgm_proto::core::Core;
 use awgm_proto::testkit::FakeCore;
@@ -184,6 +185,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
             exclude_endpoints: &[],
             used_ipv4: &[],
             salt: 42,
+            emit_rejects: false,
         },
     )
     .unwrap();
@@ -435,6 +437,7 @@ fn scanner_item11_route_resolution_kernel_iface_and_default_route_warp() {
             exclude_endpoints: &[],
             used_ipv4: &["172.16.0.2".to_owned()],
             salt: 7,
+            emit_rejects: false,
         },
     )
     .unwrap();
@@ -1004,6 +1007,7 @@ fn scanner_runtime_cps_entropy_time_and_engine_bounds() {
         exclude_endpoints: &[],
         used_ipv4: &[],
         salt: 1,
+        emit_rejects: false,
     };
     let before = current_unix_u32();
     let p1 = build_scan_params_for_route(&ScanRequest::default(), &acct, &custom_awg, &ctx).unwrap();
@@ -1057,6 +1061,7 @@ fn scanner_runtime_cps_entropy_time_and_engine_bounds() {
         exclude_endpoints: &[],
         used_ipv4: &[],
         salt: 2,
+        emit_rejects: false,
     };
     let nested_p = build_scan_params_for_route(&ScanRequest::default(), &acct, &big_awg, &nested_ctx).unwrap();
     assert_eq!(decode_hex(&nested_p.awg.i[0]).len(), 1200);
@@ -1101,6 +1106,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
             exclude_endpoints: &[],
             used_ipv4: &[],
             salt: 5,
+            emit_rejects: false,
         },
     )
     .unwrap();
@@ -1369,7 +1375,8 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
 // - GetWarpCoordinator игнорирует чужой run_id, а поток freevpn.get_warp укладывается в 16 КиБ.
 #[test]
 fn get_warp_coordinator_filters_validation_and_stream_bounds() {
-    let def_filters = build_get_warp_filters(&GetWarpRequest::default());
+    let saved = FreeVpnConfig::default().exclude_colos;
+    let def_filters = build_get_warp_filters(&GetWarpRequest::default(), &saved);
     assert_eq!(def_filters.protocol, Protocol::Awg);
     assert!(def_filters.adaptive);
     assert_eq!(
@@ -1380,10 +1387,13 @@ fn get_warp_coordinator_filters_validation_and_stream_bounds() {
             .collect::<Vec<_>>()
     );
 
-    let custom_filters = build_get_warp_filters(&GetWarpRequest {
-        exclude_colos: Some(Vec::new()),
-        ..GetWarpRequest::default()
-    });
+    let custom_filters = build_get_warp_filters(
+        &GetWarpRequest {
+            exclude_colos: Some(Vec::new()),
+            ..GetWarpRequest::default()
+        },
+        &saved,
+    );
     assert!(custom_filters.exclude_colos.is_empty());
 
     assert!(validate_get_warp_request(&GetWarpRequest::default()).is_ok());
@@ -1412,7 +1422,7 @@ fn get_warp_coordinator_filters_validation_and_stream_bounds() {
     assert!(!err_relay.to_string().contains("secret-path-token"));
 
     let mut coord = GetWarpCoordinator::new();
-    let r1 = coord.start(true, false, 100).unwrap();
+    let r1 = coord.start(true, false, "", 100).unwrap();
     assert_eq!(coord.status().stage, GetWarpStage::Account);
     assert_eq!(coord.status().step, 1);
     assert_eq!(coord.status().total_steps, 4);

@@ -494,6 +494,8 @@ pub struct ScanBuildContext<'a> {
     pub exclude_endpoints: &'a [String],
     pub used_ipv4: &'a [String],
     pub salt: u64,
+    /// Просить движок сообщать и об отброшенных серверах (событие `reject`).
+    pub emit_rejects: bool,
 }
 
 /// Проверяет `ScanRequest`, параметры маскировки (B26) и собирает `ScanParams` (B20–B22).
@@ -627,7 +629,7 @@ pub fn build_scan_params_for_route(
         max_rtt_ms: filters.max_rtt_ms,
         require_trace: true,
         require_tg: filters.require_telegram,
-        emit_rejects: false,
+        emit_rejects: ctx.emit_rejects,
         durability_pings,
         durability_interval_ms,
     })

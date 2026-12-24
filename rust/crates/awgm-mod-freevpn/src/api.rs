@@ -1058,7 +1058,9 @@ async fn apply_post(
         "swap" => {
             warp::valid_endpoint(&req.endpoint)?;
             spawn_account_op(st, explicit_route, move |st| async move {
-                warp_swap(&st, req).await
+                warp_swap_unified(&st, req, None)
+                    .await?
+                    .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
             })
             .await?
         }
@@ -1304,16 +1306,28 @@ async fn warp_create(
     .ok_or_else(|| FreeVpnError::Upstream("создание туннеля отменено".to_owned()))
 }
 
-async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnError> {
+/// Единый путь смены сервера для `/apply` (`action="swap"`) и стадии `swap` операции «Получить
+/// WARP» (`get_warp_cancel` — её отмена), B41, B47. Операция сама и есть то, чем занят поиск,
+/// поэтому занятость она не проверяет и черновики регистраций не сводит: незавершённая регистрация
+/// может ещё идти. `None` — операция отменена до отправки `PUT`, туннель не тронут.
+pub(crate) async fn warp_swap_unified(
+    st: &St,
+    req: ApplyRequest,
+    get_warp_cancel: Option<watch::Receiver<bool>>,
+) -> Result<Option<ApplyResult>, FreeVpnError> {
     let result = {
         let _lock = st.op_lock.lock().await;
-        ensure_not_getting_warp(st)?;
+        if get_warp_cancel.is_none() {
+            ensure_not_getting_warp(st)?;
+        }
         let mut data = st.data();
         if req.reuse_account {
             ensure_primary_key_not_scanning(st, &data)?;
         }
         let mut snapshot = st.snapshot(&data).await?;
-        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        if get_warp_cancel.is_none() {
+            reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        }
         let target_id = req.target_id.trim();
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
         let prepared = PreparedWarpSwap::prepare(&data, &tun, &req)?;
@@ -1333,6 +1347,9 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
 
+        if get_warp_cancel.is_some_and(|c| *c.borrow()) {
+            return Ok(None);
+        }
         if let Err(e) = st.core.edit_tunnel(&tunnel_id, &body).await {
             return match runtime::write_error(e) {
                 CoreWriteError::Definite(err) | CoreWriteError::Ambiguous(err) => Err(err),
@@ -1363,7 +1380,7 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
     };
 
     st.publish("apply_swap").await;
-    Ok(result)
+    Ok(Some(result))
 }
 
 #[derive(Default, Deserialize)]
