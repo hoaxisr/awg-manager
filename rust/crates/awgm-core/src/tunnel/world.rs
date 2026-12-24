@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::checks::Checks;
+use super::probe::Probe;
 use super::reason::Reason;
 use super::route::Resolve;
 use crate::bus::Bus;
@@ -52,10 +54,12 @@ pub struct World {
     pub release: Option<Release>,
     /// Шина событий ядра: `tunnel.changed`, `iface.changed`.
     pub bus: Bus,
+    pub probe: Arc<dyn Probe>,
+    pub checks: Checks,
 }
 
 /// Мир на `FakeNdms`: канал с читателем spool в `<dir>/spool`, `core.json`, sysfs и proc —
-/// в `dir`; модуль ядра загружен. Запросы старта канала у фейка забыты.
+/// в `dir`; модуль ядра загружен; проба туннеля висит. Запросы старта канала у фейка забыты.
 #[cfg(test)]
 pub(crate) async fn test_world(
     fake: &crate::testutil::FakeNdms,
@@ -103,6 +107,8 @@ pub(crate) async fn test_world(
         proc,
         release: None,
         bus: Bus::new("test".into()),
+        probe: Arc::new(super::probe::FakeProbe::default()),
+        checks: Checks::default(),
     };
     (w, rec, dns, wg)
 }

@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
+use super::check::Checker;
 use super::conf;
 use super::observe::{Mem, Observed, admin_up, observe_on};
 use super::reason::Reason;
@@ -23,6 +24,7 @@ use super::world::World;
 use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
 use crate::grant::{Granted, TunnelsWrite};
+use awgm_proto::check::TunnelCheck;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::name::ModuleName;
 use crate::ndms::hooks::{Hook, HookKind};
@@ -43,6 +45,7 @@ pub struct TunnelView {
     pub id: TunnelId,
     pub tunnel: Tunnel,
     pub observed: Observed,
+    pub check: TunnelCheck,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -302,6 +305,7 @@ impl Tunnels {
         if let Some(t) = lock(&self.x.tasks).as_mut() {
             t.remove(id);
         }
+        self.x.w.checks.forget(id);
         Ok(())
     }
 
@@ -337,7 +341,14 @@ impl Tunnels {
 
     async fn observed(&self, id: &TunnelId, t: &Tunnel, map: Option<&BTreeMap<String, Iface>>) -> TunnelView {
         let mem = self.x.mem(id);
-        TunnelView { id: id.clone(), tunnel: t.clone(), observed: observe_on(&self.x.w, t, &mem, map).await }
+        let observed = observe_on(&self.x.w, t, &mem, map).await;
+        TunnelView { id: id.clone(), tunnel: t.clone(), observed, check: self.check(id, t) }
+    }
+
+    /// Состояние проверки. Его ведёт задача туннеля; правку настроек она разбирает позже ответа на неё, а до
+    /// первого запуска состояния нет вовсе — тогда настройки записи и «не идёт».
+    fn check(&self, id: &TunnelId, t: &Tunnel) -> TunnelCheck {
+        self.x.w.checks.view(id).filter(|c| c.settings == *t.check()).unwrap_or_else(|| Checker::new(id.clone()).view(t.check(), 0))
     }
 
     /// Растёт на каждом подъёме WAN. WAN, поднятый уже к старту ядра, не считается: повод тогда —
@@ -2280,5 +2291,60 @@ mod tests {
         x.sync().await;
         // R005: событие появится с уведомлением модуля ядра — тогда здесь `tunnel.changed`.
         assert_eq!(drained(&mut tap), []);
+    }
+
+    // --- Проверка туннеля (pingcheck B2–B4) ---
+
+    use crate::tunnel::probe::FakeProbe;
+    use awgm_proto::check::{CheckEdit, CheckState};
+
+    /// Поднятый туннель `A`, его проба висит.
+    async fn sx_probed() -> (Sx, Arc<FakeProbe>) {
+        let mut x = sx().await;
+        x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+        let p = Arc::new(FakeProbe::default());
+        x.w.probe = p.clone();
+        x.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
+        x.go();
+        x.sync().await;
+        until(|| p.live() == 1).await;
+        (x, p)
+    }
+
+    // B2. Мутация: `Prober` без `Drop` → проба живёт после остановки, красный.
+    #[tokio::test(start_paused = true)]
+    async fn stop_during_probe_does_not_wait() {
+        let (mut x, p) = sx_probed().await;
+        let t0 = Instant::now();
+        x.t.take().unwrap().shutdown().await;
+        assert!(t0.elapsed() < Duration::from_secs(7), "{:?}", t0.elapsed());
+        until(|| p.live() == 0).await;
+    }
+
+    // Мутация: без `checks.forget` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn deleted_tunnel_forgotten() {
+        let (x, p) = sx_probed().await;
+        // Опущенный даёт запись журнала.
+        p.answer(Duration::ZERO, None);
+        x.t().edit(&id(A), TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() }).await.unwrap();
+        until(|| !x.w.checks.log(None, 0).is_empty()).await;
+        assert!(x.w.checks.view(&id(A)).is_some());
+        x.t().delete(&id(A)).await.unwrap();
+        assert_eq!((x.w.checks.view(&id(A)), x.w.checks.log(None, 0)), (None, vec![]));
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!((p.count(), x.w.checks.view(&id(A))), (2, None));
+    }
+
+    // Настройки в ответе — записи: задача разбирает правку позже ответа на неё. Мутация: книга без сверки
+    // настроек → прежний период, красный.
+    #[tokio::test(start_paused = true)]
+    async fn view_check_settings_are_the_records() {
+        let (x, _p) = sx_probed().await;
+        assert_eq!(x.t().view(&id(A)).await.unwrap().check.state, CheckState::Waiting);
+        let e = TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() };
+        x.owned(A, move |d, id| record::edit(d, id, e, None)).await;
+        let c = x.t().view(&id(A)).await.unwrap().check;
+        assert_eq!((c.settings.interval_sec, c.state), (60, CheckState::Paused));
     }
 }

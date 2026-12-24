@@ -1,7 +1,8 @@
 //! Задача туннеля: события по одному, в порядке прихода; шаг `start`/`stop` — только по
 //! поводу; повтор отказа — только по событию из таблицы причин (Q3, ADR-0013), таймера
 //! повтора нет. Своё окно и переключатель не от нас (задача 13) решает автомат `Window`;
-//! единственный таймер — его проба `Settle`, она команд не шлёт.
+//! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
+//! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -10,14 +11,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use awgm_proto::check::CheckCause;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use super::check::Checker;
+use super::checks::LogEntry;
 use super::kernel::{self, StartMode, Started, WanDev};
 use super::link;
 use super::native;
 use super::observe::{Mem, admin_up};
 use super::own::{self, Claim};
+use super::probe::{Outcome, ProbeSpec};
 use super::conf;
 use super::reason::Reason;
 use super::record::{self, Backend, Tunnel, TunnelId, WanRef};
@@ -56,6 +62,9 @@ pub(in crate::tunnel) enum Event {
     Suspend(oneshot::Sender<Result<(), Reason>>),
     /// Проба своего интерфейса на поколение окна; шлёт сама задача по сроку.
     Settle(u64),
+    /// Внеочередная проба туннеля (pingcheck B20).
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — ручка «Проверить сейчас»"))]
+    CheckNow,
     Delete(oneshot::Sender<Result<(), Reason>>),
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
     #[cfg(test)]
@@ -103,14 +112,15 @@ impl Load {
     }
 }
 
-/// Событие в счёте работы. Тестовая проба — нет: ни `busy`, ни переходы простоя (П2) её не
-/// видят, иначе счёт `tunnel.changed` в тестах зависел бы от проб.
-fn counted(_ev: &Event) -> bool {
+/// Событие в счёте работы. Проверка туннеля — нет: она состояния туннеля не меняет. Тестовая проба —
+/// тоже: ни `busy`, ни переходы простоя (П2) её не видят, иначе счёт `tunnel.changed` в тестах
+/// зависел бы от проб.
+fn counted(ev: &Event) -> bool {
     #[cfg(test)]
-    if matches!(_ev, Event::Probe(_)) {
+    if matches!(ev, Event::Probe(_)) {
         return false;
     }
-    true
+    !matches!(ev, Event::CheckNow)
 }
 
 pub(in crate::tunnel) struct TaskHandle {
@@ -187,6 +197,10 @@ pub(in crate::tunnel) fn spawn(
     let (mem_tx, mem) = watch::channel(Mem::default());
     let load = Arc::new(Load { n: AtomicUsize::new(0), notify: notify.clone(), id: id.clone() });
     let task = Task {
+        checker: Checker::new(id.clone()),
+        prober: None,
+        probed: mpsc::channel(1),
+        server_changed: false,
         id,
         w,
         wan,
@@ -224,6 +238,34 @@ struct Task {
     /// `intent_rev` записи на момент последнего факта, решающего о выключении не нами
     /// (шаг с командами, встречный хук строк 6–7): запись намерения — только при нём (I3).
     rev: u64,
+    checker: Checker,
+    /// Идёт проверка туннеля; `None` — выключена либо туннель не работает (pingcheck B3).
+    prober: Option<Prober>,
+    /// Итоги проб — мимо очереди событий: проба не работа (`busy`), а её
+    /// отправитель не должен держать задачу живой при остановке ядра.
+    probed: (mpsc::Sender<Probed>, mpsc::Receiver<Probed>),
+    /// Сервер сменили, а проверка с тех пор не начиналась.
+    server_changed: bool,
+}
+
+/// Поколение пробы и её итог.
+type Probed = (u64, Outcome);
+
+/// Идущая проверка. Снята — летящая проба брошена, её срока никто не ждёт.
+struct Prober {
+    generation: u64,
+    /// Проба в полёте — до разбора её итога.
+    flying: Option<AbortHandle>,
+    /// Начало следующей пробы.
+    next: Instant,
+}
+
+impl Drop for Prober {
+    fn drop(&mut self) {
+        if let Some(p) = &self.flying {
+            p.abort();
+        }
+    }
 }
 
 /// Куда ведёт маршрут до endpoint: WAN (у kernel — его устройство и адрес) или родитель.
@@ -268,6 +310,13 @@ impl Task {
                             None => std::future::pending().await,
                         }
                     };
+                    let next_probe = self.prober.as_ref().filter(|p| p.flying.is_none()).map(|p| p.next);
+                    let probe = async {
+                        match next_probe {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    };
                     tokio::select! {
                         biased;
                         ev = rx.recv() => match ev {
@@ -280,6 +329,15 @@ impl Task {
                                 self.load.changed();
                             }
                             Event::Settle(g)
+                        }
+                        // Очередь пуста: итог пробы разбирается после всего, что случилось до него.
+                        Some((g, o)) = self.probed.1.recv() => {
+                            self.probe_done(g, o).await;
+                            continue;
+                        }
+                        () = probe => {
+                            self.probe();
+                            continue;
                         }
                     }
                 }
@@ -307,6 +365,7 @@ impl Task {
             if flow.is_break() {
                 return;
             }
+            self.sync_check().await;
             // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся
             // задача (снос) не шлёт: о ней скажет `tunnel.deleted`.
             if drained {
@@ -317,6 +376,12 @@ impl Task {
 
     async fn handle(&mut self, ev: Event, t: &Tunnel) -> ControlFlow<()> {
         match ev {
+            Event::Edited(old) if self.check_edited(&old, t) => {}
+            Event::CheckNow => match &self.prober {
+                Some(p) if p.flying.is_none() => self.probe(),
+                None if t.check().enabled => self.note(Some(self.checker.skipped(crate::unix_now()))),
+                _ => {}
+            },
             #[cfg(test)]
             Event::Probe(reply) => {
                 let _ = reply.send(());
@@ -360,6 +425,102 @@ impl Task {
             }
         }
         ControlFlow::Continue(())
+    }
+
+    /// Проверка идёт, пока включены она и туннель, а интерфейс поднят (pingcheck B3, B4). Карта — как
+    /// есть: список ради проверки не спрашивается.
+    async fn sync_check(&mut self) {
+        let Ok(map) = self.w.ndms.ifaces().current().await else { return };
+        let snap = self.w.store.get();
+        let Some(t) = snap.tunnels.get(&self.id) else { return };
+        let up = t.link().is_some_and(|l| admin_up(t, map.get(l.ndms()), &self.dev(t)));
+        if !(up && t.enabled() && t.check().enabled) {
+            self.prober = None;
+            let paused = self.checker.pause(crate::unix_now());
+            return self.note(paused);
+        }
+        if self.prober.is_none() {
+            let generation = self.checker.reset(std::mem::take(&mut self.server_changed));
+            self.prober = Some(Prober { generation, flying: None, next: Instant::now() });
+            self.probe();
+            self.note(None);
+        }
+    }
+
+    /// Правка сервера, адресов, пути или самой проверки: счёт — заново, проба по старой записи брошена
+    /// (pingcheck П2); новую начнёт `sync_check`. `true` — правили только проверку: системе применять нечего.
+    fn check_edited(&mut self, old: &Tunnel, t: &Tunnel) -> bool {
+        let (check, wan) = (t.check() != old.check(), t.wan() != old.wan());
+        let body = t.interface() != old.interface() || t.peer() != old.peer();
+        if check || wan || body {
+            self.prober = None;
+            self.server_changed |= t.peer().endpoint != old.peer().endpoint;
+        }
+        check && !wan && !body && t.name() == old.name() && t.default_route() == old.default_route()
+    }
+
+    /// Проба с настройками записи; период — от начала предыдущей (pingcheck B5).
+    fn probe(&mut self) {
+        let snap = self.w.store.get();
+        let (Some(p), Some(t)) = (&mut self.prober, snap.tunnels.get(&self.id)) else { return };
+        p.next = Instant::now() + Duration::from_secs(t.check().interval_sec.into());
+        let Some(spec) = ProbeSpec::of(t, t.check()) else { return };
+        let (probe, tx, generation) = (self.w.probe.clone(), self.probed.0.clone(), p.generation);
+        let run = async move {
+            let o = probe.run(spec).await;
+            // Приёмника нет — нет и задачи туннеля.
+            let _ = tx.send((generation, o)).await;
+        };
+        p.flying = Some(tokio::spawn(run).abort_handle());
+    }
+
+    async fn probe_done(&mut self, generation: u64, o: Outcome) {
+        let Some(p) = self.prober.as_mut().filter(|p| p.generation == generation) else { return };
+        p.flying = None;
+        // Интерфейс опустился, а хук ещё в пути: провал — его след, а не отказ туннеля (pingcheck B4).
+        self.sync_check().await;
+        if self.prober.is_none() {
+            return self.load.changed();
+        }
+        let path_ok = o.cause != Some(CheckCause::NoLink) || self.path_ok().await;
+        let snap = self.w.store.get();
+        let Some(t) = snap.tunnels.get(&self.id) else { return };
+        let Some(step) = self.checker.result(generation, o, path_ok, crate::unix_now(), t.check().fail_threshold) else { return };
+        self.note(Some(step.entry));
+        if step.state_changed || step.action.is_some() {
+            self.load.changed();
+        }
+    }
+
+    /// Здоров ли путь до сервера (pingcheck П4): есть WAN, а у туннеля через туннель родитель поднят, его
+    /// последняя проба связь нашла и здоров его собственный путь. Запросов в NDMS нет.
+    async fn path_ok(&self) -> bool {
+        let Ok(map) = self.w.ndms.ifaces().current().await else { return false };
+        let snap = self.w.store.get();
+        let mut next = snap.tunnels.get(&self.id);
+        // Круг из родителей возможен только в правленном руками файле.
+        for _ in 0..snap.tunnels.len() {
+            let Some(t) = next else { return false };
+            let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan());
+            match picked {
+                Ok(_) => return true,
+                Err(WanWait::ViaTunnel(p)) if self.parent_dev(&p, &map, false).is_some() && self.w.checks.healthy(&p) => {
+                    next = snap.tunnels.get(&p);
+                }
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    /// Состояние проверки — в книгу, `e` — в журнал. Удалённого за время шага туннеля там быть не должно.
+    fn note(&self, e: Option<LogEntry>) {
+        let snap = self.w.store.get();
+        let Some(t) = snap.tunnels.get(&self.id) else { return };
+        self.w.checks.set(&self.id, self.checker.view(t.check(), crate::unix_now()));
+        if let Some(e) = e {
+            self.w.checks.push(e);
+        }
     }
 
     fn busy(&self) -> bool {
@@ -4549,5 +4710,349 @@ mod tests {
         x.sync().await;
         assert_eq!(x.reason(), None);
         assert_eq!(x.ups(), [true]);
+    }
+
+    // --- Проверка туннеля (pingcheck B2–B6) ---
+
+    use crate::tunnel::checks::Transition;
+    use crate::tunnel::probe::FakeProbe;
+    use awgm_proto::check::{CheckEdit, CheckMethod, CheckProbe, CheckSettings, CheckState, TunnelCheck};
+
+    const NO_LINK: Option<CheckCause> = Some(CheckCause::NoLink);
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    impl Fx {
+        /// Пробы — подставные; карта знает интерфейсы, список ради проверки не нужен. До `go`.
+        async fn fake_probe(&mut self) -> Arc<FakeProbe> {
+            let p = Arc::new(FakeProbe::default());
+            self.w.probe = p.clone();
+            self.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
+            p
+        }
+
+        fn check(&self) -> TunnelCheck {
+            self.w.checks.view(&self.id).expect("состояния проверки нет")
+        }
+
+        fn log(&self) -> Vec<LogEntry> {
+            self.w.checks.log(Some(&self.id), 0)
+        }
+
+        /// Прошло `n` секунд, всё накопившееся разобрано.
+        async fn pass(&self, n: u64) {
+            tokio::time::sleep(secs(n)).await;
+            self.sync().await;
+        }
+
+        fn new_endpoint(&self) -> record::TunnelEdit {
+            let p = self.t().peer().clone();
+            let e = record::PeerEdit {
+                public_key: p.public_key,
+                preshared_key: None,
+                endpoint: "192.0.2.9:51820".into(),
+                allowed_ips: p.allowed_ips,
+                persistent_keepalive: p.persistent_keepalive,
+            };
+            record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }
+        }
+    }
+
+    fn check_edit(e: CheckEdit) -> record::TunnelEdit {
+        record::TunnelEdit { check: Some(e), ..record::TunnelEdit::default() }
+    }
+
+    fn dev_of(be: Be) -> Option<&'static str> {
+        (be == Be::K).then_some("amneziawg")
+    }
+
+    /// Поднятый туннель принят, первая проба — в полёте.
+    async fn probed(be: Be, after: u64, cause: Option<CheckCause>) -> (Fx, Arc<FakeProbe>) {
+        let mut x = fx(be, "running", dev_of(be), |_| {}).await;
+        let p = x.fake_probe().await;
+        p.answer(secs(after), cause);
+        x.adopted().await;
+        assert_eq!(p.count(), 1);
+        (x, p)
+    }
+
+    // B5. Мутация: срок следующей — от конца пробы → 0, 52, 104, красный.
+    #[tokio::test(start_paused = true)]
+    async fn probe_starts_at_once_then_by_period() {
+        let (x, p) = probed(Be::K, 7, None).await;
+        x.pass(100).await;
+        let runs = p.runs();
+        let at: Vec<u64> = runs.iter().map(|(t, _)| (*t - runs[0].0).as_secs()).collect();
+        assert_eq!(at, [0, 45, 90]);
+        let s = &runs[0].1;
+        assert_eq!((s.iface.as_str(), s.method), ("opkgtun3", CheckMethod::Http));
+        let c = x.check();
+        assert_eq!((c.state, c.last.unwrap().latency_ms), (CheckState::Ok, Some(40)));
+    }
+
+    // B3. Интерфейс поднят не нами. Мутация: условие без `enabled` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn disabled_tunnel_not_probed() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let p = x.fake_probe().await;
+        x.intent(false).await;
+        x.go();
+        x.ev(Event::World);
+        x.pass(100).await;
+        assert_eq!((p.count(), x.check().state), (0, CheckState::Paused));
+        x.intent(true).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(p.count(), 1);
+    }
+
+    // B3. Мутация: условие без `check.enabled` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_off_not_probed() {
+        let mut x = fx(Be::N, "running", None, |c| c.check = Some(CheckEdit { enabled: Some(false), ..CheckEdit::default() })).await;
+        let p = x.fake_probe().await;
+        x.adopted().await;
+        x.pass(100).await;
+        x.ev(Event::CheckNow);
+        x.sync().await;
+        assert_eq!((p.count(), x.check().state, x.log()), (0, CheckState::Off, vec![]));
+        // Включили — проба сразу; выключили посреди неё — брошена.
+        x.edit(check_edit(CheckEdit { enabled: Some(true), ..CheckEdit::default() })).await;
+        assert_eq!((p.count(), p.live(), x.check().state), (1, 1, CheckState::Waiting));
+        x.edit(check_edit(CheckEdit { enabled: Some(false), ..CheckEdit::default() })).await;
+        until(|| p.live() == 0).await;
+        assert_eq!(x.check().state, CheckState::Off);
+    }
+
+    // B4. Мутация: `sync_check` без `admin_up` → проба живёт, красный.
+    #[tokio::test(start_paused = true)]
+    async fn iface_down_pauses() {
+        for be in [Be::K, Be::N] {
+            let (x, p) = probed(be, 0, None).await;
+            x.pass(1).await;
+            p.hang();
+            x.pass(45).await;
+            assert_eq!((p.count(), p.live(), x.check().state), (2, 1, CheckState::Ok), "{be:?}");
+            x.disabled_burst().await;
+            // Сразу, а не когда выключение не нами дойдёт до намерения записи.
+            assert_eq!((x.t().enabled(), x.check().state), (true, CheckState::Paused), "{be:?}");
+            until(|| p.live() == 0).await;
+            x.pass(100).await;
+            assert_eq!((p.count(), x.check().state), (2, CheckState::Paused), "{be:?}");
+            let log = x.log();
+            assert_eq!(log.last().unwrap().transition, Some(Transition::Paused), "{be:?}: {log:?}");
+            assert_eq!(log.len(), 2, "{be:?}: {log:?}");
+        }
+    }
+
+    // B4. Мутация: первая проба после паузы — через период → красный.
+    #[tokio::test(start_paused = true)]
+    async fn iface_up_resumes_with_immediate_probe() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        let p = x.fake_probe().await;
+        p.answer(Duration::ZERO, None);
+        x.converge().await;
+        assert_eq!(p.count(), 1);
+        x.pass(1).await;
+        x.disabled_burst().await;
+        let paused = p.count();
+        x.hooks(Be::N.burst(11..=18, 110..=113), true).await;
+        assert_eq!(p.count(), paused + 1);
+        x.pass(1).await;
+        let log = x.log();
+        assert_eq!(log.last().unwrap().transition, Some(Transition::Resumed), "{log:?}");
+        assert_eq!(x.check().state, CheckState::Ok);
+    }
+
+    // B6, П2. Мутация: `check_edited` без сравнения `peer` → второй пробы нет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn endpoint_edit_restarts_probe() {
+        for be in [Be::K, Be::N] {
+            let (x, p) = probed(be, 20, NO_LINK).await;
+            p.answer(secs(1), None);
+            x.edit(x.new_endpoint()).await;
+            if be == Be::K {
+                // Правка у kernel — холодный старт: интерфейс поднят, когда об этом скажет хук.
+                assert_eq!(x.check().state, CheckState::Paused);
+                x.hooks(be.burst(11..=11, 110..=110), true).await;
+            }
+            assert_eq!((p.count(), x.check().state), (2, CheckState::Waiting), "{be:?}");
+            x.pass(30).await;
+            let log = x.log();
+            assert!(log.iter().all(|e| e.cause.is_none()), "{be:?}: {log:?}");
+            assert!(log.last().is_some_and(|e| e.ok && e.server_changed), "{be:?}: {log:?}");
+        }
+    }
+
+    // П2: итог пробы ждёт в канале, пока идёт шаг, а за шагом в очереди — смена сервера: итог —
+    // о прежнем, в счёт не идёт. Мутация: итог любого поколения засчитан → провал в журнале, красный.
+    #[tokio::test(start_paused = true)]
+    async fn late_answer_of_old_server_dropped() {
+        let (x, p) = probed(Be::N, 5, NO_LINK).await;
+        x.f.rule("description", Reply::Delay(secs(10), Box::new(Reply::Ok)));
+        for e in [x.rename(), x.new_endpoint()] {
+            let old = x.t();
+            x.owned(move |d, id| record::edit(d, id, e, None)).await;
+            x.ev(Event::Edited(Box::new(old)));
+        }
+        p.hang();
+        x.sync().await;
+        assert!(x.posts().iter().any(|v| v.to_string().contains("renamed")), "{:?}", x.posts());
+        x.pass(1).await;
+        assert_eq!((p.count(), x.log(), x.check().state), (2, vec![], CheckState::Waiting));
+    }
+
+    // Мутации: `check` в сравнении `kernel_edit` вместе со снятием обхода в `handle`; один снятый обход
+    // (у лежащего правка повторяет шаг) → красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_only_edit_sends_nothing() {
+        let period = |n| check_edit(CheckEdit { interval_sec: Some(n), ..CheckEdit::default() });
+        for be in [Be::K, Be::N] {
+            let (x, p) = probed(be, 0, None).await;
+            x.edit(period(60)).await;
+            assert_eq!((x.posts(), x.lines()), (vec![], vec![]), "{be:?}");
+            assert!(!x.t().stale(), "{be:?}");
+            assert_eq!((p.count(), x.check().settings.interval_sec), (2, 60), "{be:?}");
+            // Лежит с причиной, которую снимает правка.
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.f.rule("\"up\":true", Reply::Status("busy"));
+            x.go();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{be:?}: {:?}", x.reason());
+            let before = x.sent();
+            x.edit(period(60)).await;
+            assert_eq!(x.sent(), before, "{be:?}");
+        }
+    }
+
+    // П4. Мутация: `path_ok = true` → `down`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn fail_without_wan_not_counted() {
+        let (x, p) = probed(Be::N, 1, NO_LINK).await;
+        x.no_wan();
+        x.pass(150).await;
+        assert_eq!(p.count(), 4);
+        let log = x.log();
+        // Пауза записана один раз, счёта в ней нет.
+        assert_eq!((x.check().state, x.check().fails, log.len()), (CheckState::Paused, 0, 1), "{log:?}");
+        assert_eq!((log[0].cause, log[0].transition), (NO_LINK, Some(Transition::Paused)));
+        // WAN вернулся — счёт пошёл.
+        x.wan.lock().unwrap().update(&map_from_fixture(KN1810), &BTreeSet::new(), &|_| Some("eth3".into()));
+        x.pass(45).await;
+        assert_eq!((x.check().state, x.check().fails), (CheckState::Waiting, 1));
+    }
+
+    fn parent_check(cause: Option<CheckCause>) -> TunnelCheck {
+        let last = CheckProbe { at: 1, ok: cause.is_none(), latency_ms: None, colo: String::new(), loc: String::new(), cause, error: String::new() };
+        let state = if cause.is_none() { CheckState::Ok } else { CheckState::Failing };
+        TunnelCheck { settings: CheckSettings::default(), state, fails: 0, failing_since: None, target: String::new(), last: Some(last) }
+    }
+
+    // П4. Мутации: у родителя смотреть только на интерфейс → `failed` в первом случае; родитель здоров без
+    // своего WAN → в последнем, красный.
+    #[tokio::test(start_paused = true)]
+    async fn fail_with_dead_parent_not_counted() {
+        let parent: TunnelId = PARENT.parse().unwrap();
+        for (parent_conf, cause, wan, want) in [
+            ("running", NO_LINK, true, CheckState::Paused),
+            ("running", None, true, CheckState::Down),
+            // Выход родителя не в том месте, но трафик через него идёт.
+            ("running", Some(CheckCause::SkippedPlace), true, CheckState::Down),
+            ("disabled", None, true, CheckState::Paused),
+            ("running", None, false, CheckState::Paused),
+        ] {
+            let case = format!("{parent_conf} {cause:?} {wan}");
+            let mut x = child_with(&parent, parent_conf, "running", Some("amneziawg")).await;
+            let p = x.fake_probe().await;
+            p.answer(secs(1), NO_LINK);
+            x.w.checks.set(&parent, parent_check(cause));
+            if !wan {
+                x.no_wan();
+            }
+            // Задача `child_with` держит прежний мир — новая с подставной пробой.
+            x.go();
+            x.ev(Event::World);
+            x.pass(100).await;
+            assert_eq!((p.count(), x.check().state), (3, want), "{case}");
+        }
+    }
+
+    // П6. Мутация: `load.changed()` на каждый итог → красный.
+    #[tokio::test(start_paused = true)]
+    async fn routine_success_is_silent() {
+        let (mut x, p) = probed(Be::N, 1, None).await;
+        x.changes();
+        tokio::time::sleep(secs(10)).await;
+        assert_eq!(x.changes(), 1, "waiting → ok");
+        // Своё окно приёма позади: его проба — тоже работа задачи.
+        tokio::time::sleep(secs(90)).await;
+        x.changes();
+        tokio::time::sleep(secs(450)).await;
+        assert_eq!((p.count(), x.log().len()), (13, 13));
+        assert_eq!(x.changes(), 0);
+        // Первый провал — смена состояния, второй — рядовой, третий — порог.
+        p.answer(secs(1), NO_LINK);
+        for want in [1, 0, 1] {
+            tokio::time::sleep(secs(45)).await;
+            assert_eq!(x.changes(), want);
+        }
+    }
+
+    // B2. Файл заменяется записью целиком: тот же inode — записи не было.
+    #[tokio::test(start_paused = true)]
+    async fn probes_write_no_flash() {
+        use std::os::unix::fs::MetadataExt;
+        let (x, p) = probed(Be::N, 1, NO_LINK).await;
+        let core = x._d.join("core.json");
+        let stat = || std::fs::metadata(&core).map(|m| (m.ino(), m.mtime_nsec(), m.len())).unwrap();
+        let before = stat();
+        x.pass(45 * 99 + 10).await;
+        assert_eq!((p.count(), x.check().fails), (100, 100));
+        assert_eq!(stat(), before);
+    }
+
+    // B2. Мутация: `counted` считает `CheckNow` → `tunnel.changed`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn probe_not_busy() {
+        let (mut x, p) = probed(Be::K, 7, None).await;
+        x.wg.set("opkgtun3", vec![peer(Some(now_unix()), 1, 1)]);
+        assert_eq!((x.mem().busy, x.observed().await), (false, State::Running));
+        x.changes();
+        x.ev(Event::CheckNow);
+        assert!(!x.mem().busy);
+        x.sync().await;
+        assert_eq!((p.live(), x.changes(), x.observed().await), (1, 0, State::Running));
+    }
+
+    // B20. Мутация: `CheckNow` без условия «проба не в полёте» → вторая проба, красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_now_skips_probe_in_flight() {
+        let (x, p) = probed(Be::N, 7, None).await;
+        x.ev(Event::CheckNow);
+        x.sync().await;
+        assert_eq!(p.count(), 1);
+        x.pass(10).await;
+        let asked = Instant::now();
+        x.ev(Event::CheckNow);
+        x.pass(100).await;
+        // Внеочередная идёт в счёт, и период — от неё.
+        let at: Vec<u64> = p.runs().iter().skip(1).map(|(t, _)| (*t - asked).as_secs()).collect();
+        assert_eq!((at, x.log().len()), (vec![0, 45, 90], 4));
+    }
+
+    // B20: интерфейс опущен — запись без пробы и счёта, как и состояние.
+    #[tokio::test(start_paused = true)]
+    async fn check_now_of_lowered_iface_logged_as_skipped() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        let p = x.fake_probe().await;
+        x.go();
+        x.ev(Event::CheckNow);
+        x.sync().await;
+        let log = x.log();
+        assert_eq!((p.count(), log.len(), x.check().state), (0, 1, CheckState::Paused));
+        assert_eq!((log[0].error.as_str(), log[0].transition, log[0].threshold), ("пропущено: интерфейс опущен", None, 0));
     }
 }

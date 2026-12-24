@@ -73,7 +73,12 @@ impl Checker {
             return None;
         }
         self.paused = true;
-        Some(LogEntry {
+        Some(LogEntry { transition: Some(Transition::Paused), error: String::new(), ..self.skipped(at) })
+    }
+
+    /// Проверку попросили, а интерфейс опущен (B20): запись без счёта.
+    pub fn skipped(&self, at: u64) -> LogEntry {
+        LogEntry {
             n: 0,
             id: self.id.clone(),
             at,
@@ -82,12 +87,12 @@ impl Checker {
             colo: String::new(),
             loc: String::new(),
             cause: None,
-            error: String::new(),
+            error: "пропущено: интерфейс опущен".into(),
             fails: 0,
             threshold: 0,
-            transition: Some(Transition::Paused),
+            transition: None,
             server_changed: false,
-        })
+        }
     }
 
     /// Новое поколение, счёт — с нуля.

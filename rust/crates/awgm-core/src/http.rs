@@ -42,7 +42,6 @@ use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
-use crate::tunnel::check::Checker;
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
@@ -295,8 +294,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         rx: o.rx,
         tx: o.tx,
         stale: o.stale,
-        // Проверку пока никто не ведёт: настройки записи и состояние «не идёт».
-        check: Checker::new(v.id.clone()).view(t.check(), 0),
+        check: v.check.clone(),
         created_by: t.created_by().cloned(),
     }
 }
@@ -1534,7 +1532,8 @@ mod tests {
         let tunnel = x.w.store.get().tunnels.get(&id).unwrap().clone();
         let observed =
             Observed { state: St::External, active_wan: None, endpoint: None, handshake: None, rx: 0, tx: 0, stale: true };
-        let v = serde_json::to_value(out(&TunnelView { id, tunnel, observed })).unwrap();
+        let check = x.t.view(&id).await.unwrap().check;
+        let v = serde_json::to_value(out(&TunnelView { id, tunnel, observed, check })).unwrap();
         assert_eq!((v["state"].as_str(), v["stale"].as_bool()), (Some("external"), Some(true)));
         assert!(v.get("reason").is_none(), "{v}");
     }

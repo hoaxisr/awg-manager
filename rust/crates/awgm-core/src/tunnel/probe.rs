@@ -15,6 +15,7 @@ use hyper::{Request, StatusCode, Uri, header};
 use hyper_util::rt::TokioIo;
 use tokio::time::{Instant, timeout_at};
 
+use super::record::Tunnel;
 use super::route::Resolve;
 
 /// Срок пробы целиком и срок соединения с каждым адресом внутри него (B7).
@@ -44,6 +45,19 @@ pub struct ProbeSpec {
     /// Итог [`effective_url`].
     pub url: String,
     pub exclude_colos: Vec<String>,
+}
+
+impl ProbeSpec {
+    /// Проба туннеля `t` с настройками `s`; `None` — у туннеля нет интерфейса.
+    pub fn of(t: &Tunnel, s: &CheckSettings) -> Option<ProbeSpec> {
+        Some(ProbeSpec {
+            iface: t.link()?.kernel().to_owned(),
+            dns: t.interface().dns.clone(),
+            method: s.method,
+            url: effective_url(s),
+            exclude_colos: s.exclude_colos.clone(),
+        })
+    }
 }
 
 /// Итог пробы. Адреса выхода из ответа trace здесь нет.
@@ -204,6 +218,57 @@ fn parse_trace(body: &[u8]) -> Trace {
         }
     }
     t
+}
+
+/// Фейк: запоминает пробы, отвечает текущим `answer` через его паузу; `None` — проба висит.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FakeProbe {
+    runs: std::sync::Mutex<Vec<(Instant, ProbeSpec)>>,
+    answer: std::sync::Mutex<Option<(Duration, Outcome)>>,
+    /// Пробы в полёте: брошенная — уже нет.
+    live: Arc<()>,
+}
+
+#[cfg(test)]
+impl FakeProbe {
+    /// Проба длиной `after`: `cause` — провал, `None` — успех за 40 мс.
+    pub fn answer(&self, after: Duration, cause: Option<CheckCause>) {
+        let error = cause.map(|c| format!("{c:?}")).unwrap_or_default();
+        let latency_ms = (cause != Some(CheckCause::NoLink)).then_some(40);
+        let o = Outcome { ok: cause.is_none(), latency_ms, colo: String::new(), loc: String::new(), cause, error };
+        *self.answer.lock().unwrap() = Some((after, o));
+    }
+
+    pub fn hang(&self) {
+        *self.answer.lock().unwrap() = None;
+    }
+
+    pub fn runs(&self) -> Vec<(Instant, ProbeSpec)> {
+        self.runs.lock().unwrap().clone()
+    }
+
+    pub fn count(&self) -> usize {
+        self.runs.lock().unwrap().len()
+    }
+
+    pub fn live(&self) -> usize {
+        Arc::strong_count(&self.live) - 1
+    }
+}
+
+#[cfg(test)]
+impl Probe for FakeProbe {
+    fn run(&self, spec: ProbeSpec) -> BoxFuture<Outcome> {
+        self.runs.lock().unwrap().push((Instant::now(), spec));
+        let (answer, live) = (self.answer.lock().unwrap().clone(), self.live.clone());
+        Box::pin(async move {
+            let _live = live;
+            let Some((after, o)) = answer else { return std::future::pending().await };
+            tokio::time::sleep(after).await;
+            o
+        })
+    }
 }
 
 #[cfg(test)]

@@ -56,6 +56,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tunnel::checks::Checks;
+use tunnel::probe::NetProbe;
 use tunnel::route::SysResolve;
 use tunnel::supervisor;
 use tunnel::world::World;
@@ -550,6 +552,8 @@ pub(crate) async fn serve_with(
         store: env.store,
         run: Arc::new(SysRunner { timeout: EXEC_TIMEOUT }),
         dns: Arc::new(SysResolve),
+        probe: Arc::new(NetProbe::new(Arc::new(SysResolve))),
+        checks: Checks::default(),
         wg: Arc::new(Netlink),
         kmod: Arc::new(env.kmod),
         sysfs,
@@ -756,9 +760,8 @@ mod tests {
         found.sort();
         let want = [
             ("ndms/save.rs", "pub fn status("),
-            ("tunnel/mod.rs", "pub mod check;"),
             ("tunnel/mod.rs", "pub mod checks;"),
-            ("tunnel/mod.rs", "pub mod probe;"),
+            ("tunnel/task.rs", "CheckNow,"),
         ];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
