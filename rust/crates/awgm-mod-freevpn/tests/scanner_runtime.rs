@@ -16,8 +16,8 @@ use awgm_mod_freevpn::api::St;
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData};
 use awgm_mod_freevpn::fetch::FetchClient;
 use awgm_mod_freevpn::get_warp::{
-    DEFAULT_EXCLUDE_COLOS, GetWarpCoordinator, GetWarpRequest, GetWarpStage, GetWarpStatus,
-    build_get_warp_filters, validate_get_warp_request,
+    GetWarpCoordinator, GetWarpRequest, GetWarpStage, GetWarpStatus, build_get_warp_filters,
+    validate_get_warp_request,
 };
 use awgm_mod_freevpn::module::NAME;
 use awgm_mod_freevpn::runtime::{
@@ -33,8 +33,8 @@ use awgm_mod_freevpn::scanner::{
 };
 use awgm_mod_freevpn::scanner_exec::{ProcessOutcome, ScannerRuntime, run_warpscout_process};
 use awgm_mod_freevpn::warp::{
-    self, AwgParams, Filters, Protocol, TargetMode, TokenOrigin, TunnelRef, WARP_PEER_PUBLIC_KEY,
-    WarpAccount, current_unix_u32, normalize_awg_params, normalize_filters,
+    self, AwgParams, DEFAULT_EXCLUDE_COLOS, Filters, Protocol, TargetMode, TokenOrigin, TunnelRef,
+    WARP_PEER_PUBLIC_KEY, WarpAccount, current_unix_u32, normalize_awg_params, normalize_filters,
 };
 use awgm_proto::core::Core;
 use awgm_proto::testkit::FakeCore;
@@ -84,6 +84,8 @@ fn sample_tunnel(
         name: name.to_owned(),
         iface: iface.to_owned(),
         endpoint: "162.159.192.10:2408".to_owned(),
+        colo: String::new(),
+        loc: String::new(),
         address_v4: "172.16.0.2".to_owned(),
         local_public_key: local_public_key.to_owned(),
         peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),

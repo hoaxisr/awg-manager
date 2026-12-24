@@ -3,7 +3,7 @@
 //! Чтение и атомарная запись выполняются только через `awgm-store`; этот модуль содержит
 //! структуру данных, инварианты нормализации и чистые мутации.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,7 +13,8 @@ use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
 use crate::warp::{
-    AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_config,
+    AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_code,
+    normalize_config,
 };
 
 /// Поддерживаемая версия схемы `AWGM_DATA_FILE`.
@@ -58,6 +59,25 @@ pub struct PendingCreate {
     pub temp_created: bool,
 }
 
+/// Место сервера: код площадки Cloudflare и код страны; пустая строка — неизвестно.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Place {
+    pub colo: String,
+    pub loc: String,
+}
+
+impl Place {
+    /// `None` — о месте не известно ничего.
+    pub fn new(colo: &str, loc: &str) -> Option<Self> {
+        let place = Self {
+            colo: normalize_code(colo).unwrap_or_default(),
+            loc: normalize_code(loc).unwrap_or_default(),
+        };
+        (!place.colo.is_empty() || !place.loc.is_empty()).then_some(place)
+    }
+}
+
 /// Состояние `AWGM_DATA_FILE` (схема 1). Секреты хранятся только внутри `WarpAccount`
 /// и `PendingKey`, скрыты в `Debug` и затираются в `Drop`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +99,9 @@ pub struct ModuleData {
     pub config: FreeVpnConfig,
     #[serde(default)]
     pub owned: Vec<String>,
+    /// Место сервера своих туннелей; ключ — id туннеля.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, Place>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_create: Option<PendingCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -96,6 +119,7 @@ impl Default for ModuleData {
             tunnel_accounts: Vec::new(),
             config: FreeVpnConfig::default(),
             owned: Vec::new(),
+            places: BTreeMap::new(),
             pending_create: None,
             pending_retire: Vec::new(),
         }
@@ -185,6 +209,14 @@ impl ModuleData {
         }
     }
 
+    /// Запоминает место сервера туннеля; `None` убирает место прежнего сервера.
+    pub fn set_place(&mut self, tunnel_id: &str, place: Option<Place>) {
+        match place {
+            Some(place) => self.places.insert(tunnel_id.to_owned(), place),
+            None => self.places.remove(tunnel_id),
+        };
+    }
+
     /// Проверяет, совпадает ли аккаунт с текущим основным слотом (защищает от снятия регистрации
     /// основного аккаунта при удалении туннеля, созданного с `reuseAccount=true`).
     pub fn is_primary_account(&self, acct: &WarpAccount) -> bool {
@@ -248,7 +280,7 @@ impl ModuleData {
         self.pending_retire.len() != before
     }
 
-    /// Сверяет `owned` и `tunnel_accounts` со списком живых туннелей ядра; `true` — в
+    /// Сверяет `owned`, `places` и `tunnel_accounts` со списком живых туннелей ядра; `true` — в
     /// `pending_retire` появились аккаунты исчезнувших туннелей.
     pub fn reconcile_owned(&mut self, alive_tunnel_ids: &BTreeSet<String>) -> bool {
         self.drop_tunnels(|id| !alive_tunnel_ids.contains(id))
@@ -261,6 +293,7 @@ impl ModuleData {
 
     fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {
         self.owned.retain(|id| !gone(id));
+        self.places.retain(|id, _| !gone(id));
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));

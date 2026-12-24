@@ -11,7 +11,8 @@ use crate::error::FreeVpnError;
 use crate::warp_import::parse_account_import;
 
 use super::conf::{
-    derive_warp_tunnel_name, normalize_config, validate_awg_params, validate_scan_iface_name,
+    derive_warp_tunnel_name, is_valid_colo_code, normalize_config, validate_awg_params,
+    validate_scan_iface_name,
 };
 use super::validate::{
     bare_ip_host, canonical_base64, normalize_tunnel_ipv4, public_key_of, valid_endpoint,
@@ -35,6 +36,7 @@ pub struct ApplyRequest {
     pub action: String,
     pub endpoint: String,
     pub colo: String,
+    pub loc: String,
     pub mode: TargetMode,
     pub target_id: String,
     pub name: String,
@@ -448,6 +450,22 @@ pub fn delete_account(
     Ok(())
 }
 
+/// Проверяет список пропускаемых площадок и убирает повторы (B37).
+fn validate_exclude_colos(raw: Vec<String>) -> Result<Vec<String>, FreeVpnError> {
+    let mut out: Vec<String> = Vec::new();
+    for code in raw {
+        if !is_valid_colo_code(&code) {
+            return Err(FreeVpnError::InvalidInput(
+                "код пропускаемого сервера — три латинские буквы в верхнем регистре".to_owned(),
+            ));
+        }
+        if !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    Ok(out)
+}
+
 /// Частичное обновление настроек `POST /config` (B37): не затирает неуказанные поля.
 pub fn apply_config_patch(
     data: &mut ModuleData,
@@ -462,6 +480,9 @@ pub fn apply_config_patch(
     }
     if let Some(raw_iface) = patch.scan_interface {
         cfg.scan_interface = validate_scan_iface_name(&raw_iface)?;
+    }
+    if let Some(codes) = patch.exclude_colos {
+        cfg.exclude_colos = validate_exclude_colos(codes)?;
     }
     if let Some(awg_patch) = patch.awg {
         let mut awg = cfg.awg;

@@ -24,6 +24,7 @@ pub use conf::{
     normalize_content_padding, normalize_filters, sanitize_iface_name, signature_hex_runtime,
     validate_awg_params, validate_scan_iface_name,
 };
+pub(crate) use conf::normalize_code;
 pub use ops::{
     ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap, SwapOptions, WarpCreatePlan,
     apply_config_patch, check_address_available, check_owned_warp_target_exact, delete_account,
@@ -44,6 +45,9 @@ pub use validate::{
     normalize_relay_base_url, normalize_tunnel_ipv4, public_key_of, valid_endpoint,
     valid_ipv4_endpoint,
 };
+
+/// Коды площадок, которые поиск сервера пропускает, пока пользователь не задал свои.
+pub const DEFAULT_EXCLUDE_COLOS: &[&str] = &["DME", "LED"];
 
 /// Публичный ключ серверов Cloudflare WARP.
 pub const WARP_PEER_PUBLIC_KEY: &str = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=";
@@ -511,6 +515,9 @@ pub struct FreeVpnConfig {
     /// Явное имя интерфейса ядра (`link.kernel`) для сканера; пусто — маршрут по умолчанию.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scan_interface: String,
+    /// Площадки, которые пропускает поиск сервера; пустой список — ни одной.
+    #[serde(default = "default_exclude_colos")]
+    pub exclude_colos: Vec<String>,
     #[serde(default)]
     pub awg: AwgParams,
 }
@@ -519,12 +526,17 @@ fn default_true() -> bool {
     true
 }
 
+fn default_exclude_colos() -> Vec<String> {
+    DEFAULT_EXCLUDE_COLOS.iter().map(|c| (*c).to_owned()).collect()
+}
+
 impl Default for FreeVpnConfig {
     fn default() -> Self {
         Self {
             auto_rename: true,
             warp_api_route: None,
             scan_interface: String::new(),
+            exclude_colos: default_exclude_colos(),
             awg: AwgParams::default(),
         }
     }
@@ -540,6 +552,8 @@ pub struct ConfigPatch {
     pub warp_api_route: Option<Option<FetchRoute>>,
     #[serde(default)]
     pub scan_interface: Option<String>,
+    #[serde(default)]
+    pub exclude_colos: Option<Vec<String>>,
     #[serde(default)]
     pub awg: Option<AwgParamsPatch>,
 }
@@ -561,6 +575,11 @@ pub struct TunnelRef {
     pub name: String,
     pub iface: String,
     pub endpoint: String,
+    /// Место сервера: код площадки и код страны; у чужих туннелей пусто.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub colo: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub loc: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub address_v4: String,
     #[serde(skip_serializing)]

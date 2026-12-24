@@ -331,13 +331,19 @@ pub fn adaptive_search_seconds(f: &Filters) -> u32 {
     }
 }
 
+/// Код площадки или страны в верхнем регистре; негодный — `None`.
+pub(crate) fn normalize_code(raw: &str) -> Option<String> {
+    let code = raw.trim().to_ascii_uppercase();
+    (!code.is_empty() && code.len() <= 7 && code.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then_some(code)
+}
+
 fn normalize_code_list(raw: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for item in raw {
-        let code = item.trim().to_ascii_uppercase();
-        if code.is_empty() || code.len() > 7 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let Some(code) = normalize_code(&item) else {
             continue;
-        }
+        };
         if !out.contains(&code) {
             out.push(code);
         }

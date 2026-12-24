@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::data::{ModuleData, PendingCreate, read_store, same_account_identity, update_store};
+use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::get_warp::{GetWarpRequest, GetWarpStatus};
@@ -993,6 +993,8 @@ struct ApplyApiRequest {
     endpoint: String,
     #[serde(default)]
     colo: String,
+    #[serde(default)]
+    loc: String,
     #[serde(default = "default_mode")]
     mode: TargetMode,
     #[serde(default)]
@@ -1028,6 +1030,7 @@ async fn apply_post(
         action: body.action,
         endpoint: body.endpoint,
         colo: body.colo,
+        loc: body.loc,
         mode: body.mode,
         target_id: body.target_id,
         name: body.name,
@@ -1235,6 +1238,7 @@ pub(crate) async fn warp_create_unified(
             },
         };
 
+        let place = Place::new(&req.colo, &req.loc);
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
         let hold_op_lock = opts.hold_op_lock;
@@ -1251,7 +1255,9 @@ pub(crate) async fn warp_create_unified(
                 } else {
                     false
                 };
-                Ok::<_, FreeVpnError>((exec_commit.commit_to_data(d), stale))
+                let committed = exec_commit.commit_to_data(d);
+                d.set_place(exec_commit.tunnel_id(), place);
+                Ok::<_, FreeVpnError>((committed, stale))
             })
             .await
         };
@@ -1331,6 +1337,22 @@ async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnErr
             return match runtime::write_error(e) {
                 CoreWriteError::Definite(err) | CoreWriteError::Ambiguous(err) => Err(err),
             };
+        }
+
+        // Сервер уже сменён: отказ записи места не делает смену неудачной.
+        let place = Place::new(&req.colo, &req.loc);
+        let id = prepared.target_id.clone();
+        if let Err(e) = st
+            .update(move |d| {
+                d.set_place(&id, place);
+                Ok(())
+            })
+            .await
+        {
+            log::warn(format_args!(
+                "место нового сервера туннеля {} не записано: {e}",
+                prepared.target_id
+            ));
         }
 
         let final_name = prepared

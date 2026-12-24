@@ -162,6 +162,11 @@ impl SnapshotDir {
             if !address_v4.is_empty() {
                 used_ipv4.push(address_v4.clone());
             }
+            let (colo, loc) = data
+                .places
+                .get(&id)
+                .map(|p| (p.colo.clone(), p.loc.clone()))
+                .unwrap_or_default();
             let running = t.state == TunnelState::Running;
             let awg = warp_awg_from_proto(&t.interface.awg);
             sources.push(ObfuscationSource {
@@ -179,6 +184,8 @@ impl SnapshotDir {
                 name: t.name.clone(),
                 iface,
                 endpoint: t.peer.endpoint.clone(),
+                colo,
+                loc,
                 address_v4,
                 local_public_key: t.public_key.clone().unwrap_or_default(),
                 peer_public_key: t.peer.public_key.clone(),
@@ -711,6 +718,8 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
         name: name.to_owned(),
         iface: String::new(),
         endpoint: String::new(),
+        colo: String::new(),
+        loc: String::new(),
         address_v4: String::new(),
         local_public_key: String::new(),
         peer_public_key: String::new(),

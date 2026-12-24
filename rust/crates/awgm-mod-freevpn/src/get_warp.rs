@@ -32,13 +32,10 @@ use crate::scanner_exec::{
     run_warpscout_process, unix_now,
 };
 use crate::warp::{
-    self, ApplyRequest, ApplyResult, AwgParams, Filters, Protocol, TargetMode, WarpAccount,
-    normalize_filters, validate_awg_params,
+    self, ApplyRequest, ApplyResult, AwgParams, DEFAULT_EXCLUDE_COLOS, Filters, Protocol,
+    TargetMode, WarpAccount, normalize_filters, validate_awg_params,
 };
 use crate::warp_http;
-
-/// Коды дата-центров, исключаемые по умолчанию при поиске сервера «Получить WARP».
-pub const DEFAULT_EXCLUDE_COLOS: &[&str] = &["DME", "LED"];
 
 /// Общее число логических стадий операции «Получить WARP».
 pub const GET_WARP_TOTAL_STEPS: u32 = 4;
@@ -939,6 +936,7 @@ async fn create_warp_tunnel_stage(
         action: "create".to_owned(),
         endpoint: best_hit.endpoint.clone(),
         colo: best_hit.colo.clone(),
+        loc: best_hit.loc.clone(),
         mode: req.mode,
         target_id: String::new(),
         name: req.name.clone(),
