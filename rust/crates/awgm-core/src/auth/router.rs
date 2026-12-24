@@ -7,7 +7,6 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use base64ct::{Base64, Encoding};
-use hmac::{KeyInit, Mac, SimpleHmac};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::client::conn::http1;
@@ -16,13 +15,14 @@ use hyper_util::rt::TokioIo;
 use md5::Md5;
 use serde_json::{Value, json};
 use sha2::Sha256;
-use sha3::{Digest, Sha3_512};
+use sha3::Sha3_512;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpStream;
-use tokio::task::JoinSet;
 use zeroize::Zeroizing;
 
+use super::hash;
 use super::kdf::{Kdf, KdfError};
+use crate::ndms::transport::user_agent;
 
 /// Срок одного запроса — от соединения до заголовков ответа.
 pub const ROUTER_BOUND: Duration = Duration::from_secs(10);
@@ -57,15 +57,13 @@ async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf
     let cookie = cookie.join("; ");
     let post = |body: Value| request(at, &cookie, Some(body));
 
-    let ndw4 = |v: &header::HeaderValue| v.as_bytes().split(|b| *b == b' ').next().is_some_and(|s| s.eq_ignore_ascii_case(b"x-ndw4-interactive"));
-    if !h.get_all(header::WWW_AUTHENTICATE).iter().any(ndw4) {
+    if !h.get_all(header::WWW_AUTHENTICATE).iter().any(|v| offers_ndw4(v.as_bytes())) {
         let (Some(challenge), Some(realm)) = (h.get("x-ndm-challenge"), h.get("x-ndm-realm")) else {
             return Err("роутер не предложил знакомой схемы входа");
         };
-        let ha = Md5::new().chain_update(login).chain_update(b":").chain_update(realm).chain_update(b":").chain_update(&password).finalize();
-        let ha = Zeroizing::new(hex(&ha));
-        let answer = hex(&Sha256::new().chain_update(challenge).chain_update(ha.as_bytes()).finalize());
-        return verdict(&post(json!({"login": login, "password": answer})).await?);
+        let ha = hex(&*hash::<Md5, 16>(&[login.as_bytes(), b":", realm.as_bytes(), b":", &password]));
+        let answer = hex(&*hash::<Sha256, 32>(&[challenge.as_bytes(), ha.as_bytes()]));
+        return verdict(&post(json!({"login": login, "password": *answer})).await?);
     }
 
     // Объявлен x-ndw4 — только он: на 5.2 x-ndw2 с верным паролем отвечает 401.
@@ -91,6 +89,23 @@ async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf
     verdict(&post(json!({"login": login, "nonce": t.nonce, "signature-proof": p.signature_proof})).await?)
 }
 
+/// Предлагает ли `WWW-Authenticate` x-ndw4. Предложения и их параметры делит запятая; в кавычках она — часть
+/// значения (RFC 9110, 11.6.1).
+fn offers_ndw4(v: &[u8]) -> bool {
+    let (mut quoted, mut escaped) = (false, false);
+    let comma = |b: &u8| {
+        let literal = std::mem::take(&mut escaped);
+        match b {
+            b'\\' if quoted => escaped = !literal,
+            b'"' if !literal => quoted = !quoted,
+            b',' => return !quoted,
+            _ => {}
+        }
+        false
+    };
+    v.split(comma).any(|o| o.trim_ascii().split(u8::is_ascii_whitespace).next().is_some_and(|s| s.eq_ignore_ascii_case(b"x-ndw4-interactive")))
+}
+
 const ODD_STATUS: &str = "неожиданный статус /auth";
 
 /// Ответ на последний запрос обмена.
@@ -114,8 +129,7 @@ fn data(r: &Response<()>) -> Result<Option<Value>, &'static str> {
 
 /// Запрос на своём соединении: `GET`, с телом — `POST`. Тело ответа не читается: всё нужное в заголовках.
 async fn request(at: SocketAddr, cookie: &str, body: Option<Value>) -> Result<Response<()>, &'static str> {
-    // По User-Agent наш запрос узнаётся в `show authentication session` роутера.
-    let mut b = Request::builder().uri("/auth").header(header::HOST, at.to_string()).header(header::USER_AGENT, format!("awgm-core/{}", crate::VERSION));
+    let mut b = Request::builder().uri("/auth").header(header::HOST, at.to_string()).header(header::USER_AGENT, user_agent());
     if !cookie.is_empty() {
         b = b.header(header::COOKIE, cookie);
     }
@@ -127,9 +141,8 @@ async fn request(at: SocketAddr, cookie: &str, body: Option<Value>) -> Result<Re
     let exchange = async {
         let s = TcpStream::connect(at).await.map_err(|_| "нет соединения с /auth роутера")?;
         let (mut tx, conn) = http1::handshake(TokioIo::new(s)).await.map_err(|_| BROKEN)?;
-        // Соединение закрывается вместе с набором — и по сроку, и когда вызывающий брошен.
-        let mut driver = JoinSet::new();
-        driver.spawn(conn);
+        // Соединение hyper закрывает сам, как только брошены `tx` и ответ, — и по сроку, и без вызывающего.
+        tokio::spawn(conn);
         tx.send_request(req).await.map(|r| r.map(drop)).map_err(|_| BROKEN)
     };
     tokio::time::timeout(ROUTER_BOUND, exchange).await.unwrap_or(Err("/auth роутера не ответил в срок"))
@@ -146,7 +159,8 @@ struct Terms {
     memcost: u32,
 }
 
-/// Доказательства обмена, base64: два наших и подпись, которую обязан прислать роутер.
+/// Доказательства обмена, base64: два наших и подпись, которую обязан прислать роутер. Затирать их незачем:
+/// они и так идут по сети открытым текстом.
 struct Proofs {
     proof: String,
     signature: String,
@@ -166,7 +180,7 @@ impl Terms {
 fn proofs(key: &[u8; 64], login: &str, cnonce: &str, t: &Terms) -> Proofs {
     let client = hmac_sha3(key, "NDW4 Interactive Client Key");
     let server = hmac_sha3(key, "NDW4 Interactive Server Key");
-    let stored = Zeroizing::new(<[u8; 64]>::from(Sha3_512::digest(*client)));
+    let stored = hash::<Sha3_512, 64>(&[&*client]);
     let Terms { salt, nonce, iter, memcost } = t;
     let msg = format!(
         "login1={login},nonce1={cnonce};iter2={iter},memcost2={memcost},nonce2={nonce},salt2={salt};login3={login},nonce3={nonce}"
@@ -179,30 +193,44 @@ fn proofs(key: &[u8; 64], login: &str, cnonce: &str, t: &Terms) -> Proofs {
     Proofs { proof: masked(&msg), signature_proof: masked(&format!("{msg};signature4={signature}")), signature }
 }
 
+/// HMAC (RFC 2104) на SHA3-512; ключ короче блока — 72 байта — дополняется нулями.
 fn hmac_sha3(key: &[u8; 64], msg: &str) -> Zeroizing<[u8; 64]> {
-    let mut m = SimpleHmac::<Sha3_512>::new_from_slice(key).expect("HMAC берёт ключ любой длины");
-    m.update(msg.as_bytes());
-    Zeroizing::new(m.finalize().into_bytes().into())
+    let pad = |x: u8| {
+        let mut block = Zeroizing::new([x; 72]);
+        block.iter_mut().zip(key).for_each(|(b, k)| *b ^= k);
+        block
+    };
+    let inner = hash::<Sha3_512, 64>(&[&*pad(0x36), msg.as_bytes()]);
+    hash::<Sha3_512, 64>(&[&*pad(0x5c), &*inner])
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+fn hex(b: &[u8]) -> Zeroizing<String> {
+    // Место — сразу целиком: рост строки оставлял бы копии.
+    let mut s = Zeroizing::new(String::with_capacity(2 * b.len()));
+    for n in b.iter().flat_map(|b| [b >> 4, b & 15]) {
+        s.push(char::from(b"0123456789abcdef"[usize::from(n)]));
+    }
+    s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::auth::{AuthSeed, FakeAuth, FakeMode, Scheme};
+    use crate::auth::wiped;
+    use awgm_devkit::auth::{AuthSeed, FakeAuth, FakeMode, Scheme, ndw4_reference};
     use awgm_devkit::{read_req, resp};
     use std::sync::{Arc, Mutex};
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
+    use tokio::time::Instant;
 
     const LOGIN: &str = "admin";
     const PASSWORD: &str = "correct horse";
     const NDW4: Scheme = Scheme::Ndw4 { iter: 2, memcost_kib: 64 };
     const CNONCE: &str = "MDEyMzQ1Njc4OWFiY2RlZg==";
     const SALT: &str = "ZmVkY2JhOTg3NjU0MzIxMA==";
+    const NONCE: &str = "ours@0a1b%x";
     const OFFER: &str = "WWW-Authenticate: x-ndw4-interactive endpoint=\"/auth\" data=\"e30=\"\r\n";
 
     async fn fake(scheme: Scheme) -> FakeAuth {
@@ -216,20 +244,62 @@ mod tests {
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
-    /// Роутер, отвечающий по списку: по ответу на запрос. Принятое — (голова в нижнем регистре, тело).
-    async fn scripted(replies: Vec<String>) -> (SocketAddr, Seen) {
+    enum Step {
+        Say(String),
+        /// Верная подпись на `proof` обмена с условиями `terms(1, 8)`.
+        Sign,
+        /// Ответа нет, пока соединение не закроет клиент.
+        Silent,
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Peer {
+        /// Запрос, на который ответа не будет, получен.
+        Asked,
+        Closed,
+    }
+
+    /// Роутер, отвечающий по списку: шаг на запрос, каждый ответ — через `pause`. Принятое — (голова в
+    /// нижнем регистре, тело).
+    async fn router(steps: Vec<Step>, pause: Duration) -> (SocketAddr, Seen, mpsc::UnboundedReceiver<Peer>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (at, seen) = (l.local_addr().unwrap(), Seen::default());
-        let log = seen.clone();
+        let (log, (tx, rx)) = (seen.clone(), mpsc::unbounded_channel());
         tokio::spawn(async move {
-            for reply in replies {
+            for step in steps {
                 let (mut s, _) = l.accept().await.unwrap();
                 let (head, body) = read_req(&mut s).await.unwrap();
                 log.lock().unwrap().push((head, serde_json::from_slice(&body).unwrap_or(Value::Null)));
+                let reply = match step {
+                    Step::Say(reply) => reply,
+                    Step::Sign => {
+                        let cnonce = log.lock().unwrap()[1].1["nonce"].as_str().unwrap().to_owned();
+                        let v = ndw4_reference(LOGIN, PASSWORD, &cnonce, SALT, NONCE, 1, 8);
+                        data(&json!({"signature": v.signature}))
+                    }
+                    Step::Silent => {
+                        tx.send(Peer::Asked).unwrap();
+                        let _ = s.read(&mut [0]).await;
+                        let _ = tx.send(Peer::Closed);
+                        continue;
+                    }
+                };
+                tokio::time::sleep(pause).await;
                 s.write_all(reply.as_bytes()).await.unwrap();
             }
         });
+        (at, seen, rx)
+    }
+
+    async fn scripted(replies: Vec<String>) -> (SocketAddr, Seen) {
+        let (at, seen, _) = router(replies.into_iter().map(Step::Say).collect(), Duration::ZERO).await;
         (at, seen)
+    }
+
+    /// Обмен x-ndw4, верный до запроса `n` (с нуля); на нём — `last`.
+    fn ndw4_until(n: usize, last: Step) -> Vec<Step> {
+        let good = [Step::Say(denied(OFFER)), Step::Say(data(&terms(1, 8))), Step::Sign];
+        good.into_iter().take(n).chain([last]).collect()
     }
 
     fn denied(headers: &str) -> String {
@@ -241,19 +311,51 @@ mod tests {
     }
 
     fn terms(iter: u32, memcost: u32) -> Value {
-        json!({"salt": SALT, "nonce": "ours@0a1b%x", "iter": iter, "memcost": memcost})
+        json!({"salt": SALT, "nonce": NONCE, "iter": iter, "memcost": memcost})
     }
 
-    // RF 7. Вектор посчитан вне крейта формулой `internal/auth/ndw4.go` (Go). Мутация: `;` → `,` между
+    // Секреты живут в затираемом. Мутации: снять feature `zeroize` у `blake2`; отдать хэш, hex, HMAC или ключ
+    // без `Zeroizing` → не собирается.
+    #[tokio::test]
+    async fn router_secrets_are_wiped() {
+        // Сам `Blake2b512` признака не несёт — только его ядро.
+        wiped(&<blake2::Blake2bVarCore as blake2::digest::block_api::VariableOutputCore>::new(64).unwrap());
+        let key = Kdf::new().argon2id(Zeroizing::new(PASSWORD.into()), *b"fedcba9876543210", 1, 8).await.unwrap();
+        wiped(&*key);
+        wiped(&hmac_sha3(&key, ""));
+        wiped(&hash::<Md5, 16>(&[]));
+        let s = hex(&[0x0f, 0xa0]);
+        wiped(&s);
+        // Место не росло: копий нет.
+        assert_eq!((s.as_str(), s.capacity()), ("0fa0", 4));
+    }
+
+    // RF 7. Векторы посчитаны вне крейта формулой `internal/auth/ndw4.go` (Go: `x/crypto/argon2`,
+    // `crypto/hmac`, `crypto/sha3`); второй — с параметрами и формой nonce роутера. Мутация: `;` → `,` между
     // частями сообщения → красный.
     #[tokio::test]
     async fn ndw4_reference_vector() {
-        let t = Terms { salt: SALT.to_owned(), nonce: "c2VydmVyLW5vbmNlLTAwMQ==".to_owned(), iter: 2, memcost: 64 };
-        let key = Kdf::new().argon2id(Zeroizing::new(PASSWORD.into()), *b"fedcba9876543210", t.iter, t.memcost).await.unwrap();
-        let p = proofs(&key, LOGIN, CNONCE, &t);
-        assert_eq!(p.proof, "zZCNIq9Q1fIRwBSUukSCEVr+E8FbJPwlciyDWZ81qttRdPMKnMQG2vEpmtqY8OeqzWOAJGT6bEQ6hPlIo8B2PQ==");
-        assert_eq!(p.signature, "atLKVFW8IqY9rY9F+1cMGCwMytXmROzCSrIbHWopUKYtFeMWqoEcXdUjGEAYvkFvo+s0DfKAbq6qJdtkqYkULw==");
-        assert_eq!(p.signature_proof, "2XfLp8N8BdHYT/e/UoBrrd1BYiU4SRljZvxfeNuLWdEKkRg+PGiMimIZAEK+ZSfeznoiR3Q7cEyc99MdwTrg2Q==");
+        for (nonce, memcost, proof, signature, signature_proof) in [
+            (
+                "c2VydmVyLW5vbmNlLTAwMQ==",
+                64,
+                "zZCNIq9Q1fIRwBSUukSCEVr+E8FbJPwlciyDWZ81qttRdPMKnMQG2vEpmtqY8OeqzWOAJGT6bEQ6hPlIo8B2PQ==",
+                "atLKVFW8IqY9rY9F+1cMGCwMytXmROzCSrIbHWopUKYtFeMWqoEcXdUjGEAYvkFvo+s0DfKAbq6qJdtkqYkULw==",
+                "2XfLp8N8BdHYT/e/UoBrrd1BYiU4SRljZvxfeNuLWdEKkRg+PGiMimIZAEK+ZSfeznoiR3Q7cEyc99MdwTrg2Q==",
+            ),
+            (
+                "MDEyMzQ1Njc4OWFiY2RlZg==@7365727665722d6e%6f6e63652d303031",
+                8,
+                "VgOdX1+wTPbuLXgj+sBJ0F4pwPQBLq9xtdMplSkFawfNqoDVwUkS0hN0aQlAyl50d0bdCU2qbOTLXE4l910QXA==",
+                "Cw/vHsZ3Nyishzn9ue8SH6hmk3tETer/V5Ycu/jrs6/USoVUx09ivq7pxxbFAlARlMpmLILte/JGI5Wfn5+5ZA==",
+                "1ydkUE6yi9pTKpLNSQegyt78vftdK7XRyolCspcbxEeMfnNLv/B85RWQnybcNP4e2YmBL6c1sYD/EamfDSe/pQ==",
+            ),
+        ] {
+            let t = Terms { salt: SALT.to_owned(), nonce: nonce.to_owned(), iter: 2, memcost };
+            let key = Kdf::new().argon2id(Zeroizing::new(PASSWORD.into()), *b"fedcba9876543210", t.iter, t.memcost).await.unwrap();
+            let p = proofs(&key, LOGIN, CNONCE, &t);
+            assert_eq!((p.proof.as_str(), p.signature.as_str(), p.signature_proof.as_str()), (proof, signature, signature_proof));
+        }
     }
 
     #[tokio::test]
@@ -286,14 +388,25 @@ mod tests {
     async fn router_prefers_ndw4_when_both_declared() {
         let a = fake(NDW4).await;
         assert_eq!(check(a.addr(), LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Ok);
-        // Имя схемы — без учёта регистра и не по вхождению в чужое предложение.
-        let ndw2 = "X-NDM-Realm: r\r\nX-NDM-Challenge: c\r\n";
-        let (at, seen) = scripted(vec![denied(&format!("www-authenticate: X-NDW4-Interactive\r\n{ndw2}")), denied("")]).await;
-        assert_eq!(check(at, LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Invalid);
-        assert!(seen.lock().unwrap()[1].1["nonce"].is_string());
-        let (at, seen) = scripted(vec![denied(&format!("www-authenticate: x-ndw2-interactive realm=\"x-ndw4-interactive\"\r\n{ndw2}")), denied("")]).await;
-        assert_eq!(check(at, LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Invalid);
-        assert!(seen.lock().unwrap()[1].1["password"].is_string());
+        // Имя схемы — без учёта регистра, в любом предложении любого заголовка; запятая в кавычках — часть
+        // значения. Мутации: смотреть только начало заголовка; делить и в кавычках; кавычку за `\` считать
+        // концом значения → красный.
+        for (offers, ndw4) in [
+            (r#"X-NDW4-Interactive"#, true),
+            (r#"x-ndw2-interactive realm="r", challenge="c", x-ndw4-interactive endpoint="/auth", data="e30=""#, true),
+            (r#"x-ndw2-interactive realm="a, b",x-ndw4-interactive"#, true),
+            (r#"x-ndw2-interactive realm="a\", b", x-ndw4-interactive"#, true),
+            (r#"x-ndw2-interactive realm="x-ndw4-interactive""#, false),
+            (r#"x-ndw2-interactive realm="a, x-ndw4-interactive b""#, false),
+            (r#"x-ndw2-interactive realm="a\", x-ndw4-interactive b""#, false),
+            (r#"x-ndw4-interactive-next endpoint="/auth""#, false),
+        ] {
+            let hello = denied(&format!("X-NDM-Realm: r\r\nX-NDM-Challenge: c\r\nWWW-Authenticate: Basic\r\nWWW-Authenticate: {offers}\r\n"));
+            let (at, seen) = scripted(vec![hello, denied("")]).await;
+            assert_eq!(check(at, LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Invalid);
+            let body = &seen.lock().unwrap()[1].1;
+            assert_eq!((body.get("nonce").is_some(), body.get("password").is_some()), (ndw4, !ndw4), "{offers}");
+        }
     }
 
     // Мутации: без `User-Agent`; cookie целиком, с атрибутами; nonce не из 16 байт → красный.
@@ -314,7 +427,7 @@ mod tests {
                 assert_eq!(head.contains("\r\ncontent-type: application/json\r\n"), i > 0, "{head}");
                 assert!(!format!("{head}{body}").contains(PASSWORD), "{body}");
             }
-            assert_eq!(seen[2].1["nonce"], "ours@0a1b%x", "nonce роутера — как пришёл");
+            assert_eq!(seen[2].1["nonce"], NONCE, "nonce роутера — как пришёл");
             nonces.push(seen[1].1["nonce"].as_str().unwrap().to_owned());
         }
         for n in &nonces {
@@ -377,14 +490,60 @@ mod tests {
         }
     }
 
-    // Мутация: срок вдвое больше или на весь обмен без запроса → красный.
+    // Срок — на каждый запрос: молчание на любой фазе стоит ровно его, сколько бы ни шли прежние ответы.
+    // По сроку соединение закрыто. Мутации: срок вдвое больше; один срок на весь обмен; запрос отдельной
+    // задачей, которую срок не снимает → красный.
     #[tokio::test(start_paused = true)]
     async fn router_stall_bounded() {
-        let a = fake(NDW4).await;
-        a.set_mode(FakeMode::Stall);
-        let t = tokio::time::Instant::now();
-        assert!(matches!(check(a.addr(), LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Unavailable(_)));
-        assert_eq!((t.elapsed(), a.requests()), (ROUTER_BOUND, 1));
+        const PAUSE: Duration = Duration::from_secs(6);
+        for phase in 0..4 {
+            let (at, seen, mut peer) = router(ndw4_until(phase, Step::Silent), PAUSE).await;
+            let t = Instant::now();
+            let got = check(at, LOGIN, PASSWORD, &Kdf::new()).await;
+            assert_eq!(got, RouterVerdict::Unavailable("/auth роутера не ответил в срок"), "{phase}");
+            assert_eq!((t.elapsed(), seen.lock().unwrap().len()), (PAUSE * phase as u32 + ROUTER_BOUND, phase + 1));
+            assert_eq!(peer.recv().await, Some(Peer::Asked));
+            let closed = tokio::time::timeout(ROUTER_BOUND, peer.recv()).await;
+            assert_eq!(closed, Ok(Some(Peer::Closed)), "{phase}");
+        }
+    }
+
+    // Клиент панели ушёл — запрос к роутеру не живёт дальше. Мутация: запрос отдельной задачей → красный.
+    #[tokio::test(start_paused = true)]
+    async fn router_dropped_caller_closes_connection() {
+        let (at, _, mut peer) = router(ndw4_until(2, Step::Silent), Duration::ZERO).await;
+        let kdf = Kdf::new();
+        tokio::select! {
+            got = check(at, LOGIN, PASSWORD, &kdf) => panic!("{got:?}"),
+            asked = peer.recv() => assert_eq!(asked, Some(Peer::Asked)),
+        }
+        // Заметно раньше срока самого запроса.
+        let closed = tokio::time::timeout(ROUTER_BOUND / 2, peer.recv()).await;
+        assert_eq!(closed, Ok(Some(Peer::Closed)));
+    }
+
+    // Тело, которое роутер обещал и не шлёт, соединение не держит. Мутация: тело ответа не бросать → красный.
+    #[tokio::test(start_paused = true)]
+    async fn router_unsent_body_closes_connection() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            read_req(&mut s).await.unwrap();
+            s.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 9\r\n\r\n").await.unwrap();
+            s.read(&mut [0]).await.unwrap_or(0)
+        });
+        assert!(matches!(check(at, LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Unavailable(_)));
+        assert_eq!(tokio::time::timeout(ROUTER_BOUND, peer).await.unwrap().unwrap(), 0);
+    }
+
+    // Подпись роутера сошлась, а последний запрос он отверг — отказ, как у Go. Мутация: здесь 401 —
+    // `Unavailable` → красный.
+    #[tokio::test]
+    async fn router_ndw4_last_401_is_invalid() {
+        let (at, seen, _) = router(ndw4_until(3, Step::Say(denied(""))), Duration::ZERO).await;
+        assert_eq!(check(at, LOGIN, PASSWORD, &Kdf::new()).await, RouterVerdict::Invalid);
+        assert!(seen.lock().unwrap()[3].1["signature-proof"].is_string());
     }
 
     // Мутация: не-JSON как пустые данные → `Invalid`, красный.

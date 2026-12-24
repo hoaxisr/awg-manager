@@ -524,20 +524,22 @@ impl Ndms {
         http_config(&v).ok_or_else(|| RciError::Body { op: format!("GET /rci/{PATH}"), msg: "порт или lockout-policy не разобраны".into() })
     }
 
-    /// Адрес `Bridge0` из свежего списка; записи или адреса нет — `None`.
+    /// Адрес `Bridge0` из свежего списка; записи или адреса нет — `None`, не разобран — ошибка.
     #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 8"))]
     pub async fn lan_address(&self) -> Result<Option<Ipv4Addr>, RciError> {
-        Ok(self.ifaces.confirm("Bridge0").await?.and_then(|i| i.address.parse().ok()))
+        let Some(i) = self.ifaces.confirm("Bridge0").await?.filter(|i| !i.address.is_empty()) else { return Ok(None) };
+        let bad = |_| RciError::Body { op: "адрес Bridge0".into(), msg: format!("не IPv4: {:?}", i.address) };
+        i.address.parse().map(Some).map_err(bad)
     }
 }
 
 /// Числа приходят и числом, и строкой — зависит от прошивки. Порта нет — 80; политики нет — пороги
 /// прошивки, 5 за 3 минуты. Есть, но не разобрано — `None`, а не догадка: порог, угаданный выше
-/// настоящего, — бан.
+/// настоящего, — бан. Ноль смысла не имеет нигде: ни порта, ни порога, ни окна такого нет.
 fn http_config(v: &Value) -> Option<HttpConfig> {
-    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).filter(|n| *n != 0);
     let http = v.as_object()?;
-    let port = http.get("port").map_or(Some(80), |p| number(p)?.try_into().ok().filter(|p| *p != 0))?;
+    let port = http.get("port").map_or(Some(80), |p| number(p)?.try_into().ok())?;
     let mut lockout = Lockout { threshold: 5, window: Duration::from_secs(3 * 60) };
     match http.get("lockout-policy") {
         None => {}
@@ -2383,7 +2385,7 @@ mod tests {
 
     // П6. Формы ответа: числа — KN-1810, 5.2 (24.12.2026); строки — живой роутер 20.08.2026
     // (`internal/ndms/query/http_proxy_test.go`). Мутации: порт по умолчанию вместо присланного;
-    // выключенная политика как пороги прошивки; окно в секундах → красный.
+    // выключенная политика как пороги прошивки; окно в секундах; ноль — годное число → красный.
     #[tokio::test]
     async fn http_config_parses_router_forms() {
         let c = chan().await;
@@ -2413,6 +2415,8 @@ mod tests {
             r#"{"lockout-policy":{"enable":true}}"#,
             r#"{"lockout-policy":{"enable":true,"threshold":"x","observation-window":3}}"#,
             r#"{"lockout-policy":{"enable":true,"threshold":5}}"#,
+            r#"{"lockout-policy":{"enable":true,"threshold":0,"observation-window":3}}"#,
+            r#"{"lockout-policy":{"threshold":"5","observation-window":"0"}}"#,
         ] {
             c.f.clear_rules();
             c.f.get_rule("/rci/show/rc/ip/http", Reply::Raw(body));
@@ -2423,7 +2427,7 @@ mod tests {
         assert!(matches!(c.r.ndms.http_config().await, Err(RciError::Lost { .. })));
     }
 
-    // П6. Мутация: карта как есть вместо списка → прежний адрес, красный.
+    // П6. Мутации: карта как есть вместо списка → прежний адрес; неразобранный адрес — `None` → красный.
     #[tokio::test]
     async fn lan_address_is_bridge0() {
         let c = chan().await;
@@ -2434,6 +2438,8 @@ mod tests {
         assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(192, 168, 0, 1)));
         c.f.set_iface("Bridge0", json!({"address": "10.0.0.1"}));
         assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(10, 0, 0, 1)), "свежее чтение");
+        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1/24"}));
+        assert!(matches!(addr().await, Err(RciError::Body { msg, .. }) if msg.contains("10.0.0.1/24")));
         c.f.drop_iface("Bridge0");
         assert_eq!(addr().await.unwrap(), None);
         c.f.rule("", Reply::FailList);

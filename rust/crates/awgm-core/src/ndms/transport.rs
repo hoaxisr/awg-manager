@@ -132,6 +132,12 @@ impl Call {
     }
 }
 
+/// `User-Agent` всех запросов ядра к роутеру — RCI и `/auth`: по нему наш запрос узнаётся в `show
+/// authentication session`.
+pub fn user_agent() -> String {
+    format!("awgm-core/{}", crate::VERSION)
+}
+
 #[derive(Clone)]
 pub struct Rci {
     jobs: mpsc::UnboundedSender<Req>,
@@ -143,8 +149,7 @@ pub struct Rci {
 pub fn spawn(cfg: RciConfig) -> Rci {
     let (jobs, mut rx) = mpsc::unbounded_channel::<Req>();
     let queue_timeout = cfg.queue_timeout;
-    // По User-Agent наш запрос узнаётся в `show authentication session` роутера.
-    let ua = format!("awgm-core/{}", awgm_proto::VERSION);
+    let ua = user_agent();
     tokio::spawn(async move {
         let mut conn: Option<Conn> = None;
         let mut use_scgi = false;

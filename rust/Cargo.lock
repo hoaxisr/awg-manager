@@ -80,7 +80,6 @@ dependencies = [
  "base64ct",
  "blake2",
  "futures-core",
- "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",

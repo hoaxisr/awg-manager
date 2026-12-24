@@ -41,8 +41,9 @@ impl Kdf {
         }
     }
 
-    /// Ключ x-ndw4: Argon2id 1.3, одна дорожка, 64 байта.
-    pub async fn argon2id(&self, password: Zeroizing<Vec<u8>>, salt: [u8; 16], iter: u32, mem_kib: u32) -> Result<Zeroizing<[u8; 64]>, KdfError> {
+    /// Ключ x-ndw4: Argon2id 1.3, одна дорожка, 64 байта. В `Box`: из потока счёта к вызывающему переезжает
+    /// указатель, а не байты ключа — их копии никто бы не затёр.
+    pub async fn argon2id(&self, password: Zeroizing<Vec<u8>>, salt: [u8; 16], iter: u32, mem_kib: u32) -> Result<Box<Zeroizing<[u8; 64]>>, KdfError> {
         if mem_kib > ARGON_MEM_MAX_KIB || iter > ARGON_ITER_MAX {
             return Err(KdfError::TooCostly);
         }
@@ -58,9 +59,9 @@ impl Kdf {
             let mut blocks = Zeroizing::new(Vec::new());
             blocks.try_reserve_exact(params.block_count()).map_err(|_| KdfError::MemoryShort)?;
             blocks.resize(params.block_count(), Block::new());
-            let mut key = Zeroizing::new([0; 64]);
+            let mut key = Box::new(Zeroizing::new([0; 64]));
             Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-                .hash_password_into_with_memory(&password, &salt, &mut *key, blocks.as_mut_slice())
+                .hash_password_into_with_memory(&password, &salt, &mut **key, blocks.as_mut_slice())
                 .expect("длины соли, ключа и памяти постоянны");
             Ok(key)
         })
@@ -181,7 +182,7 @@ pub(super) mod tests {
         Zeroizing::new(b"correct horse".to_vec())
     }
 
-    async fn argon(kdf: &Kdf, iter: u32, mem_kib: u32) -> Result<Zeroizing<[u8; 64]>, KdfError> {
+    async fn argon(kdf: &Kdf, iter: u32, mem_kib: u32) -> Result<Box<Zeroizing<[u8; 64]>>, KdfError> {
         kdf.argon2id(password(), *b"fedcba9876543210", iter, mem_kib).await
     }
 
